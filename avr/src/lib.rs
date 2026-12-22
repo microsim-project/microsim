@@ -104,6 +104,16 @@ pub struct Shared {
     pub wdrf: bool,
     /// The clock on XTAL1, while the chip uses one.
     pub external_clock: Option<Square>,
+    /// The EEPROM is being written, which blocks SPM.
+    pub eeprom_busy: bool,
+    /// The writes of the EEPROM so far, each of which can lose what SPM's
+    /// page buffer holds.
+    pub eeprom_writes: u32,
+    /// EERIE in EECR, which enables the EEPROM Ready interrupt.
+    pub eeprom_ready_enabled: bool,
+    /// SPM is erasing or writing the flash or the lock bits, during which the
+    /// EEPROM cannot be written.
+    pub flash_busy: bool,
 }
 
 /// What the CPU core needs from the rest of the chip.

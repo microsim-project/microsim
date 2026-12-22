@@ -1562,6 +1562,19 @@ fn an_avr_core_has_the_lock_bits_that_spm_programs_and_its_serial_number() {
 }
 
 #[test]
+fn spms_page_buffer_survives_an_eeprom_write_only_if_described() {
+    let survives = |text: &str| {
+        let chip = with(AVR_CHIP, "spm_lock_bits = 0x3C", text);
+        let Core::Avr(core) = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap().core else {
+            panic!("not an AVR")
+        };
+        core.spm_buffer_survives_eeprom_write
+    };
+    assert!(!survives("spm_lock_bits = 0x3C"));
+    assert!(survives("spm_lock_bits = 0x3C\nspm_buffer_survives_eeprom_write = true"));
+}
+
+#[test]
 fn lock_bits_are_described_as_fuses_are() {
     let chip = avr();
     let lock = &chip.locks[0];

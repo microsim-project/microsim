@@ -13,6 +13,8 @@ signals = ["RESET"]
 # the boot loader section's size in words, by BOOTSZ. Table 30-7: pages of 128
 # words. Table 29-14: the No Read-While-Write section is the last 32 pages,
 # from word 0x1F000. Section 29.6.7: SPM programs the lock bits 5 to 0.
+# Section 29.6.2: words loaded for SPM before the EEPROM is written are "still
+# buffered".
 [core.avr]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x98, 0x01]
@@ -20,6 +22,7 @@ boot_words = [4096, 2048, 1024, 512]
 page_words = 128
 nrww_words = 4096
 spm_lock_bits = 0x3F
+spm_buffer_survives_eeprom_write = true
 checked = true
 
 # Table 10-1: the clock sources by CKSEL, as on the ATmega328P. Table 10-13:
@@ -779,6 +782,26 @@ checked = true
 type = "resistance"
 minimum = "30 kohm"
 maximum = "60 kohm"
+checked = true
+
+# How long the EEPROM takes to erase and write a byte, to erase it only and to
+# write it only, for which the datasheet has no symbols. Section 9.2.1.3, table
+# 9-1: the programming mode bits select which. Table 8-1 has 26,368 cycles of
+# the calibrated RC oscillator, or 3.3 ms, for "EEPROM write (from CPU)". The
+# table of the modes, which tells them apart, decides.
+[parameter.tEEPROM]
+type = "time"
+typical = "3.4 ms"
+checked = true
+
+[parameter.tEEPROM_ERASE]
+type = "time"
+typical = "1.8 ms"
+checked = true
+
+[parameter.tEEPROM_WRITE]
+type = "time"
+typical = "1.8 ms"
 checked = true
 
 # How long a page erase, a page write or a write of the lock bits by SPM

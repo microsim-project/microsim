@@ -508,6 +508,72 @@ fn eeprom_reads_go_as_in_microchips_core() {
     assert!(r[20] > 3, "EEPROM Ready taken {} times", r[20]);
 }
 
+/// EEPROM writes: how long EEMPE stays set and lets EEPE start one, the halt of
+/// the CPU, and what the registers take meanwhile. The comparison ends while
+/// the last write is under way, as Microchip's core has a programming time of
+/// its own, which is the same in every mode. It also changes the byte at the
+/// start, so the write is of what the byte holds.
+#[test]
+fn eeprom_writes_go_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            ldi r16, 0
+            out EEARH, r16
+            ldi r16, 5
+            out EEARL, r16
+            ldi r16, 0x5A
+            out EEDR, r16
+            ldi r17, 1 << EEMPE
+            ldi r18, 1 << EEPE
+            ldi r19, (1 << EEMPE) | (1 << EEPE)
+            ldi r20, 0
+            out EECR, r17           ; EEMPE clears itself
+            nop
+            nop
+            nop
+            nop
+            in r5, EECR
+            out EECR, r17
+            nop
+            nop
+            nop
+            in r6, EECR
+            out EECR, r18           ; too late
+            nop
+            out EECR, r19           ; no EEMPE along with EEPE
+            out EECR, r19
+            nop
+            out EECR, r17
+            out EECR, r20           ; EEMPE cleared
+            out EECR, r18
+            nop
+            out EECR, r17
+            nop
+            nop
+            nop
+            out EECR, r18           ; the last cycle
+            nop
+            nop
+            out EEARL, r18          ; EEAR and EEPM stay, and SPMCSR but SPMIE
+            in r2, EEARL
+            ldi r16, 1 << EEPM0
+            out EECR, r16
+            ldi r16, 0x83
+            out SPMCSR, r16
+            in r3, SPMCSR
+            in r4, EECR
+        done:
+            rjmp done
+            .section .eeprom, \"aw\"
+            .byte 0, 0, 0, 0, 0, 0x5A
+        "
+    );
+    let mut pair = Pair::from_elf("eeprom_writes", elf);
+    pair.compare(u64::MAX);
+    assert_eq!(pair.ours.cpu.r[2..7], [0x05, 0x80, 0x02, 0x00, 0x04]);
+}
+
 /// WDTCSR takes its writes, by the timed sequence and without, and WDCE
 /// clears itself as in Microchip's core. The watchdog is stopped or restarted
 /// before it times out: that core's oscillator has a rate of its own.

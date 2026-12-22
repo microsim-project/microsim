@@ -311,6 +311,20 @@ impl Config {
         self.time("tSPM", sim).map(Some)
     }
 
+    /// How long the EEPROM takes in each programming mode, for the chip that
+    /// `sim` builds, if it has an EEPROM: its description's checked parameters
+    /// tEEPROM, tEEPROM_ERASE and tEEPROM_WRITE.
+    fn eeprom_times(&self, sim: &Builder) -> Result<Option<eeprom::Times>, String> {
+        if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Eeprom { .. })) {
+            return Ok(None);
+        }
+        Ok(Some(eeprom::Times {
+            erase_and_write: self.time("tEEPROM", sim)?,
+            erase: self.time("tEEPROM_ERASE", sim)?,
+            write: self.time("tEEPROM_WRITE", sim)?,
+        }))
+    }
+
     /// The parameter `symbol`, a time, for the chip that `sim` builds: its
     /// description's checked parameter of that name.
     fn time(&self, symbol: &str, sim: &Builder) -> Result<Time, String> {
@@ -564,7 +578,8 @@ fn write_eeprom(io: &mut Io, offset: u32, bytes: &[u8]) -> Result<(), LoadError>
     let out_of_range =
         LoadError::OutOfRange { addr: eeprom::ELF_ADDRESS + offset, len: bytes.len() };
     let eeprom = io.peripherals.find("EEPROM").ok_or(out_of_range.clone())?;
-    let contents = io.peripherals.typed_mut::<Eeprom>(eeprom).contents_mut();
+    let eeprom = io.peripherals.typed_mut::<Async<Eeprom>>(eeprom).registers_mut();
+    let contents = eeprom.contents_mut();
     let start = offset as usize;
     let target = contents.get_mut(start..start + bytes.len()).ok_or(out_of_range)?;
     target.copy_from_slice(bytes);
@@ -1337,13 +1352,14 @@ pub trait Mega {
 impl Mega for Mcu {
     fn eeprom(&self) -> &Eeprom {
         let peripherals = &self.chip.io.peripherals;
-        peripherals.typed(peripherals.find("EEPROM").expect("the chip has an EEPROM"))
+        let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");
+        peripherals.typed::<Async<Eeprom>>(eeprom).registers()
     }
 
     fn eeprom_mut(&mut self) -> &mut Eeprom {
         let peripherals = &mut self.chip.io.peripherals;
         let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");
-        peripherals.typed_mut(eeprom)
+        peripherals.typed_mut::<Async<Eeprom>>(eeprom).registers_mut()
     }
 
     fn load_image(&mut self, image: &Image) -> Result<(), LoadError> {
@@ -1774,6 +1790,9 @@ struct Wiring<'a> {
     /// tSPM, how long a page erase or write by SPM takes, where the chip
     /// has a model of self-programming.
     spm_time: Option<Time>,
+    /// How long the EEPROM takes in each programming mode, where the chip has
+    /// one.
+    eeprom_times: Option<eeprom::Times>,
     /// The nets the ADC converts and its references, where the chip has a
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
@@ -2062,8 +2081,9 @@ fn add_model(
             peripherals.push(name, xmem::placed(wires, layout.clone(), *external))
         }
         Model::Eeprom { layout, vector, size, eear_bits } => {
-            let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
-            peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
+            let times = wiring.eeprom_times.expect("the chip has the EEPROM's times");
+            let eeprom = Eeprom::new(*size, layout.clone(), *vector, times);
+            peripherals.push(name, eeprom::placed(eeprom.with_eear_bits(*eear_bits)))
         }
         Model::Ac { layout, vector, .. } => {
             let ((wires, negatives), parameters) =
@@ -2129,6 +2149,7 @@ impl Core for Cpu {
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
+        let eeprom_times = config.eeprom_times(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let adc_references = config.adc_references(sim).map_err(refused)?;
         let comparator = config.comparator_parameters(sim).map_err(refused)?;
@@ -2190,6 +2211,7 @@ impl Core for Cpu {
             wdton: fuses::programmed(device, &fuses, "WDTON"),
             watchdog_hz,
             spm_time,
+            eeprom_times,
             adc: adc_references.map(|references| (adc_wires(device, &names, sim), references)),
             comparator: comparator
                 .map(|parameters| (comparator_wires(device, &names, sim), parameters)),

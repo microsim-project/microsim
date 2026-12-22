@@ -341,6 +341,9 @@ pub struct AvrCore {
     /// The bits of the lock byte that self-programming can program, if
     /// described.
     pub spm_lock_bits: Option<u8>,
+    /// Whether the words that SPM has loaded into the temporary page buffer
+    /// survive a write of the EEPROM. Unless described, they are lost.
+    pub spm_buffer_survives_eeprom_write: bool,
     /// The first and the last address of the chip's unique serial number in
     /// its signature row, if it has one.
     pub serial_number: Option<(u32, u32)>,
@@ -1235,6 +1238,7 @@ fn avr(core: &file::AvrCore) -> Core {
         page_words: core.page_words,
         nrww_words: core.nrww_words,
         spm_lock_bits: core.spm_lock_bits,
+        spm_buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
         serial_number: core.serial_number.map(|[first, last]| (first, last)),
         clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
             cksel: clocks.cksel.clone(),

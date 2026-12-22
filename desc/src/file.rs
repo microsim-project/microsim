@@ -267,6 +267,8 @@ pub struct AvrCore {
     pub page_words: Option<u32>,
     pub nrww_words: Option<u32>,
     pub spm_lock_bits: Option<u8>,
+    #[serde(default)]
+    pub spm_buffer_survives_eeprom_write: bool,
     pub serial_number: Option<[u32; 2]>,
     pub clocks: Option<AvrClocks>,
     #[serde(default)]

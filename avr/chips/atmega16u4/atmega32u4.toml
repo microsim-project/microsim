@@ -643,6 +643,26 @@ typical = "400 ns"
 conditions = "VCC = 5 V, 25 C"
 checked = true
 
+# How long the EEPROM takes to erase and write a byte, to erase it only and to
+# write it only, for which the datasheet has no symbols. Section 5.3.4, table
+# 5-2: the programming mode bits select which. Table 5-3 has 26,368 cycles of
+# the calibrated RC oscillator, or 3.3 ms, for "EEPROM write (from CPU)". The
+# table of the modes, which tells them apart, decides.
+[parameter.tEEPROM]
+type = "time"
+typical = "3.4 ms"
+checked = true
+
+[parameter.tEEPROM_ERASE]
+type = "time"
+typical = "1.8 ms"
+checked = true
+
+[parameter.tEEPROM_WRITE]
+type = "time"
+typical = "1.8 ms"
+checked = true
+
 # How long a page erase, a page write or a write of the lock bits by SPM
 # takes, for which the datasheet has no symbol. Section 27.7.12 and table
 # 27-7: the calibrated RC oscillator times it.

@@ -10,7 +10,7 @@ use microsim_asm::avr_asm;
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::Segment;
 
-use super::{PeripheralFault, T_SPM, T_SPM_CYCLES, step_to};
+use super::{EEPROM_WRITE_WHILE_LOADING, PeripheralFault, T_SPM, T_SPM_CYCLES, step_to};
 use crate::device::Device;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, run_to_halt};
@@ -331,6 +331,19 @@ fn a_shipped_atmega328p_or_atmega168p_writes_its_boot_loader_section() {
         for page in [chip.boot + 0x180, chip.boot - 0x80] {
             assert_eq!(spm(&chip, 0x03, page, shipped), Ok(Stop::Halted), "{}", chip.name);
         }
+    }
+}
+
+/// Atmel-7799E section 23.8.2, Atmel-7766J section 27.7.2, and section 27.8.2
+/// of DS40002061B and DS40002065A: "If the EEPROM is written in the middle of
+/// an SPM Page Load operation, all data loaded will be lost", other than on the
+/// ATmega2560. The page is then written with none of it.
+#[test]
+fn words_loaded_before_an_eeprom_write_are_lost() {
+    for chip in CHIPS {
+        let mut mcu = in_boot(&chip, EEPROM_WRITE_WHILE_LOADING, 0xFF);
+        run_to_halt(&mut mcu);
+        assert_eq!(mcu.mem.flash_word(0x100), Some(0xFFFF), "{}", chip.name);
     }
 }
 

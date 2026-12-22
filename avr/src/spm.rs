@@ -80,12 +80,23 @@
 //! The SPM Ready interrupt is requested while SPMIE is set and SPMEN clear
 //! (section 29.6.4).
 //!
+//! While the EEPROM is written, a write of SPMCSR gives no command, so an SPM
+//! does nothing and an LPM reads the flash: that "will block all software
+//! programming to Flash", under the heading "EEPROM Write Prevents Writing to
+//! SPMCSR" (section 29.6.8). SPMIE is written all the same, as in Microchip's
+//! simulator core for the ATmega168P. A write of the EEPROM between two page
+//! loads loses the words loaded, but on the ATmega2560, where they are "still
+//! buffered" (section 29.6.2, and DS40002061B section 27.8.2).
+//!
 //! # Not modelled
 //!
-//! A fault: a reset while the flash is busy, which "will be completed
-//! provided that the power supply voltage is sufficient" (section 29.6.11).
+//! These fault:
 //!
-//! The EEPROM has no writes, so none blocks SPM (section 29.6.8).
+//! - a reset while the flash is busy, which "will be completed provided that
+//!   the power supply voltage is sufficient" (section 29.6.11)
+//! - a write of the lock bits with the EEPROM Ready interrupt enabled.
+//!   DS40002061B section 8.6.3 has it not generated during SPM, and the other
+//!   chips' datasheets but DS40002065A do not say so
 // TODO: measure on hardware how many cycles SPM takes. DS40002198B section
 // 6.112 says only that it "varies with the programming time of the device".
 // The model follows Microchip's simulator core for the ATmega2560: 4 cycles,
@@ -97,6 +108,8 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Signal, Size};
 use microsim_core::sim::{Time, first};
 
+use crate::Shared;
+use crate::eeprom::until_time;
 use crate::fuses::LOCK_ADDRESS;
 use crate::layout::{Layout, ModelledRegister};
 
@@ -182,6 +195,9 @@ pub struct Flash {
     pub rww_words: u32,
     /// The bits of the lock byte that SPM can program.
     pub lock_bits: u8,
+    /// Whether the temporary page buffer keeps its words through a write of
+    /// the EEPROM.
+    pub buffer_survives_eeprom_write: bool,
 }
 
 /// What a page erase or write does to the flash, or a write of the lock
@@ -254,6 +270,8 @@ pub struct Regs {
     read: Option<(u64, Row)>,
     /// The words of the temporary page buffer that were written.
     buffer: Vec<Option<u16>>,
+    /// The writes of the EEPROM when the buffer was last looked at.
+    eeprom_writes: u32,
     /// The operation an SPM started, for the function to see through.
     started: Option<Operation>,
     /// The operation under way.
@@ -282,6 +300,7 @@ pub fn placed(layout: Layout, vector: u32, flash: Flash, duration: Time) -> Spm 
         cleared_at: 0,
         read: None,
         buffer: vec![None; flash.page_words as usize],
+        eeprom_writes: 0,
         started: None,
         busy: None,
         reset_while_busy: false,
@@ -310,18 +329,10 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// See an erase or a write through: it ends tSPM after it started, however
-/// the clock changes meanwhile.
+/// See an erase or a write through: it ends tSPM after it started.
 async fn run(cx: &Cx<Regs>, operation: Operation) {
     let start = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
-    let end = start + cx.regs(|regs| regs.duration);
-    loop {
-        let cycle = cx.nets(|_, clock| clock.edge_at_or_after(end));
-        if cx.now() >= cycle {
-            break;
-        }
-        first([cx.until(cycle), cx.clock_changed()]).await;
-    }
+    until_time(cx, start + cx.regs(|regs| regs.duration)).await;
     cx.access(|regs, bus| regs.finish(&operation, bus));
 }
 
@@ -393,7 +404,7 @@ impl Regs {
         self.written_at = cx.cycle;
         self.spmie = value & SPMIE != 0;
         let bits = value & !(SPMIE | RWWSB);
-        if COMMANDS.contains(&bits) {
+        if COMMANDS.contains(&bits) && !cx.shared::<Shared>().eeprom_busy {
             self.armed = Some(Armed { bits, from: cx.cycle, until: cx.cycle + WINDOW });
         }
         Ok(())
@@ -412,6 +423,13 @@ impl Regs {
         };
         self.armed = None;
         self.cleared_at = cx.cycle;
+        let eeprom_writes = cx.shared::<Shared>().eeprom_writes;
+        if self.eeprom_writes != eeprom_writes {
+            self.eeprom_writes = eeprom_writes;
+            if !self.flash.buffer_survives_eeprom_write {
+                self.buffer.fill(None);
+            }
+        }
         let busy = self.busy.is_some();
         let word = z / 2 % self.flash.words;
         let page = word / self.flash.page_words;
@@ -453,6 +471,11 @@ impl Regs {
                 self.start(Operation::Write { page, words }, cx)?;
                 self.buffer.fill(None);
             }
+            LOCK if cx.shared::<Shared>().eeprom_ready_enabled => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write of the lock bits with the EEPROM Ready interrupt enabled",
+                });
+            }
             LOCK => {
                 let bits = data as u8 | !self.flash.lock_bits;
                 self.start(Operation::Lock { bits }, cx)?;
@@ -480,6 +503,7 @@ impl Regs {
             Some(_) => self.rwwsb = true,
             None => {}
         }
+        cx.shared_mut::<Shared>().flash_busy = true;
         self.busy = Some(operation.clone());
         self.started = Some(operation);
         Ok(())
@@ -502,6 +526,7 @@ impl Regs {
         if operation.page().is_some_and(|page| self.in_nrww(page)) {
             cx.answer(Ok(0));
         }
+        cx.shared_mut::<Shared>().flash_busy = false;
         self.busy = None;
         self.cleared_at = cx.cycle;
     }

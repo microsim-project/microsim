@@ -1102,3 +1102,143 @@ fn an_interrupt_in_sleep_in_a_locked_boot_loader_section_faults() {
     let what = "an interrupt in sleep while the boot lock bits disable interrupts";
     assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
 }
+
+/// Erase the page at 0x200, load 0x1234 into its first word of the temporary
+/// page buffer, erase a byte of the EEPROM, and write the page.
+const EEPROM_WRITE_WHILE_LOADING: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        ldi r30, lo8(0x200)
+        ldi r31, hi8(0x200)
+        ldi r24, 0x03           ; PGERS | SPMEN
+        rcall do_spm
+        ldi r16, 0x34
+        mov r0, r16
+        ldi r16, 0x12
+        mov r1, r16
+        ldi r24, 0x01           ; SPMEN
+        rcall do_spm
+        ldi r16, 0
+        out EEARH, r16
+        out EEARL, r16
+        ldi r16, 1 << EEPM0
+        out EECR, r16
+        sbi EECR, EEMPE
+        sbi EECR, EEPE
+    eeprom:
+        sbic EECR, EEPE
+        rjmp eeprom
+        ldi r24, 0x05           ; PGWRT | SPMEN
+        rcall do_spm
+        ldi r24, 0x11           ; RWWSRE | SPMEN
+        rcall do_spm
+    done:
+        rjmp done
+    do_spm:
+        in r16, SPMCSR
+        sbrc r16, 0             ; SPMEN
+        rjmp do_spm
+        out SPMCSR, r24
+        spm
+        ret
+    "
+);
+
+/// Section 29.6.2: "If the EEPROM is written in the middle of an SPM Page Load
+/// operation, all data loaded is still buffered."
+#[test]
+fn words_loaded_before_an_eeprom_write_are_still_buffered() {
+    let mut mcu = in_boot(EEPROM_WRITE_WHILE_LOADING);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.mem.flash_word(0x100), Some(0x1234));
+}
+
+/// Section 29.6.8: "an EEPROM write operation will block all software
+/// programming to Flash", and "EEPROM Write Prevents Writing to SPMCSR".
+/// "Reading the Fuses and Lock bits from software will also be prevented", so
+/// the LPM reads the flash. Microchip's core for the ATmega168P takes SPMIE.
+#[test]
+fn an_eeprom_write_prevents_writing_to_spmcsr() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r30, 0
+            ldi r31, 2
+            ldi r16, 0
+            out EEARH, r16
+            out EEARL, r16
+            sbi EECR, EEMPE
+            sbi EECR, EEPE
+            ldi r24, 0x83           ; SPMIE | PGERS | SPMEN
+            out SPMCSR, r24
+            in r20, SPMCSR
+            spm
+            ldi r24, 0x09           ; BLBSET | SPMEN
+            out SPMCSR, r24
+            lpm r21, Z
+            in r22, SPMCSR
+        done:
+            rjmp done
+        "
+    ));
+    mcu.mem.load_flash(0x200, &[0x12, 0x34]).unwrap();
+    mcu.run(1000).unwrap();
+    assert_eq!(mcu.cpu.r[20..23], [SPMIE, 0x12, 0]);
+    assert_eq!(mcu.mem.flash_word(0x100), Some(0x3412));
+}
+
+/// Section 9.2.1.3: "The EEPROM can not be programmed during a CPU write to the
+/// Flash memory." It does not say what a try does.
+#[test]
+fn an_eeprom_write_while_the_flash_is_busy_faults() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r30, 0
+            ldi r31, 2
+            ldi r16, 0
+            out EEARH, r16
+            out EEARL, r16
+            ldi r24, 0x03           ; PGERS | SPMEN
+            out SPMCSR, r24
+            spm
+            sbi EECR, EEMPE
+            sbi EECR, EEPE
+        done:
+            rjmp done
+        "
+    ));
+    let what = "an EEPROM write while SPM programs the flash";
+    let fault = in_peripheral("EEPROM", PeripheralFault::Undefined { what });
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+}
+
+/// DS40002061B section 8.6.3: the EEPROM Ready interrupt "will not be generated
+/// during EEPROM write or SPM". The latter has no model, so enabling the
+/// interrupt faults while the lock bits are written, before or after the SPM.
+/// The rest of an SPM halts the CPU or closes the section with the vectors.
+#[test]
+fn the_eeprom_ready_interrupt_faults_while_the_lock_bits_are_written() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            out EECR, r17
+            ldi r24, 0x09           ; BLBSET | SPMEN
+            mov r0, r18
+            out SPMCSR, r24
+            spm
+            out EECR, r18
+        done:
+            rjmp done
+        "
+    );
+    let what = "a write of the lock bits with the EEPROM Ready interrupt enabled";
+    let before = in_spm(PeripheralFault::Unmodelled { what });
+    let what = "enabling the EEPROM Ready interrupt while SPM programs the flash";
+    let after = in_peripheral("EEPROM", PeripheralFault::Unmodelled { what });
+    for (r17, r18, fault) in [(8, 0, before), (0, 8, in_u1("ATmega2560", after))] {
+        let mut mcu = in_boot(program);
+        (mcu.cpu.r[17], mcu.cpu.r[18]) = (r17, r18);
+        assert_eq!(mcu.run(1000), Err(fault));
+    }
+}

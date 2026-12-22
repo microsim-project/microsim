@@ -753,6 +753,17 @@ impl<R: Registers> Async<R> {
         read(&self.shared.regs)
     }
 
+    /// The registers, to look at from outside.
+    pub fn registers(&self) -> &R {
+        &self.shared.regs
+    }
+
+    /// The registers, to change from outside, as a programmer does with what a
+    /// memory holds. The function does not hear of it.
+    pub fn registers_mut(&mut self) -> &mut R {
+        &mut self.shared.regs
+    }
+
     /// Do something to the peripheral, and note what each driver it
     /// changes for the first time drove before: what the driver drives at
     /// power-on, as nothing else drives a peripheral's drivers.

@@ -923,7 +923,13 @@ fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let named = |name: &str| peripheral.interrupts.iter().any(|i| i.name == name);
     let ready = if named("SPM_Ready") { "SPM_Ready" } else { "SPM_READY" };
     let vector = planner.vector(peripheral, ready)?;
-    let flash = spm::Flash { page_words, words, rww_words: words - nrww_words, lock_bits };
+    let flash = spm::Flash {
+        page_words,
+        words,
+        rww_words: words - nrww_words,
+        lock_bits,
+        buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
+    };
     planner.add("SPM", addresses, Model::Spm { layout, vector, flash });
     Ok(())
 }
