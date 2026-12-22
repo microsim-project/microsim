@@ -87,11 +87,11 @@
 //! suppression and the edge rate control of the outputs are not modelled.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::{In, Out};
 
 use microsim_proto::i2c::registers::Byte;
 use microsim_proto::i2c::{self, Condition, Interrupted, Labels, Target};

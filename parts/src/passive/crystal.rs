@@ -7,9 +7,9 @@
 //! the crystal. No logic level is there to read on hardware either, but a
 //! small sine wave.
 
+use microsim_core::package::Package;
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Crystal, Element, NetId};
-use microsim_logic::package::Package;
 
 /// Two pins, without supply pins, as an HC-49 has.
 pub const PACKAGE: Package = Package::passive(2);

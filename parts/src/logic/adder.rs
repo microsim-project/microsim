@@ -18,10 +18,9 @@
 //!   of the delays from the operand to its own sum and from the carry in to
 //!   that higher sum, both of which run through the same look-ahead logic.
 
+use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
-
-use microsim_logic::{Delays, In, Out};
 
 use crate::bits::drive;
 

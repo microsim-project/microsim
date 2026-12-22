@@ -27,11 +27,10 @@
 //! falling outputs take the same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::Delays;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::Delays;
 
 use super::adder;
 use super::supply::HC;

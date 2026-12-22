@@ -3,8 +3,8 @@
 //!
 //! This crate is the one to depend on. It re-exports the others:
 //!
-//! - The core is at the root: simulation time and nets in [`sim`], [`Fault`],
-//!   [`Finding`], waveform output in [`vcd`], and so on.
+//! - The core is at the root: simulation time and nets in [`sim`], pins in
+//!   [`pin`], [`Fault`], [`Finding`], waveform output in [`vcd`], and so on.
 //! - Firmware loading is in [`loader`].
 //! - The format that describes chips is in [`desc`], and the parts of the
 //!   enabled chip families, by name, in [`registry`].
@@ -25,14 +25,13 @@
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
-//! | `logic`   | `logic`     | the pins that parts are made of, their packages and timing checks |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
 //! | `proto`   | `proto`     | the I²C, SPI, 1-Wire and USB protocols at the pins |
 //! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
 //!
-//! `devices`, `logic`, `parts`, `proto` and `board` are on by default. The
-//! architectures are not, so a build compiles only the chips it needs. `full`
-//! turns everything on.
+//! `devices`, `parts`, `proto` and `board` are on by default. The architectures
+//! are not, so a build compiles only the chips it needs. `full` turns
+//! everything on.
 
 pub use microsim_core::*;
 pub use microsim_desc as desc;
@@ -123,11 +122,6 @@ pub use microsim_wdc as wdc;
 /// [`microsim_devices`].
 #[cfg(feature = "devices")]
 pub use microsim_devices as devices;
-
-/// Digital logic, written as `async` processes on pins. See
-/// [`microsim_logic`].
-#[cfg(feature = "logic")]
-pub use microsim_logic as logic;
 
 /// Models of real parts, written from their datasheets. See
 /// [`microsim_parts`].

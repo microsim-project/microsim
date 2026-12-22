@@ -5,11 +5,11 @@
 //! a buffer on the board. HCLK and PCLK run at 8 MHz.
 
 use microsim_asm::thumb_asm;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentId, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_logic::{In, Out};
 use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 

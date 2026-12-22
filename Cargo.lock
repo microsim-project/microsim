@@ -255,7 +255,6 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-msp430",
  "microsim-parts",
  "microsim-proto",
@@ -313,7 +312,6 @@ name = "microsim-board"
 version = "0.1.0"
 dependencies = [
  "microsim-core",
- "microsim-logic",
  "microsim-netlist",
  "microsim-parts",
 ]
@@ -367,13 +365,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "microsim-logic"
-version = "0.1.0"
-dependencies = [
- "microsim-core",
-]
-
-[[package]]
 name = "microsim-mchp"
 version = "0.1.0"
 dependencies = [
@@ -408,7 +399,6 @@ dependencies = [
  "microsim-avr",
  "microsim-core",
  "microsim-loader",
- "microsim-logic",
  "microsim-proto",
 ]
 
@@ -417,7 +407,6 @@ name = "microsim-proto"
 version = "0.1.0"
 dependencies = [
  "microsim-core",
- "microsim-logic",
 ]
 
 [[package]]
@@ -430,7 +419,6 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-parts",
  "microsim-proto",
  "microsim-stm32",
@@ -469,7 +457,6 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-parts",
  "microsim-svd",
 ]
@@ -483,7 +470,6 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
- "microsim-logic",
  "microsim-parts",
  "microsim-proto",
 ]

@@ -6,11 +6,11 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::peripheral::Size;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
-use microsim_logic::{In, Out};
 use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 

@@ -96,10 +96,10 @@
 //! power cuts short, so the run stops when the power returns after one.
 
 use microsim_core::param::Parameters;
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, task::Signal};
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::In;
 
 use microsim_proto::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
 

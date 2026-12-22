@@ -25,11 +25,10 @@
 //! take the same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{In, Out};
 
 use super::supply::HC;
 use crate::bits::drive;

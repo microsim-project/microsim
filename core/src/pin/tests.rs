@@ -1,10 +1,8 @@
-use microsim_core::sim::net::{
-    Drive, DriverId, Electrical, Level, NetId, Rails, Threshold, Thresholds,
-};
-use microsim_core::sim::{Builder, Sim, Stop, Time, first};
-use microsim_core::{ComponentFault, Fault, FindingKind};
+use crate::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, Threshold, Thresholds};
+use crate::sim::{Builder, Sim, Stop, Time, first};
+use crate::{ComponentFault, Fault, FindingKind};
 
-use crate::{In, Out};
+use super::{In, Out};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

@@ -4,10 +4,10 @@
 //! section 3.0). [`Expander`] is the chip without its bus. The modules of
 //! the parts put it on one and document what it does.
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::{In, Out};
 
 use microsim_proto::i2c::registers::Byte;
 

@@ -8,11 +8,10 @@
 //! plain 0 or 1, Y is driven to a level nobody knows.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{In, Out};
 
 use super::gates::one_input;
 use super::supply::HC;

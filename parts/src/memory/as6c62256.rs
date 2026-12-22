@@ -72,11 +72,11 @@ use std::collections::VecDeque;
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-use microsim_logic::{In, Out};
 
 use crate::bits::drive;
 use crate::description::{Column, Description, Supply};

@@ -68,11 +68,11 @@
 //! power-on reset sets them when the power returns (section 8.4).
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::{In, Out};
 
 use microsim_proto::i2c::{self, Interrupted, Labels, Requirements, Target};
 

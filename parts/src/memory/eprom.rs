@@ -25,10 +25,10 @@
 
 use std::sync::Arc;
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, TaskCx, Time, first};
-use microsim_logic::{In, Out};
 
 use crate::bits::drive;
 

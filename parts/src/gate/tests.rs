@@ -1,6 +1,6 @@
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
-use microsim_logic::{In, Out};
 
 use super::gate;
 

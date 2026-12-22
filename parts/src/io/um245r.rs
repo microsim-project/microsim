@@ -79,12 +79,12 @@ use std::future::pending;
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Signal, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::{In, Out};
 
 use crate::bits::drive;
 use crate::description::{Column, Description, Second, Supply};

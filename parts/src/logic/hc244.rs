@@ -16,11 +16,10 @@
 //! [`gate`](crate::gate::gate), the output is driven to a level nobody knows.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{In, Out};
 
 use super::supply::HC;
 use crate::buffer::{self, buffer};

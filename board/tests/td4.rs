@@ -31,10 +31,10 @@
 
 use microsim_board::{Board, Builder, catalogue, netlist};
 use microsim_core::ComponentId;
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time, first};
 use microsim_core::units::Resistance;
-use microsim_logic::In;
 
 /// The clock's period: far longer than the path from the PC through the ROM,
 /// the decoding and the adder to the registers' setup times.

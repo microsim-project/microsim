@@ -11,11 +11,10 @@
 //! open tend to read high, but the datasheet gives them no level.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{In, Out};
 
 use super::gates::two_inputs;
 use super::supply::LS;

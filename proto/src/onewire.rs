@@ -39,10 +39,10 @@
 
 use std::ops::Bound;
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::{In, Out};
 
 /// The ROM commands (DS18B20 section ROM Commands).
 const SEARCH_ROM: u8 = 0xF0;

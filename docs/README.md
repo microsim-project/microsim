@@ -64,7 +64,6 @@ flowchart TD
     subgraph board [Off the chip]
         parts["parts<br>real parts"] --> proto["proto<br>I²C, SPI, 1-Wire, USB"]
         devices["devices<br>test equipment"] --> proto
-        proto --> logic["logic<br>pins"]
         netlist["netlist<br>KiCad netlists"]
         boards["board<br>boards from netlists"] --> parts & netlist
     end
@@ -72,7 +71,7 @@ flowchart TD
     py32 --> stm32
     stm32 & rp --> arm
     chips --> desc["desc<br>chip descriptions"]
-    chips & cores & board --> core["core<br>time, nets, tasks, chips,<br>faults, findings, VCD"]
+    chips & cores & board --> core["core<br>time, nets, pins, tasks, chips,<br>faults, findings, VCD"]
     core --> loader["loader<br>ELF and Intel HEX"]
 ```
 
@@ -96,10 +95,6 @@ logic of their own.
 
 ### Parts and devices
 
-The `microsim-logic` crate has the pins that digital logic is built on, for
-parts written as `async` processes on nets, with their packages and the checks
-of their input timing.
-
 The `microsim-proto` crate has the protocols that parts and chips on a bus
 share: [I²C][i2c], [SPI][spi], [1-Wire][1wire] and USB, at the level of the
 pins. All but USB come with a bench that stands in for the controller.
@@ -109,8 +104,8 @@ and the [gates][gate], [buffers][buffer] and [decoders][decoder] that they are
 made of. The parts include [74-series][7400] and [4000-series][4000] logic
 chips, memories, I/O expanders, a [PWM controller][pwm], a [real-time
 clock][rtc], a clock oscillator and a temperature sensor, each group behind a
-feature. If the parts are driven in a way that
-violates the specification, they generate findings.
+feature. If the parts are driven in a way that violates the
+specification, they generate findings.
 
 The `microsim-netlist` crate reads the netlists that boards are built from:
 which components a board has and which of their pins each net connects. It
@@ -181,10 +176,11 @@ is in `cores`, and the others stay with their vendor.
 
 ### Core
 
-The `microsim-core` crate has the simulation, which consists of time, nets, the
-tasks and devices on a board, and the loop that runs them, with the faults and
-findings that stop a run and the VCD output. It also has the `Machine` struct
-that every chip is made up of, and the framework peripherals are written in.
+The `microsim-core` crate has the simulation, which consists of time, nets,
+pins, the tasks and devices on a board, and the loop that runs them, with the
+faults and findings that stop a run and the VCD output. It also has the
+`Machine` struct that every chip is made up of, and the framework peripherals
+are written in.
 
 The `microsim-loader` crate reads firmware: [ELF][elf] files and
 [Intel HEX][ihex].

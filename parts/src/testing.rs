@@ -3,11 +3,10 @@
 //! Each bench puts the part on a board of its own, drives its inputs and
 //! reads its outputs. They panic where a test would fail.
 
+use microsim_core::package::Package;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
-
-use microsim_logic::package::Package;
 
 use crate::gate::{OneInput, TwoInputs};
 

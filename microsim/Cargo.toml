@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["devices", "logic", "parts", "proto", "board"]
+default = ["devices", "parts", "proto", "board"]
 # Every architecture, chip family and part library.
 full = [
   "avr",
@@ -22,7 +22,6 @@ full = [
   "rp",
   "wdc",
   "devices",
-  "logic",
   "parts",
   "proto",
   "board",
@@ -41,7 +40,6 @@ msp430 = ["dep:microsim-msp430"]
 rp = ["arm", "dep:microsim-rp"]
 wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
-logic = ["dep:microsim-logic"]
 parts = ["dep:microsim-parts"]
 proto = ["dep:microsim-proto"]
 # Boards built from their netlists. Brings `parts` along.
@@ -61,7 +59,6 @@ microsim-msp430 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }
 microsim-devices = { workspace = true, optional = true }
-microsim-logic = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }
 microsim-proto = { workspace = true, optional = true }
 microsim-board = { workspace = true, optional = true }

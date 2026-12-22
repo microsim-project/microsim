@@ -79,11 +79,11 @@ use std::rc::Rc;
 
 use microsim_core::ComponentId;
 use microsim_core::chip::BuildError;
+use microsim_core::package::Package;
 use microsim_core::param::{Param, Parameter, Parameters, Row};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_core::units::Resistance;
-use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
 use microsim_parts::description::Description;
 use microsim_parts::passive::resistor::Resistor;

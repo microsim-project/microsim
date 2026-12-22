@@ -73,11 +73,10 @@
 use std::iter;
 use std::ops::Bound;
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
 use microsim_core::{ComponentFault, Finding};
-
-use microsim_logic::{In, Out};
 use packet::{Packet, PacketError, Symbol};
 
 /// The electrical characteristics of a transceiver's drivers on D+ and D-.

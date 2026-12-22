@@ -50,11 +50,10 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{Delays, In};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{Delays, In};
 
 use super::counter;
 use super::supply::HCT;

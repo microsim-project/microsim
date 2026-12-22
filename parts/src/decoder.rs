@@ -1,9 +1,8 @@
 //! Decoders: one active-low output for each value of the select inputs.
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Builder, Time, first};
-
-use microsim_logic::{In, Out};
 
 /// An enable input, and the level at which it enables.
 #[derive(Clone, Copy)]

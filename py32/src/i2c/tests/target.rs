@@ -1,5 +1,5 @@
 //! The I2C as a target, against section 25.3.4 of the PY32F030 Reference
-//! Manual V1.6 ("RM"), with a controller from `microsim-logic` on the bus at
+//! Manual V1.6 ("RM"), with a controller from `microsim-proto` on the bus at
 //! 100 kHz.
 //!
 //! A quarter of its period of SCL is 20 cycles. The GPIO passes a change of a

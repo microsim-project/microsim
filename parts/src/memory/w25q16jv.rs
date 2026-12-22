@@ -73,10 +73,10 @@ use std::sync::Arc;
 
 use microsim_core::ComponentFault;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::Voltage;
-use microsim_logic::In;
 use microsim_proto::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
 use crate::description::{Column, Contents, Description, Supply};

@@ -90,7 +90,7 @@ instant has run, as with everything else in the simulation (see
 
 Off the chip, parts are written the same way. They are `async` tasks
 that wait for edges on their input pins and drive their outputs, as a VHDL
-process does. `logic` has the pins, and `proto` the targets of I²C, SPI and
+process does. `core` has the pins, and `proto` the targets of I²C, SPI and
 1-Wire buses. `parts` has gates, decoders and buffers, and the parts,
 grouped by what they are for, such as logic chips like the 74HC595 and memories
 like the W25Q16JV flash.

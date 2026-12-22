@@ -30,12 +30,11 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-
-use microsim_logic::check::check_pulse;
-use microsim_logic::{In, Out};
 
 use super::supply::HC;
 use crate::bits::Bits;

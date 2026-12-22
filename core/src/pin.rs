@@ -1,14 +1,72 @@
-//! Input and output pins of a part.
+//! Pins of parts: digital logic is written as `async` processes on them.
+//!
+//! A part is a task that waits for edges on its input pins and drives its
+//! output pins, much as a process in VHDL or an `always` block in Verilog
+//! does. A D flip-flop with an asynchronous reset:
+//!
+//! ```
+//! # use microsim_core::sim::net::Electrical;
+//! # use microsim_core::sim::{Sim, Time, first};
+//! # use microsim_core::pin::{In, Out};
+//! # let mut sim = Sim::new();
+//! # let [d, clk, rst_n, q] = ["D", "CLK", "RST_N", "Q"].map(|name| sim.add_net(name));
+//! let u1 = sim.add_component("U1", None);
+//! let mut u1 = sim.build(u1);
+//! let (d, clk, rst_n) = (In::new(&u1, d), In::new(&u1, clk), In::new(&u1, rst_n));
+//! let mut q = Out::delayed(&mut u1, q, Time::from_ns(15), Electrical::PLACEHOLDER);
+//! u1.spawn(move |_| async move {
+//!     loop {
+//!         match first([clk.rising(), rst_n.falling()]).await {
+//!             (0, ()) => q.set(d.is_high()),
+//!             _ => q.set(false),
+//!         }
+//!     }
+//! });
+//! ```
+//!
+//! Pins are handles: `Copy`, `Send`, and only usable inside a running task
+//! of the simulation they were made for, like everything else a task
+//! holds.
+//!
+//! # Delays
+//!
+//! An output made with [`Out::delayed`] changes some time after it is told
+//! to, as the output of a real gate does. The delay is inertial: a change
+//! that is overtaken by another before it happens never happens, so a pulse
+//! shorter than the delay does not get through.
+//!
+//! # Unknown levels
+//!
+//! A net can float, because nothing drives it, or be driven to a level
+//! nobody knows, such as a register's before it is first loaded: see
+//! [`sim::net`](crate::sim::net). Combinational logic made with the `gate`
+//! of `microsim-parts` passes either on as a level nobody knows: while any
+//! input is not a plain 0 or 1, its output is driven to an unknown level. This
+//! is more pessimistic than a real gate, whose output an AND with one low input
+//! would settle.
+//!
+//! A part that samples an input, such as a flip-flop on its clock edge,
+//! reads either as low and reports a finding:
+//! [`FloatingInput`](crate::FindingKind::FloatingInput) or
+//! [`UnknownInput`](crate::FindingKind::UnknownInput). Unknowns are
+//! found where a value is used, not every time one passes through a gate
+//! while the board settles.
+//!
+//! # Input timing
+//!
+//! [`check`] has checks of input timing, such as a clock's maximum frequency.
 
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Thresholds};
-use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
+use crate::Finding;
+use crate::sim::net::{Drive, DriverId, Electrical, Level, NetId, Thresholds};
+use crate::sim::task::Wait;
+use crate::sim::{Builder, Signal, State, TaskCx, Time, first};
+
+pub mod check;
 
 /// An input pin: a part's view of a net.
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +92,7 @@ impl In {
     /// Name the input in findings by its pin, such as "SER".
     ///
     /// The part is named by the component the input was made in, if any:
-    /// see [`Sim::build`](microsim_core::sim::Sim::build).
+    /// see [`Sim::build`](crate::sim::Sim::build).
     pub fn named(self, by: &'static str) -> In {
         In { by, ..self }
     }
@@ -219,7 +277,7 @@ impl Out {
 
     /// Make the output push-pull, named `by`: while it drives its net,
     /// another driver that drives the net too is a
-    /// [`Contention`](microsim_core::FindingKind::Contention) finding. See
+    /// [`Contention`](crate::FindingKind::Contention) finding. See
     /// [`Builder::push_pull`].
     pub fn push_pull(self, sim: &mut Builder, by: &'static str) -> Out {
         sim.push_pull(self.driver, by);
@@ -305,3 +363,6 @@ async fn apply_powered(cx: TaskCx, driver: DriverId, mut schedule: State<Schedul
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

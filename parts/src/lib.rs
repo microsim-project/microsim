@@ -8,8 +8,8 @@
 //! documentation and tests of each part cite the document they follow.
 //!
 //! Parts are written as `async` tasks on pins, with
-//! [`microsim_logic`]'s [`In`](microsim_logic::In) and
-//! [`Out`](microsim_logic::Out). They are grouped by what they are for,
+//! [`microsim_core`]'s [`In`](microsim_core::pin::In) and
+//! [`Out`](microsim_core::pin::Out). They are grouped by what they are for,
 //! each group behind a feature of its name:
 //!
 //! | Group       | Parts                                                                   |

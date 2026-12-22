@@ -36,9 +36,9 @@
 //! answer or not.
 
 use microsim_core::Finding;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
-use microsim_logic::{In, Out};
 
 /// The nets of the bus.
 #[derive(Clone, Copy, Debug)]

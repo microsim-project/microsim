@@ -1,10 +1,10 @@
 //! What a run does with a crystal that no oscillator runs from.
 
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Crystal, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault};
-use microsim_logic::In;
 
 use super::add;
 

@@ -1,4 +1,4 @@
-//! The TWI as slave, with a controller from `microsim-logic` as the master
+//! The TWI as slave, with a controller from `microsim-proto` as the master
 //! on the bus at 100 kHz, which puts pull-ups on it.
 
 use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};

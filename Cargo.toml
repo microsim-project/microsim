@@ -11,7 +11,6 @@ members = [
   "devices",
   "examples/game-of-life",
   "loader",
-  "logic",
   "mchp",
   "microsim",
   "netlist",
@@ -52,7 +51,6 @@ microsim-core = { path = "core", version = "0.1.0" }
 microsim-desc = { path = "desc", version = "0.1.0" }
 microsim-devices = { path = "devices", version = "0.1.0" }
 microsim-loader = { path = "loader", version = "0.1.0" }
-microsim-logic = { path = "logic", version = "0.1.0" }
 microsim-msp430 = { path = "ti/msp430", version = "0.1.0" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.1.0" }

@@ -2,10 +2,10 @@
 
 use microsim_core::Fault;
 use microsim_core::param::{Limits, Values};
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
-use microsim_logic::In;
 
 use super::{Resistor, add};
 

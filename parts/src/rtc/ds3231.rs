@@ -120,10 +120,10 @@ use std::pin::Pin;
 use microsim_core::ComponentFault;
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::part::Handle;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-use microsim_logic::{In, Out};
 
 use microsim_proto::i2c::registers::{self, Byte, RegisterMap};
 use microsim_proto::i2c::{self, Labels, Requirements, Target};

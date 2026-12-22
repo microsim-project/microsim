@@ -51,11 +51,11 @@
 //! whether CS has been toggled.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::In;
 
 use super::mcp23x17::{self, Expander, Variant, port};
 use crate::description::{Column, Description};

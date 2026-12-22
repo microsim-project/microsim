@@ -1,9 +1,8 @@
 //! Combinational logic.
 
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, first};
-
-use microsim_logic::{In, Out};
 
 /// Combinational logic: `output` follows `function` of the `inputs`, after
 /// the output's delay. While any input is not a plain 0 or 1, the output
@@ -12,7 +11,7 @@ use microsim_logic::{In, Out};
 /// ```
 /// # use microsim_core::sim::net::Electrical;
 /// # use microsim_core::sim::{Sim, Time};
-/// # use microsim_logic::{In, Out};
+/// # use microsim_core::pin::{In, Out};
 /// # use microsim_parts::gate::gate;
 /// # let mut sim = Sim::new();
 /// # let [a, b, y] = ["A", "B", "Y"].map(|name| sim.add_net(name));

@@ -1,7 +1,7 @@
 //! The TWI at its pins, on an ATmega328P at 16 MHz.
 //!
 //! SCL is PC5 and SDA PC4 (DS40002061B table 14-6). For the TWI as master,
-//! a target on the bus, from `microsim-logic`, checks Standard-mode's timing
+//! a target on the bus, from `microsim-proto`, checks Standard-mode's timing
 //! and logs what it sees. The sections cited are DS40002061B's.
 
 use super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, TWWC, status};

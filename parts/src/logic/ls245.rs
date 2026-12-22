@@ -21,11 +21,10 @@
 //! and enable times from OE for them.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{Delays, In, Out};
 
 use super::supply::LS;
 use crate::buffer::{self, Disable, buffer};

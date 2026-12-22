@@ -1,9 +1,8 @@
 //! Buffers with 3-state outputs.
 
+use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Builder, Time, first};
-
-use microsim_logic::{Delays, In, Out};
 
 use crate::bits::drive;
 

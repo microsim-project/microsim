@@ -1,10 +1,10 @@
 //! What a run does with a capacitor, whose effect is not modelled.
 
+use microsim_core::pin::In;
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Capacitance;
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::In;
 
 use super::add;
 

@@ -9,12 +9,12 @@ use microsim_core::chip::{
     BuildError, NoSuchPin, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
     watch_supplies,
 };
+use microsim_core::package::Package;
 use microsim_core::param::{Limits, Parameters, Table};
 use microsim_core::part::{Handle, Part};
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::units::Voltage;
-use microsim_logic::package::Package;
 
 /// A part as its datasheet describes it, with its model.
 #[derive(Debug)]

@@ -2,7 +2,7 @@
 //! 25.3.6.3 of the PY32F030 Reference Manual V1.6 ("RM") and section 3.1 of
 //! NXP's I²C specification, UM10204 rev 7.0.
 //!
-//! The other controller, from `microsim-logic`, sends its START within the hold
+//! The other controller, from `microsim-proto`, sends its START within the hold
 //! time of the I2C's, and pulls SCL low half as long after it. Its clock is as
 //! fast as the I2C's, so the two run as one.
 

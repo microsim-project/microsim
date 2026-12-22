@@ -8,9 +8,9 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_logic::{In, Out};
 use microsim_parts::buffer::{Timing, buffer};
 
 use super::*;

@@ -17,7 +17,6 @@ microsim-arm.workspace = true
 [dev-dependencies]
 microsim-asm.workspace = true
 microsim-devices.workspace = true
-microsim-logic.workspace = true
 microsim-parts.workspace = true
 microsim-svd.workspace = true
 

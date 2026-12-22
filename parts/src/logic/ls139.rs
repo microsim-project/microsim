@@ -24,11 +24,10 @@
 //! change at once, an output follows after the longest of their delays.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
-
-use microsim_logic::{Delays, In, Out};
 
 use super::supply::LS;
 use crate::decoder::{Enable, Input, decoder};
