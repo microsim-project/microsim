@@ -76,7 +76,7 @@
 // controller with CPHA clear, so the model leaves the time for them between
 // frames.
 //!
-//! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR or MODF with ERRIE,
+//! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR, MODF or FRE with ERRIE,
 //! from the edge after the flag rises (table 136).
 //!
 //! DMA (section 27.5.9): TXE with TXDMAEN requests a write of SPIx_DR on the
@@ -96,14 +96,14 @@
 //! document says what it gives. Allowed, the missing bytes read as 0.
 // TODO: check on hardware what a read of an empty RXFIFO gives.
 //!
-//! Not modelled, and a fault: I2S, CRC, frames of 4 and 5 bits in TI
-//! mode, changes that
-//! sections 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
-//! a change of the direction then, except to end RXONLY, clearing SPE before a
-//! frame that a controller sends or a target only receives ends, or with more
-//! in TXFIFO, setting it before the last frame of a receive-only mode has, a
-//! write to SPIx_DR with TXE clear or in a receive-only mode, and a byte access
-//! to SPIx_DR with frames over 8 bits or to another register (section 27.9).
+//! Not modelled, and a fault: I2S, CRC, frames of 4 and 5 bits in TI mode,
+//! changes that sections 27.5.6 and 27.9 rule out while SPE is set or a frame
+//! is under way, a change of the direction then, except to end RXONLY, clearing
+//! SPE before a frame that a controller sends or a target only receives ends,
+//! or with more in TXFIFO, setting it before the last frame of a receive-only
+//! mode has, a write to SPIx_DR with TXE clear or in a receive-only mode, and a
+//! byte access to SPIx_DR with frames over 8 bits or to another register
+//! (section 27.9).
 
 mod target;
 mod ti;
