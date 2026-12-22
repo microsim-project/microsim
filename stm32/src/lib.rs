@@ -59,6 +59,7 @@ pub mod gpio;
 pub mod hse;
 pub mod i2c;
 pub mod iwdg;
+pub mod lacking;
 pub mod lptim;
 pub mod lse;
 pub mod lsi;

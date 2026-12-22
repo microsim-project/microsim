@@ -470,6 +470,17 @@ impl Layout {
         self
     }
 
+    /// Put what `wrap` makes of a peripheral in its place, such as one that
+    /// refuses some of its accesses.
+    pub fn wrap<P: Peripheral>(
+        &mut self,
+        peripheral: PeripheralId,
+        wrap: impl FnOnce(Box<dyn Peripheral>) -> P,
+    ) -> &mut Self {
+        self.peripherals.wrap(peripheral, wrap);
+        self
+    }
+
     /// The peripheral called `name`, if it was added.
     pub fn find(&self, name: &str) -> Option<PeripheralId> {
         self.peripherals.find(name)

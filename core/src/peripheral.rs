@@ -1120,6 +1120,17 @@ impl Peripherals {
         id
     }
 
+    /// Put what `wrap` makes of a peripheral in its place, under its name and
+    /// its id.
+    pub fn wrap<P: Peripheral>(
+        &mut self,
+        id: PeripheralId,
+        wrap: impl FnOnce(Box<dyn Peripheral>) -> P,
+    ) {
+        let inner = self.items.remove(id.0);
+        self.items.insert(id.0, Box::new(wrap(inner)));
+    }
+
     /// The name a peripheral was added with.
     pub fn name(&self, id: PeripheralId) -> &str {
         &self.names[id.0]
@@ -1194,6 +1205,45 @@ impl AddressMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_peripheral_keeps_its_name_and_its_id() {
+        struct Wrapped(Box<dyn Peripheral>);
+        impl MemoryMapped for Wrapped {
+            fn read(
+                &mut self,
+                addr: u32,
+                size: Size,
+                cx: &mut BusCx,
+            ) -> Result<u32, PeripheralFault> {
+                self.0.read(addr, size, cx)
+            }
+
+            fn write(
+                &mut self,
+                _: u32,
+                _: Size,
+                _: u32,
+                _: &mut BusCx,
+            ) -> Result<(), PeripheralFault> {
+                Ok(())
+            }
+        }
+        impl Peripheral for Wrapped {
+            fn poll(&mut self, _: &mut BusCx) {}
+        }
+        let mut peripherals = Peripherals::new();
+        let ids = ["A", "B", "C"].map(|name| peripherals.push(name, Byte(name.as_bytes()[0])));
+        peripherals.wrap(ids[1], Wrapped);
+        assert_eq!((peripherals.find("B"), peripherals.name(ids[1])), (Some(ids[1]), "B"));
+        let (sim, clock, mut effects) = (crate::sim::Sim::new(), Clock::new(1), vec![]);
+        let cx = &mut BusCx::new(1, sim.nets(), &clock, &mut effects);
+        assert_eq!(
+            ids.map(|id| peripherals.get_mut(id).read(0, Size::Byte, cx)),
+            [65, 66, 67].map(Ok)
+        );
+        assert_eq!(peripherals.typed::<Byte>(ids[2]).0, 67);
+    }
 
     #[test]
     fn an_address_belongs_to_whoever_claimed_its_range() {
