@@ -27,6 +27,7 @@ signals = [
   "WKUP3",
   "WKUP4",
   "WKUP6",
+  "LSCO",
 ]
 
 # Not checked. DDI0484 C section 4.2.1 gives a Cortex-M0+ CPUID of
@@ -73,7 +74,7 @@ STM32C031C6U = { package = "UFQFPN48", memory = { flash = 0x8000 }, checked = tr
 # DS13867 tables 13 to 20: what each pad carries, by alternate function. A
 # function that the tables give two names, such as SPI1_SCK/I2S1_CK, has both.
 # The I2S is a mode of SPI1, and its signals are SPI1's. Table 12 gives the
-# wake-up pins, WKUP1 to WKUP4 and WKUP6, as additional functions.
+# wake-up pins, WKUP1 to WKUP4 and WKUP6, and LSCO as additional functions.
 
 [pad.PA0]
 af.1 = "USART2.CTS"
@@ -99,7 +100,7 @@ af.1 = "USART2.TX"
 af.2 = "TIM16.CH1N"
 af.3 = "TIM3.ETR"
 af.5 = "TIM1.CH3"
-functions = ["WKUP4"]
+functions = ["WKUP4", "LSCO"]
 checked = true
 
 [pad.PA3]

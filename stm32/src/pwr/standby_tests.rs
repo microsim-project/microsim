@@ -284,6 +284,25 @@ fn the_pins_are_let_go_in_standby() {
     assert_eq!(levels(&b), [Level::High, Level::High, Level::Low]);
 }
 
+/// Standby switches LSCO off, as RCC_CSR1 is reset with the RTC domain, which
+/// has no supply.
+///
+/// RM0490 rev 6 sections 6.1.1 and 6.2.13, which has LSCO in Stop mode only.
+/// DS13867 rev 4 section 3.9 has it "in all low-power modes".
+#[test]
+fn standby_switches_lsco_off() {
+    const LSCOEN: u32 = 1 << 24;
+    let mut b = bench();
+    b.set(RCC_CSR2, 1).after(Time::from_us(200)).set(RCC_CSR1, LSCOEN);
+    b.after(Time::from_us(100));
+    assert!(b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock().is_some());
+    b.standby().after(Time::from_us(100));
+    assert_eq!(b.level("PA2"), Level::Floating);
+    b.press();
+    b.after(Time::from_ms(1));
+    assert_eq!((b.level("PA2"), b.read(RCC_CSR1)), (Level::Floating, 0));
+}
+
 /// PWR's pulls hold the pins in Standby, and as the chip runs again, without a
 /// gap. The other pins float in Standby.
 ///

@@ -29,7 +29,7 @@ use microsim_core::{ComponentId, Finding, PeripheralFault};
 use crate::oscillator::Oscillator;
 use crate::{PortInputs, Taken, crystal};
 
-/// The pin that takes the clock.
+/// The pin that takes the clock, or the one that LSCO puts out.
 #[derive(Clone, Debug)]
 pub struct ClockPin {
     pub net: NetId,
@@ -42,11 +42,16 @@ pub struct ClockPin {
 }
 
 impl ClockPin {
-    /// Give the pin to the HSE, or back to the ports, in the inputs of the
-    /// ports.
-    pub(crate) fn give(&self, inputs: &mut BTreeMap<char, PortInputs>, to_oscillator: bool) {
+    /// Have the pin be `taken`, or give it back to the ports, in the inputs of
+    /// the ports.
+    pub(crate) fn give(
+        &self,
+        inputs: &mut BTreeMap<char, PortInputs>,
+        taken: Taken,
+        is_taken: bool,
+    ) {
         let gpios = std::iter::once(&self.pad).chain(&self.bonded);
-        crystal::give(gpios, inputs, Taken::Hse, to_oscillator);
+        crystal::give(gpios, inputs, taken, is_taken);
     }
 
     /// Whether the port has the pin in analog mode.

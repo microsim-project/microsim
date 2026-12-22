@@ -570,17 +570,24 @@ impl Regs {
         }
     }
 
-    /// The input data register. Pins in analog mode read as 0. A floating
-    /// pin reads as 0 too, but on hardware it would be noise: if something
-    /// on the board is connected to it, that is a finding. A pin nothing is
-    /// connected to is usually one the firmware does not look at, although
-    /// it reads the whole register. A pin at a level nobody knows, or at a
-    /// voltage between VIL and VIH, reads as 0 and is always a finding.
+    /// The input data register. Pins in analog mode read as 0, and so does the
+    /// one that LSCO is on. A floating pin reads as 0 too, but on hardware it
+    /// would be noise: if something on the board is connected to it, that is a
+    /// finding. A pin nothing is connected to is usually one the firmware does
+    /// not look at, although it reads the whole register. A pin at a level
+    /// nobody knows, or at a voltage between VIL and VIH, reads as 0 and is
+    /// always a finding.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
-        let pins = self.inputs(cx).pins;
+        let PortInputs { pins, reserved, .. } = *self.inputs(cx);
+        // RM0444 rev 6 section 5.2.15 on the G0's pin of LSCO: "its input
+        // buffer is disabled by hardware".
+        // TODO: measure on a C0, whose RM0490 does not say.
+        let is_on = |pin: &usize| {
+            Setup::field(self.setup.moder, *pin) != ANALOG && reserved[*pin] != Some(Taken::Lsco)
+        };
         let mut value = 0;
-        for pin in (0..16).filter(|&pin| Setup::field(self.setup.moder, pin) != ANALOG) {
+        for pin in (0..16).filter(is_on) {
             let Pin { net, input } = pins[pin];
             match cx.nets.reading_at(input, time) {
                 Level::High => value |= 1 << pin,

@@ -202,18 +202,17 @@ fn a_power_on_reset_resets_the_rtc_domain() {
     assert_eq!(b.domain().source, None);
 }
 
-/// HSE/32 as RTCCLK is not modelled, nor are the clock output LSCO and the
-/// clock security system on LSE. See [`super::lse_tests`] for the LSE.
+/// HSE/32 as RTCCLK is not modelled, nor is the clock security system on LSE.
+/// See [`super::lse_tests`] for the LSE.
 ///
 /// RM0490 rev 6 section 6.4.22.
 #[test]
-fn the_hse_lsco_and_lse_css_are_refused() {
+fn the_hse_and_lse_css_are_refused() {
     let mut b = bench();
     assert_eq!(
         b.write(CSR1, LSECSSON),
         refused("the clock security system on LSE (RCC_CSR1 LSECSSON)")
     );
-    assert_eq!(b.write(CSR1, LSCOEN), refused("the clock output LSCO (RCC_CSR1 LSCOEN)"));
     assert_eq!(b.write(CSR1, RTCSEL), refused("HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)"));
     assert_eq!(b.read(CSR1), Ok(0));
 }

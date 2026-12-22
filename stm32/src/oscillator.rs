@@ -81,6 +81,12 @@ impl Oscillator {
         }
     }
 
+    /// Whether it runs on through a reset of the registers that ask for it: the
+    /// watchdog or the RTC does too.
+    pub(crate) fn outlasts_reset(&self) -> bool {
+        self.by_iwdg || self.by_rtc
+    }
+
     /// When the oscillator last started, while it runs.
     pub fn started(&self) -> Option<Time> {
         self.started

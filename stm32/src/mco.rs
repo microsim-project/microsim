@@ -1,5 +1,6 @@
-//! A clock output of RCC, MCO or MCO2, up to the port that carries it: RM0490
-//! rev 6 section 6.2.13 on the C0, RM0444 rev 6 section 5.2.15 on the G0.
+//! A clock output of RCC, MCO or MCO2, up to the port that carries it, or LSCO:
+//! RM0490 rev 6 section 6.2.13 on the C0, RM0444 rev 6 section 5.2.15 on the
+//! G0.
 //!
 //! RCC says which clock its registers select, and the [`Output`] drives it on a
 //! net inside the chip as one [`Drive::Clock`], which the port passes on to the
@@ -17,7 +18,8 @@
 //! is off is at a level nobody knows.
 //!
 //! With no clock selected, the net is at a level nobody knows, as the manuals
-//! do not say what a pin with the output's alternate function does then.
+//! do not say what a pin with the output's alternate function does then. LSCO
+//! drives its pin itself, and lets go of it at once as it is switched off.
 // TODO: measure on hardware what the pin does with no clock selected, how the
 // output starts, and how it passes from one clock to another.
 
@@ -112,6 +114,16 @@ impl Source {
     }
 }
 
+/// What an output does with its net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carried {
+    /// It leaves it undriven.
+    Released,
+    /// It has no clock, and drives it to a level nobody knows.
+    NoClock,
+    Clock(Source),
+}
+
 /// A clock output, on its net.
 #[derive(Debug)]
 pub struct Output {
@@ -121,7 +133,7 @@ pub struct Output {
     wait: u64,
     /// It waits for the end of the high half it is in.
     waits: bool,
-    carried: Option<Source>,
+    carried: Carried,
 }
 
 impl Output {
@@ -133,19 +145,31 @@ impl Output {
         let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(driver, Drive::Unknown, now);
-        Output { net, driver, wait, waits: false, carried: None }
+        Output { net, driver, wait, waits: false, carried: Carried::NoClock }
     }
 
-    /// Carry `source`, or no clock, as RCC is polled. Until the output is low,
-    /// have the chip poll RCC again when it is.
+    /// An output that drives `net` with `driver` itself, and has left it
+    /// undriven so far. RCC keeps the number `wait` for its wait.
+    pub fn on_net(net: NetId, driver: DriverId, wait: u64) -> Output {
+        Output { net, driver, wait, waits: false, carried: Carried::Released }
+    }
+
+    /// Carry `source`, or no clock, as RCC is polled: see [`Output::carry`].
     pub fn follow(&mut self, source: Option<Source>, waker: Option<&Waker>, cx: &mut BusCx) {
+        self.carry(source.map_or(Carried::NoClock, Carried::Clock), waker, cx);
+    }
+
+    /// Carry `what`, as RCC is polled. Until the output is low, have the chip
+    /// poll RCC again when it is, unless it is to let go of the net.
+    pub fn carry(&mut self, what: Carried, waker: Option<&Waker>, cx: &mut BusCx) {
         if std::mem::take(&mut self.waits) {
             cx.wait(WaitRequest::Cancel(self.wait, WaitFor::Net(self.net)));
         }
-        if source == self.carried {
+        if what == self.carried {
             return;
         }
-        if cx.nets.level(self.net) == Level::High
+        if what != Carried::Released
+            && cx.nets.level(self.net) == Level::High
             && let Some(waker) = waker
         {
             cx.wait(WaitRequest::Wait(self.wait, WaitFor::Net(self.net), waker.clone()));
@@ -153,15 +177,25 @@ impl Output {
             return;
         }
         let now = cx.clock.time_of_edge(cx.cycle);
-        let drive = source.map_or(Drive::Unknown, |source| source.drive_from(now));
+        let drive = match what {
+            Carried::Released => Drive::HighZ,
+            Carried::NoClock => Drive::Unknown,
+            Carried::Clock(source) => source.drive_from(now),
+        };
         cx.pass_on(self.driver, drive);
-        self.carried = source;
+        self.carried = what;
+    }
+
+    /// Go on as before after a reset of the chip, which has forgotten the
+    /// waits.
+    pub fn forget_wait(&mut self) {
+        self.waits = false;
     }
 
     /// Carry no clock, as after a reset of the chip, which has forgotten the
     /// waits.
     pub fn reset(&mut self, cx: &mut BusCx) {
-        (self.carried, self.waits) = (None, false);
+        (self.carried, self.waits) = (Carried::NoClock, false);
         cx.pass_on(self.driver, Drive::Unknown);
     }
 }

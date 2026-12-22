@@ -20,6 +20,9 @@ const TAMP: u32 = 0x4000_B000;
 /// RCC_BDCR's LSEON and LSERDY. RM0444 rev 6 section 5.4.23.
 const LSEON: u32 = 1 << 0;
 const LSERDY: u32 = 1 << 1;
+/// Its LSCOEN and LSCOSEL.
+const LSCOEN: u32 = 1 << 24;
+const LSCOSEL: u32 = 1 << 25;
 
 /// The time in Standby below which ES0418 rev 6 section 2.2.12 may strike.
 const SHORTEST: Time = Time::from_us(400);
@@ -161,6 +164,53 @@ fn the_rtc_domain_and_the_lse_run_on() {
     assert_eq!(b.read(RCC_BDCR), LSEON | LSERDY);
     b.standby().after(SHORTEST).wake();
     assert_eq!(b.read(RCC_BDCR), LSEON | LSERDY);
+}
+
+/// LSCO goes on in Standby, and after it.
+///
+/// RM0444 rev 6 section 5.2.15: "This function remains available in Stop 0,
+/// Stop 1 and Standby modes."
+#[test]
+fn lsco_goes_on_in_standby() {
+    let mut b = bench();
+    b.start_rtc();
+    let bdcr = b.read(RCC_BDCR);
+    b.set(RCC_BDCR, bdcr | LSCOEN).after(Time::from_us(100));
+    let hz = |b: &Bench| b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock();
+    let clock = hz(&b).unwrap();
+    assert_eq!(clock.frequency().as_hz(), 32_000);
+    b.standby().after(SHORTEST);
+    assert!(b.off());
+    assert_eq!(hz(&b), Some(clock));
+    b.wake();
+    assert_eq!(hz(&b), Some(clock));
+    assert_eq!(b.read(RCC_BDCR), bdcr | LSCOEN);
+}
+
+/// Standby clears LSION, and the manual does not say whether LSCO keeps the LSI
+/// on.
+///
+/// RM0444 rev 6 sections 5.2.15 and 5.4.24.
+#[test]
+fn standby_with_lsco_on_an_lsi_that_only_lsion_keeps_on_is_refused() {
+    let what = "Standby mode with the clock output LSCO on the LSI, which only LSION keeps on";
+    let mut b = bench();
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).set(RCC_CSR2, 1);
+    b.after(Time::from_us(200)).set(RCC_BDCR, LSCOEN);
+    assert_eq!(b.sleep(), refused("RCC", what));
+}
+
+/// Sources disagree on LSCO in Shutdown mode. DS12232 rev 5 section 3.9 has it
+/// "in all low-power modes", and RM0444 rev 6 section 5.2.15 in Stop 0, Stop 1
+/// and Standby.
+#[test]
+fn shutdown_with_lsco_on_is_refused() {
+    let what = "Shutdown mode with the clock output LSCO on, which the documents disagree on";
+    let mut b = bench();
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP).set(RCC_BDCR, LSEON);
+    b.after(Time::from_ms(200)).set(RCC_BDCR, LSEON | LSCOEN | LSCOSEL);
+    assert_eq!(b.sleep(), refused("RCC", what));
 }
 
 /// The watchdog runs on in Standby and resets the chip.

@@ -36,7 +36,7 @@ use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
-use microsim_core::sim::net::{Electricals, InputId, NetId, Thresholds};
+use microsim_core::sim::net::{DriverId, Electricals, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{ComponentId, PeripheralFault};
@@ -136,6 +136,9 @@ pub struct Shared {
     pub hse_pins: Option<CrystalPins>,
     /// The pin of the HSE that takes a clock, if the part's package has it.
     pub hse_input: Option<ClockPin>,
+    /// The pin of the clock output LSCO, with the driver that puts it out, if
+    /// the part's package has it.
+    pub lsco: Option<(ClockPin, DriverId)>,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -245,6 +248,7 @@ impl Shared {
             hse: None,
             hse_pins: None,
             hse_input: None,
+            lsco: None,
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
@@ -313,7 +317,15 @@ impl Shared {
     /// give it back to the port as it stops.
     pub fn give_hse_input(&mut self, to_oscillator: bool) {
         if let Some(pin) = &self.hse_input {
-            pin.give(&mut self.inputs, to_oscillator);
+            pin.give(&mut self.inputs, Taken::Hse, to_oscillator);
+        }
+    }
+
+    /// Give LSCO its pin as it is switched on, or give it back to the port as
+    /// it is switched off.
+    pub fn give_lsco_pin(&mut self, to_output: bool) {
+        if let Some((pin, _)) = &self.lsco {
+            pin.give(&mut self.inputs, Taken::Lsco, to_output);
         }
     }
 
@@ -362,6 +374,8 @@ pub enum Taken {
     Lse,
     /// The HSE runs, and has it.
     Hse,
+    /// The clock output LSCO is on, and has it.
+    Lsco,
 }
 
 impl Taken {
@@ -373,6 +387,7 @@ impl Taken {
             }
             Taken::Lse => "a change of a GPIO pin that the LSE has while it runs",
             Taken::Hse => "a change of a GPIO pin that the HSE has while it runs",
+            Taken::Lsco => "a change of a GPIO pin that LSCO has while it is on",
         }
     }
 
@@ -382,6 +397,7 @@ impl Taken {
             Taken::Nrst => "an EXTI line on a pin that the option bytes make the NRST pin",
             Taken::Lse => "an EXTI line on a pin that the LSE has while it runs",
             Taken::Hse => "an EXTI line on a pin that the HSE has while it runs",
+            Taken::Lsco => "an EXTI line on a pin that LSCO has while it is on",
         }
     }
 }
@@ -471,6 +487,8 @@ pub struct Description {
     /// part's package carries it: the input of the first of
     /// [`Family::hse_signals`] that is there.
     pub hse_input: Option<String>,
+    /// The pad of the clock output LSCO, if the part's package has it.
+    pub lsco: Option<String>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
@@ -967,6 +985,7 @@ impl Description {
             lse_pins: crystal_pins(&[family.lse_signals], chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
             hse_input: clock_pin(family.hse_signals, chip, &pins)?,
+            lsco: pad_with("LSCO", chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             nrst_pulse: time(chip, "VNF(NRST)")?,
@@ -2057,6 +2076,10 @@ fn describe<K>(
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
+    cx.shared.lsco = chip.lsco.as_ref().and_then(|pad| {
+        let pin = cx.clock_pin(chip, Some(pad))?;
+        Some((pin.clone(), cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad))))
+    });
     let pwr = chip.peripheral("PWR").map(|pwr| pwr.kind.as_str());
     let stopped: Option<Vec<_>> = stops(chip.family, pwr).map(|stops| {
         let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));

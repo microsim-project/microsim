@@ -27,6 +27,7 @@ signals = [
   "WKUP4",
   "WKUP5",
   "WKUP6",
+  "LSCO",
 ]
 
 # ES0418 rev 6 table 2, the REV_ID of DBG_IDCODE. Y is marked 1 or 2 too, and
@@ -132,7 +133,7 @@ af.4 = "UCPD1.FRSTX"
 af.5 = "TIM15.CH1"
 af.6 = "LPUART1.TX"
 af.7 = "COMP.COMP2_OUT"
-functions = ["WKUP4"]
+functions = ["WKUP4", "LSCO"]
 checked = true
 
 [pad.PA3]

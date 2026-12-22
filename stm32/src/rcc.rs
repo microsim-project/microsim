@@ -105,17 +105,18 @@
 //! its interrupt while a flag is set. RCC_CICR clears them.
 //!
 //! RCC_CFGR puts clocks out on the pins MCO and MCO2: see [`outputs`].
+//! RCC_CSR1 puts the LSI or the LSE out on LSCO: see the `lsco` module.
 //!
 //! Not modelled, and a fault: the LSE's bypass, the HSE or the LSE without a
 //! crystal that it takes on its pins or a clock for a bypassed HSE, setting
 //! HSEON or HSION again before HSERDY or HSIRDY drops, the PLL running from
 //! HSI16 with HSION clear, PLLRCLK as the system clock with PLLREN clear, the
-//! clock security system, the clock output LSCO, RTCCLK from HSE/32, setting
-//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
-//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
-//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
-//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
-//! above 1024), reserved values, and every register not mentioned here.
+//! clock security system, RTCCLK from HSE/32, setting LSEON again before LSERDY
+//! drops, an RTC domain reset while the LSE runs or LSERDY is set, a write to
+//! RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a USART,
+//! LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an HCLK that is not a
+//! whole number of hertz (such as HSIDIV × AHB prescaler above 1024), reserved
+//! values, and every register not mentioned here.
 //! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
 //! for when those have models.
 
@@ -515,6 +516,8 @@ pub struct Rcc {
     outputs: Vec<Output>,
     /// The nets of [`outputs::TIMER_CLOCKS`].
     timer_clocks: Vec<Output>,
+    /// LSCO, once RCC has been polled.
+    lsco: Option<Output>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     /// The system clock, which SWS shows. It follows SW once the clock SW
@@ -733,6 +736,7 @@ impl Rcc {
             // `add` sets the chip's.
             outputs: vec![],
             timer_clocks: vec![],
+            lsco: None,
             sw: SW_HSISYS,
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
@@ -1376,12 +1380,6 @@ impl Rcc {
                 "the clock security system on LSE (RCC_BDCR LSECSSON)",
             ));
         }
-        if value & LSCOEN != 0 {
-            return Err(self.refused(
-                "the clock output LSCO (RCC_CSR1 LSCOEN)",
-                "the clock output LSCO (RCC_BDCR LSCOEN)",
-            ));
-        }
         if value & RTCRST != 0 {
             if value & (RTCSEL | RTCEN | self.layout.lsedrv | LSEON) != 0 {
                 return Err(self.refused(
@@ -1404,6 +1402,9 @@ impl Rcc {
             0 => None,
             _ => Some(self.find_lse(cx)?),
         };
+        if (value ^ self.csr1) & LSCOEN != 0 {
+            self.switch_lsco(value & LSCOEN != 0, cx)?;
+        }
         let old = self.csr1;
         self.csr1 = value;
         let shared = cx.shared::<Shared>();
@@ -1674,6 +1675,7 @@ impl Rcc {
         }
         let (mask, shift) = lanes(offset, size);
         let value = value << shift & mask;
+        let lsco = self.lsco_setup(cx.shared());
         let result = match register {
             CIER => {
                 let new = (self.cier & !mask) | value;
@@ -1709,6 +1711,7 @@ impl Rcc {
         // The write may have started a clock whose flag RCC waits for, or
         // stopped one that is put out.
         self.update_flags(cx);
+        self.check_lsco(lsco, cx.shared())?;
         self.check_outputs(self.cfgr, cx.shared::<Shared>())
     }
 }
@@ -1766,6 +1769,7 @@ impl Peripheral for Rcc {
             cx.fault(fault);
         }
         self.follow_timer_clocks(cx);
+        self.follow_lsco(cx);
         self.watch_hse(cx);
         self.update_flags(cx);
     }
@@ -1784,8 +1788,10 @@ impl Peripheral for Rcc {
                 });
             }
             // Standby and Shutdown switch RCC off, and reset it.
-            Some(_) if cx.shared::<Shared>().standby.is_some() => {}
-            Some(_) => self.stop(cx)?,
+            Some(_) => match cx.shared::<Shared>().standby {
+                Some(mode) => self.check_lsco_standby(mode, cx.shared())?,
+                None => self.stop(cx)?,
+            },
             None => self.wake(cx),
         }
         Ok(())
@@ -1837,7 +1843,9 @@ impl Peripheral for Rcc {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
             shared.give_lse_pins(self.csr1 & LSEON != 0);
+            shared.give_lsco_pin(self.csr1 & LSCOEN != 0);
         }
+        self.lsco.iter_mut().for_each(Output::forget_wait);
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         let outputs = self.outputs.iter_mut().chain(&mut self.timer_clocks);
         outputs.for_each(|output| output.reset(cx));
@@ -1864,8 +1872,12 @@ impl Peripheral for Rcc {
 }
 
 pub mod f3;
+mod lsco;
 pub mod outputs;
 mod pll;
+
+#[cfg(test)]
+mod lsco_tests;
 
 #[cfg(test)]
 mod lse_tests;
