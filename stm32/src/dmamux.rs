@@ -195,6 +195,9 @@ pub struct Routes {
     pub lines: Vec<Option<u32>>,
     /// The DMA channels that are enabled, bit x - 1 for channel x.
     pub enabled: u32,
+    /// The items that each DMA channel has left to move, from channel 1. Empty
+    /// until the DMA is first written.
+    pub left: Vec<u32>,
 }
 
 /// The request generator's lines, `dmamux_gen0_dma` to `dmamux_gen3_dma`.

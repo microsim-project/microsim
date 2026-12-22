@@ -65,6 +65,12 @@ const REQUESTS: [Option<(&str, &str)>; 28] = [
     Some(("TIM17", "UP")),
 ];
 
+/// The number in SYSCFG_CFGR3 of a peripheral's request.
+pub(crate) fn request(peripheral: &str, request: &str) -> u32 {
+    let number = REQUESTS.iter().position(|&known| known == Some((peripheral, request)));
+    number.expect("the peripheral has the request") as u32
+}
+
 /// Whether SYSCFG_CFGR3 has a request with this number.
 pub(crate) fn is_request(number: u32) -> bool {
     REQUESTS.get(number as usize).is_some_and(Option::is_some)

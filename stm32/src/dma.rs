@@ -758,8 +758,12 @@ impl Regs {
     }
 
     /// Drive each line's ready signal where it changed: high while an enabled
-    /// channel with items left serves the line.
+    /// channel with items left serves the line. Tell the other peripherals how
+    /// many items are left, too.
     fn drive_ready(&mut self, cx: &mut BusCx) {
+        let left = &mut cx.shared_mut::<Shared>().dma.left;
+        left.clear();
+        left.extend(self.channels.iter().map(|channel| channel.ndt));
         for (index, line) in self.lines.iter_mut().enumerate() {
             let serves = |channel: &Channel| channel.line == Some(index);
             let waiting = self.channels.iter().any(|c| c.enabled() && c.ndt != 0 && serves(c));
