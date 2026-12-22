@@ -335,6 +335,16 @@ impl Chip {
         self.domains.add_oscillator(hz, running)
     }
 
+    /// Add an oscillator domain that follows the chip's clock from the chip's
+    /// start, as at power-on and after a reset, such as a peripheral's clock
+    /// that is the core's until the firmware selects another. A peripheral
+    /// switches it with [`BusCx::switch_oscillator`], and may stop it. It is
+    /// otherwise as [`Chip::add_oscillator`] has it.
+    pub fn add_following_oscillator(&mut self) -> DomainId {
+        assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
+        self.domains.add_following()
+    }
+
     /// Add an oscillator that runs from the chip's start, as
     /// [`Chip::add_oscillator`] does, at a frequency that comes from the board,
     /// such as from a crystal on the oscillator's own pins.

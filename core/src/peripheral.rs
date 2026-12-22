@@ -411,7 +411,8 @@ impl<'a> BusCx<'a> {
     /// `first`, as an oscillator is ready once it has started up. The
     /// chip does it once the access or poll is over. Its edges carry on
     /// from where it stopped, and a peripheral in it is polled at its first.
-    /// It has the frequency it was added with.
+    /// It has the frequency it was added with, so it is not one added with
+    /// [`Chip::add_following_oscillator`](crate::chip::Chip::add_following_oscillator).
     pub fn start_oscillator(&mut self, id: DomainId, first: Time) {
         self.oscillators.push((id, Oscillate::Start { first, hz: None }));
     }

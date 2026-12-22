@@ -18,7 +18,9 @@
 //! stopped until a peripheral starts it, as an RC oscillator that runs only
 //! while something needs it. Each start has a phase of its own: its first
 //! edge falls when the peripheral says, such as once the oscillator is
-//! ready. Its edges' numbers carry on from where it stopped.
+//! ready. Its edges' numbers carry on from where it stopped. One can also
+//! follow the chip's clock from the chip's start, as a peripheral's clock
+//! that is the core's until the firmware selects another.
 //!
 //! A peripheral can switch an oscillator domain while it runs, to another
 //! frequency or to the chip's clock, as a clock generator selects a source.
@@ -78,11 +80,20 @@ struct Domain {
     last_reset: Option<(Reset, u64)>,
     /// Its own cycle from which the chip runs, unless it is held in reset.
     running_since: Option<u64>,
-    /// For an oscillator, the frequency it was added with.
-    oscillator: Option<u64>,
+    /// For an oscillator, what it runs from at power-on.
+    oscillator: Option<PowerOn>,
     /// Its edges are its own, not the chip's: those of an oscillator that
     /// does not follow the chip's clock.
     own_edges: bool,
+}
+
+/// What an oscillator domain runs from at power-on and after a reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerOn {
+    /// A clock of this frequency of its own.
+    Own(u64),
+    /// The chip's clock.
+    Chip,
 }
 
 /// What an oscillator domain runs from. See
@@ -181,8 +192,30 @@ impl Domains {
             start: 0,
             last_reset: None,
             running_since: Some(0),
-            oscillator: Some(hz),
+            oscillator: Some(PowerOn::Own(hz)),
             own_edges: true,
+        });
+        id
+    }
+
+    /// Add an oscillator domain that follows the chip's clock from its start,
+    /// as at power-on and after a reset, until a peripheral switches it to
+    /// another source. Only before the chip's clock has counted a cycle.
+    pub(super) fn add_following(&mut self) -> DomainId {
+        let id = DomainId(self.domains.len());
+        self.oscillators = true;
+        self.domains.push(Domain {
+            parent: DomainId::CHIP,
+            open: true,
+            initial: true,
+            clock: self.domains[0].clock.clone(),
+            lag: 0,
+            since: 0,
+            start: 0,
+            last_reset: None,
+            running_since: Some(0),
+            oscillator: Some(PowerOn::Chip),
+            own_edges: false,
         });
         id
     }
@@ -191,10 +224,13 @@ impl Domains {
     /// 0 staying where it is. Only before anything has counted its edges.
     pub(super) fn set_oscillator(&mut self, id: DomainId, hz: u64) {
         let domain = &mut self.domains[id.0];
-        assert!(domain.oscillator.is_some(), "only an oscillator has a frequency of its own");
+        assert!(
+            matches!(domain.oscillator, Some(PowerOn::Own(_))),
+            "only an oscillator has a frequency of its own"
+        );
         assert_eq!(domain.clock.changes(), 0, "the oscillator has not been changed yet");
         domain.clock = Clock::starting(hz, domain.clock.time_of_edge(0));
-        domain.oscillator = Some(hz);
+        domain.oscillator = Some(PowerOn::Own(hz));
     }
 
     /// Start the chip's clock, and every domain with it, at `time`.
@@ -329,8 +365,14 @@ impl Domains {
         let stopped = self.domains[id.0].clock.stopped();
         match (oscillate, stopped) {
             (Oscillate::Start { first, hz }, Some(last)) => {
+                let added = match added {
+                    PowerOn::Own(hz) => Some(hz),
+                    PowerOn::Chip => None,
+                };
+                let hz = hz.or(added);
+                let hz = hz.expect("one that follows the chip at power-on starts from a source");
                 let domain = &mut self.domains[id.0];
-                let lead = Clock::starting(hz.unwrap_or(added), first);
+                let lead = Clock::starting(hz, first);
                 domain.clock.follow(last + 1, &lead, 0);
             }
             (Oscillate::Follow(at), Some(last)) => {
@@ -373,15 +415,28 @@ impl Domains {
     pub(super) fn oscillators_to_reset(&self, cycle: u64) -> Vec<(DomainId, Oscillate)> {
         let mut todo = Vec::new();
         for (index, domain) in self.domains.iter().enumerate() {
-            let Some(hz) = domain.oscillator else { continue };
+            let Some(power_on) = domain.oscillator else { continue };
             let (id, running) = (DomainId(index), domain.clock.stopped().is_none());
-            let kept = running && domain.own_edges && domain.clock.hz() == hz;
+            let kept = running
+                && match power_on {
+                    PowerOn::Own(hz) => domain.own_edges && domain.clock.hz() == hz,
+                    PowerOn::Chip => !domain.own_edges,
+                };
+            let now = self.chip().time_of_edge(cycle);
             if running && !(domain.initial && kept) {
-                todo.push((id, Oscillate::Stop(self.chip().time_of_edge(cycle))));
+                todo.push((id, Oscillate::Stop(now)));
             }
             if domain.initial && !kept {
-                let first = self.chip().time_of_edge(cycle + 1);
-                todo.push((id, Oscillate::Start { first, hz: None }));
+                todo.push((
+                    id,
+                    match power_on {
+                        PowerOn::Own(_) => {
+                            let first = self.chip().time_of_edge(cycle + 1);
+                            Oscillate::Start { first, hz: None }
+                        }
+                        PowerOn::Chip => Oscillate::Follow(now),
+                    },
+                ));
             }
         }
         todo
@@ -860,6 +915,75 @@ mod tests {
                 [(crystal, Oscillate::Stop(Time::from_us(30))), (crystal, start(next))]
             );
         }
+    }
+
+    /// A chip at 1 MHz with an oscillator that follows its clock from its
+    /// start.
+    fn following() -> (Domains, DomainId) {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        let clock = domains.add_following();
+        (domains, clock)
+    }
+
+    /// One that follows the chip's clock from its start has the chip's
+    /// edges, also through a change of the chip's frequency.
+    #[test]
+    fn an_oscillator_can_follow_the_chips_clock_from_its_start() {
+        let (mut domains, clock) = following();
+        domains.start_at(Time::from_us(3));
+        assert!(domains.running(clock) && !domains.is_oscillator(clock));
+        assert!(domains.has_oscillators());
+        assert_eq!((domains.ticks(clock, 0), domains.cycle_at(clock, 7)), (true, 7));
+        assert_eq!(domains.clock(clock).time_of_edge(7), Time::from_us(10));
+        domains.change_chip(ClockChange { from_edge: 20, hz: 500_000, phase: None });
+        assert_eq!(domains.clock(clock).time_of_edge(21), Time::from_us(25));
+    }
+
+    /// Switched to a clock of its own, it has that clock's edges.
+    #[test]
+    fn an_oscillator_that_follows_the_chip_at_its_start_switches_to_its_own() {
+        let (mut domains, clock) = following();
+        domains.oscillate(clock, Oscillate::Stop(Time::from_us(10)));
+        assert_eq!(domains.clock(clock).stopped(), Some(10));
+        let first = Time::from_ns(10_500);
+        domains.oscillate(clock, Oscillate::Start { first, hz: Some(2_000_000) });
+        assert!(domains.is_oscillator(clock));
+        assert_eq!(domains.time_of(clock, 13), Some(Time::from_ns(11_500)));
+    }
+
+    /// A reset leaves one that still follows the chip's clock, and has one
+    /// that left it follow it again from the chip's next edge.
+    #[test]
+    fn a_reset_has_an_oscillator_follow_the_chip_as_at_power_on() {
+        let (mut domains, clock) = following();
+        assert_eq!(domains.oscillators_to_reset(5), []);
+        domains.oscillate(clock, Oscillate::Stop(Time::from_us(10)));
+        domains.oscillate(clock, start_at(Time::from_ns(10_500), 2_000_000));
+        let now = Time::from_us(30);
+        assert_eq!(
+            domains.oscillators_to_reset(30),
+            [(clock, Oscillate::Stop(now)), (clock, Oscillate::Follow(now))]
+        );
+        domains.oscillate(clock, Oscillate::Stop(now));
+        domains.oscillate(clock, Oscillate::Follow(now));
+        // Its edge 50 was the last of its own, at 30 µs.
+        assert!(!domains.is_oscillator(clock));
+        assert_eq!(domains.chip_cycle(clock, 51), Some(31));
+    }
+
+    /// Stopped, it starts again only from a source of its own: it has no
+    /// frequency of its own to start at.
+    #[test]
+    #[should_panic(expected = "one that follows the chip at power-on starts from a source")]
+    fn an_oscillator_that_follows_the_chip_at_its_start_has_no_frequency_of_its_own() {
+        let (mut domains, clock) = following();
+        domains.oscillate(clock, Oscillate::Stop(Time::from_us(10)));
+        domains.oscillate(clock, start(Time::from_us(11)));
+    }
+
+    /// A start at `first`, at `hz`.
+    fn start_at(first: Time, hz: u64) -> Oscillate {
+        Oscillate::Start { first, hz: Some(hz) }
     }
 
     #[test]

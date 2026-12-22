@@ -9,7 +9,7 @@ mod toy;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use microsim_core::chip::{DomainId, OscillatorSource, SharedState, Standalone};
+use microsim_core::chip::{Chip, DomainId, OscillatorSource, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
@@ -182,6 +182,16 @@ fn chip_planned(
     running: bool,
     plan: Vec<(u64, Act)>,
 ) -> (Standalone<Toy>, Pins) {
+    chip_with(ops, irq_from, move |chip| chip.add_oscillator(HZ, running), plan)
+}
+
+/// [`chip_planned`], with the toggler's domain from `add`.
+fn chip_with(
+    ops: &[Op],
+    irq_from: u64,
+    add: impl FnOnce(&mut Chip) -> DomainId + Send + 'static,
+    plan: Vec<(u64, Act)>,
+) -> (Standalone<Toy>, Pins) {
     let pins = Arc::new(OnceLock::new());
     let built = pins.clone();
     let domain = Arc::new(OnceLock::new());
@@ -208,8 +218,8 @@ fn chip_planned(
         map.claim(TOGGLER, TOGGLER + 0xff, id);
         (peripherals, map)
     });
-    let setup = Box::new(move |chip: &mut microsim_core::chip::Chip| {
-        let crystal = chip.add_oscillator(HZ, running);
+    let setup = Box::new(move |chip: &mut Chip| {
+        let crystal = add(chip);
         chip.place(PeripheralId::from_index(0), crystal);
         domain.set(crystal).expect("set once");
     });
@@ -464,4 +474,32 @@ fn the_next_edge_is_the_first_at_or_after_the_time() {
     let (mut stopped, _) = chip_planned(&ops, u64::MAX, false, plan);
     let _ = stopped.run_until(ns(40_000));
     assert_eq!(stopped.cpu.done, [(25, Done::Read(5))]);
+}
+
+/// An oscillator that follows the chip's clock from its start has the
+/// toggler toggle at the chip's edges 3, 6 and 9. Switched to 400 kHz at the
+/// chip's cycle 10, with its edge 11 at 10.5 µs, it has its edge 12 at 13
+/// µs. A reset at 20 µs has it follow the chip's clock again from the
+/// chip's next edge, at which the toggler starts again, as at power-on.
+#[test]
+fn an_oscillator_can_follow_the_chips_clock_from_its_start() {
+    let own = OscillatorSource::Own { hz: HZ, first: ns(10_500) };
+    let plan = vec![(10, Act::Switch(own))];
+    let add = |chip: &mut Chip| chip.add_following_oscillator();
+    let (mut chip, pins) = chip_with(&[Op::Sleep(1_000)], u64::MAX, add, plan);
+    let _ = chip.run_until(ns(20_000));
+    chip.reset(Reset::External).expect("the chip resets");
+    let _ = chip.run_until(ns(28_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(3_000), Level::High),
+        (ns(6_000), Level::Low),
+        (ns(9_000), Level::High),
+        (ns(13_000), Level::Low),
+        (ns(20_000), Level::Floating),
+        (ns(21_000), Level::Low),
+        (ns(24_000), Level::High),
+        (ns(27_000), Level::Low),
+    ];
+    assert_eq!(changes(&chip, pins.output), expected);
 }
