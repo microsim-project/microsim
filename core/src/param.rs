@@ -27,7 +27,7 @@ use std::fmt;
 
 use crate::ComponentId;
 use crate::sim::{Sim, Time};
-use crate::units::{Frequency, ParseUnitError, Voltage};
+use crate::units::{Frequency, ParseUnitError, Resistance, Voltage};
 
 mod table;
 
@@ -116,6 +116,16 @@ impl Quantity for Voltage {
 
     fn of(amount: i128) -> Voltage {
         Voltage::from_uv(amount.try_into().expect("between two voltages"))
+    }
+}
+
+impl Quantity for Resistance {
+    fn amount(self) -> i128 {
+        self.as_uohms().into()
+    }
+
+    fn of(amount: i128) -> Resistance {
+        Resistance::from_uohms(amount.try_into().expect("between two resistances"))
     }
 }
 
@@ -233,8 +243,8 @@ pub fn draw(seed: u64, reference: &str, symbol: &str) -> u64 {
 }
 
 /// What a test gives for a parameter: one of the datasheet's values, as a
-/// [`Param`], or a value of its own, as a [`Time`], a [`Frequency`] or a
-/// [`Voltage`], or as text such as `"4 ms"`.
+/// [`Param`], or a value of its own, as a [`Time`], a [`Frequency`], a
+/// [`Voltage`] or a [`Resistance`], or as text such as `"4 ms"`.
 ///
 /// Each method gives it as a setting of one quantity. Which one is called
 /// follows from the parameter's description, so text is read in the
@@ -243,6 +253,7 @@ pub trait Parameter: fmt::Debug {
     fn time(&self) -> Result<Setting<Time>, NotA>;
     fn frequency(&self) -> Result<Setting<Frequency>, NotA>;
     fn voltage(&self) -> Result<Setting<Voltage>, NotA>;
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA>;
 }
 
 /// A value is not of the quantity that a parameter is.
@@ -275,6 +286,10 @@ impl Parameter for Param {
     fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
         Ok(Setting::Preset(*self))
     }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        Ok(Setting::Preset(*self))
+    }
 }
 
 impl Parameter for Time {
@@ -288,6 +303,10 @@ impl Parameter for Time {
 
     fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
         not_a(self, "time", "voltage")
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        not_a(self, "time", "resistance")
     }
 }
 
@@ -303,6 +322,10 @@ impl Parameter for Frequency {
     fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
         not_a(self, "frequency", "voltage")
     }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        not_a(self, "frequency", "resistance")
+    }
 }
 
 impl Parameter for Voltage {
@@ -315,6 +338,28 @@ impl Parameter for Voltage {
     }
 
     fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
+        Ok(Setting::Explicit(*self))
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        not_a(self, "voltage", "resistance")
+    }
+}
+
+impl Parameter for Resistance {
+    fn time(&self) -> Result<Setting<Time>, NotA> {
+        not_a(self, "resistance", "time")
+    }
+
+    fn frequency(&self) -> Result<Setting<Frequency>, NotA> {
+        not_a(self, "resistance", "frequency")
+    }
+
+    fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
+        not_a(self, "resistance", "voltage")
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
         Ok(Setting::Explicit(*self))
     }
 }
@@ -336,6 +381,11 @@ impl Parameter for str {
         let voltage = self.parse().map_err(|error: ParseUnitError| error.to_string());
         voltage.map(Setting::Explicit).map_err(|message| NotA { message })
     }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        let resistance = self.parse().map_err(|error: ParseUnitError| error.to_string());
+        resistance.map(Setting::Explicit).map_err(|message| NotA { message })
+    }
 }
 
 impl<P: Parameter + ?Sized> Parameter for &P {
@@ -349,6 +399,10 @@ impl<P: Parameter + ?Sized> Parameter for &P {
 
     fn voltage(&self) -> Result<Setting<Voltage>, NotA> {
         (**self).voltage()
+    }
+
+    fn resistance(&self) -> Result<Setting<Resistance>, NotA> {
+        (**self).resistance()
     }
 }
 
@@ -594,6 +648,9 @@ mod tests {
         assert_eq!("4 ms".time(), Ok(Setting::Explicit(Time::from_ms(4))));
         assert_eq!("8MHz".frequency(), Ok(Setting::Explicit(Frequency::from_mhz(8))));
         assert_eq!("3.3 V".voltage(), Ok(Setting::Explicit(Voltage::from_mv(3_300))));
+        let ohms = |ohms| Ok(Setting::Explicit(Resistance::from_ohms(ohms)));
+        assert_eq!("4k7".resistance(), ohms(4_700));
+        assert_eq!(Resistance::from_ohms(330).resistance(), ohms(330));
         let by_reference: &dyn Parameter = &"4 ms";
         assert_eq!(by_reference.time(), Ok(Setting::Explicit(Time::from_ms(4))));
     }
@@ -618,6 +675,14 @@ mod tests {
             not("\"ms\" is not a unit of frequency: use Hz, kHz, MHz, GHz")
         );
         assert!("8 MHz".time().is_err());
+        assert_eq!(
+            Resistance::from_ohms(330).time().map_err(message),
+            not("330 Ω is a resistance, not a time")
+        );
+        assert_eq!(
+            Time::from_ms(4).resistance().map_err(message),
+            not("4 ms is a time, not a resistance")
+        );
     }
 
     fn not<T>(message: &str) -> Result<T, String> {

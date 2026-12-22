@@ -208,7 +208,7 @@ impl Description {
             return Err(NoSuchPin { chip: name.to_owned(), pin: pin.clone(), pins }.into());
         }
         let column = self.column(reference, wiring, sim)?;
-        assert_eq!(parameters.table(), column.parameters, "{reference} has another column's");
+        assert_eq!(parameters.rows(), column.parameters.rows, "{reference} has another column's");
         let refused = |why| BuildError::Config { chip: name.to_owned(), why };
         let contents = self.contents(contents).map_err(refused)?;
         let power = power(reference, &self.supply_pins(), wiring)?;

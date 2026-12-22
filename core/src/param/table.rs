@@ -1,9 +1,11 @@
 //! The parameters of a part whose model is written in Rust: a table of them,
 //! and what a test chose for them.
 
+use std::borrow::Cow;
+
 use super::{Limits, NotA, Param, Parameter, Params, Quantity, Setting};
 use crate::sim::{Builder, Time};
-use crate::units::{Frequency, Voltage};
+use crate::units::{Frequency, Resistance, Voltage};
 
 /// A parameter's values, in the unit of its quantity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,15 +13,17 @@ pub enum Values {
     Time(Limits<Time>),
     Frequency(Limits<Frequency>),
     Voltage(Limits<Voltage>),
+    Resistance(Limits<Resistance>),
 }
 
 impl Values {
-    /// Its quantity: `"time"`, `"frequency"` or `"voltage"`.
+    /// Its quantity: `"time"`, `"frequency"`, `"voltage"` or `"resistance"`.
     pub fn quantity(&self) -> &'static str {
         match self {
             Values::Time(_) => "time",
             Values::Frequency(_) => "frequency",
             Values::Voltage(_) => "voltage",
+            Values::Resistance(_) => "resistance",
         }
     }
 
@@ -37,6 +41,15 @@ impl Values {
             Values::Time(limits) => set_as(params, symbol, limits, value.time(), force),
             Values::Frequency(limits) => set_as(params, symbol, limits, value.frequency(), force),
             Values::Voltage(limits) => set_as(params, symbol, limits, value.voltage(), force),
+            Values::Resistance(limits) => {
+                let resistance = value.resistance();
+                if let Ok(Setting::Explicit(Resistance::ZERO)) = resistance {
+                    return Err(format!(
+                        "parameter {symbol}: a resistance of zero is not modelled"
+                    ));
+                }
+                set_as(params, symbol, limits, resistance, force)
+            }
         };
         result.map_err(|why| format!("parameter {symbol}: {why}"))
     }
@@ -114,8 +127,14 @@ impl Table {
     }
 }
 
-/// The parameters of one part on a board: its [`Table`], and what a test
-/// chose for them.
+impl From<Table> for Cow<'static, [Row]> {
+    fn from(table: Table) -> Self {
+        table.rows.into()
+    }
+}
+
+/// The parameters of one part on a board: the rows of its [`Table`], and what a
+/// test chose for them.
 ///
 /// ```
 /// use microsim_core::param::{Param, Parameters, Row, Table};
@@ -134,19 +153,26 @@ impl Table {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameters {
-    table: Table,
+    rows: Cow<'static, [Row]>,
     chosen: Params,
 }
 
 impl Parameters {
-    /// The parameters of `table`, as the simulation chooses them.
-    pub fn new(table: Table) -> Parameters {
-        Parameters { table, chosen: Params::default() }
+    /// The parameters of `rows`, as the simulation chooses them. The rows are
+    /// those of a [`Table`], or made for one part, such as a resistor of the
+    /// value that a netlist gives it.
+    pub fn new(rows: impl Into<Cow<'static, [Row]>>) -> Parameters {
+        Parameters { rows: rows.into(), chosen: Params::default() }
     }
 
     /// The part's parameters and their limits.
-    pub fn table(&self) -> Table {
-        self.table
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The parameter `symbol`, if the part has it.
+    fn row(&self, symbol: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.symbol == symbol)
     }
 
     /// Set the parameter `symbol` to one of the datasheet's values, as a
@@ -171,8 +197,8 @@ impl Parameters {
     }
 
     fn set(mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<Self, String> {
-        let Some(row) = self.table.row(symbol) else {
-            let known: Vec<_> = self.table.rows.iter().map(|row| row.symbol).collect();
+        let Some(&row) = self.row(symbol) else {
+            let known: Vec<_> = self.rows.iter().map(|row| row.symbol).collect();
             return Err(format!("no parameter {symbol}, only {}", known.join(", ")));
         };
         row.values.set(&mut self.chosen, symbol, value, force)?;
@@ -183,9 +209,18 @@ impl Parameters {
     /// [`Params::value`]. It panics if the table has no time of that symbol,
     /// as the part's model asks for the parameters of its own table.
     pub fn time(&self, symbol: &str, sim: &Builder) -> Time {
-        match self.table.row(symbol).map(|row| row.values) {
+        match self.row(symbol).map(|row| row.values) {
             Some(Values::Time(limits)) => self.value(symbol, &limits, sim),
             _ => panic!("the table has no time {symbol}"),
+        }
+    }
+
+    /// The resistance `symbol` of the component that `sim` builds, as
+    /// [`Parameters::time`] gives a time.
+    pub fn resistance(&self, symbol: &str, sim: &Builder) -> Resistance {
+        match self.row(symbol).map(|row| row.values) {
+            Some(Values::Resistance(limits)) => self.value(symbol, &limits, sim),
+            _ => panic!("the table has no resistance {symbol}"),
         }
     }
 
@@ -266,6 +301,32 @@ mod tests {
     fn a_value_of_another_quantity_than_a_parts_parameter_is_an_error() {
         let error = Parameters::new(TABLE).param("tpd", Frequency::from_hz(1)).unwrap_err();
         assert_eq!(error, "parameter tpd: 1 Hz is a frequency, not a time");
+    }
+
+    #[test]
+    fn a_resistance_is_a_parameter_as_a_time_is() {
+        let ohms = Resistance::from_ohms;
+        let limits = Limits {
+            minimum: Some(ohms(9_500)),
+            typical: Some(ohms(10_000)),
+            maximum: Some(ohms(10_500)),
+        };
+        let parameters =
+            Parameters::new(vec![Row { symbol: "R", values: Values::Resistance(limits) }]);
+        let mut sim = Sim::new();
+        let r1 = sim.add_component("R1", None);
+        let sim = sim.build(r1);
+        assert!(limits.hold(parameters.resistance("R", &sim)));
+        let set = |value| parameters.clone().param("R", value);
+        assert_eq!(set("9k8").unwrap().resistance("R", &sim), ohms(9_800));
+        assert_eq!(
+            set("9k").unwrap_err(),
+            "parameter R: 9 kΩ is outside the datasheet's limits, 9.5 kΩ to 10.5 kΩ"
+        );
+        assert_eq!(
+            parameters.param_force("R", "0R").unwrap_err(),
+            "parameter R: a resistance of zero is not modelled"
+        );
     }
 
     #[test]

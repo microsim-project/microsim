@@ -162,6 +162,8 @@ impl FromStr for Voltage {
 pub struct Resistance(u64);
 
 impl Resistance {
+    pub const ZERO: Resistance = Resistance(0);
+
     pub const fn from_uohms(uohms: u64) -> Resistance {
         Resistance(uohms)
     }
@@ -213,16 +215,41 @@ impl fmt::Display for Resistance {
 /// A number and a unit, such as `10kΩ` or `4.7 kohm`: uΩ or µΩ, mΩ, Ω, kΩ,
 /// MΩ or GΩ. "ohm" stands for "Ω", and so does the ohm sign, U+2126. A
 /// space between them is allowed.
+///
+/// So are the forms that schematics use, where R, K, M or G stands for the unit
+/// and for the decimal point too: `330R`, `10K`, `4k7` or `R47`. A small m does
+/// not, as it may be meant as milli or as mega, and neither does a number alone
+/// count as ohms, as `103` is the marking of a resistor of 10 kΩ.
 impl FromStr for Resistance {
     type Err = ParseUnitError;
 
     fn from_str(text: &str) -> Result<Resistance, ParseUnitError> {
         let spelled = text.replace("ohm", "Ω").replace('\u{2126}', "Ω");
+        let spelled = schematic(&spelled).unwrap_or(spelled);
         match parse(&spelled, "resistance", &RESISTANCE_UNITS)? {
             (false, uohms) => Ok(Resistance(uohms)),
             (true, 0) => Ok(Resistance(0)),
             (true, _) => Err(ParseUnitError::Negative(text.into())),
         }
+    }
+}
+
+/// A resistance as a schematic writes it, such as `4k7`, as a number and a
+/// unit, `4.7kΩ`. None if it is not one.
+fn schematic(text: &str) -> Option<String> {
+    let (number, fraction) = text.split_once(['R', 'k', 'K', 'M', 'G'])?;
+    let unit = match text[number.len()..].chars().next()? {
+        'R' => "Ω",
+        'k' | 'K' => "kΩ",
+        'M' => "MΩ",
+        _ => "GΩ",
+    };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    match (number, fraction) {
+        (_, "") => Some(format!("{number}{unit}")),
+        ("", _) if digits(fraction) => Some(format!("0.{fraction}{unit}")),
+        _ if digits(number) && digits(fraction) => Some(format!("{number}.{fraction}{unit}")),
+        _ => None,
     }
 }
 
@@ -466,6 +493,32 @@ mod tests {
         assert_eq!("-1Ω".parse::<Resistance>(), Err(ParseUnitError::Negative("-1Ω".into())));
         for uohms in [0, 1, 999, 4_700_000_000, u64::MAX] {
             assert_eq!(shown(uohms).parse(), Ok(Resistance::from_uohms(uohms)));
+        }
+    }
+
+    #[test]
+    fn a_resistance_parses_as_schematics_write_it() {
+        let ohms = |text: &str| text.parse().map(Resistance::as_ohms);
+        assert_eq!(ohms("330R"), Ok(330.0));
+        assert_eq!(ohms("10K"), Ok(10_000.0));
+        assert_eq!(ohms("10 k"), Ok(10_000.0));
+        assert_eq!(ohms("4k7"), Ok(4_700.0));
+        assert_eq!(ohms("4.7k"), Ok(4_700.0));
+        assert_eq!(ohms("2M2"), Ok(2_200_000.0));
+        assert_eq!(ohms("1G"), Ok(1e9));
+        assert_eq!(ohms("R47"), Ok(0.47));
+        assert_eq!(ohms("0R"), Ok(0.0));
+    }
+
+    /// What may mean something else is refused: a small m is milli or mega, and
+    /// 103 is what is printed on a resistor of 10 kΩ.
+    #[test]
+    fn a_resistance_that_a_schematic_writes_unclearly_is_refused() {
+        let error = |text: &str| text.parse::<Resistance>().unwrap_err().to_string();
+        assert_eq!(error("5m"), "\"m\" is not a unit of resistance: use uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
+        assert_eq!(error("103"), "\"103\" needs a unit: uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
+        for text in ["", "R", "K", "4k7k", "1.5k5", "10K 1%", "10Kx", "BR1"] {
+            assert!(text.parse::<Resistance>().is_err(), "{text}");
         }
     }
 
