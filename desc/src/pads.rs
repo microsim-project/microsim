@@ -98,6 +98,16 @@ impl PadDrivers {
         self.with(pad, self.outputs.of(pad))
     }
 
+    /// What it does as the kind of output `kind`, for a pad that has several
+    /// and a register that selects one, as the RP2040's drive strengths. One
+    /// that the chip does not describe is as [`Electrical::PLACEHOLDER`] has
+    /// it.
+    ///
+    /// A resistance that a test sets holds for all of them.
+    pub fn of_kind(&self, pad: &str, kind: &str) -> Electricals {
+        self.with(pad, self.outputs.kinds.get(kind))
+    }
+
     fn with(&self, pad: &str, output: Option<&Output>) -> Electricals {
         let through = self.pads.get(pad).copied().unwrap_or(self.chip);
         let placeholder = Electrical::PLACEHOLDER;

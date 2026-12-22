@@ -56,7 +56,9 @@ pub(crate) struct PadsQspi;
 pub(crate) async fn follow(cx: Cx<Bus<PadsQspi>>, xip: [NetId; 6]) {
     cx.access(|_, bus| {
         for pad in bus.shared::<Shared>().qspi {
-            bus.drive(pad.driver, pad.drive(bus.nets));
+            for (driver, drive) in pad.drives(bus.nets) {
+                bus.drive(driver, drive);
+            }
         }
     });
     loop {

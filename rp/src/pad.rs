@@ -38,8 +38,12 @@
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
 //! user bank. That of a pin of the QSPI bank is held and does nothing, as
-//! those pins' interrupts have no model. Drive strength, slew rate and the
-//! Schmitt trigger change nothing here, as a net has a level and no voltage.
+//! those pins' interrupts have no model. Slew rate and the Schmitt trigger
+//! change nothing here, as a net has no slopes.
+//!
+//! DRIVE in a pad's control selects what it drives its pin through: "Drive
+//! strength", 2, 4, 8 or 12 mA (table 346). A pad has a driver for each, of
+//! which one drives.
 // TODO: check on hardware what a pad with its input disabled reads as.
 // The datasheet does not say, so reading one is a fault.
 // TODO: check on hardware when a write reaches the pin. The model changes
@@ -48,11 +52,13 @@
 // model reads the level at the start of the reading cycle, without the
 // delay of the synchroniser inputs have on the chip.
 
+use std::iter;
+
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds, Wave};
 use microsim_core::sim::{self, Time};
-use microsim_desc::PadDrivers;
+use microsim_desc::{PadDrivers, STANDARD};
 
 use crate::bus::Refused;
 use crate::spi;
@@ -125,6 +131,10 @@ const FUNCSEL_NULL: u32 = 31;
 const OD: u8 = 1 << 7;
 /// IE: "Input enable".
 const IE: u8 = 1 << 6;
+/// Where DRIVE starts, which has two bits.
+const DRIVE: u8 = 4;
+/// The kinds of output of the chip's description that DRIVE selects.
+const STRENGTHS: [&str; 4] = ["drive_2mA", STANDARD, "drive_8mA", "drive_12mA"];
 /// PUE: "Pull up enable".
 const PUE: u8 = 1 << 3;
 /// PDE: "Pull down enable".
@@ -208,8 +218,8 @@ pub(crate) fn add_input(
 #[derive(Clone, Copy)]
 pub(crate) struct Pad {
     pub net: NetId,
-    /// The pad's driver on the net.
-    pub driver: DriverId,
+    /// The pad's drivers on the net, one for each value of DRIVE.
+    pub drivers: [DriverId; 4],
     /// What the pad reads the pin as, whether or not its input is enabled.
     pub reads: InputId,
     /// Bits 7 to 0 of the pad's control register. The others are
@@ -250,26 +260,34 @@ impl Pad {
         control: u8,
         signal: Signal,
     ) -> Pad {
-        let driver = sim.add_driver(net, characteristics.pad_drivers.of(name));
+        let drivers = STRENGTHS
+            .map(|kind| sim.add_driver(net, characteristics.pad_drivers.of_kind(name, kind)));
         let reads = add_input(sim, net, &characteristics.thresholds);
+        let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
+        let io = IO_RESET;
         let pad = Pad {
             net,
-            driver,
+            drivers,
             reads,
             control,
-            io: IO_RESET,
-            out: false,
-            oe: false,
-            pio: None,
-            pwm: None,
-            spi: None,
-            i2c: None,
+            io,
+            out,
+            oe,
+            pio,
+            pwm,
+            spi,
+            i2c,
             clock: None,
             signal,
         };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
-        sim.nets_mut().drive(pad.driver, drive, now);
+        sim.nets_mut().drive(pad.driver(), drive, now);
         pad
+    }
+
+    /// The driver of the strength that the control selects.
+    fn driver(&self) -> DriverId {
+        self.drivers[usize::from(self.control >> DRIVE & 3)]
     }
 
     /// Whether the model has what a control register's value asks for.
@@ -483,10 +501,19 @@ impl Pad {
     /// Have the pin driven as the control says, at the time being processed,
     /// as no clock is between a function's output and its pin.
     pub fn settle(&self, cx: &mut BusCx) {
-        let drive = self.drive(cx.nets);
-        if cx.nets.drive_of(self.driver) != drive {
-            cx.pass_on(self.driver, drive);
+        for (driver, drive) in self.drives(cx.nets) {
+            if cx.nets.drive_of(driver) != drive {
+                cx.pass_on(driver, drive);
+            }
         }
+    }
+
+    /// What each of the pad's drivers does. The one that the control selects is
+    /// the first, so that a change of the strength never lets go of the pin.
+    pub fn drives(&self, nets: &Nets) -> impl Iterator<Item = (DriverId, Drive)> + use<> {
+        let selected = self.driver();
+        let others = self.drivers.into_iter().filter(move |&driver| driver != selected);
+        iter::once((selected, self.drive(nets))).chain(others.map(|driver| (driver, Drive::HighZ)))
     }
 
     /// The level the chip sees on the pin, read by `by`.
@@ -511,7 +538,7 @@ impl Pad {
             Level::High => return Ok(true),
             Level::Low => {}
             Level::Floating => {
-                if cx.nets.driver_count(self.net) > 1 {
+                if cx.nets.component_count(self.net) > 1 {
                     cx.report(Finding::floating_input(self.net, time, by));
                 }
             }

@@ -382,6 +382,95 @@ low = { volts = 0.8 }
 high = { volts = 2.0 }
 checked = true
 
+# Table 646: VOL and VOH of the digital pins, each "2, 4, 8 or 12 mA depending on
+# setting", which is DRIVE of a pad's register (table 346). It resets to 4 mA, the
+# standard here. Section 5.5.3.5: they are "not hard limits", and a typical part
+# is "well within". The datasheet has a maximum only for all pins together, so
+# there is none for a pin here. RUN, TESTEN and the debug pins only pull.
+[output.standard]
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "4 mA" }
+high = { volts = 1.24, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "4 mA" }
+high = { volts = 1.78, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "4 mA" }
+high = { volts = 2.62, current = "4 mA" }
+checked = true
+
+[output.drive_2mA]
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "2 mA" }
+high = { volts = 1.24, current = "2 mA" }
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "2 mA" }
+high = { volts = 1.78, current = "2 mA" }
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "2 mA" }
+high = { volts = 2.62, current = "2 mA" }
+checked = true
+
+[output.drive_8mA]
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "8 mA" }
+high = { volts = 1.24, current = "8 mA" }
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "8 mA" }
+high = { volts = 1.78, current = "8 mA" }
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "8 mA" }
+high = { volts = 2.62, current = "8 mA" }
+checked = true
+
+[output.drive_12mA]
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "12 mA" }
+high = { volts = 1.24, current = "12 mA" }
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "12 mA" }
+high = { volts = 1.78, current = "12 mA" }
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "12 mA" }
+high = { volts = 2.62, current = "12 mA" }
+checked = true
+
 # Table 646: the pulls of the digital pins, "Standard and FT". By tables 639
 # and 640 the debug pins, RUN and TESTEN are of these types too. It gives no
 # typical value.

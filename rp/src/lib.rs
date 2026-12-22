@@ -12,6 +12,8 @@ mod fixed;
 mod i2c;
 mod io_bank0;
 mod io_qspi;
+#[cfg(test)]
+mod output_tests;
 mod pad;
 mod pads_bank0;
 mod pads_qspi;
