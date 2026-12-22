@@ -1,14 +1,19 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Rails, SourceId};
+use microsim_core::chip::BuildError;
+use microsim_core::chip::oscillator::Pins;
+use microsim_core::param::{Param, Parameter};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Rails, SourceId};
+use microsim_core::sim::{Id, Sim};
+use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
 use crate::asm::Asm;
 use crate::atmega328p;
-use crate::device::Device;
-use crate::mega::{Config, Standalone, Stop};
+use crate::device::{Device, Pin, SignalPin};
+use crate::mega::{Config, Mcu, Standalone, Stop};
 
 /// fWDT, the frequency of the watchdog oscillator, typical in every AVR's
 /// description.
@@ -33,19 +38,129 @@ pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault
     ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
+/// A chip of `config` and the crystal that its board has, for a test to build.
+/// Its methods set up the chip, as those of [`Config`] do.
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub config: Config,
+    /// The crystal's frequency in hertz.
+    pub crystal: Option<u64>,
+}
+
+impl From<Config> for Board {
+    fn from(config: Config) -> Board {
+        Board { config, crystal: None }
+    }
+}
+
+impl Board {
+    pub fn new(device: &'static Device) -> Board {
+        Config::new(device).into()
+    }
+
+    fn with(self, set: impl FnOnce(Config) -> Config) -> Board {
+        Board { config: set(self.config), ..self }
+    }
+
+    /// Put a crystal of `hz` between XTAL1 and XTAL2.
+    pub fn crystal(self, hz: u64) -> Board {
+        Board { crystal: Some(hz), ..self }
+    }
+
+    #[track_caller]
+    pub fn fuse(self, name: &str, value: u8) -> Board {
+        self.with(|config| config.fuse(name, value))
+    }
+
+    #[track_caller]
+    pub fn program(self, name: &str) -> Board {
+        self.with(|config| config.program(name))
+    }
+
+    #[track_caller]
+    pub fn unprogram(self, name: &str) -> Board {
+        self.with(|config| config.unprogram(name))
+    }
+
+    #[track_caller]
+    pub fn fuses(self, bytes: &[u8]) -> Board {
+        self.with(|config| config.fuses(bytes))
+    }
+
+    pub fn external_clock(self, hz: u64) -> Board {
+        self.with(|config| config.external_clock(hz))
+    }
+
+    pub fn skip_start_up(self) -> Board {
+        self.with(Config::skip_start_up)
+    }
+
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Board, String> {
+        Ok(Board { config: self.config.param(symbol, value)?, ..self })
+    }
+
+    pub fn params(self, param: Param) -> Board {
+        self.with(|config| config.params(param))
+    }
+
+    /// The chip, with the crystal placed after it.
+    pub fn build(self) -> Result<Standalone, BuildError> {
+        let device = self.config.device;
+        let mut mcu = Standalone::new(self.config)?;
+        if let Some(hz) = self.crystal {
+            place_crystal(&mut mcu.sim, mcu.id, device, hz);
+        }
+        Ok(mcu)
+    }
+
+    /// The frequency the chip starts at, or why it is not built or does not
+    /// start.
+    pub fn starts_at(self) -> Result<u64, String> {
+        let mut mcu = self.build().map_err(|error| match error {
+            BuildError::Config { why, .. } => why,
+            error => error.to_string(),
+        })?;
+        mcu.start().map_err(|fault| fault.to_string())?;
+        Ok(mcu.chip.clock().hz())
+    }
+}
+
+/// A board without a chip, with a crystal of `hz` between the pins of an
+/// oscillator.
+pub fn crystal_board(hz: u64) -> (Sim, Pins) {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let ends = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
+    let crystal = Crystal::new(Frequency::from_hz(hz));
+    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    (sim, Pins { input: ends[0], output: ends[1], ground: rails.gnd })
+}
+
+/// Put a crystal of `hz` between XTAL1 and XTAL2 of the chip `id`, as the
+/// component Y1.
+pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
+    let net = |pin: SignalPin, signal: &str| {
+        let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
+        sim.get(id).pin(on_port.as_deref().unwrap_or(signal)).unwrap()
+    };
+    let ends = [net(device.xtal[0], "XTAL1"), net(device.xtal[1], "XTAL2")];
+    let crystal = Crystal::new(Frequency::from_hz(hz));
+    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+}
+
 /// A `device` on a crystal of `hz`, with the fuses set to run from it
 /// undivided: the full swing crystal oscillator (DS40002061B table 9-5)
 /// and CKDIV8 unprogrammed. It runs its first instruction at power-on, so
 /// that tests count cycles from there.
-pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
-    Config::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up()
+pub fn crystal_for(device: &'static Device, hz: u64) -> Board {
+    Board::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up()
 }
 
 /// What a chip of `config` on a supply of `supply` volts reads PD2 as in
 /// PIND, where a part on a supply of `pin` volts drives it high: the bit,
 /// and the findings on the pin. The supplies share their GND, and the chip's
 /// may be outside its operating range, or too low for its clock.
-pub fn read_pd2(config: Config, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
+pub fn read_pd2(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
     // PIND is at I/O address 0x09 on every chip here: DS40002061B section
     // 14.4.10, Atmel-7766J section 10.4.12.
     let mut mcu = build_for(config, |a| {
@@ -97,7 +212,7 @@ pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin:
 }
 
 /// An ATmega328P on a crystal of `hz`, as [`crystal_for`] sets it up.
-pub fn crystal(hz: u64) -> Config {
+pub fn crystal(hz: u64) -> Board {
     crystal_for(atmega328p::device(), hz)
 }
 
@@ -113,8 +228,8 @@ fn bytes(words: &[u16]) -> Vec<u8> {
 }
 
 /// A chip of `config` with `bytes` at the start of its flash.
-fn with_flash(config: Config, bytes: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+fn with_flash(config: impl Into<Board>, bytes: &[u8]) -> Standalone {
+    let mut mcu = config.into().build().unwrap();
     mcu.mem.load_flash(0, bytes).unwrap();
     mcu
 }
@@ -130,7 +245,7 @@ pub fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
 }
 
 /// A chip of `config` with what `program` writes with the builder.
-pub fn build_for(config: Config, program: impl FnOnce(&mut Asm)) -> Standalone {
+pub fn build_for(config: impl Into<Board>, program: impl FnOnce(&mut Asm)) -> Standalone {
     with_flash(config, &flash(program))
 }
 
@@ -140,8 +255,8 @@ pub fn load_elf(elf: &[u8]) -> Standalone {
 }
 
 /// A chip of `config` with the program of an ELF file.
-pub fn load_elf_for(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
+pub fn load_elf_for(config: impl Into<Board>, elf: &[u8]) -> Standalone {
+    let mut mcu = config.into().build().unwrap();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }

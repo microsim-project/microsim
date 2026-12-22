@@ -8,6 +8,9 @@
 //! the handler saw. UBRR0 = 25 makes a bit 416 cycles, 26 us at 16 MHz:
 //! 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
+#[path = "support/crystal.rs"]
+mod crystal;
+
 use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
@@ -18,14 +21,14 @@ const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/far.
 
 /// The ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off.
-fn board() -> Config {
-    Config::new(device())
-        .crystal(16_000_000)
+fn board() -> Standalone {
+    let config = Config::new(device())
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .skip_start_up()
+        .skip_start_up();
+    crystal::on_16_mhz(config, ["XTAL1", "XTAL2"])
 }
 
 /// The firmware's code and table are where `build.sh` links them: past the
@@ -41,7 +44,7 @@ fn the_firmware_has_code_above_128_kb_and_a_table_above_64_kb() {
 
 #[test]
 fn the_firmware_runs_above_128_kb_and_says_so_on_txd() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board();
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd, pl0) =
         (mcu.pin("PE0").unwrap(), mcu.pin("PE1").unwrap(), mcu.pin("PL0").unwrap());

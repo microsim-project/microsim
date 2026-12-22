@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::atmega32u4;
-use crate::mega::{Config, Standalone, Stop};
-use crate::testing::build_for;
+use crate::mega::{Standalone, Stop};
+use crate::testing::{Board, build_for, crystal_board};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
 
@@ -14,12 +14,17 @@ const CRYSTAL_HZ: u64 = 16_000_000;
 const CRYSTAL_CKSEL: u8 = 0b1111;
 const CRYSTAL_SUT: u8 = 0b01;
 
+/// Write a register of `switch` at `now`, on that board.
+fn write(switch: &mut ClockSwitch, addr: u16, value: u8, now: Time) -> Result<(), PeripheralFault> {
+    switch.write(addr, value, now, crystal_board(CRYSTAL_HZ).0.nets())
+}
+
 /// What the fuses and the board give the clock switch: a 16 MHz crystal,
 /// which the fuses select if `cksel` is [`CRYSTAL_CKSEL`].
 fn fused(cksel: u8, sut: u8) -> Fused {
     let source_hz = if cksel == 0b0010 { RC_HZ } else { CRYSTAL_HZ };
-    let board = Board { crystal: Some(CRYSTAL_HZ), external: None };
-    Fused { cksel, sut, source_hz, clocks: atmega32u4::device().clocks, board }
+    let (_, xtal) = crystal_board(CRYSTAL_HZ);
+    Fused { cksel, sut, source_hz, clocks: atmega32u4::device().clocks, external: None, xtal }
 }
 
 /// The clock switch running from the crystal, as after a reset.
@@ -44,7 +49,7 @@ fn clksta(switch: &ClockSwitch, now: Time) -> u8 {
 /// An ATmega32U4 on a 16 MHz crystal, with what `program` writes, that
 /// selects `cksel`, undivided.
 fn chip(cksel: u8, program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
-    let config = Config::new(atmega32u4::device())
+    let config = Board::new(atmega32u4::device())
         .crystal(CRYSTAL_HZ)
         .fuse("CKSEL", cksel)
         .fuse("SUT", CRYSTAL_SUT)
@@ -89,7 +94,7 @@ fn after_a_reset_from_the_rc_oscillator_the_registers_select_it() {
 fn the_rc_oscillator_runs_6_ck_after_rce_is_set() {
     let mut switch = on_the_crystal();
     let clksel0 = switch.read(CLKSEL0, Time::ZERO).unwrap();
-    assert_eq!(switch.write(CLKSEL0, clksel0 | CLKSEL0_RCE, at_ns(1000)), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, clksel0 | CLKSEL0_RCE, at_ns(1000)), Ok(()));
     // 6 cycles at 8 MHz are 750 ns.
     assert_eq!(clksta(&switch, at_ns(1749)), CLKSTA_EXTON);
     assert_eq!(clksta(&switch, at_ns(1750)), CLKSTA_EXTON | CLKSTA_RCON);
@@ -112,9 +117,9 @@ fn the_crystal_oscillator_runs_as_excksel0_and_exsut_select() {
     ];
     for (excksel, exsut, ck) in cases {
         let mut switch = on_the_rc_oscillator();
-        assert_eq!(switch.write(CLKSEL1, 0b0010_0000 | excksel, Time::ZERO), Ok(()));
+        assert_eq!(write(&mut switch, CLKSEL1, 0b0010_0000 | excksel, Time::ZERO), Ok(()));
         let clksel0 = exsut << 4 | CLKSEL0_RCE | CLKSEL0_EXTE;
-        assert_eq!(switch.write(CLKSEL0, clksel0, Time::ZERO), Ok(()));
+        assert_eq!(write(&mut switch, CLKSEL0, clksel0, Time::ZERO), Ok(()));
         // A cycle at 16 MHz is 62.5 ns.
         let start = Time::from_ps(ck * 62_500);
         let case = format!("EXCKSEL {excksel:04b}, EXSUT {exsut:02b}");
@@ -132,10 +137,10 @@ fn the_crystal_oscillator_runs_as_excksel0_and_exsut_select() {
 fn an_external_clock_runs_6_ck_after_exte_is_set() {
     let start = |exsut: u8| {
         let mut fused = fused(0b0010, 0b10);
-        fused.board = Board { crystal: None, external: Some(8_000_000) };
+        fused.external = Some(8_000_000);
         let mut switch = ClockSwitch::new(fused);
-        switch.write(CLKSEL1, 0b0010_0000, Time::ZERO).unwrap();
-        switch.write(CLKSEL0, exsut << 4 | CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)?;
+        write(&mut switch, CLKSEL1, 0b0010_0000, Time::ZERO).unwrap();
+        write(&mut switch, CLKSEL0, exsut << 4 | CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)?;
         Ok(switch)
     };
     let switch = start(0b00).unwrap();
@@ -152,17 +157,17 @@ fn an_external_clock_runs_6_ck_after_exte_is_set() {
 fn starting_a_clock_that_the_board_does_not_give_is_a_fault() {
     let start = |excksel: u8| {
         let mut switch = on_the_rc_oscillator();
-        switch.write(CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
-        switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
+        write(&mut switch, CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
+        write(&mut switch, CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
     };
     let fault = PeripheralFault::Undefined {
         what: "starting a clock that the board does not have (CLKSEL0 EXTE)",
     };
     assert_eq!(start(0b0000), Err(fault), "an external clock");
-    let fault = PeripheralFault::Undefined {
-        what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
-    };
-    assert_eq!(start(0b1100), Err(fault), "3 to 8 MHz");
+    let fault = start(0b1100).unwrap_err();
+    let refused = "a crystal outside the range EXCKSEL selects (CLKSEL1)";
+    let PeripheralFault::Circuit { what, .. } = fault else { panic!("{fault}") };
+    assert_eq!(what, refused, "3 to 8 MHz");
 }
 
 /// Section 6.7: the clock switch can only start the RC oscillator, an
@@ -172,8 +177,8 @@ fn starting_a_clock_that_the_board_does_not_give_is_a_fault() {
 fn excksel_selects_only_what_the_clock_switch_can_start() {
     let start = |excksel: u8| {
         let mut switch = on_the_rc_oscillator();
-        switch.write(CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
-        switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
+        write(&mut switch, CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
+        write(&mut switch, CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
     };
     let fault = PeripheralFault::Undefined {
         what: "an EXCKSEL that the clock switch cannot start (CLKSEL1)",
@@ -198,9 +203,9 @@ fn selecting_a_clock_that_is_not_running_is_a_fault() {
         what: "selecting a clock source that is not running (CLKSEL0 CLKS)",
     };
     let clksel0 = CLKSEL0_RCE | CLKSEL0_EXTE | CLKSEL0_CLKS;
-    assert_eq!(switch.write(CLKSEL0, clksel0, Time::ZERO), Ok(()));
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, at_ns(749)), Err(fault));
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, at_ns(750)), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, clksel0, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, at_ns(749)), Err(fault));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, at_ns(750)), Ok(()));
     assert_eq!(switch.source_hz(), RC_HZ);
 }
 
@@ -211,9 +216,9 @@ fn stopping_the_clock_the_cpu_runs_on_is_a_fault() {
     let fault =
         PeripheralFault::Undefined { what: "stopping the clock source the CPU runs on (CLKSEL0)" };
     let mut switch = on_the_crystal();
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_CLKS, Time::ZERO), Err(fault.clone()));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_CLKS, Time::ZERO), Err(fault.clone()));
     let mut switch = on_the_rc_oscillator();
-    assert_eq!(switch.write(CLKSEL0, 0, Time::ZERO), Err(fault));
+    assert_eq!(write(&mut switch, CLKSEL0, 0, Time::ZERO), Err(fault));
 }
 
 /// Selecting the other source and stopping the one before in one write
@@ -222,8 +227,8 @@ fn stopping_the_clock_the_cpu_runs_on_is_a_fault() {
 fn one_write_can_select_one_source_and_stop_the_other() {
     let mut switch = on_the_crystal();
     let clksel0 = CLKSEL0_RCE | CLKSEL0_EXTE | CLKSEL0_CLKS;
-    assert_eq!(switch.write(CLKSEL0, clksel0, Time::ZERO), Ok(()));
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE, at_ns(750)), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, clksel0, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_RCE, at_ns(750)), Ok(()));
     assert_eq!(clksta(&switch, at_ns(750)), CLKSTA_RCON);
     assert_eq!(switch.source_hz(), RC_HZ);
 }
@@ -232,14 +237,14 @@ fn one_write_can_select_one_source_and_stop_the_other() {
 #[test]
 fn rcfreq_runs_the_rc_oscillator_at_1_mhz() {
     let mut switch = on_the_rc_oscillator();
-    assert_eq!(switch.write(RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
     assert_eq!(switch.read(RCCTRL, Time::ZERO), Ok(RCCTRL_RCFREQ));
     assert_eq!(switch.source_hz(), RC_1MHZ_HZ);
     // 6 cycles at 1 MHz.
     let mut switch = on_the_crystal();
-    assert_eq!(switch.write(RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
     let clksel0 = CLKSEL0_RCE | CLKSEL0_EXTE | CLKSEL0_CLKS;
-    assert_eq!(switch.write(CLKSEL0, clksel0, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, clksel0, Time::ZERO), Ok(()));
     assert_eq!(clksta(&switch, at_ns(5_999)), CLKSTA_EXTON);
     assert_eq!(clksta(&switch, at_ns(6_000)), CLKSTA_EXTON | CLKSTA_RCON);
 }
@@ -250,7 +255,7 @@ fn rcfreq_runs_the_rc_oscillator_at_1_mhz() {
 fn setting_a_reserved_bit_of_rcctrl_is_a_fault() {
     let mut switch = on_the_rc_oscillator();
     let fault = PeripheralFault::Undefined { what: "setting a reserved bit of RCCTRL" };
-    assert_eq!(switch.write(RCCTRL, 0x02, Time::ZERO), Err(fault));
+    assert_eq!(write(&mut switch, RCCTRL, 0x02, Time::ZERO), Err(fault));
 }
 
 /// Section 6.11.2: changing RCCKSEL from 0010 "is prohibited because the
@@ -259,8 +264,8 @@ fn setting_a_reserved_bit_of_rcctrl_is_a_fault() {
 fn changing_rccksel_is_a_fault() {
     let mut switch = on_the_crystal();
     let fault = PeripheralFault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" };
-    assert_eq!(switch.write(CLKSEL1, 0b0000_1111, Time::ZERO), Err(fault));
-    assert_eq!(switch.write(CLKSEL1, 0b0010_1110, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL1, 0b0000_1111, Time::ZERO), Err(fault));
+    assert_eq!(write(&mut switch, CLKSEL1, 0b0010_1110, Time::ZERO), Ok(()));
     assert_eq!(switch.read(CLKSEL1, Time::ZERO), Ok(0b0010_1110));
 }
 
@@ -270,9 +275,9 @@ fn changing_rccksel_is_a_fault() {
 fn clksel0_bit_1_and_clksta_are_read_only() {
     let mut switch = on_the_crystal();
     let clksel0 = switch.read(CLKSEL0, Time::ZERO).unwrap();
-    assert_eq!(switch.write(CLKSEL0, clksel0 | 0b10, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, clksel0 | 0b10, Time::ZERO), Ok(()));
     assert_eq!(switch.read(CLKSEL0, Time::ZERO), Ok(clksel0));
-    assert_eq!(switch.write(CLKSTA, 0xFF, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSTA, 0xFF, Time::ZERO), Ok(()));
     assert_eq!(clksta(&switch, Time::ZERO), CLKSTA_EXTON);
 }
 
@@ -287,8 +292,8 @@ fn the_clock_switch_with_the_low_frequency_crystal_is_a_fault() {
         what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
     };
     assert_eq!(switch.read(CLKSTA, Time::ZERO), Err(fault.clone()));
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE, Time::ZERO), Err(fault));
-    assert_eq!(switch.write(RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_RCE, Time::ZERO), Err(fault));
+    assert_eq!(write(&mut switch, RCCTRL, RCCTRL_RCFREQ, Time::ZERO), Ok(()));
 }
 
 /// Atmel-7799E section 8.11 has the clock switch start and select the
@@ -305,7 +310,7 @@ fn the_clock_switch_with_the_full_swing_crystal_is_a_fault() {
         what: "the clock switch with the full swing crystal oscillator (CLKSEL0)",
     };
     assert_eq!(switch.read(CLKSEL0, Time::ZERO), Err(fault.clone()));
-    assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE, Time::ZERO), Err(fault));
+    assert_eq!(write(&mut switch, CLKSEL0, CLKSEL0_RCE, Time::ZERO), Err(fault));
 }
 
 // ---- on the chip ----
@@ -376,6 +381,45 @@ fn switching_to_the_crystal_waits_for_it_and_runs_the_cpu_at_16_mhz() {
     assert_eq!(width, Time::from_ps(62_500));
     // 16K cycles at 16 MHz are 1.024 ms.
     assert!(rise > Time::from_us(1_024) && rise < Time::from_us(1_030), "{rise}");
+}
+
+/// What starting the crystal oscillator, for 8 to 16 MHz, comes to on `board`,
+/// which runs from the RC oscillator, after `before`.
+/// CLKSEL0 is at `clksel0`, and CLKSEL1 after it.
+fn start_crystal(
+    board: Board,
+    clksel0: u16,
+    before: impl FnOnce(&mut crate::asm::Asm),
+) -> Result<Stop, String> {
+    let mut mcu = build_for(board.fuse("CKSEL", 0b0010).skip_start_up(), |p| {
+        before(p);
+        p.ldi(16, 0b0010_0000 | CRYSTAL_CKSEL).sts(clksel0 + 1, 16);
+        p.ldi(16, CLKSEL0_RCE | CLKSEL0_EXTE).sts(clksel0, 16).halt();
+    });
+    mcu.run(1000).map_err(|fault| fault.to_string())
+}
+
+/// The clock switch looks for the crystal as the firmware starts its
+/// oscillator, so a board without one faults only then.
+#[test]
+fn starting_a_crystal_that_the_board_does_not_have_is_a_fault() {
+    let board = || Board::new(atmega32u4::device());
+    assert_eq!(start_crystal(board().crystal(CRYSTAL_HZ), CLKSEL0, |_| ()), Ok(Stop::Halted));
+    let fault = start_crystal(board(), CLKSEL0, |_| ()).unwrap_err();
+    assert!(fault.contains("a clock that the board does not have (CLKSEL0 EXTE)"), "{fault}");
+}
+
+/// Atmel-7799E section 2.2.14: XTAL2 is PC0 on the ATmega16U2, which port C
+/// drives as an output while the fuses select the RC oscillator.
+#[test]
+fn starting_the_crystal_with_xtal2_driven_by_its_port_is_a_fault() {
+    const DDRC: u16 = 0x07;
+    // Section 8.11.1.
+    const CLKSEL0: u16 = 0xD0;
+    let board = || Board::new(crate::atmega16u2::device()).crystal(CRYSTAL_HZ);
+    assert_eq!(start_crystal(board(), CLKSEL0, |_| ()), Ok(Stop::Halted));
+    let fault = start_crystal(board(), CLKSEL0, |p| _ = p.ldi(18, 1).out(DDRC, 18)).unwrap_err();
+    assert!(fault.contains("U1 (ATmega16U2) on the board, a driver"), "{fault}");
 }
 
 /// RCFREQ slows the CPU to 1 MHz from the edge after the write, when it

@@ -1,10 +1,11 @@
 //! The ATmega32U4 at its pins, from Atmel-7766J.
 
 use super::*;
-use crate::device::{Model, Pin, ResetPin};
-use crate::fuses::SystemClock;
+use crate::device::{Model, Pin, SignalPin};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2};
+use crate::testing::{
+    Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2,
+};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
@@ -15,8 +16,8 @@ use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
 /// and the hardware boot entry off, so that port F is the firmware's. Many
 /// boards ship it so.
-fn board() -> Config {
-    Config::new(device())
+fn board() -> Board {
+    Board::new(device())
         .crystal(16_000_000)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
@@ -33,10 +34,6 @@ fn in_atmega32u4(fault: ComponentFault) -> Fault {
 /// A part other than [`PART`], for as long as the tests run.
 fn other(name: &str) -> &'static Device {
     Box::leak(Box::new(part(name).unwrap()))
-}
-
-fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -176,16 +173,24 @@ fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
 /// Section 2.2.14: RESET is a pin of its own, not a port's.
 #[test]
 fn reset_is_a_pin_of_its_own() {
-    assert_eq!(device().reset_pin, Some(ResetPin::Dedicated));
+    assert_eq!(device().reset_pin, Some(SignalPin::Dedicated));
+}
+
+/// Sections 2.2.15 and 2.2.16: XTAL1 and XTAL2 are pins of their own.
+#[test]
+fn xtal1_and_xtal2_are_pins_of_their_own() {
+    assert_eq!(device().xtal, [SignalPin::Dedicated; 2]);
+    let mcu = board().build().unwrap();
+    let names = ["XTAL1", "XTAL2"].map(|pin| mcu.nets().name(mcu.pin(pin).unwrap()));
+    assert_eq!(names, ["XTAL1", "XTAL2"]);
 }
 
 /// Table 28-5 and section 6.2.1: the chip is shipped with the low power
 /// crystal oscillator for 8 to 16 MHz and CKDIV8 programmed.
 #[test]
 fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
-    let config = Config::new(device()).crystal(16_000_000);
-    let clock = config.system_clock(WATCHDOG_HZ).unwrap();
-    assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
+    let config = Board::new(device()).crystal(16_000_000);
+    assert_eq!(config.starts_at(), Ok(2_000_000));
 }
 
 /// Section 6.2.2: the RC parts are shipped with the calibrated internal RC
@@ -193,8 +198,8 @@ fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
 /// clock". Table 28-3: their hardware boot entry is off.
 #[test]
 fn a_shipped_rc_part_runs_from_the_internal_rc_oscillator_at_1_mhz() {
-    let config = Config::new(other("ATmega32U4RC-AU"));
-    assert_eq!(clock(&config), Ok(1_000_000));
+    let config = Board::new(other("ATmega32U4RC-AU"));
+    assert_eq!(config.starts_at(), Ok(1_000_000));
 }
 
 /// Table 6-1: CKSEL 0001, 0011, 0110 and 0111 are reserved. There is no
@@ -203,7 +208,7 @@ fn a_shipped_rc_part_runs_from_the_internal_rc_oscillator_at_1_mhz() {
 fn the_reserved_clock_options_are_refused() {
     for cksel in [0b0001, 0b0011, 0b0110, 0b0111] {
         let why = format!("CKSEL = {cksel:04b} is reserved");
-        assert_eq!(clock(&board().fuse("CKSEL", cksel)), Err(why));
+        assert_eq!(board().fuse("CKSEL", cksel).starts_at(), Err(why));
     }
 }
 
@@ -211,9 +216,9 @@ fn the_reserved_clock_options_are_refused() {
 #[test]
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
-    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
+    assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
     let why = "an external clock of 16000001 Hz, past 16 MHz";
-    assert_eq!(clock(&config(16_000_001)), Err(why.into()));
+    assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 
 /// Table 6-6: the low-frequency crystal oscillator starts 14 CK after a
@@ -224,11 +229,11 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
     let config = |cksel, sut| board().crystal(32_768).fuse("CKSEL", cksel).fuse("SUT", sut);
     for cksel in [0b0100, 0b0101] {
         for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-            let delay = config(cksel, sut).delay(32_768, WATCHDOG_HZ).unwrap();
+            let delay = config(cksel, sut).config.delay(32_768, WATCHDOG_HZ).unwrap();
             assert_eq!((delay.ck, delay.time_out), (14, time_out));
         }
         let why = format!("SUT = 11 is reserved for CKSEL = {cksel:04b}");
-        assert_eq!(config(cksel, 0b11).delay(32_768, WATCHDOG_HZ), Err(why));
+        assert_eq!(config(cksel, 0b11).config.delay(32_768, WATCHDOG_HZ), Err(why));
     }
 }
 
@@ -238,7 +243,7 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
 fn the_internal_rc_oscillator_starts_after_14_ck() {
     let config = |sut| board().fuse("CKSEL", 0b0010).fuse("SUT", sut);
     for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-        let delay = config(sut).delay(8_000_000, WATCHDOG_HZ).unwrap();
+        let delay = config(sut).config.delay(8_000_000, WATCHDOG_HZ).unwrap();
         assert_eq!((delay.ck, delay.time_out), (14, time_out));
     }
 }
@@ -277,7 +282,7 @@ fn a_program_blinks_pc7() {
 /// Port C has only PC6 and PC7, and the description no other pins.
 #[test]
 fn port_c_has_only_pc6_and_pc7() {
-    let mcu = Standalone::new(board()).unwrap();
+    let mcu = board().build().unwrap();
     assert!(mcu.pin("PC6").is_ok() && mcu.pin("PC7").is_ok());
     assert!(mcu.pin("PC5").is_err());
 }
@@ -520,7 +525,7 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
 /// oscillator's calibration (section 6.5.1).
 #[test]
 fn registers_without_a_model_fault() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega32u4(ComponentFault::Unmodelled { what }));
     assert_eq!(mcu.read(0xCB, Size::Byte), unmodelled("UCSR1D"));
     assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
@@ -640,6 +645,7 @@ fn timer_counter4_counts_on_the_pll_at_64_mhz() {
         "
     );
     let mut mcu = load_elf_for(board(), program);
+    mcu.start().unwrap();
     let lock = mcu.time_of_cycle(0) + crate::pll::LOCK_TIME;
     assert_eq!(mcu.run_until(lock + Time::from_us(30)), Ok(Stop::Deadline));
     let pb0 = mcu.pin("PB0").unwrap();
@@ -790,17 +796,17 @@ const BOOTS: &[u8] = avr_asm!(
 /// (table 28-4), so that it starts the application unless HWB says
 /// otherwise. SUT = 10 has it start 14 CK after a reset (table 6-4), so
 /// that a reset is over within a microsecond.
-fn hwbe() -> Config {
+fn hwbe() -> Board {
     powered_hwbe().skip_start_up()
 }
 
 /// As [`hwbe`], but waiting out the start-up time after power-on.
-fn powered_hwbe() -> Config {
-    Config::new(device()).crystal(16_000_000).fuse("SUT", 0b10)
+fn powered_hwbe() -> Board {
+    Board::new(device()).crystal(16_000_000).fuse("SUT", 0b10)
 }
 
 /// A chip of `config` running [`BOOTS`], with drivers on RESET and HWB.
-fn with_buttons(config: Config) -> (Standalone, DriverId, DriverId) {
+fn with_buttons(config: Board) -> (Standalone, DriverId, DriverId) {
     let mut mcu = load_elf_for(config, BOOTS);
     let (reset, hwb) = (mcu.pin("RESET").unwrap(), mcu.pin("PE2").unwrap());
     let bench = mcu.sim.add_component("bench", None);
@@ -910,12 +916,7 @@ fn a_floating_hwb_as_an_external_reset_ends_is_a_finding() {
 /// `low` volts and high `high` volts above GND on `pin`, and a bench on the
 /// chip's rails with drivers on the other of RESET and HWB, holding it high.
 /// Returns it, the part's driver and the bench's.
-fn with_part_on(
-    config: Config,
-    pin: &str,
-    low: f64,
-    high: f64,
-) -> (Standalone, DriverId, DriverId) {
+fn with_part_on(config: Board, pin: &str, low: f64, high: f64) -> (Standalone, DriverId, DriverId) {
     let mut mcu = load_elf_for(config, BOOTS);
     let part = part_between(&mut mcu, 5.0, low, high, pin);
     let other = mcu.pin(if pin == "RESET" { "PE2" } else { "RESET" }).unwrap();
@@ -998,7 +999,7 @@ fn a_low_hwb_as_a_reset_without_reset_low_ends_is_not_modelled() {
 
 /// [`board`] with the JTAG interface enabled, as the chip is shipped
 /// (table 28-4).
-fn with_jtag() -> Config {
+fn with_jtag() -> Board {
     board().program("JTAGEN")
 }
 
@@ -1316,6 +1317,7 @@ fn icp1_on_pd4_and_icp3_on_pc7_capture_into_their_own_timers() {
     );
     mcu.drive(icp1, Drive::Low);
     mcu.drive(icp3, Drive::Low);
+    mcu.start().unwrap();
     mcu.schedule_drive(icp3, Drive::High, mcu.time_of_cycle(50));
     assert_eq!(mcu.run(200), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20] & 0x20, mcu.cpu.r[21] & 0x20], [0, 0x20]);

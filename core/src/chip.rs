@@ -33,7 +33,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::fault::ComponentFault;
 use crate::finding::FindingKind;
 use crate::peripheral::{BusCx, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size};
-use crate::sim::net::NetId;
+use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Time};
 use crate::units::Frequency;
 
@@ -97,6 +97,10 @@ impl ClockRequests {
     }
 }
 
+/// Works out the frequency of a chip's clock from what is on its board, and
+/// tells the peripherals that need to know. See [`Chip::clocked_by_board`].
+type FindClock = Box<dyn Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send>;
+
 /// Everything on the chip except the core and its memory.
 pub struct Chip {
     pub io: Io,
@@ -105,6 +109,8 @@ pub struct Chip {
     domains: Domains,
     /// The clock's frequency at power-on, which a reset returns to.
     hz: u64,
+    /// What finds that frequency, until it has: the chip has not started.
+    find_clock: Option<FindClock>,
     /// What the peripherals share.
     shared: SharedState,
     /// What checks the clock against the supplies that limit it.
@@ -155,6 +161,7 @@ impl Chip {
             io,
             domains: Domains::new(Clock::new(hz)),
             hz,
+            find_clock: None,
             shared,
             speeds: Vec::new(),
             halt: 0,
@@ -173,6 +180,52 @@ impl Chip {
         }
     }
 
+    /// Peripherals whose clock comes from the board, such as from a crystal on
+    /// the chip's pins, and which share nothing.
+    ///
+    /// `find` gives the clock's frequency in hertz. It is called as the chip
+    /// starts, before anything on the chip has seen a cycle, so the board may
+    /// be completed after the chip is on it. Until then the chip has no clock
+    /// to ask for. The chip does not start while `find` faults: each run stops
+    /// with the fault.
+    pub fn clocked_by_board(
+        io: Io,
+        find: impl Fn(&mut Io, &Nets) -> Result<u64, ComponentFault> + Send + 'static,
+    ) -> Chip {
+        // Edge 0 is at the same time whatever the frequency, and nothing
+        // counts another edge before the frequency is found.
+        let unknown = 1;
+        Chip { find_clock: Some(Box::new(find)), ..Chip::new(io, unknown) }
+    }
+
+    /// Whether the chip has started: it has a clock.
+    pub fn started(&self) -> bool {
+        self.find_clock.is_none()
+    }
+
+    /// Find the clock on the board, unless the chip has started. If there is
+    /// none, the machine stops with the reason.
+    fn start(&mut self, nets: &Nets) {
+        let Some(find) = &self.find_clock else { return };
+        match find(&mut self.io, nets) {
+            Ok(hz) => {
+                self.hz = hz;
+                self.domains.change_chip(ClockChange { from_edge: 0, hz, phase: None });
+                (self.find_clock, self.fault) = (None, None);
+            }
+            Err(fault) => self.fault = Some(fault),
+        }
+    }
+
+    /// The fault that keeps the chip from starting, if one does. Only once
+    /// the chip has been polled.
+    fn check_started(&self) -> Result<(), ComponentFault> {
+        if self.started() {
+            return Ok(());
+        }
+        Err(self.fault.clone().expect("a chip that does not start has a fault"))
+    }
+
     /// Have the peripherals share `state`, reached through
     /// [`BusCx::shared`].
     pub fn with_shared(mut self, state: SharedState) -> Chip {
@@ -187,12 +240,28 @@ impl Chip {
         value.expect("the chip's peripherals share a value of this type")
     }
 
+    /// The chip's clock.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has not started, and takes its clock from the board. See
+    /// [`Chip::clocked_by_board`].
+    #[track_caller]
     pub fn clock(&self) -> &Clock {
-        self.domains.chip()
+        self.domains().chip()
     }
 
     /// The clock domains: the chip's clock, and those gated from it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Chip::clock`] does.
+    #[track_caller]
     pub fn domains(&self) -> &Domains {
+        assert!(
+            self.started(),
+            "the chip finds its clock on the board as it starts, and has not started yet"
+        );
         &self.domains
     }
 
@@ -200,7 +269,7 @@ impl Chip {
     /// power-on and after a reset. A peripheral asks for it to open or
     /// close with [`BusCx::gate`].
     pub fn add_domain(&mut self, parent: DomainId, open: bool) -> DomainId {
-        assert_eq!(self.clock().changes(), 0, "domains are added before the clock runs");
+        assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
         self.domains.add(parent, open)
     }
 
@@ -216,7 +285,7 @@ impl Chip {
     /// access to its registers comes at an edge of the chip, which it sees
     /// at its own last edge: a synchroniser's delay is the model's to add.
     pub fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
-        assert_eq!(self.clock().changes(), 0, "domains are added before the clock runs");
+        assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
         self.domains.add_oscillator(hz, running)
     }
 
@@ -483,7 +552,13 @@ impl Chip {
 
     /// Poll the peripherals that are due at `cx.time`: those on the chip's
     /// clock at its edge at or after it, and those in an oscillator at it.
+    ///
+    /// The first poll starts the chip. One that cannot start is not polled.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
+        self.start(cx.nets);
+        if !self.started() {
+            return;
+        }
         // The nets are as the last round left them, for the clock as it was.
         for speed in &mut self.speeds {
             speed.check(cx);

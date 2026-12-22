@@ -6,6 +6,9 @@
 //! 9600 Bd. Nothing is on the bus. On an Arduino Mega 2560 it wrote the
 //! table below, which the source records.
 
+#[path = "support/crystal.rs"]
+mod crystal;
+
 use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
@@ -47,11 +50,17 @@ wait states 3:
   interrupt 11 25 +14
 ";
 
+/// The pins of the crystal.
+const XTAL: [&str; 2] = ["XTAL1", "XTAL2"];
+
 /// The ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off, as on the Arduino.
-fn board() -> Config {
+fn board() -> Standalone {
+    crystal::on_16_mhz(config(), XTAL)
+}
+
+fn config() -> Config {
     Config::new(device())
-        .crystal(16_000_000)
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
@@ -61,7 +70,7 @@ fn board() -> Config {
 
 #[test]
 fn external_accesses_take_as_long_as_on_an_arduino_mega_2560() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board();
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     // Nothing is on the bus, so what LDS and POP read floats, as on the
     // Arduino. The firmware does not use it.
@@ -138,12 +147,14 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let ale = sim.nets_mut().add("ALE");
-    let id = Mcu::builder("U1", board())
+    let id = Mcu::builder("U1", config())
         .connect("PG2", ale)
         .connect("PL2", ale)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
+    let ends = XTAL.map(|name| sim.get(id).pin(name).unwrap());
+    crystal::place_16_mhz(&mut sim, ends);
     let firmware =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-internal.elf"))
             .unwrap();

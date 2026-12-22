@@ -15,10 +15,12 @@
 //! The model does not say when an oscillator stops: it can be started again
 //! at once. Nothing on the chip can tell.
 
-use crate::fuses::{self, Board, Clocks, RC_HZ, Source, StartUp};
+use crate::fuses::{self, Clocks, RC_HZ, Source, StartUp};
 use crate::layout::ModelledRegister;
 use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::Pins;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Nets;
 
 /// Oscillator control register, section 6.5.2.
 pub const RCCTRL: u16 = 0x67;
@@ -75,7 +77,11 @@ pub(crate) struct Fused {
     /// The frequency of the clock source they select.
     pub source_hz: u64,
     pub clocks: Clocks,
-    pub board: Board,
+    /// The frequency of the clock that the board drives into XTAL1, if it
+    /// does.
+    pub external: Option<u64>,
+    /// Where the board has a crystal, if it has one.
+    pub xtal: Pins,
 }
 
 /// The clock switch's registers and the oscillators it controls.
@@ -215,14 +221,21 @@ impl ClockSwitch {
         })
     }
 
-    /// Write one of the clock switch's registers at `now`. The source it
-    /// selects may change, which [`ClockSwitch::source_hz`] then gives.
-    pub fn write(&mut self, addr: u16, value: u8, now: Time) -> Result<(), PeripheralFault> {
+    /// Write one of the clock switch's registers at `now`, on a board of
+    /// `nets`. The source it selects may change, which
+    /// [`ClockSwitch::source_hz`] then gives.
+    pub fn write(
+        &mut self,
+        addr: u16,
+        value: u8,
+        now: Time,
+        nets: &Nets,
+    ) -> Result<(), PeripheralFault> {
         match addr {
             RCCTRL => self.write_rcctrl(value),
             CLKSEL0 => {
                 self.usable()?;
-                self.write_clksel0(value & CLKSEL0_WRITABLE, now)
+                self.write_clksel0(value & CLKSEL0_WRITABLE, now, nets)
             }
             // Section 6.11.2: "Modifying this value by firmware before
             // switching to RC oscillator is prohibited because the RC clock
@@ -256,7 +269,7 @@ impl ClockSwitch {
     /// 6.11.1: "The firmware has to check if the clock is correctly started
     /// before selected it". Selecting one that is not running, or stopping
     /// the one selected, is a fault.
-    fn write_clksel0(&mut self, value: u8, now: Time) -> Result<(), PeripheralFault> {
+    fn write_clksel0(&mut self, value: u8, now: Time, nets: &Nets) -> Result<(), PeripheralFault> {
         if (value ^ self.clksel0) & CLKSEL0_CLKS != 0 {
             let running = if value & CLKSEL0_CLKS != 0 {
                 self.ext.is_some_and(|(from, _)| from <= now)
@@ -270,7 +283,7 @@ impl ClockSwitch {
             }
         }
         let ext = match (value & CLKSEL0_EXTE != 0, self.ext) {
-            (true, None) => Some(self.start_ext(value, now)?),
+            (true, None) => Some(self.start_ext(value, now, nets)?),
             (true, running) => running,
             (false, _) => None,
         };
@@ -303,15 +316,20 @@ impl ClockSwitch {
     }
 
     /// Start the clock that EXCKSEL selects, with the start-up time that it
-    /// and EXSUT, from `clksel0`, select: when it runs, and its frequency.
+    /// and EXSUT, from `clksel0`, select: when it runs, and its frequency. A
+    /// crystal is the one on the board, by `nets`, as it starts.
     ///
     /// Section 6.11.2: "Only Low Power Crystal Oscillator, Calibrated
     /// Internal RC Oscillator, and External Clock modes are allowed". The
     /// RC oscillator as the external clock is not modelled.
-    fn start_ext(&self, clksel0: u8, now: Time) -> Result<(Time, u64), PeripheralFault> {
+    fn start_ext(
+        &self,
+        clksel0: u8,
+        now: Time,
+        nets: &Nets,
+    ) -> Result<(Time, u64), PeripheralFault> {
         let excksel = self.clksel1 & 0x0F;
         let exsut = (clksel0 & CLKSEL0_EXSUT) >> 4;
-        let Board { crystal, external } = self.fused.board;
         let no_clock = PeripheralFault::Undefined {
             what: "starting a clock that the board does not have (CLKSEL0 EXTE)",
         };
@@ -322,16 +340,17 @@ impl ClockSwitch {
             }
             Source::External => {
                 let max = self.fused.clocks.external_max_hz;
-                let hz = external.filter(|&hz| hz <= max).ok_or(no_clock)?;
+                let hz = self.fused.external.filter(|&hz| hz <= max).ok_or(no_clock)?;
                 (START_CK, hz)
             }
             // Table 6-4, the start-up time from power-down, by CKSEL0 and
             // SUT.
             Source::LowPowerCrystal => {
                 let (low, high) = fuses::low_power_crystal_range(excksel);
-                let hz = crystal.ok_or(no_clock)?;
+                let (part, hz) = fuses::crystal(nets, self.fused.xtal)?.ok_or(no_clock)?;
                 if !(low..=high).contains(&hz) {
-                    return Err(PeripheralFault::Undefined {
+                    return Err(PeripheralFault::Circuit {
+                        part,
                         what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
                     });
                 }

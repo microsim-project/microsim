@@ -109,7 +109,9 @@ pub struct Device {
     pub(crate) reset_thresholds: Vec<(f64, Thresholds)>,
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
-    pub(crate) reset_pin: Option<ResetPin>,
+    pub(crate) reset_pin: Option<SignalPin>,
+    /// The pins of its crystal oscillator: XTAL1, its input, and XTAL2.
+    pub(crate) xtal: [SignalPin; 2],
     /// The port pin that carries HWB, which selects the boot loader as a
     /// reset ends while the HWBE fuse is programmed, if a pin does.
     pub(crate) hwb: Option<Pin>,
@@ -122,13 +124,22 @@ pub struct Device {
     pub(crate) sleep_modes: Vec<(Mode, u64)>,
 }
 
-/// The pin that carries a chip's RESET signal.
+/// The pin that carries a signal of the chip's own, such as RESET.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResetPin {
-    /// A port pin, which the port has when RSTDISBL is programmed.
+pub(crate) enum SignalPin {
+    /// A port pin, which the port has while the fuses give the signal none.
     Port(Pin),
-    /// A pin of its own, named `RESET`.
+    /// A pin of its own, named like the signal.
     Dedicated,
+}
+
+impl SignalPin {
+    pub fn on_port(self) -> Option<Pin> {
+        match self {
+            SignalPin::Port(pin) => Some(pin),
+            SignalPin::Dedicated => None,
+        }
+    }
 }
 
 /// The pins of a JTAG interface, which it takes from their port while it
@@ -1401,14 +1412,18 @@ impl<'a> Planner<'a> {
         if !self.models.iter().any(|planned| matches!(planned.model, Model::System { .. })) {
             return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
         }
-        let reset_pin = self.reset_pin()?;
+        let reset_pin = self.signal_pin(None, "RESET")?;
+        let cpu = |signal| self.signal_pin(Some("CPU"), signal);
+        let Some(xtal) = cpu("XTAL1")?.zip(cpu("XTAL2")?) else {
+            return unsupported("no pins carry XTAL1 and XTAL2");
+        };
         let rstdisbl =
             self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "RSTDISBL");
         match reset_pin {
-            Some(ResetPin::Port(_)) if !rstdisbl => {
+            Some(SignalPin::Port(_)) if !rstdisbl => {
                 return unsupported("RESET is on a port pin, but there is no fuse RSTDISBL");
             }
-            Some(ResetPin::Dedicated) if rstdisbl => {
+            Some(SignalPin::Dedicated) if rstdisbl => {
                 return unsupported("there is a fuse RSTDISBL, but RESET is a pin of its own");
             }
             _ => {}
@@ -1454,6 +1469,7 @@ impl<'a> Planner<'a> {
             reset_thresholds,
             models: self.models,
             reset_pin,
+            xtal: xtal.into(),
             hwb,
             jtag: self.jtag,
             clocks: self.clocks,
@@ -1461,32 +1477,43 @@ impl<'a> Planner<'a> {
         })
     }
 
-    /// The pin that carries the chip's own RESET signal, if a pin of the
-    /// part's package does: a port pin, or a pad of no port.
-    fn reset_pin(&self) -> Result<Option<ResetPin>, Error> {
-        let Some(pad) = self.chip_signal("RESET")? else {
+    /// The pin that carries `signal` of `peripheral`, or of the chip itself,
+    /// such as RESET, if a pin of the part's package does: a port pin, or a
+    /// pad of no port.
+    fn signal_pin(
+        &self,
+        peripheral: Option<&str>,
+        signal: &str,
+    ) -> Result<Option<SignalPin>, Error> {
+        let Some(pad) = self.pad_with(peripheral, signal)? else {
             return Ok(None);
         };
         if pad.port.is_none() {
-            return Ok(Some(ResetPin::Dedicated));
+            return Ok(Some(SignalPin::Dedicated));
         }
-        Ok(Some(ResetPin::Port(self.port_pin(pad, "RESET")?)))
+        Ok(Some(SignalPin::Port(self.port_pin(pad, signal)?)))
     }
 
     /// The port pin that carries the chip's HWB signal, if a pin of the
     /// part's package does.
     fn hwb_pin(&self) -> Result<Option<Pin>, Error> {
-        match self.chip_signal("HWB")? {
+        match self.pad_with(None, "HWB")? {
             Some(pad) => Ok(Some(self.port_pin(pad, "HWB")?)),
             None => Ok(None),
         }
     }
 
-    /// The checked pad of the part's package that carries the chip's own
-    /// signal `signal`, if one does.
-    fn chip_signal(&self, signal: &str) -> Result<Option<&'a desc::Pad>, Error> {
+    /// The checked pad of the part's package that carries `signal` of
+    /// `peripheral`, or of the chip itself, if one does.
+    fn pad_with(
+        &self,
+        peripheral: Option<&str>,
+        signal: &str,
+    ) -> Result<Option<&'a desc::Pad>, Error> {
         let carries = |pad: &&desc::Pad| {
-            pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == signal)
+            pad.functions
+                .iter()
+                .any(|f| f.peripheral.as_deref() == peripheral && f.signal == signal)
         };
         let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
         let pads: Vec<_> = packaged.filter(carries).collect();

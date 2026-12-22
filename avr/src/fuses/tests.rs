@@ -4,19 +4,15 @@ use crate::atmega48;
 use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
-use crate::testing::{WATCHDOG_HZ, crystal};
+use crate::testing::{Board, WATCHDOG_HZ, crystal};
 use crate::{atmega16u2, atmega168p};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 /// A chip with the fuses it is shipped with, which runs its first
 /// instruction at power-on.
-fn shipped() -> Config {
-    Config::new(atmega328p::device()).skip_start_up()
-}
-
-fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
+fn shipped() -> Board {
+    Board::new(atmega328p::device()).skip_start_up()
 }
 
 /// DS40002061B section 9.2.1: "The device is shipped with internal RC
@@ -24,11 +20,7 @@ fn clock(config: &Config) -> Result<u64, String> {
 /// 1.0MHz system clock." Section 9.12.2: CLKPS then resets to 0011.
 #[test]
 fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
-    let clock = shipped().system_clock(WATCHDOG_HZ).unwrap();
-    assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0b0011 });
-    assert_eq!(clock.hz(), 1_000_000);
-
-    let mut mcu = Standalone::new(shipped()).unwrap();
+    let mut mcu = shipped().build().unwrap();
     let program = |p: &mut Asm| {
         p.lds(16, CLKPR).halt();
     };
@@ -50,10 +42,7 @@ fn a_chip_made_from_its_device_alone_is_as_shipped() {
 /// 0000, a division by 1.
 #[test]
 fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
-    let clock = shipped().unprogram("CKDIV8").system_clock(WATCHDOG_HZ).unwrap();
-    assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0 });
-
-    let mut mcu = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
+    let mut mcu = shipped().unprogram("CKDIV8").build().unwrap();
     let program = |p: &mut Asm| {
         p.ldi(16, 0xFF).lds(16, CLKPR).halt();
     };
@@ -67,8 +56,8 @@ fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
 /// oscillator.
 #[test]
 fn cksel_0011_selects_the_128_khz_oscillator() {
-    assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8")), Ok(128_000));
-    assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011)), Ok(16_000));
+    assert_eq!(shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8").starts_at(), Ok(128_000));
+    assert_eq!(shipped().fuse("CKSEL", 0b0011).starts_at(), Ok(16_000));
 }
 
 /// DS40002061B figure 9-1: that is the watchdog oscillator, so its frequency
@@ -76,7 +65,7 @@ fn cksel_0011_selects_the_128_khz_oscillator() {
 #[test]
 fn the_128_khz_clock_source_runs_at_the_watchdog_oscillators_frequency() {
     let config = shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8");
-    let mcu = Standalone::new(config.param("fWDT", "119 kHz").unwrap()).unwrap();
+    let mcu = config.param("fWDT", "119 kHz").unwrap().build().unwrap();
     assert_eq!(mcu.chip.clock().hz(), 119_000);
 }
 
@@ -85,13 +74,13 @@ fn the_128_khz_clock_source_runs_at_the_watchdog_oscillators_frequency() {
 #[test]
 fn cksel_0000_selects_the_external_clock() {
     let external = || shipped().fuse("CKSEL", 0).unprogram("CKDIV8");
-    assert_eq!(clock(&external().external_clock(12_000_000)), Ok(12_000_000));
+    assert_eq!(external().external_clock(12_000_000).starts_at(), Ok(12_000_000));
     assert_eq!(
-        clock(&external().crystal(12_000_000)),
+        external().crystal(12_000_000).starts_at(),
         Err("CKSEL = 0000 selects an external clock, but there is none".into())
     );
     assert_eq!(
-        clock(&external().external_clock(24_000_000)),
+        external().external_clock(24_000_000).starts_at(),
         Err("an external clock of 24000000 Hz, past 20 MHz".into())
     );
 }
@@ -100,7 +89,7 @@ fn cksel_0000_selects_the_external_clock() {
 #[test]
 fn cksel_0001_is_reserved() {
     let config = shipped().fuse("CKSEL", 0b0001).crystal(16_000_000);
-    assert_eq!(clock(&config), Err("CKSEL = 0001 is reserved".into()));
+    assert_eq!(config.starts_at(), Err("CKSEL = 0001 is reserved".into()));
 }
 
 /// DS40002061B table 9-3: CKSEL3..1 select the low power crystal
@@ -108,7 +97,7 @@ fn cksel_0001_is_reserved() {
 #[test]
 fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
     let low_power =
-        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz).starts_at();
     assert_eq!(low_power(0b1000, 455_000), Ok(455_000));
     assert_eq!(low_power(0b1011, 2_000_000), Ok(2_000_000));
     assert_eq!(low_power(0b1100, 4_000_000), Ok(4_000_000));
@@ -116,13 +105,15 @@ fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
     assert_eq!(low_power(0b1110, 8_000_000), Ok(8_000_000));
     assert_eq!(
         low_power(0b1101, 16_000_000),
-        Err("CKSEL = 1101 selects the low power crystal oscillator for 3000000 to 8000000 Hz, \
-             but the crystal is 16000000 Hz"
+        Err("U1 (ATmega328P): SYSTEM: Y1 on the board, a crystal outside the range of the low \
+             power crystal oscillator (CKSEL), is not modelled yet"
             .into())
     );
     assert_eq!(
-        clock(&shipped().fuse("CKSEL", 0b1111)),
-        Err("CKSEL = 1111 selects the low power crystal oscillator, but there is no crystal".into())
+        shipped().fuse("CKSEL", 0b1111).starts_at(),
+        Err("U1 (ATmega328P): SYSTEM: running from the low power crystal oscillator (CKSEL) \
+             without a crystal on XTAL1 and XTAL2, which the datasheet leaves undefined"
+            .into())
     );
 }
 
@@ -131,7 +122,7 @@ fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
 #[test]
 fn the_full_swing_crystal_oscillator_takes_04_to_20_mhz() {
     let full_swing =
-        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz).starts_at();
     assert_eq!(full_swing(0b0110, 400_000), Ok(400_000));
     assert_eq!(full_swing(0b0111, 20_000_000), Ok(20_000_000));
     assert!(full_swing(0b0111, 24_000_000).is_err());
@@ -144,7 +135,7 @@ fn the_full_swing_crystal_oscillator_takes_04_to_20_mhz() {
 #[test]
 fn the_low_frequency_crystal_oscillator_takes_a_watch_crystal() {
     let low_frequency =
-        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz).starts_at();
     assert_eq!(low_frequency(0b0100, 32_768), Ok(32_768));
     assert_eq!(low_frequency(0b0101, 32_768), Ok(32_768));
     assert!(low_frequency(0b0101, 1_000_000).is_err());
@@ -156,8 +147,8 @@ fn the_low_frequency_crystal_oscillator_takes_a_watch_crystal() {
 /// runs on the internal RC oscillator (section 9.2.1).
 #[test]
 fn a_crystal_the_fuses_do_not_select_is_not_used() {
-    assert_eq!(clock(&shipped().crystal(16_000_000)), Ok(1_000_000));
-    assert_eq!(clock(&crystal(16_000_000)), Ok(16_000_000));
+    assert_eq!(shipped().crystal(16_000_000).starts_at(), Ok(1_000_000));
+    assert_eq!(crystal(16_000_000).starts_at(), Ok(16_000_000));
 }
 
 /// A programmed fuse whose effect is not modelled is refused.
@@ -167,7 +158,7 @@ fn a_crystal_the_fuses_do_not_select_is_not_used() {
 fn programmed_fuses_that_are_not_modelled_are_refused() {
     for (name, what) in [("CKOUT", "the clock output on CLKO"), ("DWEN", "debugWIRE")] {
         let why = format!("{name} is programmed, and {what} is not modelled");
-        assert_eq!(clock(&shipped().program(name)), Err(why));
+        assert_eq!(shipped().program(name).starts_at(), Err(why));
     }
 }
 
@@ -177,10 +168,10 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
 /// WDTON is in DS40002061B table 28-8 and Atmel-7799E table 25-4.
 #[test]
 fn wdton_is_refused_without_a_model_of_the_watchdog() {
-    assert_eq!(clock(&shipped().program("WDTON")), Ok(1_000_000));
-    let atmega16u2 = Config::new(atmega16u2::device()).crystal(8_000_000).program("WDTON");
+    assert_eq!(shipped().program("WDTON").starts_at(), Ok(1_000_000));
+    let atmega16u2 = Board::new(atmega16u2::device()).crystal(8_000_000).program("WDTON");
     let why = "WDTON is programmed, and the chip's watchdog is not modelled";
-    assert_eq!(clock(&atmega16u2), Err(why.into()));
+    assert_eq!(atmega16u2.starts_at(), Err(why.into()));
 }
 
 /// SPIEN, EESAVE and BODLEVEL are taken as they are, as they change nothing
@@ -192,12 +183,12 @@ fn wdton_is_refused_without_a_model_of_the_watchdog() {
 #[test]
 fn fuses_for_a_programmer_or_the_supply_are_taken_as_they_are() {
     let config = shipped().unprogram("SPIEN").program("EESAVE").fuse("BODLEVEL", 0b100);
-    assert_eq!(clock(&config), Ok(1_000_000));
+    assert_eq!(config.starts_at(), Ok(1_000_000));
 }
 
 #[test]
 fn a_chip_whose_fuses_cannot_run_is_not_built() {
-    let Err(error) = Standalone::new(shipped().fuse("CKSEL", 0b0001)) else {
+    let Err(error) = shipped().fuse("CKSEL", 0b0001).build() else {
         panic!("the chip was built");
     };
     assert_eq!(error.to_string(), "cannot build the ATmega328P: CKSEL = 0001 is reserved");
@@ -208,7 +199,7 @@ fn fuses_are_set_by_name_wherever_the_device_has_them() {
     // BOOTSZ is in the high byte of the ATmega328P and the extended byte of
     // the ATmega168P.
     let atmega328p = shipped().fuse("BOOTSZ", 0b01);
-    assert_eq!(atmega328p.fuse_bytes(), [0x62, 0xDB, 0xFF]);
+    assert_eq!(atmega328p.config.fuse_bytes(), [0x62, 0xDB, 0xFF]);
     let atmega168p = Config::new(atmega168p::device()).fuse("BOOTSZ", 0b01);
     assert_eq!(atmega168p.fuse_bytes(), [0x62, 0xDF, 0xFB]);
     assert_eq!(atmega168p.fuse_value("BOOTSZ"), 0b01);
@@ -217,8 +208,11 @@ fn fuses_are_set_by_name_wherever_the_device_has_them() {
 #[test]
 fn fuse_bytes_are_set_all_at_once() {
     let config = shipped().fuses(&[0xFF, 0xDE, 0xFD]);
-    assert_eq!(config.fuse_bytes(), [0xFF, 0xDE, 0xFD]);
-    assert_eq!((config.fuse_value("CKSEL"), config.fuse_value("BOOTRST")), (0b1111, 0));
+    assert_eq!(config.config.fuse_bytes(), [0xFF, 0xDE, 0xFD]);
+    assert_eq!(
+        (config.config.fuse_value("CKSEL"), config.config.fuse_value("BOOTRST")),
+        (0b1111, 0)
+    );
 }
 
 #[test]
@@ -277,16 +271,16 @@ fn a_device_has_no_fuses_the_models_do_not_know() {
     );
 }
 
-/// The start-up time after an external reset that the fuses of `config`
+/// The start-up time after an external reset that the fuses of `board`
 /// select: cycles of the clock source, and of the watchdog oscillator.
-fn start_up(config: &Config) -> Result<(u64, u64), String> {
-    let source_hz = config.system_clock(WATCHDOG_HZ)?.source_hz;
-    config.delay(source_hz, WATCHDOG_HZ).map(|delay| (delay.ck, delay.time_out))
+fn start_up(board: &Board) -> Result<(u64, u64), String> {
+    let delay = board.config.delay(0, WATCHDOG_HZ);
+    delay.map(|delay| (delay.ck, delay.time_out))
 }
 
 /// The start-up times that SUT selects, from 00 to 11, for a clock source
 /// whose fuses `config` sets.
-fn start_ups(config: impl Fn() -> Config) -> Vec<Result<(u64, u64), String>> {
+fn start_ups(config: impl Fn() -> Board) -> Vec<Result<(u64, u64), String>> {
     (0..4).map(|sut| start_up(&config().fuse("SUT", sut))).collect()
 }
 
@@ -377,7 +371,7 @@ fn a_slower_watchdog_oscillator_gives_the_time_outs_of_table_9_2() {
 
 #[test]
 fn a_chip_with_a_reserved_start_up_time_is_not_built() {
-    let Err(error) = Standalone::new(shipped().fuse("SUT", 0b11)) else {
+    let Err(error) = shipped().fuse("SUT", 0b11).build() else {
         panic!("the chip was built");
     };
     assert_eq!(
@@ -387,8 +381,8 @@ fn a_chip_with_a_reserved_start_up_time_is_not_built() {
 }
 
 /// The word address a chip starts from.
-fn start(config: Config) -> u32 {
-    Standalone::new(config).unwrap().cpu.pc
+fn start(config: Board) -> u32 {
+    config.build().unwrap().cpu.pc
 }
 
 /// DS40002061B table 27-4: with BOOTRST unprogrammed, the reset vector is
@@ -414,7 +408,7 @@ fn bootrst_programmed_starts_the_atmega328p_at_the_boot_reset_address() {
 /// extended fuse byte.
 #[test]
 fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
-    let shipped = || Config::new(atmega168p::device()).skip_start_up();
+    let shipped = || Board::new(atmega168p::device()).skip_start_up();
     for (bootsz, address) in [(0b11, 0x1F80), (0b10, 0x1F00), (0b01, 0x1E00), (0b00, 0x1C00)] {
         assert_eq!(start(shipped().program("BOOTRST").fuse("BOOTSZ", bootsz)), address);
     }
@@ -427,7 +421,7 @@ fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
 /// address is the boot reset address.
 #[test]
 fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
-    let mut mcu = Standalone::new(shipped().program("BOOTRST").fuse("BOOTSZ", 0b11)).unwrap();
+    let mut mcu = shipped().program("BOOTRST").fuse("BOOTSZ", 0b11).build().unwrap();
     let application = crate::testing::flash(|p| {
         p.ldi(16, 0xAA).halt();
     });
@@ -464,7 +458,7 @@ fn an_elf_file_for_the_chip_as_it_is_built_loads() {
     let mut addresses: Vec<_> = segments.iter().map(|segment| segment.addr).collect();
     addresses.sort();
     assert_eq!(addresses, [0, 0x82_0000, 0x83_0000, 0x84_0000]);
-    let mut mcu = Standalone::new(shipped()).unwrap();
+    let mut mcu = shipped().build().unwrap();
     assert_eq!(mcu.load(&segments), Ok(()));
     assert_eq!(mcu.mem.flash_word(0), Some(0xE001));
 }
@@ -475,7 +469,7 @@ fn segment(addr: u32, data: &[u8]) -> Segment {
 
 /// What loading a program with `segment` into a shipped ATmega328P gives.
 fn load(segment: Segment) -> Result<(), LoadError> {
-    Standalone::new(shipped()).unwrap().load(&[segment])
+    shipped().build().unwrap().load(&[segment])
 }
 
 /// The fuses of a chip come from its config. An ELF file's that differ are
@@ -493,8 +487,7 @@ fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
         ))
     );
     // A chip built with other fuses takes a program with those.
-    let mut mcu =
-        Standalone::new(shipped().fuses(&[0xFF, 0xDE, 0xFD]).crystal(16_000_000)).unwrap();
+    let mut mcu = shipped().fuses(&[0xFF, 0xDE, 0xFD]).crystal(16_000_000).build().unwrap();
     assert_eq!(mcu.load(&[segment(0x82_0000, &[0xFF, 0xDE, 0xFD])]), Ok(()));
     assert_eq!(
         load(segment(0x82_0002, &[0xFF, 0xFF])),
@@ -505,7 +498,7 @@ fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
 /// A refused program loads nothing.
 #[test]
 fn a_refused_program_leaves_flash_as_it_was() {
-    let mut mcu = Standalone::new(shipped()).unwrap();
+    let mut mcu = shipped().build().unwrap();
     let program = [segment(0, &[0x01, 0xE0]), segment(0x82_0000, &[0xFF])];
     assert!(mcu.load(&program).is_err());
     assert_eq!(mcu.mem.flash_word(0), Some(0xFFFF));
@@ -576,8 +569,8 @@ fn an_image_checks_its_sections_as_loading_does() {
     assert!(matches!(image(segment(0x83_0000, &[0xF3])), Err(LoadError::Refused(_))));
 
     let image = image(segment(0x82_0000, &[0x62])).unwrap();
-    assert_eq!(Standalone::new(shipped()).unwrap().load_image(&image), Ok(()));
-    let mut other = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
+    assert_eq!(shipped().build().unwrap().load_image(&image), Ok(()));
+    let mut other = shipped().unprogram("CKDIV8").build().unwrap();
     assert!(matches!(other.load_image(&image), Err(LoadError::Refused(_))));
     assert_eq!(other.mem.flash_word(0), Some(0xFFFF));
 }
@@ -587,7 +580,7 @@ fn an_image_checks_its_sections_as_loading_does() {
 /// back to what the fuse says, whatever the firmware set.
 #[test]
 fn a_reset_sets_the_prescaler_as_ckdiv8_says() {
-    let mut mcu = Standalone::new(shipped()).unwrap();
+    let mut mcu = shipped().build().unwrap();
     let program = |p: &mut Asm| {
         p.ldi(16, 0x80).sts(CLKPR, 16).ldi(16, 0).sts(CLKPR, 16).halt();
     };

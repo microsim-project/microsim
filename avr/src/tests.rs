@@ -5,14 +5,15 @@
 
 use super::ComponentFault;
 use super::asm::Asm;
+use super::atmega16u2;
 use super::atmega48::{self, ATMEGA328P};
-use super::atmega328p::{Mcu, PART, RAM_END, Standalone, Stop};
+use super::atmega328p::{self, Mcu, PART, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::device::Device;
-use super::mega::Config;
+use super::exint;
 use super::testing::{
-    build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
-    load_elf, load_elf_for, mcu_with, read_pd2, run_to_halt, step_to,
+    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
+    load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
 };
 use super::timer8::Timer8;
 use microsim_asm::avr_asm;
@@ -20,7 +21,8 @@ use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::Clock;
+use microsim_core::sim::{Clock, Sim};
+use microsim_core::units::Frequency;
 use microsim_core::{Component, Fault, FindingKind};
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 
@@ -386,7 +388,7 @@ fn the_multiplies_put_their_product_in_r1_and_r0() {
 
 /// An ATmega328P at 16 MHz whose description says it runs AVRe, the
 /// instruction set without the multiplies.
-fn avre() -> Config {
+fn avre() -> Board {
     let text = ATMEGA328P.replace("instruction_set = \"AVRe+\"", "instruction_set = \"AVRe\"");
     let chip = atmega48::chip(&text).unwrap();
     crystal_for(Box::leak(Box::new(Device::new(&chip, PART).unwrap())), 16_000_000)
@@ -1088,7 +1090,7 @@ fn reloading_firmware_keeps_the_time() {
         EM_AVR,
     )
     .unwrap();
-    let mut mcu = Standalone::new(crystal(16_000_000)).unwrap();
+    let mut mcu = crystal(16_000_000).build().unwrap();
     mcu.load(&program).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert!(cycles > 0);
@@ -1421,7 +1423,7 @@ fn simulation_time_follows_the_cpu_clock() {
 // ---- I/O ports and nets ----
 
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 
 /// Time of a CPU cycle at 16 MHz.
 fn cycle(n: u64) -> Time {
@@ -1475,8 +1477,12 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
 /// value, a nop instruction must be inserted as indicated in Figure 14-4."
 #[test]
 fn pin_reads_lag_writes_by_one_instruction() {
-    let mut mcu = load_elf(avr_asm!(
-        "
+    // The internal RC oscillator, which leaves all of port B to the port.
+    let rc = Board::new(atmega328p::device()).skip_start_up();
+    let mut mcu = load_elf_for(
+        rc,
+        avr_asm!(
+            "
             ldi r16, 0xFF
             out DDRB, r16           ; all outputs, low from edge 2
             ldi r16, 0xA5
@@ -1487,7 +1493,8 @@ fn pin_reads_lag_writes_by_one_instruction() {
         done:
             rjmp done
         "
-    ));
+        ),
+    );
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[17], 0x00);
     assert_eq!(mcu.cpu.r[18], 0xA5);
@@ -1692,6 +1699,95 @@ fn port_c_has_seven_pins_with_rstdisbl_programmed() {
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x7F; 3]);
 }
 
+/// A program that sets every bit of a port's DDRx and PORTx, and reads its
+/// PINx, DDRx and PORTx, from `pinx` on.
+fn set_port(pinx: u16) -> impl FnOnce(&mut Asm) {
+    move |a| {
+        a.ldi(16, 0xFF).out(pinx + 1, 16).out(pinx + 2, 16).nop();
+        a.input(20, pinx).input(21, pinx + 1).input(22, pinx + 2).halt();
+    }
+}
+
+/// What [`set_port`] reads on `board`.
+fn port_reads(board: Board, pinx: u16) -> [u8; 3] {
+    let mut mcu = build_for(board, set_port(pinx));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    [mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]]
+}
+
+/// DS40002061B section 14.3.1: "If PB7 is used as a clock pin, DDB7, PORTB7
+/// and PINB7 will all read 0", and PB6 likewise. A crystal uses both, an
+/// external clock, on XTAL1, only PB6 (table 9-1 and figure 9-4), and the
+/// internal RC oscillator neither.
+#[test]
+fn port_b_has_the_pins_that_carry_no_clock() {
+    const PINB: u16 = 0x03;
+    let on = |cksel| Board::new(atmega328p::device()).fuse("CKSEL", cksel).skip_start_up();
+    assert_eq!(port_reads(on(0b1111).crystal(16_000_000), PINB), [0x3F; 3]);
+    assert_eq!(port_reads(on(0b0100).crystal(32_768), PINB), [0x3F; 3]);
+    assert_eq!(port_reads(on(0b0000).external_clock(16_000_000), PINB), [0xBF; 3]);
+    assert_eq!(port_reads(on(0b0010), PINB), [0xFF; 3]);
+}
+
+/// Atmel-7799E section 2.2.14: PC0 is XTAL2 on the ATmega16U2, and XTAL1 a pin
+/// of its own. Port C has PC2 and PC4 to PC7 too, and PC1 is RESET here.
+#[test]
+fn port_c_of_the_atmega16u2_has_pc0_unless_it_carries_xtal2() {
+    const PINC: u16 = 0x06;
+    let on = |cksel| Board::new(atmega16u2::device()).fuse("CKSEL", cksel).skip_start_up();
+    assert_eq!(port_reads(on(0b1111).crystal(16_000_000), PINC), [0xF4; 3]);
+    assert_eq!(port_reads(on(0b0010), PINC), [0xF5; 3]);
+}
+
+/// No logic level is on the pins of a crystal, so PCINT6, which DS40002061B
+/// table 14-3 has on XTAL1's, has nothing to detect a change with.
+#[test]
+fn a_pin_change_interrupt_on_a_pin_of_the_crystal_is_a_fault() {
+    let mut mcu = build_for(crystal(16_000_000), |a| {
+        a.ldi(16, 1 << 6).sts(exint::PCMSK0, 16);
+        a.ldi(16, 1).sts(exint::PCICR, 16).nop().nop().halt();
+    });
+    let fault = mcu.run(100).unwrap_err().to_string();
+    let what = "read PB6 at 375 ns, whose voltage depends on Y1: that is not modelled yet";
+    assert!(fault.ends_with(what), "{fault}");
+}
+
+/// A board that wires the crystal's nets to the chip has it before the chip.
+#[test]
+fn a_chip_runs_from_a_crystal_that_was_on_the_board_first() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let ends = ["X1", "X2"].map(|name| sim.add_net(name));
+    let crystal_16mhz = Crystal::new(Frequency::from_mhz(16));
+    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal: crystal_16mhz });
+    let id = Mcu::builder("U1", crystal(16_000_000).config)
+        .connect("PB7", ends[0])
+        .connect("PB6", ends[1])
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    sim.get_mut(id).load(&[Segment { addr: 0, data: vec![0; 64] }]).unwrap();
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(sim.get(id).chip.clock().hz(), 16_000_000);
+}
+
+/// A part that drives a pin of the crystal stops the chip from starting, and is
+/// named.
+#[test]
+fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
+    let mut mcu = crystal(16_000_000).build().unwrap();
+    let xtal1 = mcu.pin("PB6").unwrap();
+    let rails = mcu.rails;
+    let mut bench = mcu.sim.build_component("U2", None).on(rails);
+    let driver = bench.add_driver(xtal1, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(
+        mcu.start().unwrap_err().to_string(),
+        "U1 (ATmega328P): SYSTEM: U2 on the board, a driver on a net of a crystal's circuit, is \
+         not modelled yet"
+    );
+}
+
 /// Changing PUD or IVSEL is a fault, as the model treats them as fixed.
 ///
 /// DS40002061B section 14.2.1: PUD "disables the pull-up function for all
@@ -1781,7 +1877,7 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
 /// frequency of the device at the present operating conditions."
 #[test]
 fn a_clock_beyond_the_speed_grade_at_the_supplys_voltage_is_a_finding() {
-    let run = |config: Config, volts| {
+    let run = |config: Board, volts| {
         let mut mcu = build_for(config, |p| {
             p.ldi(16, 0x80).ldi(17, 0x00).sts(CLKPR, 16).sts(CLKPR, 17).halt();
         });
@@ -1981,7 +2077,7 @@ fn a_chip_added_later_starts_then() {
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
     sim.run_to(Time::from_us(3)).unwrap();
 
-    let id = Mcu::builder("U1", crystal(16_000_000))
+    let id = Mcu::builder("U1", crystal(16_000_000).config)
         .connect("PD5", wire)
         .rails(rails)
         .build(&mut sim)
@@ -1994,6 +2090,7 @@ fn a_chip_added_later_starts_then() {
     "
     );
     sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
+    place_crystal(&mut sim, id, atmega328p::device(), 16_000_000);
     assert_eq!(sim.get(id).cycles(), 0);
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
     // SBI takes two cycles and its write takes effect at the edge that
@@ -2013,17 +2110,18 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
-    let driver = Mcu::builder("U1", crystal(16_000_000))
+    let driver = Mcu::builder("U1", crystal(16_000_000).config)
         .connect("PD5", wire)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
-    let reader = Mcu::builder("U2", crystal(16_000_000))
+    let reader = Mcu::builder("U2", crystal(16_000_000).config)
         .connect("PC0", wire)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
+        place_crystal(&mut sim, id, atmega328p::device(), 16_000_000);
         sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
     };
     load(
@@ -2067,7 +2165,7 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let supplied = || {
-        let chip = Mcu::builder("U1", crystal(16_000_000));
+        let chip = Mcu::builder("U1", crystal(16_000_000).config);
         let chip = chip.supply("4", rails.vcc).supply("6", rails.vcc).supply("18", rails.vcc);
         chip.supply("3", rails.gnd).supply("5", rails.gnd)
     };
@@ -2084,11 +2182,13 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
 /// A board can only wire the pins the chip has. Port C has no PC7.
 #[test]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {
-    let mut sim = microsim_core::sim::Sim::new();
+    let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
-    let Err(BuildError::NoSuchPin(error)) =
-        Mcu::builder("U1", crystal(16_000_000)).connect("PC7", wire).rails(rails).build(&mut sim)
+    let Err(BuildError::NoSuchPin(error)) = Mcu::builder("U1", crystal(16_000_000).config)
+        .connect("PC7", wire)
+        .rails(rails)
+        .build(&mut sim)
     else {
         panic!("the chip was built");
     };
@@ -2118,8 +2218,7 @@ fn chips_loaded_from_one_image_share_its_flash() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut chips: Vec<Standalone> =
-        (0..3).map(|_| Standalone::new(crystal(16_000_000)).unwrap()).collect();
+    let mut chips: Vec<Standalone> = (0..3).map(|_| crystal(16_000_000).build().unwrap()).collect();
     for chip in &mut chips {
         chip.load_image(&image).unwrap();
         assert!(chip.mem.shares_flash_with(&image));
@@ -2147,8 +2246,8 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut changed = Standalone::new(crystal(16_000_000)).unwrap();
-    let mut other = Standalone::new(crystal(16_000_000)).unwrap();
+    let mut changed = crystal(16_000_000).build().unwrap();
+    let mut other = crystal(16_000_000).build().unwrap();
     changed.load_image(&image).unwrap();
     other.load_image(&image).unwrap();
     changed.mem.load_flash(0, &elf_flash(avr_asm!("ldi r16, 0x2B"))).unwrap();
@@ -2186,7 +2285,7 @@ fn an_image_is_for_one_device() {
     use super::mega::{Image, Mega};
 
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
-    Standalone::new(crystal(16_000_000)).unwrap().load_image(&image).unwrap();
+    crystal(16_000_000).build().unwrap().load_image(&image).unwrap();
 }
 
 // ---- chips that share a net ----
@@ -2204,11 +2303,12 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
-        let id = Mcu::builder(reference, crystal(hz))
+        let id = Mcu::builder(reference, crystal(hz).config)
             .connect("PD5", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
+        place_crystal(&mut sim, id, atmega328p::device(), hz);
         sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));

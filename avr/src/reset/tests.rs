@@ -2,9 +2,9 @@
 //! RESET pin, DS40002061B sections 11.1, 11.3, 11.4 and 14.3.2.
 
 use super::*;
-use crate::atmega328p::{self, Config, Standalone, Stop};
+use crate::atmega328p::{self, Standalone, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{crystal, in_atmega328p, load_elf_for, part_between};
+use crate::testing::{Board, crystal, in_atmega328p, load_elf_for, part_between};
 use microsim_asm::avr_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
@@ -38,7 +38,7 @@ impl Start {
 /// A chip of `config` running [`PB5_ON`] up to 10 µs, with a button on its
 /// RESET pin that lets go. Returns it, PB5's net, the button, and what PB5
 /// did after power-on.
-fn chip(config: Config) -> (Standalone, NetId, DriverId, Start) {
+fn chip(config: Board) -> (Standalone, NetId, DriverId, Start) {
     let mut mcu = load_elf_for(config, PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
@@ -69,7 +69,7 @@ fn mcusr(mcu: &mut Standalone) -> u8 {
 
 /// A 16 MHz crystal whose start-up time after reset is 14 CK, 875 ns:
 /// CKSEL0 = 1 and SUT = 01, DS40002061B table 9-6.
-fn quick() -> Config {
+fn quick() -> Board {
     crystal(16_000_000).fuse("SUT", 0b01)
 }
 
@@ -191,7 +191,7 @@ fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
 /// 64.002 ms after the rise.
 #[test]
 fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
-    let (mut mcu, pb5, button, start) = chip(Config::new(atmega328p::device()).skip_start_up());
+    let (mut mcu, pb5, button, start) = chip(Board::new(atmega328p::device()).skip_start_up());
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(40 + 64_001)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
@@ -209,7 +209,7 @@ fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
 fn reset_low_again_during_the_start_up_time_starts_it_over() {
     // 14 CK and 512 cycles of the watchdog oscillator, 4 ms: DS40002061B
     // tables 9-12 and 9-2.
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b01).skip_start_up();
+    let config = Board::new(atmega328p::device()).fuse("SUT", 0b01).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
     press(&mut mcu, button, us(1_000), us(1_010));
@@ -250,7 +250,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table
     // 9-12.
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
+    let config = Board::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
@@ -306,7 +306,7 @@ fn the_start_up_time_follows_a_reset_by_the_watchdog() {
 /// 15 of its cycles at 8 MHz end in the second cycle at 1 MHz.
 #[test]
 fn the_watchdogs_reset_pulse_counts_the_undivided_clock() {
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
+    let config = Board::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let mut mcu = load_elf_for(config, PB5_ON);
     assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
@@ -391,7 +391,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
 
 /// When PB5 first changes in [`PB5_ON`] on a chip of `config`, which may
 /// still be in reset at 100 ms.
-fn pb5_starts(config: Config) -> Option<Time> {
+fn pb5_starts(config: Board) -> Option<Time> {
     let mut mcu = load_elf_for(config, PB5_ON);
     let pb5 = mcu.pin("PB5").unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(100)), Ok(Stop::Deadline));
@@ -400,13 +400,13 @@ fn pb5_starts(config: Config) -> Option<Time> {
 
 /// How much later the first instruction runs on a chip of `config` than
 /// at power-on.
-fn start_up(config: Config) -> Time {
+fn start_up(config: Board) -> Time {
     let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
     pb5_starts(config).unwrap() - at_once
 }
 
 /// The same, in cycles of a clock of `hz`.
-fn start_up_cycles(config: Config, hz: u64) -> u64 {
+fn start_up_cycles(config: Board, hz: u64) -> u64 {
     let clock = Clock::new(hz);
     let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
     clock.edge_at_or_after(pb5_starts(config).unwrap()) - clock.edge_at_or_after(at_once)
@@ -414,8 +414,8 @@ fn start_up_cycles(config: Config, hz: u64) -> u64 {
 
 /// An ATmega328P as shipped but with CKDIV8 unprogrammed, so that the
 /// system clock is the clock source.
-fn undivided() -> Config {
-    Config::new(atmega328p::device()).unprogram("CKDIV8")
+fn undivided() -> Board {
+    Board::new(atmega328p::device()).unprogram("CKDIV8")
 }
 
 fn ns(ns: u64) -> Time {
@@ -430,14 +430,14 @@ fn ns(ns: u64) -> Time {
 /// their reset state (section 11.1) and MCUSR has PORF set (section 11.9.1).
 #[test]
 fn a_shipped_chip_runs_64_ms_after_power_on() {
-    let mut mcu = load_elf_for(Config::new(atmega328p::device()), PB5_ON);
+    let mut mcu = load_elf_for(Board::new(atmega328p::device()), PB5_ON);
     let pb5 = mcu.pin("PB5").unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(64)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(pb5), [(Time::ZERO, Level::Floating)]);
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
     // 1.75 µs at 8 MHz, and the next cycle of the 1 MHz system clock.
-    assert_eq!(start_up(Config::new(atmega328p::device())), us(64_002));
+    assert_eq!(start_up(Board::new(atmega328p::device())), us(64_002));
 }
 
 /// DS40002061B table 9-12: the internal RC oscillator, 8 MHz.
@@ -472,7 +472,7 @@ fn the_start_up_time_follows_a_measured_watchdog_oscillator() {
 
 #[test]
 fn a_watchdog_oscillator_of_0_hz_is_refused() {
-    let Err(error) = Standalone::new(undivided().param("fWDT", "0 Hz").unwrap()) else {
+    let Err(error) = undivided().param("fWDT", "0 Hz").unwrap().build() else {
         panic!("the chip was built");
     };
     assert_eq!(

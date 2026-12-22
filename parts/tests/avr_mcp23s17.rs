@@ -9,7 +9,8 @@
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_parts::io::mcp23s17::{self, Pins, Timing};
 
@@ -70,7 +71,7 @@ const FIRMWARE: &[u8] = avr_asm!(
 const GPB: u8 = 0x3C;
 
 fn board(spcr: u8) -> (Standalone, Pins) {
-    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
+    let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(FIRMWARE, EM_AVR).unwrap()).unwrap();
     mcu.cpu.r[20] = spcr;
     let [cs, si, so, sck] = ["PB2", "PB3", "PB4", "PB5"].map(|name| mcu.pin(name).unwrap());
@@ -143,6 +144,11 @@ fn the_spi_writes_and_reads_the_expander_in_modes_0_and_3() {
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
 /// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. It starts
 /// 14 CK and 4 ms after power-on (table 9-6).
-fn crystal_16mhz() -> Config {
-    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+fn crystal_16mhz() -> Standalone {
+    let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
+    let mut mcu = Standalone::new(config).unwrap();
+    let ends = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    mcu
 }

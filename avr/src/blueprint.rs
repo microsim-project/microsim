@@ -8,6 +8,8 @@ use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Part};
 use microsim_core::sim::Sim;
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::Frequency;
 use microsim_desc::{Chip, Pad};
 use microsim_loader::{EM_AVR, Segment};
 
@@ -23,7 +25,7 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
         let carries = |pad: &&Pad| pad.functions.iter().any(|function| function.signal == signal);
         chip.pads.iter().find(carries).map(|pad| pad.name.clone())
     };
-    Ok(Box::new(Avr { config, xtal: pad("XTAL1").zip(pad("XTAL2")) }))
+    Ok(Box::new(Avr { config, xtal: pad("XTAL1").zip(pad("XTAL2")), crystal: None }))
 }
 
 /// The device of a part. A chip keeps its device for as long as the
@@ -45,6 +47,8 @@ struct Avr {
     config: Config,
     /// The pads that carry XTAL1 and XTAL2, if the chip has them.
     xtal: Option<(String, String)>,
+    /// The crystal to place between them.
+    crystal: Option<Crystal>,
 }
 
 impl Blueprint for Avr {
@@ -71,7 +75,8 @@ impl Blueprint for Avr {
         self.config = self.config.clone().params(param);
     }
 
-    /// A crystal or a ceramic resonator between XTAL1 and XTAL2.
+    /// A crystal or a ceramic resonator between XTAL1 and XTAL2, which is
+    /// placed with the part.
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {
         let Some((xtal1, xtal2)) = &self.xtal else {
             return Err("a crystal: the chip has no XTAL1 and XTAL2".into());
@@ -81,7 +86,10 @@ impl Blueprint for Avr {
                 "a crystal between {a} and {b}: XTAL1 and XTAL2 are on {xtal1} and {xtal2}"
             ));
         }
-        self.config = self.config.clone().crystal(hz);
+        if hz == 0 {
+            return Err("a crystal of 0 Hz".into());
+        }
+        self.crystal = Some(Crystal::new(Frequency::from_hz(hz)));
         Ok(())
     }
 
@@ -101,6 +109,10 @@ impl Blueprint for Avr {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        part::place::<Cpu>(self.config, reference, wiring, firmware, sim)
+        let part = part::place::<Cpu>(self.config, reference, wiring, firmware, sim)?;
+        if let (Some((xtal1, xtal2)), Some(crystal)) = (&self.xtal, self.crystal) {
+            part::place_crystal(sim, &part, [xtal1, xtal2], crystal)?;
+        }
+        Ok(part)
     }
 }

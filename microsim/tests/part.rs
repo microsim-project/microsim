@@ -507,6 +507,31 @@ fn an_avr_runs_from_the_crystal_its_fuses_select() {
     assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
 }
 
+/// The same firmware from a crystal that is a part of the board, placed after
+/// the chip. Without one, the chip that needs it stops the run.
+#[test]
+fn an_avr_runs_from_the_crystal_on_its_pins() {
+    let run = |crystal: bool| {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VCC", "GND", 5.0);
+        let led = sim.add_net("LED");
+        let u1 = part("ATmega328P-PU").unwrap().pad("PB5", led).unwrap();
+        let u1 = u1.fuse("CKSEL", 0b1111).unwrap().fuse("CKDIV8", 1).unwrap();
+        let u1 = u1.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")).unwrap();
+        let u1 = u1.rails(rails).build("U1", &mut sim).unwrap();
+        if crystal {
+            let ends = ["PB6", "PB7"].map(|pin| u1.pin(pin).unwrap());
+            let crystal = Crystal::new(Frequency::from_mhz(16));
+            sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        }
+        sim.run_until(Time::from_ms(1100)).map(|_| levels(&sim, led))
+    };
+    assert_eq!(run(true).unwrap(), [Level::Low, Level::High]);
+    let fault = run(false).unwrap_err().to_string();
+    let what = "running from the low power crystal oscillator (CKSEL) without a crystal";
+    assert!(fault.contains(what), "{fault}");
+}
+
 /// DS40002061B figure 1-1: XTAL1 and XTAL2 are on PB6 and PB7.
 #[test]
 fn a_crystal_goes_only_where_an_oscillator_is() {

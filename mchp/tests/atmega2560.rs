@@ -8,6 +8,8 @@
 use std::path::Path;
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
+use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_mchp::{Model, Space};
 
@@ -49,13 +51,15 @@ fn compare(name: &str) -> u64 {
     // A 16 MHz crystal, undivided. Like Microchip's core, it runs its first
     // instruction at power-on.
     let config = Config::new(device())
-        .crystal(16_000_000)
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
         .skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
+    let ends = ["XTAL1", "XTAL2"].map(|pin| mcu.pin(pin).unwrap());
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
     mcu.load(&segments).unwrap();
     let mut model = Model::atmega2560().unwrap();
     for segment in &segments {

@@ -13,9 +13,15 @@ use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
 use microsim_mchp::{Model, Space};
+
+/// The bits of PINB, DDRB and PORTB that are the port's. Those of PB6 and PB7,
+/// which carry the crystal, "will all read 0" (DS40002061B section 14.3.1), but
+/// Microchip's core has no crystal and shows them.
+const PORT_B: u8 = 0x3F;
 
 /// The I/O registers that Microsim models, by data-space address. Not
 /// UDR0: reading it takes a byte from the receiver. Not EEARL and EEARH:
@@ -137,11 +143,13 @@ impl Pair {
         // A 16 MHz crystal on the full swing oscillator, undivided. Like
         // Microchip's core, it runs its first instruction at power-on.
         let config = Config::new(atmega168p::device())
-            .crystal(16_000_000)
             .fuse("CKSEL", 0b0111)
             .unprogram("CKDIV8")
             .skip_start_up();
         let mut ours = Standalone::new(config).unwrap();
+        let ends = ["PB6", "PB7"].map(|pin| ours.pin(pin).unwrap());
+        let crystal = Crystal::new(Frequency::from_mhz(16));
+        ours.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);
         theirs.reset();
@@ -258,10 +266,14 @@ impl Pair {
 
     fn theirs_at(&self, with_io: bool, at_the_end: bool) -> State {
         let model = &self.theirs;
+        let shown = |name: &str| match name {
+            "PINB" | "DDRB" | "PORTB" => PORT_B,
+            _ => 0xFF,
+        };
         let io = IO
             .iter()
             .filter(|&&(_, name)| self.looks_at(name, with_io, at_the_end))
-            .map(|&(addr, name)| (name, model.peek(Space::Data, addr.into())))
+            .map(|&(addr, name)| (name, model.peek(Space::Data, addr.into()) & shown(name)))
             .collect();
         State {
             pc: model.pc(),

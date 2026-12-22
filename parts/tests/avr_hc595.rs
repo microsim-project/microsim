@@ -7,7 +7,8 @@
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_AVR, parse_elf};
 use microsim_parts::logic::hc595::{self, Pins, Timing};
 
@@ -16,7 +17,7 @@ const BYTES: [u8; 4] = [0xa5, 0x3c, 0x01, 0x80];
 
 fn board(timing: Timing) -> (Standalone, Pins) {
     let elf = include_bytes!("firmware/shift.elf");
-    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
+    let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pin(name).unwrap());
 
@@ -98,6 +99,11 @@ fn the_firmware_meets_the_worst_case_timing_requirements() {
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
 /// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. It starts
 /// 14 CK and 4 ms after power-on (table 9-6).
-fn crystal_16mhz() -> Config {
-    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+fn crystal_16mhz() -> Standalone {
+    let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
+    let mut mcu = Standalone::new(config).unwrap();
+    let ends = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    mcu
 }

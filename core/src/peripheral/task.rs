@@ -644,6 +644,20 @@ impl<R: Registers + Clone> Async<R> {
     }
 }
 
+impl<R: Registers + Clone> Async<R> {
+    /// Build the peripheral with other registers than it was given, before its
+    /// function has run: a chip knows its clock only as it starts.
+    ///
+    /// # Panics
+    ///
+    /// If the function has run.
+    pub fn rebuild(&mut self, change: impl FnOnce(&mut R)) {
+        assert!(!self.started, "a peripheral is built before it runs");
+        change(&mut self.initial);
+        self.shared.regs = self.initial.clone();
+    }
+}
+
 impl<R: Registers> Async<R> {
     /// Look at the registers from outside, as the chip does for the things
     /// that are particular to one kind of peripheral.

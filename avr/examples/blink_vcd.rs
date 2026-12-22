@@ -7,6 +7,8 @@
 
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::units::Frequency;
 use microsim_loader::{EM_AVR, parse_elf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,9 +16,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let firmware = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/blink-sleep.elf");
 
     // A 16 MHz crystal on the full swing oscillator, undivided.
-    let config =
-        Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
+    let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
+    let ends = [mcu.pin("PB6")?, mcu.pin("PB7")?];
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 

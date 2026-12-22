@@ -6,7 +6,7 @@
 use super::*;
 use crate::atmega168p;
 use crate::device::Device;
-use crate::mega::{Mega, Standalone, Stop};
+use crate::mega::{Mega, Stop};
 use crate::testing::{crystal, crystal_for, in_atmega328p, in_peripheral, load_elf, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
@@ -291,7 +291,7 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
             .byte 3, 4
         "#
     );
-    let mut mcu = Standalone::new(crystal(16_000_000)).unwrap();
+    let mut mcu = crystal(16_000_000).build().unwrap();
     mcu.eeprom_mut().contents_mut()[0x10] = 0x77;
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.eeprom().contents()[..4], [3, 4, 0xFF, 0xFF]);

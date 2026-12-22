@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::{Config, Standalone, Stop};
-use crate::testing::{build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
+use crate::mega::{Standalone, Stop};
+use crate::testing::{Board, build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
     timer10, usart, usb,
@@ -30,7 +30,7 @@ const HANDLER: u16 = 128;
 
 /// A chip of `config` that does what `setup` writes, goes to sleep with
 /// `smcr` in SMCR, and then sets r21 to 1.
-fn sleeper(config: Config, smcr: u8, setup: impl FnOnce(&mut Asm)) -> Standalone {
+fn sleeper(config: Board, smcr: u8, setup: impl FnOnce(&mut Asm)) -> Standalone {
     build_for(config, |a| {
         a.jmp(HANDLER + 6);
         while a.here() < HANDLER {
@@ -61,7 +61,7 @@ fn held_high(mcu: &mut Standalone, pin: &str) -> DriverId {
 /// The cycles from pulling INT0 low, `asleep` cycles into the run, to the
 /// chip being in the handler, and the chip then. `setup` comes first.
 fn wake_by_int0(
-    config: Config,
+    config: Board,
     smcr: u8,
     asleep: u64,
     setup: impl FnOnce(&mut Asm),
@@ -71,6 +71,7 @@ fn wake_by_int0(
         setup(a);
     });
     let pin = held_high(&mut mcu, "PD2");
+    mcu.start().unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
     assert!(mcu.cpu.sleeping);
     mcu.drive(pin, Drive::Low);
@@ -80,7 +81,7 @@ fn wake_by_int0(
 
 /// The start-up time that the chip of `config` takes to wake with `smcr`,
 /// which is what it takes longer than from idle mode, in cycles.
-fn start_up_cycles(config: &Config, smcr: u8) -> u64 {
+fn start_up_cycles(config: &Board, smcr: u8) -> u64 {
     let latency = |smcr| wake_by_int0(config.clone(), smcr, 1000, |_| {}).0;
     latency(smcr) - latency(IDLE)
 }
@@ -111,7 +112,7 @@ fn power_down_and_power_save_mode_end_after_the_start_up_time() {
         (external, 6),
     ];
     for (config, cycles) in cases {
-        let fuses = (config.fuse_value("CKSEL"), config.fuse_value("SUT"));
+        let fuses = (config.config.fuse_value("CKSEL"), config.config.fuse_value("SUT"));
         for mode in [Mode::PowerDown, Mode::PowerSave] {
             assert_eq!(start_up_cycles(&config, smcr(mode)), cycles, "{mode:?}, {fuses:?}");
         }
@@ -123,7 +124,7 @@ fn power_down_and_power_save_mode_end_after_the_start_up_time() {
 /// at 1 MHz.
 #[test]
 fn the_start_up_time_counts_the_undivided_clock() {
-    let shipped = Config::new(crate::atmega328p::device()).skip_start_up();
+    let shipped = Board::new(crate::atmega328p::device()).skip_start_up();
     assert_eq!(start_up_cycles(&shipped, smcr(Mode::PowerDown)), 1);
 }
 
@@ -161,6 +162,7 @@ fn the_cpu_goes_on_after_sleep_once_the_handler_returns() {
 fn a_level_that_goes_away_in_the_start_up_time_wakes_the_chip_without_an_interrupt() {
     let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| int0(a, 0));
     let pin = held_high(&mut mcu, "PD2");
+    mcu.start().unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     mcu.drive(pin, Drive::Low);
     mcu.schedule_drive(pin, Drive::High, mcu.time_of_cycle(2000));
@@ -243,6 +245,7 @@ fn a_usart_goes_on_with_its_frame_after_the_sleep() {
         });
         let pin = held_high(&mut mcu, "PD2");
         let txd = mcu.pin("PD1").unwrap();
+        mcu.start().unwrap();
         assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(u32::from(usart::UCSR0A), Size::Byte), Ok(0x20), "TXC0 is clear");
         assert_eq!(mcu.nets().level(txd), Level::Low, "TXD holds");
@@ -283,6 +286,7 @@ fn an_edge_wakes_the_chip_only_where_it_is_detected_asynchronously() {
                     a.sts(exint::EIFR, 16).sts(exint::EIMSK, 16);
                 });
                 let driver = held_high(&mut mcu, pin);
+                mcu.start().unwrap();
                 assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
                 mcu.drive(driver, Drive::Low);
                 assert!(mcu.run(40_000).is_ok());
@@ -302,6 +306,7 @@ fn an_edge_that_needs_clkio_is_seen_as_the_chip_wakes() {
         a.ldi(16, 1).sts(exint::PCMSK0, 16).sts(exint::PCICR, 16);
     });
     let (int0, pb0) = (held_high(&mut mcu, "PD2"), held_high(&mut mcu, "PB0"));
+    mcu.start().unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     mcu.drive(int0, Drive::Low);
     assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
@@ -315,7 +320,7 @@ fn an_edge_that_needs_clkio_is_seen_as_the_chip_wakes() {
 /// `mode` that PCINT0 ends. `setup` comes first, with every pin of `high`
 /// high, and the flags are clear as the chip goes to sleep.
 fn flags_after_sleep(
-    config: Config,
+    config: Board,
     mode: Mode,
     high: &[&str],
     setup: impl FnOnce(&mut Asm),
@@ -329,6 +334,7 @@ fn flags_after_sleep(
         held_high(&mut mcu, pin);
     }
     let pb0 = held_high(&mut mcu, "PB0");
+    mcu.start().unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     assert!(mcu.cpu.sleeping);
     mcu.drive(pb0, Drive::Low);
@@ -460,6 +466,7 @@ fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
         let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| int0(a, 0));
         mcu.sim.allow(FindingKind::SpeedGrade);
         let pin = held_high(&mut mcu, "PD2");
+        mcu.start().unwrap();
         assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
         let found = |mcu: &Standalone| {
             mcu.sim.findings().iter().any(|finding| finding.kind == FindingKind::SpeedGrade)
@@ -476,7 +483,7 @@ fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
 /// What the chip of `config`, named `chip`, faults with as it goes to sleep
 /// with `smcr` after `setup`.
 fn assert_faults(
-    (chip, config): (&str, Config),
+    (chip, config): (&str, Board),
     smcr: u8,
     fault: ComponentFault,
     setup: impl FnOnce(&mut Asm),
@@ -493,13 +500,13 @@ fn undefined(peripheral: &str, what: &'static str) -> ComponentFault {
     in_peripheral(peripheral, PeripheralFault::Undefined { what })
 }
 
-fn mega328() -> (&'static str, Config) {
+fn mega328() -> (&'static str, Board) {
     ("ATmega328P", crystal(16_000_000))
 }
 
 /// An ATmega32U4 on a 16 MHz crystal.
-fn mega32u4() -> (&'static str, Config) {
-    let config = Config::new(atmega32u4::device()).crystal(16_000_000).fuse("CKSEL", 0b1111);
+fn mega32u4() -> (&'static str, Board) {
+    let config = Board::new(atmega32u4::device()).crystal(16_000_000).fuse("CKSEL", 0b1111);
     let config = config.fuse("SUT", 0b01).unprogram("CKDIV8").unprogram("JTAGEN");
     ("ATmega32U4", config.unprogram("HWBE").skip_start_up())
 }
@@ -512,7 +519,7 @@ fn a_reserved_sleep_mode_is_undefined() {
     for sm in [0b100, 0b101] {
         assert_faults(mega328(), sm << 1 | SE, reserved(), |_| {});
     }
-    let config = Config::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
+    let config = Board::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
     let mega16u2 = ("ATmega16U2", config);
     assert_faults(mega16u2, smcr(Mode::AdcNoiseReduction), reserved(), |_| {});
 }
@@ -522,7 +529,7 @@ fn a_reserved_sleep_mode_is_undefined() {
 #[test]
 fn a_standby_mode_without_a_crystal_is_undefined() {
     let what = "a standby mode without a crystal or resonator as the clock source";
-    let rc = || ("ATmega328P", Config::new(crate::atmega328p::device()).skip_start_up());
+    let rc = || ("ATmega328P", Board::new(crate::atmega328p::device()).skip_start_up());
     for mode in [Mode::Standby, Mode::ExtendedStandby] {
         assert_faults(rc(), smcr(mode), undefined("SYSTEM", what), |_| {});
     }

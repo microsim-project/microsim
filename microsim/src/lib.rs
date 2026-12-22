@@ -46,15 +46,10 @@ pub use builder::{PartBuilder, PartError, part};
 /// [`microsim_avr`].
 ///
 /// ```
-/// use microsim::avr::*;
+/// use microsim::avr::atmega328p::{Config, Standalone, device};
 ///
-/// // An ATmega328P on its own, on a 16 MHz crystal, with its fuses set to
-/// // run from it undivided.
-/// let config = atmega328p::Config::new(atmega328p::device())
-///     .crystal(16_000_000)
-///     .fuse("CKSEL", 0b0111)
-///     .unprogram("CKDIV8");
-/// let mcu = atmega328p::Standalone::new(config).unwrap();
+/// // An ATmega328P on its own, on its internal RC oscillator, undivided.
+/// let mcu = Standalone::new(Config::new(device()).unprogram("CKDIV8")).unwrap();
 /// assert!(mcu.pin("PB5").is_ok());
 /// ```
 #[cfg(feature = "avr")]

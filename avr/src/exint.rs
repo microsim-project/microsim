@@ -446,6 +446,7 @@ impl Exint {
     /// `cx.cycle`. Reserved bits are read-only zeros.
     pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) {
         self.catch_up(cx.cycle, cx);
+        let before: Vec<InputId> = self.enabled().collect();
         match self.layout.model(addr) {
             EICRA => self.write_eicr(self.eicr & 0xFF00 | u16::from(value), cx.cycle),
             EICRB => self.write_eicr(self.eicr & 0x00FF | u16::from(value) << 8, cx.cycle),
@@ -463,6 +464,14 @@ impl Exint {
             PCMSK1 => self.pcmsk[1] = value & self.pcmsk_mask[1],
             PCMSK2 => self.pcmsk[2] = value & self.pcmsk_mask[2],
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
+        }
+        // The logic looks at a pin as it changes, and one whose level is not
+        // known, such as a pin of a crystal, may never do so.
+        for input in self.enabled().filter(|input| !before.contains(input)) {
+            if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
+                let net = cx.nets.input_net(input);
+                cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
+            }
         }
     }
 

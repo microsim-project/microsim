@@ -7,7 +7,7 @@ use super::{BuildError, Core, IoAccess, Machine, Memory};
 use crate::fault::Fault;
 use crate::peripheral::{Reset, Size};
 use crate::sim::net::{Drive, DriverId, Nets, Rails};
-use crate::sim::{Id, Sim, Stop, Time};
+use crate::sim::{Cpu, Id, Sim, Stop, Time};
 
 /// A simulation with a single chip in it and nothing connected to its pins
 /// except what a test attaches. For anything more, build a [`Sim`].
@@ -58,11 +58,17 @@ impl<C: Core> Standalone<C> {
 
     /// The time the core has reached.
     pub fn now(&self) -> Time {
-        self.time_of_cycle(self.cycles())
+        self.local_time()
     }
 
     /// The time at which the given core cycle starts. For a cycle in the
     /// future this assumes that the clock frequency stays as it is.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has not started, and finds its clock on the board. See
+    /// [`Standalone::start`].
+    #[track_caller]
     pub fn time_of_cycle(&self, cycle: u64) -> Time {
         self.chip.clock().time_of_edge(cycle)
     }
@@ -92,9 +98,25 @@ impl<C: Core> Standalone<C> {
         self.sim.step(self.id.device())
     }
 
+    /// Start the chip, unless it has: it finds its clock on the board, and its
+    /// peripherals see their pins, at the time the simulation has reached.
+    /// The core does not run yet.
+    ///
+    /// Running the chip starts it too. Only a chip whose clock comes from the
+    /// board has to be started first, to ask for its clock before it runs. It
+    /// faults if the board has no clock for it.
+    pub fn start(&mut self) -> Result<(), Fault> {
+        let time = self.local_time();
+        self.sim.settle(time)?;
+        self.chip.check_started().map_err(|fault| self.sim.of_device(self.id.device(), fault))
+    }
+
     /// Run until nothing more can happen or `max_cycles` more cycles have
     /// passed. The last instruction may run a few cycles past the limit.
     pub fn run(&mut self, max_cycles: u64) -> Result<Stop, Fault> {
+        if !self.chip.started() {
+            self.start()?;
+        }
         self.run_until(self.time_of_cycle(self.cycles().saturating_add(max_cycles)))
     }
 
@@ -138,10 +160,10 @@ impl<C: Core> Standalone<C> {
             }
             IoAccess::WriteBit(..) => {}
         }
-        let cycle = machine.cycles();
-        let time = machine.chip.clock().time_of_edge(cycle);
+        let (cycle, time) = (machine.cycles(), machine.local_time());
         self.sim.settle(time)?;
         let value = self.sim.round_of(self.id, time, |machine, cx| {
+            machine.chip.check_started()?;
             // The core may have something to do now: polling it lets it
             // look.
             cx.wake_at(time);

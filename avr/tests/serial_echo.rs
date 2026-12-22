@@ -5,6 +5,9 @@
 //! It sets UBRR0 = 25, so a bit is 16 * 26 = 416 CPU cycles, or exactly
 //! 26 us at 16 MHz: 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
+#[path = "support/crystal.rs"]
+mod crystal;
+
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
@@ -18,7 +21,7 @@ const FIRMWARE_BIT: Time = Time::from_us(26);
 fn bench(baud: u64) -> (Standalone, SerialPort) {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
-    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
+    let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
@@ -129,10 +132,7 @@ fn a_script_whose_answer_never_comes_does_not_finish() {
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
 /// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. The tests count
 /// time from power-on, so it runs its first instruction then.
-fn crystal_16mhz() -> Config {
-    Config::new(device())
-        .crystal(16_000_000)
-        .fuse("CKSEL", 0b0111)
-        .unprogram("CKDIV8")
-        .skip_start_up()
+fn crystal_16mhz() -> Standalone {
+    let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up();
+    crystal::on_16_mhz(config, ["PB6", "PB7"])
 }

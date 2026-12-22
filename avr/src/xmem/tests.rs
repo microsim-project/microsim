@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::atmega2560::{Config, Standalone, Stop, device};
-use crate::testing::load_elf_for;
+use crate::atmega2560::{Standalone, Stop, device};
+use crate::testing::{Board, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
@@ -16,8 +16,8 @@ const CYCLE: u64 = 62_500;
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off.
-fn board() -> Config {
-    Config::new(device())
+fn board() -> Board {
+    Board::new(device())
         .crystal(16_000_000)
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
@@ -176,7 +176,7 @@ fn read_strobes(xmcra: u8, addresses: [u16; 2]) -> Vec<u64> {
     // sts 0x74, r16; lds r20, k; lds r20, k; rjmp .
     program.extend([0x9300, 0x0074, 0x9140, addresses[0], 0x9140, addresses[1], 0xCFFF]);
     let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     mcu.mem.load_flash(0, &bytes).unwrap();
     sram(&mut mcu);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -381,7 +381,7 @@ fn a_reset_gives_the_pins_back_to_the_ports() {
 /// Section 9.4.2: bits 6 to 3 of XMCRB are reserved and read as zero.
 #[test]
 fn the_reserved_bits_of_xmcrb_read_as_zero() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     mcu.write(0x75, Size::Byte, 0xFF).unwrap();
     assert_eq!(mcu.read(0x75, Size::Byte), Ok(0x87));
     mcu.write(0x74, Size::Byte, 0x7F).unwrap();
@@ -396,7 +396,7 @@ fn run_after_sre(words: &[u16]) -> Standalone {
     program.extend(words);
     program.push(0xCFFF);
     let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     mcu.mem.load_flash(0, &bytes).unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     mcu

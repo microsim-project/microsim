@@ -83,4 +83,13 @@ its pins back or is switched on. A missing crystal is no fault of the
 simulation: LFXT1OF says so to the firmware, as on hardware. The crystal has to
 give its start-up time, for which the datasheet has no value.
 
+An AVR whose CKSEL fuses select a crystal oscillator needs the crystal before it
+executes anything. It looks for the crystal between XTAL1 and XTAL2 as the
+simulation starts, so the parts may be placed in any order. Without one, every
+run stops with a fault that names CKSEL. `Standalone::start` starts the chip
+without running it, for a test that has to know the clock first. On the
+ATmega16U2 and ATmega32U4, firmware may start the oscillator later through
+CLKSEL0, and the chip looks then. The start-up time counts the crystal's cycles
+from power-on: one that the crystal gives is not added.
+
 The other chips take their crystal as a setting.

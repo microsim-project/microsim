@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::{Config, Standalone, Stop};
+use crate::mega::{Standalone, Stop};
 use crate::system::{CLKPR, MCUSR, MCUSR_EXTRF, MCUSR_PORF, MCUSR_WDRF, SMCR};
-use crate::testing::{build_for, crystal, crystal_for, in_atmega328p, in_peripheral};
+use crate::testing::{Board, build_for, crystal, crystal_for, in_atmega328p, in_peripheral};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
 use microsim_core::sim::net::{Drive, Electrical};
 
@@ -537,7 +537,7 @@ fn the_other_chips_have_the_same_watchdog() {
     let atmega2560 = hz_16m(atmega2560::device()).fuse("CKSEL", 0b1111).unprogram("JTAGEN");
     let atmega32u4 = hz_16m(atmega32u4::device()).fuse("CKSEL", 0b1111).unprogram("JTAGEN");
     for config in [hz_16m(atmega168p::device()), atmega2560, atmega32u4] {
-        let name = config.device.name.clone();
+        let name = config.config.device.name.clone();
         let mut mcu = build_for(config, |a| {
             program(a, |a| {
                 set(a, WDE | WDIE);
@@ -556,7 +556,7 @@ fn the_other_chips_have_the_same_watchdog() {
 /// WDR does nothing.
 #[test]
 fn wdr_does_nothing_without_a_model_of_the_watchdog() {
-    let config = Config::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
+    let config = Board::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
     let mut mcu = build_for(config, |a| {
         a.wdr().halt();
     });

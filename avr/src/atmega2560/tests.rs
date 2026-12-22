@@ -1,9 +1,8 @@
 //! The ATmega2560 at its pins, from DS40002211A.
 
 use super::*;
-use crate::device::{Model, Pin, ResetPin};
-use crate::fuses::SystemClock;
-use crate::testing::{WATCHDOG_HZ, in_u1, load_elf_for};
+use crate::device::{Model, Pin, SignalPin};
+use crate::testing::{Board, WATCHDOG_HZ, in_u1, load_elf_for};
 use crate::{exint, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
@@ -15,8 +14,8 @@ use microsim_core::{ComponentFault, Fault, PeripheralFault};
 /// off, so that PF7 to PF4 are the firmware's: the low power crystal
 /// oscillator for 8 to 16 MHz with the longest start-up, as Arduino's Mega
 /// 2560 has it.
-fn board() -> Config {
-    Config::new(device())
+fn board() -> Board {
+    Board::new(device())
         .crystal(16_000_000)
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
@@ -29,10 +28,6 @@ fn board() -> Config {
 /// with `fault`.
 fn in_atmega2560(fault: ComponentFault) -> Fault {
     in_u1("ATmega2560", fault)
-}
-
-fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -177,35 +172,40 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
 /// Section 2.3.14: RESET is a pin of its own, not a port's.
 #[test]
 fn reset_is_a_pin_of_its_own() {
-    assert_eq!(device().reset_pin, Some(ResetPin::Dedicated));
+    assert_eq!(device().reset_pin, Some(SignalPin::Dedicated));
+}
+
+/// Sections 2.3.15 and 2.3.16: XTAL1 and XTAL2 are pins of their own.
+#[test]
+fn xtal1_and_xtal2_are_pins_of_their_own() {
+    assert_eq!(device().xtal, [SignalPin::Dedicated; 2]);
+    let mcu = board().build().unwrap();
+    let names = ["XTAL1", "XTAL2"].map(|pin| mcu.nets().name(mcu.pin(pin).unwrap()));
+    assert_eq!(names, ["XTAL1", "XTAL2"]);
 }
 
 /// Section 10.3.1: the chip is shipped with the internal RC oscillator at
 /// 8.0 MHz and CKDIV8 programmed, "resulting in 1.0MHz system clock".
 #[test]
 fn a_shipped_atmega2560_runs_from_the_internal_rc_oscillator_at_1_mhz() {
-    let config = Config::new(device());
-    assert_eq!(
-        config.system_clock(WATCHDOG_HZ),
-        Ok(SystemClock { source_hz: 8_000_000, clkps: 0b0011 })
-    );
-    assert_eq!(clock(&config), Ok(1_000_000));
+    let config = Board::new(device());
+    assert_eq!(config.starts_at(), Ok(1_000_000));
 }
 
 /// Table 10-1: CKSEL 0001 is reserved.
 #[test]
 fn the_reserved_clock_option_is_refused() {
     let why = "CKSEL = 0001 is reserved".to_string();
-    assert_eq!(clock(&board().fuse("CKSEL", 0b0001)), Err(why));
+    assert_eq!(board().fuse("CKSEL", 0b0001).starts_at(), Err(why));
 }
 
 /// Table 10-13: an external clock of 0 to 16 MHz.
 #[test]
 fn an_external_clock_goes_up_to_16_mhz() {
-    let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
-    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
+    let config = |hz| board().fuse("CKSEL", 0b0000).fuse("SUT", 0b10).external_clock(hz);
+    assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
     let why = "an external clock of 16000001 Hz, past 16 MHz";
-    assert_eq!(clock(&config(16_000_001)), Err(why.into()));
+    assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 
 /// Table 10-5: the full swing crystal oscillator, CKSEL 011x, runs a crystal
@@ -213,20 +213,19 @@ fn an_external_clock_goes_up_to_16_mhz() {
 #[test]
 fn the_full_swing_crystal_oscillator_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0111).crystal(hz);
-    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
-    let why = "CKSEL = 0111 selects the full swing crystal oscillator for 400000 to 16000000 Hz, \
-               but the crystal is 20000000 Hz";
-    assert_eq!(clock(&config(20_000_000)), Err(why.into()));
+    assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
+    assert_eq!(config(400_000).starts_at(), Ok(400_000));
+    let why = config(20_000_000).starts_at().unwrap_err();
+    assert!(why.contains("the range of the full swing crystal oscillator (CKSEL)"), "{why}");
 }
 
 /// Table 10-3: the low power crystal oscillator, CKSEL 1111, runs a crystal
 /// of 8 to 16 MHz.
 #[test]
 fn the_low_power_crystal_oscillator_runs_8_to_16_mhz_with_cksel_111x() {
-    assert_eq!(clock(&board()), Ok(16_000_000));
-    let why = "CKSEL = 1111 selects the low power crystal oscillator for 8000000 to 16000000 Hz, \
-               but the crystal is 4000000 Hz";
-    assert_eq!(clock(&board().crystal(4_000_000)), Err(why.into()));
+    assert_eq!(board().starts_at(), Ok(16_000_000));
+    let why = board().crystal(4_000_000).starts_at().unwrap_err();
+    assert!(why.contains("the range of the low power crystal oscillator (CKSEL)"), "{why}");
 }
 
 /// Table 10-8: the low-frequency crystal oscillator starts 14 CK after a
@@ -237,11 +236,11 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
     let config = |cksel, sut| board().crystal(32_768).fuse("CKSEL", cksel).fuse("SUT", sut);
     for cksel in [0b0100, 0b0101] {
         for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-            let delay = config(cksel, sut).delay(32_768, WATCHDOG_HZ).unwrap();
+            let delay = config(cksel, sut).config.delay(32_768, WATCHDOG_HZ).unwrap();
             assert_eq!((delay.ck, delay.time_out), (14, time_out));
         }
         let why = format!("SUT = 11 is reserved for CKSEL = {cksel:04b}");
-        assert_eq!(config(cksel, 0b11).delay(32_768, WATCHDOG_HZ), Err(why));
+        assert_eq!(config(cksel, 0b11).config.delay(32_768, WATCHDOG_HZ), Err(why));
     }
 }
 
@@ -251,7 +250,7 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
 fn the_internal_rc_oscillator_starts_after_14_ck() {
     let config = |sut| board().fuse("CKSEL", 0b0010).fuse("SUT", sut);
     for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-        let delay = config(sut).delay(8_000_000, WATCHDOG_HZ).unwrap();
+        let delay = config(sut).config.delay(8_000_000, WATCHDOG_HZ).unwrap();
         assert_eq!((delay.ck, delay.time_out), (14, time_out));
     }
 }
@@ -323,7 +322,7 @@ fn ports_h_to_l_are_driven_through_the_extended_io_space() {
 /// Section 2.3.7: port G has six pins, PG5 to PG0.
 #[test]
 fn port_g_has_six_pins() {
-    let mcu = Standalone::new(board()).unwrap();
+    let mcu = board().build().unwrap();
     assert!(mcu.pin("PG0").is_ok() && mcu.pin("PG5").is_ok());
     assert!(mcu.pin("PG6").is_err());
 }
@@ -470,7 +469,7 @@ fn a_call_pushes_three_bytes() {
 /// oscillator's calibration (section 10.13.1).
 #[test]
 fn registers_without_a_model_fault() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
     assert_eq!(mcu.read(0x43, Size::Byte), unmodelled("GTCCR"));
     assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));

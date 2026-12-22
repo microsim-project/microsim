@@ -937,6 +937,7 @@ mod at_the_pins {
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
+        mcu.start().unwrap();
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20], 1);
@@ -989,6 +990,7 @@ mod at_the_pins {
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
+        mcu.start().unwrap();
         mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
             mcu.run(1000)
@@ -1010,12 +1012,14 @@ mod at_the_pins {
     fn icp1_reads_high_from_0v6_of_vcc() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let (button, _) = part_on(&mut mcu, 5.0, 3.3, "PB0");
+        mcu.start().unwrap();
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20], 1);
 
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let (button, _) = part_on(&mut mcu, 5.0, 2.5, "PB0");
+        mcu.start().unwrap();
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
             mcu.run(1000)

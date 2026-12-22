@@ -6,6 +6,9 @@
 //! are ignored by default. Run them with
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
+#[path = "support/crystal.rs"]
+mod crystal;
+
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -125,7 +128,7 @@ fn compare_on(chip: &str, mut mcu: Standalone, firmware: &Path, max_steps: u64) 
 
 fn compare_elf(name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
-    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
+    let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
     compare(mcu, &path, u64::MAX)
 }
@@ -180,7 +183,7 @@ fn code_above_128_kb_runs_as_on_simavr() {
     }
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("far-diff.bin");
     std::fs::write(&path, &flash).unwrap();
-    let mut mcu = Standalone::new(atmega2560_board()).unwrap();
+    let mut mcu = atmega2560_board();
     mcu.load(&segments).unwrap();
     // Step 42 is the first after `sbi EECR, EERIE`.
     assert_eq!(compare_on("atmega2560", mcu, &path, 42), 42);
@@ -225,7 +228,7 @@ fn known_disagreement_simavr_carries_into_rampz2() {
     assert!(child.wait().unwrap().success());
     assert_eq!(last.unwrap().r[8], 4, "simavr");
 
-    let mut mcu = Standalone::new(atmega2560_board()).unwrap();
+    let mut mcu = atmega2560_board();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.run(100), Ok(atmega2560::Stop::Halted));
     assert_eq!(mcu.cpu.r[8], 0, "Microsim");
@@ -233,14 +236,14 @@ fn known_disagreement_simavr_carries_into_rampz2() {
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off. Like simavr, it runs its first instruction at power-on.
-fn atmega2560_board() -> Config {
-    Config::new(atmega2560::device())
-        .crystal(16_000_000)
+fn atmega2560_board() -> Standalone {
+    let config = Config::new(atmega2560::device())
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
-        .skip_start_up()
+        .skip_start_up();
+    crystal::on_16_mhz(config, ["XTAL1", "XTAL2"])
 }
 
 // ---- random instruction streams ----
@@ -369,7 +372,7 @@ fn random_instruction_streams_run_as_on_simavr() {
         let path = dir.join(format!("random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
+        let mut mcu = crystal_16mhz();
         // Random instructions touch random I/O registers, which simavr
         // treats as memory when it has no model for them.
         mcu.mem.unmodelled_io_as_memory();
@@ -384,10 +387,7 @@ fn random_instruction_streams_run_as_on_simavr() {
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
 /// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. Like simavr, it
 /// runs its first instruction at power-on.
-fn crystal_16mhz() -> Config {
-    Config::new(device())
-        .crystal(16_000_000)
-        .fuse("CKSEL", 0b0111)
-        .unprogram("CKDIV8")
-        .skip_start_up()
+fn crystal_16mhz() -> Standalone {
+    let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up();
+    crystal::on_16_mhz(config, ["PB6", "PB7"])
 }

@@ -3,9 +3,9 @@
 use super::*;
 use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
-use crate::fuses::{Board, RC_HZ};
-use crate::mega::{Config, Standalone, Stop};
-use crate::testing::{build_for, in_peripheral, in_u1};
+use crate::fuses::RC_HZ;
+use crate::mega::{Standalone, Stop};
+use crate::testing::{Board, build_for, crystal_board, in_peripheral, in_u1};
 use microsim_core::peripheral::{Reset, Size};
 
 /// CLKSTA's RCON, section 6.11.3.
@@ -14,14 +14,14 @@ const RCON: u8 = 1 << 1;
 /// The clock switch running from a crystal of `hz`, the low power crystal
 /// oscillator, as after a reset.
 fn on_a_crystal(hz: u64) -> ClockSwitch {
-    let board = Board { crystal: Some(hz), external: None };
     let cksel = if hz > 8_000_000 { 0b1111 } else { 0b1101 };
     ClockSwitch::new(Fused {
         cksel,
         sut: 0b01,
         source_hz: hz,
         clocks: atmega32u4::device().clocks,
-        board,
+        external: None,
+        xtal: crystal_board(hz).1,
     })
 }
 
@@ -127,7 +127,7 @@ fn with_pinmux_the_pll_runs_from_the_rc_oscillator_and_holds_it_running() {
 #[test]
 fn the_rc_oscillator_at_1_mhz_is_no_input_for_the_pll() {
     let (mut pll, mut switch) = pll();
-    assert_eq!(switch.write(RCCTRL, 1, Time::ZERO), Ok(()));
+    assert_eq!(switch.write(RCCTRL, 1, Time::ZERO, crystal_board(1).0.nets()), Ok(()));
     assert_eq!(pll.write(PLLFRQ, PLLFRQ_PINMUX | 0b0100, Time::ZERO, &mut switch), Ok(()));
     let fault = PeripheralFault::Undefined {
         what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
@@ -225,7 +225,7 @@ fn pck_starts_as_the_pll_locks() {
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with what `program`
 /// writes.
 fn chip(program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
-    let config = Config::new(atmega32u4::device())
+    let config = Board::new(atmega32u4::device())
         .crystal(16_000_000)
         .unprogram("CKDIV8")
         .unprogram("JTAGEN")
@@ -305,7 +305,8 @@ fn atmega16u2_on(hz: Option<u64>) -> ClockSwitch {
         sut: 0b01,
         source_hz,
         clocks: crate::atmega16u2::device().clocks,
-        board: Board { crystal: hz, external: None },
+        external: None,
+        xtal: crystal_board(source_hz).1,
     })
 }
 

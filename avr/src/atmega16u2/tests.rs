@@ -1,10 +1,9 @@
 //! The ATmega16U2 at its pins, from Atmel-7799E.
 
 use super::*;
-use crate::device::{Model, Pin, ResetPin};
+use crate::device::{Model, Pin, SignalPin};
 use crate::exint;
-use crate::fuses::SystemClock;
-use crate::testing::{WATCHDOG_HZ, in_u1, load_elf_for, read_pd2};
+use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
 use crate::usb;
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
@@ -14,18 +13,14 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
 /// entry off.
-fn board() -> Config {
-    Config::new(device()).crystal(16_000_000).unprogram("CKDIV8").unprogram("HWBE").skip_start_up()
+fn board() -> Board {
+    Board::new(device()).crystal(16_000_000).unprogram("CKDIV8").unprogram("HWBE").skip_start_up()
 }
 
 /// The fault a run stops with where U1, the ATmega16U2 under test, faults
 /// with `fault`.
 fn in_atmega16u2(fault: ComponentFault) -> Fault {
     in_u1("ATmega16U2", fault)
-}
-
-fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -142,16 +137,15 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
 /// Section 2.2.12: RESET is PC1, an I/O pin with RSTDISBL programmed.
 #[test]
 fn reset_is_pc1() {
-    assert_eq!(device().reset_pin, Some(ResetPin::Port(pin('C', 1))));
+    assert_eq!(device().reset_pin, Some(SignalPin::Port(pin('C', 1))));
 }
 
 /// Table 25-5: the chip is shipped with CKSEL 1110, the low power crystal
 /// oscillator for 8 to 16 MHz of table 8-3, and CKDIV8 programmed.
 #[test]
 fn a_shipped_atmega16u2_runs_from_its_crystal_divided_by_8() {
-    let config = Config::new(device()).crystal(16_000_000);
-    let clock = config.system_clock(WATCHDOG_HZ).unwrap();
-    assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
+    let config = Board::new(device()).crystal(16_000_000);
+    assert_eq!(config.starts_at(), Ok(2_000_000));
 }
 
 /// Table 8-1: CKSEL 0001, 0011, 0100 and 0101 are reserved. There is no
@@ -160,7 +154,7 @@ fn a_shipped_atmega16u2_runs_from_its_crystal_divided_by_8() {
 fn the_reserved_clock_options_are_refused() {
     for cksel in [0b0001, 0b0011, 0b0100, 0b0101] {
         let why = format!("CKSEL = {cksel:04b} is reserved");
-        assert_eq!(clock(&board().fuse("CKSEL", cksel)), Err(why));
+        assert_eq!(board().fuse("CKSEL", cksel).starts_at(), Err(why));
     }
 }
 
@@ -168,9 +162,9 @@ fn the_reserved_clock_options_are_refused() {
 #[test]
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
-    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
+    assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
     let why = "an external clock of 16000001 Hz, past 16 MHz";
-    assert_eq!(clock(&config(16_000_001)), Err(why.into()));
+    assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 
 /// Table 8-1: CKSEL 0110 and 0111 select the full swing crystal oscillator.
@@ -181,12 +175,9 @@ fn an_external_clock_goes_up_to_16_mhz() {
 fn the_full_swing_crystal_oscillator_takes_a_crystal_of_up_to_8_mhz() {
     let config = |cksel, hz| board().crystal(hz).fuse("CKSEL", cksel);
     for cksel in [0b0110, 0b0111] {
-        assert_eq!(clock(&config(cksel, 8_000_000)), Ok(8_000_000));
-        let why = format!(
-            "CKSEL = {cksel:04b} selects the full swing crystal oscillator for 0 to 8000000 Hz, \
-             but the crystal is 16000000 Hz"
-        );
-        assert_eq!(clock(&config(cksel, 16_000_000)), Err(why));
+        assert_eq!(config(cksel, 8_000_000).starts_at(), Ok(8_000_000));
+        let why = config(cksel, 16_000_000).starts_at().unwrap_err();
+        assert!(why.contains("Y1 on the board, a crystal outside the range"), "{why}");
     }
 }
 
@@ -289,7 +280,7 @@ fn firmware_enables_the_pll_for_a_16_mhz_crystal_and_waits_for_the_lock() {
 /// Figure 1-1 and table 12-6: port C has no PC3.
 #[test]
 fn port_c_has_no_pc3() {
-    let mcu = Standalone::new(board()).unwrap();
+    let mcu = board().build().unwrap();
     for name in ["PC0", "PC2", "PC4", "PC5", "PC6", "PC7"] {
         assert!(mcu.pin(name).is_ok(), "{name}");
     }
@@ -301,7 +292,7 @@ fn port_c_has_no_pc3() {
 /// USART's flow control (section 18.11.5).
 #[test]
 fn registers_without_a_model_fault() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega16u2(ComponentFault::Unmodelled { what }));
     for (addr, name) in [(0x60, "WDTCSR"), (0x50, "ACSR"), (0xCB, "UCSR1D")] {
         assert_eq!(mcu.read(addr, Size::Byte), unmodelled(name), "{name}");
@@ -311,7 +302,7 @@ fn registers_without_a_model_fault() {
 /// Chapter 28 has nothing at 0x67, where the ATmega32U4 has RCCTRL.
 #[test]
 fn there_is_no_rcctrl() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     let fault = ComponentFault::Unmodelled { what: "a reserved I/O register" };
     assert_eq!(mcu.read(0x67, Size::Byte), Err(in_atmega16u2(fault)));
 }
@@ -344,7 +335,7 @@ fn below_2v7_a_driven_pin_is_a_finding() {
 /// reading it faults, naming the bits.
 #[test]
 fn reading_upoe_faults_as_unmodelled() {
-    let mut mcu = Standalone::new(board()).unwrap();
+    let mut mcu = board().build().unwrap();
     let what = "reading D+ and D- (UPOE DPI, DMI)";
     let fault = ComponentFault::Peripheral {
         peripheral: "USB_DEVICE".into(),

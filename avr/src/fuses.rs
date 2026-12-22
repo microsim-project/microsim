@@ -21,7 +21,10 @@
 
 use crate::device::Device;
 use crate::eeprom::ELF_ADDRESS;
+use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Nets;
+use microsim_core::{ComponentId, PeripheralFault};
 use microsim_loader::LoadError;
 
 /// A fuse byte as a description gives it.
@@ -157,17 +160,52 @@ impl Source {
     }
 }
 
-/// What the board gives the chip to clock it from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Board {
-    /// A crystal or ceramic resonator between XTAL1 and XTAL2, by its
-    /// frequency.
-    pub crystal: Option<u64>,
-    /// A clock driven into XTAL1, by its frequency.
-    pub external: Option<u64>,
+/// The clock source that the fuses select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selected {
+    /// One of this frequency in hertz.
+    Hz(u64),
+    /// The crystal oscillator, which runs at the frequency of the crystal that
+    /// is on the board as the chip starts.
+    Crystal(CrystalOscillator),
 }
 
-/// The system clock that the fuses select.
+/// A crystal oscillator, as the fuses set it up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CrystalOscillator {
+    /// The lowest and highest frequency in hertz of a crystal for it.
+    pub range: (u64, u64),
+    /// What the chip does on a board without a crystal.
+    missing: &'static str,
+    /// What a crystal is that is outside the range.
+    refused: &'static str,
+}
+
+impl CrystalOscillator {
+    /// The frequency in hertz of the crystal between `pins`, or a fault that
+    /// names CKSEL if there is none, or not one for this oscillator.
+    pub fn crystal_hz(&self, nets: &Nets, pins: Pins) -> Result<u64, PeripheralFault> {
+        let Some((part, hz)) = crystal(nets, pins)? else {
+            return Err(PeripheralFault::Undefined { what: self.missing });
+        };
+        if !(self.range.0..=self.range.1).contains(&hz) {
+            return Err(PeripheralFault::Circuit { part, what: self.refused });
+        }
+        Ok(hz)
+    }
+}
+
+/// The crystal, or ceramic resonator, on the board between `pins`, and its
+/// frequency in hertz. A fault if the circuit is not that of a crystal.
+pub(crate) fn crystal(
+    nets: &Nets,
+    pins: Pins,
+) -> Result<Option<(ComponentId, u64)>, PeripheralFault> {
+    let circuit = crystal_circuit(nets, pins)?;
+    Ok(circuit.map(|circuit| (circuit.component, circuit.crystal.frequency.as_hz())))
+}
+
+/// The system clock that the chip runs from as it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SystemClock {
     /// The frequency of the clock source, before the prescaler.
@@ -192,33 +230,27 @@ pub const RC_HZ: u64 = 8_000_000;
 /// DS40002061B section 9.5.
 pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 
-/// The system clock that `bytes` select, from the internal oscillators and
-/// what the board gives, or why the chip would not run as the fuses ask.
+/// The clock source that `bytes` select, from the internal oscillators, a
+/// crystal and an `external` clock of a frequency in hertz, or why the chip
+/// would not run as the fuses ask. Whether the board has the crystal shows as
+/// the chip starts.
 ///
 /// The 128 kHz internal oscillator is the watchdog's, which runs at
 /// `watchdog_hz`: DS40002061B figure 9-1 has the watchdog oscillator feed the
 /// clock multiplexer. DS40002211A figure 10-1 does not, but shows no other
 /// oscillator for the ATmega2560's 128 kHz source.
-pub(crate) fn system_clock(
+pub(crate) fn clock_source(
     device: &Device,
     bytes: &[u8],
-    board: Board,
+    external: Option<u64>,
     watchdog_hz: u64,
-) -> Result<SystemClock, String> {
+) -> Result<Selected, String> {
     unmodelled(device, bytes)?;
     let cksel = value(device, bytes, "CKSEL");
-    let crystal = |range: (u64, u64), what: &str| match board.crystal {
-        Some(hz) if (range.0..=range.1).contains(&hz) => Ok(hz),
-        Some(hz) => Err(format!(
-            "CKSEL = {cksel:04b} selects the {what} for {} to {} Hz, but the crystal is {hz} Hz",
-            range.0, range.1
-        )),
-        None => Err(format!("CKSEL = {cksel:04b} selects the {what}, but there is no crystal")),
-    };
     let max = device.clocks.external_max_hz;
-    let source_hz = match device.clocks.sources[usize::from(cksel)] {
-        Source::External => match board.external {
-            Some(hz) if (1..=max).contains(&hz) => hz,
+    Ok(match device.clocks.sources[usize::from(cksel)] {
+        Source::External => match external {
+            Some(hz) if (1..=max).contains(&hz) => Selected::Hz(hz),
             Some(hz) => {
                 return Err(format!("an external clock of {hz} Hz, past {} MHz", max / 1_000_000));
             }
@@ -229,23 +261,48 @@ pub(crate) fn system_clock(
             }
         },
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
-        Source::Rc => RC_HZ,
-        Source::Rc128k => watchdog_hz,
-        Source::LowFrequencyCrystal => {
-            crystal((WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ), "low-frequency crystal oscillator")?
+        Source::Rc => Selected::Hz(RC_HZ),
+        Source::Rc128k => Selected::Hz(watchdog_hz),
+        Source::LowFrequencyCrystal => Selected::Crystal(CrystalOscillator {
+            range: (WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ),
+            missing: "running from the low-frequency crystal oscillator (CKSEL) without a crystal on \
+                      XTAL1 and XTAL2",
+            refused: "a crystal other than the 32.768 kHz one of the low-frequency crystal \
+                      oscillator (CKSEL)",
+        }),
+        Source::FullSwingCrystal => Selected::Crystal(CrystalOscillator {
+            range: device.clocks.full_swing_crystal_hz.expect("the planner checks it"),
+            missing: "running from the full swing crystal oscillator (CKSEL) without a crystal on \
+                      XTAL1 and XTAL2",
+            refused: "a crystal outside the range of the full swing crystal oscillator (CKSEL)",
+        }),
+        Source::LowPowerCrystal => Selected::Crystal(CrystalOscillator {
+            range: low_power_crystal_range(cksel),
+            missing: "running from the low power crystal oscillator (CKSEL) without a crystal on \
+                      XTAL1 and XTAL2",
+            refused: "a crystal outside the range of the low power crystal oscillator (CKSEL)",
+        }),
+    })
+}
+
+/// The prescaler's CLKPS bits after reset, DS40002061B section 9.12.2: 0011
+/// with CKDIV8 programmed, and 0000 without.
+pub(crate) fn initial_clkps(device: &Device, bytes: &[u8]) -> u8 {
+    if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 }
+}
+
+/// The oscillator's pins, XTAL1 and XTAL2, that `bytes` take from their port,
+/// if they are port pins. DS40002061B section 14.3.1: "When used as a clock
+/// pin, the pin can not be used as an I/O pin." A crystal takes both, and an
+/// external clock XTAL1.
+pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
+    match device.clocks.sources[usize::from(value(device, bytes, "CKSEL"))] {
+        Source::LowFrequencyCrystal | Source::FullSwingCrystal | Source::LowPowerCrystal => {
+            [true, true]
         }
-        Source::FullSwingCrystal => {
-            let range = device.clocks.full_swing_crystal_hz;
-            crystal(range.expect("the planner checks it"), "full swing crystal oscillator")?
-        }
-        Source::LowPowerCrystal => {
-            crystal(low_power_crystal_range(cksel), "low power crystal oscillator")?
-        }
-    };
-    // DS40002061B section 9.12.2: CLKPS resets to 0011 with CKDIV8
-    // programmed, and to 0000 without.
-    let clkps = if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 };
-    Ok(SystemClock { source_hz, clkps })
+        Source::External => [true, false],
+        Source::Rc | Source::Rc128k | Source::Reserved => [false, false],
+    }
 }
 
 /// The lowest and highest frequency in hertz of a crystal for the low power

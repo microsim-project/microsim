@@ -21,10 +21,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, Model, Pin, Planned, ResetPin};
+use super::device::{Device, Model, Pin, Planned, SignalPin};
 use super::eeprom::{self, Eeprom};
 use super::exint;
-use super::fuses::{self, Place};
+use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
@@ -32,13 +32,15 @@ use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
 use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 use crate::clock_switch::Fused;
+use microsim_core::chip::oscillator;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request, SharedState,
     Step,
 };
 use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Nets};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_desc::set_param;
@@ -62,8 +64,8 @@ pub type Mcu = Machine<Cpu>;
 /// A simulation with a single megaAVR chip in it.
 pub type Standalone = chip::Standalone<Cpu>;
 
-/// What a chip is built from: the device, its fuses and the clocks the
-/// board gives it.
+/// What a chip is built from: the device, its fuses and the clock the board
+/// may drive into it.
 ///
 /// The fuses start as the chip is shipped: running from the internal RC
 /// oscillator at 8 MHz, divided by 8 (DS40002061B section 9.2.1). The
@@ -72,24 +74,47 @@ pub type Standalone = chip::Standalone<Cpu>;
 /// ```
 /// # use microsim_avr::atmega328p;
 /// # use microsim_avr::mega::Config;
-/// // A 16 MHz crystal on a full swing oscillator, not divided.
-/// let config = Config::new(atmega328p::device())
-///     .crystal(16_000_000)
-///     .fuse("CKSEL", 0b0111)
-///     .unprogram("CKDIV8");
+/// // The full swing crystal oscillator, not divided.
+/// let config = Config::new(atmega328p::device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
 /// assert_eq!(config.fuse_value("CKSEL"), 0b0111);
 /// ```
 ///
+/// A crystal is a part of the board, between the nets of XTAL1 and XTAL2,
+/// which are PB6 and PB7 on the ATmega328P. The chip looks for it as it
+/// starts, so it may be placed after the chip:
+///
+/// ```
+/// # use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+/// use microsim_core::sim::net::{Crystal, Element};
+/// use microsim_core::units::Frequency;
+///
+/// let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
+/// let mut mcu = Standalone::new(config)?;
+/// let ends = [mcu.pin("PB6")?, mcu.pin("PB7")?];
+/// let crystal = Crystal::new(Frequency::from_mhz(16));
+/// mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+/// mcu.start()?;
+/// assert_eq!(mcu.chip.clock().hz(), 16_000_000);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// A method given a fuse the device does not have, or a value that does not
-/// fit it, panics. Building a chip whose fuses select a clock the board does
-/// not give, or a fuse whose effect is not modelled, fails.
+/// fit it, panics. Building a chip whose fuses select an external clock that
+/// the board does not give, or a fuse whose effect is not modelled, fails. A
+/// chip whose fuses select a crystal that is not on the board, or is outside
+/// the range they select, faults as it starts.
+///
+/// The start-up time counts cycles of the crystal from power-on, as the
+/// datasheets give no time for a crystal to start to oscillate. A time that
+/// the crystal gives is not added.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
     params: Params,
-    board: fuses::Board,
+    /// The frequency of the clock driven into XTAL1, if there is one.
+    external: Option<u64>,
     /// Whether the chip runs at once after power-on.
     skip_start_up: bool,
 }
@@ -102,7 +127,7 @@ impl Config {
             device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             params: Params::default(),
-            board: fuses::Board::default(),
+            external: None,
             skip_start_up: false,
         }
     }
@@ -151,17 +176,10 @@ impl Config {
         Ok(self)
     }
 
-    /// Give the chip a crystal, or a ceramic resonator, of `hz` between
-    /// XTAL1 and XTAL2. The fuses decide whether it is used.
-    pub fn crystal(mut self, hz: u64) -> Self {
-        self.board.crystal = Some(hz);
-        self
-    }
-
     /// Drive a clock of `hz` into XTAL1. The fuses decide whether it is
     /// used.
     pub fn external_clock(mut self, hz: u64) -> Self {
-        self.board.external = Some(hz);
+        self.external = Some(hz);
         self
     }
 
@@ -252,10 +270,10 @@ impl Config {
         }
     }
 
-    /// The system clock the fuses select, with a watchdog oscillator of
+    /// The clock source the fuses select, with a watchdog oscillator of
     /// `watchdog_hz`, or why the chip would not run as they ask.
-    pub(crate) fn system_clock(&self, watchdog_hz: u64) -> Result<fuses::SystemClock, String> {
-        fuses::system_clock(self.device, &self.fuses, self.board, watchdog_hz)
+    pub(crate) fn clock_source(&self, watchdog_hz: u64) -> Result<Selected, String> {
+        fuses::clock_source(self.device, &self.fuses, self.external, watchdog_hz)
     }
 
     /// How long the chip stays in reset after a reset, as the fuses select
@@ -263,6 +281,21 @@ impl Config {
     /// `watchdog_hz`.
     pub(crate) fn delay(&self, source_hz: u64, watchdog_hz: u64) -> Result<fuses::Delay, String> {
         fuses::delay(self.device, &self.fuses, source_hz, watchdog_hz)
+    }
+
+    /// What the fuses and settings give the chip to run from, for the one that
+    /// `sim` builds, or why it would not run as they ask.
+    fn clocking(&self, sim: &Builder) -> Result<Clocking, String> {
+        let watchdog_hz = self.watchdog_hz(sim, sim.component())?;
+        let selected = self.clock_source(watchdog_hz)?;
+        let source_hz = match selected {
+            Selected::Hz(hz) => hz,
+            Selected::Crystal(_) => 0,
+        };
+        let clock =
+            fuses::SystemClock { source_hz, clkps: fuses::initial_clkps(self.device, &self.fuses) };
+        let delay = self.delay(source_hz, watchdog_hz)?;
+        Ok(Clocking { watchdog_hz, selected, clock, delay })
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -283,6 +316,18 @@ impl Config {
         let width = self.field(name).1.width;
         assert_eq!(width, 1, "fuse {name} has {width} bits: give its value");
     }
+}
+
+/// What a chip runs from as it starts.
+struct Clocking {
+    /// The frequency of the watchdog oscillator.
+    watchdog_hz: u64,
+    selected: Selected,
+    /// The frequency of a crystal is 0 until the chip has found it, and nothing
+    /// runs before. See [`FromCrystal`].
+    clock: fuses::SystemClock,
+    /// How long the chip stays in reset.
+    delay: fuses::Delay,
 }
 
 impl From<&'static Device> for Config {
@@ -953,15 +998,19 @@ struct ChipPins {
     /// The RESET pin's net and the input that reads it, if the chip has the
     /// pin.
     reset: Option<(NetId, InputId)>,
+    /// The nets of XTAL1 and XTAL2.
+    xtal: oscillator::Pins,
     /// The VBUS pad's net, if the chip has a USB controller that senses it.
     vbus: Option<NetId>,
 }
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
-/// pin the chip does not have.
+/// pin the chip does not have. `taken` are the port pins that are not their
+/// port's.
 fn chip_pins(
     device: &Device,
-    reset_pin: Option<ResetPin>,
+    reset_pin: Option<SignalPin>,
+    taken: &[Pin],
     mut board: BTreeMap<String, NetId>,
     sim: &mut Builder,
 ) -> Result<ChipPins, BuildError> {
@@ -977,23 +1026,26 @@ fn chip_pins(
         for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
             names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
         }
-        let reset = match reset_pin {
-            Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
-            _ => 0,
-        };
-        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !reset, &device.thresholds));
+        let taken = taken.iter().filter(|pin| pin.port == letter);
+        let taken = taken.fold(0, |bits, pin| bits | 1 << pin.bit);
+        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !taken, &device.thresholds));
     }
-    let reset = match reset_pin {
-        Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),
-        Some(ResetPin::Dedicated) => {
-            let net = board.remove("RESET").unwrap_or_else(|| sim.add_net("RESET"));
-            names.insert("RESET".to_owned(), net);
-            Some(net)
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let mut net_of = |pin: SignalPin, name: &str| match pin {
+        SignalPin::Port(pin) => names[&port_pin_name(&pin)],
+        SignalPin::Dedicated => {
+            let net = board.remove(name).unwrap_or_else(|| sim.add_net(name));
+            names.insert(name.to_owned(), net);
+            net
         }
-        None => None,
     };
+    let xtal = oscillator::Pins {
+        input: net_of(device.xtal[0], "XTAL1"),
+        output: net_of(device.xtal[1], "XTAL2"),
+        ground: rails.gnd,
+    };
+    let reset = reset_pin.map(|pin| net_of(pin, "RESET"));
     let reset = reset.map(|net| {
-        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let now = sim.now();
         let thresholds = device.reset_thresholds.clone();
         (net, sim.nets_mut().add_input(net, rails, thresholds, now))
@@ -1014,7 +1066,12 @@ fn chip_pins(
             pins: names.keys().cloned().collect(),
         }));
     }
-    Ok(ChipPins { ports: pins, names, reset, vbus })
+    Ok(ChipPins { ports: pins, names, reset, xtal, vbus })
+}
+
+/// Such as `PB5`.
+fn port_pin_name(pin: &Pin) -> String {
+    format!("P{}{}", pin.port, pin.bit)
 }
 
 /// The nets through which each USART takes its pins over, which the ports
@@ -1280,6 +1337,41 @@ impl Wiring<'_> {
     }
 }
 
+/// The inputs that the models read the port pins with. `clock_pins` and `reset`
+/// are those that are not their port's, and RESET comes with its own input.
+fn pin_inputs(
+    device: &Device,
+    ports: &BTreeMap<char, Pins>,
+    names: &BTreeMap<String, NetId>,
+    clock_pins: &[Pin],
+    reset: Option<(Pin, InputId)>,
+    sim: &mut Builder,
+) -> BTreeMap<char, [Option<InputId>; 8]> {
+    let input = |port: &Pins, bit: u8| port.has_pin(bit).then(|| port.input(bit));
+    let mut inputs: BTreeMap<char, [Option<InputId>; 8]> = ports
+        .iter()
+        .map(|(&letter, port)| (letter, std::array::from_fn(|bit| input(port, bit as u8))))
+        .collect();
+    let mut set = |pin: &Pin, input| {
+        let port = inputs.get_mut(&pin.port).expect("a pin is on a port");
+        port[usize::from(pin.bit)] = Some(input);
+    };
+    // DS40002061B table 14-3 has PCINT6 and PCINT7 on the pins of XTAL1 and
+    // XTAL2 whatever they are used as. No logic level is on those of a crystal,
+    // so using one there is a fault.
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    for pin in clock_pins {
+        let (net, now) = (names[&port_pin_name(pin)], sim.now());
+        set(pin, sim.nets_mut().add_input(net, rails, device.thresholds.clone(), now));
+    }
+    // A port pin that is RESET is not the port's, but its other functions, such
+    // as PCINT14 on the ATmega328P, read it as RESET.
+    if let Some((pin, input)) = reset {
+        set(&pin, input);
+    }
+    inputs
+}
+
 /// Give `id` the data-space addresses `addresses`.
 fn claim(map: &mut AddressMap, addresses: impl IntoIterator<Item = u16>, id: PeripheralId) {
     for address in addresses {
@@ -1343,16 +1435,50 @@ fn on_io_clock(model: &Model) -> bool {
     }
 }
 
-/// The chip of `peripherals`, on a clock of `hz`, with those that run from
-/// clkI/O in a clock domain for it.
-fn clocked(device: &Device, peripherals: Peripherals, map: AddressMap, hz: u64) -> Chip {
+/// The peripherals that the frequency of a crystal concerns, and where the chip
+/// finds it.
+struct FromCrystal {
+    oscillator: fuses::CrystalOscillator,
+    xtal: oscillator::Pins,
+    /// The system registers.
+    system: PeripheralId,
+    /// The reset logic.
+    reset: PeripheralId,
+    /// The prescaler's CLKPS bits after reset.
+    clkps: u8,
+}
+
+impl FromCrystal {
+    /// Look for the crystal, as the chip starts, and tell the peripherals. The
+    /// frequency of the chip's clock.
+    fn start(&self, io: &mut Io, nets: &Nets) -> Result<u64, ComponentFault> {
+        let peripherals = &mut io.peripherals;
+        let source_hz = self.oscillator.crystal_hz(nets, self.xtal).map_err(|fault| {
+            let peripheral = peripherals.name(self.system).to_owned();
+            ComponentFault::Peripheral { peripheral, fault }
+        })?;
+        peripherals.typed_mut::<System>(self.system).run_from(source_hz);
+        let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
+        reset.rebuild(|logic| logic.run_from(source_hz));
+        Ok(fuses::SystemClock { source_hz, clkps: self.clkps }.hz())
+    }
+}
+
+/// The chip of `peripherals`, with those that run from clkI/O in a clock
+/// domain for it. `chip` puts it on its clock.
+fn clocked(
+    device: &Device,
+    peripherals: Peripherals,
+    map: AddressMap,
+    chip: impl FnOnce(Io) -> Chip,
+) -> Chip {
     let on_io_clock: Vec<PeripheralId> = device
         .models
         .iter()
         .filter(|planned| on_io_clock(&planned.model))
         .map(|planned| peripherals.find(&planned.name).expect("the models were added"))
         .collect();
-    let mut chip = Chip::new(Io::new(peripherals, map), hz);
+    let mut chip = chip(Io::new(peripherals, map));
     let io_clock = chip.add_domain(DomainId::CHIP, true);
     for id in on_io_clock {
         chip.place(id, io_clock);
@@ -1470,29 +1596,41 @@ impl Core for Cpu {
     /// is the RESET pin unless RSTDISBL is programmed (DS40002061B section
     /// 14.3.2): not the port's, which reads 0 in its bits. A RESET pin of its
     /// own is named `RESET`, as on the ATmega32U4.
+    ///
+    /// The port pins that carry XTAL1 and XTAL2 are not the port's either
+    /// while the fuses select the crystal oscillator. DS40002061B section
+    /// 14.3.1: "If PB7 is used as a clock pin, DDB7, PORTB7 and PINB7 will all
+    /// read 0." Atmel-7799E does not say what PC0, which is XTAL2 on the
+    /// ATmega16U2, reads as. The model has it read 0 too. Pins of their own are
+    /// named `XTAL1` and `XTAL2`.
     fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
-        let watchdog_hz = config.watchdog_hz(sim, sim.component()).map_err(refused)?;
-        let clock = config.system_clock(watchdog_hz).map_err(refused)?;
-        let delay = config.delay(clock.source_hz, watchdog_hz).map_err(refused)?;
+        let Clocking { watchdog_hz, selected, clock, delay } =
+            config.clocking(sim).map_err(refused)?;
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
-        let fused = Fused {
-            cksel: fuses::value(config.device, &config.fuses, "CKSEL"),
-            sut: fuses::value(config.device, &config.fuses, "SUT"),
-            source_hz: clock.source_hz,
-            clocks: config.device.clocks,
-            board: config.board,
-        };
-        let Config { device, fuses, .. } = config;
+        let Config { device, fuses, external, .. } = config;
         let board = wiring.pins;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
 
-        let ChipPins { ports: mut pins, names, reset: reset_net, vbus: vbus_net } =
-            chip_pins(device, reset_pin, board, sim)?;
+        // The port pins that carry a clock, and RESET.
+        let xtal = device.xtal.into_iter().zip(fuses::clock_pins(device, &fuses));
+        let clock_pins = xtal.filter(|&(_, used)| used).filter_map(|(pin, _)| pin.on_port());
+        let clock_pins: Vec<Pin> = clock_pins.collect();
+        let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
+        let ChipPins { ports: mut pins, names, reset: reset_net, xtal, vbus: vbus_net } =
+            chip_pins(device, reset_pin, &taken.concat(), board, sim)?;
+        let fused = Fused {
+            cksel: fuses::value(device, &fuses, "CKSEL"),
+            sut: fuses::value(device, &fuses, "SUT"),
+            source_hz: clock.source_hz,
+            clocks: device.clocks,
+            external,
+            xtal,
+        };
 
         let usarts = usart_pins(device, sim, &mut pins);
         let timer_outputs = timer_outputs(device, sim, &mut pins);
@@ -1501,19 +1639,9 @@ impl Core for Cpu {
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
 
-        let input = |port: &Pins, bit: u8| port.has_pin(bit).then(|| port.input(bit));
-        let mut pin_inputs: BTreeMap<char, [Option<InputId>; 8]> = pins
-            .iter()
-            .map(|(&letter, port)| (letter, std::array::from_fn(|bit| input(port, bit as u8))))
-            .collect();
-        // A port pin that is RESET is not the port's, but its other
-        // functions, such as PCINT14 on the ATmega328P, read it as RESET.
-        let mut reset = None;
-        if let (Some(ResetPin::Port(pin)), Some((_, input))) = (reset_pin, reset_net) {
-            reset = Some(input);
-            pin_inputs.get_mut(&pin.port).expect("a pin is on a port")[usize::from(pin.bit)] =
-                Some(input);
-        }
+        let reset_input = reset_net.map(|(_, input)| input);
+        let reset_on_port = reset_pin.and_then(SignalPin::on_port).zip(reset_input);
+        let pin_inputs = pin_inputs(device, &pins, &names, &clock_pins, reset_on_port, sim);
         for planned in &device.ports {
             let port = pins.remove(&planned.letter).expect("made above");
             let id = peripherals.push(&planned.name[..], gpio::port(port, planned.pinx));
@@ -1522,7 +1650,7 @@ impl Core for Cpu {
 
         let wiring = Wiring {
             pin_inputs,
-            reset,
+            reset: reset_on_port.map(|(_, input)| input),
             usarts,
             timer_outputs,
             vbus: vbus_net,
@@ -1540,14 +1668,20 @@ impl Core for Cpu {
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
-        let input = reset_net.map(|(_, input)| input);
-        peripherals.push("RESET", reset::logic(input, delay, power_on, hwb));
+        let reset = peripherals.push("RESET", reset::logic(reset_input, delay, power_on, hwb));
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, ELECTRICAL));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }
 
-        let chip = clocked(device, peripherals, map, clock.hz());
+        let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
+        let chip = clocked(device, peripherals, map, |io| match selected {
+            Selected::Hz(_) => Chip::new(io, clock.hz()),
+            Selected::Crystal(oscillator) => {
+                let crystal = FromCrystal { oscillator, xtal, system, reset, clkps: clock.clkps };
+                Chip::clocked_by_board(io, move |io, nets| crystal.start(io, nets))
+            }
+        });
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
         memory.xmem = reached.xmem;

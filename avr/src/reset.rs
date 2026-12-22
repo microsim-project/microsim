@@ -94,6 +94,13 @@ pub(crate) fn logic(
     Async::new(Logic { pin, delay, power_on, hwb }, behaviour)
 }
 
+impl Logic {
+    /// Count the start-up time in cycles of a clock source of `hz`.
+    pub fn run_from(&mut self, hz: u64) {
+        self.delay.source_hz = hz;
+    }
+}
+
 impl MemoryMapped for Logic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")

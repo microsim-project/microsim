@@ -175,6 +175,15 @@ impl System {
         self
     }
 
+    /// Run from a clock source of `source_hz`, now and after each reset: the
+    /// crystal that the chip found as it started.
+    pub(crate) fn run_from(&mut self, source_hz: u64) {
+        (self.clock.source_hz, self.source_hz) = (source_hz, source_hz);
+        if let Some(switch) = &mut self.switch {
+            *switch = ClockSwitch::new(Fused { source_hz, ..switch.fused() });
+        }
+    }
+
     /// The model of a chip with a PLL, after
     /// [`with_clock_switch`](System::with_clock_switch).
     pub(crate) fn with_pll(mut self, kind: pll::Kind) -> Self {
@@ -313,7 +322,7 @@ impl System {
             self.switch.as_mut().expect("only a chip with a clock switch has its registers");
         let pll = self.pll.as_ref().filter(|pll| pll.enabled());
         let input_hz = pll.map(|pll| pll.input_hz(switch));
-        switch.write(addr, value, cx.time())?;
+        switch.write(addr, value, cx.time(), cx.nets)?;
         // Section 6.10.1 disables the PLL before switching from the clock
         // it runs on, and 6.10.2 enables it after.
         if pll.map(|pll| pll.input_hz(switch)) != input_hz {

@@ -12,8 +12,9 @@ use std::fmt;
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
 use microsim::avr::mega::{Image, Mega};
 use microsim::loader::{EM_AVR, parse_elf};
-use microsim::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
 use microsim::sim::{Id, Sim, Time};
+use microsim::units::Frequency;
 use microsim::{ComponentId, Fault};
 
 use crate::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins};
@@ -22,12 +23,21 @@ use crate::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins};
 const FIRMWARE: &[u8] = include_bytes!("../firmware/cell.elf");
 
 /// The cells' clock.
-const CLOCK_HZ: u64 = 16_000_000;
+const CLOCK: Frequency = Frequency::from_mhz(16);
 
-/// A cell's chip: an ATmega328P on a 16 MHz crystal, undivided,
-/// with the full swing crystal oscillator (DS40002061B table 9-5).
+/// A cell's chip: an ATmega328P that runs from a crystal, undivided, with the
+/// full swing crystal oscillator (DS40002061B table 9-5).
 pub fn cell_chip() -> Config {
-    Config::new(device()).crystal(CLOCK_HZ).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+    Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+}
+
+/// Put a 16 MHz crystal, as the component `reference`, between XTAL1 and XTAL2
+/// of the cell's chip `id`.
+pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, reference: impl Into<String>) {
+    let chip = sim.get(id);
+    let ends = ["PB6", "PB7"].map(|pin| chip.pin(pin).expect("the ATmega328P has the pin"));
+    let crystal = Crystal::new(CLOCK);
+    sim.build_component(reference, None).add_element(Element::Crystal { ends, crystal });
 }
 
 /// How long a cell stays in reset after power-on: 14 CK and, with its fuses,
@@ -130,6 +140,7 @@ impl Board {
                 cell = cell.connect(*pin, net);
             }
             let id = cell.build(&mut sim).expect("a cell's pins are the ATmega328P's");
+            place_crystal(&mut sim, id, format!("Y{x}_{y}"));
             let chip = sim.get_mut(id);
             chip.load_image(&image).expect("the cell firmware fits the ATmega328P");
             chip.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);

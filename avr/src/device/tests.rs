@@ -2,7 +2,7 @@ use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
-use crate::testing::{crystal, crystal_for, in_u1, label, load_elf_for, step_to};
+use crate::testing::{Board, crystal, crystal_for, in_u1, label, load_elf_for, step_to};
 use crate::{ComponentFault, atmega168p, cpu, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
@@ -162,7 +162,7 @@ fn the_atmega168p_has_half_the_memory() {
 /// ADC7 are pins of their own (DS40002061B section 1.1.9).
 #[test]
 fn the_atmega328p_has_the_port_pins_of_its_package() {
-    let mcu = Standalone::new(crystal(16_000_000)).unwrap();
+    let mcu = crystal(16_000_000).build().unwrap();
     let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
     let mut expected: Vec<String> = Vec::new();
     for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {
@@ -451,7 +451,7 @@ fn reads_as_described_after_reset(
         let shift = 8 * (u32::from(address) - register.address);
         let defined = (register.reset.defined >> shift) as u8;
         let expected = (register.reset.value >> shift) as u8 & defined;
-        let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+        let mut mcu = load_elf_for(rc(device), program);
         prepare(&mut mcu);
         [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
         let name = format!("{}.{} at {address:#x}", peripheral.name, register.name);
@@ -470,6 +470,12 @@ fn reads_as_described_after_reset(
             other => panic!("{name}: {other:?}"),
         }
     }
+}
+
+/// A `device` on its internal RC oscillator, undivided, which leaves every pin
+/// of port B to the port. It runs its first instruction at power-on.
+fn rc(device: &'static Device) -> Board {
+    Board::new(device).unprogram("CKDIV8").skip_start_up()
 }
 
 /// The description gives each register's value after reset from the
@@ -512,7 +518,7 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
             change_every_register(mcu, device);
             assert_eq!(mcu.reset(Reset::External), Ok(()));
         });
-        let mut mcu = load_elf_for(crystal_for(device, 16_000_000), avr_asm!("rjmp .-2"));
+        let mut mcu = load_elf_for(rc(device), avr_asm!("rjmp .-2"));
         change_every_register(&mut mcu, device);
         assert_eq!(mcu.reset(Reset::External), Ok(()));
         let pins: Vec<_> = mcu.pins().map(|(name, net)| (name.to_owned(), net)).collect();

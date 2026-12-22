@@ -194,6 +194,7 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
+        mcu.start().unwrap();
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10));
         mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(35));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -237,6 +238,7 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let (pd2, pb0) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PB0"));
+    mcu.start().unwrap();
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10)); // not enabled
     mcu.schedule_drive(pb0, Drive::High, mcu.time_of_cycle(40));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -277,6 +279,7 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
     mcu.sim.set_rails(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
     mcu.drive(pd2, Drive::High);
+    mcu.start().unwrap();
     mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(50));
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(100));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
@@ -314,6 +317,7 @@ fn sbi_clears_only_its_own_flag() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let (pd2, pd3) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PD3"));
+    mcu.start().unwrap();
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(5));
     mcu.schedule_drive(pd3, Drive::High, mcu.time_of_cycle(5));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -365,6 +369,7 @@ fn a_change_of_sense_mode_shows_an_earlier_edge() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
+    mcu.start().unwrap();
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(3));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20..25], [1, 0, 1, 0, 0]);
@@ -407,6 +412,7 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let pd4 = driver(&mut mcu, bench, "PD4");
+    mcu.start().unwrap();
     mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
     let vector = step_to(&mut mcu, label(elf, "pcint2_vector"));
     // The synchroniser has the change at 1001 and PCIF2 goes up at 1003.
@@ -484,6 +490,7 @@ fn a_pulse_between_two_samples_is_missed() {
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
+        mcu.start().unwrap();
         let at = |cycle: f64| {
             let period = mcu.time_of_cycle(1).as_ps();
             Time::from_ps((cycle * period as f64) as u64)
@@ -520,6 +527,7 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
+    mcu.start().unwrap();
     mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(1000)
@@ -565,6 +573,7 @@ fn int0_reads_high_from_0v6_of_vcc() {
     for (part, unknown) in [(3.3, false), (2.5, true)] {
         let mut mcu = load_elf(INT0_LOW_LEVEL);
         let (button, _) = part_on(&mut mcu, 5.0, part, "PD2");
+        mcu.start().unwrap();
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(10));
         let run = mcu.run(1000);
         if unknown {
@@ -585,6 +594,7 @@ fn a_falling_supply_of_what_drives_int0_is_a_finding_at_once() {
     let mut mcu = load_elf(INT0_LOW_LEVEL);
     let (button, supply) = part_on(&mut mcu, 5.0, 5.0, "PD2");
     mcu.drive(button, Drive::High);
+    mcu.start().unwrap();
     let fell = mcu.time_of_cycle(100);
     assert_eq!(mcu.run_to(fell), Ok(Stop::Deadline));
     mcu.sim.set_source(supply, 2.5);
@@ -673,6 +683,7 @@ fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
+        mcu.start().unwrap();
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(20));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!((mcu.cpu.r[21], mcu.cpu.r[22]), (0x01, 0x04), "the flags before");

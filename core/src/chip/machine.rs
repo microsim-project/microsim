@@ -237,10 +237,10 @@ impl<C: Core> Machine<C> {
     /// keeps what it holds. Faults if a peripheral cannot reset.
     pub fn reset_in(sim: &mut Sim, id: Id<Self>, cause: Reset) -> Result<(), Fault> {
         let machine = sim.get(id);
-        let cycle = machine.cycles();
-        let time = machine.chip.clock().time_of_edge(cycle);
+        let (cycle, time) = (machine.cycles(), machine.local_time());
         sim.settle(time)?;
         sim.round_of(id, time, |machine, cx| {
+            machine.chip.check_started()?;
             // The core starts again, and may have been blocked: polling it
             // lets it run.
             cx.wake_at(time);
@@ -387,6 +387,9 @@ impl<C: Core> Machine<C> {
 impl<C: Core> Device for Machine<C> {
     fn poll(&mut self, cx: &mut DeviceCx) {
         self.chip.poll(cx, &mut self.mem);
+        if !self.chip.started() {
+            return;
+        }
         self.follow_chip_reset();
         // Polling a blocked core unblocks it, so what is due now needs no
         // wake: the core sees it when it runs.
@@ -398,7 +401,8 @@ impl<C: Core> Device for Machine<C> {
 
 impl<C: Core> Cpu for Machine<C> {
     fn local_time(&self) -> Time {
-        self.chip.clock().time_of_edge(self.cycles())
+        // Edge 0 has its time before the clock has a frequency.
+        self.chip.domains.chip().time_of_edge(self.cycles())
     }
 
     fn cycles(&self) -> u64 {
@@ -406,10 +410,12 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {
+        self.chip.check_started()?;
         self.advance()
     }
 
     fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
+        self.chip.check_started()?;
         // Until the core waits for the chip, nothing outside it can change,
         // so neither can the limit, in cycles.
         let limit = self.chip.clock().edge_at_or_after(limit);
