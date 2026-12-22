@@ -6,9 +6,10 @@
 //! oversampling by 16.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], and what happens over time is a transmitter and a
-//! receiver side by side. Its pins are the signals `<name>_TX` and
-//! `<name>_RX`, which the GPIO ports route to pins in alternate-function mode.
+//! registers are [`Regs`], and what happens over time is a transmitter, a
+//! receiver and a watch on CTS side by side. Its pins are the signals
+//! `<name>_TX`, `<name>_RX`, `<name>_CTS` and `<name>_RTS`, which the GPIO
+//! ports route to pins in alternate-function mode.
 //!
 //! # Timing
 //!
@@ -44,6 +45,12 @@
 //! again until the RXFNE bit has been set (i.e. a new idle line occurs)"
 //! (RM0490 rev 6 section 26.8.9).
 //!
+//! Flow control (section 26.3.11): with CTSE, a data frame starts only while
+//! CTS is low, and a change of CTS sets the flag CTS. The idle frame of
+//! enabling the transmitter does not wait. With RTSE, RTS is low while the
+//! receiver is on and RXNE clear, and high otherwise. The port has the pin
+//! while UE is clear.
+//!
 //! # Flags
 //!
 //! Reading USART_SR and then USART_DR clears PE, FE, NE, ORE and IDLE, and
@@ -55,8 +62,8 @@
 //! USART_SR before it.
 //!
 //! The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE & RXNEIE, IDLE &
-//! IDLEIE, PE & PEIE, or one of FE, NE and ORE with both EIE and DMAR, from the
-//! edge after the flag (figure 26-17).
+//! IDLEIE, CTS & CTSIE, PE & PEIE, or one of FE, NE and ORE with both EIE and
+//! DMAR, from the edge after the flag (figure 26-17).
 //!
 //! TXE with DMAT requests a write of USART_DR from the DMA, on the signal
 //! `<name>_TX_DMA`, and RXNE with DMAR a read of it, on `<name>_RX_DMA`
@@ -71,18 +78,19 @@
 //! The clock stops in Stop mode. A frame that is being sent stands still, and
 //! goes on as the chip runs again. The receiver sees nothing of RX meanwhile,
 //! so Stop mode in a frame that it receives is a fault, and so is a change of
-//! RX in Stop mode with the receiver on.
+//! RX in Stop mode with the receiver on, or of CTS with CTSE.
 //!
 //! # Not modelled
 //!
 //! A fault when selected: oversampling by 8, mute mode, break characters,
-//! automatic baud rate detection, synchronous and half-duplex modes, hardware
-//! flow control, and disabling the transmitter while it is sending.
+//! automatic baud rate detection, synchronous and half-duplex modes, and
+//! disabling the transmitter while it is sending.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
 // a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
 // the end of a single stop bit, the phase of the receiver's samples against the
-// falling edge, when IDLE rises, and whether it does before the first
-// character, or again without one.
+// falling edge, how long before a frame CTS has to be low, when RTS rises
+// against RXNE and what it is with RE clear, when IDLE rises, and whether it
+// does before the first character, or again without one.
 // TODO: check on hardware whether clearing UE resets the flags. The manual does
 // not say, and the model keeps them.
 
@@ -124,6 +132,7 @@ pub const IDLE: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
+pub const CTS: u32 = 1 << 9;
 /// The flags of what is wrong with a frame.
 const ERRORS: u32 = PE | FE | NE | ORE;
 /// The flags that reading USART_SR and then USART_DR clears.
@@ -164,9 +173,11 @@ const CR2_UNMODELLED: &[(u32, &str)] = &[
 const EIE: u32 = 1 << 0;
 pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
+pub const RTSE: u32 = 1 << 8;
+pub const CTSE: u32 = 1 << 9;
+pub const CTSIE: u32 = 1 << 10;
 const CR3_UNMODELLED: &[(u32, &str)] = &[
     (1 << 3, "USART half-duplex mode (HDSEL)"),
-    (0b111 << 8, "USART hardware flow control (RTSE, CTSE, CTSIE)"),
     (1 << 11, "USART oversampling by 8 (OVER8)"),
     (0b111 << 12, "USART automatic baud rate detection (ABREN, ABRMOD)"),
     (!0x7FFF | 0b11 << 4 | 0b11 << 1, "a reserved bit of USART_CR3"),
@@ -182,27 +193,32 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 /// The signals of a USART that the model has.
-pub const SIGNALS: &[(&str, Direction)] = &[("TX", Direction::Out), ("RX", Direction::In)];
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("TX", Direction::Out),
+    ("RX", Direction::In),
+    ("CTS", Direction::In),
+    ("RTS", Direction::Out),
+];
 
-/// Add a USART, with its TX and RX signals.
+/// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
-    let tx_signal = cx.signal(&format!("{name}_TX"));
-    let tx = cx.sim.add_driver(tx_signal, INTERNAL);
-    let rx = cx.signal(&format!("{name}_RX"));
+    let [tx, rx, cts, rts] =
+        ["TX", "RX", "CTS", "RTS"].map(|signal| cx.signal(&format!("{name}_{signal}")));
+    let [tx, rts] = [tx, rts].map(|signal| cx.sim.add_driver(signal, INTERNAL));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let requests = Requests::add(name, cx);
-    let regs = Regs::new(description, cx.gate(name), irq, tx, rx, requests);
+    let regs = Regs::new(description, cx.gate(name), irq, Pins { tx, rx, cts, rts }, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    join(transmit(&cx), receive(&cx)).await;
+    join(join(transmit(&cx), receive(&cx)), watch_cts(&cx)).await;
 }
 
 async fn transmit(cx: &Cx<Regs>) {
-    let tx = cx.regs(|regs| regs.tx);
+    let tx = cx.regs(|regs| regs.pins.tx);
     loop {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
@@ -213,10 +229,11 @@ async fn transmit(cx: &Cx<Regs>) {
         }
         let mut sent = false;
         loop {
+            clear_to_send(cx).await;
             let now = cx.now();
             let Some((data, frame)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
             sent = true;
-            drive_requests(cx);
+            drive_outputs(cx);
             cx.drive(tx, Drive::Low);
             cx.clocks(frame.bit()).await;
             for index in 0..frame.data_bits {
@@ -231,14 +248,48 @@ async fn transmit(cx: &Cx<Regs>) {
     }
 }
 
+/// Wait while data waits that CTS holds back.
+async fn clear_to_send(cx: &Cx<Regs>) {
+    let cts = cx.regs(|regs| regs.pins.cts);
+    while cx.regs(|regs| regs.cr3 & CTSE != 0 && regs.tdr.is_some()) {
+        let (time, level) = cx.nets(|nets, clock| {
+            let now = clock.time_of_edge(cx.now());
+            (now, nets.level_at(cts, now))
+        });
+        if level == Level::Low {
+            break;
+        }
+        if let Some(finding) = Finding::unclear_input(level, cts, time, "a USART's CTS") {
+            cx.report(finding);
+        }
+        first([cx.changed(cts), cx.written()]).await;
+    }
+}
+
+/// Set the flag CTS when the pin changes.
+async fn watch_cts(cx: &Cx<Regs>) {
+    let cts = cx.regs(|regs| regs.pins.cts);
+    loop {
+        cx.changed(cts).await;
+        let now = cx.now();
+        let missed = cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now)));
+        if let Some(fault) = missed {
+            cx.fault(fault);
+            return;
+        }
+        cx.nets(|nets, clock| cx.regs(|regs| regs.cts_changes(nets, clock, now)));
+    }
+}
+
 async fn receive(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.rx);
+    let rx = cx.regs(|regs| regs.pins.rx);
     loop {
         // Find a falling edge since the receiver started looking.
         let start = loop {
             let now = cx.now();
-            if cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now))) {
-                cx.fault(MISSED);
+            let missed = cx.nets(|nets, clock| cx.regs(|regs| regs.missed(nets, clock, now)));
+            if let Some(fault) = missed {
+                cx.fault(fault);
                 return std::future::pending().await;
             }
             let idle = cx.nets(|nets, clock| cx.regs(|regs| regs.idle_line(nets, clock, now)));
@@ -271,17 +322,13 @@ async fn receive(cx: &Cx<Regs>) {
                 regs.character_end = Some(start - 1 + frame.length());
             }
         });
-        drive_requests(cx);
+        drive_outputs(cx);
     }
 }
 
-const MISSED: PeripheralFault = PeripheralFault::Unmodelled {
-    what: "a change of RX in Stop mode with the receiver on, whose clock it stops",
-};
-
-/// Drive the DMA requests that changed.
-fn drive_requests(cx: &Cx<Regs>) {
-    for (driver, drive) in cx.regs(Regs::request_changes) {
+/// Drive RTS and the DMA requests, if they changed.
+fn drive_outputs(cx: &Cx<Regs>) {
+    for (driver, drive) in cx.regs(Regs::output_changes) {
         cx.drive(driver, drive);
     }
 }
@@ -392,6 +439,15 @@ impl Frame {
     }
 }
 
+/// The signals of a USART: its drivers on the outputs, and the inputs.
+#[derive(Clone, Copy)]
+struct Pins {
+    tx: DriverId,
+    rx: NetId,
+    cts: NetId,
+    rts: DriverId,
+}
+
 /// The registers and flags.
 #[derive(Clone)]
 pub struct Regs {
@@ -402,9 +458,10 @@ pub struct Regs {
     /// clock tree keeps it while UE is.
     apb_divider: u64,
     irq: u32,
-    tx: DriverId,
-    rx: NetId,
+    pins: Pins,
     requests: Requests,
+    /// What RTS was last driven with.
+    rts_driven: Drive,
     sr: u32,
     brr: u32,
     cr1: u32,
@@ -434,7 +491,9 @@ pub struct Regs {
     /// seen what RX did in it.
     slept_at: Option<u64>,
     /// The cycle at which each flag of USART_SR was last set, by bit number.
-    raised_at: [u64; 8],
+    raised_at: [u64; 10],
+    /// The cycle up to which changes of CTS are in the flag.
+    cts_seen: u64,
 }
 
 /// What the transmitter and the receiver do with the registers.
@@ -443,8 +502,7 @@ impl Regs {
         description: &PeripheralDescription,
         gate: Gate,
         irq: u32,
-        tx: DriverId,
-        rx: NetId,
+        pins: Pins,
         requests: Requests,
     ) -> Self {
         Regs {
@@ -453,9 +511,9 @@ impl Regs {
             gate,
             apb_divider: 1,
             irq,
-            tx,
-            rx,
+            pins,
             requests,
+            rts_driven: Drive::HighZ,
             sr: TXE | TC,
             brr: 0,
             cr1: 0,
@@ -473,7 +531,8 @@ impl Regs {
             search_from: 0,
             character_end: None,
             slept_at: None,
-            raised_at: [0; 8],
+            raised_at: [0; 10],
+            cts_seen: 0,
         }
     }
 
@@ -539,18 +598,45 @@ impl Regs {
         }
     }
 
-    /// The DMA requests whose level changed since they were last driven, with
-    /// their new drives: TXE with DMAT, and RXNE with DMAR.
-    fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
+    /// The outputs that changed since they were last driven, with their new
+    /// drives: the DMA requests, which are TXE with DMAT and RXNE with DMAR,
+    /// and RTS.
+    fn output_changes(&mut self) -> Vec<(DriverId, Drive)> {
         let requested = |flag: u32, enable: u32| self.sr & flag != 0 && self.cr3 & enable != 0;
         let levels = [requested(TXE, DMAT), requested(RXNE, DMAR)];
-        self.requests.changes(levels)
+        let mut changes = self.requests.changes(levels);
+        let rts = if self.cr1 & UE == 0 || self.cr3 & RTSE == 0 {
+            Drive::HighZ
+        } else if self.receiver_on() && self.sr & RXNE == 0 {
+            Drive::Low
+        } else {
+            Drive::High
+        };
+        if rts != self.rts_driven {
+            self.rts_driven = rts;
+            changes.push((self.pins.rts, rts));
+        }
+        changes
     }
 
-    /// Whether RX changed in Stop mode with the receiver on, if the chip is in
-    /// it or has been in it since the last call.
-    fn missed(&mut self, nets: &Nets, clock: &Clock, now: u64) -> bool {
-        let Some(last) = self.slept_at else { return false };
+    /// Set the flag CTS if the pin has changed since the last call.
+    fn cts_changes(&mut self, nets: &Nets, clock: &Clock, now: u64) {
+        let [from, to] = [self.cts_seen, now].map(|cycle| clock.time_of_edge(cycle));
+        let range = (Bound::Excluded(from), Bound::Included(to));
+        let known = |level: Level| matches!(level, Level::Low | Level::High);
+        let mut changes = nets.changes_in(self.pins.cts, range);
+        let changed = changes.any(|change| known(change.from) && known(change.to));
+        self.cts_seen = now;
+        if changed && self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
+            self.raise(CTS, now);
+        }
+    }
+
+    /// The fault of an input that the USART watches and that changed in Stop
+    /// mode, which stops its clock, if the chip is in Stop mode or has been
+    /// since the last call.
+    fn missed(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<PeripheralFault> {
+        let last = self.slept_at?;
         // The clock stops within a cycle, so the next but one is after Stop
         // mode.
         let end = if last + 1 < now {
@@ -560,7 +646,14 @@ impl Regs {
             Bound::Unbounded
         };
         let stop = (Bound::Excluded(clock.time_of_edge(last)), end);
-        self.receiver_on() && nets.changes_in(self.rx, stop).next().is_some()
+        let changed = |net| nets.changes_in(net, stop).next().is_some();
+        if self.receiver_on() && changed(self.pins.rx) {
+            return Some(unmodelled("a change of RX in Stop mode with a USART's receiver on"));
+        }
+        if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 && changed(self.pins.cts) {
+            return Some(unmodelled("a change of CTS in Stop mode with a USART's CTSE set"));
+        }
+        None
     }
 
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell since
@@ -569,7 +662,7 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.changes_in(self.rx, ..=now).next_back()?;
+        let last = nets.changes_in(self.pins.rx, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
         (fell && edge >= self.search_from).then_some(edge)
@@ -581,7 +674,7 @@ impl Regs {
     /// A frame that starts right at that cycle comes after an idle one.
     fn idle_line(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<u64> {
         let end = self.character_end.filter(|_| self.receiver_on())?;
-        let mut changes = nets.changes_in(self.rx, ..=clock.time_of_edge(now)).rev();
+        let mut changes = nets.changes_in(self.pins.rx, ..=clock.time_of_edge(now)).rev();
         let last = changes.next()?;
         let (rose, fell) = match (last.from, last.to) {
             (_, Level::High) => (Some(last), None),
@@ -669,10 +762,10 @@ impl Regs {
             return Err(unmodelled(what));
         }
         if was_sending && !sending {
-            cx.drive(self.tx, Drive::HighZ);
+            cx.drive(self.pins.tx, Drive::HighZ);
         }
         if !was_sending && sending {
-            cx.drive(self.tx, Drive::High);
+            cx.drive(self.pins.tx, Drive::High);
             self.idle_frame = true;
             self.sending = true;
         }
@@ -726,10 +819,10 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            // TC and RXNE are cleared by writing 0. CTS is never set. ABRRQ
-            // asks for nothing while ABREN is 0, and Puya's HAL sets it along
-            // the way, as it clears a flag by writing the complement.
-            reg::SR => self.clear(!value & (TC | RXNE)),
+            // TC, RXNE and CTS are cleared by writing 0. ABRRQ asks for nothing
+            // while ABREN is 0, and Puya's HAL sets it along the way, as it
+            // clears a flag by writing the complement.
+            reg::SR => self.clear(!value & (TC | RXNE | CTS)),
             reg::DR => {
                 if !self.transmitter_on() {
                     return Err(unmodelled("writing USART_DR while the transmitter is disabled"));
@@ -757,7 +850,9 @@ impl Regs {
             }
             reg::CR3 => {
                 check(value, CR3_UNMODELLED)?;
-                debug_assert_eq!(value & !(EIE | DMAR | DMAT), 0);
+                if value & !self.cr3 & CTSE != 0 {
+                    self.cts_seen = cx.cycle;
+                }
                 self.cr3 = value;
             }
             _ => return Err(self.names.no_model(offset)),
@@ -766,13 +861,13 @@ impl Regs {
     }
 }
 
-/// Each access drives the DMA requests that it changes.
+/// Each access drives RTS and the DMA requests if it changes them.
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
         let value = self.read_register(word.addr - self.base)?;
-        for (driver, drive) in self.request_changes() {
+        for (driver, drive) in self.output_changes() {
             cx.drive(driver, drive);
         }
         Ok(word.read(value))
@@ -788,7 +883,7 @@ impl MemoryMapped for Regs {
         self.check_clock(cx)?;
         let word = Word::of(addr, size);
         self.write_register(word.addr - self.base, word.written(value), cx)?;
-        for (driver, drive) in self.request_changes() {
+        for (driver, drive) in self.output_changes() {
             cx.drive(driver, drive);
         }
         Ok(())
@@ -804,6 +899,7 @@ impl Registers for Regs {
             (TC, self.cr1 & TCIE != 0),
             (RXNE, self.cr1 & RXNEIE != 0),
             (IDLE, self.cr1 & IDLEIE != 0),
+            (CTS, self.cr3 & CTSIE != 0),
             (PE, self.cr1 & PEIE != 0),
             (ORE, self.cr1 & RXNEIE != 0 || by_dma),
             (FE, by_dma),
@@ -825,8 +921,8 @@ impl Registers for Regs {
                 what: "Stop mode during a frame that the USART receives, whose clock it stops",
             });
         }
-        if self.missed(cx.nets, cx.clock, cx.cycle) {
-            return Err(MISSED);
+        if let Some(fault) = self.missed(cx.nets, cx.clock, cx.cycle) {
+            return Err(fault);
         }
         self.slept_at = Some(cx.cycle);
         Ok(false)

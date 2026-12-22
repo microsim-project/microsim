@@ -690,6 +690,21 @@ fn a_receiver_stays_on_in_stop_while_rx_is_quiet() {
     assert!(text.contains("USART1") && text.contains("during a frame"), "{text}");
 }
 
+/// A change of CTS that sets no flag, as the clock is off, is refused. PA0 is
+/// CTS here (AF1) and wakes the chip.
+///
+/// RM table 6-2, USART1.
+#[test]
+fn a_change_of_cts_in_stop_mode_is_refused() {
+    let mut b = bench();
+    b.modify(GPIOA + 0x20, 0xF, 1).modify(GPIOA, 0b11, 0b10);
+    b.set(USART1 + 0x08, 16).set(USART1 + 0x14, 1 << 9).set(USART1 + 0x0C, 1 << 13);
+    b.stop().after(Time::from_ms(1)).press();
+    let end = b.mcu.sim.now() + Time::from_ms(1);
+    let text = b.mcu.run_to(end).unwrap_err().to_string();
+    assert!(text.contains("USART1") && text.contains("a change of CTS in Stop mode"), "{text}");
+}
+
 /// An I2C that is on but idle does not keep the chip out of Stop mode. One in a
 /// transfer does in the model.
 ///

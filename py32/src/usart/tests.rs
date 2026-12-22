@@ -581,6 +581,103 @@ fn a_line_that_stays_low_is_not_idle() {
     assert_eq!(b.at(2160).sr() & (IDLE | FE), IDLE | FE);
 }
 
+// ---- flow control ----
+
+/// The bench with CTS on PA0, which the returned driver holds high, and RTS on
+/// PA1 (AF1).
+fn flow_bench() -> (Bench, DriverId) {
+    let mut b = bench();
+    let pa0 = b.mcu.pin("PA0").unwrap();
+    let peer = b.mcu.sim.add_component("peer", None);
+    b.mcu.sim.set_rails(peer, b.mcu.rails);
+    let cts = b.mcu.nets_mut().add_driver(pa0, peer, Electrical::PLACEHOLDER);
+    b.mcu.drive(cts, Drive::High);
+    b.mcu.write(0x5000_0020, Size::Word, 0x1111).unwrap(); // GPIOA_AFRL
+    b.mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFAA).unwrap(); // GPIOA_MODER
+    (b, cts)
+}
+
+/// RM section 26.3.11.2: "If nCTS is valid (pulled to a low level), the next
+/// data is sent ..., otherwise the next frame of data is not sent. If the nCTS
+/// is invalidated during transmission, the transmission stops after the current
+/// transmission is completed."
+#[test]
+fn with_ctse_a_frame_starts_only_while_cts_is_low() {
+    let (mut b, cts) = flow_bench();
+    b.set(reg::CR3, CTSE);
+    b.enable(100, TE);
+    b.at(300).set(reg::DR, 0x41);
+    assert_eq!(b.at(500).sr() & (TXE | TC), TC, "the data waits");
+    b.mcu.drive(cts, Drive::Low);
+    b.at(510).set(reg::DR, 0x42);
+    // CTS goes high in the first frame.
+    b.mcu.drive(cts, Drive::High);
+    assert_eq!(b.at(900).sr() & TXE, 0);
+    b.mcu.drive(cts, Drive::Low);
+    b.at(1100);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(500, 0x41, 8));
+    expected.extend(frame(900, 0x42, 8));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// RM section 26.3.11.2: "When CTSE = 1, as long as the nCTS input changes
+/// state, the hardware automatically sets the CTSIF status bit", and CTSIE
+/// makes it an interrupt. Section 26.5.1: "Software writes 0 to clear".
+#[test]
+fn a_change_of_cts_sets_its_flag_with_ctse() {
+    let (mut b, cts) = flow_bench();
+    b.enable(100, 0);
+    b.mcu.drive(cts, Drive::Low);
+    assert_eq!(b.at(200).sr() & CTS, 0, "without CTSE");
+    b.set(reg::CR3, CTSE | CTSIE);
+    assert_eq!(b.at(300).sr() & CTS, 0);
+    for level in [Drive::High, Drive::Low] {
+        b.mcu.drive(cts, level);
+        let now = b.mcu.cycles();
+        assert_eq!(b.at(now + 10).sr() & CTS, CTS);
+        assert!(b.requested(now + 10));
+        b.set(reg::SR, !CTS);
+        assert_eq!(b.sr() & CTS, 0);
+        assert!(!b.requested(now + 10));
+    }
+}
+
+/// Nothing says whether data goes out while CTS floats.
+#[test]
+fn a_cts_that_floats_is_a_finding() {
+    let (mut b, cts) = flow_bench();
+    b.mcu.drive(cts, Drive::HighZ);
+    b.set(reg::CR3, CTSE);
+    b.enable(100, TE);
+    b.set(reg::DR, 0x41);
+    let time = b.mcu.time_of_cycle(400);
+    assert!(b.mcu.run_to(time).unwrap_err().to_string().contains("a USART's CTS"));
+}
+
+/// RM section 26.3.11.1: "nRTS becomes active (connected low) as soon as the
+/// USART receiver is ready to receive new data. When data arrives in the
+/// receive register, nRTS is released". Figure 26-15: it goes low again as the
+/// data is read.
+#[test]
+fn with_rtse_rts_is_low_while_the_receiver_can_take_data() {
+    let (mut b, _) = flow_bench();
+    let pa1 = b.mcu.pin("PA1").unwrap();
+    b.set(reg::CR3, RTSE);
+    let rts = |b: &Bench| b.mcu.nets().level(pa1);
+    assert_eq!(rts(&b), Level::Floating);
+    b.enable(100, 0);
+    assert_eq!(rts(b.at(110)), Level::High);
+    b.set(reg::CR1, UE | RE);
+    assert_eq!(rts(b.at(120)), Level::Low);
+    b.send(1000, 0x41, 8, true);
+    // RXNE, at sample 10 of the stop bit.
+    assert_eq!((b.at(1153).sr() & RXNE, rts(&b)), (0, Level::Low));
+    assert_eq!((b.at(1155).sr() & RXNE, rts(&b)), (RXNE, Level::High));
+    b.at(1500).read(reg::DR);
+    assert_eq!(rts(b.at(1501)), Level::Low);
+}
+
 /// RM section 26.4 and the register descriptions: what has no model is refused
 /// by name.
 #[test]
@@ -592,8 +689,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),
         (reg::CR3, 1 << 3, "HDSEL"),
-        (reg::CR3, 1 << 8, "RTSE"),
-        (reg::CR3, 1 << 9, "CTSE"),
         (reg::CR3, 1 << 11, "OVER8"),
         (reg::CR3, 1 << 12, "ABREN"),
         (reg::DR, 0, "transmitter is disabled"),
