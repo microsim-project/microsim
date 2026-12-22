@@ -88,20 +88,14 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 pub type Iwdg = Async<Regs>;
 
-/// Add the IWDG, running from reset if the option bytes make it a hardware
-/// watchdog.
+/// Add the IWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, true);
 }
 
 /// Add an IWDG that has IWDG_WINR, or one that does not, and so no window.
 pub fn add_with(description: &PeripheralDescription, cx: &mut Context, window: bool) {
-    let hardware = cx.hardware_watchdog;
-    if hardware {
-        // The LSI runs from power-on, and a reset leaves it running.
-        cx.shared.lsi.request(Requester::Iwdg, true, Time::ZERO);
-    }
-    let regs = Regs::new(description, hardware, window);
+    let regs = Regs::new(description, window);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -110,6 +104,7 @@ pub fn add_with(description: &PeripheralDescription, cx: &mut Context, window: b
 /// for an update to complete, after a write, and when the chip's clock
 /// changes, which moves the cycle at which an LSI edge falls.
 async fn behaviour(cx: Cx<Regs>) {
+    cx.access(Regs::start_hardware);
     loop {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
@@ -162,22 +157,45 @@ pub struct Regs {
     /// The counter's value at LSI edge `from.0`, from which it steps down
     /// every divider edges. `None` until a started watchdog is placed.
     from: Option<(u64, u32)>,
+    /// Since when the LSI runs for a hardware watchdog.
+    lsi_since: Option<Time>,
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, hardware: bool, window: bool) -> Self {
+    fn new(description: &PeripheralDescription, window: bool) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             window,
-            started: hardware,
+            started: false,
             unlocked: false,
             pr: 0,
             rlr: FULL,
             winr: FULL,
             updates: Vec::new(),
             from: None,
+            lsi_since: None,
         }
+    }
+
+    /// Start the watchdog after a reset, with the LSI, if the options make it a
+    /// hardware watchdog.
+    ///
+    /// The LSI runs from the first such reset, and the next ones leave it
+    /// running.
+    fn start_hardware(&mut self, cx: &mut BusCx) {
+        let now = Regs::now(cx);
+        let shared = cx.shared_mut::<Shared>();
+        if !shared.loaded.hardware_watchdog {
+            self.lsi_since = None;
+            return;
+        }
+        self.started = true;
+        match self.lsi_since {
+            Some(since) => shared.lsi.resume(Requester::Iwdg, since),
+            None => shared.lsi.request(Requester::Iwdg, true, now),
+        }
+        self.lsi_since = shared.lsi.started();
     }
 
     /// The prescaler's division (section 22.4.2).
@@ -433,7 +451,14 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {}
+impl Registers for Regs {
+    /// The registers go back to their reset values. The LSI runs on for a
+    /// hardware watchdog, unless the power was off.
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
+        let lsi_since = self.lsi_since.filter(|_| cause != Reset::PowerOn);
+        *self = Regs { lsi_since, ..initial.clone() };
+    }
+}
 
 #[cfg(test)]
 mod tests;

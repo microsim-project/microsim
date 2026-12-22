@@ -755,7 +755,7 @@ impl Registers for Regs {
     /// "PxDIR: 00h with PUC", and so are PxIFG, PxIE, PxSEL, PxSEL2 and
     /// PxREN, but P2SEL is C0h, and PxOUT and PxIES are "Unchanged".
     /// SLAU144K table 8-2.
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         let (out, ies) = (self.out, self.ies);
         let (out_known, ies_known) = (self.out_known, self.ies_known);
         self.clone_from(initial);

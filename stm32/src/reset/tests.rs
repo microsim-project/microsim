@@ -568,7 +568,8 @@ fn a_reserved_nrst_mode_is_refused() {
 }
 
 /// An option whose effect is not modelled is refused unless it is as
-/// shipped. NRST_MODE and IRHEN are modelled.
+/// shipped. NRST_MODE and IRHEN are modelled, and NBOOT1 has no effect on a
+/// chip that boots from main flash (RM0490 rev 6 table 9).
 #[test]
 fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
     let error = Standalone::new(Config::new(device()).option("BOR_EN", 1)).err();
@@ -577,6 +578,7 @@ fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
     assert_eq!(error, Some(refused));
     assert!(Standalone::new(Config::new(device()).option("BOR_EN", 0)).is_ok());
     assert!(Standalone::new(Config::new(device()).option("IRHEN", 0)).is_ok());
+    assert!(Standalone::new(Config::new(device()).option("NBOOT1", 0)).is_ok());
 }
 
 /// [`PA5_ON_THEN_RESET`] built as `config` from power-on, run for 100 µs.

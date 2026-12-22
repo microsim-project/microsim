@@ -1264,7 +1264,7 @@ impl Registers for Regs {
     /// here. A system reset resets the shadow registers, INIT, INITF and
     /// RSF (section 24.3.9, and section 24.6.4: "not affected, except INIT,
     /// INITF, and RSF bits which are cleared to 0").
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         if cause == Reset::PowerOn {
             self.clone_from(initial);
             return;

@@ -144,7 +144,7 @@ fn model(kind: &str) -> Option<Model> {
 
 /// What NRST_MODE makes of PF2. Reference manual V1.6 section 4.8.6: "0:
 /// Reset input only, 1: GPIO function".
-fn nrst_mode(value: u32) -> Result<NrstMode, String> {
+pub(crate) fn nrst_mode(value: u32) -> Result<NrstMode, String> {
     Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio })
 }
 

@@ -559,7 +559,7 @@ impl Registers for Regs {
         Ok(false)
     }
 
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         if cause == Reset::PowerOn {
             self.clone_from(initial);
         } else {

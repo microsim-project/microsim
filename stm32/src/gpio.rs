@@ -241,12 +241,8 @@ fn parts(
             cx.sim.nets_mut().drive(drivers[pin], drive, now);
         }
     }
-    let reserved = std::array::from_fn(|pin| {
-        let pad = format!("P{letter}{pin}");
-        cx.reserved.iter().find(|(reserved, _)| *reserved == pad).map(|&(_, taken)| taken)
-    });
-    let inputs =
-        PortInputs { pins: pads, pads, loose: loose_pins, analog: analog(moder), reserved };
+    let (analog, reserved) = (analog(moder), [None; 16]);
+    let inputs = PortInputs { pins: pads, pads, loose: loose_pins, analog, reserved };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
         base: description.base,

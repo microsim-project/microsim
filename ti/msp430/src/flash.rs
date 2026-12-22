@@ -834,7 +834,7 @@ impl Registers for Regs {
 
     /// A PUC leaves KEYV, and no reset changes what the flash has been
     /// through.
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         let aborted = self.state != State::Idle;
         let keyv = self.fctl3 & fctl3::KEYV;
         let writes = std::mem::take(&mut self.writes);

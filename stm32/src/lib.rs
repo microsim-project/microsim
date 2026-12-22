@@ -150,6 +150,22 @@ pub struct Shared {
     /// follows it, as the index that RCC selects it by. `None` while it is off,
     /// or if the chip's RCC does not say.
     pub hsi: Option<usize>,
+    /// The GPIO on the pad that carries NRST, by its port's letter and its
+    /// number, if the part has the pad.
+    pub nrst: Option<(char, usize)>,
+    /// The options in force. Change them with [`Shared::load_options`].
+    pub loaded: LoadedOptions,
+}
+
+/// What the option bytes in force say to peripherals other than the flash.
+///
+/// They are as the chip was built, unless its flash loads others at a reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedOptions {
+    /// What the pad that carries NRST is.
+    pub nrst_mode: reset::NrstMode,
+    /// The independent watchdog runs from reset.
+    pub hardware_watchdog: bool,
 }
 
 impl Shared {
@@ -178,6 +194,27 @@ impl Shared {
             stopped: None,
             exti_lines: 0,
             hsi: None,
+            nrst: None,
+            loaded: LoadedOptions {
+                nrst_mode: reset::NrstMode::Bidirectional,
+                hardware_watchdog: false,
+            },
+        }
+    }
+
+    /// Put `options` in force, for the flash as a reset loads them.
+    ///
+    /// The pad that carries NRST is a GPIO pin only if they say so. The reset
+    /// logic and the watchdog go by them as they start after the reset.
+    pub fn load_options(&mut self, options: LoadedOptions) {
+        self.loaded = options;
+        let Some((letter, pin)) = self.nrst else { return };
+        let Some(port) = self.inputs.get_mut(&letter) else { return };
+        let reserved = &mut port.reserved[pin];
+        if options.nrst_mode != reset::NrstMode::Gpio {
+            *reserved = Some(Taken::Nrst);
+        } else if *reserved == Some(Taken::Nrst) {
+            *reserved = None;
         }
     }
 
@@ -1072,15 +1109,10 @@ pub struct Context<'a, 'b> {
     /// The nets of the board that pins are on, by pin name, until a port
     /// takes them.
     board: BTreeMap<String, NetId>,
-    /// The independent watchdog runs from reset, as the option IWDG_SW says.
-    pub hardware_watchdog: bool,
     /// The nets of the pins that ports have taken, by pin name.
     pins: HashMap<String, NetId>,
     /// The pads that share a pin: see [`Description::bonds`].
     bonds: Vec<Vec<String>>,
-    /// Pads that are not GPIO pins, as the option bytes make them something
-    /// else, such as `"PF2"` as NRST.
-    pub reserved: Vec<(String, Taken)>,
     /// The factory words, by address: see [`factory`].
     pub factory: Vec<(u32, u32)>,
     /// How long this chip's regulator takes from one voltage range to
@@ -1113,7 +1145,6 @@ impl<'a, 'b> Context<'a, 'b> {
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
         let (signals, board, pins) = (HashMap::new(), BTreeMap::new(), HashMap::new());
-        let (reserved, hardware_watchdog, bonds) = (Vec::new(), false, Vec::new());
         Context {
             sim,
             builder,
@@ -1122,9 +1153,7 @@ impl<'a, 'b> Context<'a, 'b> {
             signals,
             board,
             pins,
-            bonds,
-            hardware_watchdog,
-            reserved,
+            bonds: Vec::new(),
             factory: family.factory.to_vec(),
             voltage_scaling: None,
             flash_times: None,
@@ -1190,15 +1219,17 @@ impl<'a, 'b> Context<'a, 'b> {
         let [input, output] = pads.as_ref()?;
         let net = |pad: &String| self.pins.get(pad).copied();
         let nets = Pins { input: net(input)?, output: net(output)?, ground: ground? };
-        let gpio = |pad: &str| {
-            let mut name = pad.strip_prefix('P')?.chars();
-            Some((name.next()?, name.as_str().parse().ok()?))
-        };
         let others = |pad| chip.bonded(pad).skip(1).filter_map(gpio);
         let bonded = others(input).chain(others(output)).collect();
         let pads = [gpio(input)?, gpio(output)?];
         Some(CrystalPins { nets, pads, bonded, chip: self.sim.component() })
     }
+}
+
+/// The GPIO on `pad`, such as `"PF2"`: its port's letter and its number.
+fn gpio(pad: &str) -> Option<(char, usize)> {
+    let mut name = pad.strip_prefix('P')?.chars();
+    Some((name.next()?, name.as_str().parse().ok()?))
 }
 
 /// Adds one peripheral to the chip being built.
@@ -1275,8 +1306,9 @@ pub struct Config {
 /// The options whose effect is modelled, besides the family's
 /// [`Family::watchdog_option`].
 ///
-/// The others have to be as shipped.
-const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
+/// The others have to be as shipped. NBOOT1 chooses between the boot areas
+/// other than main flash (RM0490 rev 6 table 9), which are not modelled.
+const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "NBOOT1"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
@@ -1665,23 +1697,20 @@ fn describe<K>(
     let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, lsi);
     cx.board = board;
     cx.bonds = chip.bonds.clone();
-    cx.hardware_watchdog = hardware_watchdog;
     factory::add(&factory, &mut cx);
     cx.factory = factory;
     cx.voltage_scaling = voltage_scaling;
     cx.flash_times = flash_times;
     cx.voltages = voltages;
     cx.options = words;
-    // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
-    if nrst_mode != reset::NrstMode::Gpio {
-        cx.reserved.extend(chip.nrst.iter().map(|pad| (pad.clone(), Taken::Nrst)));
-    }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),
             None => Unmodelled::add(peripheral, &mut cx),
         }
     }
+    cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
+    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog });
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());

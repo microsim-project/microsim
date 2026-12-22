@@ -111,8 +111,10 @@ pub trait Registers: MemoryMapped + Send + 'static {
     /// either way.
     ///
     /// A peripheral in a domain that only some resets reach, such as an
-    /// STM32's RTC, keeps what the others leave alone.
-    fn reset(&mut self, initial: &Self, _cause: Reset)
+    /// STM32's RTC, keeps what the others leave alone. What the chip's
+    /// peripherals share is back as it was built already, and this may change
+    /// it before any peripheral runs.
+    fn reset(&mut self, initial: &Self, _cause: Reset, _cx: &mut BusCx)
     where
         Self: Clone,
     {
@@ -858,8 +860,10 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
     /// Put the registers as the reset leaves them (see [`Registers::reset`]),
     /// start the function again, and drive the pins as at power-on.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.restart(cx);
-        self.shared.regs.reset(&self.initial, cause);
+        self.noting(cx, |this, cx| {
+            this.restart(cx);
+            this.shared.regs.reset(&this.initial, cause, cx);
+        });
         Ok(())
     }
 
@@ -1609,7 +1613,7 @@ mod tests {
     }
 
     impl Registers for Kept {
-        fn reset(&mut self, initial: &Self, cause: Reset) {
+        fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
             if cause == Reset::PowerOn {
                 self.clone_from(initial);
             }

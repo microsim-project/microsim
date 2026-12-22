@@ -50,9 +50,11 @@
 //! loads the new ones (section 4.4.2).
 // TODO: check on hardware that the registers go back at the operation's end.
 //!
-//! The chip takes a new FLASH_WRPR in this way. Any other option that is loaded
-//! with another value than the chip was built with is a fault.
-// TODO: an NRST_MODE and an IWDG_SW that firmware changes.
+//! The chip takes a new FLASH_WRPR, NRST_MODE and IWDG_SW in this way. nBOOT1
+//! and BOR_LEV have no effect that is modelled: see [`crate::gpio`] and
+//! BOR_EN. Any other option that is loaded with another value than the chip was
+//! built with is a fault.
+// TODO: a WWDG_SW, a BOR_EN, an RDP and an SDK area that firmware changes.
 //!
 //! # Not modelled
 //!
@@ -68,9 +70,12 @@ use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::{Time, first};
 use microsim_stm32::rcc::lanes;
-use microsim_stm32::{Context, FlashTimes, ModelledRegister, Names, PeripheralDescription, Shared};
+use microsim_stm32::{
+    Context, FlashTimes, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
+};
 
 use crate::Description;
+use crate::f0::nrst_mode;
 use crate::rcc::HSI;
 
 pub mod reg {
@@ -426,17 +431,23 @@ impl Regs {
     /// with, if the model cannot follow it.
     fn changed_option(&self) -> Option<&'static str> {
         let [user, sdk, _] = [0, 1, 2].map(|word| self.loaded[word] ^ self.built[word]);
-        // Section 4.8.6. BOR_LEV has no effect while BOR_EN is 0.
+        // Section 4.8.6. BOR_LEV has no effect while BOR_EN is 0, and nBOOT1
+        // none while BOOT0 is low at reset, as it has to be.
         let fields = [
-            (1 << 15, "an nBOOT1 that firmware changed (FLASH_OPTR)"),
-            (1 << 14, "an NRST_MODE that firmware changed (FLASH_OPTR)"),
             (1 << 13, "a WWDG_SW that firmware changed (FLASH_OPTR)"),
-            (1 << 12, "an IWDG_SW that firmware changed (FLASH_OPTR)"),
             (1 << 8, "a BOR_EN that firmware changed (FLASH_OPTR)"),
             (0xFF, "an RDP that firmware changed (FLASH_OPTR)"),
         ];
         let changed = fields.iter().find(|(bits, _)| user & bits != 0).map(|&(_, what)| what);
         changed.or((sdk != 0).then_some("an SDK area that firmware changed (FLASH_SDKR)"))
+    }
+
+    /// The loaded options that others go by.
+    fn options_for_others(&self) -> LoadedOptions {
+        // Section 4.8.6: IWDG_SW 0 is "Hardware watchdog".
+        let [user, ..] = self.loaded;
+        let nrst_mode = nrst_mode(user >> 14 & 1).expect("both values have a mode");
+        LoadedOptions { nrst_mode, hardware_watchdog: user & 1 << 12 == 0 }
     }
 
     fn duration(&self, operation: &Operation) -> Time {
@@ -616,8 +627,20 @@ impl Regs {
     }
 
     /// Write FLASH_CR, section 4.8.5. It ignores writes while it is locked, and
-    /// those to OPTSTRT and OBL_LAUNCH while the option bytes are.
+    /// those to OPTSTRT while the option bytes are.
+    ///
+    /// OBL_LAUNCH "cannot be written if the OPTLOCK bit is set" by the manual.
+    /// The option byte examples for Puya's LL library set LOCK and OPTLOCK
+    /// before it, and expect the reset. So it is a fault then.
+    // TODO: check on hardware whether OBL_LAUNCH resets the chip while OPTLOCK
+    // or LOCK is set.
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & OBL_LAUNCH != 0 && self.cr & (LOCK | OPTLOCK) != 0 {
+            return refused(
+                "setting FLASH_CR's OBL_LAUNCH while OPTLOCK is set (the manual ignores \
+                 it, the examples for Puya's LL library expect a reset)",
+            );
+        }
         if self.cr & LOCK != 0 {
             return Ok(());
         }
@@ -640,7 +663,7 @@ impl Regs {
             return refused("setting FLASH_CR's PGSTRT other than after 31 words of a page");
         }
         self.cr = cr;
-        if value & OBL_LAUNCH != 0 && !options_locked {
+        if value & OBL_LAUNCH != 0 {
             cx.hold_in_reset(Reset::OptionBytes);
         }
         Ok(())
@@ -817,13 +840,15 @@ impl Registers for Regs {
     }
 
     /// A power reset and OBL_LAUNCH load the option bytes, section 4.4.2.
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         let (page, interrupted) = (self.page, self.busy);
         let loaded = match cause {
             Reset::PowerOn | Reset::OptionBytes => options(page),
             _ => self.loaded,
         };
         *self = Regs { page, loaded, options: loaded, interrupted, ..initial.clone() };
+        // The chip has put back those it was built with.
+        cx.shared_mut::<Shared>().load_options(self.options_for_others());
     }
 }
 

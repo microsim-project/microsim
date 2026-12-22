@@ -29,7 +29,9 @@
 //! not show the reset. The window watchdog's and the low-power resets are
 //! not modelled.
 //!
-//! Another vendor's family may differ in what [`Traits`] has.
+//! Another vendor's family may differ in what [`Traits`] has. Its flash may
+//! load another NRST_MODE at a reset, which holds from then on (see
+//! [`Shared::load_options`]).
 //!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
@@ -49,7 +51,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
 
-use crate::Pin;
+use crate::{Pin, Shared};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -136,21 +138,20 @@ impl NrstMode {
 }
 
 /// The reset logic: what its family has, the pin that carries NRST and the
-/// chip's driver on it, if a pin does, what NRST_MODE makes of it, whether
-/// IRHEN is set, and how long the chip stays in reset after power-on, if at
-/// all.
+/// chip's driver on it, if a pin does, whether IRHEN is set, and how long the
+/// chip stays in reset after power-on, if at all.
 #[derive(Clone)]
 pub(crate) struct Logic {
     traits: Traits,
     nrst: Option<(Pin, DriverId)>,
-    mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 }
 
 /// Add the reset logic to the chip being built, with `traits`, the pin on
-/// `nrst` if a pin carries NRST, in `mode`, with IRHEN set if `irhen`, holding
-/// the chip in reset for `temporization` after power-on if that is given.
+/// `nrst` if a pin carries NRST, built in `mode`, with IRHEN set if `irhen`,
+/// holding the chip in reset for `temporization` after power-on if that is
+/// given.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -165,7 +166,7 @@ pub(crate) fn add(
     irhen: bool,
     temporization: Option<Time>,
 ) {
-    let nrst = nrst.filter(|_| traits.shows_power_on || mode.resets()).map(|pin| {
+    let nrst = nrst.map(|pin| {
         let driver = sim.add_driver(pin.net, ELECTRICAL);
         if mode.resets() {
             let now = sim.now();
@@ -173,7 +174,7 @@ pub(crate) fn add(
         }
         (pin, driver)
     });
-    let logic = Logic { traits, nrst, mode, irhen, temporization };
+    let logic = Logic { traits, nrst, irhen, temporization };
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
@@ -271,7 +272,15 @@ fn seen(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { traits, nrst, mode, irhen, temporization } = cx.regs(|logic| logic.clone());
+    let Logic { traits, nrst, irhen, temporization } = cx.regs(|logic| logic.clone());
+    let mode = cx.access(|_, bus| bus.shared::<Shared>().loaded.nrst_mode);
+    // The options may have changed what the pin is since the chip was built.
+    let nrst = nrst.filter(|&(_, driver)| {
+        if !traits.shows_power_on {
+            cx.drive(driver, if mode.resets() { Drive::PullUp } else { Drive::HighZ });
+        }
+        traits.shows_power_on || mode.resets()
+    });
     let loaded = temporization.map(|temporization| {
         cx.nets(|_, clock| {
             clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + traits.load_cycles

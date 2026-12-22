@@ -7,6 +7,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -113,6 +114,42 @@ impl Rig {
         self.set(reg::SMERTPE, words[3]);
         self.set(reg::PRGTPE, words[4] & 0xFFFF);
         self.set(reg::PRETPE, words[4] >> 16);
+    }
+
+    /// Have the option bytes programmed with `value` for an option register.
+    fn program_options(&mut self, register: u32, value: u32) {
+        self.unlock_options();
+        self.set(register, value);
+        self.set(reg::CR, OPTSTRT);
+        self.set(reg::OPTION_START, 0);
+        self.wait_us(4010).unwrap();
+    }
+
+    /// Program an option register's bytes, and load them.
+    fn launch_options(&mut self, register: u32, value: u32) {
+        self.program_options(register, value);
+        self.set(reg::CR, OBL_LAUNCH);
+        self.wait_us(10).unwrap();
+    }
+
+    /// Set the bits `bits` of the register at `address`.
+    fn or(&mut self, address: u32, bits: u32) {
+        let value = self.mcu.read(address, Size::Word).unwrap() | bits;
+        self.mcu.write(address, Size::Word, value).unwrap();
+    }
+
+    fn pf2(&self) -> Level {
+        self.mcu.nets().level(self.mcu.pin("PF2").unwrap())
+    }
+
+    /// Make PF2 an output, which drives low. RM section 9.4.1.
+    fn pf2_as_output(&mut self) -> Result<(), String> {
+        const GPIOF_MODER: u32 = 0x5000_1400;
+        self.or(0x4002_1034, 1 << 5); // RCC_IOPENR
+        let moder = self.mcu.read(GPIOF_MODER, Size::Word).unwrap();
+        let written = self.mcu.write(GPIOF_MODER, Size::Word, moder & !(0b11 << 4) | 0b01 << 4);
+        self.wait_us(1)?;
+        written.map_err(|error| error.to_string())
     }
 
     fn wait_us(&mut self, us: u64) -> Result<(), String> {
@@ -561,9 +598,6 @@ fn new_option_bytes_are_loaded_by_obl_launch() {
     rig.wait_us(10).unwrap();
     assert_eq!(rig.get(reg::WRPR), 0xFFFF);
     rig.unlock();
-    rig.set(reg::CR, OBL_LAUNCH);
-    rig.wait_us(10).unwrap();
-    assert_eq!(rig.get(reg::CR), OPTLOCK, "OBL_LAUNCH is locked");
     rig.unlock_options();
     rig.set(reg::CR, OBL_LAUNCH);
     rig.wait_us(10).unwrap();
@@ -615,24 +649,136 @@ fn write_protection_leaves_the_flash_as_it_is_and_sets_wrperr() {
     assert_eq!(rig.word(TARGET + 4096), 0x1234_0000);
 }
 
-/// RM section 4.8.6: NRST_MODE, bit 14, IWDG_SW, bit 12, and RDP, bits 7:0, and
+/// RM section 4.8.5, OBL_LAUNCH: "This bit cannot be written if the OPTLOCK bit
+/// is set." The option byte examples for Puya's LL library, such as
+/// WriteOptionBytes, set LOCK and OPTLOCK first and expect the reset.
+#[test]
+fn obl_launch_while_the_option_bytes_are_locked_is_a_fault() {
+    let mut rig = locked();
+    assert!(rig.refused(reg::CR, LOCK | OPTLOCK | OBL_LAUNCH).contains("while OPTLOCK is set"));
+    rig.unlock();
+    assert!(rig.refused(reg::CR, OPTLOCK | OBL_LAUNCH).contains("while OPTLOCK is set"));
+    rig.unlock_options();
+    rig.set(reg::CR, OBL_LAUNCH);
+}
+
+/// RM section 4.8.6: WWDG_SW, bit 13, BOR_EN, bit 8, and RDP, bits 7:0, and
 /// section 4.8.7.
 #[test]
-fn an_option_other_than_wrp_that_firmware_changes_is_a_fault_once_loaded() {
+fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_loaded() {
     let fault = |register: u32, value: u32| {
         let mut rig = unlocked();
-        rig.unlock_options();
-        rig.set(register, value);
-        rig.set(reg::CR, OPTSTRT);
-        rig.set(reg::OPTION_START, 0);
-        rig.wait_us(4010).unwrap();
+        rig.program_options(register, value);
         rig.set(reg::CR, OBL_LAUNCH);
         rig.wait_us(10).unwrap_err()
     };
-    assert!(fault(reg::OPTR, 0xFEAA).contains("an NRST_MODE that firmware changed"));
-    assert!(fault(reg::OPTR, 0xAEAA).contains("an IWDG_SW that firmware changed"));
+    assert!(fault(reg::OPTR, 0x9EAA).contains("a WWDG_SW that firmware changed"));
+    assert!(fault(reg::OPTR, 0xBFAA).contains("a BOR_EN that firmware changed"));
     assert!(fault(reg::OPTR, 0xBEBB).contains("an RDP that firmware changed"));
     assert!(fault(reg::SDKR, 0x1F00).contains("an SDK area that firmware changed"));
+}
+
+/// RM section 3.5: nBOOT1, bit 15 of FLASH_OPTR, matters only with BOOT0 at 1.
+/// RM section 4.8.6: BOR_LEV, bits 11:9, is the level of a BOR that BOR_EN has
+/// off.
+#[test]
+fn firmware_can_change_nboot1_and_bor_lev() {
+    let mut rig = unlocked();
+    rig.launch_options(reg::OPTR, 0x30AA);
+    assert_eq!(rig.get(reg::OPTR), 0x30AA);
+}
+
+/// RM section 7.1.3, GPIO mode: "the PIN can be used as a standard GPIO, like
+/// PF2. The reset function on the pin does not work." Section 4.4.2: the option
+/// bytes are loaded by OBL_LAUNCH, and not by the operation that programs them.
+#[test]
+fn an_nrst_mode_that_firmware_changes_makes_pf2_a_gpio_pin_once_loaded() {
+    let mut rig = unlocked();
+    rig.program_options(reg::OPTR, 0xFEAA);
+    let fault = rig.pf2_as_output().unwrap_err();
+    assert!(fault.contains("NRST_MODE"), "{fault}");
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(10).unwrap();
+    // The pull-up of NRST is off.
+    assert_eq!(rig.pf2(), Level::Floating);
+    // Every other reset leaves it a GPIO pin.
+    for cause in [Reset::OptionBytes, Reset::Software, Reset::PowerOn] {
+        rig.mcu.reset(cause).unwrap();
+        rig.wait_us(10).unwrap();
+        assert_eq!(rig.pf2(), Level::Floating, "{cause:?}");
+        rig.pf2_as_output().unwrap();
+        assert_eq!(rig.pf2(), Level::Low, "{cause:?}");
+        rig.wait_us(100).unwrap();
+        assert!(!rig.mcu.chip.held_in_reset(), "{cause:?}");
+    }
+}
+
+/// RM section 7.1.3, reset input mode: "any valid reset signal on the NRST pin
+/// is passed to the internal logic". The pin is low since before the option
+/// bytes made it the reset pin, which is no power-on reset: PWRRSTF, bit 27 of
+/// RCC_CSR (section 8.6.19), stays clear.
+#[test]
+fn an_nrst_mode_that_firmware_changes_makes_pf2_the_reset_pin_once_loaded() {
+    let mut rig = with(Config::new(device()).option("NRST_MODE", 1).params(Param::Typical));
+    let net = rig.mcu.pin("PF2").unwrap();
+    let bench = rig.mcu.sim.add_component("bench", None);
+    rig.mcu.sim.set_rails(bench, rig.mcu.rails);
+    let button = rig.mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    rig.mcu.nets_mut().drive(button, Drive::Low, Time::ZERO);
+    rig.unlock();
+    rig.set_timing(1);
+    rig.program_options(reg::OPTR, 0xBEAA);
+    assert!(!rig.mcu.chip.held_in_reset());
+    rig.or(RCC_CSR, 1 << 23); // RMVF
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(100).unwrap();
+    assert!(rig.mcu.chip.held_in_reset());
+    let now = rig.mcu.now();
+    rig.mcu.schedule_drive(button, Drive::HighZ, now + Time::from_us(1));
+    rig.wait_us(10).unwrap();
+    assert!(!rig.mcu.chip.held_in_reset());
+    assert_eq!(rig.pf2(), Level::High, "NRST has its pull-up");
+    // OBLRSTF, bit 25, and not PWRRSTF.
+    assert_eq!(rig.word(RCC_CSR) >> 25 & 0b101, 0b001);
+    let fault = rig.pf2_as_output().unwrap_err();
+    assert!(fault.contains("NRST_MODE"), "{fault}");
+}
+
+/// RM section 22.3.2: a hardware watchdog "is automatically enabled at
+/// power-on". Section 4.8.6: IWDG_SW 0 is "Hardware watchdog". Section 22.3.1:
+/// it resets the chip 4096 steps of 4 LSI periods later. The LSI runs on
+/// through the watchdog's reset, so the second one has no start-up time, which
+/// is 150 µs (DS table 5-16).
+#[test]
+fn an_iwdg_sw_that_firmware_changes_starts_the_watchdog_once_loaded() {
+    const IWDGRSTF: u32 = 1 << 29;
+    let mut rig = unlocked();
+    rig.program_options(reg::OPTR, 0xAEAA);
+    rig.wait_us(600_000).unwrap();
+    assert_eq!(rig.word(RCC_CSR) & IWDGRSTF, 0);
+    rig.set(reg::CR, OBL_LAUNCH);
+    rig.wait_us(500_140).unwrap();
+    assert_eq!(rig.word(RCC_CSR) & IWDGRSTF, 0);
+    rig.wait_us(20).unwrap();
+    assert_ne!(rig.word(RCC_CSR) & IWDGRSTF, 0);
+    rig.or(RCC_CSR, 1 << 23); // RMVF
+    rig.wait_us(499_970).unwrap();
+    assert_eq!(rig.word(RCC_CSR) & IWDGRSTF, 0);
+    rig.wait_us(50).unwrap();
+    assert_ne!(rig.word(RCC_CSR) & IWDGRSTF, 0);
+}
+
+/// RM section 4.8.6: IWDG_SW 1 is "Software watchdog", which section 22.3.1 has
+/// start with 0xCCCC in IWDG_KR.
+#[test]
+fn an_iwdg_sw_that_firmware_changes_leaves_the_watchdog_off_once_loaded() {
+    let mut rig = with(Config::new(device()).option("IWDG_SW", 0).params(Param::Typical));
+    rig.unlock();
+    rig.set_timing(1);
+    rig.launch_options(reg::OPTR, 0xBEAA);
+    rig.wait_us(1_100_000).unwrap();
+    // IWDGRSTF, and LSIRDY.
+    assert_eq!(rig.word(RCC_CSR) & (1 << 29 | 1 << 1), 0);
 }
 
 /// RM section 4.4.1: the word at 0x1FFF_0E88 is reserved. The options that the

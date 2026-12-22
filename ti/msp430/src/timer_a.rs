@@ -973,7 +973,7 @@ impl Registers for Regs {
 
     /// The registers are "00h with POR", SLAU144K table 12-3: a PUC leaves
     /// them alone.
-    fn reset(&mut self, initial: &Self, cause: Reset) {
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         if cause == Reset::PowerOn {
             self.clone_from(initial);
             return;
