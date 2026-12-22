@@ -5,7 +5,7 @@
 //! The bench is that of `tim3_tests.rs`: a counter enabled at cycle 100 with
 //! PSC = 0 steps at 101, 102 and so on.
 
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, FindingKind};
 
 use super::slave::{sms, ts};
@@ -346,7 +346,6 @@ fn settings_that_cannot_work_are_refused() {
         (smcr(sms::RESET, 2), missing),
         (smcr(0b1001, 0), "a reserved TIMx_SMCR SMS value"),
         (smcr(sms::RESET, 0) | 1 << 20, "a reserved TIMx_SMCR TS value"),
-        (smcr(sms::RESET, ts::ETRF), "ETR as the timer's trigger (TIMx_SMCR TS)"),
         (
             smcr(sms::GATED, ts::TI1F_ED),
             "timer gated mode with TI1F_ED as the trigger (TIMx_SMCR SMS, TS)",
@@ -497,4 +496,141 @@ fn an_encoder_sets_tif_at_the_edges_of_its_trigger() {
     b.set(reg::SMCR, 0).set(reg::SMCR, smcr(sms::ENCODER_3, ts::TI1FP1)).set(reg::SR, 0);
     b.drive(2, Drive::High, 110).drive(1, Drive::High, 120);
     assert_eq!((b.at(115).sr() & TIF, b.at(125).sr() & TIF), (0, TIF));
+}
+
+/// TIM3 with ETR on PA2 (AF3), low from cycle 40 on, and TI1 and TI2 low too,
+/// with TIMx_SMCR at `smcr`. It starts at cycle 100 if `start`.
+fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
+    let mut b = bench();
+    write(&mut b, 0x5000_0020, 3 << 8 | 1 << 24 | 1 << 28); // GPIOA_AFRL: PA2, PA6, PA7
+    let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
+    write(&mut b, 0x5000_0000, moder & !(0b11 << 4) | 0b10 << 4);
+    let etr = b.mcu.pin("PA2").unwrap();
+    let outside = b.mcu.sim.add_component("outside", None);
+    b.mcu.sim.set_rails(outside, b.mcu.rails);
+    let etr = b.mcu.nets_mut().add_driver(etr, outside, Electrical::PLACEHOLDER);
+    drive(&mut b, etr, Drive::Low, 40);
+    b.drive(1, Drive::Low, 40).drive(2, Drive::Low, 40).at(50);
+    b.set(reg::CCMR1, INPUTS).set(reg::SMCR, smcr).at(100);
+    if start {
+        b.set(reg::CR1, CEN);
+    }
+    (b, etr)
+}
+
+/// Drive ETR at the edge of `cycle`.
+fn drive(b: &mut Bench, etr: DriverId, drive: Drive, cycle: u64) {
+    let time = b.mcu.time_of_cycle(cycle);
+    b.mcu.schedule_drive(etr, drive, time);
+}
+
+/// `count` pulses on ETR from `cycle` on, each high for the first half of
+/// `period` cycles.
+fn pulses(b: &mut Bench, etr: DriverId, cycle: u64, period: u64, count: u64) {
+    for rise in (0..count).map(|n| cycle + n * period) {
+        drive(b, etr, Drive::High, rise);
+        drive(b, etr, Drive::Low, rise + period / 2);
+    }
+}
+
+/// RM0490 rev 6 section 18.3.3, "External clock source mode 2": with ECE, "The
+/// counter can count at each rising or falling edge on the external trigger
+/// input ETR". Section 18.4.3: with ETP set, ETR is "active at low level or
+/// falling edge".
+#[test]
+fn in_external_clock_mode_2_the_counter_counts_the_edges_of_etr() {
+    for (etp, first) in [(0, 110), (ETP, 115)] {
+        let (mut b, etr) = external(ECE | etp, true);
+        pulses(&mut b, etr, 110, 10, 20);
+        assert_eq!((b.at(first - 1).cnt(), b.at(first).cnt()), (0, 1), "ETP {etp:#X}");
+        assert_eq!(b.at(400).cnt(), 20);
+        assert_eq!(b.sr() & TIF, 0, "no trigger");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.3: ETPS divides ETRP's frequency by 1, 2, 4 or 8.
+#[test]
+fn etps_divides_etr() {
+    for (etps, count) in [(0, 16), (1, 8), (2, 4), (3, 2)] {
+        let (mut b, etr) = external(ECE | etps << 12, true);
+        pulses(&mut b, etr, 110, 10, 16);
+        assert_eq!(b.at(300).cnt(), count, "ETPS {etps:#b}");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.3: "External trigger signal ETRP frequency must be
+/// at most 1/4 of CK_INT frequency. A prescaler can be enabled to reduce ETRP
+/// frequency."
+#[test]
+fn etr_faster_than_a_quarter_of_the_timer_clock_is_a_finding() {
+    let until = |b: &mut Bench| {
+        let time = b.mcu.time_of_cycle(200);
+        b.mcu.run_to(time).map(|_| ())
+    };
+    let (mut b, etr) = external(ECE, true);
+    pulses(&mut b, etr, 110, 4, 5);
+    assert_eq!((until(&mut b), b.cnt()), (Ok(()), 5));
+
+    let (mut b, etr) = external(ECE, true);
+    pulses(&mut b, etr, 110, 2, 5);
+    let finding = ComponentFault::Finding {
+        kind: FindingKind::ClockFrequency,
+        net: Some("TIM3_ETR".into()),
+        time: b.mcu.time_of_cycle(112),
+        by: "a timer's external trigger input ETR",
+    };
+    assert_eq!(until(&mut b), Err(in_u1(finding)));
+
+    let (mut b, etr) = external(ECE | 1 << 12, true);
+    pulses(&mut b, etr, 110, 2, 4);
+    assert_eq!((until(&mut b), b.cnt()), (Ok(()), 2));
+}
+
+/// RM0490 rev 6 section 18.3.18, figure 159: "A rising edge on TI1 enables the
+/// counter and sets the TIF flag. The counter then counts on ETR rising edges."
+#[test]
+fn external_clock_mode_2_works_beside_trigger_mode() {
+    let (mut b, etr) = external(ECE | smcr(sms::TRIGGER, ts::TI1FP1), false);
+    b.set(reg::CNT, 34).drive(1, Drive::High, 145);
+    pulses(&mut b, etr, 110, 20, 5);
+    assert_eq!((b.at(140).cnt(), b.sr() & TIF), (34, 0));
+    assert_eq!((b.at(149).cnt(), b.sr() & TIF), (34, TIF));
+    assert_eq!((b.at(150).cnt(), b.at(170).cnt(), b.at(190).cnt()), (35, 36, 37));
+}
+
+/// RM0490 rev 6 section 18.4.3: TS = 00111 selects ETRF as TRGI, for any slave
+/// mode.
+#[test]
+fn etr_triggers_the_slave_modes() {
+    for (mode, etps, expected) in [
+        (sms::RESET, 0, [0, 40]),
+        (sms::RESET, 1, [50, 90]),
+        (sms::GATED, 0, [0, 20]),
+        (sms::EXTERNAL_CLOCK, 0, [1, 1]),
+    ] {
+        let (mut b, etr) = external(smcr(mode, ts::ETRF) | etps << 12, true);
+        pulses(&mut b, etr, 150, 40, 1);
+        assert_eq!([b.at(150).cnt(), b.at(190).cnt()], expected, "{mode:#b}, ETPS {etps}");
+    }
+}
+
+/// RM0490 rev 6 section 18.4.3: with ECE, "TRGI must not be connected to ETRF",
+/// and the modes beside it are "reset mode, gated mode and trigger mode". The
+/// divider has no level to gate by.
+#[test]
+fn settings_that_etr_cannot_work_with_are_refused() {
+    let both = "timer external clock mode 2 with another external clock or ETRF as the trigger";
+    let gated = "timer gated mode with a prescaled ETR (TIMx_SMCR ETPS)";
+    for (value, what) in [
+        (ECE | smcr(sms::RESET, ts::ETRF), both),
+        (ECE | smcr(sms::EXTERNAL_CLOCK, ts::TI1FP1), both),
+        (ECE | smcr(sms::ENCODER_3, 0), both),
+        (smcr(sms::GATED, ts::ETRF) | 1 << 12, gated),
+    ] {
+        let (mut b, _) = external(0, false);
+        assert_eq!(b.write(reg::SMCR, value), refused(what), "{value:#X}");
+    }
+    let (mut b, _) = external(ECE, false);
+    let what = "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00";
+    assert_eq!(b.write(reg::CR1, 1 << 8), refused(what));
 }

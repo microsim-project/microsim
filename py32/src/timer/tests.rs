@@ -457,3 +457,16 @@ fn there_is_no_combined_reset_and_trigger_mode() {
     let text = bench(TIM3_BASE).refused(reg::SMCR, 1 << 16);
     assert!(text.contains("reserved bit of TIMx_SMCR"), "{text}");
 }
+
+/// RM section 17.3.5, external clock mode 2: TIM1 counts the rising edges of
+/// ETR, which is on PA12 (AF2).
+#[test]
+fn etr_clocks_tim1() {
+    let mut b = bench(TIM1_BASE);
+    b.alternate(12, 2).drive("PA12", Drive::Low, 10).at(50);
+    b.set(reg::SMCR, timer::ECE).at(100).set(reg::CR1, CEN);
+    for rise in [110, 120, 130] {
+        b.drive("PA12", Drive::High, rise).drive("PA12", Drive::Low, rise + 5);
+    }
+    assert_eq!(b.at(200).read(reg::CNT), 3);
+}

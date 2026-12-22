@@ -536,8 +536,8 @@ fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder modes 1 and 2 (TIMx_SMCR SMS)"));
     assert_eq!(
-        b.write(reg::SMCR, ECE),
-        refused("the timer's external trigger input ETR (TIMx_SMCR ETP, ECE, ETPS, ETF)")
+        b.write(reg::SMCR, 1 << 8),
+        refused("the timer's external trigger filter (TIMx_SMCR ETF)")
     );
     assert_eq!(b.write(reg::CR2, TI1S), refused("the timer input XOR (TI1S)"));
     assert_eq!(

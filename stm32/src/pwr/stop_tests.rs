@@ -552,7 +552,7 @@ fn stop_with_a_peripheral_that_would_miss_edges_is_refused() {
     // Trigger mode (SMS = 110) from TIM1, ITR0.
     let mut b = bench();
     b.set(TIM3 + 0x08, 0b110);
-    let what = "Stop mode with a timer in a slave mode, whose clock it stops";
+    let what = "Stop mode with a timer that follows a trigger, whose clock it stops";
     assert_eq!(b.sleep(), refused("TIM3", what));
 
     // BKE, active high, with TIM1_BKIN on PA6 (AF2) pulled down.

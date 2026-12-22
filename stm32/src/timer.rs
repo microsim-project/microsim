@@ -218,9 +218,9 @@
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
-//! one-pulse mode, encoder modes 1 and 2, ETR with its settings and sources, so
-//! external clock mode 2 as well, OCREF clear, the combined, asymmetric and
-//! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
+//! one-pulse mode, encoder modes 1 and 2, ETR's filter and its sources on the
+//! chip, OCREF clear, the combined, asymmetric and retriggerable one-pulse PWM
+//! modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
 //! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
@@ -1377,15 +1377,17 @@ pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("CH3N", Direction::Out),
     ("BKIN", Direction::In),
     ("BKIN2", Direction::In),
+    ("ETR", Direction::In),
 ];
 
 /// TIM2's and TIM3's signals: their channels drive their pins for compare and
-/// read them for capture. ETR's uses are refused.
+/// read them for capture. ETR is the external trigger input.
 pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("CH1", Direction::Both),
     ("CH2", Direction::Both),
     ("CH3", Direction::Both),
     ("CH4", Direction::Both),
+    ("ETR", Direction::In),
 ];
 
 /// TIM14's signal. The model uses its channel as an output only: input
@@ -1406,8 +1408,8 @@ pub const TIM16_SIGNALS: &[(&str, Direction)] =
     &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::In)];
 
 /// Add a timer with the capabilities `caps`, with its signals: the channels
-/// on pins, their complementary outputs, the break inputs and the DMA
-/// requests. ETR is not modelled.
+/// on pins, their complementary outputs, the break inputs, ETR and the DMA
+/// requests.
 ///
 /// A family's model of a timer calls it with the timer's entry in the
 /// family's table, such as [`c0::TIM1`].
@@ -1460,7 +1462,7 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             }
         })
         .collect();
-    let slave_inputs = slave_inputs(caps, &inputs, cx);
+    let slave_inputs = slave_inputs(caps, name, &inputs, cx);
     let trigger = (caps.cr2 & MMS != 0).then(|| {
         let signal = cx.signal(&trigger_output_of(name));
         cx.sim.add_driver(signal, INTERNAL)
@@ -1471,9 +1473,14 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// The inputs of the slave mode controller, for a timer with one, whose
-/// channels read the signals `inputs`.
-fn slave_inputs(caps: &Capabilities, inputs: &[NetId], cx: &mut Context) -> Vec<slave::Input> {
+/// The inputs of the slave mode controller of the timer `name`, if it has one,
+/// whose channels read the signals `inputs`.
+fn slave_inputs(
+    caps: &Capabilities,
+    name: &str,
+    inputs: &[NetId],
+    cx: &mut Context,
+) -> Vec<slave::Input> {
     if !caps.slave() {
         return Vec::new();
     }
@@ -1483,7 +1490,11 @@ fn slave_inputs(caps: &Capabilities, inputs: &[NetId], cx: &mut Context) -> Vec<
     let channels = inputs.iter().take(2).enumerate();
     let channels =
         channels.map(|(index, &net)| slave::Input::new(slave::Source::Channel(index), net));
-    internal.chain(channels).collect()
+    let mut found: Vec<_> = internal.chain(channels).collect();
+    if caps.smcr & ECE != 0 {
+        found.push(slave::Input::new(slave::Source::External, cx.signal(&format!("{name}_ETR"))));
+    }
+    found
 }
 
 /// The signal of the internal break sources of the timer `name`: see
@@ -1654,11 +1665,7 @@ pub struct Regs {
     cr1: u32,
     cr2: u32,
     smcr: u32,
-    /// The inputs of the slave mode controller.
-    slave_inputs: Vec<slave::Input>,
-    /// The input of the last edge in encoder mode, TI1 or TI2 by index from 0,
-    /// and its cycle.
-    encoder_edge: Option<(usize, u64)>,
+    slave: slave::Controller,
     dier: u32,
     sr: u32,
     ccmr: [u32; 3],
@@ -1779,8 +1786,7 @@ impl Regs {
             cr1: 0,
             cr2: 0,
             smcr: 0,
-            slave_inputs,
-            encoder_edge: None,
+            slave: slave::Controller::new(slave_inputs),
             dier: 0,
             sr: 0,
             ccmr: [0; 3],
@@ -2212,7 +2218,7 @@ impl Regs {
         let raised = self.requests.iter().filter(|request| request.raised);
         let acknowledges = raised.map(|request| request.acknowledge);
         let inputs = self.capturing().map(|index| self.input_of(index));
-        let slave = self.slave_inputs.iter().filter(|input| input.used).map(|input| input.net);
+        let slave = self.slave.inputs.iter().filter(|input| input.used).map(|input| input.net);
         inputs.chain(slave).chain(breaks).chain(acknowledges).collect()
     }
 
@@ -2237,7 +2243,7 @@ impl Regs {
                 events.push((change.time, Event::Capture(index, net, change.to)));
             }
         }
-        for (which, input) in self.slave_inputs.iter_mut().enumerate() {
+        for (which, input) in self.slave.inputs.iter_mut().enumerate() {
             if input.used {
                 for change in nets.changes_since(input.net, &mut input.seen, now) {
                     events.push((change.time, Event::Slave(which, change.to)));
@@ -3468,9 +3474,9 @@ impl Registers for Regs {
                 what: "Stop mode with a channel that captures, whose clock it stops",
             });
         }
-        if self.slave_mode() != slave::sms::DISABLED {
+        if self.slave.inputs.iter().any(|input| input.used) {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with a timer in a slave mode, whose clock it stops",
+                what: "Stop mode with a timer that follows a trigger, whose clock it stops",
             });
         }
         if self.bdtr & (BKE | BK2E) != 0 {

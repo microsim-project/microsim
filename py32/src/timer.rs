@@ -227,7 +227,7 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
     register("DMAR", reg::DMAR, 0),
 ];
 
-/// The signals of TIM1 that the model has. ETR's uses are refused.
+/// The signals of TIM1 that the model has.
 pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("CH1", Direction::Both),
     ("CH2", Direction::Both),
@@ -237,9 +237,18 @@ pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("CH2N", Direction::Out),
     ("CH3N", Direction::Out),
     ("BKIN", Direction::In),
+    ("ETR", Direction::In),
 ];
 
-pub use microsim_stm32::timer::{TIM3_SIGNALS, TIM14_SIGNALS, TIM16_SIGNALS};
+/// The signals of TIM3, which has no ETR.
+pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+];
+
+pub use microsim_stm32::timer::{TIM14_SIGNALS, TIM16_SIGNALS};
 
 /// Add TIM1.
 pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {

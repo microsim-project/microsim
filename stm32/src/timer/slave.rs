@@ -1,10 +1,12 @@
 //! The slave mode controller: what the trigger input TRGI does to the counter
-//! (RM0490 rev 6 sections 18.3.3, 18.3.18, 18.3.19 and 18.4.3).
+//! (RM0490 rev 6 sections 18.3.3, 18.3.18, 18.3.19 and 18.4.3), and the
+//! external trigger input ETR.
 //!
 //! TS in TIMx_SMCR selects TRGI: TRGO of another timer, or OC1 of one without a
 //! TRGO, as [`Capabilities::triggers`] names them, or the timer's own TI1 or
-//! TI2, with the polarity of CCxP and CCxNP, or each edge of TI1 (TI1F_ED). SMS
-//! selects what it does. An OC1 whose output is off reads as low (figure 144).
+//! TI2, with the polarity of CCxP and CCxNP, or each edge of TI1 (TI1F_ED), or
+//! ETR. SMS selects what it does. An OC1 whose output is off reads as low
+//! (figure 144).
 //!
 //! In reset mode a rising edge of TRGI does what UG does. In trigger mode it
 //! sets CEN, and in the combined reset and trigger mode both. In gated mode the
@@ -14,6 +16,13 @@
 //! stop by TRGI, and in encoder mode too, where it does nothing else. An edge
 //! acts after the counter's tick at the same cycle, and after the capture that
 //! it causes, so that a capture takes the count before the reset.
+//!
+//! ETR is the signal `<TIMx>_ETR`, inverted by ETP. ETPS lets every rising edge
+//! through, or every second, fourth or eighth, as ETRF, whose edges are TRGI's
+//! or, with ECE set, CK_PSC: external clock mode 2, which works beside the
+//! reset, gated, trigger and combined modes. Edges of the prescaled signal that
+//! come faster than a quarter of the timer clock are a finding (section
+//! 18.4.3).
 //!
 //! The model has no delay between TRGI and its effect. MSM, which delays the
 //! effect so that the slaves of this timer keep in step with it, therefore
@@ -65,6 +74,9 @@ pub mod ts {
     pub const ETRF: u32 = 0b00111;
 }
 
+/// What a timer reads ETR for, in findings.
+const ETR: &str = "a timer's external trigger input ETR";
+
 /// The SMS of `smcr`, a TIMx_SMCR.
 pub(super) fn sms_of(smcr: u32) -> u32 {
     smcr & SMS | (smcr & SMS_3) >> 13
@@ -82,6 +94,8 @@ pub(super) enum Source {
     Internal(usize),
     /// TI1 or TI2, by index from 0.
     Channel(usize),
+    /// ETR.
+    External,
 }
 
 /// An input of the slave mode controller, and how far its changes are seen.
@@ -108,8 +122,34 @@ impl Input {
             Source::Channel(_) => {
                 Finding::unclear_input(level, self.net, time, "a timer's trigger input")
             }
+            Source::External => Finding::unclear_input(level, self.net, time, ETR),
         }
     }
+}
+
+/// The state of the slave mode controller besides TIMx_SMCR.
+#[derive(Clone)]
+pub(super) struct Controller {
+    pub(super) inputs: Vec<Input>,
+    /// The input of the last edge in encoder mode, TI1 or TI2 by index from 0,
+    /// and its cycle.
+    encoder_edge: Option<(usize, u64)>,
+    divider: Divider,
+}
+
+impl Controller {
+    pub(super) fn new(inputs: Vec<Input>) -> Self {
+        Controller { inputs, encoder_edge: None, divider: Divider::default() }
+    }
+}
+
+/// The divider of ETPS.
+#[derive(Clone, Default)]
+struct Divider {
+    /// Rising edges of ETR since the last that it let through.
+    edges: u32,
+    /// The cycle of the last edge that it let through, until ETPS changes.
+    last: Option<u64>,
 }
 
 impl Regs {
@@ -130,6 +170,7 @@ impl Regs {
         match ts_of(self.smcr) {
             ts::TI1F_ED | ts::TI1FP1 => Some(Source::Channel(0)),
             ts::TI2FP2 => Some(Source::Channel(1)),
+            ts::ETRF => Some(Source::External),
             internal => Some(Source::Internal(internal as usize)),
         }
     }
@@ -144,10 +185,11 @@ impl Regs {
     /// The level of TRGI, for gated mode.
     fn trigger_level(&self) -> bool {
         let source = self.trigger_source();
-        let input = self.slave_inputs.iter().find(|input| Some(input.source) == source);
+        let input = self.slave.inputs.iter().find(|input| Some(input.source) == source);
         input.is_some_and(|input| match input.source {
             Source::Internal(_) => input.high,
             Source::Channel(index) => self.filtered(index, input.high),
+            Source::External => input.high != (self.smcr & ETP != 0),
         })
     }
 
@@ -160,7 +202,7 @@ impl Regs {
     /// Whether the prescaler counts edges of an input rather than the timer
     /// clock.
     fn clocked_externally(&self) -> bool {
-        matches!(self.slave_mode(), sms::EXTERNAL_CLOCK | sms::ENCODER_3)
+        self.smcr & ECE != 0 || matches!(self.slave_mode(), sms::EXTERNAL_CLOCK | sms::ENCODER_3)
     }
 
     /// Start or stop counting the timer clock at `cx`'s cycle, as the settings
@@ -223,9 +265,10 @@ impl Regs {
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
-        for input in &mut self.slave_inputs {
+        for input in &mut self.slave.inputs {
             let encoder = encoding && matches!(input.source, Source::Channel(_));
-            let used = encoder || trigger == Some(input.source);
+            let external = self.smcr & ECE != 0 && input.source == Source::External;
+            let used = encoder || external || trigger == Some(input.source);
             if used && !input.used {
                 let level = cx.nets.level_at(input.net, now);
                 if let Some(finding) = input.unclear(level, now) {
@@ -247,7 +290,7 @@ impl Regs {
         cycle: u64,
         cx: &mut BusCx,
     ) {
-        let input = &mut self.slave_inputs[which];
+        let input = &mut self.slave.inputs[which];
         if let Some(finding) = input.unclear(level, time) {
             cx.report(finding);
         }
@@ -262,13 +305,20 @@ impl Regs {
         {
             self.encoder_edge(index, time, cycle, cx);
         }
+        let edge = match source {
+            Source::External => self.external_edge(high, time, cycle, cx),
+            _ => self.is_trigger_edge(source, high),
+        };
+        if source == Source::External && edge && self.smcr & ECE != 0 {
+            self.clock_edge(cycle);
+        }
         if self.trigger_source() != Some(source) {
         } else if self.slave_mode() == sms::GATED {
             if self.running() {
                 self.raise(TIF, cycle);
             }
             self.follow_clock_at(cycle, cx);
-        } else if self.is_trigger_edge(source, high) {
+        } else if edge {
             self.triggered(cycle, cx);
         }
     }
@@ -276,13 +326,13 @@ impl Regs {
     /// TI1 or TI2, by index from 0, changed at `time`, the edge of `cycle`, in
     /// encoder mode: count up or down as table 84 has it.
     fn encoder_edge(&mut self, index: usize, time: Time, cycle: u64, cx: &mut BusCx) {
-        if self.encoder_edge.is_some_and(|(other, at)| other != index && at == cycle) {
+        if self.slave.encoder_edge.is_some_and(|(other, at)| other != index && at == cycle) {
             let net = self.inputs[index];
             cx.report(Finding::setup_time(net, time, "TI1 and TI2 of a timer in encoder mode"));
         }
-        self.encoder_edge = Some((index, cycle));
+        self.slave.encoder_edge = Some((index, cycle));
         let level = |of: usize| {
-            let input = self.slave_inputs.iter().find(|input| input.source == Source::Channel(of));
+            let input = self.slave.inputs.iter().find(|input| input.source == Source::Channel(of));
             input.is_some_and(|input| self.filtered(of, input.high))
         };
         // TI1 that now differs from TI2 leads it, and so does TI1 that TI2 now
@@ -291,6 +341,28 @@ impl Regs {
         self.down = differ != (index == 0);
         self.compare();
         self.clock_edge(cycle);
+    }
+
+    /// ETR became `high`, or low, at `time`, the edge of `cycle`: whether that
+    /// is a rising edge of ETRF.
+    fn external_edge(&mut self, high: bool, time: Time, cycle: u64, cx: &mut BusCx) -> bool {
+        if high == (self.smcr & ETP != 0) {
+            return false;
+        }
+        self.slave.divider.edges += 1;
+        if self.slave.divider.edges >> ((self.smcr & ETPS) >> 12) == 0 {
+            return false;
+        }
+        self.slave.divider.edges = 0;
+        let last = self.slave.divider.last.replace(cycle);
+        // Section 18.4.3: "External trigger signal ETRP frequency must be at
+        // most 1/4 of CK_INT frequency."
+        if last.is_some_and(|last| cycle - last < 4 * timer_clock(cx)) {
+            let etr = self.slave.inputs.iter().find(|input| input.source == Source::External);
+            let net = etr.expect("ETR changed").net;
+            cx.report(Finding::clock_frequency(net, time, ETR));
+        }
+        true
     }
 
     /// Whether `source`, which TRGI comes from, gives TRGI a rising edge as it
@@ -302,6 +374,7 @@ impl Regs {
             // TI1F".
             Source::Channel(_) if ts_of(self.smcr) == ts::TI1F_ED => true,
             Source::Channel(index) => self.is_active_edge(index, high),
+            Source::External => unreachable!("ETR has a divider"),
         }
     }
 
@@ -324,9 +397,9 @@ impl Regs {
     /// Take a write of TIMx_SMCR.
     pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
-        if value & (ETP | ECE | ETPS | ETF) != 0 {
+        if value & ETF != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "the timer's external trigger input ETR (TIMx_SMCR ETP, ECE, ETPS, ETF)",
+                what: "the timer's external trigger filter (TIMx_SMCR ETF)",
             });
         }
         if value & OCCS != 0 {
@@ -343,6 +416,9 @@ impl Regs {
             });
         }
         self.check_slave(self.cr1, value, self.ccmr, self.ccer)?;
+        if (self.smcr ^ value) & ETPS != 0 {
+            self.slave.divider = Divider::default();
+        }
         self.smcr = value;
         self.follow_triggers(cx);
         self.follow_clock(cx);
@@ -360,6 +436,9 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
+            check_external(cr1, smcr)?;
+        }
         match mode {
             sms::DISABLED => return Ok(()),
             0b0001 | 0b0010 if self.caps.up_down => {
@@ -396,12 +475,32 @@ impl Regs {
                 }
                 Ok(())
             }
-            ts::ETRF if self.caps.smcr & ECE != 0 => {
-                refuse("ETR as the timer's trigger (TIMx_SMCR TS)")
-            }
+            ts::ETRF if self.caps.smcr & ECE != 0 => Ok(()),
             _ => refuse("a reserved TIMx_SMCR TS value"),
         }
     }
+}
+
+/// Whether ETR can clock or trigger the counter with `cr1` and `smcr`.
+fn check_external(cr1: u32, smcr: u32) -> Result<(), PeripheralFault> {
+    let (mode, triggers) = (sms_of(smcr), ts_of(smcr) == ts::ETRF);
+    let what = if cr1 & CKD != 0 {
+        // Section 18.4.3: with no filter, "sampling is done at fDTS".
+        "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00"
+    } else if smcr & ECE != 0
+        && (matches!(mode, sms::EXTERNAL_CLOCK | sms::ENCODER_3)
+            || mode != sms::DISABLED && triggers)
+    {
+        // Section 18.4.3: "It is possible to simultaneously use external clock
+        // mode 2 with the following slave modes: reset mode, gated mode and
+        // trigger mode. Nevertheless, TRGI must not be connected to ETRF".
+        "timer external clock mode 2 with another external clock or ETRF as the trigger"
+    } else if mode == sms::GATED && triggers && smcr & ETPS != 0 {
+        "timer gated mode with a prescaled ETR (TIMx_SMCR ETPS)"
+    } else {
+        return Ok(());
+    };
+    Err(PeripheralFault::Unmodelled { what })
 }
 
 /// Whether TI1 and TI2 can go to an encoder with `cr1`, `ccmr` and `ccer`.
