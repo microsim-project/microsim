@@ -948,6 +948,28 @@ fn a_calibration_clears_adcal_when_it_is_done() {
     assert_eq!(b.result(), code(1.0));
 }
 
+/// `HAL_ADC_Calibration_Start` of Puya's HAL 1.5.0 reads two factors that a
+/// calibration found, writes both back and sets CALSET. The manual has none of
+/// the registers. The model's ADC has no offset, so its factors are 0.
+#[test]
+fn the_factors_of_a_calibration_can_be_set() {
+    let mut b = with_inputs(&[("PA1", 1.0)]);
+    assert!(b.unreadable(reg::FOUND[0]).contains("before a calibration"));
+    let mut b = with_inputs(&[("PA1", 1.0)]);
+    b.set(reg::CR, ADCAL).wait(1000);
+    for (found, factor) in std::iter::zip(reg::FOUND, reg::FACTORS) {
+        assert_eq!(b.read(found), 0);
+        b.set(factor, 0);
+    }
+    b.set(reg::CCSR, CALSET);
+    assert_eq!(b.read(reg::CCSR), CALSET);
+    b.start();
+    assert_eq!(b.result(), code(1.0));
+
+    assert!(bench().refused(reg::FACTORS[0], 1).contains("a calibration factor other than"));
+    assert!(bench().refused(reg::CCSR, CALSET).contains("without calibration factors"));
+}
+
 /// RM section 14.3.2: a calibration "can only be started when the ADC is not
 /// enabled (ADEN = 0), and only the system clock can be selected". Section
 /// 14.3.3: ADEN cannot be set during it, nor "during 4 ADC clocks after".

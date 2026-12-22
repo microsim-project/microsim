@@ -80,6 +80,16 @@
 // TODO: measure on hardware how long a calibration takes, with each CALSMP and
 // CALSEL. No document says. The model has it take [`CALIBRATION`].
 //!
+//! `HAL_ADC_Calibration_Start` of Puya's HAL 1.5.0 uses four registers and a
+//! bit that the manual lacks. It calibrates five times and reads two factors
+//! after each, at 0x48 and 0x4C. It writes the median of the first to 0x50 and
+//! the second to 0x54, and sets bit 15 of ADC_CCSR. That is CALSET, "set
+//! calibration factor", in the block diagram of section 14.3.1. Here both
+//! factors are 0, as the ADC has no offset. Reading one before a calibration is
+//! a fault, and so are writing another value and setting CALSET before both are
+//! written.
+// TODO: measure on hardware what the factors are and how each changes a result.
+//!
 //! OVR is set if EOC still is as a conversion ends. ADC_DR then keeps the old
 //! result, or takes the new one with OVRMOD (section 14.5.2).
 //!
@@ -180,6 +190,10 @@ pub mod reg {
     pub const CHSELR: u32 = 0x28;
     pub const DR: u32 = 0x40;
     pub const CCSR: u32 = 0x44;
+    /// The factors that a calibration found.
+    pub const FOUND: [u32; 2] = [0x48, 0x4C];
+    /// The factors that CALSET has the ADC use.
+    pub const FACTORS: [u32; 2] = [0x50, 0x54];
     pub const CCR: u32 = 0x308;
 }
 
@@ -258,6 +272,7 @@ pub const OFFSUC: u32 = 1 << 29;
 pub const CALSUC: u32 = 1 << 30;
 /// On the PY32F002B only.
 const CALSET_CALBYP: u32 = 0b11 << 14;
+pub const CALSET: u32 = 1 << 15;
 pub const CALON: u32 = 1 << 31;
 
 // ADC_CCR, section 14.10.11.
@@ -765,6 +780,10 @@ pub struct Regs {
     /// ADC_DR, if it holds a defined value.
     dr: Option<u16>,
     ccsr: u32,
+    /// Whether a calibration has found factors.
+    found: bool,
+    /// Which of [`reg::FACTORS`] have been written.
+    factors: [bool; 2],
     ccr: u32,
     /// When a calibration under way ends.
     calibrating: Option<u64>,
@@ -833,6 +852,8 @@ impl Regs {
             chselr: 0,
             dr: Some(0),
             ccsr: 0,
+            found: false,
+            factors: [false; 2],
             ccr: 0,
             calibrating: None,
             ready_at: 0,
@@ -1134,6 +1155,7 @@ impl Regs {
     /// The calibration is done.
     fn calibrated(&mut self, cx: &mut BusCx) {
         self.calibrating = None;
+        self.found = true;
         if self.traits.vrefbuf.is_some() {
             self.ccsr |= if self.ccsr & CALSEL != 0 { CALSUC | OFFSUC } else { OFFSUC };
         }
@@ -1198,6 +1220,12 @@ impl Regs {
             }
             reg::CCSR => self.ccsr | bit(self.calibrating.is_some(), CALON),
             reg::CCR => self.ccr,
+            offset if self.is_factor(&reg::FOUND, offset) => {
+                if !self.found || self.calibrating.is_some() {
+                    return undefined("reading a calibration factor before a calibration");
+                }
+                0
+            }
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1355,12 +1383,40 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether `offset` is one of `registers`, which the PY32F002B lacks.
+    fn is_factor(&self, registers: &[u32], offset: u32) -> bool {
+        self.traits.vrefbuf.is_none() && registers.contains(&offset)
+    }
+
+    fn write_factor(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        if value != 0 {
+            return refused("a calibration factor other than the one of the last calibration");
+        }
+        self.factors[usize::from(offset == reg::FACTORS[1])] = true;
+        Ok(())
+    }
+
+    fn write_ccsr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if self.calibrating.is_some() {
+            return undefined("a write to ADC_CCSR during a calibration");
+        }
+        if value & CALSET != 0 && self.factors != [true; 2] {
+            return refused("CALSET in ADC_CCSR without calibration factors");
+        }
+        let outcomes = self.ccsr & self.traits.outcomes() & !value;
+        self.ccsr = value & (CALSET | CALSMP | CALSEL) | outcomes;
+        Ok(())
+    }
+
     fn write_register(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_factor(&reg::FACTORS, offset) {
+            return self.write_factor(offset, value);
+        }
         let vrefbuf = self.traits.vrefbuf.is_some();
         let bits = match offset {
             reg::ISR | reg::IER => FLAGS,
@@ -1375,7 +1431,7 @@ impl Regs {
             reg::CCSR if vrefbuf && value & CALSET_CALBYP != 0 => {
                 return refused("CALSET and CALBYP in ADC_CCSR");
             }
-            reg::CCSR => CALON | self.traits.outcomes() | CALSMP | CALSEL,
+            reg::CCSR => CALON | self.traits.outcomes() | CALSET | CALSMP | CALSEL,
             reg::CCR => TSEN | VREFEN,
             offset => return Err(self.names.no_model(offset)),
         };
@@ -1401,13 +1457,7 @@ impl Regs {
                 self.chselr = value;
                 self.next = None;
             }
-            reg::CCSR => {
-                if self.calibrating.is_some() {
-                    return undefined("a write to ADC_CCSR during a calibration");
-                }
-                let outcomes = self.ccsr & self.traits.outcomes() & !value;
-                self.ccsr = value & (CALSMP | CALSEL) | outcomes;
-            }
+            reg::CCSR => self.write_ccsr(value)?,
             reg::CCR => {
                 let since = |bit, was: Option<Time>| {
                     (value & bit != 0).then(|| was.unwrap_or_else(|| cx.time()))
