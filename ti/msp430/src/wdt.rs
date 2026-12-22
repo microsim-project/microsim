@@ -25,7 +25,8 @@
 //! running, section 10.2.5. A clock with no oscillator, such as ACLK
 //! without a crystal, has no edges, so the counter does not count in
 //! interval timer mode, "there is no fail-safe feature for the clock
-//! source".
+//! source". The counter counts in a clock domain of its own, so the interval
+//! ends at an edge of its clock, whatever MCLK (see [`crate::bcs::Counting`]).
 //!
 //! WDTNMI selects the NMI function of the RST/NMI pin, and WDTNMIES its
 //! edge: see [`crate::reset`]. Clearing WDTNMI while the pin is low resets
@@ -52,7 +53,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::bcs::{Line, Tick};
+use crate::bcs::{Counting, Line, Tick};
 use crate::reset::{BY, Nmi};
 use crate::sfr::{IFG1, Shared, ifg1};
 
@@ -88,6 +89,8 @@ pub struct Regs {
     smclk_off: bool,
     /// The count at which the interval ends next.
     next: u64,
+    /// The counter's clock domain.
+    counting: Counting,
 }
 
 pub type Wdt = Async<Regs>;
@@ -99,7 +102,7 @@ pub fn new() -> Wdt {
 
 /// Start counting once the chip runs, and see to the end of each interval.
 /// Wake for that, after a write, after the core sleeps or wakes, and after
-/// MCLK changes, which moves the cycle at which the interval ends.
+/// its clock changes, which moves the cycle at which the interval ends.
 async fn behaviour(cx: Cx<Regs>) {
     cx.running().await;
     cx.access(Regs::start);
@@ -193,6 +196,8 @@ impl Regs {
     /// See to an interval that ends at the cycle being processed, and give
     /// the cycle at which the next ends, if the counter counts.
     fn step(&mut self, cx: &mut BusCx) -> Option<u64> {
+        let tick = self.clock.filter(|_| self.from.is_some() && self.counting());
+        self.counting.follow(tick, cx);
         let (Some((from, count_from)), Some(clock)) = (self.from, self.clock) else { return None };
         if !self.counting() {
             return None;
