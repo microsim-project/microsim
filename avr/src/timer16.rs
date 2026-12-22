@@ -429,6 +429,9 @@ pub fn placed(
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer16>) {
     loop {
+        // ICPn and Tn are sampled for an edge once it has come, and not at the
+        // change of one of them before it, which the other may still follow.
+        cx.edge().await;
         let (wake, icp, tn) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.base.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {

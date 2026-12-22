@@ -340,3 +340,39 @@ fn a_timer_that_catches_up_counts_each_clock_that_t1_has_carried() {
         assert_eq!(last(&whole), last(&single), "{length} ns each");
     }
 }
+
+/// DS40002061B section 17.3: "The T1/T0 pin is sampled once every system clock
+/// cycle by the pin synchronization logic", whatever ICP1 does. Here ICP1
+/// changes in the same cycle as T1, shortly before it.
+#[test]
+fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
+    let run = |icp: bool| {
+        let (mut mcu, t1) = chip(Setup { timsk: ICF, ..CTC });
+        mcu.sim.allow(FindingKind::FloatingInput);
+        let net = mcu.pin("PB0").unwrap();
+        let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
+        let button = part.add_driver(net, Electrical::PLACEHOLDER);
+        mcu.schedule_drive(button, Drive::Low, Time::ZERO);
+        mcu.schedule_drive(t1, Drive::Low, Time::ZERO);
+        mcu.start().unwrap();
+        for edge in 0..40 {
+            let drive = if edge % 2 == 0 { Drive::High } else { Drive::Low };
+            // Tenths of the cycle after edge 200 and every 50 from there.
+            let at =
+                |tenths: u64| mcu.time_of_cycle(200 + 50 * edge) + Time::from_ps(6_250 * tenths);
+            let (first, second) = (at(2), at(4));
+            if icp {
+                mcu.schedule_drive(button, drive, first);
+            }
+            mcu.schedule_drive(t1, drive, second);
+        }
+        assert_eq!(mcu.run_to(mcu.time_of_cycle(2400)), Ok(Stop::Deadline));
+        let count = mcu.read(u32::from(TCNT1L), Size::Byte).unwrap();
+        let outputs = ["PB1", "PB2"].map(|pin| {
+            let net = mcu.pin(pin).unwrap();
+            mcu.nets().history(net).to_vec()
+        });
+        (count, outputs)
+    };
+    assert_eq!(run(true), run(false));
+}
