@@ -18,8 +18,10 @@ APB2ENR = { offset = 0x18, reset = 0x0000_0000, checked = true }  # 9.4.7
 APB1ENR = { offset = 0x1C, reset = 0x0000_0000, checked = true }  # 9.4.8
 # 9.4.9. Reset only by an RTC domain reset.
 BDCR = { offset = 0x20, reset = 0x0000_0018, checked = true }
-# 9.4.10. Its reset flags are reset only by a power reset.
-CSR = { offset = 0x24, reset = 0x0C00_0000, checked = true }
+# 9.4.10. Its reset flags are reset only by a power reset. The section gives
+# 0x0C00_0000, but a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+# 0x0C80_0000 after power-on: V18PWRRSTF is set too.
+CSR = { offset = 0x24, reset = 0x0C80_0000, checked = true }
 AHBRSTR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 9.4.11
 CFGR2 = { offset = 0x2C, reset = 0x0000_0000, checked = true }   # 9.4.12
 CFGR3 = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 9.4.13

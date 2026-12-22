@@ -30,9 +30,10 @@ interrupts = [
 # 14.3.7).
 #
 # Sections 14.3.7 to 14.3.12 put the second set of registers at 0x20 to 0x34,
-# as the register map of table 84 does. ST's SVD, version 1.8, has them at
-# 0x18 to 0x2C.
-# TODO: check on hardware where EXTI_IMR2 is.
+# as the register map of table 84 does, and a revision Y STM32F303RET6 on a
+# NUCLEO-F303RE has EXTI_IMR2 there. ST's SVD, version 1.8, has them at 0x18
+# to 0x2C. Section 14.3.7 gives EXTI_IMR2 the reset value 0xFFFF_FFFC, but
+# that chip reads 0x0000_000C.
 [register]
 IMR1 = { offset = 0x00, reset = 0x1F80_0000, bits = 0xFFFF_FFFF, checked = true }
 EMR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
@@ -40,7 +41,7 @@ RTSR1 = { offset = 0x08, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true
 FTSR1 = { offset = 0x0C, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 SWIER1 = { offset = 0x10, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 PR1 = { offset = 0x14, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
-IMR2 = { offset = 0x20, reset = 0xFFFF_FFFC, bits = 0x0000_000F, checked = true }
+IMR2 = { offset = 0x20, reset = 0x0000_000C, bits = 0x0000_000F, checked = true }
 EMR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
 RTSR2 = { offset = 0x28, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }
 FTSR2 = { offset = 0x2C, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }

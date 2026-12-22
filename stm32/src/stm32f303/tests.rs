@@ -150,11 +150,13 @@ fn the_chip_starts_up_after_its_temporization() {
 }
 
 /// RM0316 rev 10 sections 9.4.1 and 9.4.10: RCC_CR resets with the HSI on
-/// and ready and HSITRIM at 16, and RCC_CSR with PORRSTF and PINRSTF set.
+/// and ready and HSITRIM at 16, and RCC_CSR with PORRSTF and PINRSTF set. A
+/// revision Y STM32F303RET6 on a NUCLEO-F303RE sets V18PWRRSTF too, which
+/// section 9.4.10's reset value leaves out.
 #[test]
 fn the_rcc_resets_with_the_hsi_on_and_the_power_on_flags_set() {
     assert_eq!(word_at(0x4002_1000), Ok(0x83));
-    assert_eq!(word_at(0x4002_1024), Ok(0x0C00_0000));
+    assert_eq!(word_at(0x4002_1024), Ok(0x0C80_0000));
 }
 
 /// RCC_AHBENR, RM0316 rev 10 section 9.4.6, which resets to 0x14, and its

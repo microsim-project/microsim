@@ -44,9 +44,11 @@
 //! RCC_CSR has the reset flags, which only a power reset clears, and switches
 //! the LSI (section 9.4.10): see [`crate::lsi`]. Section 9.1.2 has every source
 //! of a system reset "act on the NRST pin", so each sets PINRSTF too. A power
-//! reset sets PORRSTF, as the reset value has it.
-// TODO: measure on hardware which flags each reset sets, and what RMVF reads
-// after it is written (the model: as written).
+//! reset sets PORRSTF, as the reset value has it, and V18PWRRSTF, which the
+//! reset value leaves out: a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+//! RCC_CSR as 0x0C80_0000 after power-on, and 0x1400_0000 after a software
+//! reset. RMVF clears the flags, and reads 0 on that chip.
+// TODO: measure on hardware which flags an IWDG and a WWDG reset set.
 //!
 //! RCC_BDCR is in the RTC domain, which only a power-on reset or BDRST resets
 //! (section 9.1.3). It runs the LSE from the crystal on OSC32_IN and OSC32_OUT,
@@ -76,8 +78,9 @@
 // 9.4.10). The model inserts none.
 //!
 //! HSICAL differs from chip to chip, and the reset value leaves it undefined
-//! (section 9.4.1). The model reads it as 0.
-// TODO: read HSICAL on the NUCLEO-F303RE.
+//! (section 9.4.1). The model reads it as 0. A revision Y STM32F303RET6 on a
+//! NUCLEO-F303RE reads 0x61, the same after every reset and a power cycle.
+// TODO: read HSICAL on a second chip, to see whether it differs.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -273,7 +276,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "APB1RSTR", offset: APB1RSTR, reset: Some(0) },
     ModelledRegister { name: "AHBENR", offset: AHBENR, reset: Some(SLEEP_ENABLES) },
     ModelledRegister { name: "BDCR", offset: BDCR, reset: Some(BDCR_RESET) },
-    ModelledRegister { name: "CSR", offset: CSR, reset: Some(PORRSTF | PINRSTF) },
+    ModelledRegister { name: "CSR", offset: CSR, reset: Some(POWER_ON_FLAGS) },
     ModelledRegister { name: "AHBRSTR", offset: AHBRSTR, reset: Some(0) },
     ModelledRegister { name: "CFGR2", offset: CFGR2, reset: Some(0) },
     ModelledRegister { name: "CFGR3", offset: CFGR3, reset: Some(0) },
@@ -307,10 +310,15 @@ fn pllmul(cfgr: u32) -> u64 {
     (u64::from((cfgr & PLLMUL) >> 18) + 2).min(16)
 }
 
+/// The reset flags that a power-on reset sets.
+const POWER_ON_FLAGS: u32 = V18PWRRSTF | PORRSTF | PINRSTF;
+
 /// The reset flags that a reset after `cause` sets.
 fn flags(cause: Reset) -> u32 {
     match cause {
-        Reset::PowerOn | Reset::Standby | Reset::Shutdown => PORRSTF | PINRSTF,
+        Reset::PowerOn => POWER_ON_FLAGS,
+        // RCC refuses Standby, and the F3 has no Shutdown.
+        Reset::Standby | Reset::Shutdown => PORRSTF | PINRSTF,
         Reset::External => PINRSTF,
         Reset::Software => SFTRSTF | PINRSTF,
         Reset::Watchdog => IWDGRSTF | PINRSTF,
@@ -1065,11 +1073,8 @@ impl Rcc {
             let now = cx.clock.time_of_edge(cx.cycle);
             cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, value & LSION != 0, now);
         }
-        if mask & RMVF != 0 {
-            self.csr = self.csr & !RMVF | value & RMVF;
-            if value & RMVF != 0 {
-                self.csr &= !RESET_FLAGS;
-            }
+        if mask & value & RMVF != 0 {
+            self.csr &= !RESET_FLAGS;
         }
         Ok(())
     }

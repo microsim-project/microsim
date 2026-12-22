@@ -127,7 +127,9 @@ impl Bench {
 }
 
 /// RM0316 rev 10 section 9.4: the reset values. RCC_AHBENR has SRAMEN and
-/// FLITFEN set, RCC_BDCR LSEDRV, and RCC_CSR PORRSTF and PINRSTF.
+/// FLITFEN set, RCC_BDCR LSEDRV, and RCC_CSR PORRSTF and PINRSTF, and
+/// V18PWRRSTF, which section 9.4.10's reset value of 0x0C00_0000 leaves out:
+/// see [`a_power_on_reset_sets_v18pwrrstf`].
 #[test]
 fn registers_start_with_their_reset_values() {
     let mut b = bench();
@@ -141,7 +143,7 @@ fn registers_start_with_their_reset_values() {
         (APB2ENR, 0),
         (APB1ENR, 0),
         (BDCR, 0x0000_0018),
-        (CSR, 0x0C00_0000),
+        (CSR, 0x0C80_0000),
         (AHBRSTR, 0),
         (CFGR2, 0),
         (CFGR3, 0),
@@ -234,25 +236,46 @@ fn a_system_reset_keeps_rcc_bdcr_and_the_reset_flags() {
     b.reset(Reset::Software);
     assert_eq!(b.read(BDCR), Ok(0x18 | RTCSEL_LSI));
     assert_eq!((b.read(CFGR), b.read(APB1ENR)), (Ok(0), Ok(0)));
-    assert_eq!(b.read(CSR), Ok(PORRSTF | PINRSTF | SFTRSTF));
+    assert_eq!(b.read(CSR), Ok(V18PWRRSTF | PORRSTF | PINRSTF | SFTRSTF));
     b.reset(Reset::PowerOn);
-    assert_eq!((b.read(BDCR), b.read(CSR)), (Ok(0x18), Ok(PORRSTF | PINRSTF)));
+    assert_eq!((b.read(BDCR), b.read(CSR)), (Ok(0x18), Ok(V18PWRRSTF | PORRSTF | PINRSTF)));
+}
+
+/// RM0316 rev 10 section 9.4.10: V18PWRRSTF is "Set by hardware when a POR/PDR
+/// of the 1.8 V domain occurred", though the section gives RCC_CSR the reset
+/// value 0x0C00_0000, without it. A revision Y STM32F303RET6 on a NUCLEO-F303RE
+/// reads 0x0C80_0000 after power-on, before any firmware runs.
+#[test]
+fn a_power_on_reset_sets_v18pwrrstf() {
+    let mut b = bench();
+    b.write(CSR, RMVF).unwrap();
+    b.reset(Reset::PowerOn);
+    assert_eq!(b.read(CSR), Ok(V18PWRRSTF | PORRSTF | PINRSTF));
+}
+
+/// RM0316 rev 10 section 9.4.10: RMVF is "Set by software to clear the reset
+/// flags". A revision Y STM32F303RET6 on a NUCLEO-F303RE reads it as 0 after it
+/// is written, with the flags clear.
+#[test]
+fn rmvf_clears_the_reset_flags_and_reads_0() {
+    let mut b = bench();
+    b.write(CSR, RMVF).unwrap();
+    assert_eq!(b.read(CSR), Ok(0));
 }
 
 /// Each reset sets its flag, and PINRSTF, as every source of a system reset
 /// acts "on the NRST pin". RMVF clears them.
 ///
 /// RM0316 rev 10 sections 9.1.2 and 9.4.10: IWDGRSTF is bit 29, WWDGRSTF bit
-/// 30, OBLRSTF bit 25 and RMVF bit 24.
-// TODO: measure on hardware whether an internal reset sets PINRSTF.
+/// 30, OBLRSTF bit 25 and RMVF bit 24. A revision Y STM32F303RET6 on a
+/// NUCLEO-F303RE sets SFTRSTF and PINRSTF on a software reset.
+// TODO: measure on hardware which flags a watchdog reset sets.
 #[test]
 fn each_reset_sets_its_flag_and_rmvf_clears_them() {
     let mut b = bench();
-    b.write(CSR, RMVF).unwrap();
-    assert_eq!(b.read(CSR), Ok(RMVF));
-    b.write(CSR, 0).unwrap();
     for (cause, flag) in [
         (Reset::External, PINRSTF),
+        (Reset::Software, SFTRSTF | PINRSTF),
         (Reset::Watchdog, IWDGRSTF | PINRSTF),
         (Reset::WindowWatchdog, WWDGRSTF | PINRSTF),
         (Reset::OptionBytes, OBLRSTF | PINRSTF),

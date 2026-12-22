@@ -8,5 +8,7 @@
 widths = [16, 32]
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 7.4.1
-CSR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 7.4.2
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 7.4.1
+# 7.4.2 gives 0, but a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+# VREFINTRDYF set straight out of reset.
+CSR = { offset = 0x04, reset = 0x0000_0008, checked = true }

@@ -131,25 +131,29 @@ impl Bench {
     }
 }
 
-/// RM0316 rev 10 sections 14.3.1 to 14.3.12: IMR1 resets to 0x1F80_0000,
-/// IMR2 to 0xFFFF_FFFC, and the other registers to 0.
+/// RM0316 rev 10 sections 14.3.1 to 14.3.12: IMR1 resets to 0x1F80_0000, and
+/// the registers but IMR2 to 0. Section 14.3.7 gives IMR2 0xFFFF_FFFC, but a
+/// revision Y STM32F303RET6 on a NUCLEO-F303RE reads 0x0000_000C: the internal
+/// lines 34 and 35 unmasked, and the reserved bits 0.
 #[test]
-fn the_registers_reset_as_section_14_3_has_them() {
+fn the_registers_reset_with_the_internal_lines_unmasked() {
     let mut b = bench();
     assert_eq!(b.read(reg::IMR1), 0x1F80_0000);
-    assert_eq!(b.read(reg::IMR2), 0xFFFF_FFFC);
+    assert_eq!(b.read(reg::IMR2), 0x0000_000C);
     for offset in [0x04, 0x08, 0x0C, 0x10, 0x14, 0x24, 0x28, 0x2C, 0x30, 0x34] {
         assert_eq!(b.read(offset), 0, "at {offset:#04X}");
     }
 }
 
 /// RM0316 rev 10 sections 14.3.7 and 14.3.13: EXTI_IMR2 is at 0x20, past a
-/// gap after EXTI_PR1 at 0x14. ST's SVD, version 1.8, has it at 0x18.
+/// gap after EXTI_PR1 at 0x14. ST's SVD, version 1.8, has it at 0x18. A
+/// revision Y STM32F303RET6 on a NUCLEO-F303RE keeps the four bits written at
+/// 0x20, and reads 0x18 as 0.
 #[test]
 fn the_second_set_of_registers_starts_at_0x20() {
     let mut b = bench();
-    b.set(reg::IMR2, 0xFFFF_FFF0);
-    assert_eq!(b.read(reg::IMR2), 0xFFFF_FFF0);
+    b.set(reg::IMR2, 0xF);
+    assert_eq!(b.read(reg::IMR2), 0xF);
     let fault = PeripheralFault::NoModel { register: None, offset: 0x18 };
     let fault = ComponentFault::Peripheral { peripheral: "EXTI".into(), fault };
     assert_eq!(b.mcu.read(EXTI + 0x18, Size::Word), Err(in_u1(fault)));
@@ -236,15 +240,21 @@ fn a_software_trigger_sets_the_pending_bit_until_it_is_cleared() {
     assert_eq!(b.read(reg::PR1), 1 << 7);
 }
 
-/// RM0316 rev 10 section 14.3.5 says what a software trigger does only for a
-/// line that EXTI_IMR unmasks.
+/// RM0316 rev 10 section 14.3.5 has a software trigger set the pending bit
+/// "If the interrupt is enabled on this line in the EXTI_IMR". A revision Y
+/// STM32F303RET6 on a NUCLEO-F303RE sets the bit of SWIER1 of a masked line,
+/// but not its pending bit, unmasking the line later sets none, and writing 1
+/// to PR1 clears the bit of SWIER1.
 #[test]
-fn a_software_trigger_of_a_masked_line_is_refused() {
+fn a_software_trigger_of_a_masked_line_sets_no_pending_bit() {
     let mut b = bench();
-    assert_eq!(
-        b.write(reg::SWIER1, 1),
-        refused("a software trigger of a masked EXTI line (EXTI_SWIERx)")
-    );
+    b.at(100).set(reg::SWIER1, 1);
+    assert_eq!((b.read(reg::SWIER1), b.read(reg::PR1)), (1, 0));
+    b.unmask(1).set(reg::SWIER1, 1);
+    assert_eq!((b.read(reg::SWIER1), b.read(reg::PR1)), (1, 0));
+    assert!(!b.requests(EXTI0, 102));
+    b.set(reg::PR1, 1);
+    assert_eq!((b.read(reg::SWIER1), b.read(reg::PR1)), (0, 0));
 }
 
 /// RM0316 rev 10 section 14.2.6: line 16 is the PVD's output, whose vector
@@ -263,7 +273,7 @@ fn a_software_trigger_of_line_16_requests_the_pvd_interrupt() {
 #[test]
 fn a_software_trigger_of_a_line_whose_vector_is_not_modelled_is_refused() {
     let mut b = bench();
-    b.set(reg::IMR1, u32::MAX).set(reg::IMR2, u32::MAX);
+    b.set(reg::IMR1, u32::MAX).set(reg::IMR2, 0xF);
     let foreign = "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have";
     let comp = "a software trigger of a comparator's EXTI line, whose vector is past IRQ63";
     assert_eq!(b.write(reg::SWIER1, 1 << 17), refused(foreign));
@@ -288,13 +298,14 @@ fn an_edge_of_a_source_without_a_model_is_refused() {
 }
 
 /// RM0316 rev 10 sections 14.3.3 and 14.3.7: bits 23 to 28 of RTSR1 and bits
-/// 4 to 31 of IMR2 are reserved, "must be kept at reset value".
+/// 4 to 31 of IMR2 are reserved, "must be kept at reset value", which is 0 for
+/// IMR2's on a revision Y STM32F303RET6 on a NUCLEO-F303RE.
 #[test]
 fn a_reserved_bit_is_refused() {
     let mut b = bench();
     assert_eq!(b.write(reg::RTSR1, 1 << 23), refused("a reserved bit of EXTI_RTSRx"));
     assert_eq!(b.write(reg::PR2, 1 << 2), refused("a reserved bit of EXTI_PRx"));
-    assert_eq!(b.write(reg::IMR2, 0xF), refused("a reserved bit of EXTI_IMR2"));
+    assert_eq!(b.write(reg::IMR2, 0xFFFF_FFFC), refused("a reserved bit of EXTI_IMR2"));
 }
 
 /// RM0316 rev 10 sections 14.3.2 and 14.3.8: EMR1 and EMR2 unmask events to

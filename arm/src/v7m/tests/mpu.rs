@@ -158,22 +158,21 @@ fn small_regions_are_unpredictable() {
     assert_eq!(poke(&mut scs, MPU_RASR, 0x0100 | 7 << 1), Ok(()));
 }
 
-/// Where a region's base address has bits set below the region's size,
-/// reading MPU_RBAR faults: the sources disagree on what it reads as.
+/// MPU_RBAR's ADDR reads as written, whatever the region's size.
 ///
-/// PM0214 rev 10 section 4.2.8 gives those bits as "forced by hardware to
-/// 0". DDI 0403E.e B3.5.8 has software find the smallest region by writing
-/// ones to ADDR and reading back what is kept, whatever the size. No
-/// hardware test settles it.
+/// DDI 0403E.e B3.5.8 has software find the smallest region by writing ones to
+/// ADDR and reading back what is kept. PM0214 rev 10 section 4.2.8 gives the
+/// bits below the size as "forced by hardware to 0", but a revision Y
+/// STM32F303RET6 on a NUCLEO-F303RE reads 0xFFFF_FFE0 back with a 32-byte
+/// region and with a 1 MB one.
 #[test]
-fn rbar_bits_below_the_region_size_fault_when_read() {
+fn rbar_reads_its_address_as_written_whatever_the_region_size() {
     let mut scs = scs();
-    poke(&mut scs, MPU_RBAR, 0x2000_0400).unwrap();
-    poke(&mut scs, MPU_RASR, 9 << 1).unwrap();
-    assert_eq!(peek(&mut scs, MPU_RBAR), Ok(0x2000_0400));
-    poke(&mut scs, MPU_RASR, 10 << 1).unwrap();
-    let what = "MPU_RBAR with address bits below its region's size";
-    assert_eq!(peek(&mut scs, MPU_RBAR), Err(ComponentFault::Unmodelled { what }));
+    poke(&mut scs, MPU_RBAR, 0xFFFF_FFE0).unwrap();
+    for size in [4, 19] {
+        poke(&mut scs, MPU_RASR, size << 1).unwrap();
+        assert_eq!(peek(&mut scs, MPU_RBAR), Ok(0xFFFF_FFE0), "SIZE {size}");
+    }
 }
 
 /// MPU_CTRL keeps PRIVDEFENA, and its reserved bits are forced to zero.

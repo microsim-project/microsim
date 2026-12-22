@@ -199,8 +199,10 @@ const DIFFERENCES: &[&str] = &[
     "EXTI: interrupts [1, 6, 7, 8, 9, 10, 23, 40, 64, 65, 66], SVD [2, 6, 7, 8, 9, 10, 23, 40, 76]",
     // RM0316 rev 10 sections 14.3.7 to 14.3.12 and table 84: EXTI_IMR2 to
     // EXTI_PR2 are at 0x20 to 0x34. The SVD has them at 0x18 to 0x2C, so
-    // its RTSR2 is at the manual's IMR2.
-    "EXTI.IMR2: reset 0xFFFFFFFC/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // its RTSR2 is at the manual's IMR2. A revision Y STM32F303RET6 on a
+    // NUCLEO-F303RE has EXTI_IMR2 at 0x20, resetting to 0x0000_000C, not
+    // section 14.3.7's 0xFFFF_FFFC.
+    "EXTI.IMR2: reset 0x0000000C/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "EXTI.SWIER2: not in the SVD",
     "EXTI.PR2: not in the SVD",
     "EXTI: SVD has IMR2 at 0x18",
@@ -235,10 +237,16 @@ const DIFFERENCES: &[&str] = &[
     "OPAMP: interrupts [], SVD [64, 65, 66]",
     // Table 82, as for EXTI.
     "PWR: interrupts [], SVD [1]",
+    // Section 7.4.2 and the SVD give 0, but a revision Y STM32F303RET6 on a
+    // NUCLEO-F303RE reads VREFINTRDYF set straight out of reset.
+    "PWR.CSR: reset 0x00000008/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Section 9.4.1: "Reset value: 0x0000 XX83 (where X is undefined)".
     "RCC.CR: reset 0x00000083/0xFFFF00FF, SVD 0x00000083/0xFFFFFFFF",
     // Section 9.4.9: "Reset value: 0x0000 0018", LSEDRV at 11.
     "RCC.BDCR: reset 0x00000018/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // Section 9.4.10 and the SVD give 0x0C00_0000, but a revision Y
+    // STM32F303RET6 on a NUCLEO-F303RE reads 0x0C80_0000 after power-on.
+    "RCC.CSR: reset 0x0C800000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
     // Table 82, as for DAC1.
     "RTC: interrupts [2, 3, 41], SVD [3, 41]",
     // RM0316 rev 10 section 27.2: "16 backup registers".

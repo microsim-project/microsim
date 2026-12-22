@@ -1140,21 +1140,12 @@ impl Scs {
         if rasr(offset) {
             return Ok(self.rasr[region]);
         }
-        // "Bits N-1:5 Reserved, forced by hardware to 0", N being the
-        // region's size (PM0214 rev 10 section 4.2.8). DDI 0403E.e B3.5.8
-        // instead finds the smallest region the MPU supports by writing ones
-        // to ADDR and reading them back, which needs them kept whatever the
-        // size. No hardware test settles it.
-        let addr = self.rbar[region];
-        let size = self.rasr[region] >> 1 & 0x1F;
-        let below = ((2u64 << size) - 1) as u32 & !0x1F;
-        if size >= 4 && addr & below != 0 {
-            return Err(ComponentFault::Unmodelled {
-                what: "MPU_RBAR with address bits below its region's size",
-            });
-        }
-        // VALID reads as zero, and REGION as MPU_RNR's low bits (B3.5.8).
-        Ok(addr | self.mpu_rnr & 0xF)
+        // ADDR reads as written, whatever the region's size, as DDI 0403E.e
+        // B3.5.8 has it to find the smallest region. PM0214 rev 10 section
+        // 4.2.8 has the bits below the size "forced by hardware to 0", but a
+        // revision Y STM32F303RET6 on a NUCLEO-F303RE reads them back. VALID
+        // reads as zero, and REGION as MPU_RNR's low bits (B3.5.8).
+        Ok(self.rbar[region] | self.mpu_rnr & 0xF)
     }
 
     /// Write MPU_RBAR or MPU_RASR, or one of their aliases.
@@ -1223,17 +1214,12 @@ impl Scs {
     /// DDI 0403E.e B3.2.5 gives TBLOFF as bits [31:7], where "one or two of
     /// the high-order bits ... can be implemented as RAZ/WI". PM0214 rev 10
     /// section 4.4.4 gives bits [29:9] for ST's Cortex-M4, with bits [31:30]
-    /// reserved. Until a test on hardware settles bits [31:30], a write that
-    /// sets them faults.
+    /// reserved, but a revision Y STM32F303RET6 on a NUCLEO-F303RE takes
+    /// 0xFFFF_FF80 whole.
     ///
     /// The table must be aligned to its size, rounded up to a power of two,
     /// and at least 32 words (B1.5.3). A smaller alignment is UNPREDICTABLE.
     fn checked_vtor(&self, value: u32, pc: u32) -> Result<u32, ComponentFault> {
-        if value >> 30 != 0 {
-            return Err(ComponentFault::Unmodelled {
-                what: "VTOR bits [31:30], which DDI 0403 and PM0214 disagree on",
-            });
-        }
         let entries = IRQ0 + self.config.irq_count;
         let alignment = (4 * entries).next_power_of_two().max(128);
         if value & (alignment - 1) != 0 {

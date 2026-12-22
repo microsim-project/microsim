@@ -8,10 +8,10 @@
 //! PLS is kept, as it does nothing while the PVD is off.
 //!
 //! PWR_CSR's PVDO reads 0, as it does while the PVD is off (section 7.4.2).
-//! VREFINTRDYF reads 0 too, as the register's reset value has it, though it is
-//! "set when VREFINT is ready".
-// TODO: read PWR_CSR on hardware, to see whether VREFINTRDYF is set once the
-// chip runs.
+//! VREFINTRDYF is "set when VREFINT is ready", and reads 1. Section 7.4.2 gives
+//! the register the reset value 0, but a revision Y STM32F303RET6 on a
+//! NUCLEO-F303RE reads 0x0000_0008, also when the debugger reads it straight
+//! out of reset.
 //!
 //! Every reset and RCC's PWRRST put the registers back to 0. Section 7.4.1
 //! has PWR_CR "reset by wake-up from Standby mode", which a system reset is
@@ -43,12 +43,14 @@ const DBP: u32 = 1 << 8;
 const EWUP: u32 = 0b111 << 8;
 /// PWR_CSR's flags, which are read-only: VREFINTRDYF, PVDO, SBF and WUF.
 const CSR_FLAGS: u32 = 0b1111;
+/// PWR_CSR's VREFINTRDYF.
+const VREFINTRDYF: u32 = 1 << 3;
 
-/// The registers the model implements, which reset to 0 (RM0316 rev 10
-/// sections 7.4.1 and 7.4.2).
+/// The registers the model implements, with the reset values of RM0316 rev 10
+/// sections 7.4.1 and 7.4.2, but VREFINTRDYF set.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(0) },
-    ModelledRegister { name: "CSR", offset: CSR, reset: Some(0) },
+    ModelledRegister { name: "CSR", offset: CSR, reset: Some(VREFINTRDYF) },
 ];
 
 /// The power controller of the STM32F3, without its low-power modes.
@@ -116,7 +118,7 @@ impl Pwr {
     }
 
     fn register(&self, offset: u32) -> u32 {
-        if offset & !3 == CR { self.cr } else { 0 }
+        if offset & !3 == CR { self.cr } else { VREFINTRDYF }
     }
 }
 
@@ -196,12 +198,15 @@ mod tests {
         }
     }
 
-    /// RM0316 rev 10 sections 7.4.1 and 7.4.2: both registers reset to 0.
+    /// RM0316 rev 10 sections 7.4.1 and 7.4.2: both registers reset to 0, but
+    /// VREFINTRDYF, "set when VREFINT is ready". A revision Y STM32F303RET6 on
+    /// a NUCLEO-F303RE reads PWR_CSR as 0x0000_0008, also straight out of
+    /// reset.
     #[test]
-    fn the_registers_start_at_0() {
+    fn the_registers_start_at_0_with_vrefint_ready() {
         let mut b = bench();
         assert_eq!(b.read(CR, Size::Word), Ok(0));
-        assert_eq!(b.read(CSR, Size::Word), Ok(0));
+        assert_eq!(b.read(CSR, Size::Word), Ok(VREFINTRDYF));
         assert!(!b.shared.dbp);
     }
 
@@ -244,7 +249,7 @@ mod tests {
     fn the_flags_of_csr_are_read_only() {
         let mut b = bench();
         b.write(CSR, Size::Word, 0xF).unwrap();
-        assert_eq!(b.read(CSR, Size::Word), Ok(0));
+        assert_eq!(b.read(CSR, Size::Word), Ok(VREFINTRDYF));
     }
 
     /// The PVD, the wake-up pins, reserved bits and the registers PWR does not

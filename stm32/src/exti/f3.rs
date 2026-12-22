@@ -14,12 +14,10 @@
 //! An edge that EXTI_RTSRx or EXTI_FTSRx selects sets the line's pending bit,
 //! but only while EXTI_IMRx unmasks the line, as figure 50 has the mask before
 //! the pending register, and as section 14.3.5 has it for the software
-//! trigger. Writing 1 to a bit of EXTI_SWIERx that reads 0 sets the bit and
+//! trigger. Writing 1 to a bit of EXTI_SWIERx that reads 0 sets the bit, and
 //! the pending bit of an unmasked line, and clearing the pending bit clears
-//! both (section 14.3.5).
-// TODO: check on hardware whether an edge on a masked line sets its pending
-// bit (the model: no), and whether a software trigger of a masked line sets
-// its bit of EXTI_SWIERx.
+//! both (section 14.3.5). Unmasking a line later sets no pending bit. A
+//! revision Y STM32F303RET6 on a NUCLEO-F303RE does all of this.
 //!
 //! An edge sets the pending bit at the first clock edge after it, and a
 //! pending bit requests the interrupt from the edge after that, as on the
@@ -30,8 +28,8 @@
 //!
 //! Not modelled, and a fault: accesses narrower than a word (section 14.3);
 //! CPU events (EXTI_EMRx); the edges of lines 16 to 22 and 29 to 33, whose
-//! sources have no model; a software trigger of a masked line, or of lines 17
-//! to 20, whose vectors the RTC and USB have, or of the comparators' lines 21,
+//! sources have no model; a software trigger of lines 17 to 20, whose vectors
+//! the RTC and USB have, or of the comparators' lines 21,
 //! 22 and 29 to 33, whose vectors are past those that the core reaches; and
 //! lines on a port the chip does not have, or on a pin that a crystal
 //! oscillator has. The internal lines' sources run only in Stop mode, which
@@ -82,9 +80,12 @@ const COMP_LINES: u64 = 0b11 << 21 | 0b1_1111 << 29;
 /// EXTI_IMR1's reset value, with the internal lines unmasked. Section 14.3.1.
 const IMR1_RESET: u32 = 0x1F80_0000;
 
-/// EXTI_IMR2's reset value, with the internal lines and the reserved bits
-/// set. Section 14.3.7.
-const IMR2_RESET: u32 = 0xFFFF_FFFC;
+/// EXTI_IMR2's reset value, with the internal lines 34 and 35 unmasked.
+///
+/// Section 14.3.7 gives 0xFFFF_FFFC, with the reserved bits set, but a
+/// revision Y STM32F303RET6 on a NUCLEO-F303RE reads 0x0000_000C, the
+/// reserved bits 0.
+const IMR2_RESET: u32 = 0x0000_000C;
 
 /// The lines of each interrupt that the description gives EXTI, by its name.
 /// Table 82.
@@ -341,9 +342,7 @@ impl Regs {
 
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let bits = self.lines_of(offset).ok_or_else(|| self.names.no_model(offset))?;
-        let value = (bits >> shift(offset)) as u32;
-        // Section 14.3.7: IMR2's reserved bits read as their reset value.
-        Ok(if offset == reg::IMR2 { value | IMR2_RESET & !0xF } else { value })
+        Ok((bits >> shift(offset)) as u32)
     }
 
     fn write_register(
@@ -368,7 +367,7 @@ impl Regs {
             reg::IMR1 | reg::IMR2 => {
                 // Section 14.3.7: IMR2's reserved bits "must be kept at reset
                 // value".
-                if second && value & !0xF != IMR2_RESET & !0xF {
+                if second && value & !0xF != 0 {
                     return refused("a reserved bit of EXTI_IMR2");
                 }
                 self.imr = merge(self.imr) & self.masked_lines;
@@ -418,13 +417,11 @@ impl Regs {
                 "a software trigger of a comparator's EXTI line, whose vector is past IRQ63",
             );
         }
-        if lines & !self.imr != 0 {
-            return refused("a software trigger of a masked EXTI line (EXTI_SWIERx)");
-        }
-        // Section 14.3.5: "writing a '1' to this bit when it is at '0' sets
-        // the corresponding pending bit in EXTI_PR".
+        // Section 14.3.5: "If the interrupt is enabled on this line in the
+        // EXTI_IMR, writing a '1' to this bit when it is at '0' sets the
+        // corresponding pending bit in EXTI_PR".
         self.swier |= lines;
-        for line in each64(lines) {
+        for line in each64(lines & self.imr) {
             self.raise(line, cycle);
         }
         Ok(())

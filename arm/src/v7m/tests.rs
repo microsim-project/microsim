@@ -839,13 +839,14 @@ fn vtor_takes_an_offset_aligned_to_the_table() {
     assert!(matches!(fault, ComponentFault::Unpredictable { .. }), "{fault:?}");
 }
 
-/// DDI 0403E.e B3.2.5 lets one or two of TBLOFF's high-order bits be RAZ/WI,
-/// and PM0214 rev 10 section 4.4.4 reserves bits [31:30] on ST's Cortex-M4.
-/// Until a test on hardware settles which, setting them faults.
+/// DDI 0403E.e B3.2.5 gives TBLOFF as bits [31:7], and lets one or two of the
+/// high-order bits be RAZ/WI. PM0214 rev 10 section 4.4.4 reserves bits
+/// [31:30] on ST's Cortex-M4, but a revision Y STM32F303RET6 on a
+/// NUCLEO-F303RE takes 0xFFFF_FF80 whole.
 #[test]
-fn vtor_bits_31_and_30_are_unmodelled() {
-    let what = "VTOR bits [31:30], which DDI 0403 and PM0214 disagree on";
-    assert_eq!(write(VTOR, 0x4000_0000).err(), Some(ComponentFault::Unmodelled { what }));
+fn vtor_takes_bits_31_and_30() {
+    let m = write(VTOR, 0xC000_0000).unwrap();
+    assert_eq!(m.cpu.scs.vtor, 0xC000_0000);
 }
 
 /// AIRCR keeps PRIGROUP, the binary point of the priorities.
