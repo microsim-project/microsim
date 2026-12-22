@@ -411,14 +411,16 @@ fn what_is_not_modelled_faults() {
         |what| Err(in_chip(stm8s105::PART, named("TIM1", PeripheralFault::Unmodelled { what })));
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
     assert_eq!(fault(SMCR, 0x80), unmodelled("TIM1's master/slave mode (MSM)"));
-    let outside = "TIM1's trigger selection (TS) outside external clock mode 1";
+    let outside = "TIM1's trigger selection (TS) without a trigger mode";
     assert_eq!(fault(SMCR, 0x50), unmodelled(outside));
+    assert_eq!(fault(SMCR, 0x51), unmodelled(outside), "in encoder mode 1");
     assert_eq!(fault(SMCR, 0x08), unmodelled("setting a reserved bit of TIM1"));
-    for sms in 0b100..=0b110 {
-        assert_eq!(fault(SMCR, 0x50 | sms), unmodelled("TIM1's reset, gated and trigger modes"));
+    for sms in 0b100..=0b111 {
+        let etrf = "TIM1's external trigger (ETRF) as TRGI";
+        assert_eq!(fault(SMCR, 0x70 | sms), unmodelled(etrf));
+        assert_eq!(fault(SMCR, 0x30 | sms), unmodelled("TIM1's internal triggers (ITRi)"));
     }
-    assert_eq!(fault(SMCR, 0x77), unmodelled("TIM1's external trigger (ETRF) as TRGI"));
-    assert_eq!(fault(SMCR, 0x37), unmodelled("TIM1's internal triggers (ITRi)"));
+    assert_eq!(fault(SMCR, 0), Ok(()));
     assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
     assert_eq!(fault(CR2, 0x01), unmodelled("TIM1's preloaded control bits (CCPC and COMS)"));
     assert_eq!(fault(CR2, 0x20), Ok(()), "MMS selects TRGO, which nothing takes");
@@ -607,7 +609,7 @@ fn encoder_mode_without_what_it_needs_faults() {
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
     let running = "changing TIM1's SMCR while the counter runs";
     assert_eq!(fault(SMCR, 0b001), unmodelled(running));
-    let filter = "changing TIM1's IC1F or IC2F while it clocks the counter";
+    let filter = "changing TIM1's IC1F or IC2F while its slave mode controller reads it";
     assert_eq!(fault(CCMR1, 0x31), unmodelled(filter));
     assert_eq!(fault(CR1, 0), Ok(()));
     assert_eq!(fault(CCMR2, 0x02), Ok(()), "set up while the counter is stopped");
@@ -711,4 +713,155 @@ fn external_clock_mode_1_without_what_it_needs_faults() {
     assert_eq!(fault(CCMR2, 0x02), Ok(()));
     let mapped = "TIM1's external clock mode 1 with CC1S or CC2S other than 01";
     assert_eq!(fault(CR1, CEN), unmodelled(mapped, "TIM1"));
+}
+
+// ---- reset, gated and trigger modes ----
+
+/// SMCR's slave mode `sms` with TRGI from TS = `ts`. RM0016 rev 14 section
+/// 17.7.3.
+const fn slave(sms: u32, ts: u32) -> u32 {
+    ts << 4 | sms
+}
+
+const RESET: u32 = 0b100;
+const GATED: u32 = 0b101;
+const TRIGGERED: u32 = 0b110;
+/// TS for TI1FP1 and TI2FP2.
+const TI1FP1: u32 = 0b101;
+const TI2FP2: u32 = 0b110;
+
+/// RM0016 rev 14 section 17.4.5, trigger reset mode: "When TI1 rises, the
+/// counter is cleared and restarts from 0. In the meantime, the trigger
+/// flag is set", and with URS clear "a UEV is generated", which sets UIF.
+/// The rise is seen at the first cycle after it, cycle 11 of the turn, and
+/// the counter steps from the next. A fall does not reset it.
+#[test]
+fn reset_mode_clears_the_counter_at_each_rise_of_ti1() {
+    let (mut mcu, drivers) = encoder(slave(RESET, TI1FP1), 0);
+    write(&mut mcu, SR1, 0);
+    let counts = turn(&mut mcu, drivers, &[(0, true)]);
+    assert_eq!(counts, [(4, false)]);
+    assert_eq!(read(&mut mcu, SR1) & (TIF | UIF), TIF | UIF);
+    let counts = turn(&mut mcu, drivers, &[(0, false), (1, true)]);
+    assert_eq!(counts, [(19, false), (34, false)]);
+}
+
+/// RM0016 rev 14 section 17.7.1, URS: with it set, only an overflow or
+/// underflow sets UIF, so the reset of reset mode sets TIF alone.
+#[test]
+fn reset_mode_with_urs_set_leaves_uif_clear() {
+    let (mut mcu, drivers) = encoder(slave(RESET, TI1FP1), 0);
+    write(&mut mcu, CR1, CEN | 1 << 2);
+    write(&mut mcu, SR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(4, false)]);
+    assert_eq!(read(&mut mcu, SR1) & (TIF | UIF), TIF);
+}
+
+/// RM0016 rev 14 section 17.7.3, SMS = 100: "Rising edge of the selected
+/// trigger signal (TRGI) re-initializes the counter". Nothing there makes
+/// it wait for CEN, so the model resets a stopped counter too.
+#[test]
+fn reset_mode_resets_a_stopped_counter_too() {
+    let (mut mcu, drivers) = encoder(slave(RESET, TI2FP2), 0);
+    write(&mut mcu, CR1, 0);
+    write16(&mut mcu, CNTRH, 100);
+    assert_eq!(turn(&mut mcu, drivers, &[(1, true)]), [(0, false)]);
+}
+
+/// RM0016 rev 14 section 17.4.5, trigger gated mode, as its example: with
+/// CC1P set, "The counter starts counting on the internal clock as long as
+/// TI1 is low. It stops as soon as TI1 becomes high", keeping its count
+/// (section 17.7.3, SMS = 101), and "The TIF flag is set when the counter
+/// starts or stops".
+#[test]
+fn gated_mode_counts_while_trgi_is_high() {
+    let (mut mcu, drivers) = encoder(slave(GATED, TI1FP1), 0);
+    write(&mut mcu, CR1, 0);
+    write(&mut mcu, CCER1, 0x02);
+    write16(&mut mcu, CNTRH, 100);
+    write(&mut mcu, SR1, 0);
+    start(&mut mcu, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(111, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+    write(&mut mcu, SR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(1, true)]), [(111, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, 0, "TI2 is not TRGI");
+    assert_eq!(turn(&mut mcu, drivers, &[(0, false)]), [(115, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+}
+
+/// RM0016 rev 14 section 17.4.5: "in trigger gated mode, the counter does
+/// not start if CEN = 0 irrespective of the trigger input level", while
+/// TIF is set at both edges of TRGI (section 17.7.6, TIF).
+#[test]
+fn gated_mode_does_not_count_with_cen_clear() {
+    let (mut mcu, drivers) = encoder(slave(GATED, TI1FP1), 100);
+    write(&mut mcu, CR1, 0);
+    write(&mut mcu, SR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(100, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+    write(&mut mcu, SR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, false)]), [(100, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+}
+
+/// RM0016 rev 14 section 17.4.5, trigger standard mode, as its example,
+/// which leaves CC2S at 00: "When a rising edge occurs on TI2, the counter
+/// starts counting on the internal clock and the TIF flag is set". Section
+/// 17.7.1, CEN: "trigger mode can set the CEN bit automatically by
+/// hardware". The counter steps a cycle after the rise is seen, as after a
+/// write of CEN.
+#[test]
+fn trigger_mode_starts_the_counter_at_a_rise_of_ti2() {
+    let (mut mcu, drivers) = encoder(slave(TRIGGERED, TI2FP2), 0);
+    write(&mut mcu, CR1, 0);
+    write(&mut mcu, CCMR2, 0);
+    write16(&mut mcu, CNTRH, 100);
+    write(&mut mcu, SR1, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(100, false)]);
+    assert_eq!(read(&mut mcu, SR1) & TIF, 0);
+    assert_eq!(turn(&mut mcu, drivers, &[(1, true)]), [(104, false)]);
+    assert_eq!(read(&mut mcu, CR1) & CEN, CEN);
+    assert_eq!(read(&mut mcu, SR1) & TIF, TIF);
+    assert_eq!(turn(&mut mcu, drivers, &[(1, false)]), [(119, false)]);
+}
+
+/// RM0016 rev 14 section 17.7.3, SMS = 110: "Only the start of the counter
+/// is controlled", so stopping it takes CEN, and with it clear the next rise
+/// starts it again. TI1F_ED, TS = 100, has a rise at each transition of TI1.
+#[test]
+fn trigger_mode_on_ti1f_ed_starts_at_either_edge() {
+    let (mut mcu, drivers) = encoder(slave(TRIGGERED, 0b100), 0);
+    write(&mut mcu, CR1, 0);
+    write16(&mut mcu, CNTRH, 100);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, true)]), [(104, false)]);
+    write(&mut mcu, CR1, 0);
+    let stopped = read16(&mut mcu, CNTRH);
+    assert_eq!(turn(&mut mcu, drivers, &[(0, false)]), [(stopped + 4, false)]);
+}
+
+/// What the reset, gated and trigger modes need faults without it: gated
+/// mode on TI1F_ED, which RM0016 rev 14 section 17.7.3, SMS, rules out, and
+/// TRGI's channel mapped on the other input or in output mode with OCiM
+/// set, where bits 7:4 of CCMRi would be IC1F's. Closing TIM1's gate in
+/// these modes faults too, as the model would see the edges the timer
+/// missed.
+#[test]
+fn the_trigger_modes_without_what_they_need_fault() {
+    let unmodelled = |what, peripheral| {
+        let fault = PeripheralFault::Unmodelled { what };
+        Err(in_chip(stm8s105::PART, named(peripheral, fault)))
+    };
+    let mut mcu = idle();
+    let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
+    let gated = "TIM1's gated mode on TI1F_ED";
+    assert_eq!(fault(SMCR, slave(GATED, 0b100)), unmodelled(gated, "TIM1"));
+    assert_eq!(fault(SMCR, 0), Ok(()));
+    assert_eq!(fault(CCMR1, PWM1), Ok(()));
+    let mapped = "TIM1's TRGI from a channel on the other input or in output mode with OCiM set";
+    assert_eq!(fault(SMCR, slave(RESET, TI1FP1)), unmodelled(mapped, "TIM1"));
+    assert_eq!(fault(CCMR1, 0x02), unmodelled(mapped, "TIM1"));
+    assert_eq!(fault(CCMR1, 0x01), Ok(()));
+    let stopped = "stopping TIM1's clock in its reset, gated or trigger mode";
+    assert_eq!(fault(0x50C7, 0x7F), unmodelled(stopped, "CLK"));
 }

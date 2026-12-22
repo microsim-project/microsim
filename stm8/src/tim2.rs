@@ -101,11 +101,33 @@
 //! or the rises of TI1FP1 or TI2FP2. DIR counts up or down as firmware sets
 //! it.
 //!
+//! The reset, gated and trigger modes, SMS = 100 to 110, take TRGI from TS
+//! in the same way, and the counter counts fMASTER through the prescaler
+//! (section 17.4.5). In reset mode each active edge of TRGI re-initialises
+//! the counter and the prescaler as UG does, with an update event unless
+//! UDIS is set, whether CEN is set or not. In gated mode the counter counts
+//! while CEN is set and TRGI is high, and stops, keeping its count, while
+//! TRGI is low. In trigger mode an active edge of TRGI sets CEN, which
+//! starts the counter a CK_PSC cycle later, as a write of CEN does. Each
+//! active edge sets TIF, and in gated mode both edges do (section 17.7.6,
+//! TIF), with CEN clear too. As the procedures of section 17.4.5 say, the
+//! channel of TRGI's input need not be set up: with CCiS at 00 it reads its
+//! pin unfiltered.
+// TODO: measure on hardware: how many cycles after an edge of TRGI the
+// counter resets, starts or stops, which section 17.4.5 puts down to "the
+// resynchronization circuit". Section 17.4.5 has reset mode update the
+// registers only with URS clear, while section 17.7.1, URS and UDIS, has
+// URS select only whether UIF is set, which the model follows.
+//!
 //! With the counter enabled, encoder mode needs CC1S and CC2S at 01, as
 //! figure 80 has them, edge-aligned counting, and the pins of TI1 and TI2,
 //! and external clock mode 1 the CCiS at 01 and the pin of its input, or
-//! they fault. So do changing SMCR, IC1F or IC2F while the counter runs, and
-//! stopping TIM1's clock in either mode.
+//! they fault. The reset, gated and trigger modes need the pin of their
+//! input, and its channel with CCiS at 01, or at 00 with bits 7:4 of its
+//! CCMRi clear, IC1F's in input mode, or they fault. So do gated mode on
+//! TI1F_ED, which section 17.7.3, SMS, rules out, changing SMCR, IC1F or
+//! IC2F while the counter runs, and stopping TIM1's clock in any of these
+//! modes.
 //!
 //! A flag raised at one cycle requests its interrupt from the next cycle
 //! on: the update interrupt for UIF & UIE, and TIM1's TIF & TIE, and the
@@ -150,9 +172,9 @@
 //! blocks the counter, changing CCiS while CCiE is set, which the hardware does
 //! not take, writing CCRi in capture mode, where it is read-only, a capture
 //! from a channel without a pin, and reserved bits and values. On TIM1 too:
-//! the reset, gated and trigger modes (SMS = 100 to 110), the internal
-//! triggers (ITRi), MSM, the external trigger (ETR, and ETRF as TRGI), TS
-//! outside external clock mode 1, and a capture from TRC, the
+//! the internal triggers (ITRi), MSM, the external trigger (ETR, and ETRF as
+//! TRGI), TS outside the reset, gated, trigger and external clock modes, a
+//! TRGI whose channel has CCiS at 10, and a capture from TRC, the
 //! preloaded control bits (CCPC and COMS) and COMG, the write protection
 //! that a first write of LOCK other than 0 selects, the break input on a
 //! chip whose BKIN is on no pin without a remap, idle levels that make
@@ -1000,8 +1022,10 @@ impl Regs {
             Hold::Unstoppable("stopping TIM1's clock with its break enabled (BKE)")
         } else if self.encoder_mode() {
             Hold::Unstoppable("stopping TIM1's clock in encoder mode")
-        } else if self.trigger().is_some() {
+        } else if self.external_clock() {
             Hold::Unstoppable("stopping TIM1's clock in external clock mode 1")
+        } else if self.trigger().is_some() {
+            Hold::Unstoppable("stopping TIM1's clock in its reset, gated or trigger mode")
         } else if (0..self.channels.len()).any(|index| self.input(index).is_some()) {
             Hold::Unstoppable("stopping the clock of a timer with a channel that captures")
         } else if self.cr1 & CEN != 0 {
@@ -1035,27 +1059,48 @@ impl Regs {
         (1..=3).contains(&(self.smcr & SMS))
     }
 
-    /// In external clock mode 1, SMS = 111, the input that TS selects for
-    /// TRGI: 0 for TI1F_ED and TI1FP1, 1 for TI2FP2. Section 17.7.3.
+    /// Whether TIM1 is in external clock mode 1, SMS = 111.
+    fn external_clock(&self) -> bool {
+        self.smcr & SMS == 0b111
+    }
+
+    /// Whether TIM1 is in its reset, gated or trigger mode, SMS = 100 to
+    /// 110.
+    fn triggered(&self) -> bool {
+        (0b100..=0b110).contains(&(self.smcr & SMS))
+    }
+
+    /// In the reset, gated, trigger and external clock modes, SMS = 100 to
+    /// 111, the input that TS selects for TRGI: 0 for TI1F_ED and TI1FP1, 1
+    /// for TI2FP2. Section 17.7.3.
     fn trigger(&self) -> Option<usize> {
         match (self.smcr & SMS, (self.smcr & TS) >> 4) {
-            (0b111, 0b100 | 0b101) => Some(0),
-            (0b111, 0b110) => Some(1),
+            (0b100..=0b111, 0b100 | 0b101) => Some(0),
+            (0b100..=0b111, 0b110) => Some(1),
             _ => None,
         }
     }
 
-    /// Whether TI1 or TI2, by `index`, clocks the counter: in encoder mode
-    /// both, and in external clock mode 1 the one TS selects.
-    fn clocks(&self, index: usize) -> bool {
+    /// Whether the slave mode controller reads TI1 or TI2, by `index`: in
+    /// encoder mode both, and otherwise the one TS selects for TRGI.
+    fn slaved(&self, index: usize) -> bool {
         (self.encoder_mode() && index < 2) || self.trigger() == Some(index)
     }
 
+    /// TRGI's level, TI1FP1 or TI2FP2 as TS selects it, high if set.
+    fn trgi(&self) -> bool {
+        let (Some(index), Some(levels)) = (self.trigger(), self.levels) else { return false };
+        levels[index] != (self.channels[index].ccer & CCP != 0)
+    }
+
     /// The pin channel `index`'s input stage reads, while the channel
-    /// captures, or while it clocks the counter with CCiS = 01.
+    /// captures, or while the slave mode controller reads it with CCiS =
+    /// 01, or in the reset, gated and trigger modes with CCiS = 00 too.
     fn listened(&self, index: usize) -> Option<Option<Pin>> {
-        let clocks = self.clocks(index) && self.channels[index].ccmr & CCS == 0b01;
-        self.input(index).or_else(|| clocks.then(|| self.pins[index]))
+        let ccs = self.channels[index].ccmr & CCS;
+        let mapped = ccs == 0b01 || (ccs == 0b00 && self.triggered());
+        let slaved = self.slaved(index) && mapped;
+        self.input(index).or_else(|| slaved.then(|| self.pins[index]))
     }
 
     /// The pins of the inputs that capture or that the encoder reads, and of
@@ -1197,10 +1242,10 @@ impl Regs {
         let flip = |index: usize| {
             self.next_flip(index, nets, clock).filter(|&(at, _)| at > self.seen && at <= cycle)
         };
-        // A change either way of an unfiltered TI1 or TI2 that clocks the
-        // counter.
+        // A change either way of an unfiltered TI1 or TI2 that the slave
+        // mode controller reads.
         let encoded = |index: usize| {
-            let input = self.clocks(index).then(|| self.listened(index))???.input;
+            let input = self.slaved(index).then(|| self.listened(index))???.input;
             if self.channels[index].filtered.is_some() {
                 return None;
             }
@@ -1262,16 +1307,16 @@ impl Regs {
         })
     }
 
-    /// Count the transitions of TI1F and TI2F at `cycle` that clock the
-    /// counter.
+    /// Act on the transitions of TI1F and TI2F at `cycle` that the slave
+    /// mode controller reads.
     ///
     /// In encoder mode, each transition of TI1FP1 or TI2FP2 sets DIR, as
     /// table 37 of RM0016 rev 14 section 17.5.10 says, whichever input the
     /// counter counts on, and one on an input it counts on is a count
-    /// pulse. That is while CEN is set. In external clock mode 1, each
-    /// active edge of TRGI sets TIF and, while CEN is set, is a count pulse
-    /// (section 17.4.3): TI1F_ED has one at each transition of TI1F, and
-    /// TI1FP1 and TI2FP2 at their rises. The prescaler divides the pulses.
+    /// pulse. That is while CEN is set. Otherwise TRGI has an active edge
+    /// at each transition of TI1F for TI1F_ED, and at the rises of TI1FP1
+    /// and TI2FP2, and in gated mode at both edges: see [`Self::trigger_edge`].
+    /// The prescaler divides the pulses.
     // TODO: check on hardware what TI1 and TI2 changing at the same cycle
     // do, which table 37 assumes they do not. The model takes TI1's
     // transition first.
@@ -1283,19 +1328,17 @@ impl Regs {
                 continue;
             }
             levels[index] = now[index];
+            self.levels = Some(levels);
             // TIiFPi is TIiF, inverted with CCiP (figure 64).
             let polarity = |index: usize| self.channels[index].ccer & CCP != 0;
             let (ti1, ti2) = (levels[0] != polarity(0), levels[1] != polarity(1));
             if let Some(trigger) = self.trigger() {
-                let edge = match (self.smcr & TS) >> 4 {
-                    0b100 => true,
+                let active = match (self.smcr & SMS, (self.smcr & TS) >> 4) {
+                    (0b101, _) | (_, 0b100) => true,
                     _ => [ti1, ti2][trigger],
                 };
-                if trigger == index && edge {
-                    self.raise(TRIGGER, cycle);
-                    if self.cr1 & CEN != 0 {
-                        self.pulse(cycle);
-                    }
+                if trigger == index && active {
+                    self.trigger_edge(cycle);
                 }
                 continue;
             }
@@ -1316,7 +1359,49 @@ impl Regs {
                 self.pulse(cycle);
             }
         }
-        self.levels = Some(levels);
+    }
+
+    /// An active edge of TRGI at `cycle`, which sets TIF. Sections 17.4.3
+    /// and 17.4.5.
+    ///
+    /// In reset mode it re-initialises the counter and the prescaler as UG
+    /// does. In gated mode, where both edges are active, the counter
+    /// counts from it while CEN is set and TRGI is high, and stops while
+    /// TRGI is low. In trigger mode it sets CEN, which starts the counter.
+    /// In external clock mode 1 it is a count pulse while CEN is set.
+    fn trigger_edge(&mut self, cycle: u64) {
+        self.raise(TRIGGER, cycle);
+        match self.smcr & SMS {
+            0b100 => {
+                self.generate_update(cycle);
+                self.refresh(cycle);
+            }
+            0b101 if self.cr1 & CEN == 0 => {}
+            0b101 if self.trgi() => self.start_counter(cycle),
+            0b101 => self.stop_counter(cycle),
+            0b110 if self.cr1 & CEN == 0 => {
+                self.cr1 |= CEN;
+                self.start_counter(cycle);
+            }
+            0b110 => {}
+            _ if self.cr1 & CEN != 0 => self.pulse(cycle),
+            _ => {}
+        }
+    }
+
+    /// Start the counter at `cycle`, if it is stopped: it steps a CK_PSC
+    /// cycle later, less what the prescaler had counted. Section 17.3.
+    fn start_counter(&mut self, cycle: u64) {
+        if self.next_tick.is_none() {
+            self.next_tick = Some(cycle + self.period() - self.prescaled);
+        }
+    }
+
+    /// Stop the counter at `cycle`, keeping what the prescaler has counted.
+    fn stop_counter(&mut self, cycle: u64) {
+        if let Some(next) = self.next_tick.take() {
+            self.prescaled = cycle + self.period() - next;
+        }
     }
 
     /// A count pulse at `cycle`, which the prescaler divides.
@@ -1672,18 +1757,13 @@ impl Regs {
         let old = std::mem::replace(&mut self.cr1, value & !DIR);
         let cycle = cx.cycle;
         match (old & CEN != 0, value & CEN != 0) {
-            // In encoder mode the count pulses clock the counter.
-            (false, true) if self.encoder_mode() || self.trigger().is_some() => {}
-            (false, true) => {
-                // Section 17.3: the counter starts one CK_PSC cycle after
-                // CEN.
-                self.next_tick = Some(cycle + self.period() - self.prescaled);
-            }
-            (true, false) => {
-                if let Some(next) = self.next_tick.take() {
-                    self.prescaled = cycle + self.period() - next;
-                }
-            }
+            // In encoder mode and external clock mode 1 the count pulses
+            // clock the counter, and in gated mode it counts only while
+            // TRGI is high.
+            (false, true) if self.encoder_mode() || self.external_clock() => {}
+            (false, true) if self.smcr & SMS == 0b101 && !self.trgi() => {}
+            (false, true) => self.start_counter(cycle),
+            (true, false) => self.stop_counter(cycle),
             _ => {}
         }
         Ok(())
@@ -1695,14 +1775,17 @@ impl Regs {
             return self.unmodelled("TIM1's master/slave mode (MSM)");
         }
         match (value & SMS, (value & TS) >> 4) {
-            (0b100..=0b110, _) => return self.unmodelled("TIM1's reset, gated and trigger modes"),
-            (0b111, 0b111) => return self.unmodelled("TIM1's external trigger (ETRF) as TRGI"),
-            (0b111, 0b000..=0b011) => return self.unmodelled("TIM1's internal triggers (ITRi)"),
-            (0b111, _) | (_, 0b000) => {}
-            _ => {
-                return self
-                    .unmodelled("TIM1's trigger selection (TS) outside external clock mode 1");
+            (0b100..=0b111, 0b111) => {
+                return self.unmodelled("TIM1's external trigger (ETRF) as TRGI");
             }
+            (0b100..=0b111, 0b000..=0b011) => {
+                return self.unmodelled("TIM1's internal triggers (ITRi)");
+            }
+            // Section 17.7.3, SMS: "Trigger gated mode must not be used if
+            // TI1F_ED is selected as the trigger input (TS = 100)".
+            (0b101, 0b100) => return self.unmodelled("TIM1's gated mode on TI1F_ED"),
+            (0b100..=0b111, _) | (_, 0b000) => {}
+            _ => return self.unmodelled("TIM1's trigger selection (TS) without a trigger mode"),
         }
         // Section 17.7.3, TS: "These bits must only be changed when they are
         // not used".
@@ -1720,11 +1803,31 @@ impl Regs {
     /// figure 80 has them, and the pins of TI1 and TI2. In external clock
     /// mode 1, the channel of the input mapped on it, as step 1 of section
     /// 17.4.3's procedure has it, and its pin.
+    ///
+    /// The reset, gated and trigger modes need the pin of TRGI's input, with
+    /// the counter enabled or not, and its channel either mapped on it or
+    /// with CCiS = 00 and the bits of the filter, bits 7:4 of CCMRi in input
+    /// mode, clear, as section 17.4.5's procedures leave CCiS and set ICiF.
     fn check_slave_mode(&self) -> Result<(), PeripheralFault> {
+        if let Some(index) = self.trigger().filter(|_| self.triggered()) {
+            if self.pins[index].is_none() {
+                return self.unmodelled(
+                    "TIM1's reset, gated or trigger mode without the pin of TI1 or TI2",
+                );
+            }
+            let ccmr = self.channels[index].ccmr;
+            return match ccmr & CCS {
+                0b01 => Ok(()),
+                0b00 if ccmr & ICF == 0 => Ok(()),
+                _ => self.unmodelled(
+                    "TIM1's TRGI from a channel on the other input or in output mode with OCiM set",
+                ),
+            };
+        }
         if self.cr1 & CEN == 0 {
             return Ok(());
         }
-        if let Some(index) = self.trigger() {
+        if let Some(index) = self.trigger().filter(|_| self.external_clock()) {
             if self.channels[index].ccmr & CCS != 0b01 {
                 return self
                     .unmodelled("TIM1's external clock mode 1 with CC1S or CC2S other than 01");
@@ -1783,8 +1886,10 @@ impl Regs {
             _ if channel.enabled() && value & ICF != channel.ccmr & ICF => {
                 return self.unmodelled("changing a timer channel's ICiF while CCiE is set");
             }
-            _ if self.clocks(index) && self.cr1 & CEN != 0 && value & ICF != channel.ccmr & ICF => {
-                return self.unmodelled("changing TIM1's IC1F or IC2F while it clocks the counter");
+            _ if self.slaved(index) && self.cr1 & CEN != 0 && value & ICF != channel.ccmr & ICF => {
+                return self.unmodelled(
+                    "changing TIM1's IC1F or IC2F while its slave mode controller reads it",
+                );
             }
             0b01 => {}
             0b10 if tim1 || index < 2 => {}
