@@ -678,6 +678,136 @@ fn with_rtse_rts_is_low_while_the_receiver_can_take_data() {
     assert_eq!(rts(b.at(1501)), Level::Low);
 }
 
+// ---- break ----
+
+/// RM section 26.3.1: a break is "'0's for a frame period (including the stop
+/// bit period...). At the end of the break frame, the transmitter inserts 1 or
+/// 2 stop bits." Section 26.3.2.4: it goes out "after completing the current
+/// character transmission", and the hardware resets SBK.
+#[test]
+fn a_break_is_a_frame_of_low_after_the_current_frame() {
+    for (cr1, cr2, low, stop) in [(0, 0, 10, 1), (M, 0, 11, 1), (0, STOP, 11, 2)] {
+        let mut b = bench();
+        b.set(reg::CR2, cr2).enable(100, TE | cr1);
+        b.at(400).set(reg::DR, 0xFF);
+        b.at(410).set(reg::CR1, UE | TE | cr1 | SBK);
+        // The frame lasts as long as the break.
+        let start = 400 + low * BIT;
+        let end = start + (low + stop) * BIT;
+        assert_eq!(b.at(end - 1).read(reg::CR1) & SBK, SBK);
+        assert_eq!(b.sr() & TC, TC, "of the frame before");
+        assert_eq!(b.at(end).read(reg::CR1) & SBK, 0);
+        b.at(end + 500);
+        let edges = b.tx_history().split_off(3);
+        // With M, the ninth bit of 0xFF is low.
+        let edges = &edges[if cr1 == M { 2 } else { 0 }..];
+        assert_eq!(edges, [(start, Level::Low), (start + low * BIT, Level::High)]);
+    }
+}
+
+/// RM0490 rev 6 section 26.8.8, of ST's USART: to send a break after the data
+/// that waits, "the software must wait for the TXE flag assertion before
+/// setting the SBKRQ bit".
+#[test]
+fn a_break_goes_before_data_that_waits() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(300).set(reg::DR, 0x41).set(reg::CR1, UE | TE | SBK);
+    b.at(310).set(reg::DR, 0x42);
+    b.at(1000);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, 0x41, 8));
+    expected.extend([(460, Level::Low), (620, Level::High)]);
+    expected.extend(frame(636, 0x42, 8));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// RM section 26.3.2.4: "If software resets the SBK bit before starting to
+/// transmit the break frame, the break symbol will not be sent."
+#[test]
+fn a_break_can_be_called_off_before_it_starts() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(300).set(reg::DR, 0x41).set(reg::CR1, UE | TE | SBK);
+    b.at(400).set(reg::CR1, UE | TE);
+    b.at(1000);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, 0x41, 8));
+    assert_eq!(b.tx_history(), expected);
+}
+
+// ---- mute mode ----
+
+/// RM section 26.3.7.1: "It wakes up when an Idle frame is detected. Then the
+/// RWU bit is cleared by hardware but the IDLE bit is not set". Section 26.3.7:
+/// in mute mode "None of the reception status bits can be set."
+#[test]
+fn an_idle_line_ends_mute_mode_with_wake_clear() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(200, 0x41, 8, true);
+    // After the idle line that follows it, which would end mute mode at once.
+    assert_eq!(b.at(550).sr() & IDLE, IDLE);
+    b.read(reg::DR);
+    b.set(reg::CR1, UE | RE | RWU);
+    // A character without a stop bit.
+    b.send(600, 0x42, 8, false);
+    b.send(760 + BIT, 0x43, 8, true);
+    assert_eq!(b.at(1000).sr() & (RXNE | ERRORS), 0);
+    // The last character ends at 936.
+    assert_eq!(b.at(1095).read(reg::CR1) & RWU, RWU);
+    assert_eq!(b.at(1096).read(reg::CR1) & RWU, 0);
+    assert_eq!(b.sr() & IDLE, 0);
+    b.send(1200, 0x44, 8, true);
+    assert_eq!(b.at(1400).sr() & (RXNE | ERRORS), RXNE);
+    assert_eq!(b.read(reg::DR), 0x44);
+}
+
+/// RM section 26.3.7.2: a byte is an address "if their MSB is a '1'", which is
+/// compared in the "4 LSBs" with ADD. A match clears RWU, and "The RXNE bit
+/// will be set when this matching address byte is received". Another sets RWU.
+/// Section 26.3.7.3: the parity bit does not count as the MSB.
+#[test]
+fn an_address_starts_and_ends_mute_mode_with_wake_set() {
+    // The address mark for 8 bits, 9 bits, and 9 with even parity.
+    for (cr1, bits, mark) in [(0, 8, 0x80), (M, 9, 0x100), (M | PCE, 9, 0x80)] {
+        let mut b = bench();
+        b.set(reg::CR2, 0x3).enable(100, RE | WAKE | RWU | cr1);
+        let mut start = 200;
+        let mut hears = |b: &mut Bench, data: u16| {
+            let odd = data.count_ones() & 1 != 0;
+            let data = if cr1 & PCE != 0 && odd { data | 0x100 } else { data };
+            b.send(start, data, bits, true);
+            start += 300;
+            let received = b.at(start - 1).sr() & (RXNE | ERRORS | IDLE);
+            let muted = b.read(reg::CR1) & RWU != 0;
+            assert!(received == 0 || b.read(reg::DR) == u32::from(data));
+            (received & !IDLE, muted)
+        };
+        assert_eq!(hears(&mut b, 0x03), (0, true), "data");
+        assert_eq!(hears(&mut b, mark | 0x02), (0, true), "another's address");
+        assert_eq!(hears(&mut b, mark | 0x03), (RXNE, false), "its address");
+        assert_eq!(hears(&mut b, 0x07), (RXNE, false), "its data");
+        assert_eq!(hears(&mut b, mark | 0x02), (0, true), "another's address");
+        assert_eq!(hears(&mut b, 0x07), (0, true), "another's data");
+    }
+}
+
+/// RM section 26.3.7.2: "When the receive buffer contains no data (RXNE = 0 in
+/// USART_SR), the RWU bit can be written to 0 or 1. Otherwise, the write
+/// operation is ignored."
+#[test]
+fn rwu_keeps_its_value_while_rxne_is_set_with_wake() {
+    let mut b = bench();
+    b.enable(100, RE | WAKE);
+    b.send(200, 0x41, 8, true);
+    b.at(400).set(reg::CR1, UE | RE | WAKE | RWU);
+    assert_eq!(b.read(reg::CR1) & RWU, 0);
+    b.read(reg::DR);
+    b.set(reg::CR1, UE | RE | WAKE | RWU);
+    assert_eq!(b.read(reg::CR1) & RWU, RWU);
+}
+
 // ---- half-duplex ----
 
 /// The bench in half-duplex mode, with PA2 an open-drain output, and a driver
@@ -751,8 +881,8 @@ fn a_half_duplex_line_without_a_pull_up_is_a_finding() {
 #[test]
 fn what_is_not_modelled_is_refused() {
     for (offset, value, what) in [
-        (reg::CR1, 1 << 0, "SBK"),
-        (reg::CR1, 1 << 1, "RWU"),
+        (reg::CR1, SBK, "SBK"),
+        (reg::CR1, RWU, "RWU"),
         (reg::CR1, 1 << 15, "reserved"),
         (reg::CR2, 1 << 11, "CLKEN"),
         (reg::CR2, 1 << 12, "reserved"),

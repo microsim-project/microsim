@@ -27,6 +27,12 @@
 //! frame with nothing waiting, TC is set. Disabling the transmitter hands the
 //! pin back to the port (section 26.3).
 //!
+//! Break (section 26.3.2.4): with SBK set, a frame of low, its stop bits too,
+//! and then stop bits follow the frame that is being sent. The hardware clears
+//! SBK after them. A break goes before data that waits, as ST's manual implies:
+//! to send it after the data, software "must wait for the TXE flag assertion
+//! before setting the SBKRQ bit" (RM0490 rev 6 section 26.8.8). It sets no TC.
+//!
 //! Receiver (section 26.3.3): RX is sampled at PCLK edges, each sample seeing
 //! the level just before the edge. Sample 1 of a start bit is the first edge
 //! that sees RX low after high. Samples are 1/16 of a bit apart, counted from
@@ -50,6 +56,12 @@
 //! enabling the transmitter does not wait. With RTSE, RTS is low while the
 //! receiver is on and RXNE clear, and high otherwise. The port has the pin
 //! while UE is clear.
+//!
+//! Mute mode (section 26.3.7): while RWU is set, frames set no flags. With WAKE
+//! clear, an idle line clears RWU, without setting IDLE. With WAKE set, a frame
+//! whose most significant data bit is 1 has an address in its low four bits.
+//! The one in ADD clears RWU, and is received as any other frame. Another sets
+//! RWU.
 //!
 //! Half-duplex mode (section 26.3.9): with HDSEL, the receiver listens to the
 //! pin of TX, and the transmitter drives the pin only during a data frame. So
@@ -87,15 +99,18 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: oversampling by 8, mute mode, break characters,
-//! automatic baud rate detection, synchronous mode, disabling the transmitter
-//! while it is sending, and changing HDSEL while UE is set.
+//! A fault when selected: oversampling by 8, automatic baud rate detection,
+//! synchronous mode, disabling the transmitter while it is sending, changing
+//! HDSEL while UE is set, a break with CTSE set, which may or may not wait for
+//! CTS, and mute mode until an idle line before a first character, as the USART
+//! would not wake.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
 // a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
 // the end of a single stop bit, the phase of the receiver's samples against the
 // falling edge, how long before a frame CTS has to be low, when RTS rises
 // against RXNE and what it is with RE clear, when IDLE rises, and whether it
-// does before the first character, or again without one.
+// does before the first character, or again without one, whether a break goes
+// before data that waits, whether it waits for CTS, and when SBK clears.
 // TODO: check on hardware whether clearing UE resets the flags. The manual does
 // not say, and the model keeps them.
 
@@ -145,6 +160,8 @@ const ERRORS: u32 = PE | FE | NE | ORE;
 const READ_CLEARS: u32 = ERRORS | IDLE;
 
 // USART_CR1.
+pub const SBK: u32 = 1 << 0;
+pub const RWU: u32 = 1 << 1;
 pub const RE: u32 = 1 << 2;
 pub const TE: u32 = 1 << 3;
 pub const IDLEIE: u32 = 1 << 4;
@@ -154,22 +171,18 @@ pub const TXEIE: u32 = 1 << 7;
 pub const PEIE: u32 = 1 << 8;
 pub const PS: u32 = 1 << 9;
 pub const PCE: u32 = 1 << 10;
+pub const WAKE: u32 = 1 << 11;
 pub const M: u32 = 1 << 12;
 pub const UE: u32 = 1 << 13;
 /// The bits of CR1 that a frame's format depends on.
 const FORMAT: u32 = M | PCE | PS;
-/// What the model does not have in CR1, for the fault. WAKE does nothing
-/// without mute mode.
-const CR1_UNMODELLED: &[(u32, &str)] = &[
-    (1 << 0, "a USART break character (SBK)"),
-    (1 << 1, "USART mute mode (RWU)"),
-    (!0x3FFF, "a reserved bit of USART_CR1"),
-];
+const CR1_UNMODELLED: &[(u32, &str)] = &[(!0x3FFF, "a reserved bit of USART_CR1")];
 
 // USART_CR2.
+const ADD: u32 = 0xF;
 const STOP: u32 = 1 << 13;
 /// What the model does not have in CR2. CPOL, CPHA and LBCL do nothing without
-/// CLKEN, nor ADD without mute mode.
+/// CLKEN.
 const CR2_UNMODELLED: &[(u32, &str)] = &[
     (1 << 11, "USART synchronous mode (CLKEN)"),
     (!0x3FFF | 1 << 12 | 0xF << 4, "a reserved bit of USART_CR2"),
@@ -228,19 +241,21 @@ async fn behaviour(cx: Cx<Regs>) {
 async fn transmit(cx: &Cx<Regs>) {
     let tx = cx.regs(|regs| regs.pins.tx);
     loop {
-        while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
+        while cx.regs(|regs| !regs.idle_frame && !regs.break_due() && regs.tdr.is_none()) {
             cx.written().await;
         }
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
             let frame = cx.regs(|regs| regs.frame());
             cx.clocks(frame.length()).await;
         }
-        let mut sent = false;
         loop {
+            if cx.regs(|regs| regs.break_due()) {
+                send_break(cx, tx).await;
+                continue;
+            }
             clear_to_send(cx).await;
             let now = cx.now();
             let Some((data, frame)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
-            sent = true;
             drive_outputs(cx);
             cx.drive(tx, Drive::Low);
             cx.clocks(frame.bit()).await;
@@ -250,11 +265,28 @@ async fn transmit(cx: &Cx<Regs>) {
             }
             cx.drive(tx, Drive::High);
             cx.clocks(frame.stop_bits * frame.bit()).await;
+            let now = cx.now();
+            cx.regs(|regs| regs.frame_sent(now));
         }
-        let now = cx.now();
         cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
-        cx.regs(|regs| regs.transmitter_idle(sent, now));
+        cx.regs(|regs| regs.sending = false);
     }
+}
+
+/// Send a break character.
+async fn send_break(cx: &Cx<Regs>, tx: DriverId) {
+    let frame = cx.regs(|regs| {
+        regs.sending = true;
+        regs.frame()
+    });
+    cx.drive(tx, Drive::Low);
+    cx.clocks(frame.length()).await;
+    cx.drive(tx, Drive::High);
+    cx.clocks(frame.stop_bits * frame.bit()).await;
+    // Section 26.3.2.4 has SBK reset "during the stop bits after the break
+    // character", and section 26.5.4 "after the stop bit of the break frame is
+    // sent".
+    cx.regs(|regs| regs.cr1 &= !SBK);
 }
 
 /// Wait while data waits that CTS holds back.
@@ -500,6 +532,8 @@ pub struct Regs {
     rx_epoch: u64,
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
+    /// The receiver has had a character since it was enabled.
+    heard: bool,
     /// The cycle at which the last character's frame ended, until the line has
     /// been idle after it.
     character_end: Option<u64>,
@@ -555,6 +589,7 @@ impl Regs {
             receiving: false,
             rx_epoch: 0,
             search_from: 0,
+            heard: false,
             character_end: None,
             slept_at: None,
             raised_at: [0; 10],
@@ -616,12 +651,16 @@ impl Regs {
         Some((data, frame))
     }
 
-    /// The transmitter has nothing more to send.
-    fn transmitter_idle(&mut self, sent: bool, cycle: u64) {
-        self.sending = false;
-        if sent {
+    /// A data frame has been sent, which sets TC if no data waits.
+    fn frame_sent(&mut self, cycle: u64) {
+        if self.tdr.is_none() {
             self.raise(TC, cycle);
         }
+    }
+
+    /// Whether the transmitter has a break to send.
+    fn break_due(&self) -> bool {
+        self.cr1 & SBK != 0
     }
 
     /// The outputs that changed since they were last driven, with their new
@@ -709,8 +748,9 @@ impl Regs {
         Finding::unclear_input(last.from, self.rx(), last.time, "a USART receiver")
     }
 
-    /// Set IDLE if RX has been high for a frame since the last character. If it
-    /// has not yet, but is high, returns the cycle at which it will have been.
+    /// Set IDLE, or leave mute mode, if RX has been high for a frame since the
+    /// last character. If it has not yet, but is high, returns the cycle at
+    /// which it will have been.
     ///
     /// A frame that starts right at that cycle comes after an idle one.
     fn idle_line(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<u64> {
@@ -726,10 +766,23 @@ impl Regs {
         let due = high_since + self.frame().length();
         if due <= fell.unwrap_or(now).min(now) {
             self.character_end = None;
-            self.raise(IDLE, now);
+            if self.cr1 & RWU == 0 {
+                self.raise(IDLE, now);
+            } else if self.cr1 & WAKE == 0 {
+                self.cr1 &= !RWU;
+            }
             return None;
         }
         fell.is_none().then_some(due)
+    }
+
+    /// The address in a frame's data, if it is one to look for: with WAKE, one
+    /// whose most significant bit is 1. Section 26.3.7.3: that is the last bit
+    /// before the parity bit, if there is one.
+    fn address(&self, data: u16) -> Option<u32> {
+        let bits = self.frame().data_bits - u64::from(self.cr1 & PCE != 0);
+        let marked = self.cr1 & WAKE != 0 && data >> (bits - 1) & 1 != 0;
+        marked.then_some(u32::from(data) & ADD)
     }
 
     /// Take a received frame into USART_DR, or lose it to an overrun.
@@ -737,6 +790,19 @@ impl Regs {
     /// Section 26.5.1, FE: with an overrun as well, the hardware "will ... only
     /// set the ORE flag".
     fn receive(&mut self, received: &Received, cycle: u64) {
+        self.heard = true;
+        if let Some(address) = self.address(received.data) {
+            if address == self.cr2 & ADD {
+                self.cr1 &= !RWU;
+            } else {
+                self.cr1 |= RWU;
+            }
+        }
+        // Section 26.3.7: in mute mode, "None of the reception status bits can
+        // be set".
+        if self.cr1 & RWU != 0 {
+            return;
+        }
         if self.sr & RXNE != 0 {
             self.raise(ORE, cycle);
             return;
@@ -782,8 +848,23 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn write_cr1(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         check(value, CR1_UNMODELLED)?;
+        // Section 26.5.4: "the RWU bit cannot be modified by software when RXNE
+        // is set" with WAKE set.
+        if value & WAKE != 0 && self.sr & RXNE != 0 {
+            value = value & !RWU | self.cr1 & RWU;
+        }
+        // The same section: before setting RWU, "the USART must have received a
+        // data byte", or an idle line does not wake it.
+        if value & !self.cr1 & RWU != 0 && value & WAKE == 0 && !self.heard {
+            return Err(unmodelled(
+                "USART mute mode until an idle line (RWU) before the first character",
+            ));
+        }
+        if value & SBK != 0 && self.cr3 & CTSE != 0 {
+            return Err(unmodelled("a USART break character (SBK) with CTSE set"));
+        }
         if (self.cr1 ^ value) & FORMAT != 0 {
             self.between_frames()?;
         }
@@ -792,9 +873,12 @@ impl Regs {
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
         let refused = if (sending || receiving) && self.brr < 16 {
             Some("a USART with USARTDIV below 1")
-        } else if was_sending && !sending && (self.sending || self.tdr.is_some()) {
+        } else if was_sending && !sending && (self.sending || self.tdr.is_some() || old & SBK != 0)
+        {
             // Section 26.3.2.1: it "will corrupt the data on the TX pin".
             Some("disabling the USART transmitter while it is sending")
+        } else if value & SBK != 0 && !sending {
+            Some("a USART break character (SBK) while the transmitter is disabled")
         } else {
             None
         };
@@ -811,6 +895,7 @@ impl Regs {
         }
         if was_receiving && !receiving {
             self.rx_epoch += 1;
+            self.heard = false;
             self.character_end = None;
             self.receiving = false;
         }
