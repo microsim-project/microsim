@@ -800,6 +800,9 @@ struct InstructionBus<'a> {
     made: usize,
     /// Its accesses to external memory so far.
     external: External,
+    /// The cycles for which an SPM halted the CPU, until a page erase or
+    /// write in the No Read-While-Write section was over.
+    halted: u64,
     /// The sleep mode other than idle that it entered.
     slept: Option<Asleep>,
 }
@@ -969,13 +972,16 @@ impl Bus for InstructionBus<'_> {
 
     /// A chip without a model of self-programming faults, as SPM is not
     /// modelled there. The model hears of every SPM, which acts only from
-    /// the boot loader section.
+    /// the boot loader section. It may answer later, for as long as it
+    /// halts the CPU.
     fn spm(&mut self, at: u32, z: u32, data: u16) -> Result<(), Stopped> {
         let Some(spm) = self.mem.spm else {
             return Err(ComponentFault::Unsupported { pc: at, what: "SPM" }.into());
         };
         let signal = spm::store(z, data, at >= spm.boot);
-        self.request(self.start, Request::Signal(spm.id, signal)).map(|_| ())
+        self.request(self.start, Request::Signal(spm.id, signal))?;
+        self.halted += self.waited[self.made - 1];
+        Ok(())
     }
 
     /// A watchdog without a model cannot run, as its registers fault, and
@@ -992,7 +998,7 @@ impl Cpu {
     /// Enter the handler for `entry`, or else execute one instruction.
     fn perform(&mut self, entry: Option<u32>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(vector) = entry else {
-            self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens();
+            self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens() + bus.halted;
             self.asleep = bus.slept;
             return Ok(());
         };
@@ -1891,6 +1897,7 @@ impl Core for Cpu {
             waited: &[],
             made: 0,
             external: External::default(),
+            halted: 0,
             slept: None,
         };
         let result = self.perform(entry, &mut bus);
@@ -1937,6 +1944,7 @@ impl Core for Cpu {
             waited: &replay.waited[..replay.answered],
             made: 0,
             external: External::default(),
+            halted: 0,
             slept: None,
         };
         let result = self.perform(replay.entry, &mut bus);

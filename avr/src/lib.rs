@@ -9,8 +9,8 @@
 //! and the TWI but for arbitration and bus errors. The ATmega32U4 has
 //! Timer/Counter3 and 4, the TWI likewise, its PLL, USB controller and JTAG
 //! pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI likewise, its
-//! external memory interface, JTAG pins and self-programming of the
-//! Read-While-Write section, and the ATmega16U2 its PLL and USB controller.
+//! external memory interface, JTAG pins and self-programming of the flash,
+//! and the ATmega16U2 its PLL and USB controller.
 //! Their other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what

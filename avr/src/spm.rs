@@ -1,6 +1,6 @@
-//! Self-programming with SPM in the Read-While-Write section: SPMCSR, the
-//! temporary page buffer, page erase and page write, and the SPM Ready
-//! interrupt. DS40002211A chapter 29.
+//! Self-programming of the flash with SPM: SPMCSR, the temporary page buffer,
+//! page erase and page write, and the SPM Ready interrupt. DS40002211A
+//! chapter 29.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). The core
 //! tells it of each SPM with [`store`], and it times each operation and then
@@ -37,28 +37,30 @@
 //!
 //! A page erase or write takes the parameter tSPM, which the calibrated RC
 //! oscillator times, whatever the system clock (section 29.6.12). SPMEN and
-//! PGERS or PGWRT stay set until it is over. It sets RWWSB, and while RWWSB is
-//! set the Read-While-Write section cannot be read: a fetch or LPM from it
-//! faults (section 29.3.1), until RWWSRE or a page load clears RWWSB. Another
-//! SPM while the flash is busy faults: "only one SPM instruction should be
-//! active at any time".
+//! PGERS or PGWRT stay set until it is over. In the Read-While-Write section
+//! it sets RWWSB, and while RWWSB is set that section cannot be read: a fetch
+//! or LPM from it faults (section 29.3.1), until RWWSRE or a page load clears
+//! RWWSB. Another SPM while the flash is busy faults: "only one SPM
+//! instruction should be active at any time". In the No Read-While-Write
+//! section "the CPU is halted during the entire Page Erase or Page Write
+//! operation" (section 29.3.2): the SPM waits until it is over, and RWWSB
+//! stays as it was.
 //!
 //! The SPM Ready interrupt is requested while SPMIE is set and SPMEN clear
 //! (section 29.6.4).
 //!
 //! # Not modelled
 //!
-//! A fault: an erase or a write of a page in the No Read-While-Write section,
-//! which halts the CPU (section 29.3.2), setting the lock bits with BLBSET
-//! (section 29.6.7), and a reset while the flash is busy, which "will be
-//! completed provided that the power supply voltage is sufficient" (section
-//! 29.6.11).
+//! A fault: setting the lock bits with BLBSET (section 29.6.7), and a reset
+//! while the flash is busy, which "will be completed provided that the power
+//! supply voltage is sufficient" (section 29.6.11).
 //!
 //! The EEPROM has no writes, so none blocks SPM (section 29.6.8).
 // TODO: measure on hardware how many cycles SPM takes. DS40002198B section
 // 6.112 says only that it "varies with the programming time of the device".
 // The model follows Microchip's simulator core for the ATmega2560: 4 cycles,
 // and 6 when it stores a word, starts an erase or a write, or clears RWWSB.
+// An erase or write in the NRWW section adds the time until it is over.
 
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
@@ -344,7 +346,7 @@ impl Regs {
                 self.rwwsb = false;
                 self.buffer.fill(None);
             }
-            ERASE => self.start(Operation::Erase { page })?,
+            ERASE => self.start(Operation::Erase { page }, cx)?,
             WRITE => {
                 if !z.is_multiple_of(self.flash.page_words * 2) {
                     return Err(PeripheralFault::Undefined {
@@ -352,7 +354,7 @@ impl Regs {
                     });
                 }
                 let words = self.buffer.iter().map(|word| word.unwrap_or(0xFFFF)).collect();
-                self.start(Operation::Write { page, words })?;
+                self.start(Operation::Write { page, words }, cx)?;
                 self.buffer.fill(None);
             }
             LOCK => {
@@ -366,14 +368,20 @@ impl Regs {
         Ok(())
     }
 
-    /// Start an erase or a write of a page.
-    fn start(&mut self, operation: Operation) -> Result<(), PeripheralFault> {
-        if operation.page() * self.flash.page_words >= self.flash.rww_words {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a page erase or write in the No Read-While-Write section",
-            });
+    /// Whether the page `page` is in the No Read-While-Write section.
+    fn in_nrww(&self, page: u32) -> bool {
+        page * self.flash.page_words >= self.flash.rww_words
+    }
+
+    /// Start an erase or a write of a page. One in the No Read-While-Write
+    /// section halts the CPU until it is over: the SPM waits for it.
+    /// Otherwise RWWSB is set.
+    fn start(&mut self, operation: Operation, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.in_nrww(operation.page()) {
+            cx.defer()?;
+        } else {
+            self.rwwsb = true;
         }
-        self.rwwsb = true;
         self.busy = Some(operation.clone());
         self.started = Some(operation);
         Ok(())
@@ -390,6 +398,9 @@ impl Regs {
                 MemoryRequest::Program { addr, data }
             }
         });
+        if self.in_nrww(operation.page()) {
+            cx.answer(Ok(0));
+        }
         self.busy = None;
         self.cleared_at = cx.cycle;
     }

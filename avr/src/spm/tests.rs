@@ -40,6 +40,16 @@ fn in_boot(elf: &[u8]) -> Standalone {
     mcu
 }
 
+/// Step until the program counter is at the word address `pc`, and return
+/// the cycles then. A step may end with an instruction still waiting for the
+/// chip, as an SPM does while the CPU is halted.
+fn step_to(mcu: &mut Standalone, pc: u32) -> u64 {
+    while mcu.cpu.pc != pc {
+        mcu.step().unwrap();
+    }
+    mcu.cycles()
+}
+
 fn in_spm(fault: PeripheralFault) -> Fault {
     in_u1("ATmega2560", in_peripheral("SPM", fault))
 }
@@ -455,28 +465,117 @@ fn a_write_of_spmcsr_while_a_command_waits_faults() {
     assert_eq!(mcu.run(1000), Err(in_spm(fault)));
 }
 
-/// Section 29.3.2: an erase or write in the NRWW section halts the CPU.
-/// That is not modelled.
+/// The byte address of the last page of the NRWW section, which the tests'
+/// programs do not run from.
+const LAST_PAGE: u32 = 0x3FF00;
+
+/// Section 29.3.2: "When the Boot Loader code updates the NRWW section, the
+/// CPU is halted during the entire Page Erase or Page Write operation". The
+/// SPM takes tSPM longer, and after it SPMEN is clear. RWWSB is not set, as
+/// only an operation in the RWW section sets it (section 29.7.1).
 #[test]
-fn a_page_erase_in_the_nrww_section_faults() {
+fn a_page_erase_in_the_nrww_section_halts_the_cpu_until_it_is_over() {
     let mut mcu = in_boot(avr_asm!(
         mcu = "atmega2560",
         "
-            ldi r16, 3              ; byte 0x3E000, word 0x1F000
+            ldi r16, 3              ; byte 0x3FF00
             out RAMPZ, r16
-            ldi r30, lo8(0xE000)
-            ldi r31, hi8(0xE000)
-            ldi r24, 0x03
+            ldi r30, lo8(0xFF00)
+            ldi r31, hi8(0xFF00)
+            ldi r24, 0x03           ; PGERS | SPMEN
             out SPMCSR, r24
             spm
+            in r20, SPMCSR
         done:
             rjmp done
         "
     ));
-    let fault = PeripheralFault::Unmodelled {
-        what: "a page erase or write in the No Read-While-Write section",
-    };
-    assert_eq!(mcu.run(1000), Err(in_spm(fault)));
+    mcu.mem.load_flash(LAST_PAGE + 2, &[0, 0]).unwrap();
+    let spm_at = BOOT / 2 + 6;
+    let before = step_to(&mut mcu, spm_at);
+    let spm = step_to(&mut mcu, spm_at + 1) - before;
+    assert!((T_SPM_CYCLES..T_SPM_CYCLES + 10).contains(&spm), "{spm}");
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0);
+    assert_eq!(mcu.mem.flash_word(LAST_PAGE / 2 + 1), Some(0xFFFF));
+}
+
+/// Sections 29.3.2 and 29.6.3: a page write in the NRWW section writes the
+/// temporary page buffer there, and as it leaves RWWSB clear the RWW section
+/// can be read straight after.
+#[test]
+fn a_page_write_in_the_nrww_section_leaves_the_rww_section_readable() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 3
+            out RAMPZ, r16
+            ldi r30, lo8(0xFF00)
+            ldi r31, hi8(0xFF00)
+            ldi r16, 0x34
+            mov r0, r16
+            ldi r16, 0x12
+            mov r1, r16
+            ldi r24, 0x01           ; SPMEN
+            out SPMCSR, r24
+            spm
+            ldi r24, 0x05           ; PGWRT | SPMEN
+            out SPMCSR, r24
+            spm
+            ldi r16, 0
+            out RAMPZ, r16
+            ldi r30, lo8(0x200)
+            ldi r31, hi8(0x200)
+            elpm r20, Z
+        done:
+            rjmp done
+        "
+    ));
+    mcu.mem.load_flash(0x200, &[0x5A]).unwrap();
+    let cycles = run_to_halt(&mut mcu);
+    assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
+    assert_eq!(mcu.mem.flash_word(LAST_PAGE / 2), Some(0x1234));
+    assert_eq!(mcu.mem.flash_word(LAST_PAGE / 2 + 1), Some(0xFFFF));
+    assert_eq!(mcu.cpu.r[20], 0x5A);
+}
+
+/// Section 29.3.2: while the CPU is halted it takes no interrupt. SPM Ready,
+/// requested as the erase ends, is taken once the CPU runs again: SPMEN reads
+/// as clear in the handler. Its vector in the RWW section can be read, as
+/// RWWSB stays clear.
+#[test]
+fn spm_ready_after_an_nrww_erase_comes_once_the_cpu_runs_again() {
+    let mut mcu = in_boot(avr_asm!(
+        mcu = "atmega2560",
+        "
+            rjmp main
+        handler:
+            in r20, SPMCSR
+            ldi r16, 0
+            out SPMCSR, r16
+            inc r21
+            reti
+        main:
+            sei
+            ldi r16, 3
+            out RAMPZ, r16
+            ldi r30, lo8(0xFF00)
+            ldi r31, hi8(0xFF00)
+            ldi r24, 0x83           ; SPMIE | PGERS | SPMEN
+            out SPMCSR, r24
+            spm
+        busy:
+            tst r21
+            breq busy
+        done:
+            rjmp done
+        "
+    ));
+    let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
+    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x80, 1), "SPMIE in the handler");
+    assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
 }
 
 /// Section 29.6.7: setting the boot lock bits is not modelled.
