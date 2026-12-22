@@ -63,6 +63,8 @@ mod asm;
 #[cfg(test)]
 mod atdf_tests;
 #[cfg(test)]
+mod pull_tests;
+#[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;

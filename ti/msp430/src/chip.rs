@@ -81,7 +81,8 @@ use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
-    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, Thresholds, set_param,
+    Chip as Description, Function, Pad, Peripheral as PeripheralDescription, Pulls, Thresholds,
+    set_param,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -258,9 +259,29 @@ impl Config {
         force: bool,
     ) -> Result<Config, String> {
         let device = self.device;
-        set_param(&device.name, &device.parameters, &[], &mut self.params, symbol, value, force)?;
+        set_param(
+            &device.name,
+            &device.parameters,
+            &pads(device),
+            &mut self.params,
+            symbol,
+            value,
+            force,
+        )?;
         Ok(self)
     }
+}
+
+/// The names of the pads of `device`.
+fn pads(device: &Description) -> Vec<String> {
+    device.pads.iter().map(|pad| pad.name.clone()).collect()
+}
+
+/// What the pads of the `device` that `sim` builds with `params` pull up and
+/// down through.
+fn pulls(device: &Description, params: &Params, sim: &Builder) -> Result<Pulls, String> {
+    let symbols = ["RPull", "RPull"];
+    Pulls::new(symbols, &pads(device), &device.parameters, params, sim, sim.component())
 }
 
 impl From<&'static Description> for Config {
@@ -978,9 +999,9 @@ impl Core for Processor {
         let (hz, vlo) = (chosen("fDCO(7,3)")?, chosen("fVLO")?);
         let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
+        let pulls = pulls(device, &params, sim).map_err(refuse)?;
         let functions = functions(device, sim);
-        let mut peripherals = Peripherals::new();
-        let mut map = AddressMap::new();
+        let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         let (mut shared, mut flash_id, mut adc10_id) = (None, None, None);
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
@@ -1002,7 +1023,7 @@ impl Core for Processor {
                     *flash_id.insert(id)
                 }
                 "port" | "port_no_interrupt" => {
-                    let new = port::new(device, peripheral, &pins, &functions, sim);
+                    let new = port::new(device, peripheral, &pins, &functions, &pulls, sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
                 "timer_a3" => {

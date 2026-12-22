@@ -58,6 +58,8 @@ pub mod unmodelled;
 pub mod wwdg;
 
 #[cfg(test)]
+mod pull_tests;
+#[cfg(test)]
 mod tests;
 
 /// The descriptions of the chips this crate models, for a registry of

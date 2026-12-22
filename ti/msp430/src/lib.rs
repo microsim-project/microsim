@@ -30,6 +30,8 @@ pub mod wdt;
 pub mod x2xx;
 
 #[cfg(test)]
+mod pull_tests;
+#[cfg(test)]
 mod tests;
 
 /// The descriptions of the chips this crate models, for a registry of

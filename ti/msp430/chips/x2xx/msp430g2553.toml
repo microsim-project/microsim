@@ -459,3 +459,13 @@ typical = "12 kHz"
 maximum = "20 kHz"
 conditions = "VCC = 3 V, TA = -40 to 85 C"
 checked = true
+
+# SLAS735J, "Schmitt-Trigger Inputs, Ports Px": the pull-up and the pull-down of
+# a pad.
+[parameter.RPull]
+type = "resistance"
+minimum = "20 kohm"
+typical = "35 kohm"
+maximum = "50 kohm"
+conditions = "VCC = 3 V"
+checked = true

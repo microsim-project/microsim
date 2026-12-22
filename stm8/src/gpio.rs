@@ -62,14 +62,11 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_desc::Pulls;
 
 use crate::description::{Description, ModelledRegister, PeripheralDescription};
 use crate::remap::{self, Remap, When};
 use crate::shared::Shared;
-
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -158,7 +155,8 @@ pub fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) ->
 }
 
 /// The port `description`, with a net for each of `device`'s pads that is
-/// one of its bits, added to `pins`, and the input that reads it.
+/// one of its bits, added to `pins`, which it pulls as `pulls` says, and the
+/// input that reads it.
 ///
 /// `line` is its line to EXTI, if EXTI has an interrupt for the port. `outputs`
 /// are the nets of the peripheral outputs that a modelled peripheral drives, by
@@ -167,7 +165,7 @@ pub fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) ->
 /// two of `outputs` at once.
 pub fn new(
     description: &PeripheralDescription,
-    device: &Description,
+    (device, pulls): (&Description, &Pulls),
     remap: &Remap,
     line: Option<NetId>,
     outputs: &BTreeMap<String, NetId>,
@@ -203,7 +201,7 @@ pub fn new(
         // The board's net, if the wiring put the pin on one.
         let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.add_net(&pad.name));
         regs.pins[pad.bit as usize] = Some((net, input(sim, net, &device.thresholds)));
-        drivers[pad.bit as usize] = Some(sim.add_driver(net, ELECTRICAL));
+        drivers[pad.bit as usize] = Some(sim.add_driver(net, pulls.of(&pad.name)));
         if pad.open_drain {
             regs.open_drain |= bit;
         }

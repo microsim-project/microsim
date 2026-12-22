@@ -37,10 +37,6 @@ use microsim_core::sim::{Builder, Clock, Time, first};
 
 use crate::gpio;
 
-/// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
-
 /// tINFP(NRST), the shortest pulse on NRST that is not filtered.
 ///
 /// DS6120 rev 15 table 42, DS7147 rev 10 table 42, DS5855 rev 16 and DS5839
@@ -86,15 +82,16 @@ impl Registers for Logic {}
 
 /// The reset logic, with the NRST pin on `nrst`, which it reads by
 /// `thresholds`, holding the chip in reset for `delay` after power-on if
-/// that is given. The pin has its pull-up from now on.
+/// that is given. The pin has its pull-up, that of `electrical`, from now on.
 pub fn new(
     sim: &mut Builder,
     nrst: NetId,
+    electrical: Electrical,
     thresholds: &[(f64, Thresholds)],
     delay: Option<Time>,
 ) -> Async<Logic> {
     let input = gpio::input(sim, nrst, thresholds);
-    let driver = sim.add_driver(nrst, ELECTRICAL);
+    let driver = sim.add_driver(nrst, electrical);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     Async::new(Logic { nrst: (nrst, input, driver), delay }, behaviour)

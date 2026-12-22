@@ -512,3 +512,17 @@ type = "frequency"
 typical = "128 kHz"
 conditions = "VCC = 3 V, 25 C"
 checked = true
+
+# Table 30-1: the pull-up of an I/O pin.
+[parameter.RPU]
+type = "resistance"
+minimum = "20 kohm"
+maximum = "50 kohm"
+checked = true
+
+# Table 30-1: the pull-up of RESET.
+[parameter.RRST]
+type = "resistance"
+minimum = "30 kohm"
+maximum = "60 kohm"
+checked = true

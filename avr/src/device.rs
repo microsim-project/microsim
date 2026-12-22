@@ -318,6 +318,15 @@ fn unsupported<T>(why: impl Into<String>) -> Result<T, Error> {
 }
 
 impl Device {
+    /// The names of the port pins that the part's package has, such as `"PB5"`.
+    pub(crate) fn pads(&self) -> Vec<String> {
+        let names = |&PlannedPort { letter, pins, .. }: &PlannedPort| {
+            let bits = (0..8).filter(move |bit| pins & 1 << bit != 0);
+            bits.map(move |bit| format!("P{letter}{bit}"))
+        };
+        self.ports.iter().flat_map(names).collect()
+    }
+
     /// Work out a chip from its description, for the part named `part`,
     /// such as `"ATmega328P-AU"`.
     ///

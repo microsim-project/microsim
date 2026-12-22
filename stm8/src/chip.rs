@@ -64,7 +64,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
     Request, SharedState, Step as CoreStep, SupplyPin, Wiring, oscillator,
@@ -72,13 +71,14 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Electrical, InputId, NetId};
+use microsim_core::sim::{Builder, Sim};
+use microsim_core::{ComponentFault, ComponentId};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::Clk;
-use microsim_desc::set_param;
+use microsim_desc::{Pulls, set_param};
 
 use crate::description::{
     Description, MemoryKind, OptionBit, PadDescription, PeripheralDescription, VECTORS,
@@ -170,9 +170,30 @@ impl Config {
         force: bool,
     ) -> Result<Config, String> {
         let device = self.device;
-        set_param(&device.chip, &device.parameters, &[], &mut self.params, symbol, value, force)?;
+        let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
+        set_param(&device.chip, &device.parameters, &pads, &mut self.params, symbol, value, force)?;
         Ok(self)
     }
+}
+
+/// What the pads of `component`, a `device` with `params`, pull through, and
+/// what the driver of NRST is like, whose pull-up is a parameter of its own.
+///
+/// The STM8S has no pull-downs.
+fn pulls(
+    device: &Description,
+    params: &Params,
+    sim: &Sim,
+    component: ComponentId,
+) -> Result<(Pulls, Electrical), String> {
+    let Description { pads, parameters, .. } = device;
+    let pads: Vec<_> = pads.iter().map(|pad| pad.name.clone()).collect();
+    let pulls = Pulls::new(["Rpu", "Rpd"], &pads, parameters, params, sim, component)?;
+    let mut nrst = Electrical::PLACEHOLDER;
+    if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RPU(NRST)") {
+        nrst.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
+    }
+    Ok((pulls, nrst))
 }
 
 impl From<&'static Description> for Config {
@@ -1020,6 +1041,7 @@ impl Core for Processor {
             ),
         };
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
+        let (pulls, nrst_electrical) = pulls(device, &params, sim, component).map_err(refuse)?;
 
         let remap = Remap::new(&device.pads);
         let mut peripherals = Peripherals::new();
@@ -1108,8 +1130,8 @@ impl Core for Processor {
                 }
                 ("gpio", _) => {
                     let line = line(name);
-                    let port =
-                        gpio::new(peripheral, device, &remap, line, &outputs, sim, &mut pins);
+                    let given = (device, &pulls);
+                    let port = gpio::new(peripheral, given, &remap, line, &outputs, sim, &mut pins);
                     // Asked again, the inputs are the port's own.
                     for pad in device.pads.iter().filter(|pad| pad.port == *name) {
                         let input = gpio::input(sim, pins[&pad.name], &device.thresholds);
@@ -1145,7 +1167,8 @@ impl Core for Processor {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
         let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
-        peripherals.push("RESET", reset::new(sim, nrst, &device.thresholds, delay));
+        let reset = reset::new(sim, nrst, nrst_electrical, &device.thresholds, delay);
+        peripherals.push("RESET", reset);
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };

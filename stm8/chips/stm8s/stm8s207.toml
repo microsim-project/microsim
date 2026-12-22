@@ -820,3 +820,20 @@ checked = true
 type = "time"
 maximum = "7 us"
 checked = true
+
+# DS5839 rev 13 table 37: the pull-up of a pad.
+[parameter.Rpu]
+type = "resistance"
+minimum = "30 kohm"
+typical = "55 kohm"
+maximum = "80 kohm"
+conditions = "VDD = 5 V, VIN = VSS"
+checked = true
+
+# DS5839 rev 13 table 41: the pull-up of NRST.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "30 kohm"
+typical = "55 kohm"
+maximum = "80 kohm"
+checked = true

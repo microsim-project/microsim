@@ -89,22 +89,21 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
-use microsim_desc::{Chip, Direction, Peripheral as Description};
+use microsim_desc::{Chip, Direction, Peripheral as Description, Pulls};
 
 use crate::sfr::Shared;
 
-/// The pins' drivers: 0.3 V from the rail at 6 mA, VOH and VOL, and a
-/// pull resistor of typically 35 kΩ, SLAS735J "Outputs, Ports Px" and
-/// "Schmitt-Trigger Inputs, Ports Px". SLAS735J gives no absolute maximum
+/// The pins' drivers: 0.3 V from the rail at 6 mA, VOH and VOL, SLAS735J
+/// "Outputs, Ports Px". Their pulls are the parameter RPull. SLAS735J gives no absolute maximum
 /// current for a pin, only ±48 mA for all outputs together to hold VOH and
 /// VOL, so there is no limit.
-const ELECTRICAL: Electrical = Electrical {
-    low: 0.3 / 0.006,
-    high: 0.3 / 0.006,
-    pull_down: 35_000.0,
-    pull_up: 35_000.0,
-    max_current: f64::INFINITY,
-};
+const ELECTRICAL: Electrical =
+    Electrical { low: 0.3 / 0.006, high: 0.3 / 0.006, ..Electrical::PLACEHOLDER };
+
+/// What a pin's driver is like that pulls as `pulls` does.
+fn electrical(pulls: Electrical) -> Electrical {
+    Electrical { pull_up: pulls.pull_up, pull_down: pulls.pull_down, ..ELECTRICAL }
+}
 
 /// A pin of the chip: its net, and the input that reads it by the ports'
 /// thresholds.
@@ -241,12 +240,13 @@ pub type Port = Async<Regs>;
 
 /// The port `description` of `device`, which drives the nets of its pads in
 /// `pins`, those that the package bonds, and connects them to the
-/// `functions` that models have.
+/// `functions` that models have. They pull through `pulls`.
 pub fn new(
     device: &Chip,
     description: &Description,
     pins: &Pins,
     functions: &Functions,
+    pulls: &Pulls,
     sim: &mut Builder,
 ) -> Result<Port, String> {
     let name = &description.name;
@@ -321,7 +321,7 @@ pub fn new(
         }
         let Some(&pin) = pins.get(&pad.name) else { continue };
         regs.pins[bit] = Some(pin);
-        drivers[bit] = Some(sim.add_driver(pin.net, ELECTRICAL));
+        drivers[bit] = Some(sim.add_driver(pin.net, electrical(pulls.of(&pad.name))));
     }
     regs.functions = Arc::new(selected);
     if regs.xin != 0 && regs.sel_reset != regs.xin {

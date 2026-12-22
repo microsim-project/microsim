@@ -43,7 +43,7 @@ use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentId, FindingKind};
-use microsim_desc::set_param;
+use microsim_desc::{Pulls, set_param};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -174,7 +174,15 @@ impl Config {
         force: bool,
     ) -> Result<Self, String> {
         let device = self.device;
-        set_param(&device.name, &device.parameters, &[], &mut self.params, symbol, value, force)?;
+        set_param(
+            &device.name,
+            &device.parameters,
+            &device.pads(),
+            &mut self.params,
+            symbol,
+            value,
+            force,
+        )?;
         Ok(self)
     }
 
@@ -270,6 +278,21 @@ impl Config {
             0 => Err("parameter fWDT: the watchdog oscillator does not run at 0 Hz".to_owned()),
             hz => Ok(hz),
         }
+    }
+
+    /// What the I/O pins of the chip that is `component` in `sim` pull up
+    /// through, and what the driver of its RESET pin is like. An AVR has no
+    /// pull-downs.
+    fn pulls(&self, sim: &Sim, component: ComponentId) -> Result<(Pulls, Electrical), String> {
+        let (device, params) = (self.device, &self.params);
+        let parameters = &device.parameters;
+        let pads = device.pads();
+        let pulls = Pulls::new(["RPU", "RPD"], &pads, parameters, params, sim, component)?;
+        let mut reset = Electrical::PLACEHOLDER;
+        if let Some(pull_up) = parameters.iter().find(|parameter| parameter.symbol == "RRST") {
+            reset.pull_up = pull_up.resistance_in(params, sim, component)?.as_ohms();
+        }
+        Ok((pulls, reset))
     }
 
     /// The clock source the fuses select, with a watchdog oscillator of
@@ -1008,12 +1031,13 @@ struct ChipPins {
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
 /// pin the chip does not have. `taken` are the port pins that are not their
-/// port's.
+/// port's. The ports' pins pull up through `pulls`.
 fn chip_pins(
     device: &Device,
     reset_pin: Option<SignalPin>,
     taken: &[Pin],
     mut board: BTreeMap<String, NetId>,
+    pulls: &Pulls,
     sim: &mut Builder,
 ) -> Result<ChipPins, BuildError> {
     let mut names = BTreeMap::new();
@@ -1030,7 +1054,9 @@ fn chip_pins(
         }
         let taken = taken.iter().filter(|pin| pin.port == letter);
         let taken = taken.fold(0, |bits, pin| bits | 1 << pin.bit);
-        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !taken, &device.thresholds));
+        let electrical = std::array::from_fn(|bit| pulls.of(&format!("P{letter}{bit}")));
+        let mask = planned.pins & !taken;
+        pins.insert(letter, Pins::new(sim, pin_nets, mask, &device.thresholds, electrical));
     }
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     let mut net_of = |pin: SignalPin, name: &str| match pin {
@@ -1613,12 +1639,12 @@ impl Core for Cpu {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let Clocking { watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
+        let (pulls, reset_electrical) = config.pulls(sim, sim.component()).map_err(refused)?;
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, external, .. } = config;
-        let board = wiring.pins;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
 
@@ -1628,7 +1654,7 @@ impl Core for Cpu {
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
         let ChipPins { ports: mut pins, names, reset: reset_net, xtal, vbus: vbus_net } =
-            chip_pins(device, reset_pin, &taken.concat(), board, sim)?;
+            chip_pins(device, reset_pin, &taken.concat(), wiring.pins, &pulls, sim)?;
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
             sut: fuses::value(device, &fuses, "SUT"),
@@ -1675,7 +1701,7 @@ impl Core for Cpu {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
         let reset = peripherals.push("RESET", reset::logic(reset_input, delay, power_on, hwb));
-        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, ELECTRICAL));
+        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }
