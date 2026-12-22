@@ -757,9 +757,12 @@ checked = true
 # The watchdog oscillator's frequency, for which the datasheet has no symbol.
 # Section 10.8: 128 kHz, which "is nominal at 3V and 25C", and table 12-2's
 # time-outs give the same at 5 V. Table 10-2 has 8K cycles take 65 ms at 5 V
-# and 69 ms at 3 V, which would be 126 kHz and 119 kHz.
+# and 69 ms at 3 V, which would be 126 kHz and 119 kHz. An Elegoo Mega 2560
+# timed 2048 cycles of it at about 286400 cycles of its 16 MHz crystal in
+# `tests/firmware/sleep.c`, at 5 V: 114.4 kHz, so the minimum here is 114 kHz.
 [parameter.fWDT]
 type = "frequency"
+minimum = "114 kHz"
 typical = "128 kHz"
 conditions = "VCC = 3 V, 25 C"
 checked = true

@@ -103,20 +103,13 @@ done
 
 /// The lines where the model is not yet as the board, by how they start:
 ///
-/// - waking from ADC Noise Reduction mode takes a cycle less on the board
 /// - Idle mode starts a conversion on the board, as section 26.6 says. The core
 ///   does not tell the peripherals of Idle mode.
 /// - the comparator follows its input sooner on the board, the sooner the
 ///   further it swings past the reference, as an RC delay at the input has it.
 ///   The model takes tACID for every swing.
-const UNLIKE: [&str; 6] = [
-    "ADC Noise Reduction mode, ADPS 4:",
-    "Idle mode starts a conversion:",
-    "AIN1 rises:",
-    "AIN1 falls:",
-    "ADC0 rises:",
-    "ADC0 falls:",
-];
+const UNLIKE: [&str; 5] =
+    ["Idle mode starts a conversion:", "AIN1 rises:", "AIN1 falls:", "ADC0 rises:", "ADC0 falls:"];
 
 /// The model writes what the board does, but for the lines of [`UNLIKE`],
 /// up to the ADC Noise Reduction mode with ADATE set, which faults until what

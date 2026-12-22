@@ -899,9 +899,10 @@ fn an_interrupt_that_wakes_a_chip_with_a_three_byte_pc_takes_five_cycles_more() 
     );
     let mut mcu = load_elf_for(crystal_for(device, 16_000_000), elf);
     // The timer overflows at 256 * 1024, visible a cycle later. Of the
-    // response's five cycles, the CPU sees four after that (`mega::UNSEEN`).
+    // response's five cycles, the CPU sees four after that (`mega::UNSEEN`),
+    // and waking takes the five again and a cycle more (`Cpu::perform`).
     step_to(&mut mcu, label(elf, "ovf_vector"));
-    assert_eq!(mcu.cycles(), 256 * 1024 + 5 + 5);
+    assert_eq!(mcu.cycles(), 256 * 1024 + 1 + 4 + 6);
     assert_eq!(mcu.cpu.sp, device.ram_end - 3, "three bytes on the stack");
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
     assert_eq!((mcu.cpu.r[21], mcu.cpu.sp), (1, device.ram_end), "RETI popped all three");

@@ -1337,9 +1337,11 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     let mut mcu = load_elf(elf);
     // The timer counts at multiples of 1024, so it overflows at 256 * 1024.
     // The interrupt is visible one cycle later. The response takes four
-    // cycles from the flag (DS40002061B section 7.7.1) and waking four more.
+    // cycles from the flag (DS40002061B section 7.7.1) and waking five more:
+    // the four again and a cycle more, as an Elegoo Mega 2560 measured
+    // (`Cpu::perform`).
     step_to(&mut mcu, label(elf, "ovf_vector"));
-    assert_eq!(mcu.cycles(), 256 * 1024 + 4 + 4);
+    assert_eq!(mcu.cycles(), 256 * 1024 + 4 + 5);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline), "the timer still has an overflow to come");

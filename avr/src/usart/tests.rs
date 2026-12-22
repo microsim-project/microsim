@@ -641,9 +641,9 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     // Taking the vector cleared the flag.
     assert_eq!(mcu.cpu.r[20], UDRE);
     // Raised at 358, then 4 cycles to the vector (DS40002061B section
-    // 7.7.1) and 4 to wake up, 3 for the jmp in the vector table, 2 for the
-    // lds and 2 for the halt.
-    assert_eq!(mcu.cycles(), 358 + 4 + 4 + 3 + 2 + 2);
+    // 7.7.1) and 5 to wake up (`Cpu::perform`), 3 for the jmp in the vector
+    // table, 2 for the lds and 2 for the halt.
+    assert_eq!(mcu.cycles(), 358 + 4 + 5 + 3 + 2 + 2);
 }
 
 /// A frame keeps its bit clock in cycles when the clock prescaler slows the

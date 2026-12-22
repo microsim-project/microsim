@@ -20,13 +20,18 @@
 //!
 //! Only the interrupts of the datasheets' tables wake the chip, as the
 //! description gives them. The datasheets do not say what one that is not of
-//! them does if it is pending as the CPU goes to sleep, so that faults.
+//! them does if it is pending as the CPU goes to sleep. On an Elegoo Mega 2560
+//! (`tests/firmware/sleep.c`) Timer/Counter0's overflow wakes the chip from
+//! ADC noise reduction mode at once, and from the modes that stop the main
+//! clock waits for an interrupt of the table to wake it, and comes after that
+//! one, as their priorities have it. The model has every interrupt do so.
 //!
 //! From power-down and power-save mode, the start-up time of the clock source
 //! passes first, "from the wake-up condition occurs until the wake-up becomes
 //! effective" (section 10.5), and from the standby modes six cycles of it
-//! (sections 10.7 and 10.8). Then clkI/O runs again and the CPU takes the
-//! interrupt, which takes four cycles more than awake, as from idle mode. "If
+//! (sections 10.7 and 10.8). Then the CPU takes the interrupt, which takes
+//! its response and a cycle more than awake, as from idle mode, and clkI/O
+//! runs again 2 cycles into that (`Cpu::perform` in `mega.rs`). "If
 //! the level disappears before the end of the Start-up Time, the MCU will
 //! still wake up, but no interrupt will be generated": it goes on after
 //! SLEEP.
@@ -37,9 +42,8 @@
 //! takes awake.
 //!
 //! [`Request::Sleep`]: microsim_core::chip::Request::Sleep
-// TODO: measure on hardware what a pending interrupt that cannot wake the
-// chip does, such as a timer's flag raised just before SLEEP, and how long
-// after a change of a pin the CPU runs again.
+// TODO: measure on hardware how long after a change of a pin the CPU runs
+// again.
 
 /// A sleep mode other than idle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -476,6 +476,23 @@ impl From<&'static Device> for Config {
 // TODO: confirm on hardware.
 const UNSEEN: u64 = 1;
 
+/// The cycles of the chip's clock that pass, as the CPU wakes from a mode that
+/// stops clkI/O, before clkI/O runs again. They are part of the cycles that
+/// waking adds to the response (`Cpu::perform`). An Elegoo Mega 2560
+/// (`tests/firmware/sleep.c`) counts 2 fewer cycles of clkI/O from SLEEP to
+/// the handler, from those modes, than the CPU takes.
+const CLOCKS_LATER: u64 = 2;
+
+/// The interrupts of `lines` that wake the chip from `mode`: those of `wake`,
+/// the datasheet's table for it, and in ADC noise reduction mode any. An
+/// Elegoo Mega 2560 (`tests/firmware/sleep.c`) wakes from that mode as SLEEP
+/// finds Timer/Counter0's overflow requested, which is not of its table. From
+/// the modes that stop the main clock it does not, and takes the interrupt as
+/// one of the table wakes it, after that one, as their priorities have it.
+fn waking(mode: Mode, wake: u64, lines: u64) -> u64 {
+    if mode == Mode::AdcNoiseReduction { lines } else { lines & wake }
+}
+
 /// The core of `device`, which starts from the word address `reset_vector`.
 fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
     cpu::Config {
@@ -1282,20 +1299,28 @@ impl Cpu {
             return Ok(());
         };
         // An interrupt that wakes the CPU takes its response's cycles again
-        // (`Cpu::interrupt_cycles`). DS40002061B section 7.7.1: "If an
-        // interrupt occurs when the MCU is in sleep mode, the interrupt
-        // execution response time is increased by four clock cycles."
+        // (`Cpu::interrupt_cycles`), and the CPU sees its flag no earlier
+        // than the edge after the one that raised it: the cycle that
+        // `UNSEEN` hides awake passes too. An Elegoo Mega 2560
+        // (`tests/firmware/sleep.c`) enters a handler from idle mode 6 cycles
+        // later than awake.
         //
-        // Microchip's simulator core for the ATmega168P takes two cycles more
-        // to wake from idle, which has no start-up time. The model follows
-        // the datasheet.
-        // TODO: measure on hardware.
-        if self.sleeping {
-            self.cycles += u64::from(self.interrupt_cycles());
+        // The datasheets give the response alone: DS40002211A section 7.8.1
+        // "increased by five clock cycles", and DS40002061B section 7.7.1 for
+        // the ATmega328P four. Microchip's simulator core for the ATmega168P
+        // takes six. The model follows the ATmega2560's measurement on every
+        // AVR, as they share the core.
+        // TODO: measure on an ATmega328P.
+        let woken = self.sleeping;
+        if woken {
+            let passed = std::mem::take(&mut self.woken_for);
+            self.cycles += u64::from(self.interrupt_cycles()) - passed;
         }
         bus.start = self.cycles;
         self.cycles += u64::from(self.interrupt(bus, address)?) + bus.external.lengthens();
-        self.cycles -= UNSEEN;
+        if !woken {
+            self.cycles -= UNSEEN;
+        }
         // The CPU has entered the handler.
         bus.acknowledge(self.cycles, vector)
     }
@@ -1337,18 +1362,15 @@ impl Cpu {
     ) -> Result<Option<Step>, ComponentFault> {
         let at = match asleep {
             Asleep::In { .. } if !self.has_work(lines) => return Ok(Some(Step::Idle(1))),
-            Asleep::In { wake, .. } if lines & !wake != 0 => {
-                return Err(ComponentFault::Unmodelled {
-                    what: "a sleep mode with an interrupt pending that does not wake the chip \
-                           from it",
-                });
-            }
             Asleep::In { mode, .. } => {
                 let peripherals = &chip.io.peripherals;
                 let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
                 let start_up = peripherals.typed::<System>(system).wake_up_time(mode);
                 let clock = chip.clock();
                 let at = clock.edge_at_or_after(clock.time_of_edge(self.cycles) + start_up);
+                // The CPU wakes, and clkI/O runs again a little later.
+                let at = at + CLOCKS_LATER;
+                self.woken_for = CLOCKS_LATER;
                 self.asleep = Some(Asleep::Waking(at));
                 at
             }
@@ -1356,7 +1378,7 @@ impl Cpu {
             Asleep::Woken => {
                 // With the request gone, there is no interrupt to take.
                 if !self.has_work(lines) {
-                    (self.sleeping, self.asleep) = (false, None);
+                    (self.sleeping, self.asleep, self.woken_for) = (false, None, 0);
                 }
                 return Ok(None);
             }
@@ -2424,6 +2446,7 @@ impl Core for Cpu {
     fn has_work(&mut self, lines: u64) -> bool {
         match self.asleep {
             Some(Asleep::Waking(at)) => self.cycles >= at,
+            Some(Asleep::In { mode, wake }) => waking(mode, wake, lines) != 0 && self.flag(flag::I),
             _ => lines != 0 && self.flag(flag::I),
         }
     }

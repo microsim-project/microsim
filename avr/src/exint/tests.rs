@@ -420,9 +420,9 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
     let vector = step_to(&mut mcu, label(elf, "pcint2_vector"));
     // The synchroniser has the change at 1001 and PCIF2 goes up at 1003.
-    // Four cycles from the flag to the vector, and four to wake up
-    // (DS40002061B section 7.7.1).
-    assert_eq!(vector, 1003 + 4 + 4);
+    // Four cycles from the flag to the vector (DS40002061B section 7.7.1),
+    // and five to wake up (`Cpu::perform`).
+    assert_eq!(vector, 1003 + 4 + 5);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0));
 }

@@ -126,9 +126,10 @@ fn run_blink(name: &str) -> Vec<u64> {
 #[test]
 fn blink_in_sleep_mode_toggles_at_exact_intervals() {
     // 4 cycles from the overflow to the vector (DS40002061B section 7.7.1),
-    // 4 to wake, 3 for the vector's jump, 22 cycles of handler, and the
-    // write itself: the pin changes at the end of that cycle.
-    assert_eq!(run_blink("blink-sleep.elf"), [4 + 4 + 3 + 22 + 1; 5]);
+    // 5 to wake (`Cpu::perform` in `mega.rs`), 3 for the vector's jump, 22
+    // cycles of handler, and the write itself: the pin changes at the end of
+    // that cycle.
+    assert_eq!(run_blink("blink-sleep.elf"), [4 + 5 + 3 + 22 + 1; 5]);
 }
 
 /// With a busy idle loop the interrupt has to wait for the loop's two-cycle
@@ -139,7 +140,7 @@ fn blink_in_sleep_mode_toggles_at_exact_intervals() {
 /// longer than the usual one, so every toggle waits the same.
 #[test]
 fn blink_with_a_busy_loop_waits_the_same_at_every_toggle() {
-    // As above without the 4 wake-up cycles. At the toggles the loop's jump
+    // As above without the 5 wake-up cycles. At the toggles the loop's jump
     // ends where the interrupt becomes visible, so there is no wait.
     assert_eq!(run_blink("blink.elf"), [4 + 3 + 22 + 1; 5]);
 }
@@ -150,7 +151,7 @@ fn blink_waveform_is_valid_vcd() {
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
     microsim_core::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
-    let first_toggle = (TOGGLE_CYCLES + 34) * CYCLE_PS;
+    let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
          $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",

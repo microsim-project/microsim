@@ -217,10 +217,11 @@ fn a_timer_holds_its_count_while_clkio_is_stopped() {
         let held = count(smcr(mode), 1000);
         assert_eq!(count(smcr(mode), 1100), held, "{mode:?}");
         // The count starts with the STS of TCCR0B. LDI, STS, SEI and SLEEP
-        // take 5 cycles after it. Once awake, waking takes 4, the response
-        // 3 besides the one before the CPU sees the request, the JMP in the
-        // vector 3, and LDS reads in its second cycle.
-        assert_eq!(held, 5 + 4 + 3 + 3 + 1, "{mode:?}");
+        // take 5 cycles after it. Once awake, waking takes 5, of which clkI/O
+        // misses the first 2 (`mega::CLOCKS_LATER`), the response 3 besides
+        // the one before the CPU sees the request, the JMP in the vector 3,
+        // and LDS reads in its second cycle.
+        assert_eq!(held, 5 + 3 + 3 + 3 + 1, "{mode:?}");
     }
     assert_eq!(count(IDLE, 1100), count(IDLE, 1000).wrapping_add(100));
 }
@@ -536,19 +537,47 @@ fn a_standby_mode_without_a_crystal_is_undefined() {
     }
 }
 
-/// Table 10-1 does not have Timer/Counter0 wake the chip, and the
-/// datasheet does not say what its flag does if it is set already.
+/// Have the program raise the flags of Timer/Counter0's two compare matches
+/// and its overflow, with their interrupts enabled, and stop it.
+fn timer0_pending(a: &mut Asm) {
+    // The flags rise as the count comes round to 0.
+    a.ldi(16, 1).sts(timer8::TCCR0B, 16).ldi(16, 0b111).sts(timer8::TIMSK0, 16);
+    for _ in 0..300 {
+        a.nop();
+    }
+    a.ldi(16, 0).sts(timer8::TCCR0B, 16);
+}
+
+/// Table 10-1 does not have Timer/Counter0 wake the chip from ADC noise
+/// reduction mode, and the datasheet does not say what its flag does if it is
+/// set already. An Elegoo Mega 2560 (`tests/firmware/sleep.c`) takes the
+/// interrupt at once: the three handlers run and the chip goes on after SLEEP.
 #[test]
-fn a_pending_interrupt_that_does_not_wake_the_chip_is_unmodelled() {
-    let what = "a sleep mode with an interrupt pending that does not wake the chip from it";
-    for mode in Mode::ALL {
-        assert_faults(mega328(), smcr(mode), ComponentFault::Unmodelled { what }, |a| {
-            // Both compare flags rise as the count comes round to 0.
-            a.ldi(16, 1).sts(timer8::TCCR0B, 16).ldi(16, 0b111).sts(timer8::TIMSK0, 16);
-            for _ in 0..300 {
-                a.nop();
-            }
+fn adc_noise_reduction_mode_takes_a_pending_interrupt_at_once() {
+    let mut mcu = sleeper(mega328().1, smcr(Mode::AdcNoiseReduction), timer0_pending);
+    assert_eq!(mcu.run(2_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (3, 1));
+}
+
+/// The modes that stop clkI/O do not wake for a pending interrupt that table
+/// 10-1 does not have wake the chip. An Elegoo Mega 2560
+/// (`tests/firmware/sleep.c`) sleeps on until one that does, and then takes
+/// that one first and the pending ones after it, as their priorities have
+/// it.
+#[test]
+fn a_pending_interrupt_that_does_not_wake_the_chip_waits_for_one_that_does() {
+    for mode in Mode::ALL.into_iter().filter(|&mode| mode != Mode::AdcNoiseReduction) {
+        let mut mcu = sleeper(mega328().1, smcr(mode), |a| {
+            int0(a, 2);
+            timer0_pending(a);
         });
+        let pin = held_high(&mut mcu, "PD2");
+        // Asleep with nothing to come, the run stops.
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted), "{mode:?}");
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.sleeping), (0, true), "{mode:?}");
+        mcu.drive(pin, Drive::Low);
+        assert_eq!(mcu.run(100_000), Ok(Stop::Halted), "{mode:?}");
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (4, 1), "{mode:?}");
     }
 }
 

@@ -1,5 +1,6 @@
 //! The watchdog, DS40002061B sections 11.8 and 11.9.2.
 
+use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical};
 
 use super::*;
@@ -543,6 +544,7 @@ fn the_other_chips_have_the_same_watchdog() {
     let atmega32u4 = hz_16m(atmega32u4::device()).fuse("CKSEL", 0b1111).unprogram("JTAGEN");
     for config in [hz_16m(atmega168p::device()), atmega2560, atmega32u4] {
         let name = config.config.device.name.clone();
+        let config = config.param("fWDT", Param::Typical).unwrap();
         let mut mcu = build_for(config, |a| {
             program(a, |a| {
                 set(a, WDE | WDIE);

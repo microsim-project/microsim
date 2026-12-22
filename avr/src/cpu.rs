@@ -97,6 +97,9 @@ pub struct Cpu {
     pub rampz: u8,
     /// Set by SLEEP. The chip decides what wakes the CPU.
     pub sleeping: bool,
+    /// The cycles of the wake-up that have passed before the CPU takes the
+    /// interrupt that woke it, while `sleeping`.
+    pub(crate) woken_for: u64,
     /// Clock cycles since power-on, counted by the chip that runs the core.
     /// Reset keeps it: time does not go back. It counts on through the sleep
     /// modes that stop the clock.
@@ -125,6 +128,7 @@ pub(crate) struct Snapshot {
     eind: u8,
     rampz: u8,
     sleeping: bool,
+    woken_for: u64,
     cycles: u64,
     irq_delay: bool,
 }
@@ -139,6 +143,7 @@ impl Cpu {
             eind: 0,
             rampz: 0,
             sleeping: false,
+            woken_for: 0,
             cycles: 0,
             irq_delay: false,
             access_cycle: 1,
@@ -181,6 +186,7 @@ impl Cpu {
             eind,
             rampz,
             sleeping,
+            woken_for,
             cycles,
             irq_delay,
             access_cycle: _,
@@ -196,6 +202,7 @@ impl Cpu {
             eind: *eind,
             rampz: *rampz,
             sleeping: *sleeping,
+            woken_for: *woken_for,
             cycles: *cycles,
             irq_delay: *irq_delay,
         }
@@ -203,10 +210,12 @@ impl Cpu {
 
     /// Go back to a snapshot.
     pub(crate) fn restore(&mut self, snapshot: Snapshot) {
-        let Snapshot { r, sreg, sp, pc, eind, rampz, sleeping, cycles, irq_delay } = snapshot;
+        let Snapshot { r, sreg, sp, pc, eind, rampz, sleeping, woken_for, cycles, irq_delay } =
+            snapshot;
         (self.r, self.sreg, self.sp, self.pc) = (r, sreg, sp, pc);
         (self.eind, self.rampz) = (eind, rampz);
-        (self.sleeping, self.cycles, self.irq_delay) = (sleeping, cycles, irq_delay);
+        (self.sleeping, self.woken_for) = (sleeping, woken_for);
+        (self.cycles, self.irq_delay) = (cycles, irq_delay);
     }
 
     pub fn flag(&self, mask: u8) -> bool {

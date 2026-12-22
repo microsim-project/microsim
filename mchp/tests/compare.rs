@@ -918,18 +918,20 @@ fn known_disagreement_the_prescaler_restarts_with_the_timer() {
     assert_eq!((ours, theirs), (Some(8), Some(10)), "cycle of the first read to see a count");
 }
 
-/// A known disagreement, where the datasheet sides with Microsim.
+/// A known disagreement, where hardware sides with Microsim.
 ///
 /// DS40002061B section 7.7.1: "If an interrupt occurs when the MCU is in
 /// sleep mode, the interrupt execution response time is increased by four
 /// clock cycles", "in addition to the start-up time from the selected sleep
 /// mode". Idle mode has none. Awake, both sides reach the vector four
 /// cycles after the edge that raises the flag, at the soonest. Asleep in
-/// idle mode, Microsim takes four cycles more and Microchip's core six.
+/// idle mode, Microsim takes five cycles more, as an Elegoo Mega 2560 does
+/// with its ATmega2560 (`Cpu::perform` in `avr/src/mega.rs`), and
+/// Microchip's core six.
 ///
 /// Firmware compared step by step does not sleep with interrupts enabled.
 #[test]
-fn known_disagreement_waking_from_idle_takes_two_cycles_more() {
+fn known_disagreement_waking_from_idle_takes_a_cycle_more() {
     // Two programs, alike but for `sleep`, or a `nop` in its place.
     let awake = avr_asm!(
         mcu = "atmega168p",
@@ -988,7 +990,7 @@ fn known_disagreement_waking_from_idle_takes_two_cycles_more() {
     let more = |asleep: Option<u64>, awake: Option<u64>| Some(asleep? - awake?);
     assert_eq!(
         (more(asleep.0, awake.0), more(asleep.1, awake.1)),
-        (Some(4), Some(6)),
+        (Some(5), Some(6)),
         "cycles more asleep"
     );
 }
