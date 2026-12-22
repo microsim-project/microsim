@@ -286,17 +286,159 @@ fn trefburst_follows_the_buffers_slew_rate() {
     assert_eq!(super::t_refburst(1.5, false), Time::from_us(1));
 }
 
-/// REFOUT = 1 puts the internal reference "externally on pin VREF+", which
-/// the model cannot drive. SLAU144K section 22.2.3.
+/// The voltage and the level of P1.4, which carries VREF+.
+fn vref_pin(mcu: &Standalone) -> (Option<f64>, Level) {
+    let net = mcu.pin("P1.4").unwrap();
+    (mcu.sim.voltage(net, mcu.rails.gnd), mcu.sim.nets().level(net))
+}
+
+/// "The internal reference voltage may be used ... when REFOUT = 1, externally
+/// on pin VREF+", which is P1.4 with ADC10AE0's bit 4 set. It is known once it
+/// has settled for tREFON, 30 µs. SLAU144K section 22.2.3, SLAS735J table 18
+/// and "10-Bit ADC, Built-In Voltage Reference".
 #[test]
-fn refout_is_not_modelled() {
-    let mcu = chip(msp430_asm!(
+fn refout_puts_the_settled_reference_on_its_pin() {
+    for (elf, volts) in [
+        (
+            msp430_asm!(
+                "mov #0x5a80, &0x0120
+                 mov.b #0x10, &0x004a
+                 mov #0x0220, &0x01b0
+                 jmp ."
+            ),
+            1.5,
+        ),
+        (
+            msp430_asm!(
+                "mov #0x5a80, &0x0120
+                 mov.b #0x10, &0x004a
+                 mov #0x0260, &0x01b0
+                 jmp ."
+            ),
+            2.5,
+        ),
+    ] {
+        let mut mcu = chip(elf);
+        run_to(&mut mcu, 30);
+        assert_eq!(vref_pin(&mcu), (None, Level::Unknown), "it settles");
+        run_to(&mut mcu, 100);
+        assert_eq!(vref_pin(&mcu).0, Some(volts));
+    }
+}
+
+/// SLAS735J table 18 has VREF+ on P1.4 with ADC10AE.4 set, and says nothing of
+/// the pin with REFOUT set and that clear.
+#[test]
+fn refout_without_the_pins_analog_enable_leaves_it_at_a_level_nobody_knows() {
+    let mut mcu = chip(msp430_asm!(
         "mov #0x5a80, &0x0120
-         mov #0x2270, &0x01b0
+         mov #0x0220, &0x01b0
          jmp ."
     ));
-    let what = "REFOUT of the ADC10, which drives VREF+ with the internal reference";
-    assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
+    run_to(&mut mcu, 100);
+    assert_eq!(vref_pin(&mcu), (None, Level::Unknown));
+}
+
+/// "0b = Reference output off", and with REFON clear the reference and its
+/// buffer are disabled. SLAU144K section 22.2.3.1 and table 22-4.
+#[test]
+fn clearing_refout_or_refon_lets_go_of_the_pin() {
+    let refout = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x10, &0x004a
+         mov #0x0220, &0x01b0
+         mov #100, r4
+     settle:
+         dec r4
+         jnz settle
+         bic #0x0200, &0x01b0
+         jmp ."
+    );
+    let refon = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x10, &0x004a
+         mov #0x0220, &0x01b0
+         mov #100, r4
+     settle:
+         dec r4
+         jnz settle
+         bic #0x0020, &0x01b0
+         jmp ."
+    );
+    for elf in [refout, refon] {
+        let mut mcu = chip(elf);
+        run_to(&mut mcu, 200);
+        assert_eq!(vref_pin(&mcu).0, Some(1.5));
+        run_to(&mut mcu, 1000);
+        assert_eq!(vref_pin(&mcu), (None, Level::Floating));
+    }
+}
+
+/// "When REFBURST = 1, the buffer is automatically disabled when the ADC10 is
+/// not actively converting": the pin has the reference only during the
+/// conversion, once the buffer has settled. SLAU144K section 22.2.3.1.
+#[test]
+fn refburst_has_the_reference_on_its_pin_only_during_a_conversion() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x11, &0x004a
+         mov #0x3b70, &0x01b0
+         mov #20, r4
+     settle:
+         dec r4
+         jnz settle
+         bis #0x0003, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.0", 10_000, 10_000);
+    let mut seen = vec![vref_pin(&mcu)];
+    for us in 1..200 {
+        run_to(&mut mcu, us);
+        if seen.last() != Some(&vref_pin(&mcu)) {
+            seen.push(vref_pin(&mcu));
+        }
+    }
+    let off = (None, Level::Floating);
+    let settling = (None, Level::Unknown);
+    assert_eq!(seen, [off, settling, (Some(2.5), Level::Unknown), off]);
+}
+
+/// ILD,VREF+, the "maximum VREF+ load current", is 1 mA: 1 kΩ draws 1.5 mA, and
+/// 10 kΩ takes 4 mV of the 1.5 V. SLAS735J "10-Bit ADC, Built-In Voltage
+/// Reference".
+#[test]
+fn a_load_on_vref_may_draw_1_ma() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x10, &0x004a
+         mov #0x0220, &0x01b0
+         jmp ."
+    );
+    let load = |ohms| {
+        let mut mcu = chip(elf);
+        let ends = [mcu.pin("P1.4").unwrap(), mcu.rails.gnd];
+        resistor(&mut mcu, "RL", ends, ohms);
+        mcu
+    };
+    let mut light = load(10_000);
+    run_to(&mut light, 100);
+    let volts = vref_pin(&light).0.unwrap();
+    assert!((1.495..1.497).contains(&volts), "{volts} V");
+    assert_eq!(finding(load(1000)), (FindingKind::Overcurrent, "VREF+"));
+}
+
+/// VCC,REF+ is 2.9 V at least for the reference of 2.5 V. SLAS735J "10-Bit ADC,
+/// Built-In Voltage Reference".
+#[test]
+fn refout_with_vcc_below_the_references_least_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x10, &0x004a
+         mov #0x0260, &0x01b0
+         jmp ."
+    ));
+    mcu.set_volts(2.5);
+    assert!(undefined(mcu, "VCC,REF+"));
 }
 
 /// INCHx = 1011b is "(VCC – VSS) / 2", 1.5 V, which against the 2.5 V

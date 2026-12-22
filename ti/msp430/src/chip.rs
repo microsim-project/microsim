@@ -752,7 +752,22 @@ fn new_adc10(
     let flash = device.memories.iter().filter(|memory| memory.name != "ram");
     let flash = flash.map(|memory| Some(memory.start..memory.start + memory.size?));
     let flash = flash.collect::<Option<_>>().ok_or("a memory of it has no size")?;
-    let wiring = adc10::Wiring { channels, veref_plus, vref_minus, rails, triggers, ram, flash };
+    let vref_output = carries("VREF+").and_then(|net| {
+        let channel = channels.iter().position(|&channel| channel == Some(net))?;
+        let driver = sim.add_driver(net, adc10::VREF_OUTPUT);
+        sim.push_pull(driver, "VREF+");
+        Some((driver, channel as u16))
+    });
+    let wiring = adc10::Wiring {
+        channels,
+        veref_plus,
+        vref_minus,
+        vref_output,
+        rails,
+        triggers,
+        ram,
+        flash,
+    };
     let component = sim.component();
     let osc_hz = frequency(device, "fADC10OSC", params, sim, component)?;
     let volts = |symbol| voltage(device, symbol, params, sim, component);

@@ -64,9 +64,16 @@
 //! and converts (section 22.2.3), which changes nothing but the current the
 //! chip draws, and that is not modelled. With VR+ through the buffer, the
 //! internal reference or the buffered VeREF+, sampling then has to last
-//! tREFBURST, `SR × VRef − 0.5 µs` (section 22.2.5): less faults. REFOUT,
-//! which puts the internal reference on the pin of VREF+, faults: the model
-//! drives no voltage onto a net.
+//! tREFBURST, `SR × VRef − 0.5 µs` (section 22.2.5): less faults.
+//!
+//! REFOUT with REFON puts the internal reference on the pin of VREF+ while the
+//! buffer is on, through the resistance that SLAS735J's load regulation comes
+//! to. More than its ILD,VREF+ of 1 mA is a finding. The pin is at a level
+//! nobody knows until the reference has settled, tREFON after REFON was set and
+//! tREFBURST after the buffer came on or changed its voltage. It is also
+//! without the analog enable of the pin, with which table 18 of SLAS735J has
+//! VREF+ on it. The ADC10 itself converts against the reference as it is
+//! without a load, which is a few codes off at the largest one.
 //!
 //! The temperature sensor reads the temperature that
 //! [`Config::temperature`](crate::chip::Config::temperature) gives, its
@@ -120,13 +127,12 @@
 //! # Faults
 //!
 //! Not modelled, and a fault: the temperature sensor without a temperature
-//! for it to read, a temperature that changes during the run, REFOUT,
-//! ISSH with ADC10SC as SHI, a clock source without an oscillator or whose
-//! crystal is starting, a DTC transfer in LPM2 to LPM4 with MCLK from LFXT1
-//! or the VLO, one to anywhere but RAM and flash, and a conversion going
-//! on through a PUC. The basic clock module faults when
-//! ACLK or SMCLK changes while the ADC10 counts it, and the ADC10 does when
-//! MCLK does.
+//! for it to read, a temperature that changes during the run, ISSH with ADC10SC
+//! as SHI, a clock source without an oscillator or whose crystal is starting, a
+//! DTC transfer in LPM2 to LPM4 with MCLK from LFXT1 or the VLO, one to
+//! anywhere but RAM and flash, and a conversion going on through a PUC. The
+//! basic clock module faults when ACLK or SMCLK changes while the ADC10 counts
+//! it, and the ADC10 does when MCLK does.
 //!
 //! What SLAU144K leaves unsettled faults too: a change of the bits that
 //! "can be modified only when ENC = 0" while ENC is set, a change of
@@ -153,9 +159,9 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId, Rails};
+use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Time, first};
-use microsim_core::{Finding, FindingKind, PeripheralFault};
+use microsim_core::{Finding, FindingKind, PeripheralFault, Voltage};
 use microsim_desc::Peripheral as Description;
 
 use crate::bcs::{Counting, Line, Tick};
@@ -254,6 +260,17 @@ fn t_refburst(volts: f64, sr: bool) -> Time {
     Time::from_ns(ns.max(0.0).round() as u64)
 }
 
+/// The output VREF+ of the reference buffer.
+///
+/// SLAS735J "10-Bit ADC, Built-In Voltage Reference" has its load regulation as
+/// ±2 LSB for a change of 100 µA, and ILD,VREF+ as ±1 mA. That is 29 Ω at most
+/// at 1.5 V, which is taken at 2.5 V too, where it is 49 Ω.
+pub const VREF_OUTPUT: Electrical = {
+    let ohms = 2.0 * 1.5 / FULL_SCALE / 100e-6;
+    let (low, high, pull_down, pull_up) = (ohms, ohms, ohms, ohms);
+    Electrical { low, high, pull_down, pull_up, max_sink: 1e-3, max_source: 1e-3 }
+};
+
 /// The temperature sensor's typical voltage at `celsius`: "VTEMP =
 /// 0.00355(TEMPC) + 0.986", SLAU144K figure 22-13, whose slope is SLAS735J's
 /// TCSENSOR, 3.55 mV/°C typically.
@@ -309,6 +326,9 @@ pub struct Wiring {
     /// The nets of the pins of VeREF+ and of VREF-/VeREF-.
     pub veref_plus: Option<NetId>,
     pub vref_minus: Option<NetId>,
+    /// The driver of the pin of VREF+, and the channel that the pin carries
+    /// too, whose analog enable it needs.
+    pub vref_output: Option<(DriverId, u16)>,
     /// The chip's supply, which VCC and VSS are, and VMID half of.
     pub rails: Rails,
     /// SHI's sources for SHSx = 1 to 3: Timer0_A3's OUT1, OUT0 and OUT2.
@@ -399,6 +419,9 @@ pub struct Regs {
     analog: u16,
     /// When REFON was set, while it is.
     refon_since: Option<Time>,
+    /// When the reference buffer last came on or changed its voltage, while it
+    /// drives VREF+.
+    buffer_since: Option<Time>,
     /// The core's sleep mode.
     mode: u32,
     /// ADC10CLK's source and divider for the conversion going on, and the
@@ -458,6 +481,7 @@ pub fn new(
         ae1: 0,
         analog,
         refon_since: None,
+        buffer_since: None,
         mode: 0,
         clock: None,
         state: State::Idle,
@@ -472,37 +496,50 @@ pub fn new(
 }
 
 /// Start once the chip runs, then keep the conversions worked out, drive
-/// the analog enables and make the DTC's writes: again after a write, after
-/// the core sleeps or wakes, after its clock changes, at the next step of a
-/// conversion, at an edge of a timer's SHI and when a write is due.
+/// the analog enables and VREF+ and make the DTC's writes: again after a write,
+/// after the core sleeps or wakes, after its clock changes, at the next step of
+/// a conversion, at an edge of a timer's SHI, when a write is due and when the
+/// reference on VREF+ has settled.
 async fn behaviour(cx: Cx<Regs>, enables: Vec<(u16, DriverId)>) {
     cx.running().await;
     cx.access(Regs::start);
     let mut driven = vec![None; enables.len()];
+    let output = cx.regs(|regs| regs.wiring.vref_output);
+    let mut on_vref = Drive::HighZ;
     loop {
-        let caught_up = cx.access(|regs, bus| match regs.catch_up(bus) {
-            Ok(()) => {
-                let switched = regs.follow(bus);
-                let wake = regs.next_step().map(|time| bus.clock.edge_at_or_after(time));
-                let transfer = regs.dtc.pending.front().copied();
-                let transfer = transfer.map(|transfer| {
-                    (transfer.at <= bus.time(), bus.clock.edge_at_or_after(transfer.at))
-                });
-                Some((wake, regs.enabled(), regs.trigger(), transfer, switched))
-            }
-            Err(fault) => {
-                bus.fault(fault);
-                None
+        let caught_up = cx.access(|regs, bus| {
+            match regs.catch_up(bus).and_then(|()| regs.reference_output(bus)) {
+                Ok((vref, settled)) => {
+                    let switched = regs.follow(bus);
+                    let wake = regs.next_step().map(|time| bus.clock.edge_at_or_after(time));
+                    let transfer = regs.dtc.pending.front().copied();
+                    let transfer = transfer.map(|transfer| {
+                        (transfer.at <= bus.time(), bus.clock.edge_at_or_after(transfer.at))
+                    });
+                    let settled = settled.map(|time| bus.clock.edge_at_or_after(time));
+                    let wakes = [wake, settled].into_iter().flatten().min();
+                    Some((wakes, (regs.enabled(), vref), regs.trigger(), transfer, switched))
+                }
+                Err(fault) => {
+                    bus.fault(fault);
+                    None
+                }
             }
         });
         // After a fault the conversion cannot go on.
-        let Some((wake, analog, trigger, transfer, switched)) = caught_up else { return };
+        let Some((wake, (analog, vref), trigger, transfer, switched)) = caught_up else { return };
         for (&(bit, driver), driven) in enables.iter().zip(&mut driven) {
             let on = analog & 1 << bit != 0;
             if *driven != Some(on) {
                 *driven = Some(on);
                 cx.drive(driver, if on { Drive::High } else { Drive::Low });
             }
+        }
+        if let Some((driver, _)) = output
+            && on_vref != vref
+        {
+            on_vref = vref;
+            cx.drive(driver, vref);
         }
         if transfer.is_some_and(|(due, _)| due) {
             let transfer = cx.regs(|regs| regs.dtc.pending.front().copied());
@@ -859,6 +896,32 @@ impl Regs {
         Ok(self.params.vref[high])
     }
 
+    /// What the reference buffer drives VREF+ with now, and when that changes
+    /// as it settles. SLAU144K section 22.2.3.1.
+    fn reference_output(&mut self, cx: &BusCx) -> Result<(Drive, Option<Time>), PeripheralFault> {
+        let on = ctl0::REFON | ctl0::REFOUT;
+        let burst = self.ctl0 & ctl0::REFBURST != 0;
+        let converting = matches!(self.state, State::Converting { .. });
+        let (Some(refon), Some((_, channel)), true) = (
+            self.refon_since,
+            self.wiring.vref_output,
+            self.ctl0 & on == on && (!burst || converting),
+        ) else {
+            self.buffer_since = None;
+            return Ok((Drive::HighZ, None));
+        };
+        let volts = self.params.vref[usize::from(self.ctl0 & ctl0::REF2_5V != 0)];
+        let buffer = *self.buffer_since.get_or_insert(cx.time());
+        let settles = t_refburst(volts, self.ctl0 & ctl0::ADC10SR != 0);
+        let settled = (refon + TREFON).max(buffer + settles);
+        if cx.time() < settled {
+            return Ok((Drive::Unknown, Some(settled)));
+        }
+        let volts = Voltage::from_uv((self.internal(cx)? * 1e6).round() as i64);
+        let connected = self.enabled() & 1 << channel != 0;
+        Ok((if connected { Drive::Voltage(volts) } else { Drive::Unknown }, None))
+    }
+
     /// With REFBURST set, the reference buffer that VR+ comes through is on
     /// only while the ADC10 samples and converts, and sampling has to last
     /// tREFBURST, for the buffer to settle at `plus`. Section 22.2.5.
@@ -1074,10 +1137,13 @@ impl Regs {
                        ENC = 0, with ENC set",
             });
         }
-        if value & ctl0::REFOUT != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "REFOUT of the ADC10, which drives VREF+ with the internal reference",
+        if value & ctl0::REFOUT != 0 && self.wiring.vref_output.is_none() {
+            return Err(PeripheralFault::Undefined {
+                what: "REFOUT of the ADC10 without a pin for VREF+",
             });
+        }
+        if (value ^ self.ctl0) & ctl0::REF2_5V != 0 {
+            self.buffer_since = None;
         }
         let (was, enc) = (self.enc(), value & ctl0::ENC != 0);
         if value & ctl0::REFON == 0 {

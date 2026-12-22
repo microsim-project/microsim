@@ -558,7 +558,7 @@ impl Regs {
                 Level::High => value |= bit,
                 // A pin nothing is connected to is one the firmware does
                 // not look at, although it reads the whole register.
-                Level::Floating if cx.nets.driver_count(net) > 1 => {
+                Level::Floating if cx.nets.component_count(net) > 1 => {
                     cx.report(Finding::floating_input(net, time, by));
                 }
                 Level::Low | Level::Floating => {}
