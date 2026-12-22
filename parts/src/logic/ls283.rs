@@ -129,7 +129,10 @@ pub const TABLE: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+const ADD: Add = |sim, pin, parameters, _| {
+    add(sim, pinout(pin), Timing::of(parameters, sim));
+    None
+};
 
 /// TI's SN74LS283, from pages 1 and 4 of its datasheet. The pins S1 to S4
 /// are its Σ1 to Σ4.
@@ -142,6 +145,7 @@ pub static SN74LS283: Description = Description {
         "VCC",
     ],
     supply: LS,
+    contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

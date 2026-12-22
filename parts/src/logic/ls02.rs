@@ -70,9 +70,10 @@ pub const TABLE: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| {
+const ADD: Add = |sim, pin, parameters, _| {
     let timing = Timing { rise: parameters.time("tPLH", sim), fall: parameters.time("tPHL", sim) };
     add(sim, two_inputs(pin), timing);
+    None
 };
 
 /// TI's SN74LS02, from pages 1 and 4 of its datasheet.
@@ -82,6 +83,7 @@ pub static SN74LS02: Description = Description {
     names: &[("SN74LS02D", "D14"), ("SN74LS02N", "N14")],
     pins: &["1Y", "1A", "1B", "2Y", "2A", "2B", "GND", "3A", "3B", "3Y", "4A", "4B", "4Y", "VCC"],
     supply: LS,
+    contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

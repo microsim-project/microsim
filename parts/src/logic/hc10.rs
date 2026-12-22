@@ -65,9 +65,10 @@ pub const SN74_4V5: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| {
+const ADD: Add = |sim, pin, parameters, _| {
     let timing = Timing { propagation: parameters.time("tpd", sim) };
     add(sim, three_inputs(pin), timing);
+    None
 };
 
 /// TI's SN74HC10, from sections 5, 6.2 and 6.6 of its datasheet.
@@ -83,6 +84,7 @@ pub static SN74HC10: Description = Description {
     ],
     pins: &["1A", "1B", "2A", "2B", "2C", "2Y", "GND", "3Y", "3A", "3B", "3C", "1Y", "1C", "VCC"],
     supply: HC,
+    contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

@@ -115,7 +115,10 @@ pub const CD74_4V5: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+const ADD: Add = |sim, pin, parameters, _| {
+    add(sim, pinout(pin), Timing::of(parameters, sim));
+    None
+};
 
 /// TI's CD74HC154, from pages 1 and 3 to 5 of its datasheet.
 ///
@@ -128,6 +131,7 @@ pub static CD74HC154: Description = Description {
         "Y13", "Y14", "Y15", "E1", "E2", "A3", "A2", "A1", "A0", "VCC",
     ],
     supply: HC,
+    contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD },

@@ -103,7 +103,7 @@ pub const TABLE: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| {
+const ADD: Add = |sim, pin, parameters, _| {
     let delays =
         |rise, fall| Delays { rise: parameters.time(rise, sim), fall: parameters.time(fall, sim) };
     let timing = Timing {
@@ -111,6 +111,7 @@ const ADD: Add = |sim, pin, parameters| {
         other_high: delays("tPLH(other input high)", "tPHL(other input high)"),
     };
     add(sim, two_inputs(pin), timing);
+    None
 };
 
 /// TI's SN74LS86A, from pages 1 and 4 of its datasheet.
@@ -120,6 +121,7 @@ pub static SN74LS86A: Description = Description {
     names: &[("SN74LS86AD", "D14"), ("SN74LS86AN", "N14")],
     pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"],
     supply: LS,
+    contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

@@ -99,8 +99,15 @@ A part's `Description` says what a board needs to know of it: its names, its
 pins, its supply and its parameters. A part placed from it is checked against
 its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
 released and its tasks end. They begin anew when the power returns, so what the
-part held is lost. Every logic chip has a description.
-A part without one takes its supply for granted.
+part held is lost, unless it is a memory that keeps it. Every logic chip has a
+description. A part without one takes its supply for granted.
+
+A memory is given its contents as a programmer writes them before the part goes
+on the board. Without them, it holds what its datasheet says it is shipped with.
+If the datasheet does not say, it cannot be built. What a test cannot see at the
+pins, such as the bytes that an EEPROM holds later, it reaches by the part's
+handle, `part.handle::<at28c16::Eeprom>()`. Each speed grade is a part of its
+own, as its ordering code is.
 
 A datasheet gives a part's timing for a few supply voltages. The part takes that
 of the highest one that its supply reaches: at 3.3 V, a 74HC595 has the timing

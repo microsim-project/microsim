@@ -110,8 +110,8 @@ enum Model {
     /// With its datasheet's parameters, which the board can set.
     Add(Table, Rc<Add>),
     /// From the part's description, which has its supply checked too, and
-    /// parameters for each supply.
-    Described(&'static Description),
+    /// parameters for each supply, and the contents that the board gives it.
+    Described(&'static Description, Option<Rc<[u8]>>),
 }
 
 impl Part {
@@ -121,7 +121,16 @@ impl Part {
     /// Its supply is checked, so the board needs a voltage: see
     /// [`Builder::volts`].
     pub fn described(description: &'static Description) -> Part {
-        Part { package: description.package(), model: Model::Described(description) }
+        Part { package: description.package(), model: Model::Described(description, None) }
+    }
+
+    /// The part that `description` describes, as [`Part::described`] has it,
+    /// holding `contents`, such as an EEPROM that was programmed before it
+    /// went on the board. The board does not build if the part holds another
+    /// number of bytes.
+    pub fn with_contents(description: &'static Description, contents: impl Into<Rc<[u8]>>) -> Part {
+        let model = Model::Described(description, Some(contents.into()));
+        Part { package: description.package(), model }
     }
 
     /// A part in `package`, added by `add` from the net on each of its pins.
@@ -148,7 +157,7 @@ impl Part {
     fn table(&self, sim: &Sim, reference: &str, nets: &[NetId]) -> Result<Table, Error> {
         match &self.model {
             Model::Add(table, _) => Ok(*table),
-            Model::Described(description) => {
+            Model::Described(description, _) => {
                 let wiring = description.wiring(|pin| nets[usize::from(pin) - 1]);
                 let column = description.column(reference, &wiring, sim);
                 Ok(column.map_err(Error::Place)?.parameters)
@@ -165,7 +174,7 @@ impl Part {
         rails: Rails,
         nets: &[NetId],
         parameters: &Parameters,
-    ) -> Result<ComponentId, Error> {
+    ) -> Result<Placed, Error> {
         let net = |pin: u8| nets[usize::from(pin) - 1];
         let (reference, value) = (&component.reference, &component.value);
         match &self.model {
@@ -173,15 +182,26 @@ impl Part {
                 let id = sim.add_component(reference, Some(value));
                 sim.set_rails(id, rails);
                 add(&mut sim.build(id), &net, parameters);
-                Ok(id)
+                Ok(Placed { component: id, part: None })
             }
-            Model::Described(description) => {
+            Model::Described(description, contents) => {
                 let wiring = description.wiring(net);
-                let placed = description.place(sim, reference, value, &wiring, parameters);
-                Ok(placed.map_err(Error::Place)?.component())
+                let contents = contents.as_deref();
+                let part = description
+                    .place(sim, reference, value, &wiring, parameters, contents)
+                    .map_err(Error::Place)?;
+                Ok(Placed { component: part.component(), part: Some(part) })
             }
         }
     }
+}
+
+/// A component that is on the board.
+#[derive(Clone, Debug)]
+struct Placed {
+    component: ComponentId,
+    /// The outside of the part, if it has a description.
+    part: Option<microsim_core::part::Part>,
 }
 
 impl fmt::Debug for Part {
@@ -465,8 +485,8 @@ impl<'a> Builder<'a> {
             let nets = self.pins(sim, &mut board, reference, part.package)?;
             let table = part.table(sim, reference, &nets)?;
             let parameters = self.parameters(reference, table)?;
-            let id = part.place(sim, component, rails, &nets, &parameters)?;
-            board.components.insert(reference.clone(), id);
+            let placed = part.place(sim, component, rails, &nets, &parameters)?;
+            board.components.insert(reference.clone(), placed);
             board.parameters.insert(reference.clone(), parameters);
         }
         Ok(board)
@@ -524,7 +544,7 @@ impl<'a> Builder<'a> {
 pub struct Board {
     nets: BTreeMap<String, NetId>,
     pins: BTreeMap<(String, String), NetId>,
-    components: BTreeMap<String, ComponentId>,
+    components: BTreeMap<String, Placed>,
     parameters: BTreeMap<String, Parameters>,
     left_out: Vec<(String, String)>,
     rails: Option<Rails>,
@@ -551,7 +571,15 @@ impl Board {
     /// The component of the simulation that the placed component
     /// `reference` is, which its findings name.
     pub fn component(&self, reference: &str) -> Option<ComponentId> {
-        self.components.get(reference).copied()
+        self.components.get(reference).map(|placed| placed.component)
+    }
+
+    /// The part that the placed component `reference` is, if it was placed
+    /// from a [description](Part::described). Its
+    /// [handle](microsim_core::part::Part::handle) reaches what a memory
+    /// holds, for example.
+    pub fn part(&self, reference: &str) -> Option<&microsim_core::part::Part> {
+        self.components.get(reference)?.part.as_ref()
     }
 
     /// The parameters of the placed component `reference`, with their limits

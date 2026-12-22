@@ -769,3 +769,64 @@ fn a_logic_chip_is_refused_what_only_a_microcontroller_has() {
     let built = builder().build("U1", &mut sim);
     assert!(matches!(built, Err(PartError::Build(BuildError::Power { .. }))));
 }
+
+/// 0540B page 3: with CE and OE low and WE high, the AT28C16 shows the byte at
+/// its address. Its page 1: 2,048 bytes.
+#[test]
+fn an_eeprom_built_by_name_holds_its_contents_and_gives_its_handle() {
+    use microsim::parts::memory::{at28c16, at28c256};
+
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let contents: Vec<u8> = (0..2048).map(|address| address as u8 ^ 0x5a).collect();
+    let u1 = part("AT28C16-15PC")
+        .and_then(|part| part.contents(&contents))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let mut bench = sim.build_component("bench", None).on(rails);
+    for pin in u1.pins().map(|(pin, _)| pin).filter(|pin| !pin.starts_with("I/O")) {
+        let driver = bench.add_driver(u1.pin(pin).unwrap(), Electrical::PLACEHOLDER);
+        bench.drive(driver, if pin == "WE" { Drive::High } else { Drive::Low });
+    }
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let shown = |bit| sim.nets().level(u1.pin(&format!("I/O{bit}")).unwrap());
+    let byte = (0..8).map(|bit| u8::from(shown(bit) == Level::High) << bit).sum::<u8>();
+    assert_eq!(byte, 0x5a);
+    let eeprom = u1.handle::<at28c16::Eeprom>().unwrap().clone();
+    assert_eq!(eeprom.memory(&mut sim), contents);
+    assert_eq!(
+        u1.handle::<at28c256::Eeprom>().unwrap_err().to_string(),
+        "the handle of the AT28C16-15PC is a microsim_parts::memory::at28c16::Eeprom, \
+         not a microsim_parts::memory::at28c256::Eeprom"
+    );
+}
+
+#[test]
+fn contents_that_a_part_cannot_hold_are_refused() {
+    let given = |name, bytes: usize| {
+        let part = part(name).unwrap_or_else(|error| panic!("{error}"));
+        refused(part.contents(&vec![0; bytes])).to_string()
+    };
+    assert_eq!(
+        given("AT28C16-15PC", 1024),
+        "cannot program the AT28C16-15PC: it holds 2048 bytes, not 1024"
+    );
+    assert_eq!(given("SN74HC595N", 1), "cannot program the SN74HC595N: it has no contents");
+    assert_eq!(
+        given("ATmega328P-PU", 1),
+        "cannot program the ATmega328P-PU: its memories take firmware, or data by the memory's name"
+    );
+}
+
+/// 0540B does not say what a new AT28C16 holds.
+#[test]
+fn a_memory_whose_datasheet_does_not_say_what_a_new_one_holds_needs_contents() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let built = part("AT28C16-15PC").and_then(|part| part.rails(rails).build("U1", &mut sim));
+    assert_eq!(
+        built.unwrap_err().to_string(),
+        "cannot build the AT28C16-15PC: it needs contents: \
+         its datasheet does not say what a new one holds"
+    );
+}

@@ -27,8 +27,8 @@
 //! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
 //! A [`Description`](description::Description) has what a board needs to know
-//! of a part: its names, its pins, its supply and its parameters. It places
-//! the part with its supply checked. The parts of [`DESCRIBED`] have one.
+//! of a part: its names, its pins, its supply, its parameters and whether it
+//! has contents. It places the part with its supply checked. The parts of [`DESCRIBED`] have one.
 //! Nothing checks the supplies of the others.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
@@ -136,4 +136,12 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::ls76::SN74LS76A,
     #[cfg(feature = "logic")]
     &logic::ls86::SN74LS86A,
+    #[cfg(feature = "memory")]
+    &memory::at28c16::AT28C16_15,
+    #[cfg(feature = "memory")]
+    &memory::at28c16::AT28C16E_15,
+    #[cfg(feature = "memory")]
+    &memory::at28c256::AT28C256_15,
+    #[cfg(feature = "memory")]
+    &memory::at28c256::AT28C256F_15,
 ];

@@ -1,6 +1,9 @@
 //! Parts: what is placed in a simulation, as a bill of materials lists it.
 
+use std::any::{Any, type_name};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 use microsim_loader::Segment;
 
@@ -42,6 +45,17 @@ pub trait Blueprint {
     /// such memory, or that it is not one a programmer writes.
     fn memory(&self, name: &str) -> Result<u32, String>;
 
+    /// Have the part hold `bytes` from the start, as a memory does that was
+    /// programmed before it went on the board. The error says why not, such
+    /// as that it holds another number of bytes.
+    ///
+    /// A microcontroller has no contents but its firmware and its
+    /// [memories](Blueprint::memory), so that is what a family says unless it
+    /// has parts with contents.
+    fn contents(&mut self, _: &[u8]) -> Result<(), String> {
+        Err("its memories take firmware, or data by the memory's name".to_owned())
+    }
+
     /// Place the part in `sim` as the component `reference`, such as
     /// "U1", wired as `wiring` says, with `firmware` in its memory.
     fn build(
@@ -70,13 +84,15 @@ pub fn place<C: Core>(
 ///
 /// It is the outside view of the part, the same for every kind: which
 /// component it is, its name, and the nets its pins are on. A part that
-/// runs code also has its CPU, to ask how far it has run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// runs code also has its CPU, to ask how far it has run. One that holds more
+/// than its pins show, such as a memory, has a [`Part::handle`].
+#[derive(Clone, Debug)]
 pub struct Part {
     component: ComponentId,
     name: String,
     pins: BTreeMap<String, NetId>,
     cpu: Option<Id<dyn Cpu>>,
+    handle: Option<Handle>,
 }
 
 impl Part {
@@ -88,7 +104,13 @@ impl Part {
         pins: BTreeMap<String, NetId>,
         cpu: Option<Id<dyn Cpu>>,
     ) -> Part {
-        Part { component, name: name.into(), pins, cpu }
+        Part { component, name: name.into(), pins, cpu, handle: None }
+    }
+
+    /// The part with `handle`, for a test to look into it.
+    #[must_use]
+    pub fn with_handle(self, handle: Option<Handle>) -> Part {
+        Part { handle, ..self }
     }
 
     /// The component it was built in, which names it on the board, such as
@@ -119,5 +141,84 @@ impl Part {
     /// Its CPU, if it runs code.
     pub fn cpu(&self) -> Option<Id<dyn Cpu>> {
         self.cpu
+    }
+
+    /// The part's handle, which reaches what its pins do not show, such as the
+    /// bytes that an EEPROM holds.
+    ///
+    /// `T` is the type that the part's module has for it, such as
+    /// `at28c16::Eeprom`.
+    pub fn handle<T: Any>(&self) -> Result<&T, NoSuchHandle> {
+        let has = self.handle.as_ref();
+        has.and_then(|handle| handle.value.downcast_ref()).ok_or_else(|| NoSuchHandle {
+            part: self.name.clone(),
+            asked: type_name::<T>(),
+            has: has.map(|handle| handle.name),
+        })
+    }
+}
+
+/// What a test has of a part to reach what its pins do not show, of a type
+/// that the part's module chooses. See [`Part::handle`].
+#[derive(Clone)]
+pub struct Handle {
+    value: Arc<dyn Any + Send + Sync>,
+    /// The name of its type, for errors.
+    name: &'static str,
+}
+
+impl Handle {
+    pub fn new<T: Any + Send + Sync>(value: T) -> Handle {
+        Handle { value: Arc::new(value), name: type_name::<T>() }
+    }
+}
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Handle").field(&self.name).finish()
+    }
+}
+
+/// A part was asked for a handle of a type that it does not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoSuchHandle {
+    /// The part's name.
+    pub part: String,
+    /// The type asked for.
+    pub asked: &'static str,
+    /// The type of the handle it has, if it has one.
+    pub has: Option<&'static str>,
+}
+
+impl fmt::Display for NoSuchHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let NoSuchHandle { part, asked, has } = self;
+        match has {
+            Some(has) => write!(f, "the handle of the {part} is a {has}, not a {asked}"),
+            None => write!(f, "the {part} has no handle: a test sees only its pins"),
+        }
+    }
+}
+
+impl std::error::Error for NoSuchHandle {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_gives_its_handle_only_as_the_type_it_is() {
+        let mut sim = Sim::new();
+        let component = sim.add_component("U1", None);
+        let plain = Part::new(component, "SN74HC595N", BTreeMap::new(), None);
+        let error = plain.handle::<u8>().unwrap_err();
+        assert_eq!(error.to_string(), "the SN74HC595N has no handle: a test sees only its pins");
+
+        let part = plain.with_handle(Some(Handle::new(7_u8)));
+        assert_eq!(part.handle::<u8>(), Ok(&7));
+        assert_eq!(
+            part.handle::<u16>().unwrap_err().to_string(),
+            "the handle of the SN74HC595N is a u8, not a u16"
+        );
     }
 }

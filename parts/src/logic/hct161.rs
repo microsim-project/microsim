@@ -342,11 +342,13 @@ pub static CD74HCT161: Description = Description {
         "VCC",
     ],
     supply: HCT,
+    contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4500),
         parameters: CD74_4V5,
-        add: |sim, pin, parameters| {
+        add: |sim, pin, parameters, _| {
             add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_85C_4V5, sim));
+            None
         },
     }],
 };

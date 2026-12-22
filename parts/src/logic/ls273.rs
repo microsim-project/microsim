@@ -259,11 +259,13 @@ pub static SN74LS273: Description = Description {
         "6Q", "7Q", "7D", "8D", "8Q", "VCC",
     ],
     supply: LS,
+    contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,
-        add: |sim, pin, parameters| {
+        add: |sim, pin, parameters, _| {
             add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS273, sim));
+            None
         },
     }],
 };

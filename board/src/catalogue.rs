@@ -13,8 +13,8 @@
 //! so the catalogue does not guess. [`Catalogue::alias`] says which part it is.
 //!
 //! Memories with contents are not in it, as their contents are the board's.
-//! [`at27c1024()`], [`at28c16()`], [`at28c256()`] and [`m27c322()`] make
-//! one to place. Nor are resistors, capacitors and crystals, whose
+//! [`Part::with_contents`] makes one of a memory that has a description, and
+//! [`at27c1024()`] and [`m27c322()`] make one to place. Nor are resistors, capacitors and crystals, whose
 //! values are quantities, not part numbers: [`resistor()`], [`capacitor()`]
 //! and [`crystal()`] make one, to insert under the value the netlist gives it,
 //! such as `10K`, `100nF` or `16MHz`.
@@ -27,7 +27,7 @@ use microsim_parts::logic::{
     ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283,
     ls593,
 };
-use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
+use microsim_parts::memory::{as6c62256, at27c1024, f189, m27c322};
 use microsim_parts::passive::{capacitor, crystal, resistor};
 
 use crate::{Catalogue, Part};
@@ -124,21 +124,6 @@ pub fn crystal(crystal: Crystal) -> Part {
 pub fn at27c1024(timing: at27c1024::Timing, words: Vec<u16>) -> Part {
     Part::new(at27c1024::PACKAGE, move |sim, pin| {
         at27c1024::add(sim, at27c1024::pinout(pin), timing, words.clone());
-    })
-}
-
-/// An AT28C16 of `timing`, holding `contents`, to place on a board.
-pub fn at28c16(timing: at28c16::Timing, contents: Vec<u8>) -> Part {
-    Part::new(at28c16::PACKAGE, move |sim, pin| {
-        at28c16::add(sim, at28c16::pinout(pin), timing, contents.clone());
-    })
-}
-
-/// An AT28C256 of `timing`, holding `contents`, with software data
-/// protection off, to place on a board.
-pub fn at28c256(timing: at28c256::Timing, contents: Vec<u8>) -> Part {
-    Part::new(at28c256::PACKAGE, move |sim, pin| {
-        at28c256::add(sim, at28c256::pinout(pin), timing, contents.clone());
     })
 }
 

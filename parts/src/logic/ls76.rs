@@ -221,11 +221,13 @@ pub static SN74LS76A: Description = Description {
         "GND", "1Q_BAR", "1Q", "1K",
     ],
     supply: LS,
+    contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,
-        add: |sim, pin, parameters| {
+        add: |sim, pin, parameters, _| {
             add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS76A, sim));
+            None
         },
     }],
 };

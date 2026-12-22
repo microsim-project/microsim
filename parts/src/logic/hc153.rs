@@ -159,7 +159,10 @@ pub const SN74_4V5: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+const ADD: Add = |sim, pin, parameters, _| {
+    add(sim, pinout(pin), Timing::of(parameters, sim));
+    None
+};
 
 /// TI's SN74HC153, from sections 4, 5.2 and 5.5 of its datasheet.
 ///
@@ -177,6 +180,7 @@ pub static SN74HC153: Description = Description {
         "2G", "VCC",
     ],
     supply: HC,
+    contents: None,
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

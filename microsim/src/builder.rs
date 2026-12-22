@@ -282,6 +282,22 @@ impl PartBuilder {
         }
     }
 
+    /// Have the part hold `bytes` from the start, as a memory does that was
+    /// programmed before it went on the board, such as an EEPROM. There have to
+    /// be as many bytes as it holds. A memory of 16-bit words has the low byte
+    /// of each first.
+    ///
+    /// Without it, a memory holds what its datasheet says it is shipped with.
+    /// Building the part fails if the datasheet does not say. A
+    /// microcontroller takes [`PartBuilder::firmware`] and
+    /// [`PartBuilder::memory`] instead.
+    pub fn contents(mut self, bytes: &[u8]) -> Result<Self, PartError> {
+        match self.blueprint.contents(bytes) {
+            Ok(()) => Ok(self),
+            Err(why) => Err(PartError::Memory { part: self.name().into(), why }),
+        }
+    }
+
     /// Build the part and place it in `sim` as the component `reference`,
     /// such as "U1", which its faults and findings name. It starts at the
     /// simulation's time.

@@ -160,7 +160,10 @@ pub const TABLE: Table = {
 };
 
 /// Adds the part with the timing that its parameters have.
-const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+const ADD: Add = |sim, pin, parameters, _| {
+    add(sim, pinout(pin), Timing::of(parameters, sim));
+    None
+};
 
 /// TI's SN74LS157, from pages 1 and 5 of its datasheet.
 ///
@@ -172,6 +175,7 @@ pub static SN74LS157: Description = Description {
         "VCC",
     ],
     supply: LS,
+    contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

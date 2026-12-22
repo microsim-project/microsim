@@ -9,7 +9,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails, SourceI
 use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
-use super::Column;
+use super::{Column, Contents, Description};
 use crate::blueprint::blueprint;
 use crate::logic::hc595::SN74HC595;
 
@@ -24,6 +24,11 @@ struct Bench {
     clocks: [DriverId; 2],
 }
 
+/// Contents for a part that has some.
+fn contents(description: &Description) -> Option<Vec<u8>> {
+    description.contents.map(|contents| vec![0; contents.bytes])
+}
+
 impl Bench {
     /// A bench whose supply is at `volts`.
     fn new(volts: f64) -> Bench {
@@ -33,7 +38,7 @@ impl Bench {
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(column.parameters).params(Param::Typical);
-        let u1 = SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters).unwrap();
+        let u1 = SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
         // What drives the inputs has a supply that stays on.
         let on = sim.add_supply("+5V", "0V", 5.0);
         let mut bench = sim.build_component("bench", None).on(on);
@@ -116,7 +121,7 @@ fn a_supply_whose_voltage_nobody_knows_is_a_finding() {
     let wiring = Wiring { rails: Some(sim.add_rails("VCC", "GND")), ..Wiring::default() };
     let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
     let parameters = Parameters::new(column.parameters);
-    SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters).unwrap();
+    SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
     sim.allow(FindingKind::UnknownVoltage);
     sim.run_until(NS(10)).unwrap();
     let kinds: Vec<_> = sim.findings().iter().map(|found| found.kind).collect();
@@ -250,7 +255,7 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
         let supplies = supplies.iter().map(|&(pin, net)| (pin.to_owned(), net)).collect();
         let wiring = Wiring { pins, supplies, rails: None };
         let parameters = Parameters::new(SN74HC595.columns[1].parameters);
-        SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters)
+        SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None)
     };
     let powered = [("16", vcc), ("8", gnd)];
     assert!(place(&["OE"], &powered).is_ok());
@@ -275,7 +280,9 @@ fn every_description_places_a_part_that_stops_without_power() {
             let supply = sim.add_source(rails.vcc, rails.gnd, column.from.as_volts());
             let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
             let parameters = Parameters::new(column.parameters);
-            let part = description.place(&mut sim, "U1", name, &wiring, &parameters).unwrap();
+            let part = description
+                .place(&mut sim, "U1", name, &wiring, &parameters, contents(description).as_deref())
+                .unwrap();
             for kind in [FindingKind::Unpowered, FindingKind::FloatingInput] {
                 sim.allow(kind);
             }
@@ -307,7 +314,9 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(column.parameters);
-        let part = description.place(&mut sim, "U1", name, &wiring, &parameters).unwrap();
+        let part = description
+            .place(&mut sim, "U1", name, &wiring, &parameters, contents(description).as_deref())
+            .unwrap();
         for kind in [FindingKind::Unpowered, FindingKind::FloatingInput] {
             sim.allow(kind);
         }
@@ -337,7 +346,7 @@ fn a_supply_that_the_datasheet_has_no_timing_for_stops_the_run() {
             Wiring { rails: Some(sim.add_supply("VDD", "VSS", volts)), ..Wiring::default() };
         let column = CD4017B.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(column.parameters);
-        CD4017B.place(&mut sim, "U1", "CD4017B", &wiring, &parameters).unwrap();
+        CD4017B.place(&mut sim, "U1", "CD4017B", &wiring, &parameters, None).unwrap();
         (column.from.as_volts(), sim.run_until(NS(10)))
     };
     for (volts, column) in [(5.0, 5.0), (9.9, 5.0), (10.0, 10.0), (12.0, 10.0), (18.0, 15.0)] {
@@ -363,4 +372,24 @@ fn a_part_built_without_power_or_a_typical_supply_has_its_slowest_timing() {
     let mut sim = Sim::new();
     let wiring = Wiring { rails: Some(sim.add_supply("VDD", "VSS", 0.0)), ..Wiring::default() };
     assert_eq!(CD4017B.column("U1", &wiring, &sim).unwrap().from.as_volts(), 5.0);
+}
+
+/// A part without contents, one of 2 bytes that are FF when it is new, and one
+/// whose datasheet does not say what they are.
+#[test]
+fn a_part_holds_what_it_is_given_or_what_a_new_one_does() {
+    let holding = |contents, given: Option<&[u8]>| {
+        let part = Description { contents, columns: &[], names: &[], pins: &[], ..SN74HC595 };
+        part.contents(given).map(|held| held.to_vec()).map_err(|why| why.to_string())
+    };
+    let new = |new| Some(Contents { bytes: 2, new });
+    assert_eq!(holding(None, None), Ok(vec![]));
+    assert_eq!(holding(None, Some(&[])).unwrap_err(), "it has no contents");
+    assert_eq!(holding(new(Some(0xff)), None), Ok(vec![0xff; 2]));
+    assert_eq!(holding(new(Some(0xff)), Some(&[1, 2])), Ok(vec![1, 2]));
+    assert_eq!(holding(new(None), Some(&[1])).unwrap_err(), "it holds 2 bytes, not 1");
+    assert_eq!(
+        holding(new(None), None).unwrap_err(),
+        "it needs contents: its datasheet does not say what a new one holds"
+    );
 }

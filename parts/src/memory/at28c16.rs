@@ -33,8 +33,8 @@
 //! is high: the address is latched when the pulse starts and the data when
 //! it ends (page 3). The chip then writes the byte by itself, which takes
 //! tWC from the start of the pulse (page 6). The datasheet gives tWC as
-//! typically half of its maximum, and no minimum: the model takes the
-//! maximum, 1 ms for the AT28C16 and 200 µs for the AT28C16E. While it
+//! typically half of its maximum, which is 1 ms for the AT28C16 and 200 µs
+//! for the AT28C16E, and no minimum. While it
 //! writes, a read is a DATA polling: I/O7 shows the complement of the bit
 //! being written to it, and the other outputs are "indeterminate" (page
 //! 3), here driven to levels nobody knows. The datasheet does not limit
@@ -52,7 +52,7 @@
 //! the datasheet says to wait for its end (page 3). So is a write in the
 //! first 5 ms, as the chip waits for that long after power-up before it
 //! allows writes: the datasheet gives 5 ms as typical and no maximum, so
-//! the model takes it, and takes power-up to be at time zero. An address or
+//! the model takes it, from when the power comes. An address or
 //! data input that floats or is at a level nobody knows when a write
 //! latches it is a finding too, as is a CE, OE or WE that floats or is at a
 //! level nobody knows while the others would make a write of it.
@@ -60,14 +60,24 @@
 //! Chip clear and the extra 32 bytes for device identification need 12 V
 //! on OE or A9 (page 3). The simulation has only logic levels, so they
 //! cannot happen.
+//!
+//! # Power
+//!
+//! The memory keeps what it holds without power. The datasheet does not say
+//! what a write does that a loss of power cuts short, so the run stops when
+//! the power returns after one.
 
-use microsim_core::Finding;
+use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Handle;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::bits::drive;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use crate::description::{Column, Contents, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -164,6 +174,29 @@ impl Timing {
     /// The AT28C16E-15, with its faster byte write.
     pub const AT28C16E_15: Timing =
         Timing { write_cycle: Time::from_us(200), ..Timing::AT28C16_15 };
+
+    /// The times of one part, whose `parameters` are of a table of this
+    /// module, for the component that `sim` builds.
+    pub fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            address_to_output: time("tACC"),
+            ce_to_output: time("tCE"),
+            oe_to_output: time("tOE"),
+            output_float: time("tDF"),
+            write_cycle: time("tWC"),
+            requirements: Requirements::AT28C16,
+        }
+    }
+}
+
+/// What the chip holds.
+#[derive(Clone, Debug)]
+struct Memory {
+    bytes: Vec<u8>,
+    /// Whether a write has started and not ended, which a loss of power cuts
+    /// short.
+    writing: bool,
 }
 
 /// What findings name the address inputs by.
@@ -175,13 +208,13 @@ const DATA: [&str; 8] = ["I/O0", "I/O1", "I/O2", "I/O3", "I/O4", "I/O5", "I/O6",
 /// An AT28C16 on the board, as seen by a test.
 #[derive(Clone, Debug)]
 pub struct Eeprom {
-    memory: State<Vec<u8>>,
+    memory: State<Memory>,
 }
 
 impl Eeprom {
     /// What the memory holds. A byte still being written is not in it yet.
     pub fn memory(&self, sim: &mut Sim) -> Vec<u8> {
-        sim.with_state(&self.memory, |memory| memory.clone())
+        sim.with_state(&self.memory, |memory| memory.bytes.clone())
     }
 }
 
@@ -213,8 +246,8 @@ struct Cycle {
 /// If `memory` is not [`BYTES`] long.
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Eeprom {
     assert_eq!(memory.len(), BYTES, "an AT28C16 holds {BYTES} bytes");
-    let memory = sim.state(memory);
-    let mut chip = At28c16 {
+    let memory = sim.state(Memory { bytes: memory, writing: false });
+    let chip = At28c16 {
         address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
@@ -226,6 +259,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Ee
         oe: In::new(sim, pins.oe).named("OE"),
         we: In::new(sim, pins.we).named("WE"),
         timing,
+        powered_at: sim.now(),
         stored: memory.clone(),
         shown: Outputs::Disabled,
         pulse: None,
@@ -238,11 +272,14 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Ee
             controls: [Level::Unknown; 3],
         },
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up(cx);
-        loop {
-            first(chip.waits(cx)).await;
-            chip.step(cx, false);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up(cx);
+            loop {
+                first(chip.waits(cx)).await;
+                chip.step(cx, false);
+            }
         }
     });
     Eeprom { memory }
@@ -267,6 +304,7 @@ struct Pulse {
 
 /// An AT28C16 on the board: its pins, its memory and what its task has seen
 /// of its inputs.
+#[derive(Clone)]
 struct At28c16 {
     address: [In; 11],
     data: [In; 8],
@@ -275,7 +313,9 @@ struct At28c16 {
     oe: In,
     we: In,
     timing: Timing,
-    stored: State<Vec<u8>>,
+    /// When the power came.
+    powered_at: Time,
+    stored: State<Memory>,
     /// What the outputs were last set to do.
     shown: Outputs,
     pulse: Option<Pulse>,
@@ -316,6 +356,10 @@ impl At28c16 {
 
     /// Take the inputs as they are from power-up, and drive the outputs.
     fn power_up(&mut self, cx: TaskCx) {
+        self.powered_at = cx.now();
+        if self.stored.get(|memory| memory.writing) {
+            cx.fault(ComponentFault::Unmodelled { what: "a write that a loss of power cut short" });
+        }
         self.before = self.levels();
         self.step(cx, true);
     }
@@ -333,7 +377,10 @@ impl At28c16 {
 
         // The end of a write cycle.
         if let Some(done) = self.cycle.filter(|cycle| cycle.ends <= at) {
-            self.stored.with(|memory| memory[done.address] = done.byte);
+            self.stored.with(|memory| {
+                memory.bytes[done.address] = done.byte;
+                memory.writing = false;
+            });
             self.cycle = None;
             refresh = true;
         }
@@ -381,7 +428,7 @@ impl At28c16 {
 
     /// Start a write: check the setup times, and latch the address, unless
     /// the write is to be ignored.
-    fn start_write(&self, cx: TaskCx) -> Option<usize> {
+    fn start_write(&mut self, cx: TaskCx) -> Option<usize> {
         let required = self.timing.requirements;
         let at = cx.now();
         for input in self.address {
@@ -398,7 +445,7 @@ impl At28c16 {
             cx.report(Finding::busy(at, "write cycle"));
             return None;
         }
-        if at < required.power_on_delay {
+        if at - self.powered_at < required.power_on_delay {
             cx.report(Finding::busy(at, "power-on delay"));
             return None;
         }
@@ -406,6 +453,7 @@ impl At28c16 {
         for (bit, input) in self.address.iter().enumerate() {
             latched |= usize::from(input.is_high()) << bit;
         }
+        self.stored.with(|memory| memory.writing = true);
         Some(latched)
     }
 
@@ -490,9 +538,11 @@ impl At28c16 {
                 let changed_at = |inputs: &[In]| {
                     inputs.iter().map(|input| input.changed_at()).max().expect("not empty")
                 };
-                let valid_at = (changed_at(&self.address) + timing.address_to_output)
-                    .max(self.ce.changed_at() + timing.ce_to_output)
-                    .max(self.oe.changed_at() + timing.oe_to_output);
+                // The return of the power is a change of every input.
+                let since = |changed_at: Time| changed_at.max(self.powered_at);
+                let valid_at = (since(changed_at(&self.address)) + timing.address_to_output)
+                    .max(since(self.ce.changed_at()) + timing.ce_to_output)
+                    .max(since(self.oe.changed_at()) + timing.oe_to_output);
                 for (output, bit) in self.outputs.iter_mut().zip(bits) {
                     if valid_at > at {
                         output.drive_after(Drive::Unknown, Time::ZERO);
@@ -516,7 +566,7 @@ impl At28c16 {
         }
         match read_address(&self.address) {
             Some(address) => {
-                let byte = self.stored.get(|memory| memory[address]);
+                let byte = self.stored.get(|memory| memory.bytes[address]);
                 std::array::from_fn(|bit| Some(byte >> bit & 1 != 0))
             }
             None => [None; 8],
@@ -547,18 +597,96 @@ fn read_address(address: &[In; 11]) -> Option<usize> {
         .try_fold(0, |latched, (bit, input)| Some(latched | usize::from(input.bit()?) << bit))
 }
 
-/// The pins of the AT28C16's PDIP and SOIC packages: 24, with VCC on 24 and GND
-/// on 12.
-pub const PACKAGE: Package = Package::dip(24);
+/// The pins of its DIP and SOIC packages, from the datasheet's page 1.
+const PINS: &[&str] = &[
+    "A7", "A6", "A5", "A4", "A3", "A2", "A1", "A0", "I/O0", "I/O1", "I/O2", "GND", "I/O3", "I/O4",
+    "I/O5", "I/O6", "I/O7", "CE", "A10", "OE", "WE", "A9", "A8", "VCC",
+];
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// What it holds. The datasheet does not say what a new one does.
+const CONTENTS: Option<Contents> = Some(Contents { bytes: BYTES, new: None });
+
+/// The column of [`AT28C16_15`], with its times as parameters.
+const AT28C16_15_COLUMN: Column = {
+    const TIMING: Timing = Timing::AT28C16_15;
+    Column {
+        from: Voltage::from_mv(4500),
+        parameters: Table {
+            rows: &[
+                Row::at_most("tACC", TIMING.address_to_output),
+                Row::at_most("tCE", TIMING.ce_to_output),
+                Row::between("tOE", Time::from_ns(10), TIMING.oe_to_output),
+                Row::between("tDF", Time::ZERO, TIMING.output_float),
+                Row::delay("tWC", Time::from_us(500), TIMING.write_cycle),
+            ],
+        },
+        add: |sim, pin, parameters, contents| {
+            let eeprom = add(sim, pinout(pin), Timing::of(parameters, sim), contents.to_vec());
+            Some(Handle::new(eeprom))
+        },
+    }
+};
+
+/// Atmel's AT28C16-15.
+///
+/// Its names are those of page 9 without the PLCC, its supply that of page 4.
+/// It writes a byte in at most 1 ms.
+pub static AT28C16_15: Description = Description {
+    names: &[
+        ("AT28C16-15PC", "24P6"),
+        ("AT28C16-15PI", "24P6"),
+        ("AT28C16-15SC", "24S"),
+        ("AT28C16-15SI", "24S"),
+    ],
+    pins: PINS,
+    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    contents: CONTENTS,
+    columns: &[AT28C16_15_COLUMN],
+};
+
+/// The column of [`AT28C16E_15`], with its times as parameters.
+const AT28C16E_15_COLUMN: Column = {
+    const TIMING: Timing = Timing::AT28C16E_15;
+    Column {
+        from: Voltage::from_mv(4500),
+        parameters: Table {
+            rows: &[
+                Row::at_most("tACC", TIMING.address_to_output),
+                Row::at_most("tCE", TIMING.ce_to_output),
+                Row::between("tOE", Time::from_ns(10), TIMING.oe_to_output),
+                Row::between("tDF", Time::ZERO, TIMING.output_float),
+                Row::delay("tWC", Time::from_us(100), TIMING.write_cycle),
+            ],
+        },
+        add: |sim, pin, parameters, contents| {
+            let eeprom = add(sim, pinout(pin), Timing::of(parameters, sim), contents.to_vec());
+            Some(Handle::new(eeprom))
+        },
+    }
+};
+
+/// Atmel's AT28C16E-15: an [`AT28C16_15`] that writes a byte in at most 200 µs.
+pub static AT28C16E_15: Description = Description {
+    names: &[
+        ("AT28C16E-15PC", "24P6"),
+        ("AT28C16E-15PI", "24P6"),
+        ("AT28C16E-15SC", "24S"),
+        ("AT28C16E-15SI", "24S"),
+    ],
+    pins: PINS,
+    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    contents: CONTENTS,
+    columns: &[AT28C16E_15_COLUMN],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        address: [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19].map(&pin),
-        data: [9, 10, 11, 13, 14, 15, 16, 17].map(&pin),
-        ce: pin(18),
-        oe: pin(20),
-        we: pin(21),
+        address: ADDRESS.map(pin),
+        data: DATA.map(pin),
+        ce: pin("CE"),
+        oe: pin("OE"),
+        we: pin("WE"),
     }
 }
 

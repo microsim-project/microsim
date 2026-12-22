@@ -1,12 +1,13 @@
 //! Tests cite Microchip's AT28C256 datasheet, DS20006386B, by section.
 
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{BYTES, Eeprom, Pins, Timing, add};
+use crate::description::Description;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -54,6 +55,7 @@ fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins, Eeprom
     };
     let u1 = sim.add_component("U1", Some("AT28C256"));
     sim.set_rails(u1, rails);
+    sim.build(u1).power_from(rails.vcc, rails.gnd);
     let eeprom = add(&mut sim.build(u1), pins, timing, contents());
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
@@ -818,15 +820,117 @@ fn the_contents_must_be_32768_bytes() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{AT28C256_15, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let package = AT28C256_15.package();
+    let wiring = AT28C256_15.wiring(package_nets(package.pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
-    assert_eq!((PACKAGE.vcc, PACKAGE.gnd), (Some(28), Some(14)));
+    assert_eq!((package.vcc, package.gnd), (Some(28), Some(14)));
     check_pinout(
-        PACKAGE,
+        package,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
+}
+
+/// Tables 6-2 and 6-4: the longest times, which are those of the timings, and the
+/// shortest tOE and tDF. The tables give no typical times.
+#[test]
+fn each_time_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters};
+
+    use super::{AT28C256_15, AT28C256F_15};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |part: &Description, param| {
+        Timing::of(&Parameters::new(part.columns[0].parameters).params(param), &sim)
+    };
+    assert_eq!(of(&AT28C256_15, Param::Maximum), Timing::AT28C256_15);
+    assert_eq!(of(&AT28C256F_15, Param::Maximum), Timing::AT28C256F_15);
+    let shortest = of(&AT28C256_15, Param::Minimum);
+    assert_eq!((shortest.oe_to_output, shortest.output_float), (ns(0), ns(0)));
+}
+
+// ---- power ----
+
+/// A bench whose chip has a supply of its own, which can be switched, with
+/// what drives its inputs on another.
+fn switched(sim: &mut Sim) -> (Controls, Pins, Eeprom, SourceId) {
+    let rails = sim.add_rails("VCC", "GND");
+    let supply = sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let (controls, pins, eeprom) = bench(sim, Timing::AT28C256_15, rails);
+    let on = sim.add_supply("+5V", "0V", 5.0);
+    sim.set_rails(controls.bench, on);
+    (controls, pins, eeprom, supply)
+}
+
+/// The memory keeps what was written to it without power. When the power
+/// returns, the outputs show it as after a change of every input.
+///
+/// Section 1: "Data Retention: 10 years". Table 6-2: tACC and tCE, 150 ns at most.
+#[test]
+fn the_memory_keeps_what_was_written_without_power() {
+    let mut sim = Sim::new();
+    let (controls, pins, eeprom, supply) = switched(&mut sim);
+    sim.build(controls.bench).spawn(move |cx| async move {
+        cx.delay(START).await;
+        load(cx, controls, 0x100, 0x99).await;
+        cx.drive(controls.ce, Drive::Low);
+        cx.drive(controls.oe, Drive::Low);
+    });
+    let (off, on) = (Time::from_ms(20), Time::from_ms(21));
+    assert_eq!(sim.run_until(off), OK);
+    assert_eq!(byte(&sim, pins, off), Some(0x99));
+    sim.set_source(supply, 0.0);
+    assert_eq!(sim.run_until(on), OK);
+    assert_eq!(levels(&sim, pins, on - ns(1)), [Level::Floating; 8]);
+    sim.set_source(supply, 5.0);
+    assert_eq!(sim.run_until(on + ns(200)), OK);
+    assert_eq!(levels(&sim, pins, on + ns(149)), [Level::Unknown; 8]);
+    assert_eq!(byte(&sim, pins, on + ns(150)), Some(0x99));
+    assert_eq!(eeprom.memory(&mut sim)[0x100], 0x99);
+}
+
+/// A write that a loss of power cuts short stops the run when the power
+/// returns, as the datasheet does not say what the byte is then.
+#[test]
+fn a_write_cut_short_stops_the_run() {
+    let mut sim = Sim::new();
+    let (controls, _, _, supply) = switched(&mut sim);
+    sim.build(controls.bench).spawn(move |cx| async move {
+        cx.delay(START).await;
+        load(cx, controls, 0x100, 0x99).await;
+    });
+    assert_eq!(sim.run_until(START + Time::from_us(300)), OK);
+    sim.set_source(supply, 0.0);
+    assert_eq!(sim.run_until(Time::from_ms(20)), OK);
+    sim.set_source(supply, 5.0);
+    let what = "a write that a loss of power cut short";
+    let fault = ComponentFault::Unmodelled { what };
+    let stopped = sim.run_until(Time::from_ms(21));
+    assert_eq!(stopped, Err(Fault::Component { component: u1(), fault }));
+}
+
+/// The chip waits for 5 ms before it takes a write each time the power comes.
+///
+/// Section 6: "once VCC has reached 3.8V, the device will automatically time out
+/// 5 ms (typical) before allowing a write".
+#[test]
+fn a_write_soon_after_the_power_returns_is_a_finding() {
+    let mut sim = Sim::new();
+    let (controls, _, _, supply) = switched(&mut sim);
+    sim.build(controls.bench).spawn(move |cx| async move {
+        cx.delay(Time::from_ms(15)).await;
+        load(cx, controls, 1, 2).await;
+    });
+    assert_eq!(sim.run_until(Time::from_ms(10)), OK);
+    sim.set_source(supply, 0.0);
+    assert_eq!(sim.run_until(Time::from_ms(11)), OK);
+    sim.set_source(supply, 5.0);
+    let result = sim.run_until(Time::from_ms(20));
+    assert_eq!(result, busy(Time::from_ms(15) + ns(100), "power-on delay"));
 }

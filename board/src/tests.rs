@@ -514,10 +514,15 @@ fn an_at28c16_is_placed_with_its_contents() {
     let catalogue = standard();
     let mut contents = vec![0; 2048];
     contents[1] = 1;
-    let part = catalogue::at28c16(at28c16::Timing::AT28C16_15, contents);
+    let part = Part::with_contents(&at28c16::AT28C16_15, contents);
     let mut sim = Sim::new();
-    let board =
-        Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", part).build(&mut sim).unwrap();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .volts(5.0)
+        .place("U1", part)
+        .build(&mut sim)
+        .unwrap();
+    let eeprom = board.part("U1").unwrap().handle::<at28c16::Eeprom>().unwrap().clone();
+    assert_eq!(eeprom.memory(&mut sim)[..3], [0, 1, 0]);
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, board.rails().unwrap());
     let drives =

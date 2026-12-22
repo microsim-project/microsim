@@ -1,6 +1,7 @@
-//! What a board needs to know of a part: its names, its pins, its supply and
-//! its parameters.
+//! What a board needs to know of a part: its names, its pins, its supply, its
+//! contents and its parameters.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use microsim_core::ComponentFault;
@@ -8,7 +9,7 @@ use microsim_core::chip::{
     BuildError, NoSuchPin, Supply as Kind, SupplyPin, Wiring, power, watch_supplies,
 };
 use microsim_core::param::{Limits, Parameters, Table};
-use microsim_core::part::Part;
+use microsim_core::part::{Handle, Part};
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::units::Voltage;
@@ -26,6 +27,9 @@ pub struct Description {
     /// pin, gets the letter Q.
     pub pins: &'static [&'static str],
     pub supply: Supply,
+    /// What it holds before the board has power for the first time, if it is a
+    /// memory that keeps it.
+    pub contents: Option<Contents>,
     /// What its datasheet gives for each supply voltage, from the lowest on.
     /// A supply that it runs on, but which is below the first, stops the run.
     pub columns: &'static [Column],
@@ -47,8 +51,31 @@ pub struct Column {
     pub add: Add,
 }
 
-/// Adds a part's model, given the net on each pin by name, and its parameters.
-pub type Add = fn(&mut Builder, &dyn Fn(&str) -> NetId, &Parameters);
+/// Adds a part's model, given the net on each pin by name, its parameters and
+/// its contents.
+///
+/// The contents are empty if the part has none. Returns what a test reaches the
+/// part by, if there is more to it than its pins show.
+pub type Add = fn(&mut Builder, &dyn Fn(&str) -> NetId, &Parameters, &[u8]) -> Option<Handle>;
+
+/// What a memory holds that was programmed before it went on the board.
+#[derive(Clone, Copy, Debug)]
+pub struct Contents {
+    /// How many bytes it holds.
+    pub bytes: usize,
+    /// What every byte is when the part is new, if its datasheet says.
+    pub new: Option<u8>,
+}
+
+impl Contents {
+    /// Refuse contents of another size.
+    pub fn check(&self, contents: &[u8]) -> Result<(), String> {
+        match contents.len() == self.bytes {
+            true => Ok(()),
+            false => Err(format!("it holds {} bytes, not {}", self.bytes, contents.len())),
+        }
+    }
+}
 
 /// How a part is supplied.
 #[derive(Clone, Copy, Debug)]
@@ -154,7 +181,8 @@ impl Description {
     /// Place the part called `name` in `sim` as the component `reference`,
     /// such as "U1", wired as `wiring` says, with `parameters`, which are of
     /// its [`Description::column`]. A pin that is on no net gets one of its
-    /// own.
+    /// own. The part holds `contents`, or without them what it holds when it is
+    /// new. It is an error if the datasheet does not say what that is.
     ///
     /// While the simulation runs, the supply is checked as a chip's is: see
     /// [`watch_supplies`]. Without power, the part does nothing and forgets
@@ -166,6 +194,7 @@ impl Description {
         name: &str,
         wiring: &Wiring,
         parameters: &Parameters,
+        contents: Option<&[u8]>,
     ) -> Result<Part, BuildError> {
         if let Some(pin) = wiring.pins.keys().find(|pin| !self.is_signal(pin)) {
             let pins = self.signals().map(str::to_owned).collect();
@@ -173,6 +202,8 @@ impl Description {
         }
         let column = self.column(reference, wiring, sim)?;
         assert_eq!(parameters.table(), column.parameters, "{reference} has another column's");
+        let refused = |why| BuildError::Config { chip: name.to_owned(), why };
+        let contents = self.contents(contents).map_err(refused)?;
         let power = power(reference, &self.supply_pins(), wiring)?;
         let pins: BTreeMap<String, NetId> = self
             .signals()
@@ -187,12 +218,39 @@ impl Description {
         part.power_from(vcc, gnd);
         watch_supplies(&mut part, power.supplies, gnd);
         self.supply.watch_timing(column.from, &mut part, power.rails);
-        (column.add)(&mut part, &|pin| pins[pin], parameters);
-        Ok(Part::new(component, name, pins, None))
+        let handle = (column.add)(&mut part, &|pin| pins[pin], parameters, &contents);
+        Ok(Part::new(component, name, pins, None).with_handle(handle))
+    }
+
+    /// What the part holds when it is given `contents`, or is new.
+    fn contents<'a>(&self, contents: Option<&'a [u8]>) -> Result<Cow<'a, [u8]>, String> {
+        match (self.contents, contents) {
+            (None, None) => Ok(Cow::default()),
+            (None, Some(_)) => Err("it has no contents".to_owned()),
+            (Some(holds), Some(contents)) => {
+                holds.check(contents)?;
+                Ok(contents.into())
+            }
+            (Some(Contents { bytes, new: Some(byte) }), None) => Ok(vec![byte; bytes].into()),
+            (Some(_), None) => {
+                let why = "it needs contents: its datasheet does not say what a new one holds";
+                Err(why.to_owned())
+            }
+        }
     }
 }
 
 impl Supply {
+    /// A supply between VCC and GND, in millivolts.
+    pub const fn vcc_to_gnd(minimum: i64, typical: i64, maximum: i64) -> Supply {
+        let range = Limits {
+            minimum: Some(Voltage::from_mv(minimum)),
+            typical: Some(Voltage::from_mv(typical)),
+            maximum: Some(Voltage::from_mv(maximum)),
+        };
+        Supply { vcc: "VCC", gnd: "GND", range }
+    }
+
     /// Stop the run when the supply is within its range, but below `from`, the
     /// voltage of the column that the part was built with. The part is slower
     /// then than its model, by how much the datasheet may not say.

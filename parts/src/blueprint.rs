@@ -14,7 +14,7 @@ use crate::description::Description;
 pub fn blueprint(description: &'static Description, name: &str) -> Box<dyn Blueprint> {
     let columns = description.columns.iter();
     let parameters = columns.map(|column| Ok(Parameters::new(column.parameters))).collect();
-    Box::new(Described { description, name: name.to_owned(), parameters })
+    Box::new(Described { description, name: name.to_owned(), parameters, contents: None })
 }
 
 struct Described {
@@ -24,9 +24,10 @@ struct Described {
     /// columns, or why that column cannot have them. Which column it is shows
     /// only when the part is built, with its supply.
     parameters: Vec<Result<Parameters, String>>,
+    contents: Option<Vec<u8>>,
 }
 
-/// Every setting but the parameters is for a microcontroller.
+/// Every setting but the parameters and the contents is for a microcontroller.
 impl Blueprint for Described {
     fn elf_machine(&self) -> Option<u16> {
         None
@@ -61,6 +62,13 @@ impl Blueprint for Described {
         Err("it has no memory".to_owned())
     }
 
+    fn contents(&mut self, contents: &[u8]) -> Result<(), String> {
+        let holds = self.description.contents.ok_or("it has no contents")?;
+        holds.check(contents)?;
+        self.contents = Some(contents.to_vec());
+        Ok(())
+    }
+
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -81,6 +89,7 @@ impl Blueprint for Described {
             why: format!("at its supply, {why}"),
         };
         let parameters = parameters.map_err(refused)?;
-        self.description.place(sim, reference, &self.name, &wiring, &parameters)
+        let contents = self.contents.as_deref();
+        self.description.place(sim, reference, &self.name, &wiring, &parameters, contents)
     }
 }

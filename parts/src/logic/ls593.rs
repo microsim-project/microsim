@@ -742,11 +742,13 @@ pub static SN74LS593: Description = Description {
         "VCC",
     ],
     supply: LS,
+    contents: None,
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,
-        add: |sim, pin, parameters| {
+        add: |sim, pin, parameters, _| {
             add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74LS593, sim));
+            None
         },
     }],
 };

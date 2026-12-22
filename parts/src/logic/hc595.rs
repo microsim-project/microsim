@@ -227,19 +227,22 @@ pub static SN74HC595: Description = Description {
         "SER", "QA", "VCC",
     ],
     supply: HC,
+    contents: None,
     columns: &[
         Column {
             from: Voltage::from_volts(2),
             parameters: SN74_2V,
-            add: |sim, pin, parameters| {
+            add: |sim, pin, parameters, _| {
                 add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_2V, sim));
+                None
             },
         },
         Column {
             from: Voltage::from_mv(4500),
             parameters: SN74_4V5,
-            add: |sim, pin, parameters| {
+            add: |sim, pin, parameters, _| {
                 add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+                None
             },
         },
     ],

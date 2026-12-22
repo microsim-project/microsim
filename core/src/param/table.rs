@@ -72,6 +72,12 @@ impl Row {
         Row { symbol, values: Values::Time(limits) }
     }
 
+    /// A time with a minimum and a maximum, but no typical value.
+    pub const fn between(symbol: &'static str, minimum: Time, maximum: Time) -> Row {
+        let limits = Limits { minimum: Some(minimum), typical: None, maximum: Some(maximum) };
+        Row { symbol, values: Values::Time(limits) }
+    }
+
     /// A time of which the datasheet has only the maximum.
     pub const fn at_most(symbol: &'static str, maximum: Time) -> Row {
         let limits = Limits { minimum: None, typical: None, maximum: Some(maximum) };

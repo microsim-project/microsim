@@ -465,26 +465,30 @@ pub static CD4017B: Description = Description {
         "VDD",
     ],
     supply: SUPPLY,
+    contents: None,
     columns: &[
         Column {
             from: Voltage::from_volts(5),
             parameters: AT_5V,
-            add: |sim, pin, parameters| {
+            add: |sim, pin, parameters, _| {
                 add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_5V, sim));
+                None
             },
         },
         Column {
             from: Voltage::from_volts(10),
             parameters: AT_10V,
-            add: |sim, pin, parameters| {
+            add: |sim, pin, parameters, _| {
                 add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_10V, sim));
+                None
             },
         },
         Column {
             from: Voltage::from_volts(15),
             parameters: AT_15V,
-            add: |sim, pin, parameters| {
+            add: |sim, pin, parameters, _| {
                 add(sim, pinout(pin), Timing::of(parameters, Requirements::AT_15V, sim));
+                None
             },
         },
     ],
