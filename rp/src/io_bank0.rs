@@ -213,7 +213,9 @@ impl IoBank0 {
             }
         };
         for (pin, pad) in shared.bank0.iter().enumerate() {
-            let unseen = (Bound::Excluded(from), Bound::Included(now));
+            // A pin can change at `from` after it was looked at then. A change
+            // that was seen is to the level that is known.
+            let unseen = (Bound::Included(from), Bound::Included(now));
             for change in cx.nets.reading_changes_in(pad.reads, unseen) {
                 // A clock has many edges, of which INTR holds one of each kind.
                 if self.edges[pin / 8] >> (4 * (pin % 8)) & BOTH_EDGES == BOTH_EDGES {
@@ -933,6 +935,20 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
         chip.write(INTR1, Size::Word, EDGE_HIGH).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+    }
+
+    /// An edge counts that comes at the very time of a read, but after it.
+    /// Section 2.19.3 has no edge that is lost.
+    #[test]
+    fn an_edge_at_the_time_of_a_read_is_held() {
+        let (mut chip, host) = chip();
+        chip.run_to(Time::from_us(1)).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+        chip.sim.drive(host, Drive::Low);
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
+        // It counts once.
+        chip.write(INTR1, Size::Word, EDGE_LOW).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_LOW);
     }
 
     /// The edges a pin had before its interrupt was enabled request it,
