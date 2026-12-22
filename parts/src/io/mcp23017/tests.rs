@@ -1,12 +1,16 @@
 //! Tests cite Microchip's MCP23017/MCP23S17 data sheet, DS20001952D.
 
+use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Pins, Timing, add};
+use super::{MCP23017, Pins, Timing, add, pinout};
 use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
+use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+use crate::description::testing;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -700,4 +704,91 @@ fn of_u1(fault: Fault) -> ComponentFault {
         Fault::Component { component, fault } if component == u1() => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
+}
+
+/// GPB0 to GPB7 are on pins 1 to 8, SCL on 12, SDA on 13, A0 to A2 on 15 to 17,
+/// RESET on 18, INTB on 19, INTA on 20 and GPA0 to GPA7 on 21 to 28, with VDD on
+/// 9 and VSS on 10. Pins 11 and 14 are not connected.
+///
+/// Table 2-1, SOIC, SPDIP and SSOP.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    let package = MCP23017.package();
+    let wiring = MCP23017.wiring(package_nets(package.pins));
+    let Pins { a0, a1, a2, scl, sda, reset, int_a, int_b, gpa, gpb } =
+        pinout(&|pin| wiring.pins[pin]);
+    let pins = [scl, sda, a0, a1, a2, reset, int_b, int_a];
+    assert_eq!(pins.map(pin_number), [12, 13, 15, 16, 17, 18, 19, 20]);
+    assert_eq!(gpa.map(pin_number), [21, 22, 23, 24, 25, 26, 27, 28]);
+    assert_eq!(gpb.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8]);
+    let unconnected = [11, 14].map(package_nets(package.pins));
+    check_pinout(package, pins.into_iter().chain(gpa).chain(gpb).chain(unconnected));
+}
+
+/// Table 1-3: TAA is at most 3.45 µs from 1.8 V, and 0.9 µs from 2.7 V. Tables
+/// 1-2 and 1-5: TGPOV is at most 500 ns, TGPIV 450 ns, TINTD and TGPINT 600 ns
+/// and TIOZ 1 µs.
+#[test]
+fn each_delay_has_a_parameter() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    for (column, timing) in MCP23017.columns.iter().zip([Timing::VDD_1V8, Timing::VDD_2V7]) {
+        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        assert_eq!(timing.with(&parameters, &sim.build(u1)), timing);
+    }
+    assert_eq!(Timing::VDD_1V8.bus.output_valid, ns(3450));
+    assert_eq!(MCP23017.columns[1].from.as_volts(), 2.7);
+}
+
+/// Table 1-3: SCL runs at up to 100 kHz below 2.7 V, and 400 kHz from there. The
+/// controller runs it at 200 kHz.
+#[test]
+fn a_clock_too_fast_for_the_supply_is_a_finding() {
+    let too_fast = |volts| {
+        let mut bench = described(volts);
+        for kind in [FindingKind::PulseDuration, FindingKind::SetupTime] {
+            bench.sim.allow(kind);
+        }
+        let controller = Controller { quarter: ns(1250), ..bench.i2c() };
+        bench.sim.build(bench.component).spawn(move |_| async move {
+            controller.start().await;
+            controller.send(WRITE).await;
+        });
+        bench.run(Time::from_ms(1));
+        bench.findings().iter().any(|(_, by)| *by == "FCLK, SCL period")
+    };
+    assert_eq!([1.8, 2.6, 2.7, 5.5].map(too_fast), [true, true, false, false]);
+}
+
+/// An MCP23017 from its description at `volts`, with A0 to A2 low and RESET
+/// high.
+fn described(volts: f64) -> testing::Bench {
+    let mut bench = testing::Bench::at(&MCP23017, volts, None);
+    bench.set(&["A0", "A1", "A2"], false);
+    bench.set(&["RESET"], true);
+    bench
+}
+
+/// Section 3.1: the power-on reset holds the chip in reset. Table 3-5: IODIR is
+/// FFh then, all inputs, and OLAT 00h.
+#[test]
+fn a_loss_of_power_resets_the_registers() {
+    let mut bench = described(5.0);
+    let controller = bench.i2c();
+    let task = bench.sim.build(bench.component).spawn(move |cx| async move {
+        write(controller, IODIRA, &[0]).await;
+        write(controller, OLATA, &[0xFF]).await;
+        cx.until(Time::from_ms(10)).await;
+        (read(controller, IODIRA, 1).await, read(controller, OLATA, 1).await)
+    });
+    bench.run(Time::from_ms(5));
+    assert_eq!(bench.level("GPA0"), Level::High);
+    bench.power(false);
+    bench.run(Time::from_ms(1));
+    for pin in ["GPA0", "INTA"] {
+        assert_eq!(bench.level(pin), Level::Floating, "{pin}");
+    }
+    bench.power(true);
+    assert_eq!(bench.finish(&task), (vec![0xFF], vec![0]));
+    assert_eq!((bench.level("GPA0"), bench.level("INTA")), (Level::Floating, Level::High));
 }

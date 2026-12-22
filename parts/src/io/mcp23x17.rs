@@ -11,6 +11,8 @@ use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
 
+use crate::description::Supply;
+
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
@@ -25,6 +27,28 @@ pub(crate) struct Pins {
     pub(crate) int: [NetId; 2],
     /// GPA0 to GPA7, then GPB0 to GPB7.
     pub(crate) gp: [NetId; 16],
+}
+
+/// The pins of a part that share their number and name, by the names of table
+/// 2-1. Those between are of the bus.
+macro_rules! pins {
+    ($($bus:literal)*) => {
+        &[
+            "GPB0", "GPB1", "GPB2", "GPB3", "GPB4", "GPB5", "GPB6", "GPB7", "VDD", "VSS", $($bus,)*
+            "A0", "A1", "A2", "RESET", "INTB", "INTA", "GPA0", "GPA1", "GPA2", "GPA3", "GPA4",
+            "GPA5", "GPA6", "GPA7",
+        ]
+    };
+}
+pub(crate) use pins;
+
+/// The supply, from table 1-1, which names no typical one.
+pub(crate) const SUPPLY: Supply =
+    Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(1_800, 5_500) };
+
+/// The nets of GPA0 to GPA7 or GPB0 to GPB7, from the net on each pin by name.
+pub(crate) fn port(pin: &dyn Fn(&str) -> NetId, port: char) -> [NetId; 8] {
+    std::array::from_fn(|bit| pin(&format!("GP{port}{bit}")))
 }
 
 /// The timing of the GP, INT and RESET pins, from tables 1-2 and 1-5.
@@ -304,6 +328,7 @@ impl Inputs {
 
 /// The chip as its bus sees it: registers behind an address, and the
 /// pins they act on.
+#[derive(Clone)]
 pub(crate) struct Expander {
     cx: TaskCx,
     address_pins: [In; 3],
@@ -340,7 +365,10 @@ impl Expander {
             In::new(sim, pins.address[index]).named(variant.address_names[index])
         });
         let watched = (registers.clone(), outputs.clone());
-        sim.spawn(move |cx| watch(cx, inputs, reset, watched.0, watched.1, timing, variant));
+        sim.spawn_powered(move |cx| {
+            let (registers, outputs) = watched.clone();
+            watch(cx, inputs, reset, registers, outputs, timing, variant)
+        });
         Expander {
             cx: sim.cx(),
             address_pins,
@@ -532,6 +560,7 @@ async fn watch(
         }
     };
     // Power-on.
+    registers.with(Registers::reset);
     evaluate(&mut registers);
     outputs.apply(registers.get(Registers::drives), Some(Time::ZERO));
     loop {

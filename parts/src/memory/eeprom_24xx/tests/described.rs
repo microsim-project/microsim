@@ -2,17 +2,17 @@
 
 use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
-use microsim_core::sim::net::{Drive, Electrical, Level, SourceId};
+use microsim_core::sim::net::Level;
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
 use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
 use super::super::described::pinout;
 use super::super::*;
-use super::{finish, read, us, write};
+use super::{read, us, write};
 use crate::description::Description;
+use crate::description::testing::Bench;
 
 /// Contents for a 24XX256.
 static BLANK: [u8; Size::Kbit256.bytes()] = [0; Size::Kbit256.bytes()];
@@ -22,54 +22,13 @@ fn described() -> impl Iterator<Item = &'static Description> {
     crate::DESCRIBED.iter().copied().filter(|part| part.names[0].0.starts_with("24"))
 }
 
-/// A part from its description, on a supply that can be switched. A0 to A2
-/// and WP are low, and a controller with pull-ups is on the bus.
-struct Bench {
-    sim: Sim,
-    supply: SourceId,
-    bench: microsim_core::ComponentId,
-    controller: Controller,
-    eeprom: Eeprom,
-    sda: NetId,
-}
-
-impl Bench {
-    fn new(part: &'static Description, volts: f64, contents: Option<&[u8]>) -> Bench {
-        let mut sim = Sim::new();
-        sim.allow(FindingKind::Unpowered);
-        let rails = sim.add_rails("VCC", "GND");
-        let supply = sim.add_source(rails.vcc, rails.gnd, volts);
-        let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
-        let column = part.column("U1", &wiring, &sim).unwrap();
-        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
-        let name = part.names[0].0;
-        let u1 = part.place(&mut sim, "U1", name, &wiring, &parameters, contents).unwrap();
-        let on = sim.add_supply("bench VCC", "bench GND", volts);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, on);
-        let pin = |name| u1.pin(name).unwrap();
-        for (net, drive) in [
-            (pin("A0"), Drive::Low),
-            (pin("A1"), Drive::Low),
-            (pin("A2"), Drive::Low),
-            (pin("WP"), Drive::Low),
-        ] {
-            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
-            sim.drive(driver, drive);
-        }
-        let pins = i2c::Pins { scl: pin("SCL"), sda: pin("SDA") };
-        let controller = Controller::on(&mut sim.build(bench), pins);
-        let eeprom = u1.handle::<Eeprom>().unwrap().clone();
-        Bench { sim, supply, bench, controller, eeprom, sda: pins.sda }
-    }
-
-    /// The kinds of the findings so far, each once, but for the loss of power.
-    fn kinds(&self) -> Vec<FindingKind> {
-        let mut kinds: Vec<_> = self.sim.findings().iter().map(|found| found.kind).collect();
-        kinds.retain(|kind| *kind != FindingKind::Unpowered);
-        kinds.dedup();
-        kinds
-    }
+/// `part` holding `contents` at `volts`, with A0 to A2 and WP low, and a
+/// controller on its bus.
+fn bench(part: &'static Description, volts: f64, contents: Option<&[u8]>) -> (Bench, Controller) {
+    let mut bench = Bench::at(part, volts, contents);
+    bench.set(&["A0", "A1", "A2", "WP"], false);
+    let controller = bench.i2c();
+    (bench, controller)
 }
 
 /// A0 is on pin 1, A1 on 2, A2 on 3, SDA on 5, SCL on 6 and WP on 7, with VSS
@@ -148,14 +107,14 @@ fn a_part_has_the_output_delay_and_write_cycle_of_its_supply() {
 #[test]
 fn a_clock_too_fast_for_the_supply_is_a_finding() {
     let clocked = |part, volts| {
-        let mut bench = Bench::new(part, volts, Some(&BLANK));
+        let (mut bench, controller) = bench(part, volts, Some(&BLANK));
         for kind in [FindingKind::PulseDuration, FindingKind::SetupTime, FindingKind::HoldTime] {
             bench.sim.allow(kind);
         }
-        let controller = Controller { quarter: Time::from_ns(1250), ..bench.controller };
-        bench.sim.build(bench.bench).spawn(move |_| write(controller, 0, &[1]));
+        let controller = Controller { quarter: Time::from_ns(1250), ..controller };
+        bench.sim.build(bench.component).spawn(move |_| write(controller, 0, &[1]));
         bench.sim.run_until(us(500)).unwrap();
-        bench.sim.findings().iter().any(|found| found.by == LABELS.clock_period)
+        bench.findings().iter().any(|(_, by)| *by == LABELS.clock_period)
     };
     assert!(clocked(&EEPROM_24AA256, 1.8));
     assert!(!clocked(&EEPROM_24AA256, 2.5));
@@ -172,34 +131,33 @@ fn a_new_part_holds_ff_where_the_datasheet_says_so() {
         let new = (contents.bytes <= 2048).then_some(0xff);
         assert_eq!(contents.new, new, "{}", part.names[0].0);
     }
-    let mut bench = Bench::new(&EEPROM_24LC01B, 5.0, None);
-    assert_eq!(bench.eeprom.memory(&mut bench.sim), [0xff; 128]);
+    let mut bench = Bench::new(&EEPROM_24LC01B, None);
+    let eeprom = bench.part.handle::<Eeprom>().unwrap().clone();
+    assert_eq!(eeprom.memory(&mut bench.sim), [0xff; 128]);
 }
 
 /// DS20001203W page 1: "Data Retention >200 years".
 #[test]
 fn the_memory_keeps_what_was_written_without_power() {
-    let mut bench = Bench::new(&EEPROM_24LC256, 5.0, Some(&BLANK));
-    let controller = bench.controller;
-    let task = bench.sim.build(bench.bench).spawn(move |cx| async move {
+    let (mut bench, controller) = bench(&EEPROM_24LC256, 5.0, Some(&BLANK));
+    let task = bench.sim.build(bench.component).spawn(move |cx| async move {
         write(controller, 0x100, &[0x99, 0x5a]).await;
         cx.until(Time::from_ms(20)).await;
         read(controller, 0x100, 2).await
     });
     bench.sim.run_until(Time::from_ms(10)).unwrap();
-    bench.sim.set_source(bench.supply, 0.0);
+    bench.power(false);
     bench.sim.run_until(Time::from_ms(11)).unwrap();
-    bench.sim.set_source(bench.supply, 5.0);
-    assert_eq!(finish(&mut bench.sim, &task), [0x99, 0x5a]);
-    assert_eq!(bench.kinds(), []);
+    bench.power(true);
+    assert_eq!(bench.finish(&task), [0x99, 0x5a]);
+    assert_eq!(bench.findings(), []);
 }
 
 /// No data sheet gives the address counter a value at power-up.
 #[test]
 fn a_loss_of_power_forgets_the_address_counter() {
-    let mut bench = Bench::new(&EEPROM_24LC256, 5.0, Some(&BLANK));
-    let controller = bench.controller;
-    bench.sim.build(bench.bench).spawn(move |cx| async move {
+    let (mut bench, controller) = bench(&EEPROM_24LC256, 5.0, Some(&BLANK));
+    bench.sim.build(bench.component).spawn(move |cx| async move {
         read(controller, 0, 1).await;
         cx.until(Time::from_ms(3)).await;
         controller.start().await;
@@ -207,9 +165,9 @@ fn a_loss_of_power_forgets_the_address_counter() {
         controller.receive(false).await;
     });
     bench.sim.run_until(Time::from_ms(1)).unwrap();
-    bench.sim.set_source(bench.supply, 0.0);
+    bench.power(false);
     bench.sim.run_until(Time::from_ms(2)).unwrap();
-    bench.sim.set_source(bench.supply, 5.0);
+    bench.power(true);
     let what = "what a 24XX EEPROM reads before its address counter is set";
     let Err(Fault::Component { fault, .. }) = bench.sim.run_until(Time::from_ms(4)) else {
         panic!("the read is defined");
@@ -222,13 +180,12 @@ fn a_loss_of_power_forgets_the_address_counter() {
 #[test]
 fn a_write_cycle_cut_short_stops_the_run() {
     let run = |off| {
-        let mut bench = Bench::new(&EEPROM_24LC256, 5.0, Some(&BLANK));
-        let controller = bench.controller;
-        bench.sim.build(bench.bench).spawn(move |_| write(controller, 0, &[1]));
+        let (mut bench, controller) = bench(&EEPROM_24LC256, 5.0, Some(&BLANK));
+        bench.sim.build(bench.component).spawn(move |_| write(controller, 0, &[1]));
         bench.sim.run_until(off).unwrap();
-        bench.sim.set_source(bench.supply, 0.0);
+        bench.power(false);
         bench.sim.run_until(Time::from_ms(20)).unwrap();
-        bench.sim.set_source(bench.supply, 5.0);
+        bench.power(true);
         bench.sim.run_until(Time::from_ms(21))
     };
     assert_eq!(run(Time::from_ms(8)), Ok(Stop::Deadline));
@@ -242,9 +199,8 @@ fn a_write_cycle_cut_short_stops_the_run() {
 /// The part holds SDA low for its acknowledge when the power goes.
 #[test]
 fn a_part_without_power_releases_sda() {
-    let mut bench = Bench::new(&EEPROM_24LC256, 5.0, Some(&BLANK));
-    let controller = bench.controller;
-    let task = bench.sim.build(bench.bench).spawn(move |_| async move {
+    let (mut bench, controller) = bench(&EEPROM_24LC256, 5.0, Some(&BLANK));
+    let task = bench.sim.build(bench.component).spawn(move |_| async move {
         controller.start().await;
         for bit in [1, 0, 1, 0, 0, 0, 0, 0] {
             controller.clock(bit == 1).await;
@@ -253,9 +209,9 @@ fn a_part_without_power_releases_sda() {
         controller.wait().await;
         controller.wait().await;
     });
-    finish(&mut bench.sim, &task);
-    assert_eq!(bench.sim.nets().level(bench.sda), Level::Low);
-    bench.sim.set_source(bench.supply, 0.0);
+    bench.finish(&task);
+    assert_eq!(bench.level("SDA"), Level::Low);
+    bench.power(false);
     bench.sim.run_until(bench.sim.now() + us(1)).unwrap();
-    assert_eq!(bench.sim.nets().level(bench.sda), Level::High);
+    assert_eq!(bench.level("SDA"), Level::High);
 }

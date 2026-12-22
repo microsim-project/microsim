@@ -268,7 +268,7 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
 }
 
 /// Each part of [`DESCRIBED`](crate::DESCRIBED), at each voltage it has a
-/// column for, drives its outputs, unless it only answers on a bus. Without its
+/// column for, drives its outputs, unless it is a memory on a bus. Without its
 /// power, it drives nothing.
 #[test]
 fn every_description_places_a_part_that_stops_without_power() {
@@ -292,7 +292,8 @@ fn every_description_places_a_part_that_stops_without_power() {
             };
             sim.run_until(Time::from_us(1)).unwrap();
             let on_a_bus = ["SDA", "DO"].iter().any(|pin| description.pins.contains(pin));
-            assert_eq!(driven(&sim) == 0, on_a_bus, "{name}");
+            let idle = on_a_bus && description.contents.is_some();
+            assert_eq!(driven(&sim) == 0, idle, "{name}");
             sim.set_source(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();
             assert_eq!(driven(&sim), 0, "{name}");

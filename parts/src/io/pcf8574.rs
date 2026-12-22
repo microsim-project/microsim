@@ -61,13 +61,22 @@
 //! [`Timing::MAX`] has the limits of table 10, over the whole supply and
 //! temperature range, with each delay at its maximum. The I²C bus runs
 //! at up to 100 kHz.
+//!
+//! # Power
+//!
+//! Without power, the chip forgets the port and what INT compares it with. The
+//! power-on reset sets them when the power returns (section 8.4).
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::{self, Interrupted, Labels, Requirements, Target};
+
+use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -108,8 +117,8 @@ impl Variant {
 
     fn names(self) -> &'static Names {
         match self {
-            Variant::Pcf8574 => &PCF8574,
-            Variant::Pcf8574A => &PCF8574A,
+            Variant::Pcf8574 => &PCF8574_NAMES,
+            Variant::Pcf8574A => &PCF8574A_NAMES,
         }
     }
 }
@@ -150,6 +159,19 @@ impl Timing {
         interrupt_valid: Time::from_us(4),
         interrupt_reset: Time::from_us(4),
     };
+
+    /// The delays of `parameters`, for the component that `sim` builds, with
+    /// the rest as in [`Timing::MAX`].
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            bus: i2c::Timing { output_valid: time("tVD;DAT"), ..Timing::MAX.bus },
+            output_valid: time("tv(Q)"),
+            input_hold: Timing::MAX.input_hold,
+            interrupt_valid: time("tv(INT)"),
+            interrupt_reset: time("trst(INT)"),
+        }
+    }
 }
 
 /// What findings name a variant's pins and requirements by.
@@ -160,7 +182,7 @@ struct Names {
     input_hold: &'static str,
 }
 
-const PCF8574: Names = Names {
+const PCF8574_NAMES: Names = Names {
     labels: Labels {
         scl: "SCL",
         sda: "SDA",
@@ -178,7 +200,7 @@ const PCF8574: Names = Names {
     input_hold: "th(D), read pulse to P changing",
 };
 
-const PCF8574A: Names = Names {
+const PCF8574A_NAMES: Names = Names {
     labels: Labels {
         scl: "PCF8574A SCL",
         sda: "PCF8574A SDA",
@@ -212,6 +234,10 @@ struct Levels {
     bits: u8,
     unknown: u8,
 }
+
+/// What the chip remembers at power-on: every pin was high (section 8.5).
+const POWER_ON: Memory =
+    Memory { reference: Some(Levels { bits: 0xFF, unknown: 0 }), read_at: None };
 
 /// What the chip remembers, shared by its tasks.
 #[derive(Clone, Copy, Debug)]
@@ -331,7 +357,7 @@ impl Chip {
 pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
     let names = variant.names();
     let address = [pins.a0, pins.a1, pins.a2];
-    let mut chip = Chip {
+    let chip = Chip {
         cx: sim.cx(),
         names,
         timing,
@@ -340,26 +366,33 @@ pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
         p_in: std::array::from_fn(|bit| In::new(sim, pins.p[bit]).named(names.p[bit])),
         p_out: pins.p.map(|net| Out::delayed(sim, net, timing.output_valid, ELECTRICAL)),
         int: Out::delayed(sim, pins.int, timing.interrupt_valid, ELECTRICAL),
-        memory: sim
-            .state(Memory { reference: Some(Levels { bits: 0xFF, unknown: 0 }), read_at: None }),
+        memory: sim.state(POWER_ON),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let mut bus = Target::new(sim, bus_pins, timing.bus, &names.labels, ELECTRICAL);
-    let mut watched = chip.clone();
-    sim.spawn(move |cx| async move {
-        loop {
-            bus.start().await;
-            if let Err(fault) = transfer(&mut bus, &mut chip).await {
-                cx.fault(fault);
+    let bus = Target::new(sim, bus_pins, timing.bus, &names.labels, ELECTRICAL);
+    let watched = chip.clone();
+    sim.spawn_powered(move |cx| {
+        let (mut bus, mut chip) = (bus.clone(), chip.clone());
+        async move {
+            loop {
+                bus.start().await;
+                if let Err(fault) = transfer(&mut bus, &mut chip).await {
+                    cx.fault(fault);
+                }
             }
         }
     });
-    sim.spawn(move |_| async move { watch(&mut watched).await });
+    sim.spawn_powered(move |_| {
+        let mut chip = watched.clone();
+        async move { watch(&mut chip).await }
+    });
 }
 
 /// Watch the pins: for changes too soon after a read pulse, and for INT.
 async fn watch(chip: &mut Chip) {
     // Power-on (section 8.4).
+    let power_on = chip.cx.now();
+    chip.memory.with(|memory| *memory = POWER_ON);
     for out in &mut chip.p_out {
         out.drive_after(Drive::PullUp, Time::ZERO);
     }
@@ -376,7 +409,7 @@ async fn watch(chip: &mut Chip) {
             }
         }
         // At power-on the pins settle, as the chip does.
-        let delay = if now == Time::ZERO { Time::ZERO } else { chip.timing.interrupt_valid };
+        let delay = if now == power_on { Time::ZERO } else { chip.timing.interrupt_valid };
         chip.update_interrupt(delay);
     }
 }
@@ -428,6 +461,74 @@ async fn serve_read(bus: &mut Target, chip: &mut Chip) -> Result<(), Interrupted
         if !acknowledged {
             return Ok(());
         }
+    }
+}
+
+/// The pins of the DIP16 and the SO16, from table 3.
+const PINS: &[&str] = &[
+    "A0", "A1", "A2", "P0", "P1", "P2", "P3", "VSS", "P4", "P5", "P6", "P7", "INT", "SCL", "SDA",
+    "VDD",
+];
+
+/// The supply of table 9, which names no typical one.
+const SUPPLY: Supply =
+    Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_500, 6_000) };
+
+/// The delays of table 10, of which each has the longest only.
+const PARAMETERS: Table = Table {
+    rows: &[
+        Row::at_most("tVD;DAT", Timing::MAX.bus.output_valid),
+        Row::at_most("tv(Q)", Timing::MAX.output_valid),
+        Row::at_most("tv(INT)", Timing::MAX.interrupt_valid),
+        Row::at_most("trst(INT)", Timing::MAX.interrupt_reset),
+    ],
+};
+
+/// NXP's PCF8574, at addresses 20h to 27h.
+///
+/// Its names are those of table 1 without the SSOP20, whose pins are numbered
+/// otherwise.
+pub static PCF8574: Description = Description {
+    names: &[("PCF8574P", "SOT38-4"), ("PCF8574T/3", "SOT162-1")],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(2_500),
+        parameters: PARAMETERS,
+        add: |sim, pin, parameters, _| {
+            add(sim, Variant::Pcf8574, pinout(pin), Timing::of(parameters, sim));
+            None
+        },
+    }],
+};
+
+/// NXP's PCF8574A, a [`PCF8574`] at addresses 38h to 3Fh.
+pub static PCF8574A: Description = Description {
+    names: &[("PCF8574AP", "SOT38-4"), ("PCF8574AT/3", "SOT162-1")],
+    pins: PINS,
+    supply: SUPPLY,
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(2_500),
+        parameters: PARAMETERS,
+        add: |sim, pin, parameters, _| {
+            add(sim, Variant::Pcf8574A, pinout(pin), Timing::of(parameters, sim));
+            None
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        a0: pin("A0"),
+        a1: pin("A1"),
+        a2: pin("A2"),
+        scl: pin("SCL"),
+        sda: pin("SDA"),
+        int: pin("INT"),
+        p: PCF8574_NAMES.p.map(pin),
     }
 }
 

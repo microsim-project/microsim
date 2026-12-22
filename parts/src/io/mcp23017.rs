@@ -41,12 +41,24 @@
 //! [`Timing`] has the delays of table 1-5 and the reset of table 1-2, all
 //! at their worst. GPIO reads the pins as they were TGPIV before. The
 //! glitch filter on the GP pins is not modelled.
+//!
+//! From 4.5 V, table 1-3 also has a mode of 1.7 MHz, in which "spike
+//! suppression" is "off". The data sheet does not say how the chip enters it,
+//! so it is not modelled: a clock faster than 400 kHz is a finding.
+//!
+//! # Power
+//!
+//! Without power, the chip forgets its registers. It is reset when the power
+//! returns (section 3.1).
 
 use microsim_core::ComponentFault;
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
-use super::mcp23x17::{self, Expander, Variant};
+use super::mcp23x17::{self, Expander, Variant, port};
+use crate::description::{Column, Description};
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
 use microsim_logic::i2c::{self, Labels, Requirements, Target};
 
@@ -91,6 +103,24 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// The chip at VDD = 1.8 V to 2.7 V, where SCL runs at up to 100 kHz.
+    pub const VDD_1V8: Timing = Timing {
+        bus: i2c::Timing {
+            output_valid: Time::from_ns(3450),
+            requirements: Requirements {
+                clock_period: Time::from_us(10),
+                clock_high: Time::from_ns(4000),
+                clock_low: Time::from_ns(4700),
+                start_hold: Time::from_ns(4000),
+                start_setup: Time::from_ns(4700),
+                data_setup: Time::from_ns(250),
+                stop_setup: Time::from_ns(4000),
+                bus_free: Time::from_ns(4700),
+            },
+        },
+        ..Timing::VDD_2V7
+    };
+
     /// The chip at VDD = 2.7 V to 5.5 V, where SCL runs at up to
     /// 400 kHz.
     pub const VDD_2V7: Timing = Timing {
@@ -113,6 +143,20 @@ impl Timing {
         reset_pulse: Time::from_us(1),
         reset_release: Time::from_us(1),
     };
+
+    /// This timing with the delays of `parameters`, for the component that
+    /// `sim` builds.
+    fn with(self, parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            bus: i2c::Timing { output_valid: time("TAA"), ..self.bus },
+            output_valid: time("TGPOV"),
+            input_valid: time("TGPIV"),
+            interrupt: time("TINTD,TGPINT"),
+            reset_pulse: self.reset_pulse,
+            reset_release: time("TIOZ"),
+        }
+    }
 }
 
 const LABELS: Labels = Labels {
@@ -160,18 +204,22 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         reset_pulse: timing.reset_pulse,
         reset_release: timing.reset_release,
     };
-    let mut chip = Chip(Expander::add(sim, shared, pin_timing, &VARIANT));
-    let mut bus = Target::new(
+    let chip = Chip(Expander::add(sim, shared, pin_timing, &VARIANT));
+    let bus = Target::new(
         sim,
         i2c::Pins { scl: pins.scl, sda: pins.sda },
         timing.bus,
         &LABELS,
         ELECTRICAL,
     );
-    sim.spawn(move |cx| async move { registers::serve(cx, &mut bus, &mut chip).await });
+    sim.spawn_powered(move |cx| {
+        let (mut bus, mut chip) = (bus.clone(), chip.clone());
+        async move { registers::serve(cx, &mut bus, &mut chip).await }
+    });
 }
 
 /// The chip on I²C.
+#[derive(Clone)]
 struct Chip(Expander);
 
 impl RegisterMap for Chip {
@@ -210,6 +258,67 @@ impl RegisterMap for Chip {
 
     fn read_over(&mut self, register: u8) -> Result<(), ComponentFault> {
         self.0.read_over(register)
+    }
+}
+
+/// The delays of tables 1-2, 1-3 and 1-5, of which each has the longest only.
+macro_rules! parameters {
+    ($timing:expr) => {
+        Table {
+            rows: &[
+                Row::at_most("TAA", $timing.bus.output_valid),
+                Row::at_most("TGPOV", $timing.output_valid),
+                Row::at_most("TGPIV", $timing.input_valid),
+                Row::at_most("TINTD,TGPINT", $timing.interrupt),
+                Row::at_most("TIOZ", $timing.reset_release),
+            ],
+        }
+    };
+}
+
+/// Microchip's MCP23017.
+///
+/// Its names are those of the product identification system, without the QFN,
+/// whose pins are numbered otherwise. Table 2-1 calls the clock SCK, which the
+/// rest of the data sheet calls SCL.
+pub static MCP23017: Description = Description {
+    names: &[("MCP23017-E/SO", "SO"), ("MCP23017-E/SP", "SP"), ("MCP23017-E/SS", "SS")],
+    pins: mcp23x17::pins!("NC" "SCL" "SDA" "NC"),
+    supply: mcp23x17::SUPPLY,
+    contents: None,
+    columns: &[
+        Column {
+            from: Voltage::from_mv(1_800),
+            parameters: parameters!(Timing::VDD_1V8),
+            add: |sim, pin, parameters, _| {
+                add(sim, pinout(pin), Timing::VDD_1V8.with(parameters, sim));
+                None
+            },
+        },
+        Column {
+            from: Voltage::from_mv(2_700),
+            parameters: parameters!(Timing::VDD_2V7),
+            add: |sim, pin, parameters, _| {
+                add(sim, pinout(pin), Timing::VDD_2V7.with(parameters, sim));
+                None
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        a0: pin("A0"),
+        a1: pin("A1"),
+        a2: pin("A2"),
+        scl: pin("SCL"),
+        sda: pin("SDA"),
+        reset: pin("RESET"),
+        int_a: pin("INTA"),
+        int_b: pin("INTB"),
+        gpa: port(pin, 'A'),
+        gpb: port(pin, 'B'),
     }
 }
 

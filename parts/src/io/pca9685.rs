@@ -74,7 +74,8 @@
 //! At power-on and after a Software Reset (section 7.6), the registers
 //! are as tables 5 to 10 give them and the outputs low. The Software Reset
 //! is the General Call address with data 06h, and acts at the STOP after
-//! it.
+//! it. Without power the chip forgets its registers, and the power-on reset sets
+//! them when the power returns (section 7.5).
 //!
 //! The bus interface resets itself if SDA or SCL is held low for "a
 //! minimum of 25 ms" (table 15 note 1), how much more nobody says. A line
@@ -85,13 +86,17 @@
 //! [`Timing`] has the limits of table 15 for each speed of the bus. Spike
 //! suppression and the edge rate control of the outputs are not modelled.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
 use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Target};
+
+use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -184,6 +189,25 @@ impl Timing {
             oscillator: Time::from_ns(40),
             oscillator_start: Time::from_us(500),
             output_enable: OutputEnable::MAX,
+        }
+    }
+
+    /// The delays of `parameters`, for the component that `sim` builds, with
+    /// the rest as in [`Timing::FAST_MODE_PLUS`].
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        let bus = i2c::Timing { output_valid: time("tVD;DAT"), ..Timing::FAST_MODE_PLUS.bus };
+        Timing {
+            bus,
+            output_enable: OutputEnable {
+                low_to_off: time("tPLZ"),
+                off_to_low: time("tPZL"),
+                high_to_off: time("tPHZ"),
+                off_to_high: time("tPZH"),
+                low_to_high: time("tPLH"),
+                high_to_low: time("tPHL"),
+            },
+            ..Timing::FAST_MODE_PLUS
         }
     }
 }
@@ -442,6 +466,14 @@ struct Chip {
 }
 
 impl Chip {
+    /// The power-on reset (section 7.5). Each task that starts with the
+    /// chip's state calls it, as nothing says which of them starts first when
+    /// the power returns.
+    fn power_on(&mut self) {
+        self.registers.with(|r| *r = POWER_ON);
+        self.levels.with(|levels| *levels = [false; 16]);
+    }
+
     /// What an output drives, for an asserted state and a level of OE.
     fn drive(mode2: u8, asserted: bool, oe: Option<bool>) -> Drive {
         let totem_pole = mode2 & OUTDRV != 0;
@@ -697,25 +729,39 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         changed: sim.signal(),
     };
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
-    let mut bus = Target::new(sim, bus_pins, timing.bus, &LABELS, ELECTRICAL);
-    let mut served = chip.clone();
-    sim.spawn(move |cx| async move {
-        if let Err(fault) = serve(&mut bus, &mut served).await {
-            cx.fault(fault);
+    let bus = Target::new(sim, bus_pins, timing.bus, &LABELS, ELECTRICAL);
+    let served = chip.clone();
+    sim.spawn_powered(move |cx| {
+        let (mut bus, mut chip) = (bus.clone(), served.clone());
+        async move {
+            if let Err(fault) = serve(&mut bus, &mut chip).await {
+                cx.fault(fault);
+            }
         }
     });
-    let mut counter = chip.clone();
-    sim.spawn(move |cx| async move {
-        if let Err(fault) = count(&mut counter).await {
-            cx.fault(fault);
+    let counter = chip.clone();
+    sim.spawn_powered(move |cx| {
+        let mut chip = counter.clone();
+        async move {
+            chip.power_on();
+            if let Err(fault) = count(&mut chip).await {
+                cx.fault(fault);
+            }
         }
     });
-    let mut enabled = chip.clone();
-    sim.spawn(move |_| async move { watch_oe(&mut enabled).await });
+    let enabled = chip.clone();
+    sim.spawn_powered(move |_| {
+        let mut chip = enabled.clone();
+        async move {
+            chip.power_on();
+            chip.driven.with(|driven| *driven = [Drive::HighZ; 16]);
+            watch_oe(&mut chip).await;
+        }
+    });
     for net in [pins.scl, pins.sda] {
         let line = In::new(sim, net);
         let registers = chip.registers.clone();
-        sim.spawn(move |cx| watch_bus_timeout(cx, line, registers));
+        sim.spawn_powered(move |cx| watch_bus_timeout(cx, line, registers.clone()));
     }
 }
 
@@ -1011,6 +1057,61 @@ async fn wait_edges(
                 });
             }
         }
+    }
+}
+
+/// The delays of table 15, on a Fast-mode Plus bus. Those of the outputs have
+/// the longest only.
+const PARAMETERS: Table = Table {
+    rows: &[
+        Row::between("tVD;DAT", Time::from_ns(50), Timing::FAST_MODE_PLUS.bus.output_valid),
+        Row::at_most("tPLZ", OutputEnable::MAX.low_to_off),
+        Row::at_most("tPZL", OutputEnable::MAX.off_to_low),
+        Row::at_most("tPHZ", OutputEnable::MAX.high_to_off),
+        Row::at_most("tPZH", OutputEnable::MAX.off_to_high),
+        Row::at_most("tPLH", OutputEnable::MAX.low_to_high),
+        Row::at_most("tPHL", OutputEnable::MAX.high_to_low),
+    ],
+};
+
+/// What the LED outputs are called.
+const LED: [&str; 16] = [
+    "LED0", "LED1", "LED2", "LED3", "LED4", "LED5", "LED6", "LED7", "LED8", "LED9", "LED10",
+    "LED11", "LED12", "LED13", "LED14", "LED15",
+];
+
+/// NXP's PCA9685, on a bus of up to 1 MHz.
+///
+/// Its names are those of table 1 without the HVQFN28, whose pins are numbered
+/// otherwise. Its supply is that of table 14, which names no typical one.
+pub static PCA9685: Description = Description {
+    names: &[("PCA9685PW", "SOT361-1"), ("PCA9685PW/Q900", "SOT361-1")],
+    pins: &[
+        "A0", "A1", "A2", "A3", "A4", "LED0", "LED1", "LED2", "LED3", "LED4", "LED5", "LED6",
+        "LED7", "VSS", "LED8", "LED9", "LED10", "LED11", "LED12", "LED13", "LED14", "LED15", "OE",
+        "A5", "EXTCLK", "SCL", "SDA", "VDD",
+    ],
+    supply: Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_300, 5_500) },
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(2_300),
+        parameters: PARAMETERS,
+        add: |sim, pin, parameters, _| {
+            add(sim, pinout(pin), Timing::of(parameters, sim));
+            None
+        },
+    }],
+};
+
+/// The nets of the chip's pins, from the net on each pin by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        address: ADDRESS_NAMES.map(pin),
+        scl: pin("SCL"),
+        sda: pin("SDA"),
+        oe: pin("OE"),
+        extclk: pin("EXTCLK"),
+        led: LED.map(pin),
     }
 }
 

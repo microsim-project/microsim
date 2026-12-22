@@ -1,12 +1,16 @@
 //! Tests cite NXP's PCF8574/PCF8574A data sheet, PCF8574_PCF8574A rev 5.
 
+use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Pins, Timing, Variant, add};
+use super::{PCF8574, PCF8574A, Pins, Timing, Variant, add, pinout};
 use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
+use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+use crate::description::testing;
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)
@@ -595,4 +599,82 @@ fn u1() -> Component {
 /// `fault` as U1 stops the run with it.
 fn in_u1(fault: ComponentFault) -> Fault {
     Fault::Component { component: u1(), fault }
+}
+
+/// A0 to A2 are on pins 1 to 3, P0 to P3 on 4 to 7, P4 to P7 on 9 to 12, INT on
+/// 13, SCL on 14 and SDA on 15, with VSS on 8 and VDD on 16.
+///
+/// Table 3, DIP16 and SO16.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    for part in [&PCF8574, &PCF8574A] {
+        let package = part.package();
+        let wiring = part.wiring(package_nets(package.pins));
+        let Pins { a0, a1, a2, scl, sda, int, p } = pinout(&|pin| wiring.pins[pin]);
+        let pins = [a0, a1, a2, int, scl, sda];
+        assert_eq!(pins.map(pin_number), [1, 2, 3, 13, 14, 15]);
+        assert_eq!(p.map(pin_number), [4, 5, 6, 7, 9, 10, 11, 12]);
+        check_pinout(package, pins.into_iter().chain(p));
+    }
+}
+
+/// Table 10: tVD;DAT is at most 3.4 µs, and tv(Q), tv(INT) and trst(INT) 4 µs.
+#[test]
+fn each_delay_has_a_parameter() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let parameters = Parameters::new(PCF8574.columns[0].parameters).params(Param::Maximum);
+    let timing = Timing::of(&parameters, &sim.build(u1));
+    assert_eq!(timing, Timing::MAX);
+    assert_eq!(timing.bus.output_valid, Time::from_ns(3400));
+    assert_eq!([timing.output_valid, timing.interrupt_valid, timing.interrupt_reset], [us(4); 3]);
+}
+
+/// Tables 4 and 5: with A2 to A0 low, the PCF8574 is at 40h and the PCF8574A at
+/// 70h.
+#[test]
+fn the_two_parts_answer_to_their_own_addresses() {
+    for (part, answers) in [(&PCF8574, [true, false]), (&PCF8574A, [false, true])] {
+        let mut bench = testing::Bench::new(part, None);
+        bench.set(&["A0", "A1", "A2"], false);
+        let controller = Controller { quarter: QUARTER, ..bench.i2c() };
+        let task = bench.sim.build(bench.component).spawn(move |_| async move {
+            let mut answered = [false; 2];
+            for (answer, address) in answered.iter_mut().zip([0x40, 0x70]) {
+                controller.start().await;
+                *answer = controller.send(address).await;
+                controller.stop().await;
+            }
+            answered
+        });
+        assert_eq!(bench.finish(&task), answers, "{}", part.names[0].0);
+    }
+}
+
+/// Section 8.4: the power-on reset sets "all I/Os to inputs with weak current
+/// source to VDD". Section 8.5: INT compares the pins with high then, so that a
+/// pin held low makes it active.
+#[test]
+fn a_loss_of_power_resets_the_port() {
+    let mut bench = testing::Bench::new(&PCF8574, None);
+    bench.set(&["A0", "A1", "A2"], false);
+    let controller = Controller { quarter: QUARTER, ..bench.i2c() };
+    bench.sim.build(bench.component).spawn(move |_| async move {
+        write(controller, &[0xF0]).await;
+    });
+    bench.run(Time::from_ms(5));
+    assert_eq!((bench.level("P0"), bench.level("P7")), (Level::Low, Level::High));
+    bench.power(false);
+    bench.run(us(10));
+    assert_eq!((bench.level("P0"), bench.level("P7")), (Level::Floating, Level::Floating));
+    bench.power(true);
+    bench.run(us(10));
+    assert_eq!((bench.level("P0"), bench.level("P7")), (Level::High, Level::High));
+    assert_eq!(bench.level("INT"), Level::Floating);
+    bench.power(false);
+    bench.set(&["P3"], false);
+    bench.run(us(10));
+    bench.power(true);
+    bench.run(us(10));
+    assert_eq!(bench.level("INT"), Level::Low);
 }

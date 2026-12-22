@@ -52,6 +52,16 @@ pub mod sensor;
 
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[
+    #[cfg(feature = "io")]
+    &io::mcp23017::MCP23017,
+    #[cfg(feature = "io")]
+    &io::mcp23s17::MCP23S17,
+    #[cfg(feature = "io")]
+    &io::pca9685::PCA9685,
+    #[cfg(feature = "io")]
+    &io::pcf8574::PCF8574,
+    #[cfg(feature = "io")]
+    &io::pcf8574::PCF8574A,
     #[cfg(feature = "logic")]
     &logic::cd4017::CD4017B,
     #[cfg(feature = "logic")]

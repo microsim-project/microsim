@@ -3,9 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
@@ -14,6 +13,8 @@ use super::{
 };
 use microsim_logic::spi;
 use microsim_logic::spi::testing::{Controller, HALF};
+
+use crate::description::testing::Bench;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -903,37 +904,28 @@ fn a_part_has_the_timing_of_its_supply() {
 #[test]
 fn a_clock_too_fast_for_the_supply_is_a_finding() {
     let findings = |volts| {
-        let mut sim = Sim::new();
-        sim.allow(FindingKind::PulseDuration);
-        let (_, bench, controller) = described(&mut sim, volts);
+        let (mut bench, controller) = described(volts);
+        bench.sim.allow(FindingKind::PulseDuration);
         let controller = Controller { half: ns(4), ..controller };
-        sim.build(bench).spawn(move |_| async move {
+        bench.sim.build(bench.component).spawn(move |_| async move {
             controller.ask(&[0x9F], 1).await;
         });
-        sim.run_until(Time::from_us(1)).unwrap();
-        sim.findings().iter().map(|found| found.by).collect::<BTreeSet<_>>()
+        bench.run(Time::from_us(1));
+        bench.findings().into_iter().map(|(_, by)| by).collect::<BTreeSet<_>>()
     };
     assert_eq!(findings(2.7), BTreeSet::from(["CLK high", "CLK low"]));
     assert_eq!(findings(3.3), BTreeSet::new());
 }
 
-/// A W25Q16JV-IQ from its description, holding [`image_byte`]s, on a supply that
-/// can be switched, and a controller whose supply stays on.
-fn described(sim: &mut Sim, volts: f64) -> (SourceId, ComponentId, Controller) {
-    let rails = sim.add_rails("VCC", "GND");
-    let supply = sim.add_source(rails.vcc, rails.gnd, volts);
-    let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
-    let column = W25Q16JV_Q.column("U1", &wiring, sim).unwrap();
-    let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+/// A W25Q16JV-IQ from its description, holding [`image_byte`]s, at `volts`, and
+/// a controller on its bus.
+fn described(volts: f64) -> (Bench, Controller) {
     let contents: Vec<u8> = (0..SIZE).map(image_byte).collect();
-    let u1 =
-        W25Q16JV_Q.place(sim, "U1", "W25Q16JVSNIQ", &wiring, &parameters, Some(&contents)).unwrap();
-    let on = sim.add_supply("bench VCC", "bench GND", volts);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, on);
-    let pin = |name| u1.pin(name).unwrap();
-    let bus = spi::Pins { cs: pin("CS"), clk: pin("CLK"), di: pin("DI"), r#do: pin("DO") };
-    (supply, bench, Controller::on(&mut sim.build(bench), bus))
+    let mut bench = Bench::at(&W25Q16JV_Q, volts, Some(&contents));
+    let [cs, clk, di, r#do] = ["CS", "CLK", "DI", "DO"].map(|name| bench.pin(name));
+    let controller =
+        Controller::on(&mut bench.sim.build(bench.component), spi::Pins { cs, clk, di, r#do });
+    (bench, controller)
 }
 
 /// The power goes while the chip shifts a byte out, and returns while /CS is
@@ -943,10 +935,8 @@ fn described(sim: &mut Sim, volts: f64) -> (SourceId, ComponentId, Controller) {
 /// to low before a new instruction will be accepted."
 #[test]
 fn a_loss_of_power_ends_the_instruction_and_keeps_the_memory() {
-    let mut sim = Sim::new();
-    sim.allow(FindingKind::Unpowered);
-    let (supply, bench, controller) = described(&mut sim, 3.3);
-    let task = sim.build(bench).spawn(move |cx| async move {
+    let (mut bench, controller) = described(3.3);
+    let task = bench.sim.build(bench.component).spawn(move |cx| async move {
         controller.select().await;
         controller.send(&[0x03, 0, 0, 5]).await;
         cx.until(Time::from_us(20)).await;
@@ -954,11 +944,11 @@ fn a_loss_of_power_ends_the_instruction_and_keeps_the_memory() {
         controller.deselect().await;
         (lost, controller.ask(&[0x03, 0, 0, 5], 2).await)
     });
-    for (at, volts) in [(10, 0.0), (15, 3.3)] {
-        sim.run_until(Time::from_us(at)).unwrap();
-        sim.set_source(supply, volts);
+    for (span, on) in [(10, false), (5, true)] {
+        bench.run(Time::from_us(span));
+        bench.power(on);
     }
-    let (lost, kept) = finish(&mut sim, &task);
+    let (lost, kept) = bench.finish(&task);
     assert_eq!(lost, None);
     assert_eq!(kept, image(5, 2));
 }

@@ -1,12 +1,16 @@
 //! Tests cite NXP's PCA9685 data sheet, rev 4.
 
+use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
-use super::{Pins, Timing, add};
+use super::{PARAMETERS, PCA9685, Pins, Timing, add, pinout};
 use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
+use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+use crate::description::testing;
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)
@@ -1068,4 +1072,68 @@ fn u1() -> Component {
 /// `fault` as U1 stops the run with it.
 fn in_u1(fault: ComponentFault) -> Fault {
     Fault::Component { component: u1(), fault }
+}
+
+/// A0 to A4 are on pins 1 to 5, LED0 to LED7 on 6 to 13, LED8 to LED15 on 15 to
+/// 22, OE on 23, A5 on 24, EXTCLK on 25, SCL on 26 and SDA on 27, with VSS on 14
+/// and VDD on 28.
+///
+/// Table 3, TSSOP28.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    let package = PCA9685.package();
+    let wiring = PCA9685.wiring(package_nets(package.pins));
+    let Pins { address, scl, sda, oe, extclk, led } = pinout(&|pin| wiring.pins[pin]);
+    assert_eq!(address.map(pin_number), [1, 2, 3, 4, 5, 24]);
+    assert_eq!([oe, extclk, scl, sda].map(pin_number), [23, 25, 26, 27]);
+    assert_eq!(
+        led[..8].iter().copied().map(pin_number).collect::<Vec<_>>(),
+        [6, 7, 8, 9, 10, 11, 12, 13]
+    );
+    assert_eq!(
+        led[8..].iter().copied().map(pin_number).collect::<Vec<_>>(),
+        [15, 16, 17, 18, 19, 20, 21, 22]
+    );
+    check_pinout(package, address.into_iter().chain([scl, sda, oe, extclk]).chain(led));
+}
+
+/// Table 15, Fast-mode Plus: tVD;DAT is 0.05 µs to 0.45 µs. tPLZ, tPZH and tPLH
+/// are at most 40 ns, and tPZL, tPHZ and tPHL 60 ns.
+#[test]
+fn each_delay_has_a_parameter() {
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let mut of = |param| Timing::of(&Parameters::new(PARAMETERS).params(param), &sim.build(u1));
+    let longest = of(Param::Maximum);
+    assert_eq!(longest, Timing::FAST_MODE_PLUS);
+    let outputs = longest.output_enable;
+    assert_eq!([outputs.low_to_off, outputs.off_to_high, outputs.low_to_high], [ns(40); 3]);
+    assert_eq!([outputs.off_to_low, outputs.high_to_off, outputs.high_to_low], [ns(60); 3]);
+    assert_eq!(longest.bus.output_valid, ns(450));
+    assert_eq!(of(Param::Minimum).bus.output_valid, ns(50));
+}
+
+/// Section 7.5: the registers "are initialized to their default states" when the
+/// power returns. Table 5: the chip is asleep then. The channel runs before,
+/// always on, and not after.
+#[test]
+fn a_loss_of_power_resets_the_registers_and_stops_the_pwm() {
+    let mut bench = testing::Bench::new(&PCA9685, None);
+    bench.set(&["A0", "A1", "A2", "A3", "A4", "A5", "OE", "EXTCLK"], false);
+    let controller = bench.i2c();
+    let task = bench.sim.build(bench.component).spawn(move |cx| async move {
+        run_channel_0(controller, FULL, 0).await;
+        cx.until(Time::from_ms(20)).await;
+        (read(controller, MODE1, 1).await, read(controller, LED0_ON_L, 1).await)
+    });
+    bench.run(Time::from_ms(10));
+    assert_eq!((bench.level("LED0"), bench.level("LED1")), (Level::High, Level::Low));
+    bench.power(false);
+    bench.run(Time::from_ms(1));
+    assert_eq!((bench.level("LED0"), bench.level("LED1")), (Level::Floating, Level::Floating));
+    bench.power(true);
+    bench.run(us(1));
+    assert_eq!((bench.level("LED0"), bench.level("LED1")), (Level::Low, Level::Low));
+    assert_eq!(bench.finish(&task), (vec![SLEEP | ALLCALL], vec![0]));
+    assert_eq!(bench.level("LED0"), Level::Low);
 }

@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::FindingKind;
 use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
 use microsim_core::part::Part;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, SourceId};
+use microsim_core::sim::{Sim, Task, Time};
+use microsim_core::{ComponentId, FindingKind};
+use microsim_logic::i2c;
 
 use super::Description;
 
@@ -16,6 +17,8 @@ use super::Description;
 pub(crate) struct Bench {
     pub sim: Sim,
     pub part: Part,
+    /// What drives the part's pins.
+    pub component: ComponentId,
     supply: SourceId,
     volts: f64,
     pins: BTreeMap<&'static str, DriverId>,
@@ -25,11 +28,16 @@ impl Bench {
     /// The part that `description` describes, at its typical supply, or else its
     /// highest, with the longest times and `contents`. The drivers drive nothing yet.
     pub fn new(description: &'static Description, contents: Option<&[u8]>) -> Bench {
+        let range = description.supply.range;
+        let volts = range.typical.or(range.maximum).expect("a supply").as_volts();
+        Bench::at(description, volts, contents)
+    }
+
+    /// The part as [`Bench::new`] has it, at a supply of `volts`.
+    pub fn at(description: &'static Description, volts: f64, contents: Option<&[u8]>) -> Bench {
         let mut sim = Sim::new();
         sim.allow(FindingKind::Unpowered);
         let rails = sim.add_rails("VCC", "GND");
-        let range = description.supply.range;
-        let volts = range.typical.or(range.maximum).expect("a supply").as_volts();
         let supply = sim.add_source(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
@@ -37,12 +45,37 @@ impl Bench {
         let name = description.names[0].0;
         let part = description.place(&mut sim, "U1", name, &wiring, &parameters, contents).unwrap();
         let on = sim.add_supply("bench VCC", "bench GND", volts);
-        let mut bench = sim.build_component("bench", None).on(on);
+        let component = sim.add_component("bench", None);
+        let mut bench = sim.build(component).on(on);
         let pins = description
             .signals()
             .map(|pin| (pin, bench.add_driver(part.pin(pin).unwrap(), Electrical::PLACEHOLDER)))
             .collect();
-        Bench { sim, part, supply, volts, pins }
+        Bench { sim, part, component, supply, volts, pins }
+    }
+
+    /// The controller of the I²C bus that the part is on.
+    pub fn i2c(&mut self) -> i2c::testing::Controller {
+        let pins = i2c::Pins { scl: self.pin("SCL"), sda: self.pin("SDA") };
+        i2c::testing::Controller::on(&mut self.sim.build(self.component), pins)
+    }
+
+    /// Run until `task` is done, and return its result.
+    pub fn finish<T: 'static>(&mut self, task: &Task<T>) -> T {
+        self.run(Time::from_ms(50));
+        self.sim.take_result(task).expect("the bench is done")
+    }
+
+    /// The findings so far, but for the loss of power: of which kind, and about
+    /// what.
+    pub fn findings(&self) -> Vec<(FindingKind, &'static str)> {
+        let findings = self.sim.findings().iter().map(|found| (found.kind, found.by));
+        findings.filter(|(kind, _)| *kind != FindingKind::Unpowered).collect()
+    }
+
+    /// The net of a pin.
+    pub fn pin(&self, pin: &str) -> NetId {
+        self.part.pin(pin).unwrap()
     }
 
     /// Drive each of `pins` low or high.
@@ -69,7 +102,7 @@ impl Bench {
     }
 
     pub fn level(&self, pin: &str) -> Level {
-        self.sim.nets().level(self.part.pin(pin).unwrap())
+        self.sim.nets().level(self.pin(pin))
     }
 
     /// The number that `pins` show, the first the least significant, if every

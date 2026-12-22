@@ -44,13 +44,21 @@
 //! clock frequency other than through the clock's high and low times, the
 //! times of CS relative to SCK (TCSS, TCSH, TCLD and TCLE), the data hold
 //! time and the clock's rise and fall times.
+//!
+//! # Power
+//!
+//! Without power, the chip forgets its registers, as the MCP23017 does, and
+//! whether CS has been toggled.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
+use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
-use super::mcp23x17::{self, Expander, Variant};
+use super::mcp23x17::{self, Expander, Variant, port};
+use crate::description::{Column, Description};
 use microsim_logic::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
 
 /// The electrical characteristics of the model's drivers.
@@ -129,6 +137,20 @@ impl Timing {
         reset_pulse: Time::from_us(1),
         reset_release: Time::from_us(1),
     };
+
+    /// This timing with the delays of `parameters`, for the component that
+    /// `sim` builds.
+    fn with(self, parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol| parameters.time(symbol, sim);
+        Timing {
+            bus: spi::Timing { output_valid: time("TV"), disable: time("TDIS"), ..self.bus },
+            output_valid: time("TGPOV"),
+            input_valid: time("TGPIV"),
+            interrupt: time("TINTD,TGPINT"),
+            reset_pulse: self.reset_pulse,
+            reset_release: time("TIOZ"),
+        }
+    }
 }
 
 const LABELS: Labels = Labels {
@@ -186,25 +208,28 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         reset_pulse: timing.reset_pulse,
         reset_release: timing.reset_release,
     };
-    let mut chip = Expander::add(sim, shared, pin_timing, &VARIANT);
+    let chip = Expander::add(sim, shared, pin_timing, &VARIANT);
     let sck = In::new(sim, pins.sck).named(LABELS.clk);
     let bus = spi::Pins { cs: pins.cs, clk: pins.sck, di: pins.si, r#do: pins.so };
-    let mut bus = Target::new(sim, bus, timing.bus, &LABELS, ELECTRICAL);
-    sim.spawn(move |cx| async move {
-        // Whether CS has fallen and risen since power-up.
-        let mut toggled = false;
-        loop {
-            bus.select().await;
-            // SCK's level as CS fell, before any change at the same time.
-            let sck_was = match sck.previous() {
-                Some((_, level)) if sck.changed_at() == cx.now() => level,
-                _ => sck.level(),
-            };
-            let untoggled_mode_1_1 = !toggled && sck_was == Level::High;
-            if let Err(fault) = transfer(cx, &mut bus, &mut chip, untoggled_mode_1_1).await {
-                cx.fault(fault);
+    let bus = Target::new(sim, bus, timing.bus, &LABELS, ELECTRICAL);
+    sim.spawn_powered(move |cx| {
+        let (mut bus, mut chip) = (bus.clone(), chip.clone());
+        async move {
+            // Whether CS has fallen and risen since power-up.
+            let mut toggled = false;
+            loop {
+                bus.select().await;
+                // SCK's level as CS fell, before any change at the same time.
+                let sck_was = match sck.previous() {
+                    Some((_, level)) if sck.changed_at() == cx.now() => level,
+                    _ => sck.level(),
+                };
+                let untoggled_mode_1_1 = !toggled && sck_was == Level::High;
+                if let Err(fault) = transfer(cx, &mut bus, &mut chip, untoggled_mode_1_1).await {
+                    cx.fault(fault);
+                }
+                toggled = true;
             }
-            toggled = true;
         }
     });
 }
@@ -257,6 +282,69 @@ async fn transfer(
         }
     }
     Ok(())
+}
+
+/// The delays of tables 1-2, 1-4 and 1-5, of which each has the longest only.
+macro_rules! parameters {
+    ($timing:expr) => {
+        Table {
+            rows: &[
+                Row::at_most("TV", $timing.bus.output_valid),
+                Row::at_most("TDIS", $timing.bus.disable),
+                Row::at_most("TGPOV", $timing.output_valid),
+                Row::at_most("TGPIV", $timing.input_valid),
+                Row::at_most("TINTD,TGPINT", $timing.interrupt),
+                Row::at_most("TIOZ", $timing.reset_release),
+            ],
+        }
+    };
+}
+
+/// Microchip's MCP23S17.
+///
+/// Its names are those of the product identification system, without the QFN,
+/// whose pins are numbered otherwise.
+pub static MCP23S17: Description = Description {
+    names: &[("MCP23S17-E/SO", "SO"), ("MCP23S17-E/SP", "SP"), ("MCP23S17-E/SS", "SS")],
+    pins: mcp23x17::pins!("CS" "SCK" "SI" "SO"),
+    supply: mcp23x17::SUPPLY,
+    contents: None,
+    columns: &[
+        Column {
+            from: Voltage::from_mv(1_800),
+            parameters: parameters!(Timing::VDD_1V8),
+            add: |sim, pin, parameters, _| {
+                add(sim, pinout(pin), Timing::VDD_1V8.with(parameters, sim));
+                None
+            },
+        },
+        Column {
+            from: Voltage::from_mv(2_700),
+            parameters: parameters!(Timing::VDD_2V7),
+            add: |sim, pin, parameters, _| {
+                add(sim, pinout(pin), Timing::VDD_2V7.with(parameters, sim));
+                None
+            },
+        },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins {
+        cs: pin("CS"),
+        sck: pin("SCK"),
+        si: pin("SI"),
+        so: pin("SO"),
+        a0: pin("A0"),
+        a1: pin("A1"),
+        a2: pin("A2"),
+        reset: pin("RESET"),
+        int_a: pin("INTA"),
+        int_b: pin("INTB"),
+        gpa: port(pin, 'A'),
+        gpb: port(pin, 'B'),
+    }
 }
 
 #[cfg(test)]
