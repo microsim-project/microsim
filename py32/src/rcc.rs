@@ -257,13 +257,22 @@ pub const FACTORY: [(u32, u32); 5] = [
     (0x1FFF_0F10, 0x0000_90FF),
 ];
 
+/// The factory's trim of the LSI at 32.768 kHz, which has LSI_TRIM's reset
+/// value too. Section 8.6.2 gives its address, which table 4-4 has as reserved.
+/// Puya's start-up code copies it to RCC_ICSCR.
+pub const LSI_FACTORY: (u32, u32) = (0x1FFF_0FA4, LSI_TRIM_RESET >> 16);
+
 /// The factory configuration that RCC uses on the PY32F002B: the trim of the
 /// HSI at 24 MHz, with its HSI_FS, and that of the LSI at 32.768 kHz. PY32F002B
 /// Reference Manual V1.0 sections 4.5.1 and 4.5.8.
 ///
 /// These have the reset values of HSI_TRIM and LSI_TRIM too.
+// Section 4.5.1 draws HSI_FS in bits 16 to 18. Puya's start-up code copies bits
+// 0 to 15 to RCC_ICSCR, which has it in bits 13 to 15, and the PY32F002B-C
+// Reference Manual V1.0 section 4.5.1 draws it there.
+// TODO: check on hardware.
 pub const F002B_FACTORY: [(u32, u32); 2] =
-    [(0x1FFF_0100, 0b100 << 16 | 0x10FF), (0x1FFF_0144, LSI_TRIM_RESET >> 16)];
+    [(0x1FFF_0100, 0b100 << 13 | 0x10FF), (0x1FFF_0144, LSI_TRIM_RESET >> 16)];
 
 /// How far HSI_TRIM may be from the factory's trim: 4 %, as far as the HSI
 /// drifts over temperature (Datasheet V1.8 table 5-15), which is what trimming
@@ -354,7 +363,7 @@ const F030: Traits = Traits {
         Some(FACTORY[4].0),
     ],
     hsi_at_reset: 1,
-    lsi_word: None,
+    lsi_word: Some(LSI_FACTORY.0),
     // Datasheet V1.8 table 5-14, which gives one for any drive.
     lse_start_up: [|_| Time::from_secs(3); 3],
     bdcr_needs_dbp: true,

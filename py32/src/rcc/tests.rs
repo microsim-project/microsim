@@ -565,6 +565,18 @@ fn firmware_calibrates_the_hsi_and_runs_at_48_mhz() {
     assert!((mcu.cycles() - cycles).abs_diff(48_000) < 5, "{}", mcu.cycles() - cycles);
 }
 
+/// Section 8.6.2: the factory's trim of the LSI is "stored in 0x1FFF 0FA4" and
+/// is in LSI_TRIM from reset. Puya's start-up code copies it there again.
+#[test]
+fn the_factorys_trim_of_the_lsi_can_be_copied_to_icscr() {
+    let config = Config::new(device()).factory_word(0x1FFF_0FA4, 0x0AB).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    assert_eq!(mcu.read(0x1FFF_0FA4, Size::Word), Ok(0x0AB));
+    let icscr = mcu.read(0x4002_1004, Size::Word).unwrap();
+    assert_eq!(icscr >> 16, 0x0AB);
+    assert_eq!(mcu.write(0x4002_1004, Size::Word, icscr), Ok(()));
+}
+
 /// The factory's words differ per chip, but not every address has one.
 #[test]
 fn a_factory_word_that_the_chip_does_not_have_is_refused() {

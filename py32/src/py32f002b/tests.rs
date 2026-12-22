@@ -128,13 +128,16 @@ fn the_reset_pin_filters_pulses_up_to_20_us() {
 
 /// RM section 8.6.2: "After power-on,24 MHz is selected by default." Sections
 /// 4.5.1 and 4.5.8 have the factory's trims of the HSI and the LSI.
+// Section 4.5.1 draws HSI_FS in bits 16 to 18. The PY32F002B-C Reference Manual
+// V1.0 draws it in bits 13 to 15, and Puya's start-up code expects it there.
+// TODO: check on hardware.
 #[test]
 fn the_chip_starts_at_24_mhz_with_the_factorys_trims() {
     let mut mcu = chip();
     assert_eq!(mcu.chip.clock().hz(), 24 * MHZ);
     let (hsi, lsi) = (read(&mut mcu, 0x1FFF_0100), read(&mut mcu, 0x1FFF_0144));
-    assert_eq!(hsi >> 16, 0b100);
-    assert_eq!(read(&mut mcu, ICSCR), lsi << 16 | 0b100 << 13 | hsi & 0x1FFF);
+    assert_eq!(hsi >> 13, 0b100);
+    assert_eq!(read(&mut mcu, ICSCR), lsi << 16 | hsi);
 }
 
 /// RM section 8.6.2: HSI_FS has 100 for 24 MHz, and "Others: Reserved".

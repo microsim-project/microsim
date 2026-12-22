@@ -113,9 +113,9 @@ const F002B_FACTORY: [(u32, u32); 9] = {
 
 /// The factory configuration bytes of the PY32F002A that have a model:
 /// PY32F002A Reference Manual V1.4 table 4-6 has those of the flash and the HSI
-/// for 8 MHz and 24 MHz.
-const F002A_FACTORY: [(u32, u32); 15] = {
-    let mut words = [(0, 0); 15];
+/// for 8 MHz and 24 MHz, and section 8.6.2 the LSI's.
+const F002A_FACTORY: [(u32, u32); 16] = {
+    let mut words = [(0, 0); 16];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
@@ -123,7 +123,8 @@ const F002A_FACTORY: [(u32, u32); 15] = {
             1 => rcc::FACTORY[4],
             2..7 => flash::FACTORY[index - 2 + 5],
             7..12 => flash::FACTORY[index - 7 + 20],
-            _ => adc::FACTORY[index - 12],
+            12..15 => adc::FACTORY[index - 12],
+            _ => rcc::LSI_FACTORY,
         };
         index += 1;
     }
@@ -131,15 +132,16 @@ const F002A_FACTORY: [(u32, u32); 15] = {
 };
 
 /// The factory configuration bytes that have a model: [`rcc::FACTORY`],
-/// [`flash::FACTORY`] and [`adc::FACTORY`].
-const FACTORY: [(u32, u32); 33] = {
-    let mut words = [(0, 0); 33];
+/// [`flash::FACTORY`], [`adc::FACTORY`] and [`rcc::LSI_FACTORY`].
+const FACTORY: [(u32, u32); 34] = {
+    let mut words = [(0, 0); 34];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
             0..5 => rcc::FACTORY[index],
             5..30 => flash::FACTORY[index - 5],
-            _ => adc::FACTORY[index - 30],
+            30..33 => adc::FACTORY[index - 30],
+            _ => rcc::LSI_FACTORY,
         };
         index += 1;
     }

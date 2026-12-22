@@ -159,9 +159,14 @@ fn the_factory_words_are_those_of_table_4_6() {
     addresses.sort_unstable();
     let timings = |first| (0..5_u32).map(move |word| first + 4 * word);
     // The voltage of VREFINT, from Puya's application note AN1065 V1.6 section
-    // 4.3, the trims, and TS_CAL1 and TS_CAL2.
+    // 4.3, the trims, and TS_CAL1 and TS_CAL2. Section 8.6.2 has the trim of
+    // the LSI at 0x1FFF_0FA4, which table 4-6 lacks.
     let single = [0x1FFF_0E20, 0x1FFF_0F04, 0x1FFF_0F10, 0x1FFF_0F14, 0x1FFF_0F18];
-    let expected = single.into_iter().chain(timings(0x1FFF_0F30)).chain(timings(0x1FFF_0F6C));
+    let expected = single
+        .into_iter()
+        .chain(timings(0x1FFF_0F30))
+        .chain(timings(0x1FFF_0F6C))
+        .chain([0x1FFF_0FA4]);
     assert_eq!(addresses, expected.collect::<Vec<_>>());
 }
 
