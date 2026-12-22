@@ -1,12 +1,13 @@
-//! SPI, the serial peripheral interface of the PY32F030, as a controller: the
-//! PY32F030 Reference Manual V1.6 ("RM") chapter 27.
+//! SPI, the serial peripheral interface of the PY32F030, as a controller and as
+//! a target: the PY32F030 Reference Manual V1.6 ("RM") chapter 27.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], and the function shifts frames out on the
-//! signals `<name>_SCK` and `<name>_MOSI` and in from `<name>_MISO`, which
-//! the GPIO ports route to pins in alternate-function mode. It reads the pins
-//! of MOSI and NSS back from `<name>_MOSI_IN` and `<name>_NSS_IN` (see
-//! [`microsim_stm32::input_signal`]). It is the STM32G0's
+//! registers are [`Regs`], and the function shifts frames over the
+//! signals `<name>_SCK`, `<name>_MOSI`, `<name>_MISO` and `<name>_NSS`, which
+//! the GPIO ports route to pins in alternate-function mode. It drives those,
+//! and reads the pins from the same names with `_IN` (see
+//! [`microsim_stm32::input_signal`]). What follows has it as a controller, and
+//! the module `target` as a target, with MSTR clear. It is the STM32G0's
 //! interface with frames of 8 or 16 bits only, and without CRC, I2S, TI mode
 //! and NSS pulses.
 //!
@@ -88,15 +89,17 @@
 // has SPE set last. And it asks for four NOPs after a write of SPI_DR "to make
 // sure that it is sent", without saying what fails. The model works either way.
 //!
-//! SLVFM is for target mode, so it does nothing here.
+//! SLVFM is for target mode, so it does nothing in a controller.
 //!
-//! Not modelled, and a fault: target mode, an odd number of packed frames by
-//! DMA (LDMA_TX, LDMA_RX), changes that sections 27.3.6 and 27.4 rule out while
-//! SPE is set or a frame is under way, a change of the direction then, except
-//! to end RXONLY, clearing SPE before a frame that is sent ends, setting it
-//! before the last frame of a receive-only mode has, a write to SPI_DR with TXE
-//! clear or in a receive-only mode, and a byte access to SPI_DR with frames of
-//! 16 bits or to another register (section 27.4).
+//! Not modelled, and a fault: an odd number of packed frames by DMA (LDMA_TX,
+//! LDMA_RX), changes that sections 27.3.6 and 27.4 rule out while SPE is set or
+//! a frame is under way, a change of the direction then, except to end RXONLY,
+//! clearing SPE before a frame that is sent, or that a target receives, ends,
+//! setting it before the last frame of a receive-only mode has, a write to
+//! SPI_DR with TXE clear or in a receive-only mode, and a byte access to SPI_DR
+//! with frames of 16 bits or to another register (section 27.4).
+
+mod target;
 
 use std::collections::VecDeque;
 
@@ -111,6 +114,8 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
 };
+
+use target::Target;
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -198,27 +203,28 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// The signals of an SPI interface that the model has.
 pub const SIGNALS: &[(&str, Direction)] = &[
-    ("SCK", Direction::Out),
+    ("SCK", Direction::Both),
     ("MOSI", Direction::Both),
-    ("MISO", Direction::In),
+    ("MISO", Direction::Both),
     ("NSS", Direction::Both),
 ];
 
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
-    let mut output = |signal: &str| {
+    let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
         cx.sim.add_driver(net, INTERNAL)
     };
-    let (sck, mosi, nss) = (output("SCK"), output("MOSI"), output("NSS"));
+    let [sck, mosi, miso, nss] = ["SCK", "MOSI", "MISO", "NSS"].map(output);
     let mut input = |signal: &str| cx.signal(&format!("{name}_{signal}"));
-    let (sck_net, miso) = (input("SCK"), input("MISO"));
-    let [mosi_in, nss_in] = ["MOSI", "NSS"].map(|signal| input(&input_signal(signal)));
+    let sck_net = input("SCK");
+    let [sck_in, mosi_in, miso_in, nss_in] =
+        ["SCK", "MOSI", "MISO", "NSS"].map(|signal| input(&input_signal(signal)));
     let &[irq] = description.interrupts.as_slice() else {
         panic!("an SPI interface has one interrupt")
     };
-    let pins = Pins { sck, mosi, nss, sck_net, miso, mosi_in, nss_in };
+    let pins = Pins { sck, mosi, miso, nss, sck_net, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
     let regs = Regs::new(description, cx.gate(name), irq, pins, requests);
     let last = description.base + description.size - 1;
@@ -231,6 +237,10 @@ async fn behaviour(cx: Cx<Regs>) {
         if cx.regs(|regs| regs.has_frame()) {
             // Clearing SPE, or MODF, stops the frames, and the pins with them.
             let _: Result<(), Disabled> = Shifter::new(&cx).run().await;
+            continue;
+        }
+        if cx.regs(|regs| regs.is_target()) {
+            target::follow(&cx).await;
             continue;
         }
         let nss = cx.regs(|regs| regs.watched_nss());
@@ -431,16 +441,18 @@ struct Frame {
     input: Option<NetId>,
 }
 
-/// The controller's drivers on SCK, MOSI and NSS, and the signals it reads.
+/// The drivers on the pins, and the signals that read them.
 #[derive(Clone, Copy)]
 struct Pins {
     sck: DriverId,
     mosi: DriverId,
+    miso: DriverId,
     nss: DriverId,
     /// What `sck` drives.
     sck_net: NetId,
-    miso: NetId,
+    sck_in: NetId,
     mosi_in: NetId,
+    miso_in: NetId,
     nss_in: NetId,
 }
 
@@ -462,6 +474,10 @@ pub struct Regs {
     /// SPE was cleared in a receive-only mode, whose last frame is still
     /// under way.
     stopping: bool,
+    target: Target,
+    /// The cycle at which the chip last went into Stop mode, which stops the
+    /// SPI's clock.
+    slept_at: Option<u64>,
     ovr: bool,
     /// SPI_DR was read since OVR was set: a read of SPI_SR clears it.
     ovr_read: bool,
@@ -501,6 +517,8 @@ impl Regs {
             rx: VecDeque::new(),
             shifting: false,
             stopping: false,
+            target: Target::IDLE,
+            slept_at: None,
             ovr: false,
             ovr_read: false,
             modf: false,
@@ -536,7 +554,7 @@ impl Regs {
     /// while that sends (section 27.4.1, BIDIOE: "transmit-only mode").
     fn input(&self) -> Option<NetId> {
         match (self.cr1 & BIDIMODE != 0, self.cr1 & BIDIOE != 0) {
-            (false, _) => Some(self.pins.miso),
+            (false, _) => Some(self.pins.miso_in),
             (true, false) => Some(self.pins.mosi_in),
             (true, true) => None,
         }
@@ -555,13 +573,16 @@ impl Regs {
             return None;
         }
         self.shifting = true;
-        let out = self.sends().then(|| {
-            let low = self.tx.pop_front().expect("a frame is there");
-            let two = self.frame_bytes() == 2;
-            let high = if two { self.tx.pop_front().expect("a frame") } else { 0 };
-            u16::from_le_bytes([low, high])
-        });
+        let out = self.sends().then(|| self.pop_frame());
         Some(Frame { out, input: self.input() })
+    }
+
+    /// Take a frame from TXFIFO, which has one.
+    fn pop_frame(&mut self) -> u16 {
+        let low = self.tx.pop_front().expect("a frame is there");
+        let two = self.frame_bytes() == 2;
+        let high = if two { self.tx.pop_front().expect("a frame") } else { 0 };
+        u16::from_le_bytes([low, high])
     }
 
     /// Put a received frame in RXFIFO, or lose it with OVR set (section
@@ -587,12 +608,17 @@ impl Regs {
 
     /// Whether a frame is under way or about to be.
     fn busy(&self) -> bool {
-        self.shifting || (self.running() && (!self.sends() || !self.tx.is_empty()))
+        self.shifting
+            || self.target.in_frame()
+            || (self.running() && (!self.sends() || !self.tx.is_empty()))
     }
 
     /// BSY, which is low "in the bidirectional receive mode of master mode"
     /// (section 27.3.10.3).
     fn bsy(&self) -> bool {
+        if self.is_target() {
+            return self.target_busy();
+        }
         self.busy() && self.cr1 & (MSTR | BIDIMODE | BIDIOE) != MSTR | BIDIMODE
     }
 
@@ -652,8 +678,8 @@ impl Regs {
 
     // ---- pins ----
 
-    /// Drive the pins as SPE, MSTR and NSS's settings ask, outside a frame:
-    /// SCK idle, MOSI unknown if it sends, and NSS low with SSOE and without
+    /// Drive a controller's pins as NSS's settings ask, outside a frame: SCK
+    /// idle, MOSI unknown if it sends, and NSS low with SSOE and without
     /// SSM, while SPE is set.
     /// Otherwise the pins are released (section 27.3.9.7, note 1).
     fn enable_pins(&mut self, on: bool, cx: &mut BusCx) {
@@ -810,10 +836,15 @@ impl Regs {
                 what: "setting SPE before the last frame of a receive-only mode has ended",
             });
         }
-        if changed & SPE != 0 && value & SPE == 0 && self.sends() && self.busy() {
+        let unfinished = match self.is_target() {
+            true => self.target_busy() || !self.tx.is_empty(),
+            false => self.sends() && self.busy(),
+        };
+        if changed & SPE != 0 && value & SPE == 0 && unfinished {
             // Section 27.3.9.3: "When the SPI is disabled at the master
             // transmitter while a frame transaction is ongoing or next data
             // frame is stored in TXFIFO, the SPI behavior is not guaranteed."
+            // It says nothing of a target.
             return Err(PeripheralFault::Unmodelled {
                 what: "clearing SPE while a frame is under way or waits in TXFIFO",
             });
@@ -829,20 +860,21 @@ impl Regs {
                 value &= !(SPE | MSTR);
             }
         }
-        if value & SPE != 0 && value & MSTR == 0 {
-            return Err(PeripheralFault::Unmodelled { what: "SPI target mode (SPE without MSTR)" });
-        }
         let was_on = self.cr1 & SPE != 0;
         self.cr1 = value;
         if value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && value & SSI == 0 {
             self.mode_fault();
         }
         let on = self.cr1 & SPE != 0;
-        if on == was_on {
-            if on && changed & (BIDIMODE | BIDIOE | RXONLY) != 0 {
+        if on && was_on && changed & MSTR != 0 {
+            // As section 27.3.4 has a node take over the bus.
+            self.switch(false, cx);
+            self.switch(true, cx);
+        } else if on == was_on {
+            if self.running() && changed & (BIDIMODE | BIDIOE | RXONLY) != 0 {
                 cx.drive(self.pins.mosi, self.idle_mosi());
             }
-        } else if !on && self.shifting {
+        } else if value & SPE == 0 && self.shifting {
             // Section 27.3.9.3: in a receive-only mode SPE is cleared "while
             // the last data frame is ongoing", which still comes in.
             self.stopping = true;
@@ -871,7 +903,8 @@ impl Regs {
         self.enabled += 1;
         self.shifting = false;
         self.stopping = false;
-        self.enable_pins(on, cx);
+        self.enable_pins(on && self.running(), cx);
+        self.switch_target(cx);
     }
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
@@ -966,6 +999,13 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() {
+            self.slept_at = Some(cx.cycle);
+        }
+        Ok(false)
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {

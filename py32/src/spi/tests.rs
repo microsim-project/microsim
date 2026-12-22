@@ -16,6 +16,8 @@ use microsim_parts::memory::w25q16jv::{self, Part};
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
 
+mod target;
+
 const SPI1: u32 = 0x4001_3000;
 const GPIOA: u32 = 0x5000_0000;
 const RCC_IOPENR: u32 = 0x4002_1034;
@@ -575,7 +577,6 @@ fn unmodelled_settings_are_faults() {
     let mut b = bench();
     for (offset, value, what) in [
         (reg::CR1, CONTROLLER | RXONLY | BIDIMODE, "RXONLY together with BIDIMODE"),
-        (reg::CR1, SPE, "target mode (SPE without MSTR)"),
         (reg::CR1, CONTROLLER | 1 << 11, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 12, "a reserved bit of SPI_CR1"),
         (reg::CR1, CONTROLLER | 1 << 13, "a reserved bit of SPI_CR1"),

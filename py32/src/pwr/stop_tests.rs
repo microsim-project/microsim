@@ -41,6 +41,7 @@ const EXTI_PR: u32 = EXTI + 0x0C;
 const EXTI_IMR: u32 = EXTI + 0x80;
 const FLASH: u32 = 0x4002_2000;
 const GPIOA: u32 = 0x5000_0000;
+const GPIOB: u32 = 0x5000_0400;
 const TIM3: u32 = 0x4000_0400;
 const TIM3_CNT: u32 = TIM3 + 0x24;
 const RTC: u32 = 0x4000_2800;
@@ -51,6 +52,7 @@ const I2C: u32 = 0x4000_5400;
 const LPTIM: u32 = 0x4000_7C00;
 const COMP1: u32 = 0x4001_0200;
 const ADC: u32 = 0x4001_2400;
+const SPI1: u32 = 0x4001_3000;
 const USART1: u32 = 0x4001_3800;
 const DBG_CR: u32 = 0x4001_5804;
 
@@ -726,6 +728,35 @@ fn stop_during_an_i2c_transfer_is_refused() {
     b.set(I2C, 1 | 1 << 8).after(Time::from_us(20));
     let text = b.refused(Time::from_us(20));
     assert!(text.contains("I2C") && text.contains("during an I2C transfer"), "{text}");
+}
+
+/// An SPI target that is selected does not keep the chip out of Stop mode, but
+/// a frame that comes there is a fault, once the chip wakes.
+///
+/// RM table 6-2 has the SPI off in Stop mode, and no document says what an SCK
+/// does then.
+#[test]
+fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
+    let mut b = bench();
+    // PB3 is SCK (AF0), and SSM without SSI selects the target.
+    let sck = b.mcu.pin("PB3").unwrap();
+    let part = b.mcu.sim.add_component("controller", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(sck, Drive::Low);
+    b.modify(RCC_IOPENR, 0, 0b10).modify(GPIOB, 0b11 << 6, 0b10 << 6);
+    b.modify(RCC_APBENR2, 0, 1 << 12).after(Time::from_us(1));
+    b.set(SPI1, 1 << 10 | 1 << 9 | 1 << 6).stop();
+    for _ in 0..8 {
+        b.mcu.drive(sck, Drive::High);
+        b.after(Time::from_us(1));
+        b.mcu.drive(sck, Drive::Low);
+        b.after(Time::from_us(1));
+    }
+    b.press();
+    let end = b.mcu.sim.now() + Time::from_us(30);
+    let text = b.mcu.run_to(end).unwrap_err().to_string();
+    assert!(text.contains("SPI1") && text.contains("an SCK that runs in Stop mode"), "{text}");
 }
 
 /// The ADC stands still in Stop mode, so one that converts keeps the chip out
