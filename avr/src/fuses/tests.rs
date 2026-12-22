@@ -1,11 +1,11 @@
 use super::*;
 use crate::asm::Asm;
 use crate::atmega48;
-use crate::atmega168p;
 use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::crystal;
+use crate::{atmega16u2, atmega168p};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
@@ -153,17 +153,25 @@ fn a_crystal_the_fuses_do_not_select_is_not_used() {
 
 /// A programmed fuse whose effect is not modelled is refused.
 ///
-/// CKOUT, DWEN and WDTON are in DS40002061B tables 28-8 and 28-9.
+/// CKOUT and DWEN are in DS40002061B tables 28-9 and 28-8.
 #[test]
 fn programmed_fuses_that_are_not_modelled_are_refused() {
-    for (name, what) in [
-        ("CKOUT", "the clock output on CLKO"),
-        ("DWEN", "debugWIRE"),
-        ("WDTON", "the watchdog always on"),
-    ] {
+    for (name, what) in [("CKOUT", "the clock output on CLKO"), ("DWEN", "debugWIRE")] {
         let why = format!("{name} is programmed, and {what} is not modelled");
         assert_eq!(clock(&shipped().program(name)), Err(why));
     }
+}
+
+/// WDTON is taken where the watchdog has a model, and refused on the
+/// ATmega16U2, where it has none.
+///
+/// WDTON is in DS40002061B table 28-8 and Atmel-7799E table 25-4.
+#[test]
+fn wdton_is_refused_without_a_model_of_the_watchdog() {
+    assert_eq!(clock(&shipped().program("WDTON")), Ok(1_000_000));
+    let atmega16u2 = Config::new(atmega16u2::device()).crystal(8_000_000).program("WDTON");
+    let why = "WDTON is programmed, and the chip's watchdog is not modelled";
+    assert_eq!(clock(&atmega16u2), Err(why.into()));
 }
 
 /// SPIEN, EESAVE and BODLEVEL are taken as they are, as they change nothing

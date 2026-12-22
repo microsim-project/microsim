@@ -15,6 +15,10 @@
 //! MCUSR is, so the watchdog runs on after it has reset the chip, with the
 //! shortest time-out. The count starts as the chip leaves reset.
 //!
+//! With the WDTON fuse programmed the watchdog always runs, and only resets
+//! the chip: WDE is locked to 1 and WDIE to 0. The timed sequence still
+//! changes WDP3:0.
+//!
 //! The oscillator runs at its nominal 128 kHz (figure 11-7), from power-on.
 //! Table 9-2 gives tTOUT, which it times as well, as 4.1 ms for 512 of its
 //! cycles, which would be 125 kHz, and table 11-2 the time-outs as 16 ms for
@@ -85,6 +89,8 @@ const LAST_WDP: u8 = 9;
 pub struct Regs {
     layout: Layout,
     vector: u32,
+    /// Whether the WDTON fuse is programmed.
+    always_on: bool,
     wdif: bool,
     /// The cycle WDIF was set at, which requests the interrupt from the
     /// next.
@@ -102,16 +108,18 @@ pub struct Regs {
 
 pub type Wdt = Async<Regs>;
 
-/// The watchdog with its register where a device has it, stopped, and its
-/// interrupt at `vector`.
-pub fn placed(layout: Layout, vector: u32) -> Wdt {
+/// The watchdog with its register where a device has it, and its interrupt at
+/// `vector`. It is stopped until the program starts it, unless it is
+/// `always_on`, by the WDTON fuse.
+pub fn placed(layout: Layout, vector: u32, always_on: bool) -> Wdt {
     let regs = Regs {
         layout,
         vector,
+        always_on,
         wdif: false,
         raised_at: 0,
         wdie: false,
-        wde: false,
+        wde: always_on,
         wdp: 0,
         wdce_until: None,
         from: None,
@@ -119,12 +127,12 @@ pub fn placed(layout: Layout, vector: u32) -> Wdt {
     Async::new(regs, behaviour)
 }
 
-/// Start as the chip leaves reset if WDRF is set, then time out whenever the
-/// count is over.
+/// Start as the chip leaves reset if WDRF or WDTON has it so, then time out
+/// whenever the count is over.
 async fn behaviour(cx: Cx<Regs>) {
     cx.running().await;
     cx.access(|regs, bus| {
-        regs.wde = bus.shared::<Shared>().wdrf;
+        regs.wde |= bus.shared::<Shared>().wdrf;
         regs.start_or_stop(bus);
     });
     loop {
@@ -208,11 +216,11 @@ impl Regs {
                 });
             }
             self.wdp = wdp;
-            self.wde = cx.shared::<Shared>().wdrf;
+            self.wde = self.always_on || cx.shared::<Shared>().wdrf;
             self.wdce_until = None;
         }
         self.wde |= value & WDE != 0;
-        self.wdie = value & WDIE != 0;
+        self.wdie = value & WDIE != 0 && !self.always_on;
         self.wdif &= value & WDIF == 0;
         self.start_or_stop(cx);
         Ok(())

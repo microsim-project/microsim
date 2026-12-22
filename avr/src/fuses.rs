@@ -7,11 +7,11 @@
 //! external reset. They also choose where the chip starts, BOOTRST and
 //! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
 //! pin, RSTDISBL. On a chip with an HWB pin, HWBE lets that pin choose the
-//! boot loader as an external reset ends. A fuse whose effect is not modelled
-//! is refused unless it is unprogrammed. Fuses that matter only to a
-//! programmer, or to a supply that is not modelled, are taken as they are:
-//! SPIEN, EESAVE and BODLEVEL. A chip with a fuse that is none of these is not
-//! built.
+//! boot loader as an external reset ends. WDTON keeps the watchdog on. A fuse
+//! whose effect is not modelled is refused unless it is unprogrammed. Fuses
+//! that matter only to a programmer, or to a supply that is not modelled, are
+//! taken as they are: SPIEN, EESAVE and BODLEVEL. A chip with a fuse that is
+//! none of these is not built.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -76,7 +76,7 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("BOOTSZ", 2, Effect::Needed),
     ("RSTDISBL", 1, Effect::Optional),
     ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
-    ("WDTON", 1, Effect::Unmodelled("the watchdog always on")),
+    ("WDTON", 1, Effect::Optional),
     ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
     ("JTAGEN", 1, Effect::Optional),
     ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
@@ -391,6 +391,9 @@ fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
         if programmed(device, bytes, name) {
             return Err(format!("{name} is programmed, and {what} is not modelled"));
         }
+    }
+    if programmed(device, bytes, "WDTON") && !device.has_watchdog() {
+        return Err("WDTON is programmed, and the chip's watchdog is not modelled".into());
     }
     Ok(())
 }

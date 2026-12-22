@@ -190,6 +190,34 @@ fn an_external_reset_stops_the_watchdog_unless_wdrf_is_set() {
     assert_eq!(wdtcsr(&mut mcu), WDE);
 }
 
+/// Table 11-1: with WDTON programmed the watchdog is in the system reset mode
+/// whatever WDE and WDIE are. "The System Reset mode bit (WDE) and Interrupt
+/// mode bit (WDIE) are locked to 1 and 0 respectively" (section 11.8.2). It
+/// runs from power-on.
+#[test]
+fn with_wdton_programmed_the_watchdog_always_resets_the_chip() {
+    let config = || crystal(16_000_000).fuse("SUT", 0b01).program("WDTON");
+    let mut mcu = build_for(config(), |a| program(a, |_| {}));
+    assert_eq!(wdtcsr(&mut mcu), WDE);
+    run_to(&mut mcu, MS_16 - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, MS_16 + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
+
+    // The program tries to turn it off, which only changes the time-out.
+    let mut mcu = build_for(config(), |a| {
+        program(a, |a| {
+            set(a, WDIE | 1);
+            a.sei();
+        });
+    });
+    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert_eq!((wdtcsr(&mut mcu), mcu.cpu.r[20]), (WDE | 1, 0));
+    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}
+
 /// Table 11-1: with WDIE alone set, each time-out requests the interrupt
 /// and nothing resets the chip. The vector clears WDIF. WDIE stays set, as
 /// in Microchip's simulator core for the ATmega168P: section 11.9.2 has the

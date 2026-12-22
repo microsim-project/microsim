@@ -1196,7 +1196,8 @@ fn xmem_pins(
     })
 }
 
-/// What the models are wired to besides their registers.
+/// What the models are wired to besides their registers, and the fuse that
+/// one takes.
 struct Wiring<'a> {
     /// The inputs of each port's pins, where the chip has them.
     pin_inputs: BTreeMap<char, [Option<InputId>; 8]>,
@@ -1216,6 +1217,8 @@ struct Wiring<'a> {
     spi: Option<spi::Wires>,
     /// See [`twi_pins`].
     twi: Option<twi::Wires>,
+    /// Whether the WDTON fuse is programmed.
+    wdton: bool,
 }
 
 impl Wiring<'_> {
@@ -1341,7 +1344,7 @@ fn add_model(
             peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
         }
         Model::Wdt { layout, vector } => {
-            peripherals.push(name, wdt::placed(layout.clone(), *vector))
+            peripherals.push(name, wdt::placed(layout.clone(), *vector, wiring.wdton))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];
@@ -1466,6 +1469,7 @@ impl Core for Cpu {
             xmem,
             spi,
             twi,
+            wdton: fuses::programmed(device, &fuses, "WDTON"),
         };
         let xmem = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
