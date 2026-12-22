@@ -34,6 +34,23 @@ fn a_pll_input_other_than_24_mhz_is_a_finding() {
     }
 }
 
+/// An HSI that is off is off at each of its frequencies, and one at 24 MHz is
+/// what the PLL takes, nominally. DS table 5-15 has it 7.94 to 8.06 MHz at 25
+/// °C with HSI_FS at 001.
+#[test]
+fn an_hsi_that_is_off_is_as_far_off_at_every_setting() {
+    let config = Config::new(device()).param("fHSI", "8.04 MHz").unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 8_040_000);
+    let settings = FACTORY.map(|(_, word)| {
+        mcu.write(RCC + ICSCR, Size::Word, LSI_TRIM_RESET | word).unwrap();
+        mcu.chip.clock().hz()
+    });
+    assert_eq!(settings, [4_020_000, 8_040_000, 16_080_000, 22_230_600, 24_120_000]);
+    mcu.write(RCC + CR, Size::Word, HSION | PLLON).unwrap();
+    assert_eq!(errata(&mcu), <[&str; 0]>::default());
+}
+
 /// AN1065: with an APB prescaler of n above 1, "add (n + 2) NOPs after a
 /// module's reset, before its registers can be read or written". A load right
 /// after the write that ends the reset is one cycle after it.

@@ -111,6 +111,18 @@ fn the_temporization_is_the_stm32f303xbcs() {
     assert_eq!(device().temporization, Limits { minimum, typical, maximum });
 }
 
+/// DocID026415 rev 5 table 40: fHSI is 8 MHz, off by -2.8 to 3.8 % over
+/// temperature. tSU(HSI) is 1 to 2 µs.
+#[test]
+fn the_hsi_is_as_table_40_has_it() {
+    let hz = |hz| Some(Frequency::from_hz(hz));
+    let limits = Limits { minimum: hz(7_776_000), typical: hz(8_000_000), maximum: hz(8_304_000) };
+    assert_eq!(device().hsi_frequency, limits);
+    let ns = |ns| Some(Time::from_ns(ns));
+    let limits = Limits { minimum: ns(1_000), typical: None, maximum: ns(2_000) };
+    assert_eq!(device().hsi_start_up, limits);
+}
+
 /// DocID026415 rev 5 table 41: fLSI is 30 to 50 kHz, and 40 kHz typical.
 /// tsu(LSI) is 85 µs at most.
 #[test]

@@ -11,6 +11,7 @@ use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::gate::Gate;
+use microsim_stm32::hsi::Symbols;
 use microsim_stm32::reset::NrstMode;
 use microsim_stm32::{
     Config, Context, Description, Family, Model, ModelledRegister, Names, PeripheralDescription,
@@ -25,6 +26,7 @@ const OTHER: Family = Family {
     hse_signals: &[["HSE_IN", "HSE_OUT"]],
     watchdog_option: "DOG_SW",
     modelled_options: &[],
+    hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tHSI" },
     lsi_start_up: "tLSI",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     reset: microsim_stm32::reset::Traits::STM32,
@@ -178,6 +180,8 @@ checked = true
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }
+fHSI = { type = "frequency", typical = "24 MHz", checked = true }
+tHSI = { type = "time", typical = "1 us", checked = true }
 tLSI = { type = "time", typical = "80 us", checked = true }
 "#;
 

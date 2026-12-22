@@ -26,7 +26,7 @@ use microsim_core::peripheral::{
     AddressMap, Guard, MemoryRequest, Peripheral, PeripheralId, Peripherals,
 };
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{self};
+use microsim_core::sim::{self, Rate};
 use microsim_loader::{LoadError, Segment};
 
 use crate::deep_sleep::{self, DeepSleep};
@@ -437,7 +437,7 @@ impl<D: Describe<v7m::Config>> From<D> for Box<dyn Describe<v7m::Config>> {
 /// themselves to it.
 pub struct Layout {
     name: String,
-    hz: u64,
+    rate: Rate,
     mem: Memory,
     peripherals: Peripherals,
     map: AddressMap,
@@ -467,9 +467,9 @@ impl Layout {
         self
     }
 
-    /// The frequency of the chip's clock after reset.
-    pub fn hz(&self) -> u64 {
-        self.hz
+    /// The rate of the chip's clock after reset.
+    pub fn rate(&self) -> Rate {
+        self.rate
     }
 
     /// Add a memory region of `size` bytes, filled with `fill`. Only
@@ -608,11 +608,11 @@ pub struct Builder<K = Config> {
 
 impl<K> Builder<K> {
     /// A chip called `name`, such as `"STM32C031C6T"`, with a core
-    /// configured as `config`, clocked at `hz`.
-    pub fn new(name: impl Into<String>, config: K, hz: u64) -> Self {
+    /// configured as `config`, clocked at `rate`.
+    pub fn new(name: impl Into<String>, config: K, rate: impl Into<Rate>) -> Self {
         let layout = Layout {
             name: name.into(),
-            hz,
+            rate: rate.into(),
             mem: Memory::default(),
             peripherals: Peripherals::new(),
             map: AddressMap::new(),
@@ -823,7 +823,7 @@ fn build<C: Cortex + Core<Memory = Memory>>(
         });
     }
     let io = Io::new(layout.peripherals, layout.map);
-    let mut chip = Chip::new(io, layout.hz);
+    let mut chip = Chip::new(io, layout.rate);
     let shared = (layout.shared)(&mut chip);
     let chip = chip.with_shared(shared);
     let mut machine = Machine::new(layout.name, C::new(config), layout.mem, chip, layout.pins);

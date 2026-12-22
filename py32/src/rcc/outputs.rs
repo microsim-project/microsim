@@ -11,7 +11,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Time;
+use microsim_core::sim::{Rate, Time};
 use microsim_stm32::Shared;
 use microsim_stm32::mco::Source;
 
@@ -28,20 +28,20 @@ impl Rcc {
         cfgr: u32,
         shared: &Shared,
     ) -> Result<Option<Source>, PeripheralFault> {
-        let of = |hz, flag| Source::oscillator((hz, 1), self.ready_at(flag, shared));
+        let of = |rate: Rate, flag| Source::oscillator((rate, 1), self.ready_at(flag, shared));
         let source = match (cfgr & MCOSEL) >> MCOSEL.trailing_zeros() {
             0b000 => return Ok(None),
             0b001 => self.sysclk_output()?,
             0b010 => return refused("the clock output MCO of the HSI_10M (RCC_CFGR MCOSEL)"),
             // The HSI before HSIDIV, as figure 8-1 has it.
             0b011 => of(self.hsi(self.tree.icscr)?, HSIRDYF)?,
-            0b100 => of(self.hse_hz(), HSERDYF)?,
+            0b100 => of(self.hse_hz().into(), HSERDYF)?,
             0b101 => {
-                let (hz, _) = self.sysclk(Tree { sws: PLL, ..self.tree })?;
-                of(hz, PLLRDYF)?
+                let (rate, _) = self.sysclk(Tree { sws: PLL, ..self.tree })?;
+                of(rate, PLLRDYF)?
             }
-            0b110 => of(self.lsi_hz, LSIRDYF)?,
-            _ => of(LSE_HZ, LSERDYF)?,
+            0b110 => of(self.lsi_hz.into(), LSIRDYF)?,
+            _ => of(LSE_HZ.into(), LSERDYF)?,
         };
         Ok(Some(source.divided_by(1 << ((cfgr & MCOPRE) >> MCOPRE.trailing_zeros()))))
     }
@@ -55,10 +55,10 @@ impl Rcc {
 
     /// SYSCLK, as MCO carries it.
     fn sysclk_output(&self) -> Result<Source, PeripheralFault> {
-        let hz = self.sysclk(self.tree)?;
+        let rate = self.sysclk(self.tree)?;
         match self.hse_edges(self.tree) {
-            Some(edge) => Source::oscillator(hz, Some(edge)),
-            None => Ok(Source::sysclk(hz, self.sysclk_changes)),
+            Some(edge) => Source::oscillator(rate, Some(edge)),
+            None => Ok(Source::sysclk(rate, self.sysclk_changes)),
         }
     }
 

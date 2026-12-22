@@ -126,12 +126,13 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::{Rate, Time};
 
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
 use crate::gate::Gate;
+use crate::hsi::Hsi;
 use crate::mco::{self, Output};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
@@ -263,10 +264,6 @@ enum Series {
 /// How a family's RCC differs from the others'.
 struct Layout {
     series: Series,
-    /// The oscillator HSIDIV divides.
-    hsi: u64,
-    /// tsu, from HSION to HSIRDY.
-    hsi_start_up: Time,
     /// RCC_CR after a power-on reset.
     cr_reset: u32,
     /// RCC_CR's bits, of those that exist on the chips of the family.
@@ -300,9 +297,6 @@ struct Layout {
 /// RM0490 rev 6 sections 6.4.1, 6.4.3 and 6.4.20 to 6.4.22, for the C031.
 const C0: Layout = Layout {
     series: Series::C0,
-    hsi: 48_000_000,
-    // DS13867 rev 4 table 41: tsu(HSI48) 1.4 µs, typical.
-    hsi_start_up: Time::from_ns(1_400),
     // HSI48 on and ready, HSIDIV = 4, HSIKERDIV = 3.
     cr_reset: 0x0000_1540,
     // SYSDIV and the HSIUSB48 bits are reserved on the C031.
@@ -340,9 +334,6 @@ const C0: Layout = Layout {
 /// RM0444 rev 6 sections 5.4.1, 5.4.3, 5.4.21 and 5.4.23, for the G071.
 const G0: Layout = Layout {
     series: Series::G0,
-    hsi: 16_000_000,
-    // DS12232 rev 5 table 41: tsu(HSI16) 0.8 µs, typical.
-    hsi_start_up: Time::from_ns(800),
     // HSI16 on and ready, HSIDIV = 1.
     cr_reset: 0x0000_0500,
     // HSI48ON and HSI48RDY are reserved on chips without the HSI48, which
@@ -445,15 +436,15 @@ const TIMER_ON_SYSCLK: PeripheralFault = PeripheralFault::Unmodelled {
            SYSCLK on revision B (ES0418 rev 6 section 2.8.6)",
 };
 
-/// HCLK's frequency, from SYSCLK at `numerator / denominator` hertz.
-fn hclk((numerator, denominator): (u64, u64), cfgr: u32) -> Result<u64, PeripheralFault> {
+/// HCLK's rate, from SYSCLK at `numerator / denominator`.
+fn hclk((numerator, denominator): (Rate, u64), cfgr: u32) -> Result<Rate, PeripheralFault> {
     let divider = denominator * hpre(cfgr);
-    if !numerator.is_multiple_of(divider) {
+    if !numerator.nominal_hz.is_multiple_of(divider) {
         return Err(PeripheralFault::Unmodelled {
             what: "an HCLK frequency that is not a whole number of hertz",
         });
     }
-    Ok(numerator / divider)
+    Ok(numerator.derived(numerator.nominal_hz / divider))
 }
 
 /// DS12232 rev 5 table 43: tLOCK, the PLL's lock time, is 15 µs typical and
@@ -506,6 +497,8 @@ pub struct Rcc {
     base: u32,
     names: Names,
     layout: &'static Layout,
+    /// The oscillator that HSIDIV divides.
+    hsi: Hsi,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
     /// HPRE, PPRE and the clock outputs' fields.
@@ -620,7 +613,7 @@ fn add(
 ) {
     let enables = enables(chip, cx);
     let resets = PeripheralResets::new(chip);
-    let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables, resets);
+    let mut rcc = Rcc::new(description, layout, (cx.hsi, chip.reset_hz), enables, resets);
     rcc.lsi_hz = cx.shared.lsi.hz();
     rcc.outputs = clock_outputs(layout, cx);
     let net = cx.signal(RTC_DOMAIN_RESET);
@@ -700,11 +693,12 @@ pub fn lanes(offset: u32, size: Size) -> (u32, u32) {
 }
 
 impl Rcc {
-    /// RCC as after reset, with the chip's clock at `reset_hz`.
+    /// RCC as after reset, with the HSI `hsi` and the chip's clock at nominally
+    /// `reset_hz`.
     fn new(
         description: &PeripheralDescription,
         layout: &'static Layout,
-        reset_hz: u64,
+        (hsi, reset_hz): (Hsi, u64),
         enables: Vec<Enable>,
         resets: PeripheralResets,
     ) -> Self {
@@ -713,6 +707,7 @@ impl Rcc {
             base: description.base,
             names: Names::new(description),
             layout,
+            hsi,
             cr: layout.cr_reset & !HSIRDY,
             cfgr: 0,
             sysclk_changes: 0,
@@ -747,7 +742,11 @@ impl Rcc {
             resets,
         };
         let hz = rcc.hclk(rcc.cr, rcc.sws, rcc.cfgr);
-        assert_eq!(hz, Ok(reset_hz), "the chip starts at the reset clock");
+        assert_eq!(
+            hz.map(|rate| rate.nominal_hz),
+            Ok(reset_hz),
+            "the chip starts at the reset clock"
+        );
         rcc
     }
 
@@ -756,28 +755,31 @@ impl Rcc {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
 
-    /// The frequency of the PLL's input, as `pllcfgr`'s PLLSRC selects it.
-    fn pll_input(&self, pllcfgr: u32) -> u64 {
+    /// The rate of the PLL's input, as `pllcfgr`'s PLLSRC selects it.
+    fn pll_input(&self, pllcfgr: u32) -> Rate {
         match pllcfgr & pll::PLLSRC {
-            pll::PLLSRC_HSE => self.hse_hz(),
-            _ => self.layout.hsi,
+            pll::PLLSRC_HSE => self.hse_hz().into(),
+            _ => self.hsi.rate,
         }
     }
 
-    /// SYSCLK's frequency as a fraction, from `source`, with RCC_CR `cr`.
-    fn sysclk(&self, cr: u32, source: u32) -> (u64, u64) {
+    /// SYSCLK's rate as a fraction, from `source`, with RCC_CR `cr`.
+    fn sysclk(&self, cr: u32, source: u32) -> (Rate, u64) {
         match source {
-            SW_HSE => (self.hse_hz(), 1),
-            SW_LSI => (self.lsi_hz, 1),
-            SW_LSE => (LSE_HZ, 1),
-            SW_PLLRCLK => pll::r(self.pllcfgr, self.pll_input(self.pllcfgr)),
-            _ => (self.layout.hsi, hsidiv(cr)),
+            SW_HSE => (self.hse_hz().into(), 1),
+            SW_LSI => (self.lsi_hz.into(), 1),
+            SW_LSE => (LSE_HZ.into(), 1),
+            SW_PLLRCLK => {
+                let input = self.pll_input(self.pllcfgr);
+                let (hz, divider) = pll::r(self.pllcfgr, input.nominal_hz);
+                (input.derived(hz), divider)
+            }
+            _ => (self.hsi.rate, hsidiv(cr)),
         }
     }
 
-    /// HCLK's frequency from `source`, with RCC_CR `cr` and RCC_CFGR
-    /// `cfgr`.
-    fn hclk(&self, cr: u32, source: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
+    /// HCLK's rate from `source`, with RCC_CR `cr` and RCC_CFGR `cfgr`.
+    fn hclk(&self, cr: u32, source: u32, cfgr: u32) -> Result<Rate, PeripheralFault> {
         hclk(self.sysclk(cr, source), cfgr)
     }
 
@@ -972,7 +974,7 @@ impl Rcc {
     /// RM0490 rev 6 section 6.4.6: HSIRDYF is set only "in response to
     /// setting the HSION", so not here.
     fn wake(&mut self, cx: &BusCx) {
-        let ready = Some(cx.clock.time_of_edge(cx.cycle) + self.layout.hsi_start_up);
+        let ready = Some(cx.clock.time_of_edge(cx.cycle) + self.hsi.start_up);
         self.hsi_ready_at = ready;
         self.flagged[HSIRDYF.trailing_zeros() as usize] = ready;
     }
@@ -1042,7 +1044,7 @@ impl Rcc {
                     what: "starting the PLL from the HSE while HSEON is clear",
                 });
             }
-            pll::check_start(self.pllcfgr, self.pll_input(self.pllcfgr), range)?;
+            pll::check_start(self.pllcfgr, self.pll_input(self.pllcfgr).nominal_hz, range)?;
         }
         // RM0444 rev 6 section 5.4.1: PLLON "cannot be reset if the PLL
         // clock is used as the system clock".
@@ -1065,11 +1067,11 @@ impl Rcc {
             self.watch_hse(cx);
         }
         if cr & !old & HSION != 0 {
-            self.hsi_ready_at = Some(now + self.layout.hsi_start_up);
+            self.hsi_ready_at = Some(now + self.hsi.start_up);
         } else if old & !cr & HSION != 0 {
             if self.hsi_ready(now) {
                 // "HSIRDY goes low after 6 HSI16 clock cycles."
-                self.hsi_ready_until = now + Time::from_ps(6_000_000_000_000 / self.layout.hsi);
+                self.hsi_ready_until = now + Time::from_ps(6_000_000_000_000 / self.hsi.rate.hz);
             }
             self.hsi_ready_at = None;
         }
@@ -1200,7 +1202,7 @@ impl Rcc {
                 self.check_hse_in_range_2()?;
             }
             if self.cr & PLLON != 0 {
-                pll::check_start(self.pllcfgr, self.pll_input(self.pllcfgr), 2)?;
+                pll::check_start(self.pllcfgr, self.pll_input(self.pllcfgr).nominal_hz, 2)?;
             }
             Ok(())
         };
@@ -1222,7 +1224,7 @@ impl Rcc {
                 });
             }
             let range = cx.shared::<Shared>().clocks.range();
-            pll::check_outputs(value, changed & value, self.pll_input(value), range)?;
+            pll::check_outputs(value, changed & value, self.pll_input(value).nominal_hz, range)?;
         }
         if changed & pll::PLLREN != 0 && self.sws == SW_PLLRCLK {
             return Err(PeripheralFault::Unmodelled {
@@ -1269,7 +1271,7 @@ impl Rcc {
         cfgr: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let hz = self.hclk(cr, source, cfgr)?;
+        let rate = self.hclk(cr, source, cfgr)?;
         let shared = cx.shared::<Shared>();
         if hpre(cfgr) > 1 && shared.on_sysclk.iter().any(|&gate| shared.gates.is_on(gate)) {
             return Err(TIMER_ON_SYSCLK);
@@ -1279,16 +1281,16 @@ impl Rcc {
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
-        let changed = hz != clocks.hclk();
-        if changed && let Err(fault) = clocks.set_hclk(hz) {
+        let changed = rate != clocks.rate();
+        if changed && let Err(fault) = clocks.set_hclk(rate) {
             clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
         match phase {
             Some(phase) if changed || source != self.sws => {
-                cx.switch_clock(cx.cycle + 1, hz, phase);
+                cx.switch_clock(cx.cycle + 1, rate, phase);
             }
-            None if changed => cx.set_frequency(cx.cycle, hz),
+            None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
         }
         if source != self.sws {
@@ -1837,6 +1839,7 @@ mod rtc_tests;
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
+    use microsim_core::param::Param;
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
@@ -1885,8 +1888,11 @@ mod tests {
         let rails = sim.add_rails("VCC", "GND");
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         let mut chip = sim.build_component("U1", None).on(rails);
+        let start_up = device.hsi_start_up.nearest(Param::Typical, 0).unwrap();
+        let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };
+        let oscillators = (hsi, crate::lsi::TEST);
         let mut cx =
-            Context::new(&mut chip, &mut builder, device.family, &device.gates, crate::lsi::TEST);
+            Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);
         // In place of the ports, which take the pins on a whole chip.
         let pads = device.lse_pins.iter().chain(&device.hse_pins).flatten();
         for pad in pads {
@@ -1899,7 +1905,7 @@ mod tests {
         let description = device.peripheral("RCC").unwrap();
         let layout = if device.family == Family::C0 { &C0 } else { &G0 };
         let resets = PeripheralResets::new(device);
-        let mut rcc = Rcc::new(description, layout, hz, enables(device, &cx), resets);
+        let mut rcc = Rcc::new(description, layout, (cx.hsi, hz), enables(device, &cx), resets);
         rcc.lsi_hz = cx.shared.lsi.hz();
         rcc.outputs = clock_outputs(layout, &mut cx);
         let shared = cx.shared;

@@ -140,6 +140,16 @@ typical = "1 us"
 maximum = "2 us"
 checked = true
 
+[parameter.fHSI]
+type = "frequency"
+typical = "8 MHz"
+checked = true
+
+[parameter."tSU(HSI)"]
+type = "time"
+maximum = "2 us"
+checked = true
+
 [parameter.fLSI]
 type = "frequency"
 typical = "40 kHz"

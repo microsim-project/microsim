@@ -21,8 +21,8 @@ use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square};
+use microsim_core::sim::{Rate, Time};
 use microsim_core::units::Frequency;
 
 use crate::Context;
@@ -52,16 +52,16 @@ enum Edges {
 }
 
 impl Source {
-    /// SYSCLK, at the fraction `hz` of hertz, after `changes` changes.
-    pub fn sysclk((hz, divider): (u64, u64), changes: u32) -> Source {
-        Source { hz, divider: 1, edges: Edges::SysClk(changes) }.divided_by(divider)
+    /// SYSCLK, at `rate` over `divider`, after `changes` changes.
+    pub fn sysclk((rate, divider): (Rate, u64), changes: u32) -> Source {
+        Source { hz: rate.hz, divider: 1, edges: Edges::SysClk(changes) }.divided_by(divider)
     }
 
-    /// An oscillator at the fraction `hz` of hertz that is or will be ready at
+    /// An oscillator at `rate` over `divider` that is or will be ready at
     /// `ready`. It is `None` for one that is off, which is refused: the manuals
     /// do not have the output start it.
     pub fn oscillator(
-        (hz, divider): (u64, u64),
+        (rate, divider): (Rate, u64),
         ready: Option<Time>,
     ) -> Result<Source, PeripheralFault> {
         let Some(ready) = ready else {
@@ -69,7 +69,7 @@ impl Source {
                 what: "a clock output (RCC_CFGR MCOSEL) of a clock that is off",
             });
         };
-        Ok(Source { hz, divider: 1, edges: Edges::From(ready) }.divided_by(divider))
+        Ok(Source { hz: rate.hz, divider: 1, edges: Edges::From(ready) }.divided_by(divider))
     }
 
     /// This clock over `divider` more.

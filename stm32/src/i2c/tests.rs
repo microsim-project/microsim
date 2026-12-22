@@ -10,6 +10,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
@@ -69,7 +70,8 @@ struct Bench {
 /// The board, running `firmware`, with I2C1's clock and pins set up if
 /// `set_up`.
 fn board(firmware: &[u8], set_up: bool) -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB6").unwrap(), mcu.pin("PB7").unwrap());
     let rails = mcu.rails;

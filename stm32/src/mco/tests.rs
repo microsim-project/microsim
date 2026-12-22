@@ -5,6 +5,7 @@
 //! DS12232 rev 5.
 
 use microsim_arm::mcu::Standalone;
+use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Wave;
 use microsim_core::{Fault, FindingKind};
@@ -56,7 +57,12 @@ fn mco(select: u32, pre: u32) -> u32 {
 /// `device` running the instructions of `code`, two to a word, with PA8 on AF0
 /// and PA10 on AF3.
 fn running(device: &'static Description, code: &[u32]) -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
+    running_as(Config::new(device).params(Param::Typical), code)
+}
+
+/// [`running`], on a chip from `config`.
+fn running_as(config: Config, code: &[u32]) -> Standalone {
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     // The stack's top and the reset vector.
     let words = [&[0x2000_0400, 0x0800_0009], code].concat();
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -137,6 +143,23 @@ fn changes(mcu: &Standalone, from: Time, to: Time) -> Vec<(Time, Level)> {
 fn rises(mcu: &Standalone, from: Time, to: Time) -> Vec<Time> {
     let highs = changes(mcu, from, to).into_iter().filter(|&(_, level)| level == Level::High);
     highs.map(|(time, _)| time).collect()
+}
+
+/// The outputs of the HSI48 and of SYSCLK, which comes from it, are off by as
+/// much as it is. Firmware may measure the one with the other.
+///
+/// DS13867 rev 4 table 41 has the HSI48 from 47.92 to 48.40 MHz at 30 °C.
+/// SYSCLK is a quarter of it after reset (RM0490 rev 6 section 6.4.1).
+#[test]
+fn an_hsi48_that_is_off_is_output_as_it_is() {
+    let config = Config::new(stm32c031::device()).param("fHSI48", "48.4 MHz").unwrap();
+    let mut mcu = running_as(config, &[0xE7FE_E7FE]);
+    assert_eq!(mcu.chip.clock().hz(), 12_100_000);
+    for (select, divider) in [(HSI, 1), (SYSCLK, 4)] {
+        modify(&mut mcu, RCC_CFGR, 0xF << 24, mco(select, 0));
+        wait(&mut mcu, us(10));
+        assert_eq!(clock_on(&mcu, "PA8"), Some((48_400_000, divider)), "{select:#06b}");
+    }
 }
 
 /// RM0490 rev 6 section 6.4.3 lists the C0's MCOSEL: SYSCLK, HSI48, HSE, LSI
@@ -450,7 +473,7 @@ fn one_chip_runs_from_the_clock_output_of_another() {
     let (u1, wire, rails) = (mcu.id, mcu.pin("PA8").unwrap(), mcu.rails);
     let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let config = Config::new(stm32c031::device()).skip_start_up();
+    let config = Config::new(stm32c031::device()).params(Param::Typical).skip_start_up();
     let u2 = Mcu::builder("U2", config).connect("PF0", wire).rails(rails);
     let u2 = u2.load(&[Segment { addr: 0x0800_0000, data }]);
     mcu.id = u2.build(&mut mcu.sim).unwrap();

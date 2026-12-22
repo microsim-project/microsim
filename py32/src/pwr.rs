@@ -71,7 +71,6 @@ use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Sh
 pub(crate) use self::pvd::HYSTERESIS;
 use self::pvd::Pvd;
 use crate::Description;
-use crate::rcc::HSI_START_UP;
 
 mod pvd;
 
@@ -125,6 +124,8 @@ pub struct Pwr {
     gate: Gate,
     cr1: u32,
     pvd: Pvd,
+    /// The HSI's start-up time.
+    hsi_start_up: Time,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
     starts: Option<u64>,
 }
@@ -137,6 +138,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gate: cx.gate(&description.name),
         cr1: CR1_RESET,
         pvd: Pvd::new(CR2_RESET, cx),
+        hsi_start_up: cx.hsi.start_up,
         starts: None,
     };
     let last = description.base + description.size - 1;
@@ -218,8 +220,8 @@ impl Pwr {
         };
         let flash = [5, 2, 3, 0][((self.cr1 & FLS_SLPTIME) >> 12) as usize];
         let hsi = match self.cr1 & HSION_CTRL {
-            0 => regulator + HSI_START_UP,
-            _ => regulator.max(HSI_START_UP),
+            0 => regulator + self.hsi_start_up,
+            _ => regulator.max(self.hsi_start_up),
         };
         hsi + Time::from_us(flash)
     }

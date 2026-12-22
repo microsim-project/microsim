@@ -649,6 +649,23 @@ maximum = "4500 us"
 conditions = "VDD rising"
 checked = true
 
+# DocID026415 rev 5 table 40: the HSI's frequency, 8 MHz with an accuracy of
+# -2.8 to 3.8 %.
+[parameter.fHSI]
+type = "frequency"
+minimum = "7.776 MHz"
+typical = "8 MHz"
+maximum = "8.304 MHz"
+conditions = "VDDA = 3.3 V, TA = -40 to 105 C"
+checked = true
+
+# DocID026415 rev 5 table 40: the HSI's start-up time.
+[parameter."tSU(HSI)"]
+type = "time"
+minimum = "1 us"
+maximum = "2 us"
+checked = true
+
 # DocID026415 rev 5 table 41: the LSI's frequency.
 [parameter.fLSI]
 type = "frequency"

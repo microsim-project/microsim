@@ -813,7 +813,13 @@ mod tests {
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut chip = sim.build_component("U1", None).on(rails);
-        let mut cx = Context::new(&mut chip, &mut builder, Family::C0, &gates, crate::lsi::TEST);
+        let mut cx = Context::new(
+            &mut chip,
+            &mut builder,
+            Family::C0,
+            &gates,
+            (crate::hsi::TEST, crate::lsi::TEST),
+        );
         let gate = cx.gate(name);
         let (regs, pins) = parts(&description, &routes(), device(), &[], &mut cx);
         let shared = cx.shared;

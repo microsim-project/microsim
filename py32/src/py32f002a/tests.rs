@@ -1,3 +1,4 @@
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::units::Frequency;
@@ -19,7 +20,7 @@ const TIM16: u32 = 0x4001_4400;
 /// The PY32F002A with an HSE crystal of `hse` hertz, every peripheral's clock
 /// on, and PWR_CR1's DBP set. It runs a loop.
 fn chip_with(hse: u64) -> Standalone {
-    let config = Config::new(device()).skip_start_up();
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
     add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, hse, None);

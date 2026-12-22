@@ -6,6 +6,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -41,7 +42,8 @@ struct Bench {
 
 /// A board without a crystal.
 fn bare() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }

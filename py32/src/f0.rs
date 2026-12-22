@@ -8,6 +8,7 @@
 use microsim_core::sim::Time;
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
+use microsim_stm32::hsi::Symbols;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Constructor, Error, Family, Model};
@@ -31,6 +32,8 @@ pub const FAMILY: Family = Family {
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
     modelled_options: &["BOR_EN", "BOR_LEV", "RDP"],
+    // Datasheet V1.8 table 5-15.
+    hsi: Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tStab(HSI)" },
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
     nrst_mode,

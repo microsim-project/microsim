@@ -1282,6 +1282,24 @@ typical = "3.0 ms"
 maximum = "4.5 ms"
 checked = true
 
+# DS table 5-15: the HSI's frequency at its setting of 8 MHz, 7.94 to 8.06 MHz
+# at 25 C, and a drift of -4 to 2.5 % between -40 and 105 C. The limits
+# take the two together. At the other settings it is off by as much.
+[parameter.fHSI]
+type = "frequency"
+minimum = "7.6224 MHz"
+typical = "8 MHz"
+maximum = "8.2615 MHz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# DS table 5-15: the HSI's stabilisation time.
+[parameter."tStab(HSI)"]
+type = "time"
+typical = "2 us"
+maximum = "4 us"
+checked = true
+
 # DS table 5-16: the LSI's frequency, 3% either way of its 32.768 kHz (DS
 # section 2.4) at 25 C, and a drift of up to 20% from there between -40 and
 # 105 C. The limits take the two together.

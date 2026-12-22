@@ -8,6 +8,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
+use microsim_core::param::Param;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -56,7 +57,8 @@ struct Bench {
 
 /// A C031 sleeping in a WFI loop, without the WWDG's clock.
 fn unclocked() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
@@ -368,7 +370,8 @@ fn a_change_of_wdgtb_keeps_the_counter() {
 /// WWDG is interrupt 0.
 #[test]
 fn an_ewi_handler_can_keep_the_chip_running() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(REFRESHED, EM_ARM).unwrap()).unwrap();
     // 20 ms is 240,000 cycles: about 11 rounds of 5 steps.
     assert_eq!(mcu.run_to(Time::from_ms(20)), Ok(Stop::Deadline));
@@ -384,7 +387,8 @@ fn an_ewi_handler_can_keep_the_chip_running() {
 /// Section 23.5.3: EWIF "is also set if the interrupt is not enabled".
 #[test]
 fn without_ewi_there_is_no_interrupt() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(UNREFRESHED, EM_ARM).unwrap()).unwrap();
     // 0x45 reaches 0x40 after 5 steps, 20,480 cycles, and resets the chip
     // after 6, 24,576. 2 ms is 24,000 cycles.

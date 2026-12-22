@@ -13,8 +13,13 @@ use microsim_stm32::stm32c031::{Config, Param, Standalone, device};
 const TYPICAL: Time = Time::from_us(270);
 
 fn chip(firmware: &str) -> Standalone {
+    chip_with(Config::new(device()).params(Param::Typical), firmware)
+}
+
+/// A chip from `config` with `firmware`.
+fn chip_with(config: Config, firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/{firmware}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }
@@ -40,6 +45,21 @@ fn the_firmware_echoes_at_48_mhz() {
     let mut mcu = chip("echo-48mhz.elf");
     echo(&mut mcu, 416);
     assert_eq!(mcu.chip.clock().hz(), 48_000_000);
+}
+
+/// The echo works at both limits of the HSI48's frequency.
+///
+/// DS13867 rev 4 table 41 has them. A frame is 10 bits, so 3 % off is a third
+/// of a bit at its end. RM0490 rev 6 table 14 allows 48 MHz with one wait
+/// state, which the HSI48 may be above.
+#[test]
+fn the_firmware_echoes_at_the_limits_of_the_hsi48() {
+    for (param, hz) in [(Param::Minimum, 46_722_000), (Param::Maximum, 49_368_000)] {
+        let config = Config::new(device()).params(Param::Typical).param("fHSI48", param);
+        let mut mcu = chip_with(config.unwrap(), "echo-48mhz.elf");
+        echo(&mut mcu, 416);
+        assert_eq!(mcu.chip.clock().hz(), hz);
+    }
 }
 
 /// RM0490 rev 6 table 14: 48 MHz needs a flash wait state. On the chip, flash

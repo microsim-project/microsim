@@ -10,10 +10,11 @@
 // peripheral starts counting.
 
 use microsim_core::PeripheralFault;
+use microsim_core::sim::Rate;
 
 #[derive(Clone, Debug)]
 pub struct Clocks {
-    hclk: u64,
+    hclk: Rate,
     apb_divider: u64,
     /// FLASH_ACR LATENCY: wait states on a flash read.
     flash_latency: u32,
@@ -80,8 +81,12 @@ pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENC
 impl Clocks {
     /// The clocks after reset: HCLK at `hclk`, PCLK the same, no flash
     /// wait states, in voltage range 1, with the flash's `limits`.
-    pub fn new(hclk: u64, limits: FlashLimits) -> Clocks {
-        assert!(hclk <= limits.max_hclk(1, 0), "the reset clock needs no flash wait states");
+    pub fn new(hclk: impl Into<Rate>, limits: FlashLimits) -> Clocks {
+        let hclk = hclk.into();
+        assert!(
+            hclk.nominal_hz <= limits.max_hclk(1, 0),
+            "the reset clock needs no flash wait states"
+        );
         Clocks {
             hclk,
             apb_divider: 1,
@@ -109,14 +114,20 @@ impl Clocks {
         if let (2, Some(fault)) = (range, &self.not_in_range_2) {
             return Err(fault.clone());
         }
-        if self.hclk > self.limits.max_hclk(range, self.flash_latency) {
+        if self.hclk.nominal_hz > self.limits.max_hclk(range, self.flash_latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.range = range;
         Ok(())
     }
 
+    /// HCLK's nominal frequency.
     pub fn hclk(&self) -> u64 {
+        self.hclk.nominal_hz
+    }
+
+    /// HCLK's rate.
+    pub fn rate(&self) -> Rate {
         self.hclk
     }
 
@@ -130,17 +141,18 @@ impl Clocks {
     }
 
     /// Change HCLK, if the flash keeps up with it.
-    pub fn set_hclk(&mut self, hz: u64) -> Result<(), PeripheralFault> {
-        if hz > self.limits.max_hclk(self.range, self.flash_latency) {
+    pub fn set_hclk(&mut self, rate: impl Into<Rate>) -> Result<(), PeripheralFault> {
+        let rate = rate.into();
+        if rate.nominal_hz > self.limits.max_hclk(self.range, self.flash_latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
-        self.hclk = hz;
+        self.hclk = rate;
         Ok(())
     }
 
     /// Change the flash wait states, if they are enough for HCLK.
     pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), PeripheralFault> {
-        if self.hclk > self.limits.max_hclk(self.range, latency) {
+        if self.hclk.nominal_hz > self.limits.max_hclk(self.range, latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.flash_latency = latency;

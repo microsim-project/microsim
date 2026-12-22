@@ -9,10 +9,10 @@
 //! (RCC_CR). RCC_ICSCR's HSI_FS selects the HSI's frequency and HSI_TRIM trims
 //! it. The trim that gives a frequency differs from chip to chip, so
 //! production programs one for each into the factory configuration, from
-//! which firmware copies it: see [`FACTORY`]. The model takes the HSI to be
-//! exact at the factory's trim, and 0.1 % faster for each step above it
-//! (section 8.6.2). Far from the factory's trim that is not known to hold, so
-//! more than [`MAX_STEPS`] away is a fault.
+//! which firmware copies it: see [`FACTORY`]. At the factory's
+//! trim the HSI is off by as much as the chip's parameter fHSI, and it is 0.1 %
+//! faster for each step above it (section 8.6.2). Far from the factory's trim
+//! that is not known to hold, so more than [`MAX_STEPS`] away is a fault.
 //!
 //! The PLL doubles the HSI or the HSE (section 8.6.4). RCC_CFGR's SW asks for
 //! a system clock, and SWS shows the one in use, which follows SW once the
@@ -91,11 +91,12 @@ use std::task::Waker;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
-use microsim_core::sim::Time;
+use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
 use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
 use microsim_stm32::gate::Gate;
+use microsim_stm32::hsi::Hsi;
 use microsim_stm32::mco::{self, Output};
 use microsim_stm32::oscillator::{Oscillator, Requester};
 use microsim_stm32::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
@@ -246,9 +247,6 @@ pub const FACTORY: [(u32, u32); 5] = [
 /// drifts over temperature (Datasheet V1.8 table 5-15), which is what trimming
 /// is for.
 pub const MAX_STEPS: i64 = 40;
-
-/// tStab(HSI), from HSION to HSIRDY: 2 µs typical (Datasheet V1.8 table 5-15).
-pub(crate) const HSI_START_UP: Time = Time::from_us(2);
 
 /// tLOCK, the PLL's lock time: 15 µs typical (Datasheet V1.8 table 5-17).
 const PLL_LOCK: Time = Time::from_us(15);
@@ -478,6 +476,7 @@ impl Tree {
 
 pub struct Rcc {
     traits: Traits,
+    hsi: Hsi,
     base: u32,
     names: Names,
     tree: Tree,
@@ -593,6 +592,7 @@ impl Rcc {
         });
         let mut rcc = Rcc {
             traits,
+            hsi: cx.hsi,
             base: description.base,
             names: Names::new(description),
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
@@ -639,7 +639,8 @@ impl Rcc {
         };
         rcc.tree.icscr = rcc.icscr_reset();
         rcc.reset_enables();
-        assert_eq!(rcc.hclk(rcc.tree), Ok(chip.reset_hz), "the chip starts at the reset clock");
+        let hz = rcc.hclk(rcc.tree).map(|rate| rate.nominal_hz);
+        assert_eq!(hz, Ok(chip.reset_hz), "the chip starts at the reset clock");
         rcc
     }
 
@@ -671,8 +672,12 @@ impl Rcc {
         }
     }
 
-    /// The HSI's frequency with RCC_ICSCR at `icscr`.
-    fn hsi(&self, icscr: u32) -> Result<u64, PeripheralFault> {
+    /// The HSI's rate with RCC_ICSCR at `icscr`.
+    ///
+    /// The datasheets have it at 8 MHz off by as much, relative to that, as at
+    /// its other frequencies, to 0.1 %. The model has one chip's off by the
+    /// same at each.
+    fn hsi(&self, icscr: u32) -> Result<Rate, PeripheralFault> {
         let index = hsi_index(icscr);
         let Some(trim) = self.trims[index] else {
             return refused(
@@ -685,16 +690,16 @@ impl Rcc {
                 "an HSI_TRIM more than 40 steps from the factory's for HSI_FS (RCC_ICSCR)",
             );
         }
-        Ok(HSI[index] / 1000 * 1000_u64.strict_add_signed(steps))
+        Ok(self.hsi.rate.derived(HSI[index] / 1000 * 1000_u64.strict_add_signed(steps)))
     }
 
     fn hse_hz(&self) -> u64 {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
 
-    /// The frequency of the PLL's input.
-    fn pll_input(&self, icscr: u32) -> Result<u64, PeripheralFault> {
-        if self.pllcfgr & PLLSRC != 0 { Ok(self.hse_hz()) } else { self.hsi(icscr) }
+    /// The rate of the PLL's input.
+    fn pll_input(&self, icscr: u32) -> Result<Rate, PeripheralFault> {
+        if self.pllcfgr & PLLSRC != 0 { Ok(self.hse_hz().into()) } else { self.hsi(icscr) }
     }
 
     /// Whether the PLL runs from the HSI, with RCC_CR at `cr`.
@@ -702,25 +707,28 @@ impl Rcc {
         cr & PLLON != 0 && self.pllcfgr & PLLSRC == 0
     }
 
-    /// SYSCLK's frequency as a fraction.
-    fn sysclk(&self, tree: Tree) -> Result<(u64, u64), PeripheralFault> {
+    /// SYSCLK's rate as a fraction.
+    fn sysclk(&self, tree: Tree) -> Result<(Rate, u64), PeripheralFault> {
         Ok(match tree.sws {
-            HSE => (self.hse_hz(), 1),
-            PLL => (2 * self.pll_input(tree.icscr)?, 1),
-            LSI => (self.lsi_hz, 1),
-            LSE => (LSE_HZ, 1),
+            HSE => (self.hse_hz().into(), 1),
+            PLL => {
+                let input = self.pll_input(tree.icscr)?;
+                (input.derived(2 * input.nominal_hz), 1)
+            }
+            LSI => (self.lsi_hz.into(), 1),
+            LSE => (LSE_HZ.into(), 1),
             _ => (self.hsi(tree.icscr)?, 1 << ((tree.cr & HSIDIV) >> 11)),
         })
     }
 
-    /// HCLK's frequency.
-    fn hclk(&self, tree: Tree) -> Result<u64, PeripheralFault> {
-        let (hz, divider) = self.sysclk(tree)?;
+    /// HCLK's rate.
+    fn hclk(&self, tree: Tree) -> Result<Rate, PeripheralFault> {
+        let (rate, divider) = self.sysclk(tree)?;
         let divider = divider * hpre(tree.cfgr);
-        if !hz.is_multiple_of(divider) {
+        if !rate.nominal_hz.is_multiple_of(divider) {
             return refused("an HCLK frequency that is not a whole number of hertz");
         }
-        Ok(hz / divider)
+        Ok(rate.derived(rate.nominal_hz / divider))
     }
 
     /// When the PLL locks, while PLLON is set: tLOCK after it and its input
@@ -789,13 +797,13 @@ impl Rcc {
 
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let hz = self.hclk(tree)?;
+        let rate = self.hclk(tree)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
-        let changed = hz != shared.clocks.hclk();
+        let changed = rate != shared.clocks.rate();
         let old_divider = shared.clocks.apb_divider();
         shared.clocks.set_apb_divider(ppre(tree.cfgr))?;
-        if changed && let Err(fault) = shared.clocks.set_hclk(hz) {
+        if changed && let Err(fault) = shared.clocks.set_hclk(rate) {
             shared.clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
@@ -807,9 +815,9 @@ impl Rcc {
         let phase = self.hse_edges(tree);
         match phase {
             Some(phase) if changed || tree.sws != self.tree.sws => {
-                cx.switch_clock(cx.cycle + 1, hz, phase);
+                cx.switch_clock(cx.cycle + 1, rate, phase);
             }
-            None if changed => cx.set_frequency(cx.cycle, hz),
+            None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
         }
         cx.shared_mut::<Shared>().hsi = tree.hsi();
@@ -907,7 +915,7 @@ impl Rcc {
 
     /// Wake from Stop mode, which starts the HSI.
     fn wake(&mut self, cx: &BusCx) {
-        self.hsi_ready_at = Some(cx.clock.time_of_edge(cx.cycle) + HSI_START_UP);
+        self.hsi_ready_at = Some(cx.clock.time_of_edge(cx.cycle) + self.hsi.start_up);
         self.flagged[HSIRDYF.trailing_zeros() as usize] = self.hsi_ready_at;
     }
 
@@ -954,7 +962,7 @@ impl Rcc {
         }
         if starts & PLLON != 0 {
             // Datasheet V1.8 table 5-17.
-            let input = self.pll_input(self.tree.icscr)?;
+            let input = self.pll_input(self.tree.icscr)?.nominal_hz;
             if !(self.pll_min..=24_000_000).contains(&input) {
                 return refused(
                     "a PLL input that the part does not take (Datasheet V1.8 table 5-17)",
@@ -974,7 +982,7 @@ impl Rcc {
             self.watch_hse(cx);
         }
         if starts & HSION != 0 {
-            self.hsi_ready_at = Some(now + HSI_START_UP);
+            self.hsi_ready_at = Some(now + self.hsi.start_up);
         } else if stops & HSION != 0 {
             self.hsi_ready_at = None;
         }

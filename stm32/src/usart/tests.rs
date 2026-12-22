@@ -9,12 +9,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
+use crate::Config;
 use crate::stm32c031::device;
 use crate::testing::in_u1;
 
@@ -44,7 +46,7 @@ struct Bench {
 /// PA2/PA3 on USART2 and PA9/PA10 on USART1. The sender holds PA3 and
 /// PA10 high.
 fn bench() -> Bench {
-    let mut mcu = Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main

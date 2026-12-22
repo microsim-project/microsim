@@ -1001,6 +1001,24 @@ maximum = "500 us"
 conditions = "VDD rising"
 checked = true
 
+# DS13867 rev 4 table 41: the HSI48's frequency, 47.92 to 48.40 MHz at 3 V and
+# 30 C, with its drift of -2.5 to 2 % over temperature and VDD. Section 3.9 has
+# the typical value.
+[parameter.fHSI48]
+type = "frequency"
+minimum = "46.722 MHz"
+typical = "48 MHz"
+maximum = "49.368 MHz"
+conditions = "VDD = 2 V to 3.6 V, TA = -40 to 125 C"
+checked = true
+
+# DS13867 rev 4 table 41: the HSI48's start-up time.
+[parameter."tsu(HSI48)"]
+type = "time"
+typical = "1.4 us"
+maximum = "1.8 us"
+checked = true
+
 # DS13867 rev 4 table 42: the LSI's frequency. Its typical value is at 3.3 V and
 # 25 C.
 [parameter.fLSI]

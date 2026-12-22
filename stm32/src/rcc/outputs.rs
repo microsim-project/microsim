@@ -52,15 +52,14 @@ impl Rcc {
     ) -> Result<Option<Source>, PeripheralFault> {
         let field = cfgr >> SELECT[index];
         let of = |source| {
-            let hz = self.sysclk(self.cr, source);
-            Source::oscillator(hz, self.ready_at(source, shared))
+            Source::oscillator(self.sysclk(self.cr, source), self.ready_at(source, shared))
         };
         let source = match (self.layout.series, field & 0xF) {
             // RM0444: "Other: no clock".
             (_, 0b0000) | (Series::G0, 0b1100..=0b1111) => return Ok(None),
             (_, 0b0001) => self.sysclk_output(),
             // HSI48 on the C0, HSI16 on the G0, before HSIDIV.
-            (_, 0b0011) => Source::oscillator((self.layout.hsi, 1), self.hsi_ready_at)?,
+            (_, 0b0011) => Source::oscillator((self.hsi.rate, 1), self.hsi_ready_at)?,
             (_, 0b0100) => of(SW_HSE)?,
             (Series::G0, 0b0101) => {
                 let on = self.pllcfgr & pll::PLLREN != 0;
@@ -80,10 +79,10 @@ impl Rcc {
 
     /// SYSCLK, as an output carries it.
     fn sysclk_output(&self) -> Source {
-        let hz = self.sysclk(self.cr, self.sws);
+        let rate = self.sysclk(self.cr, self.sws);
         match self.hse_edges(self.sws) {
-            Some(edge) => Source::oscillator(hz, Some(edge)).expect("it is on"),
-            None => Source::sysclk(hz, self.sysclk_changes),
+            Some(edge) => Source::oscillator(rate, Some(edge)).expect("it is on"),
+            None => Source::sysclk(rate, self.sysclk_changes),
         }
     }
 

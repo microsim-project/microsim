@@ -5,7 +5,7 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::*;
 use crate::testing::place_crystal;
@@ -42,6 +42,20 @@ fn the_temporization_is_250_us_typical_and_400_us_at_most() {
     let tempo = device().temporization;
     let (typical, maximum) = (Some(Time::from_us(250)), Some(Time::from_us(400)));
     assert_eq!(tempo, Limits { minimum: None, typical, maximum });
+}
+
+/// DS12232 rev 5 table 41: fHSI16 is 15.88 to 16.08 MHz at 3 V and 30 °C, and
+/// drifts by -2 to 1.5 % over temperature and by -0.1 to 0.05 % over VDD.
+/// tsu(HSI16) is 0.8 µs typical and 1.2 µs at most.
+#[test]
+fn the_hsi_is_as_table_41_has_it() {
+    let hz = |hz| Some(Frequency::from_hz(hz));
+    let limits =
+        Limits { minimum: hz(15_547_000), typical: hz(16_000_000), maximum: hz(16_329_000) };
+    assert_eq!(device().hsi_frequency, limits);
+    let ns = |ns| Some(Time::from_ns(ns));
+    let limits = Limits { minimum: None, typical: ns(800), maximum: ns(1_200) };
+    assert_eq!(device().hsi_start_up, limits);
 }
 
 /// DS12232 rev 5 table 42: fLSI is 29.5 to 34 kHz, and section 3.19 has it
@@ -424,6 +438,29 @@ fn bonded_pads_drive_one_pin() {
     mcu.write(0x5000_0814, Size::Word, 1 << 13).unwrap();
     mcu.write(0x5000_0800, Size::Word, 0xF7FF_FFFF).unwrap();
     assert_eq!(mcu.nets().level(pin), Level::High);
+}
+
+/// The PLL on an HSI16 at the highest frequency of DS12232 rev 5 table 41
+/// clocks the chip at nominally 64 MHz, for which RM0444 rev 6 table 13 has two
+/// wait states and section 5.4.4 the limits of the PLL.
+#[test]
+fn the_pll_multiplies_an_hsi16_that_is_fast() {
+    const RCC: u32 = 0x4002_1000;
+    let config = Config::new(device()).param("fHSI16", Param::Maximum).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 16_329_000);
+    // FLASH_ACR's LATENCY, then M = 1, N = 8, R = 2 and PLLREN, and PLLON.
+    let acr = mcu.read(0x4002_2000, Size::Word).unwrap();
+    mcu.write(0x4002_2000, Size::Word, acr | 2).unwrap();
+    mcu.write(RCC + 0x0C, Size::Word, 0b10 | 8 << 8 | 1 << 28 | 1 << 29).unwrap();
+    mcu.write(RCC, Size::Word, 0x0100_0500).unwrap();
+    let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
+    let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
+    mcu.run_to(Time::from_us(50)).unwrap();
+    mcu.write(RCC + 0x08, Size::Word, 0b010).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 65_316_000);
+    assert_eq!(mcu.chip.clock().nominal_hz(), 64_000_000);
 }
 
 /// RCC_CSR, RM0444 rev 6 section 5.4.24, and its IWDGRSTF and WWDGRSTF.

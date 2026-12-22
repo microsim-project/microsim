@@ -4,6 +4,7 @@
 use microsim_arm::Config as Core;
 use microsim_arm::mcu::Builder;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
 use microsim_loader::{EM_ARM, parse_elf};
@@ -30,7 +31,9 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let rails = sim.add_rails("VCC", "GND");
     let mut builder = Builder::new("TEST", Core::cortex_m0plus(), chip.reset_hz);
     let mut component = sim.build_component("U1", None).on(rails);
-    let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, TEST_LSI);
+    let start_up = chip.hsi_start_up.typical.unwrap();
+    let oscillators = (Hsi { rate: chip.family.hsi.hz.into(), start_up }, TEST_LSI);
+    let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, oscillators);
     // In place of the ports, which take the pins on a whole chip.
     let mut nets = |pads: &Option<[String; 2]>| pads.clone().unwrap().map(|pad| cx.pin(&pad));
     let (hse_nets, lse_nets) = (nets(&chip.hse_pins), nets(&chip.lse_pins));
@@ -532,7 +535,7 @@ fn firmware_calibrates_the_hsi_and_runs_at_48_mhz() {
         .factory_word(0x1FFF_0F04, 1 << 13 | 0x0ABC)
         .and_then(|config| config.factory_word(0x1FFF_0F10, 0b100 << 13 | 0x0DEF))
         .unwrap();
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
     mcu.run_to(Time::from_us(100)).unwrap();
     let cycles = mcu.cycles();

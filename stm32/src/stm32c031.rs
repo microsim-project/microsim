@@ -79,6 +79,20 @@ mod tests {
         assert_eq!(tempo, Limits { minimum: None, typical, maximum });
     }
 
+    /// DS13867 rev 4 table 41: fHSI48 is 47.92 to 48.40 MHz at 3 V and 30 °C,
+    /// and drifts by -2.5 to 2 % over temperature and VDD. tsu(HSI48) is 1.4 µs
+    /// typical and 1.8 µs at most.
+    #[test]
+    fn the_hsi_is_as_table_41_has_it() {
+        let hz = |hz| Some(Frequency::from_hz(hz));
+        let limits =
+            Limits { minimum: hz(46_722_000), typical: hz(48_000_000), maximum: hz(49_368_000) };
+        assert_eq!(device().hsi_frequency, limits);
+        let ns = |ns| Some(Time::from_ns(ns));
+        let limits = Limits { minimum: None, typical: ns(1_400), maximum: ns(1_800) };
+        assert_eq!(device().hsi_start_up, limits);
+    }
+
     /// DS13867 rev 4 table 42: fLSI is 29.5 to 34 kHz over voltage and
     /// temperature, and 32 kHz typical. tSU(LSI) is 80 µs typical and 130 µs at
     /// most.

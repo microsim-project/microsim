@@ -1159,7 +1159,7 @@ impl Pwr {
         let time = if self.cr1 & FPD_STOP == 0 { mode.flash_on } else { mode.flash_off };
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_duration(mode.shortest, now + time, cx);
-        let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
+        let hz = u128::from(cx.shared::<Shared>().clocks.rate().hz);
         let cycles = (u128::from(time.as_ps()) * hz).div_ceil(1_000_000_000_000) as u64;
         cx.halt_core(cycles);
         // A domain runs from the edge after the one that opens it.

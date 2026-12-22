@@ -3,6 +3,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
@@ -31,7 +32,7 @@ const APBENR2: u32 = 0x4002_1040;
 /// clocked, APBENR1's bits 0, 1, 4 and 5 and APBENR2's bits 11 and 16 to 18,
 /// sleeping in a WFI loop.
 fn chip() -> Standalone {
-    chip_as(Config::new(device()))
+    chip_as(Config::new(device()).params(Param::Typical))
 }
 
 /// [`chip`] with the chip that `config` describes.
