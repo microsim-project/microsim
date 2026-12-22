@@ -184,7 +184,9 @@ async fn receive(cx: &Cx<Regs>) {
         if !cx.regs(|regs| regs.rx_enabled()) || !low {
             continue;
         }
-        let first_sample = cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock)));
+        let now = cx.now();
+        let first_sample =
+            cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock, now)));
 
         // A floating line reads as low, but on hardware it would be noise.
         // A line nobody knows the level of reads as low too.
@@ -445,8 +447,8 @@ impl Regs {
 
     /// The first receiver sample at or after the last change of what RXD
     /// reads: "sample 1" of a possible start bit.
-    fn first_sample(&self, nets: &Nets, clock: &Clock) -> u64 {
-        let &(changed, _) = nets.readings(self.rxd).last().expect("never empty");
+    fn first_sample(&self, nets: &Nets, clock: &Clock, now: u64) -> u64 {
+        let (changed, _) = nets.reading_stretch_at(self.rxd, clock.time_of_edge(now));
         let cycle = clock.edge_at_or_after(changed).max(self.baud_origin);
         let period = self.sample_cycles();
         self.baud_origin + (cycle - self.baud_origin).div_ceil(period) * period

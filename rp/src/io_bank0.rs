@@ -31,6 +31,8 @@
 // Reading them, or enabling an interrupt of the pin, is a fault while the
 // input is disabled, but not once it is enabled again.
 
+use std::ops::Bound;
+
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -209,11 +211,9 @@ impl IoBank0 {
             }
         };
         for (pin, pad) in shared.bank0.iter().enumerate() {
-            let history = cx.nets.readings(pad.reads);
-            let first = history.partition_point(|&(time, _)| time <= from);
-            let end = history.partition_point(|&(time, _)| time <= now);
-            for &(_, level) in &history[first..end] {
-                let high = level == Level::High;
+            let unseen = (Bound::Excluded(from), Bound::Included(now));
+            for change in cx.nets.reading_changes_in(pad.reads, unseen) {
+                let high = change.to == Level::High;
                 if high != (self.levels >> pin & 1 != 0) {
                     self.levels ^= 1 << pin;
                     let edge = if high { EDGE_HIGH } else { EDGE_LOW };

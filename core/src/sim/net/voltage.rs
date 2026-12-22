@@ -314,6 +314,10 @@ impl Nets {
 
     /// Every reading of `input`, with the time it began, oldest first,
     /// from when it was registered on.
+    ///
+    /// For tests. Models read with [`Nets::reading_changes_in`],
+    /// [`Nets::reading_stretches`], [`Nets::reading_before`] and
+    /// [`Nets::reading_at`].
     pub fn readings(&self, input: InputId) -> &[(Time, Level)] {
         &self.inputs[input.0 as usize].history
     }
@@ -340,6 +344,26 @@ impl Nets {
     /// [`Level::Floating`] from time zero.
     pub fn reading_stretch_at(&self, input: InputId, time: Time) -> (Time, Level) {
         reads::stretch_at(&self.inputs[input.0 as usize].history, time)
+    }
+
+    /// The stretches of one reading each that `input` has been in up to `time`,
+    /// newest first: when each began, and the reading. There is always one, and
+    /// the last is the reading that it was registered with.
+    pub fn reading_stretches(
+        &self,
+        input: InputId,
+        time: Time,
+    ) -> impl Iterator<Item = (Time, Level)> + use<'_> {
+        let history = &self.inputs[input.0 as usize].history;
+        let end = history.partition_point(|&(since, _)| since <= time).max(1);
+        history[..end].iter().rev().copied()
+    }
+
+    /// What `input` read just before `time`, leaving out a change at `time`
+    /// itself, as [`Nets::level_before`] does for a level.
+    pub fn reading_before(&self, input: InputId, time: Time) -> Level {
+        let history = &self.inputs[input.0 as usize].history;
+        history[history.partition_point(|&(since, _)| since < time).saturating_sub(1)].1
     }
 
     /// The changes of what `input` reads at times in `range`, oldest first,
@@ -1182,6 +1206,27 @@ mod tests {
         nets.drive(driver, Drive::High, at);
         assert_eq!(nets.reading_at(input, at), Level::High);
         assert_eq!(nets.reading_at(input, Time::ZERO), Level::Floating);
+    }
+
+    /// The past of an input can be read back from any time in it.
+    #[test]
+    fn an_input_s_stretches_and_what_it_read_before_go_back_from_a_time() {
+        use Level::{Floating, High, Low};
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let net = nets.add("NET");
+        let driver = nets.add_driver_on(net, BENCH, board, Electrical::PLACEHOLDER);
+        let ns = Time::from_ns;
+        let input = nets.add_input(net, board, CMOS.to_vec(), ns(1));
+        for (time, drive) in [(5, Drive::High), (10, Drive::Low)] {
+            nets.drive(driver, drive, ns(time));
+        }
+        let back = |time| nets.reading_stretches(input, ns(time)).collect::<Vec<_>>();
+        assert_eq!(back(10), [(ns(10), Low), (ns(5), High), (ns(1), Floating)]);
+        assert_eq!(back(9), [(ns(5), High), (ns(1), Floating)]);
+        assert_eq!(back(0), [(ns(1), Floating)], "the one it was registered with");
+        let before = [0, 5, 6, 10, 11].map(|time| nets.reading_before(input, ns(time)));
+        assert_eq!(before, [Floating, Floating, High, High, Low], "without a change at the time");
     }
 
     /// An input's changes are those of its readings, as a net's are of its

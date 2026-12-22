@@ -100,11 +100,12 @@ async fn watch(cx: Cx<Pin>) {
         let changed = cx.changed(net);
         // A pulse that came and went since the last look counts too.
         let (at, level) = cx.nets(|nets, clock| {
+            let now = clock.time_of_edge(cx.now());
             let since = clock.time_of_edge(cx.now().saturating_sub(1));
-            let history = nets.readings(reads);
-            let recent = history.iter().rev().take_while(|&&(time, _)| time > since);
-            let last = history.last().expect("an input has always read something");
-            *recent.into_iter().find(|&&(_, level)| level != fixed.level).unwrap_or(last)
+            let mut recent =
+                nets.reading_stretches(reads, now).take_while(|&(time, _)| time > since);
+            let other = recent.find(|&(_, level)| level != fixed.level);
+            other.unwrap_or_else(|| nets.reading_stretch_at(reads, now))
         });
         if let Some(finding) = Finding::unclear_input(level, net, at, fixed.name) {
             cx.report(finding);

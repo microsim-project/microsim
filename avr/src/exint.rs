@@ -61,6 +61,7 @@
 // TODO: confirm the timing and the records on hardware.
 
 use std::iter;
+use std::ops::Bound;
 
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
@@ -322,13 +323,13 @@ impl Exint {
             // Only the edge after the last one run, which sees any register
             // written then, and the edges at which a pin's synchronised
             // level changes can do anything.
-            let since = sample_time(cx.clock, self.done);
+            let [since, until] = [self.done, to].map(|edge| sample_time(cx.clock, edge));
+            let window = (Bound::Excluded(since), Bound::Included(until));
             let mut edges = std::mem::take(&mut self.edges);
             edges.push(self.done + 1);
             for &input in &self.inputs {
-                let changes =
-                    cx.nets.readings(input).iter().rev().take_while(|&&(time, _)| time > since);
-                edges.extend(changes.map(|&(time, _)| Self::edge_seeing(cx, time)));
+                let changes = cx.nets.reading_changes_in(input, window);
+                edges.extend(changes.map(|change| Self::edge_seeing(cx, change.time)));
             }
             edges.sort_unstable();
             edges.dedup();
@@ -573,11 +574,9 @@ impl Exint {
         // A pin that changed after the synchroniser sampled it for this
         // edge needs a later edge, even when the change is one that leaves
         // the level low, such as a pin left floating.
-        let sampled = sample_time(cx.clock, cycle);
-        let behind = self
-            .inputs
-            .iter()
-            .any(|&input| cx.nets.readings(input).last().is_some_and(|&(time, _)| time > sampled));
+        let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Unbounded);
+        let mut inputs = self.inputs.iter();
+        let behind = inputs.any(|&input| cx.nets.reading_changes_in(input, after).next().is_some());
         let next = behind.then_some(cycle + 1);
         [raise, shown, next].into_iter().flatten().min()
     }

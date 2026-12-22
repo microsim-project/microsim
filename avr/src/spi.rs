@@ -76,10 +76,12 @@
 //! has that bytes to send "cannot be written to the SPI Data Register before
 //! the entire shift cycle is completed".
 
+use std::ops::Bound;
+
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -306,14 +308,6 @@ async fn master_byte(cx: &Cx<Regs>) {
     });
 }
 
-/// What `input` read just before `time`, leaving out a change at `time`
-/// itself.
-fn reading_before(nets: &Nets, input: InputId, time: Time) -> Level {
-    let readings = nets.readings(input);
-    let index = readings.partition_point(|&(changed, _)| changed < time);
-    readings[index.saturating_sub(1)].1
-}
-
 /// A bit as a drive.
 fn drive_of(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
@@ -445,14 +439,9 @@ impl Regs {
             return Ok(());
         }
         let now = cx.time();
-        let changes: Vec<(Time, Level)> = cx
-            .nets
-            .readings(self.wires.sck_in)
-            .iter()
-            .copied()
-            .filter(|&(time, _)| time > self.slave.seen && time <= now)
-            .collect();
-        for (time, level) in changes {
+        let unseen = (Bound::Excluded(self.slave.seen), Bound::Included(now));
+        for Change { time, to: level, .. } in cx.nets.reading_changes_in(self.wires.sck_in, unseen)
+        {
             self.slave.seen = time;
             let previous = std::mem::replace(&mut self.slave.sck, level);
             if level != previous {
@@ -535,7 +524,7 @@ impl Regs {
             }
         } else {
             let mosi = cx.nets.input_net(self.wires.mosi_in);
-            let level = reading_before(cx.nets, self.wires.mosi_in, time);
+            let level = cx.nets.reading_before(self.wires.mosi_in, time);
             if let Some(finding) = Finding::unclear_input(level, mosi, time, BY) {
                 cx.report(finding);
             }

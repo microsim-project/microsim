@@ -90,17 +90,16 @@ enum State {
     Unclear(Level, Time),
 }
 
-/// What is to be done at cycle `now` of `clock`, with `history` what RUN
-/// has read as.
-fn state(history: &[(Time, Level)], clock: &Clock, now: u64) -> State {
+/// What is to be done at cycle `now` of `clock`, with `stretches` what RUN has
+/// read as, newest first.
+fn state(mut stretches: impl Iterator<Item = (Time, Level)>, clock: &Clock, now: u64) -> State {
     let powered = clock.time_of_edge(0);
     let cause = |fell: Time| if fell <= powered { Reset::PowerOn } else { Reset::External };
-    let &(at, level) = history.last().expect("a net's history is never empty");
+    let (at, level) = stretches.next().expect("an input is always in a stretch");
     match level {
         Level::Low => State::Low(cause(at)),
         Level::High => {
-            let before = history.len().checked_sub(2).map(|before| history[before]);
-            let Some((fell, Level::Low)) = before.filter(|_| at > powered) else {
+            let Some((fell, Level::Low)) = stretches.next().filter(|_| at > powered) else {
                 return State::Running;
             };
             let release = clock.edge_at_or_after(at).max(clock.edge_at_or_after(fell) + 1);
@@ -118,7 +117,9 @@ async fn behaviour(cx: Cx<Logic>) {
     loop {
         let changed = cx.changed(run);
         let now = cx.now();
-        match cx.nets(|nets, clock| state(nets.readings(reads), clock, now)) {
+        match cx.nets(|nets, clock| {
+            state(nets.reading_stretches(reads, clock.time_of_edge(now)), clock, now)
+        }) {
             State::Low(cause) => {
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 changed.await;

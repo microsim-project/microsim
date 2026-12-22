@@ -33,12 +33,14 @@
 //! not block one.
 // TODO: confirm on hardware.
 
+use std::ops::Bound;
+
 use crate::gpio::sample_time;
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId};
 
 // Bits of TIFRn and TIMSKn, sections 15.9.6 and 16.11.9, and Atmel-7766J
 // section 14.10.19.
@@ -565,16 +567,16 @@ impl Timer {
         let net = cx.nets.input_net(tn);
         let since = sample_time(cx.clock, self.tn_detected);
         let until = sample_time(cx.clock, to);
-        let history = cx.nets.readings(tn);
-        let recent = history.windows(2).rev().take_while(|pair| pair[1].0 > since);
-        for pair in recent.filter(|pair| pair[1].0 <= until) {
-            let (before, time) = (pair[0].0, pair[1].0);
+        let window = (Bound::Excluded(since), Bound::Included(until));
+        let (mut before, _) = cx.nets.reading_stretch_at(tn, since);
+        for Change { time, .. } in cx.nets.reading_changes_in(tn, window) {
             let edge = cx.clock.edge_at_or_after(time);
             let period =
                 cx.clock.time_of_edge(edge + 1).as_ps() - cx.clock.time_of_edge(edge).as_ps();
             if time.as_ps() - before.as_ps() <= period {
                 cx.report(Finding::pulse_duration(net, time, BY_TN));
             }
+            before = time;
         }
         let rising = self.clock() == ClockSelect::Tn { rising: true };
         for edge in edges_seen(cx, tn, self.tn_detected, to) {
@@ -636,9 +638,9 @@ impl Timer {
         }
         let net = cx.nets.input_net(tn);
         let stable_from = cx.clock.time_of_edge(cx.cycle.saturating_sub(1));
-        let history = cx.nets.readings(tn);
-        if let Some(&(time, _)) = history.last().filter(|&&(time, _)| time > stable_from) {
-            cx.report(Finding::setup_time(net, time, BY_TN));
+        let recent = (Bound::Excluded(stable_from), Bound::Included(cx.time()));
+        if let Some(change) = cx.nets.reading_changes_in(tn, recent).next_back() {
+            cx.report(Finding::setup_time(net, change.time, BY_TN));
         }
         if to_tn {
             let time = sample_time(cx.clock, cx.cycle);
@@ -822,11 +824,10 @@ fn edge_seeing(cx: &BusCx, time: Time) -> u64 {
 /// The edges after `after`, up to `to`, at which the synchroniser of `input`
 /// can see a change, in order.
 pub fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
-    let since = sample_time(cx.clock, after);
-    let history = cx.nets.readings(input);
-    let changes = history.iter().rev().take_while(|&&(time, _)| time > since);
-    let mut edges: Vec<u64> = changes.map(|&(time, _)| edge_seeing(cx, time)).collect();
-    edges.sort_unstable();
+    let [since, until] = [after, to].map(|edge| sample_time(cx.clock, edge));
+    let window = (Bound::Excluded(since), Bound::Included(until));
+    let changes = cx.nets.reading_changes_in(input, window);
+    let mut edges: Vec<u64> = changes.map(|change| edge_seeing(cx, change.time)).collect();
     edges.dedup();
     edges.retain(|&edge| edge > after && edge <= to);
     edges
@@ -835,9 +836,8 @@ pub fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
 /// Whether `input` changed after the synchroniser's sample for `cycle`, so
 /// that a later edge has the change still to see.
 pub fn changed_since(cx: &BusCx, input: InputId, cycle: u64) -> bool {
-    let sampled = sample_time(cx.clock, cycle);
-    let history = cx.nets.readings(input);
-    history.last().is_some_and(|&(time, _)| time > sampled)
+    let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Unbounded);
+    cx.nets.reading_changes_in(input, after).next().is_some()
 }
 
 /// The OCnx bits `oc` after a count that did `events`, for unit `x` with

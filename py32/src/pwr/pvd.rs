@@ -255,7 +255,7 @@ impl Pvd {
             self.hold_back(None, cx);
         } else if self.pending.is_none() {
             // The crossing knows when, between two cycles.
-            let crossed = cx.nets.readings(self.wiring.crossing).last().expect("never empty").0;
+            let crossed = cx.nets.reading_stretch_at(self.wiring.crossing, cx.time()).0;
             let kernel = Pvd::kernel(cx);
             let seen = kernel.at_or_after(crossed.max(self.since).min(cx.time()), cx);
             let clocks = FILTER[((self.cr2 & FLT_TIME) >> 9) as usize];

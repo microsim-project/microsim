@@ -369,7 +369,7 @@ impl Regs {
         }
         let since = match self.which {
             0 => self.scaler_since,
-            _ => cx.nets.history(self.wiring.others[4]).last().expect("never empty").0,
+            _ => cx.nets.stretch_at(self.wiring.others[4], cx.time()).0,
         };
         Ok((rails.gnd, self.wiring.vrefint * quarters / 4.0, Some(since)))
     }
@@ -437,7 +437,7 @@ impl Regs {
         if above != self.above {
             self.above = above;
             // The crossing knows when, between two cycles.
-            let crossed = cx.nets.readings(self.wiring.crossing).last().expect("never empty").0;
+            let crossed = cx.nets.reading_stretch_at(self.wiring.crossing, cx.time()).0;
             let since = crossed.max(self.aimed_at).max(ready).min(now);
             self.latching = match self.latching {
                 Some(_) => None,

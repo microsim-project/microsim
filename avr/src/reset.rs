@@ -38,6 +38,8 @@
 //! to see through. This also catches a pulse that came and went between two of
 //! its polls, which is one shorter than a cycle of the chip.
 
+use std::ops::Bound;
+
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -131,10 +133,10 @@ enum State {
 /// What is to be done at cycle `now` of `clock`, with `start_up` after each
 /// reset, after power-on if `power_on`, `watchdog` when the watchdog's reset
 /// pulse ended if the last reset was its, and `pin` what the RESET pin has
-/// read if the chip has one. Also a level of RESET that nobody knows, with
-/// its time.
+/// read, newest first, if the chip has one. Also a level of RESET that nobody
+/// knows, with its time.
 fn state(
-    pin: Option<&[(Time, Level)]>,
+    pin: Option<impl Iterator<Item = (Time, Level)>>,
     clock: &Clock,
     start_up: Time,
     power_on: bool,
@@ -152,13 +154,12 @@ fn state(
         None => power_on.then_some((powered, Reset::PowerOn, None, None)),
     };
     let mut unclear = None;
-    if let Some(history) = pin {
-        let &(at, level) = history.last().expect("an input's readings are never empty");
+    if let Some(mut stretches) = pin {
+        let (at, level) = stretches.next().expect("an input is always in a stretch");
         match level {
             Level::Low => return (State::Low(cause(at)), None),
             Level::High => {
-                let before = history.len().checked_sub(2).map(|before| history[before]);
-                if let Some((fell, Level::Low)) = before
+                if let Some((fell, Level::Low)) = stretches.next()
                     && since.is_none_or(|(inactive, ..)| at > inactive)
                 {
                     since = Some(match cause(fell) {
@@ -226,15 +227,13 @@ fn boot(
     // Table 29-6: low from RESET's rise (tSHRH) to the end of the reset
     // (tHHRH). A low that comes late misses the set-up time, and a high
     // that comes early the hold time.
-    let changed = nets
-        .readings(input)
-        .iter()
-        .find(|&&(at, changed)| at > rose && at <= released && changed != level);
+    let held = (Bound::Excluded(rose), Bound::Included(released));
+    let changed = nets.reading_changes_in(input, held).find(|change| change.to != level);
     if level == Level::Low {
-        let finding = changed.map(|&(at, _)| Finding::hold_time(net, at, BY_HWB));
+        let finding = changed.map(|change| Finding::hold_time(net, change.time, BY_HWB));
         (Ok(Start::BootLoader), finding)
     } else {
-        let finding = changed.map(|&(at, _)| Finding::setup_time(net, at, BY_HWB));
+        let finding = changed.map(|change| Finding::setup_time(net, change.time, BY_HWB));
         (Ok(Start::Application), finding)
     }
 }
@@ -255,7 +254,8 @@ async fn behaviour(cx: Cx<Logic>) {
         let changed = net.map(|net| cx.changed(net));
         let now = cx.now();
         let (state, unclear) = cx.nets(|nets, clock| {
-            state(pin.map(|input| nets.readings(input)), clock, start_up, power_on, watchdog, now)
+            let stretches = |input| nets.reading_stretches(input, clock.time_of_edge(now));
+            state(pin.map(stretches), clock, start_up, power_on, watchdog, now)
         });
         if let (Some(net), Some((level, at))) = (net, unclear)
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
