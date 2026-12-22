@@ -1007,6 +1007,37 @@ type = "time"
 minimum = "350 ns"
 checked = true
 
+# DS13867 rev 4 table 36: from the event that wakes the chip to its first
+# instruction, from Stop mode with the flash memory powered in it or not, from
+# Standby and from Shutdown.
+[parameter."tWULPSTOP(FPD_STOP=0)"]
+type = "time"
+typical = "2.7 us"
+maximum = "3.1 us"
+conditions = "HCLK = HSI48/4 = 12 MHz, code in the flash memory"
+checked = true
+
+[parameter."tWULPSTOP(FPD_STOP=1)"]
+type = "time"
+typical = "5.9 us"
+maximum = "6.4 us"
+conditions = "HCLK = HSI48/4 = 12 MHz, code in the flash memory"
+checked = true
+
+[parameter.tWUSTBY]
+type = "time"
+typical = "23 us"
+maximum = "35 us"
+conditions = "HCLK = HSI48/4 = 12 MHz"
+checked = true
+
+[parameter.tWUSHDN]
+type = "time"
+typical = "385 us"
+maximum = "466 us"
+conditions = "HCLK = HSI48/4 = 12 MHz"
+checked = true
+
 # DS13867 rev 4 table 41: the HSI48's frequency, 47.92 to 48.40 MHz at 3 V and
 # 30 C, with its drift of -2.5 to 2 % over temperature and VDD. Section 3.9 has
 # the typical value.

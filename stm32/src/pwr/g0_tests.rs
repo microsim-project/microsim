@@ -520,7 +520,8 @@ fn most_registers_take_extra_apb_cycles() {
 fn tvost_is_20_us_typical_and_40_us_at_most() {
     let (typical, maximum) = (Some(Time::from_us(20)), Some(Time::from_us(40)));
     let limits = microsim_desc::Limits { minimum: None, typical, maximum };
-    assert_eq!(device().voltage_scaling, Some(limits));
+    let parameter = device().parameters.iter().find(|parameter| parameter.symbol == "tVOST");
+    assert_eq!(parameter.unwrap().time(), Some(limits));
 }
 
 /// A reset puts the registers back, and range 1 with its clocks.

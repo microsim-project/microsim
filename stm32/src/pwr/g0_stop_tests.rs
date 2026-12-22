@@ -191,6 +191,28 @@ fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
     }
 }
 
+/// tWUSTOP0 and tWUSTOP1 are parameters of the chip, one for each of FPD_STOP's
+/// settings.
+///
+/// DS12232 rev 5 table 34, at most. EXTI's few cycles come on top.
+#[test]
+fn a_slow_chip_takes_the_longest_time_to_wake() {
+    for (lpms, fpd, symbol, most) in [
+        (STOP_0, 0, "tWUSTOP0(FPD_STOP=0)", 2_400),
+        (STOP_0, FPD_STOP, "tWUSTOP0(FPD_STOP=1)", 6_000),
+        (STOP_1, 0, "tWUSTOP1(FPD_STOP=0)", 7_500),
+        (STOP_1, FPD_STOP, "tWUSTOP1(FPD_STOP=1)", 11_200),
+    ] {
+        let mut b = bench_as(Config::new(device()).param(symbol, Param::Maximum).unwrap());
+        b.set(PWR_CR1, VOS_RANGE_1 | fpd | lpms).stop().after(Time::from_us(500));
+        let pressed = b.press();
+        b.after(Time::from_us(15));
+        let took = b.went(Level::Low) - pressed;
+        let limits = Time::from_ns(most)..=Time::from_ns(most + 400);
+        assert!(limits.contains(&took), "{took:?} with {symbol}");
+    }
+}
+
 /// The RTC's wakeup timer wakes the chip from either mode, through EXTI's
 /// direct line 19, in the time that the datasheet gives.
 ///
@@ -315,7 +337,7 @@ fn a_short_stop_1_is_a_finding_on_revisions_b_and_y() {
         b.modify(PWR_CR1, LPMS, lpms).stop();
         let spent = b.mcu.sim.now() - b.went(Level::High);
         // The wake-up takes 9 µs of it.
-        b.after(time - spent - G0_STOP_1.flash_off);
+        b.after(time - spent - Time::from_us(9));
         b
     };
     let mut b = in_stop("Y", STOP_1, SHORTEST - Time::from_us(1));

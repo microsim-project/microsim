@@ -105,8 +105,7 @@ use microsim_core::units::Voltage;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::reset::Thresholds;
 use microsim_stm32::{
-    BootMemory, Context, FlashTimes, LoadedOptions, ModelledRegister, Names, PeripheralDescription,
-    Shared,
+    BootMemory, Context, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
 use crate::Description;
@@ -303,7 +302,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         names: Names::new(description),
         irq,
         flash: chip.flash,
-        times: cx.flash_times.expect("the description has tprog and tERASE"),
+        program_time: cx.time("tprog"),
+        erase_time: cx.time("tERASE"),
         factory,
         built: options(page),
         page,
@@ -457,7 +457,9 @@ pub struct Regs {
     irq: u32,
     /// Where the main flash is, and its size.
     flash: (u32, u32),
-    times: FlashTimes<Time>,
+    /// The chip's tprog and tERASE.
+    program_time: Time,
+    erase_time: Time,
     /// What [`Regs::timing`] has to be for each frequency of the HSI.
     factory: [Option<[u32; 9]>; 5],
     /// The options that the chip was built with.
@@ -559,13 +561,13 @@ impl Regs {
 
     fn duration(&self, operation: &Operation) -> Time {
         match operation {
-            Operation::Program { .. } => self.times.program,
-            Operation::Erase { .. } => self.times.erase,
+            Operation::Program { .. } => self.program_time,
+            Operation::Erase { .. } => self.erase_time,
             // Section 4.4.2: "the hardware will first erase the entire page
             // to the option byte, and then program".
             Operation::Options { erase, .. } => {
-                let flash = if *erase { self.times.erase } else { Time::ZERO };
-                flash + self.times.erase + self.times.program
+                let flash = if *erase { self.erase_time } else { Time::ZERO };
+                flash + self.erase_time + self.program_time
             }
         }
     }

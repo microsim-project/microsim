@@ -189,6 +189,20 @@ fn a_wake_up_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
     assert!((Time::from_us(23)..=Time::from_us(35)).contains(&took), "{took:?}");
 }
 
+/// tWUSTBY is a parameter of the chip.
+///
+/// DS13867 rev 4 table 36: at most 35 µs. The firmware's few instructions up to
+/// PA5 come on top.
+#[test]
+fn a_slow_chip_takes_the_longest_time_to_wake() {
+    let mut b = on(Config::new(device()).param("tWUSTBY", Param::Maximum).unwrap());
+    b.standby().after(Time::from_ms(5));
+    let pressed = b.press();
+    b.after(Time::from_us(60));
+    let took = b.went("PA5", Level::High) - pressed;
+    assert!((Time::from_us(35)..=Time::from_us(40)).contains(&took), "{took:?}");
+}
+
 /// The chip goes on "in the same way as upon a reset", with its registers at
 /// their reset values: HSISYS is HSI48 divided by four again.
 ///

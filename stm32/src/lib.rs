@@ -496,20 +496,6 @@ pub struct Description {
     /// The chip's wake-up pins by number, 1 for WKUP1, each with the pad that
     /// carries it on the part's package, if one does.
     pub wake_up_pins: BTreeMap<u32, Option<String>>,
-    /// tVOST, how long the regulator takes from one voltage range to another,
-    /// if the chip has such a parameter: see [`pwr`].
-    pub voltage_scaling: Option<Limits<Time>>,
-    /// How long the flash takes, if the chip has checked parameters for it.
-    pub flash_times: Option<FlashTimes<Limits<Time>>>,
-}
-
-/// How long the flash takes to program and to erase.
-#[derive(Clone, Copy, Debug)]
-pub struct FlashTimes<T> {
-    /// The chip's parameter tprog.
-    pub program: T,
-    /// The chip's parameter tERASE.
-    pub erase: T,
 }
 
 impl Description {
@@ -678,6 +664,9 @@ pub struct Family {
 /// A chip's checked parameters that are voltages, by their symbols.
 pub type Voltages = BTreeMap<String, Voltage>;
 
+/// A chip's checked parameters that are times, by their symbols.
+pub type Times = BTreeMap<String, Time>;
+
 /// Gives factory words of a chip, by address, from its parameters.
 pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
 
@@ -796,7 +785,8 @@ fn error<T>(message: impl Into<String>) -> Result<T, Error> {
 /// The parameter `symbol` as `chip`'s description gives it, which has to be
 /// checked, and a time.
 fn time(chip: &Chip, symbol: &str) -> Result<Limits<Time>, Error> {
-    match checked_time(chip, symbol) {
+    let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
+    match parameter.and_then(Parameter::time) {
         Some(limits) => Ok(limits),
         None => error(format!("{} needs a checked parameter {symbol}, a time", chip.name)),
     }
@@ -810,17 +800,6 @@ fn frequency(chip: &Chip, symbol: &str) -> Result<Limits<Frequency>, Error> {
         Some(limits) => Ok(limits),
         None => error(format!("{} needs a checked parameter {symbol}, a frequency", chip.name)),
     }
-}
-
-/// `chip`'s checked parameter `symbol`, if it has one that is a time.
-fn checked_time(chip: &Chip, symbol: &str) -> Option<Limits<Time>> {
-    chip.parameter(symbol).filter(|parameter| parameter.checked).and_then(Parameter::time)
-}
-
-/// How long `chip`'s flash takes: see [`Description::flash_times`].
-fn flash_times(chip: &Chip) -> Option<FlashTimes<Limits<Time>>> {
-    let (program, erase) = (checked_time(chip, "tprog")?, checked_time(chip, "tERASE")?);
-    Some(FlashTimes { program, erase })
 }
 
 /// The revision of `chip` that its description is of: see
@@ -990,8 +969,6 @@ impl Description {
             supplies: chip.supply_pins_of(part),
             ports: ports(chip),
             wake_up_pins: wake_up_pins(chip, &pins)?,
-            voltage_scaling: checked_time(chip, "tVOST"),
-            flash_times: flash_times(chip),
             package: part.package.clone(),
             pins,
             bonds,
@@ -1314,14 +1291,12 @@ pub struct Context<'a, 'b> {
     bonds: Vec<Vec<String>>,
     /// The factory words, by address: see [`factory`].
     pub factory: Vec<(u32, u32)>,
-    /// How long this chip's regulator takes from one voltage range to
-    /// another: see [`Description::voltage_scaling`].
-    pub voltage_scaling: Option<Time>,
-    /// How long this chip's flash takes: see [`Description::flash_times`].
-    pub flash_times: Option<FlashTimes<Time>>,
     /// This chip's value of each checked parameter that is a voltage, by its
     /// symbol, such as `"VREFINT"`.
     pub voltages: Voltages,
+    /// This chip's value of each checked parameter that is a time, by its
+    /// symbol: see [`Context::time`].
+    pub times: Times,
     /// What this chip's pads pull through.
     pub pad_drivers: PadDrivers,
     /// The temperature of the chip's die in °C, if it is given: see
@@ -1362,13 +1337,24 @@ impl<'a, 'b> Context<'a, 'b> {
             pins,
             bonds: Vec::new(),
             factory: family.factory.to_vec(),
-            voltage_scaling: None,
-            flash_times: None,
             voltages: BTreeMap::new(),
+            times: BTreeMap::new(),
             pad_drivers: PadDrivers::default(),
             temperature: None,
             options: Vec::new(),
             revision: None,
+        }
+    }
+
+    /// This chip's value of its checked parameter `symbol`, a time.
+    ///
+    /// # Panics
+    ///
+    /// If the chip's description lacks it.
+    pub fn time(&self, symbol: &str) -> Time {
+        match self.times.get(symbol) {
+            Some(&time) => time,
+            None => panic!("the description needs a checked parameter {symbol}, a time"),
         }
     }
 
@@ -1830,17 +1816,11 @@ impl Config {
         };
         let shortest_pulse = time("VNF(NRST)", &device.nrst_pulse)?;
         let reset_times = reset::Times { temporization, shortest_pulse };
-        let voltage_scaling = match &device.voltage_scaling {
-            None => None,
-            Some(limits) => Some(time("tVOST", limits)?),
-        };
-        let flash_times = match &device.flash_times {
-            None => None,
-            Some(limits) => Some(FlashTimes {
-                program: time("tprog", &limits.program)?,
-                erase: time("tERASE", &limits.erase)?,
-            }),
-        };
+        let times = device.parameters.iter().filter_map(|parameter| {
+            let (symbol, limits) = (&parameter.symbol, parameter.time()?);
+            Some(time(symbol, &limits).map(|value| (symbol.clone(), value)))
+        });
+        let times = times.collect::<Result<_, _>>()?;
         let voltages = device.parameters.iter().filter_map(|parameter| {
             let (symbol, limits) = (&parameter.symbol, parameter.voltage()?);
             let value = params.value(symbol, &limits, sim, component);
@@ -1863,9 +1843,8 @@ impl Config {
             lsi,
             ground: wiring.rails.map(|rails| rails.gnd),
             factory,
-            voltage_scaling,
-            flash_times,
             voltages,
+            times,
             pad_drivers,
             temperature,
             words,
@@ -1959,12 +1938,10 @@ struct Options {
     /// The net of the board's ground.
     ground: Option<NetId>,
     factory: Vec<(u32, u32)>,
-    /// See [`Context::voltage_scaling`].
-    voltage_scaling: Option<Time>,
-    /// See [`Context::flash_times`].
-    flash_times: Option<FlashTimes<Time>>,
     /// See [`Context::voltages`].
     voltages: Voltages,
+    /// See [`Context::times`].
+    times: Times,
     /// See [`Context::pad_drivers`], and what the driver of NRST is like.
     pad_drivers: (PadDrivers, Electricals),
     /// See [`Context::temperature`].
@@ -1991,9 +1968,8 @@ fn describe<K>(
         lsi,
         ground,
         factory,
-        voltage_scaling,
-        flash_times,
         voltages,
+        times,
         pad_drivers: (pad_drivers, nrst_electricals),
         temperature,
         words,
@@ -2018,9 +1994,8 @@ fn describe<K>(
     cx.bonds = chip.bonds.clone();
     factory::add(&factory, &mut cx);
     cx.factory = factory;
-    cx.voltage_scaling = voltage_scaling;
-    cx.flash_times = flash_times;
     cx.voltages = voltages;
+    cx.times = times;
     cx.pad_drivers = pad_drivers;
     cx.temperature = temperature;
     cx.options = words;

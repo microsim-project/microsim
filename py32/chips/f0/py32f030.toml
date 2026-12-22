@@ -1291,6 +1291,14 @@ typical = "3.0 ms"
 maximum = "4.5 ms"
 checked = true
 
+# DS table 5-17: the lock time of the PLL.
+[parameter.tLOCK]
+type = "time"
+typical = "15 us"
+maximum = "40 us"
+conditions = "fPLL_IN = 24 MHz"
+checked = true
+
 # DS table 5-15: the HSI's frequency at its setting of 8 MHz, 7.94 to 8.06 MHz
 # at 25 C, and a drift of -4 to 2.5 % between -40 and 105 C. The limits
 # take the two together. At the other settings it is off by as much.

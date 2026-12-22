@@ -1723,6 +1723,58 @@ maximum = "40 us"
 conditions = "HSISYS = HSI16"
 checked = true
 
+# DS12232 rev 5 table 34: from the event that wakes the chip to its first
+# instruction, from the Stop modes with the flash memory powered in them or
+# not, from Standby and from Shutdown.
+[parameter."tWUSTOP0(FPD_STOP=0)"]
+type = "time"
+typical = "2 us"
+maximum = "2.4 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1 or 2"
+checked = true
+
+[parameter."tWUSTOP0(FPD_STOP=1)"]
+type = "time"
+typical = "5.6 us"
+maximum = "6 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1 or 2"
+checked = true
+
+[parameter."tWUSTOP1(FPD_STOP=0)"]
+type = "time"
+typical = "5 us"
+maximum = "7.5 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1 or 2"
+checked = true
+
+[parameter."tWUSTOP1(FPD_STOP=1)"]
+type = "time"
+typical = "9 us"
+maximum = "11.2 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1 or 2"
+checked = true
+
+[parameter.tWUSTBY]
+type = "time"
+typical = "14.5 us"
+maximum = "30 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1"
+checked = true
+
+[parameter.tWUSHDN]
+type = "time"
+typical = "258 us"
+maximum = "340 us"
+conditions = "HCLK = HSI16 = 16 MHz, regulator in range 1"
+checked = true
+
+# DS12232 rev 5 table 43: the lock time of the PLL.
+[parameter.tLOCK]
+type = "time"
+typical = "15 us"
+maximum = "40 us"
+checked = true
+
 # DS12232 rev 5 table 41: the HSI16's frequency, 15.88 to 16.08 MHz at 3 V and
 # 30 C, with its drift of -2 to 1.5 % over temperature and of -0.1 to 0.05 % over
 # VDD. Section 3.9 has the typical value.

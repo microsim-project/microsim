@@ -769,7 +769,7 @@ fn raise_to_48_mhz(mcu: &mut Standalone) {
     mcu.write(FLASH_ACR, Size::Word, 1).unwrap(); // LATENCY
     mcu.write(RCC, Size::Word, 1 << 24 | 1 << 8).unwrap(); // PLLON, HSION
     let now = mcu.time_of_cycle(mcu.cycles());
-    mcu.run_to(now + Time::from_us(15)).unwrap();
+    mcu.run_to(now + Time::from_us(40)).unwrap(); // tLOCK, at most
     mcu.write(RCC + 8, Size::Word, 2).unwrap(); // SW: the PLL
 }
 

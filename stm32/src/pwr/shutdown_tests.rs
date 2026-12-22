@@ -1,6 +1,7 @@
 //! Shutdown tests, on a whole STM32C031 and a whole STM32G071, with the bench
 //! of the Standby tests.
 
+use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Component, ComponentFault, Fault};
@@ -162,6 +163,23 @@ fn nrst_is_driven_low_while_the_chip_wakes() {
         assert_eq!(b.level("PF2"), Level::High);
         b.press();
         b.after(typical - Time::from_us(5));
+        assert_eq!(b.level("PF2"), Level::Low);
+        b.after(Time::from_us(10));
+        assert_eq!(b.level("PF2"), Level::High);
+    }
+}
+
+/// tWUSHDN is a parameter of the chip, which holds NRST low until it has
+/// passed.
+///
+/// DS13867 rev 4 table 36 and DS12232 rev 5 table 34, at most.
+#[test]
+fn a_slow_chip_takes_the_longest_time_to_wake() {
+    for (device, _, most) in both() {
+        let mut b = with(Config::new(device).param("tWUSHDN", Param::Maximum).unwrap());
+        b.standby();
+        b.press();
+        b.after(most - Time::from_us(5));
         assert_eq!(b.level("PF2"), Level::Low);
         b.after(Time::from_us(10));
         assert_eq!(b.level("PF2"), Level::High);

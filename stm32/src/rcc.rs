@@ -447,12 +447,6 @@ fn hclk((numerator, denominator): (Rate, u64), cfgr: u32) -> Result<Rate, Periph
     Ok(numerator.derived(numerator.nominal_hz / divider))
 }
 
-/// DS12232 rev 5 table 43: tLOCK, the PLL's lock time, is 15 µs typical and
-/// 40 µs at most. The model takes the typical.
-// TODO: measure on hardware how long PLLRDY takes after PLLON, and after
-// PLLON is cleared to drop (the model: at once).
-const PLL_LOCK: Time = Time::from_us(15);
-
 /// The signal that changes its level when RTCRST resets the RTC domain, for the
 /// peripherals in it.
 pub const RTC_DOMAIN_RESET: &str = "RCC_RTC_DOMAIN_RESET";
@@ -515,6 +509,10 @@ pub struct Rcc {
     pllcfgr: u32,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
+    /// tLOCK, the PLL's lock time, if the chip has a PLL.
+    // TODO: measure on hardware how long PLLRDY takes after PLLON, and after
+    // PLLON is cleared to drop (the model: at once).
+    pll_lock: Option<Time>,
     /// The chip's waker, for a switch of the system clock that waits.
     waker: Option<Waker>,
     /// The HSE, once HSEON was set, with the crystal or the clock found then. A
@@ -615,6 +613,7 @@ fn add(
     let resets = PeripheralResets::new(chip);
     let mut rcc = Rcc::new(description, layout, (cx.hsi, chip.reset_hz), enables, resets);
     rcc.lsi_hz = cx.shared.lsi.hz();
+    rcc.pll_lock = layout.pll.then(|| cx.time("tLOCK"));
     rcc.outputs = clock_outputs(layout, cx);
     let net = cx.signal(RTC_DOMAIN_RESET);
     rcc.rtc_reset = Some((cx.sim.add_driver(net, Electrical::PLACEHOLDER), false));
@@ -717,6 +716,8 @@ impl Rcc {
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
             pll_since: None,
+            // `add` sets the chip's.
+            pll_lock: None,
             waker: None,
             hse: None,
             bypass: None,
@@ -793,7 +794,7 @@ impl Rcc {
             pll::PLLSRC_HSE => self.hse.as_ref()?.ready_at()?,
             _ => self.hsi_ready_at?,
         };
-        Some(since.max(input) + PLL_LOCK)
+        Some(since.max(input) + self.pll_lock?)
     }
 
     /// When the system clock `source` is ready, while it runs, with the LSI
@@ -1907,6 +1908,8 @@ mod tests {
         let resets = PeripheralResets::new(device);
         let mut rcc = Rcc::new(description, layout, (cx.hsi, hz), enables(device, &cx), resets);
         rcc.lsi_hz = cx.shared.lsi.hz();
+        let lock = device.parameters.iter().find(|parameter| parameter.symbol == "tLOCK");
+        rcc.pll_lock = lock.and_then(|lock| lock.time()?.typical);
         rcc.outputs = clock_outputs(layout, &mut cx);
         let shared = cx.shared;
         let clock = Clock::new(hz);

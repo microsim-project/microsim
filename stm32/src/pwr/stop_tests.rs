@@ -221,6 +221,23 @@ fn a_pin_wakes_the_chip_from_stop_in_the_time_the_datasheet_gives() {
     }
 }
 
+/// tWULPSTOP is a parameter of the chip, one for each of FPD_STOP's settings.
+///
+/// DS13867 rev 4 table 36: at most 3.1 µs, or 6.4 µs with the flash memory
+/// powered down. EXTI's few cycles come on top.
+#[test]
+fn a_slow_chip_takes_the_longest_time_to_wake_from_stop() {
+    for (fpd, most) in [(0, 3_100), (FPD_STOP, 6_400)] {
+        let mut b = on(Config::new(device()).params(Param::Maximum));
+        b.set(PWR_CR1, 0x200 | fpd).stop().after(Time::from_us(100));
+        let pressed = b.press();
+        b.after(Time::from_us(10));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let limits = Time::from_ns(most)..=Time::from_ns(most + 400);
+        assert!(limits.contains(&took), "{took:?} with FPD_STOP {fpd:#x}");
+    }
+}
+
 /// A wake-up pin sets its flag in Stop mode, and does not wake the chip from
 /// it.
 ///
@@ -271,7 +288,7 @@ fn the_alarm_wakes_the_chip_from_stop() {
         // four edges later.
         let took = b.went("PA5", Level::Low) - set;
         let edge = |k: u64| Time::from_ps(k * 1_000_000_000_000 / hz);
-        let limits = edge(7) + C0_STOP.flash_off..=edge(8) + Time::from_ns(6_400);
+        let limits = edge(7) + Time::from_ns(5_900)..=edge(8) + Time::from_ns(6_400);
         assert!(limits.contains(&took), "{took:?}");
     }
 }
@@ -461,7 +478,7 @@ fn a_wake_up_event_as_the_chip_goes_into_stop_is_not_missed() {
         let mut b = bench();
         b.rtc(FROM_LSI).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
         b.stop().after(Time::from_ms(1));
-        b.went("PA5", Level::Low) - C0_STOP.flash_off
+        b.went("PA5", Level::Low) - Time::from_ns(5_900)
     };
     for k in 0..40 {
         let mut b = bench();

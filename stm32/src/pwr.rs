@@ -38,8 +38,9 @@
 //!
 //! An interrupt from an EXTI line wakes the chip: of a pin, or the RTC's
 //! alarm through line 19 (tables 28 and 29). HCLK runs again, and the core
-//! with it, the wake-up time of [`StopMode`] after that, which is longer if
-//! FPD_STOP powered the flash memory down.
+//! with it, the wake-up time after that, which is longer if FPD_STOP powered
+//! the flash memory down. The wake-up times are parameters of the chip, such as
+//! tWUSTOP0.
 // TODO: measure on hardware: the wake-up time at another HCLK than 12 MHz on
 // the C0 and 16 MHz on the G0, the only ones DS13867 rev 4 table 36 and
 // DS12232 rev 5 table 34 have (the model: the same time); when HCLK reaches
@@ -66,8 +67,8 @@
 //! NRST, and the watchdog on the LSI (see [`crate::iwdg`]).
 //!
 //! The flag of a wake-up pin wakes the chip, which starts from its reset
-//! vector the wake-up time of [`StandbyMode`] later. PWR keeps its registers
-//! but PWR_CR1, and SBF is set. NRST and the watchdog wake the chip with a
+//! vector tWUSTBY later, a parameter of the chip. PWR keeps its registers but
+//! PWR_CR1, and SBF is set. NRST and the watchdog wake the chip with a
 //! system reset, which leaves SBF alone. A wake-up flag that is set already
 //! "aborts" the entry (table 28), which is a fault, and so are the pending EXTI
 //! line and alarm, and DBG_STANDBY, as for Stop mode.
@@ -274,56 +275,30 @@ pub const VOSF: u32 = 1 << 10;
 // PWR_SCR, section 5.4.7. CWUF1 is bit 0, up to CWUF6 at bit 5.
 pub const CSBF: u32 = 1 << 8;
 
-/// A Stop mode, and how long the chip takes to wake from it.
-///
-/// The times are typical ones, of "the latency between the event and the
-/// execution of the first user instruction".
-pub struct StopMode {
+/// A Stop mode, and what waking from it is like.
+struct StopMode {
     /// The value of PWR_CR1's LPMS that selects it.
     lpms: u32,
-    /// The wake-up time with FPD_STOP clear.
-    pub flash_on: Time,
-    /// The wake-up time with FPD_STOP set.
-    pub flash_off: Time,
+    /// The symbol of the chip's wake-up time, "the latency between the event
+    /// and the execution of the first user instruction".
+    ///
+    /// The chip has a parameter of this name followed by `(FPD_STOP=0)`, for
+    /// the flash memory powered in the mode, and one followed by
+    /// `(FPD_STOP=1)`.
+    wake_up: &'static str,
     /// The time from the entry to the return to Run mode below which an
     /// erratum may strike, and the erratum.
     shortest: Option<(Time, &'static str)>,
 }
 
 /// Stop mode of the C0.
-///
-/// DS13867 rev 4 table 36, tWULPSTOP, with HCLK at 12 MHz: typically 2.7 µs
-/// and at most 3.1 µs, or 5.9 µs and 6.4 µs with the flash memory powered
-/// down.
-pub const C0_STOP: StopMode = StopMode {
-    lpms: LPMS_STOP,
-    flash_on: Time::from_ns(2_700),
-    flash_off: Time::from_ns(5_900),
-    shortest: None,
-};
+const C0_STOP: StopMode = StopMode { lpms: LPMS_STOP, wake_up: "tWULPSTOP", shortest: None };
 
 /// Stop 0 mode of the G0.
-///
-/// DS12232 rev 5 table 34, tWUSTOP0, with HCLK at 16 MHz and the regulator in
-/// either range: typically 2 µs and at most 2.4 µs, or 5.6 µs and 6 µs with
-/// the flash memory powered down.
-pub const G0_STOP_0: StopMode = StopMode {
-    lpms: LPMS_STOP,
-    flash_on: Time::from_us(2),
-    flash_off: Time::from_ns(5_600),
-    shortest: None,
-};
+const G0_STOP_0: StopMode = StopMode { lpms: LPMS_STOP, wake_up: "tWUSTOP0", shortest: None };
 
 /// Stop 1 mode of the G0.
-///
-/// DS12232 rev 5 table 34, tWUSTOP1, as for [`G0_STOP_0`]: typically 5 µs and
-/// at most 7.5 µs, or 9 µs and 11.2 µs with the flash memory powered down.
-pub const G0_STOP_1: StopMode = StopMode {
-    lpms: LPMS_STOP_1,
-    flash_on: Time::from_us(5),
-    flash_off: Time::from_us(9),
-    shortest: None,
-};
+const G0_STOP_1: StopMode = StopMode { lpms: LPMS_STOP_1, wake_up: "tWUSTOP1", shortest: None };
 
 /// Stop 1 mode of the G071's revisions B and Y: [`G0_STOP_1`] with an erratum,
 /// ES0418 rev 6 section 2.2.12, which revision X does not have (table 3).
@@ -337,9 +312,7 @@ const G0_STOP_1_B_Y: StopMode = StopMode {
 
 /// What a chip's Standby mode is like.
 #[derive(Debug)]
-pub struct StandbyMode {
-    /// How long the chip takes to wake from it by a wake-up pin or the RTC.
-    pub wake_up: Time,
+struct StandbyMode {
     /// PWR_CR3's RRS keeps the SRAM.
     retention: bool,
     /// As [`StopMode::shortest`].
@@ -347,18 +320,10 @@ pub struct StandbyMode {
 }
 
 /// Standby mode of the C0.
-///
-/// DS13867 rev 4 table 36, tWUSTBY, with HCLK at 12 MHz as after a reset:
-/// typically 23 µs and at most 35 µs, "Transiting to Run mode".
-pub const C0_STANDBY: StandbyMode =
-    StandbyMode { wake_up: Time::from_us(23), retention: false, shortest: None };
+const C0_STANDBY: StandbyMode = StandbyMode { retention: false, shortest: None };
 
 /// Standby mode of the G0.
-///
-/// DS12232 rev 5 table 34, tWUSTBY, with HCLK at 16 MHz and the regulator in
-/// range 1, as after a reset: typically 14.5 µs and at most 30 µs.
-pub const G0_STANDBY: StandbyMode = StandbyMode {
-    wake_up: Time::from_ns(14_500),
+const G0_STANDBY: StandbyMode = StandbyMode {
     retention: true,
     shortest: Some((
         Time::from_us(400),
@@ -366,13 +331,29 @@ pub const G0_STANDBY: StandbyMode = StandbyMode {
     )),
 };
 
-/// DS13867 rev 4 table 36, tWUSHDN, with HCLK at 12 MHz: typically 385 µs and
-/// at most 466 µs.
-pub const C0_SHUTDOWN_WAKE_UP: Time = Time::from_us(385);
+/// How long the chip takes to wake, by its parameters.
+#[derive(Clone)]
+struct WakeUpTimes {
+    /// From each of [`Layout::stop_modes`], with FPD_STOP clear and set.
+    stop: Vec<[Time; 2]>,
+    /// tWUSTBY, from Standby by a wake-up pin or the RTC.
+    standby: Time,
+    /// tWUSHDN, from Shutdown by a wake-up pin or the RTC.
+    shutdown: Time,
+}
 
-/// DS12232 rev 5 table 34, tWUSHDN, with HCLK at 16 MHz: typically 258 µs and
-/// at most 340 µs.
-pub const G0_SHUTDOWN_WAKE_UP: Time = Time::from_us(258);
+impl WakeUpTimes {
+    fn new(layout: &Layout, cx: &Context) -> WakeUpTimes {
+        let stop = layout.stop_modes.iter().map(|mode| {
+            [0, 1].map(|fpd_stop| cx.time(&format!("{}(FPD_STOP={fpd_stop})", mode.wake_up)))
+        });
+        WakeUpTimes {
+            stop: stop.collect(),
+            standby: cx.time("tWUSTBY"),
+            shutdown: cx.time("tWUSHDN"),
+        }
+    }
+}
 
 /// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop
 /// mode freezes it.
@@ -445,9 +426,6 @@ pub struct Layout {
     stop_modes: &'static [StopMode],
     cr1_refused: &'static [Refused],
     standby: StandbyMode,
-    /// How long the chip takes to wake from Shutdown by a wake-up pin or the
-    /// RTC.
-    shutdown_wake_up: Time,
     /// The bits of PWR_CR3 and PWR_CR4 beside the wake-up pins'.
     cr3_bits: u32,
     cr4_bits: u32,
@@ -470,7 +448,6 @@ pub const C0: Layout = Layout {
     reserved_lpms: &[0b001, 0b010],
     stop_modes: &[C0_STOP],
     standby: C0_STANDBY,
-    shutdown_wake_up: C0_SHUTDOWN_WAKE_UP,
     cr1_refused: &[(FPD_SLP, "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode")],
     cr3_bits: EIWUL | APC,
     cr4_bits: 0,
@@ -490,7 +467,6 @@ pub const G0: Layout = Layout {
     reserved_lpms: &[0b010],
     stop_modes: &[G0_STOP_0, G0_STOP_1],
     standby: G0_STANDBY,
-    shutdown_wake_up: G0_SHUTDOWN_WAKE_UP,
     cr1_refused: &[
         (LPR, "Low-power run mode (PWR_CR1 LPR)"),
         (FPD_LPRUN, "PWR_CR1's FPD_LPRUN, the flash memory powered down in Low-power run mode"),
@@ -569,11 +545,7 @@ pub fn add(
         }
     }
     ports[5] &= !layout.port_f_reserved;
-    let voltage_scaling = if layout.voltage_scaling {
-        cx.voltage_scaling.expect("the description of a chip with voltage ranges has tVOST")
-    } else {
-        Time::ZERO
-    };
+    let voltage_scaling = if layout.voltage_scaling { cx.time("tVOST") } else { Time::ZERO };
     let wake_up_pins = chip.wake_up_pins.iter().map(|(&number, pad)| {
         let input = |pad: &String| {
             let mut name = pad.strip_prefix('P')?.chars();
@@ -607,6 +579,7 @@ pub fn add(
         line,
         ports,
         voltage_scaling,
+        wake_up_times: WakeUpTimes::new(layout, cx),
         cr1: CR1_RESET,
         cr2: CR2_RESET,
         cr3: CR3_RESET,
@@ -683,6 +656,7 @@ pub struct Pwr {
     ports: [u32; 6],
     /// tVOST.
     voltage_scaling: Time,
+    wake_up_times: WakeUpTimes,
     cr1: u32,
     cr2: u32,
     cr3: u32,
@@ -1096,9 +1070,11 @@ impl Pwr {
         Ok(())
     }
 
-    /// The Stop mode that LPMS selects, if it selects one.
-    fn stop_mode(&self) -> Option<&'static StopMode> {
-        self.layout.stop_modes.iter().find(|mode| mode.lpms == self.cr1 & LPMS)
+    /// The Stop mode that LPMS selects, if it selects one, with its wake-up
+    /// times.
+    fn stop_mode(&self) -> Option<(&'static StopMode, [Time; 2])> {
+        let mut modes = self.layout.stop_modes.iter().zip(self.wake_up_times.stop.iter().copied());
+        modes.find(|(mode, _)| mode.lpms == self.cr1 & LPMS)
     }
 
     /// While the chip is in Standby or Shutdown, take the supply from the SRAM,
@@ -1117,9 +1093,9 @@ impl Pwr {
             let now = cx.clock.time_of_edge(cx.cycle);
             let until = if self.shutdown {
                 self.clear(cx);
-                now + self.layout.shutdown_wake_up
+                now + self.wake_up_times.shutdown
             } else {
-                let until = now + self.layout.standby.wake_up;
+                let until = now + self.wake_up_times.standby;
                 self.check_duration(self.layout.standby.shortest, until, cx);
                 until
             };
@@ -1155,8 +1131,8 @@ impl Pwr {
 
     /// Wake from Stop mode, on HSISYS, which RCC selected on the way in.
     fn wake(&mut self, cx: &mut BusCx) {
-        let mode = self.stop_mode().expect("the chip went into the mode");
-        let time = if self.cr1 & FPD_STOP == 0 { mode.flash_on } else { mode.flash_off };
+        let (mode, [flash_on, flash_off]) = self.stop_mode().expect("the chip went into the mode");
+        let time = if self.cr1 & FPD_STOP == 0 { flash_on } else { flash_off };
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_duration(mode.shortest, now + time, cx);
         let hz = u128::from(cx.shared::<Shared>().clocks.rate().hz);

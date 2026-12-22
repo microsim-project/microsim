@@ -7,7 +7,8 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_desc::Parameter;
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device, part};
@@ -34,6 +35,9 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let start_up = chip.hsi_start_up.typical.unwrap();
     let oscillators = (Hsi { rate: chip.family.hsi.hz.into(), start_up }, TEST_LSI);
     let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, oscillators);
+    let times = chip.parameters.iter().filter(|parameter| parameter.symbol == "tLOCK");
+    let typical = |parameter: &Parameter| parameter.time()?.typical;
+    cx.times.extend(times.filter_map(|each| Some((each.symbol.clone(), typical(each)?))));
     // In place of the ports, which take the pins on a whole chip.
     let mut nets = |pads: &Option<[String; 2]>| pads.clone().unwrap().map(|pad| cx.pin(&pad));
     let (hse_nets, lse_nets) = (nets(&chip.hse_pins), nets(&chip.lse_pins));
@@ -197,6 +201,24 @@ fn the_pll_doubles_the_hsi_once_it_has_locked() {
     b.wait(Time::from_us(1));
     assert_eq!((b.read(CR) & PLLRDY, b.read(CFGR)), (PLLRDY, PLL | PLL << 3));
     assert_eq!(b.hclk(), 48 * MHZ);
+}
+
+/// tLOCK is a parameter of the chip: 40 µs at most, by DS table 5-17.
+#[test]
+fn a_slow_pll_locks_after_40_us() {
+    let config = Config::new(device()).param("tLOCK", Param::Maximum).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
+    let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
+    let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
+    let mut write = |offset, value| mcu.write(0x4002_1000 + offset, Size::Word, value).unwrap();
+    write(ICSCR, LSI_TRIM_RESET | FACTORY[4].1);
+    write(CR, HSION | PLLON);
+    let start = mcu.sim.now();
+    for (time, locked) in [(39, 0), (41, PLLRDY)] {
+        mcu.run_to(start + Time::from_us(time)).unwrap();
+        assert_eq!(mcu.read(0x4002_1000 + CR, Size::Word).unwrap() & PLLRDY, locked);
+    }
 }
 
 /// RM section 4.8.1: without a wait state, the system clock is "24 MHz and

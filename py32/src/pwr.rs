@@ -213,6 +213,9 @@ impl Pwr {
 
     /// How long the chip takes to wake from Stop mode: table 6-5, and section
     /// 6.6.1 for the times.
+    ///
+    /// The register sets how long the chip waits, so these are no parameters of
+    /// the chip.
     fn wake_up_time(&self) -> Time {
         let regulator = match self.cr1 & LPR {
             0 => Time::ZERO,

@@ -723,19 +723,28 @@ const RCC_PLLCFGR: u32 = 0x4002_100C;
 /// RM0444 rev 6 section 5.2.7: "If a clock source which is not yet ready is
 /// selected, the switch occurs when the clock source becomes ready."
 /// Section 5.4.4 for M, N and R, table 13 for the two wait states that
-/// 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK, 15 µs typical.
+/// 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK, 15 µs typical and 40 µs
+/// at most.
 #[test]
 fn the_system_clock_switches_to_the_pll_once_it_locks() {
-    let mut mcu = sleeping();
+    for (lock, param) in [(15, Param::Typical), (40, Param::Maximum)] {
+        switches_after(lock, Config::new(device()).param("tLOCK", param).unwrap());
+    }
+}
+
+/// `config`'s chip switches to its PLL `lock` microseconds after PLLON.
+#[track_caller]
+fn switches_after(lock: u64, config: Config) {
+    let mut mcu = sleeping_as(config.params(Param::Typical));
     mcu.write(FLASH_ACR, Size::Word, 0x0004_0602).unwrap();
     mcu.write(RCC_PLLCFGR, Size::Word, 0b10 | 8 << 8 | 1 << 29 | 1 << 28).unwrap();
     let start = mcu.now();
     mcu.write(RCC_CR, Size::Word, 0x0100_0500).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010), "SWS is still HSISYS");
-    assert_eq!(mcu.run_to(start + Time::from_us(14)), Ok(Stop::Deadline));
+    assert_eq!(mcu.run_to(start + Time::from_us(lock - 1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010));
-    assert_eq!(mcu.run_to(start + Time::from_us(16)), Ok(Stop::Deadline));
+    assert_eq!(mcu.run_to(start + Time::from_us(lock + 1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
     assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 24 & 0b11, 0b11, "PLLON, PLLRDY");
     let now = mcu.now();
@@ -780,7 +789,8 @@ fn the_hse_crystal_goes_on_osc_in_and_osc_out() {
 /// RM0444 rev 6 section 5.2.7: "If a clock source which is not yet ready is
 /// selected, the switch occurs when the clock source becomes ready."
 /// Section 5.4.4: PLLSRC 11 selects the HSE. Table 13 for the two wait
-/// states that 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK.
+/// states that 64 MHz needs, and DS12232 rev 5 table 43 for tLOCK, 40 µs at
+/// most.
 #[test]
 fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
     let mut mcu = with_hse();
@@ -800,7 +810,7 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
     let start = mcu.now();
     mcu.write(RCC_CR, Size::Word, 0x0101_0500).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
-    assert_eq!(mcu.run_to(start + Time::from_us(16)), Ok(Stop::Deadline));
+    assert_eq!(mcu.run_to(start + Time::from_us(41)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
     let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
     let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);

@@ -1,6 +1,7 @@
 //! Standby tests, on a whole STM32G071, of what it does otherwise than the
 //! STM32C031, whose tests have the bench and what the two chips share.
 
+use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
@@ -69,6 +70,20 @@ fn a_wake_up_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
     b.after(Time::from_us(40));
     let took = b.went("PA5", Level::High) - pressed;
     assert!((Time::from_ns(14_500)..=Time::from_us(30)).contains(&took), "{took:?}");
+}
+
+/// tWUSTBY is a parameter of the chip.
+///
+/// DS12232 rev 5 table 34: at most 30 µs. The firmware's few instructions up to
+/// PA5 come on top.
+#[test]
+fn a_slow_chip_takes_the_longest_time_to_wake() {
+    let mut b = on(Config::new(device()).param("tWUSTBY", Param::Maximum).unwrap());
+    b.standby().after(Time::from_ms(5));
+    let pressed = b.press();
+    b.after(Time::from_us(60));
+    let took = b.went("PA5", Level::High) - pressed;
+    assert!((Time::from_us(30)..=Time::from_us(35)).contains(&took), "{took:?}");
 }
 
 /// The SRAM keeps what it holds if RRS is set, and loses it otherwise.

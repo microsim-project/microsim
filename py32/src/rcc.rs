@@ -248,9 +248,6 @@ pub const FACTORY: [(u32, u32); 5] = [
 /// is for.
 pub const MAX_STEPS: i64 = 40;
 
-/// tLOCK, the PLL's lock time: 15 µs typical (Datasheet V1.8 table 5-17).
-const PLL_LOCK: Time = Time::from_us(15);
-
 /// The typical LSI, for tests of a peripheral on its own: Datasheet V1.8
 /// table 5-16.
 #[cfg(test)]
@@ -489,6 +486,8 @@ pub struct Rcc {
     ecscr: u32,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
+    /// tLOCK, the PLL's lock time, if the chip has a PLL.
+    pll_lock: Option<Time>,
     /// When the HSI is ready, while HSION is set.
     hsi_ready_at: Option<Time>,
     /// The HSE, once HSEON was set, with the crystal or the clock found then.
@@ -590,6 +589,7 @@ impl Rcc {
             let word = cx.factory.iter().find(|&&(at, _)| at == address);
             word.map(|&(_, word)| word & HSI_TRIM)
         });
+        let pll_lock = traits.pll.then(|| cx.time("tLOCK"));
         let mut rcc = Rcc {
             traits,
             hsi: cx.hsi,
@@ -603,6 +603,7 @@ impl Rcc {
             pllcfgr: 0,
             ecscr: ECSCR_RESET,
             pll_since: None,
+            pll_lock,
             hsi_ready_at: Some(Time::ZERO),
             hse: None,
             bypass: None,
@@ -738,7 +739,7 @@ impl Rcc {
             0 => self.hsi_ready_at?,
             _ => self.hse.as_ref()?.ready_at()?,
         };
-        Some(self.pll_since?.max(input) + PLL_LOCK)
+        Some(self.pll_since?.max(input) + self.pll_lock?)
     }
 
     /// When the clock of RCC_CIFR's bit `flag` is, or was, ready, while it
