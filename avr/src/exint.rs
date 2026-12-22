@@ -53,12 +53,14 @@
 //! (DS40002061B section 14.2.5, which leaves out extended standby mode, but
 //! section 10.8 has that "identical to Power-save"), but for a pin with an
 //! interrupt that is enabled, by its bit in EIMSK or by those in PCMSKx and
-//! PCICR, and for the RESET pin (table 14-7). A clamped pin that was high makes
-//! an edge, and another as the chip wakes: "the corresponding External
-//! Interrupt Flag will be set when resuming". The datasheets say so of INTn.
-//! The same goes here for PCIFx, by a pin in PCMSKx whose group PCICR does not
-//! enable. No other model sees its pins in those modes.
-// TODO: confirm the timing and the records on hardware.
+//! PCICR. A clamped INTn pin that was high makes an edge, and another as the
+//! chip wakes: "the corresponding External Interrupt Flag will be set when
+//! resuming". The datasheets say so of INTn alone. An ATmega2560 on an Elegoo
+//! Mega 2560 board (`tests/firmware/sleep.c`) sets no PCIFx for a high pin in
+//! PCMSKx whose group PCICR does not enable, so the pin change logic holds the
+//! level that a clamped pin had. No other model sees its pins in those modes.
+// TODO: confirm the timing and the records of INTn on hardware, and measure
+// whether a pin that changes while clamped sets PCIFx.
 
 use std::iter;
 use std::ops::Bound;
@@ -139,8 +141,6 @@ impl Default for Vectors {
 pub struct Pins {
     pub int: [Option<InputId>; INTS],
     pub pcint: [[Option<InputId>; 8]; GROUPS],
-    /// The input of the RESET pin, where that is a port pin too.
-    pub reset: Option<InputId>,
     /// The input of XTAL1, where that is a port pin too and carries the clock
     /// that the chip runs from.
     pub clock: Option<InputId>,
@@ -378,8 +378,7 @@ impl Exint {
     /// The logic at one edge.
     fn run(&mut self, edge: u64, cx: &mut BusCx) {
         let time = sample_time(cx.clock, edge);
-        let unclamped: Option<Vec<InputId>> =
-            self.clamping.then(|| self.enabled().chain(self.pins.reset).collect());
+        let unclamped: Option<Vec<InputId>> = self.clamping.then(|| self.enabled().collect());
         let clamped = |input: InputId| unclamped.as_ref().is_some_and(|on| !on.contains(&input));
         let mut high = |input: InputId, matters: bool| {
             if clamped(input) {
@@ -421,7 +420,9 @@ impl Exint {
             for (bit, input) in self.pins.pcint[group].into_iter().enumerate() {
                 let Some(input) = input else { continue };
                 let matters = self.pcicr & 1 << group != 0 && self.pcmsk[group] & 1 << bit != 0;
-                if high(input, matters) {
+                if clamped(input) {
+                    level |= self.pcint_level[group] & 1 << bit;
+                } else if high(input, matters) {
                     level |= 1 << bit;
                 }
             }

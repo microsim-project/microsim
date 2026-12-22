@@ -389,23 +389,27 @@ fn a_pin_enabled_for_an_interrupt_is_not_clamped_in_sleep() {
         a.ldi(16, 1 << 2).sts(exint::PCMSK2, 16).ldi(16, 0b101).sts(exint::PCICR, 16);
     };
     assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], pcint), (0, 0));
-    // Neither: both flags are set.
+    // Neither: INT0's flag is set, and PCINT18's is not
+    // (`a_clamped_pin_sets_no_pin_change_flag`).
     let neither = |a: &mut Asm| {
         a.ldi(16, 2).sts(exint::EICRA, 16).ldi(16, 1 << 2).sts(exint::PCMSK2, 16);
     };
-    assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], neither), (1, 0b100));
+    assert_eq!(flags_after_sleep(config(), Mode::PowerDown, &["PD2"], neither), (1, 0));
 }
 
-/// DS40002061B table 14-7: PC6 has its input enabled while it is RESET, by
-/// RSTDISBL, so PCINT14 sees no change.
+/// Section 14.2.5 has the clamping set the flag of an INTn, and says nothing
+/// of PCIFx. An ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/sleep.c`) sets no PCIF0 in any mode for a high pin in
+/// PCMSK0 while PCICR does not enable its group.
 #[test]
-fn the_reset_pin_is_not_clamped_in_sleep() {
-    let pcint14 = |a: &mut Asm| {
-        a.ldi(16, 1 << 6).sts(exint::PCMSK1, 16);
+fn a_clamped_pin_sets_no_pin_change_flag() {
+    let pcint18 = |a: &mut Asm| {
+        a.ldi(16, 1 << 2).sts(exint::PCMSK2, 16);
     };
-    let flags = |config| flags_after_sleep(config, Mode::PowerDown, &["PC6"], pcint14);
-    assert_eq!(flags(crystal(16_000_000)), (0, 0));
-    assert_eq!(flags(crystal(16_000_000).program("RSTDISBL")), (0, 0b10));
+    for mode in Mode::ALL {
+        let flags = flags_after_sleep(crystal(16_000_000), mode, &["PD2"], pcint18);
+        assert_eq!(flags, (0, 0), "{mode:?}");
+    }
 }
 
 /// The clamping makes no edge on a pin whose edges only clkI/O detects, as

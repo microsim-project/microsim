@@ -1837,8 +1837,6 @@ fn xmem_pins(
 struct Wiring<'a> {
     /// The inputs of each port's pins, where the chip has them.
     pin_inputs: BTreeMap<char, [Option<InputId>; 8]>,
-    /// The input of the RESET pin, where it is a port pin.
-    reset: Option<InputId>,
     /// The input of XTAL1 as a pin change interrupt has it, where it is a port
     /// pin that carries the clock the chip runs from.
     clock: Option<InputId>,
@@ -2174,12 +2172,8 @@ fn add_model(
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
-            let mut pins = exint::Pins {
-                int,
-                pcint: [[None; 8]; exint::GROUPS],
-                reset: wiring.reset,
-                clock: wiring.clock,
-            };
+            let mut pins =
+                exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], clock: wiring.clock };
             for (index, pin) in pcint {
                 pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
             }
@@ -2278,7 +2272,6 @@ impl Core for Cpu {
         let wiring = Wiring {
             pin_inputs,
             clock: clock_input,
-            reset: reset_on_port.map(|(_, input)| input),
             usarts,
             timer_outputs,
             vbus: vbus_net,

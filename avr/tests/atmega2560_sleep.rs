@@ -98,18 +98,11 @@ done
 
 /// The lines where the model is not yet as the board, by how they start:
 ///
-/// - standby, extended standby, power-save and power-down set PCIF0 from a pin
-///   held high through the sleep on the board, as the clamping of the pins'
-///   inputs ends. The model sets it.
 /// - the start bit's column and the bits awake time the bench's frame, which
 ///   the board's adapter and the model's serial port send differently. In
 ///   power-save and power-down the board's resonator starts up as well, which
 ///   the model's crystal does not.
-const UNLIKE: [&str; 11] = [
-    "  standby  0 0",
-    "  extended 0 0",
-    "  save     0 0",
-    "  down     0 0",
+const UNLIKE: [&str; 7] = [
     "7 bits awake:",
     "  idle          -",
     "  ADC          31",
