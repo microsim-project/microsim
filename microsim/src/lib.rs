@@ -94,8 +94,8 @@ pub use microsim_stm32 as stm32;
 /// use microsim::py32::*;
 ///
 /// // A PY32F030 as it comes out of reset.
-/// let mcu = py32f030::Standalone::new(py32f030::device());
-/// assert!(mcu.is_ok());
+/// let mcu = py32f030::Standalone::new(py32f030::device()).unwrap();
+/// assert!(mcu.pin("PA5").is_ok());
 /// ```
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;

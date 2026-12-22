@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(device().reset_hz, 8_000_000);
     }
 
-    /// Reading GPIOA_MODER stops the run: the ports have no model.
+    /// Reading CRC_DR stops the run: the CRC unit has no model.
     #[test]
     fn a_peripheral_without_a_model_stops_the_run_and_names_its_register() {
         let program = thumb_asm!(
@@ -130,7 +130,7 @@ mod tests {
                 .word 0x20001000, main
                 .thumb_func
             main:
-                ldr r0, =0x50000000 @ GPIOA_MODER
+                ldr r0, =0x40023000 @ CRC_DR
                 ldr r1, [r0]
                 b .
             "
@@ -138,6 +138,6 @@ mod tests {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
         let text = mcu.run_to(Time::from_us(20)).unwrap_err().to_string();
-        assert!(text.contains("GPIOA") && text.contains("MODER"), "{text}");
+        assert!(text.contains("CRC") && text.contains("DR"), "{text}");
     }
 }

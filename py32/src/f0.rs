@@ -3,12 +3,13 @@
 //! The files cite their sources: the PY32F030 Reference Manual V1.6 and the
 //! PY32F030 Datasheet V1.8.
 
+use microsim_core::sim::Time;
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
-use microsim_stm32::reset::NrstMode;
+use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::{Error, Family, Model};
 
-use crate::{flash, rcc};
+use crate::{flash, gpio, rcc};
 
 /// The PY32F0 series.
 pub const FAMILY: Family = Family {
@@ -24,6 +25,13 @@ pub const FAMILY: Family = Family {
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
     nrst_mode,
+    // Reference manual V1.6 section 7.1.3: "NRST must meet the minimum width
+    // of 20 us, and the signal less than this width will be filtered out", and
+    // "the reset generated inside the chip is not output on the NRST pin". No
+    // document gives a wait after tRSTTEMPO.
+    // TODO: whether a chip whose NRST_MODE is GPIO sees the pin before the
+    // option bytes are loaded.
+    reset: Traits { load_cycles: 0, min_pulse: Time::from_us(20), shows_power_on: false },
     remaps: &[],
     stops: None,
     lsi: rcc::LSI_LIMITS,
@@ -34,6 +42,7 @@ pub const FAMILY: Family = Family {
 fn model(kind: &str) -> Option<Model> {
     let (add, registers): (microsim_stm32::Constructor, _) = match kind {
         "flash" => (flash::add, flash::REGISTERS),
+        "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS),
         "rcc" => (rcc::add, rcc::REGISTERS),
         _ => return None,
     };

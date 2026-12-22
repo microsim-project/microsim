@@ -1,0 +1,210 @@
+//! Tests of the ports, the boot pin and the reset pin against the PY32F030
+//! Reference Manual V1.6 ("RM") and the PY32F030 Datasheet V1.8 ("DS").
+
+use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use crate::py32f030::{Config, Param, Standalone, device};
+
+use super::*;
+
+/// The PY32F030's tRSTTEMPO, typical: DS table 5-6.
+const TYPICAL: Time = Time::from_us(4_000);
+
+/// Drives PA5 high and spins. On its first start it asks for a software reset
+/// 2,000 loops later. It counts its starts in RAM.
+const PA5_ON_THEN_RESET: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR
+        movs r1, #1
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA5 an output
+        ldr r1, =0xEBFFF7FF
+        str r1, [r0]
+        movs r1, #0x20      @ GPIOA_BSRR
+        str r1, [r0, #0x18]
+        ldr r0, =0x20000800 @ the starts
+        ldr r1, [r0]
+        adds r1, #1
+        str r1, [r0]
+        cmp r1, #1
+        bne spin
+        ldr r1, =2000
+    1:  subs r1, #1
+        bne 1b
+        ldr r0, =0xE000ED0C @ AIRCR
+        ldr r1, =0x05FA0004 @ VECTKEY and SYSRESETREQ
+        str r1, [r0]
+    spin:
+        b spin
+    "
+);
+
+/// Spins.
+const IDLE: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        b main
+    "
+);
+
+fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+fn chip(config: Config, firmware: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// The board's driver on `pin`.
+fn bench(mcu: &mut Standalone, pin: &str) -> DriverId {
+    let net = mcu.pin(pin).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+}
+
+fn level(mcu: &Standalone, pin: &str) -> Level {
+    mcu.nets().level(mcu.pin(pin).unwrap())
+}
+
+/// When PA5 went high, oldest first.
+fn starts(mcu: &Standalone) -> Vec<Time> {
+    let history = mcu.nets().history(mcu.pin("PA5").unwrap());
+    history.iter().filter(|&&(_, level)| level == Level::High).map(|&(time, _)| time).collect()
+}
+
+/// RM section 9.3.1: "PA14-SWCLK: in pull-down mode", "PA13-SWDIO: in pull-up
+/// mode" and "PF4-Boot: in pull-down mode". RM section 7.1.3: NRST has the
+/// pull-up RPU in figure 7-1. The other pins are in analog mode.
+#[test]
+fn only_the_debug_boot_and_reset_pins_have_pulls_after_reset() {
+    let mcu = chip(Config::new(device()).skip_start_up(), IDLE);
+    let high = ["PA13", "PF2"];
+    let low = ["PA14", "PF4"];
+    for pin in &device().pins {
+        let expected = match pin.as_str() {
+            pin if high.contains(&pin) => Level::High,
+            pin if low.contains(&pin) => Level::Low,
+            _ => Level::Floating,
+        };
+        assert_eq!(level(&mcu, pin), expected, "{pin}");
+    }
+}
+
+/// RM section 9.4: "The GPIO related registers can be written in word, half
+/// word and byte mode." RM section 9.3.5: "the set operation has priority" in
+/// GPIOx_BSRR.
+#[test]
+fn a_port_takes_byte_writes_and_setting_a_bit_wins_over_resetting_it() {
+    let program = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40021034 @ RCC_IOPENR
+            movs r1, #2
+            str r1, [r0]
+            ldr r0, =0x50000400 @ GPIOB_MODER: PB0 to PB3 outputs
+            movs r1, #0x55
+            strb r1, [r0]
+            ldr r1, =0x00050003 @ GPIOB_BSRR: BR2, BR0, BS1, BS0
+            str r1, [r0, #0x18]
+        spin:
+            b spin
+        "
+    );
+    let mut mcu = chip(Config::new(device()).skip_start_up(), program);
+    mcu.run_to(us(20)).unwrap();
+    let levels = ["PB0", "PB1", "PB2", "PB3", "PB4"].map(|pin| level(&mcu, pin));
+    assert_eq!(levels, [Level::High, Level::High, Level::Low, Level::Low, Level::Floating]);
+}
+
+/// RM table 3-3: with BOOT0 at 1, the system memory is the boot area with
+/// nBOOT1 at 1, as shipped, and neither it nor the SRAM is modelled as one.
+#[test]
+fn a_high_level_on_boot0_at_power_on_is_a_fault() {
+    for config in [Config::new(device()).skip_start_up(), Config::new(device())] {
+        let mut mcu = chip(config, IDLE);
+        let boot0 = bench(&mut mcu, "PF4");
+        mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+        let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+        assert!(text.contains("BOOT0 is high at reset"), "{text}");
+    }
+}
+
+/// RM table 3-3: with BOOT0 at 0, main flash is the boot area. Only the level
+/// as the chip leaves reset counts, so the pin is free before and after.
+#[test]
+fn boot0_counts_only_as_the_chip_leaves_reset() {
+    let mut mcu = chip(Config::new(device()).params(Param::Typical), IDLE);
+    let boot0 = bench(&mut mcu, "PF4");
+    mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+    mcu.schedule_drive(boot0, Drive::HighZ, TYPICAL - us(1));
+    mcu.schedule_drive(boot0, Drive::High, TYPICAL + us(1));
+    mcu.run_to(Time::from_ms(5)).unwrap();
+}
+
+/// The boot pin counts at every reset: RM section 3.5 has the CPU boot "after
+/// this startup delay has elapsed".
+#[test]
+fn a_high_level_on_boot0_at_a_software_reset_is_a_fault() {
+    let mut mcu = chip(Config::new(device()).skip_start_up(), PA5_ON_THEN_RESET);
+    let boot0 = bench(&mut mcu, "PF4");
+    mcu.schedule_drive(boot0, Drive::High, us(20));
+    mcu.run_to(us(100)).unwrap();
+    let text = mcu.run_to(Time::from_ms(2)).unwrap_err().to_string();
+    assert!(text.contains("BOOT0 is high at reset"), "{text}");
+}
+
+/// RM section 7.1.3: "the reset generated inside the chip is not output on the
+/// NRST pin", for the power-on reset and a software reset.
+#[test]
+fn nrst_shows_neither_the_power_on_reset_nor_a_software_reset() {
+    let mut mcu = chip(Config::new(device()).params(Param::Typical), PA5_ON_THEN_RESET);
+    mcu.run_to(Time::from_ms(6)).unwrap();
+    let starts = starts(&mcu);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(starts[0] > TYPICAL && starts[0] < TYPICAL + us(10), "{starts:?}");
+    let nrst = mcu.nets().history(mcu.pin("PF2").unwrap());
+    assert!(nrst.iter().all(|&(_, level)| level == Level::High), "{nrst:?}");
+}
+
+/// RM section 7.1.3: "NRST must meet the minimum width of 20 us, and the signal
+/// less than this width will be filtered out."
+#[test]
+fn a_reset_pulse_needs_20_us() {
+    for (length, enough) in [(us(20), true), (us(20) - Time::from_ns(1), false)] {
+        let mut mcu = chip(Config::new(device()).skip_start_up(), PA5_ON_THEN_RESET);
+        let nrst = bench(&mut mcu, "PF2");
+        mcu.schedule_drive(nrst, Drive::Low, us(50));
+        mcu.schedule_drive(nrst, Drive::HighZ, us(50) + length);
+        mcu.sim.allow(FindingKind::PulseDuration);
+        mcu.run_to(us(200)).unwrap();
+        assert_eq!(mcu.sim.findings().is_empty(), enough, "{length}");
+        assert_eq!(starts(&mcu).len(), 2, "{length}");
+    }
+}
+
+/// RM section 7.1.3, GPIO mode: "the PIN can be used as a standard GPIO, like
+/// PF2. The reset function on the pin does not work."
+#[test]
+fn as_a_gpio_pf2_does_not_reset_the_chip() {
+    let config = Config::new(device()).option("NRST_MODE", 1).params(Param::Typical);
+    let mut mcu = chip(config, IDLE);
+    let pf2 = bench(&mut mcu, "PF2");
+    assert_eq!(level(&mcu, "PF2"), Level::Floating);
+    mcu.nets_mut().drive(pf2, Drive::Low, Time::ZERO);
+    mcu.run_to(TYPICAL + us(1)).unwrap();
+    assert!(!mcu.chip.held_in_reset());
+}

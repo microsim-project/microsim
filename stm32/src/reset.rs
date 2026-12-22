@@ -29,6 +29,8 @@
 //! not show the reset. The window watchdog's and the low-power resets are
 //! not modelled.
 //!
+//! Another vendor's family may differ in what [`Traits`] has.
+//!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
 //! of its own: it works out from the time of power-on and the pin's history
@@ -71,6 +73,28 @@ pub const MIN_PULSE: Time = Time::from_ns(350);
 /// longer the pulse may be. The model takes the minimum.
 pub const PULSE: Time = Time::from_us(20);
 
+/// What differs between families in the reset logic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traits {
+    /// The cycles after the temporization until the chip is let go.
+    pub load_cycles: u64,
+    /// The shortest pulse on NRST that is not filtered. A shorter one resets
+    /// the chip and is a finding.
+    pub min_pulse: Time,
+    /// Whether the pad of NRST is the reset pin until the chip is let go
+    /// after power-on, driven low by the chip, whatever NRST_MODE says.
+    ///
+    /// If not, the chip never drives the pin, and the pin has no part in the
+    /// reset as a GPIO pin.
+    pub shows_power_on: bool,
+}
+
+impl Traits {
+    /// The STM32's: RM0490 rev 6 section 6.1.2 and DS13867 rev 4 table 53.
+    pub const STM32: Traits =
+        Traits { load_cycles: LOAD_CYCLES, min_pulse: MIN_PULSE, shows_power_on: true };
+}
+
 /// What a finding of the reset logic names as having noticed it.
 const BY: &str = "the NRST pin";
 
@@ -107,20 +131,22 @@ impl NrstMode {
     }
 }
 
-/// The reset logic: the pin that carries NRST and the chip's driver on it,
-/// if a pin does, what NRST_MODE makes of it, whether IRHEN is set, and
-/// how long the chip stays in reset after power-on, if at all.
+/// The reset logic: what its family has, the pin that carries NRST and the
+/// chip's driver on it, if a pin does, what NRST_MODE makes of it, whether
+/// IRHEN is set, and how long the chip stays in reset after power-on, if at
+/// all.
 #[derive(Clone)]
 pub(crate) struct Logic {
+    traits: Traits,
     nrst: Option<(NetId, DriverId)>,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 }
 
-/// Add the reset logic to the chip being built, with the pin on `nrst` if a
-/// pin carries NRST, in `mode`, with IRHEN set if `irhen`, holding the chip
-/// in reset for `temporization` after power-on if that is given.
+/// Add the reset logic to the chip being built, with `traits`, the pin on
+/// `nrst` if a pin carries NRST, in `mode`, with IRHEN set if `irhen`, holding
+/// the chip in reset for `temporization` after power-on if that is given.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -129,12 +155,13 @@ pub(crate) struct Logic {
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
+    traits: Traits,
     nrst: Option<NetId>,
     mode: NrstMode,
     irhen: bool,
     temporization: Option<Time>,
 ) {
-    let nrst = nrst.map(|net| {
+    let nrst = nrst.filter(|_| traits.shows_power_on || mode.resets()).map(|net| {
         let driver = sim.add_driver(net, ELECTRICAL);
         if mode.resets() {
             let now = sim.now();
@@ -142,7 +169,7 @@ pub(crate) fn add(
         }
         (net, driver)
     });
-    let logic = Logic { nrst, mode, irhen, temporization };
+    let logic = Logic { traits, nrst, mode, irhen, temporization };
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
@@ -238,11 +265,10 @@ fn seen(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let (nrst, mode, irhen, temporization) =
-        cx.regs(|logic| (logic.nrst, logic.mode, logic.irhen, logic.temporization));
+    let Logic { traits, nrst, mode, irhen, temporization } = cx.regs(|logic| logic.clone());
     let loaded = temporization.map(|temporization| {
         cx.nets(|_, clock| {
-            clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + LOAD_CYCLES
+            clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + traits.load_cycles
         })
     });
     if let Some(loaded) = loaded
@@ -250,7 +276,7 @@ async fn behaviour(cx: Cx<Logic>) {
     {
         // Holding the chip resets it, and this model with it, which then
         // finds it held already.
-        if let Some((_, driver)) = nrst {
+        if let Some((_, driver)) = nrst.filter(|_| traits.shows_power_on) {
             cx.drive(driver, Drive::Low);
         }
         cx.access(|_, bus| bus.hold_in_reset(Reset::PowerOn));
@@ -281,7 +307,7 @@ async fn behaviour(cx: Cx<Logic>) {
             cx.report(finding);
         }
         if let Some((fell, rose)) = seen.pulse
-            && rose - fell < MIN_PULSE
+            && rose - fell < traits.min_pulse
         {
             cx.report(Finding::pulse_duration(net, rose, BY));
         }

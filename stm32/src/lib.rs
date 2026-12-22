@@ -374,6 +374,8 @@ pub struct Family {
     /// What a value of the option NRST_MODE makes of the pin that carries
     /// NRST, or why the value is refused.
     pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
+    /// What the reset logic has of its own.
+    pub reset: reset::Traits,
     /// The bits of SYSCFG that put a GPIO on the pin of another.
     pub remaps: &'static [syscfg::Remap],
     /// Whether Stop mode stops the clock of a kind of peripheral, for a
@@ -399,6 +401,7 @@ impl Family {
         // RM0490 rev 6 section 4.7.6.
         watchdog_option: "IWDG_SW",
         nrst_mode: reset::NrstMode::from_option,
+        reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         stops: Some(pwr::stops),
         lsi: lsi::Limits::STM32,
@@ -416,6 +419,7 @@ impl Family {
         // RM0444 rev 6 section 3.7.8.
         watchdog_option: "IWDG_SW",
         nrst_mode: reset::NrstMode::from_option,
+        reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         stops: None,
         lsi: lsi::Limits::STM32,
@@ -435,6 +439,7 @@ impl Family {
         // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
         // own.
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
+        reset: reset::Traits::STM32,
         remaps: &[],
         stops: None,
         lsi: lsi::Limits::STM32,
@@ -1481,7 +1486,8 @@ fn describe<K>(
         });
         Shared { stopped, ..shared }
     });
-    reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
+    let traits = chip.family.reset;
+    reset::add(sim, &mut builder, traits, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }
 
