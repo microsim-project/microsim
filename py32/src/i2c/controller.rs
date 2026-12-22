@@ -4,12 +4,23 @@
 use microsim_core::sim::first;
 
 use super::bus::{Bus, Stopped};
-use super::{ACK, ADDR, AF, BTF, BUSY, MSL, SB, START, STOP, TRA};
+use super::{ACK, ADDR, AF, ARLO, BERR, BTF, BUSY, MSL, SB, START, STOP, TRA};
+
+const PREVENTED: &str = "a repeated START or a STOP that another device on the I2C bus prevents";
 
 /// What follows a byte.
 enum Next {
     Stop,
     RepeatedStart,
+}
+
+/// How a high period of SCL ended.
+enum High {
+    Whole,
+    /// Another controller pulled SCL low.
+    Cut,
+    /// It did not: another device changed SDA in it.
+    SdaChanged,
 }
 
 /// The controller during one run from START to STOP, with its times in cycles
@@ -67,32 +78,40 @@ impl<'a, 'b> Controller<'a, 'b> {
         Ok(self.bus.cx.now() + self.high - self.rise)
     }
 
-    /// Keep SCL high until `until`, with SDA at `sda` once a change the
-    /// controller made to it has come through, watching that nobody else pulls
-    /// SCL low or changes SDA.
-    async fn hold_high(&self, until: u64, sda: bool) -> Result<(), Stopped> {
+    /// Watch the lines until `until`, with SCL released and SDA at `sda` once a
+    /// change the controller made to it has come through.
+    async fn hold_high(&self, until: u64, sda: bool) -> Result<High, Stopped> {
         loop {
             self.bus.check()?;
             if self.bus.cx.now() >= until {
-                return Ok(());
+                return Ok(High::Whole);
             }
             let changes =
                 [self.bus.cx.changed(self.bus.scl.input), self.bus.cx.changed(self.bus.sda.input)];
             first(changes.into_iter().chain([self.bus.cx.until(until)])).await;
             self.bus.check()?;
             if !self.bus.level(self.bus.scl)? {
-                return Err(self.bus.fault(
-                    "another device pulling SCL low in its high period, which only another \
-                     I2C controller does",
-                ));
+                return Ok(High::Cut);
             }
             if self.bus.level(self.bus.sda)? != sda {
-                return Err(self.bus.fault(
-                    "another device changing SDA while SCL is high: a START or STOP, or \
-                     arbitration with another I2C controller",
-                ));
+                return Ok(High::SdaChanged);
             }
         }
+    }
+
+    /// Release SCL for the set-up time of a START or STOP, with SDA at `sda`.
+    ///
+    /// The I²C specification has no arbitration between a START or STOP and
+    /// other bits (UM10204 rev 7.0 section 3.1.8), and the manual does not say
+    /// what the I2C does if another device is in its way.
+    async fn set_up(&self, sda: bool) -> Result<(), Stopped> {
+        let end = self.scl_high().await?;
+        let clear = self.bus.level(self.bus.sda)? == sda
+            && matches!(self.hold_high(end, sda).await?, High::Whole);
+        if clear {
+            return Ok(());
+        }
+        Err(self.bus.fault(PREVENTED))
     }
 
     /// Change SDA in the low period.
@@ -102,37 +121,55 @@ impl<'a, 'b> Controller<'a, 'b> {
         Ok(())
     }
 
-    /// One clock with SDA at `bit`, ending with SCL low again. Returns SDA as
-    /// the controller read it.
-    async fn clock(&mut self, bit: bool) -> Result<bool, Stopped> {
-        self.set_sda(bit).await?;
+    /// The high period of a clock, once SDA was read as `read`. Ends with SCL
+    /// low again.
+    ///
+    /// Another controller may end it early, as in section 3.1.7 of UM10204 rev
+    /// 7.0. A START or STOP in it sets BERR, and "does not affect the current
+    /// transmission status" (section 25.3.6.1).
+    async fn finish_clock(&mut self, end: u64, read: bool) -> Result<(), Stopped> {
+        let mut sda = read;
+        while let High::SdaChanged = self.hold_high(end, sda).await? {
+            sda = !sda;
+            self.bus.change(|state| state.sr1 |= BERR);
+        }
+        self.scl_low();
+        Ok(())
+    }
+
+    /// One clock with SDA released, which reads a bit.
+    async fn read_bit(&mut self) -> Result<bool, Stopped> {
+        self.set_sda(true).await?;
         let end = self.scl_high().await?;
         let read = self.bus.level(self.bus.sda)?;
-        self.hold_high(end, read).await?;
-        self.scl_low();
+        self.finish_clock(end, read).await?;
         Ok(read)
+    }
+
+    /// One clock that sends a bit. A 1 that reads as 0 is the 0 of another
+    /// controller, which has won the bus.
+    async fn send_bit(&mut self, bit: bool) -> Result<(), Stopped> {
+        self.set_sda(bit).await?;
+        let end = self.scl_high().await?;
+        if self.bus.level(self.bus.sda)? != bit {
+            return Err(Stopped::Lost);
+        }
+        self.finish_clock(end, bit).await
     }
 
     /// Send a byte. Returns whether the target acknowledged it.
     async fn send(&mut self, byte: u8) -> Result<bool, Stopped> {
         for index in (0..8).rev() {
-            let bit = byte >> index & 1 != 0;
-            let read = self.clock(bit).await?;
-            if bit && !read {
-                return Err(self.bus.fault(
-                    "another device pulling SDA low while the I2C controller sends a 1, which \
-                     is arbitration with another controller",
-                ));
-            }
+            self.send_bit(byte >> index & 1 != 0).await?;
         }
-        Ok(!self.clock(true).await?)
+        Ok(!self.read_bit().await?)
     }
 
     /// Receive the eight bits of a byte.
     async fn receive(&mut self) -> Result<u8, Stopped> {
         let mut byte = 0;
         for _ in 0..8 {
-            byte = byte << 1 | u8::from(self.clock(true).await?);
+            byte = byte << 1 | u8::from(self.read_bit().await?);
         }
         Ok(byte)
     }
@@ -142,6 +179,22 @@ impl<'a, 'b> Controller<'a, 'b> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.unusable(bus)) {
             return Err(self.bus.fault(what));
         }
+        let result = self.transfers().await;
+        if !matches!(result, Err(Stopped::Lost)) {
+            return result;
+        }
+        // Section 25.3.6.3. SCL and SDA are released. A START or STOP that
+        // software has set waits for the bus to be idle.
+        self.bus.change(|state| {
+            state.end_transfer();
+            state.sr1 |= ARLO;
+            state.sr2 &= !MSL;
+            state.controlling = false;
+        });
+        Ok(())
+    }
+
+    async fn transfers(&mut self) -> Result<(), Stopped> {
         self.start().await?;
         while let Next::RepeatedStart = self.transfer().await? {
             self.repeated_start().await?;
@@ -160,8 +213,7 @@ impl<'a, 'b> Controller<'a, 'b> {
     /// A repeated START, from SCL low after the ninth clock.
     async fn repeated_start(&mut self) -> Result<(), Stopped> {
         self.set_sda(true).await?;
-        let end = self.scl_high().await?;
-        self.hold_high(end, true).await?;
+        self.set_up(true).await?;
         self.start_condition().await
     }
 
@@ -172,6 +224,8 @@ impl<'a, 'b> Controller<'a, 'b> {
             state.sr2 |= BUSY;
             state.controlling = true;
         });
+        // Another controller that has sent a START too may be the first to pull
+        // SCL low.
         self.hold_high(self.bus.cx.now() + self.high, false).await?;
         self.scl_low();
         self.bus.change(|state| {
@@ -186,8 +240,7 @@ impl<'a, 'b> Controller<'a, 'b> {
     /// A STOP, from SCL low after the ninth clock.
     async fn stop(&mut self) -> Result<(), Stopped> {
         self.set_sda(false).await?;
-        let end = self.scl_high().await?;
-        self.hold_high(end, false).await?;
+        self.set_up(false).await?;
         self.bus.drive(self.bus.sda, true);
         self.bus.change(|state| {
             state.end_transfer();
@@ -199,7 +252,8 @@ impl<'a, 'b> Controller<'a, 'b> {
         let now = self.bus.cx.now();
         self.bus.cx.regs(|regs| regs.free_at = now);
         // The controller's own release of SDA is not another device's STOP.
-        self.bus.until(now + 1).await
+        self.bus.until(now + 1).await?;
+        if self.bus.level(self.bus.sda)? { Ok(()) } else { Err(self.bus.fault(PREVENTED)) }
     }
 
     /// The address that software writes for SB, and the bytes after it.
@@ -283,7 +337,7 @@ impl<'a, 'b> Controller<'a, 'b> {
                 .bus
                 .cx
                 .access(|regs, bus| regs.state.acknowledges(&mut before) && !regs.last_by_dma(bus));
-            self.clock(!acknowledge).await?;
+            self.send_bit(!acknowledge).await?;
             let full = self.bus.change(|state| state.store(byte));
             if full {
                 self.bus

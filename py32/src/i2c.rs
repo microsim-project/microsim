@@ -45,17 +45,24 @@
 // that has sent a NACK waits for STOP or START, as its use with LAST suggests,
 // instead of reading a byte more, and that RxNE rises after the ninth clock.
 //!
+//! Another controller's 0 where this one sends a 1 sets ARLO and clears MSL
+//! (section 25.3.6.3). The controller lets go of the bus, and does not answer
+//! the winner as a target before its next START. A START or STOP of another
+//! device in the middle of a byte sets BERR and nothing else (section
+//! 25.3.6.1).
+//!
 //! # Timing
 //!
 //! SCL is low for tLOW from its fall, and high for tHIGH from its release, both
 //! from I2C_CCR in periods of PCLK (section 25.5.7). TRISE cycles after the
 //! release the controller looks at SCL. If it is still low, as when a target
 //! stretches the clock, the high time stops counting until SCL rises (section
-//! 25.3.5.1). It reads SDA then. After SCL falls, SDA changes 300 ns later, by
-//! I2C_CR2's FREQ. tHIGH is also the hold time of a START and the set-up time
-//! of a repeated START and of a STOP, and tLOW is the bus free time. When the
-//! controller has held SCL low for software, SDA changes as it goes on, and SCL
-//! rises as long after that as it does without a wait.
+//! 25.3.5.1). It reads SDA then. Another controller that pulls SCL low ends the
+//! high time, and starts the low time. After SCL falls, SDA changes 300 ns
+//! later, by I2C_CR2's FREQ. tHIGH is also the hold time of a START and the
+//! set-up time of a repeated START and of a STOP, and tLOW is the bus free
+//! time. When the controller has held SCL low for software, SDA changes as it
+//! goes on, and SCL rises as long after that as it does without a wait.
 // TODO: measure on hardware what the manual does not say: when SDA changes after
 // SCL falls, when it is read, and the times around START and STOP. 300 ns is
 // the longest fall time of SCL in the I²C specification, which wants SDA to
@@ -66,8 +73,8 @@
 //! # Interrupts and DMA
 //!
 //! The interrupt is SB, ADDR, STOPF or BTF with ITEVTEN, TxE or RxNE with
-//! ITEVTEN and ITBUFEN, and BERR, AF or OVR with ITERREN (table 25-1), from the
-//! edge after the flag rises.
+//! ITEVTEN and ITBUFEN, and BERR, ARLO, AF or OVR with ITERREN (table 25-1),
+//! from the edge after the flag rises.
 //!
 //! With DMAEN, TxE requests a write of I2C_DR on the signal `<name>_TX_DMA`,
 //! and RxNE a read on `<name>_RX_DMA`, which SYSCFG routes to the DMA (see
@@ -87,8 +94,8 @@
 //! target, clearing PE during a transfer that the I2C takes part in, and an
 //! I2C_CR2 whose FREQ is not PCLK's frequency.
 //!
-//! So is another device that pulls SCL low in the high period of the
-//! controller, or SDA low while it sends a 1, which means arbitration.
+//! So is another device that pulls SCL or SDA low as the controller sends a
+//! repeated START or a STOP.
 // TODO: Puya's application note AN1065 V1.6 section 5 says that BUSY gets stuck
 // after PF0 and PF1 are set up as SCL and SDA, until the module is reset. The
 // model's BUSY is set then only if a line is low. The note also has the DMA's
@@ -159,6 +166,7 @@ pub const STOPF: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
 pub const BERR: u32 = 1 << 8;
+pub const ARLO: u32 = 1 << 9;
 pub const AF: u32 = 1 << 10;
 pub const OVR: u32 = 1 << 11;
 
@@ -175,7 +183,7 @@ pub const FS: u32 = 1 << 15;
 
 /// The flags of I2C_SR1 that ITERREN lets request the interrupt, and that
 /// software clears by writing 0.
-const ERRORS: u32 = BERR | AF | OVR;
+const ERRORS: u32 = BERR | ARLO | AF | OVR;
 
 /// The bits of each register that software can write, and the name of the fault
 /// for the others.

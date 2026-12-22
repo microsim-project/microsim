@@ -6,8 +6,6 @@
 //! line on to the I2C, and of the I2C's on to the line, at the next edge of
 //! HCLK.
 
-use microsim_core::sim::{Task, Time};
-use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
 
 use super::*;
@@ -20,49 +18,6 @@ fn target(cr1: u32) -> Board {
     let mut board = board();
     board.b.set(reg::OAR1, u32::from(OWN)).set(reg::CR1, PE | cr1);
     board
-}
-
-impl Board {
-    /// A controller that runs `script` from 10 µs on.
-    fn script<T, F>(&mut self, script: impl FnOnce(Controller) -> F + Send + 'static) -> Task<T>
-    where
-        T: Send + 'static,
-        F: Future<Output = T> + Send + 'static,
-    {
-        let rails = self.b.mcu.rails;
-        let component = self.b.mcu.sim.add_component("M", Some("I2C controller"));
-        self.b.mcu.sim.set_rails(component, rails);
-        let mut sim = self.b.mcu.sim.build(component);
-        let controller = Controller::on(&mut sim, i2c::Pins { scl: self.scl, sda: self.sda });
-        sim.spawn(move |cx| async move {
-            cx.delay(Time::from_us(10)).await;
-            script(controller).await
-        })
-    }
-
-    /// What the script returned, once it is done and the target has seen it.
-    #[track_caller]
-    fn done<T: 'static>(&mut self, task: &Task<T>) -> T {
-        for _ in 0..50_000 {
-            if let Some(result) = self.b.mcu.sim.take_result(task) {
-                self.wait(2);
-                return result;
-            }
-            self.wait(1);
-        }
-        panic!("the controller waits: I2C_SR1 is {:#x}", self.b.read(reg::SR1));
-    }
-
-    /// Read a byte from I2C_DR once RxNE is set.
-    #[track_caller]
-    fn take(&mut self) -> u32 {
-        self.until(RXNE);
-        self.b.read(reg::DR)
-    }
-
-    fn sr(&mut self) -> (u32, u32) {
-        (self.b.read(reg::SR1), self.b.read(reg::SR2))
-    }
 }
 
 /// A target takes the bytes that a controller sends to its address. ADDR, RxNE

@@ -7,6 +7,9 @@
 //! 25.5.8. SDA changes three cycles after SCL falls.
 
 use microsim_core::sim::net::Level;
+use microsim_core::sim::{Task, Time};
+use microsim_logic::i2c;
+use microsim_logic::i2c::testing::Controller;
 use microsim_parts::memory::eeprom_24xx::{self, Eeprom, Pins, Timing};
 
 use super::*;
@@ -202,6 +205,49 @@ impl Board {
     #[track_caller]
     fn no_findings(&self) {
         assert!(self.b.mcu.sim.findings().is_empty(), "{:?}", self.b.mcu.sim.findings());
+    }
+}
+
+impl Board {
+    /// A controller that runs `script` from 10 µs on.
+    fn script<T, F>(&mut self, script: impl FnOnce(Controller) -> F + Send + 'static) -> Task<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        let rails = self.b.mcu.rails;
+        let component = self.b.mcu.sim.add_component("M", Some("I2C controller"));
+        self.b.mcu.sim.set_rails(component, rails);
+        let mut sim = self.b.mcu.sim.build(component);
+        let controller = Controller::on(&mut sim, i2c::Pins { scl: self.scl, sda: self.sda });
+        sim.spawn(move |cx| async move {
+            cx.delay(Time::from_us(10)).await;
+            script(controller).await
+        })
+    }
+
+    /// What the script returned, once it is done and the target has seen it.
+    #[track_caller]
+    fn done<T: 'static>(&mut self, task: &Task<T>) -> T {
+        for _ in 0..50_000 {
+            if let Some(result) = self.b.mcu.sim.take_result(task) {
+                self.wait(2);
+                return result;
+            }
+            self.wait(1);
+        }
+        panic!("the controller waits: I2C_SR1 is {:#x}", self.b.read(reg::SR1));
+    }
+
+    /// Read a byte from I2C_DR once RxNE is set.
+    #[track_caller]
+    fn take(&mut self) -> u32 {
+        self.until(RXNE);
+        self.b.read(reg::DR)
+    }
+
+    fn sr(&mut self) -> (u32, u32) {
+        (self.b.read(reg::SR1), self.b.read(reg::SR2))
     }
 }
 
@@ -771,20 +817,6 @@ fn clock_settings_out_of_range_are_faults() {
     }
 }
 
-/// Another device that pulls SDA low while the controller sends a 1 is a fault.
-///
-/// RM section 25.3.6.3 has the controller lose arbitration.
-#[test]
-fn arbitration_is_a_fault() {
-    let mut board = board();
-    board.or(reg::CR1, START).until(SB);
-    let [_, sda] = board.other;
-    board.b.mcu.drive(sda, Drive::Low);
-    board.b.set(reg::DR, 0xFE);
-    let text = board.stopped_within(200);
-    assert!(text.contains("arbitration with another controller"), "{text}");
-}
-
 /// A bus without pull-ups is a finding, as SCL and SDA float.
 #[test]
 fn a_bus_without_pull_ups_is_a_finding() {
@@ -805,4 +837,5 @@ fn the_registers_need_the_clock() {
     assert!(text.contains("an I2C interface with its clock disabled in RCC"), "{text}");
 }
 
+mod shared_bus;
 mod target;

@@ -5,12 +5,14 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BUSY, Line, Regs, SWRST, State};
+use super::{BUSY, Line, Regs, STOP, SWRST, State};
 
 /// Why a transfer stopped short.
 pub(super) enum Stopped {
     /// SWRST was set, or PE was cleared.
     Disabled,
+    /// Another controller won the bus.
+    Lost,
     /// Something the model does not cover, now a fault, or a finding.
     Faulted,
 }
@@ -74,6 +76,8 @@ impl<'a> Bus<'a> {
     /// Section 25.5.6, BUSY: "Set by hardware when SDA or SCL is detected low",
     /// "Hardware clears when a stop condition is detected", and "this
     /// information is still updated when the interface is disabled (PE = 0)".
+    /// Section 25.5.1, STOP: "when a stop condition is detected, it is cleared
+    /// by hardware".
     pub(super) fn look(&mut self) -> Event {
         let now = self.lines();
         let clocked = self.cx.access(|regs, bus| regs.gate.is_on(bus));
@@ -97,6 +101,7 @@ impl<'a> Bus<'a> {
             }
             if event == Event::Stop {
                 regs.state.sr2 &= !BUSY;
+                regs.state.cr1 &= !STOP;
                 regs.free_at = cycle;
             }
         });
