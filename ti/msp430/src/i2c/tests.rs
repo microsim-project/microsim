@@ -249,6 +249,38 @@ fn a_nack_of_the_address_holds_scl_low_until_uctxstp() {
     assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
 }
 
+/// USCI is clocked by BRCLK, SMCLK at 1 MHz here, whatever MCLK: with
+/// MCLK at an eighth of that, SCL still changes every 12 µs, UCBRx / 2
+/// BRCLKs, not at MCLK's edges, 8 µs apart. SLAU144K sections 17.3.5 and
+/// 5.2.
+#[test]
+fn the_master_times_scl_from_brclk_whatever_mclk() {
+    let mut mcu = board(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x30, &0x0058
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x0f, &0x0068
+         mov.b #0x81, &0x0069
+         mov.b #24, &0x006a
+         mov #0x20, &0x011a
+         bic.b #0x01, &0x0069
+         bis.b #0x12, &0x0069
+     nack:
+         bit.b #0x08, &0x006d
+         jz nack
+         bis.b #0x04, &0x0069
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(2));
+    let scl = transitions(&mcu, "P1.6");
+    assert_eq!(spans(&scl[..19]), [12; 18]);
+    let sda = transitions(&mcu, "P1.7");
+    assert_eq!(spans(&[sda[0], scl[0]]), [12], "the START's hold");
+    assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
 /// UCNACKIFG with UCNACKIE requests the receive interrupt, vector 23, which
 /// I2C mode gives USCI_B0's state changes. SLAU144K section 17.3.7.4,
 /// SLAS735J table 5.

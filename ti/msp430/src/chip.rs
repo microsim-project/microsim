@@ -514,6 +514,20 @@ fn rst_pin(device: &Description, pins: &Pins) -> Option<Pin> {
 
 /// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
 /// `pins` and with the functions in `functions`.
+/// Put each peripheral of `device` that counts SMCLK or ACLK in a clock
+/// domain of its own, which follows MCLK until it counts one: see
+/// [`crate::bcs::Counting`]. The chip has a peripheral for each of the
+/// description's, in its order.
+fn place_counting(mut chip: Chip, device: &Description) -> Chip {
+    for (index, peripheral) in device.peripherals.iter().enumerate() {
+        if peripheral.kind == "usci_b" {
+            let domain = chip.add_following_oscillator();
+            chip.place(PeripheralId::from_index(index), domain);
+        }
+    }
+    chip
+}
+
 fn push_usci(
     device: &Description,
     peripheral: &PeripheralDescription,
@@ -1133,6 +1147,7 @@ impl Core for Processor {
         };
 
         let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
+        let chip = place_counting(chip, device);
         let mut memory = Memory::new(device).map_err(refuse)?;
         write_segment_a(&mut memory, &calibrated, adc10).map_err(refuse)?;
         let processor = Processor::new(flash_id, adc10_id);

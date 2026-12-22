@@ -59,7 +59,9 @@
 //! edge of the oscillator switched to, section 5.2.8. SMCLK and ACLK are in
 //! what the peripherals share, as [`Clocks`]. The peripherals that count
 //! them hear of the low-power modes themselves: SCG1 turns SMCLK off,
-//! SLAU144K section 2.3.
+//! SLAU144K section 2.3. Each is in a clock domain of its own, which has the
+//! edges of the clock it counts and those halfway between them, or MCLK's
+//! while it counts neither: see [`Counting`].
 //!
 //! # BCL12
 //!
@@ -95,6 +97,7 @@
 use std::ops::RangeInclusive;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::OscillatorSource;
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::{Clock, Time};
@@ -388,19 +391,52 @@ impl Tick {
         self.clock().time_of_edge(self.edges_through(from) + n - 1)
     }
 
-    /// The time `halves` half periods after `from`, which is an edge.
+    /// The time `halves` half periods after `from`, which is an edge: an
+    /// edge of the clock at twice the frequency, which has this one's edges.
     pub fn halves_after(self, from: Time, halves: u64) -> Time {
-        let edge = |n| if n == 0 { from } else { self.nth_after(from, n) };
-        let before = edge(halves / 2);
-        match halves % 2 {
-            0 => before,
-            _ => before + Time::from_ps((edge(halves / 2 + 1) - before).as_ps() / 2),
-        }
+        if halves == 0 { from } else { self.doubled().nth_after(from, halves) }
+    }
+
+    /// The clock at twice the frequency, from the same phase, whose even
+    /// edges are this one's.
+    fn doubled(self) -> Tick {
+        Tick { hz: 2 * self.hz, phase: self.phase }
     }
 
     /// The first edge at or after `time`.
     pub fn at_or_after(self, time: Time) -> Time {
         self.nth_after(Time::from_ps(time.as_ps().saturating_sub(1)), 1)
+    }
+}
+
+/// The clock domain of a peripheral that counts SMCLK or ACLK.
+///
+/// It follows MCLK, the chip's clock, from power-on and after a reset.
+/// While the peripheral counts a clock, the domain has the edges of that
+/// clock at twice its frequency, so that whatever the peripheral does at an
+/// edge of the clock, or halfway between two, comes then, and not at MCLK's
+/// next edge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counting {
+    /// The clock the domain has the edges of, or `None` for MCLK.
+    tick: Option<Tick>,
+}
+
+impl Counting {
+    /// Switch the domain of the peripheral that `bus` is for to `tick`, or
+    /// to MCLK, if that changed. The switch comes once the access or poll is
+    /// over, so a peripheral that waits for its clock to change is polled
+    /// again then.
+    pub fn follow(&mut self, tick: Option<Tick>, bus: &mut BusCx) {
+        if tick == self.tick {
+            return;
+        }
+        self.tick = tick;
+        let source = match tick.map(Tick::doubled) {
+            Some(Tick { hz, phase }) => OscillatorSource::Phased { hz, phase },
+            None => OscillatorSource::Chip,
+        };
+        bus.switch_oscillator(bus.domain(), source);
     }
 }
 
@@ -442,6 +478,11 @@ impl Clocks {
     /// The clock that `who` counts, if any.
     pub fn counted_by(&self, who: &str) -> Option<Line> {
         self.counted.iter().find(|(_, by)| by == who).map(|&(line, _)| line)
+    }
+
+    /// The clock that `who` counts, if any, and if it has an oscillator.
+    pub fn counted_tick(&self, who: &str) -> Option<Tick> {
+        self.counted_by(who).and_then(|line| self.get(line))
     }
 
     /// Have `who` count `line`, or nothing.

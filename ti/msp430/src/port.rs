@@ -366,7 +366,9 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
             let Some(driver) = drivers[pin] else { continue };
             if drive != driven[pin] {
                 driven[pin] = drive;
-                cx.drive(driver, drive);
+                // The port's logic has no clock: an output of a peripheral
+                // in a domain of its own reaches the pin when it changes.
+                cx.pass_on(driver, drive);
                 let_go |= cx.regs(|regs| regs.xin & 1 << pin != 0);
             }
         }

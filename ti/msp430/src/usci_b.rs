@@ -23,6 +23,10 @@
 //! 16-bit modules' and word instructions access (sections 17.4.8 and
 //! 17.4.9). Another access faults.
 //!
+//! A master counts BRCLK in a clock domain of its own, so its pins change
+//! at BRCLK's edges, whatever MCLK (see [`crate::bcs::Counting`]). A slave
+//! follows MCLK.
+//!
 //! Not modelled, and a fault: an SMCLK that SCG1 stops, which USCI would
 //! turn on again for the whole chip (sections 16.3.7 and 17.3.6). The basic
 //! clock module faults when BRCLK changes while UCSWRST is clear.
@@ -39,7 +43,7 @@ use microsim_core::sim::first;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
-use crate::bcs::Line;
+use crate::bcs::{Counting, Line};
 use crate::i2c::{self, I2c, Registers as I2cRegisters};
 use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
@@ -122,6 +126,8 @@ pub struct Regs {
     i2csa: u16,
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
+    /// The module's clock domain.
+    counting: Counting,
     spi: Spi,
     i2c: I2c,
 }
@@ -166,6 +172,7 @@ pub fn new(
         i2coa: 0,
         i2csa: 0,
         smclk_off: false,
+        counting: Counting::default(),
         spi: Spi::new(Signals::of(device, name, pins), (RX, TX), false),
         i2c: I2c::new(
             ["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins)),
@@ -177,7 +184,7 @@ pub fn new(
 }
 
 /// Keep the registers worked out and drive the outputs: again after a
-/// write, after the core sleeps or wakes, after MCLK changes, at the next
+/// write, after the core sleeps or wakes, after its clock changes, at the next
 /// thing that happens, and at a change of an input.
 async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
     let (mut driven, mut i2c_driven) = (None, None);
@@ -186,6 +193,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
+            regs.follow(bus);
             regs.publish(bus);
             let (spi_wake, outputs, mut inputs) = regs.spi_view(|spi, spi_regs| {
                 (spi.next(spi_regs, bus), spi.outputs(spi_regs), spi.watched(spi_regs))
@@ -216,6 +224,15 @@ impl Regs {
     /// UCMODEx selects I2C mode.
     fn i2c_mode(&self) -> bool {
         self.ctl0 & ctl0::UCMODE == ctl0::UCMODE
+    }
+
+    /// Have the module's clock domain follow BRCLK while it is a master that
+    /// counts it, and MCLK otherwise, as a slave's steps come at MCLK's
+    /// edges.
+    fn follow(&mut self, bus: &mut BusCx) {
+        let counted = bus.shared::<Shared>().clocks.counted_tick(&self.name);
+        let tick = counted.filter(|_| self.enabled() && self.master());
+        self.counting.follow(tick, bus);
     }
 
     /// Tell the SFRs how USCI_B0's interrupts are routed and which state
