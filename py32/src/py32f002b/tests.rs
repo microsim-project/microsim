@@ -456,7 +456,7 @@ const STOP: &[u8] = thumb_asm!(
     main:
         cpsid i
         ldr r0, =0xE000E100   @ NVIC_ISER
-        ldr r1, =0x1020       @ EXTI0_1 and ADC_COMP
+        ldr r1, =0x21020      @ EXTI0_1, ADC_COMP and LPTIM
         str r1, [r0]
         ldr r0, =0xE000ED10   @ SCR
         movs r1, #4           @ SLEEPDEEP
@@ -526,10 +526,94 @@ fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
     }
 }
 
+/// RM table 17-3: "No effect when LPTIM is clocked by LSE or LSI. LPTIM
+/// interrupts cause the device to exit Stop." A write of LPTIM_ARR that is
+/// still on its way arrives there too, and ARROK (section 17.6.1) wakes the
+/// chip.
+#[test]
+fn the_lptim_wakes_the_chip_from_stop_mode() {
+    const LPTIM: u32 = 0x4000_7C00;
+    // ARRM comes 50 periods after the start, and ARROK within the first few.
+    for (flag, from, to) in [(1 << 1, 50, 60), (1 << 4, 2, 7)] {
+        let mut mcu = chip();
+        mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+        let moder = read(&mut mcu, GPIOA);
+        set(&mut mcu, GPIOA, moder & !(0b11 << 10) | 0b01 << 10);
+        set(&mut mcu, CSR, 1);
+        set(&mut mcu, CCIPR, 0b01 << 18);
+        set(&mut mcu, RCC + 0x3C, 1 << 31 | 1 << 28);
+        set(&mut mcu, EXTI + 0x80, 1 << 29);
+        wait(&mut mcu, Time::from_us(1));
+        for (offset, value) in [(0x08, flag), (0x10, 1), (0x18, 50), (0x10, 0b11)] {
+            set(&mut mcu, LPTIM + offset, value);
+        }
+        // The core has not run far enough to sleep yet.
+        let period = |count: u64| Time::from_ps(count * 1_000_000_000_000 / 32_768);
+        // The LSI takes up to 150 us to start.
+        let led = mcu.pin("PA5").unwrap();
+        wait(&mut mcu, period(from));
+        assert_eq!(mcu.nets().level(led), Level::Low, "{flag:#x}: asleep");
+        wait(&mut mcu, period(to - from) + Time::from_us(200));
+        assert_eq!(mcu.nets().level(led), Level::High, "{flag:#x}: awake");
+        assert_ne!(read(&mut mcu, LPTIM) & flag, 0);
+    }
+}
+
+/// RM sections 19.5.2, 20.5.4, 20.5.6, 22.9.3 and 22.9.4: what the I2C, USART1
+/// and DBG lack of the PY32F030's.
+#[test]
+fn the_serial_interfaces_and_dbg_refuse_the_bits_that_they_lack() {
+    const DBG: u32 = 0x4001_5800;
+    let mut mcu = chip();
+    set(&mut mcu, RCC + 0x3C, 1 << 28 | 1 << 27 | 1 << 21);
+    set(&mut mcu, RCC + 0x40, 1 << 14 | 1);
+    for (address, value) in [(DBG + 0x04, 1 << 1), (DBG + 0x08, 1 << 31)] {
+        set(&mut mcu, address, value);
+        assert_eq!(read(&mut mcu, address), value);
+    }
+    set(&mut mcu, DBG + 0x0C, 1 << 15 | 1 << 11);
+    assert_eq!(read(&mut mcu, 0x4001_3800), 0xC0, "USART_SR");
+    for (address, bits) in [
+        (0x4000_5404, 0b11 << 11),      // I2C_CR2: DMAEN and LAST
+        (0x4001_380C, 1),               // USART_CR1: SBK
+        (0x4001_3814, 0b11 << 6),       // USART_CR3: DMAR and DMAT
+        (DBG + 0x08, 1 << 1 | 7 << 10), // TIM3, RTC, WWDG and IWDG
+        (DBG + 0x0C, 0b11 << 17),       // TIM16 and TIM17
+    ] {
+        for bit in (0..32).map(|bit| 1 << bit).filter(|bit| bits & bit != 0) {
+            let fault = refused(&mut mcu, address, bit);
+            assert!(fault.contains("this chip lacks"), "{address:#x} {bit:#x}: {fault}");
+        }
+    }
+}
+
+/// USART1 sends on PA3 (AF1): DS table 3-4. RM section 20.3.2: a frame is a
+/// start bit, 8 bits from the lowest, and a stop bit.
+#[test]
+fn usart1_sends_a_frame_on_pa3() {
+    let mut mcu = chip();
+    set(&mut mcu, RCC + 0x40, 1 << 14 | 1);
+    let moder = read(&mut mcu, GPIOA);
+    set(&mut mcu, GPIOA, moder & !(0b11 << 6) | 0b10 << 6);
+    set(&mut mcu, GPIOA + 0x20, 1 << 12);
+    set(&mut mcu, 0x4001_3808, 24 << 4); // BRR: 24 MHz / 16 / 24, 62.5 kbaud
+    set(&mut mcu, 0x4001_380C, 1 << 13 | 1 << 3); // CR1: UE and TE
+    wait(&mut mcu, Time::from_us(200)); // The idle frame.
+    let start = mcu.now();
+    set(&mut mcu, 0x4001_3804, 0x53);
+    wait(&mut mcu, Time::from_us(200));
+    let tx = mcu.pin("PA3").unwrap();
+    let bits: Vec<bool> = (0..10)
+        .map(|bit| mcu.nets().level_at(tx, start + Time::from_us(16 * bit + 9)) == Level::High)
+        .collect();
+    let expected = [false, true, true, false, false, true, false, true, false, true];
+    assert_eq!(bits, expected);
+}
+
 /// The registers of the peripherals without a model are faults that name them.
 #[test]
 fn a_peripheral_without_a_model_is_a_fault() {
-    for (name, address) in [("TIM1", 0x4001_2C00), ("USART1", 0x4001_3800)] {
+    for (name, address) in [("TIM1", 0x4001_2C00), ("TIM14", 0x4000_2000)] {
         let fault = chip().read(address, Size::Word).unwrap_err().to_string();
         assert!(fault.contains(name), "{fault}");
     }

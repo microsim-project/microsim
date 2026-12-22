@@ -40,9 +40,17 @@
 //! keeps the chip out of it (table 6-5), and with line 29 masked while the
 //! interrupt is to come.
 //!
+//! The PY32F002B has ARROK besides, which rises as a write of LPTIM_ARR arrives
+//! and can request the interrupt as ARRM does (PY32F002B Reference Manual V1.0
+//! sections 17.6.1 to 17.6.3).
+// TODO: check on hardware when ARROK rises, and whether it does without a start.
+// Puya's header has two more bits in the PY32F002B's LPTIM_CR, which the manual
+// does not: CNTSTRT, bit 2, for the continuous mode of section 17.3.5, and
+// COUNTRST, bit 3. They are a fault.
+//!
 //! What Puya's application note AN1065 V1.6 section 16 warns of is a finding,
 //! an [`Erratum`](microsim_core::FindingKind::Erratum). The model then goes on
-//! as the manual says:
+//! as the manual says. The note is not about the PY32F002B.
 //!
 //! - enabling the LPTIM on PCLK with a prescaler of 1, which "may run
 //!   abnormally"
@@ -90,6 +98,8 @@ pub mod reg {
 
 /// ARRM, ARRMCF and ARRMIE (sections 21.6.1 to 21.6.3).
 pub const ARRM: u32 = 1 << 1;
+/// ARROK, ARROKCF and ARROKIE, of the PY32F002B alone.
+pub const ARROK: u32 = 1 << 4;
 
 // LPTIM_CFGR, section 21.6.4.
 pub const PRESC: u32 = 0b111 << 9;
@@ -120,18 +130,39 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
 ];
 
+/// What sets one chip's LPTIM apart.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// The flags of LPTIM_ISR.
+    flags: u32,
+    /// Whether AN1065 is about the chip.
+    an1065: bool,
+}
+
+const F030: Traits = Traits { flags: ARRM, an1065: true };
+
+const F002B: Traits = Traits { flags: ARRM | ARROK, an1065: false };
+
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F030, cx);
+}
+
+/// Add the PY32F002B's LPTIM.
+pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F002B, cx);
+}
+
+fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the LPTIM has one interrupt") };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
-        arrm: false,
-        arrmie: false,
-        muted: false,
-        raised_at: 0,
+        traits,
+        arrm: Flag::default(),
+        arrok: Flag::default(),
         cfgr: 0,
         rstare: false,
         enabled: None,
@@ -172,6 +203,33 @@ struct Enabled {
     from: u64,
 }
 
+/// A flag of LPTIM_ISR, and its enable in LPTIM_IER.
+#[derive(Clone, Copy, Default)]
+struct Flag {
+    set: bool,
+    enabled: bool,
+    /// It was set before its enable, and requests nothing until it rises again.
+    muted: bool,
+    /// The HCLK cycle at which it last rose.
+    raised_at: u64,
+}
+
+impl Flag {
+    fn raise(&mut self, cycle: u64) {
+        (self.set, self.muted, self.raised_at) = (true, false, cycle);
+    }
+
+    fn enable(&mut self, on: bool) {
+        self.muted = on && (self.muted || !self.enabled && self.set);
+        self.enabled = on;
+    }
+
+    /// Whether it requests the interrupt at `cycle`.
+    fn requests(&self, cycle: u64) -> bool {
+        self.set && self.enabled && !self.muted && self.raised_at < cycle
+    }
+}
+
 /// The counter.
 #[derive(Clone, Copy)]
 enum Counter {
@@ -195,12 +253,9 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
-    arrm: bool,
-    arrmie: bool,
-    /// ARRM was set before ARRMIE, and requests nothing until it rises again.
-    muted: bool,
-    /// The HCLK cycle at which ARRM last rose.
-    raised_at: u64,
+    traits: Traits,
+    arrm: Flag,
+    arrok: Flag,
     cfgr: u32,
     rstare: bool,
     enabled: Option<Enabled>,
@@ -271,6 +326,9 @@ impl Regs {
             match event {
                 Event::ArrArrives => {
                     self.pending = None;
+                    if self.traits.flags & ARROK != 0 {
+                        self.arrok.raise(kernel.cycle_of(at, cx));
+                    }
                     if matches!(self.counter, Counter::Stopped(_)) {
                         self.arr = self.written;
                     } else if self.cfgr & PRELOAD != 0 {
@@ -290,41 +348,45 @@ impl Regs {
                 Event::Match => {
                     self.counter = Counter::Stopped(self.arr);
                     self.arr = self.preload.take().unwrap_or(self.arr);
-                    (self.arrm, self.muted) = (true, false);
-                    self.raised_at = kernel.cycle_of(at, cx);
+                    self.arrm.raise(kernel.cycle_of(at, cx));
                 }
             }
         }
         Ok(())
     }
 
-    /// When to wake next: at the next event, and at the cycle after ARRM
+    /// When to wake next: at the next event, and at the cycle after a flag
     /// rose, when it requests the interrupt.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         let event = self.next_event().zip(self.enabled);
         let event = event.map(|((edge, _), enabled)| enabled.kernel.cycle_of(edge, cx));
-        let request = Some(self.raised_at + 1).filter(|&cycle| self.arrm && cycle > cx.cycle);
-        event.into_iter().chain(request).min()
+        let raised = [self.arrm, self.arrok].into_iter().filter(|flag| flag.set);
+        let requests = raised.map(|flag| flag.raised_at + 1).filter(|&cycle| cycle > cx.cycle);
+        event.into_iter().chain(requests).min()
     }
 
     /// Refuse Stop mode if it stops the counter, or if the interrupt could not
     /// wake the chip.
     fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.sync(cx)?;
-        if self.arrm && self.arrmie {
+        if self.arrm.set && self.arrm.enabled {
             return refused("Stop mode with ARRM and ARRMIE set, which keeps the chip out of it");
+        }
+        if self.arrok.set && self.arrok.enabled {
+            return refused("Stop mode with ARROK and ARROKIE set, which keeps the chip out of it");
         }
         let Some((enabled, _)) = self.enabled.zip(self.next_event()) else { return Ok(()) };
         if matches!(enabled.kernel, Kernel::Pclk { .. }) {
             return refused("Stop mode while the LPTIM counts PCLK, which it stops");
         }
-        if self.arrmie && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+        let to_come = self.arrm.enabled || self.arrok.enabled && self.pending.is_some();
+        if to_come && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
             return refused(
                 "Stop mode with the LPTIM's interrupt on and its line 29 masked in EXTI_IMR, so \
                  that it does not wake the chip",
             );
         }
-        if self.arrm || Regs::is_recent(self.cleared_at, cx) {
+        if self.traits.an1065 && (self.arrm.set || Regs::is_recent(self.cleared_at, cx)) {
             let by = "Stop mode without ARRM cleared for 4 LSI cycles (LPTIM_ICR ARRMCF)";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -340,6 +402,9 @@ impl Regs {
     /// Report what AN1065 V1.6 section 16 rules out of the `kernel` clock that
     /// the LPTIM is enabled on.
     fn check_kernel(&self, kernel: Kernel, cx: &mut BusCx) {
+        if !self.traits.an1065 {
+            return;
+        }
         let by = match kernel {
             Kernel::Pclk { .. } if self.prescaler() == 1 => {
                 "enabling the LPTIM on PCLK with a prescaler of 1"
@@ -431,7 +496,7 @@ impl Regs {
         let now = self.enabled.and_then(|enabled| enabled.kernel.now(cx));
         let count = self.count_at(now);
         if self.rstare {
-            if Regs::is_recent(self.read_at, cx) {
+            if self.traits.an1065 && Regs::is_recent(self.read_at, cx) {
                 let by = "reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart";
                 cx.report(Finding::erratum(cx.time(), by));
             }
@@ -461,10 +526,10 @@ impl MemoryMapped for Regs {
         self.sync(cx)?;
         let bit = |on: bool, bit: u32| if on { bit } else { 0 };
         Ok(match addr - self.base {
-            reg::ISR => bit(self.arrm, ARRM),
+            reg::ISR => bit(self.arrm.set, ARRM) | bit(self.arrok.set, ARROK),
             // Write-only.
             reg::ICR => 0,
-            reg::IER => bit(self.arrmie, ARRM),
+            reg::IER => bit(self.arrm.enabled, ARRM) | bit(self.arrok.enabled, ARROK),
             reg::CFGR => self.cfgr,
             reg::CR => {
                 bit(self.enabled.is_some(), ENABLE)
@@ -489,22 +554,30 @@ impl MemoryMapped for Regs {
         match addr - self.base {
             // Read-only.
             reg::ISR | reg::CNT => {}
-            reg::ICR if value & !ARRM != 0 => return refused("a reserved bit of LPTIM_ICR"),
+            reg::ICR if value & !self.traits.flags != 0 => {
+                return refused("a reserved bit of LPTIM_ICR");
+            }
             reg::ICR => {
-                if value & ARRM != 0 && self.arrm {
-                    self.arrm = false;
+                if value & ARRM != 0 && self.arrm.set {
+                    self.arrm.set = false;
                     self.cleared_at = Some(cx.time());
                 }
+                if value & ARROK != 0 {
+                    self.arrok.set = false;
+                }
             }
-            reg::IER if value & !ARRM != 0 => return refused("a reserved bit of LPTIM_IER"),
+            reg::IER if value & !self.traits.flags != 0 => {
+                return refused("a reserved bit of LPTIM_IER");
+            }
             reg::IER => {
-                let on = value & ARRM != 0;
+                let [arrm, arrok] = [ARRM, ARROK].map(|bit| value & bit != 0);
                 // Section 21.3.7.
-                if self.enabled.is_some() && on != self.arrmie {
+                let changed = (arrm, arrok) != (self.arrm.enabled, self.arrok.enabled);
+                if self.enabled.is_some() && changed {
                     return refused("changing LPTIM_IER while ENABLE is set");
                 }
-                self.muted = on && (self.muted || !self.arrmie && self.arrm);
-                self.arrmie = on;
+                self.arrm.enable(arrm);
+                self.arrok.enable(arrok);
             }
             reg::CFGR if value & !(PRESC | PRELOAD) != 0 => {
                 return refused("a reserved bit of LPTIM_CFGR");
@@ -526,7 +599,7 @@ impl MemoryMapped for Regs {
 
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
-        let requested = self.arrm && self.arrmie && !self.muted && self.raised_at < cycle;
+        let requested = self.arrm.requests(cycle) || self.arrok.requests(cycle);
         if requested { 1 << self.irq } else { 0 }
     }
 

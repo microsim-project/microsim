@@ -16,6 +16,7 @@ use microsim_parts::memory::w25q16jv::{self, Part};
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
 
+mod f002b;
 mod target;
 
 const SPI1: u32 = 0x4001_3000;

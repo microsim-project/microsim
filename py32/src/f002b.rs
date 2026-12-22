@@ -4,7 +4,7 @@
 //! What it lacks of them is a fault (see [`lacking`]). Where it has something
 //! else, the peripheral's own module has that: see [`crate::rcc`],
 //! [`crate::pwr`], [`crate::exti`], [`crate::syscfg`], [`crate::flash`],
-//! [`crate::adc`] and [`crate::comp`].
+//! [`crate::adc`], [`crate::comp`], [`crate::spi`] and [`crate::lptim`].
 //!
 //! The option bytes alone say what the chip boots from, as it has no boot pin
 //! (section 3.6). The memory shows at address 0 after each reset, until SYSCFG
@@ -18,12 +18,22 @@ use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{BootMemory, Context, PeripheralDescription, Shared, gpio};
 
 use crate::flash::SWDIO_ON_PC0;
-use crate::{Description, adc, exti, flash, pwr, syscfg};
+use crate::{Description, adc, dbg, exti, f002a, flash, pwr, spi, syscfg, usart};
 
 /// Add the ADC. Section 13.10.4: ADC_CFGR1 has no DMAEN and DMACFG.
 pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     adc::add_f002b(description, chip, cx);
     lacking::add(description, &[(adc::reg::CFGR1, Lack::Bits(0b11))], cx);
+}
+
+/// Add DBG. Section 22.9.3: DBG_APB_FZ1 has only the bit of the LPTIM. Section
+/// 22.9.4: DBG_APB_FZ2 has those of TIM1 and TIM14.
+// TODO: check on hardware whether DBG_APB_FZ1 has bits for the IWDG, 12, and
+// the I2C, 21, which Puya's header has.
+pub fn add_dbg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    dbg::add(description, chip, cx);
+    let lacks = &[(0x08, Lack::Bits(1 << 1 | 0b111 << 10)), (0x0C, Lack::Bits(0b11 << 17))];
+    lacking::add(description, lacks, cx);
 }
 
 /// Add EXTI. Section 11.3.6: EXTI_EXTICR2 is the last of its kind, as there are
@@ -86,6 +96,12 @@ async fn behaviour(cx: Cx<Boot>) {
     }
 }
 
+/// Add the I2C. Section 19.5.2: I2C_CR2 has no DMAEN and LAST, as on the
+/// PY32F002A.
+pub fn add_i2c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    f002a::add_i2c(description, chip, cx);
+}
+
 /// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
 pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     pwr::add_f002b(description, cx);
@@ -93,11 +109,31 @@ pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Co
     lacking::add(description, lacks, cx);
 }
 
+/// Add the SPI. Section 21.4.2: SPI_CR2 has only SLVFM, TXEIE, RXNEIE, ERRIE
+/// and SSOE.
+///
+/// The section has DS too, at bit 11, but the register map of section 21.4.5
+/// reserves it, and Puya's header has only DFF, in SPI_CR1.
+pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    const BITS: u32 = spi::SLVFM | spi::TXEIE | spi::RXNEIE | spi::ERRIE | spi::SSOE;
+    spi::add_f002b(description, cx);
+    lacking::add(description, &[(spi::reg::CR2, Lack::Bits(0xFFFF & !BITS))], cx);
+}
+
 /// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 has no PVD_LOCK, and the
 /// comparators only as TIM1's break inputs.
 pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add_f002b(description, chip, cx);
     lacking::add(description, &[(syscfg::reg::CFGR2, Lack::Bits(1 << 2 | 0xF << 5))], cx);
+}
+
+/// Add USART1. Section 20.5.4: USART_CR1 has no SBK. Section 20.5.6: USART_CR3
+/// has no DMAR and DMAT.
+pub fn add_usart(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    usart::add(description, chip, cx);
+    let lacks =
+        &[(usart::reg::CR1, Lack::Bits(usart::SBK)), (usart::reg::CR3, Lack::Bits(0b11 << 6))];
+    lacking::add(description, lacks, cx);
 }
 
 /// The registers that reset to something else with SWDIO on PC0, by port:

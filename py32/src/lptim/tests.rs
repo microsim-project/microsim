@@ -320,3 +320,74 @@ fn reserved_bits_and_narrow_accesses_are_refused() {
     assert!(b.mcu.read(LPTIM + reg::CNT, Size::Half).is_err());
     assert!(Bench::new(LPTIM).unreadable(reg::ISR).contains("RCC_APBENR1"));
 }
+
+// ---- the PY32F002B ----
+
+/// The PY32F002B, whose HCLK and PCLK have 24 MHz.
+fn f002b() -> Bench {
+    let config = Config::new(crate::py32f002b::device());
+    Bench::with(config, LPTIM).enable(RCC_APBENR1, LPTIMEN)
+}
+
+/// PY32F002B Reference Manual V1.0 section 17.6.1: "ARROK is set by the
+/// hardware to notify the application that the APB bus has successfully
+/// completed a write to the LPTIM_ARR." Section 17.6.2: ARROKCF clears it, and
+/// section 17.6.3: ARROKIE has it request the interrupt.
+#[test]
+fn arrok_shows_that_a_write_of_arr_has_arrived() {
+    for enable in [0, ARROK] {
+        let mut b = f002b();
+        b.at(100).set(reg::IER, enable).set(reg::CR, ENABLE).set(reg::ARR, 5);
+        assert_eq!(b.at(104).read(reg::ISR), 0);
+        assert_eq!(b.at(105).read(reg::ISR), ARROK);
+        assert!(!b.requests(IRQ));
+        assert_eq!(b.at(106).requests(IRQ), enable != 0);
+        assert_eq!(b.set(reg::ICR, ARRM).read(reg::ISR), ARROK);
+        assert_eq!(b.set(reg::ICR, ARROK).read(reg::ISR), 0);
+        assert!(!b.at(107).requests(IRQ));
+        b.set(reg::ARR, 6);
+        assert_eq!(b.at(110).read(reg::ISR), ARROK, "again");
+    }
+}
+
+/// PY32F002B Reference Manual V1.0 section 17.6.1: ARRM and ARROK are flags of
+/// their own. Section 17.5: only a flag that rises after its enable requests
+/// the interrupt.
+#[test]
+fn arrm_and_arrok_request_the_interrupt_apart() {
+    let mut b = f002b();
+    b.at(100).set(reg::IER, ARRM).set(reg::CR, ENABLE).set(reg::ARR, 5);
+    b.set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(b.at(108).read(reg::ISR), ARROK);
+    assert!(!b.requests(IRQ));
+    assert_eq!(b.at(111).read(reg::ISR), ARROK | ARRM);
+    assert!(b.requests(IRQ));
+    b.set(reg::CR, 0).set(reg::ICR, ARRM).set(reg::IER, ARROK);
+    assert!(!b.at(120).requests(IRQ), "ARROKIE was set after ARROK");
+}
+
+/// PY32F002B Reference Manual V1.0 sections 17.6.1 to 17.6.5. Puya's header has
+/// CNTSTRT and COUNTRST at bits 2 and 3 of LPTIM_CR, which the manual reserves.
+/// The other chips have no ARROK: RM sections 21.6.2 and 21.6.3.
+#[test]
+fn only_the_py32f002b_has_arrok_and_it_has_no_continuous_mode() {
+    for offset in [reg::ICR, reg::IER] {
+        f002b().set(offset, ARRM | ARROK);
+        assert!(bench().refused(offset, ARROK).contains("reserved"), "{offset:#x}");
+        assert!(f002b().refused(offset, 1).contains("reserved"), "{offset:#x}");
+    }
+    for bit in [2, 3] {
+        assert!(f002b().refused(reg::CR, ENABLE | 1 << bit).contains("reserved"), "bit {bit}");
+    }
+}
+
+/// AN1065 V1.6 is about the PY32F030, PY32F003 and PY32F002A, so nothing that
+/// it warns of is a finding here.
+#[test]
+fn the_py32f002b_has_none_of_the_errata_of_the_others() {
+    let mut b = f002b();
+    b.at(100).set(reg::CR, ENABLE | RSTARE);
+    b.read(reg::CNT);
+    b.read(reg::CNT);
+    assert_eq!(found(&b), Vec::<&str>::new());
+}

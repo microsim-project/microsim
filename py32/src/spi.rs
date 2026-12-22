@@ -95,6 +95,16 @@
 //!
 //! SLVFM is for target mode, so it does nothing in a controller.
 //!
+//! The PY32F002B's interface (PY32F002B Reference Manual V1.0 chapter 21) has
+//! no DMA. Its frames have 16 bits with DFF, in SPI_CR1, and it has no FRXTH:
+//! RXNE is set while RXFIFO holds a frame. The manual still speaks of a
+//! threshold, but names no bit for one. Puya's driver reads a byte for each
+//! RXNE without setting anything.
+// TODO: check on hardware the PY32F002B's RXNE with frames of 8 bits, SLVFM,
+// which its manual has and Puya's header has not, and bit 4 of SPI_CR2, which
+// the header calls CLRTXFIFO and the manual reserves. The model has SLVFM and
+// refuses bit 4.
+//!
 //! Not modelled, and a fault: changes that sections 27.3.6 and 27.4 rule out
 //! while SPE is set or a frame is under way, a change of the direction then,
 //! except to end RXONLY, clearing SPE before a frame that is sent, or that a
@@ -145,6 +155,9 @@ pub const LSBFIRST: u32 = 1 << 7;
 pub const SSI: u32 = 1 << 8;
 pub const SSM: u32 = 1 << 9;
 pub const RXONLY: u32 = 1 << 10;
+/// Frames of 16 bits, on the PY32F002B: its reference manual V1.0 section
+/// 21.4.1. The others have DS.
+pub const DFF: u32 = 1 << 11;
 pub const BIDIOE: u32 = 1 << 14;
 pub const BIDIMODE: u32 = 1 << 15;
 
@@ -213,6 +226,16 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, false, cx);
+}
+
+/// Add the PY32F002B's SPI interface, but for the bits that [`crate::f002b`]
+/// takes away.
+pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
+    add_with(description, true, cx);
+}
+
+fn add_with(description: &PeripheralDescription, has_dff: bool, cx: &mut Context) {
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
@@ -228,7 +251,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     };
     let pins = Pins { sck, mosi, miso, nss, sck_net, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
-    let regs = Regs::new(description, cx.gate(name), irq, pins, requests);
+    let regs = Regs { has_dff, ..Regs::new(description, cx.gate(name), irq, pins, requests) };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -469,6 +492,9 @@ pub struct Regs {
     requests: Requests,
     /// The numbers of its DMA requests in SYSCFG_CFGR3, TX first.
     lines: [u32; 2],
+    /// Whether DFF in SPI_CR1 gives the size of a frame, and of what sets RXNE,
+    /// in place of DS and FRXTH in SPI_CR2.
+    has_dff: bool,
     cr1: u32,
     cr2: u32,
     tx: VecDeque<u8>,
@@ -518,6 +544,7 @@ impl Regs {
             pins,
             requests,
             lines: ["TX", "RX"].map(|of| dma::request(&description.name, of)),
+            has_dff: false,
             cr1: 0,
             cr2: 0,
             tx: VecDeque::new(),
@@ -538,9 +565,10 @@ impl Regs {
         }
     }
 
-    /// The bits of a frame, from DS.
+    /// The bits of a frame, from DS or DFF.
     fn bits(&self) -> u32 {
-        if self.cr2 & DS != 0 { 16 } else { 8 }
+        let sixteen = if self.has_dff { self.cr1 & DFF } else { self.cr2 & DS };
+        if sixteen != 0 { 16 } else { 8 }
     }
 
     /// The bytes a frame takes in the FIFOs.
@@ -613,7 +641,11 @@ impl Regs {
         // Section 27.3.9.7, note 7: LDMA_RX changes the threshold to 8 bits
         // "when the last data frame is processed".
         let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
-        let threshold = if self.cr2 & FRXTH != 0 || last { 1 } else { 2 };
+        let threshold = match self.has_dff {
+            true => self.frame_bytes(),
+            false if self.cr2 & FRXTH != 0 || last => 1,
+            false => 2,
+        };
         self.rx.len() >= threshold
     }
 
@@ -853,7 +885,8 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & CR1_RESERVED != 0 {
+        let reserved = if self.has_dff { CR1_RESERVED & !DFF } else { CR1_RESERVED };
+        if value & reserved != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR1" });
         }
         if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
@@ -861,6 +894,9 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
         }
         let changed = self.cr1 ^ value;
+        // PY32F002B Reference Manual V1.0 section 21.4.1: "This bit can only be
+        // written if SPI disables (SPE=0), otherwise an error occurs."
+        self.while_disabled(changed & DFF, "changing DFF while SPE is set")?;
         // Section 27.3.6.1: "SPI must be disabled (SPE = 0) before CPOL/CPHA
         // is changed."
         self.while_disabled(changed & (CPOL | CPHA), "changing CPOL or CPHA while SPE is set")?;
