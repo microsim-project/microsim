@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 # Several optimisation levels, because each uses a different mix of
 # instructions.
 for opt in O0 Os O2; do
-    avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../../firmware/arith.c
+    avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c
 done
 
 # Directed instruction test, assembled without the C runtime.
@@ -42,3 +42,8 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o xmem-internal.e
 # to run on an Arduino Mega 2560: see the sources.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o watchdog.elf watchdog.c
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o sleep.elf sleep.c
+
+# Timings that the datasheet leaves open about the CPU, SPM, the EEPROM, the
+# interrupts, CLKPR and Timer/Counter2's prescaler. A test to run on an
+# Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o timing.elf timing.c

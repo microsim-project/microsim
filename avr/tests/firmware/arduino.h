@@ -56,7 +56,7 @@ static uint32_t cycles(void)
     return now;
 }
 
-static void wait(uint32_t count)
+__attribute__((unused)) static void wait(uint32_t count)
 {
     uint32_t start = cycles();
     while (cycles() - start < count)
@@ -84,7 +84,7 @@ static void watchdog(uint8_t value)
 }
 
 /* Stop the watchdog, and drop an interrupt that has not been taken. */
-static void stop(void)
+__attribute__((unused)) static void stop(void)
 {
     watchdog(_BV(WDIF));
 }
