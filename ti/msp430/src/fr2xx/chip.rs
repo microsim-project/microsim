@@ -21,17 +21,13 @@
 //! of a blank device, the device automatically enters operating mode LPM4",
 //! SLAU445I section 1.2.1.
 //!
-//! SFR, SYS, PMM and the backup memory have models. Every other peripheral
+//! SFR, SYS, PMM, the clock system, the watchdog and the backup memory have
+//! models. Every other peripheral
 //! faults when firmware touches it, naming the register. The chip is built
 //! without its pins as yet: a board that wires one is refused.
 //!
-//! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`].
-//! The watchdog has no model yet. It runs after a PUC in watchdog mode,
-//! SLAU445I section 1.2.1, with WDTCTL's reset value 6904h timing out after
-//! 2^15 cycles of SMCLK, which is MCLK then: the chip faults when it would have
-//! timed out, counting MCLK's cycles from the reset. A low-power mode with SCG1
-//! set stops SMCLK and the watchdog with it, SLAU445I table 1-2: then the chip
-//! faults as the core wakes, if it would have by then.
+//! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
+//! and the watchdog runs after a PUC, see [`crate::fr2xx::wdt`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -41,7 +37,7 @@ use microsim_core::chip::{
     SharedState, Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
-use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{Chip as Description, set_param};
@@ -64,16 +60,6 @@ pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What findings of the core name as having noticed them.
 const BY: &str = "the MSP430 core";
-
-/// The cycles of MCLK after a reset in which the watchdog, which has no
-/// model, times out: WDTIS = 4 selects 2^15 cycles of SMCLK, SLAU445I
-/// section 12.3.1.
-const WATCHDOG: u64 = 1 << 15;
-
-/// What the core faults with when the watchdog would have timed out.
-const WATCHDOG_TIMEOUT: ComponentFault = ComponentFault::Unmodelled {
-    what: "the watchdog, which runs after a reset and would have timed out by now",
-};
 
 /// The bits of SR that select a low-power mode. SLAU445I section 1.4.
 const LOW_POWER: u16 = flag::CPUOFF | flag::OSCOFF | flag::SCG0 | flag::SCG1;
@@ -208,8 +194,6 @@ pub struct Processor {
     low_power: u16,
     /// The vectors that GIE does not mask, one bit each.
     nonmaskable: u64,
-    /// The cycle of the last reset, from which the watchdog counts.
-    since: u64,
 }
 
 /// What a step of the core waits for.
@@ -233,7 +217,6 @@ impl Processor {
             then: CoreStep::Running,
             low_power: 0,
             nonmaskable,
-            since: 0,
         }
     }
 
@@ -633,7 +616,8 @@ impl Core for Processor {
             let name = &peripheral.name;
             let base = peripheral.base.unwrap_or(0);
             let id = match &peripheral.kind[..] {
-                "sfr" => peripherals.push(name, Sfr::new(base, &shared)),
+                "sfr" => peripherals.push(name, Sfr::new(device, base, &shared).map_err(refuse)?),
+                "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
                 "sys" => peripherals.push(name, Sys::new(peripheral).map_err(refuse)?),
                 "pmm" => peripherals.push(name, Pmm::new(base)),
                 "cs" => match cs.take() {
@@ -649,7 +633,16 @@ impl Core for Processor {
         }
         peripherals.push("RESET", fr2xx::reset::new(delay, !skip_start_up));
         let shared = SharedState::new(shared);
-        let chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
+        let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
+        // The watchdog counts in a clock domain of its own, which follows MCLK
+        // until it counts a clock: see [`crate::bcs::Counting`]. The chip has
+        // a peripheral for each of the description's, in its order.
+        for (index, peripheral) in device.peripherals.iter().enumerate() {
+            if peripheral.kind == "wdt_a" {
+                let domain = chip.add_following_oscillator();
+                chip.place(PeripheralId::from_index(index), domain);
+            }
+        }
         let memory = Memory::new(device).map_err(refuse)?;
         let processor = Processor::new(nonmaskable(device));
         Ok(Machine::new(device.name.clone(), processor, memory, chip, BTreeMap::new()))
@@ -666,7 +659,6 @@ impl Core for Processor {
         self.tell.clear();
         self.low_power = 0;
         self.cpu.reset();
-        self.since = self.cpu.now();
     }
 
     fn advance(
@@ -675,10 +667,6 @@ impl Core for Processor {
         mem: &mut Memory,
         _: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
-        let smclk = self.cpu.registers().sr() & flag::SCG1 == 0;
-        if self.cpu.now() >= self.since + WATCHDOG && smclk {
-            return Err(WATCHDOG_TIMEOUT);
-        }
         self.cpu.set_requests(self.requests(lines));
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut ChipBus { mem })?;
@@ -706,13 +694,6 @@ impl Core for Processor {
     fn has_work(&mut self, lines: u64) -> bool {
         self.cpu.set_requests(self.requests(lines));
         self.cpu.next_interrupt().is_some()
-    }
-
-    /// The watchdog's timeout, which faults, as it has no model, while
-    /// SMCLK runs.
-    fn next_event(&self) -> Option<u64> {
-        let smclk = self.cpu.registers().sr() & flag::SCG1 == 0;
-        smclk.then_some(self.since + WATCHDOG)
     }
 
     fn skip_until(&mut self, cycle: u64) {

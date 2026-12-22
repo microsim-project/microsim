@@ -117,6 +117,11 @@ pub enum FindingKind {
     /// Firmware or the board did what the errata sheet of a part says may
     /// upset it. On hardware it may go well most of the time.
     Erratum,
+    /// A peripheral did something whose time depends on a clock whose
+    /// frequency the datasheet does not give then, such as a timeout counted
+    /// on an oscillator that is still locking. On hardware it comes sooner or
+    /// later, by an amount nobody can say.
+    UnknownFrequency,
 }
 
 impl fmt::Display for FindingKind {
@@ -146,6 +151,7 @@ impl fmt::Display for FindingKind {
             FindingKind::LoadCapacitor => "started without a load capacitor",
             FindingKind::NoClock => "had no clock",
             FindingKind::Erratum => "met the conditions of an erratum",
+            FindingKind::UnknownFrequency => "timed something on a clock of unknown frequency",
         })
     }
 }
@@ -289,6 +295,12 @@ impl Finding<()> {
     /// `by`, which names the erratum, met its conditions at `time`.
     pub fn erratum(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::Erratum, net: None, time, by, component: () }
+    }
+
+    /// `by` timed something at `time` on a clock whose frequency is not
+    /// known.
+    pub fn unknown_frequency(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::UnknownFrequency, net: None, time, by, component: () }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

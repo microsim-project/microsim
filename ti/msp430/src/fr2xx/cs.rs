@@ -65,7 +65,9 @@
 //!
 //! A fault: FLLWARNEN, which sets OFIFG once as the FLL locks again, and
 //! MODOSCREQEN, whose conditional requests no peripheral with a model makes.
-//! Changing SMCLK or ACLK while a peripheral counts it faults too.
+//! Changing SMCLK while a peripheral counts it faults too, and so does
+//! changing SMCLKOFF or CSCTL8's request enables while a peripheral counts a
+//! clock.
 //! REFOREADY reads as 0: table 3-11 has bits 3-2 as "Reserved" and bit 2 as
 //! REFOREADY, whose bit REFOLP belongs to the enhanced clock system.
 
@@ -275,6 +277,11 @@ impl Clocks {
 
     fn counted(&self, line: Line) -> bool {
         self.counted.iter().any(|&(counted, _)| counted == line)
+    }
+
+    /// Whether any peripheral counts a clock.
+    fn counting(&self) -> bool {
+        !self.counted.is_empty()
     }
 }
 
@@ -551,10 +558,16 @@ impl Cs {
                 what: "a change of SMCLK while a peripheral counts it",
             });
         }
+        let (smclk_off, requests) = (self.ctl[5] & csctl5::SMCLKOFF != 0, self.ctl[8]);
+        if (clocks.smclk_off, clocks.requests) != (smclk_off, requests) && clocks.counting() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of SMCLKOFF or of the clock requests while a peripheral counts a \
+                       clock",
+            });
+        }
         self.smclk = Some(smclk_from);
         let smclk_dco = matches!(smclk_from, Source::Dco(_));
-        let (lock, smclk_off) = (self.lock(), self.ctl[5] & csctl5::SMCLKOFF != 0);
-        let requests = self.ctl[8];
+        let lock = self.lock();
         let same = (clocks.smclk, clocks.smclk_dco, clocks.lock, clocks.smclk_off, clocks.requests)
             == (smclk, smclk_dco, lock, smclk_off, requests);
         if !same {

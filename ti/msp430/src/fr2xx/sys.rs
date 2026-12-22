@@ -46,6 +46,8 @@ pub mod source {
     pub const PMMSWPOR: u16 = 0x14;
     /// A watchdog timeout.
     pub const WDT: u16 = 0x16;
+    /// A wrong password written to WDTCTL, or a byte written to it.
+    pub const WDTPW: u16 = 0x18;
     /// An instruction fetched from the peripherals' addresses.
     pub const FETCH: u16 = 0x1E;
     /// A wrong password written to PMMCTL0, or a PMM register written while
@@ -106,6 +108,9 @@ pub struct Shared {
     pub write_protect: u16,
     /// The clocks that the clock system gives the peripherals.
     pub clocks: Clocks,
+    /// The watchdog is in interval timer mode, so that WDTIFG requests its
+    /// interrupt.
+    pub wdt_interval: bool,
 }
 
 impl Shared {
@@ -126,6 +131,7 @@ impl Shared {
             locklpm5: true,
             write_protect: syscfg0::DFWP | syscfg0::PFWP,
             clocks,
+            wdt_interval: false,
         })
     }
 }

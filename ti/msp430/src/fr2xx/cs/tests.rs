@@ -2,7 +2,8 @@
 //!
 //! The registers are CSCTL0 at 0180h to CSCTL8 at 0190h, SLASE59F table 6-26.
 //! The FLL locks in 1 ms rather than tFLL,lock's typical 280 ms, unless a test
-//! says otherwise, so that the programs end before the watchdog times out.
+//! says otherwise. Each program first holds the watchdog, as TI's examples
+//! do, since a change of SMCLK while the watchdog counts it has no model.
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::Memory;
@@ -15,8 +16,7 @@ use crate::fr2xx::chip::{Config, Standalone};
 use crate::fr2xx::sfr::{IFG1, ifg1};
 use crate::fr2xx::sys::Shared;
 
-/// How long a program here runs: past the FLL's lock, and less than the
-/// watchdog takes to time out at 16 MHz.
+/// How long a program here runs: past the FLL's lock.
 const RUN: Time = Time::from_us(1_500);
 
 /// The chip, with the FLL locking in 1 ms.
@@ -57,7 +57,8 @@ fn mclk(mcu: &Standalone) -> u64 {
 const LOCK: &[u8] = msp430_asm!(
     cpu = "msp430x",
     base = "0xc400",
-    "bis #0x40, sr
+    "mov #0x5a80, &0x01cc
+     bis #0x40, sr
      mov #0x10, &0x0186
      mov #0, &0x0180
      mov &0xc480, &0x0182
@@ -105,7 +106,8 @@ fn lock_fault(csctl1: u16, csctl2: u16) -> ComponentFault {
 /// table 3-6.
 #[test]
 fn mclk_after_a_reset_is_32_times_the_refo() {
-    let mcu = ran(quick(), msp430_asm!(cpu = "msp430x", base = "0xc400", "jmp ."));
+    let mcu =
+        ran(quick(), msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x5a80, &0x01cc\n jmp ."));
     assert_eq!(mclk(&mcu), 1_048_576);
 }
 
@@ -172,7 +174,8 @@ fn the_fll_locks_after_a_reset() {
         msp430_asm!(
             cpu = "msp430x",
             base = "0xc400",
-            "mov &0x018e, r5
+            "mov #0x5a80, &0x01cc
+             mov &0x018e, r5
              bic #0x0c00, &0x018e
              wait: bit #0x0300, &0x018e
              jnz wait
@@ -193,7 +196,8 @@ fn the_fll_does_not_lock_while_scg0_is_set() {
         msp430_asm!(
             cpu = "msp430x",
             base = "0xc400",
-            "bis #0x40, sr
+            "mov #0x5a80, &0x01cc
+             bis #0x40, sr
              mov #400, r7
              wait: dec r7
              jnz wait
@@ -215,7 +219,8 @@ fn the_registers_read_as_after_reset() {
         msp430_asm!(
             cpu = "msp430x",
             base = "0xc400",
-            "mov &0x0182, r4
+            "mov #0x5a80, &0x01cc
+             mov &0x0182, r4
              mov &0x0184, r5
              mov &0x0186, r6
              mov &0x0188, r7
@@ -243,7 +248,8 @@ fn xt1_without_a_crystal_sets_its_fault_flag_until_the_refo_replaces_it() {
         msp430_asm!(
             cpu = "msp430x",
             base = "0xc400",
-            "mov &0x018e, r5
+            "mov #0x5a80, &0x01cc
+             mov &0x018e, r5
              bic #0x0002, &0x018e
              mov &0x018e, r6
              mov #0x0010, &0x0186
@@ -260,7 +266,11 @@ fn xt1_without_a_crystal_sets_its_fault_flag_until_the_refo_replaces_it() {
 /// to be automatically switched to the REFO", SLAU445I section 3.2.13.
 #[test]
 fn mclk_from_xt1_without_a_crystal_runs_from_the_refo() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0102, &0x0188\n jmp .");
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc\n mov #0x0102, &0x0188\n jmp ."
+    );
     assert_eq!(mclk(&ran(quick(), elf)), 32_768);
 }
 
@@ -268,12 +278,17 @@ fn mclk_from_xt1_without_a_crystal_runs_from_the_refo() {
 /// being ÷2. SLAU445I tables 3-8 and 3-9.
 #[test]
 fn selms_and_divm_select_and_divide_mclk() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0101, &0x0188\n jmp .");
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc\n mov #0x0101, &0x0188\n jmp ."
+    );
     assert_eq!(mclk(&ran(quick(), elf)), 32_768);
     let elf = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
-        "mov #0x1001, &0x018a
+        "mov #0x5a80, &0x01cc
+         mov #0x1001, &0x018a
          mov #0x0103, &0x0188
          jmp ."
     );
@@ -284,10 +299,18 @@ fn selms_and_divm_select_and_divide_mclk() {
 #[test]
 fn the_dco_s_tap_has_no_model() {
     let unmodelled = |what| cs(PeripheralFault::Unmodelled { what });
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov &0x0180, r5\n jmp .");
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc\n mov &0x0180, r5\n jmp ."
+    );
     let what = "the DCO's tap and modulation in CSCTL0, which differ from chip to chip";
     assert_eq!(fault(elf), unmodelled(what));
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0100, &0x0180\n jmp .");
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc\n mov #0x0100, &0x0180\n jmp ."
+    );
     let what = "writing the DCO's tap or modulation in CSCTL0 other than clearing it";
     assert_eq!(fault(elf), unmodelled(what));
 }
@@ -319,7 +342,8 @@ fn locking_down_to_a_lower_target_without_clearing_csctl0_faults() {
     let elf = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
-        "wait: bit #0x0300, &0x018e
+        "mov #0x5a80, &0x01cc
+         wait: bit #0x0300, &0x018e
          jnz wait
          mov #59, &0x0184
          jmp ."
@@ -335,7 +359,8 @@ fn flln_written_as_0_is_1() {
     let elf = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
-        "bis #0x40, sr
+        "mov #0x5a80, &0x01cc
+         bis #0x40, sr
          mov #0x1000, &0x0184
          mov &0x0184, r5
          jmp ."
@@ -360,23 +385,43 @@ fn an_mclk_above_16_mhz_is_a_finding() {
 fn settings_of_the_enhanced_clock_system_are_undefined() {
     let cases: [(&[u8], &str); 5] = [
         (
-            msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x003d, &0x0182\n jmp ."),
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc\n mov #0x003d, &0x0182\n jmp ."
+            ),
             "DCORSEL above 101b, which only the enhanced clock system has",
         ),
         (
-            msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0090, &0x0186\n jmp ."),
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc\n mov #0x0090, &0x0186\n jmp ."
+            ),
             "REFOLP, which only the enhanced clock system has",
         ),
         (
-            msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0200, &0x0188\n jmp ."),
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc\n mov #0x0200, &0x0188\n jmp ."
+            ),
             "SELA 10b or 11b, which the MSP430FR2433's ACLK does not have",
         ),
         (
-            msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x6000, &0x0184\n jmp ."),
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc\n mov #0x6000, &0x0184\n jmp ."
+            ),
             "FLLD 110b or 111b, which SLAU445I table 3-6 reserves",
         ),
         (
-            msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0011, &0x0186\n jmp ."),
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc\n mov #0x0011, &0x0186\n jmp ."
+            ),
             "FLLREFDIV other than 0, which is written as 0 where XT1 takes only 32 kHz",
         ),
     ];
@@ -394,7 +439,8 @@ fn a_puc_keeps_the_clock_request_enables() {
         msp430_asm!(
             cpu = "msp430x",
             base = "0xc400",
-            "cmp #0, &0x0190
+            "mov #0x5a80, &0x01cc
+             cmp #0, &0x0190
              jz done
              mov #0, &0x0190
              br #0x0200

@@ -17,6 +17,7 @@ pub mod pmm;
 pub mod reset;
 pub mod sfr;
 pub mod sys;
+pub mod wdt;
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/fr2xx/family.toml");

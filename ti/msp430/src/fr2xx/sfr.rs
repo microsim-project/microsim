@@ -4,8 +4,12 @@
 //! Each bit belongs to a module, whose model gives it its meaning: WDTIE to
 //! the watchdog, OFIFG to the clock system, SFRRPCR's bits to the RST/NMI
 //! pin. The registers are what the peripherals share, see
-//! [`Shared::sfr`](super::sys::Shared::sfr). None of their owners has a model
-//! yet, so a write that changes a bit faults, naming the bit and its owner.
+//! [`Shared::sfr`](super::sys::Shared::sfr). A write that changes a bit whose
+//! owner has no model faults, naming the bit and its owner.
+//!
+//! WDTIFG with WDTIE set requests the watchdog's interval timer interrupt
+//! while the watchdog is in interval timer mode, and entering its handler
+//! clears WDTIFG, SLAU445I section 12.2.4. See [`crate::fr2xx::wdt`].
 //! A bit that "Always reads as 0" ignores what is written to it, and so does
 //! bit 5 of SFRIE1, which table 1-9 has as "RW" and "Reserved".
 //!
@@ -15,6 +19,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_desc::Chip;
 
 use super::sys::{Depth, Shared, depth};
 use super::{read_lane, write_lane};
@@ -31,6 +36,14 @@ pub mod ifg1 {
 /// The bits of SFRIE1, SFRIFG1 and SFRRPCR, by register, that the chip
 /// has. SLAU445I figures 1-18 to 1-20.
 const BITS: [u16; 3] = [0x00DB, 0x00DB, 0x001F];
+
+/// The bits whose owners have models, by register: WDTIE and WDTIFG.
+const MODELLED: [u16; 3] = [0x0001, 0x0001, 0];
+
+/// The bits of SFRIE1. SLAU445I section 1.14.1.
+pub mod ie1 {
+    pub const WDTIE: u16 = 0x0001;
+}
 
 /// The bits that only a POR resets, by register. SLAU445I figure 1-19.
 const POR_ONLY: [u16; 3] = [0, 0x00C2, 0];
@@ -76,12 +89,24 @@ pub struct Sfr {
     /// The registers as the SFRs last saw them, for a PUC to keep the bits
     /// that only a POR resets.
     seen: [u16; 3],
+    /// The vector of the watchdog's interval timer interrupt.
+    interval: Option<u32>,
+    /// The interrupts the flags request.
+    lines: u64,
 }
 
 impl Sfr {
-    /// The SFRs at `base`, as `shared` has them after power-on.
-    pub fn new(base: u32, shared: &Shared) -> Sfr {
-        Sfr { base, seen: shared.sfr }
+    /// The SFRs of `device` at `base`, as `shared` has them after power-on.
+    pub fn new(device: &Chip, base: u32, shared: &Shared) -> Result<Sfr, String> {
+        let wdt = device.peripherals.iter().find(|p| p.kind == "wdt_a");
+        let interval = match wdt {
+            Some(wdt) => match wdt.interrupts.iter().find(|i| i.name == "interval") {
+                Some(interrupt) => Some(interrupt.number),
+                None => return Err("its watchdog has no interval timer interrupt".to_owned()),
+            },
+            None => None,
+        };
+        Ok(Sfr { base, seen: shared.sfr, interval, lines: 0 })
     }
 
     /// The index of the register at `addr` among the SFRs.
@@ -110,19 +135,37 @@ impl MemoryMapped for Sfr {
         let register = self.register(addr)?;
         let old = cx.shared::<Shared>().sfr[register];
         let new = write_lane(old, addr - self.base, size, value) & BITS[register];
-        let changed = old ^ new;
+        let changed = (old ^ new) & !MODELLED[register];
         if changed != 0 {
             let bit = changed.trailing_zeros() as usize;
             let what = OWNERS[register][bit].expect("a bit the chip has");
             return Err(PeripheralFault::Unmodelled { what });
         }
+        cx.shared_mut::<Shared>().sfr[register] = new;
         Ok(())
     }
 }
 
 impl Peripheral for Sfr {
+    /// Take the registers as they are now, and the interrupts they request.
     fn poll(&mut self, cx: &mut BusCx) {
-        self.seen = cx.shared::<Shared>().sfr;
+        let shared = cx.shared::<Shared>();
+        self.seen = shared.sfr;
+        let wdt = shared.wdt_interval
+            && shared.sfr[0] & ie1::WDTIE != 0
+            && shared.sfr[IFG1] & ifg1::WDTIFG != 0;
+        self.lines = self.interval.filter(|_| wdt).map_or(0, |vector| 1 << vector);
+    }
+
+    fn interrupts(&self, _: u64) -> u64 {
+        self.lines
+    }
+
+    /// Entering the interval timer interrupt's handler clears WDTIFG.
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+        if self.interval == Some(vector) {
+            cx.shared_mut::<Shared>().sfr[IFG1] &= !ifg1::WDTIFG;
+        }
     }
 
     /// The chip has put the SFRs back to their power-on values. A PUC

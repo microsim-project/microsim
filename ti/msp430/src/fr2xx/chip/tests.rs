@@ -11,11 +11,11 @@ use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, Segment, parse_elf};
 
-use super::{Config, Standalone, WATCHDOG_TIMEOUT};
+use super::{Config, Standalone};
 use crate::msp430fr2433::device;
 
 /// The most cycles a test program runs: less than the watchdog takes to
-/// time out.
+/// time out after a reset.
 pub(crate) const MAX_CYCLES: u64 = 10_000;
 
 /// The part that the tests build, in the LaunchPad's package.
@@ -133,12 +133,12 @@ fn a_blank_chip_enters_lpm4() {
 
 // ---- peripherals ----
 
-/// WDT_A, at 01CCh, SLASE59F table 6-31, has no model yet.
+/// The CRC module, at 01C0h, SLASE59F table 6-30, has no model yet.
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x5a80, &0x01cc\n jmp .");
-    let register = Some("WDTCTL".to_owned());
-    assert_eq!(fault(elf), named("WDT", PeripheralFault::NoModel { register, offset: 0 }));
+    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #1, &0x01c0\n jmp .");
+    let register = Some("CRCDI".to_owned());
+    assert_eq!(fault(elf), named("CRC", PeripheralFault::NoModel { register, offset: 0 }));
 }
 
 /// The chip is built without its pins as yet.
@@ -147,25 +147,6 @@ fn a_board_that_wires_a_pin_is_refused() {
     let built = Standalone::wired(config(), |_, rails, chip| chip.connect("RST", rails.vcc));
     let Err(BuildError::NoSuchPin(refused)) = built else { panic!("not refused") };
     assert_eq!(refused.pin, "RST");
-}
-
-/// WDT_A runs in watchdog mode after a reset, SLAU445I section 1.2.1, and
-/// times out after 2^15 cycles of SMCLK, which is MCLK after a reset:
-/// WDTCTL's reset value 6904h has WDTSSEL = 0 and WDTIS = 4, section 12.3.1.
-/// It has no model yet, so the chip faults when it would have timed out.
-#[test]
-fn the_watchdog_without_a_model_faults_when_it_would_time_out() {
-    let mut mcu = load(config(), msp430_asm!(cpu = "msp430x", base = "0xc400", "jmp ."));
-    mcu.run(32_000).unwrap();
-    assert_eq!(of_u1(mcu.run(1_000).unwrap_err()), WATCHDOG_TIMEOUT);
-}
-
-/// LPM4 stops SMCLK, SLAU445I table 1-2, and the watchdog with it.
-#[test]
-fn the_watchdog_without_a_model_stops_in_lpm4() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "bis #0xf0, sr\n jmp .");
-    let mut mcu = load(config(), elf);
-    mcu.run(100_000).unwrap();
 }
 
 // ---- resets ----
@@ -424,11 +405,12 @@ fn the_sfrs_read_their_reset_values() {
     assert_eq!([5, 6, 7].map(|n| r(&mcu, n)), [0x0000, 0x0082, 0x001C]);
 }
 
-/// WDTIE is the watchdog's, SLAU445I section 1.14.1, which has no model yet.
+/// VMAIE is the vacant memory access interrupt's, SLAU445I section 1.14.1,
+/// which has no model yet.
 #[test]
 fn setting_an_sfr_bit_of_a_module_without_a_model_faults_naming_the_bit() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "bis.b #1, &0x0100\n jmp .");
-    let what = "WDTIE in SFRIE1, the watchdog's";
+    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "bis.b #8, &0x0100\n jmp .");
+    let what = "VMAIE in SFRIE1, the vacant memory access interrupt's";
     assert_eq!(fault(elf), named("SFR", PeripheralFault::Unmodelled { what }));
 }
 
