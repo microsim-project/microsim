@@ -123,10 +123,10 @@ impl Watched {
     }
 }
 
-/// Watch `supplies` for as long as the chip runs, and report each that is
+/// Watch `supplies` for as long as the simulation runs, and report each that is
 /// off, that has no known voltage above `gnd`, or that is outside its range,
 /// whenever that begins.
-pub(super) fn watch(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
+pub fn watch_supplies(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
     if supplies.is_empty() {
         return;
     }

@@ -22,6 +22,10 @@
 //! unless [`Builder::params`] or [`Sim::set_params`] chooses otherwise.
 //! Parts whose delays are not parameters yet have the datasheet's maximum.
 //!
+//! A part that has a [`Description`] has its supply checked while the
+//! simulation runs, as a chip has. It is dead while it has no power. The other
+//! parts take their supply for granted.
+//!
 //! What the builder cannot be sure of is an [`Error`], never a guess:
 //!
 //! - A component whose value the catalogue does not know, unless it is placed
@@ -72,11 +76,13 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
+use microsim_core::chip::BuildError;
 use microsim_core::param::{Param, Parameter, Parameters, Table};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
+use microsim_parts::description::Description;
 
 pub mod catalogue;
 
@@ -97,10 +103,27 @@ pub struct Part {
     pub package: Package,
     /// Its datasheet's parameters, which the board can set.
     parameters: Table,
-    add: Rc<Add>,
+    model: Model,
+}
+
+/// Where a part's model comes from.
+#[derive(Clone)]
+enum Model {
+    Add(Rc<Add>),
+    /// From the part's description, which has its supply checked too.
+    Described(&'static Description),
 }
 
 impl Part {
+    /// The part that `description` describes, with the parameters it has.
+    ///
+    /// Its supply is checked, so the board needs a voltage: see
+    /// [`Builder::volts`].
+    pub fn described(description: &'static Description) -> Part {
+        let (package, parameters) = (description.package(), description.parameters);
+        Part { package, parameters, model: Model::Described(description) }
+    }
+
     /// A part in `package`, added by `add` from the net on each of its pins.
     pub fn new(
         package: Package,
@@ -117,7 +140,34 @@ impl Part {
         table: Table,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters) + 'static,
     ) -> Part {
-        Part { package, parameters: table, add: Rc::new(add) }
+        Part { package, parameters: table, model: Model::Add(Rc::new(add)) }
+    }
+
+    /// Place `component` with it, on `rails` and on the net of each pin, from
+    /// pin 1 on.
+    fn place(
+        &self,
+        sim: &mut Sim,
+        component: &netlist::Component,
+        rails: Rails,
+        nets: &[NetId],
+        parameters: &Parameters,
+    ) -> Result<ComponentId, Error> {
+        let net = |pin: u8| nets[usize::from(pin) - 1];
+        let (reference, value) = (&component.reference, &component.value);
+        match &self.model {
+            Model::Add(add) => {
+                let id = sim.add_component(reference, Some(value));
+                sim.set_rails(id, rails);
+                add(&mut sim.build(id), &net, parameters);
+                Ok(id)
+            }
+            Model::Described(description) => {
+                let wiring = description.wiring(net);
+                let placed = description.place(sim, reference, value, &wiring, parameters);
+                Ok(placed.map_err(Error::Place)?.component())
+            }
+        }
     }
 }
 
@@ -213,8 +263,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Hold `volts` between the supply nets. A board with a chip on it needs
-    /// this, as a chip checks its supplies. The logic parts run without.
+    /// Hold `volts` between the supply nets. A board needs this if it has a
+    /// chip or a part that is [described](Part::described), as these check
+    /// their supplies. The other parts run without.
     pub fn volts(mut self, volts: f64) -> Self {
         self.volts = Some(volts);
         self
@@ -399,11 +450,9 @@ impl<'a> Builder<'a> {
                 }
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
-            let id = sim.add_component(reference, Some(&component.value));
-            sim.set_rails(id, rails);
-            board.components.insert(reference.clone(), id);
             let parameters = self.parameters(reference, part)?;
-            (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1], &parameters);
+            let id = part.place(sim, component, rails, &nets, &parameters)?;
+            board.components.insert(reference.clone(), id);
             board.parameters.insert(reference.clone(), parameters);
         }
         Ok(board)
@@ -528,6 +577,8 @@ pub enum Error {
     /// The builder sets a parameter that the component does not have, or to a
     /// value it cannot have.
     Parameter { reference: String, why: String },
+    /// The part cannot be placed as the board wires it.
+    Place(BuildError),
 }
 
 impl fmt::Display for Error {
@@ -553,6 +604,7 @@ impl fmt::Display for Error {
             }
             Error::TwoNets { name } => write!(f, "two nets are named {name}"),
             Error::Parameter { reference, why } => write!(f, "{reference}: {why}"),
+            Error::Place(error) => error.fmt(f),
         }
     }
 }

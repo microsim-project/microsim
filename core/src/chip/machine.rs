@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use microsim_loader::{LoadError, Segment};
 
-use super::power::{power, watch, wire_own_supplies};
+use super::power::{power, watch_supplies, wire_own_supplies};
 use super::speed::SpeedCheck;
 use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
 use crate::fault::{ComponentFault, Fault};
@@ -132,7 +132,7 @@ impl<C: Core> MachineBuilder<C> {
             power.supplies.iter().filter_map(|supply| SpeedCheck::new(&mut b, supply, gnd));
         machine.chip.speeds = checks.collect();
         let limits: Vec<_> = machine.chip.speeds.iter().map(SpeedCheck::net).collect();
-        watch(&mut b, power.supplies, gnd);
+        watch_supplies(&mut b, power.supplies, gnd);
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
         let id = b.add_cpu(machine);

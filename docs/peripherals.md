@@ -94,6 +94,14 @@ blocks: pins, gates, decoders, buffers and the targets of I²C, SPI and
 drive their outputs, as a VHDL process does.
 `parts` has the parts made of them, grouped by what they are for, such as
 logic chips like the 74HC595 and memories like the W25Q16JV flash.
+
+A part's `Description` says what a board needs to know of it: its names, its
+pins, its supply and its parameters. A part placed from it is checked against
+its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
+released and its tasks end. They begin anew when the power returns, so what the
+part held is lost. The 74HC595 has a description. A part without one takes its
+supply for granted.
+
 `devices` has what a test bench has, such as a serial port.
 
 ## Cores

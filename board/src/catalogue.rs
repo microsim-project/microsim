@@ -2,7 +2,8 @@
 //!
 //! [`standard`] has each part with a package under the part number its
 //! datasheet gives, such as `74LS00`. The delays of a 74HC595 are parameters,
-//! which the board and the simulation choose: see [`Part::with_parameters`].
+//! which the board and the simulation choose, and its supply is checked: see
+//! [`Part::described`].
 //! The others are at the datasheet's maximum delays: a board that only works
 //! with faster parts than those is not one to rely on. For 74HC and 74HCT
 //! parts, those are the maximum over −40 °C to 85 °C at VCC = 4.5 V, the
@@ -52,7 +53,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HC283", part!(hc283, MAX_85C_4V5));
     catalogue.insert("74HC32", part!(hc32, MAX_SN74_4V5));
     catalogue.insert("74HC540", part!(hc540, MAX_SN74_4V5));
-    catalogue.insert("74HC595", hc595());
+    catalogue.insert("74HC595", Part::described(&hc595::SN74HC595));
     catalogue.insert("74HC74", part!(hc74, MAX_SN74_4V5));
     catalogue.insert("74HCT04", part!(hct04, MAX_SN74_4V5));
     catalogue.insert("74HCT138", part!(hct138, MAX_85C_4V5));
@@ -85,14 +86,6 @@ pub fn standard() -> Catalogue {
         }),
     );
     catalogue
-}
-
-/// A 74HC595, as an SN74HC595 at VCC = 4.5 V.
-fn hc595() -> Part {
-    Part::with_parameters(hc595::PACKAGE, hc595::SN74_4V5, |sim, pin, parameters| {
-        let timing = hc595::Timing::of(parameters, hc595::Requirements::SN74_4V5, sim);
-        hc595::add(sim, hc595::pinout(pin), timing);
-    })
 }
 
 /// A resistor of `resistance`, to place on a board. See [`mod@resistor`] for

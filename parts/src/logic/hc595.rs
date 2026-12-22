@@ -29,14 +29,16 @@
 //! SER that floats is a finding.
 
 use microsim_core::Finding;
-use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use crate::description::{Description, Supply};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -178,20 +180,50 @@ pub const SN74_4V5: Table = {
     }
 };
 
-/// The pins of the D, N, NS, J, DB and PW packages of the datasheet's table
-/// 5-1: 16, with VCC on 16 and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// TI's SN74HC595.
+///
+/// Its names are those of the datasheet's device information table, its pins
+/// those of section 5 and its supply that of section 6.3. Its timing is that
+/// at VCC = 4.5 V. A higher supply only makes it faster.
+pub static SN74HC595: Description = Description {
+    names: &[
+        ("SN74HC595N", "N16"),
+        ("SN74HC595D", "D16"),
+        ("SN74HC595DW", "DW16"),
+        ("SN74HC595DB", "DB16"),
+        ("SN74HC595PW", "PW16"),
+    ],
+    pins: &[
+        "QB", "QC", "QD", "QE", "QF", "QG", "QH", "GND", "QH'", "SRCLR", "SRCLK", "RCLK", "OE",
+        "SER", "QA", "VCC",
+    ],
+    supply: Supply {
+        vcc: "VCC",
+        gnd: "GND",
+        range: Limits {
+            minimum: Some(Voltage::from_volts(2)),
+            typical: Some(Voltage::from_volts(5)),
+            maximum: Some(Voltage::from_volts(6)),
+        },
+        timing_from: Voltage::from_mv(4500),
+    },
+    parameters: SN74_4V5,
+    add: |sim, pin, parameters| {
+        add(sim, pinout(pin), Timing::of(parameters, Requirements::SN74_4V5, sim));
+    },
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// The nets of the chip's pins, from the net on each pin of
+/// [`SN74HC595`] by name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        ser: pin(14),
-        srclk: pin(11),
-        srclr: pin(10),
-        rclk: pin(12),
-        oe: pin(13),
-        q: [15, 1, 2, 3, 4, 5, 6, 7].map(&pin),
-        qh_serial: pin(9),
+        ser: pin("SER"),
+        srclk: pin("SRCLK"),
+        srclr: pin("SRCLR"),
+        rclk: pin("RCLK"),
+        oe: pin("OE"),
+        q: Q.map(pin),
+        qh_serial: pin("QH'"),
     }
 }
 
@@ -205,7 +237,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         let name = names.next().expect("a name for each output");
         Out::delayed(sim, net, timing.rclk_to_q, ELECTRICAL).push_pull(sim, name)
     });
-    let mut chip = Hc595 {
+    let chip = Hc595 {
         ser: In::new(sim, pins.ser).named("SER"),
         srclk: In::new(sim, pins.srclk).named("SRCLK"),
         srclr: In::new(sim, pins.srclr).named("SRCLR"),
@@ -220,20 +252,24 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         srclk_rose_at: None,
         before: [Level::Unknown; 4],
     };
-    sim.spawn(move |cx| async move {
-        chip.power_up();
-        loop {
-            // Edges are found here rather than waited for one by one, so
-            // that edges at the same instant, as of tied clocks, are all
-            // seen.
-            first(chip.controls().map(In::changed)).await;
-            chip.step(cx);
+    sim.spawn_powered(move |cx| {
+        let mut chip = chip.clone();
+        async move {
+            chip.power_up();
+            loop {
+                // Edges are found here rather than waited for one by one, so
+                // that edges at the same instant, as of tied clocks, are all
+                // seen.
+                first(chip.controls().map(In::changed)).await;
+                chip.step(cx);
+            }
         }
     });
 }
 
 /// A 74HC595 on the board: its pins, its registers and what its task has
 /// seen of its inputs.
+#[derive(Clone)]
 struct Hc595 {
     ser: In,
     srclk: In,

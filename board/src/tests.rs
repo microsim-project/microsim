@@ -553,7 +553,8 @@ fn storage_delay(
     let (netlist, catalogue) = (shift_register(), standard());
     let mut sim = Sim::with_seed(seed);
     sim.set_params(params);
-    let builder = Builder::new(&netlist, &catalogue, "VCC", "GND").leave_out("D1", "an LED");
+    let builder =
+        Builder::new(&netlist, &catalogue, "VCC", "GND").volts(4.5).leave_out("D1", "an LED");
     let board = choose(builder).build(&mut sim)?;
     let u1 = board.component("U1").unwrap();
     let delay = board.parameters("U1").unwrap().time("tpd(RCLK-Q)", &sim.build(u1));
@@ -618,6 +619,7 @@ fn a_parameter_that_the_board_sets_moves_the_edge_at_the_pin() {
     let catalogue = standard();
     let mut sim = Sim::new();
     let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .volts(4.5)
         .leave_out("D1", "an LED")
         .param("U1", "tpd(RCLK-Q)", "30 ns")
         .build(&mut sim)
@@ -634,4 +636,27 @@ fn a_parameter_that_the_board_sets_moves_the_edge_at_the_pin() {
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
     let qa = sim.nets().history(board.net("/QA").unwrap());
     assert_eq!(qa.last(), Some(&(NS(130), Level::Low)));
+}
+
+/// The board of a 74HC595, without a voltage or with one outside the 2 V to 6 V
+/// of SCLS041 rev J section 6.3.
+#[test]
+fn a_board_whose_voltage_does_not_suit_a_part_is_a_finding() {
+    let (netlist, catalogue) = (shift_register(), standard());
+    let fault = |choose: fn(Builder) -> Builder| {
+        let mut sim = Sim::new();
+        let builder = Builder::new(&netlist, &catalogue, "VCC", "GND").leave_out("D1", "an LED");
+        choose(builder).build(&mut sim).unwrap();
+        sim.run_until(SETTLE).unwrap_err().to_string()
+    };
+    assert_eq!(
+        fault(|board| board),
+        "U1 (74HC595): VCC had no known voltage on VCC at 0 s \
+         (allow UnknownVoltage findings if intended)"
+    );
+    assert_eq!(
+        fault(|board| board.volts(7.0)),
+        "U1 (74HC595): VCC (2 V to 6 V) was outside its operating range on VCC at 0 s \
+         (allow SupplyRange findings if intended)"
+    );
 }

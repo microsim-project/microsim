@@ -26,10 +26,16 @@
 //! | [`rtc`]     | [`rtc::ds3231`]: I²C real-time clock                                    |
 //! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
+//! A [`Description`](description::Description) has what a board needs to know
+//! of a part: its names, its pins, its supply and its parameters. It places
+//! the part with its supply checked. [`logic::hc595::SN74HC595`] is one. The
+//! other parts have none yet, and nothing checks their supplies.
+//!
 //! Parts on a bus share its protocol, which is in `microsim-logic`:
 //! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
 //! for 1-Wire and [`spi`](microsim_logic::spi) for SPI.
 
+pub mod description;
 #[cfg(feature = "io")]
 pub mod io;
 #[cfg(feature = "logic")]
