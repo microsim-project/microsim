@@ -8,7 +8,6 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::ComponentFault;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_logic::buffer::{Timing, buffer};
@@ -17,7 +16,6 @@ use microsim_logic::{In, Out};
 use super::*;
 use crate::spi;
 use crate::stm32c031::{Config, device};
-use crate::testing::in_u1;
 use microsim_core::sim::net::Electrical;
 
 const DMA: u32 = 0x4002_0000;
@@ -225,20 +223,16 @@ fn half_words_pack_two_frames() {
 }
 
 /// Reading two packed frames with RXNE at a byte takes one more byte than
-/// RXFIFO holds, which the model refuses.
+/// RXFIFO holds, which is a finding.
 ///
 /// RM0490 rev 6 section 27.5.9: "RxFIFO threshold setting and the following
 /// read access must be always kept aligned at the receiver side, as data can
 /// be lost if it is not in line."
 #[test]
-fn packed_reads_with_rxne_at_a_byte_are_refused() {
+fn packed_reads_with_rxne_at_a_byte_are_a_finding() {
     let mut b = bench();
     b.fill(SOURCE, &[0x11, 0x22]);
     b.at(100).exchange(BYTES, 1, HALVES);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(1000));
-    let refusal = ComponentFault::Peripheral {
-        peripheral: "SPI1".into(),
-        fault: PeripheralFault::Unmodelled { what: "reading SPIx_DR with too little in RXFIFO" },
-    };
-    assert_eq!(result, Err(in_u1(refusal)));
+    let text = b.mcu.run_to(b.mcu.time_of_cycle(1000)).unwrap_err().to_string();
+    assert!(text.contains("SPIx_DR with too little in RXFIFO"), "{text}");
 }

@@ -34,7 +34,9 @@
 //! as that edge captures it. A floating MISO, or one at a level nobody
 //! knows, is a finding, and the bit reads as 0 if it is allowed.
 //! MOSI is at a level nobody knows from SPE until the first frame, and
-//! keeps the last bit of a frame until the next one.
+//! keeps the last bit of a frame until the next one. SCK cannot get faster than
+//! the datasheets allow, which is half of the fastest PCLK (DS13867 rev 4 table
+//! 62 and DS12232 rev 5 table 72).
 // TODO: measure on hardware how many cycles pass from the write of SPIx_DR
 // to the first edge of SCK, what MOSI does between frames and before the
 // first, and when the controller samples MISO. The model: the cycle after
@@ -43,10 +45,23 @@
 // th(MI) of DS13867 table 62, as MISO comes through the GPIO, which passes
 // signals on at clock edges.
 //!
+//! Directions (section 27.5.2): with RXONLY a controller only receives, and
+//! releases MOSI. With BIDIMODE it uses MOSI alone, to send with BIDIOE and
+//! to receive without. When it sends there, nothing goes to RXFIFO. When it
+//! only receives, it does not wait for TXFIFO: frames follow each other from
+//! SPE on, until SPE or RXONLY is cleared. The frame that is under way then
+//! still comes in, with the pins held and BSY set until the cycle after its
+//! end. That has to be before its last bit starts, as section 27.5.9 warns of
+//! an "additional “dummy” data reading" after it, so later it is a fault.
+//! Before its first bit is sampled, with RXNE just risen, it is a finding, as
+//! BSY may stay set then (ES0568 rev 4 section 2.10.1, ES0418 rev 6 section
+//! 2.14.1). If that is allowed, BSY clears as usual.
+//!
 //! NSS (section 27.5.5): with SSM, SSI gives the internal NSS, and the
 //! NSS pin is free. A controller whose internal NSS is low sets MODF,
 //! which clears SPE and MSTR (section 27.5.11). Without SSM, and with SSOE,
-//! the controller drives NSS low while SPE is set.
+//! the controller drives NSS low while SPE is set. Without either, NSS is an
+//! input, and low is a mode fault as with SSI. An NSS that floats is a finding.
 //!
 //! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR or MODF with ERRIE,
 //! from the edge after the flag rises (table 136).
@@ -57,14 +72,18 @@
 //! access has the size of its channel's PSIZE, so a half-word packs two
 //! frames of up to 8 bits, as it does from the CPU.
 //!
+//! A read of SPIx_DR that RXFIFO has too little for is a finding, as no
+//! document says what it gives. Allowed, the missing bytes read as 0.
+// TODO: check on hardware what a read of an empty RXFIFO gives.
+//!
 //! Not modelled, and a fault: target mode, I2S, CRC, an odd number of packed
-//! frames by DMA (LDMA_TX, LDMA_RX), TI mode, NSS pulse mode, half-duplex
-//! (BIDIMODE) and receive-only mode (RXONLY), hardware NSS as an input of a
-//! controller, which is for more than one controller, changes that sections
-//! 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
-//! clearing SPE before the transfer ends, a write to SPIx_DR that TXFIFO has
-//! no room for, a read that RXFIFO has too little for, and a byte access to
-//! SPIx_DR with frames over 8 bits or to another register (section 27.9).
+//! frames by DMA (LDMA_TX, LDMA_RX), TI mode, NSS pulse mode, changes that
+//! sections 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
+//! a change of the direction then, except to end RXONLY, clearing SPE before a
+//! frame that is sent ends, setting it before the last frame of a receive-only
+//! mode has, a write to SPIx_DR with TXE clear or in a receive-only mode, and a
+//! byte access to SPIx_DR with frames over 8 bits or to another register
+//! (section 27.9).
 
 use std::collections::VecDeque;
 
@@ -76,7 +95,10 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::Requests;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -141,13 +163,12 @@ const I2SMOD: u32 = 1 << 11;
 /// The bytes each FIFO holds: 32 bits (table 135).
 const FIFO: usize = 4;
 
+/// What reads of the inputs are reported as.
+const BY: &str = "an SPI controller";
+
 /// The bits of SPIx_CR1 whose features the model refuses, with what they
 /// are.
-const CR1_REFUSED: &[(u32, &str)] = &[
-    (BIDIMODE | BIDIOE, "SPI half-duplex mode (BIDIMODE)"),
-    (CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT)"),
-    (RXONLY, "SPI receive-only mode (RXONLY)"),
-];
+const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT)")];
 
 /// The bits of SPIx_CR2 whose features the model refuses, with what they
 /// are.
@@ -170,6 +191,15 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(0x0002) },
 ];
 
+/// The signals of an SPI interface that the model has. The I2S signals are I2S
+/// mode's, which it refuses.
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("SCK", Direction::Out),
+    ("MOSI", Direction::Both),
+    ("MISO", Direction::In),
+    ("NSS", Direction::Both),
+];
+
 pub type Spi = Async<Regs>;
 
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
@@ -180,23 +210,36 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         cx.sim.add_driver(net, INTERNAL)
     };
     let (sck, mosi, nss) = (output("SCK"), output("MOSI"), output("NSS"));
-    let miso = cx.signal(&format!("{name}_MISO"));
-    let &[irq] = description.interrupts.as_slice() else { panic!("SPI1 has one interrupt") };
-    let pins = Pins { sck, mosi, nss, miso };
+    let mut input = |signal: &str| cx.signal(&format!("{name}_{signal}"));
+    let [mosi_in, miso_in, nss_in] =
+        [&input_signal("MOSI"), "MISO", &input_signal("NSS")].map(&mut input);
+    let &[irq] = description.interrupts.as_slice() else {
+        panic!("an SPI interface has one interrupt")
+    };
+    let pins = Pins { sck, mosi, nss, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
     let regs = Regs::new(description, cx.gate(name), irq, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Wait for a frame to send, and send it and those that follow it.
+/// Wait for a frame to shift, and shift it and those that follow it.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        while !cx.regs(|regs| regs.has_frame()) {
-            cx.written().await;
+        if cx.regs(|regs| regs.has_frame()) {
+            // Clearing SPE, or MODF, stops the frames, and the pins with them.
+            let _: Result<(), Disabled> = Shifter::new(&cx).run().await;
+            continue;
         }
-        // Clearing SPE, or MODF, stops the frames, and the pins with them.
-        let _: Result<(), Disabled> = Shifter::new(&cx).run().await;
+        let nss = cx.regs(|regs| regs.watched_nss());
+        if nss.is_some_and(|net| cx.level(net) == Level::Low) {
+            cx.access(Regs::check_nss);
+            continue;
+        }
+        let nss_changed = nss.map(|net| cx.changed(net));
+        if first(nss_changed.into_iter().chain([cx.written()])).await.0 == 0 && nss.is_some() {
+            cx.access(Regs::check_nss);
+        }
     }
 }
 
@@ -204,7 +247,7 @@ async fn behaviour(cx: Cx<Regs>) {
 struct Disabled;
 
 /// The controller during a run of frames, with the settings of SPIx_CR1
-/// and SPIx_CR2, which do not change while it is busy.
+/// and SPIx_CR2 that do not change while it is busy.
 struct Shifter<'a> {
     cx: &'a Cx<Regs>,
     /// [`Regs::enabled`] when the run began.
@@ -217,17 +260,21 @@ struct Shifter<'a> {
     cpha: bool,
     lsb_first: bool,
     bits: u32,
+    /// The NSS signal, if a low level on it is a mode fault.
+    nss: Option<NetId>,
 }
 
 impl<'a> Shifter<'a> {
     fn new(cx: &'a Cx<Regs>) -> Self {
-        let (cr1, bits, pclk, enabled, pins) =
-            cx.regs(|regs| (regs.cr1, regs.bits(), regs.pclk, regs.enabled, regs.pins));
+        let (cr1, bits, half, enabled) =
+            cx.regs(|regs| (regs.cr1, regs.bits(), regs.half(), regs.enabled));
+        let (pins, nss) = cx.regs(|regs| (regs.pins, regs.watched_nss()));
         Shifter {
             cx,
             enabled,
             pins,
-            half: pclk << ((cr1 & BR) >> 3),
+            nss,
+            half,
             idle: cr1 & CPOL != 0,
             cpha: cr1 & CPHA != 0,
             lsb_first: cr1 & LSBFIRST != 0,
@@ -247,7 +294,12 @@ impl<'a> Shifter<'a> {
             if self.cx.now() >= cycle {
                 return Ok(());
             }
-            first([self.cx.until(cycle), self.cx.written()]).await;
+            // First, as a change of NSS at `cycle` counts.
+            let nss = self.nss.map(|net| self.cx.changed(net));
+            let others = [self.cx.until(cycle), self.cx.written()];
+            if first(nss.into_iter().chain(others)).await.0 == 0 && self.nss.is_some() {
+                self.cx.access(Regs::check_nss);
+            }
         }
     }
 
@@ -255,74 +307,89 @@ impl<'a> Shifter<'a> {
         self.cx.drive(driver, if high { Drive::High } else { Drive::Low });
     }
 
-    /// MISO as it was at the edge of `cycle`, which has passed, as a bit:
-    /// with every change that reached it at that edge. A floating MISO, or
-    /// one at a level nobody knows, is a finding, and reads as 0 if the
+    /// `input` as it was at the edge of `cycle`, which has passed, as a bit:
+    /// with every change that reached it at that edge. One that floats, or
+    /// is at a level nobody knows, is a finding, and reads as 0 if the
     /// finding is allowed.
-    fn miso_at(&self, cycle: u64) -> bool {
+    fn bit_at(&self, input: NetId, cycle: u64) -> bool {
         let (level, time) = self.cx.nets(|nets, clock| {
             let time = clock.time_of_edge(cycle);
-            (nets.level_at(self.pins.miso, time), time)
+            (nets.level_at(input, time), time)
         });
-        let finding = Finding::unclear_input(level, self.pins.miso, time, "an SPI controller");
-        if let Some(finding) = finding {
+        if let Some(finding) = Finding::unclear_input(level, input, time, BY) {
             self.cx.report(finding);
         }
         level == Level::High
     }
 
-    /// Send frames while TXFIFO has them, from the cycle after now.
+    /// Shift frames while there are any, from the cycle after now: while
+    /// TXFIFO has them, or until a receive-only mode ends.
     async fn run(&self) -> Result<(), Disabled> {
         let mut start = self.cx.now() + 1;
         loop {
             self.until(start).await?;
-            let Some(out) = self.cx.access(|regs, bus| {
-                let frame = regs.noting(bus.cycle, Regs::take_frame);
+            let Some(frame) = self.cx.access(|regs, bus| {
+                let frame = regs.noting(bus, |regs, _| regs.take_frame());
                 regs.drive_requests(bus);
                 frame
             }) else {
                 break;
             };
-            let received = self.frame(start, out).await?;
-            self.cx.access(|regs, bus| {
-                regs.noting(bus.cycle, |regs| regs.receive(received));
-                regs.drive_requests(bus);
-            });
+            self.cx.access(|regs, _| regs.frame_start = start);
+            let received = self.frame(start, frame).await?;
+            if frame.input.is_some() {
+                self.cx.access(|regs, bus| {
+                    regs.noting(bus, |regs, _| regs.receive(received));
+                    regs.drive_requests(bus);
+                });
+            }
             start += 2 * u64::from(self.bits) * self.half;
         }
-        self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.shifting = false));
+        if self.cx.regs(|regs| regs.stopping) {
+            // The pins are released after the last edge of SCK, not with it.
+            self.until(start + 1).await?;
+        }
+        self.cx.access(|regs, bus| {
+            regs.noting(bus, |regs, _| regs.shifting = false);
+            if regs.stopping {
+                regs.switch(false, bus);
+            }
+        });
         Ok(())
     }
 
-    /// Shift one frame, starting at `start`, which is now, out of `out`,
-    /// and return what came in. Returns once the last bit is in: at the
-    /// last edge of the frame, or the cycle after with CPHA, as that edge
-    /// captures it.
-    async fn frame(&self, start: u64, out: u16) -> Result<u16, Disabled> {
+    /// Shift one frame, starting at `start`, which is now, and return what
+    /// came in. Returns once the last bit is in: at the last edge of the frame,
+    /// or the cycle after with CPHA, as that edge captures it.
+    async fn frame(&self, start: u64, Frame { out, input }: Frame) -> Result<u16, Disabled> {
         let mut received = 0;
         // The last capture, whose bit is read once its cycle has passed.
         let mut captured: Option<(u32, u64)> = None;
         let mut read = |captured: &mut Option<(u32, u64)>| {
             if let Some((shift, cycle)) = captured.take()
-                && self.miso_at(cycle)
+                && input.is_some_and(|input| self.bit_at(input, cycle))
             {
                 received |= 1 << shift;
             }
         };
         for index in 0..self.bits {
             let shift = if self.lsb_first { index } else { self.bits - 1 - index };
-            let bit = out >> shift & 1 != 0;
+            let shift_out = || {
+                if let Some(out) = out {
+                    self.drive(self.pins.mosi, out >> shift & 1 != 0);
+                }
+            };
             let leading = start + (2 * u64::from(index) + 1) * self.half;
             let trailing = leading + self.half;
             if !self.cpha {
                 // The trailing edge of the bit before shifted this one.
-                self.drive(self.pins.mosi, bit);
+                shift_out();
             }
             self.until(leading).await?;
             read(&mut captured);
             self.drive(self.pins.sck, !self.idle);
             if self.cpha {
-                self.drive(self.pins.mosi, bit);
+                shift_out();
             } else {
                 captured = Some((shift, leading));
             }
@@ -341,13 +408,25 @@ impl<'a> Shifter<'a> {
     }
 }
 
-/// The controller's drivers on SCK, MOSI and NSS, and the MISO signal.
+/// A frame to shift.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// What goes out on MOSI, or None in a receive-only mode.
+    out: Option<u16>,
+    /// The signal that comes in, or None if none does: MISO, or MOSI in
+    /// half-duplex mode.
+    input: Option<NetId>,
+}
+
+/// The drivers on the pins, and the signals that read them.
 #[derive(Clone, Copy)]
 struct Pins {
     sck: DriverId,
     mosi: DriverId,
     nss: DriverId,
-    miso: NetId,
+    mosi_in: NetId,
+    miso_in: NetId,
+    nss_in: NetId,
 }
 
 /// The registers, the FIFOs and the flags.
@@ -368,6 +447,13 @@ pub struct Regs {
     rx: VecDeque<u8>,
     /// A frame is under way, or the next one is about to start.
     shifting: bool,
+    /// The cycle at which the controller's frame started.
+    frame_start: u64,
+    /// SPE was cleared in a receive-only mode, whose last frame is still
+    /// under way.
+    stopping: bool,
+    /// The cycle at which RXNE last rose.
+    rxne_rose: u64,
     ovr: bool,
     /// SPIx_DR was read since OVR was set: a read of SPIx_SR clears it.
     ovr_read: bool,
@@ -409,6 +495,9 @@ impl Regs {
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             shifting: false,
+            frame_start: 0,
+            stopping: false,
+            rxne_rose: 0,
             ovr: false,
             ovr_read: false,
             modf: false,
@@ -434,21 +523,50 @@ impl Regs {
         self.cr1 & (SPE | MSTR) == SPE | MSTR
     }
 
-    /// Whether the controller has a frame to send.
-    fn has_frame(&self) -> bool {
-        self.running() && self.tx.len() >= self.frame_bytes()
+    /// Half a period of the controller's SCK, in cycles of HCLK.
+    fn half(&self) -> u64 {
+        self.pclk << ((self.cr1 & BR) >> 3)
     }
 
-    /// Move the next frame from TXFIFO to the shift register, if there is
-    /// one to send.
-    fn take_frame(&mut self) -> Option<u16> {
+    /// Whether the settings have the SPI send: not in either receive-only
+    /// mode, RXONLY or BIDIMODE without BIDIOE.
+    fn sends(&self) -> bool {
+        self.cr1 & RXONLY == 0 && self.cr1 & (BIDIMODE | BIDIOE) != BIDIMODE
+    }
+
+    /// The signal that comes in: MISO, MOSI in half-duplex mode, and none
+    /// while that sends (section 27.9.1, BIDIOE: "transmit-only mode").
+    fn input(&self) -> Option<NetId> {
+        match (self.cr1 & BIDIMODE != 0, self.cr1 & BIDIOE != 0) {
+            (false, _) => Some(self.pins.miso_in),
+            (true, false) => Some(self.pins.mosi_in),
+            (true, true) => None,
+        }
+    }
+
+    /// Whether the controller has a frame to shift: one in TXFIFO, or in a
+    /// receive-only mode always.
+    fn has_frame(&self) -> bool {
+        self.running() && (!self.sends() || self.tx.len() >= self.frame_bytes())
+    }
+
+    /// Take the next frame, if there is one, from TXFIFO to the shift
+    /// register if it sends.
+    fn take_frame(&mut self) -> Option<Frame> {
         if !self.has_frame() {
             return None;
         }
         self.shifting = true;
+        let out = self.sends().then(|| self.pop_frame());
+        Some(Frame { out, input: self.input() })
+    }
+
+    /// Take a frame from TXFIFO, which has one.
+    fn pop_frame(&mut self) -> u16 {
         let low = self.tx.pop_front().expect("a frame is there");
-        let high = if self.frame_bytes() == 2 { self.tx.pop_front().expect("a frame") } else { 0 };
-        Some(u16::from_le_bytes([low, high]))
+        let two = self.frame_bytes() == 2;
+        let high = if two { self.tx.pop_front().expect("a frame") } else { 0 };
+        u16::from_le_bytes([low, high])
     }
 
     /// Put a received frame in RXFIFO, or lose it with OVR set (section
@@ -473,7 +591,7 @@ impl Regs {
     }
 
     fn busy(&self) -> bool {
-        self.shifting || (self.running() && !self.tx.is_empty())
+        self.shifting || (self.running() && (!self.sends() || !self.tx.is_empty()))
     }
 
     /// A FIFO's level as FTLVL and FRLVL give it: empty, a quarter, a
@@ -502,14 +620,17 @@ impl Regs {
             || ((self.ovr || self.modf) && on(ERRIE))
     }
 
-    /// Change something at `cycle`, keeping the interrupt request from
+    /// Change something at `cx.cycle`, keeping the interrupt request from
     /// before for that cycle: a flag requests the interrupt from the next.
-    fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
-        let before = self.request();
-        let result = change(self);
-        if self.request() != before && self.changed_at != cycle {
+    fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
+        let (before, rxne) = (self.request(), self.rxne());
+        let result = change(self, cx);
+        if self.request() != before && self.changed_at != cx.cycle {
             self.requested_before = before;
-            self.changed_at = cycle;
+            self.changed_at = cx.cycle;
+        }
+        if self.rxne() && !rxne {
+            self.rxne_rose = cx.cycle;
         }
         result
     }
@@ -532,15 +653,16 @@ impl Regs {
 
     // ---- pins ----
 
-    /// Drive the pins as SPE, MSTR and NSS's settings ask, outside a frame:
-    /// SCK idle, MOSI unknown, and NSS low with SSOE, while SPE is set.
-    /// Otherwise the pins are released (section 27.5.9, "Communication
-    /// diagrams", note 1).
+    /// Drive a controller's pins as NSS's settings ask, outside a frame: SCK
+    /// idle, MOSI unknown if it sends, and NSS low with SSOE and without
+    /// SSM, while SPE is set. Otherwise the pins are released (section 27.5.9,
+    /// "Communication diagrams", note 1).
     fn enable_pins(&mut self, on: bool, cx: &mut BusCx) {
         let (sck, mosi, nss) = if on {
             let level = |high: bool| if high { Drive::High } else { Drive::Low };
-            let nss = if self.cr2 & SSOE != 0 { Drive::Low } else { Drive::HighZ };
-            (level(self.cr1 & CPOL != 0), Drive::Unknown, nss)
+            let managed = self.cr2 & SSOE != 0 && self.cr1 & SSM == 0;
+            let nss = if managed { Drive::Low } else { Drive::HighZ };
+            (level(self.cr1 & CPOL != 0), self.idle_mosi(), nss)
         } else {
             (Drive::HighZ, Drive::HighZ, Drive::HighZ)
         };
@@ -549,9 +671,41 @@ impl Regs {
         cx.drive(self.pins.nss, nss);
     }
 
+    /// What MOSI has outside a frame, before the first or as the direction
+    /// changes.
+    fn idle_mosi(&self) -> Drive {
+        if self.sends() { Drive::Unknown } else { Drive::HighZ }
+    }
+
+    /// The NSS signal, while a low level on it is a mode fault: with SPE and
+    /// MSTR, and without SSM and SSOE (section 27.5.5).
+    fn watched_nss(&self) -> Option<NetId> {
+        let watched = self.running() && self.cr1 & SSM == 0 && self.cr2 & SSOE == 0;
+        watched.then_some(self.pins.nss_in)
+    }
+
+    /// Take a mode fault if NSS is low and must not be. A floating NSS, or
+    /// one at a level nobody knows, is a finding, and high if it is allowed.
+    fn check_nss(&mut self, cx: &mut BusCx) {
+        let Some(nss) = self.watched_nss() else { return };
+        let level = cx.nets.level(nss);
+        if let Some(finding) = Finding::unclear_input(level, nss, cx.time(), BY) {
+            cx.report(finding);
+        }
+        if level == Level::Low {
+            self.noting(cx, |regs, _| regs.mode_fault());
+            self.switch(false, cx);
+        }
+    }
+
     // ---- registers ----
 
-    fn read_register(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
+    fn read_register(
+        &mut self,
+        offset: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -567,7 +721,7 @@ impl Regs {
                 self.modf_seen |= self.modf;
                 sr
             }
-            reg::DR => self.read_dr(size)?,
+            reg::DR => self.read_dr(size, cx)?,
             reg::CRCPR => self.crcpr,
             reg::RXCRCR | reg::TXCRCR => {
                 return Err(PeripheralFault::Unmodelled { what: "the SPI CRC registers" });
@@ -578,8 +732,9 @@ impl Regs {
         })
     }
 
-    /// Take a byte from RXFIFO, or two for a half-word.
-    fn read_dr(&mut self, size: Size) -> Result<u32, PeripheralFault> {
+    /// Take a byte from RXFIFO, or two for a half-word. What RXFIFO does not
+    /// have is a finding, and reads as 0.
+    fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let bytes = if size == Size::Byte { 1 } else { 2 };
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
@@ -587,12 +742,10 @@ impl Regs {
             });
         }
         if self.rx.len() < bytes {
-            return Err(PeripheralFault::Unmodelled {
-                what: "reading SPIx_DR with too little in RXFIFO",
-            });
+            cx.report(Finding::undefined_register(cx.time(), "SPIx_DR with too little in RXFIFO"));
         }
-        let low = self.rx.pop_front().expect("RXFIFO has it");
-        let high = if bytes == 2 { self.rx.pop_front().expect("RXFIFO has it") } else { 0 };
+        let low = self.rx.pop_front().unwrap_or(0);
+        let high = if bytes == 2 { self.rx.pop_front().unwrap_or(0) } else { 0 };
         self.ovr_read |= self.ovr;
         Ok(u32::from(u16::from_le_bytes([low, high])))
     }
@@ -605,7 +758,16 @@ impl Regs {
                 what: "a byte write to SPIx_DR with frames of more than 8 bits",
             });
         }
-        if self.tx.len() + bytes > FIFO {
+        if !self.sends() {
+            // Section 27.5.9 has TXFIFO work in a receive-only mode without
+            // CRC, but no document says what becomes of its data.
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing SPIx_DR in a receive-only mode",
+            });
+        }
+        if !self.txe() {
+            // Section 27.5.9: with TXE clear "the TXFIFO is considered as
+            // full", so it "can only store up to three" frames of up to 8 bits.
             return Err(PeripheralFault::Unmodelled { what: "writing SPIx_DR with TXFIFO full" });
         }
         // Section 27.9.4: "Unused bits are ignored when writing to the
@@ -622,7 +784,7 @@ impl Regs {
 
     /// A change that section 27.9 allows only while SPE is clear.
     fn while_disabled(&self, changed: u32, what: &'static str) -> Result<(), PeripheralFault> {
-        if self.cr1 & SPE != 0 && changed != 0 {
+        if (self.cr1 & SPE != 0 || self.stopping) && changed != 0 {
             return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
@@ -640,6 +802,10 @@ impl Regs {
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
+        if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
+            // Section 27.5.7: they "cannot be set at the same time".
+            return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
+        }
         let changed = self.cr1 ^ value;
         // Section 27.5.6: "Prior to changing the CPOL/CPHA bits the SPI must
         // be disabled by resetting the SPE bit."
@@ -648,7 +814,19 @@ impl Regs {
             changed & (BR | MSTR | LSBFIRST),
             "changing BR, MSTR or LSBFIRST while SPI is busy",
         )?;
-        if changed & SPE != 0 && value & SPE == 0 && self.busy() {
+        // Clearing RXONLY ends receive-only mode with the frame (section
+        // 27.5.2), but no document says what the others do to one.
+        self.while_idle(
+            changed & (BIDIMODE | BIDIOE) | value & !self.cr1 & RXONLY,
+            "changing the direction of the transfer (BIDIMODE, BIDIOE, RXONLY) while SPI is busy",
+        )?;
+        if value & SPE != 0 && self.stopping {
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting SPE before the last frame of a receive-only mode has ended",
+            });
+        }
+        self.check_end(changed & !value, cx)?;
+        if changed & SPE != 0 && value & SPE == 0 && self.sends() && self.busy() {
             // Section 27.5.9: when "the SPI is disabled at the master
             // transmitter while a frame transaction is ongoing or next data
             // frame is stored in TXFIFO, the SPI behavior is not guaranteed."
@@ -670,19 +848,51 @@ impl Regs {
         if value & SPE != 0 && value & MSTR == 0 {
             return Err(PeripheralFault::Unmodelled { what: "SPI target mode (SPE without MSTR)" });
         }
-        if value & SPE != 0 && value & SSM == 0 && self.cr2 & SSOE == 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "hardware NSS as an input of an SPI controller (SSM and SSOE clear)",
-            });
-        }
         let was_on = self.cr1 & SPE != 0;
         self.cr1 = value;
         if value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && value & SSI == 0 {
             self.mode_fault();
         }
         let on = self.cr1 & SPE != 0;
-        if on != was_on {
+        if on == was_on {
+            if self.running() && changed & (BIDIMODE | BIDIOE | RXONLY) != 0 {
+                cx.drive(self.pins.mosi, self.idle_mosi());
+            }
+        } else if value & SPE == 0 && self.shifting {
+            // Section 27.5.9: in a receive-only mode SPE is cleared "while the
+            // last data frame is ongoing", which still comes in.
+            self.stopping = true;
+        } else {
             self.switch(on, cx);
+        }
+        self.check_nss(cx);
+        Ok(())
+    }
+
+    /// Check when in a frame a receive-only mode ends, with the bits `cleared`
+    /// in SPIx_CR1.
+    ///
+    /// Section 27.5.9: "This must occur in specific time window within last
+    /// data frame transaction just between the sampling time of its first bit
+    /// and before its last bit transfer starts".
+    fn check_end(&self, cleared: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !self.shifting || self.sends() || cleared & (SPE | RXONLY) == 0 {
+            return Ok(());
+        }
+        let bit = 2 * self.half();
+        if cx.cycle >= self.frame_start + u64::from(self.bits() - 1) * bit {
+            return Err(PeripheralFault::Unmodelled {
+                what: "ending a receive-only mode (SPE, RXONLY) once the last bit of a frame \
+                       has started",
+            });
+        }
+        let first = self.frame_start + if self.cr1 & CPHA != 0 { bit } else { bit / 2 };
+        if cleared & SPE != 0 && cx.cycle < first && self.rxne_rose >= self.frame_start {
+            cx.report(Finding::erratum(
+                cx.time(),
+                "BSY may stay set as SPE is cleared after RXNE rises and before SCK samples the \
+                 next bit (ES0568 rev 4 section 2.10.1, ES0418 rev 6 section 2.14.1)",
+            ));
         }
         Ok(())
     }
@@ -704,6 +914,7 @@ impl Regs {
         self.pclk = shared.clocks.apb_divider();
         self.enabled += 1;
         self.shifting = false;
+        self.stopping = false;
         self.enable_pins(on, cx);
     }
 
@@ -782,7 +993,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let result = self
             .check_access(addr, size, cx)
-            .and_then(|offset| self.noting(cx.cycle, |regs| regs.read_register(offset, size)));
+            .and_then(|offset| self.noting(cx, |regs, cx| regs.read_register(offset, size, cx)));
         self.drive_requests(cx);
         result
     }
@@ -800,8 +1011,7 @@ impl MemoryMapped for Regs {
                     what: "a reserved bit of an SPI register",
                 });
             }
-            let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.write_register(offset, value, size, cx))
+            self.noting(cx, |regs, cx| regs.write_register(offset, value, size, cx))
         });
         self.drive_requests(cx);
         result

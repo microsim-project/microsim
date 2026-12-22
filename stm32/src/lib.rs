@@ -1379,11 +1379,7 @@ fn common_model(kind: &str) -> Option<Model> {
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
-        // The I2S signals are I2S mode's, which the model refuses, and NSS is
-        // only an output: hardware NSS as an input is refused too.
-        "spi" => {
-            (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
-        }
+        "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "usart" => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         "wwdg" => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,

@@ -158,6 +158,17 @@ impl Bench {
         self.mcu.nets().level(net)
     }
 
+    /// Have the board send `bytes` on `net`, MSB first, to a controller in
+    /// mode 0 with [`HALF`] whose first frame starts at `start`.
+    fn answer(&mut self, net: NetId, start: u64, bytes: &[u8]) {
+        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        for (bit, cycle) in bytes.iter().copied().flat_map(bits).zip((start..).step_by(8)) {
+            let drive = if bit == 1 { Drive::High } else { Drive::Low };
+            let time = self.mcu.time_of_cycle(cycle);
+            self.mcu.schedule_drive(driver, drive, time);
+        }
+    }
+
     /// The SPI1 interrupt requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
         self.mcu.chip.io.interrupts(cycle) & 1 << IRQ != 0
@@ -360,28 +371,36 @@ fn a_half_word_packs_two_frames() {
     assert_eq!(b.read(reg::DR), 0x1E2D);
 }
 
-/// TXFIFO holds four bytes. TXE is set while it holds two or fewer, and
-/// FTLVL gives its level.
+/// TXFIFO takes data while TXE is set, which is while it holds two bytes or
+/// fewer, so three single bytes, or four as two half-words. FTLVL gives its
+/// level.
 ///
 /// RM0490 rev 6 section 27.5.10: "The TXE flag is set when transmission
 /// TXFIFO has enough space to store data to send" and "stays high until the
 /// TXFIFO level is lower or equal to 1/2 of the FIFO depth". Section
 /// 27.9.3, FTLVL: "11: FIFO full (considered as FULL when the FIFO
-/// threshold is greater than 1/2)".
+/// threshold is greater than 1/2)". Section 27.5.9: "Otherwise TXE is cleared
+/// and the TXFIFO is considered as full. In this way, RXFIFO can store up to
+/// four data frames, whereas TXFIFO can only store up to three when the data
+/// frame format is not greater than 8 bits."
 #[test]
 fn txe_and_ftlvl_follow_txfifo() {
     let mut b = bench();
     b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER);
     assert_eq!(b.read(reg::SR) & (TXE | FTLVL), TXE);
-    let levels = [TXE | 1 << 11, TXE | 2 << 11, 3 << 11, 3 << 11];
+    let levels = [TXE | 1 << 11, TXE | 2 << 11, 3 << 11];
     for (byte, level) in (1..).zip(levels) {
         b.send(byte);
         assert_eq!(b.read(reg::SR) & (TXE | FTLVL), level, "after byte {byte}");
     }
     assert_eq!(
-        b.mcu.write(SPI1 + reg::DR, Size::Byte, 5),
+        b.mcu.write(SPI1 + reg::DR, Size::Byte, 4),
         refused("writing SPIx_DR with TXFIFO full")
     );
+    let mut b = bench();
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER);
+    b.set(reg::DR, 0x0201).set(reg::DR, 0x0403);
+    assert_eq!(b.read(reg::SR) & (TXE | FTLVL), 3 << 11);
 }
 
 /// The controller starts once SPE is set with TXFIFO holding a frame, and
@@ -426,8 +445,10 @@ fn a_frame_without_room_sets_ovr() {
     for byte in 1..=3 {
         b.send(byte);
     }
-    b.until(TXE, true);
-    b.send(4).send(5);
+    for byte in 4..=5 {
+        b.until(TXE, true);
+        b.send(byte);
+    }
     let overrun = b.until(OVR, true);
     assert!(!b.requested(overrun) && b.requested(overrun + 1));
     b.until(BSY, false);
@@ -546,7 +567,8 @@ fn a_floating_miso_is_a_finding() {
 /// section 27.9 rules out while SPE is set or the SPI is busy.
 ///
 /// RM0490 rev 6 section 27.5.6: "Prior to changing the CPOL/CPHA bits the
-/// SPI must be disabled by resetting the SPE bit." Section 27.9.1: BR,
+/// SPI must be disabled by resetting the SPE bit." Section 27.5.7: "RXONLY and
+/// BIDIMODE cannot be set at the same time". Section 27.9.1: BR,
 /// MSTR and LSBFIRST "should not be changed when communication is ongoing".
 /// Section 27.9: "The peripheral registers can be accessed by half-words
 /// (16-bit) or words (32-bit). SPI_DR in addition can be accessed by 8-bit
@@ -556,15 +578,10 @@ fn unmodelled_settings_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::CR1, CONTROLLER | CRCEN), refused("SPI CRC (CRCEN, CRCNEXT)"));
     assert_eq!(
-        b.write(reg::CR1, CONTROLLER | BIDIMODE),
-        refused("SPI half-duplex mode (BIDIMODE)")
+        b.write(reg::CR1, CONTROLLER | RXONLY | BIDIMODE),
+        refused("RXONLY together with BIDIMODE")
     );
-    assert_eq!(b.write(reg::CR1, CONTROLLER | RXONLY), refused("SPI receive-only mode (RXONLY)"));
     assert_eq!(b.write(reg::CR1, SPE), refused("SPI target mode (SPE without MSTR)"));
-    assert_eq!(
-        b.write(reg::CR1, MSTR | SPE),
-        refused("hardware NSS as an input of an SPI controller (SSM and SSOE clear)")
-    );
     assert_eq!(
         b.write(reg::CR2, BYTES | LDMA_TX),
         refused("SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)")
@@ -585,10 +602,6 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, CONTROLLER | CPOL | SPE),
         refused("changing CPOL or CPHA while SPE is set")
     );
-    assert_eq!(
-        b.mcu.read(SPI1 + reg::DR, Size::Half),
-        refused("reading SPIx_DR with too little in RXFIFO")
-    );
     b.set(reg::DR, 0xFFFF);
     assert_eq!(
         b.write(reg::CR1, CONTROLLER | 3 << 3 | SPE),
@@ -598,6 +611,228 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, CONTROLLER),
         refused("clearing SPE while a frame is under way or waits in TXFIFO")
     );
+}
+
+/// Receive-only mode (RXONLY) clocks SCK as soon as SPE is set, without
+/// waiting for TXFIFO, and MOSI stays an input. BSY is set until the end of the
+/// frame in which SPE is cleared.
+///
+/// RM0490 rev 6 section 27.5.2: "In the master configuration, the MOSI output
+/// is disabled and the pin can be used as a GPIO. The clock signal is generated
+/// continuously as long as the SPI is enabled." Section 27.5.8: "the clock
+/// starts running immediately after SPI is enabled."
+#[test]
+fn receive_only_mode_clocks_in_without_txfifo() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.miso, start, &[0xA5, 0x3C]);
+    b.set(reg::CR1, CONTROLLER | RXONLY | SPE);
+    let end = start + 16 * HALF;
+    assert_eq!(b.until(RXNE, true), end);
+    assert_eq!(b.receive(), 0xA5);
+    assert_eq!(b.level(b.mosi), Level::Floating);
+    // The second frame is under way.
+    b.at(end + 3 * HALF).set(reg::CR1, CONTROLLER | RXONLY);
+    assert_eq!(
+        b.write(reg::CR1, CONTROLLER | RXONLY | SPE),
+        refused("setting SPE before the last frame of a receive-only mode has ended")
+    );
+    assert_eq!(b.until(BSY, false), end + 16 * HALF + 1);
+    assert_eq!(b.receive(), 0x3C);
+    b.at(end + 40 * HALF);
+    assert_eq!(b.level(b.sck), Level::Floating);
+    assert_eq!(b.edges(b.sck, start)[..32], clock(start, HALF, 16, Level::Low));
+    assert_eq!(b.read(reg::SR) & (RXNE | OVR), 0);
+}
+
+/// Clearing RXONLY stops the clock too, with SPE still set. SPIx_DR takes no
+/// data in a receive-only mode, as no document says what becomes of it.
+///
+/// RM0490 rev 6 section 27.5.2: "The only way to stop the clock is to clear the
+/// RXONLY bit or the SPE bit and wait until the incoming pattern from the MISO
+/// pin is finished".
+#[test]
+fn clearing_rxonly_stops_the_clock_after_the_frame() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.miso, start, &[0x96]);
+    b.set(reg::CR1, CONTROLLER | RXONLY | SPE);
+    assert_eq!(
+        b.mcu.write(SPI1 + reg::DR, Size::Byte, 1),
+        refused("writing SPIx_DR in a receive-only mode")
+    );
+    b.at(start + 3 * HALF).set(reg::CR1, CONTROLLER | SPE);
+    assert_eq!(b.until(BSY, false), start + 16 * HALF);
+    assert_eq!(b.receive(), 0x96);
+    b.at(start + 40 * HALF);
+    assert_eq!(b.edges(b.sck, start), clock(start, HALF, 8, Level::Low));
+}
+
+/// A receive-only mode has to end before the last bit of a frame starts.
+///
+/// RM0490 rev 6 section 27.5.9: "This must occur in specific time window within
+/// last data frame transaction just between the sampling time of its first bit
+/// and before its last bit transfer starts (in order to receive a complete
+/// number of expected data frames and to prevent any additional “dummy” data
+/// reading after the last valid data frame)."
+#[test]
+fn a_receive_only_mode_ends_before_the_last_bit() {
+    for (after, in_time) in [(14 * HALF - 1, true), (14 * HALF, false)] {
+        for cr1 in [CONTROLLER | RXONLY, CONTROLLER | SPE] {
+            let mut b = board(SLEEP);
+            b.set_up();
+            b.set(reg::CR2, BYTES);
+            let start = b.now() + 1;
+            b.answer(b.miso, start, &[0x96]);
+            b.set(reg::CR1, CONTROLLER | RXONLY | SPE).at(start + after);
+            let late = "ending a receive-only mode (SPE, RXONLY) once the last bit of a frame \
+                        has started";
+            assert_eq!(b.write(reg::CR1, cr1), if in_time { Ok(()) } else { refused(late) });
+        }
+    }
+}
+
+/// Clearing SPE between the rise of RXNE and the next sampling edge of SCK is a
+/// finding.
+///
+/// ES0418 rev 6 section 2.14.1 and ES0568 rev 4 section 2.10.1: "The BSY flag
+/// may remain high upon disabling the SPI while operating in: [...] master
+/// receive-only mode (simplex receive or half-duplex bidirectional receive
+/// phase) and an SCK strobing edge has not occurred since the transition of the
+/// RXNE flag from low to high."
+#[test]
+fn clearing_spe_right_after_rxne_rises_is_a_finding() {
+    for (cpha, after, fine) in
+        [(0, 0, false), (0, HALF - 1, false), (0, HALF, true), (CPHA, 2 * HALF - 2, false)]
+    {
+        let mut b = board(SLEEP);
+        b.set_up();
+        b.set(reg::CR2, BYTES);
+        let (miso, first) = (b.miso, b.now() + 1);
+        b.answer(miso, first, &[0; 3]);
+        b.set(reg::CR1, CONTROLLER | cpha | RXONLY | SPE);
+        let received = b.until(RXNE, true);
+        b.at(received + after);
+        let result = b.write(reg::CR1, CONTROLLER | cpha | RXONLY);
+        if fine {
+            assert_eq!(result, Ok(()));
+        } else {
+            let text = result.unwrap_err().to_string();
+            assert!(text.contains("ES0568 rev 4 section 2.10.1"), "{text}");
+        }
+    }
+}
+
+/// A half-duplex controller that sends drives MOSI and receives nothing: a
+/// frame leaves RXFIFO empty and does not set OVR.
+///
+/// RM0490 rev 6 section 27.9.1, BIDIOE: "1: Output enabled (transmit-only
+/// mode)".
+#[test]
+fn half_duplex_transmit_does_not_receive() {
+    let mut b = bench();
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | BIDIMODE | BIDIOE | SPE);
+    let written = b.now();
+    b.send(0xC3);
+    b.until(BSY, false);
+    assert_eq!(b.edges(b.sck, written), clock(written + 1, HALF, 8, Level::Low));
+    assert_eq!(b.mosi_at((0..8).map(|bit| written + 1 + (2 * bit + 1) * HALF)), bits(0xC3));
+    assert_eq!(b.read(reg::SR) & (RXNE | OVR), 0);
+}
+
+/// A half-duplex controller that receives reads the bidirectional line, which
+/// is the MOSI pin.
+///
+/// RM0490 rev 6 section 27.9.1, BIDIOE: "0: Output disabled (receive-only
+/// mode)", and "In master mode, the MOSI pin is used".
+#[test]
+fn half_duplex_receive_reads_mosi() {
+    let mut b = board(SLEEP);
+    b.set_up();
+    b.set(reg::CR2, BYTES);
+    let start = b.now() + 1;
+    b.answer(b.mosi, start, &[0xA5]);
+    b.set(reg::CR1, CONTROLLER | BIDIMODE | SPE);
+    assert_eq!(b.at(start + 13 * HALF).read(reg::SR) & BSY, BSY);
+    assert_eq!(
+        b.write(reg::CR1, CONTROLLER | BIDIMODE | BIDIOE | SPE),
+        refused(
+            "changing the direction of the transfer (BIDIMODE, BIDIOE, RXONLY) while SPI is busy"
+        )
+    );
+    b.set(reg::CR1, CONTROLLER | BIDIMODE);
+    assert_eq!(b.until(RXNE, true), start + 16 * HALF);
+    assert_eq!(b.receive(), 0xA5);
+    assert_eq!(b.until(BSY, false), start + 16 * HALF + 1);
+}
+
+/// Pulling NSS low while a controller watches it, with SSM and SSOE clear, is
+/// a mode fault, as SSI low is with SSM set.
+///
+/// RM0490 rev 6 section 27.5.5: "If the NSS pin is pulled low in this mode, the
+/// SPI enters master mode fault state".
+#[test]
+fn nss_low_is_a_mode_fault_for_a_controller_that_watches_it() {
+    let mut b = bench();
+    let nss = b.nss;
+    let pull = b.mcu.sim.build(b.bench).add_driver(nss, Electrical::PLACEHOLDER);
+    b.mcu.sim.drive(pull, Drive::PullUp);
+    b.set(reg::CR2, BYTES | ERRIE).set(reg::CR1, MSTR | SPE);
+    assert_eq!(b.read(reg::CR1) & (SPE | MSTR), SPE | MSTR);
+    b.mcu.sim.drive(pull, Drive::Low);
+    let later = b.now() + 2;
+    b.at(later);
+    assert_eq!(b.read(reg::CR1) & (SPE | MSTR), 0);
+    assert_eq!(b.read(reg::SR) & MODF, MODF);
+    assert!(b.requested(later));
+}
+
+/// A mode fault stops a frame that is under way.
+///
+/// RM0490 rev 6 section 27.5.11: "The SPE bit is cleared. This blocks all
+/// output from the device and disables the SPI interface."
+#[test]
+fn a_mode_fault_stops_the_frame() {
+    let mut b = bench();
+    let nss = b.nss;
+    let driver = b.mcu.sim.build(b.bench).add_driver(nss, Electrical::PLACEHOLDER);
+    b.mcu.sim.drive(driver, Drive::High);
+    let later = b.now() + 2;
+    b.at(later).set(reg::CR2, BYTES).set(reg::CR1, MSTR | 2 << 3 | SPE);
+    let start = b.now() + 1;
+    b.send(0xFF).at(start + 5 * HALF);
+    b.mcu.sim.drive(driver, Drive::Low);
+    b.at(start + 6 * HALF);
+    assert_eq!(b.read(reg::SR) & (MODF | BSY), MODF);
+    assert_eq!(b.level(b.sck), Level::Floating);
+    b.at(start + 20 * HALF);
+    assert_eq!(b.read(reg::SR) & RXNE, 0);
+}
+
+/// Reading more than RXFIFO holds is a finding. Allowed, the read gives what is
+/// there with zeroes above.
+///
+/// RM0490 rev 6 section 27.5.9: "A read access to the SPIx_DR register must be
+/// managed by the RXNE event."
+#[test]
+fn a_read_that_rxfifo_has_too_little_for_is_a_finding() {
+    let mut b = bench();
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
+    let text = b.mcu.read(SPI1 + reg::DR, Size::Half).unwrap_err().to_string();
+    assert!(text.contains("SPIx_DR with too little in RXFIFO"), "{text}");
+
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::UndefinedRegister);
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
+    assert_eq!(b.read(reg::DR), 0);
+    b.send(0xA5).until(BSY, false);
+    assert_eq!(b.read(reg::DR), 0xA5);
+    assert_eq!(b.read(reg::SR) & (RXNE | FRLVL), 0);
+    assert_eq!(b.mcu.sim.findings().len(), 2);
 }
 
 /// A word access reaches a 16-bit register, with the 16 bits after it,
@@ -737,8 +972,7 @@ fn firmware_reads_the_flash_jedec_id() {
 ///
 /// ES0418 rev 6 section 2.14.1 and ES0568 rev 4 section 2.10.1: "The BSY
 /// flag may remain high upon disabling the SPI while operating in: master
-/// transmit mode and the TXE flag is low (data register full)." The other
-/// cases they give, receive-only and target mode, are faults too.
+/// transmit mode and the TXE flag is low (data register full)."
 #[test]
 fn clearing_spe_while_txe_is_clear_is_a_fault() {
     let mut b = bench();
