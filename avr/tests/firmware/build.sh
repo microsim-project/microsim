@@ -37,3 +37,8 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o xmem-timing.elf
 # What the external memory interface does on its pins during internal
 # accesses. A test to run on an Arduino Mega 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o xmem-internal.elf xmem-internal.c
+
+# What the datasheet leaves open about the watchdog and the sleep modes. Tests
+# to run on an Arduino Mega 2560: see the sources.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o watchdog.elf watchdog.c
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o sleep.elf sleep.c
