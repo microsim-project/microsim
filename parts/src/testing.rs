@@ -7,8 +7,9 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
-use crate::package::Package;
-use crate::{OneInput, TwoInputs};
+use microsim_logic::package::Package;
+
+use crate::gate::{OneInput, TwoInputs};
 
 /// How long a bench waits for outputs to settle: longer than any delay.
 const SETTLE: Time = Time::from_us(1);

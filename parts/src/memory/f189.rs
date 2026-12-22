@@ -48,10 +48,10 @@ use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-use microsim_logic::bits::drive;
-use microsim_logic::buffer::Disable;
 use microsim_logic::{Delays, In, Out};
 
+use crate::bits::drive;
+use crate::buffer::Disable;
 use crate::description::{Column, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.

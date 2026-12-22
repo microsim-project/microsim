@@ -1,5 +1,5 @@
-//! Digital logic, written as `async` processes on pins: the pins, gates and
-//! other building blocks that parts are made of.
+//! Digital logic, written as `async` processes on pins: the pins that
+//! parts are made of, their packages and the checks of their input timing.
 //!
 //! A part is a task that waits for edges on its input pins and drives its
 //! output pins, much as a process in VHDL or an `always` block in Verilog
@@ -40,10 +40,10 @@
 //!
 //! A net can float, because nothing drives it, or be driven to a level
 //! nobody knows, such as a register's before it is first loaded: see
-//! [`microsim_core::sim::net`]. Combinational logic made with [`gate`]
-//! passes either on as a level nobody knows: while any input is not a
-//! plain 0 or 1, its output is driven to an unknown level. This is more
-//! pessimistic than a real gate, whose output an AND with one low input
+//! [`microsim_core::sim::net`]. Combinational logic made with the `gate`
+//! of `microsim-parts` passes either on as a level nobody knows: while any
+//! input is not a plain 0 or 1, its output is driven to an unknown level. This
+//! is more pessimistic than a real gate, whose output an AND with one low input
 //! would settle.
 //!
 //! A part that samples an input, such as a flip-flop on its clock edge,
@@ -53,25 +53,17 @@
 //! found where a value is used, not every time one passes through a gate
 //! while the board settles.
 //!
-//! # Building blocks
+//! # Around the pins
 //!
-//! Besides pins and [`gate`], the crate has what logic chips share:
-//! [`decoder`]s, 3-state [`buffer`]s, the [`bits`] of registers that may
-//! not be known, and [`check`]s of input timing. [`testing`] has benches that
-//! test a part at its pins. The protocols of buses, such as I²C, are in
-//! `microsim-protocol`, and the parts themselves, such as the 74HC595, in
-//! `microsim-parts`.
+//! [`check`] has checks of input timing and [`package`] the packages that
+//! parts come in. The protocols of buses, such as I²C, are in
+//! `microsim-proto`. The parts themselves, such as the 74HC595, are in
+//! `microsim-parts`, with the gates, decoders and buffers they are made of.
 
-pub mod bits;
-pub mod buffer;
 pub mod check;
-pub mod decoder;
-mod gate;
 pub mod package;
 mod pin;
-pub mod testing;
 
-pub use gate::{OneInput, ThreeInputs, TwoInputs, gate};
 pub use pin::{Delays, Edge, In, Out};
 
 #[cfg(test)]

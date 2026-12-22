@@ -8,7 +8,7 @@ use microsim_core::sim::{Builder, Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Requirements, SN74_2V, SN74_4V5, Timing, add};
-use microsim_logic::testing::contender;
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -602,7 +602,7 @@ fn a_srclr_low_from_power_up_clears_the_shift_register() {
 /// pin 16, which the drawing above it has.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number};
 
     use super::{SN74HC595, pinout};
 

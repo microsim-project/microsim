@@ -8,7 +8,7 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::contenders;
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -428,7 +428,7 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 /// SDLS090 page 1, the SN74LS273's DW or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74LS273, pinout};
 

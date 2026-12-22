@@ -6,7 +6,7 @@ use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{SN74_2V, SN74HC32, Timing, add};
 use crate::logic::gates::gate_pins;
-use microsim_logic::testing::{two_input_contenders, two_input_delay, two_input_table};
+use crate::testing::{two_input_contenders, two_input_delay, two_input_table};
 
 /// Each gate's Y is low only while A and B are both low.
 ///

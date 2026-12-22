@@ -2,7 +2,8 @@
 //! them: 1A, 1B and 1Y are those of the first gate.
 
 use microsim_core::sim::net::NetId;
-use microsim_logic::{OneInput, ThreeInputs, TwoInputs};
+
+use crate::gate::{OneInput, ThreeInputs, TwoInputs};
 
 /// The net on each pin by name.
 type Pin<'a> = &'a dyn Fn(&str) -> NetId;

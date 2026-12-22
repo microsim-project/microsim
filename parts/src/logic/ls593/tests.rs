@@ -5,9 +5,9 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, add};
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -638,7 +638,7 @@ fn rck_must_rise_before_cload_does() {
 /// Page 1, the SN74LS593's DW or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74LS593, pinout};
 

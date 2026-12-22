@@ -9,7 +9,7 @@ use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{LABELS, MCP23S17, Pins, Timing, add, pinout};
-use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+use crate::testing::{check_pinout, package_nets, pin_number};
 use microsim_proto::spi;
 use microsim_proto::spi::testing::{Controller, HALF};
 

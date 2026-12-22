@@ -32,15 +32,27 @@
 //! has contents. It places the part with its supplies checked. The parts of
 //! [`DESCRIBED`] have one, which are all but the passive ones.
 //!
-//! Parts on a bus share its protocol, which is in `microsim-protocol`:
+//! Parts on a bus share its protocol, which is in `microsim-proto`:
 //! [`i2c`](microsim_proto::i2c) for I²C,
 //! [`onewire`](microsim_proto::onewire) for 1-Wire and
 //! [`spi`](microsim_proto::spi) for SPI.
+//!
+//! # Building blocks
+//!
+//! What logic chips and memories share is in modules of its own, on hand for
+//! parts written elsewhere too: combinational logic made with
+//! [`gate`](gate::gate), [`decoder`]s, 3-state [`buffer`]s and the [`bits`] of
+//! registers that may not be known. [`testing`] has benches that test a part
+//! at its pins.
 
+pub mod bits;
 pub mod blueprint;
+pub mod buffer;
 #[cfg(feature = "clock")]
 pub mod clock;
+pub mod decoder;
 pub mod description;
+pub mod gate;
 #[cfg(feature = "io")]
 pub mod io;
 #[cfg(feature = "logic")]
@@ -53,6 +65,7 @@ pub mod passive;
 pub mod rtc;
 #[cfg(feature = "sensor")]
 pub mod sensor;
+pub mod testing;
 
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[

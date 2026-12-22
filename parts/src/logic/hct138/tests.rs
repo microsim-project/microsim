@@ -7,7 +7,7 @@ use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -134,7 +134,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// table.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{CD74HCT138, pinout};
 

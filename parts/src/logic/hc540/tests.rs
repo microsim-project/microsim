@@ -6,7 +6,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::{check_function_table, output_delay, settled};
+use crate::testing::{check_function_table, output_delay, settled};
 
 /// A 74HC540 with `timing`, with OE1, OE2 and the A of buffer `channel`, and
 /// its Y, on the nets a bench gives, and the other pins on nets of their own.
@@ -150,7 +150,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
 /// Section 4, the J, DW, N, NS and PW packages, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC540, pinout};
 

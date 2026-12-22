@@ -5,9 +5,9 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 
 use super::{BYTES, Pins, Ram, Timing, add};
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -468,7 +468,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Page 2, pin configuration, PDIP/SOP.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{AS6C62256_55, pinout};
 

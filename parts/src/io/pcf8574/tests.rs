@@ -6,7 +6,7 @@ use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{PCF8574, PCF8574A, Pins, Timing, Variant, add, pinout};
-use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+use crate::testing::{check_pinout, package_nets, pin_number};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::Controller;
 

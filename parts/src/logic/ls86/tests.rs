@@ -8,9 +8,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 
 use super::{SN74LS86A, Timing, add};
 use crate::logic::gates::gate_pins;
-use microsim_logic::testing::{
-    four_gates, two_input_contenders, two_input_delay_after, two_input_table,
-};
+use crate::testing::{four_gates, two_input_contenders, two_input_delay_after, two_input_table};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

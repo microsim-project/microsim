@@ -34,7 +34,7 @@
 //! level nobody knows, so a bus they share is contended.
 //!
 //! Each flip-flop drives a net of its own inside the chip, which a
-//! [`buffer`](fn@microsim_logic::buffer::buffer) shows on its Q while M and N
+//! [`buffer`](fn@crate::buffer::buffer) shows on its Q while M and N
 //! are low.
 
 use microsim_core::Finding;
@@ -42,12 +42,12 @@ use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-use microsim_logic::bits::drive;
-use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::check::check_pulse;
 use microsim_logic::{Delays, In, Out};
 
 use super::supply::LS;
+use crate::bits::drive;
+use crate::buffer::{self, Disable, buffer};
 use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.

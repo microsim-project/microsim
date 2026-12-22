@@ -7,7 +7,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::contender;
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -740,7 +740,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC165, pinout};
 

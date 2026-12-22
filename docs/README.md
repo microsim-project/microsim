@@ -62,9 +62,9 @@ flowchart TD
     end
 
     subgraph board [Off the chip]
-        parts["parts<br>real parts"] --> protocol["protocol<br>I²C, SPI, 1-Wire, USB"]
-        devices["devices<br>test equipment"] --> protocol
-        protocol --> logic["logic<br>pins and gates"]
+        parts["parts<br>real parts"] --> proto["proto<br>I²C, SPI, 1-Wire, USB"]
+        devices["devices<br>test equipment"] --> proto
+        proto --> logic["logic<br>pins"]
         netlist["netlist<br>KiCad netlists"]
         boards["board<br>boards from netlists"] --> parts & netlist
     end
@@ -96,19 +96,20 @@ logic of their own.
 
 ### Parts and devices
 
-The `microsim-logic` crate has the primitives that digital logic is built from.
-This includes pins, [gates][gate], [buffers][buffer] and [decoders][decoder],
-written as `async` processes on nets.
+The `microsim-logic` crate has the pins that digital logic is built on, for
+parts written as `async` processes on nets, with their packages and the checks
+of their input timing.
 
-The `microsim-protocol` crate has the protocols that parts and chips on a bus
+The `microsim-proto` crate has the protocols that parts and chips on a bus
 share: [I²C][i2c], [SPI][spi], [1-Wire][1wire] and USB, at the level of the
 pins. All but USB come with a bench that stands in for the controller.
 
-The `microsim-parts` crate has models of real parts, built on these primitives
-and held to their datasheets. This includes [74-series][7400] and
-[4000-series][4000] logic chips, memories, I/O expanders, a [PWM
-controller][pwm], a [real-time clock][rtc], a clock oscillator and a temperature
-sensor, each group behind a feature. If the parts are driven in a way that
+The `microsim-parts` crate has models of real parts, held to their datasheets,
+and the [gates][gate], [buffers][buffer] and [decoders][decoder] that they are
+made of. The parts include [74-series][7400] and [4000-series][4000] logic
+chips, memories, I/O expanders, a [PWM controller][pwm], a [real-time
+clock][rtc], a clock oscillator and a temperature sensor, each group behind a
+feature. If the parts are driven in a way that
 violates the specification, they generate findings.
 
 The `microsim-netlist` crate reads the netlists that boards are built from:

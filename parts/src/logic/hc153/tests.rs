@@ -2,9 +2,9 @@
 
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
 use super::{Pins, Section, Timing, add};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC153 with `timing` whose section `index` has its inputs on B, A, C0 to
 /// C3 and G, in the order of the function table's columns, and its Y on the
@@ -147,7 +147,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 4, the J, W, D, N, NS or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC153, pinout};
 

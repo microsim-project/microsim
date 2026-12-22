@@ -10,8 +10,8 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
+use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 
 use super::*;

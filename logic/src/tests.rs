@@ -4,7 +4,7 @@ use microsim_core::sim::net::{
 use microsim_core::sim::{Builder, Sim, Stop, Time, first};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
-use crate::{In, Out, gate};
+use crate::{In, Out};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -16,6 +16,30 @@ fn source(bench: &mut Builder, name: &str) -> (NetId, DriverId) {
     (net, bench.add_driver(net, Electrical::PLACEHOLDER))
 }
 
+/// Combinational logic, as a chip's: `output` follows `function` of the
+/// `inputs`, and is unknown while any of them is not a plain 0 or 1.
+fn gate<const N: usize>(
+    chip: &mut Builder,
+    inputs: [In; N],
+    output: Out,
+    function: fn([bool; N]) -> bool,
+) {
+    chip.spawn_powered(move |_| {
+        let mut output = output.clone();
+        async move {
+            loop {
+                let bits = inputs.map(In::bit);
+                output.drive(match bits.iter().all(Option::is_some) {
+                    true if function(bits.map(Option::unwrap)) => Drive::High,
+                    true => Drive::Low,
+                    false => Drive::Unknown,
+                });
+                first(inputs.map(In::changed)).await;
+            }
+        }
+    });
+}
+
 /// An inverter from `input` to a new net `name`, with a delay.
 fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId {
     let output = chip.add_net(name);
@@ -23,31 +47,6 @@ fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId 
         (In::new(chip, input), Out::delayed(chip, output, delay, Electrical::PLACEHOLDER));
     gate(chip, [input], output_pin, |[a]| !a);
     output
-}
-
-/// A gate's output follows its inputs after the gate's delay.
-///
-/// Until its input is driven, the output is unknown.
-#[test]
-fn a_gate_follows_its_inputs_after_its_delay() {
-    let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
-    let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
-    sim.schedule_drive(stimulus, Drive::Low, ns(50));
-    sim.schedule_drive(stimulus, Drive::High, ns(200));
-    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
-    assert_eq!(
-        sim.nets().history(y),
-        [
-            (Time::ZERO, Level::Floating),
-            (ns(10), Level::Unknown), // its input floats until 50 ns
-            (ns(60), Level::High),
-            (ns(210), Level::Low),
-        ]
-    );
 }
 
 /// An output made with different delays to high and to low rises and falls
@@ -139,38 +138,6 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
         sim.nets().history(y),
         [(Time::ZERO, Level::Floating), (ns(10), Level::Low), (ns(110), Level::High)]
     );
-}
-
-/// An unknown level passes through a chain of gates, and the change that
-/// follows ripples through.
-///
-/// Until its input is known, a chain of gates drives a level nobody knows from
-/// end to end. Then the change ripples through, with the delays added up.
-#[test]
-fn an_unknown_level_passes_through_a_chain_of_gates() {
-    let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
-    let mut chip = sim.build(u1);
-    let b = inverter(&mut chip, a, "B", ns(5));
-    let c = inverter(&mut chip, b, "C", ns(7));
-    let d = inverter(&mut chip, c, "D", ns(3));
-    sim.schedule_drive(stimulus, Drive::High, ns(100));
-    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
-    assert_eq!(
-        sim.nets().history(d),
-        [
-            // Each gate's input floats at first, even where another gate
-            // will drive it, so the last gate is unknown after its own
-            // delay.
-            (Time::ZERO, Level::Floating),
-            (ns(3), Level::Unknown),
-            (ns(115), Level::Low),
-        ]
-    );
-    assert!(sim.findings().is_empty());
 }
 
 /// A change that falls due at the instant the output is told something new

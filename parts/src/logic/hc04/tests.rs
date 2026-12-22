@@ -6,7 +6,7 @@ use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{SN74_2V, SN74HC04, Timing, add};
 use crate::logic::gates::gate_pins;
-use microsim_logic::testing::{inverter_contenders, inverter_delay, inverter_table};
+use crate::testing::{inverter_contenders, inverter_delay, inverter_table};
 
 /// Each inverter's Y is high while A is low, and low while A is high.
 ///

@@ -3,11 +3,11 @@
 use microsim_core::param::{Limits, Values};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time};
-use microsim_logic::ThreeInputs;
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
 use super::{SN74_2V, SN74HC10, Timing, add};
+use crate::gate::ThreeInputs;
 use crate::logic::gates::gate_pins;
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC10 with `timing` whose gate `index` has its A, B and C on the inputs
 /// and its Y on the output. The other gates' pins are on nets of their own.

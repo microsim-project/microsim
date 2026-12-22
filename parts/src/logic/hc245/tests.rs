@@ -193,7 +193,7 @@ fn u1() -> Component {
 /// 19, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC245, pinout};
 

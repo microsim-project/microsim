@@ -5,11 +5,11 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 use std::future::Future;
 
 use super::{Pins, Timing, add};
 use crate::logic::jk::clocked;
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -508,7 +508,7 @@ fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
 /// SDLS036 page 1, the SN74LS107A's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74LS107A, pinout};
 

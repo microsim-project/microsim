@@ -8,9 +8,9 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, UM245R, Usb, add};
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

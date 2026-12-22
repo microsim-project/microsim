@@ -6,7 +6,7 @@ use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC154 with its inputs in the order of the truth table: E1, E2, A3,
 /// A2, A1 and A0.
@@ -106,7 +106,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Page 1, the pinout of the CD74HC154's PDIP and SOIC packages, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{CD74HC154, pinout};
 

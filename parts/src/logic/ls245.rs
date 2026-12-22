@@ -25,10 +25,10 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::{Delays, In, Out};
 
 use super::supply::LS;
+use crate::buffer::{self, Disable, buffer};
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

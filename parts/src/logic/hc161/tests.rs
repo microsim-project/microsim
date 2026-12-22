@@ -5,9 +5,9 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, add};
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -621,7 +621,7 @@ fn at_2_v_the_sn74hc161_asks_for_more() {
 /// Page 1, the SN74HC161's D, N, NS or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC161, pinout};
 

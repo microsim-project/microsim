@@ -74,9 +74,9 @@ use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Finding};
-use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
+use crate::bits::drive;
 use crate::description::{Column, Contents, Description, Supply};
 
 /// The electrical characteristics of the model's drivers.

@@ -192,7 +192,7 @@ fn both_sides_driving_a_bus_is_a_contention() {
 /// packages.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74LS245, pinout};
 

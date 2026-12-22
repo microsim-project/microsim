@@ -8,7 +8,7 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop};
 
 use super::{Decoder, Timing, add};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -172,7 +172,7 @@ fn the_outputs_settle_at_power_on() {
 /// SDLS013A page 1, the SN74LS139A's D or N package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74LS139A, pinout};
 

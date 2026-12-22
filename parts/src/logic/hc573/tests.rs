@@ -7,7 +7,7 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use std::future::Future;
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::settled;
+use crate::testing::settled;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -419,7 +419,7 @@ fn at_2_v_the_sn74hc573a_asks_for_more() {
 /// 19, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC573A, pinout};
 

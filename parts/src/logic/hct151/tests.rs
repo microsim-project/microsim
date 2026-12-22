@@ -4,9 +4,9 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
 use super::{Pins, Timing, add};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HCT151 with `timing` and its inputs in the order of the function table's
 /// columns, C, B, A, D0 to D7 and G, and its outputs W and Y.
@@ -142,7 +142,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Section 4, the J, N or D package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{CD74HCT151, pinout};
 

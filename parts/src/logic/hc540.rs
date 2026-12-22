@@ -15,7 +15,7 @@
 //! outputs are driven to a level nobody knows, so a bus they share is
 //! contended. While either OE is high, the other does not matter. While an
 //! enabled output's A is not a plain 0 or 1, as with a
-//! [`gate`](microsim_logic::gate), the output is driven to a level nobody
+//! [`gate`](crate::gate::gate), the output is driven to a level nobody
 //! knows. Section 9.1 says that inputs "must not ever be left floating".
 
 use microsim_core::param::{Parameters, Row, Table};
@@ -23,10 +23,10 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use microsim_logic::buffer::{self, inverting_buffer};
 use microsim_logic::{In, Out};
 
 use super::supply::HC;
+use crate::buffer::{self, inverting_buffer};
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

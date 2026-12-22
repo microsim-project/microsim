@@ -13,17 +13,17 @@
 //! a level nobody knows, so a bus they share is contended. Section 7.1
 //! asks for a pull-up on OE, to keep the outputs off the bus during power
 //! up. While an enabled output's A is not a plain 0 or 1, as with a
-//! [`gate`](microsim_logic::gate), the output is driven to a level nobody knows.
+//! [`gate`](crate::gate::gate), the output is driven to a level nobody knows.
 
 use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use microsim_logic::buffer::{self, buffer};
 use microsim_logic::{In, Out};
 
 use super::supply::HC;
+use crate::buffer::{self, buffer};
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

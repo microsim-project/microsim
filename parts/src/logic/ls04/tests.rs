@@ -7,7 +7,7 @@ use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{SN74LS04, Timing, add};
 use crate::logic::gates::gate_pins;
-use microsim_logic::testing::{inverter_contenders, inverter_delay_after, inverter_table};
+use crate::testing::{inverter_contenders, inverter_delay_after, inverter_table};
 
 /// Each inverter follows the function table.
 ///

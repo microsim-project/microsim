@@ -7,7 +7,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::settled;
+use crate::testing::settled;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -452,7 +452,7 @@ fn d_must_be_steady_around_cp_rising() {
 /// Section 4, the HC(T) 574's J, DW, N or PW package, top view.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{CD74HCT574, pinout};
 

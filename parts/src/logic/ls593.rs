@@ -70,12 +70,12 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_core::units::Voltage;
 
-use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
 
 use super::counter::next;
 use super::supply::LS;
+use crate::bits::drive;
 use crate::description::{Column, Description};
 
 /// The electrical characteristics of the model's drivers.

@@ -3,7 +3,7 @@
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Builder, Time, first};
 
-use crate::{In, Out};
+use microsim_logic::{In, Out};
 
 /// An enable input, and the level at which it enables.
 #[derive(Clone, Copy)]

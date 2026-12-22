@@ -5,11 +5,11 @@ use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_logic::testing::contenders;
 use std::future::Future;
 
 use super::{BYTES, Eeprom, Pins, Timing, add};
 use crate::description::Description;
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -665,7 +665,7 @@ fn the_contents_must_be_2048_bytes() {
 /// 0540B page 1, the PDIP and SOIC pin configuration.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{AT28C16_15, pinout};
 

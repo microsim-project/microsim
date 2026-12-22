@@ -15,11 +15,12 @@ use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use microsim_logic::{In, Out, TwoInputs, gate};
+use microsim_logic::{In, Out};
 
 use super::gates::two_inputs;
 use super::supply::LS;
 use crate::description::{Add, Column, Description};
+use crate::gate::{TwoInputs, gate};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.

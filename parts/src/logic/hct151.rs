@@ -10,7 +10,7 @@
 //! A select, C the high bit, and W its complement, whatever the other data
 //! inputs do (section 7.3).
 //!
-//! As with a [`gate`](microsim_logic::gate), the outputs are driven to a
+//! As with a [`gate`](crate::gate::gate), the outputs are driven to a
 //! level nobody knows while an input they depend on is not a plain 0 or 1:
 //! G, or A, B or C while G is low, or the data input they select. The
 //! function table gives no level for a select input that is neither, even
@@ -30,10 +30,10 @@ use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
-use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
 use super::supply::HCT;
+use crate::bits::drive;
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

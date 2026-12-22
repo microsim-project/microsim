@@ -9,7 +9,7 @@
 //! select, B the high bit, whatever the other data inputs do (section 7.3).
 //! A and B are common to both sections.
 //!
-//! As with a [`gate`](microsim_logic::gate), an output is driven to a level
+//! As with a [`gate`](crate::gate::gate), an output is driven to a level
 //! nobody knows while an input it depends on is not a plain 0 or 1: G, or A
 //! or B while G is low, or the data input they select. The function table
 //! gives no level for an A or B that is neither, even where the data inputs
@@ -29,10 +29,10 @@ use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
 use microsim_core::units::Voltage;
 
-use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
 use super::supply::HC;
+use crate::bits::drive;
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

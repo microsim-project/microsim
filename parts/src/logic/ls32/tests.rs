@@ -7,7 +7,7 @@ use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{SN74LS32, Timing, add};
 use crate::logic::gates::gate_pins;
-use microsim_logic::testing::{two_input_contenders, two_input_delay_after, two_input_table};
+use crate::testing::{two_input_contenders, two_input_delay_after, two_input_table};
 
 /// Each gate follows the function table.
 ///

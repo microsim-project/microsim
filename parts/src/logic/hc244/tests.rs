@@ -6,7 +6,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Bank, Timing, add};
-use microsim_logic::testing::{check_function_table, output_delay, settled};
+use crate::testing::{check_function_table, output_delay, settled};
 
 /// A 74HC244 with `timing`, with one buffer's OE and A, and its Y, on the
 /// nets a bench gives, and the other pins on nets of their own.
@@ -150,7 +150,7 @@ fn u1() -> Component {
 /// 9, 7, 5 and 3, with GND on 10 and VCC on 20.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC244, pinout};
 

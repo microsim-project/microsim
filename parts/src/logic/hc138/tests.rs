@@ -6,7 +6,7 @@ use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
 
 use super::{Pins, Timing, add};
-use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC138 with its inputs in the order of table 8-1: G1, G2A, G2B, C, B
 /// and A.
@@ -106,7 +106,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// Y6 to Y0 on 9 to 15, with GND on 8 and VCC on 16.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{SN74HC138, pinout};
 

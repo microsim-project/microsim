@@ -88,12 +88,12 @@ start of the instant, and what it drives is applied once everything at the
 instant has run, as with everything else in the simulation (see
 [Time](time.md)).
 
-Off the chip, parts are written the same way. `logic` has the building
-blocks: pins, gates, decoders and buffers. `protocol` has the targets of I²C,
-SPI and 1-Wire buses. Both are written as `async` tasks that wait for edges on
-their input pins and drive their outputs, as a VHDL process does.
-`parts` has the parts made of them, grouped by what they are for, such as
-logic chips like the 74HC595 and memories like the W25Q16JV flash.
+Off the chip, parts are written the same way. They are `async` tasks
+that wait for edges on their input pins and drive their outputs, as a VHDL
+process does. `logic` has the pins, and `proto` the targets of I²C, SPI and
+1-Wire buses. `parts` has gates, decoders and buffers, and the parts,
+grouped by what they are for, such as logic chips like the 74HC595 and memories
+like the W25Q16JV flash.
 
 A part's `Description` says what a board needs to know of it: its names, its
 pins, its supply and its parameters. A part placed from it is checked against

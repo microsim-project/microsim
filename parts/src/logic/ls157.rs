@@ -10,7 +10,7 @@
 //! while A/B is high, whatever the other data input does (page 1, function
 //! table).
 //!
-//! As with a [`gate`](microsim_logic::gate), an output is driven to a level nobody
+//! As with a [`gate`](crate::gate::gate), an output is driven to a level nobody
 //! knows while an input it depends on is not a plain 0 or 1: G, or A/B
 //! while G is low, or the data input A/B selects. The function table gives
 //! no level for an A/B that is neither, even where A and B agree. That

@@ -866,7 +866,7 @@ fn of_u1(fault: Fault) -> ComponentFault {
 /// Page 5, "Pin Description".
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     for part in [&W25Q16JV_Q, &W25Q16JV_M] {
         let package = part.package();

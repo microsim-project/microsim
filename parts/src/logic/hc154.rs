@@ -7,7 +7,7 @@
 //! the others are high. While either enable is high, every output is
 //! high, whatever the address does (the truth table).
 //!
-//! As with a [`gate`](microsim_logic::gate), an output is driven to a level nobody
+//! As with a [`gate`](crate::gate::gate), an output is driven to a level nobody
 //! knows while an input it depends on is not a plain 0 or 1: an address or
 //! enable input, unless the other enable is high.
 
@@ -16,10 +16,10 @@ use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::{In, Out};
 
 use super::supply::HC;
+use crate::decoder::{Enable, Input, decoder};
 use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.

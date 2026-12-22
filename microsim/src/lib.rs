@@ -25,12 +25,12 @@
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
-//! | `logic`   | `logic`     | pins, gates and other building blocks of parts |
+//! | `logic`   | `logic`     | the pins that parts are made of, their packages and timing checks |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
-//! | `proto` | `proto` | the I²C, SPI, 1-Wire and USB protocols at the pins |
+//! | `proto`   | `proto`     | the I²C, SPI, 1-Wire and USB protocols at the pins |
 //! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
 //!
-//! `devices`, `logic`, `parts`, `protocol` and `board` are on by default. The
+//! `devices`, `logic`, `parts`, `proto` and `board` are on by default. The
 //! architectures are not, so a build compiles only the chips it needs. `full`
 //! turns everything on.
 

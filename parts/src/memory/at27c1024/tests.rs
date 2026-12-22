@@ -3,9 +3,9 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, WORDS, add};
+use crate::testing::contenders;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -244,7 +244,7 @@ fn the_contents_must_be_65536_words() {
 /// connected."
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number};
 
     use super::{AT27C1024_45, pinout};
 
