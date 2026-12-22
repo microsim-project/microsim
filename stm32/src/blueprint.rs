@@ -63,6 +63,11 @@ impl Blueprint for Stm32 {
         self.0.set_option(name, value)
     }
 
+    fn revision(&mut self, name: &str) -> Result<(), String> {
+        self.0 = self.0.clone().revision(name)?;
+        Ok(())
+    }
+
     fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
         self.0 = match force {
             false => self.0.clone().param(symbol, value)?,

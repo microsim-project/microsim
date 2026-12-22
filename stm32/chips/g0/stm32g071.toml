@@ -29,6 +29,13 @@ signals = [
   "WKUP6",
 ]
 
+# ES0418 rev 6 table 2, the REV_ID of DBG_IDCODE. Y is marked 1 or 2 too, and
+# X 3. Revision B, 0x2000, has errata of its own that are not modelled. RM0444
+# table 265 also lists A and Z, 0x1000, which ES0418 does not know.
+[revisions]
+Y = 0x2001
+X = 0x2003
+
 # ES0418 rev 6 section 2.1: the core is a Cortex-M0+ r0p1, whose CPUID
 # DDI0484 C section 4.2.1 gives as 0x410C_C601. ARMv6-M has "2-bit priority
 # fields", DDI0419 E section B1.5.4, and supports "up to 32 external
@@ -1195,7 +1202,7 @@ checked = true
 
 # RM0444 rev 6 section 40.10.1: DEV_ID 0x460 (table 265), and bits 15:12
 # "are read as 0b0110". ES0418 rev 6 table 2: REV_ID 0x2003 for revision X,
-# the latest. Not settled: RM0444 table 265 lists revisions up to Y, 0x2001,
+# the latest, which the other revisions replace. Not settled: RM0444 table 265 lists revisions up to Y, 0x2001,
 # and not X.
 [peripheral.DBG]
 kind = "dbg"

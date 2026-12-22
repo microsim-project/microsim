@@ -157,6 +157,11 @@ is a parameter as well, set by its hexadecimal digits:
 `.param("serial", "00000A1B2C3D")?`. Unless it is set, it follows from the
 seed and the part's reference, whatever is chosen for the other parameters.
 
+A chip's errata differ between its silicon revisions. A part is of the revision
+that its description is of, usually the latest, unless `.revision("Y")?` chooses
+another that the description lists. The STM32G071's lists Y and X. The model
+then has the errata of that revision, and DBG_IDCODE reads as it.
+
 A family takes part through a `Blueprint`: its configuration, with what the
 builder asks of it, such as setting a fuse or a parameter. Every family has one.
 A family refuses what it does not model. An RP2040 takes no firmware: it runs

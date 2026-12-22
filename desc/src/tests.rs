@@ -1719,6 +1719,22 @@ fn a_parameter_has_the_datasheets_values_in_the_unit_of_its_quantity() {
 }
 
 #[test]
+fn revisions_are_in_the_order_of_their_numbers() {
+    assert!(arm().revisions.is_empty());
+    let core = "[core.arm]";
+    let revisions = "[revisions]\nA = 0x1001\nZ = 0x1000\n\n[core.arm]";
+    let chip = load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, core, revisions)).unwrap();
+    let revision = |name: &str, number| Revision { name: name.into(), number };
+    assert_eq!(chip.revisions, [revision("Z", 0x1000), revision("A", 0x1001)]);
+}
+
+#[test]
+fn two_revisions_with_one_number_are_refused() {
+    let revisions = "[revisions]\nA = 0x1000\nZ = 0x1000\n\n[core.arm]";
+    assert_eq!(arm_error("[core.arm]", revisions), "revisions A and Z are both 0x1000");
+}
+
+#[test]
 fn a_parameter_needs_a_value() {
     let message = arm_error("minimum = \"-300 mV\", checked", "checked");
     assert_eq!(message, "parameter V(BOR) has no value: minimum, typical or maximum");

@@ -41,7 +41,9 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::{Frequency, Voltage};
-use microsim_desc::{Chip, Core, Field, Fuse, Limits, Parameter, Pulls, Register, set_param};
+use microsim_desc::{
+    Chip, Core, Field, Fuse, Limits, Parameter, Pulls, Register, Revision, set_param,
+};
 
 pub mod apb;
 pub mod blueprint;
@@ -405,6 +407,12 @@ pub struct Description {
     pub lsi_start_up: Limits<Time>,
     /// The chip's name, such as `"STM32C031"`.
     pub chip: String,
+    /// The silicon revisions that the chip can be built as.
+    pub revisions: Vec<Revision>,
+    /// The one of them that the chip is unless [`Config::revision`] chooses
+    /// another: the one that DBG_IDCODE's reset value names. None for a chip
+    /// whose description lists none.
+    pub revision: Option<Revision>,
     /// The parameters of the chip's datasheet that are checked.
     pub parameters: Vec<Parameter>,
     /// The supply pins of the part's package.
@@ -717,6 +725,24 @@ fn flash_times(chip: &Chip) -> Option<FlashTimes<Limits<Time>>> {
     Some(FlashTimes { program, erase })
 }
 
+/// The revision of `chip` that its description is of: see
+/// [`Description::revision`].
+fn described_revision(chip: &Chip) -> Result<Option<Revision>, Error> {
+    if chip.revisions.is_empty() {
+        return Ok(None);
+    }
+    let dbg = chip.peripherals.iter().find(|peripheral| peripheral.kind == "dbg");
+    let idcode =
+        dbg.and_then(|dbg| dbg.registers.iter().find(|register| register.name == "IDCODE"));
+    let number = idcode.map(|register| register.reset.value >> dbg::REV_ID);
+    match chip.revisions.iter().find(|revision| Some(revision.number) == number) {
+        Some(revision) => Ok(Some(revision.clone())),
+        None => {
+            error(format!("{}'s DBG_IDCODE has the REV_ID of none of its revisions", chip.name))
+        }
+    }
+}
+
 /// The GPIOs of `chip`, by port letter: see [`Description::ports`].
 fn ports(chip: &Chip) -> BTreeMap<char, u32> {
     let mut ports = BTreeMap::new();
@@ -847,6 +873,8 @@ impl Description {
             lsi_frequency: frequency(chip, "fLSI")?,
             lsi_start_up: time(chip, family.lsi_start_up)?,
             chip: chip.name.clone(),
+            revisions: chip.revisions.clone(),
+            revision: described_revision(chip)?,
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
             ports: ports(chip),
@@ -1174,6 +1202,8 @@ pub struct Context<'a, 'b> {
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
+    /// The chip's silicon revision, if its description lists any.
+    pub revision: Option<Revision>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -1209,7 +1239,14 @@ impl<'a, 'b> Context<'a, 'b> {
             pulls: Pulls::default(),
             temperature: None,
             options: Vec::new(),
+            revision: None,
         }
+    }
+
+    /// Whether the chip is of one of the silicon revisions `names`, such as
+    /// `["B", "Y"]`.
+    pub fn is_revision(&self, names: &[&str]) -> bool {
+        self.revision.as_ref().is_some_and(|revision| names.contains(&&revision.name[..]))
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -1345,6 +1382,7 @@ fn common_model(kind: &str) -> Option<Model> {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
+    revision: Option<Revision>,
     params: Params,
     skip_start_up: bool,
     /// Each word of the option bytes, in the order of the description's.
@@ -1370,7 +1408,27 @@ impl Config {
         let options = device.options.iter().map(|word| word.shipped).collect();
         let params = Params::default();
         let (factory, temperature) = (Vec::new(), None);
-        Config { device, params, skip_start_up: false, options, factory, temperature }
+        let revision = device.revision.clone();
+        Config { device, revision, params, skip_start_up: false, options, factory, temperature }
+    }
+
+    /// Build the chip as its silicon revision `name`, as the chip is marked,
+    /// such as `"Y"`. DBG_IDCODE reads as that revision's, and the errata that
+    /// not every revision has are those of that one. Refused if the
+    /// description does not list it.
+    ///
+    /// Without it, the chip is of [`Description::revision`].
+    pub fn revision(mut self, name: &str) -> Result<Self, String> {
+        let Description { chip, revisions, .. } = self.device;
+        if revisions.is_empty() {
+            return Err(format!("the description of the {chip} lists no silicon revisions"));
+        }
+        let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
+            let names: Vec<_> = revisions.iter().map(|revision| &revision.name[..]).collect();
+            return Err(format!("the {chip} has no revision {name}, only {}", names.join(", ")));
+        };
+        self.revision = Some(revision.clone());
+        Ok(self)
     }
 
     /// Set the word that production programmed at `address`, such as an
@@ -1597,8 +1655,15 @@ impl Config {
                  IWDG has no model"
             )));
         }
-        let Config { device, params, skip_start_up, factory: chosen, temperature, options: words } =
-            self;
+        let Config {
+            device,
+            revision,
+            params,
+            skip_start_up,
+            factory: chosen,
+            temperature,
+            options: words,
+        } = self;
         let component = sim.component();
         let time = |symbol: &str, limits: &Limits<Time>| {
             params
@@ -1645,6 +1710,7 @@ impl Config {
             pulls,
             temperature,
             words,
+            revision,
         };
         describe(sim, device, core, wiring.pins, temporization, options)
     }
@@ -1745,6 +1811,8 @@ struct Options {
     temperature: Option<f64>,
     /// See [`Context::options`].
     words: Vec<u32>,
+    /// See [`Context::revision`].
+    revision: Option<Revision>,
 }
 
 fn describe<K>(
@@ -1768,6 +1836,7 @@ fn describe<K>(
         pulls: (pulls, nrst_electrical),
         temperature,
         words,
+        revision,
     } = options;
     let mut builder = Builder::new(&chip.name, core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
@@ -1794,6 +1863,7 @@ fn describe<K>(
     cx.pulls = pulls;
     cx.temperature = temperature;
     cx.options = words;
+    cx.revision = revision;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),

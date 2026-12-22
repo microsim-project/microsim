@@ -393,6 +393,22 @@ fn an_stm32s_options_are_its_fuses() {
     assert_eq!(why, "option NRST_MODE has 2 bits, too few for 0b100");
 }
 
+/// ES0418 rev 6 table 2.
+#[test]
+fn a_part_is_of_a_revision_that_its_description_lists() {
+    assert!(part("STM32G071RBT").unwrap().revision("Y").is_ok());
+    let error = |name: &str| refused(part(name).unwrap().revision("Q")).to_string();
+    assert_eq!(
+        error("STM32G071RBT"),
+        "cannot choose the revision of the STM32G071RBT: the STM32G071 has no revision Q, only Y, X"
+    );
+    assert_eq!(
+        error("ATmega328P-PU"),
+        "cannot choose the revision of the ATmega328P-PU: its description lists no silicon \
+         revisions"
+    );
+}
+
 #[test]
 fn firmware_for_another_architecture_is_refused() {
     let arm = firmware("stm32/tests/firmware/blink.elf");

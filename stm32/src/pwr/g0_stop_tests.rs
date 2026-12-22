@@ -64,7 +64,12 @@ struct Bench {
 /// A G071 with the clocks of its peripherals on, PA0 driven low from outside
 /// and under EXTI's line 0 for rising edges, and PA5 an output.
 fn bench() -> Bench {
-    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    bench_as(Config::new(device()))
+}
+
+/// [`bench`] with the chip that `config` describes.
+fn bench_as(config: Config) -> Bench {
+    let config = config.params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
@@ -229,23 +234,24 @@ fn stop_from_the_hse_with_hsidiv_is_refused() {
     assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
 }
 
-/// Leaving Stop 1 less than 400 µs after going into it is a finding, which a
-/// test can allow. Stop 0 may be as short as it likes.
+/// Leaving Stop 1 less than 400 µs after going into it is a finding on revision
+/// Y, which a test can allow. Stop 0 may be as short as it likes, and so may
+/// Stop 1 on revision X.
 ///
 /// ES0418 rev 6 section 2.2.12: "Ensure that at least 400 µs elapses between
 /// entering Low-power run, Stop 1, or Standby mode and returning to Run
-/// mode."
+/// mode." Table 3: a limitation of revisions B and Y, and not of X.
 #[test]
-fn a_short_stop_1_is_a_finding() {
-    let in_stop = |lpms: u32, time: Time| {
-        let mut b = bench();
+fn a_short_stop_1_is_a_finding_on_revision_y() {
+    let in_stop = |revision: &str, lpms: u32, time: Time| {
+        let mut b = bench_as(Config::new(device()).revision(revision).unwrap());
         b.modify(PWR_CR1, LPMS, lpms).stop();
         let spent = b.mcu.sim.now() - b.went(Level::High);
         // The wake-up takes 9 µs of it.
         b.after(time - spent - G0_STOP_1.flash_off);
         b
     };
-    let mut b = in_stop(STOP_1, SHORTEST - Time::from_us(1));
+    let mut b = in_stop("Y", STOP_1, SHORTEST - Time::from_us(1));
     b.press();
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
         b.run(Time::from_us(15))
@@ -255,11 +261,12 @@ fn a_short_stop_1_is_a_finding() {
     let erratum = "Stop 1 mode for less than 400 µs (ES0418 rev 6 section 2.2.12)";
     assert_eq!((kind, by), (FindingKind::Erratum, erratum));
 
-    let mut b = in_stop(STOP_1, SHORTEST - Time::from_us(1));
+    let mut b = in_stop("Y", STOP_1, SHORTEST - Time::from_us(1));
     b.mcu.sim.allow(FindingKind::Erratum);
     b.wake();
-    in_stop(STOP_1, SHORTEST + Time::from_us(1)).wake();
-    in_stop(STOP_0, Time::from_us(30)).wake();
+    in_stop("Y", STOP_1, SHORTEST + Time::from_us(1)).wake();
+    in_stop("Y", STOP_0, Time::from_us(30)).wake();
+    in_stop("X", STOP_1, Time::from_us(30)).wake();
 }
 
 /// Stop mode while the regulator changes its range is refused.

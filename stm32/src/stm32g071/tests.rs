@@ -589,9 +589,25 @@ const DBG: u32 = 0x4001_5800;
 /// not X, which ES0418 table 2 gives as the latest.
 #[test]
 fn idcode_gives_the_device_and_its_revision() {
-    let mut mcu = sleeping();
-    mcu.write(APBENR1, Size::Word, 1 << 27).unwrap();
-    assert_eq!(mcu.read(DBG, Size::Word), Ok(0x2003_6460));
+    let idcode = |config: Config| {
+        let mut mcu = sleeping_as(config.params(Param::Typical));
+        mcu.write(APBENR1, Size::Word, 1 << 27).unwrap();
+        mcu.read(DBG, Size::Word).unwrap()
+    };
+    let config = || Config::new(device());
+    assert_eq!(idcode(config()), 0x2003_6460, "revision X unless a test chooses another");
+    assert_eq!(idcode(config().revision("X").unwrap()), 0x2003_6460);
+    assert_eq!(idcode(config().revision("Y").unwrap()), 0x2001_6460);
+}
+
+#[test]
+fn a_revision_that_the_description_does_not_list_is_refused() {
+    let refused = |device, name| Config::new(device).revision(name).unwrap_err();
+    assert_eq!(refused(device(), "Q"), "the STM32G071 has no revision Q, only Y, X");
+    assert_eq!(
+        refused(crate::stm32c031::device(), "Z"),
+        "the description of the STM32C031 lists no silicon revisions"
+    );
 }
 
 /// DBG_APB_FZ1 has the freeze bits of TIM6, TIM7, I2C2, LPTIM1 and LPTIM2,

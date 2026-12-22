@@ -204,6 +204,18 @@ impl PartBuilder {
         }
     }
 
+    /// Have the part be of the silicon revision `name`, as it is marked, such
+    /// as `"Y"`. That decides which errata it has, and how it identifies itself
+    /// to firmware. The part's description lists the revisions there are.
+    ///
+    /// Without it, the part is of the revision that its description is of.
+    pub fn revision(mut self, name: &str) -> Result<Self, PartError> {
+        match self.blueprint.revision(name) {
+            Ok(()) => Ok(self),
+            Err(why) => Err(PartError::Revision { part: self.name().into(), why }),
+        }
+    }
+
     /// Set the parameter `symbol` of the part's datasheet, such as
     /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, such as
     /// [`Param::Maximum`], or a value of its own, such as `"312 us"` or
@@ -328,6 +340,8 @@ pub enum PartError {
     Connected { part: String, pad: String },
     /// The fuse cannot be set.
     Fuse { part: String, why: String },
+    /// The part cannot be of the revision.
+    Revision { part: String, why: String },
     /// The parameter cannot be set.
     Param { part: String, why: String },
     /// The memory cannot be programmed.
@@ -356,6 +370,9 @@ impl fmt::Display for PartError {
                 write!(f, "the {part}'s pad {pad} is on another net already")
             }
             PartError::Fuse { part, why } => write!(f, "cannot set a fuse of the {part}: {why}"),
+            PartError::Revision { part, why } => {
+                write!(f, "cannot choose the revision of the {part}: {why}")
+            }
             PartError::Param { part, why } => {
                 write!(f, "cannot set a parameter of the {part}: {why}")
             }

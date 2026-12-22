@@ -28,6 +28,15 @@ pub trait Blueprint {
     /// The error says why not, such as that the part has no such fuse.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), String>;
 
+    /// Have the part be of the silicon revision `name`, such as `"B"`, in place
+    /// of the one that its description is of. The error says why not, such as
+    /// that the description does not list it.
+    ///
+    /// A family without revisions in its descriptions refuses every one.
+    fn revision(&mut self, _: &str) -> Result<(), String> {
+        Err("its description lists no silicon revisions".to_owned())
+    }
+
     /// Set the parameter `symbol` of the part's datasheet, such as
     /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, or a value
     /// of its own, which has to be within the datasheet's limits unless

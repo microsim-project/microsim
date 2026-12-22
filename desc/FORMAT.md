@@ -136,6 +136,14 @@ name = "STM32C031"
 # Optional: signals that belong to no peripheral, which pads may carry.
 signals = ["EVENTOUT"]
 
+# Optional: the silicon revisions that the chip's model can be built as, each
+# by its marking with the number that firmware reads it as. The rest of the file
+# describes one of them. Which errata a revision has is up to the models, so a
+# revision is listed only once they have its errata.
+[revisions]
+A = 0x1000
+Z = 0x1001
+
 # The core: [core.arm], [core.avr], [core.w65c02s], [core.stm8] or
 # [core.msp430].
 [core.arm]

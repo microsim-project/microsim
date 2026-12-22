@@ -5,7 +5,8 @@
 //! for a debugger in the low-power modes and while the core is halted.
 //! DBG_IDCODE reads the device's DEV_ID, 0x453 for the STM32C031 (table
 //! 178) and 0x460 for the STM32G071 (RM0444 table 265), and its die
-//! revision's REV_ID, from the errata sheet.
+//! revision's REV_ID, from the errata sheet: that of the revision that
+//! [`Config::revision`](crate::Config::revision) chooses.
 //!
 //! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
 //! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set and
@@ -32,6 +33,9 @@ pub mod reg {
     pub const APB_FZ1: u32 = 0x08;
     pub const APB_FZ2: u32 = 0x0C;
 }
+
+/// The lowest bit of DBG_IDCODE's REV_ID, bits 31:16, section 30.10.1.
+pub const REV_ID: u32 = 16;
 
 // DBG_CR, section 30.10.2.
 pub const DBG_STOP: u32 = 1 << 1;
@@ -91,7 +95,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let register = description.register("IDCODE").expect("DBG has DBG_IDCODE");
     assert_eq!(register.reset.defined, u32::MAX, "DBG_IDCODE's value is not defined in full");
     let bits = Bits { cr: DBG_STOP | DBG_STANDBY, fz: [fz1, fz2] };
-    add_with(description, cx, bits, Some(register.reset.value));
+    let mut idcode = register.reset.value;
+    if let Some(revision) = &cx.revision {
+        idcode = revision.number << REV_ID | idcode & 0xFFFF;
+    }
+    add_with(description, cx, bits, Some(idcode));
 }
 
 /// The bits that DBG's registers have on a chip.

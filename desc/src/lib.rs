@@ -22,6 +22,9 @@ pub use pull::Pulls;
 pub struct Chip {
     /// Such as `"STM32C031"`.
     pub name: String,
+    /// Its silicon revisions that a model can be built as, in the order of
+    /// their numbers.
+    pub revisions: Vec<Revision>,
     pub core: Core,
     pub memories: Vec<Memory>,
     pub parts: Vec<Part>,
@@ -48,6 +51,16 @@ pub struct Chip {
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
     /// The parameters of its datasheet, in the order of their symbols.
     pub parameters: Vec<Parameter>,
+}
+
+/// A silicon revision of a chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revision {
+    /// As the chip is marked, such as `"B"`.
+    pub name: String,
+    /// The number that firmware reads the revision as, such as an STM32's
+    /// REV_ID.
+    pub number: u32,
 }
 
 /// A parameter of the chip's datasheet, such as tRSTTEMPO: a time, a
@@ -1270,6 +1283,7 @@ impl Loader<'_> {
         let parameters = parameters(&chip.parameter)?;
         let chip = Chip {
             name: chip.name.clone(),
+            revisions: revisions(&chip.revisions)?,
             core,
             memories,
             parts,
@@ -2047,6 +2061,22 @@ fn thresholds(what: &str, file: &[file::Thresholds]) -> Result<Vec<Thresholds>, 
         thresholds.push(Thresholds { vcc, low, high, checked: given.checked });
     }
     Ok(thresholds)
+}
+
+/// The silicon revisions, in the order of their numbers, of which no two may
+/// be the same.
+fn revisions(file: &BTreeMap<String, u32>) -> Result<Vec<Revision>, Error> {
+    let mut revisions: Vec<_> =
+        file.iter().map(|(name, &number)| Revision { name: name.clone(), number }).collect();
+    revisions.sort_by_key(|revision| revision.number);
+    let same = revisions.windows(2).find(|pair| pair[0].number == pair[1].number);
+    if let Some([one, other]) = same {
+        return invalid(
+            CHIP,
+            format!("revisions {} and {} are both {:#x}", one.name, other.name, one.number),
+        );
+    }
+    Ok(revisions)
 }
 
 /// The datasheet's parameters. Each needs a symbol in ASCII and at least one

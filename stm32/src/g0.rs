@@ -84,7 +84,10 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     Some(Model { add, registers, signals })
 }
 
-const PWR: Constructor = |description, chip, cx| pwr::add(&pwr::G0, description, chip, cx);
+const PWR: Constructor = |description, chip, cx| {
+    let layout = if cx.is_revision(&["Y"]) { &pwr::G0_Y } else { &pwr::G0 };
+    pwr::add(layout, description, chip, cx);
+};
 const TIM1: Constructor = |description, _, cx| timer::add(&timer::g0::TIM1, description, cx);
 const TIM2: Constructor = |description, _, cx| timer::add(&timer::g0::TIM2, description, cx);
 const TIM3: Constructor = |description, _, cx| timer::add(&timer::g0::TIM3, description, cx);

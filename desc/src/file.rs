@@ -82,6 +82,8 @@ pub struct Chip {
     pub name: String,
     #[serde(default)]
     pub signals: Vec<String>,
+    #[serde(default)]
+    pub revisions: BTreeMap<String, u32>,
     pub core: Core,
     pub memory: BTreeMap<String, Memory>,
     #[serde(default)]
