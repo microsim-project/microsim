@@ -94,16 +94,17 @@
 //! and trimming the HSI faults. OPT5's HSECNT goes to what the peripherals
 //! share, for the HSE's stabilisation time, and a value the datasheet does
 //! not give is undefined, and a fault. DS6120 rev 15 table 12, DS7147 rev
-//! 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
+//! 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13. EXTCLK in
+//! OPT4 goes there too, for what the HSE runs from.
 //!
 //! Not modelled, and a fault, at reset: an option byte and its complement
 //! not complementary, which section 8.3.6 says causes an EMC reset; a value
 //! of UBC that the datasheet reserves; AFR bits that [`crate::remap`] does
-//! not cover; and OPT4, OPT6, OPT7 and OPTBL, or their complements, other
-//! than as shipped. Option bits that the datasheet reserves, or forbids
-//! setting together, are undefined, and a fault. Not modelled, and a fault,
-//! from the program: writing an option byte without OPT, other than a byte
-//! at a time, or ROP, which the datasheets leave to SWIM; and writing the
+//! not cover; and OPT4 but for EXTCLK, OPT6, OPT7 and OPTBL, or their
+//! complements, other than as shipped. Option bits that the datasheet reserves,
+//! or forbids setting together, are undefined, and a fault. Not modelled, and a
+//! fault, from the program: writing an option byte without OPT, other than a
+//! byte at a time, or ROP, which the datasheets leave to SWIM; and writing the
 //! flash or the data EEPROM with OPT set.
 //!
 //! Not modelled, and a fault: programming with FLASH_CR2 and FLASH_NCR2 not
@@ -458,11 +459,17 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// OPT4's EXTCLK, and NOPT4's NEXTCLK: "External clock signal on OSCIN". DS6120
+/// rev 15 table 12, DS7147 rev 10 table 13, DS5855 rev 16 table 12 and DS5839
+/// rev 13 table 13.
+const EXTCLK: u8 = 1 << 3;
+
 /// Load the option bytes, as the chip does at reset.
 async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     let options = cx.regs(|regs| regs.memories.options.clone());
     let (mut ubc, mut nubc, mut afr, mut nafr) = (0x00, 0xFF, 0x00, 0xFF);
     let (mut opt3, mut nopt3) = (0x00, 0xFF);
+    let (mut opt4, mut nopt4) = (0x00, 0xFF);
     let (mut hsecnt, mut nhsecnt) = (0x00, 0xFF);
     for option in options {
         let value = cx.bus_read(option.addr, Size::Byte).await;
@@ -485,6 +492,8 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
             }
             "OPT3" => opt3 = value,
             "NOPT3" => nopt3 = value,
+            "OPT4" if (value ^ option.shipped) & !EXTCLK == 0 => opt4 = value,
+            "NOPT4" if (value ^ option.shipped) & !EXTCLK == 0 => nopt4 = value,
             "OPT5" => hsecnt = value,
             "NOPT5" => nhsecnt = value,
             name if value != option.shipped => return Err(unshipped(name)),
@@ -494,6 +503,7 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     complementary(ubc, nubc)?;
     complementary(afr, nafr)?;
     complementary(opt3, nopt3)?;
+    complementary(opt4, nopt4)?;
     complementary(hsecnt, nhsecnt)?;
     if clk::stabilisation_halves(hsecnt).is_none() {
         return Err(PeripheralFault::Undefined {
@@ -503,7 +513,7 @@ async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     cx.regs(|regs| regs.remap.check(afr))?;
     cx.access(|regs, bus| {
         let shared = bus.shared_mut::<Shared>();
-        (shared.afr, shared.hsecnt) = (afr, hsecnt);
+        (shared.afr, shared.hsecnt, shared.extclk) = (afr, hsecnt, opt4 & EXTCLK != 0);
         regs.load(ubc, nubc)
     })
 }
@@ -524,7 +534,7 @@ fn complementary(value: u8, complement: u8) -> Result<(), PeripheralFault> {
 /// shipped faults with.
 fn unshipped(name: &str) -> PeripheralFault {
     let what = match name.strip_prefix('N').unwrap_or(name) {
-        "OPT4" => "OPT4 or NOPT4 other than as shipped",
+        "OPT4" => "OPT4 or NOPT4 other than as shipped, but for EXTCLK",
         "OPT6" => "OPT6 or NOPT6 other than as shipped",
         "OPT7" => "OPT7 or NOPT7 other than as shipped",
         "OPTBL" => "the bootloader, which OPTBL and NOPTBL other than as shipped can enable",

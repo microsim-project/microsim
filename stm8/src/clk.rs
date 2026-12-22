@@ -58,9 +58,19 @@
 //! 9.1.1 has the HSECNT cycles "inserted before the clock signal is released",
 //! so the model counts them after it.
 //!
+//! With OPT4's EXTCLK set, which the FLASH loads too, the HSE runs from a clock
+//! that the board drives into OSCIN: its frequency, and as the master clock its
+//! edges. It is looked for as the crystal is, again as the chip wakes from Halt
+//! mode, and one that is not there, or that stops or changes while the HSE
+//! runs, faults.
+// TODO: measure on hardware when HSERDY rises with EXTCLK set. RM0016 rev 14
+// section 9.1.1 has HSECNT's delay for the crystal, and says nothing of it for a
+// clock. The model has HSERDY rise with the clock's next rising edge.
+//!
 //! The crystal takes OSCIN and OSCOUT, which a port has as PA1 and PA2. A
 //! port output or pull-up on either while the HSE runs faults, see
-//! [`crate::gpio`]. The documents do not say what a pull-up there does.
+//! [`crate::gpio`]. The documents do not say what a pull-up there does. With a
+//! clock on OSCIN, OSCOUT stays the port's.
 //!
 //! The load capacitors, and whether the amplifier's gm suffices for the crystal
 //! (DS6120 rev 15 figure 18), are not checked.
@@ -112,17 +122,17 @@
 //! master clock above 16 MHz, which needs the flash wait state of OPT7 (DS5839
 //! rev 13 table 13), which the FLASH refuses, Halt and Active-halt mode
 //! during a switch or with FHWU clear and the HSE or the LSI the master
-//! clock, the HSE on a board without a crystal, switching it off during a
-//! switch to it, the clock security system, the clock output, trimming the
-//! HSI and the SWIM clock. A write to a bit that RM0016 marks reserved
+//! clock, the HSE on a board without a crystal or its clock, switching it off
+//! during a switch to it, the clock security system, the clock output, trimming
+//! the HSI and the SWIM clock. A write to a bit that RM0016 marks reserved
 //! faults too, and switching to the LSI with LSI_EN clear is undefined.
 
 use microsim_core::PeripheralFault;
-use microsim_core::chip::oscillator::crystal_circuit;
+use microsim_core::chip::oscillator::{crystal_circuit, external_clock};
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
-use microsim_core::sim::net::Crystal;
+use microsim_core::sim::net::{Crystal, InputId, NetId, Square};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
@@ -236,7 +246,11 @@ impl Kind {
         }
     }
 
-    /// The fastest crystal, fHSE's maximum.
+    /// The fastest crystal, fHSE's maximum, and the fastest clock on OSCIN,
+    /// fHSE_ext's.
+    ///
+    /// The latter is in DS6120 rev 15 and DS7147 rev 10 table 32, and DS5855
+    /// rev 16 and DS5839 rev 13 table 31.
     pub fn max_crystal_hz(self) -> u64 {
         match self {
             Kind::Hse16Mhz => 16_000_000,
@@ -370,6 +384,28 @@ impl Source {
     }
 }
 
+/// What the HSE runs from.
+#[derive(Clone, Copy, Debug)]
+enum HseSource {
+    Crystal(Crystal),
+    /// The clock that the input on OSCIN's net reads, of `hz`.
+    Clock {
+        net: NetId,
+        input: InputId,
+        clock: Square,
+        hz: u64,
+    },
+}
+
+impl HseSource {
+    fn hz(self) -> u64 {
+        match self {
+            HseSource::Crystal(crystal) => crystal.frequency.as_hz(),
+            HseSource::Clock { hz, .. } => hz,
+        }
+    }
+}
+
 /// The registers and the oscillators.
 #[derive(Clone, Debug)]
 pub struct Regs {
@@ -391,8 +427,8 @@ pub struct Regs {
     lsien: bool,
     /// The clock controller holds the LSI on, for LSIEN.
     lsi_held: bool,
-    /// The crystal that the HSE runs from while CLK_ECKR's HSEEN is set.
-    crystal: Option<Crystal>,
+    /// What the HSE runs from while CLK_ECKR's HSEEN is set.
+    source: Option<HseSource>,
     /// When the HSE is ready, while it runs, which it does not in Halt mode.
     hse: Option<Time>,
     /// The master clock, CLK_CMSR.
@@ -429,7 +465,7 @@ pub fn new(base: u32, irq: u32, kind: Kind, lsi_en: Option<OptionBit>) -> Clk {
         hsi: Some(Time::ZERO),
         lsien: false,
         lsi_held: false,
-        crystal: None,
+        source: None,
         hse: None,
         master: Source::Hsi,
         target: None,
@@ -463,8 +499,13 @@ async fn behaviour(cx: Cx<Regs>) {
                 None
             }
         };
+        if let Err(fault) = cx.access(|regs, bus| regs.check_clock(bus)) {
+            cx.fault(fault);
+        }
         let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        let clock = cx.regs(|regs| regs.running_clock()).map(|(net, ..)| cx.wave_changed(net));
+        first(waits.chain(clock)).await;
     }
 }
 
@@ -488,9 +529,7 @@ impl Regs {
         match source {
             Source::Hsi => HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3),
             Source::Lsi => shared.lsi.hz(),
-            Source::Hse => {
-                self.crystal.expect("the HSE runs only with a crystal").frequency.as_hz()
-            }
+            Source::Hse => self.source.expect("the HSE runs from something").hz(),
         }
     }
 
@@ -531,6 +570,10 @@ impl Regs {
             // and the beeper count: the cycle under way stretches to the
             // LSI's next edge.
             Source::Lsi => cx.switch_clock(cx.cycle + 1, hz, ready),
+            // The same for a clock on OSCIN, whose edges the board sees.
+            Source::Hse if matches!(self.source, Some(HseSource::Clock { .. })) => {
+                cx.switch_clock(cx.cycle + 1, hz, ready);
+            }
             _ if hz != cx.clock.hz() => cx.set_frequency(cx.cycle, hz),
             _ => {}
         }
@@ -559,17 +602,80 @@ impl Regs {
         }
     }
 
-    /// Start the HSE, unless it runs: it is ready after the crystal's
-    /// start-up time and HSECNT's cycles.
+    /// Start the HSE, unless it runs, from the crystal or the clock that OPT4's
+    /// EXTCLK selects.
     fn start_hse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.crystal.is_some() {
+        if self.source.is_some() {
             return Ok(());
         }
-        let crystal = self.find_crystal(cx)?;
-        self.crystal = Some(crystal);
-        self.run_hse(crystal, cx);
+        match cx.shared::<Shared>().extclk {
+            true => self.run_from_clock(cx)?,
+            false => {
+                let crystal = self.find_crystal(cx)?;
+                self.source = Some(HseSource::Crystal(crystal));
+                self.run_from_crystal(crystal, cx);
+            }
+        }
         cx.shared_mut::<Shared>().hse_on = true;
         Ok(())
+    }
+
+    /// Run the HSE from the clock on OSCIN, which is ready with its next rising
+    /// edge.
+    fn run_from_clock(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        if shared.oscillator_pins_driven {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the HSE from a clock on OSCIN while a port drives or pulls it up",
+            });
+        }
+        let pin = shared.oscillator.map(|pins| pins.input).zip(shared.oscin);
+        let found =
+            pin.and_then(|(net, input)| Some((net, input, external_clock(cx.nets, input)?)));
+        let Some((net, input, external)) = found else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the HSE without a clock on OSCIN, which OPT4.EXTCLK selects",
+            });
+        };
+        let Some(hz) = external.clock.hz() else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a clock on OSCIN that is not a whole number of hertz",
+            });
+        };
+        if hz > self.kind.max_crystal_hz() {
+            return Err(PeripheralFault::Undefined {
+                what: "a clock on OSCIN above the fHSE_ext of the chip's datasheet",
+            });
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if let Some(finding) = external.check_levels(net, now, "the HSE") {
+            cx.report(finding);
+        }
+        self.source = Some(HseSource::Clock { net, input, clock: external.clock, hz });
+        self.hse = external.clock.rise_at_or_after(now);
+        Ok(())
+    }
+
+    /// The clock on OSCIN that the HSE runs from, if it does: the pin's net,
+    /// its input and the clock. The HSE does not run in Halt mode.
+    fn running_clock(&self) -> Option<(NetId, InputId, Square)> {
+        match self.source {
+            Some(HseSource::Clock { net, input, clock, .. }) if self.hse.is_some() => {
+                Some((net, input, clock))
+            }
+            _ => None,
+        }
+    }
+
+    /// Refuse a change of the clock that the HSE runs from.
+    fn check_clock(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some((_, input, clock)) = self.running_clock() else { return Ok(()) };
+        match external_clock(cx.nets, input) {
+            Some(external) if external.clock == clock => Ok(()),
+            _ => Err(PeripheralFault::Unmodelled {
+                what: "a change of the clock on OSCIN while the HSE runs from it",
+            }),
+        }
     }
 
     /// The crystal on the board between OSCIN and OSCOUT.
@@ -603,9 +709,9 @@ impl Regs {
         Ok(circuit.crystal)
     }
 
-    /// Start the HSE oscillator, which is ready after the crystal's
-    /// start-up time and HSECNT's cycles.
-    fn run_hse(&mut self, crystal: Crystal, cx: &BusCx) {
+    /// Run the HSE from `crystal`, which is ready after its start-up time and
+    /// HSECNT's cycles.
+    fn run_from_crystal(&mut self, crystal: Crystal, cx: &BusCx) {
         let hsecnt = cx.shared::<Shared>().hsecnt;
         let halves = stabilisation_halves(hsecnt).expect("the FLASH loads a defined HSECNT");
         let stabilisation = Time::from_ps(halves * 500_000_000_000 / crystal.frequency.as_hz());
@@ -622,7 +728,7 @@ impl Regs {
         }
         // HSEEN "cannot be cleared when HSE is selected as clock master"
         // (section 9.9.2).
-        if self.master != Source::Hse && self.crystal.take().is_some() {
+        if self.master != Source::Hse && self.source.take().is_some() {
             self.hse = None;
             cx.shared_mut::<Shared>().hse_on = false;
         }
@@ -654,7 +760,7 @@ impl Regs {
                     | bit(self.hsi.is_some(), HSIEN)
                     | bit(ready(self.hsi), HSIRDY)
             }
-            ECKR => bit(self.crystal.is_some(), HSEEN) | bit(ready(self.hse), HSERDY),
+            ECKR => bit(self.source.is_some(), HSEEN) | bit(ready(self.hse), HSERDY),
             CMSR => self.master.code(),
             SWR => self.target.unwrap_or(self.master).code(),
             SWCR if !self.swcr_written => {
@@ -802,17 +908,20 @@ impl Regs {
     /// Wake from Halt or Active-halt mode: with FHWU, the HSI is the master
     /// clock (section 9.1.2), and the oscillators that are enabled start
     /// again.
-    fn wake(&mut self, cx: &mut BusCx) {
+    fn wake(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.master != Source::Hsi {
             self.master = Source::Hsi;
             self.hsi = Some(cx.clock.time_of_edge(cx.cycle));
             let hz = self.hz(Source::Hsi, cx.shared::<Shared>());
             cx.set_frequency(cx.cycle, hz);
         }
-        if let Some(crystal) = self.crystal {
-            self.run_hse(crystal, cx);
+        match self.source {
+            Some(HseSource::Crystal(crystal)) => self.run_from_crystal(crystal, cx),
+            Some(HseSource::Clock { .. }) => self.run_from_clock(cx)?,
+            None => {}
         }
         self.hold_lsi(cx);
+        Ok(())
     }
 
     fn write_register(
@@ -957,7 +1066,7 @@ impl Registers for Regs {
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         match mode {
             Some(mode) => self.halt(mode, cx)?,
-            None => self.wake(cx),
+            None => self.wake(cx)?,
         }
         if let Some(master) = cx.shared::<Shared>().domains.master {
             cx.gate(master, mode.is_none());

@@ -20,7 +20,8 @@
 //! SWIM has it, and making it an output faults (section 1.3.3). OSCIN
 //! and OSCOUT, the HSE crystal's pins, are the port's while the HSE is off,
 //! and making one an output or pulling it up while it runs faults, as does
-//! starting the HSE with one so (see [`crate::clk`]). IDR reads both as 0 while
+//! starting the HSE with one so (see [`crate::clk`]). With a clock on OSCIN in
+//! place of the crystal, OSCOUT stays the port's. IDR reads both as 0 while
 //! a crystal is between them and nothing drives them, as it does a floating pin
 //! that nothing is connected to. No document says what it reads there.
 //!
@@ -132,6 +133,8 @@ pub struct Regs {
     swim: u8,
     /// The HSE crystal's pads, one bit each, if the port has them.
     oscillator: u8,
+    /// OSCIN among them.
+    oscin: u8,
 }
 
 /// A port's drivers on its pins, and on its line to EXTI.
@@ -196,6 +199,7 @@ pub fn new(
         no_wakeup: 0,
         swim: 0,
         oscillator: 0,
+        oscin: 0,
     };
     let mut drivers = [None; 8];
     let mut routes: [Vec<(When, NetId)>; 8] = Default::default();
@@ -225,6 +229,9 @@ pub fn new(
         }
         if pad.functions.iter().any(|function| OSCILLATOR.contains(&&function[..])) {
             regs.oscillator |= bit;
+        }
+        if pad.functions.iter().any(|function| function == OSCILLATOR[0]) {
+            regs.oscin |= bit;
         }
     }
     // The pull-ups are there from reset.
@@ -397,16 +404,20 @@ impl Regs {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)",
             });
         }
-        if let Some(sampled) = cx.shared::<Shared>().adc_sampled
+        let shared = cx.shared::<Shared>();
+        if let Some(sampled) = shared.adc_sampled
             && self.uses().any(|net| net == sampled)
         {
             return Err(PeripheralFault::Unmodelled {
                 what: "an output, a pull-up or an interrupt on the pin the ADC samples",
             });
         }
-        if self.drives_oscillator() && cx.shared::<Shared>().hse_on {
+        if shared.hse_on && self.drives_oscillator(shared.extclk) {
             return Err(PeripheralFault::Unmodelled {
-                what: "an output or a pull-up on OSCIN or OSCOUT while the HSE runs",
+                what: match shared.extclk {
+                    true => "an output or a pull-up on OSCIN while the HSE runs from its clock",
+                    false => "an output or a pull-up on OSCIN or OSCOUT while the HSE runs",
+                },
             });
         }
         Ok(())
@@ -420,9 +431,13 @@ impl Regs {
         pins.filter_map(|(_, reads)| Some(reads.as_ref()?.0))
     }
 
-    /// Whether the port drives OSCIN or OSCOUT as an output, or pulls it up.
-    fn drives_oscillator(&self) -> bool {
-        (self.ddr | self.cr1) & self.oscillator != 0
+    /// Whether the port drives a pin that the HSE has while it is on as an
+    /// output, or pulls it up. With `extclk`, OPT4's EXTCLK, that is OSCIN
+    /// alone: "the OSCOUT pin is available as standard I/O" (RM0016 rev 14
+    /// section 9.1.1).
+    fn drives_oscillator(&self, extclk: bool) -> bool {
+        let taken = if extclk { self.oscin } else { self.oscillator };
+        (self.ddr | self.cr1) & taken != 0
     }
 
     /// Whether pad `pin` is OSCIN or OSCOUT, with a crystal between them and
@@ -481,7 +496,7 @@ impl MemoryMapped for Regs {
         }
         new.check(cx)?;
         // Tell the HSE whether the port drives its pins, if it has them.
-        let driven = new.drives_oscillator();
+        let driven = new.drives_oscillator(cx.shared::<Shared>().extclk);
         if self.oscillator != 0 && cx.shared::<Shared>().oscillator_pins_driven != driven {
             cx.shared_mut::<Shared>().oscillator_pins_driven = driven;
         }

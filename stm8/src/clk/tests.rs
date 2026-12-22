@@ -869,3 +869,5 @@ fn with_fhwu_the_chip_wakes_from_halt_on_the_hsi_and_the_lsi_starts_again() {
     assert_eq!(read(&mut mcu, 0x0000), 1);
     assert_eq!(read(&mut mcu, 0x50C0), 0x1F);
 }
+
+mod external;

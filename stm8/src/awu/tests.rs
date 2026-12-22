@@ -271,8 +271,8 @@ fn measuring_the_lsi_faults() {
 }
 
 /// DS6120 rev 15 table 12: OPT4's CKAWUSEL selects the HSE, through its
-/// prescaler, for the AWU, as RM0016 rev 14 figure 25 shows. The model has
-/// no HSE, and the FLASH refuses OPT4 other than as shipped at reset.
+/// prescaler, for the AWU, as RM0016 rev 14 figure 25 shows. The FLASH refuses
+/// it other than as shipped at reset.
 #[test]
 fn the_awu_on_the_hse_faults() {
     let mut mcu =
@@ -280,7 +280,7 @@ fn the_awu_on_the_hse_faults() {
     // OPT4 and NOPT4, DS6120 rev 15 table 11.
     mcu.write(0x4807, Size::Byte, 0x04).unwrap();
     mcu.write(0x4808, Size::Byte, 0xFB).unwrap();
-    let what = "OPT4 or NOPT4 other than as shipped";
+    let what = "OPT4 or NOPT4 other than as shipped, but for EXTCLK";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("FLASH", what));
 }
 

@@ -221,8 +221,8 @@ fn the_stm8s105s_user_boot_code_area_counts_pages_of_512_bytes() {
 /// RM0016 rev 14 section 8.3.6: complementary values that do not match
 /// cause an EMC reset, which is not modelled. DS5855 rev 16 table 12
 /// reserves UBC past 0x3E. An option byte from OPT4 on other than as
-/// shipped faults too, as what it selects is not modelled, such as EXTCLK
-/// in OPT4 (DS6120 rev 15 table 12).
+/// shipped faults too, as what it selects is not modelled, such as
+/// CKAWUSEL in OPT4 (DS6120 rev 15 table 12).
 #[test]
 fn option_bytes_the_model_does_not_cover_fault_at_reset() {
     let flash = |fault| Err(ComponentFault::Peripheral { peripheral: "FLASH".into(), fault });
@@ -246,8 +246,8 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         ),
         (
             stm8s103::device(),
-            [(0x4807, 0x08), (0x4808, 0xF7)],
-            unmodelled("OPT4 or NOPT4 other than as shipped"),
+            [(0x4807, 0x04), (0x4808, 0xFB)],
+            unmodelled("OPT4 or NOPT4 other than as shipped, but for EXTCLK"),
         ),
         (
             stm8s105::device(),

@@ -109,7 +109,9 @@ low-frequency crystal oscillator, for a crystal with a load capacitance of up to
 An STM8S runs its HSE from the crystal on OSCIN and OSCOUT, and an RP2040 its
 XOSC from the one on XIN and XOUT. The chip looks for the crystal when the
 firmware starts the oscillator, and faults over a circuit that it does not know,
-or a crystal outside its datasheet's range, naming the part.
+or a crystal outside its datasheet's range, naming the part. An STM8S whose OPT4
+has EXTCLK set runs its HSE from a clock on OSCIN instead, as the STM32s below
+do.
 
 An MSP430G2553 runs LFXT1 from the one on XIN and XOUT. LFXT1 is on from
 power-on, so the chip looks for the crystal then, and again whenever LFXT1 gets

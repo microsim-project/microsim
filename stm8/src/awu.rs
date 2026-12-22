@@ -31,7 +31,7 @@
 //! takes the register's description.
 //!
 //! Not modelled, and a fault: measuring the LSI with AWU_CSR.MSR, the AWU
-//! on the HSE, which OPT4.CKAWUSEL selects, as the FLASH refuses OPT4 other
+//! on the HSE, which OPT4.CKAWUSEL selects, as the FLASH refuses it other
 //! than as shipped (see [`crate::flash`]), Active-halt mode with AWU_APR
 //! kept at its reset value, 0x3F, which "must not be kept" (section
 //! 12.4.2), as "The prescaler counter starts to count only if APR\[5:0\]

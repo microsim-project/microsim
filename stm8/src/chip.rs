@@ -1235,7 +1235,9 @@ impl Core for Processor {
         let mut chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
         let domains = place(&mut chip, &clocked, lsi.hz, clk.is_some());
         let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
-        let chip = chip.with_shared(SharedState::new(Shared::new(lsi, domains, oscillator)));
+        let oscin = oscillator.map(|pins| gpio::input(sim, pins.input, &device.thresholds));
+        let shared = Shared::new(lsi, domains, oscillator, oscin);
+        let chip = chip.with_shared(SharedState::new(shared));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor {
             cpu,

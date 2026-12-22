@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use microsim_core::chip::oscillator::Pins;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{InputId, NetId};
 
 use crate::clk::CpuClock;
 use crate::gate::{ClockDomains, Hold};
@@ -32,11 +32,16 @@ pub struct Shared {
     pub hsecnt: u8,
     /// The nets of OSCIN and OSCOUT, if the package has them.
     pub oscillator: Option<Pins>,
-    /// The HSE oscillator is on, and has OSCIN and OSCOUT: see
-    /// [`crate::clk`].
+    /// The input that reads OSCIN, if the package has them.
+    pub oscin: Option<InputId>,
+    /// EXTCLK of OPT4, which the FLASH loads at reset: the HSE runs from a
+    /// clock on OSCIN and not from a crystal. See [`crate::clk`].
+    pub extclk: bool,
+    /// The HSE oscillator is on, and has OSCIN, and OSCOUT unless `extclk` is
+    /// set: see [`crate::clk`].
     pub hse_on: bool,
-    /// A port drives OSCIN or OSCOUT as an output, or pulls it up: see
-    /// [`crate::gpio`].
+    /// A port drives a pin that the HSE has while it is on as an output, or
+    /// pulls it up: see [`crate::gpio`].
     pub oscillator_pins_driven: bool,
     /// fCPU, which CLK_CKDIVR's CPUDIV divides: see [`crate::clk`].
     pub cpu_clock: CpuClock,
@@ -53,13 +58,18 @@ pub struct Shared {
 
 impl Shared {
     /// As after reset, with the LSI `lsi`, the clock domains `domains` and
-    /// OSCIN and OSCOUT on the nets of `oscillator`: SWIM has its pin, every
-    /// gate is open with its peripheral idle, the LSI and the HSE are off, no
-    /// port drives a pin, fCPU is fMASTER, the WWDG is stopped, the ADC is
-    /// off, and no AFR bit is set and HSECNT is 0x00 until the FLASH loads
-    /// them. RM0016 rev 14, sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and
-    /// 15.9.1.
-    pub fn new(lsi: Lsi, domains: ClockDomains, oscillator: Option<Pins>) -> Shared {
+    /// OSCIN and OSCOUT on the nets of `oscillator`, with `oscin` reading the
+    /// first: SWIM has its pin, every gate is open with its peripheral idle,
+    /// the LSI and the HSE are off, no port drives a pin, fCPU is fMASTER, the
+    /// WWDG is stopped, the ADC is off, and no AFR bit is set, HSECNT is 0x00
+    /// and EXTCLK clear until the FLASH loads them. RM0016 rev 14, sections
+    /// 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
+    pub fn new(
+        lsi: Lsi,
+        domains: ClockDomains,
+        oscillator: Option<Pins>,
+        oscin: Option<InputId>,
+    ) -> Shared {
         Shared {
             swim_disabled: false,
             gates: [0xFF; 2],
@@ -69,6 +79,8 @@ impl Shared {
             afr: 0,
             hsecnt: 0,
             oscillator,
+            oscin,
+            extclk: false,
             hse_on: false,
             oscillator_pins_driven: false,
             cpu_clock: CpuClock::new(),
