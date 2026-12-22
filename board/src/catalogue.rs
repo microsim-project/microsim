@@ -4,11 +4,11 @@
 //! datasheet gives, such as `74LS00`. The delays of a 74HC595 are parameters,
 //! which the board and the simulation choose: see [`Part::with_parameters`].
 //! The others are at the datasheet's maximum delays: a board that only works
-//! with faster parts than those is not one to rely on. For 74HC and 74HCT parts, those are the maximum over −40 °C to 85 °C at
-//! VCC = 4.5 V, the slowest the datasheets give near 5 V. A
-//! netlist that names a part more loosely, such as `74189` for a
-//! 74F189, says nothing of its family or maker, so the catalogue does not
-//! guess. [`Catalogue::alias`] says which part it is.
+//! with faster parts than those is not one to rely on. For 74HC and 74HCT
+//! parts, those are the maximum over −40 °C to 85 °C at VCC = 4.5 V, the
+//! slowest the datasheets give near 5 V. A netlist that names a part more
+//! loosely, such as `74189` for a 74F189, says nothing of its family or maker,
+//! so the catalogue does not guess. [`Catalogue::alias`] says which part it is.
 //!
 //! Memories with contents are not in it, as their contents are the board's.
 //! [`at27c1024()`], [`at28c16()`], [`at28c256()`] and [`m27c322()`] make
