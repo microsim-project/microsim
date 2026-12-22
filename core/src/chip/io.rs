@@ -88,6 +88,9 @@ pub struct Io {
     /// For each peripheral, whether it reads which sources request each
     /// interrupt line.
     reads_sources: Vec<bool>,
+    /// The peripherals to poll after a change of what they share, a bit for
+    /// each.
+    polled_for_shared: Vec<u64>,
     /// The cycle of the last poll, and the interrupt requests at that cycle
     /// and from the next one on. A flag raised at one edge requests its
     /// interrupt from the next.
@@ -221,6 +224,13 @@ fn mark(set: &mut [u64], id: PeripheralId) {
     set[id.index() / 64] |= 1 << (id.index() % 64);
 }
 
+/// Mark every peripheral of `others` in `set`, a bit for each peripheral.
+fn mark_all(set: &mut [u64], others: &[u64]) {
+    for (word, others) in set.iter_mut().zip(others) {
+        *word |= others;
+    }
+}
+
 impl Io {
     /// Peripherals at the addresses `map` gives them. Each gets its waker.
     pub fn new(mut peripherals: Peripherals, map: AddressMap) -> Io {
@@ -233,6 +243,12 @@ impl Io {
         for peripheral in peripherals.ids() {
             let waker = PeripheralWaker { peripheral, wakes: wakes_through.clone() };
             peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
+        }
+        let mut polled_for_shared = vec![0; words];
+        for id in peripherals.ids() {
+            if peripherals.get(id).polled_when_shared_changes() {
+                mark(&mut polled_for_shared, id);
+            }
         }
         Io {
             domains: vec![DomainId::CHIP; peripherals.len()],
@@ -248,6 +264,7 @@ impl Io {
                 .ids()
                 .map(|id| peripherals.get(id).reads_interrupt_sources())
                 .collect(),
+            polled_for_shared,
             peripherals,
             map,
             lines: (0, 0, 0),
@@ -343,8 +360,9 @@ impl Io {
         }
     }
 
-    /// Poll the peripherals that are due at `cx.cycle`, and those `also`
-    /// names. The contract is with [`Peripheral::poll`]. `watch` collects
+    /// Poll the peripherals that are due at `cx.cycle`, those `also` names,
+    /// and after a change of what they share, those that ask for it. The
+    /// contract is with [`Peripheral::poll`]. `watch` collects
     /// nets the simulation has to start telling the chip about. `mem` is
     /// what the peripherals' bus accesses reach besides them.
     ///
@@ -371,6 +389,10 @@ impl Io {
             for id in self.peripherals.ids() {
                 mark(&mut due, id);
             }
+        }
+        // What was done before this poll may have changed what they share.
+        if cx.take_shared_changed() {
+            mark_all(&mut due, &self.polled_for_shared);
         }
 
         // Until nobody is woken any more, in the order of the peripherals.
@@ -418,10 +440,10 @@ impl Io {
                     }
                     cx.set_woken(woken[word] >> bit & 1 != 0);
                     self.poll_one(id, cx, watch);
-                    // A poll that changed what the peripherals share makes
-                    // them all due, as an access that did does.
+                    // A poll can change what the peripherals share, as an
+                    // access can.
                     if cx.take_shared_changed() {
-                        self.peripherals.ids().for_each(|id| mark(&mut due, id));
+                        mark_all(&mut due, &self.polled_for_shared);
                     }
                 }
             }
@@ -669,8 +691,8 @@ impl Io {
 
     /// Make the bus accesses that peripherals asked for, in the order they
     /// asked, and wake each with its answer. A peripheral that an access
-    /// goes to becomes `due`, and so do all of them if it changed what
-    /// they share.
+    /// goes to becomes `due`, and so do those that are polled after a change
+    /// of what they share, if it changed that.
     ///
     /// An address that neither memory nor a peripheral has is a bus
     /// error, which the bus master is answered with. Any other fault
@@ -702,7 +724,7 @@ impl Io {
                     mark(due, id);
                 }
                 if cx.take_shared_changed() {
-                    self.peripherals.ids().for_each(|id| mark(due, id));
+                    mark_all(due, &self.polled_for_shared);
                 }
                 if cx.take_halt() > 0 {
                     return Err(ComponentFault::Unmodelled {
@@ -778,7 +800,7 @@ impl Io {
 
     /// Do something to the peripherals at `cx.cycle`, then poll those it
     /// concerns: `act` says which besides those that are due. All of them
-    /// are polled if it changed the clock or what they share. Returns what
+    /// are polled if it changed the clock or reset a peripheral. Returns what
     /// `act` did, the change of the clock that it, or a peripheral as it
     /// was polled, asked for, the cycles to halt the core for, whether it
     /// deferred its answer, an answer to an access deferred before, what a
@@ -802,7 +824,7 @@ impl Io {
         for &reset in &resets {
             self.reset_one(reset, cx);
         }
-        let changed = cx.take_shared_changed() || frequency.is_some() || !resets.is_empty();
+        let changed = frequency.is_some() || !resets.is_empty();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last

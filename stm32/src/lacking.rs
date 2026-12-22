@@ -89,6 +89,10 @@ impl Peripheral for Lacking {
         self.inner.poll(cx);
     }
 
+    fn polled_when_shared_changes(&self) -> bool {
+        self.inner.polled_when_shared_changes()
+    }
+
     fn interrupts(&self, cycle: u64) -> u64 {
         self.inner.interrupts(cycle)
     }
@@ -159,6 +163,17 @@ mod tests {
 
     impl Peripheral for Memory {
         fn poll(&mut self, _: &mut BusCx) {}
+
+        fn polled_when_shared_changes(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_model_that_ignores_what_the_peripherals_share_still_does() {
+        let names = Names { registers: vec![] };
+        let guard = Lacking { inner: Box::new(Memory([0; 2])), base: 0x4000, names, lacks: &[] };
+        assert!(!guard.polled_when_shared_changes());
     }
 
     /// A write is refused if it sets a lacked bit, whatever its width. One that

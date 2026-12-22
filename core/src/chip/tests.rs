@@ -36,6 +36,8 @@ struct Probe {
     sources: u32,
     /// The lines and cycles the chip asked for its sources for.
     asked: Mutex<Vec<(u32, u64)>>,
+    /// Is not polled for a change of what the peripherals share.
+    ignores_shared: bool,
 }
 
 const SHARE: u32 = 1;
@@ -85,6 +87,10 @@ impl Peripheral for Probe {
             cx.wait(WaitRequest::Cancel(1, WaitFor::Net(net)));
             cx.wait(WaitRequest::Wait(1, WaitFor::Net(net), waker()));
         }
+    }
+
+    fn polled_when_shared_changes(&self) -> bool {
+        !self.ignores_shared
     }
 
     fn set_waker(&mut self, waker: Waker) {
@@ -567,7 +573,7 @@ fn an_access_to_an_address_nobody_has_polls_nobody() {
 }
 
 #[test]
-fn a_write_that_changes_what_the_peripherals_share_polls_them_all() {
+fn a_write_that_changes_what_the_peripherals_share_polls_them() {
     let mut bench = Bench::new(Probe::default(), Probe::default());
     bench.write(7, 0x10, SHARE);
     assert_eq!(bench.shared, 1);
@@ -575,7 +581,7 @@ fn a_write_that_changes_what_the_peripherals_share_polls_them_all() {
 }
 
 #[test]
-fn a_poll_that_changes_what_the_peripherals_share_polls_them_all() {
+fn a_poll_that_changes_what_the_peripherals_share_polls_them() {
     let mut bench = Bench::with_function(|cx, _| async move {
         cx.until(4).await;
         cx.access(|_, bus| *bus.shared_mut::<u32>() += 1);
@@ -585,6 +591,49 @@ fn a_poll_that_changes_what_the_peripherals_share_polls_them_all() {
     assert_eq!(bench.shared, 1);
     let probe = bench.io.peripherals.typed::<Probe>(bench.ids[1]);
     assert_eq!(probe.polls, [0, 4]);
+}
+
+/// Only the one that was written to is polled, for that write.
+#[test]
+fn a_write_that_changes_what_they_share_does_not_poll_one_that_ignores_it() {
+    let ignorant = || Probe { ignores_shared: true, ..Probe::default() };
+    let mut bench = Bench::new(ignorant(), ignorant());
+    bench.write(7, 0x10, SHARE);
+    assert_eq!(bench.shared, 1);
+    assert_eq!(bench.polls(), [&[0, 7][..], &[0]]);
+}
+
+#[test]
+fn a_poll_that_changes_what_they_share_does_not_poll_one_that_ignores_it() {
+    let mut bench = Bench::of(|_| {
+        let sharer = Async::new(Notes::default(), |cx| async move {
+            cx.until(4).await;
+            cx.access(|_, bus| *bus.shared_mut::<u32>() += 1);
+        });
+        (sharer, Probe { ignores_shared: true, ..Probe::default() })
+    });
+    bench.poll(4);
+    assert_eq!(bench.shared, 1);
+    assert_eq!(bench.probe().polls, [0]);
+}
+
+/// The function of an async peripheral runs only for its own waits, so a poll
+/// would do nothing.
+#[test]
+fn an_async_peripheral_is_not_polled_for_a_change_of_what_they_share() {
+    let bench = Bench::with_function(|_, _| std::future::pending());
+    let polled = |id| bench.io.peripherals.get(id).polled_when_shared_changes();
+    assert_eq!(bench.ids.map(polled), [false, true]);
+}
+
+/// One that ignores what they share may still depend on the clock.
+#[test]
+fn a_write_that_changes_the_clock_polls_one_that_ignores_what_they_share() {
+    let ignorant = Probe { ignores_shared: true, ..Probe::default() };
+    let mut bench = Bench::new(Probe::default(), ignorant);
+    let access = IoAccess::Write(0x10, Size::Word, CLOCK);
+    bench.performing(7, |io, cx| io.access(access, cx));
+    assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
 }
 
 #[test]
@@ -1418,7 +1467,7 @@ fn a_peripheral_cannot_defer_a_bus_masters_access() {
 }
 
 #[test]
-fn a_bus_masters_write_that_changes_what_the_peripherals_share_polls_them_all() {
+fn a_bus_masters_write_that_changes_what_the_peripherals_share_polls_them() {
     let mut bench = Bench::with_master(|cx| async move {
         // To its own register: the probe is polled only because what
         // the peripherals share changed.
@@ -1428,6 +1477,21 @@ fn a_bus_masters_write_that_changes_what_the_peripherals_share_polls_them_all() 
     assert_eq!(bench.shared, 1);
     assert_eq!(bench.probe().polls, [0, 5]);
     assert_eq!(bench.answers(), [(Ok(0), 5)]);
+}
+
+#[test]
+fn a_bus_masters_write_that_changes_what_they_share_does_not_poll_one_that_ignores_it() {
+    let ignorant = Probe { ignores_shared: true, ..Probe::default() };
+    let mut bench = Bench::of(|_| {
+        let master = Async::new(Notes::default(), |cx| async move {
+            cx.written().await;
+            note(&cx, cx.bus_write(0x10, Size::Word, SHARE).await.map(|()| 0));
+        });
+        (master, ignorant)
+    });
+    bench.write(5, 0x10, 0);
+    assert_eq!(bench.shared, 1);
+    assert_eq!(bench.probe().polls, [0]);
 }
 
 /// The model has no way for a bus master's write to change the clock,

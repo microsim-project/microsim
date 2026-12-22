@@ -497,7 +497,8 @@ impl<'a> BusCx<'a> {
     }
 
     /// What the chip's peripherals share, to change it. The chip then
-    /// polls every peripheral, because any of them may depend on it.
+    /// polls every peripheral that
+    /// [`Peripheral::polled_when_shared_changes`] says to.
     ///
     /// Panics if the chip shares nothing of type `T`.
     pub fn shared_mut<T: Any>(&mut self) -> &mut T {
@@ -1001,14 +1002,25 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// left through [`BusCx::wait`] does at its cycle or when its net
     /// changes, and after an access to its own registers. It polls every
     /// peripheral once at the start, after an access that changed the chip's
-    /// clock or what the peripherals share ([`BusCx::shared_mut`]), and when
-    /// the core enters an interrupt handler. Being polled for no reason must be
-    /// harmless.
+    /// clock, and when the core enters an interrupt handler. After a change
+    /// of what the peripherals share ([`BusCx::shared_mut`]), it polls those
+    /// that [`Peripheral::polled_when_shared_changes`] says to. Being polled
+    /// for no reason must be harmless.
     ///
     /// A peripheral is not polled because another one was accessed. What
     /// it has to hear of from another reaches it through a net or through
     /// what they share.
     fn poll(&mut self, cx: &mut BusCx);
+
+    /// Whether the chip polls the peripheral after a change of what the
+    /// peripherals share.
+    ///
+    /// One whose poll does nothing with what they share says no, which
+    /// spares the chip the poll. The chip asks once, when it is built. The
+    /// default is yes, which is always right.
+    fn polled_when_shared_changes(&self) -> bool {
+        true
+    }
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
     /// vector number.

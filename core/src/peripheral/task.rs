@@ -801,6 +801,15 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         self.noting(cx, Self::run);
     }
 
+    /// No: only its waits run the function, and none is for what the
+    /// peripherals share.
+    ///
+    /// The function and the registers see a change when they next run or
+    /// are accessed.
+    fn polled_when_shared_changes(&self) -> bool {
+        false
+    }
+
     fn interrupts(&self, cycle: u64) -> u64 {
         self.shared.regs.interrupts(cycle)
     }
