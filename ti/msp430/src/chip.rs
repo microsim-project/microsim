@@ -420,10 +420,7 @@ impl Processor {
         let then = match step {
             Step::Waiting { cycle, access } => return Ok(self.wait(cycle, access, mem)),
             Step::Illegal { pc, opcode } => {
-                return Err(ComponentFault::InvalidOpcode {
-                    pc: u32::from(pc),
-                    opcode: u32::from(opcode),
-                });
+                return Err(ComponentFault::InvalidOpcode { pc: u32::from(pc), opcode });
             }
             Step::FetchReset { .. } => return Ok(CoreStep::Waiting(now, Request::Reset(PUC))),
             Step::Disabled | Step::Asleep => CoreStep::Idle(1),

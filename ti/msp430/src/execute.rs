@@ -5,7 +5,7 @@
 //! instructions, and section 3.4.4 for their cycles.
 
 use crate::Bus;
-use crate::alu::{self, Flags};
+use crate::alu::{self, Flags, Size};
 use crate::cpu::{CG2, Cpu, PC, SP, SR, Stop, flag};
 use crate::decode::{Cond, Instr, Op1, Op2, Src, Width, decode};
 
@@ -59,7 +59,7 @@ impl Cpu {
     pub(crate) fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
         let word = self.fetch(bus)?;
         let Some(instr) = decode(word) else {
-            return Err(Stop::Illegal(word));
+            return Err(Stop::Illegal(u32::from(word)));
         };
         match instr {
             Instr::One { op, width, src, dst, indexed } => {
@@ -200,13 +200,15 @@ impl Cpu {
             false => 0,
         };
         let carry = self.has(flag::C);
+        let size = Size::from(width);
+        let (wide_s, wide_d) = (u32::from(s), u32::from(d));
         let (result, flags) = match op {
             Op1::Mov => (s, None),
-            Op1::Add => some(alu::add(s, d, false, width)),
-            Op1::Addc => some(alu::add(s, d, carry, width)),
-            Op1::Sub | Op1::Cmp => some(alu::add(!s, d, true, width)),
-            Op1::Subc => some(alu::add(!s, d, carry, width)),
-            Op1::Dadd => match alu::dadd(s, d, carry, width) {
+            Op1::Add => some(alu::add(wide_s, wide_d, false, size)),
+            Op1::Addc => some(alu::add(wide_s, wide_d, carry, size)),
+            Op1::Sub | Op1::Cmp => some(alu::add(!wide_s, wide_d, true, size)),
+            Op1::Subc => some(alu::add(!wide_s, wide_d, carry, size)),
+            Op1::Dadd => match alu::dadd(wide_s, wide_d, carry, size) {
                 Some(done) => some(done),
                 None => {
                     return Err(Stop::Fault(microsim_core::ComponentFault::Undefined {
@@ -214,10 +216,10 @@ impl Cpu {
                     }));
                 }
             },
-            Op1::Bit | Op1::And => some(alu::and(s, d, width)),
+            Op1::Bit | Op1::And => some(alu::and(wide_s, wide_d, size)),
             Op1::Bic => (!s & d, None),
             Op1::Bis => (s | d, None),
-            Op1::Xor => some(alu::xor(s, d, width)),
+            Op1::Xor => some(alu::xor(wide_s, wide_d, size)),
         };
         if op.writes_dst() {
             if op.sets_flags() && loc == Loc::Reg(SR) {
@@ -279,11 +281,12 @@ impl Cpu {
             _ => {
                 let value = self.read_source(bus, &source, width)?;
                 let carry = self.has(flag::C);
+                let (wide, size) = (u32::from(value), Size::from(width));
                 let (result, flags) = match op {
-                    Op2::Rrc => some(alu::rrc(value, carry, width)),
-                    Op2::Rra => some(alu::rra(value, width)),
+                    Op2::Rrc => some(alu::rrc(wide, carry, size)),
+                    Op2::Rra => some(alu::rra(wide, size)),
                     Op2::Swpb => (value.rotate_left(8), None),
-                    _ => some(alu::sxt(value)),
+                    _ => some(alu::sxt(wide, Size::Word)),
                 };
                 if flags.is_some() && source.loc == Loc::Reg(SR) {
                     return Err(
@@ -332,9 +335,9 @@ impl Cpu {
     }
 }
 
-/// A result with status bits.
-fn some((result, flags): (u16, Flags)) -> (u16, Option<Flags>) {
-    (result, Some(flags))
+/// A result with status bits. The ALU's result fits the operand's width.
+fn some((result, flags): (u32, Flags)) -> (u16, Option<Flags>) {
+    (result as u16, Some(flags))
 }
 
 /// The cycles of a double-operand instruction. SLAU144K table 3-16.

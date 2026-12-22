@@ -222,6 +222,12 @@ const MSP430_VECTORS: u32 = 0xFFC0;
 /// SLAU144K section 2.1.2.
 const MSP430_RESET_VECTOR: u32 = 0xFFFE;
 
+/// Where [`msp430_asm!`] puts the section `.upper` for CPUX: above the
+/// lower 64 KB.
+///
+/// SLAU445I section 4.4.2.2.
+const MSP430X_UPPER: u32 = 0x1_0000;
+
 /// MSP430 assembly, assembled by msp430-elf-gcc into an ELF file.
 ///
 /// Takes the assembly as a string, after optional `cpu = "..."`, the CPU,
@@ -232,6 +238,8 @@ const MSP430_RESET_VECTOR: u32 = 0xFFFE;
 /// The program starts at the base, and the reset vector at 0FFFEh points
 /// there. The section `.vectors` goes at 0FFC0h, for the vectors below
 /// reset's: vector n is at offset 2n, 0FFC0h + 2n, which `.org` reaches.
+/// For `msp430x`, the section `.upper` goes at 10000h, above the lower 64
+/// KB.
 ///
 /// ```ignore
 /// let elf = msp430_asm!("
@@ -263,6 +271,11 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             );
             return Err(Error::new(input.source.span(), message));
         };
+        // Only for CPUX, so that the MSP430's programs keep their keys.
+        let upper = match cpu.as_str() {
+            "msp430x" => format!("\t.upper {MSP430X_UPPER:#x} : {{ *(.upper .upper.*) }}\n"),
+            _ => String::new(),
+        };
         let toolchain = Toolchain {
             name: "msp430_asm",
             gcc: "msp430-elf-gcc",
@@ -289,6 +302,7 @@ pub fn msp430_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                      \t.rodata : {{ *(.rodata .rodata.*) }}\n\
                      \t.vectors {MSP430_VECTORS:#x} : {{ *(.vectors) }}\n\
                      \t.resetvec {MSP430_RESET_VECTOR:#x} : {{ *(.resetvec) }}\n\
+                     {upper}\
                      }}\n"
                 ),
             },

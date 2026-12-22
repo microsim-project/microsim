@@ -97,14 +97,6 @@ impl Width {
             Width::Word => 0xFFFF,
         }
     }
-
-    /// The most significant bit of a value of this width, its sign.
-    pub(crate) fn sign(self) -> u16 {
-        match self {
-            Width::Byte => 0x0080,
-            Width::Word => 0x8000,
-        }
-    }
 }
 
 /// A source operand, or the operand of a single-operand instruction: a

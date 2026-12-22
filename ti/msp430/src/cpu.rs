@@ -104,8 +104,9 @@
 
 use microsim_core::ComponentFault;
 
+use crate::Bus;
 use crate::decode::Width;
-use crate::{Answer, Bus};
+use crate::journal::Journal;
 
 /// The bits of the status register SR, R2.
 ///
@@ -201,7 +202,7 @@ pub enum Step {
     Ran(u32),
     /// The word at `pc` is not an instruction of the CPU. The core is as
     /// it was before it.
-    Illegal { pc: u16, opcode: u16 },
+    Illegal { pc: u16, opcode: u32 },
     /// A word of the instruction at the PC would be fetched from the
     /// peripherals' addresses, 0h to 01FFh, or from where the bus has
     /// nothing, which causes a PUC. The core is as it was before it, and
@@ -238,8 +239,9 @@ pub(crate) enum Stop {
     /// It waits for whoever runs the core to do this access.
     Io(Access),
     Fault(ComponentFault),
-    /// The word is not an instruction.
-    Illegal(u16),
+    /// The word is not an instruction. CPUX gives an extension word and the
+    /// word after it as one, the extension word in the high half.
+    Illegal(u32),
     /// An instruction fetch from 0h to 01FFh, or from where the bus has
     /// nothing.
     FetchReset,
@@ -261,11 +263,8 @@ pub struct Cpu {
     now: u64,
     /// The cycles of the instruction in progress, as far as it is known.
     pub(crate) cycles: u32,
-    /// What each data access of the instruction in progress came to: the
-    /// value read, or 0 for a write. A replay takes them from here.
-    journal: Vec<u16>,
-    /// The data access of the instruction in progress that is next.
-    access: usize,
+    /// The data accesses of the instruction in progress, for a replay.
+    journal: Journal,
     /// A step waits for [`Cpu::resume`].
     waiting: bool,
     requests: Requests,
@@ -293,8 +292,7 @@ impl Cpu {
             start: st,
             now: 0,
             cycles: 0,
-            journal: Vec::new(),
-            access: 0,
+            journal: Journal::default(),
             waiting: false,
             requests: Requests::default(),
             entering: None,
@@ -407,7 +405,7 @@ impl Cpu {
     ) -> Result<Step, ComponentFault> {
         assert!(self.waiting, "a resume without a step that waits");
         self.waiting = false;
-        self.journal.push(answer?);
+        self.journal.answer(answer?);
         self.run(bus)
     }
 
@@ -415,7 +413,7 @@ impl Cpu {
     /// in the journal.
     fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         self.st = self.start;
-        self.access = 0;
+        self.journal.rewind();
         self.cycles = 0;
         let pc = self.pc();
         let result = match self.entering {
@@ -584,19 +582,7 @@ impl Cpu {
         width: Width,
     ) -> Result<u16, Stop> {
         self.aligned(addr, width)?;
-        if let Some(&value) = self.journal.get(self.access) {
-            self.access += 1;
-            return Ok(value);
-        }
-        match bus.read(u32::from(addr), width)? {
-            Answer::Now(value) => {
-                let value = value & width.mask();
-                self.journal.push(value);
-                self.access += 1;
-                Ok(value)
-            }
-            Answer::Io => Err(Stop::Io(Access::Read(u32::from(addr), width))),
-        }
+        self.journal.read(bus, u32::from(addr), width)
     }
 
     /// Write `value` of `width` to `addr`, unless a replay did so already.
@@ -608,19 +594,7 @@ impl Cpu {
         value: u16,
     ) -> Result<(), Stop> {
         self.aligned(addr, width)?;
-        if self.access < self.journal.len() {
-            self.access += 1;
-            return Ok(());
-        }
-        let value = value & width.mask();
-        match bus.write(u32::from(addr), width, value)? {
-            Answer::Now(()) => {
-                self.journal.push(0);
-                self.access += 1;
-                Ok(())
-            }
-            Answer::Io => Err(Stop::Io(Access::Write(u32::from(addr), width, value))),
-        }
+        self.journal.write(bus, u32::from(addr), width, value)
     }
 
     /// A word access must be at an even address. SLAU144K section 1.4.5.

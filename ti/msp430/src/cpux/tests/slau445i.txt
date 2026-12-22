@@ -1,0 +1,225 @@
+# The cycles and lengths of CPUX's instructions, from SLAU445I section
+# 4.5: tables 4-8 to 4-10 and 4-17 to 4-19, and the jumps of section
+# 4.5.1.5.3. The tests check the core against this table, so it is copied
+# from the manual and not from the code.
+#
+# Each line is the cycles, the length in words, the words in hex and the
+# manual's example. The cycles are those after the tables' notes: MOV, BIT
+# and CMP take one fewer to memory, for one. The words are msp430-elf-as's
+# for the example. EDE's word is 0300h and TONI's 0320h, as the offsets of
+# symbolic mode or the addresses of absolute mode.
+#
+# Changes from the manual's examples:
+#
+# - Table 4-8 has no examples. RET is MOV @SP+,PC.
+# - Table 4-9 has one example a row. There is one for each column here, as
+#   in SLAU144K's table 3-15, and PUSH #1234h and CALL #0F000h for #N.
+# - Table 4-10 gives XOR @R5,8(R6) for @Rn+ to x(Rm). It is XOR @R5+,8(R6).
+# - Table 4-17 has no examples. Each row has its own here, with a repeat
+#   count of 4 or 12 for two of its n.
+# - Table 4-18's examples to TONI and x(Rm) are swapped. Each is the row's
+#   here, and the .A column has examples of its own where the row's is not
+#   .A.
+# - Symbolic mode in extended instructions, EDE and TONI, is left out, and
+#   so is CALLA EDE: the core faults on them, as the sources disagree on
+#   where their index counts from. PUSHX.A #N is PUSHX.A #2345h, as the
+#   core faults on bits 19 to 16 of a single operand, which the sources
+#   put in different bits of the extension word.
+# - CALLA's rows are hand assembled from section 4.6.1, as gas gives CALLA
+#   relocations. CALLA 2(SP) is added, for note 1 of table 4-17.
+# - The jumps have no examples. Each jumps to the next word here.
+# Table 4-8, page 154
+5  1  1300                      RETI
+4  1  4130                      RET
+
+# Table 4-9, page 154
+1  1  1085                      SWPB R5
+3  1  1205                      PUSH R5
+4  1  1285                      CALL R5
+3  1  1029                      RRC @R9
+3  1  1229                      PUSH @R9
+4  1  12A9                      CALL @R9
+3  1  10BA                      SWPB @R10+
+3  1  123A                      PUSH @R10+
+4  1  12BA                      CALL @R10+
+3  2  1230 1234                 PUSH #1234h
+4  2  12B0 F000                 CALL #0F000h
+4  2  1117 0002                 RRA 2(R7)
+4  2  1217 0002                 PUSH 2(R7)
+5  2  1297 0002                 CALL 2(R7)
+4  2  1010 0300                 RRC EDE
+4  2  1210 0300                 PUSH EDE
+5  2  1290 0300                 CALL EDE
+4  2  1192 0300                 SXT &EDE
+4  2  1212 0300                 PUSH &EDE
+6  2  1292 0300                 CALL &EDE
+
+# Section 4.5.1.5.3, page 155
+2  1  2000                      JNE .+2
+2  1  2400                      JEQ .+2
+2  1  2800                      JNC .+2
+2  1  2C00                      JC .+2
+2  1  3000                      JN .+2
+2  1  3400                      JGE .+2
+2  1  3800                      JL .+2
+2  1  3C00                      JMP .+2
+
+# Table 4-10, page 155
+1  1  4508                      MOV R5,R8
+3  1  4900                      BR R9
+4  2  5586 0004                 ADD R5,4(R6)
+4  2  E880 0300                 XOR R8,EDE
+3  2  4582 0300                 MOV R5,&EDE
+2  1  F425                      AND @R4,R5
+4  1  4820                      BR @R8
+5  2  E5A6 0008                 XOR @R5,8(R6)
+4  2  45A0 0300                 MOV @R5,EDE
+5  2  E5A2 0300                 XOR @R5,&EDE
+2  1  5536                      ADD @R5+,R6
+4  1  4930                      BR @R9+
+5  2  E5B6 0008                 XOR @R5+,8(R6)
+4  2  49B0 0300                 MOV @R9+,EDE
+4  2  49B2 0300                 MOV @R9+,&EDE
+2  2  4039 0014                 MOV #20,R9
+3  2  4030 02AE                 BR #2AEh
+4  3  40B1 0300 0000            MOV #0300h,0(SP)
+5  3  50B0 0021 0300            ADD #33,EDE
+5  3  50B2 0021 0300            ADD #33,&EDE
+3  2  4517 0002                 MOV 2(R5),R7
+5  2  4610 0002                 BR 2(R6)
+5  3  4790 0004 0320            MOV 4(R7),TONI
+6  3  5499 0004 0006            ADD 4(R4),6(R9)
+5  3  4492 0002 0320            MOV 2(R4),&TONI
+3  2  F016 0300                 AND EDE,R6
+5  2  4010 0300                 BR EDE
+5  3  9090 0300 0320            CMP EDE,TONI
+5  3  4091 0300 0000            MOV EDE,0(SP)
+5  3  4092 0300 0320            MOV EDE,&TONI
+3  2  4218 0300                 MOV &EDE,R8
+5  2  4210 0300                 BR &EDE
+5  3  4290 0300 0320            MOV &EDE,TONI
+5  3  4291 0300 0000            MOV &EDE,0(SP)
+5  3  4292 0300 0320            MOV &EDE,&TONI
+
+# Table 4-17, page 164
+1  1  0155                      RRAM #1,R5
+2  1  0455                      RRCM #2,R5
+3  1  0B55                      RRUM #3,R5
+4  1  0E55                      RLAM #4,R5
+4  1  0D45                      RRAM.A #4,R5
+4  1  151E                      PUSHM #2,R14
+6  1  141E                      PUSHM.A #2,R14
+4  1  171D                      POPM #2,R14
+6  1  161D                      POPM.A #2,R14
+5  1  1345                      CALLA R5
+6  1  1365                      CALLA @R5
+6  1  1375                      CALLA @R5+
+5  2  13B1 AA04                 CALLA #01AA04h
+5  2  1357 0002                 CALLA 2(R7)
+6  2  1351 0002                 CALLA 2(SP)
+7  2  1380 0300                 CALLA &EDE
+2  2  1840 1105                 RRAX R5
+4  2  1840 1125                 RRAX @R5
+4  2  1840 1135                 RRAX @R5+
+5  3  1840 1117 0002            RRAX 2(R7)
+5  3  1840 1152 0300            RRAX.B &EDE
+2  2  1800 1145                 RRAX.A R5
+6  2  1800 1165                 RRAX.A @R5
+6  2  1800 1175                 RRAX.A @R5+
+7  3  1800 1157 0002            RRAX.A 2(R7)
+7  3  1800 1152 0300            RRAX.A &EDE
+2  2  1840 1005                 RRCX R5
+4  2  1840 1065                 RRCX.B @R5
+4  2  1840 1035                 RRCX @R5+
+5  3  1840 1017 0002            RRCX 2(R7)
+5  3  1840 1012 0300            RRCX &EDE
+2  2  1800 1045                 RRCX.A R5
+6  2  1800 1065                 RRCX.A @R5
+6  2  1800 1075                 RRCX.A @R5+
+7  3  1800 1057 0002            RRCX.A 2(R7)
+7  3  1800 1052 0300            RRCX.A &EDE
+4  2  1840 1205                 PUSHX R5
+4  2  1840 1265                 PUSHX.B @R5
+4  2  1840 1235                 PUSHX @R5+
+4  3  1840 1230 1234            PUSHX #1234h
+5  3  1840 1217 0002            PUSHX 2(R7)
+5  3  1840 1212 0300            PUSHX &EDE
+5  2  1800 1245                 PUSHX.A R5
+6  2  1800 1265                 PUSHX.A @R5
+6  2  1800 1275                 PUSHX.A @R5+
+5  3  1800 1270 2345            PUSHX.A #2345h
+7  3  1800 1257 0002            PUSHX.A 2(R7)
+7  3  1800 1252 0300            PUSHX.A &EDE
+3  2  1840 4135                 POPX R5
+5  3  1840 41F7 0002            POPX.B 2(R7)
+5  3  1840 41B2 0300            POPX &EDE
+4  2  1800 4175                 POPX.A R5
+7  3  1800 41F7 0002            POPX.A 2(R7)
+7  3  1800 41F2 0300            POPX.A &EDE
+5  2  1803 1145                 RPT #4 RRAX.A R5
+13 2  194B 1006                 RPT #12 RRUX.W R6
+
+# Table 4-18, page 165
+2  2  1840 B548                 BITX.B R5,R8
+4  2  1840 5900                 ADDX R9,PC
+5  3  1840 F586 0004            ANDX R5,4(R6)
+7  3  1800 F5C6 0004            ANDX.A R5,4(R6)
+4  3  1840 B582 0300            BITX.W R5,&EDE
+5  3  1800 B5C2 0300            BITX.A R5,&EDE
+3  2  1840 B528                 BITX @R5,R8
+4  2  1800 B568                 BITX.A @R5,R8
+5  2  1840 5920                 ADDX @R9,PC
+6  2  1800 5960                 ADDX.A @R9,PC
+9  3  1800 F5E6 0004            ANDX.A @R5,4(R6)
+5  3  1840 B5E2 0300            BITX.B @R5,&EDE
+3  2  1840 B538                 BITX @R5+,R8
+4  2  1800 B578                 BITX.A @R5+,R8
+6  2  1800 5970                 ADDX.A @R9+,PC
+6  3  1840 F5B6 0004            ANDX @R5+,4(R6)
+5  3  1840 B5B2 0300            BITX @R5+,&EDE
+7  3  1800 45F2 0300            MOVX.A @R5+,&EDE
+3  3  1840 B038 0014            BITX #20,R8
+3  3  1880 B078 2345            BITX.A #12345h,R8
+3  3  1F80 5070 E000            ADDX.A #FE000h,PC
+4  3  1F80 E070 E000            XORX.A #FE000h,PC
+6  4  1840 F0B6 04D2 0004       ANDX #1234,4(R6)
+5  4  1840 B0F2 000C 0300       BITX.B #12,&EDE
+8  4  1880 50F2 2345 0300       ADDX.A #12345h,&EDE
+4  3  1840 B518 0002            BITX 2(R5),R8
+5  3  1800 B558 0002            BITX.A 2(R5),R8
+6  3  1800 8650 0002            SUBX.A 2(R6),PC
+7  3  1800 F650 0002            ANDX.A 2(R6),PC
+7  4  1840 E6D6 0002 0004       XORX.B 2(R6),4(R6)
+6  4  1840 B192 0008 0300       BITX 8(SP),&EDE
+10 4  1800 57D6 0004 0004       ADDX.A 4(R7),4(R6)
+4  3  1840 B218 0300            BITX &EDE,R8
+6  3  1800 5250 0300            ADDX.A &EDE,PC
+7  4  1840 E296 0300 0004       XORX &EDE,4(R6)
+6  4  1840 B292 0300 0320       BITX &EDE,&TONI
+10 4  1800 E2D2 0300 0320       XORX.A &EDE,&TONI
+
+# Table 4-19, page 166
+1  1  09C8                      MOVA R9,R8
+1  1  05D8                      CMPA R5,R8
+3  1  09C0                      MOVA R9,PC
+3  1  09F0                      SUBA R9,PC
+4  2  0576 0004                 MOVA R5,4(R6)
+4  2  0870 0300                 MOVA R8,EDE
+4  2  0560 0300                 MOVA R5,&EDE
+3  1  0508                      MOVA @R5,R8
+5  1  0900                      MOVA @R9,PC
+3  1  0518                      MOVA @R5+,R8
+5  1  0910                      MOVA @R9+,PC
+2  2  0188 2345                 MOVA #12345h,R8
+3  2  0098 0014                 CMPA #20,R8
+3  2  0F80 E000                 MOVA #FE000h,PC
+3  2  0FB0 E000                 SUBA #FE000h,PC
+4  2  0538 0002                 MOVA 2(R5),R8
+6  2  0630 0002                 MOVA 2(R6),PC
+4  2  0038 0300                 MOVA EDE,R8
+6  2  0030 0300                 MOVA EDE,PC
+4  2  0028 0300                 MOVA &EDE,R8
+6  2  0020 0300                 MOVA &EDE,PC
+1  1  05E8                      ADDA R5,R8
+3  2  01A8 2345                 ADDA #12345h,R8
+
