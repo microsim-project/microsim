@@ -430,6 +430,12 @@ impl<'a> BusCx<'a> {
         let start = match source {
             OscillatorSource::Chip => Oscillate::Follow(self.time()),
             OscillatorSource::Own { hz, first } => Oscillate::Start { first, hz: Some(hz) },
+            OscillatorSource::Phased { hz, phase } => {
+                let lead = Clock::starting(hz, phase);
+                let first =
+                    lead.time_of_edge(lead.edge_at_or_after(self.time() + Time::from_ps(1)));
+                Oscillate::Phased { first, hz, phase }
+            }
         };
         self.stop_oscillator(id);
         self.oscillators.push((id, start));

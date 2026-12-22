@@ -549,7 +549,9 @@ impl Chip {
                 continue;
             }
             match oscillate {
-                Oscillate::Start { first, .. } => self.io.oscillator_started(domain, first),
+                Oscillate::Start { first, .. } | Oscillate::Phased { first, .. } => {
+                    self.io.oscillator_started(domain, first);
+                }
                 Oscillate::Follow(_) => {
                     self.io.oscillator_follows(domain, self.domains.start(domain));
                 }

@@ -104,6 +104,10 @@ pub enum OscillatorSource {
     Chip,
     /// A clock of `hz` of its own, with its next edge at `first`.
     Own { hz: u64, first: Time },
+    /// A clock of `hz` of its own whose edges fall at `phase` and whole
+    /// periods from it, from the first after the time being processed: one
+    /// whose edges a peripheral works out from the same phase.
+    Phased { hz: u64, phase: Time },
 }
 
 /// What a peripheral asked of an oscillator. See [`BusCx::start_oscillator`].
@@ -116,6 +120,9 @@ pub(crate) enum Oscillate {
     /// Start it, unless it runs, with its first edge at `first`, at `hz`, or
     /// at the frequency it was added with.
     Start { first: Time, hz: Option<u64> },
+    /// Start it, unless it runs, with the edges of a clock of `hz` from
+    /// `phase`, the first of them at `first`.
+    Phased { first: Time, hz: u64, phase: Time },
     /// Start it, unless it runs, on the chip's edges after this time.
     Follow(Time),
     /// Stop it after its last edge at or before this time, unless it is
@@ -374,6 +381,11 @@ impl Domains {
                 let domain = &mut self.domains[id.0];
                 let lead = Clock::starting(hz, first);
                 domain.clock.follow(last + 1, &lead, 0);
+            }
+            (Oscillate::Phased { first, hz, phase }, Some(last)) => {
+                let lead = Clock::starting(hz, phase);
+                let edge = lead.edge_at_or_after(first);
+                self.domains[id.0].clock.follow(last + 1, &lead, edge);
             }
             (Oscillate::Follow(at), Some(last)) => {
                 let from = self.last_chip_edge(at) + 1;
@@ -969,6 +981,19 @@ mod tests {
         // Its edge 50 was the last of its own, at 30 µs.
         assert!(!domains.is_oscillator(clock));
         assert_eq!(domains.chip_cycle(clock, 51), Some(31));
+    }
+
+    /// Started with a phase, an oscillator has the edges of a clock from
+    /// it, numbered on from its last.
+    #[test]
+    fn an_oscillator_started_with_a_phase_has_the_edges_from_it() {
+        let (mut domains, lsi) = stopped();
+        // 3 MHz from 0.1 µs, from its edge at 10.1 µs.
+        let (first, phase) = (Time::from_ns(10_100), Time::from_ns(100));
+        assert!(domains.oscillate(lsi, Oscillate::Phased { first, hz: 3_000_000, phase }));
+        let lead = Clock::starting(3_000_000, phase);
+        assert_eq!(domains.time_of(lsi, 1), Some(first));
+        assert_eq!(domains.time_of(lsi, 8), Some(lead.time_of_edge(37)));
     }
 
     /// Stopped, it starts again only from a source of its own: it has no

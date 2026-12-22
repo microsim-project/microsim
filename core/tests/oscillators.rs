@@ -412,6 +412,23 @@ fn a_peripheral_counts_on_when_its_oscillator_switches_its_frequency() {
     assert_eq!(changes(&chip, pins.output), expected);
 }
 
+/// Switched at the chip's cycle 8 to 400 kHz from 0.1 µs, the oscillator
+/// has its edges 4, 6 and 9 at 10.1, 15.1 and 22.6 µs: those of that clock
+/// after 8 µs.
+#[test]
+fn an_oscillator_switched_to_a_phase_has_the_edges_from_it() {
+    let source = OscillatorSource::Phased { hz: HZ, phase: ns(100) };
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
+    let _ = chip.run_until(ns(23_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(7_500), Level::High),
+        (ns(15_100), Level::Low),
+        (ns(22_600), Level::High),
+    ];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
 /// Following the chip's clock from its cycle 8, the oscillator has its
 /// edges 4 and on at the chip's 9 and on, also as the chip slows down to
 /// 500 kHz at its cycle 13, 13 µs. Back at 400 kHz from the chip's cycle 18,
