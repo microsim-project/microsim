@@ -28,6 +28,11 @@
 // TODO: measure on hardware which input encoder modes 1 and 2 count, which are
 // a fault until then: with SMS = 001 it is TI2 in the manual (sections 17.3.16
 // and 17.4.3), and TI1 in Puya's HAL (TIM_ENCODERMODE_TI1).
+// TODO: measure on hardware until when OCREF clear holds OCxREF low: "until the
+// next update event of UEV occurs" in section 17.3.13, but "until the next
+// transition to the active state, on the following PWM cycle" in the STM32C0's
+// RM0490 rev 6 section 17.3.18, which the model follows. The two differ
+// centre-aligned, in PWM mode 2, and where UG or a trigger resets the counter.
 // TODO: check on hardware what Puya's application note AN1065 V1.6 section 13
 // says of TIM1: disabled and enabled again, OCREF of channels 1 to 3 is not
 // cleared and that of channel 4 is, so that the channels lose their
@@ -43,6 +48,10 @@ use microsim_stm32::{Context, Description, Direction, ModelledRegister, Peripher
 
 /// `TS[2:0]` in TIMx_SMCR.
 const TS: u32 = 0b111 << 4;
+/// The input of OCREF clear with OCCS clear. Section 17.4.3 calls it the
+/// OCREF_CLR input, and no section says what drives it.
+const CLEAR_INPUT: Option<&str> =
+    Some("OCREF clear by the undocumented OCREF_CLR input (TIMx_SMCR OCCS clear)");
 /// TIMx_BDTR, sections 17.4.18 and 20.3.13.
 const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
 
@@ -86,6 +95,7 @@ pub const TIM1: Capabilities = Capabilities {
     etr_sources: &[],
     tisel: Tisel::Absent,
     misses_matches: false,
+    clear_input: CLEAR_INPUT,
     ..c0::TIM1
 };
 
@@ -106,6 +116,7 @@ pub const TIM3: Capabilities = Capabilities {
     af1: None,
     tisel: Tisel::Absent,
     misses_matches: false,
+    clear_input: CLEAR_INPUT,
     ..c0::TIM3
 };
 

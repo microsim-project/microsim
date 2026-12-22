@@ -548,7 +548,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::DCR, 1 << 5), refused("a reserved bit of TIMx_DCR"));
     assert_eq!(b.write(reg::AF1, 1 << 14), refused("a reserved TIMx_AF1 value"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
-    assert_eq!(b.write(reg::CCMR2, OC1CE), refused("timer OCREF clear (OCxCE)"));
     assert_eq!(
         b.write(reg::CCMR1, ocm(2, 0b1000)),
         refused("timer retriggerable one-pulse mode (OCxM)")

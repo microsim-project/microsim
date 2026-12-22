@@ -623,3 +623,14 @@ fn an_ahb_prescaler_is_refused_with_tim16_or_tim17_clocked_on_revision_b() {
 
     assert_eq!(write(&mut revision("Y"), CFGR, HPRE_2), Ok(()));
 }
+
+/// RM0444 rev 6 section 22.4.3: with OCCS clear, OCREF clear is by the
+/// comparator that TIMx_OR1 selects, which has no model.
+#[test]
+fn ocref_clear_by_a_comparator_is_refused() {
+    let mut mcu = chip();
+    for (name, base) in [("TIM1", TIM1), ("TIM2", TIM2), ("TIM3", TIM3)] {
+        let what = "a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)";
+        assert_eq!(write(&mut mcu, base + 0x18, 1 << 7), refused(name, what));
+    }
+}

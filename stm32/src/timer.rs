@@ -148,7 +148,7 @@
 //!
 //! TIM1, TIM3, and the G0's TIM2 and TIM15 have the slave mode controller, by
 //! which a trigger resets, gates, starts or clocks the counter, or an encoder
-//! turns it (see [`slave`]).
+//! turns it (see [`slave`]). ETR also clears OCxREF.
 //!
 //! DMA: every timer but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
 //! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
@@ -219,8 +219,8 @@
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, encoder modes 1 and 2, ETR's filter and its sources on the
-//! chip, OCREF clear, the combined, asymmetric and retriggerable one-pulse PWM
-//! modes, the second trigger output TRGO2, DMA
+//! chip, OCREF clear by a comparator, the combined, asymmetric and
+//! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
 //! burst that reaches TIMx_DCR or TIMx_DMAR, or TIM2's 32-bit registers, which
@@ -248,8 +248,7 @@
 //! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
 //! `Regs::tick`). Errata that cannot arise, as they need what is refused:
 //! one-pulse mode in combined reset and trigger mode (ES0568 section 2.6.1,
-//! ES0418 section 2.8.1), OCREF clear with the counter reset by a slave mode
-//! (ES0568 section 2.6.3, ES0418 section 2.8.3) and the bidirectional break
+//! ES0418 section 2.8.1) and the bidirectional break
 //! (ES0418 section 2.8.4).
 
 use std::iter;
@@ -543,6 +542,9 @@ pub const TI1_RMP: u32 = 0b11;
 pub type Source = (u32, &'static str);
 
 const ADC_AWD: &str = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
+/// The input of OCREF clear with OCCS clear on the G0: see TIMx_OR1.
+const COMPARATOR_CLEAR: Option<&str> =
+    Some("a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)");
 const COMP1_ETR: &str = "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)";
 const COMP2_ETR: &str = "COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)";
 const COMP1_TI1: &str = "COMP1 as the timer's TI1 input (TIMx_TISEL TI1SEL)";
@@ -616,6 +618,9 @@ pub struct Capabilities {
     pub triggers: [Option<&'static str>; 4],
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
+    /// Why OCREF clear cannot use the input that it has with OCCS clear, or
+    /// `None` where it is unconnected.
+    pub clear_input: Option<&'static str>,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
     pub retriggerable: bool,
     /// Whether OCxM has the combined PWM modes, 1100 and 1101.
@@ -697,6 +702,8 @@ pub mod c0 {
         // Table 81. TIM15 and TIM2 are on larger chips than the STM32C031.
         triggers: [None, None, Some("TIM3_TRGO"), Some("TIM17_CH1")],
         ocref_clear: true,
+        // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
+        clear_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -791,6 +798,8 @@ pub mod c0 {
         // Table 85. TIM2 and TIM15 are on larger chips than the STM32C031.
         triggers: [Some("TIM1_TRGO"), None, None, Some("TIM14_CH1")],
         ocref_clear: true,
+        // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
+        clear_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -846,6 +855,7 @@ pub mod c0 {
         null_smcr: false,
         triggers: [None; 4],
         ocref_clear: false,
+        clear_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -889,6 +899,7 @@ pub mod c0 {
         null_smcr: false,
         triggers: [None; 4],
         ocref_clear: false,
+        clear_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -957,6 +968,7 @@ pub mod g0 {
         ],
         break_comparators: BKCMPE,
         or1: true,
+        clear_input: COMPARATOR_CLEAR,
         tisel: COMPARATOR_INPUTS,
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
@@ -970,6 +982,7 @@ pub mod g0 {
         af1: Some(ETRSEL),
         etr_sources: &[(0b0001, COMP1_ETR), (0b0010, COMP2_ETR)],
         or1: true,
+        clear_input: COMPARATOR_CLEAR,
         tisel: COMPARATOR_INPUTS,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
@@ -1006,6 +1019,7 @@ pub mod g0 {
         null_smcr: false,
         triggers: [None; 4],
         ocref_clear: false,
+        clear_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1057,6 +1071,7 @@ pub mod g0 {
         triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
         ocref_clear: false,
+        clear_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: false,
@@ -2145,6 +2160,9 @@ impl Regs {
                 }
             }
         }
+        if past_arr {
+            self.enable_full_outputs();
+        }
         self.compare();
     }
 
@@ -2191,6 +2209,7 @@ impl Regs {
                 }
             }
         }
+        self.clear_outputs();
     }
 
     // ---- input capture ----
@@ -2602,9 +2621,9 @@ impl Regs {
             // firmware commonly clears a flag by writing its complement.
             reg::SR => self.sr &= value | self.held_flags(),
             reg::EGR => self.write_egr(value, cx)?,
-            reg::CCMR1 if !self.channels.is_empty() => self.write_ccmr(0, value)?,
-            reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
-            reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value)?,
+            reg::CCMR1 if !self.channels.is_empty() => self.write_ccmr(0, value, cx)?,
+            reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value, cx)?,
+            reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value, cx)?,
             reg::CCER if !self.channels.is_empty() => self.write_ccer(value, cx)?,
             reg::CNT => self.write_cnt(value)?,
             reg::PSC => {
@@ -3131,7 +3150,12 @@ impl Regs {
     }
 
     /// TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2 TIM1_CCMR3.
-    fn write_ccmr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
+    fn write_ccmr(
+        &mut self,
+        index: usize,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let caps = self.caps;
         let first = 2 * index;
         let channels = first..self.channels.len().min(first + 2);
@@ -3171,14 +3195,12 @@ impl Regs {
             if selection != 0 {
                 continue;
             }
-            if value & ccmr_bit(n, OC1CE) != 0 {
-                return Err(PeripheralFault::Unmodelled { what: "timer OCREF clear (OCxCE)" });
-            }
             let ccmr = value >> ccmr_shift(n);
             self.check_mode((ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13)?;
         }
         let old: Vec<u32> = channels.clone().map(|index| self.mode(index)).collect();
         self.ccmr[index] = value;
+        self.follow_triggers(cx);
         for (index, old) in channels.zip(old) {
             if self.is_input(index) {
                 continue;

@@ -634,3 +634,111 @@ fn settings_that_etr_cannot_work_with_are_refused() {
     let what = "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00";
     assert_eq!(b.write(reg::CR1, 1 << 8), refused(what));
 }
+
+/// TIM3 with channel 3, on PB0, in `mode` with OCxCE as `clear`, CCR3 at
+/// `ccr` and ARR = 19, and ETRF clearing OCxREF. It starts at cycle 100, so
+/// that the counter is 0 at cycles 120, 140 and so on.
+fn clearing(mode: u32, clear: u32, ccr: u32) -> (Bench, DriverId) {
+    let (mut b, etr) = external(OCCS, false);
+    b.set(reg::ARR, 19).set(reg::CCR3, ccr).set(reg::CCMR2, ocm(3, mode) | clear);
+    b.set(reg::CCER, cce(3)).set(reg::CR1, CEN);
+    (b, etr)
+}
+
+/// The levels of channel 3's pin from cycle 101 on.
+fn output(b: &Bench) -> Vec<(u64, Level)> {
+    b.history(3).into_iter().filter(|&(cycle, _)| cycle > 100).collect()
+}
+
+const HIGH: Level = Level::High;
+const LOW: Level = Level::Low;
+
+/// RM0490 rev 6 section 18.3.12, figure 151: "The OCxREF signal for a given
+/// channel can be reset by applying a high level on the ETRF input (OCxCE
+/// enable bit set to 1 [...]). OCxREF remains low until the next transition to
+/// the active state, on the following PWM cycle."
+#[test]
+fn a_high_etrf_clears_ocxref_until_the_next_pwm_cycle() {
+    for (clear, expected) in [
+        (0, vec![(110, LOW), (120, HIGH), (130, LOW), (140, HIGH), (150, LOW)]),
+        (OC1CE, vec![(105, LOW), (120, HIGH), (130, LOW), (140, HIGH), (150, LOW)]),
+    ] {
+        let (mut b, etr) = clearing(mode::PWM1, clear, 10);
+        drive(&mut b, etr, Drive::High, 105);
+        drive(&mut b, etr, Drive::Low, 107);
+        b.at(155);
+        assert_eq!(output(&b), expected, "OCxCE {clear:#X}");
+    }
+}
+
+/// RM0490 rev 6 figure 151, "ocref_clr_int still high": OCxREF that would turn
+/// active while ETRF is high stays low for the whole cycle.
+#[test]
+fn an_etrf_that_is_still_high_clears_the_next_cycle_too() {
+    let (mut b, etr) = clearing(mode::PWM1, OC1CE, 10);
+    drive(&mut b, etr, Drive::High, 115);
+    drive(&mut b, etr, Drive::Low, 125);
+    b.at(155);
+    assert_eq!(output(&b), [(110, LOW), (140, HIGH), (150, LOW)]);
+}
+
+/// RM0490 rev 6 section 18.3.12: "In case of a PWM with a 100% duty cycle (if
+/// CCRx>ARR), OCxREF is enabled again at the next counter overflow."
+#[test]
+fn with_a_full_duty_ocxref_returns_at_the_overflow() {
+    for (mode, ccr) in [(mode::PWM1, 20), (mode::PWM2, 0)] {
+        let (mut b, etr) = clearing(mode, OC1CE, ccr);
+        drive(&mut b, etr, Drive::High, 125);
+        drive(&mut b, etr, Drive::Low, 127);
+        b.at(170);
+        assert_eq!(output(&b), [(125, LOW), (140, HIGH)], "OCxM {mode:#b}");
+    }
+}
+
+/// RM0490 rev 6 section 18.3.12: OCREF clear "does not work in forced mode".
+#[test]
+fn etrf_does_not_clear_a_forced_output() {
+    let (mut b, etr) = clearing(mode::FORCE_ACTIVE, OC1CE, 10);
+    drive(&mut b, etr, Drive::High, 125);
+    b.at(150);
+    assert_eq!(output(&b), []);
+}
+
+/// ES0568 rev 4 section 2.6.3 and ES0418 rev 6 section 2.8.3: "The PWM output
+/// remains inactive during one extra PWM cycle if [...] The output is cleared
+/// by the ocref_clr event. The timer reset occurs before the programmed compare
+/// event."
+#[test]
+fn a_reset_before_the_compare_event_keeps_the_output_cleared() {
+    let (mut b, etr) = clearing(mode::PWM1, OC1CE, 10);
+    b.set(reg::SMCR, OCCS | smcr(sms::RESET, ts::TI1FP1));
+    drive(&mut b, etr, Drive::High, 103);
+    drive(&mut b, etr, Drive::Low, 105);
+    b.drive(1, Drive::High, 107).at(155);
+    // The counter restarts at 107 and overflows at 127 and 147.
+    assert_eq!(output(&b), [(103, LOW), (127, HIGH), (137, LOW), (147, HIGH)]);
+}
+
+/// RM0490 rev 6 section 18.4.3: with OCCS clear, "OCREF_CLR_INT is
+/// unconnected".
+#[test]
+fn without_occs_ocref_clear_is_unconnected() {
+    let (mut b, etr) = clearing(mode::PWM1, 0, 10);
+    b.set(reg::SMCR, 0).set(reg::CCMR2, ocm(3, mode::PWM1) | OC1CE);
+    drive(&mut b, etr, Drive::High, 105);
+    b.at(125);
+    assert_eq!(output(&b), [(110, LOW), (120, HIGH)]);
+}
+
+/// RM0490 rev 6 section 18.3.12: for OCREF clear, "The external trigger
+/// prescaler should be kept off", and "The external clock mode 2 must be
+/// disabled".
+#[test]
+fn ocref_clear_with_the_prescaler_or_the_external_clock_is_refused() {
+    let what =
+        "OCREF clear by ETR with its prescaler or external clock mode 2 (TIMx_SMCR ETPS, ECE)";
+    for bits in [ECE, 1 << 12] {
+        let (mut b, _) = clearing(mode::PWM1, OC1CE, 10);
+        assert_eq!(b.write(reg::SMCR, OCCS | bits), refused(what), "{bits:#X}");
+    }
+}

@@ -470,3 +470,23 @@ fn etr_clocks_tim1() {
     }
     assert_eq!(b.at(200).read(reg::CNT), 3);
 }
+
+/// RM section 17.3.13: a high ETRF drives OCxREF low while OCxCE is set. TIM3
+/// has no ETR, and what the OCREF_CLR input is no manual says.
+#[test]
+fn etr_clears_tim1s_outputs() {
+    let clear = timer::OC1CE;
+    let mut b = bench(TIM1_BASE);
+    b.alternate(8, 2).alternate(12, 2).drive("PA12", Drive::Low, 10).at(50);
+    b.set(reg::SMCR, OCCS).set(reg::ARR, 9).set(reg::CCR1, 5);
+    b.set(reg::CCMR1, oc1m(mode::PWM1) | clear).set(reg::BDTR, MOE).set(reg::CCER, CC1E);
+    b.at(100).set(reg::CR1, CEN);
+    b.drive("PA12", Drive::High, 112).drive("PA12", Drive::Low, 114).at(124);
+    let expected = [(105, Level::Low), (110, Level::High), (112, Level::Low), (120, Level::High)];
+    assert_eq!(b.history("PA8"), expected);
+
+    let text = bench(TIM1_BASE).refused(reg::CCMR1, clear);
+    assert!(text.contains("undocumented OCREF_CLR input"), "{text}");
+    let text = bench(TIM3_BASE).set(reg::SMCR, OCCS).refused(reg::CCMR1, clear);
+    assert!(text.contains("ETR, which the timer does not have"), "{text}");
+}

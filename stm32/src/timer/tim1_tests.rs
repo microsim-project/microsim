@@ -411,7 +411,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         refused("timer channel 5 grouped with channels 1 to 3 (GC5Cx)")
     );
     assert_eq!(b.write(reg::CCMR3, 0b01), refused("a reserved bit of TIMx_CCMRx"));
-    assert_eq!(b.write(reg::CCMR3, OC1CE << 8), refused("timer OCREF clear (OCxCE)"));
     assert_eq!(b.write(reg::CR2, 0b0001 << 20), refused("timer master mode 2 (MMS2)"));
     assert_eq!(b.write(reg::CR2, 1 << 16 | 1 << 18 | 1 << 13), Ok(()), "OIS5, OIS6, OIS3N");
     assert_eq!(b.write(reg::CR2, 1 << 15), refused("a reserved bit of TIMx_CR2"));

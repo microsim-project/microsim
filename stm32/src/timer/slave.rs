@@ -24,6 +24,18 @@
 //! come faster than a quarter of the timer clock are a finding (section
 //! 18.4.3).
 //!
+//! ETRF also clears OCxREF, with OCCS and the channel's OCxCE set (section
+//! 18.3.12). OCxREF goes low as ETRF goes high, and stays low until ETRF is low
+//! and the comparison makes it active again, in the next PWM cycle, or with a
+//! duty of 100% until the next overflow. The forced modes take no notice. As
+//! ES0568 rev 4 section 2.6.3 and ES0418 rev 6 section 2.8.3 have it, a reset
+//! mode that restarts the counter before the comparison has made OCxREF
+//! inactive leaves it low for another cycle.
+// TODO: measure on hardware whether OCREF clear works on a channel in frozen
+// mode, which the manual does not name (the model: it does), and whether PWM
+// mode 2 with CCRx = 0, also a duty of 100%, returns at the overflow as PWM mode
+// 1 with CCRx above ARR does (the model: yes).
+//!
 //! The model has no delay between TRGI and its effect. MSM, which delays the
 //! effect so that the slaves of this timer keep in step with it, therefore
 //! changes nothing.
@@ -260,6 +272,51 @@ impl Regs {
         }
     }
 
+    /// Whether ETRF clears OCxREF of a channel with TIMx_CCMRx at `ccmr`.
+    fn clears(smcr: u32, ccmr: [u32; 3]) -> bool {
+        smcr & OCCS != 0 && (1..=6).any(|n| clearable(ccmr, n))
+    }
+
+    /// Whether ETRF is high and OCCS sends it to the channels.
+    pub(super) fn clearing(&self) -> bool {
+        self.smcr & OCCS != 0
+            && self.slave.inputs.iter().any(|input| {
+                input.source == Source::External
+                    && input.used
+                    && input.high != (self.smcr & ETP != 0)
+            })
+    }
+
+    /// Hold OCxREF low on the channels that ETRF clears while it is high.
+    pub(super) fn clear_outputs(&mut self) {
+        if !self.clearing() {
+            return;
+        }
+        for index in self.outputs() {
+            let forced = matches!(self.mode(index), mode::FORCE_ACTIVE | mode::FORCE_INACTIVE);
+            if clearable(self.ccmr, index + 1) && !forced {
+                self.channels[index].ocref = false;
+            }
+        }
+    }
+
+    /// The counter overflowed: OCxREF of a channel with OCxCE and a duty of
+    /// 100%, which no comparison would make active again, "is enabled again"
+    /// (section 18.3.12).
+    pub(super) fn enable_full_outputs(&mut self) {
+        for index in self.outputs() {
+            let ccr = self.channels[index].ccr_now;
+            let full = match self.pwm2(index) {
+                Some(false) => ccr > self.arr_now,
+                Some(true) => ccr == 0 && !self.down && !self.centre(),
+                None => false,
+            };
+            if full && clearable(self.ccmr, index + 1) {
+                self.channels[index].ocref = true;
+            }
+        }
+    }
+
     /// Follow the inputs that the settings use now, from `cx`'s cycle on, and
     /// no others. An unclear input is a finding, and reads as low.
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
@@ -267,7 +324,8 @@ impl Regs {
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
         for input in &mut self.slave.inputs {
             let encoder = encoding && matches!(input.source, Source::Channel(_));
-            let external = self.smcr & ECE != 0 && input.source == Source::External;
+            let external = (self.smcr & ECE != 0 || Self::clears(self.smcr, self.ccmr))
+                && input.source == Source::External;
             let used = encoder || external || trigger == Some(input.source);
             if used && !input.used {
                 let level = cx.nets.level_at(input.net, now);
@@ -304,6 +362,9 @@ impl Regs {
             && self.encoding()
         {
             self.encoder_edge(index, time, cycle, cx);
+        }
+        if source == Source::External {
+            self.compare();
         }
         let edge = match source {
             Source::External => self.external_edge(high, time, cycle, cx),
@@ -356,8 +417,9 @@ impl Regs {
         self.slave.divider.edges = 0;
         let last = self.slave.divider.last.replace(cycle);
         // Section 18.4.3: "External trigger signal ETRP frequency must be at
-        // most 1/4 of CK_INT frequency."
-        if last.is_some_and(|last| cycle - last < 4 * timer_clock(cx)) {
+        // most 1/4 of CK_INT frequency." OCREF clear is by the level.
+        let clocks = self.smcr & ECE != 0 || self.trigger_source() == Some(Source::External);
+        if clocks && last.is_some_and(|last| cycle - last < 4 * self.timer_clock(cx)) {
             let etr = self.slave.inputs.iter().find(|input| input.source == Source::External);
             let net = etr.expect("ETR changed").net;
             cx.report(Finding::clock_frequency(net, time, ETR));
@@ -402,11 +464,6 @@ impl Regs {
                 what: "the timer's external trigger filter (TIMx_SMCR ETF)",
             });
         }
-        if value & OCCS != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "ETR as the source of the timer's OCREF clear (TIMx_SMCR OCCS)",
-            });
-        }
         let modes = [self.smcr, value].map(sms_of);
         if ts_of(self.smcr) != ts_of(value) && !modes.contains(&sms::DISABLED) {
             // Section 18.4.3: TS "must be changed only when they are not used
@@ -422,7 +479,33 @@ impl Regs {
         self.smcr = value;
         self.follow_triggers(cx);
         self.follow_clock(cx);
+        self.compare();
         Ok(())
+    }
+
+    /// Whether the channels with OCxCE can be cleared as `cr1`, `smcr` and
+    /// `ccmr` would have it.
+    fn check_clear(&self, cr1: u32, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
+        if !(1..=6).any(|n| clearable(ccmr, n)) {
+            return Ok(());
+        }
+        let what = if smcr & OCCS == 0 {
+            match self.caps.clear_input {
+                Some(what) => what,
+                None => return Ok(()),
+            }
+        } else if self.caps.smcr & ECE == 0 {
+            "OCREF clear by ETR, which the timer does not have (TIMx_SMCR OCCS)"
+        } else if smcr & (ECE | ETPS) != 0 {
+            // Section 18.3.12: "The external trigger prescaler should be kept
+            // off", and "The external clock mode 2 must be disabled".
+            "OCREF clear by ETR with its prescaler or external clock mode 2 (TIMx_SMCR ETPS, ECE)"
+        } else if cr1 & CKD != 0 {
+            "the timer's external trigger input ETR with TIMx_CR1 CKD other than 00"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// Whether the slave mode controller can work as `cr1`, `smcr`, `ccmr` and
@@ -436,6 +519,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        self.check_clear(cr1, smcr, ccmr)?;
         if smcr & ECE != 0 || mode != sms::DISABLED && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
         }
@@ -479,6 +563,12 @@ impl Regs {
             _ => refuse("a reserved TIMx_SMCR TS value"),
         }
     }
+}
+
+/// Whether channel `n` is an output with OCxCE set in `ccmr`, the TIMx_CCMRx.
+fn clearable(ccmr: [u32; 3], n: usize) -> bool {
+    let channel = ccmr[(n - 1) / 2] >> ccmr_shift(n);
+    channel & CC1S == 0 && channel & OC1CE != 0
 }
 
 /// Whether ETR can clock or trigger the counter with `cr1` and `smcr`.
