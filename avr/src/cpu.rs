@@ -634,10 +634,11 @@ impl Cpu {
                         self.r[0] = self.read_far_program_byte(bus, self.extended_z_byte())?;
                         Ok(3)
                     }
-                    // WDR. Correct only while the watchdog is disabled, which
-                    // is the reset state. Revisit when the watchdog is
-                    // modelled.
-                    0x95A8 => Ok(1),
+                    0x95A8 => {
+                        // WDR
+                        bus.restart_watchdog()?;
+                        Ok(1)
+                    }
                     0x9588 => {
                         // SLEEP. Without the sleep-enable bit it is a no-op.
                         self.sleeping = bus.sleep()?;

@@ -4,13 +4,13 @@
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
 //! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
-//! USARTs and SPI modelled. The ATmega328P and ATmega168P have Timer/Counter2
-//! too, in synchronous operation, and the TWI but for arbitration and bus
-//! errors. The ATmega32U4 has Timer/Counter3 and 4, the TWI likewise, its
-//! PLL, USB controller and JTAG pins too, the ATmega2560 Timer/Counter2, 3,
-//! 4 and 5, the TWI likewise, its external memory interface and JTAG pins,
-//! and the ATmega16U2 its PLL and USB controller. Their other peripherals
-//! fault when the firmware touches them.
+//! USARTs and SPI modelled, and all but the ATmega16U2 the watchdog. The
+//! ATmega328P and ATmega168P have Timer/Counter2 too, in synchronous operation,
+//! and the TWI but for arbitration and bus errors. The ATmega32U4 has
+//! Timer/Counter3 and 4, the TWI likewise, its PLL, USB controller and JTAG
+//! pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI likewise, its
+//! external memory interface and JTAG pins, and the ATmega16U2 its PLL and USB
+//! controller. Their other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -55,6 +55,7 @@ pub mod timer8;
 pub mod twi;
 pub mod usart;
 pub mod usb;
+pub mod wdt;
 pub mod xmem;
 
 #[cfg(test)]
@@ -90,6 +91,8 @@ pub struct Shared {
     pub io_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
+    /// WDRF in MCUSR, which keeps the watchdog's WDE set.
+    pub wdrf: bool,
 }
 
 /// What the CPU core needs from the rest of the chip.
@@ -153,4 +156,7 @@ pub trait Bus {
     /// The CPU executed SLEEP. Returns whether it should actually stop,
     /// which depends on the chip's sleep-enable bit.
     fn sleep(&mut self) -> Result<bool, Self::Error>;
+
+    /// The CPU executed WDR, which starts the watchdog's count again.
+    fn restart_watchdog(&mut self) -> Result<(), Self::Error>;
 }

@@ -29,7 +29,7 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
-use crate::{exint, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
+use crate::{exint, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -226,6 +226,10 @@ pub(crate) enum Model {
         scl: Pin,
         sda: Pin,
     },
+    Wdt {
+        layout: Layout,
+        vector: u32,
+    },
     System {
         layout: Layout,
         /// Whether the chip has a clock switch, whose registers the layout
@@ -330,6 +334,11 @@ impl Device {
         fuses::find(self, name).is_some()
     }
 
+    /// Whether the chip has a watchdog with a model.
+    pub(crate) fn has_watchdog(&self) -> bool {
+        self.models.iter().any(|planned| matches!(planned.model, Model::Wdt { .. }))
+    }
+
     /// The name of the I/O register at a data-space address, if there is
     /// one. A register of two bytes is named by its bytes, as in the
     /// datasheet's register summary: `UBRR0L` and `UBRR0H`.
@@ -344,7 +353,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 17] = [
+const MODELS: [(&str, Plan); 18] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("xmem", plan_xmem),
@@ -357,6 +366,7 @@ const MODELS: [(&str, Plan); 17] = [
     ("usart", plan_usart),
     ("spi", plan_spi),
     ("twi", plan_twi),
+    ("wdt", plan_wdt),
     ("usb_device", plan_usb),
     ("usb_controller", plan_usb_controller),
     ("pll", plan_pll),
@@ -677,6 +687,19 @@ fn plan_pll_of(
 
 /// The CPU's registers are the core's own, and some that our [`System`] and
 /// [`Gpior`] models have. The system model has the PLL's too.
+/// The watchdog. One with an early warning interrupt and a clock divider, as
+/// on the ATmega16U2, has no model, so that its registers fault.
+fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    if peripheral.registers.iter().any(|register| register.name == "WDTCKD") {
+        return Ok(());
+    }
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &wdt::REGISTERS)?;
+    let vector = planner.vector(peripheral, "WDT")?;
+    planner.add(name, addresses, Model::Wdt { layout, vector });
+    Ok(())
+}
+
 fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {

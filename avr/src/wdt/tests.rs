@@ -1,0 +1,526 @@
+//! The watchdog, DS40002061B sections 11.8 and 11.9.2.
+
+use super::*;
+use crate::asm::Asm;
+use crate::mega::{Config, Standalone, Stop};
+use crate::system::{CLKPR, MCUSR, MCUSR_EXTRF, MCUSR_PORF, MCUSR_WDRF, SMCR};
+use crate::testing::{build_for, crystal, crystal_for, in_atmega328p, in_peripheral};
+use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
+use microsim_core::sim::net::{Drive, Electrical};
+
+/// The shortest time-out, 2048 cycles at 128 kHz: table 11-2.
+const MS_16: Time = Time::from_ms(16);
+
+/// A cycle of the chip, at 16 MHz.
+const CYCLE: Time = Time::from_ps(62_500);
+
+/// More than an instruction takes, by which a run may go past its deadline.
+const MARGIN: Time = Time::from_ps(62_500 * 4);
+
+/// Where the programs have the handler that every vector jumps to. It
+/// counts in r20.
+const HANDLER: u16 = 128;
+
+/// Write `value` to WDTCSR by the timed sequence of section 11.8.2.
+fn set(a: &mut Asm, value: u8) {
+    a.ldi(16, WDCE | WDE).ldi(17, value).sts(WDTCSR, 16).sts(WDTCSR, 17);
+}
+
+/// A program that counts its starts in r21, does what `setup` writes and
+/// spins. Its handler counts in r20.
+fn program(a: &mut Asm, setup: impl FnOnce(&mut Asm)) {
+    a.jmp(HANDLER + 4);
+    while a.here() < HANDLER {
+        a.jmp(HANDLER);
+    }
+    a.subi(20, 0xFF).reti().nop().nop();
+    a.subi(21, 0xFF);
+    setup(a);
+    a.halt();
+}
+
+/// An ATmega328P at 16 MHz with [`program`], which is out of reset 14 CK
+/// after it: DS40002061B table 9-6.
+fn chip(setup: impl FnOnce(&mut Asm)) -> Standalone {
+    build_for(crystal(16_000_000).fuse("SUT", 0b01), |a| program(a, setup))
+}
+
+fn wdtcsr(mcu: &mut Standalone) -> u8 {
+    mcu.read(u32::from(WDTCSR), Size::Byte).unwrap() as u8
+}
+
+fn mcusr(mcu: &mut Standalone) -> u8 {
+    mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8
+}
+
+fn run_to(mcu: &mut Standalone, time: Time) {
+    let stop = mcu.run_to(time);
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+}
+
+/// Run `mcu` until it spins, and return the cycles then. The run never halts
+/// while the watchdog counts.
+fn run_to_spin(mcu: &mut Standalone) -> u64 {
+    const SPIN: u16 = 0xCFFF;
+    while mcu.mem.flash_word(mcu.cpu.pc) != Some(SPIN) {
+        mcu.step().unwrap();
+    }
+    mcu.cycles()
+}
+
+/// Run `mcu` up to just before `time` and just after: whether WDIF is set
+/// then.
+fn wdif_around(mcu: &mut Standalone, time: Time) -> [bool; 2] {
+    [time - MARGIN, time + MARGIN].map(|time| {
+        run_to(mcu, time);
+        wdtcsr(mcu) & WDIF != 0
+    })
+}
+
+/// Table 11-2: WDP3:0 select 2K cycles of the oscillator, 16 ms, to 1024K,
+/// 8 s, each twice as long as the one before. The table rounds from 0.125 s
+/// on.
+#[test]
+fn the_time_outs_are_those_of_table_11_2() {
+    for wdp in 0..=9 {
+        let bits = if wdp & 8 != 0 { WDP3 } else { 0 } | wdp & 7;
+        let mut mcu = chip(|a| set(a, WDIE | bits));
+        assert_eq!(wdif_around(&mut mcu, MS_16 * (1 << wdp)), [false, true], "WDP = {wdp}");
+        assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE | bits);
+    }
+}
+
+/// Table 11-2: WDP3:0 from 10 are reserved.
+#[test]
+fn a_reserved_time_out_is_not_modelled() {
+    let what = "a reserved watchdog time-out (WDTCSR WDP3:0)";
+    let fault = in_atmega328p(in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
+    for wdp in 2..=7 {
+        let mut mcu = chip(|a| set(a, WDIE | WDP3 | wdp));
+        assert_eq!(mcu.run(1_000), Err(fault.clone()), "{wdp}");
+    }
+}
+
+/// Table 11-1: with WDE and WDIE clear the watchdog is stopped, as after a
+/// power-on reset.
+#[test]
+fn the_watchdog_is_stopped_after_power_on() {
+    let mut mcu = chip(|_| {});
+    run_to(&mut mcu, Time::from_ms(10_000));
+    assert_eq!((wdtcsr(&mut mcu), mcusr(&mut mcu), mcu.cpu.r[21]), (0, MCUSR_PORF, 1));
+}
+
+/// Table 11-1: with WDE set, a time-out resets the chip, which sets WDRF
+/// (section 11.9.1). The chip starts again after a pulse of one CK (section
+/// 11.6) and the start-up time.
+#[test]
+fn a_time_out_with_wde_set_resets_the_chip() {
+    let mut mcu = chip(|a| set(a, WDE | 1));
+    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert_eq!((mcu.cpu.r[21], mcusr(&mut mcu)), (1, MCUSR_PORF));
+    run_to(&mut mcu, MS_16 * 2 + CYCLE * 14);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
+    run_to(&mut mcu, MS_16 * 2 + CYCLE * 30);
+    assert_eq!(mcu.chip.running_since(), Some(2 * 256_000 + 15));
+    assert_eq!(mcu.cpu.r[21], 2);
+}
+
+/// Section 11.8.2: after a reset by the watchdog, "the device will be reset
+/// and the Watchdog Timer will stay enabled". "WDE is always set when WDRF is
+/// set" (section 11.9.2), and WDP3:0 are 0, so that it resets the chip again
+/// after 16 ms unless the program sees to it.
+#[test]
+fn the_watchdog_goes_on_with_the_shortest_time_out_after_its_reset() {
+    let mut mcu = chip(|a| {
+        // Only the first time round.
+        a.cpi(21, 1);
+        let skip = a.here() + 7;
+        a.brne(skip);
+        set(a, WDE | 1);
+    });
+    run_to(&mut mcu, MS_16 * 2 + CYCLE * 100);
+    assert_eq!((mcu.cpu.r[21], wdtcsr(&mut mcu)), (2, WDE));
+    // The count starts at the oscillator's last edge as the chip leaves
+    // reset.
+    run_to(&mut mcu, MS_16 * 3 - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, MS_16 * 3 + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}
+
+/// Section 11.9.2: "To clear WDE, WDRF must be cleared first." The routine
+/// of section 11.8.2 that turns the watchdog off does so.
+#[test]
+fn wde_stays_set_until_wdrf_is_cleared() {
+    let after_a_reset = |setup: fn(&mut Asm)| {
+        let mut mcu = chip(setup);
+        assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+        run_to(&mut mcu, Time::from_us(100));
+        wdtcsr(&mut mcu)
+    };
+    assert_eq!(after_a_reset(|a| set(a, 0)), WDE);
+    let clear = |a: &mut Asm| {
+        a.ldi(16, 0).sts(MCUSR, 16);
+    };
+    assert_eq!(after_a_reset(clear), WDE);
+    assert_eq!(
+        after_a_reset(|a| {
+            a.wdr().ldi(16, 0).sts(MCUSR, 16);
+            set(a, 0);
+        }),
+        0
+    );
+}
+
+/// An external reset stops the watchdog, unless WDRF is still set from
+/// before, which keeps WDE set: sections 11.9.1 and 11.9.2.
+#[test]
+fn an_external_reset_stops_the_watchdog_unless_wdrf_is_set() {
+    let mut mcu = chip(|_| {});
+    mcu.write(u32::from(WDTCSR), Size::Byte, (WDE | WDIE).into()).unwrap();
+    assert_eq!(wdtcsr(&mut mcu), WDE | WDIE);
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(wdtcsr(&mut mcu), 0);
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    run_to(&mut mcu, Time::from_us(100));
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF | MCUSR_WDRF);
+    assert_eq!(wdtcsr(&mut mcu), WDE);
+}
+
+/// Table 11-1: with WDIE alone set, each time-out requests the interrupt
+/// and nothing resets the chip. The vector clears WDIF. WDIE stays set, as
+/// in Microchip's simulator core for the ATmega168P: section 11.9.2 has the
+/// vector clear it in the interrupt and system reset mode.
+#[test]
+fn the_interrupt_mode_interrupts_at_every_time_out() {
+    let mut mcu = chip(|a| {
+        set(a, WDIE);
+        a.sei();
+    });
+    for count in 1..=5 {
+        run_to(&mut mcu, MS_16 * u64::from(count) - MARGIN);
+        assert_eq!(mcu.cpu.r[20], count - 1);
+        run_to(&mut mcu, MS_16 * u64::from(count) + CYCLE * 20);
+        assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (count, WDIE));
+    }
+    assert_eq!((mcu.cpu.r[21], mcusr(&mut mcu)), (1, MCUSR_PORF));
+}
+
+/// Section 11.9.2: with WDIE and WDE set, "the first time-out in the
+/// Watchdog Timer will set WDIF. Executing the corresponding interrupt
+/// vector will clear WDIE and WDIF automatically by hardware (the Watchdog
+/// goes to System Reset Mode)".
+#[test]
+fn the_interrupt_and_system_reset_mode_interrupts_and_then_resets() {
+    let mut mcu = chip(|a| {
+        set(a, WDE | WDIE);
+        a.sei();
+    });
+    run_to(&mut mcu, MS_16 + CYCLE * 20);
+    assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (1, WDE));
+    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
+}
+
+/// Section 11.9.2: "To stay in Interrupt and System Reset Mode, WDIE must be
+/// set after each interrupt." Any write sets it.
+#[test]
+fn setting_wdie_after_each_interrupt_puts_the_reset_off() {
+    let mut mcu = chip(|a| {
+        set(a, WDE | WDIE);
+        a.sei();
+    });
+    for count in 1..=4 {
+        run_to(&mut mcu, MS_16 * count + CYCLE * 20);
+        assert_eq!((u64::from(mcu.cpu.r[20]), wdtcsr(&mut mcu)), (count, WDE));
+        mcu.write(u32::from(WDTCSR), Size::Byte, (WDE | WDIE).into()).unwrap();
+    }
+    assert_eq!(mcu.cpu.r[21], 1);
+}
+
+/// Section 11.9.2: "If the interrupt is not executed before the next
+/// time-out, a System Reset will be applied."
+#[test]
+fn an_interrupt_not_taken_before_the_next_time_out_resets_the_chip() {
+    let mut mcu = chip(|a| set(a, WDE | WDIE));
+    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
+    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}
+
+/// Section 11.9.2: "WDIF is cleared by writing a logic one to the flag", and
+/// a zero leaves it.
+#[test]
+fn wdif_is_cleared_by_writing_a_one() {
+    let mut mcu = chip(|a| set(a, WDIE));
+    run_to(&mut mcu, MS_16 + MARGIN);
+    let addr = u32::from(WDTCSR);
+    mcu.write(addr, Size::Byte, WDIE.into()).unwrap();
+    assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE);
+    mcu.write(addr, Size::Byte, (WDIF | WDIE).into()).unwrap();
+    assert_eq!(wdtcsr(&mut mcu), WDIE);
+}
+
+/// Section 11.8.2: WDR is used "to restart the counter before the time-out
+/// value is reached".
+#[test]
+fn wdr_starts_the_count_again() {
+    // At 10 ms: 40 000 turns of 4 cycles.
+    let mut mcu = chip(|a| {
+        set(a, WDE);
+        a.ldi(24, 0x40).ldi(25, 0x9C);
+        let wait = a.here();
+        a.sbiw(24, 1).brne(wait).wdr();
+    });
+    // The WDR is a few cycles after 10 ms, which is an edge of the
+    // oscillator.
+    run_to(&mut mcu, Time::from_ms(26) - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, Time::from_ms(26) + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}
+
+/// WDR takes one cycle, DS40002198B table 6-123, with the watchdog stopped
+/// or not.
+#[test]
+fn wdr_takes_one_cycle() {
+    let cycles = |setup: fn(&mut Asm)| run_to_spin(&mut chip(setup));
+    let stopped = |a: &mut Asm| {
+        a.wdr();
+    };
+    assert_eq!(cycles(stopped), cycles(|_| {}) + 1);
+    let running = |a: &mut Asm| {
+        set(a, WDE);
+        a.wdr();
+    };
+    assert_eq!(cycles(running), cycles(|a| set(a, WDE)) + 1);
+}
+
+/// WDTCSR after a timed sequence for WDIE and WDP3:0 = 3 whose second write
+/// comes `nops` cycles later than it could, which is two cycles after the
+/// first.
+fn sequence_with(nops: usize) -> u8 {
+    let mut mcu = chip(|a| {
+        a.ldi(16, WDCE | WDE).ldi(17, WDIE | 3).sts(WDTCSR, 16);
+        for _ in 0..nops {
+            a.nop();
+        }
+        a.sts(WDTCSR, 17);
+    });
+    run_to_spin(&mut mcu);
+    wdtcsr(&mut mcu)
+}
+
+/// Section 11.8.2: "Within the next four clock cycles, write the WDE and
+/// Watchdog prescaler bits (WDP) as desired". Microchip's simulator core for
+/// the ATmega168P takes the write in the fourth cycle and not in the fifth
+/// too. WDIE needs no sequence.
+#[test]
+fn the_settings_change_only_within_four_cycles_of_wdce() {
+    assert_eq!([0, 1, 2].map(sequence_with), [WDIE | 3; 3]);
+    assert_eq!([3, 4].map(sequence_with), [WDE | WDIE; 2]);
+}
+
+/// Section 11.9.2: "Once written to one, hardware will clear WDCE after four
+/// clock cycles." An LDS after the STS reads in its second cycle.
+#[test]
+fn wdce_reads_as_one_for_four_cycles() {
+    let read_after = |nops| {
+        let mut mcu = chip(|a| {
+            a.ldi(16, WDCE | WDE).sts(WDTCSR, 16);
+            for _ in 0..nops {
+                a.nop();
+            }
+            a.lds(18, WDTCSR);
+        });
+        run_to_spin(&mut mcu);
+        mcu.cpu.r[18]
+    };
+    assert_eq!([0, 1, 2].map(read_after), [WDCE | WDE; 3]);
+    assert_eq!([3, 4].map(read_after), [WDE; 2]);
+}
+
+/// Section 11.9.2: "To clear the WDE bit, and/or change the prescaler bits,
+/// WDCE must be set." Setting WDE needs no sequence, and WDCE is not set
+/// without WDE (section 11.8.2).
+#[test]
+fn without_the_sequence_wde_is_only_set_and_the_time_out_kept() {
+    let mut mcu = chip(|_| {});
+    for (value, reads) in
+        [(WDIE | 7, WDIE), (WDCE | WDIE, WDIE), (WDE | WDP3, WDE), (0, WDE), (WDIE, WDE | WDIE)]
+    {
+        mcu.write(u32::from(WDTCSR), Size::Byte, value.into()).unwrap();
+        assert_eq!(wdtcsr(&mut mcu), reads, "{value:#010b}");
+    }
+}
+
+/// Section 11.8.2 has the second write of the sequence "with the WDCE bit
+/// cleared". What it changes with WDCE set is not modelled: Microchip's
+/// simulator core for the ATmega168P changes the time-out.
+#[test]
+fn changing_the_settings_with_wdce_set_is_not_modelled() {
+    let what = "changing WDE or WDP3:0 with WDCE set (WDTCSR)";
+    let fault = in_atmega328p(in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
+    for value in [WDCE | WDE | 1, WDCE] {
+        let mut mcu = chip(|a| set(a, value));
+        assert_eq!(mcu.run(1_000), Err(fault.clone()));
+    }
+    // The first write again starts the sequence again.
+    let mut mcu = chip(|a| {
+        a.ldi(16, WDCE | WDE).ldi(17, WDIE).sts(WDTCSR, 16).nop().sts(WDTCSR, 16);
+        a.nop().nop().sts(WDTCSR, 17);
+    });
+    run_to_spin(&mut mcu);
+    assert_eq!(wdtcsr(&mut mcu), WDIE);
+}
+
+/// Section 11.8.2: "a change in the WDP bits can result in a time-out when
+/// switching to a shorter time-out period". It does so at once if as much has
+/// been counted, as in Microchip's simulator core for the ATmega168P.
+#[test]
+fn a_shorter_time_out_that_has_passed_already_times_out_at_once() {
+    let mut mcu = chip(|a| set(a, WDIE | 1));
+    let shorten = |mcu: &mut Standalone| {
+        for value in [WDCE | WDE, WDIE] {
+            mcu.write(u32::from(WDTCSR), Size::Byte, value.into()).unwrap();
+        }
+    };
+    run_to(&mut mcu, Time::from_ms(24));
+    shorten(&mut mcu);
+    run_to(&mut mcu, Time::from_ms(24) + MARGIN);
+    assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE);
+
+    let mut mcu = chip(|a| set(a, WDIE | 1));
+    run_to(&mut mcu, Time::from_ms(8));
+    shorten(&mut mcu);
+    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
+}
+
+/// Enabled again, the watchdog counts from zero without a WDR, as in
+/// Microchip's simulator core for the ATmega168P. The datasheet does not say.
+#[test]
+fn the_count_starts_from_zero_when_the_watchdog_is_enabled() {
+    let mut mcu = chip(|a| set(a, WDIE));
+    let addr = u32::from(WDTCSR);
+    run_to(&mut mcu, Time::from_ms(10));
+    mcu.write(addr, Size::Byte, 0).unwrap();
+    run_to(&mut mcu, Time::from_ms(30));
+    assert_eq!(wdtcsr(&mut mcu), 0);
+    mcu.write(addr, Size::Byte, WDIE.into()).unwrap();
+    assert_eq!(wdif_around(&mut mcu, Time::from_ms(46)), [false, true]);
+}
+
+/// Section 11.8.2: the watchdog counts "cycles of a separate on-chip 128kHz
+/// oscillator". Slowing the chip's clock leaves the time-out as it is.
+#[test]
+fn the_time_out_does_not_follow_the_chips_clock() {
+    let mut mcu = chip(|a| {
+        set(a, WDIE);
+        a.ldi(16, 0x80).ldi(17, 8).sts(CLKPR, 16).sts(CLKPR, 17);
+    });
+    run_to(&mut mcu, Time::from_us(15_980));
+    assert_eq!(mcu.chip.clock().hz(), 62_500);
+    assert_eq!(wdtcsr(&mut mcu), WDIE);
+    // A cycle is 16 µs now.
+    run_to(&mut mcu, Time::from_us(16_020));
+    assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE);
+}
+
+/// SMCR for power-down mode, with SE: DS40002061B table 10-2.
+const POWER_DOWN: u8 = 0b010 << 1 | 1;
+
+/// Table 10-1: the watchdog wakes the chip from power-down mode by its
+/// interrupt, and the program goes on. Section 10.5: "the Watchdog
+/// continue[s] operating (if enabled)".
+#[test]
+fn the_interrupt_wakes_the_chip_from_power_down_mode() {
+    let mut mcu = chip(|a| {
+        set(a, WDIE);
+        a.ldi(16, POWER_DOWN).sts(SMCR, 16).sei().sleep().ldi(22, 1);
+    });
+    run_to(&mut mcu, MS_16 - MARGIN);
+    assert!(mcu.cpu.sleeping);
+    // 16K CK of start-up time from power-down: table 9-6.
+    run_to(&mut mcu, MS_16 + CYCLE * (16 * 1024));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[22]), (0, 0));
+    run_to(&mut mcu, MS_16 + CYCLE * (16 * 1024 + 30));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[22], mcu.cpu.r[21]), (1, 1, 1));
+}
+
+/// Section 10.5: "a Watchdog System Reset" wakes the chip from power-down
+/// mode, and it starts from the reset vector.
+#[test]
+fn a_reset_by_the_watchdog_ends_power_down_mode() {
+    let mut mcu = chip(|a| {
+        a.cpi(21, 1);
+        let skip = a.here() + 12;
+        a.brne(skip);
+        set(a, WDE);
+        a.ldi(16, POWER_DOWN).sts(SMCR, 16).sei().sleep().nop();
+    });
+    run_to(&mut mcu, MS_16 - MARGIN);
+    assert!(mcu.cpu.sleeping);
+    run_to(&mut mcu, MS_16 + CYCLE * 30);
+    assert_eq!((mcu.cpu.sleeping, mcu.cpu.r[21]), (false, 2));
+}
+
+/// The ATmega168P, ATmega2560 and ATmega32U4 have the same watchdog:
+/// DS40002065A section 11.9.2, DS40002211A section 12.5.2 and Atmel-7766J
+/// section 8.11.1.
+#[test]
+fn the_other_chips_have_the_same_watchdog() {
+    let hz_16m = |device| crystal_for(device, 16_000_000);
+    let atmega2560 = hz_16m(atmega2560::device()).fuse("CKSEL", 0b1111).unprogram("JTAGEN");
+    let atmega32u4 = hz_16m(atmega32u4::device()).fuse("CKSEL", 0b1111).unprogram("JTAGEN");
+    for config in [hz_16m(atmega168p::device()), atmega2560, atmega32u4] {
+        let name = config.device.name.clone();
+        let mut mcu = build_for(config, |a| {
+            program(a, |a| {
+                set(a, WDE | WDIE);
+                a.sei();
+            });
+        });
+        run_to(&mut mcu, MS_16 + CYCLE * 20);
+        assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (1, WDE), "{name}");
+        run_to(&mut mcu, MS_16 * 2 + MARGIN);
+        assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF, "{name}");
+    }
+}
+
+/// The ATmega16U2's watchdog has an early warning interrupt and a clock
+/// divider (Atmel-7799E section 10.4), and no model. It cannot run then, and
+/// WDR does nothing.
+#[test]
+fn wdr_does_nothing_without_a_model_of_the_watchdog() {
+    let config = Config::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
+    let mut mcu = build_for(config, |a| {
+        a.wdr().halt();
+    });
+    assert_eq!(run_to_spin(&mut mcu), 1);
+}
+
+/// The count starts as the chip leaves reset, here when a low RESET pin lets
+/// it go. tTOUT is timed by the same oscillator, and may be longer than the
+/// shortest time-out: DS40002061B table 9-2.
+#[test]
+fn the_watchdog_does_not_run_while_the_chip_is_in_reset() {
+    let mut mcu = chip(|_| {});
+    let net = mcu.pin("PC6").unwrap();
+    let mut part = mcu.sim.build_component("SW1", None).on(mcu.rails);
+    let button = part.add_driver(net, Electrical::PLACEHOLDER);
+    assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
+    mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
+    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(100));
+    run_to(&mut mcu, Time::from_ms(116) - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, Time::from_ms(116) + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}

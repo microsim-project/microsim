@@ -145,6 +145,8 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Twi { vector, scl, sda, .. } => {
                 assert_eq!((*vector, *scl, *sda), (36, pin('D', 0), pin('D', 1)));
             }
+            // Table 9-1: WDT is vector 13, counted from 1.
+            Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
         }
     }
 }
@@ -163,6 +165,7 @@ fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
         "USART1",
         "SPI",
         "TWI",
+        "WDT",
         "USB_DEVICE",
         "SYSTEM",
         "GPIOR",

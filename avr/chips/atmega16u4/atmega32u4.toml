@@ -270,6 +270,7 @@ checked = true
 [peripheral.WDT]
 kind = "wdt"
 at = { WDTCSR = 0x60 }
+checked = true
 
 [peripheral.WDT.interrupts]
 WDT = { number = 13, wakeup = ["adc", "down", "save", "standby", "extended"] }

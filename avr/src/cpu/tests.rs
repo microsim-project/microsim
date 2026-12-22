@@ -59,6 +59,10 @@ impl Bus for Memory {
     fn sleep(&mut self) -> Result<bool, ComponentFault> {
         unreachable!("no test sleeps")
     }
+
+    fn restart_watchdog(&mut self) -> Result<(), ComponentFault> {
+        unreachable!("no test uses WDR")
+    }
 }
 
 /// A core as the ATmega2560 has it, and memory with `program` in flash at

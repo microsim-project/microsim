@@ -160,6 +160,8 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Twi { vector, scl, sda, .. } => {
                 assert_eq!((*vector, *scl, *sda), (39, pin('D', 0), pin('D', 1)));
             }
+            // Table 14-1: WDT is vector 13, counted from 1.
+            Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
             Model::System { .. } | Model::Gpior { .. } => {}
             other => panic!("{other:?}"),
         }
@@ -167,7 +169,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "XMEM", "EXINT", "EEPROM", "TC0", "TC2", "TC1", "TC3", "TC4", "TC5", "USART0", "USART1",
-        "USART2", "USART3", "SPI", "TWI", "SYSTEM", "GPIOR",
+        "USART2", "USART3", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
     ];
     assert_eq!(names, expected);
 }

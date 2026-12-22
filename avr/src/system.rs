@@ -237,6 +237,14 @@ impl System {
         Time::from_ps(ck * 1_000_000_000_000 / self.source_hz)
     }
 
+    /// The watchdog hears of WDRF through what the peripherals share.
+    fn share_wdrf(&self, cx: &mut BusCx) {
+        let wdrf = self.mcusr & MCUSR_WDRF != 0;
+        if cx.shared::<Shared>().wdrf != wdrf {
+            cx.shared_mut::<Shared>().wdrf = wdrf;
+        }
+    }
+
     /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
     /// write to MCUCR.
     fn write_jtd(&mut self, jtd: bool, cx: &mut BusCx) {
@@ -368,7 +376,10 @@ impl MemoryMapped for System {
                     what: "writing a one to a clear reset flag in MCUSR",
                 });
             }
-            MCUSR => self.mcusr &= value,
+            MCUSR => {
+                self.mcusr &= value;
+                self.share_wdrf(cx);
+            }
             MCUCR if value & MCUCR_PUD != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the global pull-up disable (PUD)",
@@ -477,6 +488,7 @@ impl Peripheral for System {
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;
+        self.share_wdrf(cx);
         Ok(())
     }
 }

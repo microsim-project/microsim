@@ -23,7 +23,7 @@ use microsim_mchp::{Model, Space};
 /// fault. Not TCNT1 and ICR1: reading their low byte changes TEMP. Firmware
 /// reads them instead. Not TCCR1C, whose strobes Microchip's core shows as
 /// 0xFF to a peek.
-const IO: [(u16, &str); 46] = [
+const IO: [(u16, &str); 47] = [
     (0x23, "PINB"),
     (0x24, "DDRB"),
     (0x25, "PORTB"),
@@ -51,6 +51,7 @@ const IO: [(u16, &str); 46] = [
     (0x53, "SMCR"),
     (0x54, "MCUSR"),
     (0x55, "MCUCR"),
+    (0x60, "WDTCSR"),
     (0x61, "CLKPR"),
     (0x68, "PCICR"),
     (0x69, "EICRA"),
@@ -490,6 +491,52 @@ fn eeprom_reads_go_as_in_microchips_core() {
     assert_eq!(r[8..13], [0x01, 0xFF, 0x30, 0x00, 0x22], "EEARH, EEARL, EECR, EECR, EEDR");
     assert_eq!(r[21], 0x5A, "the read with EEPROM Ready interrupts");
     assert!(r[20] > 3, "EEPROM Ready taken {} times", r[20]);
+}
+
+/// WDTCSR takes its writes, by the timed sequence and without, and WDCE
+/// clears itself as in Microchip's core. The watchdog is stopped or restarted
+/// before it times out: that core's oscillator has a rate of its own.
+#[test]
+fn the_watchdogs_settings_change_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+        .macro sequence value, gap
+            ldi r16, (1 << WDCE) | (1 << WDE)
+            ldi r17, \\value
+            sts WDTCSR, r16
+            .rept \\gap
+            nop
+            .endr
+            sts WDTCSR, r17
+            lds r18, WDTCSR
+            nop
+            nop
+            nop
+        .endm
+        .macro plain value
+            ldi r17, \\value
+            sts WDTCSR, r17
+            lds r18, WDTCSR
+        .endm
+            sequence 0x40, 0        ; the interrupt mode
+            sequence 0x43, 1        ; with another time-out
+            sequence 0x61, 2        ; in the last cycle
+            wdr
+            plain 0x47              ; the time-out stays
+            plain 0x48              ; WDE is set
+            plain 0x40              ; and stays
+            plain 0x10              ; WDCE alone is not set
+            plain 0x07
+            sequence 0x21, 3        ; too late
+            sequence 0x21, 0        ; 8 s, with WDIE and WDE clear
+            plain 0x08
+            sequence 0x00, 2
+        done:
+            rjmp done
+        "
+    );
+    Pair::from_elf("watchdog_settings", elf).compare(u64::MAX);
 }
 
 fn toggle_after(

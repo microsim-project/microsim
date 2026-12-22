@@ -125,6 +125,9 @@ impl Asm {
     pub fn sleep(&mut self) -> &mut Self {
         self.word(0x9588)
     }
+    pub fn wdr(&mut self) -> &mut Self {
+        self.word(0x95A8)
+    }
     pub fn rjmp(&mut self, target: u16) -> &mut Self {
         let k = self.offset(target, 12);
         self.word(0xC000 | k)

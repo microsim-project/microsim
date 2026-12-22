@@ -5,11 +5,11 @@
 //! the EEPROM, Timer/Counter0, the 16-bit Timer/Counters with their PWM modes,
 //! compare outputs and input capture, USART0, the general purpose I/O
 //! registers, the system registers for sleep, MCU control and the clock
-//! prescaler, the JTAG interface's pins with its TAP controller held in
-//! Test-Logic-Reset, and the reset logic: the start-up time after power-on and
-//! the RESET pin. An access to any other I/O register is a fault that names the
-//! register: a register without a model that acted as plain memory could make
-//! broken firmware look like it works.
+//! prescaler, the watchdog, the JTAG interface's pins with its TAP controller
+//! held in Test-Logic-Reset, and the reset logic: the start-up time after
+//! power-on, the RESET pin and the watchdog's reset. An access to any other I/O
+//! register is a fault that names the register: a register without a model
+//! that acted as plain memory could make broken firmware look like it works.
 //!
 //! The chip is a device in a [`Sim`](microsim_core::sim::Sim), run by
 //! [`microsim_core::chip`] like every other chip. Peripherals read the nets
@@ -30,7 +30,7 @@ use super::gpior::Gpior;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
-use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, xmem};
+use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 use microsim_core::chip::{
@@ -355,6 +355,8 @@ pub struct Memory {
     /// The external memory interface, which shows accesses to internal
     /// memory on its pins while it is on.
     xmem: Option<PeripheralId>,
+    /// Whether the chip has a watchdog with a model, which WDR restarts.
+    watchdog: bool,
 }
 
 impl Memory {
@@ -367,6 +369,7 @@ impl Memory {
             fuses,
             plain_io: None,
             xmem: None,
+            watchdog: device.has_watchdog(),
         }
     }
 
@@ -756,6 +759,16 @@ impl Bus for InstructionBus<'_> {
         let (_, wake) = modes.iter().find(|&&(of, _)| of == mode).expect("SLEEP faults otherwise");
         self.slept = Some(Asleep::In { mode, wake: *wake });
         Ok(true)
+    }
+
+    /// A watchdog without a model cannot run, as its registers fault, and
+    /// then WDR does nothing.
+    fn restart_watchdog(&mut self) -> Result<(), Stopped> {
+        if !self.mem.watchdog {
+            return Ok(());
+        }
+        let access = IoAccess::Write(wdt::RESTART, Size::Byte, 0);
+        self.request(self.start + 1, Request::Access(access)).map(|_| ())
     }
 }
 
@@ -1233,6 +1246,9 @@ fn add_models(
     for planned in &device.models {
         let id = add_model(peripherals, planned, device, wiring, clock, fused);
         claim(map, planned.addresses.iter().copied(), id);
+        if let Model::Wdt { .. } = planned.model {
+            map.claim(wdt::RESTART, wdt::RESTART, id);
+        }
         if let Model::Xmem { external, .. } = planned.model {
             claim(map, external..=0xFFFF, id);
             map.claim(xmem::INTERNAL, xmem::INTERNAL + 0xFFFF, id);
@@ -1246,7 +1262,7 @@ fn add_models(
 /// 9.1.2: it "is used by the majority of the I/O modules, like
 /// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
 /// ports and the external interrupts see their pins in sleep, and the TWI
-/// its address.
+/// its address, and the watchdog counts on.
 fn on_io_clock(model: &Model) -> bool {
     match model {
         Model::Timer8 { .. }
@@ -1256,6 +1272,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Spi { .. } => true,
         Model::Usb { .. }
         | Model::Twi { .. }
+        | Model::Wdt { .. }
         | Model::System { .. }
         | Model::Gpior { .. }
         | Model::Exint { .. }
@@ -1322,6 +1339,9 @@ fn add_model(
         Model::Twi { layout, vector, .. } => {
             let wires = wiring.twi.expect("the TWI is wired");
             peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
+        }
+        Model::Wdt { layout, vector } => {
+            peripherals.push(name, wdt::placed(layout.clone(), *vector))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];
