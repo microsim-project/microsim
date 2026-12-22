@@ -214,3 +214,14 @@ fn a_reset_clears_the_registers() {
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
     assert_eq!((read(&mut mcu, 0x00), read(&mut mcu, 0x100)), (0, 0));
 }
+
+/// A peripheral's requests have the lines that table 49 gives them.
+///
+/// RM0490 rev 6 table 49: line 16 is SPI1_RX, and 17 SPI1_TX.
+#[test]
+fn table_49_gives_a_request_its_line() {
+    assert_eq!(request_line("SPI1", "RX"), Some(16));
+    assert_eq!(request_line("SPI1", "TX"), Some(17));
+    assert_eq!(request_line("SPI1", "CH1"), None);
+    assert_eq!(request_signal(17).as_deref(), Some("SPI1_TX_DMA"));
+}

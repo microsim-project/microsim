@@ -73,14 +73,20 @@
 //! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read on `<name>_RX_DMA`,
 //! which the DMAMUX routes to the DMA (see [`crate::dmamux`]). The DMA's
 //! access has the size of its channel's PSIZE, so a half-word packs two
-//! frames of up to 8 bits, as it does from the CPU.
+//! frames of up to 8 bits, as it does from the CPU. For an odd number of those,
+//! LDMA_TX has the last half-word that the DMA writes send its low byte alone,
+//! and LDMA_RX has RXNE rise with one byte for the last that it reads. The
+//! model looks at what the channel has left as the SPI's registers or FIFOs
+//! change, so the channel has to be enabled before SPE, as section 27.5.9 has
+//! it.
+// TODO: check on hardware what the high byte of the last half-word that the DMA
+// reads has with LDMA_RX. The model gives 0.
 //!
 //! A read of SPIx_DR that RXFIFO has too little for is a finding, as no
 //! document says what it gives. Allowed, the missing bytes read as 0.
 // TODO: check on hardware what a read of an empty RXFIFO gives.
 //!
-//! Not modelled, and a fault: I2S, CRC, an odd number of packed
-//! frames by DMA (LDMA_TX, LDMA_RX), TI mode, NSS pulse mode, changes that
+//! Not modelled, and a fault: I2S, CRC, TI mode, NSS pulse mode, changes that
 //! sections 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
 //! a change of the direction then, except to end RXONLY, clearing SPE before a
 //! frame that a controller sends or a target only receives ends, or with more
@@ -98,7 +104,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::dmamux::Requests;
+use crate::dmamux::{Requests, Serving, request_line};
 use crate::gate::Gate;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -178,11 +184,8 @@ const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT
 
 /// The bits of SPIx_CR2 whose features the model refuses, with what they
 /// are.
-const CR2_REFUSED: &[(u32, &str)] = &[
-    (LDMA_TX | LDMA_RX, "SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)"),
-    (FRF, "SPI TI mode (FRF)"),
-    (NSSP, "SPI NSS pulse mode (NSSP)"),
-];
+const CR2_REFUSED: &[(u32, &str)] =
+    &[(FRF, "SPI TI mode (FRF)"), (NSSP, "SPI NSS pulse mode (NSSP)")];
 
 /// The registers of SPI1, with the reset values of section 27.9.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -449,6 +452,8 @@ pub struct Regs {
     irq: u32,
     pins: Pins,
     requests: Requests,
+    /// The DMAMUX's lines of its DMA requests, TX first.
+    lines: [u32; 2],
     cr1: u32,
     cr2: u32,
     crcpr: u32,
@@ -469,6 +474,8 @@ pub struct Regs {
     slept_at: Option<u64>,
     /// The cycle at which RXNE last rose.
     rxne_rose: u64,
+    /// The DMA channel that reads SPIx_DR has one item left.
+    last_received: bool,
     ovr: bool,
     /// SPIx_DR was read since OVR was set: a read of SPIx_SR clears it.
     ovr_read: bool,
@@ -502,6 +509,9 @@ impl Regs {
             irq,
             pins,
             requests,
+            lines: ["TX", "RX"].map(|request| {
+                request_line(&description.name, request).expect("an SPI has two request lines")
+            }),
             cr1: 0,
             cr2: 0x0700,
             crcpr: 0x0007,
@@ -515,6 +525,7 @@ impl Regs {
             target: Target::IDLE,
             slept_at: None,
             rxne_rose: 0,
+            last_received: false,
             ovr: false,
             ovr_read: false,
             modf: false,
@@ -603,7 +614,10 @@ impl Regs {
     }
 
     fn rxne(&self) -> bool {
-        let threshold = if self.cr2 & FRXTH != 0 { 1 } else { 2 };
+        // Section 27.5.9, "Communication diagrams", note 8: LDMA_RX changes the
+        // threshold to 8 bits "when the last data frame is processed".
+        let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
+        let threshold = if self.cr2 & FRXTH != 0 || last { 1 } else { 2 };
         self.rx.len() >= threshold
     }
 
@@ -643,8 +657,10 @@ impl Regs {
 
     /// Change something at `cx.cycle`, keeping the interrupt request from
     /// before for that cycle: a flag requests the interrupt from the next.
+    /// See how far the DMA is, too.
     fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
         let (before, rxne) = (self.request(), self.rxne());
+        self.last_received = self.last_to_receive(cx);
         let result = change(self, cx);
         if self.request() != before && self.changed_at != cx.cycle {
             self.requested_before = before;
@@ -670,6 +686,34 @@ impl Regs {
         for (driver, drive) in self.requests.changes(levels) {
             cx.drive(driver, drive);
         }
+    }
+
+    /// Whether SPIx_CR2 has `bits`, LDMA_TX or LDMA_RX with the DMA enable that
+    /// belongs to it, and frames of up to 8 bits, without which section 27.9.2
+    /// has them do nothing.
+    fn packs_odd(&self, bits: u32) -> bool {
+        self.cr2 & bits == bits && self.frame_bytes() == 1
+    }
+
+    /// Whether the DMA channel that reads SPIx_DR has one item left, besides
+    /// one that it is moving.
+    fn last_to_receive(&self, cx: &BusCx) -> bool {
+        let routes = &cx.shared::<Shared>().dma;
+        let Some(channel) = routes.channel(self.lines[1]) else { return false };
+        match routes.serving {
+            Some(serving) if serving.channel == channel => serving.left == 1,
+            _ => routes.left.get(channel) == Some(&1),
+        }
+    }
+
+    /// The bytes of an access to SPIx_DR: one for a half-word that is the last
+    /// of the DMA channel that serves the request `line`, if `bits` say that it
+    /// moves an odd number of frames (section 27.5.9, "Packing with DMA").
+    fn access_bytes(&self, size: Size, line: u32, bits: u32, cx: &BusCx) -> usize {
+        let routes = &cx.shared::<Shared>().dma;
+        let last = |Serving { channel, last, .. }| last && routes.channel(line) == Some(channel);
+        let odd = self.packs_odd(bits) && routes.serving.is_some_and(last);
+        if size == Size::Byte || odd { 1 } else { 2 }
     }
 
     // ---- pins ----
@@ -756,7 +800,7 @@ impl Regs {
     /// Take a byte from RXFIFO, or two for a half-word. What RXFIFO does not
     /// have is a finding, and reads as 0.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let bytes = if size == Size::Byte { 1 } else { 2 };
+        let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte read of SPIx_DR with frames of more than 8 bits",
@@ -772,8 +816,8 @@ impl Regs {
     }
 
     /// Put a byte in TXFIFO, or two for a half-word.
-    fn write_dr(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
-        let bytes = if size == Size::Byte { 1 } else { 2 };
+    fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte write to SPIx_DR with frames of more than 8 bits",
@@ -960,6 +1004,8 @@ impl Regs {
         let value = if value & DS < 3 << 8 { value & !DS | 7 << 8 } else { value };
         let changed = self.cr2 ^ value;
         self.while_disabled(changed & SSOE, "changing SSOE while SPE is set")?;
+        let odd = changed & (LDMA_TX | LDMA_RX);
+        self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
         self.cr2 = value;
         Ok(())
@@ -977,7 +1023,7 @@ impl Regs {
             reg::CR2 => self.write_cr2(value)?,
             // The flags are read-only but for CRCERR, which only CRC sets.
             reg::SR => self.modf_seen |= self.modf,
-            reg::DR => self.write_dr(value, size)?,
+            reg::DR => self.write_dr(value, size, cx)?,
             reg::CRCPR => self.crcpr = value,
             reg::RXCRCR | reg::TXCRCR => {}
             reg::I2SCFGR => {

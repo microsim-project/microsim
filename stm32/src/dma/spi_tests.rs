@@ -16,7 +16,7 @@ use microsim_logic::{In, Out};
 use super::*;
 use crate::spi;
 use crate::stm32c031::{Config, device};
-use microsim_core::sim::net::Electrical;
+use microsim_core::sim::net::{Electrical, Level};
 
 const DMA: u32 = 0x4002_0000;
 const DMAMUX: u32 = 0x4002_0800;
@@ -133,12 +133,16 @@ impl Bench {
     /// Set up a transfer of `count` items each way, as section 27.5.9 orders
     /// it: RXDMAEN, the channels, TXDMAEN, and then SPE.
     fn exchange(&mut self, cr2: u32, count: u32, ccr: u32) {
-        self.set(SPI1 + spi::reg::CR1, CONTROLLER);
+        self.exchange_with(CONTROLLER, cr2, count, ccr);
+    }
+
+    fn exchange_with(&mut self, cr1: u32, cr2: u32, count: u32, ccr: u32) {
+        self.set(SPI1 + spi::reg::CR1, cr1);
         self.set(SPI1 + spi::reg::CR2, cr2 | spi::RXDMAEN);
         self.channel(2, SPI1_RX, DESTINATION, count, RECEIVE | ccr);
         self.channel(1, SPI1_TX, SOURCE, count, SEND | ccr);
         self.set(SPI1 + spi::reg::CR2, cr2 | spi::RXDMAEN | spi::TXDMAEN);
-        self.set(SPI1 + spi::reg::CR1, CONTROLLER | spi::SPE);
+        self.set(SPI1 + spi::reg::CR1, cr1 | spi::SPE);
     }
 }
 
@@ -235,4 +239,70 @@ fn packed_reads_with_rxne_at_a_byte_are_a_finding() {
     b.at(100).exchange(BYTES, 1, HALVES);
     let text = b.mcu.run_to(b.mcu.time_of_cycle(1000)).unwrap_err().to_string();
     assert!(text.contains("SPIx_DR with too little in RXFIFO"), "{text}");
+}
+
+/// With LDMA_TX and LDMA_RX, the last half-word of a block has one frame, so an
+/// odd number of frames goes through, whatever DS up to 8 bits and at the
+/// fastest SCK too.
+///
+/// RM0490 rev 6 section 27.5.9, "Packing with DMA": "If data packing mode is
+/// used and the number of data to transfer is not a multiple of two, the
+/// LDMA_TX/LDMA_RX bits must be set. The SPI then considers only one data for
+/// the transmission or reception to serve the last DMA transfer".
+#[test]
+fn ldma_moves_an_odd_number_of_packed_frames() {
+    let block = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    let speeds = [(2, 7), (0, 7), (2, 4), (0, 3)];
+    for ((br, ds), frames) in speeds.into_iter().flat_map(|at| (1..=8u32).map(move |n| (at, n))) {
+        let mut b = bench();
+        b.fill(SOURCE, &block).fill(DESTINATION, &[0; 8]);
+        let odd = if frames % 2 == 1 { spi::LDMA_TX | spi::LDMA_RX } else { 0 };
+        let cr1 = spi::MSTR | spi::SSM | spi::SSI | br << 3;
+        b.at(100).exchange_with(cr1, ds << 8 | odd, frames.div_ceil(2), HALVES);
+        b.at(2000);
+        assert_eq!(b.sr() & (spi::BSY | spi::OVR | spi::FRLVL | spi::FTLVL), 0, "{frames}");
+        let mask = 0xFFu8 >> (7 - ds);
+        let mut expected = block.map(|byte| byte & mask);
+        expected[frames as usize..].fill(0);
+        assert_eq!(b.bytes(DESTINATION, 8), expected, "BR {br}, DS {ds}");
+        assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+    }
+}
+
+/// In circular mode, the last half-word of every block has one frame.
+///
+/// RM0490 rev 6 section 27.5.9, as above.
+#[test]
+fn ldma_goes_for_each_block_of_a_circular_channel() {
+    let mut b = bench();
+    b.fill(SOURCE, &[0x11, 0x22, 0x33, 0x44]);
+    b.at(100).exchange(7 << 8 | spi::LDMA_TX | spi::LDMA_RX, 2, HALVES | CIRC);
+    let mosi = b.mcu.pin("PA7").unwrap();
+    let sck = b.mcu.pin("PA5").unwrap();
+    b.at(1000);
+    let nets = b.mcu.nets();
+    let rising = nets.history(sck).iter().filter(|&&(_, level)| level == Level::High);
+    let sent: Vec<bool> =
+        rising.map(|&(time, _)| nets.level_before(mosi, time) == Level::High).take(72).collect();
+    let expected: Vec<bool> = [0x11u8, 0x22, 0x33]
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |bit| byte >> bit & 1 != 0))
+        .collect();
+    assert_eq!(sent, expected.repeat(3));
+    assert_eq!(b.bytes(DESTINATION, 4), [0x11, 0x22, 0x33, 0]);
+}
+
+/// LDMA_TX and LDMA_RX leave the accesses of the CPU alone.
+///
+/// RM0490 rev 6 section 27.9.2: "This bit is used in data packing mode, to
+/// define if the total number of data to transmit by DMA is odd or even."
+#[test]
+fn ldma_leaves_the_cpu_alone() {
+    let mut b = bench();
+    let cr2 = spi::LDMA_TX | spi::LDMA_RX | spi::TXDMAEN | spi::RXDMAEN;
+    b.set(SPI1 + spi::reg::CR2, PAIRS | cr2);
+    b.set(SPI1 + spi::reg::CR1, CONTROLLER | spi::SPE);
+    b.set(SPI1 + spi::reg::DR, 0x2211).at(300);
+    assert_eq!(b.sr() & (spi::RXNE | spi::FRLVL), spi::RXNE | 0b10 << 9);
+    assert_eq!(b.read(SPI1 + spi::reg::DR), 0x2211);
 }

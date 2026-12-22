@@ -334,18 +334,24 @@ fn a_ds_that_is_not_used_is_forced_to_8_bits() {
     }
 }
 
-/// Bit 15 of SPIx_CR2 is reserved. SSOE may change only while SPE is clear,
-/// and DS only while no frame is under way. The other bits may change at any
-/// time.
+/// Bit 15 of SPIx_CR2 is reserved. SSOE, LDMA_TX and LDMA_RX may change only
+/// while SPE is clear, and DS only while no frame is under way. The other bits
+/// may change at any time.
 ///
 /// RM0490 rev 6 section 27.9.2: "Bit 15 Reserved, must be kept at reset
-/// value." Section 27.5.7 sets DS and SSOE up before SPE is set, in step 3.
+/// value." Section 27.5.7 sets DS and SSOE up before SPE is set, in step 3. Of
+/// LDMA_TX and LDMA_RX section 27.9.2 says "It has to be written when the SPI
+/// is disabled".
 #[test]
 fn spix_cr2_changes_follow_section_27_5_7() {
     let mut b = bench();
     assert_eq!(b.write(reg::CR2, BYTES | 1 << 15), refused("a reserved bit of SPIx_CR2"));
     b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
     assert_eq!(b.write(reg::CR2, BYTES | SSOE), refused("changing SSOE while SPE is set"));
+    for bit in [LDMA_TX, LDMA_RX] {
+        let what = "changing LDMA_TX or LDMA_RX while SPE is set";
+        assert_eq!(b.write(reg::CR2, BYTES | bit), refused(what));
+    }
     b.set(reg::DR, 0xFFFF).set(reg::CR2, BYTES | TXEIE);
     assert_eq!(b.write(reg::CR2, SIXTEEN), refused("changing DS while SPI is busy"));
 }
@@ -586,10 +592,6 @@ fn unmodelled_settings_are_faults() {
     assert_eq!(
         b.write(reg::CR1, CONTROLLER | RXONLY | BIDIMODE),
         refused("RXONLY together with BIDIMODE")
-    );
-    assert_eq!(
-        b.write(reg::CR2, BYTES | LDMA_TX),
-        refused("SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)")
     );
     assert_eq!(b.write(reg::CR2, BYTES | FRF), refused("SPI TI mode (FRF)"));
     assert_eq!(b.write(reg::CR2, BYTES | NSSP), refused("SPI NSS pulse mode (NSSP)"));

@@ -122,6 +122,13 @@ pub fn request_signal(line: u32) -> Option<String> {
     })
 }
 
+/// The request line of table 49 that carries `request` of `peripheral`, such as
+/// 17 for `request_line("SPI1", "TX")`.
+pub fn request_line(peripheral: &str, request: &str) -> Option<u32> {
+    let line = LINES.iter().find(|&&(_, name, of)| (name, of) == (peripheral, request));
+    line.map(|&(line, ..)| line)
+}
+
 /// The request lines of table 49 whose peripheral `chip` has, with their
 /// signals.
 pub fn request_lines(chip: &Description) -> impl Iterator<Item = (u32, String)> + '_ {
