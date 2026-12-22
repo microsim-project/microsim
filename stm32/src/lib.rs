@@ -487,7 +487,7 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
-        stops: None,
+        stops: Some(pwr::stops),
         factory: &[],
     };
 

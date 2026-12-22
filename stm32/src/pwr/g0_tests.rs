@@ -550,28 +550,3 @@ fn every_reset_puts_the_registers_back() {
         assert_eq!(write(&mut mcu, reg::CR1, RANGE_2), refused(TOO_FAST), "{cause:?}");
     }
 }
-
-/// Deep sleep is refused, as the G071's Stop modes have no model.
-///
-/// RM0444 rev 6 section 4.3.6.
-#[test]
-fn deep_sleep_is_refused() {
-    // SCR, at 0xE000_ED10, with SLEEPDEEP: DDI0419 E section B3.2.7.
-    let elf = thumb_asm!(
-        "
-        .word 0x20001000, main
-        .thumb_func
-    main:
-        ldr r0, =0xE000ED10
-        movs r1, #4
-        str r1, [r0]
-        wfi
-        b .
-    "
-    );
-    let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let result = mcu.run(100_000);
-    let Err(Fault::Component { fault, .. }) = result else { panic!("{result:?}") };
-    assert_eq!(fault, ComponentFault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" });
-}

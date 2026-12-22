@@ -23,10 +23,6 @@
 //! so changing HSIDIV or the AHB prescaler changes its frequency, from the
 //! edge at which the write takes effect. See [`crate::clocks`] for PCLK,
 //! and for what the flash wait states allow.
-// TODO: for when Stop is modelled on the G0 (its core refuses deep sleep):
-// ES0418 rev 6 section 2.2.6, on every G071 revision, with HSIDIV other than
-// 000 a G0 whose SYSCLK is the HSE fails to enter Stop, and peripherals with
-// clock requests fail to wake it from Stop.
 // TODO: on hardware, how many cycles pass before a new HSIDIV or
 // prescaler takes effect, and the wait states on RCC_CFGR accesses while
 // it does ("between zero and 15 wait states upon updating APB or AHB
@@ -39,6 +35,14 @@
 //! clock ready interrupt does not wake the chip, so one that is still to
 //! come refuses Stop mode. So does HSIKERON, which keeps the HSI running,
 //! as DS13867 rev 4 table 36 gives no wake-up time with it.
+//!
+//! On the G0, Stop mode also stops the PLL and clears PLLON (RM0444 rev 6
+//! section 5.4.1). ES0418 rev 6 section 2.2.6, on every revision of the G071:
+//! with HSIDIV other than 000 the chip "fails to enter Stop mode when SYSCLK is
+//! set to HSE clock", which the model refuses. Peripherals that request HSI16
+//! then fail to wake the chip too, but the model has none on HSI16.
+// TODO: measure on hardware: whether erratum 2.2.6 also holds with the PLL on
+// the HSE as SYSCLK (the model: no, as it names the HSE clock only).
 //!
 //! The peripheral clock enable registers switch the clock gates of the
 //! peripherals, from [`Description::gates`].
@@ -862,17 +866,26 @@ impl Rcc {
         Ok(())
     }
 
-    /// Go into Stop mode: the HSI and the HSE stop, and HSISYS becomes the
-    /// system clock.
+    /// Go into Stop mode: the HSI, the HSE and the PLL stop, and HSISYS
+    /// becomes the system clock.
     fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.cr & HSIKERON != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the HSI kept running (RCC_CR HSIKERON)",
             });
         }
+        let g0 = matches!(self.layout.series, Series::G0);
+        if g0 && self.sws == SW_HSE && self.cr & HSIDIV != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with the HSE as SYSCLK and RCC_CR's HSIDIV not 000, which the \
+                       chip fails to enter (ES0418 rev 6 section 2.2.6)",
+            });
+        }
         let now = cx.clock.time_of_edge(cx.cycle);
-        self.switch((self.cr | HSION) & !HSEON, SW_HSISYS, self.cfgr, cx)?;
+        self.switch((self.cr | HSION) & !(HSEON | PLLON), SW_HSISYS, self.cfgr, cx)?;
         self.sw = SW_HSISYS;
+        self.pll_since = None;
+        self.publish_range_2(cx);
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, now);
         }

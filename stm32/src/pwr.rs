@@ -19,16 +19,18 @@
 //!
 //! An interrupt from an EXTI line wakes the chip: of a pin, or the RTC's
 //! alarm through line 19 (tables 28 and 29). HCLK runs again, and the core
-//! with it, [`WAKE_UP_FLASH_ON`] or [`WAKE_UP_FLASH_OFF`] after that, as
-//! FPD_STOP left the flash memory on or powered it down.
-// TODO: measure on hardware: the wake-up time at another HCLK than 12 MHz,
-// the only one DS13867 rev 4 table 36 has (the model: the same time); when
-// HCLK reaches the peripherals as the chip wakes (the model: as the core
-// runs); and how the edges of PCLK fall after it.
+//! with it, the wake-up time of [`StopMode`] after that, which is longer if
+//! FPD_STOP powered the flash memory down.
+// TODO: measure on hardware: the wake-up time at another HCLK than 12 MHz on
+// the C0 and 16 MHz on the G0, the only ones DS13867 rev 4 table 36 and
+// DS12232 rev 5 table 34 have (the model: the same time); when HCLK reaches
+// the peripherals as the chip wakes (the model: as the core runs); and how
+// the edges of PCLK fall after it.
 //!
 //! The model does not tell where the code that runs next is. DS13867 rev 4
 //! table 36 gives code in the SRAM a wake-up time of its own, 2.5 µs, and
-//! the model takes the flash memory's for it too.
+//! DS12232 rev 5 table 34 gives it that of a flash memory left on. The model
+//! takes the flash memory's for it, as FPD_STOP has it.
 //!
 //! A peripheral that Stop mode would leave in a state the model does not
 //! have refuses it, by its own name: an EXTI line or the RTC's alarm that
@@ -85,8 +87,23 @@
 //!
 //! Not modelled, and a fault: Low-power run mode (LPR and FPD_LPRUN), the
 //! voltage detectors (PVDE and PVMENDAC), as the model does not see VDD, and
-//! charging a battery on VBAT (VBE). Deep sleep is the core's fault, whatever
-//! LPMS selects. The G071 has no PWR_BKPxR: its backup registers are TAMP's.
+//! charging a battery on VBAT (VBE). The G071 has no PWR_BKPxR: its backup
+//! registers are TAMP's.
+//!
+//! It has two Stop modes. LPMS at 0 is Stop 0, and at 1 Stop 1, which turns
+//! the main regulator off too and takes longer to wake from (RM0444 sections
+//! 4.3.6 and 4.3.7). Only the lines of the pins wake it in the model. The
+//! LPTIMs and LPUART1 wake the chip on the LSI, the LSE or HSI16 (RM0444
+//! section 5.2), and the model has them on PCLK, which stops. Stop mode while
+//! VOSF is set is a fault, as the manual does not say what becomes of the
+//! regulator's change.
+//!
+//! ES0418 rev 6 section 2.2.12: leaving Stop 1 less than 400 µs after going
+//! into it "may leave the internal voltage reference in an erroneous state",
+//! under "rare internal timing conditions". That is a finding,
+//! [`FindingKind::Erratum`](microsim_core::FindingKind::Erratum). Section
+//! 2.2.6 is RCC's: see [`crate::rcc`]. Section 2.2.13, a few microamperes more
+//! after the first Stop 1, is not modelled.
 //!
 //! PWR_SR2's REGLPS reads 1: the low-power regulator is "always enabled after
 //! a reset" (RM0444 section 4.1.3), and taken to have started by the time the
@@ -97,12 +114,12 @@
 
 use std::task::Waker;
 
-use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::rcc::lanes;
@@ -181,17 +198,59 @@ pub const VOSF: u32 = 1 << 10;
 // PWR_SCR, section 5.4.7. CWUF1 is bit 0, up to CWUF6 at bit 5.
 pub const CSBF: u32 = 1 << 8;
 
-/// How long the chip takes to wake from Stop mode with FPD_STOP clear.
+/// A Stop mode, and how long the chip takes to wake from it.
 ///
-/// DS13867 rev 4 table 36, tWULPSTOP: typically 2.7 µs and at most 3.1 µs,
-/// "the latency between the event and the execution of the first user
-/// instruction", with HCLK at 12 MHz.
-pub const WAKE_UP_FLASH_ON: Time = Time::from_ns(2_700);
+/// The times are typical ones, of "the latency between the event and the
+/// execution of the first user instruction".
+pub struct StopMode {
+    /// The value of PWR_CR1's LPMS that selects it.
+    lpms: u32,
+    /// The wake-up time with FPD_STOP clear.
+    pub flash_on: Time,
+    /// The wake-up time with FPD_STOP set.
+    pub flash_off: Time,
+    /// The time from the entry to the return to Run mode below which an
+    /// erratum may strike, and the erratum.
+    shortest: Option<(Time, &'static str)>,
+}
 
-/// How long the chip takes to wake from Stop mode with FPD_STOP set.
+/// Stop mode of the C0.
 ///
-/// DS13867 rev 4 table 36, tWULPSTOP: typically 5.9 µs and at most 6.4 µs.
-pub const WAKE_UP_FLASH_OFF: Time = Time::from_ns(5_900);
+/// DS13867 rev 4 table 36, tWULPSTOP, with HCLK at 12 MHz: typically 2.7 µs
+/// and at most 3.1 µs, or 5.9 µs and 6.4 µs with the flash memory powered
+/// down.
+pub const C0_STOP: StopMode = StopMode {
+    lpms: LPMS_STOP,
+    flash_on: Time::from_ns(2_700),
+    flash_off: Time::from_ns(5_900),
+    shortest: None,
+};
+
+/// Stop 0 mode of the G0.
+///
+/// DS12232 rev 5 table 34, tWUSTOP0, with HCLK at 16 MHz and the regulator in
+/// either range: typically 2 µs and at most 2.4 µs, or 5.6 µs and 6 µs with
+/// the flash memory powered down.
+pub const G0_STOP_0: StopMode = StopMode {
+    lpms: LPMS_STOP,
+    flash_on: Time::from_us(2),
+    flash_off: Time::from_ns(5_600),
+    shortest: None,
+};
+
+/// Stop 1 mode of the G0.
+///
+/// DS12232 rev 5 table 34, tWUSTOP1, as for [`G0_STOP_0`]: typically 5 µs and
+/// at most 7.5 µs, or 9 µs and 11.2 µs with the flash memory powered down.
+pub const G0_STOP_1: StopMode = StopMode {
+    lpms: LPMS_STOP_1,
+    flash_on: Time::from_us(5),
+    flash_off: Time::from_us(9),
+    shortest: Some((
+        Time::from_us(400),
+        "Stop 1 mode for less than 400 µs (ES0418 rev 6 section 2.2.12)",
+    )),
+};
 
 /// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop
 /// mode freezes it.
@@ -200,8 +259,12 @@ pub const WAKE_UP_FLASH_OFF: Time = Time::from_ns(5_900);
 /// measure of time. The IWDG and the RTC count the LSI or the LSE, EXTI and
 /// the ports see the pins, and RCC and PWR stop and start the clocks. CRC,
 /// SYSCFG, DBG and FLASH do nothing by themselves.
+///
+/// The model has the LPTIMs and LPUART1 on PCLK only, though the chip can
+/// clock them from the LSI, the LSE or HSI16 too.
 pub fn stops(kind: &str) -> bool {
-    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "i2c" | "dma" | "dmamux" | "wwdg")
+    kind.starts_with("tim")
+        || matches!(kind, "usart" | "lpuart" | "lptim" | "spi" | "i2c" | "dma" | "dmamux" | "wwdg")
 }
 
 /// The bits of PWR_BKPxR, section 5.4.18.
@@ -238,6 +301,8 @@ pub struct Layout {
     cr1_bits: u32,
     /// The reserved values of LPMS.
     reserved_lpms: &'static [u32],
+    /// The Stop modes that LPMS selects.
+    stop_modes: &'static [StopMode],
     cr1_refused: &'static [Refused],
     /// The bits of PWR_CR3 and PWR_CR4 beside the wake-up pins'.
     cr3_bits: u32,
@@ -257,6 +322,7 @@ pub struct Layout {
 pub const C0: Layout = Layout {
     cr1_bits: LPMS | FPD_STOP | FPD_SLP,
     reserved_lpms: &[0b001, 0b010],
+    stop_modes: &[C0_STOP],
     cr1_refused: &[(FPD_SLP, "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode")],
     cr3_bits: EIWUL | APC,
     cr4_bits: 0,
@@ -273,6 +339,7 @@ pub const C0: Layout = Layout {
 pub const G0: Layout = Layout {
     cr1_bits: LPMS | FPD_STOP | FPD_LPRUN | FPD_LPSLP | DBP | VOS | LPR,
     reserved_lpms: &[0b010],
+    stop_modes: &[G0_STOP_0, G0_STOP_1],
     cr1_refused: &[
         (LPR, "Low-power run mode (PWR_CR1 LPR)"),
         (FPD_LPRUN, "PWR_CR1's FPD_LPRUN, the flash memory powered down in Low-power run mode"),
@@ -367,6 +434,7 @@ pub fn add(
         pulls: [0; 12],
         bkp: [0; 4],
         waker: None,
+        entered: Time::ZERO,
         starts: None,
         settles: None,
     };
@@ -397,6 +465,8 @@ pub struct Pwr {
     pulls: [u32; 12],
     bkp: [u32; 4],
     waker: Option<Waker>,
+    /// When the chip last went into Stop mode.
+    entered: Time,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
     starts: Option<u64>,
     /// When the regulator reaches the range that VOS selects, while VOSF is
@@ -661,27 +731,42 @@ impl MemoryMapped for Pwr {
 
 impl Pwr {
     /// Go into the mode that LPMS selects.
-    fn enter(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        match self.cr1 & LPMS {
-            LPMS_STOP => {}
-            LPMS_STANDBY => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)",
-                });
-            }
-            _ => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)",
-                });
-            }
+    fn enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.stop_mode().is_none() {
+            return Err(PeripheralFault::Unmodelled {
+                what: if self.cr1 & LPMS == LPMS_STANDBY {
+                    "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)"
+                } else {
+                    "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)"
+                },
+            });
         }
+        self.settle(cx);
+        if self.settles.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode while PWR_SR2's VOSF is set",
+            });
+        }
+        self.entered = cx.clock.time_of_edge(cx.cycle);
         cx.gate(Pwr::stopped(cx), false);
         Ok(())
     }
 
+    /// The Stop mode that LPMS selects, if it selects one.
+    fn stop_mode(&self) -> Option<&'static StopMode> {
+        self.layout.stop_modes.iter().find(|mode| mode.lpms == self.cr1 & LPMS)
+    }
+
     /// Wake from Stop mode, on HSISYS, which RCC selected on the way in.
     fn wake(&mut self, cx: &mut BusCx) {
-        let time = if self.cr1 & FPD_STOP == 0 { WAKE_UP_FLASH_ON } else { WAKE_UP_FLASH_OFF };
+        let mode = self.stop_mode().expect("the chip went into the mode");
+        let time = if self.cr1 & FPD_STOP == 0 { mode.flash_on } else { mode.flash_off };
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if let Some((shortest, erratum)) = mode.shortest
+            && now + time < self.entered + shortest
+        {
+            cx.report(Finding::erratum(now, erratum));
+        }
         let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
         let cycles = (u128::from(time.as_ps()) * hz).div_ceil(1_000_000_000_000) as u64;
         cx.halt_core(cycles);
@@ -750,6 +835,8 @@ impl Peripheral for Pwr {
     }
 }
 
+#[cfg(test)]
+mod g0_stop_tests;
 #[cfg(test)]
 mod g0_tests;
 #[cfg(test)]

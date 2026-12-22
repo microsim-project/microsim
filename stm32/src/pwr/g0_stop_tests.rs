@@ -1,0 +1,371 @@
+//! Stop 0 and Stop 1 mode tests, on a whole STM32G071 that goes into either
+//! when the test tells it to, and is woken by a pin.
+//!
+//! The firmware is that of the STM32C031's tests, which cover what the two
+//! chips share.
+
+use microsim_arm::mcu::Standalone;
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use super::stop_tests::{FIRMWARE, GO, ISER};
+use super::*;
+use crate::hse::Hse;
+use crate::stm32g071::{Config, PART, Param, device};
+
+const PWR_CR1: u32 = 0x4000_7000;
+const PWR_SR2: u32 = 0x4000_7014;
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_CFGR: u32 = 0x4002_1008;
+const RCC_PLLCFGR: u32 = 0x4002_100C;
+const RCC_IOPENR: u32 = 0x4002_1034;
+const RCC_APBENR1: u32 = 0x4002_103C;
+const RCC_CSR: u32 = 0x4002_1060;
+const FLASH_ACR: u32 = 0x4002_2000;
+const EXTI_RTSR1: u32 = 0x4002_1800;
+const EXTI_IMR1: u32 = 0x4002_1880;
+const GPIOA: u32 = 0x5000_0000;
+const IWDG_KR: u32 = 0x4000_3000;
+const I2C1: u32 = 0x4000_5400;
+const LPTIM1: u32 = 0x4000_7C00;
+const LPUART1: u32 = 0x4000_8000;
+
+/// RCC_APBENR1's bits: LPUART1, I2C1, PWR and LPTIM1. RM0444 rev 6 section
+/// 5.4.15.
+const APB1: u32 = 1 << 20 | 1 << 21 | 1 << 28 | 1 << 31;
+/// EXTI0_1, as a bit of NVIC_ISER. RM0444 rev 6 table 61.
+const EXTI0_1_IRQ: u32 = 1 << 5;
+
+/// The LPMS of each Stop mode. RM0444 rev 6 section 4.4.1.
+const STOP_0: u32 = 0b000;
+const STOP_1: u32 = 0b001;
+
+/// The time in Stop 1 below which ES0418 rev 6 section 2.2.12 may strike.
+const SHORTEST: Time = Time::from_us(400);
+
+/// `peripheral` refusing something it does not model.
+fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
+    Err(Fault::Component {
+        component: Component { reference: "U1".into(), value: Some(PART.into()) },
+        fault: ComponentFault::Peripheral {
+            peripheral: peripheral.into(),
+            fault: PeripheralFault::Unmodelled { what },
+        },
+    })
+}
+
+struct Bench {
+    mcu: Standalone,
+    pa0: DriverId,
+}
+
+/// A G071 with the clocks of its peripherals on, PA0 driven low from outside
+/// and under EXTI's line 0 for rising edges, and PA5 an output.
+fn bench() -> Bench {
+    on(Config::new(device()).params(Param::Typical))
+}
+
+fn on(config: Config) -> Bench {
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(part, mcu.rails);
+    let net = mcu.pin("PA0").unwrap();
+    let pa0 = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    mcu.drive(pa0, Drive::Low);
+    let mut b = Bench { mcu, pa0 };
+    b.set(RCC_IOPENR, 1).set(RCC_APBENR1, APB1);
+    b.modify(GPIOA, 0b11 | 0b11 << 10, 0b01 << 10);
+    b.modify(EXTI_IMR1, 0, 1).set(EXTI_RTSR1, 1).set(ISER, EXTI0_1_IRQ);
+    b
+}
+
+/// [`bench`] with an 8 MHz HSE crystal, which is SYSCLK, and RCC_CR's HSIDIV
+/// at `hsidiv`.
+fn on_the_hse(hsidiv: u32) -> Bench {
+    let hse = Hse { hz: 8_000_000, start_up: Time::from_us(100) };
+    let mut b = on(Config::new(device()).params(Param::Typical).hse(hse));
+    b.modify(RCC_CR, 0, 1 << 16 | hsidiv << 11).set(RCC_CFGR, 0b001).after(Time::from_us(200));
+    assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
+    b
+}
+
+impl Bench {
+    fn read(&mut self, addr: u32) -> u32 {
+        self.mcu.read(addr, Size::Word).unwrap()
+    }
+
+    fn set(&mut self, addr: u32, value: u32) -> &mut Self {
+        self.mcu.write(addr, Size::Word, value).unwrap();
+        self
+    }
+
+    fn modify(&mut self, addr: u32, clear: u32, set: u32) -> &mut Self {
+        let value = self.read(addr) & !clear | set;
+        self.set(addr, value)
+    }
+
+    fn run(&mut self, time: Time) -> Result<Stop, Fault> {
+        let end = self.mcu.sim.now() + time;
+        self.mcu.run_to(end)
+    }
+
+    fn after(&mut self, time: Time) -> &mut Self {
+        assert_eq!(self.run(time), Ok(Stop::Deadline));
+        self
+    }
+
+    /// Have the firmware go into deep sleep, and run for 10 µs.
+    fn sleep(&mut self) -> Result<Stop, Fault> {
+        self.set(GO, 1).run(Time::from_us(10))
+    }
+
+    fn stop(&mut self) -> &mut Self {
+        assert_eq!(self.sleep(), Ok(Stop::Deadline));
+        assert!(self.stopped(), "nothing woke the chip");
+        self
+    }
+
+    /// Raise PA0, and return when it rose.
+    fn press(&mut self) -> Time {
+        self.mcu.drive(self.pa0, Drive::High);
+        self.mcu.sim.now()
+    }
+
+    /// Raise PA0, and run until the chip has woken.
+    fn wake(&mut self) -> &mut Self {
+        self.press();
+        self.after(Time::from_us(15));
+        assert!(!self.stopped());
+        self
+    }
+
+    /// Whether PA5 is high: the firmware is in deep sleep.
+    fn stopped(&self) -> bool {
+        self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+    }
+
+    /// When PA5 last went to `level`.
+    fn went(&self, level: Level) -> Time {
+        let history = self.mcu.nets().history(self.mcu.pin("PA5").unwrap());
+        history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
+    }
+}
+
+/// An edge on a pin under an EXTI line wakes the chip from either mode, in the
+/// time that the datasheet gives.
+///
+/// RM0444 rev 6 tables 31 and 32. DS12232 rev 5 table 34, tWUSTOP0 and
+/// tWUSTOP1, in range 1 or range 2 with HCLK at 16 MHz, up to "the execution
+/// of the first user instruction".
+#[test]
+fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
+    for (lpms, fpd, typical, most) in [
+        (STOP_0, 0, 2_000, 2_400),
+        (STOP_0, FPD_STOP, 5_600, 6_000),
+        (STOP_1, 0, 5_000, 7_500),
+        (STOP_1, FPD_STOP, 9_000, 11_200),
+    ] {
+        for range in [VOS_RANGE_1, VOS_RANGE_2] {
+            let mut b = bench();
+            // Range 2 allows 16 MHz with one wait state: RM0444 rev 6 table
+            // 13.
+            b.modify(FLASH_ACR, 0, 1).set(PWR_CR1, range | fpd | lpms);
+            b.after(Time::from_us(50)).stop().after(Time::from_ms(5));
+            assert!(b.stopped());
+            let pressed = b.press();
+            b.after(Time::from_us(15));
+            let took = b.went(Level::Low) - pressed;
+            let limits = Time::from_ns(typical)..=Time::from_ns(most);
+            assert!(limits.contains(&took), "{took:?}, LPMS {lpms}, FPD_STOP {fpd:#x}");
+            assert_eq!(b.read(PWR_CR1) & VOS, range);
+        }
+    }
+}
+
+/// HSISYS is the system clock after Stop mode from the PLL, which is off.
+///
+/// RM0444 rev 6 section 5.3: "When leaving the Stop 0 or Stop 1 modes, HSISYS
+/// becomes automatically the system clock." Section 5.4.1: PLLON is "Cleared
+/// by hardware when entering Stop, Standby or Shutdown mode".
+#[test]
+fn the_pll_is_off_after_stop() {
+    let pllcfgr = 0b10 | 8 << 8 | 1 << 29 | 1 << 28;
+    let mut b = bench();
+    b.modify(FLASH_ACR, 0, 2).set(RCC_PLLCFGR, pllcfgr).modify(RCC_CR, 0, 1 << 24);
+    b.set(RCC_CFGR, 0b010).after(Time::from_us(50));
+    assert_eq!(b.mcu.chip.clock().hz(), 64_000_000);
+    b.stop().wake();
+    assert_eq!(b.mcu.chip.clock().hz(), 16_000_000);
+    assert_eq!(b.read(RCC_CFGR), 0);
+    assert_eq!(b.read(RCC_CR), 0x0000_0500, "HSION and HSIRDY only");
+    assert_eq!(b.read(RCC_PLLCFGR), pllcfgr);
+    // Nor does PLLRDY rise once the HSI has run for the PLL's lock time.
+    b.after(Time::from_us(50));
+    assert_eq!(b.read(RCC_CR), 0x0000_0500);
+    // The PLL at 64 MHz no longer rules out range 2.
+    b.modify(PWR_CR1, VOS, VOS_RANGE_2);
+}
+
+/// With HSIDIV other than 000, the chip fails to enter Stop mode while SYSCLK
+/// is the HSE.
+///
+/// ES0418 rev 6 section 2.2.6, on every revision of the G071.
+#[test]
+fn stop_from_the_hse_with_hsidiv_is_refused() {
+    for lpms in [STOP_0, STOP_1] {
+        let what = "Stop mode with the HSE as SYSCLK and RCC_CR's HSIDIV not 000, which the chip \
+                    fails to enter (ES0418 rev 6 section 2.2.6)";
+        let mut b = on_the_hse(0b001);
+        b.modify(PWR_CR1, LPMS, lpms);
+        assert_eq!(b.sleep(), refused("RCC", what));
+
+        let mut b = on_the_hse(0b000);
+        b.modify(PWR_CR1, LPMS, lpms).stop().after(SHORTEST).wake();
+        assert_eq!(b.mcu.chip.clock().hz(), 16_000_000);
+    }
+    // From HSISYS the divider does not matter.
+    let mut b = bench();
+    b.modify(RCC_CR, 0, 0b001 << 11).stop().wake();
+    assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
+}
+
+/// Leaving Stop 1 less than 400 µs after going into it is a finding, which a
+/// test can allow. Stop 0 may be as short as it likes.
+///
+/// ES0418 rev 6 section 2.2.12: "Ensure that at least 400 µs elapses between
+/// entering Low-power run, Stop 1, or Standby mode and returning to Run
+/// mode."
+#[test]
+fn a_short_stop_1_is_a_finding() {
+    let in_stop = |lpms: u32, time: Time| {
+        let mut b = bench();
+        b.modify(PWR_CR1, LPMS, lpms).stop();
+        let spent = b.mcu.sim.now() - b.went(Level::High);
+        // The wake-up takes 9 µs of it.
+        b.after(time - spent - G0_STOP_1.flash_off);
+        b
+    };
+    let mut b = in_stop(STOP_1, SHORTEST - Time::from_us(1));
+    b.press();
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        b.run(Time::from_us(15))
+    else {
+        panic!("no finding")
+    };
+    let erratum = "Stop 1 mode for less than 400 µs (ES0418 rev 6 section 2.2.12)";
+    assert_eq!((kind, by), (FindingKind::Erratum, erratum));
+
+    let mut b = in_stop(STOP_1, SHORTEST - Time::from_us(1));
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b.wake();
+    in_stop(STOP_1, SHORTEST + Time::from_us(1)).wake();
+    in_stop(STOP_0, Time::from_us(30)).wake();
+}
+
+/// Stop mode while the regulator changes its range is refused.
+///
+/// RM0444 rev 6 section 4.4.6, VOSF, and DS12232 rev 5 table 35: 20 µs.
+#[test]
+fn stop_while_the_regulator_changes_its_range_is_refused() {
+    let mut b = bench();
+    b.modify(FLASH_ACR, 0, 1).modify(PWR_CR1, VOS, VOS_RANGE_2);
+    assert_eq!(b.read(PWR_SR2) & VOSF, VOSF);
+    assert_eq!(b.sleep(), refused("PWR", "Stop mode while PWR_SR2's VOSF is set"));
+}
+
+/// LPTIM1 on PCLK holds its count in Stop mode and does not wake the chip,
+/// even with its interrupt enabled.
+///
+/// RM0444 rev 6 section 5.2: "The functionality in Stop mode (including
+/// wake-up) is supported only when the clock is LSI or LSE." Table 61: vector
+/// 17.
+#[test]
+fn an_lptim_on_pclk_stands_still_in_stop() {
+    let mut b = bench();
+    // ARRMIE, ENABLE, ARR for 1 ms at 16 MHz, and CNTSTRT.
+    b.set(LPTIM1 + 0x08, 1 << 1).set(LPTIM1 + 0x10, 1).set(LPTIM1 + 0x18, 15_999);
+    b.after(Time::from_us(10)).set(LPTIM1 + 0x10, 0b101);
+    let start = b.mcu.sim.now();
+    b.modify(ISER, 0, 1 << 17).stop().after(Time::from_ms(20));
+    assert!(b.stopped());
+    b.wake();
+    let asleep = b.went(Level::Low) - b.went(Level::High);
+    let awake = (b.mcu.sim.now() - start - asleep).as_ps() * 16 / 1_000_000;
+    let count = u64::from(b.read(LPTIM1 + 0x1C));
+    // The start takes a few cycles to arrive, and PA5 rises and falls a few
+    // before the timer stops and after it starts.
+    assert!(count.abs_diff(awake) <= 6, "{count} counts in {awake} cycles awake");
+}
+
+/// A flag of LPTIM1 whose interrupt the NVIC does not have enabled aborts the
+/// entry into Stop mode, which the model refuses.
+///
+/// RM0444 rev 6 table 31: "the peripheral flags generating wake-up interrupts
+/// must be cleared. Otherwise, the Stop 0 mode entry procedure is ignored".
+#[test]
+fn stop_with_a_flag_of_an_lptim_set_is_refused() {
+    let what = "Stop mode with a flag of LPTIM_ISR set whose interrupt is enabled, which aborts \
+                the entry";
+    for (ier, result) in [(1 << 4, refused("LPTIM1", what)), (0, Ok(Stop::Deadline))] {
+        let mut b = bench();
+        // ARROKIE, or no interrupt, and ARROK.
+        b.set(LPTIM1 + 0x08, ier).set(LPTIM1 + 0x10, 1).set(LPTIM1 + 0x18, 100);
+        b.after(Time::from_us(10));
+        assert_eq!(b.read(LPTIM1), 1 << 4);
+        assert_eq!(b.sleep(), result);
+    }
+}
+
+/// A receiver whose clock Stop mode stops refuses it.
+///
+/// RM0444 rev 6 section 34.5: an LPUART "not functional in a given Stop mode"
+/// is to be disabled before. Section 32.4.16 says the same of an I2C with
+/// WUPEN clear.
+#[test]
+fn stop_with_a_receiver_on_pclk_is_refused() {
+    let mut b = bench();
+    b.set(LPUART1 + 0x0C, 0x1000).set(LPUART1, 1 << 2 | 1);
+    let what = "Stop mode with the receiver on, whose clock it stops";
+    assert_eq!(b.sleep(), refused("LPUART1", what));
+
+    let mut b = bench();
+    b.set(I2C1 + 0x10, 0x0010_0F0F).set(I2C1, 1);
+    let what = "Stop mode with the I2C on (I2C_CR1 PE), whose clock it stops";
+    assert_eq!(b.sleep(), refused("I2C1", what));
+}
+
+/// The independent watchdog runs on in both modes and resets the chip.
+///
+/// RM0444 rev 6 section 4.3.6, and section 3.7.8, IWDG_STOP as shipped:
+/// "Independent watchdog counter is running in Stop mode". DS12232 rev 5 table
+/// 69: 512 ms at the most with PR = 0 and an LSI at 32 kHz.
+#[test]
+fn the_independent_watchdog_resets_the_chip_in_stop() {
+    for lpms in [STOP_0, STOP_1] {
+        let mut b = bench();
+        b.modify(PWR_CR1, LPMS, lpms).set(IWDG_KR, 0xCCCC).stop().after(Time::from_ms(500));
+        assert!(b.stopped());
+        b.after(Time::from_ms(20));
+        assert_eq!(b.read(RCC_CSR) & 1 << 29, 1 << 29, "IWDGRSTF");
+    }
+}
+
+/// Standby and Shutdown mode are refused.
+///
+/// RM0444 rev 6 section 4.4.1, LPMS.
+#[test]
+fn standby_and_shutdown_are_refused() {
+    let shutdown = "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)";
+    for (lpms, what) in [
+        (LPMS_STANDBY, "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)"),
+        (LPMS_SHUTDOWN, shutdown),
+        (0b111, shutdown),
+    ] {
+        let mut b = bench();
+        b.modify(PWR_CR1, LPMS, lpms);
+        assert_eq!(b.sleep(), refused("PWR", what), "{lpms:#05b}");
+    }
+}

@@ -57,11 +57,20 @@
 //! Not modelled, and a fault when selected: a kernel clock other than PCLK,
 //! the external clock and the counting of Input1's edges (CKSEL, COUNTMODE),
 //! the encoder (ENC), external triggers (TRIGEN) and the timeout function
-//! (TIMOUT), and Stop mode, where the LPTIM keeps running. The glitch filters,
-//! the trigger selector, the clock polarity and the input multiplexers are
-//! kept, as they act only on those inputs. ES0418 rev 6 erratum 2.9.1 needs
-//! Stop mode. Erratum 2.9.2, an interrupt stuck high when a flag whose
-//! interrupt is disabled is cleared as its event comes again, is not modelled.
+//! (TIMOUT). The glitch filters, the trigger selector, the clock polarity and
+//! the input multiplexers are kept, as they act only on those inputs.
+//!
+//! Stop mode stops PCLK, and the LPTIM holds its count and its output until
+//! the chip runs again. "The functionality in Stop mode (including wake-up) is
+//! supported only when the clock is LSI or LSE" (section 5.2). A flag that is
+//! set with its interrupt enabled keeps the chip from entering it (tables 31
+//! and 32), which the model refuses.
+//!
+//! ES0418 rev 6 section 2.9 has two errata in which the interrupt sticks and
+//! keeps the chip out of Stop mode, and neither is modelled: 2.9.1, clearing
+//! ENABLE "within a small time window around one LPTIM interrupt occurrence",
+//! and 2.9.2, clearing a flag whose interrupt is disabled as its event comes
+//! again.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -783,6 +792,19 @@ impl Registers for Regs {
         cx.shared_mut::<Shared>().release(self.gate);
         self.clone_from(initial);
         Ok(())
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() {
+            self.sync(cx.cycle);
+            if self.isr & self.ier != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop mode with a flag of LPTIM_ISR set whose interrupt is enabled, \
+                           which aborts the entry",
+                });
+            }
+        }
+        Ok(false)
     }
 }
 

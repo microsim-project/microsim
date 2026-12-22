@@ -109,9 +109,10 @@
 //! the transmitter or the USART while it is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
-//! be disabled before entering this Stop mode" (section 26.6), so Stop mode
-//! with the receiver on is a fault. With only the transmitter on it freezes,
-//! and TX holds its level until the chip wakes, in the middle of a frame too.
+//! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
+//! sections 33.6 and 34.5), so Stop mode with the receiver on is a fault. With
+//! only the transmitter on it freezes, and TX holds its level until the chip
+//! wakes, in the middle of a frame too.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};

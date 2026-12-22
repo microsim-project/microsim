@@ -65,11 +65,11 @@ const EXTI0_1_IRQ: u32 = 1 << 5;
 
 /// What the firmware reads from the SRAM: whether to go into deep sleep, and
 /// the interrupts to enable before.
-const GO: u32 = 0x2000_0000;
-const ISER: u32 = 0x2000_0004;
+pub(super) const GO: u32 = 0x2000_0000;
+pub(super) const ISER: u32 = 0x2000_0004;
 
 /// Deep sleep with WFI each time the test sets [`GO`].
-const FIRMWARE: &[u8] = thumb_asm!(
+pub(super) const FIRMWARE: &[u8] = thumb_asm!(
     "
         .word 0x20001000, main
         .thumb_func
@@ -256,7 +256,7 @@ fn the_alarm_wakes_the_chip_from_stop() {
         // four edges later.
         let took = b.went("PA5", Level::Low) - set;
         let edge = |k: u64| Time::from_ps(k * 1_000_000_000_000 / hz);
-        let limits = edge(7) + WAKE_UP_FLASH_OFF..=edge(8) + Time::from_ns(6_400);
+        let limits = edge(7) + C0_STOP.flash_off..=edge(8) + Time::from_ns(6_400);
         assert!(limits.contains(&took), "{took:?}");
     }
 }
@@ -461,7 +461,7 @@ fn a_wake_up_event_as_the_chip_goes_into_stop_is_not_missed() {
         let mut b = bench();
         b.rtc(FROM_LSI).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
         b.stop().after(Time::from_ms(1));
-        b.went("PA5", Level::Low) - WAKE_UP_FLASH_OFF
+        b.went("PA5", Level::Low) - C0_STOP.flash_off
     };
     for k in 0..40 {
         let mut b = bench();
@@ -527,7 +527,7 @@ fn stop_with_a_peripheral_that_would_miss_edges_is_refused() {
 
     let mut b = bench();
     b.set(I2C1 + 0x10, 0x0010_0F0F).set(I2C1, 1);
-    let what = "Stop mode with PE set, which section 25.4.16 rules out";
+    let what = "Stop mode with the I2C on (I2C_CR1 PE), whose clock it stops";
     assert_eq!(b.sleep(), refused("I2C1", what));
 
     // CC1S = 01 and CC1E, on PA6, TIM3_CH1 (AF1).

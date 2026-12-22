@@ -1053,9 +1053,12 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        // RM0490 rev 6 section 25.4.16 and RM0444 rev 6 section 32.4.16: with
+        // WUPEN clear, "the I2C peripheral must be disabled before entering
+        // Stop mode (PE = 0)".
         if mode.is_some() && self.cr1 & PE != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with PE set, which section 25.4.16 rules out",
+                what: "Stop mode with the I2C on (I2C_CR1 PE), whose clock it stops",
             });
         }
         Ok(false)
