@@ -47,6 +47,13 @@
 //! but not whether that is their levels or their edges, which differ, so
 //! enabling the interrupts of two pins of a port faults.
 //!
+//! The ADC disables the digital input of the pin it samples, and of those
+//! whose Schmitt trigger ADC_TDR disables, which IDR reads as 0. Making the
+//! pin it samples an output, pulling it up or enabling its interrupt faults,
+//! as does the ADC taking a pin so: see [`crate::adc`]. The port tells the
+//! ADC what it does with its pins at each write. At reset it pulls up PD1
+//! alone, which carries no channel of the ADC.
+//!
 //! Not modelled: the output speed that CR2 sets for an output, which has no
 //! effect.
 // TODO: check on hardware how old the level is that a read of IDR
@@ -332,18 +339,21 @@ impl Regs {
     }
 
     /// What the pins' inputs read at the start of the cycle. A pad that is
-    /// not bonded reads as 0. So does a floating pin, but on hardware it
-    /// would be noise: if something on the board is connected to it, that is
-    /// a finding. A pin nothing is connected to is usually one the firmware
-    /// does not look at, although it reads the whole register. So are OSCIN
-    /// and OSCOUT with a crystal. Any other pin at a level nobody knows, or
-    /// at a voltage between the thresholds, reads as 0 and is always a
-    /// finding.
+    /// not bonded reads as 0, as does one whose input the ADC disables. So does
+    /// a floating pin, but on hardware it would be noise: if something on the
+    /// board is connected to it, that is a finding. A pin nothing is connected
+    /// to is usually one the firmware does not look at, although it reads the
+    /// whole register. So are OSCIN and OSCOUT with a crystal. Any other pin at
+    /// a level nobody knows, or at a voltage between the thresholds, reads as 0
+    /// and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u8 {
         let time = cx.time();
         let mut value = 0;
         for (pin, reads) in self.pins.iter().enumerate() {
             let Some((net, input)) = *reads else { continue };
+            if cx.shared::<Shared>().adc_inputs.contains(&net) {
+                continue;
+            }
             match cx.nets.reading_at(input, time) {
                 Level::High => value |= 1 << pin,
                 Level::Floating if cx.nets.driver_count(net) > 1 => {
@@ -387,12 +397,27 @@ impl Regs {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)",
             });
         }
+        if let Some(sampled) = cx.shared::<Shared>().adc_sampled
+            && self.uses().any(|net| net == sampled)
+        {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an output, a pull-up or an interrupt on the pin the ADC samples",
+            });
+        }
         if self.drives_oscillator() && cx.shared::<Shared>().hse_on {
             return Err(PeripheralFault::Unmodelled {
                 what: "an output or a pull-up on OSCIN or OSCOUT while the HSE runs",
             });
         }
         Ok(())
+    }
+
+    /// The nets of the pins that the port drives as outputs, pulls up or has
+    /// an interrupt enabled on.
+    fn uses(&self) -> impl Iterator<Item = NetId> + '_ {
+        let used = self.ddr | self.cr1 | self.interrupts_enabled();
+        let pins = self.pins.iter().enumerate().filter(move |(pin, _)| used >> pin & 1 != 0);
+        pins.filter_map(|(_, reads)| Some(reads.as_ref()?.0))
     }
 
     /// Whether the port drives OSCIN or OSCOUT as an output, or pulls it up.
@@ -459,6 +484,16 @@ impl MemoryMapped for Regs {
         let driven = new.drives_oscillator();
         if self.oscillator != 0 && cx.shared::<Shared>().oscillator_pins_driven != driven {
             cx.shared_mut::<Shared>().oscillator_pins_driven = driven;
+        }
+        // Tell the ADC which pins the port uses.
+        let ours = self.pins.iter().flatten().map(|&(net, _)| net);
+        let mut used = cx.shared::<Shared>().ports_use.clone();
+        for net in ours {
+            used.remove(&net);
+        }
+        used.extend(new.uses());
+        if cx.shared::<Shared>().ports_use != used {
+            cx.shared_mut::<Shared>().ports_use = used;
         }
         *self = new;
         Ok(())

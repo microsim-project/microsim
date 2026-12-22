@@ -166,6 +166,7 @@ kind = "adc1"
 base = 0x53E0
 interrupts = { global = 22 }
 gate = { register = "CLK.PCKENR2", bit = 3, reset = true }
+checked = true
 
 # Table 10.
 [peripheral.CPU]

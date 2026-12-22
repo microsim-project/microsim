@@ -212,13 +212,13 @@ fn the_stm8s105s_boot_rom_and_unique_id_fault_when_touched() {
     }
 }
 
-/// DS5855 rev 16 table 8: ADC1's CSR at 0x5400, which has no model, and no
-/// UART1.
+/// DS5855 rev 16 table 9: DM_CR1 at 0x7F96, which has no model, and table
+/// 8: no UART1.
 #[test]
-fn the_stm8s105s_adc1_faults_naming_its_register_and_it_has_no_uart1() {
-    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5400\n jra ."));
+fn the_stm8s105s_dm_faults_naming_its_register_and_it_has_no_uart1() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x7F96\n jra ."));
     let no_model =
-        named("ADC1", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0x20 });
+        named("DM", PeripheralFault::NoModel { register: Some("CR1".into()), offset: 0x06 });
     assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, no_model)));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
     let fault = ComponentFault::BadDataAddress { addr: 0x5230 };
@@ -247,13 +247,13 @@ fn the_stm8s207rbs_flash_runs_to_0x27fff() {
     assert_eq!(mcu.mem.peek(0x28000), None);
 }
 
-/// DS5839 rev 13 table 9: ADC2 at 0x5400, which has no model, and no
-/// I2C_PECR, which rev 11 removed (table 58).
+/// DS5839 rev 13 table 10: DM_CR1 at 0x7F96, which has no model, and table
+/// 9: no I2C_PECR, which rev 11 removed (table 58).
 #[test]
-fn the_stm8s207s_adc2_faults_naming_its_register_and_it_has_no_i2c_pecr() {
-    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5400\n jra ."));
+fn the_stm8s207s_dm_faults_naming_its_register_and_it_has_no_i2c_pecr() {
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x7F96\n jra ."));
     let no_model =
-        named("ADC2", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0 });
+        named("DM", PeripheralFault::NoModel { register: Some("CR1".into()), offset: 0x06 });
     assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s207::PART, no_model)));
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x521E\n jra ."));
     let fault = ComponentFault::BadDataAddress { addr: 0x521E };
@@ -272,17 +272,12 @@ fn a_debugger_reads_words_most_significant_byte_first() {
 
 // ---- peripherals ----
 
-/// DS6120 rev 15 table 8: ADC_CSR at 0x5400, 0x20 after ADC1's base.
+/// DS6120 rev 15 table 9: DM_CR1 at 0x7F96, 6 after the DM's base.
 #[test]
 fn a_peripheral_without_a_model_faults_naming_its_register() {
     assert_eq!(
-        fault(stm8_asm!("ld a, 0x5400\n jra .")),
-        named("ADC1", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0x20 })
-    );
-    // DS6120 rev 15 table 8: ADC1 has no register from 0x53F4 to 0x53FF.
-    assert_eq!(
-        fault(stm8_asm!("ld a, #1\n ld 0x53F4, a\n jra .")),
-        named("ADC1", PeripheralFault::NoModel { register: None, offset: 0x14 })
+        fault(stm8_asm!("ld a, 0x7F96\n jra .")),
+        named("DM", PeripheralFault::NoModel { register: Some("CR1".into()), offset: 0x06 })
     );
 }
 

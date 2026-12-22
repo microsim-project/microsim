@@ -66,12 +66,12 @@ use std::ops::Range;
 
 use microsim_core::chip::{
     BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
-    Request, SharedState, Step as CoreStep, SupplyPin, Wiring, oscillator,
+    Request, SharedState, Step as CoreStep, Supply, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::net::{Electrical, InputId, NetId};
+use microsim_core::sim::net::{Electrical, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::{ComponentFault, ComponentId};
 use microsim_loader::{LoadError, Segment};
@@ -92,8 +92,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, beep, clk, exti, flash, gpio,
-    halt, i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, adc, awu, beep, clk, exti, flash,
+    gpio, halt, i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
 use halt::{Halted, Mode};
 
@@ -969,6 +969,49 @@ fn new_tim4(peripheral: &PeripheralDescription) -> Result<tim4::Tim4, String> {
     Ok(tim4::new(peripheral.base, layout, gate, irq))
 }
 
+/// The ADC that `peripheral` describes, with its reference and supply on
+/// `supplies`, and its channels on the pins that `route` gives by function.
+fn new_adc(
+    peripheral: &PeripheralDescription,
+    supplies: adc::Supplies,
+    route: &dyn Fn(&str) -> Result<Route, String>,
+) -> Result<adc::Adc, String> {
+    let name = &peripheral.name;
+    let kind = adc::Kind::of(&peripheral.kind).expect("the kind of an ADC");
+    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global")) else {
+        return Err(format!("{name} needs a gate and an interrupt"));
+    };
+    let channels = (0..16).map(|channel| route(&format!("{name}.AIN{channel}")));
+    let channels = channels.collect::<Result<_, _>>()?;
+    Ok(adc::new(peripheral, kind, gate, irq, channels, supplies))
+}
+
+/// The nets of the ADC's reference and analog supply, with the supply pins on
+/// `nets` and the others on `rails`: VREF+ and
+/// VREF- on a package with them, VDDA and VSSA on one with those, and VDD
+/// and VSS on the others. RM0016 rev 14 table 72.
+fn adc_supplies(
+    device: &Description,
+    nets: &BTreeMap<String, NetId>,
+    rails: Option<Rails>,
+) -> adc::Supplies {
+    // The net of the first of `names` that the package has, if its pin is
+    // on one: of the board, or the rail of a supply or ground.
+    let net = |names: &[&str], rail: Option<NetId>| {
+        let has = |name: &&str| device.supplies.iter().find(|supply| supply.name == *name);
+        let supply = names.iter().find_map(has)?;
+        let on_rail = matches!(supply.kind, Supply::Positive | Supply::Ground);
+        nets.get(&supply.pin).copied().or(rail.filter(|_| on_rail))
+    };
+    let (vcc, gnd) = (rails.map(|rails| rails.vcc), rails.map(|rails| rails.gnd));
+    adc::Supplies {
+        vref_plus: net(&["VREF+", "VDDA", "VDD"], vcc),
+        vref_minus: net(&["VREF-", "VSSA", "VSS"], gnd),
+        vdda: net(&["VDDA", "VDD"], vcc),
+        vssa: net(&["VSSA", "VSS"], gnd),
+    }
+}
+
 /// A UART of kind `kind`, which receives from its RX pin, which `pin` gives
 /// by the pad's name.
 fn new_uart(
@@ -1151,6 +1194,11 @@ impl Core for Processor {
                     peripherals.push(name, port.map_err(refuse)?)
                 }
                 ("tim4", _) => peripherals.push(name, new_tim4(peripheral).map_err(refuse)?),
+                ("adc1" | "adc2", _) => {
+                    let supplies = adc_supplies(device, &wiring.supplies, wiring.rails);
+                    let adc = new_adc(peripheral, supplies, &route).map_err(refuse)?;
+                    peripherals.push(name, adc)
+                }
                 (_, Some(kind)) => {
                     let uart = new_uart(peripheral, kind, device, sim, &outputs, &pin);
                     peripherals.push(name, uart.map_err(refuse)?)

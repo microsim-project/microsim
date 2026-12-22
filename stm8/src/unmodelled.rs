@@ -23,7 +23,7 @@ impl Unmodelled {
 
     /// The fault for an access at `addr`, naming the register there if the
     /// description has one.
-    fn fault(&self, addr: u32) -> PeripheralFault {
+    pub(crate) fn fault(&self, addr: u32) -> PeripheralFault {
         let register =
             self.registers.iter().find(|(start, size, _)| (*start..start + size).contains(&addr));
         PeripheralFault::NoModel {

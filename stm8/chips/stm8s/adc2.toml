@@ -3,18 +3,19 @@
 # offsets here from CSR.
 #
 # Not settled: RM0016 resets DRH and DRL to 0x00, and DS5839 to 0xXX. The
-# description follows DS5839.
+# description follows DS5839. RM0016 section 24.11.6 says that ADC2 has no
+# CR3, which table 78 and DS5839 give it.
 
 # End of conversion. DS5839 rev 13 table 11.
 interrupts = ["global"]
 signals = { "AIN{i}" = "in", ETR = "in" }
 
 [register]
-CSR = { offset = 0x00, reset = 0x00 }
-CR1 = { offset = 0x01, reset = 0x00 }
-CR2 = { offset = 0x02, reset = 0x00 }
-CR3 = { offset = 0x03, reset = 0x00 }
-DRH = { offset = 0x04, reset = "0xXX" }
-DRL = { offset = 0x05, reset = "0xXX" }
-TDRH = { offset = 0x06, reset = 0x00 }
-TDRL = { offset = 0x07, reset = 0x00 }
+CSR = { offset = 0x00, reset = 0x00, checked = true }
+CR1 = { offset = 0x01, reset = 0x00, checked = true }
+CR2 = { offset = 0x02, reset = 0x00, checked = true }
+CR3 = { offset = 0x03, reset = 0x00, checked = true }
+DRH = { offset = 0x04, reset = "0xXX", checked = true }
+DRL = { offset = 0x05, reset = "0xXX", checked = true }
+TDRH = { offset = 0x06, reset = 0x00, checked = true }
+TDRL = { offset = 0x07, reset = 0x00, checked = true }

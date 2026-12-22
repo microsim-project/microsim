@@ -12,7 +12,7 @@ use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Regist
 
 use crate::gate::Gate;
 use crate::{
-    awu, beep, cfg, clk, exti, flash, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg,
+    adc, awu, beep, cfg, clk, exti, flash, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg,
 };
 
 /// Where the vector table starts, with reset's vector: the start of flash.
@@ -224,6 +224,7 @@ pub struct ModelledRegister {
 /// `variant`, if the kind has a model of the variant.
 pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegister]> {
     match kind {
+        "adc1" | "adc2" => adc::Kind::of(kind).map(adc::Kind::registers),
         "awu" => Some(awu::REGISTERS),
         "beep" => Some(beep::REGISTERS),
         "cfg" => Some(cfg::REGISTERS),

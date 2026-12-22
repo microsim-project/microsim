@@ -208,6 +208,7 @@ kind = "adc1"
 base = 0x53E0
 interrupts = { global = 22 }
 gate = { register = "CLK.PCKENR2", bit = 3, reset = true }
+checked = true
 
 # Table 9. SPH is the high byte of the stack pointer after reset, as [core.stm8]
 # has it, where table 9 gives 0x03.

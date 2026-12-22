@@ -224,6 +224,7 @@ kind = "adc2"
 base = 0x5400
 interrupts = { global = 22 }
 gate = { register = "CLK.PCKENR2", bit = 3, reset = true }
+checked = true
 
 # Table 10. SPH as [core.stm8] has it.
 [peripheral.CPU]

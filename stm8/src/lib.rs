@@ -21,6 +21,7 @@
 //! assert_eq!(mcu.name(), "STM8S103F3P");
 //! ```
 
+pub mod adc;
 pub mod awu;
 pub mod bare;
 pub mod beep;
