@@ -510,9 +510,11 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it() {
 /// Change every modelled register that takes a write, the first of a few
 /// values that it takes, and let the chip run with them. That leaves the
 /// SPI a master with no byte sent yet, whose MOSI no document gives a level,
-/// and the pin change interrupt reads it.
+/// and the pin change interrupt reads it. PUD turns the pull-ups off, so other
+/// pins float.
 fn change_every_register(mcu: &mut Standalone, device: &Device) {
     mcu.sim.allow(FindingKind::UnknownInput);
+    mcu.sim.allow(FindingKind::FloatingInput);
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
     for address in ports.chain(models) {

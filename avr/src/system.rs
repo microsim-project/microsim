@@ -49,12 +49,30 @@ pub const MCUSR_WDRF: u8 = 1 << 3;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. BODS and BODSE change behaviour that is modelled as
-/// fixed, so setting them is a fault.
+/// MCU control register.
 pub const MCUCR: u16 = 0x55;
-/// BODS and BODSE, which turn off the brown-out detector in sleep:
-/// DS40002061B section 10.11.2. Other chips have them reserved.
-const MCUCR_BODS: u8 = 0b11 << 5;
+/// BOD Sleep, DS40002061B section 10.11.2: turns off the brown-out detector in
+/// the sleep modes that stop the main clock. Other chips have it and BODSE
+/// reserved.
+///
+/// "To disable BOD in relevant sleep modes, both BODS and BODSE must first be
+/// set to one. Then, to set the BODS bit, BODS must be set to one and BODSE
+/// must be set to zero within four clock cycles." It counts for a SLEEP while
+/// it is set.
+const MCUCR_BODS: u8 = 1 << 6;
+/// BOD Sleep Enable, which reads 1 until those four cycles are over or BODS is
+/// set, as in Microchip's core.
+const MCUCR_BODSE: u8 = 1 << 5;
+/// Cycles for which BODSE stays set after it is written.
+const BODSE_CYCLES: u64 = 4;
+/// Cycles for which BODS stays set: it "is automatically cleared after three
+/// clock cycles". Microchip's core has four.
+// TODO: measure on hardware.
+const BODS_CYCLES: u64 = 3;
+/// How long the chip takes to wake with the brown-out detector off:
+/// "approximately 60 µs to ensure that the BOD is working correctly before the
+/// MCU continues executing code" (DS40002061B section 10.2).
+const BOD_WAKE_UP: Time = Time::from_us(60);
 /// Interrupt Vector Select, DS40002061B section 12.5.1: the interrupt vectors
 /// are at the start of the boot loader section.
 ///
@@ -135,6 +153,15 @@ pub struct System {
     modes: Vec<Mode>,
     /// Whether MCUCR has BODS and BODSE.
     bod_sleep: bool,
+    /// While BODSE is set: the first cycle in which it is clear again.
+    bodse_until: Option<u64>,
+    /// While BODS is set: the first cycle in which it is clear again.
+    bods_until: Option<u64>,
+    /// The driver on the net that is high while the brown-out detector is
+    /// off, if the fuses enable the detector.
+    bod_off: Option<DriverId>,
+    /// Whether BODS turned the detector off for the sleep the chip is in.
+    is_bod_off: bool,
     /// The start-up time from power-down that the fuses select.
     start_up: StartUp,
 }
@@ -185,6 +212,10 @@ impl System {
             pll: None,
             modes: Mode::ALL.to_vec(),
             bod_sleep: true,
+            bodse_until: None,
+            bods_until: None,
+            bod_off: None,
+            is_bod_off: false,
             start_up: StartUp { ck: 6, crystal: false },
         }
     }
@@ -201,6 +232,13 @@ impl System {
     /// `bod_sleep`.
     pub(crate) fn with_bod_sleep(mut self, bod_sleep: bool) -> Self {
         self.bod_sleep = bod_sleep;
+        self
+    }
+
+    /// The model of a chip whose brown-out detector is off while the net of
+    /// `driver` is high, if the fuses enable the detector.
+    pub(crate) fn with_bod_off(mut self, driver: Option<DriverId>) -> Self {
+        self.bod_off = driver;
         self
     }
 
@@ -285,13 +323,18 @@ impl System {
 
     /// How long after a request that wakes the chip from `mode` its clocks
     /// run again.
+    ///
+    /// The time that the brown-out detector takes passes along with the
+    /// clock's own, as the datasheet gives both as the whole. Without the
+    /// detector there is nothing to wait for, whatever BODS was.
     pub(crate) fn wake_up_time(&self, mode: Mode) -> Time {
         let ck = match mode {
             Mode::Idle | Mode::AdcNoiseReduction => 0,
             Mode::PowerDown | Mode::PowerSave => self.start_up().ck,
             Mode::Standby | Mode::ExtendedStandby => STANDBY_CK,
         };
-        Time::from_ps(ck * 1_000_000_000_000 / self.source.hz)
+        let start_up = Time::from_ps(ck * 1_000_000_000_000 / self.source.hz);
+        if self.is_bod_off { start_up.max(BOD_WAKE_UP) } else { start_up }
     }
 
     /// The watchdog hears of WDRF through what the peripherals share.
@@ -337,6 +380,45 @@ impl System {
         self.mcucr ^= MCUCR_PUD;
         if let Some(driver) = self.pud {
             cx.drive(driver, if pud { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Write MCUCR's BODS and BODSE bits: `value` is what is written to MCUCR.
+    ///
+    /// The datasheet does not say what the writes do that fault. Microchip's
+    /// core takes BODSE alone for both bits, and ignores the end of the
+    /// sequence or a zero while BODS is set.
+    fn write_bods(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+        if !self.bod_sleep {
+            return Ok(());
+        }
+        let undefined = |what| Err(PeripheralFault::Undefined { what });
+        let armed = self.bodse_until.is_some_and(|until| cycle <= until);
+        if self.bods_until.is_some_and(|until| cycle <= until) {
+            return undefined("a write of MCUCR while BODS is set");
+        }
+        match (value & MCUCR_BODS != 0, value & MCUCR_BODSE != 0) {
+            (_, true) if armed => return undefined("a write of BODSE while it is set (MCUCR)"),
+            (false, true) => return undefined("a write of BODSE without BODS (MCUCR)"),
+            (true, true) => self.bodse_until = Some(cycle + BODSE_CYCLES),
+            (bods, false) => {
+                self.bodse_until = None;
+                self.bods_until = (bods && armed).then_some(cycle + BODS_CYCLES);
+            }
+        }
+        Ok(())
+    }
+
+    /// Turn the brown-out detector off as the chip goes to sleep in `mode`, if
+    /// BODS is set and the mode allows it, and on again as it wakes.
+    ///
+    /// DS40002061B table 10-1: the modes that stop the main clock do.
+    fn follow_bods(&mut self, mode: Option<Mode>, cx: &mut BusCx) {
+        let set = self.bods_until.is_some_and(|until| cx.cycle <= until);
+        let off = set && mode.is_some_and(Mode::stops_main_clock);
+        if let Some(driver) = self.bod_off.filter(|_| off != self.is_bod_off) {
+            self.is_bod_off = off;
+            cx.drive(driver, if off { Drive::High } else { Drive::Low });
         }
     }
 
@@ -462,8 +544,14 @@ impl MemoryMapped for System {
             SMCR => self.smcr,
             MCUSR => self.mcusr,
             MCUCR => {
-                let armed = self.ivce_until.is_some_and(|until| cx.cycle < until);
-                self.mcucr | if armed { MCUCR_IVCE } else { 0 }
+                let timed = [
+                    (self.ivce_until, MCUCR_IVCE),
+                    (self.bodse_until, MCUCR_BODSE),
+                    (self.bods_until, MCUCR_BODS),
+                ];
+                let set = |until: Option<u64>| until.is_some_and(|until| cx.cycle < until);
+                let timed = timed.iter().filter(|&&(until, _)| set(until));
+                timed.fold(self.mcucr, |mcucr, (_, bit)| mcucr | bit)
             }
             CLKPR => {
                 let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
@@ -503,12 +591,8 @@ impl MemoryMapped for System {
                 self.mcusr &= value;
                 self.share_wdrf(cx);
             }
-            MCUCR if self.bod_sleep && value & MCUCR_BODS != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)",
-                });
-            }
             MCUCR => {
+                self.write_bods(value, cx.cycle)?;
                 self.write_vector_select(value, cx)?;
                 self.write_jtd(value & MCUCR_JTD != 0, cx);
                 self.set_pud(value & MCUCR_PUD != 0, cx);
@@ -536,8 +620,8 @@ impl MemoryMapped for System {
     }
 }
 
-/// Nothing here changes over time except IVCE and CLKPCE, which are worked out
-/// from the cycle when they are read.
+/// Nothing here changes over time except IVCE, BODS, BODSE and CLKPCE, which
+/// are worked out from the cycle when they are read.
 impl Peripheral for System {
     fn poll(&mut self, cx: &mut BusCx) {
         // As the chip starts, with the clock that it found.
@@ -563,6 +647,7 @@ impl Peripheral for System {
         if let Some(io) = cx.shared::<Shared>().io_clock {
             cx.gate(io, !sleep::stops_io(mode));
         }
+        self.follow_bods(mode.and_then(Mode::of), cx);
         Ok(())
     }
 
@@ -609,7 +694,8 @@ impl Peripheral for System {
             }
         };
         self.set_pud(false, cx);
-        let pud = self.pud;
+        self.follow_bods(None, cx);
+        let (pud, bod_off) = (self.pud, self.bod_off);
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let external = self.external;
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
@@ -620,7 +706,8 @@ impl Peripheral for System {
         }
         *self = System::placed(self.clock, self.layout.clone())
             .with_sleep(std::mem::take(&mut self.modes), self.start_up)
-            .with_bod_sleep(self.bod_sleep);
+            .with_bod_sleep(self.bod_sleep)
+            .with_bod_off(bod_off);
         (self.jtd, self.pud) = (jtd, pud);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);

@@ -1879,6 +1879,9 @@ struct Wiring<'a> {
     vbus: Option<NetId>,
     /// The driver of the net that is high while PUD is set.
     pud: DriverId,
+    /// The driver of the net that is high while the brown-out detector is off
+    /// in sleep, if the fuses enable the detector.
+    bod_off: Option<DriverId>,
     /// The driver of JTAG_ENABLED, if the JTAG interface is enabled.
     jtag_enabled: Option<DriverId>,
     /// See [`xmem_pins`].
@@ -2163,6 +2166,7 @@ fn add_model(
             let system = System::placed(clock, layout.clone())
                 .with_sleep(modes, start_up)
                 .with_bod_sleep(*bod_sleep)
+                .with_bod_off(wiring.bod_off)
                 .with_pud(wiring.pud);
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match pll {
@@ -2285,6 +2289,7 @@ impl Core for Cpu {
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let pull_ups_disabled = sim.add_net("PUD");
         pins.values_mut().for_each(|port| port.disable_pull_ups_by(pull_ups_disabled));
+        let brown_out = brown_out.map(|levels| (levels, sim.add_net("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
@@ -2309,6 +2314,7 @@ impl Core for Cpu {
             vbus: vbus_net,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             pud: sim.add_driver(pull_ups_disabled, INTERNAL),
+            bod_off: brown_out.map(|(_, off)| sim.add_driver(off, INTERNAL)),
             xmem,
             spi,
             twi,
@@ -2327,7 +2333,7 @@ impl Core for Cpu {
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
-        let brown_out = brown_out.map(|levels| reset::Detector::new(sim, levels));
+        let brown_out = brown_out.map(|(levels, off)| reset::Detector::new(sim, levels, off));
         let logic = reset::logic(reset_input, shortest_reset, delay, power_on, hwb, brown_out);
         let reset = peripherals.push("RESET", logic);
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));

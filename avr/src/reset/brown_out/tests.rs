@@ -5,16 +5,19 @@ use microsim_core::FindingKind;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Clock;
-use microsim_core::sim::net::{Drive, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::units::Voltage;
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
 use crate::device::Device;
 use crate::mega::{Config, Mcu};
+use crate::sleep::Mode;
 use crate::system::{MCUSR, MCUSR_BORF, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{Board, in_atmega328p, in_peripheral, load_elf_for};
-use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
+use crate::testing::{
+    Board, build_for, crystal_for, in_atmega328p, in_peripheral, load_elf_for, step_to,
+};
+use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560, exint, system};
 
 /// Counts its runs in SRAM at 0x0200, and spins.
 const COUNTS: &[u8] = avr_asm!(
@@ -345,4 +348,148 @@ fn a_vcc_without_a_known_voltage_is_unmodelled_with_the_detector_on() {
     let what = "the brown-out detector with no voltage known for VCC";
     let fault = in_peripheral("RESET", PeripheralFault::Unmodelled { what });
     assert_eq!(sim.run_to(us(10)).map(|_| ()), Err(in_atmega328p(fault)));
+}
+
+/// A chip on `board` that goes to sleep with `smcr` in SMCR, `nops` cycles
+/// after it set BODS, or without setting it. A low level on INT0 wakes it, and
+/// the handler writes 1 to SRAM at 0x0201.
+fn sleeper(board: Board, smcr: u8, nops: Option<u32>) -> Standalone {
+    let mut mcu = build_for(board, |a| {
+        a.jmp(0x40).jmp(0x60);
+        while a.here() < 0x40 {
+            a.nop();
+        }
+        a.lds(16, 0x0200).subi(16, 0xFF).sts(0x0200, 16);
+        a.ldi(16, 0).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
+        a.ldi(17, smcr).sts(system::SMCR, 17).sei();
+        if let Some(nops) = nops {
+            a.ldi(16, 0x60).ldi(18, 0x40);
+            // `out MCUCR, r16` and `out MCUCR, r18`.
+            a.word(0xBF05).word(0xBF25);
+            (0..nops).for_each(|_| _ = a.nop());
+        }
+        a.sleep();
+        a.halt();
+        while a.here() < 0x60 {
+            a.nop();
+        }
+        a.ldi(16, 0).sts(exint::EIMSK, 16).ldi(19, 1).sts(0x0201, 19).reti();
+    });
+    mcu.set_volts(5.0);
+    allow_low_supply(&mut mcu);
+    mcu
+}
+
+/// A driver on PD2, INT0, which it holds high.
+fn int0(mcu: &mut Standalone) -> DriverId {
+    let pd2 = mcu.pin("PD2").unwrap();
+    let mut switch = mcu.sim.build_component("SW1", None).on(mcu.rails);
+    let driver = switch.add_driver(pd2, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::High);
+    driver
+}
+
+/// A crystal of 16 MHz and the detector at `bodlevel`, with a start-up time of
+/// 16K CK, 1.024 ms.
+fn on_crystal(device: &'static Device, bodlevel: u8) -> Board {
+    crystal_for(device, 16_000_000).params(Param::Typical).fuse("BODLEVEL", bodlevel)
+}
+
+fn smcr(mode: Mode) -> u8 {
+    (mode.code() as u8) << 1 | 1
+}
+
+/// Whether a drop of VCC resets the chip in the sleep mode `mode`, which it
+/// goes to `nops` cycles after it set BODS, if it did.
+fn resets_in(device: &'static Device, mode: Mode, nops: Option<u32>) -> bool {
+    let mut mcu = sleeper(on_crystal(device, AT_2V7), smcr(mode), nops);
+    int0(&mut mcu);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    assert!(mcu.cpu.sleeping);
+    held_at(&mut mcu, 2.0, us(100))
+}
+
+/// DS40002061B table 10-1 and DS40002065A table 10-1, "Software BOD Disable":
+/// in power-down, power-save, standby and extended standby mode, and not in
+/// idle or ADC noise reduction mode.
+#[test]
+fn bods_turns_the_detector_off_in_the_modes_that_stop_the_main_clock() {
+    for device in [atmega328p::device(), atmega168p::device()] {
+        for mode in [Mode::PowerDown, Mode::PowerSave, Mode::Standby, Mode::ExtendedStandby] {
+            assert!(!resets_in(device, mode, Some(0)), "{} {mode:?}", device.name);
+            assert!(resets_in(device, mode, None), "{} {mode:?}, without BODS", device.name);
+        }
+        for mode in [Mode::Idle, Mode::AdcNoiseReduction] {
+            assert!(resets_in(device, mode, Some(0)), "{} {mode:?}", device.name);
+        }
+    }
+}
+
+/// DS40002061B section 10.11.2: "A sleep instruction must be executed while
+/// BODS is active in order to turn off the BOD for the actual sleep mode",
+/// which is for three cycles.
+#[test]
+fn a_sleep_after_bods_has_cleared_leaves_the_detector_on() {
+    let device = atmega328p::device();
+    assert!(!resets_in(device, Mode::PowerDown, Some(2)));
+    assert!(resets_in(device, Mode::PowerDown, Some(3)));
+}
+
+/// DS40002061B section 10.2: "Upon wake-up from sleep, BOD is automatically
+/// enabled again. This ensures safe operation in case the VCC level has dropped
+/// during the sleep period." So the handler does not run.
+#[test]
+fn a_chip_that_wakes_on_too_low_a_supply_is_reset() {
+    let mut mcu = sleeper(on_crystal(atmega328p::device(), AT_2V7), smcr(Mode::Standby), Some(0));
+    let pin = int0(&mut mcu);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    // High enough that INT0 has a level, and too low for the detector.
+    assert!(!held_at(&mut mcu, 2.5, us(100)));
+    mcu.drive(pin, Drive::Low);
+    assert!(!held_at(&mut mcu, 2.5, us(59)));
+    assert!(held_at(&mut mcu, 2.5, us(5)));
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_BORF);
+    assert_eq!(mcu.mem.peek(0x0201), Some(0));
+}
+
+/// A drop that is over before the chip wakes does nothing, and one after it has
+/// woken resets the chip, as the detector is on again.
+#[test]
+fn the_detector_is_on_again_after_the_sleep() {
+    let mut mcu = sleeper(on_crystal(atmega328p::device(), AT_2V7), smcr(Mode::Standby), Some(0));
+    let pin = int0(&mut mcu);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    assert!(!held_at(&mut mcu, 2.5, us(100)));
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    mcu.drive(pin, Drive::Low);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    assert_eq!((mcu.mem.peek(0x0201), mcusr(&mut mcu)), (Some(1), MCUSR_PORF));
+    assert!(held_at(&mut mcu, 2.5, us(10)));
+}
+
+/// How long the chip on `board` takes from INT0 falling to the handler.
+fn wake_up(board: Board, mode: Mode, nops: Option<u32>) -> Time {
+    let mut mcu = sleeper(board, smcr(mode), nops);
+    let pin = int0(&mut mcu);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    mcu.drive(pin, Drive::Low);
+    let fell = mcu.sim.now();
+    step_to(&mut mcu, 0x60);
+    mcu.now() - fell
+}
+
+/// DS40002061B section 10.2: "When the BOD has been disabled, the wake-up time
+/// from sleep mode will be approximately 60 µs". From standby mode it is six
+/// cycles otherwise, 375 ns. A start-up time of 16K CK, 1.024 ms, is longer
+/// already. With the detector disabled by the fuses, there is none to wait for.
+#[test]
+fn a_chip_with_its_detector_off_takes_60_us_to_wake() {
+    let device = atmega328p::device();
+    let longer = |bodlevel, mode| {
+        let board = on_crystal(device, bodlevel);
+        wake_up(board.clone(), mode, Some(0)) - wake_up(board, mode, None)
+    };
+    assert_eq!(longer(AT_2V7, Mode::Standby), us(60) - Time::from_ns(375));
+    assert_eq!(longer(AT_2V7, Mode::PowerDown), Time::ZERO);
+    assert_eq!(longer(0b111, Mode::Standby), Time::ZERO);
 }

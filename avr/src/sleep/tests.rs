@@ -735,27 +735,3 @@ fn the_start_up_time_is_that_of_the_clock_source_selected() {
     };
     assert_eq!(run(smcr(Mode::PowerDown)) - run(IDLE), 6);
 }
-
-/// DS40002061B section 10.11.2: BODS and BODSE turn off the brown-out
-/// detector in sleep, on the ATmega328P and the ATmega168P. DS40002211A
-/// section 13.4.1 has both bits reserved on the ATmega2560, read-only and
-/// 0.
-#[test]
-fn disabling_the_brown_out_detector_in_sleep_is_unmodelled() {
-    let what = "disabling the brown-out detector in sleep (MCUCR BODS, BODSE)";
-    let mhz_16 = |device| crystal_for(device, 16_000_000);
-    let chips = [mega328(), ("ATmega168P", mhz_16(atmega168p::device()))];
-    for (chip, config) in chips {
-        for bit in [5, 6] {
-            let fault = unmodelled("SYSTEM", what);
-            assert_faults((chip, config.clone()), IDLE, fault, |a| {
-                a.ldi(16, 1 << bit).sts(system::MCUCR, 16);
-            });
-        }
-    }
-    let mut mcu = build_for(mhz_16(atmega2560::device()).unprogram("JTAGEN"), |a| {
-        a.ldi(16, 0b11 << 5).sts(system::MCUCR, 16).lds(20, system::MCUCR).halt();
-    });
-    assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.r[20], 0);
-}

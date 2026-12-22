@@ -684,6 +684,68 @@ fn the_interrupt_vectors_move_as_in_microchips_core() {
     assert_eq!(pair.ours.cpu.r[5..7], [1, 0], "IVCE in its fourth cycle, and after");
 }
 
+/// BODSE clears itself four cycles after it is set along with BODS, or as a
+/// zero is written, and BODS is set only within them.
+#[test]
+fn bodse_clears_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            ldi r16, 0
+            ldi r17, (1 << BODS) | (1 << BODSE)
+            ldi r18, 1 << BODS
+            out MCUCR, r18          ; no BODSE
+            nop
+            out MCUCR, r17
+            in r2, MCUCR
+            nop
+            nop
+            nop
+            out MCUCR, r18          ; too late
+            in r3, MCUCR
+            out MCUCR, r17
+            out MCUCR, r16          ; ends the sequence
+            out MCUCR, r18
+            in r4, MCUCR
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("bodse", elf);
+    pair.compare(u64::MAX);
+    assert_eq!(pair.ours.cpu.r[2..5], [0x20, 0, 0]);
+}
+
+/// BODS "is automatically cleared after three clock cycles" (DS40002061B
+/// section 10.11.2), and the model has it so. Microchip's core has four.
+#[test]
+fn known_disagreement_bods_stays_set_a_cycle_longer() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            ldi r17, (1 << BODS) | (1 << BODSE)
+            ldi r18, 1 << BODS
+            out MCUCR, r17
+            nop
+            nop
+            nop
+            out MCUCR, r18          ; the last cycle
+            nop
+            nop
+            in r2, MCUCR
+            in r3, MCUCR
+            in r4, MCUCR
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("bods", elf);
+    let (ours, theirs) = run_apart_to(&mut pair, label(elf, "done"), 1000);
+    assert!(ours.is_some() && ours == theirs);
+    assert_eq!(pair.ours.cpu.r[2..5], [0x40, 0, 0]);
+    assert_eq!(pair.theirs.registers()[2..5], [0x40, 0x40, 0]);
+}
+
 /// WDTCSR takes its writes, by the timed sequence and without, and WDCE
 /// clears itself as in Microchip's core. The watchdog is stopped or restarted
 /// before it times out: that core's oscillator has a rate of its own.

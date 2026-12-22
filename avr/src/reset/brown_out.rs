@@ -11,6 +11,11 @@
 //! shorter drop does nothing. The tables of the ATmega32U4 and the ATmega16U2
 //! have no value for tBOD, and there every drop resets the chip at once.
 //!
+//! On the chips with BODS, that turns the detector off in sleep (DS40002061B
+//! section 10.2): `system.rs` says when, through a net of the chip. The
+//! detector is on again once the chip has woken, before the CPU runs, and a
+//! drop that lasts until then resets the chip at once.
+//!
 //! A chip that powers on with VCC below VBOT+ has a brown-out reset after its
 //! power-on reset, so it starts with both PORF and BORF set. The datasheets do
 //! not say so in as many words. They have the chip reset while VCC is below
@@ -21,7 +26,7 @@
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::Reset;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{InputId, Level, Nets, Rails};
+use microsim_core::sim::net::{InputId, Level, NetId, Nets, Rails};
 use microsim_core::sim::{Builder, Time, first};
 
 use super::Logic;
@@ -45,6 +50,8 @@ pub(crate) struct Detector {
     /// High while VCC is above VBOT+, VBOT + VHYST/2.
     rising: InputId,
     shortest_drop: Time,
+    /// High while BODS has the detector off.
+    off: NetId,
 }
 
 /// What VCC has done.
@@ -61,8 +68,9 @@ enum Supply {
 }
 
 impl Detector {
-    /// The detector of the chip that `sim` builds.
-    pub(crate) fn new(sim: &mut Builder, levels: Levels) -> Detector {
+    /// The detector of the chip that `sim` builds, which is off while the net
+    /// `off` is high.
+    pub(crate) fn new(sim: &mut Builder, levels: Levels, off: NetId) -> Detector {
         let Rails { vcc, gnd } = sim.rails(sim.component()).expect("the chip has rails");
         let now = sim.now();
         let Levels { vbot, hysteresis, shortest_drop } = levels;
@@ -71,6 +79,7 @@ impl Detector {
             falling: above(vbot - hysteresis / 2.0),
             rising: above(vbot + hysteresis / 2.0),
             shortest_drop,
+            off,
         }
     }
 
@@ -145,11 +154,20 @@ impl Detector {
         loop {
             let changed = cx.changed(net);
             let now = cx.now();
-            let (time, supply) = cx.nets(|nets, clock| {
+            let switched = cx.changed(self.off);
+            let (time, off, supply) = cx.nets(|nets, clock| {
                 let now = clock.time_of_edge(now);
-                (now, self.supply(nets, since, now))
+                let off = nets.level(self.off) == Level::High;
+                (now, off, self.supply(nets, since, now))
             });
             since = time;
+            if off {
+                switched.await;
+                // What VCC did meanwhile is past.
+                let now = cx.now();
+                since = cx.nets(|_, clock| clock.time_of_edge(now));
+                continue;
+            }
             match supply {
                 Supply::Dropped => {
                     cx.access(|_, bus| bus.hold_in_reset_again(Reset::BrownOut));
@@ -157,12 +175,12 @@ impl Detector {
                 }
                 Supply::Low { until } => {
                     let until = cx.nets(|_, clock| clock.edge_at_or_after(until));
-                    first([cx.until(until), changed]).await;
+                    first([cx.until(until), changed, switched]).await;
                 }
-                Supply::Up => changed.await,
+                Supply::Up => _ = first([changed, switched]).await,
                 Supply::Unknown => {
                     unknown(cx);
-                    changed.await;
+                    first([changed, switched]).await;
                 }
             }
         }
