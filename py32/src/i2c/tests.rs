@@ -6,6 +6,7 @@
 //! for 40 cycles and high for 40, and I2C_TRISE to 9, the example of section
 //! 25.5.8. SDA changes three cycles after SCL falls.
 
+use microsim_core::sim::net::Level;
 use microsim_parts::memory::eeprom_24xx::{self, Eeprom, Pins, Timing};
 
 use super::*;
