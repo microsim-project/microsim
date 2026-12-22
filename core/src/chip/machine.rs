@@ -436,7 +436,8 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
-        let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
+        // A reset has ended the instruction since.
+        let Some((cycle, request)) = self.waiting.take() else { return self.step() };
         if let Request::Reset(what) = request {
             let mem = &mut self.mem;
             if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {

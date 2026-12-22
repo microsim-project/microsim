@@ -583,3 +583,27 @@ fn a_chip_that_skips_the_start_up_time_runs_at_once() {
     assert_eq!(mcu.step(), Ok(()));
     assert_eq!(mcu.cpu.pc, 1);
 }
+
+/// RESET falls anywhere in a loop with an `sts`, which reaches its register in
+/// its second cycle: a reset in its first abandons the access.
+#[test]
+fn a_reset_may_fall_in_any_part_of_an_instruction() {
+    const STORES: &[u8] = avr_asm!(
+        "
+            ldi r16, 0x20
+        again:
+            sts 0x25, r16
+            rjmp again
+        "
+    );
+    for offset in (0..500).step_by(20) {
+        let mut mcu = load_elf_for(quick(), STORES);
+        let pc6 = mcu.pin("PC6").unwrap();
+        let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
+        let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
+        press(&mut mcu, button, us(10) + ns(offset), us(15));
+        assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline), "at 10 µs and {offset} ns");
+        assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
+    }
+}
