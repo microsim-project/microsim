@@ -361,14 +361,6 @@ impl Crystal {
     }
 }
 
-/// fVLO, the VLO's frequency: typically 12 kHz, and 4 to 20 kHz, SLAS735J
-/// "Internal Very-Low-Power Low-Frequency Oscillator (VLO)".
-pub mod vlo {
-    pub const TYPICAL: u64 = 12_000;
-    pub const MIN: u64 = 4_000;
-    pub const MAX: u64 = 20_000;
-}
-
 /// A clock that peripherals count: edges at `phase` and whole periods of
 /// `hz` from it, and none before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,13 +516,6 @@ impl Bcs {
     ) -> Result<Bcs, String> {
         if let Some(crystal) = crystal {
             crystal.check()?;
-        }
-        if !(vlo::MIN..=vlo::MAX).contains(&vlo) {
-            return Err(format!(
-                "a VLO of {vlo} Hz, outside the {} to {} Hz of SLAS735J",
-                vlo::MIN,
-                vlo::MAX
-            ));
         }
         let Some(base) = description.base else {
             return Err(format!("{} has no base address", description.name));

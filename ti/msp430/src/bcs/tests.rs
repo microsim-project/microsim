@@ -486,25 +486,26 @@ fn an_oscillator_fault_requests_the_nmi() {
     assert_eq!((r(&mcu, 15), r(&mcu, 5) & 0x02), (1, 0));
 }
 
-/// The WDT+ in interval timer mode with WDTSSEL counts ACLK, here the VLO
-/// at 12 kHz: 64 of its cycles are 5333 µs. SLAU144K sections 5.2.2 and
-/// 10.3.1.
+/// The WDT+ in interval timer mode with WDTSSEL counts ACLK, here the VLO,
+/// whose frequency differs from chip to chip: 64 of its cycles are 5333 µs
+/// at the typical 12 kHz and 3200 µs at 20 kHz. SLAU144K sections 5.2.2 and
+/// 10.3.1, SLAS735J "Internal Very-Low-Power Low-Frequency Oscillator (VLO)".
 #[test]
 fn the_watchdog_counts_aclk_from_the_vlo() {
-    let mut mcu = built(
-        config(),
-        msp430_asm!(
-            "mov #0x5a80, &0x0120
+    let program = msp430_asm!(
+        "mov #0x5a80, &0x0120
              bis.b #0x20, &0x0053
              mov #0x5a1f, &0x0120
              jmp ."
-        ),
     );
     let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
-    assert_eq!(mcu.run_to(Time::from_us(5_300)), Ok(Stop::Deadline));
-    assert!(!flag(&mcu));
-    assert_eq!(mcu.run_to(Time::from_us(5_400)), Ok(Stop::Deadline));
-    assert!(flag(&mcu));
+    for (vlo, before, after) in [("12 kHz", 5_300, 5_400), ("20 kHz", 3_150, 3_250)] {
+        let mut mcu = built(config().param("fVLO", vlo).unwrap(), program);
+        assert_eq!(mcu.run_to(Time::from_us(before)), Ok(Stop::Deadline));
+        assert!(!flag(&mcu), "{vlo}");
+        assert_eq!(mcu.run_to(Time::from_us(after)), Ok(Stop::Deadline));
+        assert!(flag(&mcu), "{vlo}");
+    }
 }
 
 /// DIVSx: "Divider for SMCLK", 01b = /2: the WDT+'s 64 cycles of SMCLK are
@@ -609,14 +610,12 @@ fn reading_lfxt1of_while_oscoff_stops_the_crystal_faults() {
     assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
 }
 
-/// fFault,LF is 10 Hz to 10 kHz, fLFXT1,LF,logic up to 50 kHz, and fVLO 4
-/// to 20 kHz. SLAS735J "Crystal Oscillator, XT1, Low-Frequency Mode" and
-/// "Internal Very-Low-Power Low-Frequency Oscillator (VLO)".
+/// fFault,LF is 10 Hz to 10 kHz, and fLFXT1,LF,logic up to 50 kHz. SLAS735J
+/// "Crystal Oscillator, XT1, Low-Frequency Mode".
 #[test]
-fn a_crystal_or_vlo_outside_the_datasheets_range_is_refused() {
+fn a_crystal_outside_the_datasheets_range_is_refused() {
     let crystal = Crystal { hz: 8_000, start_up: Time::from_ms(1) };
     assert!(refused(config().crystal(crystal)).contains("a crystal of 8000 Hz"));
-    assert!(refused(config().vlo(25_000)).contains("a VLO of 25000 Hz"));
 }
 
 /// "Software can disable LFXT1 by setting OSCOFF, if LFXT1CLK does not

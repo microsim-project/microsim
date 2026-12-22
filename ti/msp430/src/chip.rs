@@ -76,7 +76,7 @@ use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_loader::{LoadError, Segment};
 
-use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, mode, vlo};
+use crate::bcs::{Bcs, Calibrated, Clocks, Crystal, Dco, bcsctl1, mode};
 use crate::port::Functions;
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
@@ -162,14 +162,12 @@ pub struct Config {
     /// The ADC10's calibration in segment A.
     adc10: Option<Adc10Calibration>,
     crystal: Option<Crystal>,
-    vlo: u64,
 }
 
 impl Config {
-    /// The chip `device`, staying in reset for the typical td(BOR) after
-    /// power-on, with no crystal and the VLO at its typical 12 kHz.
-    /// Building it fails until it is given its part and its DCO's
-    /// frequency.
+    /// The chip `device`, with its parameters, such as td(BOR), as the
+    /// simulation chooses them, and no crystal. Building it fails until it
+    /// is given its part.
     pub fn new(device: &'static Description) -> Config {
         Config {
             device,
@@ -180,7 +178,6 @@ impl Config {
             calibrated: Vec::new(),
             adc10: None,
             crystal: None,
-            vlo: vlo::TYPICAL,
         }
     }
 
@@ -222,13 +219,6 @@ impl Config {
     /// oscillates.
     pub fn crystal(mut self, crystal: Crystal) -> Config {
         self.crystal = Some(crystal);
-        self
-    }
-
-    /// The VLO's frequency, in Hz. Building the chip fails if it is outside
-    /// SLAS735J's 4 to 20 kHz.
-    pub fn vlo(mut self, hz: u64) -> Config {
-        self.vlo = hz;
         self
     }
 
@@ -814,19 +804,19 @@ impl Bus for ChipBus<'_> {
     }
 }
 
-/// fDCO(7,3), the DCO's frequency after a PUC, in Hz, as `params` choose it
-/// for `device`, the component `component` of `sim`: its description's
-/// checked parameter of that name. BCSCTL1 resets to 87h and DCOCTL to 60h,
-/// SLAU144K table 5-1, which are RSELx = 7, DCOx = 3 and MODx = 0.
-fn dco_reset(
+/// The parameter `symbol` of `device`, in Hz, as `params` choose it for the
+/// component `component` of `sim`. The description has to have it checked,
+/// and a frequency.
+fn frequency(
     device: &Description,
+    symbol: &str,
     params: &Params,
     sim: &Sim,
     component: ComponentId,
 ) -> Result<u64, String> {
-    let parameter = device.parameter("fDCO(7,3)").filter(|parameter| parameter.checked);
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
     let Some(parameter) = parameter.filter(|parameter| parameter.frequency().is_some()) else {
-        return Err("its description needs a checked parameter fDCO(7,3), a frequency".to_owned());
+        return Err(format!("its description needs a checked parameter {symbol}, a frequency"));
     };
     Ok(parameter.frequency_in(params, sim, component)?.as_hz())
 }
@@ -852,17 +842,8 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port that `wiring`
     /// does not put on a net of the board, named like `P1.3`.
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config {
-            device,
-            part,
-            params,
-            skip_start_up,
-            settings,
-            calibrated,
-            crystal,
-            vlo,
-            adc10,
-        } = config;
+        let Config { device, part, params, skip_start_up, settings, calibrated, crystal, adc10 } =
+            config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let package = package(device, part.as_deref()).map_err(refuse)?;
         let pins = pin_nets(device, package, wiring.pins, sim).map_err(BuildError::NoSuchPin)?;
@@ -870,7 +851,12 @@ impl Core for Processor {
             true => None,
             false => Some(reset::delay(device, &params, sim, sim.component()).map_err(refuse)?),
         };
-        let hz = dco_reset(device, &params, sim, sim.component()).map_err(refuse)?;
+        // fDCO(7,3) is the DCO's frequency after a PUC: BCSCTL1 resets to 87h
+        // and DCOCTL to 60h, SLAU144K table 5-1, which are RSELx = 7, DCOx = 3
+        // and MODx = 0.
+        let chosen =
+            |symbol| frequency(device, symbol, &params, sim, sim.component()).map_err(refuse);
+        let (hz, vlo) = (chosen("fDCO(7,3)")?, chosen("fVLO")?);
         let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
         let functions = functions(device, sim);

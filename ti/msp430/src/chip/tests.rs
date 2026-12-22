@@ -33,7 +33,8 @@ const FDCO: &str = "fDCO(7,3)";
 
 /// The G2553, running its first instruction at power-on.
 pub(crate) fn config() -> Config {
-    Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap().skip_start_up()
+    let config = Config::new(device()).part(PART).params(Param::Typical).skip_start_up();
+    config.param(FDCO, Frequency::from_hz(HZ)).unwrap()
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
@@ -318,9 +319,10 @@ fn unchecked(symbol: &str) -> String {
 }
 
 #[test]
-fn a_chip_needs_a_checked_td_bor_and_fdco() {
+fn a_chip_needs_its_parameters_checked() {
     assert_eq!(unchecked("td(BOR)"), "its description needs a checked parameter td(BOR), a time");
     assert_eq!(unchecked(FDCO), "its description needs a checked parameter fDCO(7,3), a frequency");
+    assert_eq!(unchecked("fVLO"), "its description needs a checked parameter fVLO, a frequency");
 }
 
 /// "If the reset vector (located at address 0FFFEh) contains 0FFFFh (for
@@ -339,6 +341,17 @@ fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
 }
 
 // ---- clock ----
+
+/// fVLO is 4 to 20 kHz, and 12 kHz typical. SLAS735J "Internal
+/// Very-Low-Power Low-Frequency Oscillator (VLO)".
+#[test]
+fn the_vlo_is_within_the_datasheet_s_range() {
+    let khz = |khz| Some(Frequency::from_khz(khz));
+    let limits = device().parameter("fVLO").unwrap().frequency().unwrap();
+    assert_eq!(limits, Limits { minimum: khz(4), typical: khz(12), maximum: khz(20) });
+    let error = Config::new(device()).param("fVLO", "25 kHz").unwrap_err();
+    assert!(error.contains("outside the datasheet's limits, 4 kHz to 20 kHz"), "{error}");
+}
 
 /// fDCO(7,3) is 0.80 to 1.50 MHz, with no typical value. SLAS735J "DCO
 /// Frequency".

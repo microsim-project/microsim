@@ -411,3 +411,13 @@ minimum = "0.80 MHz"
 maximum = "1.50 MHz"
 conditions = "RSELx = 7, DCOx = 3, MODx = 0, VCC = 3 V"
 checked = true
+
+# SLAS735J, "Internal Very-Low-Power Low-Frequency Oscillator (VLO)": the VLO's
+# frequency.
+[parameter.fVLO]
+type = "frequency"
+minimum = "4 kHz"
+typical = "12 kHz"
+maximum = "20 kHz"
+conditions = "VCC = 3 V, TA = -40 to 85 C"
+checked = true
