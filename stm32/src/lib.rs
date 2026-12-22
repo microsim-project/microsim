@@ -898,8 +898,9 @@ fn blocks(
 impl Description {
     /// The description of `part`, one of `chip`'s, in `family`.
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
-        let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
-        let (config, reset_hz) = core_config(chip, stops(family, kinds).is_some())?;
+        let pwr = chip.peripherals.iter().find(|peripheral| peripheral.name == "PWR");
+        let stops = stops(family, pwr.map(|pwr| pwr.kind.as_str()));
+        let (config, reset_hz) = core_config(chip, stops.is_some())?;
         let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
             return error(format!("{} has no part {part}", chip.name));
         };
@@ -987,10 +988,10 @@ impl Description {
     }
 }
 
-/// The family's [`Family::stops`], if a chip with peripherals of `kinds` has
-/// a PWR, which says what deep sleep does.
-fn stops<'a>(family: Family, mut kinds: impl Iterator<Item = &'a str>) -> Option<fn(&str) -> bool> {
-    family.stops.filter(|_| kinds.any(|kind| kind == "pwr"))
+/// The family's [`Family::stops`], if a chip has a PWR and `pwr`, its kind, has
+/// a model, which says what deep sleep does.
+fn stops(family: Family, pwr: Option<&str>) -> Option<fn(&str) -> bool> {
+    family.stops.filter(|_| pwr.is_some_and(|kind| model(family, kind).is_some()))
 }
 
 /// The config of `chip`'s core, and the core's clock after reset.
@@ -2013,8 +2014,8 @@ fn describe<K>(
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
-    let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
-    let stopped: Option<Vec<_>> = stops(chip.family, kinds).map(|stops| {
+    let pwr = chip.peripheral("PWR").map(|pwr| pwr.kind.as_str());
+    let stopped: Option<Vec<_>> = stops(chip.family, pwr).map(|stops| {
         let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
         let id = |name: &str| cx.builder.find(name).expect("every peripheral was added");
         stopped.map(|peripheral| id(&peripheral.name)).collect()

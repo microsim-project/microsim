@@ -1,9 +1,11 @@
+use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::units::Frequency;
 use microsim_desc::Limits;
-use microsim_loader::Segment;
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::*;
 use crate::testing::{HSE_PADS, add_crystal};
@@ -271,4 +273,54 @@ fn tim1_has_no_internal_triggers() {
         let text = refusal(0x4001_2C08, trigger << 4 | 0b110);
         assert!(text.contains("internal trigger that the timer does not have"), "{text}");
     }
+}
+
+/// PY32F002A Reference Manual V1.4 section 6.3: with SLEEPDEEP, WFI enters
+/// Stop mode, which turns off the HSI, and an EXTI line ends it. HCLK and PCLK
+/// stop in it, and TIM16 with them (table 6-2).
+#[test]
+fn an_exti_line_wakes_the_chip_from_stop_mode() {
+    let program = thumb_asm!(
+        "
+            .word 0x20000400, main
+            .thumb_func
+        main:
+            cpsid i
+            ldr r0, =0xE000E100   @ NVIC_ISER
+            movs r1, #0x20        @ EXTI0_1
+            str r1, [r0]
+            ldr r0, =0xE000ED10   @ SCR
+            movs r1, #4           @ SLEEPDEEP
+            str r1, [r0]
+            ldr r0, =0x40014400   @ TIM16_CR1: CEN
+            movs r1, #1
+            str r1, [r0]
+            wfi
+            movs r7, #1
+            b .
+            .ltorg
+        "
+    );
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    mcu.write(RCC + 0x34, Size::Word, 1).unwrap(); // IOPENR: GPIOA
+    mcu.write(RCC + 0x40, Size::Word, 1 << 17).unwrap(); // APBENR2: TIM16
+    mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFFC).unwrap(); // PA0: input
+    let button = mcu.sim.add_component("SW1", None);
+    mcu.sim.set_rails(button, mcu.rails);
+    let pa0 = mcu.pin("PA0").unwrap();
+    let pa0 = mcu.nets_mut().add_driver(pa0, button, Electrical::PLACEHOLDER);
+    mcu.drive(pa0, Drive::Low);
+    mcu.write(EXTI, Size::Word, 1).unwrap(); // RTSR
+    mcu.write(EXTI + 0x80, Size::Word, 1 << 29 | 1).unwrap(); // IMR
+    mcu.run_to(Time::from_ms(1)).unwrap();
+    assert_eq!(mcu.cpu.r[7], 0);
+    mcu.drive(pa0, Drive::High);
+    mcu.run_to(Time::from_ms(2)).unwrap();
+    assert_eq!(mcu.cpu.r[7], 1);
+    // It counts at 8 MHz, for some of the first and all of the second
+    // millisecond.
+    let counted = mcu.read(TIM16 + 0x24, Size::Word).unwrap();
+    assert!((7_900..8_100).contains(&counted), "{counted}");
 }
