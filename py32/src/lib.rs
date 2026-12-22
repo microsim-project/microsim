@@ -1,7 +1,7 @@
 //! Puya PY32 microcontrollers for Microsim.
 //!
 //! A chip is built as `microsim-stm32` builds its own, from a
-//! [`Description`] in a [`Family`] that this crate defines: [`f0::FAMILY`].
+//! [`Description`] in a [`Family`] that this crate defines, in [`f0`].
 //! Puya's chips share some of their peripherals with the STM32, so a kind of
 //! peripheral has its model from there where that fits, and from here where it
 //! does not. A peripheral whose kind has no model is still on the bus, and
@@ -20,8 +20,13 @@
 //! assert!(mcu.pin("PA5").is_ok());
 //! ```
 //!
-//! Sources: the PY32F030 Reference Manual V1.6 and the PY32F030 Datasheet
-//! V1.8.
+//! [`py32f003`] has the PY32F003's, which has a part of the PY32F030's
+//! peripherals and clocks. What a chip's own documents leave out is a fault
+//! there, even if it is on the die.
+//!
+//! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
+//! the PY32F003 Reference Manual V1.5 and the PY32F003 Datasheet V1.9. The
+//! models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
 
@@ -41,6 +46,7 @@ mod kernel;
 pub mod led;
 pub mod lptim;
 pub mod pwr;
+pub mod py32f003;
 pub mod py32f030;
 pub mod rcc;
 pub mod rtc;
@@ -56,4 +62,4 @@ pub use microsim_stm32::{Config, Description, Error, Family, Mcu, Param, Standal
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
-pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[f0::py32f030];
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[f0::py32f003, f0::py32f030];

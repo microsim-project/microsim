@@ -63,17 +63,20 @@ pub struct Syscfg {
     base: u32,
     names: Names,
     gate: Gate,
+    /// The DMA requests that this chip has, one bit each.
+    requests: u32,
     cfgr1: u32,
     cfgr2: u32,
     cfgr3: u32,
 }
 
 /// Add SYSCFG.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let syscfg = Syscfg {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
+        requests: dma::requests(chip),
         cfgr1: 0,
         cfgr2: 0,
         cfgr3: 0,
@@ -98,7 +101,7 @@ impl Syscfg {
         let routes = &mut cx.shared_mut::<Shared>().dma;
         let requests = [0, 1, 2].map(|x| value >> (8 * x) & DMA_MAP);
         for (x, &request) in requests.iter().enumerate() {
-            refuse(!dma::is_request(request), "a reserved DMA request in SYSCFG_CFGR3")?;
+            refuse(self.requests >> request & 1 == 0, "a reserved DMA request in SYSCFG_CFGR3")?;
             refuse(
                 routes.enabled >> x & 1 != 0 && routes.lines[x] != Some(request),
                 "a change of a DMA channel's request in SYSCFG_CFGR3 while it is enabled",

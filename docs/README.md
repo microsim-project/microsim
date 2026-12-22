@@ -48,7 +48,7 @@ flowchart TD
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031"]
-        py32["py32<br>PY32F030"]
+        py32["py32<br>PY32F030, PY32F003"]
         rp["rp<br>RP2040"]
         avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
@@ -146,9 +146,9 @@ The chips that are currently implemented are:
   arbitration and bus errors. The [ATmega16U2][atmega16u2] without its
   watchdog, analog comparator, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
-- The Puya [PY32F030][py32f030], in the `microsim-py32` crate, without
-  its voltage detector, the ADC's temperature sensor and hardware triggers, or
-  the comparators as inputs of the timers.
+- The Puya [PY32F030][py32f0] and [PY32F003][py32f0], in the `microsim-py32`
+  crate, without their voltage detector, the ADC's temperature sensor and
+  hardware triggers, or the comparators as inputs of the timers.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.
@@ -246,7 +246,7 @@ not depend on them.
 [atmega16u2]: https://www.microchip.com/en-us/product/atmega16u2
 [avr]: https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
-[py32f030]: https://www.puyasemi.com/en/py32_series.html
+[py32f0]: https://www.puyasemi.com/en/py32_series.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
 [rp2040]: https://www.raspberrypi.com/products/rp2040/

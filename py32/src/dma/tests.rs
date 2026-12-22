@@ -238,6 +238,6 @@ fn a_channel_can_be_enabled_again_after_a_transfer_error() {
 /// RM section 10.1.3 has 27 requests, 10111 and those above 11011 reserved.
 #[test]
 fn the_requests_are_those_of_syscfg_cfgr3() {
-    let requests: Vec<_> = (0..32).filter(|&number| is_request(number)).collect();
-    assert_eq!(requests, (0..=0b11011).filter(|&n| n != 0b10111).collect::<Vec<_>>());
+    let known: Vec<_> = (0..32).filter(|number| requests(device()) >> number & 1 != 0).collect();
+    assert_eq!(known, (0..=0b11011).filter(|&n| n != 0b10111).collect::<Vec<_>>());
 }

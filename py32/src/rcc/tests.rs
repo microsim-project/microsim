@@ -33,7 +33,7 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, TEST_LSI);
     cx.shared.hse = Some(Hse { hz: hse, start_up: Time::from_ms(2) }.oscillator());
     cx.shared.lse = Some(Lse { start_up: Time::from_ms(5) }.oscillator());
-    let rcc = Rcc::new(chip.peripheral("RCC").unwrap(), chip, &cx);
+    let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
     Bench { sim, clock: Clock::new(chip.reset_hz), rcc, shared, dma, cycle: 1 }
 }

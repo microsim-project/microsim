@@ -1,5 +1,7 @@
-//! Reset and clock control of the PY32F030: PY32F030 Reference Manual V1.6
-//! chapter 8.
+//! Reset and clock control: PY32F030 Reference Manual V1.6 chapter 8.
+//!
+//! The PY32F003's lacks the PLL, the LSE and HSIDIV (PY32F003 Reference Manual
+//! V1.5 chapter 8), and using them is a fault there.
 //!
 //! The system clock after reset is HSISYS, the HSI divided by HSIDIV
 //! (RCC_CR). RCC_ICSCR's HSI_FS selects the HSI's frequency and HSI_TRIM trims
@@ -140,7 +142,8 @@ const HSERDYF: u32 = 1 << 4;
 const PLLRDYF: u32 = 1 << 5;
 const READY_FLAGS: u32 = LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF;
 /// RCC_CICR's CSSC and LSECSSC, which clear flags that the model never sets.
-const CSS_CLEARS: u32 = 0b11 << 8;
+const CSSC: u32 = 1 << 8;
+const LSECSSC: u32 = 1 << 9;
 
 /// RCC_AHBENR's FLASHEN and SRAMEN, section 8.6.14, which act in sleep mode
 /// only.
@@ -225,11 +228,11 @@ pub(crate) const TEST_LSI: microsim_stm32::lsi::Lsi =
 /// The registers the model implements. The enable registers are the gates',
 /// but AHBENR has more.
 pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "PLLCFGR", offset: PLLCFGR, reset: Some(0) },
     ModelledRegister { name: "CR", offset: CR, reset: Some(HSION) },
     // The model has the hardware load the factory's trim.
     ModelledRegister { name: "ICSCR", offset: ICSCR, reset: None },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
-    ModelledRegister { name: "PLLCFGR", offset: PLLCFGR, reset: Some(0) },
     ModelledRegister { name: "ECSCR", offset: ECSCR, reset: Some(ECSCR_RESET) },
     ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
     ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
@@ -244,6 +247,64 @@ pub const REGISTERS: &[ModelledRegister] = &[
     // The manual gives 0, without the flag of the reset itself.
     ModelledRegister { name: "CSR", offset: CSR, reset: None },
 ];
+
+/// The registers of RCC on the PY32F003, which has no RCC_PLLCFGR.
+pub const F003_REGISTERS: &[ModelledRegister] = REGISTERS.split_at(1).1;
+
+/// What RCC on a chip of the series lacks of the PY32F030's.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// Whether there is a PLL, with RCC_PLLCFGR.
+    pll: bool,
+    /// Bits that are reserved, by register.
+    reserved: &'static [(u32, u32)],
+    /// Values that are reserved: the register, the field and its value.
+    reserved_values: &'static [(u32, u32, u32)],
+}
+
+const F030: Traits = Traits { pll: true, reserved: &[], reserved_values: &[] };
+
+/// The PY32F003 has no PLL, no LSE and no HSIDIV: PY32F003 Reference Manual
+/// V1.5 sections 8.6.1 to 8.6.17.
+///
+/// Puya's SVD of it has the LSE's bits and HSIDIV, and tables 3-2 and 3-5 of
+/// the PY32F003 Datasheet V1.9 have the LSE's pins. The model goes by the
+/// manual.
+// TODO: try the LSE and HSIDIV on hardware.
+const F003: Traits = Traits {
+    pll: false,
+    reserved: &[
+        (CR, HSIDIV | PLLON),
+        (ECSCR, LSE_DRIVER),
+        (CIER, LSERDYF | PLLRDYF),
+        (CICR, LSERDYF | PLLRDYF | LSECSSC),
+        (BDCR, LSEON | LSEBYP | LSECSSON | LSCOSEL),
+    ],
+    reserved_values: &[
+        (CFGR, SW, PLL),
+        (CFGR, SW, LSE),
+        (CCIPR, LPTIMSEL, LPTIM_LSE),
+        (BDCR, RTCSEL, RTCSEL_LSE),
+    ],
+};
+
+impl Traits {
+    /// Refuse a write that changes the register at `offset` from `old` to
+    /// `new` where this chip has nothing.
+    fn check(self, offset: u32, old: u32, new: u32) -> Result<(), PeripheralFault> {
+        let bits = |&(register, bits): &(u32, u32)| register == offset && (old ^ new) & bits != 0;
+        if self.reserved.iter().any(bits) {
+            return refused("an RCC bit that is reserved on this chip, but not on the PY32F030");
+        }
+        let value = |&(register, field, value): &(u32, u32, u32)| {
+            register == offset && new & field == value
+        };
+        if self.reserved_values.iter().any(value) {
+            return refused("a clock in an RCC register that the PY32F030 has and this chip not");
+        }
+        Ok(())
+    }
+}
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
@@ -317,6 +378,7 @@ impl Tree {
 }
 
 pub struct Rcc {
+    traits: Traits,
     base: u32,
     names: Names,
     tree: Tree,
@@ -371,9 +433,23 @@ pub struct Rcc {
     waker: Option<Waker>,
 }
 
-/// Add RCC.
+/// Add the PY32F030's RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let rcc = Rcc::new(description, chip, cx);
+    add_with(F030, description, chip, cx);
+}
+
+/// Add the PY32F003's RCC.
+pub fn add_f003(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F003, description, chip, cx);
+}
+
+fn add_with(
+    traits: Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    let rcc = Rcc::new(traits, description, chip, cx);
     cx.shared.hsi = rcc.tree.hsi();
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
@@ -381,7 +457,12 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 impl Rcc {
     /// RCC as after power-on.
-    fn new(description: &PeripheralDescription, chip: &Description, cx: &Context) -> Rcc {
+    fn new(
+        traits: Traits,
+        description: &PeripheralDescription,
+        chip: &Description,
+        cx: &Context,
+    ) -> Rcc {
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let mut enables: Vec<Enable> = vec![];
         for gate in &chip.gates {
@@ -397,6 +478,7 @@ impl Rcc {
             word.expect("the family has the factory's trims").1 & HSI_TRIM
         });
         let mut rcc = Rcc {
+            traits,
             base: description.base,
             names: Names::new(description),
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
@@ -553,7 +635,7 @@ impl Rcc {
             }
             ICSCR => self.tree.icscr,
             CFGR => self.tree.cfgr | self.sw | self.tree.sws << 3,
-            PLLCFGR => self.pllcfgr,
+            PLLCFGR if self.traits.pll => self.pllcfgr,
             ECSCR => self.ecscr,
             CIER => self.cier,
             CIFR => self.cifr,
@@ -1009,7 +1091,9 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         // A narrow write keeps the other bytes as they read.
-        let new = self.register(offset, cx)? & !mask | value;
+        let old = self.register(offset, cx)?;
+        let new = old & !mask | value;
+        self.traits.check(offset, old, new)?;
         match offset {
             CR => self.write_cr(new, cx),
             ICSCR => self.write_icscr(new, cx),
@@ -1037,7 +1121,7 @@ impl Rcc {
             }
             // Read-only.
             CIFR => Ok(()),
-            CICR if value & !(READY_FLAGS | CSS_CLEARS) != 0 => refused(RESERVED),
+            CICR if value & !(READY_FLAGS | CSSC | LSECSSC) != 0 => refused(RESERVED),
             CICR => {
                 self.update_flags(cx);
                 self.cifr &= !value;

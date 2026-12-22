@@ -1,7 +1,8 @@
 //! The PY32F0 series, from its description files in `chips/f0`.
 //!
-//! The files cite their sources: the PY32F030 Reference Manual V1.6 and the
-//! PY32F030 Datasheet V1.8.
+//! The files cite their sources: the PY32F030 Reference Manual V1.6, the
+//! PY32F030 Datasheet V1.8, the PY32F003 Reference Manual V1.5 and the PY32F003
+//! Datasheet V1.9.
 
 use microsim_core::sim::Time;
 use microsim_desc::Chip;
@@ -14,7 +15,7 @@ use crate::{
     timer, usart, wwdg,
 };
 
-/// The PY32F0 series.
+/// The PY32F030's family.
 pub const FAMILY: Family = Family {
     name: "PY32F0",
     model,
@@ -40,6 +41,17 @@ pub const FAMILY: Family = Family {
     remaps: &[],
     stops: Some(pwr::stops),
     factory: &FACTORY,
+};
+
+/// The PY32F003's family, which differs in its limits.
+pub const F003_FAMILY: Family = Family {
+    // PY32F003 Datasheet V1.9 table 5-4: fHCLK is 32 MHz at most. PY32F003
+    // Reference Manual V1.5 section 4.8.1 has LATENCY 0 for "24 MHz and below".
+    flash_limits: FlashLimits::new(&[&[24_000_000, 32_000_000]]),
+    // PY32F003 Reference Manual V1.5 section 7.1.3: "the minimum width of 40
+    // us".
+    reset: Traits { min_pulse: Time::from_us(40), ..FAMILY.reset },
+    ..FAMILY
 };
 
 /// The factory configuration bytes that have a model: [`rcc::FACTORY`] and
@@ -74,6 +86,7 @@ fn model(kind: &str) -> Option<Model> {
         "lptim" => (lptim::add, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
         "rcc" => (rcc::add, rcc::REGISTERS, &[]),
+        "rcc_f003" => (rcc::add_f003, rcc::F003_REGISTERS, &[]),
         "rtc" => (rtc::add, rtc::REGISTERS, &[]),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
@@ -113,6 +126,7 @@ const KINDS: &[(&str, &str)] = &[
     ("lptim", include_str!("../chips/f0/lptim.toml")),
     ("pwr", include_str!("../chips/f0/pwr.toml")),
     ("rcc", include_str!("../chips/f0/rcc.toml")),
+    ("rcc_f003", include_str!("../chips/f0/rcc_f003.toml")),
     ("rtc", include_str!("../chips/f0/rtc.toml")),
     ("spi", include_str!("../chips/f0/spi.toml")),
     ("syscfg", include_str!("../chips/f0/syscfg.toml")),
@@ -127,4 +141,9 @@ const KINDS: &[(&str, &str)] = &[
 /// The PY32F030, as its description files give it.
 pub fn py32f030() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f030.toml"))?)
+}
+
+/// The PY32F003, as its description files give it.
+pub fn py32f003() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f003.toml"))?)
 }

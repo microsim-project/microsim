@@ -71,9 +71,13 @@ pub(crate) fn request(peripheral: &str, request: &str) -> u32 {
     number.expect("the peripheral has the request") as u32
 }
 
-/// Whether SYSCFG_CFGR3 has a request with this number.
-pub(crate) fn is_request(number: u32) -> bool {
-    REQUESTS.get(number as usize).is_some_and(Option::is_some)
+/// The requests that SYSCFG_CFGR3 has on `chip`, one bit each. The numbers of
+/// peripherals that it lacks are reserved.
+pub(crate) fn requests(chip: &Description) -> u32 {
+    let has = |peripheral| chip.peripheral(peripheral).is_some();
+    std::iter::zip(0.., REQUESTS)
+        .filter(|(_, request)| request.is_some_and(|(peripheral, _)| has(peripheral)))
+        .fold(0, |requests, (number, _)| requests | 1 << number)
 }
 
 /// Add the DMA.
