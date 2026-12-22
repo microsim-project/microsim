@@ -24,13 +24,16 @@
 //! Σ and from C0 to any Σ, both of which run through the same look-ahead
 //! logic (page 2, logic diagram).
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
+use microsim_core::units::Voltage;
 
 use microsim_logic::Delays;
-use microsim_logic::package::Package;
 
 use super::adder;
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +80,18 @@ impl Timing {
         carry_in_to_carry: Delays::ns(17, 22),
         operand_to_carry: Delays::ns(17, 17),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            carry_in_to_sum: Delays { rise: time("tPLH(C0-S)"), fall: time("tPHL(C0-S)") },
+            operand_to_sum: Delays { rise: time("tPLH(A,B-S)"), fall: time("tPHL(A,B-S)") },
+            carry_in_to_carry: Delays { rise: time("tPLH(C0-C4)"), fall: time("tPHL(C0-C4)") },
+            operand_to_carry: Delays { rise: time("tPLH(A,B-C4)"), fall: time("tPHL(A,B-C4)") },
+        }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -95,18 +110,50 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     adder::add(sim, pins, timing, NAMES);
 }
 
-/// The pins of the SN74LS283's D and N packages: 16, with VCC on 16 and GND on
-/// 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74LS283's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(C0-S)", TYPICAL.carry_in_to_sum.rise, MAX.carry_in_to_sum.rise),
+            Row::delay("tPHL(C0-S)", TYPICAL.carry_in_to_sum.fall, MAX.carry_in_to_sum.fall),
+            Row::delay("tPLH(A,B-S)", TYPICAL.operand_to_sum.rise, MAX.operand_to_sum.rise),
+            Row::delay("tPHL(A,B-S)", TYPICAL.operand_to_sum.fall, MAX.operand_to_sum.fall),
+            Row::delay("tPLH(C0-C4)", TYPICAL.carry_in_to_carry.rise, MAX.carry_in_to_carry.rise),
+            Row::delay("tPHL(C0-C4)", TYPICAL.carry_in_to_carry.fall, MAX.carry_in_to_carry.fall),
+            Row::delay("tPLH(A,B-C4)", TYPICAL.operand_to_carry.rise, MAX.operand_to_carry.rise),
+            Row::delay("tPHL(A,B-C4)", TYPICAL.operand_to_carry.fall, MAX.operand_to_carry.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74LS283, from pages 1 and 4 of its datasheet. The pins S1 to S4
+/// are its Σ1 to Σ4.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS283: Description = Description {
+    names: &[("SN74LS283D", "D16"), ("SN74LS283N", "N16"), ("SN74LS283NS", "NS16")],
+    pins: &[
+        "S2", "B2", "A2", "S1", "A1", "B1", "C0", "GND", "C4", "S4", "B4", "A4", "S3", "A3", "B3",
+        "VCC",
+    ],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS283`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        a: [5, 3, 14, 12].map(&pin),
-        b: [6, 2, 15, 11].map(&pin),
-        c0: pin(7),
-        sum: [4, 1, 13, 10].map(&pin),
-        c4: pin(9),
+        a: ["A1", "A2", "A3", "A4"].map(pin),
+        b: ["B1", "B2", "B3", "B4"].map(pin),
+        c0: pin("C0"),
+        sum: ["S1", "S2", "S3", "S4"].map(pin),
+        c4: pin("C4"),
     }
 }
 

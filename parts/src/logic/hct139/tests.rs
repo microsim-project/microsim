@@ -115,14 +115,31 @@ fn another_driver_on_an_output_is_a_contention() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{CD74HCT139, pinout};
 
-    let decoders = pinout(package_nets(PACKAGE.pins));
+    let wiring = CD74HCT139.wiring(package_nets(CD74HCT139.package().pins));
+    let decoders = pinout(&|pin| wiring.pins[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.e), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
     check_pinout(
-        PACKAGE,
+        CD74HCT139.package(),
         decoders.iter().flat_map(|d| d.select.into_iter().chain([d.e]).chain(d.y)),
     );
+}
+
+/// Page 5, HCT types: each delay, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+    use microsim_core::sim::Sim;
+
+    use super::{CD74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
+    assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);
+    assert_eq!(of(CD74_4V5, Param::Maximum), Timing::MAX_85C_4V5);
 }

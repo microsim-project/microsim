@@ -23,12 +23,16 @@
 //! levels. G reaches the outputs through two levels. When several inputs
 //! change at once, an output follows after the longest of their delays.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::decoder::{Enable, Input, decoder};
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -72,6 +76,17 @@ impl Timing {
         select_3: Delays::ns(29, 38),
         enable: Delays::ns(24, 32),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            select_2: Delays { rise: time("tPLH(A,B-Y,2)"), fall: time("tPHL(A,B-Y,2)") },
+            select_3: Delays { rise: time("tPLH(A,B-Y,3)"), fall: time("tPHL(A,B-Y,3)") },
+            enable: Delays { rise: time("tPLH(G-Y)"), fall: time("tPHL(G-Y)") },
+        }
+    }
 }
 
 /// What contention findings name each decoder's outputs by.
@@ -98,15 +113,45 @@ pub fn add(sim: &mut Builder, decoders: [Decoder; 2], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS139A's D and N packages: 16, with VCC on 16 and GND on
-/// 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74LS139A's delays, typical and at most, at VCC = 5 V and 25 °C. A symbol
+/// for the select inputs ends with the levels of delay.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(A,B-Y,2)", TYPICAL.select_2.rise, MAX.select_2.rise),
+            Row::delay("tPHL(A,B-Y,2)", TYPICAL.select_2.fall, MAX.select_2.fall),
+            Row::delay("tPLH(A,B-Y,3)", TYPICAL.select_3.rise, MAX.select_3.rise),
+            Row::delay("tPHL(A,B-Y,3)", TYPICAL.select_3.fall, MAX.select_3.fall),
+            Row::delay("tPLH(G-Y)", TYPICAL.enable.rise, MAX.enable.rise),
+            Row::delay("tPHL(G-Y)", TYPICAL.enable.fall, MAX.enable.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Decoder; 2] {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74LS139A, from pages 1 and 3 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS139A: Description = Description {
+    names: &[("SN74LS139AD", "D16"), ("SN74LS139AN", "N16"), ("SN74LS139ANS", "NS16")],
+    pins: &[
+        "1G", "1A", "1B", "1Y0", "1Y1", "1Y2", "1Y3", "GND", "2Y3", "2Y2", "2Y1", "2Y0", "2B",
+        "2A", "2G", "VCC",
+    ],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS139A`] by
+/// name: decoder 1, then decoder 2.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> [Decoder; 2] {
     [
-        Decoder { select: [pin(2), pin(3)], g: pin(1), y: [4, 5, 6, 7].map(&pin) },
-        Decoder { select: [pin(14), pin(13)], g: pin(15), y: [12, 11, 10, 9].map(&pin) },
+        Decoder { select: ["1A", "1B"].map(pin), g: pin("1G"), y: Y[0].map(pin) },
+        Decoder { select: ["2A", "2B"].map(pin), g: pin("2G"), y: Y[1].map(pin) },
     ]
 }
 

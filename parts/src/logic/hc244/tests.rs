@@ -144,3 +144,52 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
 fn u1() -> Component {
     Component { reference: "U1".into(), value: Some("74HC244".into()) }
 }
+
+/// Section 4: 1OE on pin 1 and 2OE on 19, 1A1 to 1A4 on 2, 4, 6 and 8, 1Y1 to 1Y4
+/// on 18, 16, 14 and 12, 2A1 to 2A4 on 11, 13, 15 and 17, and 2Y1 to 2Y4 on 9, 7,
+/// 5 and 3, with GND on 10 and VCC on 20.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{SN74HC244, pinout};
+
+    let wiring = SN74HC244.wiring(package_nets(SN74HC244.package().pins));
+    let banks = pinout(&|pin| wiring.pins[pin]);
+    let numbers = banks.map(|b| (pin_number(b.oe), b.a.map(pin_number), b.y.map(pin_number)));
+    assert_eq!(
+        numbers,
+        [(1, [2, 4, 6, 8], [18, 16, 14, 12]), (19, [11, 13, 15, 17], [9, 7, 5, 3])]
+    );
+    let nets = banks.iter().flat_map(|b| [b.oe].into_iter().chain(b.a).chain(b.y));
+    check_pinout(SN74HC244.package(), nets);
+}
+
+/// Sections 5.9 and 5.10: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+    use microsim_core::sim::{Sim, Time};
+
+    use super::{SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
+    assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);
+    assert_eq!(of(SN74_4V5, Param::Maximum), Timing::MAX_SN74_4V5);
+
+    let maximum = Timing {
+        propagation: Time::from_ns(145),
+        enable: Time::from_ns(190),
+        disable: Time::from_ns(190),
+    };
+    assert_eq!(of(SN74_2V, Param::Maximum), maximum);
+    let typical = Timing {
+        propagation: Time::from_ns(40),
+        enable: Time::from_ns(75),
+        disable: Time::from_ns(75),
+    };
+    assert_eq!(of(SN74_2V, Param::Typical), typical);
+}

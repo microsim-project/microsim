@@ -289,3 +289,36 @@ fn every_description_places_a_part_that_stops_without_power() {
         }
     }
 }
+
+/// No document says how long outputs take after the power returns. The models
+/// take it for a change of every input.
+#[test]
+fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
+    use crate::logic::{hc153, hc283, hct151, ls157};
+
+    let parts = [&hc153::SN74HC153, &hc283::CD74HC283, &hct151::CD74HCT151, &ls157::SN74LS157];
+    for description in parts {
+        let name = description.names[0].0;
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let supply = sim.add_source(rails.vcc, rails.gnd, 0.0);
+        let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+        let column = description.column("U1", &wiring, &sim).unwrap();
+        let parameters = Parameters::new(column.parameters);
+        let part = description.place(&mut sim, "U1", name, &wiring, &parameters).unwrap();
+        for kind in [FindingKind::Unpowered, FindingKind::FloatingInput] {
+            sim.allow(kind);
+        }
+        sim.run_until(NS(1000)).unwrap();
+        sim.set_source(supply, 5.0);
+        sim.run_until(NS(2000)).unwrap();
+        let shown: Vec<Time> = description
+            .signals()
+            .filter_map(|pin| sim.nets().history(part.pin(pin).unwrap()).last())
+            .filter(|(_, level)| *level != Level::Floating)
+            .map(|&(at, _)| at)
+            .collect();
+        assert!(!shown.is_empty(), "{name}");
+        assert!(shown.iter().all(|&at| at > NS(1000)), "{name}: {shown:?}");
+    }
+}

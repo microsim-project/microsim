@@ -25,12 +25,16 @@
 //! three, with an inverter of its own. When several inputs change at once,
 //! an output follows after the longest of their delays.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::decoder::{Enable, Input, decoder};
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -81,6 +85,18 @@ impl Timing {
         enable_2: Delays::ns(18, 32),
         enable_3: Delays::ns(26, 38),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            select_2: Delays { rise: time("tPLH(A,B,C-Y,2)"), fall: time("tPHL(A,B,C-Y,2)") },
+            select_3: Delays { rise: time("tPLH(A,B,C-Y,3)"), fall: time("tPHL(A,B,C-Y,3)") },
+            enable_2: Delays { rise: time("tPLH(G2A,G2B-Y)"), fall: time("tPHL(G2A,G2B-Y)") },
+            enable_3: Delays { rise: time("tPLH(G1-Y)"), fall: time("tPHL(G1-Y)") },
+        }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -108,18 +124,50 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     });
 }
 
-/// The pins of the SN74LS138's D and N packages: 16, with VCC on 16 and GND on
-/// 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74LS138's delays, typical and at most, at VCC = 5 V and 25 °C. A symbol
+/// for the select inputs ends with the levels of delay.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(A,B,C-Y,2)", TYPICAL.select_2.rise, MAX.select_2.rise),
+            Row::delay("tPHL(A,B,C-Y,2)", TYPICAL.select_2.fall, MAX.select_2.fall),
+            Row::delay("tPLH(A,B,C-Y,3)", TYPICAL.select_3.rise, MAX.select_3.rise),
+            Row::delay("tPHL(A,B,C-Y,3)", TYPICAL.select_3.fall, MAX.select_3.fall),
+            Row::delay("tPLH(G2A,G2B-Y)", TYPICAL.enable_2.rise, MAX.enable_2.rise),
+            Row::delay("tPHL(G2A,G2B-Y)", TYPICAL.enable_2.fall, MAX.enable_2.fall),
+            Row::delay("tPLH(G1-Y)", TYPICAL.enable_3.rise, MAX.enable_3.rise),
+            Row::delay("tPHL(G1-Y)", TYPICAL.enable_3.fall, MAX.enable_3.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74LS138, from pages 1 and 4 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS138: Description = Description {
+    names: &[("SN74LS138D", "D16"), ("SN74LS138N", "N16"), ("SN74LS138NS", "NS16")],
+    pins: &[
+        "A", "B", "C", "G2A", "G2B", "G1", "Y7", "GND", "Y6", "Y5", "Y4", "Y3", "Y2", "Y1", "Y0",
+        "VCC",
+    ],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS138`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        select: [1, 2, 3].map(&pin),
-        g1: pin(6),
-        g2a: pin(4),
-        g2b: pin(5),
-        y: [15, 14, 13, 12, 11, 10, 9, 7].map(&pin),
+        select: ["A", "B", "C"].map(pin),
+        g1: pin("G1"),
+        g2a: pin("G2A"),
+        g2b: pin("G2B"),
+        y: Y.map(pin),
     }
 }
 

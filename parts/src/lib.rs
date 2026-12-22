@@ -61,7 +61,21 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::hc10::SN74HC10,
     #[cfg(feature = "logic")]
+    &logic::hc138::SN74HC138,
+    #[cfg(feature = "logic")]
+    &logic::hc153::SN74HC153,
+    #[cfg(feature = "logic")]
+    &logic::hc154::CD74HC154,
+    #[cfg(feature = "logic")]
+    &logic::hc244::SN74HC244,
+    #[cfg(feature = "logic")]
+    &logic::hc245::SN74HC245,
+    #[cfg(feature = "logic")]
+    &logic::hc283::CD74HC283,
+    #[cfg(feature = "logic")]
     &logic::hc32::SN74HC32,
+    #[cfg(feature = "logic")]
+    &logic::hc540::SN74HC540,
     #[cfg(feature = "logic")]
     &logic::hc573::SN74HC573A,
     #[cfg(feature = "logic")]
@@ -72,6 +86,12 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::hc86::SN74HC86,
     #[cfg(feature = "logic")]
     &logic::hct04::SN74HCT04,
+    #[cfg(feature = "logic")]
+    &logic::hct138::CD74HCT138,
+    #[cfg(feature = "logic")]
+    &logic::hct139::CD74HCT139,
+    #[cfg(feature = "logic")]
+    &logic::hct151::CD74HCT151,
     #[cfg(feature = "logic")]
     &logic::hct574::CD74HCT574,
     #[cfg(feature = "logic")]
@@ -85,9 +105,19 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::ls107::SN74LS107A,
     #[cfg(feature = "logic")]
+    &logic::ls138::SN74LS138,
+    #[cfg(feature = "logic")]
+    &logic::ls139::SN74LS139A,
+    #[cfg(feature = "logic")]
+    &logic::ls157::SN74LS157,
+    #[cfg(feature = "logic")]
     &logic::ls173::SN74LS173A,
     #[cfg(feature = "logic")]
+    &logic::ls245::SN74LS245,
+    #[cfg(feature = "logic")]
     &logic::ls273::SN74LS273,
+    #[cfg(feature = "logic")]
+    &logic::ls283::SN74LS283,
     #[cfg(feature = "logic")]
     &logic::ls32::SN74LS32,
     #[cfg(feature = "logic")]

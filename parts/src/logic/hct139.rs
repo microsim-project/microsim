@@ -19,12 +19,16 @@
 //! switching specifications (page 5), which give tPLH and tPHL as one
 //! figure.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::decoder::{Enable, Input, decoder};
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HCT;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -70,6 +74,13 @@ impl Timing {
     /// 50 pF.
     pub const MAX_125C_4V5: Timing =
         Timing { select_to_y: Time::from_ns(51), enable_to_y: Time::from_ns(51) };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing { select_to_y: time("tPLH,tPHL(A-Y)"), enable_to_y: time("tPLH,tPHL(E-Y)") }
+    }
 }
 
 /// What contention findings name each decoder's outputs by.
@@ -92,15 +103,41 @@ pub fn add(sim: &mut Builder, decoders: [Decoder; 2], timing: Timing) {
     }
 }
 
-/// The pins of the CD74HCT139's PDIP and SOIC packages: 16, with VCC on 16
-/// and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The CD74HCT139's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+pub const CD74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tPLH,tPHL(A-Y)", TYPICAL.select_to_y, MAX.select_to_y),
+            Row::delay("tPLH,tPHL(E-Y)", TYPICAL.enable_to_y, MAX.enable_to_y),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Decoder; 2] {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's CD74HCT139, from pages 1, 3 and 5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static CD74HCT139: Description = Description {
+    names: &[("CD74HCT139E", "N16"), ("CD74HCT139M", "D16")],
+    pins: &[
+        "1E", "1A0", "1A1", "1Y0", "1Y1", "1Y2", "1Y3", "GND", "2Y3", "2Y2", "2Y1", "2Y0", "2A1",
+        "2A0", "2E", "VCC",
+    ],
+    supply: HCT,
+    columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HCT139`] by
+/// name: decoder 1, then decoder 2.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> [Decoder; 2] {
     [
-        Decoder { select: [pin(2), pin(3)], e: pin(1), y: [4, 5, 6, 7].map(&pin) },
-        Decoder { select: [pin(14), pin(13)], e: pin(15), y: [12, 11, 10, 9].map(&pin) },
+        Decoder { select: ["1A0", "1A1"].map(pin), e: pin("1E"), y: Y[0].map(pin) },
+        Decoder { select: ["2A0", "2A1"].map(pin), e: pin("2E"), y: Y[1].map(pin) },
     ]
 }
 

@@ -23,11 +23,15 @@
 //! the delay the datasheet gives from that input (page 5). When several
 //! inputs change at once, it follows after the longest of their delays.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -76,6 +80,17 @@ impl Timing {
     /// The maximum.
     pub const MAX_5V: Timing =
         Timing { data: Delays::ns(14, 14), strobe: Delays::ns(20, 21), select: Delays::ns(23, 27) };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            data: Delays { rise: time("tPLH(A,B-Y)"), fall: time("tPHL(A,B-Y)") },
+            strobe: Delays { rise: time("tPLH(G-Y)"), fall: time("tPHL(G-Y)") },
+            select: Delays { rise: time("tPLH(A/B-Y)"), fall: time("tPHL(A/B-Y)") },
+        }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -102,37 +117,72 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let s = In::new(sim, pins.select);
     for (pins, name) in pins.selectors.into_iter().zip(Y) {
         let [a, b] = [pins.a, pins.b].map(|net| In::new(sim, net));
-        let mut output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
-        sim.spawn(move |cx| async move {
-            loop {
-                let drive = select(g.bit(), s.bit(), a.bit(), b.bit());
-                let inputs =
-                    [(g, timing.strobe), (s, timing.select), (a, timing.data), (b, timing.data)];
-                let delays = inputs
-                    .into_iter()
-                    .filter(|(input, _)| input.changed_at() == cx.now())
-                    .map(|(_, delays)| delays.to(drive));
-                output.drive_after(drive, delays.max().unwrap_or(Time::ZERO));
-                first([g, s, a, b].map(In::changed)).await;
+        let output = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
+        sim.spawn_powered(move |cx| {
+            let mut output = output.clone();
+            async move {
+                // A return of the power counts as a change of every input.
+                let powered_at = cx.now();
+                loop {
+                    let drive = select(g.bit(), s.bit(), a.bit(), b.bit());
+                    let inputs = [
+                        (g, timing.strobe),
+                        (s, timing.select),
+                        (a, timing.data),
+                        (b, timing.data),
+                    ];
+                    let delays = inputs
+                        .into_iter()
+                        .filter(|(input, _)| input.changed_at().max(powered_at) == cx.now())
+                        .map(|(_, delays)| delays.to(drive));
+                    output.drive_after(drive, delays.max().unwrap_or(Time::ZERO));
+                    first([g, s, a, b].map(In::changed)).await;
+                }
             }
         });
     }
 }
 
-/// The pins of the SN74LS157's D and N packages: 16, with VCC on 16 and GND on
-/// 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74LS157's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH(A,B-Y)", TYPICAL.data.rise, MAX.data.rise),
+            Row::delay("tPHL(A,B-Y)", TYPICAL.data.fall, MAX.data.fall),
+            Row::delay("tPLH(G-Y)", TYPICAL.strobe.rise, MAX.strobe.rise),
+            Row::delay("tPHL(G-Y)", TYPICAL.strobe.fall, MAX.strobe.fall),
+            Row::delay("tPLH(A/B-Y)", TYPICAL.select.rise, MAX.select.rise),
+            Row::delay("tPHL(A/B-Y)", TYPICAL.select.fall, MAX.select.fall),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74LS157, from pages 1 and 5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS157: Description = Description {
+    names: &[("SN74LS157D", "D16"), ("SN74LS157N", "N16"), ("SN74LS157NS", "NS16")],
+    pins: &[
+        "A/B", "1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3B", "3A", "4Y", "4B", "4A", "G",
+        "VCC",
+    ],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS157`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        select: pin(1),
-        g: pin(15),
-        selectors: [(2, 3, 4), (5, 6, 7), (11, 10, 9), (14, 13, 12)].map(|(a, b, y)| Selector {
-            a: pin(a),
-            b: pin(b),
-            y: pin(y),
-        }),
+        select: pin("A/B"),
+        g: pin("G"),
+        selectors: [("1A", "1B", "1Y"), ("2A", "2B", "2Y"), ("3A", "3B", "3Y"), ("4A", "4B", "4Y")]
+            .map(|(a, b, y)| Selector { a: pin(a), b: pin(b), y: pin(y) }),
     }
 }
 

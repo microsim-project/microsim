@@ -26,13 +26,16 @@
 //! higher S. The datasheet gives tPLH and tPHL as one figure, so rising and
 //! falling outputs take the same time.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::Delays;
-use microsim_logic::package::Package;
 
 use super::adder;
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The nets the chip's pins are on, by the names of the datasheet's
 /// section 4.
@@ -89,6 +92,24 @@ impl Timing {
         c_in_to_c_out: Time::from_ns(49),
         operand_to_c_out: Time::from_ns(49),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            c_in_to_s: [
+                "tPLH,tPHL(CIN-S0)",
+                "tPLH,tPHL(CIN-S1)",
+                "tPLH,tPHL(CIN-S2)",
+                "tPLH,tPHL(CIN-S3)",
+            ]
+            .map(time),
+            operand_to_s: time("tPLH,tPHL(A,B-S)"),
+            c_in_to_c_out: time("tPLH,tPHL(CIN-COUT)"),
+            operand_to_c_out: time("tPLH,tPHL(A,B-COUT)"),
+        }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -113,18 +134,67 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     adder::add(sim, pins, timing, NAMES);
 }
 
-/// The pins of the CD74HC283's J, N and D packages: 16, with VCC on 16 and
-/// GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The CD74HC283's delays at VCC = 2 V, at most over −40 °C to 85 °C. The
+/// datasheet gives no typical ones there.
+pub const CD74_2V: Table = Table {
+    rows: &[
+        Row::at_most("tPLH,tPHL(CIN-S0)", Time::from_ns(200)),
+        Row::at_most("tPLH,tPHL(CIN-S1)", Time::from_ns(225)),
+        Row::at_most("tPLH,tPHL(CIN-S2)", Time::from_ns(245)),
+        Row::at_most("tPLH,tPHL(CIN-S3)", Time::from_ns(290)),
+        Row::at_most("tPLH,tPHL(A,B-S)", Time::from_ns(265)),
+        Row::at_most("tPLH,tPHL(CIN-COUT)", Time::from_ns(245)),
+        Row::at_most("tPLH,tPHL(A,B-COUT)", Time::from_ns(245)),
+    ],
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// The CD74HC283's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+pub const CD74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tPLH,tPHL(CIN-S0)", TYPICAL.c_in_to_s[0], MAX.c_in_to_s[0]),
+            Row::delay("tPLH,tPHL(CIN-S1)", TYPICAL.c_in_to_s[1], MAX.c_in_to_s[1]),
+            Row::delay("tPLH,tPHL(CIN-S2)", TYPICAL.c_in_to_s[2], MAX.c_in_to_s[2]),
+            Row::delay("tPLH,tPHL(CIN-S3)", TYPICAL.c_in_to_s[3], MAX.c_in_to_s[3]),
+            Row::delay("tPLH,tPHL(A,B-S)", TYPICAL.operand_to_s, MAX.operand_to_s),
+            Row::delay("tPLH,tPHL(CIN-COUT)", TYPICAL.c_in_to_c_out, MAX.c_in_to_c_out),
+            Row::delay("tPLH,tPHL(A,B-COUT)", TYPICAL.operand_to_c_out, MAX.operand_to_c_out),
+        ],
+    }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's CD74HC283, from sections 4, 5.2 and 5.5 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static CD74HC283: Description = Description {
+    names: &[("CD74HC283E", "N16"), ("CD74HC283M", "D16")],
+    pins: &[
+        "S1", "B1", "A1", "S0", "A0", "B0", "CIN", "GND", "COUT", "S3", "B3", "A3", "S2", "A2",
+        "B2", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HC283`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        a: [5, 3, 14, 12].map(&pin),
-        b: [6, 2, 15, 11].map(&pin),
-        c_in: pin(7),
-        s: [4, 1, 13, 10].map(&pin),
-        c_out: pin(9),
+        a: ["A0", "A1", "A2", "A3"].map(pin),
+        b: ["B0", "B1", "B2", "B3"].map(pin),
+        c_in: pin("CIN"),
+        s: ["S0", "S1", "S2", "S3"].map(pin),
+        c_out: pin("COUT"),
     }
 }
 

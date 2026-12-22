@@ -71,6 +71,12 @@ impl Row {
         let limits = Limits { minimum: None, typical: Some(typical), maximum: Some(maximum) };
         Row { symbol, values: Values::Time(limits) }
     }
+
+    /// A time of which the datasheet has only the maximum.
+    pub const fn at_most(symbol: &'static str, maximum: Time) -> Row {
+        let limits = Limits { minimum: None, typical: None, maximum: Some(maximum) };
+        Row { symbol, values: Values::Time(limits) }
+    }
 }
 
 /// The parameters of a part under one set of its datasheet's conditions,
@@ -200,6 +206,18 @@ mod tests {
             assert!((ns(9)..=ns(23)).contains(&tpd) && (ns(15)..=ns(37)).contains(&ten));
         }
         assert_eq!(built(&parameters.params(Param::Maximum), 1), (ns(23), ns(37)));
+    }
+
+    #[test]
+    fn a_time_with_only_a_maximum_is_that_unless_it_is_set() {
+        const TABLE: Table =
+            Table { rows: &[Row::at_most("tpd", ns(35)), Row::at_most("ten", ns(30))] };
+        let parameters = Parameters::new(TABLE);
+        for seed in 0..10 {
+            assert_eq!(built(&parameters, seed), (ns(35), ns(30)));
+        }
+        let parameters = parameters.param("tpd", "14 ns").unwrap();
+        assert_eq!(built(&parameters, 0), (ns(14), ns(30)));
     }
 
     #[test]

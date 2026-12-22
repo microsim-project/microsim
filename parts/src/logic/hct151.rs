@@ -25,12 +25,16 @@
 //! The datasheet gives tpd as the longer of tPLH and tPHL (section 6), so
 //! rising and falling outputs take the same time.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::drive;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HCT;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -102,6 +106,24 @@ impl Timing {
         y: Paths { data: Time::from_ns(57), select: Time::from_ns(62), enable: Time::from_ns(44) },
         w: Paths { data: Time::from_ns(54), select: Time::from_ns(65), enable: Time::from_ns(54) },
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            y: Paths {
+                data: time("tpd(D-Y)"),
+                select: time("tpd(A,B,C-Y)"),
+                enable: time("tpd(G-Y)"),
+            },
+            w: Paths {
+                data: time("tpd(D-W)"),
+                select: time("tpd(A,B,C-W)"),
+                enable: time("tpd(G-W)"),
+            },
+        }
+    }
 }
 
 /// What Y shows, from G, A to C and D0 to D7, if anyone knows.
@@ -120,43 +142,77 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let g = In::new(sim, pins.g);
     let select_inputs = pins.select.map(|net| In::new(sim, net));
     let d = pins.d.map(|net| In::new(sim, net));
-    let mut y = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, "Y");
-    let mut w = Out::delayed(sim, pins.w, Time::ZERO, ELECTRICAL).push_pull(sim, "W");
-    sim.spawn(move |cx| async move {
-        loop {
-            let shown = select(g.bit(), select_inputs.map(In::bit), d.map(In::bit));
-            // The longest delay to `paths`' output from the inputs that
-            // changed just now.
-            let delay = |paths: Paths| {
-                let inputs = [(g, paths.enable)]
-                    .into_iter()
-                    .chain(select_inputs.map(|input| (input, paths.select)))
-                    .chain(d.map(|input| (input, paths.data)));
-                inputs
-                    .filter(|(input, _)| input.changed_at() == cx.now())
-                    .map(|(_, delay)| delay)
-                    .max()
-                    .unwrap_or(Time::ZERO)
-            };
-            y.drive_after(drive(shown), delay(timing.y));
-            w.drive_after(drive(shown.map(|bit| !bit)), delay(timing.w));
-            first([g].into_iter().chain(select_inputs).chain(d).map(In::changed)).await;
+    let y = Out::delayed(sim, pins.y, Time::ZERO, ELECTRICAL).push_pull(sim, "Y");
+    let w = Out::delayed(sim, pins.w, Time::ZERO, ELECTRICAL).push_pull(sim, "W");
+    sim.spawn_powered(move |cx| {
+        let (mut y, mut w) = (y.clone(), w.clone());
+        async move {
+            // A return of the power counts as a change of every input.
+            let powered_at = cx.now();
+            loop {
+                let shown = select(g.bit(), select_inputs.map(In::bit), d.map(In::bit));
+                // The longest delay to `paths`' output from the inputs that
+                // changed just now.
+                let delay = |paths: Paths| {
+                    let inputs = [(g, paths.enable)]
+                        .into_iter()
+                        .chain(select_inputs.map(|input| (input, paths.select)))
+                        .chain(d.map(|input| (input, paths.data)));
+                    inputs
+                        .filter(|(input, _)| input.changed_at().max(powered_at) == cx.now())
+                        .map(|(_, delay)| delay)
+                        .max()
+                        .unwrap_or(Time::ZERO)
+                };
+                y.drive_after(drive(shown), delay(timing.y));
+                w.drive_after(drive(shown.map(|bit| !bit)), delay(timing.w));
+                first([g].into_iter().chain(select_inputs).chain(d).map(In::changed)).await;
+            }
         }
     });
 }
 
-/// The pins of the CD74HCT151's N and D packages: 16, with VCC on 16 and
-/// GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The CD74HCT151's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+pub const CD74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(D-Y)", TYPICAL.y.data, MAX.y.data),
+            Row::delay("tpd(A,B,C-Y)", TYPICAL.y.select, MAX.y.select),
+            Row::delay("tpd(G-Y)", TYPICAL.y.enable, MAX.y.enable),
+            Row::delay("tpd(D-W)", TYPICAL.w.data, MAX.w.data),
+            Row::delay("tpd(A,B,C-W)", TYPICAL.w.select, MAX.w.select),
+            Row::delay("tpd(G-W)", TYPICAL.w.enable, MAX.w.enable),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's CD74HCT151, from sections 4, 5.2 and 5.5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static CD74HCT151: Description = Description {
+    names: &[("CD74HCT151E", "N16"), ("CD74HCT151M", "D16")],
+    pins: &[
+        "D3", "D2", "D1", "D0", "Y", "W", "G", "GND", "C", "B", "A", "D7", "D6", "D5", "D4", "VCC",
+    ],
+    supply: HCT,
+    columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HCT151`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        select: [11, 10, 9].map(&pin),
-        g: pin(7),
-        d: [4, 3, 2, 1, 15, 14, 13, 12].map(&pin),
-        y: pin(5),
-        w: pin(6),
+        select: ["A", "B", "C"].map(pin),
+        g: pin("G"),
+        d: ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"].map(pin),
+        y: pin("Y"),
+        w: pin("W"),
     }
 }
 

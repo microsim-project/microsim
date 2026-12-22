@@ -21,15 +21,19 @@
 //! a load of 15 pF rather than 50 pF. The model takes that delay for the
 //! 'HCT138 too: it is the longer of the two strobe delays, and the only
 //! one the datasheet gives for these inputs. Section 5.5 gives a typical
-//! delay only from the address inputs, so the model offers the maximum
-//! delays alone.
+//! delay only from the address inputs. The others are at their maximum
+//! unless a test sets them.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::decoder::{Enable, Input, decoder};
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HCT;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -84,6 +88,17 @@ impl Timing {
         g2_to_y: Time::from_ns(53),
         g0_g1_to_y: Time::from_ns(60),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            address_to_y: time("tpd(A-Y)"),
+            g2_to_y: time("tpd(G2-Y)"),
+            g0_g1_to_y: time("tpd(G0,G1-Y)"),
+        }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -106,18 +121,44 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     });
 }
 
-/// The pins of the CD74HCT138's N, D, NS and PW packages: 16, with VCC on
-/// 16 and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The CD74HCT138's delays, at most at VCC = 4.5 V over −40 °C to 85 °C. The
+/// address has the only typical one, at VCC = 5 V, 25 °C and 15 pF.
+pub const CD74_4V5: Table = {
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(A-Y)", Time::from_ns(14), MAX.address_to_y),
+            Row::at_most("tpd(G2-Y)", MAX.g2_to_y),
+            Row::at_most("tpd(G0,G1-Y)", MAX.g0_g1_to_y),
+        ],
+    }
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's CD74HCT138, from sections 4, 5.2 and 5.5 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static CD74HCT138: Description = Description {
+    names: &[("CD74HCT138E", "N16"), ("CD74HCT138M", "D16")],
+    pins: &[
+        "A0", "A1", "A2", "G0", "G1", "G2", "Y7", "GND", "Y6", "Y5", "Y4", "Y3", "Y2", "Y1", "Y0",
+        "VCC",
+    ],
+    supply: HCT,
+    columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HCT138`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        address: [1, 2, 3].map(&pin),
-        g0: pin(4),
-        g1: pin(5),
-        g2: pin(6),
-        y: [15, 14, 13, 12, 11, 10, 9, 7].map(&pin),
+        address: ["A0", "A1", "A2"].map(pin),
+        g0: pin("G0"),
+        g1: pin("G1"),
+        g2: pin("G2"),
+        y: Y.map(pin),
     }
 }
 

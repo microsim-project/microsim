@@ -24,12 +24,16 @@
 //! the longer of tPLH and tPHL (section 6), so rising and falling outputs
 //! take the same time.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Voltage;
 
 use microsim_logic::bits::drive;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -78,6 +82,13 @@ impl Timing {
     /// The SN74HC153's maximum over −40 °C to 85 °C, at VCC = 4.5 V.
     pub const MAX_SN74_4V5: Timing =
         Timing { select: Time::from_ns(38), data: Time::from_ns(35), strobe: Time::from_ns(24) };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing { select: time("tpd(A,B-Y)"), data: time("tpd(C-Y)"), strobe: time("tpd(G-Y)") }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -100,36 +111,87 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     for (section, name) in pins.sections.into_iter().zip(Y) {
         let g = In::new(sim, section.g);
         let c = section.c.map(|net| In::new(sim, net));
-        let mut output = Out::delayed(sim, section.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
-        sim.spawn(move |cx| async move {
-            loop {
-                let shown = drive(select(g.bit(), b.bit(), a.bit(), c.map(In::bit)));
-                let inputs = [(g, timing.strobe), (a, timing.select), (b, timing.select)]
-                    .into_iter()
-                    .chain(c.map(|input| (input, timing.data)));
-                let delay = inputs
-                    .filter(|(input, _)| input.changed_at() == cx.now())
-                    .map(|(_, delay)| delay)
-                    .max();
-                output.drive_after(shown, delay.unwrap_or(Time::ZERO));
-                first([g, a, b].into_iter().chain(c).map(In::changed)).await;
+        let output = Out::delayed(sim, section.y, Time::ZERO, ELECTRICAL).push_pull(sim, name);
+        sim.spawn_powered(move |cx| {
+            let mut output = output.clone();
+            async move {
+                // A return of the power counts as a change of every input.
+                let powered_at = cx.now();
+                loop {
+                    let shown = drive(select(g.bit(), b.bit(), a.bit(), c.map(In::bit)));
+                    let inputs = [(g, timing.strobe), (a, timing.select), (b, timing.select)]
+                        .into_iter()
+                        .chain(c.map(|input| (input, timing.data)));
+                    let delay = inputs
+                        .filter(|(input, _)| input.changed_at().max(powered_at) == cx.now())
+                        .map(|(_, delay)| delay)
+                        .max();
+                    output.drive_after(shown, delay.unwrap_or(Time::ZERO));
+                    first([g, a, b].into_iter().chain(c).map(In::changed)).await;
+                }
             }
         });
     }
 }
 
-/// The pins of the SN74HC153's J, W, D, N, NS and PW packages: 16, with
-/// VCC on 16 and GND on 8.
-pub const PACKAGE: Package = Package::dip(16);
+/// The SN74HC153's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd(A,B-Y)", Time::from_ns(90), Time::from_ns(190)),
+        Row::delay("tpd(C-Y)", Time::from_ns(73), Time::from_ns(158)),
+        Row::delay("tpd(G-Y)", Time::from_ns(38), Time::from_ns(125)),
+    ],
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+/// The SN74HC153's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd(A,B-Y)", TYPICAL.select, MAX.select),
+            Row::delay("tpd(C-Y)", TYPICAL.data, MAX.data),
+            Row::delay("tpd(G-Y)", TYPICAL.strobe, MAX.strobe),
+        ],
+    }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74HC153, from sections 4, 5.2 and 5.5 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC153: Description = Description {
+    names: &[
+        ("SN74HC153D", "D16"),
+        ("SN74HC153N", "N16"),
+        ("SN74HC153NS", "NS16"),
+        ("SN74HC153PW", "PW16"),
+    ],
+    pins: &[
+        "1G", "B", "1C3", "1C2", "1C1", "1C0", "1Y", "GND", "2Y", "2C0", "2C1", "2C2", "2C3", "A",
+        "2G", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC153`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
-        a: pin(14),
-        b: pin(2),
+        a: pin("A"),
+        b: pin("B"),
         sections: [
-            Section { g: pin(1), c: [6, 5, 4, 3].map(&pin), y: pin(7) },
-            Section { g: pin(15), c: [10, 11, 12, 13].map(&pin), y: pin(9) },
+            Section { g: pin("1G"), c: ["1C0", "1C1", "1C2", "1C3"].map(pin), y: pin("1Y") },
+            Section { g: pin("2G"), c: ["2C0", "2C1", "2C2", "2C3"].map(pin), y: pin("2Y") },
         ],
     }
 }

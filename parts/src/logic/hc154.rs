@@ -11,12 +11,16 @@
 //! knows while an input it depends on is not a plain 0 or 1: an address or
 //! enable input, unless the other enable is high.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::decoder::{Enable, Input, decoder};
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -37,8 +41,6 @@ pub struct Pins {
 }
 
 /// Propagation delays, from the datasheet's switching specifications.
-///
-/// The datasheet gives no typical delay at VCC = 4.5 V, only maxima.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
     /// tPLH and tPHL, from the address to an output.
@@ -48,6 +50,11 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// Typical, at VCC = 5 V, 25 °C and a load of 15 pF, the only typical
+    /// figures the datasheet gives.
+    pub const TYPICAL_5V: Timing =
+        Timing { address_to_y: Time::from_ns(14), enable_to_y: Time::from_ns(14) };
+
     /// The maximum at VCC = 4.5 V, 25 °C and a 50 pF load.
     pub const MAX_25C_4V5: Timing =
         Timing { address_to_y: Time::from_ns(35), enable_to_y: Time::from_ns(35) };
@@ -55,6 +62,13 @@ impl Timing {
     /// The maximum over −40 °C to 85 °C, at VCC = 4.5 V and a 50 pF load.
     pub const MAX_85C_4V5: Timing =
         Timing { address_to_y: Time::from_ns(44), enable_to_y: Time::from_ns(44) };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing { address_to_y: time("tPLH,tPHL(A-Y)"), enable_to_y: time("tPLH,tPHL(E1,E2-Y)") }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -78,18 +92,52 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     });
 }
 
-/// The pins of the CD74HC154's PDIP and SOIC packages: 24, with VCC on 24
-/// and GND on 12.
-pub const PACKAGE: Package = Package::dip(24);
+/// The CD74HC154's delays at VCC = 2 V, at most over −40 °C to 85 °C. The
+/// datasheet gives no typical ones there.
+pub const CD74_2V: Table = Table {
+    rows: &[
+        Row::at_most("tPLH,tPHL(A-Y)", Time::from_ns(220)),
+        Row::at_most("tPLH,tPHL(E1,E2-Y)", Time::from_ns(220)),
+    ],
+};
 
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
-    Pins {
-        address: [23, 22, 21, 20].map(&pin),
-        e1: pin(18),
-        e2: pin(19),
-        y: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17].map(&pin),
+/// The CD74HC154's delays: typical at VCC = 5 V, 25 °C and 15 pF, and at most
+/// at VCC = 4.5 V and 50 pF over −40 °C to 85 °C.
+pub const CD74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_85C_4V5;
+    Table {
+        rows: &[
+            Row::delay("tPLH,tPHL(A-Y)", TYPICAL.address_to_y, MAX.address_to_y),
+            Row::delay("tPLH,tPHL(E1,E2-Y)", TYPICAL.enable_to_y, MAX.enable_to_y),
+        ],
     }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's CD74HC154, from pages 1 and 3 to 5 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static CD74HC154: Description = Description {
+    names: &[("CD74HC154E", "N24"), ("CD74HC154M", "DW24")],
+    pins: &[
+        "Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7", "Y8", "Y9", "Y10", "GND", "Y11", "Y12",
+        "Y13", "Y14", "Y15", "E1", "E2", "A3", "A2", "A1", "A0", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`CD74HC154`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins { address: ["A0", "A1", "A2", "A3"].map(pin), e1: pin("E1"), e2: pin("E2"), y: Y.map(pin) }
 }
 
 #[cfg(test)]

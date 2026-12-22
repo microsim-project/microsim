@@ -15,11 +15,16 @@
 //! up. While an enabled output's A is not a plain 0 or 1, as with a
 //! [`gate`](microsim_logic::gate), the output is driven to a level nobody knows.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::buffer::{self, buffer};
 use microsim_logic::{In, Out};
+
+use super::supply::HC;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -63,6 +68,13 @@ impl Timing {
         enable: Time::from_ns(38),
         disable: Time::from_ns(38),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing { propagation: time("tpd"), enable: time("ten"), disable: time("tdis") }
+    }
 }
 
 /// What contention findings name the outputs by.
@@ -79,6 +91,65 @@ pub fn add(sim: &mut Builder, banks: [Bank; 2], timing: Timing) {
             buffer(sim, In::new(sim, a), [oe], enabled, output, delays);
         }
     }
+}
+
+/// The SN74HC244's delays at VCC = 2 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_2V: Table = Table {
+    rows: &[
+        Row::delay("tpd", Time::from_ns(40), Time::from_ns(145)),
+        Row::delay("ten", Time::from_ns(75), Time::from_ns(190)),
+        Row::delay("tdis", Time::from_ns(75), Time::from_ns(190)),
+    ],
+};
+
+/// The SN74HC244's delays at VCC = 4.5 V: typical at 25 °C, and at most over −40 °C
+/// to 85 °C.
+pub const SN74_4V5: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_4V5;
+    const MAX: Timing = Timing::MAX_SN74_4V5;
+    Table {
+        rows: &[
+            Row::delay("tpd", TYPICAL.propagation, MAX.propagation),
+            Row::delay("ten", TYPICAL.enable, MAX.enable),
+            Row::delay("tdis", TYPICAL.disable, MAX.disable),
+        ],
+    }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74HC244, from sections 4, 5.3, 5.9 and 5.10 of its datasheet.
+///
+/// Its column for 6 V, the highest supply, is left out: there the part is a
+/// little faster than its model.
+pub static SN74HC244: Description = Description {
+    names: &[
+        ("SN74HC244DB", "DB20"),
+        ("SN74HC244DW", "DW20"),
+        ("SN74HC244N", "N20"),
+        ("SN74HC244NS", "NS20"),
+        ("SN74HC244PW", "PW20"),
+    ],
+    pins: &[
+        "1OE", "1A1", "2Y4", "1A2", "2Y3", "1A3", "2Y2", "1A4", "2Y1", "GND", "2A1", "1Y4", "2A2",
+        "1Y3", "2A3", "1Y2", "2A4", "1Y1", "2OE", "VCC",
+    ],
+    supply: HC,
+    columns: &[
+        Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
+        Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },
+    ],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74HC244`] by
+/// name: bank 1, then bank 2.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> [Bank; 2] {
+    [
+        Bank { oe: pin("1OE"), a: ["1A1", "1A2", "1A3", "1A4"].map(pin), y: Y[0].map(pin) },
+        Bank { oe: pin("2OE"), a: ["2A1", "2A2", "2A3", "2A4"].map(pin), y: Y[1].map(pin) },
+    ]
 }
 
 #[cfg(test)]

@@ -20,12 +20,16 @@
 //! turns one side off and the other on, and the model takes the disable
 //! and enable times from OE for them.
 
+use microsim_core::param::{Parameters, Row, Table};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
+use microsim_core::units::Voltage;
 
 use microsim_logic::buffer::{self, Disable, buffer};
-use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
+
+use super::supply::LS;
+use crate::description::{Add, Column, Description};
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -75,6 +79,18 @@ impl Timing {
         disable_from_high: Time::from_ns(28),
         disable_from_low: Time::from_ns(25),
     };
+
+    /// The timing of one part, whose `parameters` are of a table of this module,
+    /// for the component that `sim` builds.
+    fn of(parameters: &Parameters, sim: &Builder) -> Timing {
+        let time = |symbol: &str| parameters.time(symbol, sim);
+        Timing {
+            propagation: Delays { rise: time("tPLH"), fall: time("tPHL") },
+            enable: Delays { rise: time("tPZH"), fall: time("tPZL") },
+            disable_from_high: time("tPHZ"),
+            disable_from_low: time("tPLZ"),
+        }
+    }
 }
 
 /// What contention findings name the A side by.
@@ -111,18 +127,47 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS245's DB, DW, N and NS packages: 20, with VCC on 20
-/// and GND on 10.
-pub const PACKAGE: Package = Package::dip(20);
-
-/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
-    Pins {
-        dir: pin(1),
-        oe: pin(19),
-        a: [2, 3, 4, 5, 6, 7, 8, 9].map(&pin),
-        b: [18, 17, 16, 15, 14, 13, 12, 11].map(&pin),
+/// The SN74LS245's delays, typical and at most, at VCC = 5 V and 25 °C.
+pub const TABLE: Table = {
+    const TYPICAL: Timing = Timing::TYPICAL_5V;
+    const MAX: Timing = Timing::MAX_5V;
+    Table {
+        rows: &[
+            Row::delay("tPLH", TYPICAL.propagation.rise, MAX.propagation.rise),
+            Row::delay("tPHL", TYPICAL.propagation.fall, MAX.propagation.fall),
+            Row::delay("tPZH", TYPICAL.enable.rise, MAX.enable.rise),
+            Row::delay("tPZL", TYPICAL.enable.fall, MAX.enable.fall),
+            Row::delay("tPHZ", TYPICAL.disable_from_high, MAX.disable_from_high),
+            Row::delay("tPLZ", TYPICAL.disable_from_low, MAX.disable_from_low),
+        ],
     }
+};
+
+/// Adds the part with the timing that its parameters have.
+const ADD: Add = |sim, pin, parameters| add(sim, pinout(pin), Timing::of(parameters, sim));
+
+/// TI's SN74LS245, from sections 6, 7.3 and 7.6 of its datasheet.
+///
+/// The datasheet gives one timing, which is taken for every supply.
+pub static SN74LS245: Description = Description {
+    names: &[
+        ("SN74LS245DB", "DB20"),
+        ("SN74LS245DW", "DW20"),
+        ("SN74LS245N", "N20"),
+        ("SN74LS245NS", "NS20"),
+    ],
+    pins: &[
+        "DIR", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "GND", "B8", "B7", "B6", "B5", "B4",
+        "B3", "B2", "B1", "OE", "VCC",
+    ],
+    supply: LS,
+    columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
+};
+
+/// The nets of the chip's pins, from the net on each pin of [`SN74LS245`] by
+/// name.
+fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
+    Pins { dir: pin("DIR"), oe: pin("OE"), a: A.map(pin), b: B.map(pin) }
 }
 
 #[cfg(test)]

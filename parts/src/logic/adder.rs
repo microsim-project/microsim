@@ -115,7 +115,7 @@ pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'stati
     let carry_in = In::new(sim, pins.carry_in);
     let nets = [pins.sum[0], pins.sum[1], pins.sum[2], pins.sum[3], pins.carry_out];
     let mut names = names.into_iter();
-    let mut outputs = nets.map(|net| {
+    let outputs = nets.map(|net| {
         let name = names.next().expect("a name for each output");
         Out::delayed(sim, net, Time::ZERO, ELECTRICAL).push_pull(sim, name)
     });
@@ -124,21 +124,26 @@ pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'stati
             (0..4).flat_map(|bit| [(Input::Operand(bit), a[bit]), (Input::Operand(bit), b[bit])]),
         )
         .collect();
-    sim.spawn(move |cx| async move {
-        loop {
-            let levels = add_bits(a.map(In::bit), b.map(In::bit), carry_in.bit());
-            for (index, (output, level)) in outputs.iter_mut().zip(levels).enumerate() {
-                let level = drive(level);
-                let which = if index < 4 { Output::Sum(index) } else { Output::CarryOut };
-                let delay = inputs
-                    .iter()
-                    .filter(|(_, pin)| pin.changed_at() == cx.now())
-                    .filter_map(|&(input, _)| timing.delays(input, which))
-                    .map(|delays| delays.to(level))
-                    .max();
-                output.drive_after(level, delay.unwrap_or(Time::ZERO));
+    sim.spawn_powered(move |cx| {
+        let (inputs, mut outputs) = (inputs.clone(), outputs.clone());
+        async move {
+            // A return of the power counts as a change of every input.
+            let powered_at = cx.now();
+            loop {
+                let levels = add_bits(a.map(In::bit), b.map(In::bit), carry_in.bit());
+                for (index, (output, level)) in outputs.iter_mut().zip(levels).enumerate() {
+                    let level = drive(level);
+                    let which = if index < 4 { Output::Sum(index) } else { Output::CarryOut };
+                    let delay = inputs
+                        .iter()
+                        .filter(|(_, pin)| pin.changed_at().max(powered_at) == cx.now())
+                        .filter_map(|&(input, _)| timing.delays(input, which))
+                        .map(|delays| delays.to(level))
+                        .max();
+                    output.drive_after(level, delay.unwrap_or(Time::ZERO));
+                }
+                first(inputs.iter().map(|(_, pin)| pin.changed())).await;
             }
-            first(inputs.iter().map(|(_, pin)| pin.changed())).await;
         }
     });
 }

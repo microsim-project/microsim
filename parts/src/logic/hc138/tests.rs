@@ -101,3 +101,41 @@ fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_4V5), [H, L, L, L, L, L]);
     assert_eq!(contenders, std::array::from_fn(|y| format!("Y{y}")));
 }
+
+/// Section 5: A, B and C on pins 1 to 3, G2A, G2B and G1 on 4 to 6, Y7 on 7 and
+/// Y6 to Y0 on 9 to 15, with GND on 8 and VCC on 16.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{SN74HC138, pinout};
+
+    let wiring = SN74HC138.wiring(package_nets(SN74HC138.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
+    assert_eq!(pins.select.map(pin_number), [1, 2, 3]);
+    let enables = [pins.g1, pins.g2a, pins.g2b];
+    assert_eq!(enables.map(pin_number), [6, 4, 5]);
+    assert_eq!(pins.y.map(pin_number), [15, 14, 13, 12, 11, 10, 9, 7]);
+    check_pinout(SN74HC138.package(), pins.select.into_iter().chain(enables).chain(pins.y));
+}
+
+/// Sections 6.9 and 6.10: each delay at 2 V and at 4.5 V, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+    use microsim_core::sim::{Sim, Time};
+
+    use super::{SN74_2V, SN74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
+    assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);
+    assert_eq!(of(SN74_4V5, Param::Maximum), Timing::MAX_SN74_4V5);
+
+    let maximum = Timing { select_to_y: Time::from_ns(225), enable_to_y: Time::from_ns(195) };
+    assert_eq!(of(SN74_2V, Param::Maximum), maximum);
+    let typical = Timing { select_to_y: Time::from_ns(67), enable_to_y: Time::from_ns(66) };
+    assert_eq!(of(SN74_2V, Param::Typical), typical);
+}

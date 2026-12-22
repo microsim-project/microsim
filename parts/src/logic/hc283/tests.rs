@@ -226,15 +226,41 @@ fn another_driver_on_an_output_is_a_contention() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{CD74HC283, pinout};
 
-    let pins = pinout(package_nets(PACKAGE.pins));
+    let wiring = CD74HC283.wiring(package_nets(CD74HC283.package().pins));
+    let pins = pinout(&|pin| wiring.pins[pin]);
     assert_eq!(pins.a.map(pin_number), [5, 3, 14, 12]);
     assert_eq!(pins.b.map(pin_number), [6, 2, 15, 11]);
     assert_eq!(pins.s.map(pin_number), [4, 1, 13, 10]);
     assert_eq!([pins.c_in, pins.c_out].map(pin_number), [7, 9]);
     check_pinout(
-        PACKAGE,
+        CD74HC283.package(),
         pins.a.into_iter().chain(pins.b).chain(pins.s).chain([pins.c_in, pins.c_out]),
     );
+}
+
+/// Section 5.5, HC types: each delay at 2 V, where there is no typical one, and near 5 V.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+    use microsim_core::sim::{Sim, Time};
+
+    use super::{CD74_2V, CD74_4V5, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
+    assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);
+    assert_eq!(of(CD74_4V5, Param::Maximum), Timing::MAX_85C_4V5);
+
+    let maximum = Timing {
+        c_in_to_s: [200, 225, 245, 290].map(Time::from_ns),
+        operand_to_s: Time::from_ns(265),
+        c_in_to_c_out: Time::from_ns(245),
+        operand_to_c_out: Time::from_ns(245),
+    };
+    assert_eq!(of(CD74_2V, Param::Maximum), maximum);
+    assert_eq!(of(CD74_2V, Param::Typical), maximum);
 }

@@ -174,14 +174,31 @@ fn the_outputs_settle_at_power_on() {
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};
 
-    use super::{PACKAGE, pinout};
+    use super::{SN74LS139A, pinout};
 
-    let decoders = pinout(package_nets(PACKAGE.pins));
+    let wiring = SN74LS139A.wiring(package_nets(SN74LS139A.package().pins));
+    let decoders = pinout(&|pin| wiring.pins[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.g), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
     check_pinout(
-        PACKAGE,
+        SN74LS139A.package(),
         decoders.iter().flat_map(|d| d.select.into_iter().chain([d.g]).chain(d.y)),
     );
+}
+
+/// SDLS013A page 3: each delay, typical and at most.
+#[test]
+fn each_delay_has_a_parameter() {
+    use microsim_core::param::{Param, Parameters, Table};
+    use microsim_core::sim::Sim;
+
+    use super::{TABLE, Timing};
+
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
+    let sim = sim.build(u1);
+    let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
+    assert_eq!(of(TABLE, Param::Typical), Timing::TYPICAL_5V);
+    assert_eq!(of(TABLE, Param::Maximum), Timing::MAX_5V);
 }
