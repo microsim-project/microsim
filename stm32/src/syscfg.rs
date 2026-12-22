@@ -493,6 +493,8 @@ impl Registers for Regs {
     }
 }
 
+pub mod f3;
+
 #[cfg(test)]
 mod tests;
 

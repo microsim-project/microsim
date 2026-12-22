@@ -6,7 +6,9 @@ use microsim_arm::mcu::Builder;
 use microsim_core::sim::{Clock, Sim};
 
 use super::*;
+use crate::Param;
 use crate::clocks::TOO_FAST;
+use crate::hsi::Hsi;
 use crate::lsi::Lsi;
 use crate::stm32f303::device;
 use crate::testing::add_crystal;
@@ -44,7 +46,9 @@ fn bench() -> Bench {
     let rails = sim.add_rails("VCC", "GND");
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
     let mut chip = sim.build_component("U1", None).on(rails);
-    let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, LSI);
+    let start_up = device.hsi_start_up.nearest(Param::Typical, 0).unwrap();
+    let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };
+    let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, (hsi, LSI));
     // In place of the ports, which take the pins on a whole chip.
     for pad in device.lse_pins.iter().chain(&device.hse_pins).flatten() {
         cx.pin(pad);
@@ -91,7 +95,7 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         let result = self.rcc.write(self.rcc.base + offset, size, value, &mut cx);
-        self.switched = cx.take_frequency().map(|change| change.hz);
+        self.switched = cx.take_frequency().map(|change| change.rate.hz);
         result
     }
 
@@ -101,7 +105,7 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         self.rcc.poll(&mut cx);
-        self.switched = cx.take_frequency().map(|change| change.hz);
+        self.switched = cx.take_frequency().map(|change| change.rate.hz);
     }
 
     fn reset(&mut self, cause: Reset) {

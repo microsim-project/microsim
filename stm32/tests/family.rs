@@ -40,12 +40,20 @@ const OTHER: Family = Family {
 
 fn model(kind: &str) -> Option<Model> {
     match kind {
-        "clocks" => {
-            Some(Model { add: add_rcc, registers: RCC_REGISTERS, signals: &[], optional: &[] })
-        }
-        "port" => {
-            Some(Model { add: gpio::add, registers: gpio::REGISTERS, signals: &[], optional: &[] })
-        }
+        "clocks" => Some(Model {
+            add: add_rcc,
+            registers: RCC_REGISTERS,
+            signals: &[],
+            optional: &[],
+            unraised: &[],
+        }),
+        "port" => Some(Model {
+            add: gpio::add,
+            registers: gpio::REGISTERS,
+            signals: &[],
+            optional: &[],
+            unraised: &[],
+        }),
         _ => None,
     }
 }

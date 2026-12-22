@@ -731,6 +731,20 @@ low = { volts = 0.4, current = "8 mA" }
 high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 
+# Table 67: an FTf I/O in Fm+ mode, which SYSCFG_CFGR1 selects, from 2.7 V. The
+# table gives nothing below, where the row holds. It has no VOH for it, as an
+# I2C only drives low, so that is the standard one.
+[output.FM_plus]
+max_sink = "25 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
 # DocID026415 rev 5 table 66: VIL and VIH of all I/Os but BOOT0, as tested in
 # production, for VDD from 2 V to 3.6 V (table 19). The table also gives
 # thresholds by kind of pad from design simulation, which lie between these.

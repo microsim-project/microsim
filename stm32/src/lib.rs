@@ -35,7 +35,7 @@ use microsim_arm::v7m;
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::net::{Electricals, InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
@@ -179,6 +179,12 @@ pub struct Shared {
     pub woken_until: Option<Time>,
     /// EXTI_IMR1: the lines that wake the chip from Stop mode.
     pub exti_lines: u32,
+    /// SYSCFG_EXTICR1 to SYSCFG_EXTICR4, on a chip whose EXTI lines take their
+    /// ports from SYSCFG, such as the STM32F3: see [`syscfg::f3`].
+    pub exticr: [u32; 4],
+    /// The GPIO lines whose pins EXTI watches, one bit each, on such a chip:
+    /// SYSCFG refuses to move them.
+    pub exti_watched: u32,
     /// Which of its frequencies the HSI runs at, for a flash whose timing
     /// follows it, as the index that RCC selects it by. `None` while it is off,
     /// or if the chip's RCC does not say.
@@ -254,6 +260,8 @@ impl Shared {
             standby: None,
             woken_until: None,
             exti_lines: 0,
+            exticr: [0; 4],
+            exti_watched: 0,
             hsi: None,
             nrst: None,
             booted_from: BootMemory::Flash,
@@ -746,8 +754,7 @@ impl Family {
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
         reset: reset::Traits::STM32,
         remaps: &[],
-        // Its SYSCFG, which has Fast-mode Plus, has no model.
-        strengths: &[],
+        strengths: syscfg::f3::FAST_MODE_PLUS,
         stops: None,
         factory: &[],
         calibration: signature::f3,
@@ -836,10 +843,13 @@ fn ports(chip: &Chip) -> BTreeMap<char, u32> {
     ports
 }
 
-/// Refuse a modelled peripheral with an interrupt past the chip's lines.
+/// Refuse a modelled peripheral with an interrupt past the chip's lines, unless
+/// the model never requests it.
 // TODO: lines past IRQ63, once the chip's lines are wider (ENG-1201).
-fn check_interrupts(description: &PeripheralDescription) -> Result<(), Error> {
-    match description.interrupts.iter().find(|&&irq| irq >= 64) {
+fn check_interrupts(description: &PeripheralDescription, model: &Model) -> Result<(), Error> {
+    let mut interrupts = description.interrupts.iter().zip(&description.interrupt_names);
+    let raised = interrupts.find(|&(&irq, name)| irq >= 64 && !model.unraised.contains(&&**name));
+    match raised.map(|(irq, _)| irq) {
         Some(irq) => error(format!(
             "{} raises IRQ{irq}, but a chip's interrupt lines reach IRQ63",
             description.name
@@ -885,18 +895,14 @@ fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<Str
 }
 
 /// The blocks of registers of `peripheral` at `base`, each with its first and
-/// last address. One that is `modelled` needs a block of its own.
-fn blocks(
-    peripheral: &microsim_desc::Peripheral,
-    base: u32,
-    modelled: bool,
-) -> Result<Vec<(u32, u32)>, Error> {
+/// last address.
+///
+/// A peripheral that shares a block with others answers at each run of its
+/// registers, which its model has to take: see [`Context::add`].
+fn blocks(peripheral: &microsim_desc::Peripheral, base: u32) -> Vec<(u32, u32)> {
     match peripheral.size {
-        Some(size) => Ok(vec![(base, base + (size - 1))]),
-        // A peripheral that shares a block with others, which its model would
-        // have to take apart.
-        None if modelled => error(format!("{} has no block of registers", peripheral.name)),
-        None => Ok(register_runs(&peripheral.registers)),
+        Some(size) => vec![(base, base + (size - 1))],
+        None => register_runs(&peripheral.registers),
     }
 }
 
@@ -924,7 +930,7 @@ impl Description {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
             };
-            let blocks = blocks(peripheral, base, modelled.is_some())?;
+            let blocks = blocks(peripheral, base);
             let Some(&(_, last)) = blocks.last() else {
                 return error(format!("{} has no registers", peripheral.name));
             };
@@ -942,7 +948,7 @@ impl Description {
             if let Some(model) = modelled {
                 check(&description, model.registers, false)?;
                 check(&description, model.optional, true)?;
-                check_interrupts(&description)?;
+                check_interrupts(&description, &model)?;
             }
             peripherals.push(description);
         }
@@ -1379,6 +1385,22 @@ impl<'a, 'b> Context<'a, 'b> {
         self.revision.as_ref().is_some_and(|revision| names.contains(&&revision.name[..]))
     }
 
+    /// Add `peripheral`, the model of `description`, at each of its blocks.
+    pub fn add(
+        &mut self,
+        description: &PeripheralDescription,
+        peripheral: impl Peripheral,
+    ) -> PeripheralId {
+        let [(first, last), others @ ..] = &description.blocks[..] else {
+            unreachable!("a description has a block");
+        };
+        let id = self.builder.peripheral(&description.name, *first, *last, peripheral);
+        for &(first, last) in others {
+            self.builder.claim(id, first, last);
+        }
+        id
+    }
+
     /// The clock gate of a peripheral. A peripheral without one is always
     /// clocked.
     pub fn gate(&self, name: &str) -> Gate {
@@ -1474,6 +1496,9 @@ pub struct Model {
     /// The signals of the kind that the model drives or reads, each the way
     /// the model uses it. Ports route only these to pins.
     pub signals: &'static [(&'static str, Direction)],
+    /// The interrupts of the kind, by name, that the model never requests. They
+    /// may be past IRQ63, which the chip's interrupt lines do not reach.
+    pub unraised: &'static [&'static str],
 }
 
 /// A register that a model implements, which a peripheral's description has
@@ -1510,7 +1535,7 @@ fn common_model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
-    Some(Model { add, registers, signals, optional: &[] })
+    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
 
 /// What an STM32 chip is built from: the part, as its description gives
@@ -2125,14 +2150,7 @@ impl Unmodelled {
 
     /// Add the peripheral `description`, at each of its blocks.
     fn add(description: &PeripheralDescription, cx: &mut Context) {
-        let [(first, last), others @ ..] = &description.blocks[..] else {
-            unreachable!("a description has a block");
-        };
-        let unmodelled = Unmodelled::new(description);
-        let id = cx.builder.peripheral(&description.name, *first, *last, unmodelled);
-        for &(first, last) in others {
-            cx.builder.claim(id, first, last);
-        }
+        cx.add(description, Unmodelled::new(description));
     }
 
     fn fault(&self, address: u32) -> PeripheralFault {

@@ -164,3 +164,40 @@ fn a_pin_in_fast_mode_plus_has_a_stronger_output() {
 fn the_fast_mode_plus_of_an_i2c_is_that_of_the_pins_configured_as_it() {
     assert_eq!(fast_mode_plus(3.3, "PB6", 1 << 20), 50.0);
 }
+
+/// The resistance in ohms, rounded, that `pin` of port B of an STM32F303 at
+/// `volts` drives low through as an output with `fmp` set in SYSCFG_CFGR1,
+/// which resets to 0x7C00_0000 (RM0316 rev 10 section 12.1.1). Sections 9.4.6
+/// and 9.4.7: IOPBEN is bit 18 of RCC_AHBENR, which resets to 0x14, and
+/// SYSCFGEN bit 0 of RCC_APB2ENR. Section 11.4.1: MODER's 01 makes a pin an
+/// output.
+fn f303_fast_mode_plus(volts: f64, pin: &str, fmp: u32) -> f64 {
+    let config = Config::new(stm32f303::device()).skip_start_up();
+    let mut mcu = stm32f303::Standalone::new(config).unwrap();
+    mcu.set_volts(volts);
+    mcu.sim.allow(FindingKind::Overcurrent);
+    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let resistance = Resistance::from_ohms(1_000);
+    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
+    r1.add_element(Element::Resistor { ends: [net, rails.vcc], resistance });
+    mcu.write(0x4002_1014, Size::Word, 0x14 | 1 << 18).unwrap();
+    mcu.write(0x4002_1018, Size::Word, 1).unwrap();
+    mcu.write(0x4001_0000, Size::Word, 0x7C00_0000 | fmp).unwrap();
+    let bit: u32 = pin[2..].parse().unwrap();
+    mcu.write(0x4800_0400, Size::Word, 0x0000_0280 | 0b01 << (2 * bit)).unwrap();
+    let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
+    let (at, vdd) = (above(net), above(mcu.rails.vcc));
+    (1_000.0 * at / (vdd - at)).round()
+}
+
+/// DocID026415 rev 5 table 67: VOLFM+ is 0.4 V with 20 mA from 2.7 V, where a
+/// standard output has 0.4 V with 8 mA. RM0316 rev 10 section 12.1.1: the bits
+/// of PB6 to PB9 are 16 to 19.
+#[test]
+fn a_pin_of_the_f303_in_fast_mode_plus_has_a_stronger_output() {
+    for (pin, bit) in [("PB6", 16), ("PB7", 17), ("PB8", 18), ("PB9", 19)] {
+        assert_eq!(f303_fast_mode_plus(3.3, pin, 0), 50.0, "{pin}");
+        assert_eq!(f303_fast_mode_plus(3.3, pin, 1 << bit), 20.0, "{pin}");
+    }
+    assert_eq!(f303_fast_mode_plus(3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
+}

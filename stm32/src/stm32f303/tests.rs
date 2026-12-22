@@ -297,18 +297,26 @@ fn pwr_without_its_clock_is_refused() {
 }
 
 /// RM0316 rev 10 table 3: SYSCFG, COMP and OPAMP share a block. Sections
-/// 17.5.1 and 18.4.1: COMP1_CSR at 0x1C and OPAMP1_CSR at 0x38 in it.
+/// 17.5.1 and 18.4.1: COMP1_CSR at 0x1C and OPAMP1_CSR at 0x38 in it. SYSCFG
+/// answers at its own registers, and section 12.1.8 gives the STM32F303xE no
+/// SYSCFG_CFGR3 at 0x50.
 #[test]
-fn peripherals_that_share_a_block_each_name_their_registers() {
-    assert_eq!(load_from(0x4001_0000), no_model("SYSCFG", "CFGR1", 0));
+fn peripherals_that_share_a_block_each_answer_at_their_registers() {
+    let fault =
+        PeripheralFault::Unmodelled { what: "SYSCFG with its clock disabled in RCC_APB2ENR" };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let syscfg = ComponentFault::Peripheral { peripheral: "SYSCFG".into(), fault };
+    assert_eq!(load_from(0x4001_0000), Err(Fault::Component { component, fault: syscfg }));
     assert_eq!(load_from(0x4001_001C), no_model("COMP", "COMP1_CSR", 0));
     assert_eq!(load_from(0x4001_0038), no_model("OPAMP", "OPAMP1_CSR", 0));
-    assert_eq!(load_from(0x4001_0050), no_model("SYSCFG", "CFGR3", 0x50));
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::BadDataAddress { addr: 0x4001_0050 };
+    assert_eq!(load_from(0x4001_0050), Err(Fault::Component { component, fault }));
 }
 
-/// RM0316 rev 10 table 74: SYSCFG has no register between CFGR4 at 0x48
-/// and CFGR3 at 0x50. Without a block of its own, it answers only at its
-/// registers, and an access between them reaches nothing.
+/// RM0316 rev 10 table 74: SYSCFG's last register on the STM32F303xE is
+/// CFGR4 at 0x48. Without a block of its own, it answers only at its
+/// registers, and an access past them reaches nothing.
 #[test]
 fn a_peripheral_without_a_block_answers_only_at_its_registers() {
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };

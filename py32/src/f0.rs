@@ -203,7 +203,7 @@ fn model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
         _ => return None,
     };
-    Some(Model { add, registers, signals, optional: &[] })
+    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
 
 /// What NRST_MODE makes of PF2, or of the PY32F002B's PC0. Reference manual

@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, flash, gpio, pwr, rcc};
+use crate::{Constructor, Error, Model, flash, gpio, pwr, rcc, syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f3/family.toml");
@@ -63,14 +63,16 @@ pub fn stm32f303xe() -> Result<Chip, Error> {
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
-    let (add, registers): (Constructor, _) = match kind {
-        "flash" => (flash::f3::add, flash::f3::REGISTERS),
-        "gpio" => (gpio::add, gpio::REGISTERS),
-        "pwr" => (pwr::f3::add, pwr::f3::REGISTERS),
-        "rcc" => (rcc::f3::add, rcc::f3::REGISTERS),
+    let (add, registers, unraised): (Constructor, _, &[_]) = match kind {
+        "flash" => (flash::f3::add, flash::f3::REGISTERS, &[]),
+        "gpio" => (gpio::add, gpio::REGISTERS, &[]),
+        "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
+        "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
+        // The FPU's interrupt is not modelled.
+        "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &["FPU"]),
         _ => return None,
     };
-    Some(Model { add, registers, signals: &[] })
+    Some(Model { add, registers, signals: &[], optional: &[], unraised })
 }
 
 #[cfg(test)]

@@ -177,6 +177,8 @@ const DIFFERENCES: &[&str] = &[
     // SYSCFG_CFGR1's FPU_IE bits enable (section 12.1.1).
     "COMP: size None, SVD Some(400)",
     "COMP: interrupts [], SVD [64, 65, 66]",
+    // Section 12.1.8: SYSCFG_CFGR3 is on the STM32F303x6/8 and STM32F328 only.
+    "COMP: SVD has SYSCFG_CFGR3 at 0x50",
     // RM0316 rev 10 table 82: vector 54 is TIM6's and DAC1's underrun, 24 to
     // 26 TIM1's and TIM15 to TIM17's, 8 EXTI2's and the TSC's, 2 RTC's tamper
     // and timestamp, and 19 and 20 the USB's and the bxCAN's. The SVD gives a
@@ -255,6 +257,8 @@ const DIFFERENCES: &[&str] = &[
     "SPI4.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x00000010/0xFFFFFFFF",
     "SYSCFG: size None, SVD Some(400)",
     "SYSCFG: interrupts [81], SVD [64, 65, 66]",
+    // Section 12.1.1: "Reset value: 0x7C00 000X", FPU_IE[4:0] set.
+    "SYSCFG.CFGR1: reset 0x7C000000/0xFFFFFFF0, SVD 0x00000000/0xFFFFFFFF",
     // RM0316 rev 10 table 82: vector 27 is TIM1_CC, which the SVD gives TIM20.
     // Section 20.4.23: OR is at 0x50 in TIM1, TIM8 and TIM20, not 0x60.
     "TIM1: interrupts [24, 25, 26, 27], SVD [24, 25, 26]",

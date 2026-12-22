@@ -198,7 +198,7 @@ const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT
 /// The model of an SPI interface, with its I2S registers where the
 /// interface has I2S.
 pub const MODEL: Model =
-    Model { add, registers: REGISTERS, signals: SIGNALS, optional: I2S_REGISTERS };
+    Model { add, registers: REGISTERS, signals: SIGNALS, optional: I2S_REGISTERS, unraised: &[] };
 
 /// The registers of an SPI interface, with the reset values of section 27.9,
 /// but for those of I2S.

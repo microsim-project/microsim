@@ -87,7 +87,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim16" => (TIM16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         _ => return common_model(kind),
     };
-    Some(Model { add, registers, signals, optional: &[] })
+    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
 
 const PWR: Constructor = |description, chip, cx| {
