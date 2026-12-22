@@ -138,6 +138,25 @@ const DISABLE: &[u8] = avr_asm!(
     "
 );
 
+/// Write ADMUX and ADCSRA, then after r20 times 3 cycles ADCSRA from r19.
+const ADSC_AFTER: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    wait:
+        dec r20
+        brne wait
+        sts ADCSRA, r19
+    written:
+        .rept 1000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
 /// Write ADCSRB and ADMUX, enable the interrupts, write ADCSRA, then SMCR,
 /// and SLEEP. The ADC's interrupt counts in r20 and reads the result.
 const INTERRUPT: &[u8] = avr_asm!(
@@ -388,20 +407,23 @@ fn a_conversion_of_a_floating_pin_is_a_finding() {
 
 /// Section 26.4: "The first conversion after the ADC is switched on [...]
 /// takes 25 ADC clock cycles", from "the following rising edge of the ADC
-/// clock cycle" after ADSC. With ADEN and ADSC in one write, the prescaler
-/// starts with it, so that is one cycle of the ADC's clock later.
+/// clock cycle" after ADSC. Where the edges fall the datasheet does not say.
+/// On an Arduino Mega 2560 (`tests/firmware/analog.c`) the first is half a
+/// division after ADEN, and the CPU sees ADIF 3 cycles after the last edge.
 #[test]
 fn the_first_conversion_takes_25_cycles_of_the_adcs_clock() {
     for (adps, division) in [(BY_2, 2), (BY_4, 4), (BY_16, 16), (BY_128, 128)] {
         let mut mcu = chip(board(), RUN, ADEN | ADSC | adps, AVCC, 0);
         hold(&mut mcu, "PF0", 1.0);
         let adif = until_adif(&mut mcu);
-        assert_eq!(adif - enabled_at(&mcu), (1 + 25) * division, "ADPS {adps}");
+        assert_eq!(adif - enabled_at(&mcu), division / 2 + 25 * division + 3, "ADPS {adps}");
     }
 }
 
 /// Section 26.4: "A normal conversion takes 13 ADC clock cycles", from the
-/// first rising edge of the ADC's clock after ADSC.
+/// first rising edge of the ADC's clock after ADSC. On an Arduino Mega 2560
+/// (`tests/firmware/analog.c`) that is the first at or after the write, and
+/// the CPU sees ADIF 3 cycles after the last edge.
 #[test]
 fn a_later_conversion_takes_13_cycles_of_the_adcs_clock() {
     let mut mcu = chip(board(), LOCK, ADEN | ADSC | ADIF | BY_16, AVCC, 0);
@@ -409,10 +431,32 @@ fn a_later_conversion_takes_13_cycles_of_the_adcs_clock() {
     step_to(&mut mcu, LOCK, "converted");
     let written = step_to(&mut mcu, LOCK, "second");
     let adif = until_adif(&mut mcu);
-    assert_eq!((adif - enabled_at(&mcu)) % 16, 0, "on an edge of the ADC's clock");
-    // The write is in the last cycle of STS, before the label.
-    let after = adif - (written - 1);
-    assert!((13 * 16 + 1..=14 * 16).contains(&after), "{after} cycles after the write");
+    assert_eq!((adif - 3 - enabled_at(&mcu)) % 16, 8, "on an edge of the ADC's clock");
+    // The write is at the edge that ends STS, the label's.
+    let after = adif - 3 - written;
+    assert!((13 * 16..14 * 16).contains(&after), "{after} cycles after the write");
+}
+
+/// The edges of the ADC's clock are half a division after the write of
+/// ADEN, a division apart, and a conversion starts at the first at or after
+/// the write of ADSC, as on an Arduino Mega 2560 (`tests/firmware/analog.c`).
+#[test]
+fn a_conversion_starts_at_the_first_edge_at_or_after_adsc() {
+    let mut delays = Vec::new();
+    for loops in 1..=16 {
+        let mut mcu = chip(board(), ADSC_AFTER, ADEN | BY_16, AVCC, 0);
+        mcu.cpu.r[19] = ADEN | ADSC | BY_16;
+        mcu.cpu.r[20] = loops;
+        hold(&mut mcu, "PF0", 1.0);
+        // The write is at the edge that ends STS, the label's.
+        let written = step_to(&mut mcu, ADSC_AFTER, "written");
+        let delay = written - enabled_at(&mcu);
+        let wait = (8 - delay as i64).rem_euclid(16) as u64;
+        assert_eq!(until_adif(&mut mcu) - written, wait + 25 * 16 + 3, "ADSC {delay} after ADEN");
+        delays.push(delay % 16);
+    }
+    delays.sort_unstable();
+    assert_eq!(delays, Vec::from_iter(0..16), "each phase of the ADC's clock");
 }
 
 /// Table 26-5: ADPS 0 divides by 2, as ADPS 1 does.
@@ -421,7 +465,7 @@ fn adps_0_divides_by_2() {
     let mut mcu = chip(board(), RUN, ADEN | ADSC, AVCC, 0);
     hold(&mut mcu, "PF0", 1.0);
     let adif = until_adif(&mut mcu);
-    assert_eq!(adif - enabled_at(&mcu), 26 * 2);
+    assert_eq!(adif - enabled_at(&mcu), 1 + 25 * 2 + 3);
 }
 
 /// Table 26-1: the first conversion samples 13.5 cycles of the ADC's clock
@@ -432,7 +476,7 @@ fn the_first_conversion_samples_13_5_cycles_after_it_starts() {
         let mut mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC, 0);
         let source = hold(&mut mcu, "PF0", 1.0);
         step_to(&mut mcu, RUN, "written");
-        let sample = enabled_at(&mcu) + 128 + 13 * 128 + 64;
+        let sample = enabled_at(&mcu) + 64 + 13 * 128 + 64;
         let change = if late { sample + 1 } else { sample - 1 };
         while mcu.cycles() < change {
             mcu.step().unwrap();
@@ -450,7 +494,7 @@ fn adsc_reads_as_set_until_the_conversion_is_over() {
     let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_2, AVCC, 0);
     hold(&mut mcu, "PF0", 1.0);
     let read = step_to(&mut mcu, CONVERT, "read");
-    let adif = adc(&mcu, |regs| regs.enabled_at.unwrap()) + 26 * 2;
+    let adif = adc(&mcu, |regs| regs.enabled_at.unwrap()) + 1 + 25 * 2 + 3;
     // The loop reads ADCSRA every five cycles, and the reads of ADCL and
     // ADCH after it take six.
     assert!((adif..=adif + 5 + 6).contains(&read), "read at {read}, ADIF at {adif}");
@@ -496,6 +540,30 @@ fn adc_noise_reduction_mode_starts_a_conversion_that_wakes_the_chip() {
     hold(&mut mcu, "PF0", 2.5);
     step_to(&mut mcu, INTERRUPT, "halt");
     assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512));
+}
+
+/// Section 26.6 asks for ADIE before ADC noise reduction mode, but does not
+/// say what happens without it. On an Arduino Mega 2560
+/// (`tests/firmware/analog.c`) the ADC converts all the same.
+#[test]
+fn adc_noise_reduction_mode_converts_without_adie() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = NOISE_REDUCTION;
+    hold(&mut mcu, "PF0", 2.5);
+    until_adif(&mut mcu);
+    assert_eq!(adc(&mcu, |regs| regs.result), Some(512));
+    assert_eq!(mcu.cpu.r[20], 0);
+}
+
+/// Section 26.6 asks for single conversion mode, and does not say what ADC
+/// noise reduction mode does in free running mode.
+#[test]
+fn adc_noise_reduction_mode_in_free_running_mode_faults() {
+    let mut mcu = chip(board(), INTERRUPT, ADEN | ADSC | ADATE | ADIE | BY_128, AVCC, 0);
+    mcu.cpu.r[21] = NOISE_REDUCTION;
+    hold(&mut mcu, "PF0", 2.5);
+    let what = "ADC noise reduction mode with the ADC busy or auto triggered";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
 }
 
 // ---- findings ----
@@ -590,12 +658,17 @@ fn disabling_a_digital_input_faults() {
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 
-/// Section 26.8.3 does not say what ADSC does with ADEN clear.
+/// Section 26.8.3 does not say what ADSC does with ADEN clear. On an Arduino
+/// Mega 2560 (`tests/firmware/analog.c`) it does nothing: ADSC reads as
+/// clear, and a later write of ADEN starts no conversion.
 #[test]
-fn adsc_with_aden_clear_faults() {
-    let mcu = chip(board(), RUN, ADSC | BY_128, AVCC, 0);
-    let what = "ADSC with ADEN clear";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+fn adsc_with_aden_clear_does_nothing() {
+    let mut mcu = chip(board(), DISABLE, ADSC | BY_128, AVCC, 0);
+    mcu.cpu.r[19] = ADEN | BY_128;
+    hold(&mut mcu, "PF0", 1.0);
+    step_to(&mut mcu, DISABLE, "halt");
+    assert_eq!(mcu.cpu.r[24], ADEN | BY_128);
+    assert_eq!(adc(&mcu, |regs| (regs.adif, regs.result)), (false, Some(0)));
 }
 
 /// Section 26.8.3: "Turning the ADC off while a conversion is in progress,

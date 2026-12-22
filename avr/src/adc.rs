@@ -10,16 +10,18 @@
 //!
 //! The ADC runs on the chip's clock, so that it converts in ADC noise
 //! reduction mode, which stops clkI/O. ADEN starts the prescaler, and the ADC's
-//! clock is the chip's divided by 2 to 128, as ADPS selects, with its rising
-//! edges ADPS's division apart from the edge of the write of ADEN (section
-//! 26.4, figure 26-3). A conversion starts at the first of them after the write
-//! of ADSC, takes 13 cycles of the ADC's clock, the first after ADEN 25, and
-//! samples its input 1.5 or 13.5 cycles after it starts (table 26-1). As it
-//! ends, the result is in ADC and ADIF is set. ADSC reads as set from its
-//! write to the end.
-// TODO: measure on hardware how many cycles of the chip's clock come between
-// the write of ADSC and ADIF, with each ADPS. The model has the first edge of
-// the ADC's clock one division after the edge of the write of ADEN.
+//! clock is the chip's divided by 2 to 128, as ADPS selects (section 26.4,
+//! figure 26-3). A conversion starts at a rising edge of it, takes 13 cycles of
+//! it, the first after ADEN 25, and samples its input 1.5 or 13.5 cycles after
+//! it starts (table 26-1). The CPU sees it end 3 cycles of its own clock after
+//! the last edge: the result is in ADC, ADIF is set and ADSC reads as clear.
+//! ADSC reads as set from its write to then.
+//!
+//! The datasheet does not say where the edges fall, nor how they meet the
+//! CPU's. An Arduino Mega 2560 (`tests/firmware/analog.c`) has them half a
+//! division after the write of ADEN, ADPS's division apart, and a conversion
+//! start at the first at or after the write of ADSC: in the same cycle, if one
+//! falls there.
 //!
 //! A conversion latches the channel and the reference as it starts (section
 //! 26.5). The result is VIN × 1024 / VREF (section 26.7), rounded down and at
@@ -48,8 +50,9 @@
 //! handler clears ADIF (section 26.8.3).
 //!
 //! In ADC noise reduction mode the noise canceler starts a conversion as the
-//! CPU halts, with the ADC enabled, in single conversion mode, not busy and
-//! with ADIE set (section 26.6). The ADC's interrupt wakes the chip.
+//! CPU halts, with the ADC enabled, in single conversion mode and not busy
+//! (section 26.6). The ADC's interrupt wakes the chip. Section 26.6 asks for
+//! ADIE too, but without it the Arduino Mega converts all the same.
 // TODO: measure on hardware whether entering idle mode starts a conversion as
 // section 26.6 says. The core does not tell the peripherals of idle, so the
 // model does not.
@@ -63,10 +66,13 @@
 //! - auto triggering from anything but ADIF (ADTS)
 //! - disabling the pins' digital inputs (DIDR0, DIDR2)
 //!
-//! What the datasheet leaves open is a fault too: ADSC with ADEN clear, a
-//! change of ADPS during a conversion, a conversion of the reserved channels,
-//! ADC noise reduction mode with the ADC enabled but not as section 26.6 asks,
-//! and a sleep mode that stops the chip's clock during a conversion.
+//! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
+//! as clear, and a later write of ADEN starts no conversion.
+//!
+//! What the datasheet leaves open is a fault too: a change of ADPS during a
+//! conversion, a conversion of the reserved channels, ADC noise reduction mode
+//! with the ADC busy or auto triggered, and a sleep mode that stops the chip's
+//! clock during a conversion.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -115,6 +121,10 @@ const CYCLES: u64 = 13;
 const FIRST_CYCLES: u64 = 25;
 const SAMPLE_HALVES: u64 = 3;
 const FIRST_SAMPLE_HALVES: u64 = 27;
+
+/// The cycles of the chip's clock from the last edge of a conversion to its
+/// end as the CPU sees it, as an Arduino Mega 2560 has them.
+const SEEN_AFTER: u64 = 3;
 
 /// The fastest clock of the ADC, table 31-9.
 const MAX_HZ: u64 = 1_000_000;
@@ -280,7 +290,7 @@ async fn converter(cx: &Cx<Regs>) {
 /// Convert as asked at the edge `at`, and on in free running mode, until the
 /// ADC is disabled, which it has been `disabled` times before.
 async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), PeripheralFault> {
-    let mut start = cx.regs(|regs| regs.edge_after(at));
+    let mut start = cx.regs(|regs| regs.edge_from(at));
     loop {
         if !reach(cx, start, disabled).await {
             return Ok(());
@@ -296,7 +306,7 @@ async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), Peripheral
         }
         let code = cx.access(|regs, bus| regs.sample(latched, bus))?;
         let end = start + cycles * latched.division;
-        if !reach(cx, end, disabled).await {
+        if !reach(cx, end + SEEN_AFTER, disabled).await {
             return Ok(());
         }
         if !cx.regs(|regs| regs.complete(code)) {
@@ -350,11 +360,13 @@ impl Regs {
         1 << self.adps.max(1)
     }
 
-    /// The first rising edge of the ADC's clock after the edge `cycle`.
-    fn edge_after(&self, cycle: u64) -> u64 {
-        let from = self.enabled_at.expect("a conversion is asked for with ADEN set");
+    /// The first rising edge of the ADC's clock at or after the edge `cycle`.
+    /// They fall half a division after the write of ADEN, a division apart.
+    fn edge_from(&self, cycle: u64) -> u64 {
         let division = self.division();
-        from + ((cycle - from) / division + 1) * division
+        let first =
+            self.enabled_at.expect("a conversion is asked for with ADEN set") + division / 2;
+        first + cycle.saturating_sub(first).div_ceil(division) * division
     }
 
     /// Start a conversion: latch its channel and reference.
@@ -476,9 +488,6 @@ impl Regs {
         if aden && self.busy() && value & ADPS != self.adps {
             return undefined("a change of ADPS during an ADC conversion");
         }
-        if value & ADSC != 0 && !aden {
-            return undefined("ADSC with ADEN clear");
-        }
         if value & ADIF != 0 {
             self.adif = false;
         }
@@ -498,7 +507,7 @@ impl Regs {
         self.adate = value & ADATE != 0;
         self.adie = value & ADIE != 0;
         self.adps = value & ADPS;
-        if value & ADSC != 0 && !self.busy() {
+        if value & ADSC != 0 && aden && !self.busy() {
             self.requested = Some(cycle);
         }
         self.check_trigger()
@@ -632,11 +641,8 @@ impl Registers for Regs {
         if !self.aden {
             return Ok(false);
         }
-        if self.busy() || self.adate || !self.adie {
-            return undefined(
-                "ADC noise reduction mode with the ADC enabled, but busy, auto triggered or \
-                 without ADIE",
-            );
+        if self.busy() || self.adate {
+            return undefined("ADC noise reduction mode with the ADC busy or auto triggered");
         }
         self.requested = Some(cx.cycle);
         Ok(true)
