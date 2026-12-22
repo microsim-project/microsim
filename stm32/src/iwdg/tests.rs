@@ -369,8 +369,8 @@ fn registers_take_halfwords_and_words() {
     assert_eq!(b.write(reg::KR, 0x1_5555), refused("a reserved bit of IWDG_KR"));
 }
 
-/// The options IWDG_STOP and IWDG_STDBY are refused unless as shipped, as
-/// the model has neither Stop nor Standby mode.
+/// The options IWDG_STOP and IWDG_STDBY are refused unless as shipped, with
+/// which the watchdog runs on in the low-power modes.
 ///
 /// RM0490 rev 6 section 4.7.6: IWDG_STOP 0 freezes the counter in Stop mode,
 /// and IWDG_STDBY 0 in Standby mode.

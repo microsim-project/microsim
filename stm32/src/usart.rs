@@ -107,6 +107,11 @@
 //! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB
 //! first, wake-up from Stop, a kernel clock other than PCLK, and disabling
 //! the transmitter or the USART while it is sending.
+//!
+//! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
+//! be disabled before entering this Stop mode" (section 26.6), so Stop mode
+//! with the receiver on is a fault. With only the transmitter on it freezes,
+//! and TX holds its level until the chip wakes, in the middle of a frame too.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -1000,6 +1005,15 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.receiver_on() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with the receiver on, whose clock it stops",
+            });
+        }
+        Ok(false)
     }
 }
 

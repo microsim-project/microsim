@@ -23,14 +23,22 @@
 //! so changing HSIDIV or the AHB prescaler changes its frequency, from the
 //! edge at which the write takes effect. See [`crate::clocks`] for PCLK,
 //! and for what the flash wait states allow.
-// TODO: for when Stop is modelled (the core refuses deep sleep): ES0418 rev
-// 6 section 2.2.6, on every G071 revision, with HSIDIV other than 000 a G0
-// whose SYSCLK is the HSE fails to enter Stop, and peripherals with clock
-// requests fail to wake it from Stop.
+// TODO: for when Stop is modelled on the G0 (its core refuses deep sleep):
+// ES0418 rev 6 section 2.2.6, on every G071 revision, with HSIDIV other than
+// 000 a G0 whose SYSCLK is the HSE fails to enter Stop, and peripherals with
+// clock requests fail to wake it from Stop.
 // TODO: on hardware, how many cycles pass before a new HSIDIV or
 // prescaler takes effect, and the wait states on RCC_CFGR accesses while
 // it does ("between zero and 15 wait states upon updating APB or AHB
 // prescaler values"). The model switches at once, without wait states.
+//!
+//! Stop mode stops the HSI and the HSE, and clears HSEON. HSISYS is the system
+//! clock from then on, at the HSIDIV of before, with SW and SWS at 0 and
+//! HSION set (sections 6.3, 6.4.1 and 6.4.3, and table 29). The model
+//! switches as the chip goes into Stop mode, where HCLK is stopped anyway. A
+//! clock ready interrupt does not wake the chip, so one that is still to
+//! come refuses Stop mode. So does HSIKERON, which keeps the HSI running,
+//! as DS13867 rev 4 table 36 gives no wake-up time with it.
 //!
 //! The peripheral clock enable registers switch the clock gates of the
 //! peripherals, from [`Description::gates`].
@@ -834,6 +842,40 @@ impl Rcc {
         Ok(())
     }
 
+    /// Go into Stop mode: the HSI and the HSE stop, and HSISYS becomes the
+    /// system clock.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.cr & HSIKERON != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with the HSI kept running (RCC_CR HSIKERON)",
+            });
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        self.switch((self.cr | HSION) & !HSEON, SW_HSISYS, self.cfgr, cx)?;
+        self.sw = SW_HSISYS;
+        if let Some(hse) = &mut self.hse {
+            hse.request(Requester::Rcc, false, now);
+        }
+        (self.hsi_ready_at, self.hsi_ready_until) = (None, Time::ZERO);
+        if (0..6).any(|bit| self.flag_time(bit, cx.shared::<Shared>()).is_some()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode before a clock whose ready interrupt is enabled in RCC_CIER is \
+                       ready",
+            });
+        }
+        Ok(())
+    }
+
+    /// Wake from Stop mode: the HSI starts.
+    ///
+    /// RM0490 rev 6 section 6.4.6: HSIRDYF is set only "in response to
+    /// setting the HSION", so not here.
+    fn wake(&mut self, cx: &BusCx) {
+        let ready = Some(cx.clock.time_of_edge(cx.cycle) + self.layout.hsi_start_up);
+        self.hsi_ready_at = ready;
+        self.flagged[HSIRDYF.trailing_zeros() as usize] = ready;
+    }
+
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         match offset {
             CR => Ok(self.cr),
@@ -1451,6 +1493,14 @@ impl Peripheral for Rcc {
             cx.fault(fault);
         }
         self.update_flags(cx);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => self.stop(cx)?,
+            None => self.wake(cx),
+        }
+        Ok(())
     }
 
     /// The clock ready interrupt, while a flag is set.

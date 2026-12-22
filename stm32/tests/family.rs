@@ -26,6 +26,7 @@ const OTHER: Family = Family {
     watchdog_option: "DOG_SW",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     remaps: &[],
+    stops: None,
 };
 
 fn model(kind: &str) -> Option<Model> {

@@ -8,11 +8,12 @@
 //! revision's REV_ID, from the errata sheet.
 //!
 //! DBG_CR's DBG_STOP and DBG_STANDBY keep the clocks running in Stop,
-//! Standby and Shutdown, which the model refuses to enter, and the freeze
-//! bits in DBG_APB_FZ1 and DBG_APB_FZ2 stop counters while a debugger halts
-//! the core, which nothing in the model does. So they are kept, and change
-//! nothing. The three are reset at power-on only: "not affected by the
-//! system reset" (sections 30.10.2 to 30.10.4).
+//! Standby and Shutdown. The model refuses to enter Stop with DBG_STOP set,
+//! and the other two always. The freeze bits in DBG_APB_FZ1 and DBG_APB_FZ2
+//! stop counters while a debugger halts the core, which nothing in the model
+//! does. So they are kept, and change nothing else. The three are reset at
+//! power-on only: "not affected by the system reset" (sections 30.10.2 to
+//! 30.10.4).
 //!
 //! Not modelled, and a fault: accesses narrower than a word, which sections
 //! 30.10.1 to 30.10.4 rule out ("Only 32-bit access supported"), accesses
@@ -197,6 +198,16 @@ impl MemoryMapped for Dbg {
 /// Nothing here changes over time.
 impl Peripheral for Dbg {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if mode.is_some() && self.cr & DBG_STOP != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with DBG_CR's DBG_STOP set, which keeps HCLK running",
+            });
+        }
+        Ok(())
+    }
 
     /// Only a power-on reset clears the registers: sections 30.10.2 to
     /// 30.10.4, "asynchronously reset by the POR, but not affected by the

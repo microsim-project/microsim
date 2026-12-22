@@ -24,6 +24,7 @@ pub const FAMILY: Family = Family {
     watchdog_option: "IWDG_SW",
     nrst_mode,
     remaps: &[],
+    stops: None,
 };
 
 /// What NRST_MODE makes of PF2. Reference manual V1.6 section 4.8.6: "0:

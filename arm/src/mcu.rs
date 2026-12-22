@@ -398,6 +398,11 @@ impl Layout {
         self
     }
 
+    /// The peripheral called `name`, if it was added.
+    pub fn find(&self, name: &str) -> Option<PeripheralId> {
+        self.peripherals.find(name)
+    }
+
     /// Have the core start from reset as the chip is built, for a chip
     /// whose memory holds its first code from the start, such as a boot
     /// ROM. Another chip starts once firmware is loaded with

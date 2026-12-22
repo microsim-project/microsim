@@ -33,7 +33,7 @@ use std::fmt;
 use microsim_arm::mcu::{Builder, Describe, Layout};
 use microsim_arm::v7m;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::NetId;
@@ -114,6 +114,11 @@ pub struct Shared {
     /// PWR_CR1's DBP on the G0: RCC_BDCR takes writes (RM0444 rev 6 section
     /// 5.4.23). Clear after reset.
     pub dbp: bool,
+    /// The clock domain of what Stop mode stops, on a chip whose PWR has a
+    /// model: see [`pwr`].
+    pub stopped: Option<DomainId>,
+    /// EXTI_IMR1: the lines that wake the chip from Stop mode.
+    pub exti_lines: u32,
 }
 
 impl Shared {
@@ -132,6 +137,8 @@ impl Shared {
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
             dbp: false,
+            stopped: None,
+            exti_lines: 0,
         }
     }
 }
@@ -368,6 +375,10 @@ pub struct Family {
     pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
     /// The bits of SYSCFG that put a GPIO on the pin of another.
     pub remaps: &'static [syscfg::Remap],
+    /// Whether Stop mode stops the clock of a kind of peripheral, for a
+    /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
+    /// sleep is a fault.
+    pub stops: Option<fn(&str) -> bool>,
 }
 
 impl Family {
@@ -383,6 +394,7 @@ impl Family {
         watchdog_option: "IWDG_SW",
         nrst_mode: reset::NrstMode::from_option,
         remaps: syscfg::REMAPS,
+        stops: Some(pwr::stops),
     };
 
     pub const G0: Family = Family {
@@ -397,6 +409,7 @@ impl Family {
         watchdog_option: "IWDG_SW",
         nrst_mode: reset::NrstMode::from_option,
         remaps: syscfg::REMAPS,
+        stops: None,
     };
 
     pub const F3: Family = Family {
@@ -413,6 +426,7 @@ impl Family {
         // own.
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
         remaps: &[],
+        stops: None,
     };
 }
 
@@ -461,7 +475,8 @@ fn temporization(chip: &Chip) -> Result<Limits<Time>, Error> {
 impl Description {
     /// The description of `part`, one of `chip`'s, in `family`.
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
-        let (config, reset_hz) = core_config(chip)?;
+        let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
+        let (config, reset_hz) = core_config(chip, stops(family, kinds).is_some())?;
         let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
             return error(format!("{} has no part {part}", chip.name));
         };
@@ -550,8 +565,16 @@ impl Description {
     }
 }
 
+/// The family's [`Family::stops`], if a chip with peripherals of `kinds` has
+/// a PWR, which says what deep sleep does.
+fn stops<'a>(family: Family, mut kinds: impl Iterator<Item = &'a str>) -> Option<fn(&str) -> bool> {
+    family.stops.filter(|_| kinds.any(|kind| kind == "pwr"))
+}
+
 /// The config of `chip`'s core, and the core's clock after reset.
-fn core_config(chip: &Chip) -> Result<(CoreConfig, u64), Error> {
+///
+/// With `deep_sleep` the core leaves deep sleep to the chip's peripherals.
+fn core_config(chip: &Chip, deep_sleep: bool) -> Result<(CoreConfig, u64), Error> {
     let config = match &chip.core {
         Core::Arm(core) => (
             CoreConfig::Armv6m(microsim_arm::Config {
@@ -563,7 +586,7 @@ fn core_config(chip: &Chip) -> Result<(CoreConfig, u64), Error> {
                 systick_divider: core.systick.map(|systick| systick.divider),
                 systick_calib: core.systick.map_or(0, |systick| systick.calibration),
                 stop_on_hard_fault: false,
-                deep_sleep: false,
+                deep_sleep,
             }),
             core.reset_hz,
         ),
@@ -578,7 +601,7 @@ fn core_config(chip: &Chip) -> Result<(CoreConfig, u64), Error> {
                 fpu: core.fpu,
                 mpu: core.mpu,
                 stop_on_hard_fault: false,
-                deep_sleep: false,
+                deep_sleep,
             }),
             core.reset_hz,
         ),
@@ -1391,6 +1414,12 @@ fn describe<K>(
             }
         }
     }
+    let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
+    let stopped: Option<Vec<_>> = stops(chip.family, kinds).map(|stops| {
+        let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
+        let id = |name: &str| cx.builder.find(name).expect("every peripheral was added");
+        stopped.map(|peripheral| id(&peripheral.name)).collect()
+    });
     // NRST is a pin whether or not a model of its port takes it.
     let nrst = chip.nrst.as_ref().map(|pad| match cx.pins.get(pad) {
         Some(&net) => net,
@@ -1404,7 +1433,16 @@ fn describe<K>(
         }));
     }
     let shared = cx.shared;
-    builder.shared(shared);
+    builder.shared_with(move |chip| {
+        let stopped = stopped.map(|peripherals| {
+            let domain = chip.add_domain(DomainId::CHIP, true);
+            for id in peripherals {
+                chip.place(id, domain);
+            }
+            domain
+        });
+        Shared { stopped, ..shared }
+    });
     reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }

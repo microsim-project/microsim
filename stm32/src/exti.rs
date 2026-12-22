@@ -30,9 +30,15 @@
 //! port the chip does not have, on a reserved port value, or on a pin that the
 //! option bytes make something else. A SYSCFG remap that moves the GPIO of a
 //! line that can set its pending bit to another pin is a fault too (see
-//! [`crate::syscfg`]): neither document says whether the move is an edge. The
-//! direct lines' masks in EXTI_IMR1 are kept, but none of their sources is
-//! modelled.
+//! [`crate::syscfg`]): neither document says whether the move is an edge.
+//!
+//! A line that EXTI_IMR1 unmasks wakes the chip from Stop mode with its
+//! interrupt (see [`crate::pwr`]). The direct line 19 is the RTC's, which
+//! checks its mask. The masks of the other direct lines are kept, but their
+//! sources do not wake the chip in the model. Stop mode with a pending bit
+//! set whose interrupt does not wake the core is a fault: the chip aborts
+//! the entry then, whatever the NVIC has enabled (RM0490 rev 6 table 28,
+//! note 2).
 
 use std::iter;
 
@@ -98,6 +104,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let &[a, b, c] = description.interrupts.as_slice() else { panic!("EXTI has three interrupts") };
     let remaps = syscfg::remaps(chip).iter().map(|remap| cx.signal(&remap.signal())).collect();
     let regs = Regs::new(description, [a, b, c], remaps);
+    cx.shared.exti_lines = IMR_RESET;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -389,6 +396,10 @@ impl Regs {
             (self.rtsr, self.ftsr, self.exticr, self.imr) = old;
             return Err(fault);
         }
+        // Borrowing what is shared to change it has every peripheral polled.
+        if self.imr != old.3 {
+            cx.shared_mut::<Shared>().exti_lines = self.imr;
+        }
         Ok(())
     }
 
@@ -482,6 +493,15 @@ impl Registers for Regs {
 
     fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
         Regs::interrupt_sources(self, line, cycle)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.rpr | self.fpr != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which aborts the entry",
+            });
+        }
+        Ok(false)
     }
 }
 

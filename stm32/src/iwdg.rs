@@ -37,9 +37,11 @@
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
 //! the watchdog is started, when the LSI need not run, or while the update
 //! of a value before is under way, which section 22.4.4 rules out, and byte
-//! accesses, which section 22.4 rules out. Stop and Standby modes do not
-//! exist in the model, so the options IWDG_STOP and IWDG_STDBY have to be as
-//! shipped.
+//! accesses, which section 22.4 rules out.
+//!
+//! The options IWDG_STOP and IWDG_STDBY have to be as shipped, with which the
+//! watchdog runs on in Stop mode, and resets the chip there too (sections
+//! 4.7.6 and 5.3).
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};

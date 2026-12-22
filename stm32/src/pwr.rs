@@ -2,44 +2,77 @@
 //!
 //! PWR selects the low-power mode that deep sleep enters, the wake-up pins
 //! that end Standby and Shutdown, and the pulls that hold the pins there.
-//! The core refuses deep sleep, so the mode chosen in PWR_CR1's LPMS, the
-//! flash power-down in Stop (FPD_STOP), the internal wake-up line (EIWUL),
-//! the wake-up pins' polarities in PWR_CR4, and the pulls of PWR_PUCRx and
-//! PWR_PDCRx while APC is clear are kept, and change nothing. The backup
-//! registers PWR_BKPxR keep what is written to them.
+//! Standby and Shutdown are not modelled, so the internal wake-up line
+//! (EIWUL), the wake-up pins' polarities in PWR_CR4, and the pulls of
+//! PWR_PUCRx and PWR_PDCRx while APC is clear are kept, and change nothing.
+//! The backup registers PWR_BKPxR keep what is written to them.
+//!
+//! Deep sleep with LPMS at 0 is Stop mode, which "stops all the clocks in
+//! the VCORE domain" (section 6.3). HCLK and PCLK stop, and with them the
+//! core, SysTick and the peripherals of [`stops`], which hold where they
+//! were. The LSI and the LSE run on as they are enabled, and so do the IWDG
+//! and the RTC on them. The pins keep their levels. RCC makes HSISYS the
+//! system clock (see [`crate::rcc`]).
+//!
+//! An interrupt from an EXTI line wakes the chip: of a pin, or the RTC's
+//! alarm through line 19 (tables 28 and 29). HCLK runs again, and the core
+//! with it, [`WAKE_UP_FLASH_ON`] or [`WAKE_UP_FLASH_OFF`] after that, as
+//! FPD_STOP left the flash memory on or powered it down.
+// TODO: measure on hardware: the wake-up time at another HCLK than 12 MHz,
+// the only one DS13867 rev 4 table 36 has (the model: the same time); when
+// HCLK reaches the peripherals as the chip wakes (the model: as the core
+// runs); and how the edges of PCLK fall after it.
+//!
+//! The model does not tell where the code that runs next is. DS13867 rev 4
+//! table 36 gives code in the SRAM a wake-up time of its own, 2.5 µs, and
+//! the model takes the flash memory's for it too.
+//!
+//! A peripheral that Stop mode would leave in a state the model does not
+//! have refuses it, by its own name: an EXTI line or the RTC's alarm that
+//! is pending already, with which "the low-power mode entry is aborted"
+//! (section 5.3), an alarm whose EXTI line is masked, an I2C or a USART
+//! receiver that is on, a timer that captures or has a break input, and
+//! DBG_STOP, which keeps HCLK running.
 //!
 //! The status flags read as after power-on. SBF is set only by Standby, and
 //! the wake-up flags only for the wake-up pins and the internal wake-up line,
-//! which the model refuses or does not drive: the RTC, which drives the line,
-//! has no model. PWR_SR2's FLASH_RDY reads 1, as the flash memory is never
-//! powered down. Section 5.4.6 gives the register the reset value 0, whose
-//! FLASH_RDY would mean "Flash memory in power-down".
+//! the first of which the model refuses, and the second of which matters in
+//! Standby and Shutdown. PWR_SR2's FLASH_RDY reads 1, as the flash memory is
+//! powered down only in Stop mode, when nothing reads it. Section 5.4.6 gives
+//! the register the reset value 0, whose FLASH_RDY would mean "Flash memory in
+//! power-down".
 // TODO: measure on hardware: PWR_SR2 after reset.
 //!
 //! Every reset puts the registers back. Section 6.1.2: "System reset sets
 //! all registers to their reset values" but RCC_CSR2's flags and the RTC
 //! domain. Only SBF survives one (section 5.4.5), and it is never set.
 //!
-//! Not modelled, and a fault: byte accesses, which section 5.4 rules out
-//! ("accessed by half-words (16-bit) or words (32-bit)"), and accesses with
-//! the clock disabled in RCC. So are the reserved values of LPMS, the flash
-//! power-down in Sleep (FPD_SLP), which the core enters and whose wake-up
-//! the model does not delay, and the wake-up pins (EWUPx in PWR_CR3): table
-//! 28 aborts Standby on a wake-up flag already set, so the flags can rise
-//! while the chip runs, and the model does not raise them. So is APC with a
-//! pull set, as sections 5.4.8 to 5.4.17 do not say whether the pulls act
-//! outside Standby and Shutdown.
+//! Not modelled, and a fault: Standby and Shutdown mode, byte accesses, which
+//! section 5.4 rules out ("accessed by half-words (16-bit) or words (32-bit)"),
+//! and accesses with the clock disabled in RCC. So are the reserved values of
+//! LPMS, the flash power-down in Sleep (FPD_SLP), which the core enters and
+//! whose wake-up the model does not delay, and the wake-up pins (EWUPx in
+//! PWR_CR3): table 28 aborts Standby on a wake-up flag already set, so the
+//! flags can rise while the chip runs, and the model does not raise them. So is
+//! APC with a pull set, as sections 5.4.8 to 5.4.17 do not say whether the
+//! pulls act outside Standby and Shutdown.
 //!
 //! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
 //! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
 //! accesses to peripherals take no bus time (see `docs/peripherals.md`).
 
+use std::task::Waker;
+
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::chip::DomainId;
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
+use microsim_core::sim::Time;
 
 use crate::gate::Gate;
 use crate::rcc::lanes;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -82,6 +115,29 @@ pub const FLASH_RDY: u32 = 1 << 7;
 
 // PWR_SCR, section 5.4.7. CWUF1 is bit 0, up to CWUF6 at bit 5.
 pub const CSBF: u32 = 1 << 8;
+
+/// How long the chip takes to wake from Stop mode with FPD_STOP clear.
+///
+/// DS13867 rev 4 table 36, tWULPSTOP: typically 2.7 µs and at most 3.1 µs,
+/// "the latency between the event and the execution of the first user
+/// instruction", with HCLK at 12 MHz.
+pub const WAKE_UP_FLASH_ON: Time = Time::from_ns(2_700);
+
+/// How long the chip takes to wake from Stop mode with FPD_STOP set.
+///
+/// DS13867 rev 4 table 36, tWULPSTOP: typically 5.9 µs and at most 6.4 µs.
+pub const WAKE_UP_FLASH_OFF: Time = Time::from_ns(5_900);
+
+/// Whether a peripheral of `kind` runs on HCLK or PCLK alone, so that Stop
+/// mode freezes it.
+///
+/// The others stay on the chip's clock, which goes on in Stop mode as a
+/// measure of time. The IWDG and the RTC count the LSI or the LSE, EXTI and
+/// the ports see the pins, and RCC and PWR stop and start the clocks. CRC,
+/// SYSCFG, DBG and FLASH do nothing by themselves.
+pub fn stops(kind: &str) -> bool {
+    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "i2c" | "dma" | "dmamux" | "wwdg")
+}
 
 /// The bits of PWR_BKPxR, section 5.4.18.
 pub const BKP: u32 = 0xFFFF;
@@ -158,6 +214,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cr4: 0,
         pulls: [0; 12],
         bkp: [0; 4],
+        waker: None,
+        starts: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, pwr);
@@ -176,6 +234,9 @@ pub struct Pwr {
     /// unused.
     pulls: [u32; 12],
     bkp: [u32; 4],
+    waker: Option<Waker>,
+    /// The last cycle without HCLK, while the chip wakes from Stop mode.
+    starts: Option<u64>,
 }
 
 /// The bits of the pull register at `offset`, if the chip has it.
@@ -329,9 +390,66 @@ impl MemoryMapped for Pwr {
     }
 }
 
-/// Nothing here changes over time.
+impl Pwr {
+    /// Go into the mode that LPMS selects.
+    fn enter(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match self.cr1 & LPMS {
+            LPMS_STOP => {}
+            LPMS_STANDBY => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Standby mode (deep sleep with PWR_CR1's LPMS at 0b011)",
+                });
+            }
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Shutdown mode (deep sleep with PWR_CR1's LPMS at 0b1xx)",
+                });
+            }
+        }
+        cx.gate(Pwr::stopped(cx), false);
+        Ok(())
+    }
+
+    /// Wake from Stop mode, on HSISYS, which RCC selected on the way in.
+    fn wake(&mut self, cx: &mut BusCx) {
+        let time = if self.cr1 & FPD_STOP == 0 { WAKE_UP_FLASH_ON } else { WAKE_UP_FLASH_OFF };
+        let hz = u128::from(cx.shared::<Shared>().clocks.hclk());
+        let cycles = (u128::from(time.as_ps()) * hz).div_ceil(1_000_000_000_000) as u64;
+        cx.halt_core(cycles);
+        // A domain runs from the edge after the one that opens it.
+        self.starts = Some(cx.cycle + cycles - 1);
+    }
+
+    /// The domain of what Stop mode stops.
+    fn stopped(cx: &BusCx) -> DomainId {
+        cx.shared::<Shared>().stopped.expect("a chip with a PWR has the domain")
+    }
+}
+
 impl Peripheral for Pwr {
-    fn poll(&mut self, _: &mut BusCx) {}
+    /// HCLK starts again once the chip has woken.
+    fn poll(&mut self, cx: &mut BusCx) {
+        let Some(cycle) = self.starts else { return };
+        if cx.cycle >= cycle {
+            self.starts = None;
+            cx.gate(Pwr::stopped(cx), true);
+        } else if let Some(waker) = &self.waker {
+            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
+            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
+        }
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => self.enter(cx)?,
+            None => self.wake(cx),
+        }
+        Ok(())
+    }
 
     /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -340,9 +458,12 @@ impl Peripheral for Pwr {
         self.cr4 = 0;
         self.pulls = [0; 12];
         self.bkp = [0; 4];
+        self.starts = None;
         Ok(())
     }
 }
 
+#[cfg(test)]
+mod stop_tests;
 #[cfg(test)]
 mod tests;

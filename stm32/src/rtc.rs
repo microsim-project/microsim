@@ -32,17 +32,27 @@
 //! (sections 24.3.5 and 24.3.8). Reading RTC_SSR or RTC_TR keeps the higher
 //! registers as they were until RTC_DR is read. With BYPSHAD they read the
 //! calendar itself, and RSF stays clear.
+//!
+//! In Stop mode the calendar counts and no copy is made. Then "the shadow
+//! registers are updated after up to 4 RTCCLK periods" (section 24.3.5), the
+//! model: at the fourth edge. Until then they read as before Stop mode, and
+//! RSF stays set, unless firmware clears it after the wake-up and waits for
+//! it, as section 24.3.8 tells it to.
 // TODO: measure on hardware: how often the shadow registers are copied.
 // Sections 24.3.5 and 24.3.8 say every RTCCLK cycle, and RTC_CR's BYPSHAD
-// "once every two RTCCLK cycles". The model copies at every edge.
+// "once every two RTCCLK cycles". The model copies at every edge. And at
+// which edge after Stop mode the first copy is made.
 //!
 //! Alarm A compares the fields of RTC_ALRMAR that its MSKx bits do not mask
 //! with the calendar, and the low MASKSS bits of RTC_ALRMASSR with SS: at
 //! each tick of ck_apre, or at each new second with MASKSS = 0 (section
 //! 24.6.14). A match sets ALRAF, and ALRAF with ALRAIE requests the
-//! interrupt. EXTI's line 19 only wakes the chip from Stop for it (section
-//! 14.3.2), which the model refuses, so the interrupt goes to the NVIC
-//! directly. ALRAWF rises at the second RTCCLK edge after ALRAE is cleared.
+//! interrupt. That goes to the NVIC directly, and wakes the chip from Stop
+//! mode if EXTI_IMR1 unmasks EXTI's line 19 (sections 5.3 and 14.3.2). Stop
+//! mode is a fault while the line is masked and the alarm could request its
+//! interrupt, and while it does request it without waking the core, which
+//! aborts the entry on the chip (table 28, note 2). ALRAWF rises at the second
+//! RTCCLK edge after ALRAE is cleared.
 // TODO: measure on hardware: when ALRAWF rises, how long after a write RTC_CR
 // takes effect ("around 2 RTCCLK clock cycles", section 24.3.7: the model
 // takes ALRAE and ALRAIE at once), and how soon CALRAF clears ALRAF (the
@@ -189,6 +199,9 @@ const ALRMASSR_BITS: u32 = MASKSS | 0x7FFF;
 // RTC_SR and RTC_SCR, sections 24.6.15 and 24.6.17.
 pub const ALRAF: u32 = 1 << 0;
 const SCR_BITS: u32 = ALRAF | 1 << 3 | 1 << 4;
+
+/// The RTC's line in EXTI_IMR1. RM0490 rev 6 section 5.3 and table 60.
+const EXTI_LINE: u32 = 1 << 19;
 
 /// The registers of the RTC, with their power-on values.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -441,8 +454,11 @@ pub struct Regs {
     locked: Option<(u32, u32)>,
     /// The first edge at which a copy sets RSF.
     rsf_from: u64,
+    /// RSF was set as the chip went into Stop mode, and stays set until
+    /// firmware clears it.
+    rsf_kept: bool,
     /// The first edge from which copies replace `shadow`, after a system
-    /// reset.
+    /// reset or Stop mode.
     shadow_from: u64,
     /// The edge from which ALRAWF is set, while ALRAE is clear: 0 once it
     /// is.
@@ -475,6 +491,7 @@ impl Regs {
             shadow: (0, DR_RESET, 0),
             locked: None,
             rsf_from: u64::MAX,
+            rsf_kept: false,
             shadow_from: 0,
             alrawf_from: 0,
             alarm: None,
@@ -591,6 +608,9 @@ impl Regs {
     }
 
     fn rsf(&self, cx: &BusCx) -> bool {
+        if self.rsf_kept {
+            return true;
+        }
         let from = self.copies_from().map(|from| from.max(self.rsf_from));
         from.zip(Regs::edge(cx)).is_some_and(|(from, edge)| edge >= from)
     }
@@ -780,6 +800,27 @@ impl Regs {
             || (self.alrawf_from != 0 && self.cr & ALRAE == 0)
     }
 
+    /// The chip goes into Stop mode, where no copies are made.
+    fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.cr & ALRAIE != 0 {
+            if self.cr & ALRAE != 0 && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop mode with the alarm on and its line 19 masked in EXTI_IMR1, so \
+                           that it does not wake the chip",
+                });
+            }
+            if self.alraf.is_some() {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop mode with ALRAF and ALRAIE set, which aborts the entry",
+                });
+            }
+        }
+        self.rsf_kept = self.rsf(cx);
+        self.shadow = self.shadow(cx);
+        self.shadow_from = u64::MAX;
+        Ok(())
+    }
+
     /// Tell RCC whether the RTC needs RTCCLK.
     fn publish(&self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
@@ -800,6 +841,7 @@ impl Regs {
         regs.shadow = (0, DR_RESET, 0);
         regs.locked = None;
         regs.rsf_from = u64::MAX;
+        regs.rsf_kept = false;
         regs.shadow_from = 0;
         regs.alrawf_from = 0;
         regs.alarm = None;
@@ -946,6 +988,7 @@ impl Regs {
         }
         // RSF is rc_w0: writing 0 clears it until the next copy.
         if value & RSF == 0 {
+            self.rsf_kept = false;
             self.rsf_from = Regs::next_edge(cx);
         }
         match (self.init.is_some(), value & INIT != 0) {
@@ -966,6 +1009,7 @@ impl Regs {
         self.held = (tr, dr);
         self.shadow = (tr, dr, ss);
         self.locked = None;
+        self.rsf_kept = false;
         // INITF rises at the second edge after the write, and the
         // calendar stops there.
         let initf = Regs::next_edge(cx) + 1;
@@ -1052,6 +1096,7 @@ impl Regs {
         self.cr = value;
         if (old ^ value) & BYPSHAD != 0 {
             self.locked = None;
+            self.rsf_kept = false;
             if value & BYPSHAD == 0 {
                 self.rsf_from = Regs::next_edge(cx);
             }
@@ -1228,7 +1273,16 @@ impl Registers for Regs {
         self.shadow = (0, DR_RESET, 0);
         self.held = (0, DR_RESET);
         self.locked = None;
+        self.rsf_kept = false;
         self.reset = Some(in_init);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        match mode {
+            Some(_) => self.stop(cx)?,
+            None => self.shadow_from = Regs::edge(cx).map_or(0, |edge| edge + 4),
+        }
+        Ok(false)
     }
 }
 

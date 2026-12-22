@@ -188,6 +188,11 @@
 // before the timer releases it when MOE falls, as figure 103 shows, or
 // released at once, as table 82 has it and the model does.
 //!
+//! Stop mode stops the timer's clock: the counter and the outputs hold until
+//! the chip wakes. Stop mode is a fault while a channel captures, as it would
+//! miss edges, and while BKE or BK2E is set, as the model has no break without
+//! a clock.
+//!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
@@ -3202,6 +3207,23 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return Ok(false);
+        }
+        if self.capturing().next().is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a channel that captures, whose clock it stops",
+            });
+        }
+        if self.bdtr & (BKE | BK2E) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a break input enabled (TIMx_BDTR BKE, BK2E)",
+            });
+        }
+        Ok(false)
     }
 
     fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
