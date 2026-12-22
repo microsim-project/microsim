@@ -534,7 +534,7 @@ fn a_pulse_on_trgo_lasts_a_cycle_of_the_timer_clock() {
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder mode (SMS)"));
+    assert_eq!(b.write(reg::SMCR, 0b001), refused("timer encoder modes 1 and 2 (TIMx_SMCR SMS)"));
     assert_eq!(
         b.write(reg::SMCR, ECE),
         refused("the timer's external trigger input ETR (TIMx_SMCR ETP, ECE, ETPS, ETF)")

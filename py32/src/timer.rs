@@ -25,6 +25,9 @@
 // matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
 // (the model: no, as no document of Puya's says so), what byte accesses do, and
 // what the place of TIMx_SMCR reads on the timers without it.
+// TODO: measure on hardware which input encoder modes 1 and 2 count, which are
+// a fault until then: with SMS = 001 it is TI2 in the manual (sections 17.3.16
+// and 17.4.3), and TI1 in Puya's HAL (TIM_ENCODERMODE_TI1).
 // TODO: check on hardware what Puya's application note AN1065 V1.6 section 13
 // says of TIM1: disabled and enabled again, OCREF of channels 1 to 3 is not
 // cleared and that of channel 4 is, so that the channels lose their

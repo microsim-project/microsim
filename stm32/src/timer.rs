@@ -147,7 +147,8 @@
 // and when it rises after CEN is set (the model: at once).
 //!
 //! TIM1, TIM3, and the G0's TIM2 and TIM15 have the slave mode controller, by
-//! which a trigger resets, gates, starts or clocks the counter (see [`slave`]).
+//! which a trigger resets, gates, starts or clocks the counter, or an encoder
+//! turns it (see [`slave`]).
 //!
 //! DMA: every timer but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
 //! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
@@ -217,8 +218,8 @@
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
-//! one-pulse mode, encoder mode, ETR with its settings and sources, so external
-//! clock mode 2 as well, OCREF clear, the combined, asymmetric and
+//! one-pulse mode, encoder modes 1 and 2, ETR with its settings and sources, so
+//! external clock mode 2 as well, OCREF clear, the combined, asymmetric and
 //! retriggerable one-pulse PWM modes, the second trigger output TRGO2, DMA
 //! requests on the trigger and commutation events (TDE, COMDE), the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, a
@@ -1655,6 +1656,9 @@ pub struct Regs {
     smcr: u32,
     /// The inputs of the slave mode controller.
     slave_inputs: Vec<slave::Input>,
+    /// The input of the last edge in encoder mode, TI1 or TI2 by index from 0,
+    /// and its cycle.
+    encoder_edge: Option<(usize, u64)>,
     dier: u32,
     sr: u32,
     ccmr: [u32; 3],
@@ -1776,6 +1780,7 @@ impl Regs {
             cr2: 0,
             smcr: 0,
             slave_inputs,
+            encoder_edge: None,
             dier: 0,
             sr: 0,
             ccmr: [0; 3],
@@ -3002,9 +3007,9 @@ impl Regs {
                 what: "changing TIMx_CR1 DIR and CMS at once",
             });
         }
-        // DIR is read-only centre-aligned (section 18.4.1).
+        // DIR is read-only centre-aligned and in encoder mode (section 18.4.1).
         let centre = value & CMS != 0;
-        let down = if centre { self.down } else { dir };
+        let down = if centre || self.encoding() { self.down } else { dir };
         if running && down != self.down {
             return Err(PeripheralFault::Unmodelled {
                 what: "changing TIMx_CR1 DIR while the counter runs",

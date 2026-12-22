@@ -1,5 +1,6 @@
-//! Tests of the slave mode controller, RM0490 rev 6 sections 18.3.18, 18.3.19
-//! and 18.4.3, on TIM3 of the STM32C031, with its other timers as masters.
+//! Tests of the slave mode controller, RM0490 rev 6 sections 18.3.15, 18.3.18,
+//! 18.3.19 and 18.4.3, on TIM3 of the STM32C031, with its other timers as
+//! masters.
 //!
 //! The bench is that of `tim3_tests.rs`: a counter enabled at cycle 100 with
 //! PSC = 0 steps at 101, 102 and so on.
@@ -389,4 +390,111 @@ fn settings_that_the_trigger_input_cannot_work_with_are_refused() {
         b.write(reg::CCER, CC1NP),
         refused("TIMx_CCER CCxNP, which only input capture uses")
     );
+}
+
+/// TIM3 in encoder mode 3 with TIMx_CCER at `ccer`, counting from 10 up to 99
+/// from cycle 100 on, with TI1 and TI2 low.
+fn encoder(ccer: u32) -> Bench {
+    let mut b = slave(sms::ENCODER_3, 0, ccer);
+    b.set(reg::ARR, 99).set(reg::CNT, 10).at(100).set(reg::CR1, CEN);
+    b
+}
+
+/// RM0490 rev 6 section 18.3.15, table 84: each edge of TI1 and TI2 counts, up
+/// while TI1 leads and down while TI2 does. DIR follows.
+#[test]
+fn an_encoder_counts_up_or_down_as_table_84_has_it() {
+    let mut b = encoder(0);
+    let mut cycle = 110;
+    let (high, low) = (Drive::High, Drive::Low);
+    for (input, drive, counter) in [
+        (1, high, (11, false)), // TI1 rises with TI2 low: up
+        (2, high, (12, false)), // TI2 rises with TI1 high: up
+        (1, low, (13, false)),  // TI1 falls with TI2 high: up
+        (2, low, (14, false)),  // TI2 falls with TI1 low: up
+        (2, high, (13, true)),  // TI2 rises with TI1 low: down
+        (1, high, (12, true)),  // TI1 rises with TI2 high: down
+        (2, low, (11, true)),   // TI2 falls with TI1 high: down
+        (1, low, (10, true)),   // TI1 falls with TI2 low: down
+    ] {
+        b.drive(input, drive, cycle).at(cycle + 5);
+        assert_eq!(b.counter(), counter, "TI{input} goes {drive:?}");
+        cycle += 10;
+    }
+    assert_eq!(b.at(300).cnt(), 10, "nothing else clocks it");
+}
+
+/// RM0490 rev 6 figure 155: with "TI1FP1 polarity inverted", the counter counts
+/// the other way. Figure 154: jitter on one input counts to and fro.
+#[test]
+fn the_polarity_turns_an_encoder_round_and_jitter_cancels_out() {
+    let mut b = encoder(CC1P);
+    b.drive(1, Drive::High, 110);
+    assert_eq!(b.at(115).counter(), (9, true));
+    b.drive(1, Drive::Low, 120);
+    assert_eq!(b.at(125).counter(), (10, false));
+    b.drive(1, Drive::High, 130);
+    assert_eq!(b.at(135).counter(), (9, true));
+}
+
+/// RM0490 rev 6 section 18.3.15: the counter counts "0 to ARR or ARR down to 0
+/// depending on the direction", and "the capture, compare, prescaler, trigger
+/// output features continue to work as normal".
+#[test]
+fn an_encoder_wraps_at_0_and_arr_and_uses_the_prescaler() {
+    let mut b = encoder(0);
+    b.set(reg::CNT, 0).set(reg::SR, 0).drive(2, Drive::High, 110);
+    assert_eq!((b.at(115).counter(), b.uif()), ((99, true), UIF));
+    b.set(reg::SR, 0).drive(2, Drive::Low, 120);
+    assert_eq!((b.at(125).counter(), b.uif()), ((0, false), UIF));
+
+    let mut b = encoder(0);
+    b.set(reg::PSC, 1).set(reg::EGR, UG);
+    b.drive(1, Drive::High, 110).drive(2, Drive::High, 120).drive(1, Drive::Low, 130);
+    assert_eq!((b.at(115).cnt(), b.at(125).cnt(), b.at(135).cnt()), (0, 1, 1));
+}
+
+/// RM0490 rev 6 section 18.4.1: DIR "is read only when the timer is configured
+/// in [...] Encoder mode". Section 18.3.15: "assuming that it is enabled (CEN
+/// bit in TIMx_CR1 register written to '1')".
+#[test]
+fn an_encoder_needs_cen_and_owns_dir() {
+    let mut b = encoder(0);
+    b.set(reg::CR1, CEN | DIR);
+    assert_eq!(b.counter(), (10, false));
+    b.set(reg::CR1, 0).drive(2, Drive::High, 110);
+    assert_eq!(b.at(115).counter(), (10, true), "stopped, but the direction is seen");
+}
+
+/// RM0490 rev 6 table 84 has the directions "assuming TI1 and TI2 do not switch
+/// at the same time".
+#[test]
+fn both_inputs_of_an_encoder_changing_at_once_is_a_finding() {
+    let mut b = encoder(0);
+    b.drive(1, Drive::High, 110).drive(2, Drive::High, 110);
+    let time = b.mcu.time_of_cycle(115);
+    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    assert!(fault.contains("TI1 and TI2 of a timer in encoder mode"), "{fault}");
+}
+
+/// RM0490 rev 6 section 18.3.15: "CC1NP and CC2NP must be kept cleared", and an
+/// encoder does not count centre-aligned.
+#[test]
+fn settings_that_an_encoder_cannot_work_with_are_refused() {
+    let mut b = encoder(0);
+    let negated = refused("timer encoder mode with TIMx_CCER CC1NP or CC2NP set");
+    assert_eq!(b.write(reg::CCER, CC1P | CC1NP), negated);
+    b.set(reg::CR1, 0);
+    let centre = refused("timer encoder mode with centre-aligned counting (TIMx_CR1 CMS)");
+    assert_eq!(b.write(reg::CR1, 0b01 << 5), centre);
+}
+
+/// RM0490 rev 6 section 18.4.5: TIF is set by an active edge on TRGI "when the
+/// slave mode controller is enabled in all modes but gated mode".
+#[test]
+fn an_encoder_sets_tif_at_the_edges_of_its_trigger() {
+    let mut b = encoder(0);
+    b.set(reg::SMCR, 0).set(reg::SMCR, smcr(sms::ENCODER_3, ts::TI1FP1)).set(reg::SR, 0);
+    b.drive(2, Drive::High, 110).drive(1, Drive::High, 120);
+    assert_eq!((b.at(115).sr() & TIF, b.at(125).sr() & TIF), (0, TIF));
 }

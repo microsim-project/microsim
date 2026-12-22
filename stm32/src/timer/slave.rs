@@ -11,9 +11,9 @@
 //! counter counts while CEN is set and TRGI is high. In external clock mode 1
 //! the rising edges are CK_PSC, which the prescaler counts while CEN is set.
 //! Each such edge sets TIF, except in gated mode, where it is each start and
-//! stop by TRGI. An edge acts after the counter's tick at the same cycle, and
-//! after the capture that it causes, so that a capture takes the count before
-//! the reset.
+//! stop by TRGI, and in encoder mode too, where it does nothing else. An edge
+//! acts after the counter's tick at the same cycle, and after the capture that
+//! it causes, so that a capture takes the count before the reset.
 //!
 //! The model has no delay between TRGI and its effect. MSM, which delays the
 //! effect so that the slaves of this timer keep in step with it, therefore
@@ -27,6 +27,16 @@
 // TRGI is an edge (the model: no); and what an edge does that comes while RCC
 // has the timer's clock off (the model: nothing).
 //!
+//! In encoder mode 3 every edge of TI1 and TI2 is a cycle of CK_PSC, and gives
+//! the direction, as table 84 has it: the counter counts up while TI1 leads.
+//! TI1 and TI2 changing at the same cycle, which the table assumes they do not,
+//! is a finding. Encoder modes 1 and 2, which count the edges of one input, are
+//! a fault, as the manuals disagree on which: with SMS = 001 it is TI2 in
+//! section 18.3.15, and TI1 in section 18.4.3.
+// TODO: measure on hardware which input encoder modes 1 and 2 count, and
+// whether DIR follows the inputs while CEN is clear (the model: yes, as "The
+// DIR bit is calculated at each transition on any input").
+//!
 //! In reset mode the manuals disagree on URS. Section 18.3.18 has the update
 //! event itself only with URS clear, section 18.4.1 the update interrupt alone.
 //! The model follows the second, as for UG.
@@ -39,6 +49,7 @@ use super::*;
 /// SMS values, section 18.4.3.
 pub mod sms {
     pub const DISABLED: u32 = 0b0000;
+    pub const ENCODER_3: u32 = 0b0011;
     pub const RESET: u32 = 0b0100;
     pub const GATED: u32 = 0b0101;
     pub const TRIGGER: u32 = 0b0110;
@@ -106,7 +117,12 @@ impl Regs {
         sms_of(self.smcr)
     }
 
-    /// Where TRGI comes from, if a slave mode uses it.
+    /// Whether the slave mode controller is in encoder mode.
+    pub(super) fn encoding(&self) -> bool {
+        self.slave_mode() == sms::ENCODER_3
+    }
+
+    /// Where TRGI comes from, if the slave mode controller is on.
     fn trigger_source(&self) -> Option<Source> {
         if self.slave_mode() == sms::DISABLED {
             return None;
@@ -131,14 +147,20 @@ impl Regs {
         let input = self.slave_inputs.iter().find(|input| Some(input.source) == source);
         input.is_some_and(|input| match input.source {
             Source::Internal(_) => input.high,
-            Source::Channel(index) => input.high != (self.ccer & ccp(index + 1) != 0),
+            Source::Channel(index) => self.filtered(index, input.high),
         })
+    }
+
+    /// The level of TI1FP1 or TI2FP2, by index from 0, with its input `high` or
+    /// low: "inverted" by CCxP (section 18.4.11).
+    fn filtered(&self, index: usize, high: bool) -> bool {
+        high != (self.ccer & ccp(index + 1) != 0)
     }
 
     /// Whether the prescaler counts edges of an input rather than the timer
     /// clock.
     fn clocked_externally(&self) -> bool {
-        self.slave_mode() == sms::EXTERNAL_CLOCK
+        matches!(self.slave_mode(), sms::EXTERNAL_CLOCK | sms::ENCODER_3)
     }
 
     /// Start or stop counting the timer clock at `cx`'s cycle, as the settings
@@ -200,9 +222,10 @@ impl Regs {
     /// no others. An unclear input is a finding, and reads as low.
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
-        let trigger = self.trigger_source();
+        let (trigger, encoding) = (self.trigger_source(), self.encoding());
         for input in &mut self.slave_inputs {
-            let used = trigger == Some(input.source);
+            let encoder = encoding && matches!(input.source, Source::Channel(_));
+            let used = encoder || trigger == Some(input.source);
             if used && !input.used {
                 let level = cx.nets.level_at(input.net, now);
                 if let Some(finding) = input.unclear(level, now) {
@@ -234,7 +257,13 @@ impl Regs {
         if !changed || !self.gate.is_on(cx) {
             return;
         }
-        if self.slave_mode() == sms::GATED {
+        if let Source::Channel(index) = source
+            && self.encoding()
+        {
+            self.encoder_edge(index, time, cycle, cx);
+        }
+        if self.trigger_source() != Some(source) {
+        } else if self.slave_mode() == sms::GATED {
             if self.running() {
                 self.raise(TIF, cycle);
             }
@@ -242,6 +271,26 @@ impl Regs {
         } else if self.is_trigger_edge(source, high) {
             self.triggered(cycle, cx);
         }
+    }
+
+    /// TI1 or TI2, by index from 0, changed at `time`, the edge of `cycle`, in
+    /// encoder mode: count up or down as table 84 has it.
+    fn encoder_edge(&mut self, index: usize, time: Time, cycle: u64, cx: &mut BusCx) {
+        if self.encoder_edge.is_some_and(|(other, at)| other != index && at == cycle) {
+            let net = self.inputs[index];
+            cx.report(Finding::setup_time(net, time, "TI1 and TI2 of a timer in encoder mode"));
+        }
+        self.encoder_edge = Some((index, cycle));
+        let level = |of: usize| {
+            let input = self.slave_inputs.iter().find(|input| input.source == Source::Channel(of));
+            input.is_some_and(|input| self.filtered(of, input.high))
+        };
+        // TI1 that now differs from TI2 leads it, and so does TI1 that TI2 now
+        // equals.
+        let differ = level(0) != level(1);
+        self.down = differ != (index == 0);
+        self.compare();
+        self.clock_edge(cycle);
     }
 
     /// Whether `source`, which TRGI comes from, gives TRGI a rising edge as it
@@ -313,7 +362,16 @@ impl Regs {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         match mode {
             sms::DISABLED => return Ok(()),
-            0b0001..=0b0011 if self.caps.up_down => return refuse("timer encoder mode (SMS)"),
+            0b0001 | 0b0010 if self.caps.up_down => {
+                return refuse("timer encoder modes 1 and 2 (TIMx_SMCR SMS)");
+            }
+            sms::ENCODER_3 if self.caps.up_down => {
+                check_encoder(cr1, ccmr, ccer)?;
+                // An internal trigger that is not there sets no TIF.
+                if trigger < 4 {
+                    return Ok(());
+                }
+            }
             sms::RESET..=sms::RESET_TRIGGER => {}
             _ => return refuse("a reserved TIMx_SMCR SMS value"),
         }
@@ -344,6 +402,22 @@ impl Regs {
             _ => refuse("a reserved TIMx_SMCR TS value"),
         }
     }
+}
+
+/// Whether TI1 and TI2 can go to an encoder with `cr1`, `ccmr` and `ccer`.
+fn check_encoder(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+    check_input(0, cr1, ccmr, ccer)?;
+    check_input(1, cr1, ccmr, ccer)?;
+    // Section 18.3.15: "CC1NP and CC2NP must be kept cleared", and "the counter
+    // just counts continuously between 0 and the auto-reload value".
+    let what = if ccer & (ccnp(1) | ccnp(2)) != 0 {
+        "timer encoder mode with TIMx_CCER CC1NP or CC2NP set"
+    } else if cr1 & CMS != 0 {
+        "timer encoder mode with centre-aligned counting (TIMx_CR1 CMS)"
+    } else {
+        return Ok(());
+    };
+    Err(PeripheralFault::Unmodelled { what })
 }
 
 /// Whether TIx, of channel `index`, can go to the slave mode controller, with
