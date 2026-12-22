@@ -775,6 +775,23 @@ fn a_system_reset_resets_the_rtc() {
     assert_eq!(b.time(), (tr(0x11, 0, 0x01), DR_RESET));
 }
 
+/// RTCRST withdraws the RTC's interrupt request at once, and not when the RTC
+/// has something to do next.
+///
+/// RM0490 rev 6 sections 6.1.3 and 24.3.9.
+#[test]
+fn rtcrst_withdraws_the_interrupt_request() {
+    let mut b = bench();
+    let from = b.start(FAST, 0, tr(0x10, 0, 0), DR_RESET);
+    // At 10:00:01, and then in a day.
+    b.set(reg::ALRMAR, MSK4 | tr(0x10, 0, 0x01)).set(reg::CR, ALRAE | ALRAIE);
+    b.at(edge(from + 5));
+    assert!(b.requested());
+    b.mcu.write(RCC_CSR1, Size::Word, RTCRST).unwrap();
+    b.at(b.mcu.cycles() + 2);
+    assert!(!b.requested());
+}
+
 /// A power-on reset, and RCC_CSR1's RTCRST, reset the RTC.
 ///
 /// RM0490 rev 6 sections 6.1.3 and 24.3.9.

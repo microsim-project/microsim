@@ -138,12 +138,13 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
-use crate::rcc::{RtcClock, RtcDomain};
+use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
@@ -375,15 +376,17 @@ pub fn add(
     cx: &mut Context,
 ) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
-    let regs = Regs::new(layout, description, cx.gate(&description.name), irq);
+    let reset = cx.signal(RTC_DOMAIN_RESET);
+    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
 /// Catch up, and raise an alarm's flag when it matches. Wake for that, after a
-/// write, and when the chip's clock changes, which moves the cycle at which
-/// an RTCCLK edge falls.
+/// write, when RCC resets the RTC domain, and when the chip's clock changes,
+/// which moves the cycle at which an RTCCLK edge falls.
 async fn behaviour(cx: Cx<Regs>) {
+    let reset = cx.regs(|regs| regs.domain_reset);
     loop {
         let wake = cx.access(|regs, bus| {
             let synced = regs.sync(bus);
@@ -394,7 +397,7 @@ async fn behaviour(cx: Cx<Regs>) {
             }
             regs.next_wake(bus)
         });
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
+        let waits = [cx.written(), cx.changed(reset), cx.clock_changed()].into_iter();
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -662,6 +665,8 @@ pub struct Regs {
     reset: Option<bool>,
     /// The last RTC domain reset seen.
     domain_reset_at: Time,
+    /// The net of [`RTC_DOMAIN_RESET`].
+    domain_reset: NetId,
 }
 
 impl Regs {
@@ -670,6 +675,7 @@ impl Regs {
         description: &PeripheralDescription,
         gate: Gate,
         irq: u32,
+        domain_reset: NetId,
     ) -> Self {
         Regs {
             layout,
@@ -694,6 +700,7 @@ impl Regs {
             left_init: None,
             reset: None,
             domain_reset_at: Time::ZERO,
+            domain_reset,
         }
     }
 

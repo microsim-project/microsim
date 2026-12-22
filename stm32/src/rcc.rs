@@ -136,6 +136,7 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
@@ -462,6 +463,10 @@ fn hclk((numerator, denominator): (u64, u64), cfgr: u32) -> Result<u64, Peripher
 // PLLON is cleared to drop (the model: at once).
 const PLL_LOCK: Time = Time::from_us(15);
 
+/// The signal that changes its level when RTCRST resets the RTC domain, for the
+/// peripherals in it.
+pub const RTC_DOMAIN_RESET: &str = "RCC_RTC_DOMAIN_RESET";
+
 /// The RTC's clock, RTCCLK, as RCC_CSR1's RTCSEL selects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RtcClock {
@@ -553,6 +558,9 @@ pub struct Rcc {
     lsi_hz: u64,
     /// When the RTC domain was last reset.
     rtc_reset_at: Time,
+    /// The driver of [`RTC_DOMAIN_RESET`], once `add` has made it, and whether
+    /// it drives it high.
+    rtc_reset: Option<(DriverId, bool)>,
     /// When RTCEN was last set.
     rtc_enabled_at: Time,
     /// When the LSI started, while the RTC asks for it.
@@ -616,6 +624,8 @@ fn add(
     let mut rcc = Rcc::new(description, layout, cx.shared.clocks.hclk(), enables, resets);
     rcc.lsi_hz = cx.shared.lsi.hz();
     rcc.outputs = clock_outputs(layout, cx);
+    let net = cx.signal(RTC_DOMAIN_RESET);
+    rcc.rtc_reset = Some((cx.sim.add_driver(net, Electrical::PLACEHOLDER), false));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -731,6 +741,7 @@ impl Rcc {
             // `add` sets the chip's.
             lsi_hz: 0,
             rtc_reset_at: Time::ZERO,
+            rtc_reset: None,
             rtc_enabled_at: Time::ZERO,
             lsi_since: None,
             enables,
@@ -1350,7 +1361,7 @@ impl Rcc {
                 });
             }
             if self.csr1 & RTCRST == 0 {
-                self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
+                self.reset_rtc_domain(cx);
             }
         } else {
             self.check_rtcsel(value)?;
@@ -1485,6 +1496,15 @@ impl Rcc {
     /// LSERDY at `now`.
     fn lse_ready(&self, now: Time) -> bool {
         self.lse.as_ref().is_some_and(|lse| lse.ready(now))
+    }
+
+    /// Reset the RTC domain, and wake the peripherals in it to see it.
+    fn reset_rtc_domain(&mut self, cx: &mut BusCx) {
+        self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
+        if let Some((driver, high)) = &mut self.rtc_reset {
+            *high = !*high;
+            cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
+        }
     }
 
     /// The RTC domain as RCC_CSR1 sets it.
