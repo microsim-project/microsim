@@ -1,31 +1,30 @@
-# Drafted by svd2chipdesc from ST's STM32G071.svd, version 2.8.
-# From EXTI. Nothing is checked.
+# EXTI, the extended interrupt and event controller of the STM32G0 series.
+# RM0444 rev 6 section 13.
 
-# RM0444 rev 6 table 61.
+# Section 13.5: "All the registers can be accessed with word (32-bit),
+# half-word (16-bit) and byte (8-bit) access."
+widths = [8, 16, 32]
+
+# Table 61.
 interrupts = ["PVD", "EXTI0_1", "EXTI2_3", "EXTI4_15", "COMP"]
 
+# bits gives the lines of the STM32G071 and G081: 0 to 18 are configurable
+# (sections 13.5.1 to 13.5.5). 19, 21, 23, 25 to 33 are direct ones, which have
+# masks only (sections 13.5.12 and 13.5.14). Table 65 also lists lines 20, 22,
+# 24 and 34 to 36, which those sections give the G0B1 and G0C1 only.
 [register]
-RTSR1 = { offset = 0x00, reset = 0x0000_0000 }
-FTSR1 = { offset = 0x04, reset = 0x0000_0000 }
-SWIER1 = { offset = 0x08, reset = 0x0000_0000 }
-RPR1 = { offset = 0x0C, reset = 0x0000_0000 }
-FPR1 = { offset = 0x10, reset = 0x0000_0000 }
-EXTICR1 = { offset = 0x60, reset = 0x0000_0000 }
-EXTICR2 = { offset = 0x64, reset = 0x0000_0000 }
-EXTICR3 = { offset = 0x68, reset = 0x0000_0000 }
-EXTICR4 = { offset = 0x6C, reset = 0x0000_0000 }
-IMR1 = { offset = 0x80, reset = 0xFFF8_0000 }
-# RM0444 rev 6 section 13.5.13. The SVD makes it an alternate of IMR1.
+RTSR1 = { offset = 0x00, reset = 0x0000_0000, bits = 0x0007_FFFF, checked = true }
+FTSR1 = { offset = 0x04, reset = 0x0000_0000, bits = 0x0007_FFFF, checked = true }
+SWIER1 = { offset = 0x08, reset = 0x0000_0000, bits = 0x0007_FFFF, checked = true }
+RPR1 = { offset = 0x0C, reset = 0x0000_0000, bits = 0x0007_FFFF, checked = true }
+FPR1 = { offset = 0x10, reset = 0x0000_0000, bits = 0x0007_FFFF, checked = true }
+EXTICR1 = { offset = 0x60, reset = 0x0000_0000, checked = true }
+EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }
+EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }
+EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+IMR1 = { offset = 0x80, reset = 0xFFF8_0000, bits = 0xFEAF_FFFF, checked = true }
 EMR1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
-IMR2 = { offset = 0x90, reset = 0xFFFF_FFFF }
-EMR2 = { offset = 0x94, reset = 0x0000_0000 }
-HWCFGR7 = { offset = 0x3D8, reset = 0x0000_0000 }
-HWCFGR6 = { offset = 0x3DC, reset = 0x0000_0003 }
-HWCFGR5 = { offset = 0x3E0, reset = 0xFEAF_FFFF }
-HWCFGR4 = { offset = 0x3E4, reset = 0x0000_0000 }
-HWCFGR3 = { offset = 0x3E8, reset = 0x0000_0000 }
-HWCFGR2 = { offset = 0x3EC, reset = 0x0007_FFFF }
-HWCFGR1 = { offset = 0x3F0, reset = 0x0005_1021 }
-VERR = { offset = 0x3F4, reset = 0x0000_0030 }
-IPIDR = { offset = 0x3F8, reset = 0x000E_0001 }
-SIDR = { offset = 0x3FC, reset = 0xA3C5_DD01 }
+# Section 13.5.14 writes the reset value as "0x0x0000 001B". The SVD gives
+# 0xFFFF_FFFF.
+IMR2 = { offset = 0x90, reset = 0x0000_001B, bits = 0x0000_0003, checked = true }
+EMR2 = { offset = 0x94, reset = 0x0000_0000, checked = true }

@@ -287,12 +287,28 @@ fn registers_take_bytes_and_halfwords() {
 fn unmodelled_settings_are_faults() {
     let mut b = bench();
     assert_eq!(b.write(reg::EMR1, 1), refused("CPU events from EXTI (EXTI_EMR1)"));
-    assert_eq!(b.write(reg::EXTICR1, 0x04), refused("a reserved EXTI_EXTICRx port value"));
-    assert_eq!(b.write(reg::EXTICR1 + 4, 0x06 << 8), refused("a reserved EXTI_EXTICRx port value"));
+    assert_eq!(
+        b.write(reg::EXTICR1, 0x04),
+        refused("an EXTI_EXTICRx value of no port of the chip")
+    );
+    assert_eq!(
+        b.write(reg::EXTICR1 + 4, 0x06 << 8),
+        refused("an EXTI_EXTICRx value of no port of the chip")
+    );
     assert_eq!(b.write(reg::RTSR1, 1 << 16), refused("a reserved bit of EXTI_RTSR1"));
     assert_eq!(b.write(reg::IMR1, IMR_RESET | 1 << 16), refused("a reserved bit of EXTI_IMR1"));
     assert_eq!(b.write(reg::IMR1, 0), refused("a reserved bit of EXTI_IMR1"), "bit 20 is 1");
     assert_eq!(b.read(reg::IMR1), IMR_RESET, "a refused write changes nothing");
+}
+
+/// RM0490 rev 6 section 14.5 has no EXTI_IMR2 or EXTI_EMR2.
+#[test]
+fn the_c0_has_no_masks_for_lines_32_and_up() {
+    let mut b = bench();
+    for offset in [reg::IMR2, reg::EMR2] {
+        assert!(b.mcu.read(EXTI + offset, Size::Word).is_err());
+        assert!(b.write(offset, 0).is_err());
+    }
 }
 
 /// PF2 is the NRST pin unless the option bytes make it a GPIO pin. RM0490 rev

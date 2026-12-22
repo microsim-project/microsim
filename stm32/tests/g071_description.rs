@@ -134,6 +134,20 @@ const DIFFERENCES: &[&str] = &[
     // RM0444 rev 6 section 13.5.13: EMR1 is at 0x84. The SVD makes it an
     // alternate of IMR1, at 0x80.
     "EXTI.EMR1: not in the SVD",
+    // RM0444 rev 6 section 13.5.14: IMR2 resets to "0x0x0000 001B". Not yet
+    // read on hardware.
+    "EXTI.IMR2: reset 0x0000001B/0xFFFFFFFF, SVD 0xFFFFFFFF/0xFFFFFFFF",
+    // RM0444 rev 6 section 13.5.16 has no EXTI registers past EMR2.
+    "EXTI: SVD has HWCFGR7 at 0x3D8",
+    "EXTI: SVD has HWCFGR6 at 0x3DC",
+    "EXTI: SVD has HWCFGR5 at 0x3E0",
+    "EXTI: SVD has HWCFGR4 at 0x3E4",
+    "EXTI: SVD has HWCFGR3 at 0x3E8",
+    "EXTI: SVD has HWCFGR2 at 0x3EC",
+    "EXTI: SVD has HWCFGR1 at 0x3F0",
+    "EXTI: SVD has VERR at 0x3F4",
+    "EXTI: SVD has IPIDR at 0x3F8",
+    "EXTI: SVD has SIDR at 0x3FC",
     // RM0444 rev 6 section 3.7.1: FLASH_ACR resets to 0x0004_0600, with
     // DBG_SWEN set, and EMPTY as the flash is. Section 3.7.4: SR resets to
     // 0x000X_0000, with BSY1, BSY2 and CFGBSY in the undefined digit.
@@ -279,6 +293,31 @@ fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
     let mut differences = differences(&description(), &svd());
     differences.retain(|difference| !only_the_width(difference));
     assert_eq!(differences, DIFFERENCES);
+}
+
+/// The EXTI's lines are those of its hardware configuration registers, which
+/// only the SVD has: HWCFGR5 and 6 the lines with a CPU event, and HWCFGR2 the
+/// configurable ones.
+///
+/// RM0444 rev 6 sections 13.5.1 and 13.5.12 to 13.5.15.
+#[test]
+fn the_exti_has_the_lines_of_its_hardware_configuration() {
+    let (chip, svd) = (description(), svd());
+    let ours = chip.peripherals.iter().find(|p| p.name == "EXTI").unwrap();
+    let theirs = svd.peripherals.iter().find(|p| p.name == "EXTI").unwrap();
+    for (register, configuration) in [
+        ("RTSR1", "HWCFGR2"),
+        ("FTSR1", "HWCFGR2"),
+        ("SWIER1", "HWCFGR2"),
+        ("RPR1", "HWCFGR2"),
+        ("FPR1", "HWCFGR2"),
+        ("IMR1", "HWCFGR5"),
+        ("IMR2", "HWCFGR6"),
+    ] {
+        let bits = ours.registers.iter().find(|r| r.name == register).unwrap().bits;
+        let theirs = theirs.registers.iter().find(|r| r.name == configuration).unwrap();
+        assert_eq!(bits, Some(theirs.reset_value), "{register}");
+    }
 }
 
 /// What is unchecked, and why.

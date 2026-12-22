@@ -359,6 +359,8 @@ pub struct PeripheralDescription {
     pub blocks: Vec<(u32, u32)>,
     /// Its interrupt numbers in the NVIC, in the order its kind names them.
     pub interrupts: Vec<u32>,
+    /// The names of its interrupts, in the same order.
+    pub interrupt_names: Vec<String>,
     /// In the order of their addresses.
     pub registers: Vec<Register>,
 }
@@ -596,6 +598,7 @@ impl Description {
                 size: last - base + 1,
                 blocks,
                 interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
+                interrupt_names: peripheral.interrupts.iter().map(|irq| irq.name.clone()).collect(),
                 registers: peripheral.registers.clone(),
             };
             if let Some(model) = modelled {

@@ -6,7 +6,7 @@
 use microsim_desc::Chip;
 
 use crate::{Constructor, Direction, Error, Model, common_model};
-use crate::{lptim, pwr, rcc, timer, usart};
+use crate::{exti, lptim, pwr, rcc, timer, usart};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/g0/family.toml");
@@ -63,6 +63,7 @@ pub fn stm32g071() -> Result<Chip, Error> {
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "exti" => (exti::add, exti::G0_REGISTERS, &[]),
         "lptim" => (lptim::add, lptim::REGISTERS, &[("OUT", Direction::Out)]),
         "lpuart" => (
             usart::add_lpuart,
