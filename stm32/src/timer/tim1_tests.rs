@@ -507,9 +507,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
         refused("a timer output idle level (OISx, OISxN) other than the inactive level")
     );
     b.set(reg::CR2, 0).set(reg::CCER, 0).set(reg::BDTR, 0);
-    let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
-    assert_eq!(b.write(reg::BDTR, 1 << 27), refused(bidirectional), "BK2DSRM");
-    assert_eq!(b.write(reg::BDTR, 1 << 29), refused(bidirectional), "BK2BID");
     // RM0490 rev 6 section 17.4.26: ETRSEL 0011 to 0101 are the ADC's
     // analog watchdogs, and the others but 0000 reserved.
     let watchdog = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";

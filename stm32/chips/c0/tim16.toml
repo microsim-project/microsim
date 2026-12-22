@@ -11,8 +11,8 @@ widths = [16]
 interrupts = ["global"]
 
 # Figure 183: the channel's pin is an input for capture and an output for
-# compare and PWM.
-signals = { CH1 = "inout", CH1N = "out", BKIN = "in" }
+# compare and PWM. BKIN can be bidirectional (section 20.4.14).
+signals = { CH1 = "inout", CH1N = "out", BKIN = "inout" }
 
 [register]
 CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true }  # 20.6.1

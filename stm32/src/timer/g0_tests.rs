@@ -35,7 +35,7 @@ fn chip() -> Standalone {
 }
 
 /// [`chip`] with the chip that `config` describes.
-fn chip_as(config: Config) -> Standalone {
+pub(super) fn chip_as(config: Config) -> Standalone {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "

@@ -33,8 +33,8 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
     }))
 }
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
     base: u32,
     /// The channel's pin.
     pin: NetId,
@@ -49,7 +49,7 @@ struct Bench {
 
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM16 clocked, its
 /// CH1 on PA6, its CH1N on PA2 and its BKIN on PB5.
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     bench_of(TIM16)
 }
 
@@ -99,18 +99,18 @@ fn bench_of(base: u32) -> Bench {
 
 impl Bench {
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(self.base + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
@@ -119,7 +119,7 @@ impl Bench {
         self.mcu.read(self.base + offset, Size::Word)
     }
 
-    fn read(&mut self, offset: u32) -> u32 {
+    pub(super) fn read(&mut self, offset: u32) -> u32 {
         self.try_read(offset).unwrap()
     }
 
@@ -161,7 +161,7 @@ impl Bench {
     }
 
     /// Drive the break input's pin from outside at the edge of `cycle`.
-    fn drive_break(&mut self, drive: Drive, cycle: u64) -> &mut Self {
+    pub(super) fn drive_break(&mut self, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.brk_driver, drive, time);
         self
@@ -455,7 +455,7 @@ fn aoe_sets_moe_at_the_next_update_event() {
 #[test]
 fn reading_bdtr_right_after_setting_moe_or_changing_bkp_is_refused() {
     let mut b = bench();
-    let refusal = "reading TIMx_BDTR before a write that sets MOE or changes BKE or BKP shows";
+    let refusal = "reading TIMx_BDTR before a write that sets MOE or changes a break bit shows";
     b.at(50).set(reg::BDTR, MOE);
     assert_eq!(b.at(51).try_read(reg::BDTR), refused(refusal));
     assert_eq!(b.at(52).try_read(reg::BDTR), Ok(MOE));
@@ -640,7 +640,7 @@ fn a_floating_break_input_is_a_finding() {
     b.at(50).set(reg::BDTR, BKE);
     let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
-        net: Some("TIM16_BKIN".into()),
+        net: Some("TIM16_BKIN_IN".into()),
         time: b.mcu.time_of_cycle(52),
         by: "a timer break",
     };
@@ -730,9 +730,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.set(reg::CCMR1, 0b01);
     assert_eq!(b.write(reg::CCER, CC1NE), refused("TIMx_CCER CCxNE on a channel that captures"));
     b.set(reg::CCMR1, 0);
-    let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
-    assert_eq!(b.write(reg::BDTR, 1 << 26), refused(bidirectional), "BKDSRM");
-    assert_eq!(b.write(reg::BDTR, 1 << 28), refused(bidirectional), "BKBID");
     assert_eq!(b.write(reg::BDTR, 1 << 24), refused("a reserved bit of TIMx_BDTR"), "BK2E");
     assert_eq!(b.write(reg::BDTR, 1 << 8), refused("timer register locking (LOCK)"));
     assert_eq!(b.write(reg::BDTR, 1 << 20), refused("a reserved bit of TIMx_BDTR"));

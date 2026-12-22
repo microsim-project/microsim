@@ -102,7 +102,8 @@
 //! sets it again (section 20.4.13).
 //!
 //! TIM1, TIM16 and TIM17 read the break input BKIN, and TIM1 also BKIN2,
-//! through the signals `<TIMx>_BKIN` and `<TIMx>_BKIN2`. A break is enabled by
+//! through the signals `<TIMx>_BKIN` and `<TIMx>_BKIN2`, or with `_IN` where
+//! they can be bidirectional. A break is enabled by
 //! BKE or BK2E in TIMx_BDTR and BKINE or BK2INE in TIMx_AF1 or TIM1_AF2, and
 //! requested while its input is at its active level. That is high when one of
 //! BKINP and BKP is set, or of BK2INP and BK2P, and low when neither or both
@@ -118,6 +119,18 @@
 //! forces. On a chip that ORs its internal break sources with BKIN after BKP,
 //! they reach the timer on the signal `<TIMx>_BRK_ACTH`
 //! (see [`internal_break_of`]).
+//!
+//! With BKBID or BK2BID and an active low polarity, the break input is
+//! bidirectional: a break that its input or BG or B2G requests while BKE or
+//! BK2E is set also drives the pin low, on `<TIMx>_BKIN` or `<TIMx>_BKIN2`, and
+//! the input is `<TIMx>_BKIN_IN` or `<TIMx>_BKIN2_IN`. The low level requests
+//! the break again until BKDSRM or BK2DSRM, set while MOE is clear, releases
+//! the pin. That bit clears once the input is inactive, and then MOE can be set
+//! (section 17.3.17). On the G0 a break shorter than two timer clock cycles, or
+//! by software, does not reach the pin (ES0418 rev 6 section 2.8.4), which is a
+//! finding.
+// TODO: measure on hardware whether a break before BKBID is set reaches the pin
+// once it is (the model: no), and from which cycle on the pin is low.
 //!
 //! In one-pulse mode (OPM) the counter stops "at the next update event
 //! (clearing the bit CEN)" (sections 17.3.20 and 17.4.1), one that UG or a
@@ -255,8 +268,7 @@
 //! manual describes only for the DMA, a burst that reaches TIMx_DCR or
 //! TIMx_DMAR, or TIM2's 32-bit registers, which RM0444 draws TIMx_DMAR too
 //! narrow for, writing TIM2's TIMx_CNT with UIFREMAP set while `CNT[31]` is 1,
-//! as UIFCPY hides what happens to it, CCxNE on a channel that captures, the
-//! bidirectional break inputs (BKBID, BKDSRM),
+//! as UIFCPY hides what happens to it, CCxNE on a channel that captures,
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
@@ -276,8 +288,7 @@
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
 //! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe (see
-//! `Regs::tick`). An erratum that cannot arise, as it needs what is refused, is
-//! that of the bidirectional break (ES0418 section 2.8.4).
+//! `Regs::tick`).
 
 use std::iter;
 
@@ -557,7 +568,7 @@ pub const BK2DSRM: u32 = 1 << 27;
 pub const BKBID: u32 = 1 << 28;
 pub const BK2BID: u32 = 1 << 29;
 /// The bits of TIMx_BDTR whose writes take an APB clock cycle to act.
-const BREAK_BITS: u32 = BKE | BKP | BK2E | BK2P;
+const BREAK_BITS: u32 = BKE | BKP | BK2E | BK2P | BKBID | BK2BID | BKDSRM | BK2DSRM;
 
 // TIMx_AF1 and TIM1_AF2, sections 17.4.26, 17.4.27, 20.6.17 and 20.6.19.
 pub const BKINE: u32 = 1 << 0;
@@ -717,6 +728,9 @@ pub struct Capabilities {
     /// Whether the second of two matches at consecutive ticks can be missed,
     /// as the errata of the C0 and the G0 have it (see `Regs::tick`).
     pub misses_matches: bool,
+    /// Whether a bidirectional break input does not signal a break shorter than
+    /// two timer clock cycles, nor one by software, an erratum of the G0.
+    pub misses_breaks: bool,
     /// Whether SYSCLK clocks it in place of TIMPCLK, an erratum of the G071's
     /// revision B.
     pub on_sysclk: bool,
@@ -825,6 +839,7 @@ pub mod c0 {
         // Section 17.4.28.
         tisel: Tisel::Reserved,
         misses_matches: true,
+        misses_breaks: false,
         on_sysclk: false,
         interrupts: 2,
         bytes: false,
@@ -888,6 +903,7 @@ pub mod c0 {
         // Section 18.4.25.
         tisel: Tisel::Reserved,
         misses_matches: true,
+        misses_breaks: false,
         on_sysclk: false,
         interrupts: 1,
         bytes: false,
@@ -933,6 +949,7 @@ pub mod c0 {
         // Section 19.4.12: values above 0100 are reserved.
         tisel: Tisel::UpTo(0b0100),
         misses_matches: true,
+        misses_breaks: false,
         on_sysclk: false,
         interrupts: 1,
         bytes: true,
@@ -984,6 +1001,7 @@ pub mod c0 {
         // differ between TIM16 and TIM17.
         tisel: Tisel::Sources,
         misses_matches: true,
+        misses_breaks: false,
         on_sysclk: false,
         interrupts: 1,
         bytes: false,
@@ -1028,6 +1046,7 @@ pub mod g0 {
         tisel: COMPARATOR_INPUTS,
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
+        misses_breaks: true,
         ..c0::TIM1
     };
 
@@ -1102,6 +1121,7 @@ pub mod g0 {
         ti1_rmp: false,
         tisel: Tisel::Absent,
         misses_matches: true,
+        misses_breaks: false,
         on_sysclk: false,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
@@ -1157,6 +1177,7 @@ pub mod g0 {
         or1: false,
         ti1_rmp: false,
         misses_matches: true,
+        misses_breaks: true,
         on_sysclk: false,
         // Section 25.5.20.
         tisel: Tisel::Named(&[
@@ -1186,6 +1207,7 @@ pub mod g0 {
             (0b0010, "the LSE as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
             (0b0011, "the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)"),
         ]]),
+        misses_breaks: true,
         ..c0::TIM16
     };
 
@@ -1450,8 +1472,8 @@ pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("CH1N", Direction::Out),
     ("CH2N", Direction::Out),
     ("CH3N", Direction::Out),
-    ("BKIN", Direction::In),
-    ("BKIN2", Direction::In),
+    ("BKIN", Direction::Both),
+    ("BKIN2", Direction::Both),
     ("ETR", Direction::In),
 ];
 
@@ -1475,12 +1497,12 @@ pub const TIM15_SIGNALS: &[(&str, Direction)] = &[
     ("CH1", Direction::Both),
     ("CH2", Direction::Both),
     ("CH1N", Direction::Out),
-    ("BKIN", Direction::In),
+    ("BKIN", Direction::Both),
 ];
 
 /// TIM16's and TIM17's signals, as [`TIM15_SIGNALS`].
 pub const TIM16_SIGNALS: &[(&str, Direction)] =
-    &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::In)];
+    &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::Both)];
 
 /// Add a timer with the capabilities `caps`, with its signals: the channels
 /// on pins, their complementary outputs, the break inputs, ETR and the DMA
@@ -1512,11 +1534,22 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     } else {
         Vec::new()
     };
-    let breaks = ["BKIN", "BKIN2"][..caps.break_inputs]
-        .iter()
-        .map(|signal| cx.signal(&format!("{name}_{signal}")))
-        .collect();
-    let internal_break = caps.internal_break.then(|| cx.signal(&internal_break_of(name)));
+    let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], ["BKIN", "BKIN2"])
+        .take(caps.break_inputs)
+        .map(|(source, signal)| {
+            let signal = format!("{name}_{signal}");
+            if caps.bdtr & BKBID == 0 {
+                return Break::new(source, cx.signal(&signal), None);
+            }
+            let output = cx.signal(&signal);
+            let output = cx.sim.add_driver(output, INTERNAL);
+            Break::new(source, cx.signal(&input_signal(&signal)), Some(output))
+        });
+    let mut breaks: Vec<_> = breaks.collect();
+    if caps.internal_break {
+        let net = cx.signal(&internal_break_of(name));
+        breaks.push(Break::new(BreakSource::Internal, net, None));
+    }
     assert_eq!(description.interrupts.len(), caps.interrupts, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
     let sources = if caps.dma { 1 + caps.pins } else { 0 };
@@ -1552,8 +1585,7 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             TriggerOutput { field, driver, driven: None, pulsed_at: None }
         })
         .collect();
-    let pins =
-        Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, triggers };
+    let pins = Pins { outputs, complements, inputs, breaks, slave_inputs, triggers };
     let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -1619,6 +1651,7 @@ async fn behaviour(cx: Cx<Regs>) {
             let now = bus.cycle;
             regs.catch_up(bus);
             regs.drive_outputs(bus);
+            regs.drive_breaks(bus);
             regs.drive_triggers(bus);
             regs.drive_requests(bus);
             (regs.next_wake(now), regs.watched())
@@ -1636,9 +1669,7 @@ struct Pins {
     complements: Vec<Option<DriverId>>,
     /// The inputs, for a timer that captures.
     inputs: Vec<NetId>,
-    /// The break inputs BKIN and BKIN2, for a timer with them.
-    breaks: Vec<NetId>,
-    internal_break: Option<NetId>,
+    breaks: Vec<Break>,
     slave_inputs: Vec<slave::Input>,
     triggers: Vec<TriggerOutput>,
 }
@@ -1678,6 +1709,11 @@ impl BreakSource {
         if self == BreakSource::Bkin2 { B2IF } else { BIF }
     }
 
+    /// The bits of TIMx_BDTR that make its input bidirectional and disarm it.
+    fn direction_bits(self) -> (u32, u32) {
+        if self == BreakSource::Bkin2 { (BK2BID, BK2DSRM) } else { (BKBID, BKDSRM) }
+    }
+
     /// How its filter samples, with TIMx_BDTR and TIMx_CR1 at `bdtr` and `cr1`,
     /// and `ck_int` HCLK cycles per timer clock cycle. Without a filter, the
     /// input acts "asynchronously" (section 17.4.20), whatever CKD says. The
@@ -1706,13 +1742,29 @@ struct Break {
     /// Whether the break was enabled and requested at the last look.
     enabled: bool,
     active: bool,
+    /// The driver of the pin of a break input that can be bidirectional, and
+    /// what it drives.
+    output: Option<DriverId>,
+    driven: Drive,
+    /// The cycle from which the pin signals a break, while it does.
+    signalled_at: Option<u64>,
 }
 
 impl Break {
-    fn new(source: BreakSource, net: NetId) -> Self {
+    fn new(source: BreakSource, net: NetId, output: Option<DriverId>) -> Self {
         let level = Level::Floating;
-        let filter = Filter::new(level);
-        Break { source, net, seen: Cursor::START, level, filter, enabled: false, active: false }
+        Break {
+            source,
+            net,
+            seen: Cursor::START,
+            level,
+            filter: Filter::new(level),
+            enabled: false,
+            active: false,
+            output,
+            driven: Drive::HighZ,
+            signalled_at: None,
+        }
     }
 }
 
@@ -1859,7 +1911,7 @@ pub struct Regs {
     bdtr_settled: u64,
     /// The break inputs, by break.
     breaks: Vec<Break>,
-    /// BKE, BKP, BK2E and BK2P as they act until `breaks_at`, the cycle at
+    /// The [`BREAK_BITS`] as they act until `breaks_at`, the cycle at
     /// which the last write of them takes effect, and whether that write
     /// is still to take effect.
     breaks_before: u32,
@@ -1904,6 +1956,11 @@ const CAPTURE: &str = "a timer's input capture";
 const TOO_SLOW_A_PCLK: &str = "a TIM16 or TIM17 that SYSCLK clocks, with PCLK below a quarter of \
                                SYSCLK (ES0418 rev 6 section 2.8.6)";
 
+/// What a bidirectional break input of the G0 runs into.
+const MISSED_BREAK: &str = "a bidirectional break shorter than two timer clock cycles, or by \
+                            software, which the break input does not signal (ES0418 rev 6 section \
+                            2.8.4)";
+
 /// Refuse a `value` that sets a bit outside `bits`, as `what`.
 fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralFault> {
     if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
@@ -1918,12 +1975,7 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, breaks, internal_break, slave_inputs, triggers } =
-            pins;
-        let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], breaks)
-            .chain(internal_break.map(|net| (BreakSource::Internal, net)))
-            .map(|(source, net)| Break::new(source, net))
-            .collect();
+        let Pins { outputs, complements, inputs, breaks, slave_inputs, triggers } = pins;
         let channels = (0..caps.channels)
             .map(|index| {
                 let complement = complements.get(index).copied().flatten();
@@ -2499,8 +2551,8 @@ impl Regs {
 
     // ---- the break ----
 
-    /// BKE, BKP, BK2E and BK2P as they act at `cycle`: a write of them takes
-    /// "1 APB clock cycle" to become effective (sections 17.3.16 and
+    /// The [`BREAK_BITS`] as they act at `cycle`: a write of them takes "1 APB
+    /// clock cycle" to become effective (sections 17.3.16, 17.4.20 and
     /// 20.4.13).
     fn break_bits(&self, cycle: u64) -> u32 {
         if cycle < self.breaks_at { self.breaks_before } else { self.bdtr & BREAK_BITS }
@@ -2539,12 +2591,84 @@ impl Regs {
             cx.report(finding);
         }
         let active = enabled && (brk.level == Level::High) == active_high;
-        if active && !brk.active {
-            self.bdtr &= !MOE;
-            self.raise(source.flag(), cycle);
-        }
+        let was = brk.active;
         let brk = &mut self.breaks[which];
         (brk.enabled, brk.active) = (enabled, active);
+        if active && !was {
+            self.bdtr &= !MOE;
+            self.raise(source.flag(), cycle);
+            self.signal_break(which, cycle, false, cx);
+        }
+        let brk = &mut self.breaks[which];
+        if !active && brk.signalled_at.is_some_and(|at| cycle < at) {
+            brk.signalled_at = None;
+            cx.report(Finding::erratum(time, MISSED_BREAK));
+        }
+        let disarm = source.direction_bits().1;
+        if self.break_bits(cycle) & disarm != 0 {
+            // Table 79: only with MOE clear.
+            if self.bdtr & MOE == 0 {
+                self.breaks[which].signalled_at = None;
+            }
+            // Section 17.4.20: "This bit is cleared by hardware when no break
+            // source is active."
+            if !active {
+                self.bdtr &= !disarm;
+                self.breaks_before &= !disarm;
+            }
+        }
+    }
+
+    /// Whether the input of break `which` is bidirectional at `cycle`: with
+    /// BKBID or BK2BID, the break enabled, and its input active low (section
+    /// 17.3.17).
+    fn is_bidirectional(&self, which: usize, cycle: u64) -> bool {
+        let source = self.breaks[which].source;
+        let bits = self.break_bits(cycle);
+        let enable = if source == BreakSource::Bkin2 { BK2E } else { BKE };
+        let (_, active_high) = self.break_setting(source, cycle);
+        self.breaks[which].output.is_some()
+            && bits & source.direction_bits().0 != 0
+            && bits & enable != 0
+            && !active_high
+    }
+
+    /// Have break `which`, which was requested at `cycle` by its input or by
+    /// `software`, force its pin low if that is bidirectional, until it is
+    /// disarmed.
+    ///
+    /// ES0418 rev 6 section 2.8.4: "not functional when the pulse width on
+    /// break/break2 input is lower than two tim_ker_clk periods. This
+    /// limitation is also valid when software break events are generated".
+    fn signal_break(&mut self, which: usize, cycle: u64, software: bool, cx: &mut BusCx) {
+        if !self.is_bidirectional(which, cycle) || self.breaks[which].signalled_at.is_some() {
+            return;
+        }
+        let missed = self.caps.misses_breaks;
+        if missed && software {
+            cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), MISSED_BREAK));
+            return;
+        }
+        let delay = if missed { 2 * self.timer_clock(cx) } else { 0 };
+        self.breaks[which].signalled_at = Some(cycle + delay);
+    }
+
+    /// Drive the bidirectional break inputs whose level changed.
+    fn drive_breaks(&mut self, cx: &mut BusCx) {
+        for which in 0..self.breaks.len() {
+            let Some(output) = self.breaks[which].output else { continue };
+            // Table 79: once MOE is set again, the break is over and armed.
+            if self.bdtr & MOE != 0 || !self.is_bidirectional(which, cx.cycle) {
+                self.breaks[which].signalled_at = None;
+            }
+            let brk = &mut self.breaks[which];
+            let low = brk.signalled_at.is_some_and(|at| at <= cx.cycle);
+            let drive = if low { Drive::Low } else { Drive::HighZ };
+            if drive != brk.driven {
+                brk.driven = drive;
+                cx.drive(output, drive);
+            }
+        }
     }
 
     /// Look at the breaks after a write of TIMx_AF1 or TIM1_AF2, which acts
@@ -2665,7 +2789,9 @@ impl Regs {
             .map(|index| self.channels[index].ref_at + self.dead_time)
             .filter(|&at| at > cycle)
             .min();
-        let breaks = self.breaks_pending.then_some(self.breaks_at);
+        let signalled = self.breaks.iter().filter_map(|brk| brk.signalled_at);
+        let breaks = signalled.filter(|&at| at > cycle);
+        let breaks = breaks.chain(self.breaks_pending.then_some(self.breaks_at)).min();
         let pulse = self.pulse_ends().filter(|&end| end > cycle).min();
         let captures = self.capturing().map(|index| &self.channels[index].filter);
         let triggers = self.slave.inputs.iter().filter(|input| input.used);
@@ -2988,13 +3114,15 @@ impl Regs {
         }
         // Section 20.6.5: "MOE bit is cleared and BIF flag is set."
         // Section 17.4.6: B2G does the same with B2IF.
-        if value & BG != 0 {
+        for (event, source) in [(BG, BreakSource::Bkin), (B2G, BreakSource::Bkin2)] {
+            if value & event == 0 {
+                continue;
+            }
             self.bdtr &= !MOE;
-            self.raise(BIF, cx.cycle);
-        }
-        if value & B2G != 0 {
-            self.bdtr &= !MOE;
-            self.raise(B2IF, cx.cycle);
+            self.raise(source.flag(), cx.cycle);
+            if let Some(which) = self.breaks.iter().position(|brk| brk.source == source) {
+                self.signal_break(which, cx.cycle, true, cx);
+            }
         }
         Ok(())
     }
@@ -3168,11 +3296,6 @@ impl Regs {
         }
         if value & LOCK != 0 {
             return Err(PeripheralFault::Unmodelled { what: "timer register locking (LOCK)" });
-        }
-        if value & (BKDSRM | BKBID | BK2DSRM | BK2BID) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)",
-            });
         }
         // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
         if value & BK2E != 0 && value & (OSSI | OSSR) != OSSI | OSSR {
@@ -3632,7 +3755,7 @@ impl Regs {
         let offset = addr - self.base;
         if offset & !3 == reg::BDTR && self.caps.breaks() && cx.cycle < self.bdtr_settled {
             return Err(PeripheralFault::Unmodelled {
-                what: "reading TIMx_BDTR before a write that sets MOE or changes BKE or BKP shows",
+                what: "reading TIMx_BDTR before a write that sets MOE or changes a break bit shows",
             });
         }
         let shift = 8 * (offset & 3);
@@ -3669,6 +3792,7 @@ impl Regs {
         let value = self.register(register)? & !mask | value << shift & mask;
         self.write_register(register, value, cx)?;
         self.drive_outputs(cx);
+        self.drive_breaks(cx);
         Ok(())
     }
 }
@@ -3814,6 +3938,8 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod bidirectional_tests;
 #[cfg(test)]
 mod capabilities_tests;
 #[cfg(test)]

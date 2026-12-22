@@ -264,7 +264,11 @@ pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("CH4", Direction::Both),
 ];
 
-pub use microsim_stm32::timer::{TIM14_SIGNALS, TIM16_SIGNALS};
+/// The signals of TIM16 and TIM17.
+pub const TIM16_SIGNALS: &[(&str, Direction)] =
+    &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::In)];
+
+pub use microsim_stm32::timer::TIM14_SIGNALS;
 
 /// Add TIM1.
 pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
