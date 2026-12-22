@@ -359,13 +359,6 @@ impl Nets {
         history[..end].iter().rev().copied()
     }
 
-    /// What `input` read just before `time`, leaving out a change at `time`
-    /// itself, as [`Nets::level_before`] does for a level.
-    pub fn reading_before(&self, input: InputId, time: Time) -> Level {
-        let history = &self.inputs[input.0 as usize].history;
-        history[history.partition_point(|&(since, _)| since < time).saturating_sub(1)].1
-    }
-
     /// The changes of what `input` reads at times in `range`, oldest first,
     /// as [`Nets::changes_in`] gives a net's. What it read as it was
     /// registered is not a change.
