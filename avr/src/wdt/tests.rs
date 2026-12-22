@@ -462,6 +462,16 @@ fn the_time_out_does_not_follow_the_chips_clock() {
     assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE);
 }
 
+/// Table 11-2 gives the time-outs in cycles of the oscillator, whose
+/// frequency is the parameter fWDT: 2048 cycles at 100 kHz are 20.48 ms.
+#[test]
+fn the_time_out_follows_the_oscillators_frequency() {
+    let config = crystal(16_000_000).fuse("SUT", 0b01).param("fWDT", "100 kHz").unwrap();
+    let mut mcu = build_for(config, |a| program(a, |a| set(a, WDIE)));
+    assert_eq!(wdif_around(&mut mcu, Time::from_us(20_480)), [false, true]);
+    assert_eq!(wdif_around(&mut mcu, Time::from_us(40_960)), [true, true]);
+}
+
 /// SMCR for power-down mode, with SE: DS40002061B table 10-2.
 const POWER_DOWN: u8 = 0b010 << 1 | 1;
 

@@ -4,7 +4,7 @@ use crate::atmega48;
 use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
-use crate::testing::crystal;
+use crate::testing::{WATCHDOG_HZ, crystal};
 use crate::{atmega16u2, atmega168p};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
@@ -16,7 +16,7 @@ fn shipped() -> Config {
 }
 
 fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock().map(|clock| clock.hz())
+    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 /// DS40002061B section 9.2.1: "The device is shipped with internal RC
@@ -24,7 +24,7 @@ fn clock(config: &Config) -> Result<u64, String> {
 /// 1.0MHz system clock." Section 9.12.2: CLKPS then resets to 0011.
 #[test]
 fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
-    let clock = shipped().system_clock().unwrap();
+    let clock = shipped().system_clock(WATCHDOG_HZ).unwrap();
     assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0b0011 });
     assert_eq!(clock.hz(), 1_000_000);
 
@@ -50,7 +50,7 @@ fn a_chip_made_from_its_device_alone_is_as_shipped() {
 /// 0000, a division by 1.
 #[test]
 fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
-    let clock = shipped().unprogram("CKDIV8").system_clock().unwrap();
+    let clock = shipped().unprogram("CKDIV8").system_clock(WATCHDOG_HZ).unwrap();
     assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0 });
 
     let mut mcu = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
@@ -69,6 +69,15 @@ fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
 fn cksel_0011_selects_the_128_khz_oscillator() {
     assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8")), Ok(128_000));
     assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011)), Ok(16_000));
+}
+
+/// DS40002061B figure 9-1: that is the watchdog oscillator, so its frequency
+/// is the system clock's too.
+#[test]
+fn the_128_khz_clock_source_runs_at_the_watchdog_oscillators_frequency() {
+    let config = shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8");
+    let mcu = Standalone::new(config.param("fWDT", "119 kHz").unwrap()).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 119_000);
 }
 
 /// DS40002061B table 9-15: CKSEL = 0000 selects a clock on XTAL1, of 0 to
@@ -271,8 +280,8 @@ fn a_device_has_no_fuses_the_models_do_not_know() {
 /// The start-up time after an external reset that the fuses of `config`
 /// select: cycles of the clock source, and of the watchdog oscillator.
 fn start_up(config: &Config) -> Result<(u64, u64), String> {
-    let source_hz = config.system_clock()?.source_hz;
-    config.delay(source_hz).map(|delay| (delay.ck, delay.time_out))
+    let source_hz = config.system_clock(WATCHDOG_HZ)?.source_hz;
+    config.delay(source_hz, WATCHDOG_HZ).map(|delay| (delay.ck, delay.time_out))
 }
 
 /// The start-up times that SUT selects, from 00 to 11, for a clock source
@@ -342,14 +351,28 @@ fn cksel0_and_sut_select_the_start_up_time_of_the_crystal_oscillators() {
     }
 }
 
-/// DS40002061B table 9-2: 512 cycles of the watchdog oscillator take 4.1 ms
-/// typically at VCC = 5.0 V, and 8K take 65 ms.
+/// The time that `ck` cycles of a clock of 8 MHz and `time_out` of a watchdog
+/// oscillator of `watchdog_hz` take.
+fn delay(ck: u64, time_out: u64, watchdog_hz: u64) -> Time {
+    Delay { ck, source_hz: 8_000_000, time_out, watchdog_hz }.time()
+}
+
+/// DS40002061B table 9-14: 512 cycles of an oscillator of 128 kHz take 4 ms,
+/// and 8K take 64 ms.
 #[test]
-fn the_start_up_time_counts_the_clock_source_and_the_typical_time_out() {
-    let delay = |ck, time_out| Delay { ck, source_hz: 8_000_000, time_out }.time();
-    assert_eq!(delay(14, 0), Time::from_ns(1_750));
-    assert_eq!(delay(14, SHORT), Time::from_ns(4_101_750));
-    assert_eq!(delay(14, LONG), Time::from_ns(65_001_750));
+fn the_start_up_time_counts_the_clock_source_and_the_watchdog_oscillator() {
+    assert_eq!(delay(14, 0, WATCHDOG_HZ), Time::from_ns(1_750));
+    assert_eq!(delay(14, SHORT, WATCHDOG_HZ), Time::from_ns(4_001_750));
+    assert_eq!(delay(14, LONG, WATCHDOG_HZ), Time::from_ns(64_001_750));
+}
+
+/// DS40002061B table 9-2: 512 cycles take typically 4.1 ms at 5.0 V and 4.3 ms
+/// at 3.0 V, and 8K cycles 65 ms and 69 ms: at about 126 kHz and 119 kHz.
+#[test]
+fn a_slower_watchdog_oscillator_gives_the_time_outs_of_table_9_2() {
+    let us = |time_out, hz| delay(0, time_out, hz).as_ps() / 1_000_000;
+    assert_eq!((us(SHORT, 126_000), us(LONG, 126_000)), (4_063, 65_015));
+    assert_eq!((us(SHORT, 119_000), us(LONG, 119_000)), (4_302, 68_840));
 }
 
 #[test]

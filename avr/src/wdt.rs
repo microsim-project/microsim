@@ -19,10 +19,9 @@
 //! the chip: WDE is locked to 1 and WDIE to 0. The timed sequence still
 //! changes WDP3:0.
 //!
-//! The oscillator runs at its nominal 128 kHz (figure 11-7), from power-on.
-//! Table 9-2 gives tTOUT, which it times as well, as 4.1 ms for 512 of its
-//! cycles, which would be 125 kHz, and table 11-2 the time-outs as 16 ms for
-//! 2048, which is 128 kHz.
+//! The oscillator runs from power-on, at the frequency of the parameter fWDT,
+//! typically 128 kHz (figure 11-7). It times the start-up delay after a reset
+//! too.
 //!
 //! The datasheets leave some things open. In these the model does as
 //! Microchip's simulator core for the ATmega168P:
@@ -44,7 +43,7 @@ use crate::layout::{Layout, ModelledRegister};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Clock, Time, first};
 
 /// Watchdog Timer Control Register.
 pub const WDTCSR: u16 = 0x60;
@@ -74,9 +73,6 @@ pub const RESTART: Signal = Signal { number: 0, data: [0; 2] };
 /// clear WDCE after four clock cycles."
 const WDCE_CYCLES: u64 = 4;
 
-/// The period of the oscillator, at 128 kHz.
-const PERIOD: Time = Time::from_ps(7_812_500);
-
 /// The cycles of the shortest time-out, with WDP3:0 = 0: table 11-2. Each
 /// setting after it doubles them.
 const SHORTEST: u64 = 2048;
@@ -88,6 +84,8 @@ const LAST_WDP: u8 = 9;
 pub struct Regs {
     layout: Layout,
     vector: u32,
+    /// The oscillator's clock, whose time zero is power-on.
+    oscillator: Clock,
     /// Whether the WDTON fuse is programmed.
     always_on: bool,
     wdif: bool,
@@ -107,13 +105,14 @@ pub struct Regs {
 
 pub type Wdt = Async<Regs>;
 
-/// The watchdog with its register where a device has it, and its interrupt at
-/// `vector`. It is stopped until the program starts it, unless it is
-/// `always_on`, by the WDTON fuse.
-pub fn placed(layout: Layout, vector: u32, always_on: bool) -> Wdt {
+/// The watchdog with its register where a device has it, its interrupt at
+/// `vector` and an oscillator of `hz`. It is stopped until the program starts
+/// it, unless it is `always_on`, by the WDTON fuse.
+pub fn placed(layout: Layout, vector: u32, hz: u64, always_on: bool) -> Wdt {
     let regs = Regs {
         layout,
         vector,
+        oscillator: Clock::new(hz),
         always_on,
         wdif: false,
         raised_at: 0,
@@ -144,14 +143,14 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// The oscillator's last edge at the cycle being processed. It has edge 0 at
-/// power-on.
-fn edge(cx: &BusCx) -> u64 {
-    let since_power_on = cx.clock.time_of_edge(cx.cycle) - cx.clock.time_of_edge(0);
-    since_power_on.as_ps() / PERIOD.as_ps()
-}
-
 impl Regs {
+    /// The oscillator's last edge at the cycle being processed. It has edge 0
+    /// at power-on.
+    fn edge(&self, cx: &BusCx) -> u64 {
+        let since_power_on = cx.clock.time_of_edge(cx.cycle) - cx.clock.time_of_edge(0);
+        self.oscillator.edge_at_or_after(since_power_on + Time::from_ps(1)) - 1
+    }
+
     /// The oscillator's cycles to a time-out: table 11-2.
     fn cycles(&self) -> u64 {
         SHORTEST << self.wdp
@@ -160,7 +159,7 @@ impl Regs {
     /// Time out if the count is over: table 11-1.
     fn time_out(&mut self, cx: &mut BusCx) {
         let Some(from) = self.from else { return };
-        let count = edge(cx) - from;
+        let count = self.edge(cx) - from;
         if count < self.cycles() {
             return;
         }
@@ -177,14 +176,14 @@ impl Regs {
 
     /// The cycle of the next time-out.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
-        let over = self.from? + self.cycles();
-        Some(cx.clock.edge_at_or_after(cx.clock.time_of_edge(0) + PERIOD * over))
+        let over = self.oscillator.time_of_edge(self.from? + self.cycles());
+        Some(cx.clock.edge_at_or_after(cx.clock.time_of_edge(0) + over))
     }
 
     /// Run while WDE or WDIE is set, from zero if it did not.
     fn start_or_stop(&mut self, cx: &BusCx) {
         let runs = self.wde || self.wdie;
-        self.from = runs.then(|| self.from.unwrap_or_else(|| edge(cx)));
+        self.from = runs.then(|| self.from.unwrap_or_else(|| self.edge(cx)));
     }
 
     fn read_wdtcsr(&self, cycle: u64) -> u8 {
@@ -264,7 +263,7 @@ impl Registers for Regs {
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         debug_assert_eq!(signal, RESTART, "the core has no other signal for the watchdog");
-        self.from = self.from.map(|_| edge(cx));
+        self.from = self.from.map(|_| self.edge(cx));
         Ok(())
     }
 }

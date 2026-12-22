@@ -188,20 +188,22 @@ impl SystemClock {
 /// 8.1 MHz. The model runs it at its nominal frequency.
 pub const RC_HZ: u64 = 8_000_000;
 
-/// The frequency of the 128 kHz internal oscillator, DS40002061B section
-/// 9.7, nominal.
-pub const RC_128K_HZ: u64 = 128_000;
-
 /// The frequency the low-frequency crystal oscillator is made for,
 /// DS40002061B section 9.5.
 pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 
 /// The system clock that `bytes` select, from the internal oscillators and
 /// what the board gives, or why the chip would not run as the fuses ask.
+///
+/// The 128 kHz internal oscillator is the watchdog's, which runs at
+/// `watchdog_hz`: DS40002061B figure 9-1 has the watchdog oscillator feed the
+/// clock multiplexer. DS40002211A figure 10-1 does not, but shows no other
+/// oscillator for the ATmega2560's 128 kHz source.
 pub(crate) fn system_clock(
     device: &Device,
     bytes: &[u8],
     board: Board,
+    watchdog_hz: u64,
 ) -> Result<SystemClock, String> {
     unmodelled(device, bytes)?;
     let cksel = value(device, bytes, "CKSEL");
@@ -228,7 +230,7 @@ pub(crate) fn system_clock(
         },
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
         Source::Rc => RC_HZ,
-        Source::Rc128k => RC_128K_HZ,
+        Source::Rc128k => watchdog_hz,
         Source::LowFrequencyCrystal => {
             crystal((WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ), "low-frequency crystal oscillator")?
         }
@@ -269,25 +271,24 @@ pub(crate) struct Delay {
     pub source_hz: u64,
     /// Cycles of the watchdog oscillator: tTOUT.
     pub time_out: u64,
+    /// The frequency of the watchdog oscillator.
+    pub watchdog_hz: u64,
 }
 
 impl Delay {
-    /// The time it takes, with tTOUT as DS40002061B table 9-2 gives it
-    /// typically at VCC = 5.0 V: 4.1 ms for 512 cycles of the watchdog
-    /// oscillator and 65 ms for 8K. Its frequency depends on VCC (section
-    /// 9.2.2), which is not modelled.
+    /// The time it takes.
     ///
-    /// The cycles of the clock source are rounded down to the picosecond,
-    /// as a clock's edge times are, so that n of them end at its nth edge.
+    /// At its nominal 128 kHz the watchdog oscillator makes tTOUT 4 ms or
+    /// 64 ms, as DS40002061B table 9-14 has it. Table 9-2 gives it typically as
+    /// 4.1 ms and 65 ms at VCC = 5.0 V, for the same cycles, as the
+    /// frequency depends on VCC (section 9.2.2). The model does not change
+    /// the frequency with VCC.
+    ///
+    /// The cycles of each clock are rounded down to the picosecond, as a
+    /// clock's edge times are, so that n of them end at its nth edge.
     pub fn time(&self) -> Time {
-        let ck = Time::from_ps(self.ck * 1_000_000_000_000 / self.source_hz);
-        let time_out = match self.time_out {
-            NO_TIME_OUT => Time::ZERO,
-            SHORT_TIME_OUT => Time::from_us(4_100),
-            LONG_TIME_OUT => Time::from_ms(65),
-            cycles => unreachable!("table 9-2 has no time-out of {cycles} cycles"),
-        };
-        ck + time_out
+        let time = |cycles, hz| Time::from_ps(cycles * 1_000_000_000_000 / hz);
+        time(self.ck, self.source_hz) + time(self.time_out, self.watchdog_hz)
     }
 
     /// One cycle of the clock source.
@@ -303,8 +304,14 @@ const SHORT_TIME_OUT: u64 = 512;
 const LONG_TIME_OUT: u64 = 8 * 1024;
 
 /// The start-up time after a reset that `bytes` select, for a clock source
-/// of `source_hz`, or why SUT does not select one.
-pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Delay, String> {
+/// of `source_hz` and a watchdog oscillator of `watchdog_hz`, or why SUT does
+/// not select one.
+pub(crate) fn delay(
+    device: &Device,
+    bytes: &[u8],
+    source_hz: u64,
+    watchdog_hz: u64,
+) -> Result<Delay, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
     let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
     let by_sut = |ck| match sut {
@@ -343,7 +350,7 @@ pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Del
     } else {
         time_out
     };
-    Ok(Delay { ck, source_hz, time_out })
+    Ok(Delay { ck, source_hz, time_out, watchdog_hz })
 }
 
 /// The start-up time from power-down and power-save mode, which passes

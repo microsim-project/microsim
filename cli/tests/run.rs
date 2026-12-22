@@ -27,9 +27,9 @@ fn what_the_firmware_sends_is_printed() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the ATmega328P!\n");
     // The firmware sleeps with interrupts off once it is done, 7.1 ms after
-    // it starts. It starts 14 CK and 65 ms after power-on, typical at 5 V
-    // (DS40002061B tables 9-2 and 9-6).
-    assert!(stderr(&output).starts_with("halted after 72.1 ms"), "{}", stderr(&output));
+    // it starts. It starts 14 CK and 64 ms after power-on, 8K cycles of the
+    // watchdog oscillator (DS40002061B tables 9-2 and 9-6).
+    assert!(stderr(&output).starts_with("halted after 71.1 ms"), "{}", stderr(&output));
 }
 
 /// The ATmega2560 prints on USART0, PE0 and PE1, and the ATmega32U4 and

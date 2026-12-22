@@ -142,7 +142,7 @@ fn the_spi_writes_and_reads_the_expander_in_modes_0_and_3() {
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
 /// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. It starts
-/// 14 CK and 4.1 ms after power-on (table 9-6).
+/// 14 CK and 4 ms after power-on (table 9-6).
 fn crystal_16mhz() -> Config {
     Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }

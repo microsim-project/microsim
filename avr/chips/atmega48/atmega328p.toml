@@ -501,3 +501,14 @@ vcc = 1.8
 low = { of_vcc = 0.1 }
 high = { of_vcc = 0.9 }
 checked = true
+
+# The watchdog oscillator's frequency, for which the datasheet has no symbol.
+# Section 9.7: 128 kHz, which "is nominal at 3V and 25C", and table 11-2's
+# time-outs give the same at 5 V. Table 9-2 has 8K cycles take 65 ms at 5 V and
+# 69 ms at 3 V, which would be 126 kHz and 119 kHz, and figure 31-366 plots the
+# frequency between 106 and 120 kHz.
+[parameter.fWDT]
+type = "frequency"
+typical = "128 kHz"
+conditions = "VCC = 3 V, 25 C"
+checked = true

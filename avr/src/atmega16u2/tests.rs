@@ -4,7 +4,7 @@ use super::*;
 use crate::device::{Model, Pin, ResetPin};
 use crate::exint;
 use crate::fuses::SystemClock;
-use crate::testing::{in_u1, load_elf_for, read_pd2};
+use crate::testing::{WATCHDOG_HZ, in_u1, load_elf_for, read_pd2};
 use crate::usb;
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
@@ -25,7 +25,7 @@ fn in_atmega16u2(fault: ComponentFault) -> Fault {
 }
 
 fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock().map(|clock| clock.hz())
+    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -150,7 +150,7 @@ fn reset_is_pc1() {
 #[test]
 fn a_shipped_atmega16u2_runs_from_its_crystal_divided_by_8() {
     let config = Config::new(device()).crystal(16_000_000);
-    let clock = config.system_clock().unwrap();
+    let clock = config.system_clock(WATCHDOG_HZ).unwrap();
     assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
 }
 

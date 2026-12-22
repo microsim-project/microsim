@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::device::{Model, Pin, ResetPin};
-use crate::fuses::{Delay, SystemClock};
+use crate::fuses::SystemClock;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{in_peripheral, in_u1, load_elf_for, part_between, read_pd2};
+use crate::testing::{WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
@@ -36,7 +36,7 @@ fn other(name: &str) -> &'static Device {
 }
 
 fn clock(config: &Config) -> Result<u64, String> {
-    config.system_clock().map(|clock| clock.hz())
+    config.system_clock(WATCHDOG_HZ).map(|clock| clock.hz())
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -184,7 +184,7 @@ fn reset_is_a_pin_of_its_own() {
 #[test]
 fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
     let config = Config::new(device()).crystal(16_000_000);
-    let clock = config.system_clock().unwrap();
+    let clock = config.system_clock(WATCHDOG_HZ).unwrap();
     assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
 }
 
@@ -224,11 +224,11 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
     let config = |cksel, sut| board().crystal(32_768).fuse("CKSEL", cksel).fuse("SUT", sut);
     for cksel in [0b0100, 0b0101] {
         for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-            let delay = config(cksel, sut).delay(32_768).unwrap();
-            assert_eq!(delay, Delay { ck: 14, source_hz: 32_768, time_out });
+            let delay = config(cksel, sut).delay(32_768, WATCHDOG_HZ).unwrap();
+            assert_eq!((delay.ck, delay.time_out), (14, time_out));
         }
         let why = format!("SUT = 11 is reserved for CKSEL = {cksel:04b}");
-        assert_eq!(config(cksel, 0b11).delay(32_768), Err(why));
+        assert_eq!(config(cksel, 0b11).delay(32_768, WATCHDOG_HZ), Err(why));
     }
 }
 
@@ -238,8 +238,8 @@ fn the_low_frequency_crystal_oscillator_starts_after_14_ck() {
 fn the_internal_rc_oscillator_starts_after_14_ck() {
     let config = |sut| board().fuse("CKSEL", 0b0010).fuse("SUT", sut);
     for (sut, time_out) in [(0b00, 0), (0b01, 512), (0b10, 8 * 1024)] {
-        let delay = config(sut).delay(8_000_000).unwrap();
-        assert_eq!(delay, Delay { ck: 14, source_hz: 8_000_000, time_out });
+        let delay = config(sut).delay(8_000_000, WATCHDOG_HZ).unwrap();
+        assert_eq!((delay.ck, delay.time_out), (14, time_out));
     }
 }
 

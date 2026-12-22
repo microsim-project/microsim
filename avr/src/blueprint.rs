@@ -59,14 +59,17 @@ impl Blueprint for Avr {
         self.config.set_fuse(name, value)
     }
 
-    /// The model takes no parameters yet: its start-up time-out is typical,
-    /// as [`Config::skip_start_up`] says.
-    fn param(&mut self, symbol: &str, _: &dyn Parameter, _: bool) -> Result<(), String> {
-        Err(format!("the {} has no parameter {symbol}", self.config.device.name))
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+        self.config = match force {
+            false => self.config.clone().param(symbol, value)?,
+            true => self.config.clone().param_force(symbol, value)?,
+        };
+        Ok(())
     }
 
-    /// The model takes no parameters, so there is nothing to choose.
-    fn params(&mut self, _: Param) {}
+    fn params(&mut self, param: Param) {
+        self.config = self.config.clone().params(param);
+    }
 
     /// A crystal or a ceramic resonator between XTAL1 and XTAL2.
     fn crystal(&mut self, [a, b]: [&str; 2], hz: u64) -> Result<(), String> {

@@ -10,6 +10,10 @@ use crate::atmega328p;
 use crate::device::Device;
 use crate::mega::{Config, Standalone, Stop};
 
+/// fWDT, the frequency of the watchdog oscillator, typical in every AVR's
+/// description.
+pub const WATCHDOG_HZ: u64 = 128_000;
+
 /// The fault a run stops with where U1, the chip under test named `chip`,
 /// faults with `fault`.
 pub fn in_u1(chip: &str, fault: ComponentFault) -> Fault {

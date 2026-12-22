@@ -30,9 +30,10 @@ pub fn cell_chip() -> Config {
     Config::new(device()).crystal(CLOCK_HZ).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }
 
-/// How long a cell stays in reset after power-on: 14 CK and 4.1 ms with
-/// its fuses (DS40002061B table 9-6), typical at 5 V (table 9-2).
-pub const START_UP: Time = Time::from_ns(4_100_875);
+/// How long a cell stays in reset after power-on: 14 CK and, with its fuses,
+/// 512 cycles of the watchdog oscillator (DS40002061B tables 9-6 and 9-2), 4 ms
+/// at the typical 128 kHz.
+pub const START_UP: Time = Time::from_ns(4_000_875);
 
 /// Far longer than any cell takes to deal with an edge: a few hundred
 /// cycles, at 62.5 ns each.

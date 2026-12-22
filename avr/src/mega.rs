@@ -11,7 +11,7 @@
 //! register is a fault that names the register: a register without a model
 //! that acted as plain memory could make broken firmware look like it works.
 //!
-//! The chip is a device in a [`Sim`](microsim_core::sim::Sim), run by
+//! The chip is a device in a [`Sim`], run by
 //! [`microsim_core::chip`] like every other chip. Peripherals read the nets
 //! and change their own registers; what they want changed outside the chip
 //! (pin drivers) they ask for as effects, which the simulation applies after
@@ -32,14 +32,16 @@ use super::system::{Jtd, System};
 use super::{Bus, ComponentFault, Cycles};
 use super::{jtag, reset, spi, timer8, timer10, timer16, twi, usart, usb, wdt, xmem};
 use crate::clock_switch::Fused;
-use microsim_core::FindingKind;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request, SharedState,
     Step,
 };
+use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId};
+use microsim_core::sim::{Builder, Sim};
+use microsim_core::{ComponentId, FindingKind};
+use microsim_desc::set_param;
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -54,7 +56,7 @@ const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
-/// A megaAVR chip: a device in a [`Sim`](microsim_core::sim::Sim).
+/// A megaAVR chip: a device in a [`Sim`].
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single megaAVR chip in it.
@@ -86,17 +88,20 @@ pub struct Config {
     pub device: &'static Device,
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
+    params: Params,
     board: fuses::Board,
     /// Whether the chip runs at once after power-on.
     skip_start_up: bool,
 }
 
 impl Config {
-    /// A chip as it is shipped, whose pins are on nets of their own.
+    /// A chip as it is shipped, whose pins are on nets of their own, with its
+    /// parameters as the simulation chooses them.
     pub fn new(device: &'static Device) -> Self {
         Config {
             device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
+            params: Params::default(),
             board: fuses::Board::default(),
             skip_start_up: false,
         }
@@ -105,11 +110,45 @@ impl Config {
     /// Run the first instruction at power-on, without the start-up time
     /// that the fuses select (DS40002061B section 11.3), as hardware never
     /// does: for tests that count cycles from power-on, and for comparisons
-    /// with simulators that start at once. Unless skipped, the start-up
-    /// time has its time-out as table 9-2 gives it typically at 5 V.
+    /// with simulators that start at once. Unless skipped, the time-out in
+    /// it is as long as the watchdog oscillator makes it, whose frequency is
+    /// the parameter fWDT.
     pub fn skip_start_up(mut self) -> Self {
         self.skip_start_up = true;
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"fWDT"`, the frequency of the watchdog oscillator, to one of the
+    /// datasheet's values or to a value of its own within the datasheet's
+    /// limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+        self.set_param(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+        self.set_param(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Self {
+        self.params.all(param);
+        self
+    }
+
+    fn set_param(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Self, String> {
+        let device = self.device;
+        set_param(&device.name, &device.parameters, &mut self.params, symbol, value, force)?;
+        Ok(self)
     }
 
     /// Give the chip a crystal, or a ceramic resonator, of `hz` between
@@ -198,16 +237,32 @@ impl Config {
         &self.fuses
     }
 
-    /// The system clock the fuses select, or why the chip would not run as
-    /// they ask.
-    pub(crate) fn system_clock(&self) -> Result<fuses::SystemClock, String> {
-        fuses::system_clock(self.device, &self.fuses, self.board)
+    /// fWDT, the frequency of the watchdog oscillator in Hz, for the chip that
+    /// is `component` in `sim`: its description's checked parameter of that
+    /// name.
+    fn watchdog_hz(&self, sim: &Sim, component: ComponentId) -> Result<u64, String> {
+        let mut parameters = self.device.parameters.iter();
+        let fwdt = parameters.find(|parameter| parameter.symbol == "fWDT");
+        let Some(fwdt) = fwdt.filter(|parameter| parameter.frequency().is_some()) else {
+            return Err("its description needs a checked parameter fWDT, a frequency".to_owned());
+        };
+        match fwdt.frequency_in(&self.params, sim, component)?.as_hz() {
+            0 => Err("parameter fWDT: the watchdog oscillator does not run at 0 Hz".to_owned()),
+            hz => Ok(hz),
+        }
+    }
+
+    /// The system clock the fuses select, with a watchdog oscillator of
+    /// `watchdog_hz`, or why the chip would not run as they ask.
+    pub(crate) fn system_clock(&self, watchdog_hz: u64) -> Result<fuses::SystemClock, String> {
+        fuses::system_clock(self.device, &self.fuses, self.board, watchdog_hz)
     }
 
     /// How long the chip stays in reset after a reset, as the fuses select
-    /// for a clock source of `source_hz`.
-    pub(crate) fn delay(&self, source_hz: u64) -> Result<fuses::Delay, String> {
-        fuses::delay(self.device, &self.fuses, source_hz)
+    /// for a clock source of `source_hz` and a watchdog oscillator of
+    /// `watchdog_hz`.
+    pub(crate) fn delay(&self, source_hz: u64, watchdog_hz: u64) -> Result<fuses::Delay, String> {
+        fuses::delay(self.device, &self.fuses, source_hz, watchdog_hz)
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -1214,6 +1269,8 @@ struct Wiring<'a> {
     twi: Option<twi::Wires>,
     /// Whether the WDTON fuse is programmed.
     wdton: bool,
+    /// The frequency of the watchdog oscillator.
+    watchdog_hz: u64,
 }
 
 impl Wiring<'_> {
@@ -1346,7 +1403,8 @@ fn add_model(
             peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
         }
         Model::Wdt { layout, vector } => {
-            peripherals.push(name, wdt::placed(layout.clone(), *vector, wiring.wdton))
+            let (hz, always_on) = (wiring.watchdog_hz, wiring.wdton);
+            peripherals.push(name, wdt::placed(layout.clone(), *vector, hz, always_on))
         }
         Model::Usart { layout, vectors, .. } => {
             let (txd_driver, rxen, rxd) = wiring.usarts[name];
@@ -1414,8 +1472,9 @@ impl Core for Cpu {
     /// own is named `RESET`, as on the ATmega32U4.
     fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
-        let clock = config.system_clock().map_err(refused)?;
-        let delay = config.delay(clock.source_hz).map_err(refused)?;
+        let watchdog_hz = config.watchdog_hz(sim, sim.component()).map_err(refused)?;
+        let clock = config.system_clock(watchdog_hz).map_err(refused)?;
+        let delay = config.delay(clock.source_hz, watchdog_hz).map_err(refused)?;
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
@@ -1472,6 +1531,7 @@ impl Core for Cpu {
             spi,
             twi,
             wdton: fuses::programmed(device, &fuses, "WDTON"),
+            watchdog_hz,
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

@@ -721,4 +721,5 @@ fn a_parameter_that_cannot_be_set_is_refused() {
         error,
         "cannot set a parameter of the ATmega328P-PU: the ATmega328P has no parameter tTOUT"
     );
+    assert!(part("ATmega328P-PU").unwrap().param("fWDT", "114 kHz").is_ok());
 }
