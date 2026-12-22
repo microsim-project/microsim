@@ -47,6 +47,7 @@ use microsim_desc::{
 
 pub mod apb;
 pub mod blueprint;
+pub mod bypass;
 pub mod c0;
 pub mod clocks;
 pub mod crc;
@@ -97,6 +98,7 @@ pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
 
+use bypass::ClockPin;
 use clocks::{Clocks, FlashLimits};
 use crystal::CrystalPins;
 use gate::{Gate, Gates};
@@ -127,6 +129,8 @@ pub struct Shared {
     pub hse: Option<oscillator::Oscillator>,
     /// The HSE's pins, if the part's package has both.
     pub hse_pins: Option<CrystalPins>,
+    /// The pin of the HSE that takes a clock, if the part's package has it.
+    pub hse_input: Option<ClockPin>,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -202,6 +206,7 @@ impl Shared {
             lse_pins: None,
             hse: None,
             hse_pins: None,
+            hse_input: None,
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
@@ -249,11 +254,19 @@ impl Shared {
         }
     }
 
-    /// Give the HSE its pins as it starts, or give them back to the ports as it
-    /// stops.
+    /// Give the HSE its pins as it starts from its crystal, or give them back
+    /// to the ports as it stops.
     pub fn give_hse_pins(&mut self, to_oscillator: bool) {
         if let Some(pins) = &self.hse_pins {
             pins.give(&mut self.inputs, Taken::Hse, to_oscillator);
+        }
+    }
+
+    /// Give the HSE the one pin it has while it is bypassed as it starts, or
+    /// give it back to the port as it stops.
+    pub fn give_hse_input(&mut self, to_oscillator: bool) {
+        if let Some(pin) = &self.hse_input {
+            pin.give(&mut self.inputs, to_oscillator);
         }
     }
 
@@ -407,6 +420,10 @@ pub struct Description {
     /// The pads of the pins that an HSE crystal goes on, as [`Self::lse_pins`]:
     /// see [`Family::hse_signals`].
     pub hse_pins: Option<[String; 2]>,
+    /// The pad of the pin that takes a clock for the HSE, if a pin of the
+    /// part's package carries it: the input of the first of
+    /// [`Family::hse_signals`] that is there.
+    pub hse_input: Option<String>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
@@ -884,6 +901,7 @@ impl Description {
             inputs: Inputs::new(chip)?,
             lse_pins: crystal_pins(&[family.lse_signals], chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
+            hse_input: clock_pin(family.hse_signals, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             lsi_frequency: frequency(chip, "fLSI")?,
@@ -1098,27 +1116,41 @@ fn crystal_pins(
     chip: &Chip,
     pins: &[String],
 ) -> Result<Option<[String; 2]>, Error> {
-    let pad = |signal: &str| -> Result<Option<String>, Error> {
-        let carries = |pad: &&microsim_desc::Pad| {
-            let function = |function: &microsim_desc::Function| {
-                function.peripheral.is_none() && function.signal == signal
-            };
-            pins.contains(&pad.name) && pad.functions.iter().any(function)
-        };
-        let pads: Vec<_> = chip.pads.iter().filter(carries).collect();
-        match pads[..] {
-            [] => Ok(None),
-            [pad] if !pad.checked => error(format!("pad {} is not checked", pad.name)),
-            [pad] => Ok(Some(pad.name.clone())),
-            _ => error(format!("several pins carry {signal}")),
-        }
-    };
     for [input, output] in signals {
-        if let (Some(input), Some(output)) = (pad(input)?, pad(output)?) {
+        let pads = [pad_with(input, chip, pins)?, pad_with(output, chip, pins)?];
+        if let [Some(input), Some(output)] = pads {
             return Ok(Some([input, output]));
         }
     }
     Ok(None)
+}
+
+/// The pad among `pins`, those of the part, that takes the clock of a bypassed
+/// oscillator: the first of the inputs of `signals` that one carries.
+fn clock_pin(signals: &[[&str; 2]], chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
+    for [input, _] in signals {
+        if let Some(pad) = pad_with(input, chip, pins)? {
+            return Ok(Some(pad));
+        }
+    }
+    Ok(None)
+}
+
+/// The pad among `pins`, those of the part, that carries `signal`.
+fn pad_with(signal: &str, chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
+    let carries = |pad: &&microsim_desc::Pad| {
+        let function = |function: &microsim_desc::Function| {
+            function.peripheral.is_none() && function.signal == signal
+        };
+        pins.contains(&pad.name) && pad.functions.iter().any(function)
+    };
+    let pads: Vec<_> = chip.pads.iter().filter(carries).collect();
+    match pads[..] {
+        [] => Ok(None),
+        [pad] if !pad.checked => error(format!("pad {} is not checked", pad.name)),
+        [pad] => Ok(Some(pad.name.clone())),
+        _ => error(format!("several pins carry {signal}")),
+    }
 }
 
 /// The signals `chip`'s pads can carry that a model uses.
@@ -1327,6 +1359,15 @@ impl<'a, 'b> Context<'a, 'b> {
         let bonded = others(input).chain(others(output)).collect();
         let pads = [gpio(input)?, gpio(output)?];
         Some(CrystalPins { nets, pads, bonded, chip: self.sim.component() })
+    }
+
+    /// The pin of a bypassed oscillator of `chip` on `pad`, if the part has it
+    /// and a model of its port has taken it.
+    pub fn clock_pin(&self, chip: &Description, pad: Option<&String>) -> Option<ClockPin> {
+        let pad = pad?;
+        let bonded = chip.bonded(pad).skip(1).filter_map(gpio).collect();
+        let net = self.pins.get(pad).copied()?;
+        Some(ClockPin { net, pad: gpio(pad)?, bonded, chip: self.sim.component() })
     }
 }
 
@@ -1907,6 +1948,7 @@ fn describe<K>(
     cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog });
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
+    cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
     let kinds = chip.peripherals.iter().map(|peripheral| peripheral.kind.as_str());
     let stopped: Option<Vec<_>> = stops(chip.family, kinds).map(|stops| {
         let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));

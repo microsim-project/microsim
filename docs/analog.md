@@ -147,3 +147,9 @@ pins until then, and again once the oscillator stops. While it runs, a change of
 their setup is a fault, and so is starting it while the port drives or pulls
 one. In the smaller packages of an STM32C031 the HSE and the LSE share their
 pins, so the crystal's frequency decides which of them starts.
+
+With HSEBYP set, their HSE runs from a clock on OSC_IN in place of a crystal, and
+OSC_OUT stays a GPIO pin. The clock has to be there when the firmware sets HSEON,
+and may not stop or change until it clears it. HSERDY rises with the clock's next
+edge. As the system clock, it gives the chip its edges and not only its
+frequency.

@@ -466,7 +466,6 @@ fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.shared.dbp = true;
     for (offset, value) in [
-        (CR, HSION | HSEBYP),
         (CR, HSION | CSSON),
         (CR, HSION | 1 << 9),
         (CR, HSION | HSEON), // HSE_FREQ is 00.

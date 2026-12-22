@@ -85,8 +85,9 @@
 // alone or only with RTCEN too (the model: with both), and what a write that
 // changes RTCSEL once it is set does (the model: a fault).
 //!
-//! RCC_CR's HSEON runs the HSE from the crystal on its pins, and HSERDY
-//! tells when it is ready: see [`crate::crystal`]. It can be the system clock,
+//! RCC_CR's HSEON runs the HSE from the crystal on its pins, or with HSEBYP
+//! from a clock on one of them, and HSERDY tells when it is ready: see
+//! [`crate::crystal`] and [`crate::bypass`]. It can be the system clock,
 //! and on the G0 the PLL's input, and HSEON may not be cleared while it is
 //! either. The PLL locks tLOCK after PLLON, or after HSERDY if that is
 //! later. RM0444 table 36 limits the HSE to 16 MHz in range 2.
@@ -103,19 +104,20 @@
 //! when its clock becomes ready while its enable is set, and RCC requests
 //! its interrupt while a flag is set. RCC_CICR clears them.
 //!
-//! Not modelled, and a fault: the HSE's and the LSE's bypass, the HSE or
-//! the LSE without a crystal that it takes on its pins, setting HSEON or HSION
-//! again before HSERDY or HSIRDY drops, the PLL running from HSI16 with HSION
-//! clear, PLLRCLK as the system clock with PLLREN clear, the clock security
-//! system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from HSE/32, setting
-//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
-//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
-//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
-//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
-//! above 1024), reserved values, and every register not mentioned here.
-//! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
-//! for when those have models.
+//! Not modelled, and a fault: the LSE's bypass, the HSE or the LSE without a
+//! crystal that it takes on its pins or a clock for a bypassed HSE, setting
+//! HSEON or HSION again before HSERDY or HSIRDY drops, the PLL running from
+//! HSI16 with HSION clear, PLLRCLK as the system clock with PLLREN clear, the
+//! clock security system, the clock outputs MCO, MCO2 and LSCO, RTCCLK from
+//! HSE/32, setting LSEON again before LSERDY drops, an RTC domain reset while
+//! the LSE runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST
+//! holds the domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock
+//! other than PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV
+//! × AHB prescaler above 1024), reserved values, and every register not
+//! mentioned here. HSIKERDIV and the kernel clock selections of I2S1, CEC and
+//! the ADC are kept, for when those have models.
 
+use std::ops::RangeInclusive;
 use std::task::Waker;
 
 use microsim_core::PeripheralFault;
@@ -124,6 +126,7 @@ use microsim_core::peripheral::{
 };
 
 use crate::Shared;
+use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
 use crate::gate::Gate;
 use crate::oscillator::{Oscillator, Requester};
@@ -151,6 +154,10 @@ const HSIDIV: u32 = 0b111 << 11;
 const HSEON: u32 = 1 << 16;
 const HSERDY: u32 = 1 << 17;
 const HSEBYP: u32 = 1 << 18;
+
+/// fHSE_ext, the clock that a bypassed HSE takes: DS12232 rev 5 and DS13867
+/// rev 4, table 37, which give no lowest one.
+const BYPASS_HZ: RangeInclusive<u64> = 0..=48_000_000;
 const CSSON: u32 = 1 << 19;
 /// RM0444 rev 6 section 5.4.1.
 const PLLON: u32 = 1 << 24;
@@ -292,7 +299,7 @@ const C0: Layout = Layout {
     cr_reset: 0x0000_1540,
     // SYSDIV and the HSIUSB48 bits are reserved on the C031.
     cr_bits: HSIKERDIV | HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON,
-    cr_kept: HSIKERDIV | HSIKERON | HSIDIV | HSEON,
+    cr_kept: HSIKERDIV | HSIKERON | HSIDIV | HSEON | HSEBYP,
     // MCOPRE, MCOSEL, MCO2PRE and MCO2SEL.
     mco: 0xFFFF_0000,
     // FDCAN1SEL is reserved on the C031.
@@ -330,7 +337,7 @@ const G0: Layout = Layout {
     // HSI48ON and HSI48RDY are reserved on chips without the HSI48, which
     // table 1 gives only the G0B1 and G0C1.
     cr_bits: HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY,
-    cr_kept: HSIKERON | HSIDIV | HSEON,
+    cr_kept: HSIKERON | HSIDIV | HSEON | HSEBYP,
     // MCOPRE and MCOSEL. MCOPRE[3], MCO2PRE and MCO2SEL are on the G0B1
     // and G0C1 only.
     mco: 0x7F00_0000,
@@ -497,9 +504,11 @@ pub struct Rcc {
     pll_since: Option<Time>,
     /// The chip's waker, for a switch of the system clock that waits.
     waker: Option<Waker>,
-    /// The HSE, once HSEON was set, with the crystal found then. A system reset
-    /// stops it.
+    /// The HSE, once HSEON was set, with the crystal or the clock found then. A
+    /// system reset stops it.
     hse: Option<Oscillator>,
+    /// The clock on its pin, if it was switched on with HSEBYP set.
+    bypass: Option<Bypass>,
     /// When the HSI is ready, while HSION is set.
     hsi_ready_at: Option<Time>,
     /// Until when HSIRDY stays set after HSION was last cleared.
@@ -677,6 +686,7 @@ impl Rcc {
             pll_since: None,
             waker: None,
             hse: None,
+            bypass: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
             irq,
@@ -702,7 +712,7 @@ impl Rcc {
         rcc
     }
 
-    /// The HSE crystal's frequency, or 0 before HSEON was set.
+    /// The HSE's frequency, or 0 before HSEON was set.
     fn hse_hz(&self) -> u64 {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
@@ -904,7 +914,7 @@ impl Rcc {
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, now);
         }
-        cx.shared_mut::<Shared>().give_hse_pins(false);
+        self.give_hse_pins(false, cx);
         (self.hsi_ready_at, self.hsi_ready_until) = (None, Time::ZERO);
         if (0..6).any(|bit| self.flag_time(bit, cx.shared::<Shared>()).is_some()) {
             return Err(PeripheralFault::Unmodelled {
@@ -949,12 +959,7 @@ impl Rcc {
         if value & !self.layout.cr_bits != 0 {
             return Err(RESERVED);
         }
-        if value & HSEBYP != 0 {
-            return Err(self.refused(
-                "the HSE bypass, a clock on OSCX_IN (RCC_CR HSEBYP)",
-                "the HSE bypass, a clock on OSC_IN (RCC_CR HSEBYP)",
-            ));
-        }
+        let value = self.with_hsebyp(value)?;
         if value & CSSON != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "the clock security system (RCC_CR CSSON)",
@@ -984,7 +989,7 @@ impl Rcc {
             });
         }
         if cr & !self.cr & HSEON != 0 {
-            self.find_hse(now, cx)?;
+            self.find_hse(cr & HSEBYP != 0, now, cx)?;
         }
         self.check_hse(cr, cx.shared::<Shared>().clocks.range())?;
         let (starts, stops) = (cr & !self.cr & PLLON != 0, self.cr & !cr & PLLON != 0);
@@ -1014,7 +1019,8 @@ impl Rcc {
         }
         if hse_changes && let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, cr & HSEON != 0, now);
-            cx.shared_mut::<Shared>().give_hse_pins(cr & HSEON != 0);
+            self.give_hse_pins(cr & HSEON != 0, cx);
+            self.watch_hse(cx);
         }
         if cr & !old & HSION != 0 {
             self.hsi_ready_at = Some(now + self.layout.hsi_start_up);
@@ -1029,8 +1035,32 @@ impl Rcc {
         self.follow_sw(cx)
     }
 
-    /// Find the HSE's crystal, for setting HSEON at `now`.
-    fn find_hse(&mut self, now: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// `value`, written to RCC_CR, with HSEBYP as the write leaves it.
+    ///
+    /// RM0490 rev 6 section 6.4.1: "Write access to the bit is only effective
+    /// when the HSE oscillator is disabled." RM0444 rev 6 section 5.4.1 has
+    /// that it "can be written only if the HSE oscillator is disabled", and not
+    /// what becomes of another write.
+    fn with_hsebyp(&self, value: u32) -> Result<u32, PeripheralFault> {
+        if self.cr & HSEON == 0 || (value ^ self.cr) & HSEBYP == 0 {
+            return Ok(value);
+        }
+        match self.layout.series {
+            Series::C0 => Ok(value ^ HSEBYP),
+            Series::G0 => Err(PeripheralFault::Unmodelled {
+                what: "a change of RCC_CR's HSEBYP while HSEON is set",
+            }),
+        }
+    }
+
+    /// Find the HSE's crystal, or its clock if it is bypassed, for setting
+    /// HSEON at `now`.
+    fn find_hse(
+        &mut self,
+        bypassed: bool,
+        now: Time,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if self.hse_ready(now) {
             // TODO: measure on hardware: whether the oscillator starts again
             // from the beginning when HSEON is set before HSERDY drops.
@@ -1038,11 +1068,46 @@ impl Rcc {
                 what: "setting RCC_CR's HSEON again before HSERDY drops",
             });
         }
-        let pins = cx.shared::<Shared>().hse_pins.as_ref();
-        let (hse, findings) = crystal::HSE.find(pins, cx.nets, now)?;
-        self.hse = Some(hse);
+        let shared = cx.shared::<Shared>();
+        if bypassed {
+            let pin = shared.hse_input.as_ref();
+            let (clock, hse, finding) =
+                bypass::find(pin, &shared.inputs, cx.nets, &BYPASS_HZ, now)?;
+            (self.hse, self.bypass) = (Some(hse), Some(clock));
+            finding.into_iter().for_each(|finding| cx.report(finding));
+            return Ok(());
+        }
+        let (hse, findings) = crystal::HSE.find(shared.hse_pins.as_ref(), cx.nets, now)?;
+        (self.hse, self.bypass) = (Some(hse), None);
         findings.into_iter().for_each(|finding| cx.report(finding));
         Ok(())
+    }
+
+    /// Give the HSE its pins, or only the one it has while it is bypassed, or
+    /// give them back to the ports.
+    fn give_hse_pins(&self, to_oscillator: bool, cx: &mut BusCx) {
+        let shared = cx.shared_mut::<Shared>();
+        match self.bypass {
+            Some(_) => shared.give_hse_input(to_oscillator),
+            None => shared.give_hse_pins(to_oscillator),
+        }
+    }
+
+    /// Have the chip poll RCC when the clock of a bypassed HSE changes, while
+    /// HSEON is set.
+    fn watch_hse(&self, cx: &mut BusCx) {
+        if let (true, Some(bypass), Some(waker)) = (self.cr & HSEON != 0, self.bypass, &self.waker)
+        {
+            bypass.watch(2, waker, cx);
+        }
+    }
+
+    /// Refuse a change of the clock of a bypassed HSE while HSEON is set.
+    fn check_bypass(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        match self.bypass {
+            Some(bypass) if self.cr & HSEON != 0 => bypass.check(cx.nets),
+            _ => Ok(()),
+        }
     }
 
     /// Refuse what RCC_CR `cr` asks of the HSE that the model or voltage range
@@ -1069,6 +1134,10 @@ impl Rcc {
     }
 
     /// Refuse an HSE that is too fast for voltage range 2.
+    ///
+    /// DS12232 rev 5 table 37 allows a clock on OSC_IN of up to 26 MHz there.
+    /// RM0444 rev 6 table 36 gives 16 MHz for the HSE, whatever it runs from,
+    /// and the model goes by the lower.
     fn check_hse_in_range_2(&self) -> Result<(), PeripheralFault> {
         if self.hse_hz() > 16_000_000 {
             return Err(PeripheralFault::Unmodelled {
@@ -1170,15 +1239,25 @@ impl Rcc {
         if hpre(cfgr) > 1 && shared.on_sysclk.iter().any(|&gate| shared.gates.is_on(gate)) {
             return Err(TIMER_ON_SYSCLK);
         }
+        // With the bypassed HSE as SYSCLK, HCLK has its edges.
+        let phase = match self.bypass {
+            Some(_) if source == SW_HSE => self.hse.as_ref().and_then(Oscillator::ready_at),
+            _ => None,
+        };
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
-        if hz != clocks.hclk() {
-            if let Err(fault) = clocks.set_hclk(hz) {
-                clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
-                return Err(fault);
+        let changed = hz != clocks.hclk();
+        if changed && let Err(fault) = clocks.set_hclk(hz) {
+            clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
+            return Err(fault);
+        }
+        match phase {
+            Some(phase) if changed || source != self.sws => {
+                cx.switch_clock(cx.cycle + 1, hz, phase);
             }
-            cx.set_frequency(cx.cycle, hz);
+            None if changed => cx.set_frequency(cx.cycle, hz),
+            _ => {}
         }
         if source != self.sws {
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -1602,9 +1681,10 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.follow_sw(cx) {
+        if let Err(fault) = self.check_bypass(cx).and_then(|()| self.follow_sw(cx)) {
             cx.fault(fault);
         }
+        self.watch_hse(cx);
         self.update_flags(cx);
     }
 
@@ -1634,8 +1714,8 @@ impl Peripheral for Rcc {
     /// The registers go back to their reset values. The clock tree and the
     /// gates they set are shared, and the chip puts those back itself.
     ///
-    /// RM0490 rev 6 section 6.4.1: a reset other than power-on keeps RCC_CR's
-    /// HSEBYP, which the model never lets firmware set. Section 6.4.23:
+    /// RM0490 rev 6 section 6.4.1 and RM0444 rev 6 section 5.4.1: a reset other
+    /// than power-on keeps RCC_CR's HSEBYP. RM0490 section 6.4.23:
     /// RCC_CSR2 "is reset upon system reset, except for reset flags that are
     /// only reset upon power reset", and the reset sets its own flags.
     /// Section 6.4.22: RCC_CSR1 is reset only with the RTC domain, which a
@@ -1665,8 +1745,9 @@ impl Peripheral for Rcc {
             shared.give_lse_pins(self.csr1 & LSEON != 0);
         }
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
-        self.hse = None;
-        (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY, 0, 0);
+        (self.hse, self.bypass) = (None, None);
+        let hsebyp = if unpowered { 0 } else { self.cr & HSEBYP };
+        (self.cr, self.cfgr, self.ccipr) = (self.layout.cr_reset & !HSIRDY | hsebyp, 0, 0);
         (self.sw, self.sws, self.pllcfgr, self.pll_since) =
             (SW_HSISYS, SW_HSISYS, pll::RESET, None);
         // The reset waits for HSI, which it switches on.
@@ -2132,8 +2213,6 @@ mod tests {
         assert_eq!(b.write(CR, Size::Byte, 0x40), refusal);
         let refusal = refused("the HSE on a board without an HSE crystal (RCC_CR HSEON)");
         assert_eq!(b.write(CR, Size::Word, 0x0001_1540), refusal);
-        let refusal = refused("the HSE bypass, a clock on OSCX_IN (RCC_CR HSEBYP)");
-        assert_eq!(b.write(CR, Size::Word, 0x0004_1540), refusal);
         let refusal = refused("the clock security system (RCC_CR CSSON)");
         assert_eq!(b.write(CR, Size::Word, 0x0008_1540), refusal);
         // SYSDIV is reserved on the C031.

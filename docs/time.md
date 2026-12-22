@@ -115,7 +115,8 @@ rising edges. It asks for the clock as it starts, with
 `chip::oscillator::external_clock`. Without one it waits, as on hardware, and
 its edge 0 and start-up time count from when the clock comes. A clock that does
 not come in the instant of the chip's power is a `NoClock` finding, which a test
-of such a board allows. An AVR does this for XTAL1.
+of such a board allows. An AVR does this for XTAL1. An oscillator that the
+firmware switches on, such as the HSE of an STM32, looks for its clock then.
 
 Everything that runs at the instant of an edge sees the level after it.
 

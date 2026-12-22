@@ -2,7 +2,8 @@
 //! RM0490 rev 6 sections 6.2.1 and 6.2.4 on the C0, RM0444 rev 6 sections 5.2.1
 //! and 5.2.5 on the G0.
 //!
-//! Each has its crystal on the board, between its two pins. RCC looks for it
+//! Each has its crystal on the board, between its two pins, unless the HSE is
+//! bypassed: see [`crate::bypass`]. RCC looks for it
 //! when firmware sets HSEON or LSEON, with [`Accepts::find`], and faults if
 //! there is none, or if the oscillator does not take it. The circuits it knows
 //! are those of [`microsim_core::chip::oscillator`]. The load capacitors are
@@ -43,6 +44,10 @@ use crate::{PortInputs, Taken};
 /// ceramic resonator."
 pub const LSE_HZ: u64 = 32_768;
 
+/// The cycles of the oscillator for which its ready flag stays set after its
+/// enable bit is cleared.
+pub(crate) const STOP_CYCLES: u64 = 6;
+
 /// The two pins of a crystal oscillator.
 #[derive(Clone, Debug)]
 pub struct CrystalPins {
@@ -65,23 +70,37 @@ impl CrystalPins {
         taken: Taken,
         to_oscillator: bool,
     ) {
-        for (letter, pin) in self.pads.iter().chain(&self.bonded) {
-            let Some(port) = inputs.get_mut(letter) else { continue };
-            let reserved = &mut port.reserved[*pin];
-            if to_oscillator && reserved.is_none() {
-                *reserved = Some(taken);
-            } else if !to_oscillator && *reserved == Some(taken) {
-                *reserved = None;
-            }
-        }
+        give(self.pads.iter().chain(&self.bonded), inputs, taken, to_oscillator);
     }
 
     /// Whether the port has both pins in analog mode.
     pub fn are_analog(&self, inputs: &BTreeMap<char, PortInputs>) -> bool {
-        self.pads
-            .iter()
-            .all(|(letter, pin)| inputs.get(letter).is_none_or(|port| port.analog >> pin & 1 != 0))
+        self.pads.iter().all(|&pad| is_analog(pad, inputs))
     }
+}
+
+/// Give the pins of `gpios` to the oscillator `taken`, or back to the ports, in
+/// the inputs of the ports.
+pub(crate) fn give<'a>(
+    gpios: impl Iterator<Item = &'a (char, usize)>,
+    inputs: &mut BTreeMap<char, PortInputs>,
+    taken: Taken,
+    to_oscillator: bool,
+) {
+    for (letter, pin) in gpios {
+        let Some(port) = inputs.get_mut(letter) else { continue };
+        let reserved = &mut port.reserved[*pin];
+        if to_oscillator && reserved.is_none() {
+            *reserved = Some(taken);
+        } else if !to_oscillator && *reserved == Some(taken) {
+            *reserved = None;
+        }
+    }
+}
+
+/// Whether the port has a GPIO in analog mode.
+pub(crate) fn is_analog((letter, pin): (char, usize), inputs: &BTreeMap<char, PortInputs>) -> bool {
+    inputs.get(&letter).is_none_or(|port| port.analog >> pin & 1 != 0)
 }
 
 /// The crystals that an oscillator takes, and what RCC says of others.
@@ -160,7 +179,7 @@ impl Accepts {
         }
         let start_up = circuit.crystal.start_up.unwrap_or_else(|| (self.start_up)(hz));
         let findings = circuit.missing_capacitors(pins.nets, now, self.name).collect();
-        Ok((Oscillator::new(hz, start_up, 6), findings))
+        Ok((Oscillator::new(hz, start_up, STOP_CYCLES), findings))
     }
 }
 

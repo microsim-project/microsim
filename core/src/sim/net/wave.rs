@@ -98,6 +98,16 @@ impl Square {
         self.from.as_ps().checked_add(since).map(Time::from_ps)
     }
 
+    /// The first rising edge at or after `time`, unless it is after all time.
+    pub fn rise_at_or_after(self, time: Time) -> Option<Time> {
+        if time <= self.from {
+            return Some(self.from);
+        }
+        // The last edge before `time`, and the first rising one after that.
+        let last = self.last_edge(time - Time::from_ps(1));
+        self.time_of((last / 2 + 1) * 2)
+    }
+
     /// The half of its period it is in at `time`.
     pub(super) fn half_at(self, time: Time) -> Half {
         if self.last_edge(time).is_multiple_of(2) { Half::High } else { Half::Low }
@@ -205,6 +215,20 @@ mod tests {
                 assert_eq!(square.edge_after(falls), Some(clock.time_of_edge(edge + 1)));
             }
         }
+    }
+
+    #[test]
+    fn the_next_rise_is_at_a_rising_edge_or_after_it() {
+        let from = Time::from_ps(12_345);
+        let square = square(3_333_333, from);
+        assert_eq!(square.rise_at_or_after(Time::ZERO), Some(from));
+        assert_eq!(square.rise_at_or_after(from), Some(from));
+        let next = square.time_of(2).unwrap();
+        let fall = square.time_of(1).unwrap();
+        for time in [from + Time::from_ps(1), fall, fall + Time::from_ps(1), next] {
+            assert_eq!(square.rise_at_or_after(time), Some(next), "{time:?}");
+        }
+        assert_eq!(square.rise_at_or_after(next + Time::from_ps(1)), square.time_of(4));
     }
 
     #[test]
