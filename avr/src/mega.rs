@@ -308,12 +308,18 @@ impl Config {
         if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Spm { .. })) {
             return Ok(None);
         }
+        self.time("tSPM", sim).map(Some)
+    }
+
+    /// The parameter `symbol`, a time, for the chip that `sim` builds: its
+    /// description's checked parameter of that name.
+    fn time(&self, symbol: &str, sim: &Builder) -> Result<Time, String> {
         let mut parameters = self.device.parameters.iter();
-        let tspm = parameters.find(|parameter| parameter.symbol == "tSPM");
-        let Some(tspm) = tspm.filter(|parameter| parameter.time().is_some()) else {
-            return Err("its description needs a checked parameter tSPM, a time".to_owned());
+        let found = parameters.find(|parameter| parameter.symbol == symbol);
+        let Some(found) = found.filter(|parameter| parameter.time().is_some()) else {
+            return Err(format!("its description needs a checked parameter {symbol}, a time"));
         };
-        tspm.time_in(&self.params, sim, sim.component()).map(Some)
+        found.time_in(&self.params, sim, sim.component())
     }
 
     /// The ADC's internal references, for the chip that `sim` builds, if it
@@ -2114,6 +2120,7 @@ impl Core for Cpu {
         let power_on = !config.skip_start_up;
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
+        let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let adc_references = config.adc_references(sim).map_err(refused)?;
         let bandgap = config.comparator_bandgap(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
@@ -2184,7 +2191,8 @@ impl Core for Cpu {
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
-        let reset = peripherals.push("RESET", reset::logic(reset_input, delay, power_on, hwb));
+        let reset = peripherals
+            .push("RESET", reset::logic(reset_input, shortest_reset, delay, power_on, hwb));
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
         let has_switch = device
             .models

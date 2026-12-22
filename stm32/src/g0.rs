@@ -181,6 +181,7 @@ PKG4 = { count = 2, pins = { 1 = "PC14", 2 = "PC15" } }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+"VNF(NRST)" = { type = "time", minimum = "350 ns", checked = true }
 fHSI16 = { type = "frequency", typical = "16 MHz", checked = true }
 "tsu(HSI16)" = { type = "time", typical = "0.8 us", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }

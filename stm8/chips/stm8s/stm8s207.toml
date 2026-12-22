@@ -915,6 +915,18 @@ maximum = "1.7 ms"
 conditions = "VDD rising"
 checked = true
 
+# DS5839 rev 13 table 41: the shortest pulse on NRST that is not filtered.
+[parameter."tINFP(NRST)"]
+type = "time"
+minimum = "500 ns"
+checked = true
+
+# DS5839 rev 13 table 41: how long the chip drives NRST low for an internal reset.
+[parameter."tOP(NRST)"]
+type = "time"
+minimum = "15 us"
+checked = true
+
 # DS5839 rev 13 table 33: the HSI's frequency, 16 MHz with an accuracy of
 # 3 % as calibrated in the factory.
 [parameter.fHSI]

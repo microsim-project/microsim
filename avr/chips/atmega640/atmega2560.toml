@@ -761,6 +761,12 @@ typical = "128 kHz"
 conditions = "VCC = 3 V, 25 C"
 checked = true
 
+# Table 31-3: the shortest pulse on RESET that is sure to reset the chip.
+[parameter.tRST]
+type = "time"
+maximum = "2.5 us"
+checked = true
+
 # Section 31.1: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

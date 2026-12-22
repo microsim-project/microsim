@@ -462,6 +462,9 @@ pub struct Description {
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
     pub temporization: Limits<Time>,
+    /// VNF(NRST), the shortest pulse on NRST that is not filtered, the chip's
+    /// parameter of that name.
+    pub nrst_pulse: Limits<Time>,
     /// The HSI's frequency, the chip's parameter that [`Family::hsi`] names:
     /// see [`hsi`].
     pub hsi_frequency: Limits<Frequency>,
@@ -974,6 +977,7 @@ impl Description {
             hse_input: clock_pin(family.hse_signals, chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
+            nrst_pulse: time(chip, "VNF(NRST)")?,
             hsi_frequency: frequency(chip, family.hsi.frequency)?,
             hsi_start_up: time(chip, family.hsi.start_up)?,
             lsi_frequency: frequency(chip, "fLSI")?,
@@ -1824,6 +1828,8 @@ impl Config {
             true => None,
             false => Some(time("tRSTTEMPO", &device.temporization)?),
         };
+        let shortest_pulse = time("VNF(NRST)", &device.nrst_pulse)?;
+        let reset_times = reset::Times { temporization, shortest_pulse };
         let voltage_scaling = match &device.voltage_scaling {
             None => None,
             Some(limits) => Some(time("tVOST", limits)?),
@@ -1865,7 +1871,7 @@ impl Config {
             words,
             revision,
         };
-        describe(sim, device, core, wiring.pins, temporization, options)
+        describe(sim, device, core, wiring.pins, reset_times, options)
     }
 }
 
@@ -1974,7 +1980,7 @@ fn describe<K>(
     chip: &Description,
     core: K,
     board: BTreeMap<String, NetId>,
-    temporization: Option<Time>,
+    reset_times: reset::Times,
     options: Options,
 ) -> Result<Builder<K>, BuildError> {
     let Options {
@@ -2061,7 +2067,7 @@ fn describe<K>(
     });
     let traits = chip.family.reset;
     let from = reset::Sources { nrst, woken };
-    reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, temporization);
+    reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, reset_times);
     Ok(builder)
 }
 
@@ -2293,6 +2299,7 @@ TSSOP20 = { count = 0, pins = {} }
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+"VNF(NRST)" = { type = "time", minimum = "350 ns", checked = true }
 fHSI48 = { type = "frequency", typical = "48 MHz", checked = true }
 "tsu(HSI48)" = { type = "time", typical = "1.4 us", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }

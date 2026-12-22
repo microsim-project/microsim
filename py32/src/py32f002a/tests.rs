@@ -83,7 +83,8 @@ fn the_lsi_is_as_table_5_14_has_it() {
 /// width of 40 us".
 #[test]
 fn the_reset_pin_filters_pulses_up_to_40_us() {
-    assert_eq!(device().family.reset.min_pulse, Time::from_us(40));
+    let expected = Limits { minimum: Some(Time::from_us(40)), typical: None, maximum: None };
+    assert_eq!(device().nrst_pulse, expected);
 }
 
 /// PY32F002A Reference Manual V1.4 sections 8.5.13 to 8.5.15 have no clock for

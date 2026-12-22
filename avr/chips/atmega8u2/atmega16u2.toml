@@ -518,6 +518,13 @@ typical = "40 us"
 maximum = "70 us"
 checked = true
 
+# Table 26-3: the shortest pulse on RESET that is sure to reset the chip.
+[parameter.tRST]
+type = "time"
+typical = "400 ns"
+conditions = "VCC = 5 V, 25 C"
+checked = true
+
 # Section 26.2: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

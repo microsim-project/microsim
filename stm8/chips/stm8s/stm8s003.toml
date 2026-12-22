@@ -487,6 +487,18 @@ maximum = "1.7 ms"
 conditions = "VDD rising"
 checked = true
 
+# DS7147 rev 10 table 42: the shortest pulse on NRST that is not filtered.
+[parameter."tINFP(NRST)"]
+type = "time"
+minimum = "500 ns"
+checked = true
+
+# DS7147 rev 10 table 42: how long the chip drives NRST low for an internal reset.
+[parameter."tOP(NRST)"]
+type = "time"
+minimum = "20 us"
+checked = true
+
 # DS7147 rev 10 table 34: the HSI's frequency, 16 MHz with an accuracy of
 # 5 % as calibrated in the factory.
 [parameter.fHSI]

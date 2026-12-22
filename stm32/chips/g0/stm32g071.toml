@@ -1708,6 +1708,12 @@ maximum = "400 us"
 conditions = "VDD rising"
 checked = true
 
+# DS12232 rev 5 table 55: the shortest pulse on NRST that is not filtered.
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "350 ns"
+checked = true
+
 # DS12232 rev 5 table 35: from voltage range 1 to 2 or back, the "Time until
 # VOSF flag is cleared in PWR_SR2".
 [parameter.tVOST]

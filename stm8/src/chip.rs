@@ -1138,14 +1138,8 @@ impl Core for Processor {
         let Config { device, params, skip_start_up, unique_id } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let component = sim.component();
-        let delay = match skip_start_up {
-            true => None,
-            false => Some(
-                params
-                    .value("tTEMP", &device.t_temp, sim, component)
-                    .map_err(|error| refuse(format!("parameter tTEMP: {error}")))?,
-            ),
-        };
+        let reset_times =
+            reset::Times::of(device, &params, skip_start_up, sim, component).map_err(refuse)?;
         let hsi = Hsi::of(device, &params, sim, component).map_err(refuse)?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
         let (pad_drivers, nrst_electricals) =
@@ -1283,7 +1277,7 @@ impl Core for Processor {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
         let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
-        let reset = reset::new(sim, nrst, nrst_electricals, &device.thresholds, delay);
+        let reset = reset::new(sim, nrst, nrst_electricals, &device.thresholds, reset_times);
         peripherals.push("RESET", reset);
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));

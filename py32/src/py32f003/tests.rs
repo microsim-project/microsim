@@ -162,5 +162,6 @@ fn a_dma_request_of_spi2_is_refused() {
 /// minimum width of 40 us".
 #[test]
 fn the_reset_pin_filters_pulses_up_to_40_us() {
-    assert_eq!(device().family.reset.min_pulse, Time::from_us(40));
+    let expected = Limits { minimum: Some(Time::from_us(40)), typical: None, maximum: None };
+    assert_eq!(device().nrst_pulse, expected);
 }

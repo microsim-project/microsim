@@ -140,6 +140,11 @@ typical = "1 us"
 maximum = "2 us"
 checked = true
 
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "500 ns"
+checked = true
+
 [parameter.fHSI]
 type = "frequency"
 typical = "8 MHz"

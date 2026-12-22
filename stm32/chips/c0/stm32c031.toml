@@ -1001,6 +1001,12 @@ maximum = "500 us"
 conditions = "VDD rising"
 checked = true
 
+# DS13867 rev 4 table 53: the shortest pulse on NRST that is not filtered.
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "350 ns"
+checked = true
+
 # DS13867 rev 4 table 41: the HSI48's frequency, 47.92 to 48.40 MHz at 3 V and
 # 30 C, with its drift of -2.5 to 2 % over temperature and VDD. Section 3.9 has
 # the typical value.

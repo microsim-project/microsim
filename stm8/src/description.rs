@@ -40,6 +40,12 @@ pub struct Description {
     /// tTEMP, the reset release delay after power-on, as the chip's
     /// parameter of that name gives it: see [`crate::reset`].
     pub t_temp: Limits<Time>,
+    /// tINFP(NRST), the shortest pulse on NRST that is not filtered, the
+    /// chip's parameter of that name.
+    pub t_infp: Limits<Time>,
+    /// tOP(NRST), how long the chip drives NRST low for an internal reset, the
+    /// chip's parameter of that name.
+    pub t_op: Limits<Time>,
     /// fHSI, the chip's parameter of that name: see [`crate::hsi`].
     pub hsi_frequency: Limits<Frequency>,
     /// tsu(HSI), the HSI's start-up time, the chip's parameter of that name.
@@ -379,6 +385,8 @@ impl Description {
             nrst,
             options,
             t_temp: time(chip, "tTEMP")?,
+            t_infp: time(chip, "tINFP(NRST)")?,
+            t_op: time(chip, "tOP(NRST)")?,
             hsi_frequency: frequency(chip, "fHSI")?,
             hsi_start_up: time(chip, "tsu(HSI)")?,
             lsi_frequency: frequency(chip, "fLSI")?,

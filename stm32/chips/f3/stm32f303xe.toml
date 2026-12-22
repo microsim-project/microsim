@@ -649,6 +649,12 @@ maximum = "4500 us"
 conditions = "VDD rising"
 checked = true
 
+# DocID026415 rev 5 table 69: the shortest pulse on NRST that is not filtered.
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "500 ns"
+checked = true
+
 # DocID026415 rev 5 table 40: the HSI's frequency, 8 MHz with an accuracy of
 # -2.8 to 3.8 %.
 [parameter.fHSI]

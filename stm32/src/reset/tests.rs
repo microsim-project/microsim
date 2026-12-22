@@ -506,7 +506,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
 
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
-    press(&mut mcu, button, us(20), us(20) + MIN_PULSE);
+    press(&mut mcu, button, us(20), us(20) + Time::from_ns(350));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
 }
 

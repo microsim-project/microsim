@@ -49,13 +49,6 @@ use microsim_core::sim::{Clock, Time, first};
 
 use crate::fuses::Delay;
 
-/// tRST, the minimum pulse width on RESET: DS40002061B table 29-11.
-///
-/// Section 11.4: "Reset pulses longer than the minimum pulse width ... will
-/// generate a reset ... Shorter pulses are not ensured to generate a
-/// reset."
-pub const MIN_PULSE: Time = Time::from_ns(2_500);
-
 /// What a finding of the RESET pin names as having noticed it.
 const BY: &str = "the RESET pin";
 
@@ -63,11 +56,17 @@ const BY: &str = "the RESET pin";
 const BY_HWB: &str = "the HWB pin";
 
 /// The chip's reset logic: the input of its RESET pin, if it has one, how
-/// long the chip stays in reset after a reset, whether it does so after
-/// power-on, and the HWB pin if it chooses where the chip starts.
+/// long a pulse on it has to be, how long the chip stays in reset after a
+/// reset, whether it does so after power-on, and the HWB pin if it chooses
+/// where the chip starts.
 #[derive(Clone)]
 pub(crate) struct Logic {
     pin: Option<InputId>,
+    /// tRST, the minimum pulse width on RESET, the parameter of that name of
+    /// the chip's description. DS40002061B section 11.4: "Reset pulses longer
+    /// than the minimum pulse width ... will generate a reset ... Shorter
+    /// pulses are not ensured to generate a reset."
+    shortest_pulse: Time,
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
@@ -86,14 +85,16 @@ pub(crate) struct Hwb {
 /// The reset logic, which holds the chip in reset while `pin`, the input
 /// of the RESET pin, reads low and for `delay` after it rises, and for `delay`
 /// after power-on if `power_on`. With `hwb`, that pin chooses where the chip
-/// starts after a reset on the RESET pin.
+/// starts after a reset on the RESET pin. A pulse on the pin shorter than
+/// `shortest_pulse` is a finding.
 pub(crate) fn logic(
     pin: Option<InputId>,
+    shortest_pulse: Time,
     delay: Delay,
     power_on: bool,
     hwb: Option<Hwb>,
 ) -> Async<Logic> {
-    Async::new(Logic { pin, delay, power_on, hwb }, behaviour)
+    Async::new(Logic { pin, shortest_pulse, delay, power_on, hwb }, behaviour)
 }
 
 impl Logic {
@@ -238,8 +239,7 @@ fn boot(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let (pin, delay, power_on, hwb) =
-        cx.regs(|logic| (logic.pin, logic.delay, logic.power_on, logic.hwb));
+    let Logic { pin, shortest_pulse, delay, power_on, hwb } = cx.regs(|logic| logic.clone());
     let start_up = delay.time();
     let power_on = power_on.then(|| cx.powered_at());
     let watchdog = match cx.last_reset() {
@@ -272,7 +272,7 @@ async fn behaviour(cx: Cx<Logic>) {
             }
             State::Starting { cause, pulse, rose, release } => {
                 if let (Some(net), Some((fell, rose))) = (net, pulse)
-                    && rose - fell < MIN_PULSE
+                    && rose - fell < shortest_pulse
                 {
                     cx.report(Finding::pulse_duration(net, rose, BY));
                 }

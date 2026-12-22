@@ -7,9 +7,9 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind};
+use microsim_desc::Limits;
 use microsim_loader::parse_ihex;
 
-use super::PULSE;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::of_u1;
 use crate::stm8s103;
@@ -225,8 +225,24 @@ fn an_illegal_opcode_pulls_nrst_low_for_t_op() {
     let [(fell, Level::Low), (rose, Level::High)] = changes[..] else {
         panic!("NRST changed as {changes:?}");
     };
-    assert_eq!(rose - fell, PULSE);
-    assert_eq!(PULSE, Time::from_us(20));
+    assert_eq!(rose - fell, Time::from_us(20));
+}
+
+/// tOP(NRST) has a minimum only: 20 µs by DS6120 rev 15 and DS7147 rev 10 table
+/// 42 and DS5855 rev 16 table 41, and 15 µs by DS5839 rev 13 table 41.
+/// tINFP(NRST) is 500 ns in all four.
+#[test]
+fn the_pulses_on_nrst_are_as_long_as_each_chips_datasheet_has_them() {
+    let at_least = |time| Limits { minimum: Some(time), typical: None, maximum: None };
+    for (device, t_op) in [
+        (crate::stm8s003::device(), 20),
+        (stm8s103::device(), 20),
+        (crate::stm8s105::device(), 20),
+        (crate::stm8s207::device(), 15),
+    ] {
+        assert_eq!(device.t_op, at_least(Time::from_us(t_op)), "{}", device.name);
+        assert_eq!(device.t_infp, at_least(Time::from_ns(500)), "{}", device.name);
+    }
 }
 
 /// RM0016 rev 14 section 8.2: the reset detection is on the pin, so a board

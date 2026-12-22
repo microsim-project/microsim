@@ -5,12 +5,15 @@ use microsim_asm::avr_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_desc::{Limits, Parameter};
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
+use crate::device::Device;
 use crate::mega::Mega;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{Board, crystal, in_atmega328p, load_elf_for, part_between};
+use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(
@@ -238,8 +241,32 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
     assert_eq!(mcu.run_to(us(100)), Err(in_atmega328p(fault)));
 
     let (mut mcu, _, button, _) = chip(quick());
-    press(&mut mcu, button, us(20), us(20) + MIN_PULSE);
+    press(&mut mcu, button, us(20), us(20) + Time::from_ns(2_500));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+
+    // A chip that was measured to need no more than 1 µs.
+    let (mut mcu, _, button, _) = chip(quick().param("tRST", "1 us").unwrap());
+    press(&mut mcu, button, us(20), us(21));
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+}
+
+/// tRST is 2.5 µs at most by DS40002061B table 29-11, DS40002065A table 29-3
+/// and DS40002211A table 31-3, and typically 400 ns by Atmel-7766J table 29-3
+/// and Atmel-7799E table 26-3, at 5 V and 25 °C.
+#[test]
+fn trst_is_as_each_chips_datasheet_has_it() {
+    let trst = |device: &Device| {
+        let trst = device.parameters.iter().find(|parameter| parameter.symbol == "tRST");
+        trst.and_then(Parameter::time).unwrap()
+    };
+    let at_most = Limits { maximum: Some(ns(2_500)), minimum: None, typical: None };
+    for device in [atmega328p::device(), atmega168p::device(), atmega2560::device()] {
+        assert_eq!(trst(device), at_most, "{}", device.name);
+    }
+    let typically = Limits { typical: Some(ns(400)), minimum: None, maximum: None };
+    for device in [atmega32u4::device(), atmega16u2::device()] {
+        assert_eq!(trst(device), typically, "{}", device.name);
+    }
 }
 
 /// A pulse that comes and goes between two cycles of the chip resets it

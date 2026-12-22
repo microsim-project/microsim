@@ -5,7 +5,6 @@
 //! Datasheet V1.9, the PY32F002A Reference Manual V1.4 and the PY32F002A
 //! Datasheet V0.2.
 
-use microsim_core::sim::Time;
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::hsi::Symbols;
@@ -37,18 +36,12 @@ pub const FAMILY: Family = Family {
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
     nrst_mode,
-    // Reference manual V1.6 section 7.1.3: "NRST must meet the minimum width
-    // of 20 us, and the signal less than this width will be filtered out", and
-    // "the reset generated inside the chip is not output on the NRST pin". No
-    // document gives a wait after tRSTTEMPO.
+    // Reference manual V1.6 section 7.1.3: "the reset generated inside the
+    // chip is not output on the NRST pin". No document gives a wait after
+    // tRSTTEMPO.
     // TODO: whether a chip whose NRST_MODE is GPIO sees the pin before the
     // option bytes are loaded.
-    reset: Traits {
-        load_cycles: 0,
-        min_pulse: Time::from_us(20),
-        shows_power_on: false,
-        has_brown_out: true,
-    },
+    reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: true },
     remaps: &[],
     strengths: led::STRENGTHS,
     stops: Some(pwr::stops),
@@ -75,9 +68,6 @@ pub const F003_FAMILY: Family = Family {
     // PY32F003 Datasheet V1.9 table 5-4: fHCLK is 32 MHz at most. PY32F003
     // Reference Manual V1.5 section 4.8.1 has LATENCY 0 for "24 MHz and below".
     flash_limits: FlashLimits::new(&[&[24_000_000, 32_000_000]]),
-    // PY32F003 Reference Manual V1.5 section 7.1.3: "the minimum width of 40
-    // us".
-    reset: Traits { min_pulse: Time::from_us(40), ..FAMILY.reset },
     ..FAMILY
 };
 
@@ -87,8 +77,6 @@ pub const F002A_FAMILY: Family = Family {
     // Reference Manual V1.4 section 4.8.1 still has LATENCY.
     flash_limits: FlashLimits::new(&[&[24_000_000, 24_000_000]]),
     factory: &F002A_FACTORY,
-    // PY32F002A Reference Manual V1.4 section 7.1.3: "the minimum width of 40
-    // us".
     ..F003_FAMILY
 };
 

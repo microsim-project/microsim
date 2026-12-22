@@ -179,6 +179,7 @@ checked = true
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
+"VNF(NRST)" = { type = "time", minimum = "350 ns", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }
 fHSI = { type = "frequency", typical = "24 MHz", checked = true }
 tHSI = { type = "time", typical = "1 us", checked = true }

@@ -73,20 +73,14 @@ mod brown_out;
 /// tRSTTEMPO". The model takes it as the fourth clock edge after it.
 pub const LOAD_CYCLES: u64 = 4;
 
-/// VNF(NRST), the shortest pulse on NRST that is not filtered.
-///
-/// DS13867 rev 4 table 53: pulses of up to 70 ns, VF(NRST), are filtered,
-/// and pulses of 350 ns or longer are not. The model resets the chip for
-/// any pulse, and a shorter one than this is a finding, as the chip may
-/// miss it.
-pub const MIN_PULSE: Time = Time::from_ns(350);
-
 /// How long the chip drives NRST low for an internal reset in the
 /// bidirectional mode.
 ///
 /// RM0490 rev 6 section 6.1.2: "The pulse generator guarantees a minimum reset
-/// pulse duration of 20 µs". Not settled: no document gives how much
-/// longer the pulse may be. The model takes the minimum.
+/// pulse duration of 20 µs". RM0444 rev 6 section 5.1.2 and RM0316 rev 10
+/// section 9.1.2 have the same. Not settled: no document gives how much
+/// longer the pulse may be. The model takes the minimum. It is no parameter
+/// of a chip, as no datasheet has it.
 pub const PULSE: Time = Time::from_us(20);
 
 /// What differs between families in the reset logic.
@@ -94,9 +88,6 @@ pub const PULSE: Time = Time::from_us(20);
 pub struct Traits {
     /// The cycles after the temporization until the chip is let go.
     pub load_cycles: u64,
-    /// The shortest pulse on NRST that is not filtered. A shorter one resets
-    /// the chip and is a finding.
-    pub min_pulse: Time,
     /// Whether the pad of NRST is the reset pin until the chip is let go
     /// after power-on, driven low by the chip, whatever NRST_MODE says.
     ///
@@ -109,13 +100,22 @@ pub struct Traits {
 }
 
 impl Traits {
-    /// The STM32's: RM0490 rev 6 section 6.1.2 and DS13867 rev 4 table 53.
-    pub const STM32: Traits = Traits {
-        load_cycles: LOAD_CYCLES,
-        min_pulse: MIN_PULSE,
-        shows_power_on: true,
-        has_brown_out: false,
-    };
+    /// The STM32's: RM0490 rev 6 section 6.1.2.
+    pub const STM32: Traits =
+        Traits { load_cycles: LOAD_CYCLES, shows_power_on: true, has_brown_out: false };
+}
+
+/// The times of a chip's reset, which are parameters of its description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Times {
+    /// tRSTTEMPO, how long the chip stays in reset after power-on, if at all.
+    pub temporization: Option<Time>,
+    /// VNF(NRST), the shortest pulse on NRST that is not filtered.
+    ///
+    /// The model resets the chip for any pulse, and a shorter one than this is
+    /// a finding, as the chip may miss it. An STM32 filters only those of up to
+    /// VF(NRST), which is 70 or 100 ns.
+    pub shortest_pulse: Time,
 }
 
 /// What a finding of the reset logic names as having noticed it.
@@ -167,8 +167,7 @@ pub(crate) struct Sources {
 }
 
 /// The reset logic: what its family has, the pin that carries NRST and the
-/// chip's driver on it, if a pin does, whether IRHEN is set, and how long the
-/// chip stays in reset after power-on, if at all.
+/// chip's driver on it, if a pin does, whether IRHEN is set, and its times.
 #[derive(Clone)]
 pub(crate) struct Logic {
     traits: Traits,
@@ -176,13 +175,13 @@ pub(crate) struct Logic {
     /// The net of [`WOKEN`].
     woken: NetId,
     irhen: bool,
-    temporization: Option<Time>,
+    times: Times,
     detector: Option<Detector>,
 }
 
 /// Add the reset logic to the chip being built, with `traits`, which hears of
-/// resets from `sources`, built in `mode`, with IRHEN set if `irhen`, holding
-/// the chip in reset for `temporization` after power-on if that is given.
+/// resets from `sources`, built in `mode`, with IRHEN set if `irhen` and
+/// the chip's `times`.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -195,7 +194,7 @@ pub(crate) fn add(
     sources: &Sources,
     mode: NrstMode,
     irhen: bool,
-    temporization: Option<Time>,
+    times: Times,
 ) {
     let woken = sources.woken;
     let nrst = sources.nrst.as_ref().map(|(pin, electricals)| {
@@ -207,7 +206,7 @@ pub(crate) fn add(
         (*pin, driver)
     });
     let detector = traits.has_brown_out.then(|| Detector::new(sim));
-    let logic = Logic { traits, nrst, woken, irhen, temporization, detector };
+    let logic = Logic { traits, nrst, woken, irhen, times, detector };
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
@@ -327,7 +326,7 @@ type Part<'a> = std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// See to every reset but the brown-out's, with the chip's supply up since
 /// `powered`.
 async fn reset(cx: &Cx<Logic>, powered: Time) {
-    let Logic { traits, nrst, woken, irhen, temporization, .. } = cx.regs(|logic| logic.clone());
+    let Logic { traits, nrst, woken, irhen, times, .. } = cx.regs(|logic| logic.clone());
     let mode = cx.access(|_, bus| bus.shared::<Shared>().loaded.nrst_mode);
     // The options may have changed what the pin is since the chip was built.
     let nrst = nrst.filter(|&(_, driver)| {
@@ -336,7 +335,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
         }
         traits.shows_power_on || mode.resets()
     });
-    let loaded = temporization.map(|temporization| {
+    let loaded = times.temporization.map(|temporization| {
         cx.nets(|_, clock| clock.edge_at_or_after(powered + temporization) + traits.load_cycles)
     });
     if let Some(loaded) = loaded
@@ -377,7 +376,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
             cx.report(finding);
         }
         if let Some((fell, rose)) = seen.pulse
-            && rose - fell < traits.min_pulse
+            && rose - fell < times.shortest_pulse
         {
             cx.report(Finding::pulse_duration(net, rose, BY));
         }
