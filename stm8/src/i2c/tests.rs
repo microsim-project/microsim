@@ -6,6 +6,7 @@
 //! 21.7.11 and 21.7.13). Some have a PCF8574 on the bus at address 0x20.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
@@ -108,7 +109,12 @@ struct Bench {
 /// An STM8S103F3 running `hex` until its core sleeps in WFI, with SCL and
 /// SDA pulled up, and a PCF8574 on the bus at 0x20 if `pcf`.
 fn board(hex: &str, pcf: bool) -> Bench {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    board_with(Param::Typical, hex, pcf)
+}
+
+/// [`board`], with `param` of each of the chip's parameters.
+fn board_with(param: Param, hex: &str, pcf: bool) -> Bench {
+    let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB4").unwrap(), mcu.pin("PB5").unwrap());
@@ -787,7 +793,19 @@ fn controlled<T: Send + 'static, F>(
 where
     F: Future<Output = T> + Send + 'static,
 {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    controlled_with(Param::Typical, hex, script)
+}
+
+/// [`controlled`], with `param` of each of the chip's parameters.
+fn controlled_with<T: Send + 'static, F>(
+    param: Param,
+    hex: &str,
+    script: impl FnOnce(Controller) -> F,
+) -> (Standalone, T)
+where
+    F: Future<Output = T> + Send + 'static,
+{
+    let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };
@@ -808,6 +826,32 @@ where
 /// The byte of RAM at `addr`.
 fn ram(mcu: &Standalone, addr: u32) -> Option<u8> {
     mcu.mem.peek(addr)
+}
+
+/// FREQR is for the nominal frequency of fMASTER, whether the HSI is at the
+/// least or the highest frequency of DS6120 rev 15 table 34.
+#[test]
+fn freqr_is_for_the_nominal_frequency_of_the_hsi() {
+    let slave = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+        jra .
+        "
+    );
+    for param in [Param::Minimum, Param::Maximum] {
+        let mut b = board_with(param, stm8_asm!("wfi"), false);
+        b.standard_mode().set(CR2, START);
+        b.until(SR1, SB);
+        let (_, taken) = controlled_with(param, slave, |bus| async move {
+            bus.start().await;
+            bus.send(0x84).await
+        });
+        assert!(taken, "{param:?}");
+    }
 }
 
 /// The longest time that SCL, PB4, stayed low.
@@ -1104,7 +1148,7 @@ fn a_start_in_the_middle_of_a_byte_to_the_slave_faults() {
         jra .
         "
     );
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(firmware).unwrap()).unwrap();
     let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };

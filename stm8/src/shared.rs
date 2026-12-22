@@ -7,6 +7,7 @@ use microsim_core::sim::net::{InputId, NetId};
 
 use crate::clk::CpuClock;
 use crate::gate::{ClockDomains, Hold};
+use crate::hsi::Hsi;
 use crate::lsi::{Lsi, Oscillator};
 
 /// What one peripheral sets and others act on.
@@ -23,6 +24,8 @@ pub struct Shared {
     /// The clock domains of the LSI, of fMASTER and of the gates, which a
     /// reset leaves as they are.
     pub domains: ClockDomains,
+    /// The HSI, see [`crate::hsi`].
+    pub hsi: Hsi,
     /// The LSI, see [`crate::lsi`].
     pub lsi: Oscillator,
     /// The AFR bits of OPT2, which the FLASH loads at reset: see
@@ -57,14 +60,15 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// As after reset, with the LSI `lsi`, the clock domains `domains` and
-    /// OSCIN and OSCOUT on the nets of `oscillator`, with `oscin` reading the
-    /// first: SWIM has its pin, every gate is open with its peripheral idle,
-    /// the LSI and the HSE are off, no port drives a pin, fCPU is fMASTER, the
-    /// WWDG is stopped, the ADC is off, and no AFR bit is set, HSECNT is 0x00
-    /// and EXTCLK clear until the FLASH loads them. RM0016 rev 14, sections
-    /// 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
+    /// As after reset, with the HSI `hsi`, the LSI `lsi`, the clock domains
+    /// `domains` and OSCIN and OSCOUT on the nets of `oscillator`, with `oscin`
+    /// reading the first: SWIM has its pin, every gate is open with its
+    /// peripheral idle, the LSI and the HSE are off, no port drives a pin, fCPU
+    /// is fMASTER, the WWDG is stopped, the ADC is off, and no AFR bit is set,
+    /// HSECNT is 0x00 and EXTCLK clear until the FLASH loads them. RM0016 rev
+    /// 14, sections 1.3.3, 9.5, 9.9.1, 9.9.2, 9.9.6 and 15.9.1.
     pub fn new(
+        hsi: Hsi,
         lsi: Lsi,
         domains: ClockDomains,
         oscillator: Option<Pins>,
@@ -75,6 +79,7 @@ impl Shared {
             gates: [0xFF; 2],
             holds: [[Hold::Idle; 8]; 2],
             domains,
+            hsi,
             lsi: Oscillator::new(lsi),
             afr: 0,
             hsecnt: 0,

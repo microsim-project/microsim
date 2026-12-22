@@ -1,9 +1,11 @@
 //! STM8S103F3 firmware blinking an LED on PB5 from a busy loop. Rebuild the
 //! firmware with `tests/firmware/build.sh`.
 
+use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
+use microsim_stm8::chip::Config;
 use microsim_stm8::stm8s103::{Standalone, device};
 
 /// The STM8S103's tTEMP, at most: DS6120 rev 15 table 20.
@@ -11,10 +13,10 @@ const MAXIMUM: Time = Time::from_us(1700);
 
 /// The times PB5 changed after power-on, and the levels, during the first
 /// `run` of simulated time of the firmware `name`, with the LED and its
-/// resistor pulling PB5 up.
+/// resistor pulling PB5 up. The HSI has its typical frequency.
 fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let pb5 = mcu.pin("PB5").unwrap();
     let led = mcu

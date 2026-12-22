@@ -915,6 +915,22 @@ maximum = "1.7 ms"
 conditions = "VDD rising"
 checked = true
 
+# DS5839 rev 13 table 33: the HSI's frequency, 16 MHz with an accuracy of
+# 3 % as calibrated in the factory.
+[parameter.fHSI]
+type = "frequency"
+minimum = "15.52 MHz"
+typical = "16 MHz"
+maximum = "16.48 MHz"
+conditions = "VDD = 2.95 to 5.5 V, TA = -40 to 125 °C"
+checked = true
+
+# DS5839 rev 13 table 33: the HSI oscillator's wakeup time.
+[parameter."tsu(HSI)"]
+type = "time"
+maximum = "1 us"
+checked = true
+
 # DS5839 rev 13 table 34: the LSI's frequency.
 [parameter.fLSI]
 type = "frequency"

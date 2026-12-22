@@ -766,7 +766,7 @@ impl<'a> Master<'a> {
     /// From START to STOP: the transfers that START and repeated STARTs
     /// begin.
     async fn run(&mut self) -> Result<(), Stopped> {
-        let requirement = self.cx.nets(|_, clock| clock.hz());
+        let requirement = self.cx.nets(|_, clock| clock.nominal_hz());
         if let Err(fault) = self.cx.regs(|regs| regs.check_timing(requirement)) {
             return Err(self.fault(fault));
         }
@@ -1101,7 +1101,7 @@ impl Regs {
             });
         }
         let freq = u64::from(self.freqr & 0x3F);
-        if !(1..=24).contains(&freq) || freq * 1_000_000 != cx.clock.hz() {
+        if !(1..=24).contains(&freq) || freq * 1_000_000 != cx.clock.nominal_hz() {
             return Err(PeripheralFault::Unmodelled {
                 what: "an I2C slave with FREQR other than fMASTER in MHz",
             });

@@ -5,6 +5,7 @@
 //! channels at the pins.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -74,7 +75,7 @@ const MAX_CYCLES: u64 = 10_000;
 /// An STM8S105 whose core sleeps in WFI, so that it can stop at any cycle,
 /// with PC1 to PC4 push-pull.
 fn idle() -> Standalone {
-    let config = Config::new(stm8s105::device()).skip_start_up();
+    let config = Config::new(stm8s105::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -887,7 +888,7 @@ const ETRF: u32 = 0b111;
 /// drivers on ETR and on TI1, PC1, both low. TIM1 has `etr` in TIM1_ETR and
 /// `smcr` in TIM1_SMCR, and counts from 100 with CEN set.
 fn external_trigger(etr: u32, smcr: u32) -> (Standalone, [DriverId; 2]) {
-    let config = Config::new(stm8s105::device()).skip_start_up();
+    let config = Config::new(stm8s105::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     write(&mut mcu, OPT2, 1 << 5);

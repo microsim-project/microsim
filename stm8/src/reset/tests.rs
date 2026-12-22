@@ -37,7 +37,13 @@ const ILLEGAL_ONCE: &str = stm8_asm!(
 /// An STM8S103F3 with `hex` loaded, starting at once, with its count of
 /// runs cleared.
 fn chip(hex: &str) -> Standalone {
-    chip_with(Config::new(stm8s103::device()).skip_start_up(), hex)
+    chip_with(Config::new(stm8s103::device()).params(Param::Typical).skip_start_up(), hex)
+}
+
+/// An STM8S103F3 whose HSI has its typical frequency, so that a cycle starts
+/// at the end of tTEMP.
+fn typical_hsi() -> Config {
+    Config::new(stm8s103::device()).param("fHSI", Param::Typical).unwrap()
 }
 
 /// A chip from `config` with `hex` loaded, with its count of runs cleared.
@@ -127,7 +133,7 @@ fn nrst_between_its_thresholds_is_a_finding() {
 /// gives as tTEMP after power-on.
 #[test]
 fn the_chip_holds_nrst_low_for_t_temp_after_power_on() {
-    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    let mut mcu = chip_with(typical_hsi(), COUNTS);
     assert_eq!(mcu.run_to(MAXIMUM - Time::from_ns(500)), Ok(Stop::Deadline));
     assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
     assert_eq!(mcu.run_to(MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
@@ -141,7 +147,7 @@ fn the_chip_holds_nrst_low_for_t_temp_after_power_on() {
 /// is forced.
 #[test]
 fn t_temp_is_the_datasheets_maximum_unless_given_a_value_of_its_own() {
-    let config = || Config::new(stm8s103::device());
+    let config = typical_hsi;
     for (config, released) in [
         (config().params(Param::Minimum), MAXIMUM),
         (config().params(Param::Typical), MAXIMUM),
@@ -227,7 +233,7 @@ fn an_illegal_opcode_pulls_nrst_low_for_t_op() {
 /// that holds NRST low past tTEMP keeps the chip in reset until it lets go.
 #[test]
 fn a_board_holding_nrst_low_holds_the_chip_past_t_temp() {
-    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    let mut mcu = chip_with(typical_hsi(), COUNTS);
     let driver = button(&mut mcu);
     press(&mut mcu, driver, Time::ZERO, Time::from_ms(3));
     assert_eq!(mcu.run_to(Time::from_ms(3) - Time::from_ns(500)), Ok(Stop::Deadline));
@@ -258,7 +264,7 @@ fn an_unknown_level_on_nrst_is_a_finding() {
 #[test]
 fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     const EEPROM: u32 = 0x4000;
-    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    let mut mcu = chip_with(typical_hsi(), COUNTS);
     let before = mcu.mem.peek(EEPROM);
     mcu.set_volts(5.0);
     mcu.sim.allow(FindingKind::Unpowered);

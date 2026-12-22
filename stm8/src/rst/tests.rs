@@ -2,6 +2,7 @@
 //! without a vector table.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};
@@ -26,7 +27,7 @@ const ILLEGAL_UNLESS_ILLOPF: &str =
 
 /// An STM8S103F3 with `hex` loaded, starting at once.
 fn chip(hex: &str) -> Standalone {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -90,7 +91,7 @@ fn a_reset_on_nrst_keeps_the_flags() {
 #[test]
 fn power_on_clears_the_flags() {
     for device in [stm8s003::device(), stm8s103::device(), stm8s105::device(), stm8s207::device()] {
-        let config = Config::new(device).skip_start_up();
+        let config = Config::new(device).params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
         assert_eq!(rst_sr(&mut mcu), Ok(0), "{}", device.name);
     }

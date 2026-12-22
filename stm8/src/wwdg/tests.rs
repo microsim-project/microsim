@@ -4,6 +4,7 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::PeripheralFault;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -41,7 +42,7 @@ fn chip() -> Standalone {
 /// An STM8S103F3 with the option bytes `options`, each with its address,
 /// as a programmer writes them, as [`chip`].
 fn chip_with_options(options: &[(u32, u8)]) -> Standalone {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {
@@ -367,7 +368,7 @@ const WWDG_HALT: [(u32, u8); 2] = [(0x4805, 0x01), (0x4806, 0xFE)];
 /// An STM8S103F3 with the option bytes `options`, starting at once, running
 /// `hex`.
 fn running(hex: &str, options: &[(u32, u8)]) -> Standalone {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     for &(addr, value) in options {

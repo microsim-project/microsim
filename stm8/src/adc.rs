@@ -378,7 +378,7 @@ impl Regs {
         let Some(net) = self.selected(cx) else {
             return unmodelled("an ADC conversion of a channel that no pin carries");
         };
-        let hz = cx.clock.hz() / self.divider();
+        let hz = cx.clock.nominal_hz() / self.divider();
         if hz < MIN_HZ {
             return unmodelled(
                 "an ADC conversion with fADC below 1 MHz, the least of DS6120 rev 15",

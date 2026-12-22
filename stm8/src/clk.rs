@@ -137,13 +137,13 @@ use microsim_core::finding::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::net::{Crystal, InputId, NetId, Square};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Rate, Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
 use crate::gate::{Gate, Hold};
-use crate::halt;
 use crate::lsi::{self, User};
 use crate::shared::Shared;
+use crate::{halt, hsi};
 
 pub mod output;
 
@@ -179,10 +179,6 @@ const CCOR: u32 = 0x09;
 const PCKENR2: u32 = 0x0A;
 const HSITRIMR: u32 = 0x0C;
 const SWIMCCR: u32 = 0x0D;
-
-/// The frequency of the HSI RC oscillator. DS6120 rev 15 and DS7147 rev
-/// 10, table 34.
-pub const HSI_HZ: u64 = 16_000_000;
 
 /// The fastest master clock without the flash wait state of OPT7: "1 wait
 /// state is required if fCPU > 16 MHz" (DS5839 rev 13 table 13).
@@ -380,11 +376,6 @@ impl Default for CpuClock {
     }
 }
 
-/// tsu(HSI), the HSI's wakeup time, 1 µs at most in DS6120 rev 15 table
-/// 34, DS7147 rev 10 table 34, DS5855 rev 16 table 33 and DS5839 rev 13
-/// table 33, which give no typical value.
-const HSI_START_UP: Time = Time::from_us(1);
-
 /// A source of the master clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -552,12 +543,12 @@ impl Regs {
         self.ickr & REGAH != 0
     }
 
-    /// The frequency of `source`.
-    fn hz(&self, source: Source, shared: &Shared) -> u64 {
+    /// The rate of `source`, as the master clock.
+    fn rate(&self, source: Source, shared: &Shared) -> Rate {
         match source {
-            Source::Hsi => HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3),
-            Source::Lsi => shared.lsi.hz(),
-            Source::Hse => self.source.expect("the HSE runs from something").hz(),
+            Source::Hsi => shared.hsi.rate.derived(hsi::HZ >> ((self.ckdivr & HSIDIV) >> 3)),
+            Source::Lsi => shared.lsi.hz().into(),
+            Source::Hse => self.source.expect("the HSE runs from something").hz().into(),
         }
     }
 
@@ -584,8 +575,8 @@ impl Regs {
             self.swif |= !std::mem::replace(&mut self.ready, true);
             return Ok(None);
         }
-        let hz = self.hz(target, cx.shared::<Shared>());
-        if hz > NO_WAIT_STATE_HZ {
+        let rate = self.rate(target, cx.shared::<Shared>());
+        if rate.nominal_hz > NO_WAIT_STATE_HZ {
             return Err(PeripheralFault::Unmodelled {
                 what: "a master clock above 16 MHz, which needs the flash wait state of OPT7",
             });
@@ -598,12 +589,12 @@ impl Regs {
             // The chip's edges become the LSI's, which the IWDG, the AWU
             // and the beeper count: the cycle under way stretches to the
             // LSI's next edge.
-            Source::Lsi => cx.switch_clock(cx.cycle + 1, hz, ready),
+            Source::Lsi => cx.switch_clock(cx.cycle + 1, rate, ready),
             // The same for a clock on OSCIN, whose edges the board sees.
             Source::Hse if matches!(self.source, Some(HseSource::Clock { .. })) => {
-                cx.switch_clock(cx.cycle + 1, hz, ready);
+                cx.switch_clock(cx.cycle + 1, rate, ready);
             }
-            _ if hz != cx.clock.hz() => cx.set_frequency(cx.cycle, hz),
+            _ if rate != cx.clock.rate() => cx.set_frequency(cx.cycle, rate),
             _ => {}
         }
         self.hold_lsi(cx);
@@ -627,7 +618,8 @@ impl Regs {
     /// 9.9.1).
     fn start_hsi(&mut self, cx: &BusCx) {
         if self.hsi.is_none() {
-            self.hsi = Some(cx.clock.time_of_edge(cx.cycle) + HSI_START_UP);
+            let start_up = cx.shared::<Shared>().hsi.start_up;
+            self.hsi = Some(cx.clock.time_of_edge(cx.cycle) + start_up);
         }
     }
 
@@ -835,9 +827,9 @@ impl Regs {
             cx.shared_mut::<Shared>().cpu_clock.set_divider(from, divider);
         }
         self.ckdivr = value;
-        let hz = self.hz(self.master, cx.shared::<Shared>());
-        if self.master == Source::Hsi && hz != cx.clock.hz() {
-            cx.set_frequency(cx.cycle, hz);
+        let rate = self.rate(self.master, cx.shared::<Shared>());
+        if self.master == Source::Hsi && rate != cx.clock.rate() {
+            cx.set_frequency(cx.cycle, rate);
         }
         Ok(())
     }
@@ -952,8 +944,8 @@ impl Regs {
         if self.master != Source::Hsi {
             self.master = Source::Hsi;
             self.hsi = Some(cx.clock.time_of_edge(cx.cycle));
-            let hz = self.hz(Source::Hsi, cx.shared::<Shared>());
-            cx.set_frequency(cx.cycle, hz);
+            let rate = self.rate(Source::Hsi, cx.shared::<Shared>());
+            cx.set_frequency(cx.cycle, rate);
         }
         match self.source {
             Some(HseSource::Crystal(crystal)) => self.run_from_crystal(crystal, cx),

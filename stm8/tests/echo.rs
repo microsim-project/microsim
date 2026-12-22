@@ -3,10 +3,12 @@
 //! the STM8S105 and UART3 on the STM8S207. Rebuild the firmware with
 //! `tests/firmware/build.sh`.
 
+use microsim_core::param::Param;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::parse_ihex;
+use microsim_stm8::chip::Config;
 use microsim_stm8::stm8s103::Standalone;
 use microsim_stm8::{Description, stm8s103, stm8s105, stm8s207};
 
@@ -37,16 +39,26 @@ fn the_stm8s207s_uart3_echoes_in_upper_case() {
     echoes(stm8s207::device(), "echo-0x5240");
 }
 
-/// `device` running the firmware `firmware` echoes what it receives in
-/// upper case.
+/// `device` running the firmware `firmware` echoes what it receives in upper
+/// case, whether its HSI is at the least, the typical or the highest frequency
+/// of its datasheet. A frame is 10 bits, so 3 % off is a third of a bit at its
+/// end.
+fn echoes(device: &'static Description, firmware: &str) {
+    for param in [Param::Minimum, Param::Typical, Param::Maximum] {
+        echoes_with(Config::new(device).params(param), firmware);
+    }
+}
+
+/// A chip from `config` running the firmware `firmware` echoes what it receives
+/// in upper case.
 ///
 /// At 16 MHz, UART_DIV = 0x008B makes bits of 139 cycles, 115 108 Bd.
 /// RM0016 rev 14 section 22.3.4: the baud rate is fMASTER divided by
 /// UART_DIV, and table 54 gives BRR1 = 0x08 and BRR2 = 0x0B for 115.2 kBd at
 /// 16 MHz.
-fn echoes(device: &'static Description, firmware: &str) {
+fn echoes_with(config: Config, firmware: &str) {
     let path = format!("{}/tests/firmware/{firmware}.ihx", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(device).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let (pd5, pd6) = (mcu.pin("PD5").unwrap(), mcu.pin("PD6").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
@@ -63,7 +75,7 @@ fn echoes(device: &'static Description, firmware: &str) {
     // Once the last byte is back, the core sleeps and nothing is pending.
     assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Halted));
     assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
-    assert_eq!(mcu.chip.clock().hz(), 16_000_000);
+    assert_eq!(mcu.chip.clock().nominal_hz(), 16_000_000);
 
     // Every change on PD5 after the line goes high lies a whole number of
     // bits after the start of its frame.

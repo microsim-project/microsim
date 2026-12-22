@@ -27,11 +27,11 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Square};
+use microsim_core::sim::{Rate, Time};
 use microsim_core::units::Frequency;
 
-use super::{CCOEN, CCOR_BITS, CCOSEL, HSI_HZ, HSIDIV, RESERVED, Regs, Source};
+use super::{CCOEN, CCOR_BITS, CCOSEL, HSIDIV, RESERVED, Regs, Source};
 use crate::shared::Shared;
 
 /// CLK_CCOR's CCOBSY and CCORDY.
@@ -199,17 +199,19 @@ impl Regs {
     /// The clock that `selection` selects, whose oscillator is ready.
     fn output_of(&self, selection: Selection, cx: &BusCx) -> Output {
         let shared = cx.shared::<Shared>();
-        let own = |source, hz, divider| Output {
-            hz,
+        let own = |source, rate: Rate, divider| Output {
+            hz: rate.hz,
             divider,
             edges: Edges::From(self.ready_at(source, shared)),
         };
         let chip =
             |divider| Output { hz: cx.clock.hz(), divider, edges: Edges::Chip(cx.clock.changes()) };
         match selection {
-            Selection::Oscillator(Source::Hsi) => own(Source::Hsi, HSI_HZ, 1),
-            Selection::Oscillator(source) => own(source, self.hz(source, shared), 1),
-            Selection::HsiDiv => own(Source::Hsi, HSI_HZ, 1 << ((self.ckdivr & HSIDIV) >> 3)),
+            Selection::Oscillator(Source::Hsi) => own(Source::Hsi, shared.hsi.rate, 1),
+            Selection::Oscillator(source) => own(source, self.rate(source, shared), 1),
+            Selection::HsiDiv => {
+                own(Source::Hsi, shared.hsi.rate, 1 << ((self.ckdivr & HSIDIV) >> 3))
+            }
             Selection::Master => chip(1),
             Selection::Cpu(divider) => chip(divider * shared.cpu_clock.divider() as u32),
         }

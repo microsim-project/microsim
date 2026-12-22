@@ -40,6 +40,10 @@ pub struct Description {
     /// tTEMP, the reset release delay after power-on, as the chip's
     /// parameter of that name gives it: see [`crate::reset`].
     pub t_temp: Limits<Time>,
+    /// fHSI, the chip's parameter of that name: see [`crate::hsi`].
+    pub hsi_frequency: Limits<Frequency>,
+    /// tsu(HSI), the HSI's start-up time, the chip's parameter of that name.
+    pub hsi_start_up: Limits<Time>,
     /// fLSI, the chip's parameter of that name: see [`crate::lsi`].
     pub lsi_frequency: Limits<Frequency>,
     /// tsu(LSI), the LSI's start-up time, the chip's parameter of that name.
@@ -375,6 +379,8 @@ impl Description {
             nrst,
             options,
             t_temp: time(chip, "tTEMP")?,
+            hsi_frequency: frequency(chip, "fHSI")?,
+            hsi_start_up: time(chip, "tsu(HSI)")?,
             lsi_frequency: frequency(chip, "fLSI")?,
             lsi_start_up: time(chip, "tsu(LSI)")?,
             chip: chip.name.clone(),

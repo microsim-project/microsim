@@ -26,7 +26,7 @@ const MAX_CYCLES: u64 = 10_000;
 
 /// `device` with `hex` loaded, running its first instruction at power-on.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    let config = Config::new(device).skip_start_up();
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -158,7 +158,8 @@ fn firmware_reads_the_unique_id_that_the_test_chose() {
     for (device, program) in
         [(stm8s103::device(), COPY_S103_ID), (stm8s105::device(), COPY_S105_ID)]
     {
-        let config = Config::new(device).skip_start_up().unique_id(&id).unwrap();
+        let config =
+            Config::new(device).params(Param::Typical).skip_start_up().unique_id(&id).unwrap();
         let mut mcu = Standalone::new(config).unwrap();
         mcu.load(&parse_ihex(program).unwrap()).unwrap();
         assert_eq!(copied_id(&mut mcu), id, "{}", device.name);
@@ -987,6 +988,36 @@ fn the_chip_runs_at_2_mhz_after_reset() {
     assert_eq!(mcu.time_of_cycle(2), Time::from_us(1));
 }
 
+/// The master clock is off by as much as the HSI is, which DS6120 rev 15 table
+/// 34 has within 3 %.
+#[test]
+fn the_chips_clock_is_off_by_as_much_as_its_hsi() {
+    let hz = |param| {
+        let config = Config::new(stm8s103::device()).params(param);
+        Standalone::new(config).unwrap().chip.clock().hz()
+    };
+    assert_eq!(hz(Param::Minimum), 1_940_000);
+    assert_eq!(hz(Param::Typical), 2_000_000);
+    assert_eq!(hz(Param::Maximum), 2_060_000);
+    let own = Config::new(stm8s103::device()).param("fHSI", "15.8 MHz").unwrap();
+    assert_eq!(Standalone::new(own).unwrap().chip.clock().hz(), 1_975_000);
+}
+
+/// Unless told otherwise, the seed chooses the HSI's frequency.
+#[test]
+fn the_hsi_differs_from_seed_to_seed() {
+    let hz = |seed| {
+        let mut sim = Sim::with_seed(seed);
+        let rails = sim.add_supply("VDD", "GND", 5.0);
+        let chip = Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
+        let mcu = chip.build(&mut sim).unwrap();
+        sim.get(mcu).chip.clock().hz()
+    };
+    assert_eq!(hz(1), hz(1));
+    assert_ne!(hz(1), hz(2));
+    assert!((1..20).all(|seed| (1_940_000..=2_060_000).contains(&hz(seed))));
+}
+
 /// DS6120 rev 15 table 20: "Reset is always generated after a tTEMP
 /// delay", of 1.7 ms at most.
 #[test]
@@ -1195,9 +1226,38 @@ fn the_lsi_is_as_each_chips_datasheet_has_it() {
     }
 }
 
+/// fHSI is 16 MHz and tsu(HSI) 1 µs at most.
+///
+/// As calibrated in the factory, the HSI is within 3 % over the whole range of
+/// voltage and temperature in DS6120 rev 15 table 34, and DS5855 rev 16 and
+/// DS5839 rev 13 table 33. DS7147 rev 10 table 34 has 5 %, at 5 V and up to
+/// 85 °C.
+#[test]
+fn the_hsi_is_as_each_chips_datasheet_has_it() {
+    let khz = |khz| Some(Frequency::from_khz(khz));
+    let chips = [
+        (stm8s::stm8s103(), khz(15_520), khz(16_480)),
+        (stm8s::stm8s003(), khz(15_200), khz(16_800)),
+        (stm8s::stm8s105(), khz(15_520), khz(16_480)),
+        (stm8s::stm8s207(), khz(15_520), khz(16_480)),
+    ];
+    for (chip, minimum, maximum) in chips {
+        let chip = chip.unwrap();
+        let part = &chip.parts.iter().find(|part| part.checked).unwrap().name;
+        let device = Description::new(&chip, part).unwrap();
+        let limits = Limits { minimum, typical: khz(16_000), maximum };
+        assert_eq!(device.hsi_frequency, limits, "{}", chip.name);
+        let limits = Limits { minimum: None, typical: None, maximum: Some(Time::from_us(1)) };
+        assert_eq!(device.hsi_start_up, limits, "{}", chip.name);
+    }
+}
+
 #[test]
 fn a_chip_needs_its_parameters_checked() {
-    for (symbol, is) in [("tTEMP", "time"), ("fLSI", "frequency"), ("tsu(LSI)", "time")] {
+    for (symbol, is) in [("tTEMP", "time"), ("fHSI", "frequency"), ("tsu(HSI)", "time")]
+        .into_iter()
+        .chain([("fLSI", "frequency"), ("tsu(LSI)", "time")])
+    {
         let needs = format!("STM8S103 needs a checked parameter {symbol}, a {is}");
         let error = edited(|chip| chip.parameters.retain(|parameter| parameter.symbol != symbol));
         assert_eq!(error.unwrap_err().message, needs);
@@ -1383,7 +1443,9 @@ fn domain_of(mcu: &Standalone, name: &str) -> DomainId {
 /// Section 9.1.3: the LSI clocks the IWDG, the AWU and the beeper.
 #[test]
 fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
-    let mcu = Standalone::new(Config::new(stm8s207::device()).skip_start_up()).unwrap();
+    let mcu =
+        Standalone::new(Config::new(stm8s207::device()).params(Param::Typical).skip_start_up())
+            .unwrap();
     let expected = [
         ("PA", "chip"),
         ("PB", "chip"),
@@ -1428,7 +1490,9 @@ fn every_peripheral_is_on_the_clock_that_rm0016_gives_it() {
 /// PCKEN12 is UART1's on the STM8S207.
 #[test]
 fn a_pcken_bit_stops_and_starts_its_peripherals_clock() {
-    let mut mcu = Standalone::new(Config::new(stm8s207::device()).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(stm8s207::device()).params(Param::Typical).skip_start_up())
+            .unwrap();
     let (uart1, tim1) = (domain_of(&mcu, "UART1"), domain_of(&mcu, "TIM1"));
     // CLK_PCKENR1.
     mcu.write(0x50C7, Size::Byte, 0xFB).unwrap();

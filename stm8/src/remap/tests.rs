@@ -2,6 +2,7 @@
 //! and an STM8S105 with AFR bits set in OPT2, as a programmer writes them.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
@@ -88,7 +89,7 @@ fn two_afr_bits_that_remap_one_port_fault() {
 /// A chip of `device` running `hex`, with OPT2 `afr` and NOPT2 its
 /// complement, as a programmer writes them.
 fn chip_with_afr(device: &'static Description, hex: &str, afr: u8) -> Standalone {
-    let config = Config::new(device).skip_start_up();
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu.write(OPT2, Size::Byte, afr.into()).unwrap();

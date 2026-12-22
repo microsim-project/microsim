@@ -5,6 +5,7 @@
 //! 28 of fMASTER (RM0016 rev 14 sections 24.5.9 and 24.11.4).
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::SourceId;
@@ -63,7 +64,8 @@ struct Bench {
 
 /// A chip of `device`, at 5 V, running `hex` until its core sleeps.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
+    let mut mcu =
+        Standalone::new(Config::new(device).params(Param::Typical).skip_start_up()).unwrap();
     mcu.set_volts(5.0);
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -77,7 +79,11 @@ fn bench(volts: f64) -> Bench {
 
 /// [`bench`], running `hex`.
 fn bench_running(hex: &str, volts: f64) -> Bench {
-    let mut mcu = chip_of(stm8s103::device(), hex);
+    bench_on(chip_of(stm8s103::device(), hex), volts)
+}
+
+/// [`bench`], on the chip `mcu`.
+fn bench_on(mut mcu: Standalone, volts: f64) -> Bench {
     let pin = mcu.pin("PD2").unwrap();
     let gnd = mcu.rails.gnd;
     let source = mcu.sim.add_source(pin, gnd, volts);
@@ -474,6 +480,29 @@ fn fadc_above_its_most_is_a_finding() {
     }
 }
 
+/// fADC's limits are for the nominal frequency of the HSI.
+///
+/// DS6120 rev 15 table 45: fADC is at most 4 MHz with VDD below 4.5 V, and at
+/// least 1 MHz. SPSEL 010 at 16 MHz gives the one, and 000 at 2 MHz the other.
+/// The HSI is up to 3 % off (table 34).
+#[test]
+fn an_hsi_that_is_off_keeps_fadc_within_its_limits() {
+    for (param, ckdivr, spsel) in [(Param::Maximum, 0x00, 0b010), (Param::Minimum, 0x18, 0b000)] {
+        let config = Config::new(stm8s103::device()).params(param).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        mcu.set_volts(3.3);
+        mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+        let mut b = bench_on(mcu, 1.0);
+        b.set(CLK_CKDIVR, ckdivr);
+        b.set(CR1, spsel << 4 | ADON);
+        let ready = b.now() + 9 * T_STAB;
+        b.at(ready);
+        b.start();
+        b.until_eoc();
+        assert_eq!(b.findings(), [], "{param:?}");
+    }
+}
+
 /// DS6120 rev 15 table 45: fADC is at least 1 MHz. SPSEL 001 at 2 MHz gives
 /// 0.67 MHz.
 #[test]
@@ -529,7 +558,7 @@ fn a_conversion_of_a_channel_no_pin_carries_faults() {
 /// 19 and 21 of the LQFP64 (DS5839 rev 13 table 6). AIN0, on PB0, is at
 /// `volts`, and selected.
 fn stm8s207(vref: Option<f64>, volts: f64) -> Bench {
-    let config = Config::new(stm8s207::device()).skip_start_up();
+    let config = Config::new(stm8s207::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::wired(config, |sim, rails, chip| {
         let chip = chip.supply("19", rails.vcc);
         match vref {

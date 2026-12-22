@@ -4,6 +4,7 @@
 //! drives PD3, which it makes a push-pull output.
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -47,7 +48,7 @@ const SLACK: Time = Time::from_us(20);
 
 /// A chip of `device` running `hex`, starting at once.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
-    let config = Config::new(device).skip_start_up();
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu

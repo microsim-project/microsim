@@ -85,6 +85,7 @@ use crate::description::{
 };
 use crate::flag::{I0, I1};
 use crate::gate::ClockDomains;
+use crate::hsi::Hsi;
 use crate::itc::Itc;
 use crate::lsi::Lsi;
 use crate::remap::{Pin, Remap, Route};
@@ -102,7 +103,7 @@ use crate::{
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
-/// The frequency of the core and the peripherals after reset: HSI/8.
+/// The nominal frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
 pub const RESET_HZ: u64 = 2_000_000;
 
@@ -1145,6 +1146,7 @@ impl Core for Processor {
                     .map_err(|error| refuse(format!("parameter tTEMP: {error}")))?,
             ),
         };
+        let hsi = Hsi::of(device, &params, sim, component).map_err(refuse)?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refuse)?;
         let (pad_drivers, nrst_electricals) =
             pad_drivers(device, &params, sim, component).map_err(refuse)?;
@@ -1287,11 +1289,11 @@ impl Core for Processor {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };
 
-        let mut chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
+        let mut chip = Chip::new(Io::new(peripherals, map), hsi.rate.derived(RESET_HZ));
         let domains = place(&mut chip, &clocked, lsi.hz, clk.is_some());
         let oscillator = wiring.rails.and_then(|rails| oscillator_pins(device, &pins, rails.gnd));
         let oscin = oscillator.map(|pins| gpio::input(sim, pins.input, &device.thresholds));
-        let shared = Shared::new(lsi, domains, oscillator, oscin);
+        let shared = Shared::new(hsi, lsi, domains, oscillator, oscin);
         let chip = chip.with_shared(SharedState::new(shared));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor {

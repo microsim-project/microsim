@@ -6,6 +6,7 @@
 //! (DS6120 rev 15 table 6).
 
 use microsim_asm::stm8_asm;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
@@ -74,7 +75,7 @@ const MAX_CYCLES: u64 = 10_000;
 
 /// An STM8S103F3 running `hex` from power-on.
 fn chip(hex: &str) -> Standalone {
-    let config = Config::new(stm8s103::device()).skip_start_up();
+    let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
     mcu
@@ -89,7 +90,7 @@ fn idle() -> Standalone {
 
 /// A chip made from `config` whose core sleeps in WFI.
 fn idle_with(config: Config) -> Standalone {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu
