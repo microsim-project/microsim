@@ -71,6 +71,17 @@ fn a_pad_pulls_up_and_down_through_resistances_of_their_own() {
     assert_eq!(measured(&mut chip, "GPIO4", true), 51e3);
 }
 
+/// The pads of one die are alike, so a chip has weak pulls or strong ones, not
+/// some of each. The seed chooses which.
+#[test]
+fn the_pins_of_one_chip_pull_alike() {
+    let pull = after_reset(config().params(Param::Random), "GPIO4", false);
+    assert!((50e3..=80e3).contains(&pull), "{pull}");
+    assert_eq!(after_reset(config().params(Param::Random), "GPIO29", false), pull);
+    let corner = after_reset(config().params(Param::Corner), "GPIO4", false);
+    assert_eq!(corner, if pull < 65e3 { 50e3 } else { 80e3 });
+}
+
 #[test]
 fn a_test_sets_the_pull_of_a_single_pin() {
     let config = config().params(Param::Minimum).param("RPD(GPIO4)", "60 kohm").unwrap();

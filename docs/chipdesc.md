@@ -51,7 +51,8 @@ The same step works out the clock gates, the pins of the part's package and
 the routes from pads to the signals that the models use. What differs from
 one chip to the next within the datasheet's limits, such as the reset
 temporization tRSTTEMPO, is a parameter of the description: a time, a
-frequency or a voltage with the datasheet's minimum, typical and maximum.
+frequency, a voltage or a resistance with the datasheet's minimum, typical and
+maximum.
 
 A simulated chip takes one value of each parameter. Unless told otherwise,
 it is anywhere between the minimum and the maximum, chosen by the
@@ -59,7 +60,8 @@ simulation's seed, the chip's reference designator and the parameter's
 symbol, so that a run can be repeated and a test can run over many seeds. A
 part can instead take the datasheet's minimum, typical value or maximum, for
 one parameter or for all, or a value of its own, such as one measured on
-hardware. `microsim_core::param` has the rules.
+hardware. `Param::Corner` has the seed choose between the minimum and the
+maximum alone, as what fails usually fails at the limits. `microsim_core::param` has the rules.
 
 A register that the description has and no model implements is still there.
 Touching it faults, naming the peripheral and the register.

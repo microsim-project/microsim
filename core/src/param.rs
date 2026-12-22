@@ -47,17 +47,25 @@ pub enum Param {
     /// assumed. It follows from the simulation's seed.
     #[default]
     Random,
+    /// The minimum or the maximum, each as likely as the other: the one that
+    /// [`Param::Random`] would be nearer to with the same seed.
+    ///
+    /// What fails usually fails at the limits, which random values seldom come
+    /// close to. Over many seeds a chip gets every combination of them, such as
+    /// a slow start with a fast clock.
+    Corner,
 }
 
 impl Param {
     /// As a datasheet's column is called: `"minimum"`, `"typical"` or
-    /// `"maximum"`, and `"random"`.
+    /// `"maximum"`, and `"random"` or `"corner"`.
     pub fn name(self) -> &'static str {
         match self {
             Param::Minimum => "minimum",
             Param::Typical => "typical",
             Param::Maximum => "maximum",
             Param::Random => "random",
+            Param::Corner => "corner",
         }
     }
 }
@@ -132,14 +140,14 @@ impl Quantity for Resistance {
 impl<T: Quantity> Limits<T> {
     /// The value that `param` names, which the datasheet has to give:
     /// asking for the minimum of a parameter without one is an error.
-    /// [`Param::Random`] is as for [`Limits::nearest`]. For a parameter
-    /// that is set by itself.
+    /// [`Param::Random`] and [`Param::Corner`] are as for
+    /// [`Limits::nearest`]. For a parameter that is set by itself.
     pub fn exactly(&self, param: Param, draw: u64) -> Result<T, NotGiven> {
         let value = match param {
             Param::Minimum => self.minimum,
             Param::Typical => self.typical,
             Param::Maximum => self.maximum,
-            Param::Random => return self.nearest(param, draw),
+            Param::Random | Param::Corner => return self.nearest(param, draw),
         };
         value.ok_or_else(|| self.not_given(param))
     }
@@ -155,6 +163,8 @@ impl<T: Quantity> Limits<T> {
     /// - A random value is between the minimum and the maximum, each as likely
     ///   as the next, chosen by `draw`: see [`draw`]. A missing bound is
     ///   replaced as above, so a parameter with one value has that value.
+    /// - A corner is the minimum for the lower half of the draws, and the maximum
+    ///   for the upper half, with a missing bound replaced as above.
     ///
     /// The error is for limits without any value.
     pub fn nearest(&self, param: Param, draw: u64) -> Result<T, NotGiven> {
@@ -167,6 +177,13 @@ impl<T: Quantity> Limits<T> {
         Ok(match param {
             Param::Minimum => low,
             Param::Maximum => high,
+            Param::Corner => {
+                if draw >> 63 == 0 {
+                    low
+                } else {
+                    high
+                }
+            }
             Param::Typical => self.typical.unwrap_or_else(|| T::of(low.amount() + span / 2)),
             // Every value from low to high: draw is one of 2^64, scaled to
             // one of span + 1.
@@ -583,6 +600,36 @@ mod tests {
     }
 
     #[test]
+    fn a_corner_is_the_minimum_or_the_maximum_whichever_is_nearer_to_the_random_value() {
+        let (low, high) = (Time::from_us(100), Time::from_us(500));
+        assert_eq!(ALL.nearest(Param::Corner, 0), Ok(low));
+        assert_eq!(ALL.nearest(Param::Corner, (1 << 63) - 1), Ok(low));
+        assert_eq!(ALL.nearest(Param::Corner, 1 << 63), Ok(high));
+        assert_eq!(ALL.nearest(Param::Corner, u64::MAX), Ok(high));
+        assert_eq!(ALL.exactly(Param::Corner, 0), Ok(low));
+        for seed in 0..100 {
+            let draw = draw(seed, "U1", "tRSTTEMPO");
+            let random = ALL.nearest(Param::Random, draw).unwrap();
+            let nearer = if random < Time::from_us(300) { low } else { high };
+            assert_eq!(ALL.nearest(Param::Corner, draw), Ok(nearer), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn seeds_give_a_chip_every_combination_of_corners() {
+        let corner = |seed, symbol| ALL.nearest(Param::Corner, draw(seed, "U1", symbol)).unwrap();
+        let chips: std::collections::BTreeSet<_> =
+            (0..100).map(|seed| (corner(seed, "tRSTTEMPO"), corner(seed, "tSU(LSI)"))).collect();
+        assert_eq!(chips.len(), 4);
+    }
+
+    #[test]
+    fn a_corner_without_a_bound_is_the_typical_value() {
+        assert_eq!(TEMPO.nearest(Param::Corner, 0), Ok(Time::from_us(270)));
+        assert_eq!(TEMPO.nearest(Param::Corner, u64::MAX), Ok(Time::from_us(500)));
+    }
+
+    #[test]
     fn a_random_value_without_a_bound_starts_or_ends_at_the_typical_value() {
         assert_eq!(TEMPO.nearest(Param::Random, 0), Ok(Time::from_us(270)));
         assert_eq!(TEMPO.nearest(Param::Random, u64::MAX), Ok(Time::from_us(500)));
@@ -605,7 +652,8 @@ mod tests {
     #[test]
     fn limits_without_a_value_give_none() {
         let none: Limits<Frequency> = Limits { minimum: None, typical: None, maximum: None };
-        for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Random] {
+        for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Random, Param::Corner]
+        {
             let error = none.nearest(param, 0).unwrap_err();
             assert_eq!(error.to_string(), "the datasheet gives no value");
             assert_eq!(none.exactly(param, 0), Err(error));

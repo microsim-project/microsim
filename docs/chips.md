@@ -148,7 +148,8 @@ hardware, or `.param("tRSTTEMPO", Param::Maximum)?`. A value of its own has
 to be within the datasheet's limits, unless `param_force` sets it, and
 `.params(Param::Typical)` chooses for every parameter of the part. What is
 not chosen, the simulation chooses: anywhere between the limits, as its seed
-decides, unless `Sim::set_params` says otherwise.
+decides, unless `Sim::set_params` says otherwise. `Param::Corner` keeps it to
+the limits themselves.
 
 A family takes part through a `Blueprint`: its configuration, with what the
 builder asks of it, such as setting a fuse or a parameter. Every family has one.

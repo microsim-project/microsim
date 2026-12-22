@@ -453,7 +453,7 @@ fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator_after_power_on() 
 /// that is what every choice for all parameters takes.
 #[test]
 fn the_start_up_time_takes_the_typical_watchdog_oscillator_under_every_choice() {
-    for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Random] {
+    for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Random, Param::Corner] {
         let config = undivided().fuse("SUT", 0b01).params(param);
         assert_eq!(start_up(config), ns(4_001_750), "{param:?}");
     }
