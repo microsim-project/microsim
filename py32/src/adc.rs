@@ -83,7 +83,8 @@
 //! - what AN1065 section 4.1 says fails: a change of the channels or from CONT
 //!   to single conversions with ADEN set, channel 0 alone with CONT or DISCEN
 //!   but without SCANDIR, and a watchdog on channel 0 alone
-//! - a pin above VCC + 0.3 V (AN1065 section 4.2)
+//! - a conversion while the pin of any channel is above VCC + 0.3 V, even of
+//!   one that is not in use (AN1065 section 4.2)
 //! - watchdog thresholds with bits set that the resolution lacks (table 14-3)
 
 use std::sync::Arc;
@@ -571,28 +572,38 @@ impl Regs {
         was && !served && self.cfgr1 & (DMAEN | DMACFG) == DMAEN
     }
 
-    /// The voltage of ADC_IN0 to ADC_IN9, on PA0 to PA7, PB0 and PB1 (DS table
-    /// 3-2), if it is known.
-    fn pin(
-        &self,
-        channel: usize,
-        vcc: f64,
-        cx: &mut BusCx,
-    ) -> Result<Option<f64>, PeripheralFault> {
+    /// Refuse a conversion while the pin of any channel is above VCC + 0.3 V:
+    /// AN1065 section 4.2 has the ADC sample wrongly then, "even if the ADC
+    /// channel is not configured".
+    fn check_pins(&self, vcc: f64, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let volts = |channel| {
+            let rails = self.wiring.rails?;
+            cx.nets.voltage(Regs::net(channel, cx), rails.gnd)
+        };
+        if (0..10).filter_map(volts).any(|volts| volts > vcc + 0.3) {
+            return undefined("an ADC conversion with an ADC pin at more than VCC + 0.3 V");
+        }
+        Ok(())
+    }
+
+    /// The net of ADC_IN0 to ADC_IN9, on PA0 to PA7, PB0 and PB1 (DS table
+    /// 3-2).
+    fn net(channel: usize, cx: &BusCx) -> NetId {
         let (port, pin) = if channel < 8 { ('A', channel) } else { ('B', channel - 8) };
-        let net = cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        cx.shared::<Shared>().inputs[&port].pads[pin].net
+    }
+
+    /// The voltage of ADC_IN0 to ADC_IN9, if it is known.
+    fn pin(&self, channel: usize, cx: &mut BusCx) -> Option<f64> {
+        let net = Regs::net(channel, cx);
         let volts = self.wiring.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
-        match volts {
-            Some(volts) if volts > vcc + 0.3 => {
-                return undefined("a pin converted by the ADC at more than VCC + 0.3 V");
-            }
-            Some(_) => {}
-            None => cx.report(match cx.nets.level(net) {
+        if volts.is_none() {
+            cx.report(match cx.nets.level(net) {
                 Level::Floating => Finding::floating_input(net, cx.time(), BY),
                 _ => Finding::unknown_input(net, cx.time(), BY),
-            }),
+            });
         }
-        Ok(volts)
+        volts
     }
 
     /// VREFINT, in a conversion that takes `halves` half cycles of the ADC's
@@ -622,10 +633,11 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<Option<u16>, PeripheralFault> {
         let vcc = self.vcc(cx)?;
+        self.check_pins(vcc, cx)?;
         let volts = match channel {
             VREFINT => Some(self.reference(halves, cx)?),
             TEMPERATURE => return refused("the ADC's temperature sensor"),
-            channel => self.pin(channel, vcc, cx)?,
+            channel => self.pin(channel, cx),
         };
         self.isr |= EOSMP;
         Ok(volts.map(|volts| (FULL_SCALE * volts / vcc).round().clamp(0.0, FULL_SCALE) as u16))

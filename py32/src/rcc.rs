@@ -49,6 +49,22 @@
 //! enabled.
 // TODO: measure on hardware: whether waking sets HSIRDYF (the model: no).
 //!
+//! What Puya's application note AN1065 V1.6 section 7 warns of is a finding, an
+//! [`Erratum`](microsim_core::FindingKind::Erratum), as it does not say what
+//! goes wrong:
+//!
+//! - a PLL input other than 24 MHz, though Datasheet V1.8 table 5-17 has the
+//!   PLL of most parts take 16 to 24 MHz
+//! - Stop mode with PLLON set, though section 8.6.1 has the hardware clear it
+//! - with an APB prescaler of n above 1, an access to a peripheral's registers
+//!   less than n + 2 cycles after its reset
+//!
+//! The note's section 16 also has the HSE switched on before the LSE if that is
+//! to clock the LPTIM, but for the parts marked "-E": see [`crate::lptim`].
+// TODO: AN1065 section 7 also asks for a flash latency of 1 whenever the PLL is
+// on. The model asks for it when HCLK is above 24 MHz, as section 4.8.1 does.
+// Check on hardware whether it matters with the PLL divided to 24 MHz.
+//!
 //! Not modelled, and a fault: the bypass of the HSE and the LSE, the clock
 //! security systems, the clock outputs MCO and LSCO, HSE/128 for the RTC, the
 //! LSI's trim and start-up time (RCC_ICSCR), the NRST filter's switch, the
@@ -65,11 +81,11 @@
 
 use std::task::Waker;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
+use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::oscillator::{Oscillator, Requester};
@@ -124,6 +140,10 @@ const HSE: u32 = 1;
 const PLL: u32 = 2;
 const LSI: u32 = 3;
 const LSE: u32 = 4;
+
+/// What reports an access that [`Rcc::write_resets`] rules out.
+const RESET_ACCESS: &str =
+    "a peripheral accessed too soon after its reset for the APB prescaler (RCC_CFGR PPRE)";
 
 /// RCC_PLLCFGR's one bit, section 8.6.4: 0 for the HSI, 1 for the HSE.
 const PLLSRC: u32 = 1;
@@ -447,6 +467,11 @@ pub struct Rcc {
     trims: [Option<u32>; 5],
     /// The lowest frequency that the PLL of this part takes.
     pll_min: u64,
+    /// The LPTIM needs the HSE switched on before the LSE that clocks it.
+    lse_needs_hse: bool,
+    /// The LSE was switched on while the HSE was off, on a part that
+    /// `lse_needs_hse` says it of.
+    lse_without_hse: bool,
     cier: u32,
     cifr: u32,
     /// When each bit of RCC_CIER was last set, by bit.
@@ -548,6 +573,9 @@ impl Rcc {
                 true => 24_000_000,
                 false => 16_000_000,
             },
+            // AN1065 V1.6 section 16.
+            lse_needs_hse: !chip.name.ends_with("-E"),
+            lse_without_hse: false,
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; 6],
@@ -796,6 +824,9 @@ impl Rcc {
         if matches!(self.tree.sws, LSI | LSE) {
             return refused("Stop mode with the LSI or the LSE as the system clock");
         }
+        if self.tree.cr & PLLON != 0 {
+            cx.report(Finding::erratum(cx.time(), "Stop mode with the PLL on (RCC_CR PLLON)"));
+        }
         self.switch(Tree { cr: HSION, sws: HSISYS, ..self.tree }, cx)?;
         self.sw = HSISYS;
         if let Some(hse) = &mut self.hse {
@@ -860,6 +891,9 @@ impl Rcc {
                 return refused(
                     "a PLL input that the part does not take (Datasheet V1.8 table 5-17)",
                 );
+            }
+            if input != 24_000_000 {
+                cx.report(Finding::erratum(cx.time(), "a PLL input other than 24 MHz"));
             }
         }
         self.switch(Tree { cr, ..self.tree }, cx)?;
@@ -1027,8 +1061,11 @@ impl Rcc {
             if let Some(lse) = &mut self.lse {
                 lse.request(Requester::Rcc, value & LSEON != 0, cx.clock.time_of_edge(cx.cycle));
             }
+            self.lse_without_hse =
+                self.lse_needs_hse && value & LSEON != 0 && self.tree.cr & HSEON == 0;
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
+            shared.lse_without_hse = self.lse_without_hse;
             shared.give_lse_pins(value & LSEON != 0);
         }
         let now = cx.clock.time_of_edge(cx.cycle);
@@ -1170,6 +1207,30 @@ impl Rcc {
         Ok(())
     }
 
+    /// Take a new value of the reset register at `offset`.
+    ///
+    /// AN1065 V1.6 section 7: with an APB prescaler of n above 1, firmware has
+    /// to add n + 2 NOPs after a peripheral's reset before it accesses its
+    /// registers.
+    fn write_resets(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let old = self.resets.read(offset).expect("the caller knows the register");
+        self.resets.write(offset, value, cx)?;
+        let divider = cx.shared::<Shared>().clocks.apb_divider();
+        if divider > 1 && matches!(offset, APBRSTR1 | APBRSTR2) {
+            // A load right after the write is one cycle after it.
+            let cycle = cx.cycle + 1 + divider + 2;
+            for base in self.resets.behind(offset, old & !value) {
+                cx.settle_peripheral(base, cycle, RESET_ACCESS);
+            }
+        }
+        Ok(())
+    }
+
     fn write_register(
         &mut self,
         offset: u32,
@@ -1238,7 +1299,7 @@ impl Rcc {
             }
             BDCR => self.write_bdcr(new, cx),
             CSR => self.write_csr(mask, value, cx),
-            IOPRSTR..=APBRSTR2 => self.resets.write(offset, new, cx),
+            IOPRSTR..=APBRSTR2 => self.write_resets(offset, new, cx),
             _ => self.write_enable(offset, new, cx),
         }
     }
@@ -1304,6 +1365,7 @@ impl Peripheral for Rcc {
         if cause == Reset::PowerOn {
             self.tree.icscr = self.icscr_reset();
             self.bdcr = 0;
+            self.lse_without_hse = false;
             self.csr = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
@@ -1319,6 +1381,7 @@ impl Peripheral for Rcc {
         let shared = cx.shared_mut::<Shared>();
         shared.rtc = self.rtc_domain();
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
+        shared.lse_without_hse = self.lse_without_hse;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.hse = None;
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };
@@ -1337,6 +1400,8 @@ impl Peripheral for Rcc {
 
 #[cfg(test)]
 mod crystal_tests;
+#[cfg(test)]
+mod erratum_tests;
 #[cfg(test)]
 mod reset_tests;
 #[cfg(test)]

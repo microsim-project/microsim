@@ -93,6 +93,14 @@ impl PeripheralResets {
         Ok(())
     }
 
+    /// The base addresses of the peripherals behind `bits` of the register at
+    /// `offset`, one of them.
+    pub fn behind(&self, offset: u32, bits: u32) -> impl Iterator<Item = u32> {
+        let registers = self.0.iter().filter(move |register| register.offset == offset);
+        let peripherals = registers.flat_map(|register| &register.peripherals);
+        peripherals.filter(move |(bit, _)| bits & bit != 0).map(|&(_, base)| base)
+    }
+
     /// The registers after a reset of the chip, which lets go of the
     /// peripherals itself.
     pub fn reset(&mut self) {

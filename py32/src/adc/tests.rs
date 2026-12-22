@@ -188,13 +188,22 @@ fn a_floating_pin_is_a_finding() {
 }
 
 /// AN1065 section 4.2: a channel's voltage "cannot be higher than VCC + 0.3 V",
-/// or the ADC samples wrongly.
+/// "even if the ADC channel is not configured", or the ADC samples wrongly.
 #[test]
 fn a_pin_above_the_supply_is_a_fault() {
-    let mut b = with_inputs(&[("PA1", VCC + 0.4)]);
-    let start = b.start();
-    let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
-    assert!(text.contains("VCC + 0.3 V"), "{text}");
+    for (pin, converted) in [("PA1", 1), ("PA1", 0), ("PB1", 0)] {
+        let mut b = with_inputs(&[("PA0", 1.0), (pin, VCC + 0.4)]);
+        b.set(reg::CHSELR, 1 << converted);
+        let start = b.start();
+        let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
+        assert!(text.contains("VCC + 0.3 V"), "{pin}: {text}");
+    }
+    // A pin without a channel does not matter to the ADC.
+    let mut b = with_inputs(&[("PA0", 1.0)]);
+    let (net, gnd) = (b.mcu.pin("PB2").unwrap(), b.mcu.rails.gnd);
+    b.mcu.sim.add_source(net, gnd, VCC + 0.25);
+    b.start();
+    b.result();
 }
 
 // ---- timing ----

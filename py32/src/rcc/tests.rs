@@ -209,7 +209,8 @@ fn hclk_above_24_mhz_needs_the_wait_state() {
 }
 
 /// DS table 5-17: the PLL takes 16 to 24 MHz on the x6 version, and 24 MHz only
-/// on the x7 version and the parts marked "-E".
+/// on the x7 version and the parts marked "-E". AN1065 V1.6 section 7 has it
+/// take only 24 MHz on all: see [`super::erratum_tests`].
 #[test]
 fn the_pll_takes_only_its_parts_input_frequencies() {
     for (name, takes_16_mhz) in

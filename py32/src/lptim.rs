@@ -39,10 +39,23 @@
 //! while it counts PCLK, which stops, while its interrupt is pending, which
 //! keeps the chip out of it (table 6-5), and with line 29 masked while the
 //! interrupt is to come.
-// TODO: check on hardware: what goes wrong without the wait of four LSI cycles
-// that Puya's application note AN1065 V1.6 asks for after ARRMCF, before each
-// Stop mode. Its examples wait after clearing ENABLE, and go into Stop mode
-// right after SNGSTRT. The model does not check.
+//!
+//! What Puya's application note AN1065 V1.6 section 16 warns of is a finding,
+//! an [`Erratum`](microsim_core::FindingKind::Erratum). The model then goes on
+//! as the manual says:
+//!
+//! - enabling the LPTIM on PCLK with a prescaler of 1, which "may run
+//!   abnormally"
+//! - enabling it on the LSE if the HSE was off when the LSE was switched on,
+//!   but not on the parts marked "-E"
+//! - two reads of LPTIM_CNT with RSTARE set less than four LSI cycles apart
+//! - Stop mode while the LPTIM counts, with ARRM set or less than four LSI
+//!   cycles after ARRMCF cleared it
+// TODO: check on hardware what goes wrong in each. The note also asks for four
+// LSI cycles around a change of LPTIM_ARR, without saying from when to when. Its
+// examples wait between clearing ENABLE and setting it again, and go into Stop
+// mode right after LPTIM_ARR and SNGSTRT. The model asks only that a write has
+// arrived before the next.
 //!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
@@ -54,10 +67,10 @@
 //! of LPTIM_CFGR and LPTIM_IER while it is set, a kernel clock that does not
 //! run, accesses narrower than a word, and reserved bits.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::first;
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -93,6 +106,9 @@ const EXTI_LINE: u32 = 1 << 29;
 /// The kernel cycles that a write of LPTIM_ARR and a start take to arrive.
 const DELAY: u64 = 3;
 
+/// The LSI cycles that AN1065 V1.6 section 16 has firmware wait.
+const SETTLE: u64 = 4;
+
 /// The registers of the LPTIM, with the reset values of section 21.6.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0) },
@@ -125,6 +141,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         preload: None,
         start: None,
         counter: Counter::Stopped(0),
+        read_at: None,
+        cleared_at: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -197,6 +215,10 @@ pub struct Regs {
     /// A start on its way: the edge at which it arrives.
     start: Option<u64>,
     counter: Counter,
+    /// When LPTIM_CNT was last read with RSTARE set.
+    read_at: Option<Time>,
+    /// When ARRMCF last cleared ARRM.
+    cleared_at: Option<Time>,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -302,7 +324,32 @@ impl Regs {
                  that it does not wake the chip",
             );
         }
+        if self.arrm || Regs::is_recent(self.cleared_at, cx) {
+            let by = "Stop mode without ARRM cleared for 4 LSI cycles (LPTIM_ICR ARRMCF)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
         Ok(())
+    }
+
+    /// Whether `time` is less than [`SETTLE`] cycles of the LSI ago.
+    fn is_recent(time: Option<Time>, cx: &BusCx) -> bool {
+        let settle = Time::from_ps(SETTLE * 1_000_000_000_000 / cx.shared::<Shared>().lsi.hz());
+        time.is_some_and(|time| cx.time() < time + settle)
+    }
+
+    /// Report what AN1065 V1.6 section 16 rules out of the `kernel` clock that
+    /// the LPTIM is enabled on.
+    fn check_kernel(&self, kernel: Kernel, cx: &mut BusCx) {
+        let by = match kernel {
+            Kernel::Pclk { .. } if self.prescaler() == 1 => {
+                "enabling the LPTIM on PCLK with a prescaler of 1"
+            }
+            Kernel::Lse if cx.shared::<Shared>().lse_without_hse => {
+                "enabling the LPTIM on the LSE, switched on while the HSE was off"
+            }
+            _ => return,
+        };
+        cx.report(Finding::erratum(cx.time(), by));
     }
 
     // ---- registers ----
@@ -335,6 +382,7 @@ impl Regs {
             (None, false) => {}
             (None, true) => {
                 let kernel = Regs::kernel(cx)?;
+                self.check_kernel(kernel, cx);
                 let from = kernel.after(2 * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
                 kernel.hold(self.gate, true, cx);
@@ -379,10 +427,15 @@ impl Regs {
     }
 
     /// LPTIM_CNT, which a read resets with RSTARE (section 21.3.8).
-    fn read_cnt(&mut self, cx: &BusCx) -> u32 {
+    fn read_cnt(&mut self, cx: &mut BusCx) -> u32 {
         let now = self.enabled.and_then(|enabled| enabled.kernel.now(cx));
         let count = self.count_at(now);
         if self.rstare {
+            if Regs::is_recent(self.read_at, cx) {
+                let by = "reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart";
+                cx.report(Finding::erratum(cx.time(), by));
+            }
+            self.read_at = Some(cx.time());
             self.counter = match (self.counter, now) {
                 (Counter::Running(_), Some(now)) => Counter::Running(now),
                 _ => Counter::Stopped(0),
@@ -437,7 +490,12 @@ impl MemoryMapped for Regs {
             // Read-only.
             reg::ISR | reg::CNT => {}
             reg::ICR if value & !ARRM != 0 => return refused("a reserved bit of LPTIM_ICR"),
-            reg::ICR => self.arrm &= value & ARRM == 0,
+            reg::ICR => {
+                if value & ARRM != 0 && self.arrm {
+                    self.arrm = false;
+                    self.cleared_at = Some(cx.time());
+                }
+            }
             reg::IER if value & !ARRM != 0 => return refused("a reserved bit of LPTIM_IER"),
             reg::IER => {
                 let on = value & ARRM != 0;

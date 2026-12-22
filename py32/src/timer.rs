@@ -25,6 +25,11 @@
 // matches at consecutive ticks, as the errata of the STM32C0 and G0 have it
 // (the model: no, as no document of Puya's says so), what byte accesses do, and
 // what the place of TIMx_SMCR reads on the timers without it.
+// TODO: check on hardware what Puya's application note AN1065 V1.6 section 13
+// says of TIM1: disabled and enabled again, OCREF of channels 1 to 3 is not
+// cleared and that of channel 4 is, so that the channels lose their
+// synchronisation. It does not say whether CEN, CCxE or MOE disables. The model
+// keeps OCREF of all four.
 
 use microsim_stm32::timer::{
     self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, DIR, DTG,

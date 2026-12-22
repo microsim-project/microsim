@@ -142,10 +142,10 @@ fn a_reset_stops_a_running_peripheral() {
         (APBRSTR1, 1, &[(0x4000_042C, 999), (0x4000_0400, 1)]), // TIM3
         (APBRSTR1, 17, &[(0x4000_4408, 0x45), (0x4000_440C, 0x2008)]), // USART2
         (APBRSTR1, 21, &[(0x4000_5404, 8), (0x4000_541C, 40), (0x4000_5420, 9), (0x4000_5400, 1)]),
-        (APBRSTR1, 31, &[(0x4000_7C10, 1)]), // LPTIM
-        (APBRSTR2, 11, &[(0x4001_2C2C, 999), (0x4001_2C00, 1)]), // TIM1
-        (APBRSTR2, 12, &[(0x4001_3000, 0x0344)]), // SPI1
-        (APBRSTR2, 20, &[(0x4001_2408, 1 << 31)]), // ADC, calibrating
+        (APBRSTR1, 31, &[(0x4000_7C0C, 1 << 9), (0x4000_7C10, 1)]), // LPTIM
+        (APBRSTR2, 11, &[(0x4001_2C2C, 999), (0x4001_2C00, 1)]),    // TIM1
+        (APBRSTR2, 12, &[(0x4001_3000, 0x0344)]),                   // SPI1
+        (APBRSTR2, 20, &[(0x4001_2408, 1 << 31)]),                  // ADC, calibrating
     ];
     for (offset, bit, writes) in start {
         let mut b = bench();

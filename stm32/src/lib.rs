@@ -129,6 +129,9 @@ pub struct Shared {
     /// RCC_BDCR's LSCOSEL: the low-speed clock LSC is the LSE and not the LSI,
     /// on a chip with peripherals that run from it.
     pub lsc_is_lse: bool,
+    /// The LSE was switched on while the HSE was off, on a chip where that may
+    /// upset the peripherals that run from it.
+    pub lse_without_hse: bool,
     /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
     /// on a chip with peripherals that it matters to.
     pub low_power_regulator: bool,
@@ -168,6 +171,7 @@ impl Shared {
             dbp: false,
             ccipr: 0,
             lsc_is_lse: false,
+            lse_without_hse: false,
             low_power_regulator: false,
             detector_filters: false,
             detector_locked: false,

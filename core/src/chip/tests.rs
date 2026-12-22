@@ -11,7 +11,7 @@ use crate::peripheral::{
     Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets};
-use crate::sim::{ClockChange, first};
+use crate::sim::{ClockChange, Effect, first};
 
 /// The component that the drivers of these tests belong to.
 const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
@@ -391,6 +391,18 @@ impl Bench {
             .with_shared(&mut self.shared)
             .with_running_since(self.running_since);
         self.io.perform(&mut cx, &mut self.watched, &mut *self.mem, act)
+    }
+
+    /// How many findings a read of `addr` at `cycle` reports.
+    fn findings_of_a_read(&mut self, cycle: u64, addr: u32) -> usize {
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
+            .with_shared(&mut self.shared)
+            .with_running_since(self.running_since);
+        let read = IoAccess::Read(addr, Size::Word);
+        let read = |io: &mut Io, cx: &mut BusCx| io.access(read, cx);
+        let _ = self.io.perform(&mut cx, &mut self.watched, &mut *self.mem, read);
+        effects.iter().filter(|effect| matches!(effect, Effect::Finding(_))).count()
     }
 
     /// Poll at `cycle`, as the chip does when the simulation polls it.
@@ -1140,7 +1152,8 @@ fn a_function_waiting_for_the_chip_to_run_is_woken_when_it_does() {
 // ---- resets of one peripheral ----
 
 /// A clock controller that puts the peripheral at 0x10 in reset, or lets it
-/// out, as it is written 1 or 0.
+/// out, as it is written 1 or 0. Written 2, it lets it out for use 5 cycles
+/// later.
 struct Resets;
 
 impl MemoryMapped for Resets {
@@ -1155,7 +1168,10 @@ impl MemoryMapped for Resets {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        cx.reset_peripheral(0x10, value != 0);
+        cx.reset_peripheral(0x10, value & 1 != 0);
+        if value == 2 {
+            cx.settle_peripheral(0x10, cx.cycle + 5, "an early access");
+        }
         Ok(())
     }
 }
@@ -1207,6 +1223,18 @@ fn an_access_to_a_peripheral_in_reset_faults_until_it_is_let_out() {
     assert_eq!(bench.at(11, |io, cx| io.access(read, cx)), Err(fault));
     bench.write(12, 0x20, 0);
     assert_eq!(bench.at(13, |io, cx| io.access(read, cx)), Ok(Some(0)));
+}
+
+/// The first early access is a finding, and only that. Those to others are not.
+#[test]
+fn an_early_access_to_a_settling_peripheral_is_a_finding() {
+    for (cycles, found) in [([11, 12], 1), ([14, 15], 1), ([15, 16], 0)] {
+        let mut bench = resettable();
+        bench.write(10, 0x20, 2);
+        assert_eq!(bench.findings_of_a_read(11, 0x20), 0);
+        let early = cycles.map(|cycle| bench.findings_of_a_read(cycle, 0x10));
+        assert_eq!(early.iter().sum::<usize>(), found, "{cycles:?}");
+    }
 }
 
 /// A reset of the chip lets go of every peripheral.

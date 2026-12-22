@@ -68,6 +68,10 @@
 //! value, so firmware that uses it has to allow
 //! [`FindingKind::UndefinedRegister`](microsim_core::FindingKind).
 // TODO: check on hardware what a read of an empty RXFIFO gives.
+// TODO: check on hardware two things of Puya's application note AN1065 V1.6
+// section 8. It has firmware enable the SPI before its DMA, but section 27.3.9.5
+// has SPE set last. And it asks for four NOPs after a write of SPI_DR "to make
+// sure that it is sent", without saying what fails. The model works either way.
 //!
 //! SLVFM is for target mode, so it does nothing here.
 //!

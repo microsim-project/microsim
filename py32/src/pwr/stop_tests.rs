@@ -10,6 +10,7 @@
 //! outside, as a debugger would.
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
@@ -368,7 +369,10 @@ fn the_rtc_wakes_the_chip_from_stop() {
 fn the_lptim_wakes_the_chip_from_stop() {
     for source in [LPTIM_ON_LSI, LPTIM_ON_LSE] {
         let mut b = with_lse();
-        b.lptim(source);
+        let ends = HSE_PADS.map(|pad| b.mcu.pin(pad).unwrap());
+        add_crystal(&mut b.mcu.sim, ends, 24_000_000, Some(Time::from_us(100)));
+        // AN1065 V1.6 section 16: the HSE has to be on before the LSE.
+        b.set(RCC_ECSCR, 0x0001_000C).modify(RCC_CR, 0, 1 << 16).lptim(source);
         let started = b.mcu.sim.now();
         b.stop().after(periods(60));
         assert!(!b.stopped());
@@ -376,6 +380,28 @@ fn the_lptim_wakes_the_chip_from_stop() {
         let least = periods(2 + 3 + 50 - 1) + Time::from_us(7);
         assert!((least..=least + periods(1) + REACTION).contains(&took), "{took:?}");
         assert_eq!(b.read(LPTIM), 1 << 1, "ARRM");
+    }
+}
+
+/// AN1065 V1.6 section 16: "In the LPTIM's one-shot mode, ARRMCF must be
+/// cleared before each entry into Stop, and 4 LSI clock cycles waited".
+#[test]
+fn stop_too_soon_after_arrmcf_is_a_finding() {
+    for (wait, expected) in [(None, 1), (Some(3), 1), (Some(5), 0)] {
+        let mut b = with_lse();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.set(ISER, 0).lptim(LPTIM_ON_LSI).after(Time::from_ms(2));
+        assert_eq!(b.read(LPTIM), 1 << 1, "ARRM");
+        // The next round, without the interrupt, which would keep the chip out
+        // of Stop mode with ARRM set.
+        b.set(LPTIM + 0x10, 0).set(LPTIM + 0x08, 0);
+        if let Some(wait) = wait {
+            b.set(LPTIM + 0x04, 1 << 1).after(periods(wait));
+        }
+        b.set(LPTIM + 0x10, 1).set(LPTIM + 0x18, 50).set(LPTIM + 0x10, 0b11).stop();
+        let found = b.mcu.sim.findings();
+        assert_eq!(found.len(), expected, "{wait:?}: {found:?}");
+        assert!(found.iter().all(|finding| finding.by.contains("ARRMCF")));
     }
 }
 
@@ -431,8 +457,9 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
 ///
 /// RM table 6-1: "HSI maintains the frequency configuration before entering
 /// stop and does not divide the frequency". Section 8.6.1: Stop mode clears
-/// PLLON and HSEON. Puya's application note AN1065 V1.6: waking puts HSIDIV
-/// back to its default.
+/// PLLON and HSEON. Puya's application note AN1065 V1.6 section 7: waking puts
+/// HSIDIV back to its default, and firmware has to turn the PLL off and switch
+/// to the HSI first, so that it does not is a finding.
 #[test]
 fn hsisys_is_the_system_clock_after_stop() {
     let mut b = with_crystal(HSE_PADS, 24_000_000, Time::from_us(100));
@@ -443,7 +470,10 @@ fn hsisys_is_the_system_clock_after_stop() {
     b.modify(RCC_CR, 0, 1 << 24).set(FLASH, 1).set(RCC_CFGR, 0b1000 << 8 | 0b010);
     b.after(Time::from_us(100));
     assert_eq!((b.mcu.chip.clock().hz(), b.read(RCC_CFGR) & 0b111 << 3), (24_000_000, 2 << 3));
+    b.mcu.sim.allow(FindingKind::Erratum);
     b.stop().press();
+    let found: Vec<_> = b.mcu.sim.findings().iter().map(|finding| finding.by).collect();
+    assert_eq!(found, ["Stop mode with the PLL on (RCC_CR PLLON)"]);
     b.after(Time::from_us(20));
     assert_eq!(b.mcu.chip.clock().hz(), 12_000_000);
     assert_eq!(b.read(RCC_CFGR), 0b1000 << 8);
@@ -566,7 +596,10 @@ fn stop_that_is_not_modelled_is_refused() {
     check(&mut b, "DBG", "DBG_STOP");
 
     let mut b = with_lse();
-    b.lptim(LPTIM_ON_PCLK).after(Time::from_us(10)).set(LPTIM + 0x04, 1 << 1);
+    b.set(LPTIM + 0x0C, 1 << 9)
+        .lptim(LPTIM_ON_PCLK)
+        .after(Time::from_us(10))
+        .set(LPTIM + 0x04, 1 << 1);
     b.set(LPTIM + 0x18, 0xFFFF).after(Time::from_us(1)).set(LPTIM + 0x10, 0b11);
     check(&mut b, "LPTIM", "counts PCLK");
 

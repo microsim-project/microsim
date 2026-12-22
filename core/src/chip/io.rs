@@ -11,9 +11,10 @@ use std::task::{Wake, Waker};
 
 use super::{DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
+use crate::finding::Finding;
 use crate::peripheral::{
-    AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, Peripherals, Reset, ResetRequest,
-    Signal, Size, WaitFor, WaitRequest,
+    AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset, Peripherals, Reset,
+    ResetRequest, Signal, Size, WaitFor, WaitRequest,
 };
 use crate::sim::net::NetId;
 use crate::sim::{ClockChange, Time};
@@ -120,6 +121,9 @@ pub struct Io {
     /// The peripherals held in reset while the chip runs. See
     /// [`BusCx::reset_peripheral`].
     held: Vec<PeripheralId>,
+    /// The peripherals to leave alone until a cycle, with what reports an
+    /// access before it. See [`BusCx::settle_peripheral`].
+    settling: Vec<(PeripheralId, u64, &'static str)>,
     /// The answers to those made, until the wait that asked takes its
     /// answer or is gone.
     pub(super) answers: Vec<(WaitKey, Result<u32, BusError>)>,
@@ -262,6 +266,7 @@ impl Io {
             memory_requests: Vec::new(),
             accesses: Vec::new(),
             held: Vec::new(),
+            settling: Vec::new(),
             answers: Vec::new(),
         }
     }
@@ -794,8 +799,8 @@ impl Io {
         let halt = cx.take_halt();
         let deferred = cx.take_deferred();
         let resets = cx.take_peripheral_resets();
-        for &(addr, on) in &resets {
-            self.reset_one(addr, on, cx);
+        for &reset in &resets {
+            self.reset_one(reset, cx);
         }
         let changed = cx.take_shared_changed() || frequency.is_some() || !resets.is_empty();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
@@ -852,6 +857,9 @@ impl Io {
         if self.held.contains(&id) {
             let what = "an access to it while it is held in reset";
             return (Err(self.named(id, PeripheralFault::Unmodelled { what })), Also::Nothing);
+        }
+        if !self.settling.is_empty() {
+            self.check_settled(id, cx);
         }
         let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
         cx.set_interrupt_sources(sources);
@@ -947,15 +955,35 @@ impl Io {
         ComponentFault::Peripheral { peripheral: self.peripherals.name(id).to_owned(), fault }
     }
 
-    /// Put the peripheral with the register at `addr` in reset, after
-    /// forgetting its waits, or let it out. One in reset stays as the reset
-    /// left it, as nothing reaches its registers.
-    fn reset_one(&mut self, addr: u32, on: bool, cx: &mut BusCx) {
-        let id = self.map.find(addr).expect("a peripheral to reset has registers");
-        if !on {
-            self.held.retain(|&held| held != id);
-            return;
-        }
+    /// Report an access to the peripheral `id` if it has yet to settle, once.
+    fn check_settled(&mut self, id: PeripheralId, cx: &mut BusCx) {
+        self.settling.retain(|&(settling, cycle, by)| {
+            if settling == id && cx.cycle < cycle {
+                cx.report(Finding::erratum(cx.time(), by));
+            }
+            settling != id && cx.cycle < cycle
+        });
+    }
+
+    /// Put a peripheral in reset, after forgetting its waits, let it out, or
+    /// note until when to leave it alone. One in reset stays as the reset left
+    /// it, as nothing reaches its registers.
+    fn reset_one(&mut self, reset: PeripheralReset, cx: &mut BusCx) {
+        let find = |addr| self.map.find(addr).expect("a peripheral to reset has registers");
+        let id = match reset {
+            PeripheralReset::Hold(addr) => find(addr),
+            PeripheralReset::Release(addr) => {
+                let id = find(addr);
+                self.held.retain(|&held| held != id);
+                return;
+            }
+            PeripheralReset::Settle { addr, cycle, by } => {
+                let id = find(addr);
+                self.settling.retain(|&(settling, ..)| settling != id);
+                self.settling.push((id, cycle, by));
+                return;
+            }
+        };
         if self.held.contains(&id) {
             return;
         }
@@ -986,6 +1014,7 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<(), ComponentFault>, Also) {
         self.held.clear();
+        self.settling.clear();
         self.timers.clear();
         self.answers.clear();
         for watched in &mut self.watched {

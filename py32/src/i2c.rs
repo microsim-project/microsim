@@ -83,7 +83,9 @@
 //! SDA low while the controller sends a 1, which means arbitration.
 // TODO: Puya's application note AN1065 V1.6 section 5 says that BUSY gets stuck
 // after PF0 and PF1 are set up as SCL and SDA, until the module is reset. The
-// model's BUSY is set only by the controller's own transfers.
+// model's BUSY is set only by the controller's own transfers. The note also has
+// the DMA's addresses set before DMAEN, without saying what fails otherwise.
+// The model works either way.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};

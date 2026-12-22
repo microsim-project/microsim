@@ -4,8 +4,13 @@
 //! PRESC at 0 enables the LPTIM at 102, and an LPTIM_ARR and a start written
 //! with it arrive at 105, in the model.
 
+use microsim_core::FindingKind;
+
 use super::*;
-use crate::testing::{Bench, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, lsi_edge};
+use crate::py32f030::{Config, part};
+use crate::testing::{
+    Bench, HSE_PADS, LSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, add_crystal, lsi_edge,
+};
 
 const LPTIM: u32 = 0x4000_7C00;
 /// RCC_APBENR1's LPTIMEN: RM section 8.6.15.
@@ -13,8 +18,16 @@ const LPTIMEN: u32 = 1 << 31;
 /// The LPTIM's interrupt: RM section 12.1.3.
 const IRQ: u32 = 17;
 
+/// The errata are allowed, as PCLK without the prescaler is one.
 fn bench() -> Bench {
-    Bench::new(LPTIM).enable(RCC_APBENR1, LPTIMEN)
+    let mut b = Bench::new(LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b
+}
+
+/// What the findings so far say.
+fn found(b: &Bench) -> Vec<&'static str> {
+    b.mcu.sim.findings().iter().map(|finding| finding.by).collect()
 }
 
 /// What Puya's HAL_LPTIM_SetOnce_Start_IT does, at the cycle the chip is at.
@@ -179,6 +192,66 @@ fn a_read_of_cnt_resets_it_with_rstare() {
     assert_eq!(b.at(134).read(reg::ISR), 0);
     assert_eq!(b.at(135).read(reg::ISR), ARRM);
     assert_eq!((b.read(reg::CNT), b.read(reg::CNT)), (20, 0));
+}
+
+/// AN1065 V1.6 section 16: with RSTARE, "the interval between two reads of the
+/// CNT register has to be 4 LSI clocks", 976.6 cycles here.
+#[test]
+fn reads_of_cnt_with_rstare_too_close_together_are_a_finding() {
+    for (cycles, early) in [(2, true), (976, true), (977, false)] {
+        for rstare in [0, RSTARE] {
+            let mut b = bench();
+            b.at(100).set(reg::CFGR, 1 << 9).set(reg::CR, ENABLE | rstare);
+            b.at(200).read(reg::CNT);
+            b.at(200 + cycles).read(reg::CNT);
+            let by = found(&b);
+            let expected = usize::from(early && rstare != 0);
+            assert_eq!(by.len(), expected, "{cycles} cycles, {by:?}");
+            assert!(by.iter().all(|by| by.contains("RSTARE")));
+        }
+    }
+}
+
+/// AN1065 V1.6 section 16: with PCLK, "the prescaler cannot be set to 1, or the
+/// LPTIM may run abnormally". The LSI has no such limit.
+#[test]
+fn pclk_without_the_prescaler_is_a_finding() {
+    for (presc, clock, expected) in [(0, 0, 1), (1, 0, 0), (0, LPTIM_LSI, 0)] {
+        let mut b = bench();
+        b.or(RCC_CCIPR, clock).or(RCC_CSR, 1).set(reg::CFGR, presc << 9).set(reg::CR, ENABLE);
+        assert_eq!(found(&b).len(), expected, "PRESC {presc}, LPTIMSEL {clock:#x}");
+    }
+}
+
+/// AN1065 V1.6 section 16: "When the LPTIM's clock source is the LSE, the HSE
+/// has to be enabled before the LSE", but not on the parts marked "-E". A
+/// system reset keeps the LSE (RM section 8.6.18), and so how it was started.
+#[test]
+fn the_lse_started_without_the_hse_is_a_finding_for_the_lptim() {
+    const PWR_CR1: u32 = 0x4000_7000;
+    const DBP: u32 = 1 << 8;
+    const RCC_CR: u32 = 0x4002_1000;
+    const RCC_ECSCR: u32 = 0x4002_1010;
+    const RCC_BDCR: u32 = 0x4002_105C;
+    const HSEON: u32 = 1 << 16;
+    for (name, hse, expected) in
+        [("PY32F030K28T6", false, 1), ("PY32F030K28T6", true, 0), ("PY32F030K46U6-E", false, 0)]
+    {
+        let chip = Box::leak(Box::new(part(name).unwrap()));
+        let mut b = Bench::with(Config::new(chip), LPTIM);
+        for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
+            let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+            add_crystal(&mut b.mcu.sim, ends, hz, Some(Time::from_ms(1)));
+        }
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.or(RCC_APBENR1, 1 << 28).or(PWR_CR1, DBP).or(RCC_ECSCR, 0b11 << 2);
+        b.or(RCC_CR, if hse { HSEON } else { 0 }).or(RCC_BDCR, 1);
+        assert_eq!(found(&b), [""; 0], "the LPTIM is off");
+        b.system_reset();
+        b.or(RCC_APBENR1, LPTIMEN).or(RCC_CCIPR, LPTIM_LSE).set(reg::CR, ENABLE);
+        assert_eq!(found(&b).len(), expected, "{name}, HSE {hse}");
+        assert!(found(&b).iter().all(|by| by.contains("LSE")));
+    }
 }
 
 /// RM section 21.5: if the enable is set "after the corresponding flag in the

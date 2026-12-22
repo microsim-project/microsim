@@ -22,6 +22,18 @@ use crate::units::Voltage;
 
 pub mod task;
 
+/// What a register write asks of the reset of the peripheral with the register
+/// at an address.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PeripheralReset {
+    /// See [`BusCx::reset_peripheral`].
+    Hold(u32),
+    /// See [`BusCx::reset_peripheral`].
+    Release(u32),
+    /// See [`BusCx::settle_peripheral`].
+    Settle { addr: u32, cycle: u64, by: &'static str },
+}
+
 /// What a peripheral gets to work with, on a register access or when it is
 /// polled: a read-only view of the world, and a place for what it wants.
 ///
@@ -73,7 +85,7 @@ pub struct BusCx<'a> {
     outside: bool,
     reset: Option<ResetRequest>,
     /// See [`BusCx::reset_peripheral`].
-    peripheral_resets: Vec<(u32, bool)>,
+    peripheral_resets: Vec<PeripheralReset>,
     /// See [`BusCx::fault`].
     fault: Option<PeripheralFault>,
     /// See [`BusCx::last_reset`].
@@ -533,11 +545,20 @@ impl<'a> BusCx<'a> {
     /// [`Peripheral::reset_alone`], and polls every peripheral. Until the
     /// peripheral is let out, an access to its registers is a fault.
     pub fn reset_peripheral(&mut self, addr: u32, on: bool) {
-        self.peripheral_resets.push((addr, on));
+        let reset = if on { PeripheralReset::Hold(addr) } else { PeripheralReset::Release(addr) };
+        self.peripheral_resets.push(reset);
     }
 
-    /// The peripherals to put in reset or let out, in order.
-    pub(crate) fn take_peripheral_resets(&mut self) -> Vec<(u32, bool)> {
+    /// Report the first access to the peripheral with the register at `addr`
+    /// before `cycle` as a [`FindingKind::Erratum`](crate::FindingKind::Erratum)
+    /// by `by`: for one that is let out of reset, and that its documents say to
+    /// leave alone until then.
+    pub fn settle_peripheral(&mut self, addr: u32, cycle: u64, by: &'static str) {
+        self.peripheral_resets.push(PeripheralReset::Settle { addr, cycle, by });
+    }
+
+    /// What to do with the resets of single peripherals, in order.
+    pub(crate) fn take_peripheral_resets(&mut self) -> Vec<PeripheralReset> {
         std::mem::take(&mut self.peripheral_resets)
     }
 
