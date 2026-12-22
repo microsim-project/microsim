@@ -866,3 +866,23 @@ fn a_thermometer_takes_its_serial_number_and_a_temperature() {
     chip.set_temperature(&mut sim, 21.5);
     assert_eq!(chip.rom()[..7], [0x28, 1, 2, 3, 4, 5, 6]);
 }
+
+/// FT_000202 version 1.05 table 4.1: VIO, pin 4, supplies the interface, and
+/// can be on 3V3, pin 19, which the module makes itself.
+#[test]
+fn a_part_with_a_second_supply_is_on_the_one_it_is_wired_to() {
+    let high = |io_on_3v3: bool| {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VCC", "GND", 5.0);
+        let mut module = part("UM245R").unwrap().rails(rails);
+        if io_on_3v3 {
+            let io = sim.add_net("VIO");
+            module = module.pin("4", io).unwrap().pin("19", io).unwrap();
+        }
+        let u1 = module.build("U1", &mut sim).unwrap();
+        assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+        sim.nets().voltage(u1.pin("RXF").unwrap(), rails.gnd).unwrap()
+    };
+    assert!((high(false) - 5.0).abs() < 1e-3);
+    assert!((high(true) - 3.3).abs() < 1e-3);
+}

@@ -1,13 +1,16 @@
 //! Tests cite FTDI's FT245R datasheet, FT_000052 version 2.15, and its UM245R
 //! datasheet, FT_000202 version 1.05, by section.
 
+use microsim_core::chip::Wiring;
+use microsim_core::param::{Param, Parameters};
+use microsim_core::part::Part;
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
-use super::{Pins, Timing, Usb, add};
+use super::{Pins, Timing, UM245R, Usb, add};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -51,6 +54,20 @@ fn write(at: Time, byte: u8) -> Vec<Event> {
     events
 }
 
+/// A net for each pin.
+fn nets(sim: &mut Sim) -> Pins {
+    Pins {
+        data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
+        rd: sim.add_net("RD#"),
+        wr: sim.add_net("WR"),
+        txe: sim.add_net("TXE#"),
+        rxf: sim.add_net("RXF#"),
+        pwe: sim.add_net("PWE#"),
+        rst: sim.add_net("RST#"),
+        regulated: sim.add_net("3V3"),
+    }
+}
+
 /// A bench: the module, and what drives its inputs.
 struct Bench {
     sim: Sim,
@@ -70,13 +87,7 @@ impl Bench {
     fn with_wr(wr: Drive, events: Vec<Event>) -> Bench {
         let mut sim = Sim::new();
         let rails = sim.add_rails("VCC", "GND");
-        let pins = Pins {
-            data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
-            rd: sim.add_net("RD#"),
-            wr: sim.add_net("WR"),
-            txe: sim.add_net("TXE#"),
-            rxf: sim.add_net("RXF#"),
-        };
+        let pins = nets(&mut sim);
         let u1 = sim.add_component("U1", Some("UM245R"));
         sim.set_rails(u1, rails);
         let usb = add(&mut sim.build(u1), pins, Timing::UM245R);
@@ -375,13 +386,7 @@ fn an_unclear_wr_that_could_write_is_a_finding() {
 fn the_inputs_are_pulled_up() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
-    let pins = Pins {
-        data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
-        rd: sim.add_net("RD#"),
-        wr: sim.add_net("WR"),
-        txe: sim.add_net("TXE#"),
-        rxf: sim.add_net("RXF#"),
-    };
+    let pins = nets(&mut sim);
     let u1 = sim.add_component("U1", Some("UM245R"));
     sim.set_rails(u1, rails);
     add(&mut sim.build(u1), pins, Timing::UM245R);
@@ -398,34 +403,149 @@ fn the_inputs_are_pulled_up() {
 #[test]
 fn another_driver_on_txe_or_rxf_is_a_contention() {
     let chip = |sim: &mut Builder, [rd, wr]: [NetId; 2], [txe, rxf]: [NetId; 2]| {
-        let data = std::array::from_fn(|bit| sim.add_net(format!("D{bit}")));
-        add(sim, Pins { data, rd, wr, txe, rxf }, Timing::UM245R);
+        let pins = Pins { rd, wr, txe, rxf, ..nets(sim) };
+        add(sim, pins, Timing::UM245R);
     };
     assert_eq!(contenders(chip, [Drive::High, Drive::Low]), ["TXE#", "RXF#"]);
 }
 
-/// The module's 24-pin DIP puts DB0 on pin 1, DB4 on 2, DB2 on 3, DB1 on 5, DB7
-/// on 6, DB5 on 8, DB6 on 9, DB3 on 10, RD# on 12, WR on 18, TXE# on 22 and
-/// RXF# on 23, with GND on 7 and 24 and VCC on 15 and 21.
-///
 /// UM245R section 4.1, figure 4.1, and table 4.1.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+    let numbers = |name| -> Vec<usize> {
+        let pins = (1..).zip(UM245R.pins);
+        pins.filter(|(_, pin)| **pin == name).map(|(number, _)| number).collect()
+    };
+    let data = ["DB0", "DB1", "DB2", "DB3", "DB4", "DB5", "DB6", "DB7"];
+    assert_eq!(data.map(numbers).concat(), [1, 5, 3, 10, 2, 8, 9, 6]);
+    assert_eq!(["RD", "WR", "TXE", "RXF"].map(numbers).concat(), [12, 18, 22, 23]);
+    assert_eq!(["PWE", "RST", "3V3", "VIO"].map(numbers).concat(), [11, 20, 19, 4]);
+    assert_eq!(["SLD", "USB", "PU2", "PU1"].map(numbers).concat(), [13, 14, 16, 17]);
+    assert_eq!((numbers("VCC"), numbers("GND")), (vec![15, 21], vec![7, 24]));
+    assert_eq!(UM245R.pins.len(), 24);
+}
 
-    use super::{PACKAGE, pinout};
+/// Table 4.1, PWE#: "Goes low after the device is configured by USB".
+#[test]
+fn pwe_is_low_while_the_module_is_configured() {
+    let mut bench = Bench::new(vec![]);
+    assert_eq!(bench.sim.run_until(ns(100)), OK);
+    assert_eq!(bench.level(bench.pins.pwe, ns(100)), Level::Low);
+}
 
-    let pin = package_nets(PACKAGE.pins);
-    let pins = pinout(&pin);
-    assert_eq!(pins.data.map(pin_number), [1, 5, 3, 10, 2, 8, 9, 6]);
-    assert_eq!([pins.rd, pins.wr, pins.txe, pins.rxf].map(pin_number), [12, 18, 22, 23]);
-    assert_eq!(PACKAGE.vcc_pins().collect::<Vec<_>>(), [15, 21]);
-    assert_eq!(PACKAGE.gnd_pins().collect::<Vec<_>>(), [7, 24]);
-    // VIO, PWE#, SLD, USB, PU2, PU1, 3V3 and RST#, which the model does not
-    // use.
-    let unused = [4, 11, 13, 14, 16, 17, 19, 20].map(&pin);
-    check_pinout(
-        PACKAGE,
-        pins.data.into_iter().chain([pins.rd, pins.wr, pins.txe, pins.rxf]).chain(unused),
-    );
+/// Table 4.1, RST#: "Can be used by an external device to reset the FT245R. If
+/// not required can be left unconnected, or pulled up to VCCIO."
+#[test]
+fn a_low_on_rst_stops_the_run_and_a_high_does_not() {
+    let run = |drive| {
+        let mut bench = Bench::new(vec![]);
+        let other = bench.sim.add_component("SW1", None);
+        let rails = bench.sim.add_supply("+5V", "0V", 5.0);
+        let mut other = bench.sim.build(other).on(rails);
+        let driver = other.add_driver(bench.pins.rst, Electrical::PLACEHOLDER);
+        bench.sim.drive(driver, drive);
+        bench.sim.run_until(ns(100))
+    };
+    assert_eq!(run(Drive::High), OK);
+    let what = "a reset of the UM245R by RST#";
+    let fault = ComponentFault::Unmodelled { what };
+    assert_eq!(run(Drive::Low), Err(Fault::Component { component: u1(), fault }));
+}
+
+// ---- power ----
+
+/// A UM245R whose VCC is 5 V.
+struct Powered {
+    sim: Sim,
+    part: Part,
+    vcc: SourceId,
+}
+
+/// What a UM245R's VIO is on.
+#[derive(Clone, Copy)]
+enum Vio {
+    /// A supply of this voltage.
+    Volts(f64),
+    /// The module's own 3V3, as with J1 on 1 and 2.
+    Regulator,
+}
+
+impl Powered {
+    fn new(vio: Vio) -> Powered {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let vcc = sim.add_source(rails.vcc, rails.gnd, 5.0);
+        let io = sim.add_net("VIO");
+        let mut wiring = Wiring { rails: Some(rails), ..Wiring::default() };
+        wiring.supplies.insert("4".into(), io);
+        match vio {
+            Vio::Volts(volts) => _ = sim.add_source(io, rails.gnd, volts),
+            Vio::Regulator => _ = wiring.pins.insert("3V3".into(), io),
+        }
+        let column = UM245R.column("U1", &wiring, &sim).unwrap();
+        let parameters = Parameters::new(column.parameters).params(Param::Maximum);
+        let part = UM245R.place(&mut sim, "U1", "UM245R", &wiring, &parameters, None).unwrap();
+        Powered { sim, part, vcc }
+    }
+
+    /// The voltage of a pin above GND.
+    fn volts(&self, pin: &str) -> Option<f64> {
+        let Rails { gnd, .. } = self.sim.rails(self.part.component()).unwrap();
+        self.sim.nets().voltage(self.part.pin(pin).unwrap(), gnd)
+    }
+}
+
+/// Table 4.1, VIO: "+1.8V to +5.25V supply to the FIFO Interface and Control
+/// group pins".
+#[test]
+fn the_interface_is_at_the_levels_of_vio() {
+    for volts in [1.8, 3.3, 5.25] {
+        let mut module = Powered::new(Vio::Volts(volts));
+        assert_eq!(module.sim.run_until(ns(100)), OK);
+        for pin in ["RXF", "DB0"] {
+            assert!((module.volts(pin).unwrap() - volts).abs() < 1e-6, "{pin}");
+        }
+    }
+}
+
+/// Table 4.1, 3V3: "This pin can also be used to supply the FT245RL's VCCIO pin
+/// by connecting this pin to pin 4 (VIO)". FT245R table 5.2: it is typically
+/// 3.3 V.
+#[test]
+fn the_regulator_can_supply_vio() {
+    let mut module = Powered::new(Vio::Regulator);
+    assert_eq!(module.sim.run_until(ns(100)), OK);
+    assert!((module.volts("RXF").unwrap() - 3.3).abs() < 1e-3);
+}
+
+/// Table 6.2: VCCIO is 1.8 V to 5.25 V.
+#[test]
+fn a_vio_that_is_off_or_out_of_range_is_a_finding() {
+    let range = "VIO (1.8 V to 5.25 V)";
+    let supply = |volts| Powered::new(Vio::Volts(volts)).sim.run_until(ns(100));
+    assert_eq!(supply(0.0), found(FindingKind::Unpowered, "VIO", ns(0), "VIO"));
+    assert_eq!(supply(1.7), found(FindingKind::SupplyRange, "VIO", ns(0), range));
+    assert_eq!(supply(5.3), found(FindingKind::SupplyRange, "VIO", ns(0), range));
+}
+
+/// No document says what the host does with bytes for a module that is
+/// unplugged. They wait, as they do for any other board that is not reading.
+#[test]
+fn a_module_without_power_releases_its_pins_and_leaves_bytes_with_the_host() {
+    for vio in [Vio::Volts(3.3), Vio::Regulator] {
+        let mut module = Powered::new(vio);
+        module.sim.allow(FindingKind::Unpowered);
+        assert_eq!(module.sim.run_until(ns(100)), OK);
+        module.sim.set_source(module.vcc, 0.0);
+        let usb = module.part.handle::<Usb>().unwrap().clone();
+        usb.send(&mut module.sim, &[1]);
+        assert_eq!(module.sim.run_until(ns(200)), OK);
+        let level = |module: &Powered, pin| module.sim.nets().level(module.part.pin(pin).unwrap());
+        for pin in ["RXF", "TXE", "PWE", "DB0", "WR"] {
+            assert_eq!(level(&module, pin), Level::Floating, "{pin}");
+        }
+        module.sim.set_source(module.vcc, 5.0);
+        assert_eq!(module.sim.run_until(ns(300)), OK);
+        assert_eq!(level(&module, "RXF"), Level::Low);
+    }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameters};
 use microsim_core::part::Part;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails, SourceId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
@@ -269,7 +269,7 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
 
 /// Each part of [`DESCRIBED`](crate::DESCRIBED), at each voltage it has a
 /// column for, drives its outputs, unless it is a memory on a bus. Without its
-/// power, it drives nothing.
+/// power, it drives nothing, and a supply that it makes is at 0 V.
 #[test]
 fn every_description_places_a_part_that_stops_without_power() {
     for description in crate::DESCRIBED {
@@ -296,7 +296,9 @@ fn every_description_places_a_part_that_stops_without_power() {
             assert_eq!(driven(&sim) == 0, idle, "{name}");
             sim.set_source(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();
-            assert_eq!(driven(&sim), 0, "{name}");
+            let at_0_v = |&net: &NetId| sim.nets().level(net) == Level::Low;
+            let made = part.pin("3V3").into_iter().filter(at_0_v).count();
+            assert_eq!(driven(&sim), made, "{name}");
         }
     }
 }

@@ -65,6 +65,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &io::pcf8574::PCF8574,
     #[cfg(feature = "io")]
     &io::pcf8574::PCF8574A,
+    #[cfg(feature = "io")]
+    &io::um245r::UM245R,
     #[cfg(feature = "logic")]
     &logic::cd4017::CD4017B,
     #[cfg(feature = "logic")]

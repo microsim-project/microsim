@@ -12,9 +12,20 @@
 //! bytes the host sends are there at once, and the host takes the bytes
 //! the board writes at once, so the transmit buffer never fills. The bytes
 //! the host sends wait in the host until the board reads them, however
-//! many there are. RST# is taken to be left unconnected, which the module's
-//! datasheet allows (section 4.2), and PWE# and the module's supply pins
-//! are not modelled.
+//! many there are, also while the module has no power. PWE# is low while it
+//! has, as it is when the module is configured. RST# can be left unconnected
+//! or be high (section 4.2). A low on it, which resets the module, stops the
+//! run.
+//!
+//! # Power
+//!
+//! The module is powered from VCC, and VIO is the supply of its interface,
+//! whose levels it sets. VCC is 4.0 V to 5.25 V (table 6.2), which its clock
+//! needs (table 6.12), though table 4.1 allows an external supply from 3.3 V.
+//! The board has to supply it, also as the module would from the USB bus with
+//! jumper J2 fitted: J1, J2, and USB, SLD, PU1 and PU2, which belong to the USB
+//! side, are not modelled. 3V3 is the output of the regulator, at its typical
+//! 3.3 V (FT245R table 5.2), which can supply VIO.
 //!
 //! # Reads
 //!
@@ -64,18 +75,28 @@
 //! (FT245R table 3.4, note 3).
 
 use std::collections::VecDeque;
+use std::future::pending;
 
-use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Electrical, NetId};
+use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Handle;
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Builder, Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::units::Voltage;
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::bits::drive;
-use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
+use crate::description::{Column, Description, Second, Supply};
+
 /// The electrical characteristics of the model's drivers.
-// TODO: the values from the datasheet.
-const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+///
+/// The pull-ups are of 200 kΩ (FT245R table 3.4, note 3).
+// TODO: the other values from the datasheet.
+const ELECTRICAL: Electrical = Electrical { pull_up: 200_000.0, ..Electrical::PLACEHOLDER };
+
+/// The voltage of 3V3, typically (FT245R table 5.2).
+const REGULATED: f64 = 3.3;
 
 /// The nets the module's pins are on, by the names of the UM245R's table
 /// 4.1.
@@ -91,6 +112,12 @@ pub struct Pins {
     pub txe: NetId,
     /// RXF#, low while there is a byte to read.
     pub rxf: NetId,
+    /// PWE#, low while the module is configured by USB.
+    pub pwe: NetId,
+    /// RST#, reset, active low.
+    pub rst: NetId,
+    /// 3V3, the regulator's output.
+    pub regulated: NetId,
 }
 
 /// The times of reads and writes, from the FT245R's tables 3.9 and 3.10,
@@ -199,11 +226,17 @@ struct Read {
 pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();
-    for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {
-        let pull_up = sim.add_driver(net, ELECTRICAL);
-        sim.drive(pull_up, Drive::PullUp);
-    }
-    let mut module = Um245r {
+    let mut steady: Vec<_> = pins
+        .data
+        .into_iter()
+        .chain([pins.rd, pins.wr])
+        .map(|net| (sim.add_driver(net, ELECTRICAL), Drive::PullUp))
+        .collect();
+    let pwe = sim.add_driver(pins.pwe, ELECTRICAL);
+    sim.push_pull(pwe, "PWE#");
+    steady.push((pwe, Drive::Low));
+    regulator(sim, pins.regulated);
+    let module = Um245r {
         data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
         outputs: (0..8)
             .map(|bit| {
@@ -226,17 +259,58 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
         rd_clear: None,
         wr_clear: None,
     };
-    sim.spawn(move |cx| async move {
+    sim.spawn_powered(move |cx| {
+        let mut module = module.clone();
+        for &(driver, drive) in &steady {
+            cx.drive(driver, drive);
+        }
+        async move {
+            loop {
+                module.step(cx);
+                first(module.waits(cx)).await;
+            }
+        }
+    });
+    let rst = pins.rst;
+    sim.spawn_powered(move |cx| async move {
         loop {
-            module.step(cx);
-            first(module.waits(cx)).await;
+            if cx.nets(|nets| nets.level(rst)) == Level::Low {
+                cx.fault(ComponentFault::Unmodelled { what: "a reset of the UM245R by RST#" });
+            }
+            cx.changed(rst).await;
         }
     });
     Usb { fifo, sent }
 }
 
+/// Hold `net`, 3V3, at its voltage while the module has power.
+///
+/// Without power the output is pulled to 0 V, as the capacitor on it (table
+/// 4.1, 3V3) discharges. The datasheets do not give how fast, so it is at once.
+fn regulator(sim: &mut Builder, net: NetId) {
+    let Rails { gnd, .. } = sim.rails(sim.component()).expect("a part is built on its rails");
+    // What it drives high from: a net inside the module.
+    let vcc = sim.add_net("UM245R 3V3");
+    sim.add_source(vcc, gnd, REGULATED);
+    let component = sim.component();
+    let output = sim.nets_mut().add_driver_on(net, component, Rails { vcc, gnd }, ELECTRICAL);
+    // From the start, so that a VIO that is on 3V3 is there with VCC.
+    sim.drive(output, Drive::High);
+    // This is not one of the tasks that end without power. It takes the output
+    // up again after `Builder::power_from`, at the same instant.
+    sim.spawn(move |cx| async move {
+        loop {
+            cx.while_powered(pending::<()>()).await;
+            cx.drive(output, Drive::PullDown);
+            cx.power_on().await;
+            cx.drive(output, Drive::High);
+        }
+    });
+}
+
 /// A UM245R on the board: its pins, its FIFOs and what its task has seen of
 /// RD# and WR.
+#[derive(Clone)]
 struct Um245r {
     data: [In; 8],
     outputs: Vec<Out>,
@@ -446,21 +520,70 @@ impl Um245r {
     }
 }
 
-/// The pins of the UM245R's 24-pin DIP: VCC on 15 and 21, GND on 7 and 24.
-/// The model does not use VIO on 4, PWE# on 11, SLD on 13, USB on 14, PU2
-/// on 16, PU1 on 17, 3V3 on 19 and RST# on 20.
-pub const PACKAGE: Package =
-    Package { pins: 24, vcc: Some(15), gnd: Some(7), second_vcc: Some(21), second_gnd: Some(24) };
+/// The UM245R, a module on a 24-pin DIP, with the pins of table 4.1.
+///
+/// The supplies are those of table 6.2. The times are those of the FT245R's
+/// tables 3.9 and 3.10, but for T11, whose minimum is that of the module's
+/// table 4.5.
+pub static UM245R: Description = Description {
+    names: &[("UM245R", "DIP-24")],
+    pins: &[
+        "DB0", "DB4", "DB2", "VIO", "DB1", "DB7", "GND", "DB5", "DB6", "DB3", "PWE", "RD", "SLD",
+        "USB", "VCC", "PU2", "PU1", "WR", "3V3", "RST", "VCC", "TXE", "RXF", "GND",
+    ],
+    supply: Supply {
+        io: Some(Second { name: "VIO", range: Supply::vcc_to_gnd_between(1_800, 5_250).range }),
+        ..Supply::vcc_to_gnd_between(4_000, 5_250)
+    },
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_mv(4_000),
+        parameters: Table {
+            rows: &[
+                Row::between("T3", Time::from_ns(20), Timing::UM245R.rd_to_data),
+                Row::between("T5", Time::ZERO, Timing::UM245R.rd_to_rxf),
+                Row::at_least("T6", Timing::UM245R.rxf_high),
+                Row::between("T11", Time::ZERO, Timing::UM245R.wr_to_txe),
+                Row::at_least("T12", Timing::UM245R.txe_high),
+            ],
+        },
+        add: place,
+    }],
+};
 
-/// The nets of the module's pins in [`PACKAGE`], from the net on each pin.
-pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
-    Pins {
-        data: [1, 5, 3, 10, 2, 8, 9, 6].map(&pin),
-        rd: pin(12),
-        wr: pin(18),
-        txe: pin(22),
-        rxf: pin(23),
-    }
+/// Add a UM245R with the times of `parameters`, whose handle is the [`Usb`]
+/// side.
+fn place(
+    sim: &mut Builder,
+    pin: &dyn Fn(&str) -> NetId,
+    parameters: &Parameters,
+    _: &[u8],
+) -> Option<Handle> {
+    let rxf_high = parameters.time("T6", sim);
+    let timing = Timing {
+        rd_to_data: parameters.time("T3", sim),
+        rd_to_rxf: parameters.time("T5", sim),
+        rxf_high,
+        wr_to_txe: parameters.time("T11", sim),
+        txe_high: parameters.time("T12", sim),
+        requirements: Requirements {
+            // T2 is 50 ns more than T6.
+            rd_high: Time::from_ns(50) + rxf_high,
+            ..Requirements::UM245R
+        },
+        ..Timing::UM245R
+    };
+    let pins = Pins {
+        data: DATA.map(pin),
+        rd: pin("RD"),
+        wr: pin("WR"),
+        txe: pin("TXE"),
+        rxf: pin("RXF"),
+        pwe: pin("PWE"),
+        rst: pin("RST"),
+        regulated: pin("3V3"),
+    };
+    Some(Handle::new(add(sim, pins, timing)))
 }
 
 #[cfg(test)]

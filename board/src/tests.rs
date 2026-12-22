@@ -339,9 +339,7 @@ fn a_second_vcc_pin_off_vcc_is_an_error() {
     );
     let catalogue = standard();
     let mut sim = Sim::new();
-    let module = Part::new(um245r::PACKAGE, |sim, pin| {
-        um245r::add(sim, um245r::pinout(pin), um245r::Timing::UM245R);
-    });
+    let module = Part::described(&um245r::UM245R);
     let error = Builder::new(&netlist, &catalogue, "VCC", "GND")
         .place("U1", module)
         .build(&mut sim)

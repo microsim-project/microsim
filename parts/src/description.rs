@@ -52,8 +52,8 @@ pub struct Column {
     pub add: Add,
 }
 
-/// Adds a part's model, given the net on each pin by name, its parameters and
-/// its contents.
+/// Adds a part's model, given the net on each pin by name, supplies included,
+/// its parameters and its contents.
 ///
 /// The contents are empty if the part has none. Returns what a test reaches the
 /// part by, if there is more to it than its pins show.
@@ -87,6 +87,19 @@ pub struct Supply {
     pub gnd: &'static str,
     /// The voltages between them that the datasheet recommends.
     pub range: Limits<Voltage>,
+    /// The supply that its other pins are at the levels of, if that is not
+    /// VCC. It is on the supply that the board gives VCC, unless its pin is
+    /// wired to another.
+    pub io: Option<Second>,
+}
+
+/// A supply that a part has next to its VCC, above the same ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Second {
+    /// The name of its pins.
+    pub name: &'static str,
+    /// The voltages that the datasheet recommends.
+    pub range: Limits<Voltage>,
 }
 
 /// The name of a pin that is connected to nothing in the part. A part can have
@@ -118,8 +131,10 @@ impl Description {
 
     /// Whether `name` is of a pin that is connected, and is no supply.
     fn is_signal(&self, name: &str) -> bool {
-        let others = [self.supply.vcc, self.supply.gnd, UNCONNECTED];
-        self.pins.contains(&name) && !others.contains(&name)
+        let Supply { vcc, gnd, io, .. } = self.supply;
+        let others = [vcc, gnd, UNCONNECTED];
+        let is_io = io.is_some_and(|io| io.name == name);
+        self.pins.contains(&name) && !others.contains(&name) && !is_io
     }
 
     /// Its pins that are connected, and are no supply, by name.
@@ -143,7 +158,7 @@ impl Description {
 
     /// Its supply pins, as a chip has them.
     fn supply_pins(&self) -> Vec<SupplyPin> {
-        let Supply { vcc, gnd, range, .. } = self.supply;
+        let Supply { vcc, gnd, range, io } = self.supply;
         let pin = |name: &str, kind, range| {
             let name = name.to_owned();
             move |number: u8| SupplyPin {
@@ -156,7 +171,11 @@ impl Description {
             }
         };
         let positive = self.numbers(vcc).map(pin(vcc, Kind::Positive, Some(range)));
-        positive.chain(self.numbers(gnd).map(pin(gnd, Kind::Ground, None))).collect()
+        let ground = self.numbers(gnd).map(pin(gnd, Kind::Ground, None));
+        let io = io.into_iter().flat_map(|Second { name, range }| {
+            self.numbers(name).map(pin(name, Kind::Separate, Some(range)))
+        });
+        positive.chain(ground).chain(io).collect()
     }
 
     /// The column for a part wired as `wiring` says, by the supply it has now.
@@ -219,13 +238,19 @@ impl Description {
                 (pin.to_owned(), net.unwrap_or_else(|| sim.add_net(format!("{reference} {pin}"))))
             })
             .collect();
-        let component = sim.add_component(reference, Some(name));
-        let mut part = sim.build(component).on(power.rails);
         let Rails { vcc, gnd } = power.rails;
+        let supply = |name: &str| {
+            let number = self.numbers(name).next()?;
+            power.pins.get(&number.to_string()).copied()
+        };
+        let io = self.supply.io.and_then(|io| supply(io.name)).unwrap_or(vcc);
+        let component = sim.add_component(reference, Some(name));
+        let mut part = sim.build(component).on(Rails { vcc: io, gnd });
         part.power_from(vcc, gnd);
         watch_supplies(&mut part, power.supplies, gnd);
         self.supply.watch_timing(column.from, &mut part, power.rails);
-        let handle = (column.add)(&mut part, &|pin| pins[pin], parameters, &contents);
+        let net = |pin: &str| pins.get(pin).copied().or_else(|| supply(pin)).expect("a pin");
+        let handle = (column.add)(&mut part, &net, parameters, &contents);
         Ok(Part::new(component, name, pins, None).with_handle(handle))
     }
 
@@ -255,7 +280,7 @@ impl Supply {
             typical: Some(Voltage::from_mv(typical)),
             maximum: Some(Voltage::from_mv(maximum)),
         };
-        Supply { vcc: "VCC", gnd: "GND", range }
+        Supply { vcc: "VCC", gnd: "GND", range, io: None }
     }
 
     /// A supply between VCC and GND, in millivolts, whose datasheet names no
