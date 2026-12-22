@@ -30,6 +30,7 @@ pub const FAMILY: Family = Family {
     hse_signals: &[["OSC_IN", "OSC_OUT"]],
     // Reference manual V1.6 section 4.8.6.
     watchdog_option: "IWDG_SW",
+    modelled_options: &["RDP"],
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
     nrst_mode,

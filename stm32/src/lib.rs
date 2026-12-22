@@ -608,6 +608,8 @@ pub struct Family {
     /// The option that selects the independent watchdog's mode, 0 for the
     /// hardware watchdog, which runs from reset.
     pub watchdog_option: &'static str,
+    /// The other options whose effect only this family's models have.
+    pub modelled_options: &'static [&'static str],
     /// The symbol of the LSI's start-up time, as the datasheets write it.
     pub lsi_start_up: &'static str,
     /// What a value of the option NRST_MODE makes of the pin that carries
@@ -650,6 +652,7 @@ impl Family {
         hse_signals: &[["OSC_IN", "OSC_OUT"], ["OSCX_IN", "OSCX_OUT"]],
         // RM0490 rev 6 section 4.7.6.
         watchdog_option: "IWDG_SW",
+        modelled_options: &[],
         lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
@@ -670,6 +673,7 @@ impl Family {
         hse_signals: &[["OSC_IN", "OSC_OUT"]],
         // RM0444 rev 6 section 3.7.8.
         watchdog_option: "IWDG_SW",
+        modelled_options: &[],
         lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
@@ -690,6 +694,7 @@ impl Family {
         // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
         // Software watchdog".
         watchdog_option: "WDG_SW",
+        modelled_options: &[],
         // DocID026415 rev 5 table 41.
         lsi_start_up: "tsu(LSI)",
         // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
@@ -1456,7 +1461,7 @@ pub struct Config {
 }
 
 /// The options whose effect is modelled, besides the family's
-/// [`Family::watchdog_option`].
+/// [`Family::watchdog_option`] and [`Family::modelled_options`].
 ///
 /// The others have to be as shipped. NBOOT1 chooses between the boot areas
 /// other than main flash (RM0490 rev 6 table 9), which are not modelled.
@@ -1595,6 +1600,7 @@ impl Config {
                 let mask = field.mask();
                 if MODELLED_OPTIONS.contains(&field.name.as_str())
                     || field.name == device.family.watchdog_option
+                    || device.family.modelled_options.contains(&field.name.as_str())
                     || (value ^ word.shipped) & mask == 0
                 {
                     continue;

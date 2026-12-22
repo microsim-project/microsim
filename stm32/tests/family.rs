@@ -24,6 +24,7 @@ const OTHER: Family = Family {
     lse_signals: ["LSE_IN", "LSE_OUT"],
     hse_signals: &[["HSE_IN", "HSE_OUT"]],
     watchdog_option: "DOG_SW",
+    modelled_options: &[],
     lsi_start_up: "tLSI",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
     reset: microsim_stm32::reset::Traits::STM32,

@@ -50,11 +50,34 @@
 //! loads the new ones (section 4.4.2).
 // TODO: check on hardware that the registers go back at the operation's end.
 //!
-//! The chip takes a new FLASH_WRPR, NRST_MODE and IWDG_SW in this way. nBOOT1
-//! and BOR_LEV have no effect that is modelled: see [`crate::gpio`] and
-//! BOR_EN. Any other option that is loaded with another value than the chip was
-//! built with is a fault.
-// TODO: a WWDG_SW, a BOR_EN, an RDP and an SDK area that firmware changes.
+//! The chip takes new options in this way, but for a WWDG_SW and a BOR_EN,
+//! which are a fault if they are loaded with another value than the chip was
+//! built with. nBOOT1 and BOR_LEV have no effect that is modelled: see
+//! [`crate::gpio`] and BOR_EN.
+// TODO: a WWDG_SW and a BOR_EN that firmware changes.
+//!
+//! # The SDK area and the read protection
+//!
+//! FLASH_SDKR's area of the flash, in steps of 2 KB, is for code in it alone:
+//! no other code and no DMA reads, programs or erases it, but by erasing all of
+//! the flash (section 4.6.1 and table 4-6). Other code can call it. With RDP at
+//! anything but 0xAA, the read protection's level 1, code in the RAM and the
+//! DMA do not reach the flash (section 4.6.2). An access that either forbids is
+//! a fault: the manual has a bus error for the read protection, and does not
+//! say what the SDK area does.
+// TODO: check on hardware what the SDK area does with such an access, and that
+// level 1 stops code in the RAM of a chip that booted from the flash, as note 4
+// of table 4-6 has it.
+//!
+//! The option bytes are programmed with no SDK area, where there was one, or
+//! with RDP back at 0xAA only after all of the flash is erased, which takes
+//! another tERASE. A test reads the flash as it is, whatever protects it. It is
+//! not a debugger, which the chip would keep out.
+//!
+//! A fault, as the manual does not say what the chip does: an SDK area that
+//! becomes another, that erase with sectors under write protection, the erase
+//! of a sector that is only in part in the SDK area, and taking back a
+//! protection that was programmed but never loaded.
 //!
 //! # Not modelled
 //!
@@ -67,7 +90,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
+use microsim_core::peripheral::{BusCx, Guard, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::{Time, first};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{
@@ -140,6 +163,11 @@ const SLEEP_TIME: u32 = 0xFF00;
 // Section 4.1.
 pub const PAGE: u32 = 128;
 pub const SECTOR: u32 = 4096;
+/// A step of FLASH_SDKR, section 4.8.7.
+const SDK_STEP: u32 = 2048;
+
+/// The RDP without read protection, section 4.6.2.
+const UNPROTECTED: u32 = 0xAA;
 
 /// The page of the option bytes, section 4.2.1.
 pub const OPTIONS: u32 = 0x1FFF_0E80;
@@ -296,6 +324,19 @@ fn options(page: [u32; 3]) -> [u32; 3] {
     [0, 1, 2].map(|word| page[word] & OPTION_BITS[word])
 }
 
+/// Whether these options have the read protection at level 1.
+fn is_read_protected([user, ..]: [u32; 3]) -> bool {
+    user & 0xFF != UNPROTECTED
+}
+
+/// The first and the last step of the SDK area that these options have, if
+/// they have one: "When SDK_STRT[4:0] is greater than SDK_END[4:0], SDK
+/// protection is invalid" (section 4.6.1).
+fn sdk_area([_, sdk, _]: [u32; 3]) -> Option<(u32, u32)> {
+    let (start, end) = (sdk & 0x1F, sdk >> 8 & 0x1F);
+    (start <= end).then_some((start, end))
+}
+
 async fn behaviour(cx: Cx<Regs>) {
     if cx.regs(|regs| regs.interrupted) {
         cx.fault(PeripheralFault::Undefined {
@@ -305,6 +346,7 @@ async fn behaviour(cx: Cx<Regs>) {
     if let Some(what) = cx.regs(|regs| regs.changed_option()) {
         cx.fault(PeripheralFault::Unmodelled { what });
     }
+    cx.access(|regs, bus| regs.guard(true, bus));
     loop {
         if let Some(operation) = cx.regs(|regs| regs.operation.take()) {
             run(&cx, operation).await;
@@ -317,13 +359,22 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// Read the flash for the controller itself, past what protects it. The core
+/// waits, or the operation is about to start.
+async fn read(cx: &Cx<Regs>, addr: u32, size: Size) -> u32 {
+    cx.access(|regs, bus| regs.guard(false, bus));
+    let value = cx.bus_read(addr, size).await;
+    cx.access(|regs, bus| regs.guard(true, bus));
+    value.expect("the flash is open")
+}
+
 /// See an operation through, and answer the access that waited for its end.
 async fn run(cx: &Cx<Regs>, operation: Operation) {
     if let Operation::Program { page, .. } = &operation {
         for addr in (*page..page + PAGE).step_by(4) {
             // AN1065 V1.6 section 14: a page has to be erased before it is
             // written.
-            if cx.bus_read(addr, Size::Word).await != Ok(u32::MAX) {
+            if read(cx, addr, Size::Word).await != u32::MAX {
                 return cx.fault(PeripheralFault::Undefined {
                     what: "programming a page of the flash that is not erased",
                 });
@@ -353,7 +404,7 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
     }
     let access = cx.deferred().await;
     let answer = if cx.regs(|regs| regs.is_flash(access.addr)) {
-        Ok(cx.bus_read(access.addr, access.size).await.expect("the flash is open"))
+        Ok(read(cx, access.addr, access.size).await)
     } else {
         cx.access(|regs, bus| regs.perform(&access, bus))
     };
@@ -371,8 +422,12 @@ enum Operation {
         first: u32,
         size: u32,
     },
-    /// Erase the option bytes, and program them with these words.
-    Options([u32; 3]),
+    /// Erase the option bytes, and program them with these words, after erasing
+    /// all of the flash if `erase`.
+    Options {
+        words: [u32; 3],
+        erase: bool,
+    },
 }
 
 /// The registers.
@@ -430,16 +485,35 @@ impl Regs {
     /// The option that was loaded with another value than the chip was built
     /// with, if the model cannot follow it.
     fn changed_option(&self) -> Option<&'static str> {
-        let [user, sdk, _] = [0, 1, 2].map(|word| self.loaded[word] ^ self.built[word]);
+        let user = self.loaded[0] ^ self.built[0];
         // Section 4.8.6. BOR_LEV has no effect while BOR_EN is 0, and nBOOT1
         // none while BOOT0 is low at reset, as it has to be.
         let fields = [
             (1 << 13, "a WWDG_SW that firmware changed (FLASH_OPTR)"),
             (1 << 8, "a BOR_EN that firmware changed (FLASH_OPTR)"),
-            (0xFF, "an RDP that firmware changed (FLASH_OPTR)"),
         ];
-        let changed = fields.iter().find(|(bits, _)| user & bits != 0).map(|&(_, what)| what);
-        changed.or((sdk != 0).then_some("an SDK area that firmware changed (FLASH_SDKR)"))
+        fields.iter().find(|(bits, _)| user & bits != 0).map(|&(_, what)| what)
+    }
+
+    /// The addresses of the SDK area in the flash, first and last.
+    fn private(&self) -> Option<(u32, u32)> {
+        let (start, size) = self.flash;
+        let (first, last) = sdk_area(self.loaded)?;
+        let end = ((last + 1) * SDK_STEP).min(size);
+        (first * SDK_STEP < end).then(|| (start + first * SDK_STEP, start + end - 1))
+    }
+
+    /// Have the flash keep out whom the loaded options do, or nobody unless
+    /// `on`. Section 4.6, table 4-6.
+    fn guard(&self, on: bool, cx: &mut BusCx) {
+        let (private, own_code) = (self.private(), is_read_protected(self.loaded));
+        let guard = (on && (private.is_some() || own_code)).then_some(Guard {
+            private,
+            own_code,
+            what: "an access to the flash that its read protection or its SDK area forbids \
+                   (FLASH_OPTR RDP, FLASH_SDKR)",
+        });
+        cx.memory(MemoryRequest::Guard { addr: self.flash.0, guard });
     }
 
     /// The loaded options that others go by.
@@ -456,7 +530,10 @@ impl Regs {
             Operation::Erase { .. } => self.times.erase,
             // Section 4.4.2: "the hardware will first erase the entire page
             // to the option byte, and then program".
-            Operation::Options(_) => self.times.erase + self.times.program,
+            Operation::Options { erase, .. } => {
+                let flash = if *erase { self.times.erase } else { Time::ZERO };
+                flash + self.times.erase + self.times.program
+            }
         }
     }
 
@@ -489,8 +566,12 @@ impl Regs {
                 let data = vec![0xFF; size as usize];
                 cx.memory(MemoryRequest::Program { addr: first, data });
             }
-            Operation::Options(options) => {
-                self.page = options.map(with_complement);
+            Operation::Options { words, erase } => {
+                if erase {
+                    let (addr, size) = self.flash;
+                    cx.memory(MemoryRequest::Program { addr, data: vec![0xFF; size as usize] });
+                }
+                self.page = words.map(with_complement);
                 self.options = self.loaded;
             }
         }
@@ -552,6 +633,13 @@ impl Regs {
             MER => (start, flash_size, 0xFFFF),
             _ => return refused("more than one operation selected in FLASH_CR"),
         };
+        let part = self.private().is_some_and(|(from, to)| {
+            let last = first + (size - 1);
+            size == SECTOR && first <= to && last >= from && (first < from || last > to)
+        });
+        if part {
+            return refused("erasing a sector of the flash that is in part in the SDK area");
+        }
         if self.protected(sectors, cx) {
             return Ok(());
         }
@@ -677,7 +765,34 @@ impl Regs {
         if self.cr & MODES != 0 {
             return refused("programming the option bytes with another operation in FLASH_CR");
         }
-        self.start(Operation::Options(self.options), cx)
+        let words = self.options;
+        let erase = self.lifts_protection(words)?;
+        if erase && self.loaded[2] != 0xFFFF {
+            return refused(
+                "the erase of the flash that comes with taking back its read protection or its \
+                 SDK area, with sectors under write protection (FLASH_WRPR)",
+            );
+        }
+        self.start(Operation::Options { words, erase }, cx)
+    }
+
+    /// Whether programming the option bytes with `words` takes back a
+    /// protection that is in force, so that the chip erases the flash first:
+    /// sections 4.6.1 and 4.6.2.
+    fn lifts_protection(&self, words: [u32; 3]) -> Result<bool, PeripheralFault> {
+        let (loaded, page) = (self.loaded, options(self.page));
+        let (old, new) = (sdk_area(loaded), sdk_area(words));
+        if old.is_some() && new.is_some() && old != new {
+            return refused("changing the SDK area to another one (FLASH_SDKR)");
+        }
+        let has = [|words| sdk_area(words).is_some(), is_read_protected];
+        if has.iter().any(|has| has(page) && !has(loaded) && !has(words)) {
+            return refused(
+                "taking back a read protection or an SDK area that was programmed but never \
+                 loaded (FLASH_OPTR RDP, FLASH_SDKR)",
+            );
+        }
+        Ok(has.iter().any(|has| has(loaded) && !has(words)))
     }
 
     /// Write a register, all of it.

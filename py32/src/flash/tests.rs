@@ -9,11 +9,11 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
-use crate::testing::{RCC_CFGR, RCC_CSR};
+use crate::testing::{RCC_AHBENR, RCC_CFGR, RCC_CSR};
 
 const FLASH: u32 = 0x0800_0000;
 const BASE: u32 = 0x4002_2000;
@@ -56,10 +56,29 @@ fn locked() -> Rig {
 }
 
 fn with(config: Config) -> Rig {
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(WRITER, EM_ARM).unwrap()).unwrap();
-    Rig { mcu, next: 0x2000_0100 }
+    let mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut rig = Rig { mcu, next: 0x2000_0100 };
+    rig.load();
+    rig
 }
+
+/// Reads the word at `r0`, or 4 bytes on writes `r1` to it, and stays there.
+const STUB: [u16; 4] = [
+    0x6802, // ldr r2, [r0]
+    0xE7FE, // b .
+    0x6001, // str r1, [r0]
+    0xE7FE, // b .
+];
+/// Where [`STUB`] is in the flash besides, in an SDK area of the steps 2 and 3
+/// and outside of it, and where in the RAM.
+const INSIDE: u32 = FLASH + 0x1000;
+const OUTSIDE: u32 = FLASH + 0x2000;
+const IN_RAM: u32 = 0x2000_0800;
+/// FLASH_SDKR for an SDK area of the steps 2 and 3, 0x1000 to 0x1FFF of the
+/// flash: RM section 4.6.1.
+const SDK: u32 = 3 << 8 | 2;
+/// What the guard of the flash says.
+const FORBIDDEN: &str = "its read protection or its SDK area forbids";
 
 /// A chip whose FLASH_CR is unlocked, with the timing for the 8 MHz HSI.
 fn unlocked() -> Rig {
@@ -70,6 +89,60 @@ fn unlocked() -> Rig {
 }
 
 impl Rig {
+    /// Put [`WRITER`] and [`STUB`] into the flash.
+    fn load(&mut self) {
+        self.mcu.load(&parse_elf(WRITER, EM_ARM).unwrap()).unwrap();
+        let data: Vec<u8> = STUB.iter().flat_map(|half| half.to_le_bytes()).collect();
+        let stubs = [INSIDE, OUTSIDE].map(|addr| Segment { addr, data: data.clone() });
+        self.mcu.load(&stubs).unwrap();
+    }
+
+    /// Have the core run on at `pc`, with `r0` at `address`, for 10 µs.
+    fn go(&mut self, pc: u32, address: u32) -> Result<(), String> {
+        (self.mcu.cpu.pc, self.mcu.cpu.r[0]) = (pc, address);
+        self.wait_us(10)
+    }
+
+    /// Have the core read `address` with the [`STUB`] at `stub`.
+    fn read_from(&mut self, stub: u32, address: u32) -> Result<u32, String> {
+        self.go(stub, address).map(|()| self.mcu.cpu.r[2])
+    }
+
+    /// Have the core write to `address` with the [`STUB`] at `stub`.
+    fn write_from(&mut self, stub: u32, address: u32) -> Result<(), String> {
+        self.go(stub + 4, address)
+    }
+
+    /// Have the core stay in the RAM, which has [`STUB`] too.
+    fn stay_in_ram(&mut self) {
+        for (address, half) in (IN_RAM..).step_by(2).zip(STUB) {
+            self.mcu.write(address, Size::Half, half.into()).unwrap();
+        }
+        self.go(IN_RAM + 2, 0).unwrap();
+    }
+
+    /// Program an option register's bytes, load them, and unlock FLASH_CR
+    /// again.
+    fn relaunch(&mut self, register: u32, value: u32) {
+        self.launch_options(register, value);
+        self.unlock();
+        self.set_timing(1);
+    }
+
+    /// Have the DMA read a word of the flash.
+    fn dma_read(&mut self, address: u32) -> Result<(), String> {
+        const DMA: u32 = 0x4002_0000;
+        self.or(RCC_AHBENR, 1);
+        // CCR1, CNDTR1, CPAR1 and CMAR1: RM section 11.5. A word from memory
+        // to memory.
+        for (offset, value) in [(0xC, 1), (0x10, address), (0x14, 0x2000_0700)] {
+            self.mcu.write(DMA + offset, Size::Word, value).unwrap();
+        }
+        let ccr = 1 << 14 | 0b10 << 10 | 0b10 << 8 | 1;
+        self.mcu.write(DMA + 0x8, Size::Word, ccr).unwrap();
+        self.wait_us(10)
+    }
+
     #[track_caller]
     fn get(&mut self, offset: u32) -> u32 {
         self.mcu.read(BASE + offset, Size::Word).unwrap()
@@ -118,11 +191,16 @@ impl Rig {
 
     /// Have the option bytes programmed with `value` for an option register.
     fn program_options(&mut self, register: u32, value: u32) {
+        self.program_options_after(register, value, 4010);
+    }
+
+    /// Have them programmed, which takes less than `us` microseconds.
+    fn program_options_after(&mut self, register: u32, value: u32, us: u64) {
         self.unlock_options();
         self.set(register, value);
         self.set(reg::CR, OPTSTRT);
         self.set(reg::OPTION_START, 0);
-        self.wait_us(4010).unwrap();
+        self.wait_us(us).unwrap();
     }
 
     /// Program an option register's bytes, and load them.
@@ -662,8 +740,7 @@ fn obl_launch_while_the_option_bytes_are_locked_is_a_fault() {
     rig.set(reg::CR, OBL_LAUNCH);
 }
 
-/// RM section 4.8.6: WWDG_SW, bit 13, BOR_EN, bit 8, and RDP, bits 7:0, and
-/// section 4.8.7.
+/// RM section 4.8.6: WWDG_SW, bit 13, and BOR_EN, bit 8.
 #[test]
 fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_loaded() {
     let fault = |register: u32, value: u32| {
@@ -674,8 +751,176 @@ fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_load
     };
     assert!(fault(reg::OPTR, 0x9EAA).contains("a WWDG_SW that firmware changed"));
     assert!(fault(reg::OPTR, 0xBFAA).contains("a BOR_EN that firmware changed"));
-    assert!(fault(reg::OPTR, 0xBEBB).contains("an RDP that firmware changed"));
-    assert!(fault(reg::SDKR, 0x1F00).contains("an SDK area that firmware changed"));
+}
+
+/// RM section 4.6.1 and table 4-6: the SDK area's own code reads, writes and
+/// erases it, and no other code or DMA does. Everybody reaches the rest.
+#[test]
+fn only_code_in_the_sdk_area_reaches_it() {
+    let rig = || {
+        let mut rig = unlocked();
+        rig.relaunch(reg::SDKR, SDK);
+        rig.stay_in_ram();
+        rig
+    };
+    let word = u32::from(STUB[1]) << 16 | u32::from(STUB[0]);
+    for address in [INSIDE, OUTSIDE, INSIDE - FLASH] {
+        assert_eq!(rig().read_from(INSIDE, address), Ok(word));
+    }
+    for stub in [OUTSIDE, IN_RAM] {
+        assert_eq!(rig().read_from(stub, OUTSIDE), Ok(word));
+        for address in [INSIDE, INSIDE - FLASH, FLASH + 0x1FFC] {
+            assert!(rig().read_from(stub, address).unwrap_err().contains(FORBIDDEN));
+        }
+    }
+    rig().dma_read(OUTSIDE).unwrap();
+    assert!(rig().dma_read(INSIDE).unwrap_err().contains(FORBIDDEN));
+
+    let erase = |stub: u32, address: u32| {
+        let mut rig = rig();
+        rig.set(reg::CR, PER);
+        rig.write_from(stub, address)?;
+        assert_eq!(rig.get(reg::SR), BSY);
+        rig.wait_us(3000)?;
+        Ok::<_, String>(rig.word(address))
+    };
+    assert_eq!(erase(INSIDE, FLASH + 0x1800), Ok(u32::MAX));
+    assert_eq!(erase(INSIDE, OUTSIDE), Ok(u32::MAX));
+    assert_eq!(erase(OUTSIDE, FLASH + 0x2800), Ok(u32::MAX));
+    assert!(erase(OUTSIDE, FLASH + 0x1800).unwrap_err().contains(FORBIDDEN));
+}
+
+/// RM section 4.6.1: "When SDK_STRT[4:0] is greater than SDK_END[4:0], SDK
+/// protection is invalid", and with both the same it is a step of 2 KB. The
+/// manual does not say what erasing half of it with a sector does.
+#[test]
+fn an_sdk_area_can_be_one_step_and_is_not_erased_with_half_a_sector() {
+    let mut rig = unlocked();
+    rig.relaunch(reg::SDKR, 2 << 8 | 2);
+    rig.stay_in_ram();
+    rig.read_from(IN_RAM, FLASH + 0x1800).unwrap();
+    rig.set(reg::CR, SER);
+    let fault = rig.write_from(OUTSIDE, FLASH + 0x1800).unwrap_err();
+    assert!(fault.contains("in part in the SDK area"), "{fault}");
+}
+
+/// RM table 4-6, note 1: "Mass erase command issued from any area will erase
+/// the SDK area."
+#[test]
+fn a_mass_erase_erases_the_sdk_area() {
+    let mut rig = unlocked();
+    rig.relaunch(reg::SDKR, SDK);
+    rig.stay_in_ram();
+    rig.set(reg::CR, MER);
+    rig.write_from(IN_RAM, OUTSIDE).unwrap();
+    rig.wait_us(3000).unwrap();
+    assert_eq!((rig.word(FLASH), rig.word(INSIDE)), (u32::MAX, u32::MAX));
+}
+
+/// RM section 4.6.2, table 4-6: at level 1, "the program executed in user mode
+/// (boot from main Flash memory) can perform all operations on main Flash and
+/// option byte". Code in the RAM and the DMA cannot access the flash, but the
+/// code can read the option bytes.
+#[test]
+fn read_protection_keeps_code_in_the_ram_and_the_dma_from_the_flash() {
+    let rig = || {
+        let mut rig = unlocked();
+        rig.relaunch(reg::OPTR, 0xBEBB);
+        rig.stay_in_ram();
+        rig
+    };
+    let word = u32::from(STUB[1]) << 16 | u32::from(STUB[0]);
+    assert_eq!(rig().read_from(INSIDE, OUTSIDE), Ok(word));
+    assert!(rig().read_from(IN_RAM, OUTSIDE).unwrap_err().contains(FORBIDDEN));
+    assert!(rig().write_from(IN_RAM, OUTSIDE).unwrap_err().contains(FORBIDDEN));
+    assert!(rig().dma_read(OUTSIDE).unwrap_err().contains(FORBIDDEN));
+    assert_eq!(rig().read_from(IN_RAM, 0x1FFF_0E80), Ok(0x4144_BEBB));
+    // The flash's own code programs it.
+    let mut rig = rig();
+    for address in (0x2000_0100..rig.next).step_by(4) {
+        rig.mcu.write(address, Size::Word, 0).unwrap();
+    }
+    rig.set(reg::CR, 0);
+    rig.mcu.reset(Reset::Software).unwrap();
+    rig.unlock();
+    rig.set_timing(1);
+    rig.program(TARGET);
+    assert_eq!(rig.word(TARGET), 0x1234_0000);
+}
+
+/// RM section 4.6.2: "Any value except the combination of (0xAA and 0x55)" is
+/// level 1. A programmer can have set it.
+#[test]
+fn a_chip_can_be_built_with_read_protection() {
+    let mut rig = with(Config::new(device()).option("RDP", 0).params(Param::Typical));
+    assert_eq!(rig.get(reg::OPTR), 0xBE00);
+    rig.stay_in_ram();
+    assert!(rig.read_from(IN_RAM, OUTSIDE).unwrap_err().contains(FORBIDDEN));
+}
+
+/// RM section 4.6.1: when the SDK area is taken back, "the hardware will first
+/// trigger mass erase", then program the option bytes, and FLASH_SDKR stays as
+/// it is until they are loaded. Section 4.6.2: going back to level 0, "the
+/// hardware will perform a mass erase operation". DS table 5-18: tERASE is 3 ms
+/// for all of the flash as for the page of the option bytes, and tprog 1 ms.
+#[test]
+fn taking_back_a_protection_erases_the_flash() {
+    for (register, on, off) in [(reg::SDKR, SDK, 0x001F), (reg::OPTR, 0xBEBB, 0xBEAA)] {
+        let mut rig = unlocked();
+        rig.relaunch(register, on);
+        rig.stay_in_ram();
+        rig.unlock_options();
+        rig.set(register, off);
+        rig.set(reg::CR, OPTSTRT);
+        rig.set(reg::OPTION_START, 0);
+        rig.wait_us(6990).unwrap();
+        assert_eq!(rig.get(reg::SR), BSY);
+        rig.wait_us(20).unwrap();
+        assert_eq!(rig.get(reg::SR), 0);
+        for address in (FLASH..FLASH + 0x1_0000).step_by(4) {
+            assert_eq!(rig.word(address), u32::MAX);
+        }
+        let word = if register == reg::SDKR { 0x1FFF_0E84 } else { 0x1FFF_0E80 };
+        assert_eq!(rig.word(word) & 0xFFFF, off);
+        assert_eq!(rig.get(register), on);
+        assert!(rig.read_from(IN_RAM, INSIDE).unwrap_err().contains(FORBIDDEN));
+
+        let mut rig = unlocked();
+        rig.relaunch(register, on);
+        rig.stay_in_ram();
+        rig.program_options_after(register, off, 7010);
+        rig.load();
+        rig.stay_in_ram();
+        rig.set(reg::CR, OBL_LAUNCH);
+        rig.wait_us(10).unwrap();
+        assert_eq!(rig.get(register), off);
+        rig.stay_in_ram();
+        rig.read_from(IN_RAM, INSIDE).unwrap();
+    }
+}
+
+/// RM sections 4.6.1 to 4.6.3 do not say what the chip does with these.
+#[test]
+fn an_undescribed_change_of_a_protection_is_a_fault() {
+    let start = |rig: &mut Rig, register: u32, value: u32| {
+        rig.unlock_options();
+        rig.set(register, value);
+        rig.set(reg::CR, OPTSTRT);
+        rig.refused(reg::OPTION_START, 0)
+    };
+    let mut rig = unlocked();
+    rig.relaunch(reg::SDKR, SDK);
+    assert!(start(&mut rig, reg::SDKR, 4 << 8 | 2).contains("changing the SDK area"));
+
+    let mut rig = unlocked();
+    rig.relaunch(reg::OPTR, 0xBEBB);
+    rig.relaunch(reg::WRPR, 0xFFF7);
+    assert!(start(&mut rig, reg::OPTR, 0xBEAA).contains("sectors under write protection"));
+
+    let mut rig = unlocked();
+    rig.program_options(reg::OPTR, 0xBEBB);
+    rig.set(reg::CR, OPTLOCK);
+    assert!(start(&mut rig, reg::OPTR, 0xBEAA).contains("never loaded"));
 }
 
 /// RM section 3.5: nBOOT1, bit 15 of FLASH_OPTR, matters only with BOOT0 at 1.
