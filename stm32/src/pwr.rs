@@ -247,8 +247,12 @@ pub const PVDE: u32 = 1 << 0;
 pub const PVDFT: u32 = 0b111 << 1;
 pub const PVDRT: u32 = 0b111 << 4;
 pub const PVMENDAC: u32 = 1 << 7;
-/// PWR_CR2 after reset: bit 8, of PVM_VDDIO2, which is reserved on the G071.
-pub const CR2_RESET: u32 = 0x0000_0100;
+/// PWR_CR2 after reset, as a revision B STM32G071 reads it.
+///
+/// RM0444 rev 6 section 4.4.2 gives 0x0000_0100, with bit 8 of PVM_VDDIO2,
+/// which only the STM32G0B1 and STM32G0C1 have. The chip reads 0, also after
+/// a write of 0x04 and a reset by NRST. The hardware decides.
+pub const CR2_RESET: u32 = 0;
 
 // PWR_CR3, section 5.4.3. EWUP1 is bit 0, up to EWUP6 at bit 5.
 pub const APC: u32 = 1 << 10;

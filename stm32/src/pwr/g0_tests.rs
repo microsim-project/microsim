@@ -119,17 +119,19 @@ fn in_range_2(mut mcu: Standalone) -> Standalone {
     mcu
 }
 
-/// After reset, PWR_CR1 has range 1 and FPD_STOP, PWR_CR2 bit 8, PWR_CR3
-/// EIWUL, and the rest are 0, but PWR_SR2.
+/// After reset, PWR_CR1 has range 1 and FPD_STOP, PWR_CR3 EIWUL, PWR_SR2
+/// FLASH_RDY and REGLPS, and the rest are 0.
 ///
-/// RM0444 rev 6 sections 4.4.1 to 4.4.19. Not settled: section 4.4.6 leaves
-/// PWR_SR2's flags open. The model has FLASH_RDY and REGLPS set, as section
-/// 4.1.3 has the regulators "always enabled after a reset".
+/// RM0444 rev 6 sections 4.4.1 to 4.4.19, but for two registers the manual
+/// leaves open or gets wrong. Section 4.4.6 gives X for PWR_SR2's flags, and
+/// section 4.4.2 gives PWR_CR2 0x0000_0100, from a field the G071 lacks. A
+/// revision B STM32G071 on a NUCLEO-G071RB, halted at its reset vector, reads
+/// PWR_SR2 as 0x0000_0180 and PWR_CR2 as 0 (ENG-1147, 2026-12-22).
 #[test]
 fn registers_read_their_reset_values() {
     let mut mcu = bench();
     assert_eq!(read(&mut mcu, reg::CR1), Ok(0x0000_0208));
-    assert_eq!(read(&mut mcu, reg::CR2), Ok(0x0000_0100));
+    assert_eq!(read(&mut mcu, reg::CR2), Ok(0));
     assert_eq!(read(&mut mcu, reg::CR3), Ok(0x0000_8000));
     assert_eq!(read(&mut mcu, reg::SR2), Ok(FLASH_RDY | REGLPS));
     for offset in [reg::CR4, reg::SR1, reg::SCR] {
@@ -394,18 +396,17 @@ fn low_power_run_mode_is_refused() {
 /// thresholds are kept.
 ///
 /// RM0444 rev 6 section 4.4.2. It gives PVM_VDDIO2, bits 10 to 8, to the
-/// STM32G0B1 and G0C1 only, and reserves it on the others. PWR_CR2's reset
-/// value has bit 8 set all the same.
+/// STM32G0B1 and G0C1 only, and reserves it on the others.
 #[test]
 fn the_voltage_detectors_are_refused() {
     let mut mcu = bench();
-    write(&mut mcu, reg::CR2, 0x100 | PVDRT | PVDFT).unwrap();
-    assert_eq!(read(&mut mcu, reg::CR2), Ok(0x17E));
+    write(&mut mcu, reg::CR2, PVDRT | PVDFT).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR2), Ok(0x7E));
     let refusal = refused("the programmable voltage detector (PWR_CR2 PVDE)");
-    assert_eq!(write(&mut mcu, reg::CR2, 0x100 | PVDE), refusal);
+    assert_eq!(write(&mut mcu, reg::CR2, PVDE), refusal);
     let refusal = refused("the monitoring of the DAC's supply (PWR_CR2 PVMENDAC)");
-    assert_eq!(write(&mut mcu, reg::CR2, 0x100 | PVMENDAC), refusal);
-    for value in [0x000, 0x300, 0x500, 0x900] {
+    assert_eq!(write(&mut mcu, reg::CR2, PVMENDAC), refusal);
+    for value in [0x100, 0x200, 0x400, 0x800] {
         assert_eq!(write(&mut mcu, reg::CR2, value), refused("a reserved bit of PWR_CR2"));
     }
 }
@@ -533,7 +534,7 @@ fn tvost_is_20_us_typical_and_40_us_at_most() {
 fn every_reset_puts_the_registers_back() {
     for cause in [Reset::PowerOn, Reset::External, Reset::Software, Reset::Watchdog] {
         let mut mcu = in_range_2(bench());
-        write(&mut mcu, reg::CR2, 0x100 | PVDFT).unwrap();
+        write(&mut mcu, reg::CR2, PVDFT).unwrap();
         write(&mut mcu, reg::CR3, RRS).unwrap();
         write(&mut mcu, reg::CR4, VBRS).unwrap();
         // The regulator is on its way as the reset comes.

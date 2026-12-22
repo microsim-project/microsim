@@ -8,7 +8,9 @@ widths = [16, 32]
 CR1 = { offset = 0x00, reset = 0x0000_0208, checked = true }
 # Section 4.4.2. Bit 8, set after reset, is PVM_VDDIO2's, which "is reserved"
 # on the STM32G071.
-CR2 = { offset = 0x04, reset = 0x0000_0100, checked = true }
+# Section 4.4.2 gives CR2 0x0000_0100, with a bit of PVM_VDDIO2, which the
+# G071 lacks. A revision B chip reads 0 after reset.
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
 CR3 = { offset = 0x08, reset = 0x0000_8000, checked = true }
 CR4 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
 SR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
