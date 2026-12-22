@@ -260,6 +260,11 @@ impl Cpu {
                 if operand.reg == SP {
                     return Err(self.unpredictable("PUSH of an operand that SP is or addresses"));
                 }
+                // SLAZ440K CPU4: "PUSH cannot use the internal constants
+                // (CG) 4 and 8", which are SR in modes 10 and 11.
+                if operand.reg == SR && operand.mode >= 2 {
+                    return Err(self.unpredictable("PUSH #4 or PUSH #8 (SLAZ440K CPU4)"));
+                }
                 let value = self.read_source(bus, &source, width)?;
                 self.push_width(bus, width, value)?;
             }

@@ -119,6 +119,23 @@ fn push_of_an_operand_that_sp_is_or_addresses_faults() {
 
 /// JGE and JL test V, which DADD leaves undefined. SLAU144K section
 /// 3.4.6.16.
+/// SLAZ440K CPU4: "The single operand instruction PUSH cannot use the
+/// internal constants (CG) 4 and 8", 1222h and 1232h, which compilers
+/// avoid. "The other internal constants (0, 1, 2, -1) can be used."
+#[test]
+fn push_of_the_constant_generator_s_4_or_8_faults() {
+    for word in [0x1222_u16, 0x1232] {
+        let mut m = machine(msp430_asm!("mov #0x0400, sp\n .word 0x4303\n jmp ."));
+        let [lo, hi] = word.to_le_bytes();
+        m.mem.poke(0xC004, lo);
+        m.mem.poke(0xC005, hi);
+        assert_eq!(m.step(), Ok(Stepped::Cycles(2)), "the MOV");
+        assert!(unpredictable(&m.step().unwrap_err()), "{word:#06x}");
+    }
+    let mut m = machine(msp430_asm!("mov #0x0400, sp\n push #1\n push #-1\n jmp ."));
+    assert_eq!(m.run(10), Ok(Stop::Halted));
+}
+
 #[test]
 fn jge_after_dadd_faults() {
     let fault = fault(msp430_asm!("clrc\n dadd #1, r5\n jge .+2\n jmp ."));
