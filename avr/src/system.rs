@@ -150,6 +150,9 @@ pub struct System {
     clkpce_until: Option<u64>,
     /// The calibration byte of the RC oscillator, if the chip was given one.
     calibration: Option<u8>,
+    /// How long the crystal on the board takes to oscillate, where it gives
+    /// that.
+    crystal_start: Time,
     /// OSCCAL, which the model keeps at the calibration byte.
     osccal: Option<u8>,
     layout: Layout,
@@ -224,6 +227,7 @@ impl System {
             jtd: None,
             pud: None,
             calibration: None,
+            crystal_start: Time::ZERO,
             osccal: None,
             ivce_until: None,
             jtd_written: None,
@@ -281,6 +285,12 @@ impl System {
         if let Some(switch) = &mut self.switch {
             *switch = ClockSwitch::new(Fused { source, external, ..switch.fused() });
         }
+    }
+
+    /// The model of a chip whose crystal takes `start_up` to oscillate, as
+    /// the oscillator starts again in power-down and power-save mode.
+    pub(crate) fn crystal_starts_in(&mut self, start_up: Time) {
+        self.crystal_start = start_up;
     }
 
     /// The model of a chip with a PLL, after
@@ -352,17 +362,27 @@ impl System {
     /// How long after a request that wakes the chip from `mode` its clocks
     /// run again.
     ///
+    /// In power-down and power-save mode the oscillator stops, so a crystal
+    /// has to oscillate again before the start-up time counts its cycles. An
+    /// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/sleep.c`)
+    /// wakes from them some 370 cycles of its 16 MHz crystal later than the
+    /// start-up time of table 10-4 has it.
+    ///
     /// The time that the brown-out detector takes passes along with the
     /// clock's own, as the datasheet gives both as the whole. Without the
     /// detector there is nothing to wait for, whatever BODS was.
     pub(crate) fn wake_up_time(&self, mode: Mode) -> Time {
-        let ck = match mode {
-            Mode::Idle | Mode::AdcNoiseReduction => 0,
-            Mode::PowerDown | Mode::PowerSave => self.start_up().ck,
-            Mode::Standby | Mode::ExtendedStandby => STANDBY_CK,
+        let start_up = self.start_up();
+        let (ck, oscillating) = match mode {
+            Mode::Idle | Mode::AdcNoiseReduction => (0, Time::ZERO),
+            Mode::PowerDown | Mode::PowerSave if start_up.crystal => {
+                (start_up.ck, self.crystal_start)
+            }
+            Mode::PowerDown | Mode::PowerSave => (start_up.ck, Time::ZERO),
+            Mode::Standby | Mode::ExtendedStandby => (STANDBY_CK, Time::ZERO),
         };
-        let start_up = Time::from_ps(ck * 1_000_000_000_000 / self.source.hz);
-        if self.is_bod_off { start_up.max(BOD_WAKE_UP) } else { start_up }
+        let clock = oscillating + Time::from_ps(ck * 1_000_000_000_000 / self.source.hz);
+        if self.is_bod_off { clock.max(BOD_WAKE_UP) } else { clock }
     }
 
     /// The watchdog hears of WDRF through what the peripherals share.
@@ -732,7 +752,7 @@ impl Peripheral for System {
         self.follow_bods(None, cx);
         let (pud, bod_off) = (self.pud, self.bod_off);
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
-        let external = self.external;
+        let (external, crystal_start) = (self.external, self.crystal_start);
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
@@ -748,7 +768,7 @@ impl Peripheral for System {
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;
-        self.external = external;
+        (self.external, self.crystal_start) = (external, crystal_start);
         if let Some(external) = external.filter(|_| was_rc) {
             cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
         }

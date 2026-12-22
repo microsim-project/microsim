@@ -115,7 +115,9 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// The start-up time counts cycles of the crystal from power-on, as the
 /// datasheets give no time for a crystal to start to oscillate. A time that
-/// the crystal gives is not added.
+/// the crystal gives is added as the chip wakes from power-down and
+/// power-save mode, which stop the oscillator, but not at power-on, where no
+/// measurement has it.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
@@ -2060,35 +2062,41 @@ impl FromBoard {
     /// Look for the clock, as the chip starts, and tell the peripherals.
     fn start(&self, cx: &mut StartCx) -> Result<BoardClock, ComponentFault> {
         let found = match self.selected {
-            Selected::Crystal(oscillator) => self.crystal(oscillator, cx).map(|hz| (hz, None)),
+            Selected::Crystal(oscillator) => {
+                self.crystal(oscillator, cx).map(|(hz, start_up)| (hz, None, start_up))
+            }
             Selected::External { max_hz } => {
-                self.external(max_hz, cx).map(|(clock, hz)| (hz, Some(clock)))
+                self.external(max_hz, cx).map(|(clock, hz)| (hz, Some(clock), Time::ZERO))
             }
             Selected::Internal(_) => unreachable!("an internal oscillator is not on the board"),
         };
-        let (source_hz, external) = found.map_err(|fault| {
+        let (source_hz, external, start_up) = found.map_err(|fault| {
             let peripheral = cx.io.peripherals.name(self.system).to_owned();
             ComponentFault::Peripheral { peripheral, fault }
         })?;
         let peripherals = &mut cx.io.peripherals;
-        peripherals.typed_mut::<System>(self.system).run_from(source_hz, external);
+        let system = peripherals.typed_mut::<System>(self.system);
+        system.run_from(source_hz, external);
+        system.crystal_starts_in(start_up);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
         reset.rebuild(|logic| logic.run_from(source_hz));
         let hz = fuses::SystemClock { source: source_hz.into(), clkps: self.clkps }.rate().hz;
         Ok(BoardClock { hz, phase: external.map(Square::from) })
     }
 
-    /// The frequency of the crystal.
+    /// The frequency of the crystal, and how long it takes to oscillate, if
+    /// it gives that.
     fn crystal(
         &self,
         oscillator: fuses::CrystalOscillator,
         cx: &mut StartCx,
-    ) -> Result<u64, PeripheralFault> {
+    ) -> Result<(u64, Time), PeripheralFault> {
         let circuit = oscillator.find(cx.nets, self.xtal)?;
         for finding in oscillator.check_load(&circuit, self.xtal, cx.time) {
             cx.report(finding);
         }
-        Ok(circuit.crystal.frequency.as_hz())
+        let start_up = circuit.crystal.start_up.unwrap_or(Time::ZERO);
+        Ok((circuit.crystal.frequency.as_hz(), start_up))
     }
 
     /// The clock on XTAL1 and its frequency. The chip waits for one.

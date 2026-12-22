@@ -3,7 +3,7 @@
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use super::*;
@@ -85,6 +85,24 @@ fn wake_by_int0(
 fn start_up_cycles(config: &Board, smcr: u8) -> u64 {
     let latency = |smcr| wake_by_int0(config.clone(), smcr, 1000, |_| {}).0;
     latency(smcr) - latency(IDLE)
+}
+
+/// Power-down and power-save mode stop the oscillator (DS40002211A table
+/// 11-1), so a crystal has to oscillate again before the start-up time counts
+/// its cycles. An ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/sleep.c`) wakes later by that. The standby modes keep the
+/// oscillator running.
+#[test]
+fn a_crystals_start_up_adds_to_the_wake_up_from_power_down_and_power_save() {
+    let plain = crystal(16_000_000);
+    let mut slow = plain.clone();
+    let start_up = Some(Time::from_us(2));
+    slow.crystal = Some(Crystal { start_up, ..slow.crystal.expect("a crystal") });
+    for mode in Mode::ALL {
+        let more = start_up_cycles(&slow, smcr(mode)) - start_up_cycles(&plain, smcr(mode));
+        let stopped = matches!(mode, Mode::PowerDown | Mode::PowerSave);
+        assert_eq!(more, if stopped { 32 } else { 0 }, "{mode:?}");
+    }
 }
 
 /// From power-down and power-save mode the chip wakes after the start-up
