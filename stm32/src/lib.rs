@@ -128,6 +128,9 @@ pub struct Shared {
     /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
     /// on a chip with peripherals that it matters to.
     pub low_power_regulator: bool,
+    /// The filter of the voltage detector is at work, on the clock that
+    /// RCC_CCIPR selects for it, on a chip whose detector has a filter.
+    pub detector_filters: bool,
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
@@ -158,6 +161,7 @@ impl Shared {
             ccipr: 0,
             lsc_is_lse: false,
             low_power_regulator: false,
+            detector_filters: false,
             stopped: None,
             exti_lines: 0,
             hsi: None,

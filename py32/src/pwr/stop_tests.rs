@@ -21,6 +21,7 @@ use super::*;
 use crate::py32f030::{Config, Standalone, device};
 
 const PWR_CR1: u32 = 0x4000_7000;
+const PWR_CR2: u32 = 0x4000_7004;
 const RCC_CR: u32 = 0x4002_1000;
 const RCC_ICSCR: u32 = 0x4002_1004;
 const RCC_CFGR: u32 = 0x4002_1008;
@@ -59,9 +60,9 @@ const APB1: u32 = 1 << 1 | 1 << 10 | 1 << 11 | 1 << 21 | 1 << 27 | 1 << 28 | 1 <
 /// RCC_APBENR2's USART1EN. RM section 8.6.16.
 const USART1EN: u32 = 1 << 14;
 
-/// The interrupts of the RTC, of EXTI's lines 0 and 1, of the comparators, and
-/// of the LPTIM, as bits of NVIC_ISER. RM section 12.1.3.
-const IRQS: u32 = 1 << 2 | 1 << 5 | 1 << 12 | 1 << 17;
+/// The interrupts of the voltage detector, the RTC, of EXTI's lines 0 and 1, of
+/// the comparators, and of the LPTIM, as bits of NVIC_ISER. RM section 12.1.3.
+const IRQS: u32 = 1 << 1 | 1 << 2 | 1 << 5 | 1 << 12 | 1 << 17;
 
 /// What the firmware reads from the SRAM: whether to go into deep sleep, the
 /// interrupts to enable before, and where to write 0 before, unless that is 0.
@@ -748,6 +749,40 @@ fn stop_with_a_comparator_that_cannot_work_in_it_is_refused() {
         let text = b.refused(Time::from_us(10));
         assert!(text.contains("COMP1") && text.contains(what), "{text}");
     }
+}
+
+/// RM table 6-2: the PVD works in Stop mode and wakes the chip from it. Section
+/// 6.6.2: the filter counts the LSI, here 4 of its clocks from the next edge
+/// on.
+#[test]
+fn the_voltage_detector_wakes_the_chip_from_stop() {
+    let mut b = bench();
+    b.mcu.set_volts(3.3);
+    b.set(RCC_CSR, 1).after(Time::from_ms(1));
+    b.set(RCC_CCIPR, 1 << 7).set(PWR_CR2, 0x0500 | 0b110 << 4 | 1);
+    b.modify(EXTI, 0, 1 << 16).modify(EXTI_IMR, 0, 1 << 16).after(Time::from_ms(1));
+    b.stop().after(Time::from_ms(5));
+    assert!(b.stopped());
+    b.mcu.set_volts(2.8);
+    let fell = b.mcu.sim.now();
+    b.after(Time::from_us(300));
+    let took = b.went("PA5", Level::Low) - fell;
+    assert!(took >= periods(4) && took <= periods(5) + Time::from_us(12), "{took:?}");
+    assert_eq!(b.read(EXTI_PR), 1 << 16);
+}
+
+/// RM section 6.3: Stop mode stops PCLK, which the filter counts after reset.
+#[test]
+fn stop_while_the_voltage_detectors_filter_counts_pclk_is_refused() {
+    let on = |cr2| {
+        let mut b = bench();
+        b.mcu.set_volts(3.3);
+        b.set(PWR_CR2, cr2);
+        b
+    };
+    let text = on(0x0501).refused(Time::from_us(10));
+    assert!(text.contains("PWR") && text.contains("the voltage detector's filter"), "{text}");
+    on(0x0001).stop();
 }
 
 /// The LED controller counts PCLK (RM section 16.3.2), which Stop mode stops,

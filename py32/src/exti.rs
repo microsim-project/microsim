@@ -21,8 +21,8 @@
 //! the others EXTI0_1, EXTI2_3 and EXTI4_15 (section 12.1.3).
 //!
 //! Lines 17 and 18 see the outputs of the comparators (section 15.3.9, see
-//! [`crate::comp`]). The voltage detector, which line 16 is for, has no model,
-//! so only software triggers that line. Lines 19 and 29 are direct.
+//! [`crate::comp`]), and line 16 that of the voltage detector (section 5.4.2,
+//! see [`crate::pwr`]). Lines 19 and 29 are direct.
 //! Their masks matter only in Stop mode, which the RTC or the LPTIM ends
 //! through them. A bit set in EXTI_PR keeps the chip out of Stop mode (section
 //! 12.2.4), which the model refuses.
@@ -71,9 +71,9 @@ const LINES: u32 = 0x7_FFFF;
 const RTC_LINE: u32 = 1 << 19;
 /// The lines on GPIO pins.
 const PINS: usize = 16;
-/// The lines on the comparators' outputs, one bit each.
-const COMPARATORS: u32 = 0b11 << COMP1;
-const COMP1: usize = 17;
+/// The lines on the outputs of the voltage detector and the comparators, one
+/// bit each, from line 16 on.
+const OUTPUTS: u32 = 0b111 << PINS;
 /// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
 const IMR_RESET: u32 = 1 << 29 | 1 << 19;
 
@@ -108,8 +108,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let groups = &GROUPS[GROUPS.len() - irqs.len()..];
     let irqs = iter::zip(groups, irqs).map(|(&group, &irq)| (group, irq)).collect();
     let last = description.base + description.size - 1;
-    let comparators = [cx.signal("COMP1_OUT"), cx.signal("COMP2_OUT")];
-    let regs = Regs::new(description, irqs, comparators);
+    let outputs = ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal));
+    let regs = Regs::new(description, irqs, outputs);
     cx.shared.exti_lines = IMR_RESET;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -140,8 +140,8 @@ pub struct Regs {
     names: Names,
     /// The lines of each interrupt, one bit each, and its number.
     irqs: Vec<(u32, u32)>,
-    /// The outputs of the comparators, for lines 17 and 18.
-    comparators: [NetId; 2],
+    /// What lines 16 to 18 are on.
+    outputs: [NetId; 3],
     rtsr: u32,
     ftsr: u32,
     pr: u32,
@@ -162,13 +162,13 @@ impl Regs {
     fn new(
         description: &PeripheralDescription,
         irqs: Vec<(u32, u32)>,
-        comparators: [NetId; 2],
+        outputs: [NetId; 3],
     ) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             irqs,
-            comparators,
+            outputs,
             rtsr: 0,
             ftsr: 0,
             pr: 0,
@@ -181,19 +181,15 @@ impl Regs {
         }
     }
 
-    /// The lines on pins and comparators that can set a pending bit: an edge
+    /// The lines on pins and [`OUTPUTS`] that can set a pending bit: an edge
     /// selected and the interrupt unmasked.
     fn active(&self) -> u32 {
-        (self.rtsr | self.ftsr) & self.imr & (((1 << PINS) - 1) | COMPARATORS)
+        (self.rtsr | self.ftsr) & self.imr & (((1 << PINS) - 1) | OUTPUTS)
     }
 
     /// The net that `line` is on.
     fn net(&self, line: usize, shared: &Shared) -> NetId {
-        if line < PINS {
-            self.source(line, shared).nets[line]
-        } else {
-            self.comparators[line - COMP1]
-        }
+        if line < PINS { self.source(line, shared).nets[line] } else { self.outputs[line - PINS] }
     }
 
     /// Whether `line` is on a pin in analog mode, which it does not see.

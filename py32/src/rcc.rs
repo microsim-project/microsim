@@ -56,12 +56,12 @@
 //! or RCC_ECSCR does not provide for, reserved values, and an HCLK that is not
 //! a whole number of hertz.
 //!
-//! RCC_CCIPR selects the clocks of the LPTIM and the comparators: see
-//! [`crate::lptim`] and [`crate::comp`]. For the comparators it is PCLK or the
-//! low-speed clock LSC, which RCC_BDCR's LSCOSEL makes the LSI or the LSE. RCC
-//! refuses to change a clock or to stop it while its peripheral is enabled. It
-//! refuses to stop the RTC's clock too, but by BDRST. The clock of the voltage
-//! detector, which has no model, is kept.
+//! RCC_CCIPR selects the clocks of the LPTIM, the comparators and the filter of
+//! the voltage detector: see [`crate::lptim`], [`crate::comp`] and
+//! [`crate::pwr`]. For the last two it is PCLK or the low-speed clock LSC,
+//! which RCC_BDCR's LSCOSEL makes the LSI or the LSE. RCC refuses to change a
+//! clock or to stop it while its peripheral is enabled. It refuses to stop the
+//! RTC's clock too, but by BDRST.
 
 use std::task::Waker;
 
@@ -159,7 +159,8 @@ pub(crate) const LPTIM_LSI: u32 = 0b01 << 18;
 pub(crate) const LPTIM_LSE: u32 = 0b11 << 18;
 /// COMP1SEL and COMP2SEL: the comparators' clocks are the LSC and not PCLK.
 pub(crate) const COMPSEL: [u32; 2] = [1 << 8, 1 << 9];
-const PVDSEL: u32 = 1 << 7;
+/// The clock of the voltage detector's filter is the LSC and not PCLK.
+pub(crate) const PVDSEL: u32 = 1 << 7;
 const CCIPR_BITS: u32 = LPTIMSEL | COMPSEL[1] | COMPSEL[0] | PVDSEL;
 
 // RCC_BDCR, section 8.6.18.
@@ -557,8 +558,12 @@ impl Rcc {
         self.ccipr & LPTIMSEL == clock && cx.shared::<Shared>().gates.is_held(self.lptim)
     }
 
-    /// Whether an enabled comparator runs from the low-speed clock LSC.
-    fn clocks_comparator(&self, cx: &mut BusCx) -> bool {
+    /// Whether an enabled comparator or the voltage detector's filter runs from
+    /// the low-speed clock LSC.
+    fn lsc_clocks(&self, cx: &mut BusCx) -> bool {
+        if self.ccipr & PVDSEL != 0 && cx.shared::<Shared>().detector_filters {
+            return true;
+        }
         let gates = &cx.shared::<Shared>().gates;
         std::iter::zip(COMPSEL, self.comparators)
             .any(|(select, gate)| self.ccipr & select != 0 && gates.is_held(gate))
@@ -941,8 +946,10 @@ impl Rcc {
         if value & LSCOEN != 0 {
             return refused("the output of the low-speed clock LSC (RCC_BDCR LSCOEN)");
         }
-        if (value ^ self.bdcr) & LSCOSEL != 0 && self.clocks_comparator(cx) {
-            return refused("a change of RCC_BDCR's LSCOSEL while the LSC clocks a comparator");
+        if (value ^ self.bdcr) & LSCOSEL != 0 && self.lsc_clocks(cx) {
+            return refused(
+                "a change of RCC_BDCR's LSCOSEL while the LSC clocks a comparator or the voltage detector",
+            );
         }
         if value & BDRST != 0 && (value | self.bdcr) & LSEON != 0 {
             return refused("a reset of the RTC domain while the LSE runs (RCC_BDCR BDRST)");
@@ -960,8 +967,10 @@ impl Rcc {
             if self.clocks_lptim(LPTIM_LSE, cx) {
                 return refused("clearing LSEON while the LSE clocks the LPTIM");
             }
-            if self.bdcr & LSCOSEL != 0 && self.clocks_comparator(cx) {
-                return refused("clearing LSEON while the LSE clocks a comparator");
+            if self.bdcr & LSCOSEL != 0 && self.lsc_clocks(cx) {
+                return refused(
+                    "clearing LSEON while the LSE clocks a comparator or the voltage detector",
+                );
             }
             if self.ecscr & LSE_DRIVER == 0 {
                 return refused("the LSE with RCC_ECSCR's LSE_DRIVER at 00, which is off");
@@ -1059,11 +1068,10 @@ impl Rcc {
             if self.csr & !value & LSION != 0 && self.clocks_lptim(LPTIM_LSI, cx) {
                 return refused("clearing LSION while the LSI clocks the LPTIM");
             }
-            if self.csr & !value & LSION != 0
-                && self.bdcr & LSCOSEL == 0
-                && self.clocks_comparator(cx)
-            {
-                return refused("clearing LSION while the LSI clocks a comparator");
+            if self.csr & !value & LSION != 0 && self.bdcr & LSCOSEL == 0 && self.lsc_clocks(cx) {
+                return refused(
+                    "clearing LSION while the LSI clocks a comparator or the voltage detector",
+                );
             }
             if self.csr & !value & LSION != 0 && Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lsi) {
                 return refused("clearing LSION while the LSI clocks the RTC");
@@ -1168,6 +1176,11 @@ impl Rcc {
                     .any(|(select, gate)| (new ^ self.ccipr) & select != 0 && gates.is_held(gate))
                 {
                     return refused("a change of a comparator's clock in RCC_CCIPR while it is on");
+                }
+                if (new ^ self.ccipr) & PVDSEL != 0 && cx.shared::<Shared>().detector_filters {
+                    return refused(
+                        "a change of RCC_CCIPR's PVDSEL while the detector's filter is on",
+                    );
                 }
                 self.ccipr = new;
                 cx.shared_mut::<Shared>().ccipr = new;

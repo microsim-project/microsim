@@ -34,29 +34,45 @@
 //! and that is refused too, unless the interrupt is enabled in the NVIC: then
 //! the core does not go to sleep at all.
 //!
-//! Without the voltage detector, PWR_SR's PVDO reads as 0, and the settings of
-//! the detector in PWR_CR2 are kept.
+//! The voltage detector (section 5.4.2) compares VCC with the threshold that
+//! PVDT selects, a parameter of the chip's description, and 0.1 V less once VCC
+//! is above it. With SRCSEL it compares PB7 with VREFINT, without a hysteresis.
+//! PVDO, and EXTI's line 16 with it, is high while the voltage is below, so a
+//! falling voltage is a rising edge (figure 5-3). With FLTEN, the output
+//! changes once the comparison has held for the clocks of FLT_TIME, from the
+//! next edge on. RCC_CCIPR's PVDSEL makes that clock PCLK or the LSI or the
+//! LSE. The detector goes on through Stop mode and through a system reset,
+//! which leaves PWR_CR2 alone but has the filter count PCLK.
+// TODO: measure on hardware: how long the detector takes to start (the model:
+// no time), whether PB7 has a hysteresis ("including rising and falling
+// thresholds", section 6.6.2), and whether the detector works while PWREN is
+// clear (the model: yes).
 //!
-//! Not modelled, and a fault: the voltage detector (PVDE), the regulator's bias
-//! from BIAS_CR (BIAS_CR_SEL), reserved bits and values, byte accesses, which
-//! section 6.6 rules out, and accesses with the clock disabled in RCC. So is
-//! Stop mode with FLS_SLPTIME at 11, for code that wakes in the SRAM and leaves
-//! the flash alone for 3 us, as the model does not check that it does.
+//! Not modelled, and a fault: the regulator's bias from BIAS_CR (BIAS_CR_SEL),
+//! reserved bits and values, byte accesses, which section 6.6 rules out, and
+//! accesses with the clock disabled in RCC. So are a change of the detector's
+//! filter while the detector is on, of PCLK's divider while the filter counts
+//! PCLK, and Stop mode while the filter counts PCLK,
+//! which stops. So is Stop mode with FLS_SLPTIME at 11, for code that wakes in
+//! the SRAM and leaves the flash alone for 3 us, as the model does not check
+//! that it does.
 
-use std::task::Waker;
+use std::iter;
 
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
-use microsim_core::peripheral::{
-    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
-};
-use microsim_core::sim::Time;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::{Time, first};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
+use self::pvd::Pvd;
 use crate::Description;
 use crate::rcc::HSI_START_UP;
+
+mod pvd;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -77,11 +93,11 @@ const STOP_BITS: u32 = VOS | MRRDY_TIME | FLS_SLPTIME | LPR | HSION_CTRL;
 const SRAM_RETV: u32 = 0b111 << 16;
 const CR1_RESET: u32 = 0x0003_0000;
 
-// PWR_CR2, section 6.6.2.
-const PVDE: u32 = 1 << 0;
-/// SRCSEL, PVDT, FLTEN and FLT_TIME.
-const PVD_BITS: u32 = 1 << 2 | 0b111 << 4 | 1 << 8 | 0b111 << 9;
+/// Section 6.6.2.
 const CR2_RESET: u32 = 0x0000_0500;
+
+// PWR_SR, section 6.6.3.
+const PVDO: u32 = 1 << 11;
 
 /// The registers of PWR.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -101,13 +117,13 @@ pub fn stops(kind: &str) -> bool {
         || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }
 
+#[derive(Clone)]
 pub struct Pwr {
     base: u32,
     names: Names,
     gate: Gate,
     cr1: u32,
-    cr2: u32,
-    waker: Option<Waker>,
+    pvd: Pvd,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
     starts: Option<u64>,
 }
@@ -119,12 +135,32 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         cr1: CR1_RESET,
-        cr2: CR2_RESET,
-        waker: None,
+        pvd: Pvd::new(CR2_RESET, cx),
         starts: None,
     };
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(&description.name, description.base, last, pwr);
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(pwr, behaviour));
+}
+
+/// Tell the other peripherals what a reset left, and catch up when a register
+/// or the detector's input changes, or something is due.
+async fn behaviour(cx: Cx<Pwr>) {
+    cx.access(|pwr, bus| {
+        pwr.publish(bus);
+        pwr.pvd.publish(bus);
+    });
+    loop {
+        let (wake, input) = cx.access(|pwr, bus| {
+            let due = pwr.pvd.catch_up(bus).unwrap_or_else(|fault| {
+                bus.fault(fault);
+                None
+            });
+            (iter::chain(pwr.start(bus), due).min(), pwr.pvd.input())
+        });
+        let cycle = wake.map(|cycle| cx.until(cycle));
+        let input = input.map(|net| cx.changed(net));
+        first([cx.written(), cx.clock_changed()].into_iter().chain(cycle).chain(input)).await;
+    }
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -145,8 +181,14 @@ impl Pwr {
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
-            reg::CR2 => self.cr2,
-            reg::SR => 0,
+            reg::CR2 => self.pvd.cr2,
+            reg::SR => {
+                if self.pvd.out {
+                    PVDO
+                } else {
+                    0
+                }
+            }
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -188,6 +230,9 @@ impl Pwr {
                 "Stop mode with PWR_CR1's FLS_SLPTIME at 11, which rules out the flash after it",
             );
         }
+        if self.pvd.stops(cx) {
+            return refused("Stop mode while the voltage detector's filter has PCLK, which stops");
+        }
         cx.gate(Pwr::stopped(cx), false);
         Ok(())
     }
@@ -201,6 +246,18 @@ impl Pwr {
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
         self.cr1 &= !VOS;
+    }
+
+    /// HCLK starts again once the chip has woken. The cycle of that, if it is
+    /// still to come.
+    fn start(&mut self, cx: &mut BusCx) -> Option<u64> {
+        let cycle = self.starts?;
+        if cx.cycle < cycle {
+            return Some(cycle);
+        }
+        self.starts = None;
+        cx.gate(Pwr::stopped(cx), true);
+        None
     }
 
     /// The domain of what Stop mode stops.
@@ -238,11 +295,7 @@ impl MemoryMapped for Pwr {
         let value = self.register(offset & !3)? & !mask | value << shift & mask;
         match offset & !3 {
             reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 if value & PVDE != 0 => {
-                return refused("the voltage detector (PWR_CR2 PVDE)");
-            }
-            reg::CR2 if value & !PVD_BITS != 0 => return refused("a reserved bit of PWR_CR2"),
-            reg::CR2 => self.cr2 = value,
+            reg::CR2 => self.pvd.write_cr2(value, cx)?,
             // PWR_SR is read-only.
             _ => {}
         }
@@ -250,43 +303,27 @@ impl MemoryMapped for Pwr {
     }
 }
 
-impl Peripheral for Pwr {
-    /// HCLK starts again once the chip has woken.
-    fn poll(&mut self, cx: &mut BusCx) {
-        let Some(cycle) = self.starts else { return };
-        if cx.cycle >= cycle {
-            self.starts = None;
-            cx.gate(Pwr::stopped(cx), true);
-        } else if let Some(waker) = &self.waker {
-            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
-            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
-        }
-    }
-
-    fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
-
-    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+impl Registers for Pwr {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         match mode {
             Some(_) => self.enter(cx)?,
             None => self.wake(cx),
         }
-        Ok(())
+        Ok(true)
     }
 
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Section 6.6: "reset by POR".
+    fn reset(&mut self, initial: &Self, cause: Reset) {
         if cause == Reset::PowerOn {
-            (self.cr1, self.cr2) = (CR1_RESET, CR2_RESET);
+            self.clone_from(initial);
         }
         self.starts = None;
-        self.publish(cx);
-        Ok(())
+        self.pvd.restart();
     }
 
-    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.cr1, self.cr2) = (CR1_RESET, CR2_RESET);
-        self.publish(cx);
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.pvd.release(cx);
+        self.clone_from(initial);
         Ok(())
     }
 }
@@ -364,7 +401,7 @@ mod tests {
             (reg::CR1, CR1_RESET | 1 << 5, "a reserved bit of PWR_CR1"),
             (reg::CR1, CR1_RESET | BIAS_CR_SEL, "BIAS_CR_SEL"),
             (reg::CR1, 0b010 << 16, "SRAM_RETV"),
-            (reg::CR2, PVDE, "the voltage detector"),
+            (reg::CR2, 0b111 << 9, "FLT_TIME"),
             (reg::CR2, 1 << 3, "a reserved bit of PWR_CR2"),
         ] {
             let text = b.refused(offset, value);

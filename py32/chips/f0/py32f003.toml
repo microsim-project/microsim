@@ -979,3 +979,61 @@ minimum = "1.17 V"
 typical = "1.2 V"
 maximum = "1.23 V"
 checked = true
+
+# DS section 5.3.3: the voltage detector's thresholds for a rising VCC. Those
+# for a falling one are 0.1 V lower.
+[parameter.VPVD0]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "1.9 V"
+checked = true
+
+[parameter.VPVD1]
+type = "voltage"
+minimum = "1.9 V"
+typical = "2.0 V"
+maximum = "2.1 V"
+checked = true
+
+[parameter.VPVD2]
+type = "voltage"
+minimum = "2.1 V"
+typical = "2.2 V"
+maximum = "2.3 V"
+checked = true
+
+[parameter.VPVD3]
+type = "voltage"
+minimum = "2.3 V"
+typical = "2.4 V"
+maximum = "2.5 V"
+checked = true
+
+[parameter.VPVD4]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.6 V"
+maximum = "2.7 V"
+checked = true
+
+[parameter.VPVD5]
+type = "voltage"
+minimum = "2.7 V"
+typical = "2.8 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter.VPVD6]
+type = "voltage"
+minimum = "2.9 V"
+typical = "3.0 V"
+maximum = "3.1 V"
+checked = true
+
+[parameter.VPVD7]
+type = "voltage"
+minimum = "3.1 V"
+typical = "3.2 V"
+maximum = "3.3 V"
+checked = true
