@@ -23,7 +23,8 @@
 // stop, and what it does as the frequency of its source changes.
 // TODO: measure on hardware the phase of an output from a PLL or an oscillator
 // against clk_sys. The model has the source's edges count from the edge of
-// clk_sys that a write takes effect at.
+// clk_sys that a write takes effect at. Those of a clock on a pin, which are
+// known, are the pin's own, with no delay.
 // TODO: measure on hardware the duty cycle of the PLLs' and the oscillators'
 // clocks, which an output that does not divide passes on. The datasheet gives
 // none, and the model has all of them high for half of their period.
@@ -87,6 +88,8 @@ struct Source {
     divider: u32,
     /// For clk_sys, how often the chip's clock had changed.
     sys: Option<usize>,
+    /// The clock on a pin that it is, whose edges are known.
+    on_pin: Option<Square>,
 }
 
 impl Source {
@@ -95,8 +98,12 @@ impl Source {
         if self.sys.is_some() {
             return cx.clock.time_of_edge(cx.cycle + count);
         }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if let Some(time) = self.on_pin.and_then(|clock| clock.rises().nth_after(now, count)) {
+            return time;
+        }
         let ps = u128::from(count) * u128::from(self.divider) * PS / u128::from(self.hz);
-        cx.clock.time_of_edge(cx.cycle) + Time::from_ps(ps as u64)
+        now + Time::from_ps(ps as u64)
     }
 }
 
@@ -132,7 +139,7 @@ impl Tree {
             return Err("a clock output on a pin that is divided by 2^32 or more");
         };
         let sys = matches!(source, super::Source::Sys).then_some(changes);
-        let source = Source { hz: rate.hz, divider: rate.divider as u32, sys };
+        let source = Source { hz: rate.hz, divider: rate.divider as u32, sys, on_pin: rate.on_pin };
         Ok(Some(Clock { source, divider: by as u32 }))
     }
 

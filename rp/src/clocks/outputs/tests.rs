@@ -387,9 +387,10 @@ fn a_source_without_a_clock_is_refused() {
     let mut chip = chip();
     let disabled = "a clock from a generator that is disabled";
     let invalid = "an AUXSRC that the generator does not have";
+    let pin = "a clock from GPIN0 or GPIN1 while its pin has another function";
     for (source, why) in [
-        (1, "a clock from a pin"),
-        (2, "a clock from a pin"),
+        (1, pin),
+        (2, pin),
         (FROM_USB, disabled),
         (FROM_ADC, disabled),
         (FROM_RTC, disabled),

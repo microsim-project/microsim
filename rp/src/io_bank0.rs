@@ -740,10 +740,10 @@ mod tests {
     }
 
     /// Selecting a function other than the SIO, an SPI, a UART, an I2C, PWM,
-    /// PIO, a clock output and none faults.
+    /// PIO, a clock and none faults.
     ///
-    /// Table 280 has the functions of the user bank's pins: the clocks,
-    /// function 8, of which GPIO20 and GPIO22 have inputs, and USB besides the
+    /// Table 280 has the functions of the user bank's pins: USB, function 9,
+    /// and the clocks, function 8, which GPIO20 to GPIO25 have, besides the
     /// SPIs, function 1, the UARTs, function 2, the I2Cs, function
     /// 3, PWM, function 4, the SIO, function 5, and PIO0 and PIO1, functions 6
     /// and 7. Table 286 has function 0 as JTAG.
@@ -751,8 +751,8 @@ mod tests {
     fn a_function_that_has_no_model_is_not_modelled() {
         let mut chip = chip();
         let what = "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and \
-                    a clock output";
-        for pin in [0, 20, 22, 26] {
+                    a clock";
+        for pin in [0, 19, 26] {
             let ctrl = GPIO0_CTRL + 8 * pin;
             assert_eq!(chip.write(ctrl, Size::Word, 8), Err(unmodelled(what)), "GPIO{pin}");
         }

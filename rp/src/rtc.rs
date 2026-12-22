@@ -33,8 +33,12 @@
 //! 4.8.1), a year past 4095, and a read of the time before a LOAD, or of
 //! RTC_1 before a read of RTC_0 latched it, fault too. Waking the chip
 //! from sleep or dormant mode has no model.
-// TODO: measure on hardware: the phase of clk_rtc against the write that
-// crosses to it, when the first second ends after the RTC starts or a
+//!
+//! A `clk_rtc` that comes from a clock on a pin has that clock's edges. A write
+//! arrives with one of them, and so the seconds end with one too: with a clock
+//! of 1 Hz, at each of its rising edges.
+// TODO: measure on hardware: the phase of any other clk_rtc against the write
+// that crosses to it, when the first second ends after the RTC starts or a
 // LOAD (the model: a whole second after either), whether a LOAD takes the
 // setup registers as they are at the write or when it arrives (the model:
 // at the write), how old the time is that a read returns (the model: the
@@ -46,6 +50,7 @@ use std::collections::VecDeque;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::net::Square;
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
@@ -224,12 +229,15 @@ impl DateTime {
     }
 }
 
-/// `clk_rtc`: the frequency of its source in hertz, and the whole number
-/// that divides it.
+/// `clk_rtc`, as its generator makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RtcClock {
+    /// The frequency of its source in hertz.
     pub src_hz: u64,
+    /// The whole number that divides it.
     pub div: u64,
+    /// The clock on a pin that its source is, whose edges are known.
+    pub on_pin: Option<Square>,
 }
 
 impl RtcClock {
@@ -237,6 +245,14 @@ impl RtcClock {
     fn periods(&self, periods: u64) -> Time {
         let ps = u128::from(periods) * u128::from(self.div) * PS;
         Time::from_ps(ps.div_ceil(u128::from(self.src_hz)) as u64)
+    }
+
+    /// When a write at `now` arrives at the RTC: "2 clk_rtc clock periods"
+    /// later (section 4.8.4). With a clock on a pin as its source, that is the
+    /// source's last rising edge within them.
+    fn arrival(&self, now: Time) -> Time {
+        let edge = self.on_pin.and_then(|clock| clock.rises().nth_after(now, 2 * self.div));
+        edge.unwrap_or_else(|| now + self.periods(2))
     }
 }
 
@@ -430,16 +446,16 @@ impl Rtc {
         let clock = match self.clock {
             Some(clock) => clock,
             None => {
-                let Some((src_hz, div)) = cx.shared::<Shared>().clocks.rtc_clock(now) else {
+                let Some(clock) = cx.shared::<Shared>().clocks.rtc_clock(now) else {
                     return Err(Refused::Unmodelled(
                         "a write to the RTC while clk_rtc does not run",
                     ));
                 };
-                RtcClock { src_hz, div }
+                clock
             }
         };
         self.clock = Some(clock);
-        self.crossing.push_back((now + clock.periods(2), crossing));
+        self.crossing.push_back((clock.arrival(now), crossing));
         self.share(cx);
         Ok(())
     }
@@ -544,7 +560,7 @@ impl Block for Rtc {
                     if value & RTC_ENABLE != 0 {
                         let now = cx.clock.time_of_edge(cx.cycle);
                         let clock = cx.shared::<Shared>().clocks.rtc_clock(now);
-                        if clock.is_some_and(|(hz, div)| hz > MAX_HZ * div) {
+                        if clock.is_some_and(|clock| clock.src_hz > MAX_HZ * clock.div) {
                             return Err(Refused::Unmodelled("a clk_rtc above 65536 Hz"));
                         }
                     }

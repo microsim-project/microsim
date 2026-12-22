@@ -14,13 +14,12 @@
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
 //! Of the functions of the user bank's pins (table 280), the SIO, the
-//! SPIs, the UARTs' data, the I2Cs, PWM, the PIO blocks and the clock outputs
-//! have a model. A pin
-//! that is an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
-//! inside the chip, with its output enabled. A pin that is its RX is an
-//! input, which the SPI samples. A pin that is a UART's
-//! transmit data follows the UART's output, a net inside the chip, as the
-//! QSPI bank's pins do the SSI's. A pin that is its receive data is an
+//! SPIs, the UARTs' data, the I2Cs, PWM, the PIO blocks, the clock inputs and
+//! the clock outputs have a model. A pin that is an SPI's SCK, CSn or TX drives
+//! the level of the SPI's output, a net inside the chip, with its output
+//! enabled. A pin that is its RX is an input, which the SPI samples. A pin that
+//! is a UART's transmit data follows the UART's output, a net inside the chip,
+//! as the QSPI bank's pins do the SSI's. A pin that is its receive data is an
 //! input, which IO_BANK0 passes on to the UART. A pin that is an I2C's
 //! SCL or SDA follows the I2C's output for it, a net inside the chip:
 //! low, the pad drives low with its output enabled, and otherwise its
@@ -33,7 +32,9 @@
 //! output enabled. Where the slice does not drive the net, as B of a slice
 //! whose B pin is an input, the output is not enabled. One of the four pins
 //! with a clock output as its function carries the clock of its net, which
-//! cannot be inverted.
+//! cannot be inverted. One of the two with a clock input as its function is an
+//! input, whose clock the clock generators take from the pin's net: see
+//! [`crate::clocks`].
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
@@ -194,6 +195,16 @@ impl SpiSignal {
     }
 }
 
+/// What a pin of the user bank is with a clock as its function.
+#[derive(Clone, Copy)]
+pub(crate) enum ClockSignal {
+    /// CLOCK GPOUT0 to GPOUT3: which one, and the net of its generator's
+    /// output.
+    Out(usize, NetId),
+    /// CLOCK GPIN0 or GPIN1.
+    In(usize),
+}
+
 /// The nets that carry a PIO block's output level and output enable for a
 /// pin, inside the chip.
 #[derive(Clone, Copy)]
@@ -242,9 +253,8 @@ pub(crate) struct Pad {
     /// The net of the I2C's SCL or SDA that the pin is with an I2C as its
     /// function, which only the user bank's pins have.
     pub i2c: Option<NetId>,
-    /// The clock output that the pin has as its function 8, and its net, if
-    /// it has one.
-    pub clock: Option<(usize, NetId)>,
+    /// The clock that the pin has as its function 8, if it has one.
+    pub clock: Option<ClockSignal>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -310,7 +320,7 @@ impl Pad {
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
             (FUNCSEL_CLOCK, _) if self.clock.is_some() => {
-                if io >> OUTOVER & 3 == 1 {
+                if matches!(self.clock, Some(ClockSignal::Out(..))) && io >> OUTOVER & 3 == 1 {
                     return Err(Refused::Unmodelled("an inverted clock output (OUTOVER)"));
                 }
             }
@@ -323,7 +333,7 @@ impl Pad {
             _ => {
                 return Err(Refused::Unmodelled(
                     "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and \
-                     a clock output",
+                     a clock",
                 ));
             }
         }
@@ -385,7 +395,7 @@ impl Pad {
                 }
                 None => (None, false),
             },
-            (FUNCSEL_CLOCK, _) => (None, self.clock.is_some()),
+            (FUNCSEL_CLOCK, _) => (None, self.follows_clock().is_some()),
             _ => (None, false),
         };
         let oe = match self.io >> OEOVER & 3 {
@@ -457,15 +467,26 @@ impl Pad {
     /// The net of the clock output that the pin follows, if it has one as its
     /// function.
     pub fn follows_clock(&self) -> Option<NetId> {
-        match self.io & FUNCSEL {
-            FUNCSEL_CLOCK => self.clock.map(|(_, net)| net),
+        match (self.io & FUNCSEL, self.clock) {
+            (FUNCSEL_CLOCK, Some(ClockSignal::Out(_, net))) => Some(net),
             _ => None,
         }
     }
 
     /// Which clock output the pin has as its function, if it has one.
     pub fn clock_output(&self) -> Option<usize> {
-        self.follows_clock().and(self.clock).map(|(index, _)| index)
+        match (self.io & FUNCSEL, self.clock) {
+            (FUNCSEL_CLOCK, Some(ClockSignal::Out(index, _))) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Which clock input the pin has as its function, if it has one.
+    pub fn clock_input(&self) -> Option<usize> {
+        match (self.io & FUNCSEL, self.clock) {
+            (FUNCSEL_CLOCK, Some(ClockSignal::In(index))) => Some(index),
+            _ => None,
+        }
     }
 
     /// The net of the SPI's output that the pin follows, if it has an SPI

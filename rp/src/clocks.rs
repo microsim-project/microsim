@@ -1,9 +1,10 @@
 //! The clocks block: RP2040 datasheet section 2.15.
 //!
 //! The reference clock and the system clock have their generators.
-//! `clk_ref` runs from the ring oscillator or the crystal oscillator,
-//! divided by a whole number. `clk_sys` runs from `clk_ref`, or from its
-//! auxiliary source, which is one of the PLLs or of the oscillators,
+//! `clk_ref` runs from the ring oscillator, the crystal oscillator or its
+//! auxiliary source, which is the USB PLL or a clock on a pin, divided by a
+//! whole number. `clk_sys` runs from `clk_ref`, or from its auxiliary source,
+//! which is one of the PLLs, one of the oscillators or a clock on a pin,
 //! divided by a whole number. The system clock is the chip's clock here:
 //! a write that changes its frequency changes how long the chip's cycles
 //! are from then on.
@@ -23,16 +24,19 @@
 //! `clk_peri` is a clock domain of the chip, which the UARTs and the SPIs
 //! are in. It follows the system clock if that is its source, and has edges
 //! of its own from any other, the first a period after the write that selects
-//! it. While its generator is disabled, it is stopped.
+//! it. From a clock on a pin, it has the edges of that. While its generator is
+//! disabled, it is stopped.
 // TODO: measure on hardware how long a generator takes to start and stop,
 // and the phase of clk_peri from a PLL against clk_sys from the same one.
 //!
 //! The tree has the watchdog's tick generator too, which counts cycles
 //! of `clk_ref` for the timer.
 //!
-//! Not modelled, and faults: the auxiliary source of `clk_ref`, a clock that
-//! comes in on a pin, a source that gives no clock, a `clk_sys` above the
-//! 133 MHz that the chip is made for, a fractional divisor, a change of an
+//! A clock that comes in on a pin, GPIN0 or GPIN1, can be the auxiliary source
+//! of every generator: see [`inputs`].
+//!
+//! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
+//! the 133 MHz that the chip is made for, a fractional divisor, a change of an
 //! auxiliary source while it is selected or its generator enabled, which
 //! "will glitch" (table 224), the KILL, NUDGE and PHASE of a generator, and
 //! the resus circuit. The wake enable registers, WAKE_EN0 and WAKE_EN1, hold
@@ -42,6 +46,7 @@
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
+pub(crate) mod inputs;
 pub(crate) mod outputs;
 
 use std::task::Waker;
@@ -51,9 +56,11 @@ use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Square;
 use outputs::{DC50, Output, Wire};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::rtc::RtcClock;
 use crate::{Shared, resets, spi, uart};
 
 const CLK_REF_CTRL: u32 = 0x030;
@@ -78,7 +85,10 @@ const WAKE_EN1_CLOCKS: u32 = 0x0000_7FFF;
 const REF_AUXSRC: u32 = 3 << 5;
 const REF_SRC: u32 = 3;
 const REF_SRC_ROSC: u32 = 0;
+const REF_SRC_AUX: u32 = 1;
 const REF_SRC_XOSC: u32 = 2;
+/// The auxiliary sources of `clk_ref`, by their numbers in AUXSRC.
+const REF_SOURCES: &[Source] = &[Source::PllUsb, Source::Pin(0), Source::Pin(1)];
 /// CLK_REF_DIV (table 222): INT in bits 9 and 8.
 const REF_INT: u32 = 3 << 8;
 /// CLK_SYS_CTRL (table 224): AUXSRC in bits 7 to 5, and SRC in bit 0, where 0
@@ -86,9 +96,9 @@ const REF_INT: u32 = 3 << 8;
 const SYS_AUXSRC: u32 = 7 << 5;
 const SYS_SRC: u32 = 1;
 /// The auxiliary sources of `clk_sys`, by their numbers in AUXSRC.
-const SYS_SOURCES: [Source; 8] = {
+const SYS_SOURCES: &[Source] = {
     use Source::*;
-    [PllSys, PllUsb, Rosc, Xosc, Pin, Pin, Pin, Pin]
+    &[PllSys, PllUsb, Rosc, Xosc, Pin(0), Pin(1)]
 };
 /// The most that `clk_sys` may be: the chip's clock generators have
 /// "maximum frequencies", and "For the system PLL this is 133 MHz"
@@ -125,8 +135,8 @@ enum Source {
     /// same frequency.
     Rosc,
     Xosc,
-    /// A clock on a pin, which has no model.
-    Pin,
+    /// The clock on GPIN0 or GPIN1.
+    Pin(usize),
 }
 
 /// A clock's frequency: `hz` over `divider`.
@@ -136,6 +146,8 @@ struct Rate {
     divider: u64,
     /// It is high for half of its period.
     even: bool,
+    /// The clock on a pin that it is, undivided, whose edges are known.
+    on_pin: Option<Square>,
 }
 
 impl Rate {
@@ -153,7 +165,8 @@ impl Rate {
             _ if divider.is_multiple_of(2) => true,
             _ => self.even && corrected,
         };
-        Rate { divider: self.divider * divider, even, ..self }
+        let on_pin = self.on_pin.filter(|_| divider == 1);
+        Rate { divider: self.divider * divider, even, on_pin, ..self }
     }
 
     /// The frequency in hertz, rounded down.
@@ -185,13 +198,13 @@ const GENERATORS: [Generator; 8] = {
         Generator { ctrl, ctrl_bits: ALL | DC50, div_bits: 0xFFFF_FFFF, sources: FOR_PINS }
     }
     use Source::*;
-    const OTHERS: &[Source] = &[PllUsb, PllSys, Rosc, Xosc, Pin, Pin];
+    const OTHERS: &[Source] = &[PllUsb, PllSys, Rosc, Xosc, Pin(0), Pin(1)];
     const ALL: u32 = NUDGE | PHASE | ENABLE | KILL | AUXSRC;
-    let peri = &[Sys, PllSys, PllUsb, Rosc, Xosc, Pin, Pin];
+    let peri = &[Sys, PllSys, PllUsb, Rosc, Xosc, Pin(0), Pin(1)];
     // Tables 209, 212, 215 and 218. The last two have the ring oscillator's
     // phase-shifted output.
     const FOR_PINS: &[Source] =
-        &[PllSys, Pin, Pin, PllUsb, Rosc, Xosc, Sys, Clock(1), Clock(2), Clock(3), Ref];
+        &[PllSys, Pin(0), Pin(1), PllUsb, Rosc, Xosc, Sys, Clock(1), Clock(2), Clock(3), Ref];
     [
         Generator { ctrl: 0x048, ctrl_bits: ENABLE | KILL | AUXSRC, div_bits: 0, sources: peri },
         Generator { ctrl: 0x054, ctrl_bits: ALL, div_bits: 3 << 8, sources: OTHERS },
@@ -233,8 +246,9 @@ enum Tick {
 enum Peri {
     /// `clk_sys`.
     Sys,
-    /// Another source, of this many hertz.
-    Own(u64),
+    /// Another source, of this many hertz, with the edges of a clock on a pin
+    /// if it is one.
+    Own(u64, Option<Square>),
 }
 
 /// What an INT of a divider divides by: "0 -> divide by 2^16".
@@ -318,6 +332,8 @@ pub(crate) struct Tree {
     pub(crate) xosc: Option<Xosc>,
     /// The system PLL and the USB PLL.
     pub(crate) plls: [Pll; 2],
+    /// The clocks on GPIN0 and GPIN1, of those that something runs from.
+    pins: [Option<Square>; 2],
     ref_ctrl: u32,
     ref_div: u32,
     sys_ctrl: u32,
@@ -343,6 +359,7 @@ impl Tree {
             rosc_hz,
             xosc: None,
             plls: [Pll::Off; 2],
+            pins: [None; 2],
             ref_ctrl: 0,
             ref_div: 1 << 8,
             sys_ctrl: 0,
@@ -390,15 +407,49 @@ impl Tree {
         self.xosc.filter(|xosc| now >= xosc.stable_at).map(|xosc| xosc.hz)
     }
 
-    /// Whether `clk_sys` runs from the PLL `index`.
+    /// Whether `clk_sys` runs from the PLL `index`, by way of `clk_ref` or not.
     pub(crate) fn runs_from_pll(&self, index: usize) -> bool {
-        self.sys_ctrl & SYS_SRC != 0 && (self.sys_ctrl & SYS_AUXSRC) >> 5 == index as u32
+        let source = match self.sys_source() {
+            Ok(Source::Ref) => self.ref_source(),
+            source => source,
+        };
+        match source {
+            Ok(Source::PllSys) => index == 0,
+            Ok(Source::PllUsb) => index == 1,
+            _ => false,
+        }
+    }
+
+    /// The source that `clk_ref` runs from.
+    fn ref_source(&self) -> Result<Source, &'static str> {
+        match self.ref_ctrl & REF_SRC {
+            REF_SRC_ROSC => Ok(Source::Rosc),
+            REF_SRC_AUX => selected(REF_SOURCES, (self.ref_ctrl & REF_AUXSRC) >> 5),
+            REF_SRC_XOSC => Ok(Source::Xosc),
+            _ => Err("an SRC of clk_ref that it does not have"),
+        }
+    }
+
+    /// The source that `clk_sys` runs from.
+    fn sys_source(&self) -> Result<Source, &'static str> {
+        match self.sys_ctrl & SYS_SRC {
+            0 => Ok(Source::Ref),
+            _ => selected(SYS_SOURCES, (self.sys_ctrl & SYS_AUXSRC) >> 5),
+        }
+    }
+
+    /// Whether a generator that runs has GPIN `index` as its source.
+    fn runs_from_pin(&self, index: usize) -> bool {
+        let is_pin = |source| matches!(source, Ok(Source::Pin(pin)) if pin == index);
+        is_pin(self.ref_source())
+            || is_pin(self.sys_source())
+            || (0..GENERATORS.len()).any(|at| self.ctrl[at] & ENABLE != 0 && is_pin(self.aux(at)))
     }
 
     /// The frequency of a source at `now`, or why it gives no clock that the
     /// model has.
     fn rate(&self, source: Source, now: Time) -> Result<Rate, &'static str> {
-        let own = |hz| Ok(Rate { hz, divider: 1, even: true });
+        let own = |hz| Ok(Rate { hz, divider: 1, even: true, on_pin: None });
         let pll = |index: usize| match self.plls[index] {
             Pll::Out(hz) => own(hz),
             _ => Err("a clock from a PLL that has no output"),
@@ -414,7 +465,11 @@ impl Tree {
                 let hz = self.xosc_hz(now);
                 own(hz.ok_or("a clock from a crystal oscillator that is not stable")?)
             }
-            Source::Pin => Err("a clock from a pin"),
+            Source::Pin(index) => {
+                let clock = self.pins[index].ok_or(inputs::NO_CLOCK)?;
+                let hz = clock.hz().ok_or(inputs::NOT_WHOLE)?;
+                Ok(Rate { hz, divider: 1, even: true, on_pin: Some(clock) })
+            }
         }
     }
 
@@ -425,23 +480,14 @@ impl Tree {
 
     /// `clk_ref` at `now`, or what about the tree has no model.
     fn ref_rate(&self, now: Time) -> Result<Rate, &'static str> {
-        let source = match self.ref_ctrl & REF_SRC {
-            REF_SRC_ROSC => Source::Rosc,
-            REF_SRC_XOSC => Source::Xosc,
-            _ => return Err("clk_ref from its auxiliary source"),
-        };
         let divider = divisor((self.ref_div & REF_INT) >> 8);
-        Ok(self.rate(source, now)?.divided_by(divider, false))
+        Ok(self.rate(self.ref_source()?, now)?.divided_by(divider, false))
     }
 
     /// `clk_sys` at `now`, which is a whole number of hertz here, or what about
     /// the tree has no model.
     fn sys_rate(&self, now: Time) -> Result<Rate, &'static str> {
-        let source = match self.sys_ctrl & SYS_SRC {
-            0 => Source::Ref,
-            _ => SYS_SOURCES[((self.sys_ctrl & SYS_AUXSRC) >> 5) as usize],
-        };
-        let rate = self.rate(source, now)?;
+        let rate = self.rate(self.sys_source()?, now)?;
         if self.sys_div & FRAC != 0 {
             return Err("a fractional divisor of clk_sys");
         }
@@ -461,8 +507,7 @@ impl Tree {
 
     /// The source that AUXSRC of the generator `index` selects.
     fn aux(&self, index: usize) -> Result<Source, &'static str> {
-        let source = GENERATORS[index].sources.get(((self.ctrl[index] & AUXSRC) >> 5) as usize);
-        source.copied().ok_or("an AUXSRC that the generator does not have")
+        selected(GENERATORS[index].sources, (self.ctrl[index] & AUXSRC) >> 5)
     }
 
     /// The frequency of `clk_ref` at `now`, in hertz, or what about the
@@ -528,7 +573,11 @@ impl Tree {
     /// gives a clock.
     fn peri(&self, now: Time) -> Option<Peri> {
         let hz = self.peri_hz(now)?;
-        Some(if (self.ctrl[0] & AUXSRC) >> 5 == 0 { Peri::Sys } else { Peri::Own(hz) })
+        Some(match self.aux(0) {
+            Ok(Source::Sys) => Peri::Sys,
+            Ok(Source::Pin(index)) => Peri::Own(hz, self.pins[index]),
+            _ => Peri::Own(hz, None),
+        })
     }
 
     /// Have the clock domain of `clk_peri` run as these clocks say, where
@@ -541,21 +590,22 @@ impl Tree {
         match peri {
             None => cx.stop_oscillator(domain),
             Some(Peri::Sys) => cx.switch_oscillator(domain, OscillatorSource::Chip),
-            Some(Peri::Own(hz)) => {
-                let first = now + Time::from_ps(PS as u64 / hz);
+            Some(Peri::Own(hz, on_pin)) => {
+                let edge = on_pin.and_then(|clock| clock.rises().nth_after(now, 1));
+                let first = edge.unwrap_or(now + Time::from_ps(PS as u64 / hz));
                 cx.switch_oscillator(domain, OscillatorSource::Own { hz, first });
             }
         }
     }
 
-    /// `clk_rtc` at `now`, if its generator is enabled: the frequency of
-    /// its source in hertz, and the whole number that divides it, INT of
-    /// CLK_RTC_DIV, "0 -> divide by 2^16" (table 236). The fraction is 0,
-    /// as one that is not faults.
-    pub(crate) fn rtc_clock(&self, now: Time) -> Option<(u64, u64)> {
+    /// `clk_rtc` at `now`, if its generator is enabled. INT of CLK_RTC_DIV
+    /// divides its source, "0 -> divide by 2^16" (table 236). The fraction is
+    /// 0, as one that is not faults.
+    pub(crate) fn rtc_clock(&self, now: Time) -> Option<RtcClock> {
         let source = self.aux(3).ok()?;
-        let hz = (self.ctrl[3] & ENABLE != 0).then(|| self.source_hz(source, now).ok())??;
-        Some((hz, divisor(self.div[3] >> 8)))
+        let rate = (self.ctrl[3] & ENABLE != 0).then(|| self.rate(source, now).ok())??;
+        let div = divisor(self.div[3] >> 8);
+        Some(RtcClock { src_hz: rate.hz(), div, on_pin: rate.on_pin })
     }
 
     /// Whether every generator that is enabled has a source that gives a
@@ -586,7 +636,14 @@ impl Tree {
         if tick_changes {
             (self.ticks, self.ticks_at) = (old.tick_count(now), now);
         }
-        let hz = self.sys_hz(now).map_err(Refused::Unmodelled)?;
+        self.find_pins(cx).map_err(Refused::Unmodelled)?;
+        let shared = cx.shared::<Shared>();
+        let sys = self.sys_rate(now).map_err(Refused::Unmodelled)?;
+        let hz = sys.hz();
+        // A clock on a pin gives clk_sys its edges too.
+        let edges =
+            sys.on_pin.filter(|_| old.sys_rate(now).ok().and_then(|old| old.on_pin) != sys.on_pin);
+        let sys_changes = edges.is_some() || hz != cx.clock.hz();
         self.check_generators(now).map_err(Refused::Unmodelled)?;
         self.check_pins(shared, now).map_err(Refused::Unmodelled)?;
         if hz == 0 {
@@ -597,7 +654,7 @@ impl Tree {
         }
         // The timer's wait for its next alarm is for a cycle of the
         // system clock, worked out from both.
-        if armed && (tick_changes || hz != cx.clock.hz()) {
+        if armed && (tick_changes || sys_changes) {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or the tick while an alarm of the timer is armed",
             ));
@@ -616,8 +673,10 @@ impl Tree {
             ));
         }
         cx.shared_mut::<Shared>().clocks = self;
-        if hz != cx.clock.hz() {
-            cx.set_frequency(cx.cycle, hz);
+        match edges.and_then(|clock| clock.rise_at_or_after(now)) {
+            Some(edge) => cx.switch_clock(cx.cycle, hz, edge),
+            None if sys_changes => cx.set_frequency(cx.cycle, hz),
+            None => {}
         }
         self.run_peri(&old, now, cx);
         Ok(())
@@ -666,8 +725,15 @@ pub(crate) async fn watch_peri<B: Block>(
 pub(crate) struct Clocks {
     resus_timeout: u32,
     outputs: [Output; 4],
-    /// The chip's waker, for an output that waits for the end of a high half.
+    /// The chip's waker, for an output that waits for the end of a high half,
+    /// and for a clock on a pin that changes.
     waker: Option<Waker>,
+}
+
+/// The source that `auxsrc` selects among `sources`.
+fn selected(sources: &[Source], auxsrc: u32) -> Result<Source, &'static str> {
+    let source = sources.get(auxsrc as usize).copied();
+    source.ok_or("an AUXSRC that the generator does not have")
 }
 
 /// The generator among [`GENERATORS`] that has a register at `offset`, and
@@ -763,7 +829,17 @@ impl Block for Clocks {
         }
         let tree = cx.shared::<Shared>().clocks;
         match offset {
-            CLK_REF_CTRL => Tree { ref_ctrl: value & (REF_AUXSRC | REF_SRC), ..tree }.set(cx),
+            CLK_REF_CTRL => {
+                let new = value & (REF_AUXSRC | REF_SRC);
+                let aux_selected =
+                    [tree.ref_ctrl, new].map(|ctrl| ctrl & REF_SRC) == [REF_SRC_AUX; 2];
+                if aux_selected && (tree.ref_ctrl ^ new) & REF_AUXSRC != 0 {
+                    return Err(Refused::Unmodelled(
+                        "a change of the auxiliary source of clk_ref while it is selected",
+                    ));
+                }
+                Tree { ref_ctrl: new, ..tree }.set(cx)
+            }
             CLK_REF_DIV => Tree { ref_div: value & REF_INT, ..tree }.set(cx),
             CLK_SYS_CTRL => {
                 let new = value & (SYS_AUXSRC | SYS_SRC);
@@ -804,9 +880,11 @@ impl Block for Clocks {
         }
     }
 
-    /// The chip polls the block after each change of the [`Tree`], and as an
-    /// output that waits is low.
+    /// The chip polls the block after each change of the [`Tree`] or a pad, as
+    /// a clock on a pin that something runs from changes, and as an output that
+    /// waits is low.
     fn poll(&mut self, cx: &mut BusCx) {
+        inputs::follow(self.waker.as_ref(), cx);
         let tree = &cx.shared::<Shared>().clocks;
         if !tree.has_outputs() && self.outputs.iter().all(Output::is_off) {
             return;
@@ -1140,7 +1218,7 @@ mod tests {
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 1 << 5), unmodelled(none));
         let unstable = "a clock from a crystal oscillator that is not stable";
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 4 << 5), unmodelled(unstable));
-        let pin = "a clock from a pin";
+        let pin = "a clock from GPIN0 or GPIN1 while its pin has another function";
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 5 << 5), unmodelled(pin));
         let invalid = "an AUXSRC that the generator does not have";
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 7 << 5), unmodelled(invalid));
@@ -1205,24 +1283,24 @@ mod tests {
         assert_eq!(chip().read(CLOCKS + 0x4C, Size::Word), Err(in_u1(fault)));
     }
 
-    /// The other clock sources, a change of a selected auxiliary source and a
-    /// fractional divisor are faults.
+    /// A source that gives no clock, a change of a selected auxiliary source
+    /// and a fractional divisor are faults.
     ///
-    /// Tables 221 and 224 list the other sources: the auxiliary source of
-    /// clk_ref, and the clock inputs, which are 4 and 5 in AUXSRC of
-    /// CLK_SYS_CTRL. Table 224: AUXSRC "will glitch when switching". Section
-    /// 2.15.3.3: a fractional divisor "yields a jittery clock".
+    /// Table 221: SRC of CLK_REF_CTRL is 0 to 2. Table 224: the clock inputs
+    /// are 4 and 5 in AUXSRC of CLK_SYS_CTRL. Table 224: AUXSRC "will glitch
+    /// when switching". Section 2.15.3.3: a fractional divisor "yields a
+    /// jittery clock".
     #[test]
-    fn the_other_sources_and_a_fractional_divisor_are_not_modelled() {
+    fn a_source_without_a_clock_and_a_fractional_divisor_are_not_modelled() {
         let mut chip = chip();
-        let aux = "clk_ref from its auxiliary source";
-        assert_eq!(chip.write(CLK_REF_CTRL, Size::Word, 1), unmodelled(aux));
+        let none = "an SRC of clk_ref that it does not have";
+        assert_eq!(chip.write(CLK_REF_CTRL, Size::Word, 3), unmodelled(none));
         // The auxiliary source can be chosen while it is not selected.
         chip.write(CLK_REF_CTRL, Size::Word, 1 << 5).unwrap();
         assert_eq!(chip.read(CLK_REF_CTRL, Size::Word), Ok(1 << 5));
         assert_eq!(chip.read(CLK_REF_SELECTED, Size::Word), Ok(1));
         chip.write(CLK_SYS_CTRL, Size::Word, 4 << 5).unwrap();
-        let pin = "a clock from a pin";
+        let pin = "a clock from GPIN0 or GPIN1 while its pin has another function";
         assert_eq!(chip.write(CLK_SYS_CTRL, Size::Word, 4 << 5 | 1), unmodelled(pin));
         chip.write(CLK_SYS_CTRL, Size::Word, 2 << 5 | 1).unwrap();
         let glitch = "a change of the auxiliary source of clk_sys while it is selected";

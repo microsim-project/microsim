@@ -115,6 +115,11 @@ impl Square {
         self.time_of((last / 2 + 1) * 2)
     }
 
+    /// Its rising edges.
+    pub fn rises(self) -> Edges {
+        Edges { clock: self, which: Which::Rising }
+    }
+
     /// The half of its period it is in at `time`.
     pub(super) fn half_at(self, time: Time) -> Half {
         if self.last_edge(time) % 2 == 0 { Half::High } else { Half::Low }
@@ -348,6 +353,7 @@ mod tests {
             let wave = Wave::Clock { clock, high, low };
             for level in [High, Low] {
                 let edges = wave.edges_to(level).unwrap();
+                assert_eq!(edges == clock.rises(), level == high);
                 let mut time = Time::ZERO;
                 for n in 1..50 {
                     let edge = edges.nth_after(Time::ZERO, n).unwrap();

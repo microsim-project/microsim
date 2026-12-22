@@ -124,7 +124,9 @@ rising edges. It asks for the clock as it starts, with
 its edge 0 and start-up time count from when the clock comes. A clock that does
 not come in the instant of the chip's power is a `NoClock` finding, which a test
 of such a board allows. An AVR does this for XTAL1. An oscillator that the
-firmware switches on, such as the HSE of an STM32, looks for its clock then.
+firmware switches on, such as the HSE of an STM32, looks for its clock then. So
+does an RP2040 when a clock generator starts to run from GPIN0 or GPIN1. Its
+system clock and its RTC then have the edges on the pin.
 
 A timer that counts a pin that carries a clock need not see its edges either.
 `Wave::edges_to` has those that go one way, and says how many there are between

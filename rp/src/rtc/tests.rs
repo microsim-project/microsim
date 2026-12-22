@@ -1,6 +1,9 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, Electrical, Square};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::{self};
@@ -492,4 +495,42 @@ fn a_change_of_clk_rtc_while_enabled_is_not_modelled() {
             fault: PeripheralFault::Unmodelled { what }
         }))
     );
+}
+
+/// With a clock of 1 Hz on GPIN0, a second ends at each of its rising edges.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.8.4: "An external reference
+/// from a GPS, which generates one pulse per second. Configure clk_rtc to run
+/// from the GPIN0 clock source from GPIO pin 20. In this case, the clk_rtc
+/// divider is 1 and the internal RTC clock divider is also 1 (i.e. CLKDIV_M1 =
+/// 0)". A write takes "2 clk_rtc clock periods to arrive".
+#[test]
+fn the_rtc_counts_the_pulses_of_a_gps_on_gpin0() {
+    let ms = Time::from_ms;
+    let mut chip = bare();
+    let (rails, net) = (chip.rails, chip.pin("GPIO20").unwrap());
+    let mut u2 = chip.sim.build_component("U2", None).on(rails);
+    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    chip.sim.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(1), ms(250))));
+    for name in ["IO_BANK0", "PADS_BANK0", "RTC"] {
+        release(&mut chip, name);
+    }
+    // GPIO20_CTRL, and AUXSRC 4, GPIN0 (table 235).
+    write(&mut chip, 0x4001_4004 + 8 * 20, 8);
+    write(&mut chip, CLK_RTC_CTRL, 1 << 11 | 4 << 5);
+    start(&mut chip, date(2026, 12, 23), time(3, 11, 59, 58), 0);
+    // The writes arrive at 1.25 s.
+    chip.run_to(ms(1_249)).unwrap();
+    assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE);
+    chip.run_to(ms(1_251)).unwrap();
+    assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE | RTC_ACTIVE);
+    for (at, expected) in [
+        (2_249, time(3, 11, 59, 58)),
+        (2_251, time(3, 11, 59, 59)),
+        (3_249, time(3, 11, 59, 59)),
+        (3_251, time(3, 12, 0, 0)),
+    ] {
+        chip.run_to(ms(at)).unwrap();
+        assert_eq!(read(&mut chip, RTC + RTC_0), expected, "{at} ms");
+    }
 }
