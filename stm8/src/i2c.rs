@@ -1,5 +1,5 @@
-//! The STM8S's I2C interface, as master, with 7-bit addresses. RM0016 rev
-//! 14, chapter 21.
+//! The STM8S's I2C interface, as master or slave, with 7-bit addresses.
+//! RM0016 rev 14, chapter 21.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`]. While PE is set, the interface drives the nets
@@ -71,8 +71,39 @@
 // waits for its first byte after ADDR, as section 21.4.2 does not say, and
 // whether a master receiver begins its first byte as ADDR is cleared.
 //!
-//! The interrupt is the event interrupt, SB, ADDR or BTF with ITEVTEN, or TXE
-//! or RXNE with ITEVTEN and ITBUFEN, and the error interrupt, AF with
+//! # Slave
+//!
+//! With PE set, the interface follows a START by another device and takes
+//! the address after it, reading SDA as SCL rises (section 21.4.1). Its own
+//! address, OARL's ADD\[7:1\], it acknowledges with ACK set, and sets ADDR, and
+//! TRA if the address's LSB is 1. Any other it ignores until the next
+//! START. It holds SCL low from the fall after the acknowledge until a read
+//! of SR1 and then of SR3 clears ADDR. Then:
+//!
+//! - A slave receiver acknowledges each byte if ACK is set at its ninth clock.
+//!   After the ninth clock the byte goes to DR and sets RXNE, or if RXNE is
+//!   still set, stays in the shift register and sets BTF, and SCL stays low
+//!   until DR is read after a read of SR1.
+//! - A slave transmitter sets TXE as ADDR is cleared, and holds SCL low until
+//!   DR has its first byte. It sends DR's bytes as a master transmitter does:
+//!   after each acknowledge, the byte waiting in DR goes to the shift register
+//!   and sets TXE, or BTF is set and SCL stays low until DR is written. The
+//!   master's NACK sets AF.
+//!
+//! The slave changes SDA a hold time after SCL fell, as a master does, and
+//! lets SCL go a hold time after SDA last changed. A STOP after an
+//! acknowledge sets STOPF, which a read of SR1 and then a write of CR2
+//! clear, and none after a NACK (section 21.7.7, note 4). A STOP or a
+//! repeated START clears TRA and TXE, and BTF in transmission.
+// TODO: measure on hardware when a slave changes SDA after SCL falls, how
+// long it holds SCL after the registers let it go, and when it sets RXNE,
+// TXE and BTF in the ninth clock. The model: a hold time after SCL fell,
+// a hold time after SDA last changed, and at the fall after the ninth clock.
+//!
+//! # Interrupts and clocks
+//!
+//! The interrupt is the event interrupt, SB, ADDR, STOPF or BTF with ITEVTEN,
+//! or TXE or RXNE with ITEVTEN and ITBUFEN, and the error interrupt, AF with
 //! ITERREN, from the cycle after the flag rises (section 21.6). Both share
 //! the I2C's vector.
 //!
@@ -87,8 +118,12 @@
 //! with BUSY or MSL set is a finding, and the transfer goes on as the chip
 //! wakes.
 //!
-//! Not modelled, and a fault: slave mode, which a START by another device
-//! while PE is set would need, 10-bit addresses, PEC (PECR), the software
+//! Not modelled, and a fault: 10-bit addresses, as master or as own address
+//! (OARH.ADDMODE), the general call (ENGC), a slave without clock
+//! stretching (NOSTRETCH), a slave's own address with ACK clear, a START or
+//! STOP in the middle of a byte to the slave (BERR), clearing PE while
+//! addressed as slave, a slave with FREQR other than fMASTER in MHz, PEC
+//! (PECR), the software
 //! reset (SWRST), Halt mode with the I2C enabled but idle, which wakes the
 //! chip on its address, and with ITEVTEN as a master, which sets WUFH, a
 //! change of the lines while Halt mode froze a transfer, reserved bits, FREQR
@@ -156,6 +191,8 @@ pub fn variant(variant: Option<&str>) -> Option<bool> {
 }
 
 // I2C_CR1's bits. Section 21.7.1. NOSTRETCH and ENGC are for slave mode.
+const NOSTRETCH: u8 = 1 << 7;
+const ENGC: u8 = 1 << 6;
 const PE: u8 = 1 << 0;
 const CR1_RESERVED: u8 = 0b0011_1110;
 
@@ -170,6 +207,7 @@ const START: u8 = 1 << 0;
 // I2C_SR1's bits. Section 21.7.7.
 const TXE: u8 = 1 << 7;
 const RXNE: u8 = 1 << 6;
+const STOPF: u8 = 1 << 4;
 const BTF: u8 = 1 << 2;
 const ADDR: u8 = 1 << 1;
 const SB: u8 = 1 << 0;
@@ -197,11 +235,14 @@ const CCRH_RESERVED: u8 = 0b0011_0000;
 
 /// ADDCONF in I2C_OARH, which "must always be written as '1'" (section
 /// 21.7.5), and its reserved bits.
+const ADDMODE: u8 = 1 << 7;
 const ADDCONF: u8 = 1 << 6;
 const OARH_RESERVED: u8 = 0b0011_1001;
 
 /// What the I2C reports itself as, in findings.
 const BY: &str = "an I2C master";
+/// What the I2C reports itself as in slave mode, in findings.
+const BY_SLAVE: &str = "an I2C slave";
 
 /// The I2C's drivers on its output nets, and the pins it reads, by the AFR
 /// bits of OPT2: see [`crate::remap`].
@@ -288,6 +329,46 @@ pub struct Regs {
     /// change.
     requested_before: bool,
     changed_at: u64,
+    stopf: bool,
+    /// What the interface does as slave.
+    slave: Slave,
+}
+
+/// Where a slave is in a transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    /// Not addressed: it waits for a START.
+    #[default]
+    Idle,
+    /// Taking the address after a START.
+    Address,
+    Receive,
+    Transmit,
+    /// Addressed, after a NACK of what it sent: it waits for a STOP or a
+    /// repeated START.
+    Done,
+}
+
+/// What the interface does as slave: where it is in a byte, and what it
+/// does to the lines.
+#[derive(Clone, Copy, Debug, Default)]
+struct Slave {
+    phase: Phase,
+    /// The byte coming in or going out.
+    byte: u8,
+    /// The rises of SCL in the byte so far, its ninth that of the
+    /// acknowledge.
+    clocks: u8,
+    /// A transmitter has its byte to send.
+    loaded: bool,
+    /// The last ninth clock was an acknowledge.
+    acked: bool,
+    /// It holds SCL low.
+    stretching: bool,
+    /// The cycle at which SDA goes to the level, released if high.
+    sda: Option<(u64, bool)>,
+    /// The cycle at which it lets SCL go.
+    release: Option<u64>,
 }
 
 pub type I2c = Async<Regs>;
@@ -344,6 +425,8 @@ pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c
         enabled: 0,
         requested_before: false,
         changed_at: 0,
+        stopf: false,
+        slave: Slave::default(),
     };
     Some(Async::new(regs, behaviour))
 }
@@ -352,7 +435,8 @@ async fn behaviour(cx: Cx<Regs>) {
     join(control(&cx), monitor(&cx)).await;
 }
 
-/// Follow the bus for BUSY.
+/// Follow the bus for BUSY, and take part in it as slave: change SDA and
+/// let SCL go when the slave's timing or the registers say.
 async fn monitor(cx: &Cx<Regs>) {
     // Every pin either line can be on: which it is, the AFR bits decide.
     let nets: Vec<_> = cx.regs(|regs| {
@@ -360,12 +444,19 @@ async fn monitor(cx: &Cx<Regs>) {
         pins.map(|pin| pin.net).collect()
     });
     loop {
-        first(nets.iter().map(|&net| cx.changed(net))).await;
-        cx.access(|regs, bus| {
-            if let Err(fault) = regs.watch_bus(bus) {
-                bus.fault(fault);
+        let wake = cx.access(|regs, bus| {
+            let result = regs.watch_bus(bus).and_then(|()| regs.slave_act(bus));
+            match result {
+                Ok(wake) => wake,
+                Err(fault) => {
+                    bus.fault(fault);
+                    None
+                }
             }
         });
+        let changes = nets.iter().map(|&net| cx.changed(net));
+        let wake = wake.map(|cycle| cx.until(cycle));
+        first(changes.chain([cx.written()]).chain(wake)).await;
     }
 }
 
@@ -910,8 +1001,8 @@ impl Regs {
         Ok(())
     }
 
-    /// Take the changes of the lines up to now: BUSY, and a START by
-    /// another device.
+    /// Take the changes of the lines up to now: BUSY, and as slave the
+    /// clocks, STARTs and STOPs of another device.
     fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let now = cx.time();
@@ -928,7 +1019,14 @@ impl Regs {
                 self.busy = true;
             }
             if !sda {
-                self.scl_level = level;
+                let previous = std::mem::replace(&mut self.scl_level, level);
+                if self.as_slave() {
+                    match (previous, level) {
+                        (Level::Low, Level::High) => self.slave_rise(time, cx),
+                        (Level::High, Level::Low) => self.slave_fall(time, cx)?,
+                        _ => {}
+                    }
+                }
                 continue;
             }
             let previous = std::mem::replace(&mut self.sda_level, level);
@@ -936,12 +1034,11 @@ impl Regs {
                 continue;
             }
             match (previous, level) {
-                (Level::High, Level::Low) if !self.own && self.cr1 & PE != 0 => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a START by another device, which needs I2C slave mode",
-                    });
-                }
+                (Level::High, Level::Low) if self.as_slave() => self.slave_start(cx)?,
                 (Level::Low, Level::High) => {
+                    if self.as_slave() {
+                        self.slave_stop()?;
+                    }
                     self.busy = false;
                     self.free_at = cx.clock.edge_at_or_after(time);
                 }
@@ -951,12 +1048,228 @@ impl Regs {
         Ok(())
     }
 
+    // ---- slave ----
+
+    /// Whether the interface follows the bus as slave: PE set, and not a
+    /// master on it.
+    fn as_slave(&self) -> bool {
+        self.cr1 & PE != 0 && !self.own
+    }
+
+    /// A START, or a repeated START, by another device: take the address
+    /// that follows. Section 21.4.1.
+    fn slave_start(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let slave = self.slave;
+        if matches!(slave.phase, Phase::Address | Phase::Receive | Phase::Transmit)
+            && slave.clocks > 1
+        {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a START in the middle of a byte to the I2C slave, a bus error (BERR)",
+            });
+        }
+        let freq = u64::from(self.freqr & 0x3F);
+        if !(1..=24).contains(&freq) || freq * 1_000_000 != cx.clock.hz() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C slave with FREQR other than fMASTER in MHz",
+            });
+        }
+        // Section 21.7.9: a repeated START clears TRA.
+        self.tra = false;
+        self.txe = false;
+        self.btf = false;
+        self.slave = Slave { phase: Phase::Address, ..Slave::default() };
+        Ok(())
+    }
+
+    /// A STOP by another device. A slave addressed before it sets STOPF,
+    /// unless the last ninth clock was a NACK (section 21.7.7, note 4).
+    fn slave_stop(&mut self) -> Result<(), PeripheralFault> {
+        let slave = self.slave;
+        match slave.phase {
+            Phase::Address | Phase::Receive | Phase::Transmit if slave.clocks > 1 => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a STOP in the middle of a byte to the I2C slave, a bus error (BERR)",
+                });
+            }
+            Phase::Idle | Phase::Address => {}
+            _ => self.stopf |= slave.acked,
+        }
+        if slave.phase != Phase::Idle {
+            // Sections 21.7.7 and 21.7.9: a STOP clears TRA, and TXE and BTF in
+            // transmission.
+            if self.tra {
+                self.btf = false;
+            }
+            self.tra = false;
+            self.txe = false;
+            self.awaiting = false;
+            self.waiting = None;
+            self.shift = None;
+        }
+        self.slave = Slave::default();
+        Ok(())
+    }
+
+    /// SCL rose at `time`: a slave reads SDA, a bit of a byte coming in, or
+    /// the master's acknowledge of one it sent.
+    fn slave_rise(&mut self, time: Time, cx: &mut BusCx) {
+        if !matches!(self.slave.phase, Phase::Address | Phase::Receive | Phase::Transmit) {
+            return;
+        }
+        let net = self.pins.sda_pin.net;
+        if let Some(finding) = Finding::unclear_input(self.sda_level, net, time, BY_SLAVE) {
+            cx.report(finding);
+        }
+        let bit = self.sda_level == Level::High;
+        let slave = &mut self.slave;
+        match slave.phase {
+            Phase::Transmit if slave.clocks == 8 => slave.acked = !bit,
+            Phase::Address | Phase::Receive if slave.clocks < 8 => {
+                slave.byte = slave.byte << 1 | u8::from(bit);
+            }
+            _ => {}
+        }
+        slave.clocks = (slave.clocks + 1).min(9);
+    }
+
+    /// SCL fell at `time`: a slave acknowledges, sends its next bit, or ends
+    /// a byte, which may hold SCL low until the registers are seen to.
+    /// SDA changes a hold time after SCL fell, as a master's does.
+    fn slave_fall(&mut self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let cycle = cx.clock.edge_at_or_after(time) + self.timing().hold;
+        let Slave { phase, byte, clocks, .. } = self.slave;
+        match (phase, clocks) {
+            (Phase::Address, 8) => {
+                let address = byte >> 1;
+                if address == 0 || address != self.oarl >> 1 {
+                    // Section 21.4.1: "the interface ignores it and waits for
+                    // another Start condition".
+                    self.slave.phase = Phase::Idle;
+                    return Ok(());
+                }
+                if self.cr2 & ACK == 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the I2C slave's own address with ACK clear, which RM0016 rev 14 \
+                               section 21.4.1 does not describe",
+                    });
+                }
+                self.slave.sda = Some((cycle, false));
+            }
+            (Phase::Address, 9) => {
+                self.slave.sda = Some((cycle, true));
+                self.addr = true;
+                self.tra = byte & 1 != 0;
+                let phase = if self.tra { Phase::Transmit } else { Phase::Receive };
+                self.slave = Slave { phase, acked: true, sda: self.slave.sda, ..Slave::default() };
+                self.stretch(cx);
+            }
+            (Phase::Receive, 8) => {
+                let ack = self.cr2 & ACK != 0;
+                self.slave.acked = ack;
+                if ack {
+                    self.slave.sda = Some((cycle, false));
+                }
+            }
+            (Phase::Receive, 9) => {
+                self.slave.sda = Some((cycle, true));
+                (self.slave.byte, self.slave.clocks) = (0, 0);
+                if self.received(byte) {
+                    self.stretch(cx);
+                }
+            }
+            (Phase::Transmit, 1..=7) => {
+                self.slave.sda = Some((cycle, byte >> (7 - clocks) & 1 != 0));
+            }
+            (Phase::Transmit, 8) => self.slave.sda = Some((cycle, true)),
+            (Phase::Transmit, 9) if self.slave.acked => {
+                self.slave.clocks = 0;
+                match self.waiting.take() {
+                    Some(next) => {
+                        // Section 21.7.7, note 1: DR goes to the shift register
+                        // after the acknowledge, which sets TXE.
+                        self.txe = true;
+                        self.slave.byte = next;
+                        self.slave.sda = Some((cycle, next & 0x80 != 0));
+                    }
+                    None => {
+                        self.btf = true;
+                        self.awaiting = true;
+                        self.slave.loaded = false;
+                        self.stretch(cx);
+                    }
+                }
+            }
+            (Phase::Transmit, 9) => {
+                // EV3-2 of figure 102: AF, and the master ends the transfer.
+                self.sr2 |= AF;
+                self.slave.phase = Phase::Done;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Hold SCL low.
+    fn stretch(&mut self, cx: &mut BusCx) {
+        self.slave.stretching = true;
+        self.slave.release = None;
+        cx.drive(self.pins.scl, Drive::Low);
+    }
+
+    /// Whether the slave waits for the registers with SCL low: for ADDR to
+    /// be cleared, for a transmitter's byte, or for a receiver's DR to be
+    /// read while BTF is set. Figures 102 and 103.
+    fn slave_waits(&self) -> bool {
+        self.addr
+            || (self.slave.phase == Phase::Transmit && !self.slave.loaded)
+            || (self.slave.phase == Phase::Receive && self.btf)
+    }
+
+    /// Let SCL go once the registers are seen to, a hold time after SDA last
+    /// changed, and change SDA and let SCL go as their time comes. Returns
+    /// the cycle of the next change.
+    fn slave_act(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
+        let hold = self.timing().hold;
+        if self.slave.stretching
+            && self.slave.phase == Phase::Transmit
+            && !self.addr
+            && !self.slave.loaded
+            && let Some(byte) = self.shift.take()
+        {
+            self.awaiting = false;
+            self.btf = false;
+            self.slave.loaded = true;
+            self.slave.byte = byte;
+            self.slave.sda = Some((cx.cycle, byte & 0x80 != 0));
+        }
+        if self.slave.stretching && !self.slave_waits() {
+            self.slave.stretching = false;
+            let after = self.slave.sda.map_or(cx.cycle, |(cycle, _)| cycle.max(cx.cycle));
+            self.slave.release = Some(after + hold);
+        }
+        if let Some((cycle, high)) = self.slave.sda
+            && cycle <= cx.cycle
+        {
+            self.slave.sda = None;
+            cx.drive(self.pins.sda, if high { Drive::High } else { Drive::Low });
+        }
+        if let Some(cycle) = self.slave.release
+            && cycle <= cx.cycle
+        {
+            self.slave.release = None;
+            cx.drive(self.pins.scl, Drive::High);
+        }
+        let pending = self.slave.sda.map(|(cycle, _)| cycle);
+        Ok(pending.into_iter().chain(self.slave.release).min())
+    }
+
     // ---- registers ----
 
     fn sr1(&self) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         bit(self.txe, TXE)
             | bit(self.rxne, RXNE)
+            | bit(self.stopf, STOPF)
             | bit(self.btf, BTF)
             | bit(self.addr, ADDR)
             | bit(self.sb, SB)
@@ -969,7 +1282,7 @@ impl Regs {
 
     fn request_interrupt(&self) -> bool {
         let on = |bits: u8| self.itr & bits == bits;
-        let event = self.sb || self.addr || self.btf;
+        let event = self.sb || self.addr || self.btf || self.stopf;
         let buffer = self.txe || self.rxne;
         (on(ITEVTEN) && event)
             || (on(ITEVTEN | ITBUFEN) && buffer)
@@ -1001,7 +1314,20 @@ impl Regs {
         if value & CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of CR1" });
         }
+        if value & NOSTRETCH != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C slave without clock stretching (CR1.NOSTRETCH)",
+            });
+        }
+        if value & ENGC != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "the I2C general call (CR1.ENGC)" });
+        }
         let (was_on, on) = (self.cr1 & PE != 0, value & PE != 0);
+        if was_on && !on && self.slave.phase != Phase::Idle {
+            return Err(PeripheralFault::Unmodelled {
+                what: "clearing PE while the I2C is addressed as slave",
+            });
+        }
         if was_on && !on && self.own {
             // Section 21.7.1, note: "the peripheral is disabled at the end of
             // the current communication".
@@ -1021,11 +1347,17 @@ impl Regs {
                 (false, false, false, false, false);
             (self.sr2, self.msl, self.tra) = (0, false, false);
             (self.waiting, self.shift, self.address, self.awaiting) = (None, None, None, false);
+            self.stopf = false;
+            self.slave = Slave::default();
         }
         Ok(())
     }
 
     fn write_cr2(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        // Section 21.7.7: a read of SR1 and then a write of CR2 clear STOPF.
+        if self.stopf && std::mem::take(&mut self.sr1_read) {
+            self.stopf = false;
+        }
         if value & SWRST != 0 {
             return Err(PeripheralFault::Unmodelled { what: "the software reset (CR2.SWRST)" });
         }
@@ -1058,9 +1390,9 @@ impl Regs {
             self.dr = value;
             return Ok(());
         }
-        if !(self.msl && self.tra && !self.addr) {
+        if !(self.tra && !self.addr) {
             return Err(PeripheralFault::Unmodelled {
-                what: "writing DR other than for an address or as a master transmitter",
+                what: "writing DR other than for an address or as a transmitter",
             });
         }
         if self.btf {
@@ -1147,6 +1479,11 @@ impl Regs {
                 if value & OARH_RESERVED != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "setting a reserved bit of OARH",
+                    });
+                }
+                if value & ADDMODE != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a 10-bit own address (OARH.ADDMODE)",
                     });
                 }
                 if value & ADDCONF == 0 {

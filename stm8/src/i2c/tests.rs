@@ -7,10 +7,12 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
+use microsim_logic::i2c::testing::Controller;
+use microsim_logic::i2c::{self};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
 use crate::chip::{Config, Standalone};
@@ -737,14 +739,19 @@ fn changing_ccr_or_trise_with_pe_set_faults() {
     assert_eq!(b.write(CCRL, CCR as u32), Ok(()), "writing the same value");
 }
 
-/// What the model leaves out faults: the software reset, PEC, 10-bit
-/// addresses, and OARH written without ADDCONF.
+/// What the model leaves out faults: the software reset, PEC, a slave
+/// without clock stretching, the general call, 10-bit addresses, and OARH
+/// written without ADDCONF.
 ///
 /// RM0016 rev 14 section 21.7.5: ADDCONF "must always be written as 1".
 #[test]
 fn what_the_model_leaves_out_faults() {
     let mut b = bench(false);
     assert_eq!(b.write(CR2, SWRST), refused("the software reset (CR2.SWRST)"));
+    let what = "an I2C slave without clock stretching (CR1.NOSTRETCH)";
+    assert_eq!(b.write(CR1, 1 << 7 | PE), refused(what));
+    assert_eq!(b.write(CR1, 1 << 6 | PE), refused("the I2C general call (CR1.ENGC)"));
+    assert_eq!(b.write(OARH, 1 << 7 | ADDCONF), refused("a 10-bit own address (OARH.ADDMODE)"));
     assert_eq!(b.write(PECR, 0), refused("PEC (PECR)"));
     assert_eq!(b.write(OARH, ADDCONF), Ok(()));
     assert!(
@@ -764,24 +771,355 @@ fn what_the_model_leaves_out_faults() {
     );
 }
 
-/// Another device's START while PE is set needs slave mode, which faults.
+// ---- slave ----
+
+// The programs set the I2C up as slave at its own address 0x42 (OARL 0x84),
+// at 2 MHz (FREQR 2), with PE and then ACK. RM0016 rev 14 sections 21.4.1,
+// 21.7.4 and 21.7.5.
+
+/// An STM8S103F3 running `hex`, with a controller on the bench on SCL, PB4,
+/// and SDA, PB5, which puts pull-ups on them. `script` runs on the
+/// controller from 100 µs on, and what it returns is returned.
+fn controlled<T: Send + 'static, F>(
+    hex: &str,
+    script: impl FnOnce(Controller) -> F,
+) -> (Standalone, T)
+where
+    F: Future<Output = T> + Send + 'static,
+{
+    let config = Config::new(stm8s103::device()).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };
+    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let controller = Controller::on(&mut bench, pins);
+    let future = script(controller);
+    let task = bench.spawn(|cx| async move {
+        cx.delay(Time::from_us(100)).await;
+        let result = future.await;
+        cx.stop();
+        result
+    });
+    assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
+    let result = mcu.sim.take_result(&task).unwrap();
+    (mcu, result)
+}
+
+/// The byte of RAM at `addr`.
+fn ram(mcu: &Standalone, addr: u32) -> Option<u8> {
+    mcu.mem.peek(addr)
+}
+
+/// The longest time that SCL, PB4, stayed low.
+fn longest_low(mcu: &Standalone) -> Time {
+    let history = mcu.nets().history(mcu.pin("PB4").unwrap());
+    let lows = history.windows(2).filter(|pair| pair[0].1 == Level::Low);
+    lows.map(|pair| pair[1].0 - pair[0].0).max().unwrap_or(Time::ZERO)
+}
+
+/// RM0016 rev 14 section 21.4.1 and figure 103: a slave receiver
+/// acknowledges its own address, sets ADDR (EV1), cleared by a read of SR1
+/// and then of SR3, acknowledges each byte with ACK set and sets RXNE (EV2),
+/// cleared by a read of DR, and the STOP sets STOPF (EV4), cleared by a read
+/// of SR1 and then a write of CR2. The firmware keeps SR1 at ADDR, SR3, the
+/// two bytes, SR1 at STOPF and SR1 after the write of CR2.
 #[test]
-fn a_start_by_another_device_faults() {
-    let mut b = bench(false);
-    let sda = b.mcu.nets_mut().add_driver(b.sda, b.bench, Electrical::PLACEHOLDER);
-    let now = b.mcu.time_of_cycle(b.now());
-    b.mcu.schedule_drive(sda, Drive::Low, now);
-    let next = b.now() + 2;
-    let time = b.mcu.time_of_cycle(next);
-    assert_eq!(
-        b.mcu.run_to(time),
-        Err(in_u1(ComponentFault::Peripheral {
-            peripheral: "I2C".into(),
-            fault: PeripheralFault::Unmodelled {
-                what: "a START by another device, which needs I2C slave mode"
-            },
-        }))
+fn a_slave_receives_what_a_master_writes_to_its_address() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+    addressed:
+        btjf 0x5217, #1, addressed
+        ld a, 0x5217
+        ld 0x0000, a
+        ld a, 0x5219
+        ld 0x0001, a
+    first:
+        btjf 0x5217, #6, first
+        ld a, 0x5216
+        ld 0x0002, a
+    second:
+        btjf 0x5217, #6, second
+        ld a, 0x5216
+        ld 0x0003, a
+    stopped:
+        btjf 0x5217, #4, stopped
+        ld a, 0x5217
+        ld 0x0004, a
+        mov 0x5211, #4
+        ld a, 0x5217
+        ld 0x0005, a
+        jra .
+        "
     );
+    let (mcu, acks) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let acks = [bus.send(0x84).await, bus.send(0x12).await, bus.send(0x34).await];
+        bus.stop().await;
+        bus.wait().await;
+        acks
+    });
+    assert_eq!(acks, [true; 3]);
+    let kept: Vec<_> = (0..6).map(|addr| ram(&mcu, addr)).collect();
+    // SR3: BUSY, and TRA clear as receiver.
+    assert_eq!(
+        kept,
+        [Some(ADDR as u8), Some(BUSY as u8), Some(0x12), Some(0x34), Some(0x10), Some(0)]
+    );
+}
+
+/// RM0016 rev 14 section 21.4.1: "The slave stretches SCL low until ADDR is
+/// cleared". The firmware takes some 300 µs to.
+#[test]
+fn a_slave_holds_scl_low_until_addr_is_cleared() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+    addressed:
+        btjf 0x5217, #1, addressed
+        ldw x, #200
+    delay:
+        decw x
+        jrne delay
+        ld a, 0x5217
+        ld a, 0x5219
+    first:
+        btjf 0x5217, #6, first
+        ld a, 0x5216
+        ld 0x0000, a
+        jra .
+        "
+    );
+    let (mcu, acks) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let acks = [bus.send(0x84).await, bus.send(0x5A).await];
+        bus.stop().await;
+        acks
+    });
+    assert_eq!(acks, [true; 2]);
+    assert_eq!(ram(&mcu, 0), Some(0x5A));
+    let longest = longest_low(&mcu);
+    assert!(longest > Time::from_us(250), "{longest:?}");
+}
+
+/// RM0016 rev 14 section 21.4.1: "If RXNE is set and the data in the DR
+/// register is not read before the end of the next data reception, the BTF
+/// bit is set and the interface waits until BTF is cleared, by reading the
+/// SR1 register and then reading the DR register, stretching SCL low." The
+/// firmware reads DR only after the second byte.
+#[test]
+fn a_slave_receiver_holds_scl_low_while_btf_is_set() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+    addressed:
+        btjf 0x5217, #1, addressed
+        ld a, 0x5217
+        ld a, 0x5219
+    held:
+        btjf 0x5217, #2, held
+        ldw x, #200
+    delay:
+        decw x
+        jrne delay
+        ld a, 0x5216
+        ld 0x0000, a
+        ld a, 0x5217
+        ld a, 0x5216
+        ld 0x0001, a
+        jra .
+        "
+    );
+    let (mcu, acks) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let acks = [bus.send(0x84).await, bus.send(0x12).await, bus.send(0x34).await];
+        bus.stop().await;
+        acks
+    });
+    assert_eq!(acks, [true; 3]);
+    assert_eq!((ram(&mcu, 0), ram(&mcu, 1)), (Some(0x12), Some(0x34)));
+    let longest = longest_low(&mcu);
+    assert!(longest > Time::from_us(250), "{longest:?}");
+}
+
+/// RM0016 rev 14 section 21.4.1 and figure 102: addressed with R/W set, the
+/// slave sets TRA, and after ADDR is cleared, TXE (EV3-1), holding SCL low
+/// until DR is written. It sends each byte of DR, and the master's NACK of
+/// the last sets AF (EV3-2). The STOP after it sets no STOPF (section
+/// 21.7.7, note 4), and clears TXE (section 21.7.7). The firmware keeps SR3
+/// after ADDR, SR2 at AF, and SR1 after the STOP.
+#[test]
+fn a_slave_transmits_what_a_master_reads_from_its_address() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+    addressed:
+        btjf 0x5217, #1, addressed
+        ld a, 0x5217
+        ld a, 0x5219
+        ld 0x0000, a
+    first:
+        btjf 0x5217, #7, first
+        mov 0x5216, #0xA5
+    second:
+        btjf 0x5217, #7, second
+        mov 0x5216, #0x5A
+    third:
+        btjf 0x5217, #7, third
+        mov 0x5216, #0xFF
+    failed:
+        btjf 0x5218, #2, failed
+        ld a, 0x5218
+        ld 0x0001, a
+        clr 0x5218
+        ldw x, #200
+    delay:
+        decw x
+        jrne delay
+        ld a, 0x5217
+        ld 0x0002, a
+        jra .
+        "
+    );
+    let (mcu, (ack, bytes)) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let ack = bus.send(0x85).await;
+        (ack, bus.receive_all(2).await)
+    });
+    assert!(ack, "the address acknowledged");
+    assert_eq!(bytes, [0xA5, 0x5A]);
+    let kept: Vec<_> = (0..3).map(|addr| ram(&mcu, addr)).collect();
+    assert_eq!(kept, [Some((TRA | BUSY) as u8), Some(AF as u8), Some(0)]);
+}
+
+/// RM0016 rev 14 section 21.4.1: an address that is not the interface's own
+/// is not acknowledged: "the interface ignores it and waits for another
+/// Start condition".
+#[test]
+fn a_slave_ignores_another_address() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+        jra .
+        "
+    );
+    let (mut mcu, ack) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let ack = bus.send(0x90).await;
+        bus.stop().await;
+        ack
+    });
+    assert!(!ack);
+    assert_eq!(mcu.read(SR1, Size::Byte), Ok(0));
+}
+
+/// RM0016 rev 14 section 21.7.10: ITEVTEN makes ADDR request the interrupt.
+/// The handler at vector 21 keeps SR1, and clears ADDR.
+#[test]
+fn addr_with_itevten_requests_the_interrupt() {
+    let firmware = stm8_asm!(
+        "
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int handler
+    start:
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+        mov 0x521A, #2
+        rim
+    idle:
+        wfi
+        jra idle
+    handler:
+        ld a, 0x5217
+        ld 0x0000, a
+        ld a, 0x5219
+        iret
+        "
+    );
+    let (mcu, ack) = controlled(firmware, |bus| async move {
+        bus.start().await;
+        let ack = bus.send(0x84).await;
+        bus.stop().await;
+        ack
+    });
+    assert!(ack);
+    assert_eq!(ram(&mcu, 0), Some(ADDR as u8));
+}
+
+/// RM0016 rev 14 section 21.7.8: BERR is "a SDA rising or falling edge while
+/// SCL is high, occurring in a non-valid position during a byte transfer",
+/// which the model does not cover: a START three bits into the address.
+#[test]
+fn a_start_in_the_middle_of_a_byte_to_the_slave_faults() {
+    let firmware = stm8_asm!(
+        "
+        mov 0x5212, #2
+        mov 0x5213, #0x84
+        mov 0x5214, #0x40
+        mov 0x5210, #1
+        mov 0x5211, #4
+        jra .
+        "
+    );
+    let config = Config::new(stm8s103::device()).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(firmware).unwrap()).unwrap();
+    let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };
+    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let bus = Controller::on(&mut bench, pins);
+    bench.spawn(|cx| async move {
+        cx.delay(Time::from_us(100)).await;
+        bus.start().await;
+        for bit in [true, false, true] {
+            bus.clock(bit).await;
+        }
+        bus.start().await;
+    });
+    let what = "a START in the middle of a byte to the I2C slave, a bus error (BERR)";
+    assert_eq!(mcu.run_until(Time::from_secs(1)).map_err(of_u1), Err(refused(what).unwrap_err()));
 }
 
 /// Firmware that writes 0xA5 to a PCF8574 and reads its pins back to RAM
