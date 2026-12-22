@@ -114,8 +114,9 @@
 //!
 //! The domain keeps its supply in Standby and Shutdown, where the calendar
 //! counts on and no copy to the shadow registers is made (RM0444 section
-//! 30.3.5). The model has the first one as after Stop mode. An RTC interrupt
-//! would wake the chip, and going into either mode with one on is a fault.
+//! 30.3.5). The model has the first one as after Stop mode. An interrupt
+//! request wakes the chip through PWR's internal wake-up line (sections 4.3.10
+//! and 30.4).
 //!
 //! The wakeup timer counts edges of ck_wut, which is RTCCLK divided by 2, 4, 8
 //! or 16, or ck_spre, the calendar's seconds (RM0444 section 30.3.7). WUTF
@@ -138,14 +139,14 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
 
 pub mod reg {
     pub const TR: u32 = 0x00;
@@ -377,7 +378,11 @@ pub fn add(
 ) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
     let reset = cx.signal(RTC_DOMAIN_RESET);
-    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset);
+    let line = layout.in_standby.then(|| {
+        let net = cx.signal(pwr::RTC_WAKES);
+        cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+    });
+    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset, line);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -667,6 +672,9 @@ pub struct Regs {
     domain_reset_at: Time,
     /// The net of [`RTC_DOMAIN_RESET`].
     domain_reset: NetId,
+    /// The driver of PWR's internal wake-up line, if the RTC is on it, and
+    /// whether it drives it high.
+    line: Option<(DriverId, bool)>,
 }
 
 impl Regs {
@@ -676,6 +684,7 @@ impl Regs {
         gate: Gate,
         irq: u32,
         domain_reset: NetId,
+        line: Option<DriverId>,
     ) -> Self {
         Regs {
             layout,
@@ -701,6 +710,7 @@ impl Regs {
             reset: None,
             domain_reset_at: Time::ZERO,
             domain_reset,
+            line: line.map(|driver| (driver, false)),
         }
     }
 
@@ -1119,12 +1129,6 @@ impl Regs {
                 continue;
             }
             let on = self.cr & ALRAE << i != 0;
-            if standby && self.layout.in_standby && on {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Standby or Shutdown mode with an interrupt of the RTC on, which wakes \
-                           the chip",
-                });
-            }
             if !standby && on && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
@@ -1144,9 +1148,17 @@ impl Regs {
         Ok(())
     }
 
-    /// Tell RCC whether the RTC needs RTCCLK.
-    fn publish(&self, cx: &mut BusCx) {
+    /// Tell RCC whether the RTC needs RTCCLK, and PWR whether it requests its
+    /// interrupt.
+    fn publish(&mut self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
+        let requests = self.misr() != 0;
+        if let Some((driver, high)) = &mut self.line
+            && *high != requests
+        {
+            *high = requests;
+            cx.drive(*driver, if requests { Drive::High } else { Drive::Low });
+        }
     }
 
     /// These registers as after power-on.
@@ -1702,6 +1714,8 @@ impl Registers for Regs {
             self.clone_from(initial);
             return;
         }
+        // The function starts again, and has let go of the line.
+        self.line = initial.line;
         let in_init = self.init.take().is_some();
         self.shadow = (0, DR_RESET, 0);
         self.held = (0, DR_RESET);

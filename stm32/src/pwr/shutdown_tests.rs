@@ -6,12 +6,12 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Component, ComponentFault, Fault};
 
 use super::standby_tests::{
-    Bench, DBG_CR, GO, IWDG, LAST, PWR, RCC_CR, RCC_CSR1, RCC_CSR2, on, refused,
+    Bench, DBG_CR, GO, IWDG, LAST, PWR, RCC_CR, RCC_CSR1, RCC_CSR2, RTC, on, refused,
 };
 use super::*;
 use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
 use crate::testing::place_crystal;
-use crate::{Config, Description, stm32c031, stm32g071};
+use crate::{Config, Description, rtc, stm32c031, stm32g071};
 
 /// The chips, with the typical and the longest wake-up time.
 ///
@@ -208,6 +208,52 @@ fn only_the_g071_keeps_the_rtc_domain() {
         b.standby().wake_up();
         assert_eq!(b.read(RCC_CSR1), if g0 { LSE } else { 0 }, "{}", device.name);
     }
+}
+
+/// The G071's RTC on the LSE wakes the chip from Shutdown, and keeps its
+/// calendar and its flag, for which WUFI is set.
+///
+/// RM0444 rev 6 sections 4.3.9, 4.3.10 and 30.4. DS12232 rev 5 table 34,
+/// tWUSHDN.
+#[test]
+fn the_g071s_rtc_wakes_the_chip() {
+    let (device, typical, longest) = both()[1];
+    let mut b = bench(device);
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP);
+    b.set(RCC_CSR1, 1 << 15 | 0b01 << 8 | 1).after(Time::from_ms(200));
+    for key in [rtc::KEY1, rtc::KEY2] {
+        b.set(RTC + rtc::reg::WPR, key);
+    }
+    b.set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_ms(1));
+    b.set(RTC + rtc::reg::TR, 0x0012_3456).set(RTC + rtc::reg::ICSR, 0);
+    // A second is 32768 periods, of which a cycle of ck_wut is 16.
+    b.set(RTC + rtc::reg::WUTR, 2047).set(RTC + rtc::reg::CR, rtc::WUTE);
+    b.after(Time::from_ms(1_100));
+    assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);
+    b.set(RTC + rtc::reg::SCR, rtc::WUTF).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
+    b.standby().after(Time::from_ms(800));
+    assert!(b.off());
+    b.after(Time::from_ms(300));
+    assert!(!b.off(), "the chip runs");
+    assert_eq!(b.pwr(reg::SR1), WUFI, "not SBF");
+    assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);
+    let woke = b.went("PA5", Level::High);
+    b.after(Time::from_ms(1));
+    let time = b.read(RTC + rtc::reg::TR);
+    assert!((0x0012_3457..=0x0012_3458).contains(&time), "{time:#x}");
+
+    // The next one, from the same edges, tells how long the wake-up took.
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP);
+    b.set(RTC + rtc::reg::SCR, rtc::WUTF);
+    b.after(woke + Time::from_ms(1_000) - typical - Time::from_us(20) - b.mcu.sim.now());
+    let mut before = b.mcu.sim.now();
+    while b.read(RTC + rtc::reg::SR) == 0 {
+        b.after(Time::from_us(1));
+        before = b.mcu.sim.now();
+    }
+    let took = woke + Time::from_ms(1_000) - before + Time::from_us(1);
+    assert!((typical..=longest).contains(&took), "{took:?}");
 }
 
 /// The G071's RTC on the LSI, which stops in Shutdown while the RTC domain runs

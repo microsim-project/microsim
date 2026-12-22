@@ -11,7 +11,8 @@ use microsim_loader::{EM_ARM, parse_elf};
 use super::tests::{Bench, FAST, RCC_APBENR1, SLEEP, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
-use crate::pwr::{CR1_RESET, DBP, reg::CR1 as PWR_CR1};
+use crate::pwr::reg::{CR1 as PWR_CR1, CR3, SR1};
+use crate::pwr::{CR1_RESET, DBP, WUFI};
 use crate::stm32g071::{Config, PART, Standalone, device};
 use crate::testing::place_crystal;
 
@@ -532,6 +533,53 @@ fn rcc_refuses_to_stop_rtcclk_while_the_wakeup_timer_counts() {
     assert_eq!(b.mcu.write(RCC_BDCR, Size::Word, stop), refused_by("RCC", what));
     b.at(b.edge(7));
     b.mcu.write(RCC_BDCR, Size::Word, stop).unwrap();
+}
+
+/// PWR_SR1's WUFI is set while the RTC requests its interrupt and EIWUL is set.
+/// A reset of the RTC clears it, as writing RTC_SCR or RTC_CR does, but a
+/// system reset, which leaves the request, does not.
+///
+/// RM0444 rev 6 section 4.4.5: "It is cleared when all internal wake-up sources
+/// are cleared."
+#[test]
+fn wufi_is_set_while_the_rtc_requests_its_interrupt() {
+    let wufi = |b: &mut Bench| b.mcu.read(PWR + SR1, Size::Word).unwrap() & WUFI != 0;
+    let raise = |b: &mut Bench| {
+        enable(b);
+        b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI).unwrap();
+        b.unlock().set(reg::WUTR, 7).set(reg::CR, WUTE | HALVED);
+        b.at(b.mcu.cycles() + READY + 17 * b.period);
+        assert!(!wufi(b), "without WUTIE");
+        b.set(reg::CR, WUTE | WUTIE | HALVED);
+        assert!(wufi(b));
+    };
+    let mut b = unclocked();
+    raise(&mut b);
+    b.mcu.reset(Reset::External).unwrap();
+    enable(&mut b);
+    assert!(wufi(&mut b), "after a system reset");
+    let eiwul = b.mcu.read(PWR + CR3, Size::Word).unwrap();
+    b.mcu.write(PWR + CR3, Size::Word, 0).unwrap();
+    assert!(!wufi(&mut b), "without EIWUL");
+    b.mcu.write(PWR + CR3, Size::Word, eiwul).unwrap();
+    b.set(reg::CR, WUTE | HALVED);
+    assert!(!wufi(&mut b));
+    b.set(reg::CR, WUTE | WUTIE | HALVED).set(reg::SCR, WUTF);
+    assert!(!wufi(&mut b));
+    for cause in [Some(Reset::PowerOn), None] {
+        let mut b = unclocked();
+        raise(&mut b);
+        if let Some(cause) = cause {
+            b.mcu.reset(cause).unwrap();
+        } else {
+            b.mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
+            b.mcu.write(RCC_BDCR, Size::Word, 0).unwrap();
+        }
+        enable(&mut b);
+        b.at(b.mcu.cycles() + 10);
+        assert!(!wufi(&mut b), "{cause:?}");
+        raise(&mut b);
+    }
 }
 
 /// What the model leaves out of the G071's RTC is refused.

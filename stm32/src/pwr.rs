@@ -3,10 +3,9 @@
 //!
 //! The sections cited are RM0490's, unless they say otherwise.
 //!
-//! PWR selects the low-power mode that deep sleep enters, the wake-up pins that
-//! end Standby and Shutdown, and the pulls that hold the pins there. The
-//! internal wake-up line (EIWUL) is kept, and changes nothing. The backup
-//! registers PWR_BKPxR keep what is written to them.
+//! PWR selects the low-power mode that deep sleep enters, what ends Standby and
+//! Shutdown, and the pulls that hold the pins there. The backup registers
+//! PWR_BKPxR keep what is written to them.
 //!
 //! A wake-up pin that PWR_CR3 enables sets its flag in PWR_SR1 when it goes
 //! to the level that PWR_CR4 selects, whatever mode the chip is in, and
@@ -100,11 +99,13 @@
 //! of the pulls for Standby and Shutdown alone.
 // TODO: measure on hardware: whether the pulls act in Run and Stop mode.
 //!
-//! WUFI, the flag of the internal wake-up line, reads 0. PWR_SR2's
-//! FLASH_RDY reads 1, as the flash memory is powered down only in Stop mode,
-//! when nothing reads it. Section 5.4.6 gives the register the reset value 0,
-//! whose FLASH_RDY would mean "Flash memory in power-down".
-// TODO: measure on hardware: PWR_SR2 after reset.
+//! The C0's internal wake-up line has no source in the model: the manual names
+//! none, and the RTC has no supply in Standby. EIWUL is kept, and WUFI reads 0.
+//! PWR_SR2's FLASH_RDY reads 1, as the flash memory is powered down only in
+//! Stop mode, when nothing reads it. Section 5.4.6 gives the register the reset
+//! value 0, whose FLASH_RDY would mean "Flash memory in power-down".
+// TODO: measure on hardware: PWR_SR2 after reset, and whether an alarm of the
+// C0's RTC sets WUFI in Run mode.
 //!
 //! Every reset puts the registers back. Section 6.1.2: "System reset sets
 //! all registers to their reset values" but RCC_CSR2's flags and the RTC
@@ -150,16 +151,21 @@
 //!
 //! In Standby, it keeps the SRAM if PWR_CR3's RRS is set (RM0444 section
 //! 4.3.8), and the RTC domain, with the LSE and RCC_BDCR, in any case (section
-//! 5.1.1), and in Shutdown. An interrupt of its RTC, which would wake it, is
-//! refused there, and TAMP has no model.
+//! 5.1.1), and in Shutdown. An interrupt of its RTC wakes it from either by the
+//! internal wake-up line, as a wake-up pin does, while PWR_CR3's EIWUL is set
+//! (RM0444 sections 4.3.10 and 30.4). WUFI reads 1 while EIWUL is set and the
+//! line is high, which is until firmware has cleared the RTC's flag (section
+//! 4.4.5). TAMP has no model.
+// TODO: measure on hardware: whether WUFI follows the line in Run mode, and
+// whether EIWUL gates it, as in the model.
 //!
 //! It has two Stop modes. LPMS at 0 is Stop 0, and at 1
 //! Stop 1, which turns the main regulator off too and takes longer to wake from
-//! (RM0444 sections 4.3.6 and 4.3.7). Only the lines of the pins wake it in the
-//! model. The LPTIMs and LPUART1 wake the chip on the LSI, the LSE or HSI16
-//! (RM0444 section 5.2), and the model has them on PCLK, which stops. Stop mode
-//! while VOSF is set is a fault, as the manual does not say what becomes of the
-//! regulator's change.
+//! (RM0444 sections 4.3.6 and 4.3.7). The lines of the pins and the RTC's wake
+//! it in the model. The LPTIMs and LPUART1 wake the chip on the LSI, the LSE or
+//! HSI16 (RM0444 section 5.2), and the model has them on PCLK, which stops.
+//! Stop mode while VOSF is set is a fault, as the manual does not say what
+//! becomes of the regulator's change.
 //!
 //! ES0418 rev 6 section 2.2.12, on revisions B and Y: leaving Stop 1 less than
 //! 400 µs after going into it "may leave the internal voltage reference in an
@@ -182,7 +188,7 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Change, Cursor, Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Change, Cursor, Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
@@ -256,6 +262,7 @@ pub const VBRS: u32 = 1 << 9;
 
 // PWR_SR1, section 5.4.5. WUF1 is bit 0, up to WUF6 at bit 5.
 pub const SBF: u32 = 1 << 8;
+pub const WUFI: u32 = 1 << 15;
 
 // PWR_SR2, section 5.4.6.
 pub const FLASH_RDY: u32 = 1 << 7;
@@ -330,7 +337,7 @@ const G0_STOP_1_B_Y: StopMode = StopMode {
 /// What a chip's Standby mode is like.
 #[derive(Debug)]
 pub struct StandbyMode {
-    /// How long the chip takes to wake from it by a wake-up pin.
+    /// How long the chip takes to wake from it by a wake-up pin or the RTC.
     pub wake_up: Time,
     /// PWR_CR3's RRS keeps the SRAM.
     retention: bool,
@@ -412,6 +419,13 @@ const BY: &str = "a wake-up pin";
 /// for each. Those before it are for cycles and the clock.
 const FIRST_PIN_WAIT: u64 = 2;
 
+/// The number of PWR's wait for the internal wake-up line, after the six pins'.
+const LINE_WAIT: u64 = FIRST_PIN_WAIT + 6;
+
+/// The signal by which the RTC drives the internal wake-up line: high while it
+/// requests its interrupt.
+pub const RTC_WAKES: &str = "RTC_WAKES";
+
 /// Bits that the model refuses to have set, and what they are.
 type Refused = (u32, &'static str);
 
@@ -426,7 +440,8 @@ pub struct Layout {
     stop_modes: &'static [StopMode],
     cr1_refused: &'static [Refused],
     standby: StandbyMode,
-    /// How long the chip takes to wake from Shutdown by a wake-up pin.
+    /// How long the chip takes to wake from Shutdown by a wake-up pin or the
+    /// RTC.
     shutdown_wake_up: Time,
     /// The bits of PWR_CR3 and PWR_CR4 beside the wake-up pins'.
     cr3_bits: u32,
@@ -437,6 +452,8 @@ pub struct Layout {
     /// The regulator has two voltage ranges, and PWR_CR1 the bits VOS and DBP.
     voltage_scaling: bool,
     backup_registers: bool,
+    /// The RTC drives the internal wake-up line.
+    rtc_wakes: bool,
     /// The bits of port F's pulls that the manual reserves although the chip
     /// has the pads.
     port_f_reserved: u32,
@@ -456,6 +473,7 @@ pub const C0: Layout = Layout {
     sr2: FLASH_RDY,
     voltage_scaling: false,
     backup_registers: true,
+    rtc_wakes: false,
     // Not settled: section 5.4.16 gives port F "only PU2 to PU0", but DS13867
     // rev 4 table 12 has a pad PF3 on the 48-pin packages.
     port_f_reserved: 1 << 3,
@@ -478,6 +496,7 @@ pub const G0: Layout = Layout {
     sr2: FLASH_RDY | REGLPS,
     voltage_scaling: true,
     backup_registers: false,
+    rtc_wakes: true,
     port_f_reserved: 0,
 };
 
@@ -571,6 +590,7 @@ pub fn add(
             pads.push(Pull { port, pin, driver, driven: Drive::HighZ });
         }
     }
+    let line = layout.rtc_wakes.then(|| cx.signal(RTC_WAKES));
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.add_driver(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -579,6 +599,7 @@ pub fn add(
         names: Names::new(description),
         gate: cx.gate(&description.name),
         wake_up_pins,
+        line,
         ports,
         voltage_scaling,
         cr1: CR1_RESET,
@@ -649,6 +670,8 @@ pub struct Pwr {
     gate: Gate,
     /// The chip's wake-up pins: see [`Description::wake_up_pins`].
     wake_up_pins: Vec<WakeUpPin>,
+    /// The internal wake-up line, if the chip has something on it.
+    line: Option<NetId>,
     /// The bits of the pull registers of ports A to F, 0 for a port the chip
     /// lacks.
     ports: [u32; 6],
@@ -715,14 +738,18 @@ impl Pwr {
         self.ports.get(port as usize).copied().filter(|&bits| bits != 0)
     }
 
-    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
+    /// PWR_SR1's WUFI: the internal wake-up line is on and high.
+    fn wufi(&self, cx: &BusCx) -> bool {
+        self.cr3 & EIWUL != 0 && self.line.is_some_and(|net| cx.nets.level(net) == Level::High)
+    }
+
+    fn register(&self, offset: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 if self.layout.voltage_scaling => self.cr2,
             reg::CR3 => self.cr3,
             reg::CR4 => self.cr4,
-            // WUFI is never set: see the module's documentation.
-            reg::SR1 => self.flags,
+            reg::SR1 => self.flags | if self.wufi(cx) { WUFI } else { 0 },
             reg::SCR => 0,
             reg::SR2 => self.layout.sr2 | if self.settles.is_some() { VOSF } else { 0 },
             reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
@@ -904,7 +931,8 @@ impl Pwr {
         }
     }
 
-    /// Have the chip poll PWR when an enabled wake-up pin changes.
+    /// Have the chip poll PWR when an enabled wake-up pin or the internal
+    /// wake-up line changes.
     fn watch_pins(&self, cx: &mut BusCx) {
         let Some(waker) = &self.waker else { return };
         for wake_up in &self.wake_up_pins {
@@ -914,6 +942,10 @@ impl Pwr {
             if wake_up.seen.is_some() {
                 cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
             }
+        }
+        if let Some(line) = self.line {
+            cx.wait(WaitRequest::Cancel(LINE_WAIT, WaitFor::Net(line)));
+            cx.wait(WaitRequest::Wait(LINE_WAIT, WaitFor::Net(line), waker.clone()));
         }
     }
 
@@ -992,7 +1024,7 @@ impl Pwr {
         self.read_pins(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        Ok((self.register(offset & !3)? & mask) >> shift)
+        Ok((self.register(offset & !3, cx)? & mask) >> shift)
     }
 
     /// A half-word write keeps the other half as it reads.
@@ -1009,7 +1041,7 @@ impl Pwr {
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let register = offset & !3;
-        let old = self.register(register)?;
+        let old = self.register(register, cx)?;
         self.write_register(register, (old & !mask) | (value << shift & mask), cx)
     }
 }
@@ -1064,7 +1096,8 @@ impl Pwr {
     }
 
     /// While the chip is in Standby or Shutdown, take the supply from the SRAM,
-    /// and wake the chip once a wake-up pin has set its flag.
+    /// and wake the chip once a wake-up pin has set its flag or the internal
+    /// wake-up line is high.
     fn follow_standby(&mut self, cx: &mut BusCx) {
         if self.standby == Standby::Entering {
             self.standby = Standby::Asleep;
@@ -1072,7 +1105,8 @@ impl Pwr {
                 cx.memory(MemoryRequest::PowerOff(self.sram));
             }
         }
-        if self.standby == Standby::Asleep && self.flags & WAKE_UP_PINS != 0 {
+        let wakes = self.flags & WAKE_UP_PINS != 0 || self.wufi(cx);
+        if self.standby == Standby::Asleep && wakes {
             self.standby = Standby::No;
             let now = cx.clock.time_of_edge(cx.cycle);
             let until = if self.shutdown {

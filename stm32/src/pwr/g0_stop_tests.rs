@@ -12,9 +12,11 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::stop_tests::{FIRMWARE, GO, ISER};
 use super::*;
+use crate::rtc;
 use crate::stm32g071::{Config, PART, Param, device};
 use crate::testing::place_crystal;
 
+const RTC: u32 = 0x4000_2800;
 const PWR_CR1: u32 = 0x4000_7000;
 const PWR_SR2: u32 = 0x4000_7014;
 const RCC_CR: u32 = 0x4002_1000;
@@ -22,6 +24,7 @@ const RCC_CFGR: u32 = 0x4002_1008;
 const RCC_PLLCFGR: u32 = 0x4002_100C;
 const RCC_IOPENR: u32 = 0x4002_1034;
 const RCC_APBENR1: u32 = 0x4002_103C;
+const RCC_BDCR: u32 = 0x4002_105C;
 const RCC_CSR: u32 = 0x4002_1060;
 const FLASH_ACR: u32 = 0x4002_2000;
 const EXTI_RTSR1: u32 = 0x4002_1800;
@@ -184,6 +187,36 @@ fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
             assert!(limits.contains(&took), "{took:?}, LPMS {lpms}, FPD_STOP {fpd:#x}");
             assert_eq!(b.read(PWR_CR1) & VOS, range);
         }
+    }
+}
+
+/// The RTC's wakeup timer wakes the chip from either mode, through EXTI's
+/// direct line 19, in the time that the datasheet gives.
+///
+/// RM0444 rev 6 section 4.3.10 and table 157. DS12232 rev 5 table 34, tWUSTOP0
+/// and tWUSTOP1 with the flash memory powered down.
+#[test]
+fn the_rtc_wakes_the_chip() {
+    for (lpms, typical, most) in [(STOP_0, 5_600, 6_000), (STOP_1, 9_000, 11_200)] {
+        let mut b = bench();
+        b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP | lpms);
+        b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2);
+        let began = b.mcu.sim.now();
+        for key in [rtc::KEY1, rtc::KEY2] {
+            b.set(RTC + rtc::reg::WPR, key);
+        }
+        // 256 periods of RTCCLK, less one: 7.97 ms after the LSI's start.
+        b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
+        b.stop().after(Time::from_ms(7));
+        assert!(b.stopped());
+        b.after(Time::from_ms(1));
+        assert!(!b.stopped(), "LPMS {lpms}");
+        // The LSI starts in 80 µs (DS12232 rev 5 table 42), and WUTF rises at
+        // its edge 240.
+        let rose = began + Time::from_us(80) + Time::from_us(240 * 125 / 4);
+        let took = b.went(Level::Low) - rose;
+        assert!((Time::from_ns(typical)..=Time::from_ns(most)).contains(&took), "{took:?}");
+        assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);
     }
 }
 

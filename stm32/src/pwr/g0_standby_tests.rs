@@ -233,17 +233,118 @@ fn the_calendar_counts_on_in_standby() {
     assert!((80..=83).contains(&seconds), "{time:#x}");
 }
 
-/// Going into Standby with an interrupt of the RTC on is refused: it would wake
-/// the chip.
+/// The time from the RTCCLK edge, at 32 kHz from the LSI's start 80 µs after
+/// `began` (DS12232 rev 5 table 42), to `woke`, which is shorter than its
+/// period.
+fn since_edge(began: Time, woke: Time) -> Time {
+    Time::from_ps((woke - began - Time::from_us(80)).as_ps() % 31_250_000)
+}
+
+/// Each interrupt of the RTC wakes the chip from Standby as a wake-up pin does,
+/// and sets WUFI until its flag is cleared, but no WUFx.
 ///
-/// RM0444 rev 6 table 157.
+/// RM0444 rev 6 sections 4.3.10 and 4.4.5, and table 157: alarm A, alarm B and
+/// the wakeup timer. DS12232 rev 5 table 34, tWUSTBY.
 #[test]
-fn an_rtc_interrupt_in_standby_is_refused() {
-    let what = "Standby or Shutdown mode with an interrupt of the RTC on, which wakes the chip";
-    for cr in [rtc::ALRAE | rtc::ALRAIE, rtc::ALRBE | rtc::ALRBIE] {
+fn an_rtc_interrupt_wakes_the_chip() {
+    for (cr, flag) in [
+        (rtc::ALRAE | rtc::ALRAIE, rtc::ALRAF),
+        (rtc::ALRBE | rtc::ALRBIE, rtc::ALRBF),
+        (rtc::WUTE | rtc::WUTIE, rtc::WUTF),
+    ] {
         let mut b = bench();
-        b.start_rtc().set(RTC + rtc::reg::ALRMAR, rtc::MSK4);
-        b.set(RTC + rtc::reg::ALRMBR, rtc::MSK4).set(RTC + rtc::reg::CR, cr);
-        assert_eq!(b.sleep(), refused("RTC", what));
+        let began = b.mcu.sim.now();
+        // The alarms at 00:01:00, 7.5 ms on, and the wakeup timer after 256
+        // edges, 8 ms.
+        let alarm = rtc::MSK4 | 1 << 8;
+        b.start_rtc().set(RTC + rtc::reg::ALRMAR, alarm).set(RTC + rtc::reg::ALRMBR, alarm);
+        b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, cr);
+        b.standby().after(Time::from_ms(6));
+        assert!(b.off(), "{cr:#x}");
+        b.after(Time::from_ms(3));
+        assert!(!b.off(), "{cr:#x}");
+        let took = since_edge(began, b.went("PA5", Level::High));
+        assert!((Time::from_ns(14_500)..=Time::from_us(30)).contains(&took), "{took:?}");
+        assert_eq!(b.pwr(reg::SR1), SBF | WUFI);
+        assert_eq!(b.read(RTC + rtc::reg::SR), flag);
+        b.set(PWR + reg::CR1, CR1_RESET | DBP).set(RTC + rtc::reg::SCR, flag);
+        assert_eq!(b.pwr(reg::SR1), SBF);
     }
+}
+
+/// The wakeup timer wakes the chip from Standby again and again. An entry with
+/// its flag still set is refused.
+///
+/// RM0444 rev 6 section 4.3.10: "at regular intervals". Section 4.3.8: "The RTC
+/// flag corresponding to the chosen wake-up source [...] is cleared".
+#[test]
+fn the_wakeup_timer_wakes_the_chip_at_regular_intervals() {
+    let mut b = bench();
+    b.start_rtc().set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
+    let mut woke = Vec::new();
+    for _ in 0..3 {
+        b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).standby().after(Time::from_ms(8));
+        assert!(!b.off());
+        woke.push(b.went("PA5", Level::High));
+        b.set(RCC_APBENR1, APB1).set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
+        b.set(RTC + rtc::reg::SCR, rtc::WUTF);
+    }
+    // 256 periods of RTCCLK.
+    assert_eq!([woke[1] - woke[0], woke[2] - woke[1]], [Time::from_ms(8); 2]);
+    b.after(Time::from_ms(8));
+    let what = "Stop, Standby or Shutdown mode with a flag of the RTC and its interrupt enable \
+                set, which aborts the entry";
+    assert_eq!(b.sleep(), refused("RTC", what));
+}
+
+/// The RTC does not wake the chip while EIWUL is clear, nor by a flag whose
+/// interrupt is disabled.
+///
+/// RM0444 rev 6 section 4.4.3, EIWUL: "Enable internal wake-up line", and table
+/// 157.
+#[test]
+fn the_rtc_needs_eiwul_and_its_interrupt_enabled_to_wake_the_chip() {
+    for (eiwul, wutie) in [(0, rtc::WUTIE), (EIWUL, 0)] {
+        let mut b = bench();
+        b.start_rtc().set(PWR + reg::CR3, eiwul | 1);
+        b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | wutie);
+        b.standby().after(Time::from_ms(20));
+        assert!(b.off(), "{eiwul:#x}");
+        b.wake();
+        assert_eq!(b.pwr(reg::SR1), SBF | 1, "{eiwul:#x}: no WUFI");
+        assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);
+    }
+}
+
+/// An interrupt of the RTC at any cycle around the entry into Standby wakes the
+/// chip, or refuses the entry.
+///
+/// RM0444 rev 6 section 4.3.8.
+#[test]
+fn an_rtc_interrupt_as_the_chip_goes_into_standby_is_not_missed() {
+    let ready = || {
+        let mut b = bench();
+        b.start_rtc().set(RTC + rtc::reg::WUTR, 15);
+        b.set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b
+    };
+    let mut b = ready();
+    b.standby().after(Time::from_ms(8));
+    let rise = b.went("PA5", Level::High) - Time::from_us(16);
+    let (mut woken, mut refusals) = (0, 0);
+    for cycle in 0..80 {
+        let mut b = ready();
+        let wait = rise + Time::from_ps(cycle * 62_500) - b.mcu.sim.now();
+        b.after(wait).set(GO, 1);
+        if b.run(Time::from_us(40)).is_err() {
+            refusals += 1;
+        } else {
+            // The SRAM has lost GO, unless the chip never went to Standby.
+            assert!(!b.off(), "GO at cycle {cycle}");
+            assert_eq!(b.read(GO), 0, "GO at cycle {cycle}");
+            woken += 1;
+        }
+    }
+    assert!(woken > 0 && refusals > 0, "{woken} woken, {refusals} refused");
 }
