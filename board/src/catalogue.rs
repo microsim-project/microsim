@@ -3,18 +3,20 @@
 //! [`standard`] has each part with a package under the part number its
 //! datasheet gives, such as `74LS00`. Their delays are parameters, which the
 //! board and the simulation choose, and their supplies are checked: see
-//! [`Part::described`]. A netlist that names a part more loosely, such as `74189` for a 74F189, says nothing of its family or maker,
-//! so the catalogue does not guess. [`Catalogue::alias`] says which part it is.
+//! [`Part::described`]. A netlist that names a part more loosely, such as
+//! `74189` for a 74F189, says nothing of its family or maker, so the catalogue
+//! does not guess. [`Catalogue::alias`] says which part it is.
 //!
 //! Memories with contents are not in it, as their contents are the board's.
 //! [`Part::with_contents`] makes one to place from the memory's description.
 //! Nor are resistors, capacitors and crystals, whose values are quantities,
 //! not part numbers: [`resistor()`], [`capacitor()`] and [`crystal()`] make
 //! one, to insert under the value the netlist gives it, such as `10K`, `100nF`
-//! or `16MHz`.
+//! or `16MHz`. Resistors can also be read from the netlist: see
+//! [`Catalogue::read_resistors`].
 
 use microsim_core::sim::net::Crystal;
-use microsim_core::units::{Capacitance, Resistance};
+use microsim_core::units::Capacitance;
 use microsim_parts::logic::{
     cd4017, hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc138, hc153, hc154, hc161, hc165, hc244,
     hc245, hc283, hc540, hc573, hc595, hct04, hct138, hct139, hct151, hct161, hct574, ls00, ls02,
@@ -22,6 +24,7 @@ use microsim_parts::logic::{
     ls593,
 };
 use microsim_parts::memory::{as6c62256, f189};
+use microsim_parts::passive::resistor::Resistor;
 use microsim_parts::passive::{capacitor, crystal, resistor};
 
 use crate::{Catalogue, Part};
@@ -76,10 +79,15 @@ pub fn standard() -> Catalogue {
     catalogue
 }
 
-/// A resistor of `resistance`, to place on a board. See [`mod@resistor`] for
-/// what of it is modelled.
-pub fn resistor(resistance: Resistance) -> Part {
-    Part::new(resistor::PACKAGE, move |sim, pin| resistor::add(sim, [pin(1), pin(2)], resistance))
+/// A resistor, to place on a board: a [`Resistor`], or a resistance, which is
+/// one that is exact. Its parameter is `R`. See [`mod@resistor`] for what of it
+/// is modelled.
+pub fn resistor(resistor: impl Into<Resistor>) -> Part {
+    let rows = vec![resistor.into().parameter()];
+    Part::with_parameters(resistor::PACKAGE, rows, |sim, pin, parameters| {
+        let resistance = parameters.resistance("R", sim);
+        resistor::add(sim, [pin(1), pin(2)], resistance);
+    })
 }
 
 /// A capacitor of `capacitance`, to place on a board. See [`mod@capacitor`]

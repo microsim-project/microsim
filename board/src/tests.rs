@@ -2,7 +2,7 @@
 //! exports them, with parts from the standard catalogue.
 
 use microsim_core::param::Param;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, Electrical, Element, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
@@ -548,6 +548,112 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
     sim.add_source(rails.vcc, rails.gnd, 5.0);
     assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
     assert_eq!(settled(sim, net), Level::High);
+}
+
+/// R1 of `value`, drawn as `symbol` of KiCad's library `Device`, from VCC to /A.
+fn pull_up(symbol: &str, value: &str) -> Netlist {
+    read_kicad(&format!(
+        "(export (version D)
+           (components (comp (ref R1) (value \"{value}\") (libsource (lib Device) (part {symbol}))))
+           (nets
+             (net (code 1) (name VCC) (node (ref R1) (pin 1)))
+             (net (code 2) (name GND))
+             (net (code 3) (name /A) (node (ref R1) (pin 2)))))"
+    ))
+    .unwrap()
+}
+
+/// The resistance of R1 on the board of `netlist`, with resistors read with
+/// `tolerance`, on a simulation with `seed`.
+fn read_resistance(
+    netlist: &Netlist,
+    tolerance: Option<f64>,
+    seed: u64,
+    choose: impl FnOnce(Builder) -> Builder,
+) -> Result<f64, Error> {
+    let mut catalogue = standard();
+    catalogue.read_resistors(tolerance);
+    let mut sim = Sim::with_seed(seed);
+    let board = choose(Builder::new(netlist, &catalogue, "VCC", "GND")).build(&mut sim)?;
+    let net = board.net("/A").unwrap();
+    let element = sim.nets().elements_on(net).next().unwrap();
+    let Element::Resistor { resistance, .. } = sim.nets().element(element) else {
+        panic!("R1 is a resistor");
+    };
+    Ok(resistance.as_ohms())
+}
+
+#[test]
+fn a_resistor_of_a_netlist_has_the_resistance_that_its_value_says() {
+    for (symbol, value, ohms) in [
+        ("R", "10K", 10_000.0),
+        ("R_Small", "4k7", 4_700.0),
+        ("R_US", "330R", 330.0),
+        ("R_Small_US", "2.2 Mohm", 2_200_000.0),
+    ] {
+        for seed in 0..5 {
+            let read = read_resistance(&pull_up(symbol, value), None, seed, |board| board);
+            assert_eq!(read, Ok(ohms), "{symbol} {value}");
+        }
+    }
+}
+
+#[test]
+fn a_resistor_with_a_tolerance_is_anywhere_in_it() {
+    let netlist = pull_up("R", "10K");
+    let read = |seed| read_resistance(&netlist, Some(5.0), seed, |board| board).unwrap();
+    let values: Vec<_> = (0..100).map(read).collect();
+    assert!(values.iter().all(|value| (9_500.0..=10_500.0).contains(value)), "{values:?}");
+    assert!(values.iter().any(|&value| value < 9_600.0), "{values:?}");
+    assert!(values.iter().any(|&value| value > 10_400.0), "{values:?}");
+    let highest = read_resistance(&netlist, Some(5.0), 0, |b| b.params("R1", Param::Maximum));
+    assert_eq!(highest, Ok(10_500.0));
+}
+
+#[test]
+fn a_board_sets_the_resistance_of_one_resistor() {
+    let netlist = pull_up("R", "10K");
+    let set = |tolerance| {
+        read_resistance(&netlist, tolerance, 0, |board| board.param("R1", "R", "9.8 kohm"))
+    };
+    // One of unknown tolerance can be any.
+    assert_eq!(set(None), Ok(9_800.0));
+    assert_eq!(set(Some(5.0)), Ok(9_800.0));
+    assert_eq!(
+        set(Some(1.0)).unwrap_err().to_string(),
+        "R1: parameter R: 9.8 kΩ is outside the datasheet's limits, 9.9 kΩ to 10.1 kΩ"
+    );
+}
+
+#[test]
+fn a_resistor_whose_value_cannot_be_read_is_an_error() {
+    let error = |symbol, value| {
+        read_resistance(&pull_up(symbol, value), None, 0, |board| board).unwrap_err().to_string()
+    };
+    assert_eq!(error("R", "330"), "R1: \"330\" needs a unit: uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
+    assert_eq!(error("R", "0R"), "R1: a resistor of zero, which joins two nets, is not modelled");
+    assert_eq!(error("R_Potentiometer", "10K"), "R1 is a 10K, which the catalogue does not have");
+}
+
+#[test]
+fn resistors_are_read_only_when_the_catalogue_is_told_to() {
+    assert_eq!(
+        build_error(&pull_up("R", "10K")).to_string(),
+        "R1 is a 10K, which the catalogue does not have"
+    );
+}
+
+#[test]
+fn a_part_of_the_catalogue_goes_before_a_resistor_read_from_the_netlist() {
+    let netlist = pull_up("R", "10K");
+    let mut catalogue = standard();
+    catalogue.read_resistors(None);
+    catalogue.insert("10K", catalogue::resistor(Resistance::from_ohms(12_000)));
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
+    let r1 = sim.build(board.component("R1").unwrap());
+    let resistance = board.parameters("R1").unwrap().resistance("R", &r1);
+    assert_eq!(resistance, Resistance::from_ohms(12_000));
 }
 
 /// A 74HC595 whose inputs are on nets of their own, and a red LED.

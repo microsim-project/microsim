@@ -16,7 +16,8 @@ and for a crystal a `Frequency` and whatever else its datasheet has.
 `Builder::add_element` puts one on its nets, for the component that is being
 built. `Nets::elements_on` lists those on a net, so that a model can look at
 the circuit on its pins. `microsim-parts` has a resistor, a capacitor and a
-crystal to place on a board.
+crystal to place on a board. A board can read its resistors from a netlist: see
+`Catalogue::read_resistors` in `microsim-board`.
 
 ## What is solved
 

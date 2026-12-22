@@ -20,7 +20,6 @@
 //! component's reference and the datasheet's symbol, with
 //! [`Builder::param`]. What is not set follows from the simulation's seed,
 //! unless [`Builder::params`] or [`Sim::set_params`] chooses otherwise.
-//! Parts whose delays are not parameters yet have the datasheet's maximum.
 //!
 //! A part that has a [`Description`] has its supply checked while the
 //! simulation runs, as a chip has. It is dead while it has no power. The other
@@ -30,6 +29,8 @@
 //!
 //! - A component whose value the catalogue does not know, unless it is placed
 //!   or left out. Leaving it out takes a reason, which the board keeps.
+//! - A resistor whose value cannot be read, if the catalogue
+//!   [reads them](Catalogue::read_resistors).
 //! - A pin the netlist puts a placed component's pin on that its package does
 //!   not have.
 //! - A chip whose VCC or GND pins are not on the supply nets of those names.
@@ -71,18 +72,21 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
 use microsim_core::chip::BuildError;
-use microsim_core::param::{Param, Parameter, Parameters, Table};
+use microsim_core::param::{Param, Parameter, Parameters, Row};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
+use microsim_core::units::Resistance;
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
 use microsim_parts::description::Description;
+use microsim_parts::passive::resistor::Resistor;
 
 pub mod catalogue;
 
@@ -107,8 +111,8 @@ pub struct Part {
 /// Where a part's model comes from.
 #[derive(Clone)]
 enum Model {
-    /// With its datasheet's parameters, which the board can set.
-    Add(Table, Rc<Add>),
+    /// With its parameters, which the board can set.
+    Add(Cow<'static, [Row]>, Rc<Add>),
     /// From the part's description, which has its supply checked too, and
     /// parameters for each supply, and the contents that the board gives it.
     Described(&'static Description, Option<Rc<[u8]>>),
@@ -138,29 +142,35 @@ impl Part {
         package: Package,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId) + 'static,
     ) -> Part {
-        Part::with_parameters(package, Table { rows: &[] }, move |sim, pin, _| add(sim, pin))
+        Part::with_parameters(package, &[], move |sim, pin, _| add(sim, pin))
     }
 
-    /// A part in `package` with the parameters of `table`, added by `add` from
+    /// A part in `package` with the parameters `rows`, such as those of a
+    /// [`Table`](microsim_core::param::Table), added by `add` from
     /// the net on each of its pins and from what the board chose for its
     /// parameters.
     pub fn with_parameters(
         package: Package,
-        table: Table,
+        rows: impl Into<Cow<'static, [Row]>>,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters) + 'static,
     ) -> Part {
-        Part { package, model: Model::Add(table, Rc::new(add)) }
+        Part { package, model: Model::Add(rows.into(), Rc::new(add)) }
     }
 
     /// The parameters it has as the component `reference`, with the net of
     /// each pin, from pin 1 on.
-    fn table(&self, sim: &Sim, reference: &str, nets: &[NetId]) -> Result<Table, Error> {
+    fn rows(
+        &self,
+        sim: &Sim,
+        reference: &str,
+        nets: &[NetId],
+    ) -> Result<Cow<'static, [Row]>, Error> {
         match &self.model {
-            Model::Add(table, _) => Ok(*table),
+            Model::Add(rows, _) => Ok(rows.clone()),
             Model::Described(description, _) => {
                 let wiring = description.wiring(|pin| nets[usize::from(pin) - 1]);
                 let column = description.column(reference, &wiring, sim);
-                Ok(column.map_err(Error::Place)?.parameters)
+                Ok(column.map_err(Error::Place)?.parameters.into())
             }
         }
     }
@@ -214,7 +224,19 @@ impl fmt::Debug for Part {
 #[derive(Clone, Debug, Default)]
 pub struct Catalogue {
     parts: BTreeMap<String, Part>,
+    /// Whether resistors are read from the netlist, and with which tolerance.
+    resistors: Option<ReadResistors>,
 }
+
+/// How resistors are made of a netlist's values.
+#[derive(Clone, Copy, Debug)]
+struct ReadResistors {
+    /// In percent, or none for exact ones.
+    tolerance: Option<f64>,
+}
+
+/// The symbols in KiCad's library `Device` that are a single resistor.
+const RESISTORS: [&str; 4] = ["R", "R_Small", "R_US", "R_Small_US"];
 
 impl Catalogue {
     /// A catalogue with no parts.
@@ -233,6 +255,73 @@ impl Catalogue {
     pub fn alias(&mut self, value: impl Into<String>, part: &str) {
         let part = self.parts.get(part).unwrap_or_else(|| panic!("no part {part}")).clone();
         self.parts.insert(value.into(), part);
+    }
+
+    /// Place each component that is drawn as a resistor with one of the
+    /// resistance that its value says, such as `10K`, `4k7` or `330R`, within
+    /// `tolerance`, in percent. Without a tolerance they are exact.
+    ///
+    /// It goes by KiCad's symbols for a resistor, `Device:R` and its smaller and
+    /// American forms, and not by the value alone, as a `10K` may also be a
+    /// potentiometer. A value that the catalogue has a part for is that part.
+    ///
+    /// A value that is no [`Resistance`], such as `10K 1%` or `330`, is an
+    /// error, and so is one of zero, which joins two nets.
+    ///
+    /// ```
+    /// # use microsim_board::{Builder, catalogue, netlist};
+    /// # use microsim_core::sim::Sim;
+    /// # let netlist = netlist::read_kicad(
+    /// #     "(export (version D)
+    /// #        (components (comp (ref R1) (value 4k7) (libsource (lib Device) (part R))))
+    /// #        (nets
+    /// #          (net (code 1) (name VCC) (node (ref R1) (pin 1)))
+    /// #          (net (code 2) (name GND))
+    /// #          (net (code 3) (name /SDA) (node (ref R1) (pin 2)))))",
+    /// # )?;
+    /// let mut catalogue = catalogue::standard();
+    /// catalogue.read_resistors(Some(5.0));
+    /// let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+    ///     .param("R1", "R", "4.6 kohm")
+    ///     .build(&mut Sim::new())?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Unless `tolerance` is from 0 to below 100.
+    pub fn read_resistors(&mut self, tolerance: Option<f64>) {
+        if let Some(percent) = tolerance {
+            assert!((0.0..100.0).contains(&percent), "a tolerance of {percent} %");
+        }
+        self.resistors = Some(ReadResistors { tolerance });
+    }
+
+    /// The part for `component`: that of its value, or else a resistor if it is
+    /// drawn as one.
+    fn part(&self, component: &netlist::Component) -> Result<Part, Error> {
+        let netlist::Component { reference, value, symbol, .. } = component;
+        if let Some(part) = self.parts.get(value) {
+            return Ok(part.clone());
+        }
+        let drawn = symbol.as_ref().is_some_and(|symbol| {
+            symbol.library == "Device" && RESISTORS.contains(&&symbol.part[..])
+        });
+        let Some(ReadResistors { tolerance }) = self.resistors.filter(|_| drawn) else {
+            return Err(Error::Unknown { reference: reference.clone(), value: value.clone() });
+        };
+        let refused = |why| Error::Value { reference: reference.clone(), why };
+        let resistance: Resistance = value.parse().map_err(|why| refused(format!("{why}")))?;
+        if resistance == Resistance::ZERO {
+            return Err(refused(
+                "a resistor of zero, which joins two nets, is not modelled".into(),
+            ));
+        }
+        let resistor = Resistor::new(resistance);
+        Ok(catalogue::resistor(match tolerance {
+            Some(percent) => resistor.tolerance(percent),
+            None => resistor,
+        }))
     }
 
     /// The part for components of value `value`.
@@ -371,10 +460,10 @@ impl<'a> Builder<'a> {
         self
     }
 
-    /// The parameters of `table` for the component `reference`, as the board
+    /// The parameters `rows` for the component `reference`, as the board
     /// chooses them.
-    fn parameters(&self, reference: &str, table: Table) -> Result<Parameters, Error> {
-        let mut parameters = Parameters::new(table);
+    fn parameters(&self, reference: &str, rows: Cow<'static, [Row]>) -> Result<Parameters, Error> {
+        let mut parameters = Parameters::new(rows);
         if let Some(&param) = self.params.get(reference) {
             parameters = parameters.params(param);
         }
@@ -457,7 +546,7 @@ impl<'a> Builder<'a> {
         for component in &netlist.components {
             let reference = &component.reference;
             let part = match self.placed.get(reference) {
-                Some(part) => part,
+                Some(part) => part.clone(),
                 None => {
                     let reason = self
                         .left_out
@@ -471,20 +560,12 @@ impl<'a> Builder<'a> {
                         board.left_out.push((reference.clone(), reason.clone()));
                         continue;
                     }
-                    match self.catalogue.get(&component.value) {
-                        Some(part) => part,
-                        None => {
-                            return Err(Error::Unknown {
-                                reference: reference.clone(),
-                                value: component.value.clone(),
-                            });
-                        }
-                    }
+                    self.catalogue.part(component)?
                 }
             };
             let nets = self.pins(sim, &mut board, reference, part.package)?;
-            let table = part.table(sim, reference, &nets)?;
-            let parameters = self.parameters(reference, table)?;
+            let rows = part.rows(sim, reference, &nets)?;
+            let parameters = self.parameters(reference, rows)?;
             let placed = part.place(sim, component, rails, &nets, &parameters)?;
             board.components.insert(reference.clone(), placed);
             board.parameters.insert(reference.clone(), parameters);
@@ -600,6 +681,9 @@ pub enum Error {
     /// The catalogue has no part of the component's value, and it is neither
     /// placed nor left out.
     Unknown { reference: String, value: String },
+    /// The component is drawn as a resistor, but its value is not one that can
+    /// be placed.
+    Value { reference: String, why: String },
     /// The netlist puts a pin of the component on a net that its package
     /// does not have.
     NoSuchPin { reference: String, pin: String },
@@ -645,7 +729,9 @@ impl fmt::Display for Error {
                 write!(f, "{reference} is both placed and left out")
             }
             Error::TwoNets { name } => write!(f, "two nets are named {name}"),
-            Error::Parameter { reference, why } => write!(f, "{reference}: {why}"),
+            Error::Value { reference, why } | Error::Parameter { reference, why } => {
+                write!(f, "{reference}: {why}")
+            }
             Error::Place(error) => error.fmt(f),
         }
     }

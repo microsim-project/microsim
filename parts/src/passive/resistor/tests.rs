@@ -1,12 +1,13 @@
 //! A resistor follows Ohm's law, which no datasheet of its own gives.
 
 use microsim_core::Fault;
+use microsim_core::param::{Limits, Values};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails, Threshold, Thresholds};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_logic::In;
 
-use super::add;
+use super::{Resistor, add};
 
 /// A simulation with rails 5 V apart, and a net.
 fn bench() -> (Sim, Rails, NetId) {
@@ -133,4 +134,27 @@ fn a_resistor_without_rails_pulls_to_a_supply_it_is_on() {
 fn a_resistor_without_resistance_is_refused() {
     let (mut sim, rails, net) = bench();
     resistor(&mut sim, rails, [rails.vcc, net], 0);
+}
+
+/// The values of the parameter R of `resistor`, in ohms.
+fn limits(resistor: Resistor) -> [Option<f64>; 3] {
+    let Values::Resistance(Limits { minimum, typical, maximum }) = resistor.parameter().values
+    else {
+        panic!("R is a resistance");
+    };
+    [minimum, typical, maximum].map(|value| value.map(Resistance::as_ohms))
+}
+
+#[test]
+fn a_resistor_is_exact_unless_it_has_a_tolerance() {
+    let resistor = Resistor::new(Resistance::from_ohms(10_000));
+    assert_eq!(limits(resistor), [None, Some(10_000.0), None]);
+    assert_eq!(limits(resistor.tolerance(5.0)), [Some(9_500.0), Some(10_000.0), Some(10_500.0)]);
+    assert_eq!(limits(resistor.tolerance(0.1)), [Some(9_990.0), Some(10_000.0), Some(10_010.0)]);
+}
+
+#[test]
+#[should_panic(expected = "a tolerance of 100 %")]
+fn a_tolerance_that_allows_no_resistance_panics() {
+    let _ = Resistor::new(Resistance::from_ohms(1)).tolerance(100.0);
 }
