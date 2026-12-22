@@ -20,18 +20,23 @@
 //! [`crate::fr2xx::pmm`]): a reset that a peripheral asks for sets its flag as
 //! the peripheral resets. A brownout clears all of them but its own.
 //!
-//! The NMIs have no source yet whose enable can be set, as the bits of the
-//! SFRs that enable them fault (see [`crate::fr2xx::sfr`]). So SYSSNIV and
-//! SYSUNIV read as 0, "No interrupt pending", and a write to them, which
-//! "clears all pending ... NMI flags", faults. The boot loader's SYSBSLC, the
-//! JTAG mailbox and SYSCFG1 and SYSCFG2, which belong to the infrared
-//! modulation and the ADC, have no model.
+//! SYSUNIV gives the user NMI's sources, of which only the oscillator fault,
+//! OFIFG, has a model: it reads 04h while OFIFG and OFIE are set, as
+//! "Disabled interrupts do not affect the SYSRSTIV, SYSSNIV, SYSUNIV values",
+//! and the read clears OFIFG, SLASE59F table 6-9. A write clears OFIFG too:
+//! "Writing to this register clears all pending user NMI flags", SLAU445I
+//! table 1-20. The NMI pin's NMIIFG has no model, as NMIIE faults (see
+//! [`crate::fr2xx::sfr`]). Neither has any of the system NMI's sources, so
+//! SYSSNIV reads as 0, "No interrupt pending", and a write to it faults. The
+//! boot loader's SYSBSLC, the JTAG mailbox and SYSCFG1 and SYSCFG2, which
+//! belong to the infrared modulation and the ADC, have no model.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use super::cs::Clocks;
+use super::sfr::{IE1, IFG1, ie1, ifg1};
 use super::{read_lane, write_lane};
 
 /// The values of SYSRSTIV, each a cause of a reset. SLASE59F table 6-9.
@@ -158,6 +163,9 @@ pub mod syscfg0 {
     pub const PASSWORD: u16 = 0xA500;
 }
 
+/// SYSUNIV's value for the oscillator fault. SLASE59F table 6-9.
+const UNIV_OFIFG: u32 = 0x04;
+
 /// The offsets of the registers that have a model.
 const SYSCTL: u32 = 0x00;
 const SYSUNIV: u32 = 0x1A;
@@ -207,7 +215,15 @@ impl MemoryMapped for Sys {
         match offset & !1 {
             SYSCTL => Ok(read_lane(self.sysctl, offset, size)),
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
-            SYSUNIV | SYSSNIV => Ok(0),
+            SYSUNIV => {
+                let sfr = &mut cx.shared_mut::<Shared>().sfr;
+                if sfr[IE1] & ie1::OFIE == 0 || sfr[IFG1] & ifg1::OFIFG == 0 {
+                    return Ok(0);
+                }
+                sfr[IFG1] &= !ifg1::OFIFG;
+                Ok(UNIV_OFIFG)
+            }
+            SYSSNIV => Ok(0),
             SYSRSTIV => {
                 let resets = &mut cx.shared_mut::<Shared>().resets;
                 // The lowest value is the highest priority, SLASE59F table 6-9.
@@ -255,8 +271,12 @@ impl MemoryMapped for Sys {
                 Ok(())
             }
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
-            SYSUNIV | SYSSNIV => Err(PeripheralFault::Unmodelled {
-                what: "a write to SYSSNIV or SYSUNIV, which clears the flags of an NMI's sources",
+            SYSUNIV => {
+                cx.shared_mut::<Shared>().sfr[IFG1] &= !ifg1::OFIFG;
+                Ok(())
+            }
+            SYSSNIV => Err(PeripheralFault::Unmodelled {
+                what: "a write to SYSSNIV, which clears the flags of the system NMI's sources",
             }),
             SYSRSTIV => {
                 cx.shared_mut::<Shared>().resets = 0;
@@ -319,3 +339,6 @@ impl Peripheral for Sys {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

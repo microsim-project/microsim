@@ -10,6 +10,13 @@
 //! WDTIFG with WDTIE set requests the watchdog's interval timer interrupt
 //! while the watchdog is in interval timer mode, and entering its handler
 //! clears WDTIFG, SLAU445I section 12.2.4. See [`crate::fr2xx::wdt`].
+//!
+//! OFIFG with OFIE set requests the user NMI, the clock system's oscillator
+//! fault interrupt. Entering its handler clears neither: "the OFIE is not
+//! reset automatically as it is in previous MSP430 families", and "The OFIFG
+//! flag must be cleared by software", SLAU445I section 3.2.13. The clock
+//! system sets OFIFG while a fault flag is set, see [`crate::fr2xx::cs`], and
+//! reading SYSUNIV clears it, see [`crate::fr2xx::sys`].
 //! A bit that "Always reads as 0" ignores what is written to it, and so does
 //! bit 5 of SFRIE1, which table 1-9 has as "RW" and "Reserved".
 //!
@@ -37,12 +44,17 @@ pub mod ifg1 {
 /// has. SLAU445I figures 1-18 to 1-20.
 const BITS: [u16; 3] = [0x00DB, 0x00DB, 0x001F];
 
-/// The bits whose owners have models, by register: WDTIE and WDTIFG.
-const MODELLED: [u16; 3] = [0x0001, 0x0001, 0];
+/// The bits whose owners have models, by register: WDTIE, OFIE, WDTIFG and
+/// OFIFG.
+const MODELLED: [u16; 3] = [0x0003, 0x0003, 0];
+
+/// SFRIE1's index among the SFRs.
+pub const IE1: usize = 0;
 
 /// The bits of SFRIE1. SLAU445I section 1.14.1.
 pub mod ie1 {
     pub const WDTIE: u16 = 0x0001;
+    pub const OFIE: u16 = 0x0002;
 }
 
 /// The bits that only a POR resets, by register. SLAU445I figure 1-19.
@@ -91,6 +103,8 @@ pub struct Sfr {
     seen: [u16; 3],
     /// The vector of the watchdog's interval timer interrupt.
     interval: Option<u32>,
+    /// The vector of the clock system's oscillator fault interrupt.
+    oscillator_fault: Option<u32>,
     /// The interrupts the flags request.
     lines: u64,
 }
@@ -98,15 +112,18 @@ pub struct Sfr {
 impl Sfr {
     /// The SFRs of `device` at `base`, as `shared` has them after power-on.
     pub fn new(device: &Chip, base: u32, shared: &Shared) -> Result<Sfr, String> {
-        let wdt = device.peripherals.iter().find(|p| p.kind == "wdt_a");
-        let interval = match wdt {
-            Some(wdt) => match wdt.interrupts.iter().find(|i| i.name == "interval") {
-                Some(interrupt) => Some(interrupt.number),
-                None => return Err("its watchdog has no interval timer interrupt".to_owned()),
-            },
-            None => None,
+        let vector = |kind: &str, name: &str| {
+            let Some(peripheral) = device.peripherals.iter().find(|p| p.kind == kind) else {
+                return Ok(None);
+            };
+            match peripheral.interrupts.iter().find(|i| i.name == name) {
+                Some(interrupt) => Ok(Some(interrupt.number)),
+                None => Err(format!("its {} has no interrupt {name}", peripheral.name)),
+            }
         };
-        Ok(Sfr { base, seen: shared.sfr, interval, lines: 0 })
+        let interval = vector("wdt_a", "interval")?;
+        let oscillator_fault = vector("cs", "oscillator_fault")?;
+        Ok(Sfr { base, seen: shared.sfr, interval, oscillator_fault, lines: 0 })
     }
 
     /// The index of the register at `addr` among the SFRs.
@@ -152,9 +169,11 @@ impl Peripheral for Sfr {
         let shared = cx.shared::<Shared>();
         self.seen = shared.sfr;
         let wdt = shared.wdt_interval
-            && shared.sfr[0] & ie1::WDTIE != 0
+            && shared.sfr[IE1] & ie1::WDTIE != 0
             && shared.sfr[IFG1] & ifg1::WDTIFG != 0;
-        self.lines = self.interval.filter(|_| wdt).map_or(0, |vector| 1 << vector);
+        let oscillator = shared.sfr[IE1] & ie1::OFIE != 0 && shared.sfr[IFG1] & ifg1::OFIFG != 0;
+        let line = |vector: Option<u32>, on| vector.filter(|_| on).map_or(0, |vector| 1 << vector);
+        self.lines = line(self.interval, wdt) | line(self.oscillator_fault, oscillator);
     }
 
     fn interrupts(&self, _: u64) -> u64 {

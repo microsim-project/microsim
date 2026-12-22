@@ -28,6 +28,15 @@
 //!
 //! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
 //! and the watchdog runs after a PUC, see [`crate::fr2xx::wdt`].
+//!
+//! The NMIs are SYS's vectors, the system NMI's and the user NMI's, which GIE
+//! does not mask. "When an NMI interrupt is accepted, other NMIs of that
+//! level are automatically disabled", SLAU445I section 1.3.1, until its
+//! handler returns: the core masks the NMIs of its level and below while it
+//! is in progress. Not modelled, and a fault: a maskable interrupt taken
+//! within an NMI's handler, as SLAU445I does not say whether its RETI ends
+//! the masking, and an NMI requested again as its handler returns, which
+//! section 1.3.2 gives only for the system NMI.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -194,6 +203,11 @@ pub struct Processor {
     low_power: u16,
     /// The vectors that GIE does not mask, one bit each.
     nonmaskable: u64,
+    /// The vectors of the interrupts whose handlers are in progress, the
+    /// innermost last.
+    handling: Vec<u32>,
+    /// The NMI whose handler the last step returned from.
+    returned: Option<u32>,
 }
 
 /// What a step of the core waits for.
@@ -217,12 +231,56 @@ impl Processor {
             then: CoreStep::Running,
             low_power: 0,
             nonmaskable,
+            handling: Vec::new(),
+            returned: None,
         }
     }
 
-    /// The interrupt requests of the chip's lines, one bit a vector.
+    /// The interrupt requests of the chip's lines, one bit a vector. An NMI
+    /// whose handler is in progress masks those of its level and below:
+    /// "When an NMI interrupt is accepted, other NMIs of that level are
+    /// automatically disabled", SLAU445I section 1.3.1, and the system NMI
+    /// is above the user NMI in priority, table 1-1.
     fn requests(&self, lines: u64) -> Requests {
-        Requests { maskable: lines & !self.nonmaskable, nonmaskable: lines & self.nonmaskable }
+        let nmi = self.handling.iter().filter(|&&vector| self.is_nmi(vector)).max();
+        let masked = nmi.map_or(0, |&vector| u64::MAX >> (63 - vector));
+        let nonmaskable = lines & self.nonmaskable & !masked;
+        Requests { maskable: lines & !self.nonmaskable, nonmaskable }
+    }
+
+    fn is_nmi(&self, vector: u32) -> bool {
+        self.nonmaskable & 1 << vector != 0
+    }
+
+    /// Fault if the NMI whose handler the last step returned from is
+    /// requested again at once: SLAU445I section 1.3.2 says when the system
+    /// NMI's handler runs again, which has no source with a model yet, and
+    /// nothing says it for the user NMI.
+    fn check_returned(&mut self, lines: u64) -> Result<(), ComponentFault> {
+        match self.returned.take() {
+            Some(vector) if lines & 1 << vector != 0 => Err(ComponentFault::Unmodelled {
+                what: "an NMI requested again as its handler returns",
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Follow the handlers in progress as the core enters and leaves them.
+    /// A maskable interrupt's handler within an NMI's faults, as SLAU445I
+    /// does not say whether its RETI ends the NMI's masking.
+    fn follow_handlers(&mut self, step: Step) -> Result<(), ComponentFault> {
+        if let Step::Entered { vector, .. } = step {
+            if !self.is_nmi(vector) && self.handling.iter().any(|&v| self.is_nmi(v)) {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a maskable interrupt taken within an NMI's handler",
+                });
+            }
+            self.handling.push(vector);
+        }
+        if matches!(step, Step::Ran(_)) && self.cpu.returned() {
+            self.returned = self.handling.pop().filter(|&vector| self.is_nmi(vector));
+        }
+        Ok(())
     }
 
     /// What a step of the core comes to for the chip. `before` is the
@@ -236,6 +294,7 @@ impl Processor {
         mem: &Memory,
     ) -> Result<CoreStep, ComponentFault> {
         let now = self.cpu.now();
+        self.follow_handlers(step)?;
         let then = match step {
             Step::Waiting { cycle, access } => return Ok(self.wait(cycle, access, mem)),
             Step::Illegal { pc, opcode } => {
@@ -658,6 +717,8 @@ impl Core for Processor {
         self.waiting = None;
         self.tell.clear();
         self.low_power = 0;
+        self.handling.clear();
+        self.returned = None;
         self.cpu.reset();
     }
 
@@ -667,6 +728,7 @@ impl Core for Processor {
         mem: &mut Memory,
         _: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        self.check_returned(lines)?;
         self.cpu.set_requests(self.requests(lines));
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut ChipBus { mem })?;
@@ -691,7 +753,12 @@ impl Core for Processor {
         self.stepped(step, None, mem)
     }
 
+    /// An NMI that the core returned from to sleep, and that is not
+    /// requested as it sleeps, is over.
     fn has_work(&mut self, lines: u64) -> bool {
+        if self.returned.is_some_and(|vector| lines & 1 << vector == 0) {
+            self.returned = None;
+        }
         self.cpu.set_requests(self.requests(lines));
         self.cpu.next_interrupt().is_some()
     }

@@ -483,6 +483,7 @@ impl Cpux {
         self.set_reg(SR, Size::Word, sr)?;
         let pc = self.pop(bus, Size::Word)?;
         self.st.r[usize::from(PC)] = ((sr >> 12) << 16 | pc) & !1;
+        self.st.returned = true;
         self.cycles = 5;
         Ok(())
     }

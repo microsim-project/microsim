@@ -179,6 +179,8 @@ pub(crate) struct State {
     pub gie_set: bool,
     /// The PC is still to be loaded from the reset vector.
     pub starting: bool,
+    /// The last instruction was RETI.
+    pub returned: bool,
 }
 
 /// The MSP430X CPU.
@@ -213,8 +215,14 @@ impl Cpux {
     /// 1.3.4.1, and SLAU445I gives no value for the others.
     // TODO: check on an MSP430FR2433 what R4 to R15 and SP hold after reset.
     pub fn new() -> Cpux {
-        let st =
-            State { r: [0; 16], v_known: true, gie_before: false, gie_set: false, starting: true };
+        let st = State {
+            r: [0; 16],
+            v_known: true,
+            gie_before: false,
+            gie_set: false,
+            starting: true,
+            returned: false,
+        };
         Cpux {
             st,
             start: st,
@@ -250,7 +258,14 @@ impl Cpux {
         r[usize::from(SR)] &= SR_BITS;
         r[usize::from(CG2)] = 0;
         let gie_before = r[usize::from(SR)] & u32::from(flag::GIE) != 0;
-        self.st = State { r, v_known: true, gie_before, gie_set: false, starting: false };
+        self.st = State {
+            r,
+            v_known: true,
+            gie_before,
+            gie_set: false,
+            starting: false,
+            returned: false,
+        };
     }
 
     /// Set the interrupt requests, for the steps from now on.
@@ -262,6 +277,11 @@ impl Cpux {
     /// undefined, and [`Cpux::registers`] gives it as 0 then.
     pub fn v_defined(&self) -> bool {
         self.st.v_known
+    }
+
+    /// Whether the last step ran RETI, which returns from an interrupt.
+    pub fn returned(&self) -> bool {
+        self.st.returned
     }
 
     /// Whether the CPU is off, with CPUOFF set in SR.
@@ -303,6 +323,7 @@ impl Cpux {
             return Ok(Step::Asleep);
         }
         self.journal.clear();
+        self.st.returned = false;
         self.start = self.st;
         self.run(bus)
     }
