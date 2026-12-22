@@ -261,11 +261,28 @@ impl IoBank0 {
     /// that are receive data or B inputs or have an interrupt enabled, and
     /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins
     /// have.
+    ///
+    /// Only the pins that need it are looked at, as this runs at every change
+    /// of a peripheral's output. The others are driven as they are to be:
+    /// whatever changes a pad's registers or the SIO's levels settles the pad.
     fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> Vec<NetId> {
-        self.sync(cx);
-        self.update(cx.cycle);
+        // While no pin has an interrupt enabled, the edges can wait in the
+        // nets' history until a register is accessed.
+        let released = cx.shared::<Shared>().bank0_released;
+        let in_reset_since = self.synced.is_none_or(|synced| synced < released);
+        if in_reset_since || self.inte != [0; 4] {
+            self.sync(cx);
+            self.update(cx.cycle);
+        }
+        let pads = cx.shared::<Shared>().bank0.iter().enumerate();
+        let mut pins = pads.fold(0_u32, |pins, (pin, pad)| {
+            pins | u32::from(pad.has_inner_signal() || self.enabled(pin)) << pin
+        });
         let (mut levels, mut b_levels, mut inputs) = ([None; 2], [None; 8], Vec::new());
-        for (pin, pad) in cx.shared::<Shared>().bank0.into_iter().enumerate() {
+        while pins != 0 {
+            let pin = pins.trailing_zeros() as usize;
+            pins &= pins - 1;
+            let pad = cx.shared::<Shared>().bank0[pin];
             pad.settle(cx);
             if let Some(pio) = pad.follows_pio() {
                 inputs.extend([pio.out, pio.oe]);
@@ -785,6 +802,7 @@ mod interrupt_tests {
     use crate::tests::{in_u1, release, rom_with};
 
     const IO_BANK0: u32 = 0x4001_4000;
+    const GPIO0_CTRL: u32 = IO_BANK0 + 0x04;
     /// The registers that have GPIO15, in their bits 31 to 28, and those that
     /// have GPIO24 to GPIO29 (table 284).
     const INTR1: u32 = IO_BANK0 + 0xF4;
@@ -883,6 +901,25 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
         chip.write(INTR1, Size::Word, EDGE_HIGH).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+    }
+
+    /// The edges a pin had before its interrupt was enabled request it,
+    /// although the pin is back at its level by then.
+    ///
+    /// Section 2.19.3: "The edge interrupts are stored in the INTR register and
+    /// can be cleared by writing to the INTR register", whether they are
+    /// enabled or not.
+    #[test]
+    fn a_pulse_before_the_interrupt_is_enabled_requests_it() {
+        let (mut chip, host) = chip();
+        drive(&mut chip, host, Drive::Low);
+        // GPIO0 becomes UART0's transmit data between the two edges.
+        chip.write(GPIO0_CTRL, Size::Word, 2).unwrap();
+        drive(&mut chip, host, Drive::High);
+        chip.write(INTE1, Size::Word, EDGE_LOW | EDGE_HIGH).unwrap();
+        assert_eq!(read(&mut chip, INTS1), EDGE_LOW | EDGE_HIGH);
+        chip.run(4).unwrap();
+        assert!(chip.cpu.scs.is_pending(IRQ0 + 13));
     }
 
     /// Processor 0's status is the raw interrupts that are enabled, and those

@@ -370,6 +370,12 @@ impl Pad {
         }
     }
 
+    /// Whether the pin has a function whose signals are nets inside the chip:
+    /// any but the SIO's.
+    pub fn has_inner_signal(&self) -> bool {
+        !matches!(self.io & FUNCSEL, FUNCSEL_SIO | FUNCSEL_NULL)
+    }
+
     /// The nets of the PIO block whose output the pin follows, if it has
     /// PIO0 or PIO1 as its function.
     pub fn follows_pio(&self) -> Option<PioNets> {
