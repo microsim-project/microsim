@@ -85,6 +85,43 @@ fn nrst_is_pulled_up() {
     assert_eq!(level(&mcu), Level::High);
 }
 
+/// The chip on 5 V running [`COUNTS`] for 100 µs, with a source holding NRST
+/// at `volts` above VSS.
+fn nrst_held_at(volts: f64) -> (Standalone, Result<Stop, microsim_core::Fault>) {
+    let mut mcu = chip(COUNTS);
+    mcu.set_volts(5.0);
+    let (nrst, gnd) = (mcu.pin("NRST").unwrap(), mcu.rails.gnd);
+    mcu.sim.add_source(nrst, gnd, volts);
+    let stop = mcu.run_to(Time::from_us(100));
+    (mcu, stop)
+}
+
+/// DS6120 rev 15 table 42: VIL(NRST) is at most 0.3 VDD, so NRST held at
+/// 1.5 V of 5 V is low and holds the chip in reset.
+#[test]
+fn nrst_at_0_3_vdd_holds_the_chip_in_reset() {
+    let (mcu, stop) = nrst_held_at(1.5);
+    assert_eq!((stop, count(&mcu)), (Ok(Stop::Deadline), Some(0)));
+}
+
+/// DS6120 rev 15 table 42: VIH(NRST) is at least 0.7 VDD, so NRST held at
+/// 3.5 V of 5 V is high and lets the chip run.
+#[test]
+fn nrst_at_0_7_vdd_lets_the_chip_run() {
+    let (mcu, stop) = nrst_held_at(3.5);
+    assert_eq!((stop, count(&mcu)), (Ok(Stop::Deadline), Some(1)));
+}
+
+/// DS6120 rev 15 table 42 does not say what NRST reads between VIL(NRST)
+/// and VIH(NRST), 1.5 V and 3.5 V on 5 V.
+#[test]
+fn nrst_between_its_thresholds_is_a_finding() {
+    let (_, stop) = nrst_held_at(2.5);
+    let fault = of_u1(stop.unwrap_err());
+    let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };
+    assert_eq!((kind, net, by), (FindingKind::UnknownInput, Some("NRST".into()), "the NRST pin"));
+}
+
 /// RM0016 rev 14 chapter 8: every reset source acts on NRST, "and it is
 /// always kept low during the delay phase", which DS6120 rev 15 table 20
 /// gives as tTEMP after power-on.

@@ -294,6 +294,25 @@ fn vdd_is_2_95_to_5_5_volts() {
     }
 }
 
+/// VIL, at most 0.3 VDD, and VIH, at least 0.7 VDD, of the I/O static
+/// characteristics, DS6120 rev 15 and DS7147 rev 10 table 38 and DS5855 rev 16
+/// and DS5839 rev 13 table 37, from the lowest VDD of the standard operating
+/// voltage. NRST's, in table 42 or 41, are the same, so it has none of its own.
+#[test]
+fn the_pads_read_low_up_to_0_3_vdd_and_high_from_0_7_vdd() {
+    let others = [("STM8S105", stm8s105().unwrap()), ("STM8S207", stm8s207().unwrap())];
+    for (name, chip) in chips().into_iter().chain(others) {
+        let thresholds: Vec<_> = chip
+            .thresholds
+            .iter()
+            .map(|given| (given.vcc, given.low.of_vcc, given.low.volts, given.high.of_vcc))
+            .collect();
+        assert_eq!(thresholds, [(2.95, 0.3, 0.0, 0.7)], "{name}");
+        assert!(chip.thresholds.iter().all(|given| given.checked && given.high.volts == 0.0));
+        assert!(chip.signal_thresholds.is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn the_supply_pins_of_the_20_pin_packages_are_those_of_table_6() {
     for (datasheet, chip) in chips() {

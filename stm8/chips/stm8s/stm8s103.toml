@@ -260,6 +260,18 @@ PD5 = { functions = ["ADC1.AIN5", "UART1.TX", "EXTI.PD"], checked = true }
 PD6 = { functions = ["ADC1.AIN6", "UART1.RX", "EXTI.PD"], checked = true }
 NRST = { functions = ["RST.NRST"], port = false, checked = true }
 
+# The input thresholds of the pads, VIL and VIH: sure to read low up to
+# 0.3 VDD and high from 0.7 VDD. DS6120 rev 15 table 38, the I/O static
+# characteristics, and table 42, NRST's, which gives NRST the same, so NRST
+# reads as the ports do. Table 38 gives VIH only at "VDD = 5 V", and VIL with
+# no condition. Both are taken to hold from the lowest VDD of table 19,
+# 2.95 V, as nothing is given for a lower one.
+[[thresholds]]
+vcc = 2.95
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 # The supplies. Table 6: VSS is the "Digital ground", VDD the "Digital power
 # supply" and VCAP the pin of the "1.8 V regulator capacitor".
 #

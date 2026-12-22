@@ -10,7 +10,8 @@
 //!
 //! "The NRST pin is both an input and an open-drain output with integrated
 //! RPU weak pull-up resistor" (section 8.2), which this model drives from the
-//! moment the chip is built. A low level on NRST resets the chip and holds
+//! moment the chip is built. NRST reads by its voltage, as the ports' pins
+//! do (see [`gpio::input`]). A low level on NRST resets the chip and holds
 //! it in reset until NRST rises. Every reset source acts on the pin, "and it
 //! is always kept low during the delay phase" (chapter 8): the chip drives
 //! NRST low for tTEMP after power-on, and for [`PULSE`] after an internal
@@ -29,8 +30,12 @@ use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Thresholds,
+};
 use microsim_core::sim::{Builder, Clock, Time, first};
+
+use crate::gpio;
 
 /// The electrical characteristics of the model's drivers.
 // TODO: the values from the datasheet.
@@ -56,11 +61,12 @@ pub const PULSE: Time = Time::from_us(20);
 /// What a finding of the reset logic names as having noticed it.
 const BY: &str = "the NRST pin";
 
-/// The reset logic: the net of the NRST pin and the chip's driver on it,
-/// and how long the chip stays in reset after power-on, if at all.
+/// The reset logic: the net of the NRST pin, the input that reads it and
+/// the chip's driver on it, and how long the chip stays in reset after
+/// power-on, if at all.
 #[derive(Clone, Debug)]
 pub struct Logic {
-    nrst: (NetId, DriverId),
+    nrst: (NetId, InputId, DriverId),
     delay: Option<Time>,
 }
 
@@ -78,14 +84,20 @@ impl MemoryMapped for Logic {
 /// it.
 impl Registers for Logic {}
 
-/// The reset logic, with the NRST pin on `nrst`, holding the chip in reset
-/// for `delay` after power-on if that is given. The pin has its pull-up
-/// from now on.
-pub fn new(sim: &mut Builder, nrst: NetId, delay: Option<Time>) -> Async<Logic> {
+/// The reset logic, with the NRST pin on `nrst`, which it reads by
+/// `thresholds`, holding the chip in reset for `delay` after power-on if
+/// that is given. The pin has its pull-up from now on.
+pub fn new(
+    sim: &mut Builder,
+    nrst: NetId,
+    thresholds: &[(f64, Thresholds)],
+    delay: Option<Time>,
+) -> Async<Logic> {
+    let input = gpio::input(sim, nrst, thresholds);
     let driver = sim.add_driver(nrst, ELECTRICAL);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
-    Async::new(Logic { nrst: (nrst, driver), delay }, behaviour)
+    Async::new(Logic { nrst: (nrst, input, driver), delay }, behaviour)
 }
 
 /// What is to be done.
@@ -110,21 +122,22 @@ struct Seen {
     unclear: Option<(Level, Time)>,
 }
 
-/// What is to be done at cycle `now` of `clock`, with `net` NRST's net,
-/// and the power-on delay over at cycle `powered` unless the chip skipped
-/// it.
-fn seen(nets: &Nets, net: NetId, clock: &Clock, powered: Option<u64>, now: u64) -> Seen {
+/// What is to be done at cycle `now` of `clock`, with `input` what reads
+/// NRST, and the power-on delay over at cycle `powered` unless the chip
+/// skipped it.
+fn seen(nets: &Nets, input: InputId, clock: &Clock, powered: Option<u64>, now: u64) -> Seen {
     let powered = powered.map(|cycle| clock.time_of_edge(cycle));
     // NRST low since before the power-on delay ended holds the power-on
     // reset.
     let power_on = |fell: Time| powered.is_some_and(|powered| fell <= powered);
     let cause = |fell: Time| if power_on(fell) { Reset::PowerOn } else { Reset::External };
     let mut seen = Seen { state: State::Running, pulse: None, unclear: None };
-    let (at, level) = nets.stretch_at(net, clock.time_of_edge(now));
+    let (at, level) = nets.reading_stretch_at(input, clock.time_of_edge(now));
     match level {
         Level::Low => seen.state = State::Low(cause(at)),
         Level::High => {
-            let before = (at > Time::ZERO).then(|| nets.stretch_at(net, at - Time::from_ps(1)));
+            let before =
+                (at > Time::ZERO).then(|| nets.reading_stretch_at(input, at - Time::from_ps(1)));
             let Some((fell, Level::Low)) = before else { return seen };
             // The chip is in reset for a cycle at least.
             let release = clock.edge_at_or_after(at).max(clock.edge_at_or_after(fell) + 1);
@@ -141,7 +154,7 @@ fn seen(nets: &Nets, net: NetId, clock: &Clock, powered: Option<u64>, now: u64) 
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let ((net, driver), delay) = cx.regs(|logic| (logic.nrst, logic.delay));
+    let ((net, input, driver), delay) = cx.regs(|logic| (logic.nrst, logic.delay));
     let powered = delay
         .map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(clock.time_of_edge(0) + delay)));
     if let Some(powered) = powered
@@ -162,7 +175,7 @@ async fn behaviour(cx: Cx<Logic>) {
     loop {
         let changed = cx.changed(net);
         let now = cx.now();
-        let seen = cx.nets(|nets, clock| seen(nets, net, clock, powered, now));
+        let seen = cx.nets(|nets, clock| seen(nets, input, clock, powered, now));
         if let Some((level, at)) = seen.unclear
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {

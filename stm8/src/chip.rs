@@ -1104,8 +1104,8 @@ impl Core for Processor {
                 }
                 ("gpio", _) => {
                     let line = line(name);
-                    let pads = &device.pads;
-                    let port = gpio::new(peripheral, pads, &remap, line, &outputs, sim, &mut pins);
+                    let port =
+                        gpio::new(peripheral, device, &remap, line, &outputs, sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
                 }
                 ("tim4", _) => peripherals.push(name, new_tim4(peripheral).map_err(refuse)?),
@@ -1136,7 +1136,7 @@ impl Core for Processor {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
         let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
-        peripherals.push("RESET", reset::new(sim, nrst, delay));
+        peripherals.push("RESET", reset::new(sim, nrst, &device.thresholds, delay));
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };

@@ -363,6 +363,18 @@ PI6 = { functions = [], checked = true }
 PI7 = { functions = [], checked = true }
 NRST = { functions = ["RST.NRST"], port = false, checked = true }
 
+# The input thresholds of the pads, VIL and VIH: sure to read low up to
+# 0.3 VDD and high from 0.7 VDD. DS5839 rev 13 table 37, the I/O static
+# characteristics, and table 41, NRST's, which gives NRST the same, so NRST
+# reads as the ports do. Table 37 gives VIH only at "VDD = 5 V", and VIL with
+# no condition. Both are taken to hold from the lowest VDD of table 18,
+# 2.95 V, as nothing is given for a lower one.
+[[thresholds]]
+vcc = 2.95
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
 # The supplies. Table 6: VDD is the "Digital power supply", VDDIO_1 and
 # VDDIO_2 are the "I/O power supply", VDDA is the "Analog power supply", each
 # with its ground, VREF+ and VREF- are the ADC's reference voltages, and VCAP

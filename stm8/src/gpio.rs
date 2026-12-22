@@ -8,6 +8,11 @@
 //! the registers after each write: a write to ODR reaches the pin at the
 //! edge that ends it.
 //!
+//! IDR, and the line to EXTI, read each pin through an input, by the pin's
+//! voltage against the chip's rails and the pads' thresholds, VIL and VIH,
+//! which the description gives: see [`input`]. A pin between the two reads
+//! as a level nobody knows, which is a finding.
+//!
 //! A pad that the package leaves unbonded has no net: its bits can be
 //! written to no effect, and IDR reads them as 0 (section 11.5).
 //!
@@ -54,11 +59,11 @@ use std::iter;
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds};
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::description::{ModelledRegister, PadDescription, PeripheralDescription};
+use crate::description::{Description, ModelledRegister, PeripheralDescription};
 use crate::remap::{self, Remap, When};
 use crate::shared::Shared;
 
@@ -110,8 +115,9 @@ pub struct Regs {
     ddr: u8,
     cr1: u8,
     cr2: u8,
-    /// The net of each pad that the package bonds to a pin.
-    nets: [Option<NetId>; 8],
+    /// The net of each pad that the package bonds to a pin, and the input
+    /// that reads it.
+    pins: [Option<(NetId, InputId)>; 8],
     /// The true open-drain pads, one bit each.
     open_drain: u8,
     /// The pads with an external interrupt, one bit each.
@@ -140,8 +146,19 @@ struct Pins {
 
 pub type Port = Async<Regs>;
 
-/// The port `description`, with a net for each of `pads` that is one of
-/// its bits, added to `pins`.
+/// The input that reads the pin on `net` by `thresholds`, the pads', against
+/// the rails of the chip being built.
+///
+/// Every model that reads the pin asks for it, and gets the same one: the
+/// nets give an input like one already on the net as that one.
+pub fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) -> InputId {
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now)
+}
+
+/// The port `description`, with a net for each of `device`'s pads that is
+/// one of its bits, added to `pins`, and the input that reads it.
 ///
 /// `line` is its line to EXTI, if EXTI has an interrupt for the port. `outputs`
 /// are the nets of the peripheral outputs that a modelled peripheral drives, by
@@ -150,7 +167,7 @@ pub type Port = Async<Regs>;
 /// two of `outputs` at once.
 pub fn new(
     description: &PeripheralDescription,
-    pads: &[PadDescription],
+    device: &Description,
     remap: &Remap,
     line: Option<NetId>,
     outputs: &BTreeMap<String, NetId>,
@@ -168,7 +185,7 @@ pub fn new(
         ddr: 0,
         cr1: cr1.value as u8,
         cr2: 0,
-        nets: [None; 8],
+        pins: [None; 8],
         open_drain: 0,
         interrupts: 0,
         no_wakeup: 0,
@@ -177,7 +194,7 @@ pub fn new(
     };
     let mut drivers = [None; 8];
     let mut routes: [Vec<(When, NetId)>; 8] = Default::default();
-    for pad in pads.iter().filter(|pad| pad.port == *name) {
+    for pad in device.pads.iter().filter(|pad| pad.port == *name) {
         let carried = remap
             .functions(pad)
             .filter_map(|(function, when)| outputs.get(function).map(|&net| (when, net)));
@@ -185,7 +202,7 @@ pub fn new(
         let bit = 1 << pad.bit;
         // The board's net, if the wiring put the pin on one.
         let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.add_net(&pad.name));
-        regs.nets[pad.bit as usize] = Some(net);
+        regs.pins[pad.bit as usize] = Some((net, input(sim, net, &device.thresholds)));
         drivers[pad.bit as usize] = Some(sim.add_driver(net, ELECTRICAL));
         if pad.open_drain {
             regs.open_drain |= bit;
@@ -256,7 +273,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         let enabled = cx.regs(|regs| regs.enabled(taken));
         if let Some(line) = pins.line {
             let drive = match enabled {
-                Some(net) => line_drive(&cx, net),
+                Some((net, input)) => line_drive(&cx, net, input),
                 None => Drive::HighZ,
             };
             if drive != pins.line_driven {
@@ -265,17 +282,17 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             }
         }
         let outputs = pins.outputs.iter().flatten().map(|&(_, net)| net);
-        let watched = enabled.into_iter().chain(outputs);
+        let watched = enabled.map(|(net, _)| net).into_iter().chain(outputs);
         first(iter::once(cx.written()).chain(watched.map(|net| cx.changed(net)))).await;
     }
 }
 
 /// What the line to EXTI passes on of the pin on `net`, whose interrupt is
-/// enabled. A pin at no plain level is a finding.
-fn line_drive(cx: &Cx<Regs>, net: NetId) -> Drive {
-    let level = cx.level(net);
+/// enabled, as `input` reads it. A pin that reads as no plain level is a
+/// finding.
+fn line_drive(cx: &Cx<Regs>, net: NetId, input: InputId) -> Drive {
     let now = cx.now();
-    let time = cx.nets(|_, clock| clock.time_of_edge(now));
+    let (level, time) = cx.nets(|nets, clock| (nets.reading(input), clock.time_of_edge(now)));
     match level {
         Level::High => Drive::High,
         Level::Low => Drive::Low,
@@ -316,19 +333,20 @@ impl Regs {
         }
     }
 
-    /// The pins' levels at the start of the cycle. A pad that is not bonded
-    /// reads as 0. So does a floating pin, but on hardware it would be
-    /// noise: if something on the board is connected to it, that is a
-    /// finding. A pin nothing is connected to is usually one the firmware
+    /// What the pins' inputs read at the start of the cycle. A pad that is
+    /// not bonded reads as 0. So does a floating pin, but on hardware it
+    /// would be noise: if something on the board is connected to it, that is
+    /// a finding. A pin nothing is connected to is usually one the firmware
     /// does not look at, although it reads the whole register. So are OSCIN
-    /// and OSCOUT with a crystal. Any other pin at a level nobody knows reads
-    /// as 0 and is always a finding.
+    /// and OSCOUT with a crystal. Any other pin at a level nobody knows, or
+    /// at a voltage between the thresholds, reads as 0 and is always a
+    /// finding.
     fn idr(&self, cx: &mut BusCx) -> u8 {
         let time = cx.time();
         let mut value = 0;
-        for (pin, net) in self.nets.iter().enumerate() {
-            let Some(net) = *net else { continue };
-            match cx.nets.level_at(net, time) {
+        for (pin, reads) in self.pins.iter().enumerate() {
+            let Some((net, input)) = *reads else { continue };
+            match cx.nets.reading_at(input, time) {
                 Level::High => value |= 1 << pin,
                 Level::Floating if cx.nets.driver_count(net) > 1 => {
                     cx.report(Finding::floating_input(net, time, "a GPIO input register"));
@@ -350,12 +368,12 @@ impl Regs {
         !self.ddr & self.cr2 & self.interrupts
     }
 
-    /// The net of the pin whose external interrupt is enabled, if any,
-    /// leaving out the pins in `taken`, which a peripheral output has made
-    /// outputs (section 11.8.1).
-    fn enabled(&self, taken: u8) -> Option<NetId> {
+    /// The net of the pin whose external interrupt is enabled, and its
+    /// input, if any, leaving out the pins in `taken`, which a peripheral
+    /// output has made outputs (section 11.8.1).
+    fn enabled(&self, taken: u8) -> Option<(NetId, InputId)> {
         let enabled = self.interrupts_enabled() & !taken;
-        (enabled != 0).then(|| self.nets[enabled.trailing_zeros() as usize])?
+        (enabled != 0).then(|| self.pins[enabled.trailing_zeros() as usize])?
     }
 
     /// Check what the registers set up, before it takes effect.

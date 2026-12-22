@@ -6,6 +6,7 @@ use std::fmt;
 
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Thresholds;
 use microsim_core::units::Frequency;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Limits, Parameter, Part, Register};
 
@@ -49,6 +50,10 @@ pub struct Description {
     pub parameters: Vec<Parameter>,
     /// The supply pins of the part's package.
     pub supplies: Vec<SupplyPin>,
+    /// The input thresholds of the pads, NRST's among them, by supply, as
+    /// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes
+    /// them: see [`gpio::input`].
+    pub thresholds: Vec<(f64, Thresholds)>,
 }
 
 /// An option byte: a setting the chip loads at reset, which a programmer
@@ -241,6 +246,18 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
 
 /// The parameter `symbol` as `chip`'s description gives it, which has to be
 /// checked, and a time.
+/// The input thresholds of the pads, which the chip must give, checked.
+fn thresholds(chip: &Chip) -> Result<Vec<(f64, Thresholds)>, Error> {
+    let name = &chip.name;
+    if chip.thresholds.is_empty() {
+        return error(format!("{name} gives no input thresholds for its pads"));
+    }
+    if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
+        return error(format!("{name}'s thresholds from {} V are not checked", given.vcc));
+    }
+    Ok(chip.thresholds.iter().map(microsim_desc::Thresholds::by_supply).collect())
+}
+
 fn time(chip: &Chip, symbol: &str) -> Result<Limits<Time>, Error> {
     let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
     match parameter.and_then(Parameter::time) {
@@ -357,6 +374,7 @@ impl Description {
             chip: chip.name.clone(),
             parameters: chip.checked_parameters(),
             supplies: chip.supply_pins_of(part),
+            thresholds: thresholds(chip)?,
         };
         description.check_overlaps()?;
         Ok(description)

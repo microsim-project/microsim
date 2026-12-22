@@ -489,6 +489,68 @@ fn reading_a_floating_pin_that_something_is_connected_to_is_a_finding() {
     assert_eq!(findings[0].kind, FindingKind::FloatingInput);
 }
 
+/// The chip on 5 V running `hex`, with a source holding PD3 at `volts`
+/// above VSS.
+fn pd3_held_at(hex: &str, volts: f64) -> Standalone {
+    let mut mcu = chip(hex);
+    mcu.set_volts(5.0);
+    let (net, gnd) = (mcu.pin("PD3").unwrap(), mcu.rails.gnd);
+    mcu.sim.add_source(net, gnd, volts);
+    mcu
+}
+
+/// Reads PD_IDR into RAM at 0x0000.
+const READ_PD_IDR: &str = stm8_asm!("ld a, 0x5010\n ld 0x0000, a\n jra .");
+
+/// PD3's bit of PD_IDR on the chip on 5 V, with PD3 at `volts`.
+fn pd3_reads_at(volts: f64) -> u8 {
+    let mut mcu = pd3_held_at(READ_PD_IDR, volts);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu.mem.peek(0x0000).unwrap() >> 3 & 1
+}
+
+/// DS6120 rev 15 table 38: VIL is at most 0.3 VDD and VIH at least 0.7 VDD,
+/// so on 5 V a pin is sure to read low up to 1.5 V and high from 3.5 V.
+#[test]
+fn a_pin_reads_low_up_to_0_3_vdd_and_high_from_0_7_vdd() {
+    assert_eq!([0.0, 1.5, 3.5, 5.0].map(pd3_reads_at), [0, 0, 1, 1]);
+}
+
+/// A 3.3 V output into the chip on 5 V is below VIH, 3.5 V by DS6120 rev 15
+/// table 38, and above VIL, where the datasheet does not say what the pin
+/// reads.
+#[test]
+fn an_output_of_a_lower_supply_is_a_finding() {
+    let mut mcu = pd3_held_at(READ_PD_IDR, 3.3);
+    let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
+    let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };
+    let expected = (FindingKind::UnknownInput, Some("PD3".into()), "a GPIO input register");
+    assert_eq!((kind, net, by), expected);
+}
+
+/// A source holds an input with its pull-up (RM0016 rev 14 table 21: DDR =
+/// 0 and CR1 = 1) at 1 V of the chip's 5 V: the pin reads by the source's
+/// voltage, not as the pull-up says.
+#[test]
+fn a_pin_that_a_source_holds_reads_by_its_voltage_against_the_pull_up() {
+    let hex = stm8_asm!("mov 0x5012, #0x08\n ld a, 0x5010\n ld 0x0000, a\n jra .");
+    let mut mcu = pd3_held_at(hex, 1.0);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000).unwrap() & 0x08, 0);
+}
+
+/// The external interrupt of a pin reads the pin as IDR does (RM0016 rev 14
+/// section 11.7.2), so a voltage between VIL and VIH, DS6120 rev 15 table
+/// 38, is a finding there too.
+#[test]
+fn an_external_interrupt_at_a_voltage_between_the_thresholds_is_a_finding() {
+    let mut mcu = pd3_held_at(stm8_asm!("mov 0x5013, #0x08\n jra ."), 2.5);
+    let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
+    let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };
+    let expected = (FindingKind::UnknownInput, Some("PD3".into()), "an external interrupt");
+    assert_eq!((kind, net, by), expected);
+}
+
 /// DS6120 rev 15 table 6 note 3: PB4 and PB5 are true open drain, without
 /// the P-buffer and the weak pull-up, and RM0016 rev 14 section 11.9.4:
 /// CR1 "has no effect on true open drain ports".
