@@ -40,6 +40,7 @@ use crate::units::Frequency;
 pub mod domain;
 mod io;
 mod machine;
+pub mod oscillator;
 mod power;
 mod speed;
 mod standalone;

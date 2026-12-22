@@ -22,7 +22,7 @@
 //! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
-//! | [`passive`] | [`passive::resistor`], [`passive::capacitor`]                           |
+//! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
 //! | [`rtc`]     | [`rtc::ds3231`]: I²C real-time clock                                    |
 //! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!

@@ -3,4 +3,5 @@
 //! of them is modelled.
 
 pub mod capacitor;
+pub mod crystal;
 pub mod resistor;

@@ -4,10 +4,11 @@
 //! does not: what a resistor does follows from the whole network it is in.
 //! So an [`Element`] only says what it is and which nets it is on. The nets
 //! solve those they can, and whoever else understands a circuit, such as a
-//! chip's oscillator, finds it with [`Nets::elements_on`].
+//! chip's oscillator, finds it with [`Nets::elements_on`]. See
+//! [`crystal_circuit`](crate::chip::oscillator::crystal_circuit).
 
 use super::{ComponentId, Drive, Electrical, NetId, Nets, Rails, Reread, Time};
-use crate::units::{Capacitance, Resistance};
+use crate::units::{Capacitance, Frequency, Resistance};
 
 /// An analog part between nets.
 ///
@@ -20,6 +21,55 @@ pub enum Element {
     /// A capacitance between two nets. For a polarised one, the first is the
     /// positive.
     Capacitor { ends: [NetId; 2], capacitance: Capacitance },
+    /// A crystal or a ceramic resonator between two nets, either way round.
+    Crystal { ends: [NetId; 2], crystal: Crystal },
+}
+
+/// What a crystal's or a ceramic resonator's datasheet gives of it.
+///
+/// It is passive: it oscillates only with an amplifier, such as a chip's
+/// oscillator, which takes what it needs of these. Only the frequency is
+/// always there. What needs another value that is not given has to do without.
+///
+/// ```
+/// # use microsim_core::sim::net::Crystal;
+/// # use microsim_core::units::{Capacitance, Frequency, Resistance};
+/// let crystal = Crystal {
+///     load: Some(Capacitance::from_pf(10)),
+///     series_resistance: Some(Resistance::from_ohms(50)),
+///     ..Crystal::new(Frequency::from_mhz(12))
+/// };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crystal {
+    /// The nominal frequency, at the load capacitance.
+    pub frequency: Frequency,
+    /// CL, the capacitance across the crystal at which it has its nominal
+    /// frequency.
+    pub load: Option<Capacitance>,
+    /// ESR, the equivalent series resistance. Datasheets give its maximum.
+    pub series_resistance: Option<Resistance>,
+    /// C0, the shunt capacitance of its electrodes and its case.
+    pub shunt: Option<Capacitance>,
+    /// C1 or Cm, the motional capacitance, which many datasheets leave out.
+    pub motional: Option<Capacitance>,
+    /// How long it takes to oscillate steadily, where that is known. It
+    /// depends on the amplifier too, so it is measured rather than given.
+    pub start_up: Option<Time>,
+}
+
+impl Crystal {
+    /// A crystal of `frequency`, of which nothing else is known.
+    pub const fn new(frequency: Frequency) -> Crystal {
+        Crystal {
+            frequency,
+            load: None,
+            series_resistance: None,
+            shunt: None,
+            motional: None,
+            start_up: None,
+        }
+    }
 }
 
 impl Element {
@@ -27,7 +77,9 @@ impl Element {
     /// often.
     pub fn nets(&self) -> impl Iterator<Item = NetId> + use<> {
         match *self {
-            Element::Resistor { ends, .. } | Element::Capacitor { ends, .. } => ends.into_iter(),
+            Element::Resistor { ends, .. }
+            | Element::Capacitor { ends, .. }
+            | Element::Crystal { ends, .. } => ends.into_iter(),
         }
     }
 }
@@ -66,7 +118,7 @@ impl Nets {
     ///
     /// # Panics
     ///
-    /// If its resistance or capacitance is zero.
+    /// If its resistance, capacitance or frequency is zero.
     pub fn add_element(
         &mut self,
         component: ComponentId,
@@ -79,6 +131,9 @@ impl Nets {
             }
             Element::Capacitor { capacitance, .. } => {
                 assert!(capacitance.as_af() > 0, "a capacitor of {capacitance}");
+            }
+            Element::Crystal { crystal: Crystal { frequency, .. }, .. } => {
+                assert!(frequency.as_hz() > 0, "a crystal of {frequency}");
             }
         }
         let id = ElementId(self.elements.len() as u32);

@@ -45,7 +45,7 @@ mod element;
 mod voltage;
 
 use element::Placed;
-pub use element::{Element, ElementId};
+pub use element::{Crystal, Element, ElementId};
 use voltage::{Input, Potentials, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
 
@@ -1049,12 +1049,28 @@ impl Nets {
     /// once, in the order their drivers were added: those of a short
     /// circuit, while there is one.
     pub fn forcing(&self, net: NetId) -> Vec<ComponentId> {
+        self.components_driving(net, |drive| matches!(drive, Drive::Low | Drive::High))
+    }
+
+    /// The components of the drivers that drive or pull `net` in any way,
+    /// each once, in the order their drivers were added.
+    pub fn driving(&self, net: NetId) -> Vec<ComponentId> {
+        self.components_driving(net, |drive| drive != Drive::HighZ)
+    }
+
+    /// Whether `net` is taken to be held at a voltage whatever is on it: a
+    /// source is on it, or it is a driver's rail.
+    pub fn is_held(&self, net: NetId) -> bool {
+        self.nets[net.0 as usize].joined > 0
+    }
+
+    /// The components of the drivers of `net` whose drive is one that `counts`,
+    /// each once, in the order their drivers were added.
+    fn components_driving(&self, net: NetId, counts: impl Fn(Drive) -> bool) -> Vec<ComponentId> {
         let net = &self.nets[net.0 as usize];
         let mut components = Vec::new();
         for driver in &net.drivers {
-            if matches!(driver.drive, Drive::Low | Drive::High)
-                && !components.contains(&driver.component)
-            {
+            if counts(driver.drive) && !components.contains(&driver.component) {
                 components.push(driver.component);
             }
         }
@@ -1184,6 +1200,33 @@ mod tests {
 
     /// The component every driver of these tests belongs to.
     const BENCH: ComponentId = ComponentId(0);
+
+    #[test]
+    fn the_components_that_drive_or_pull_a_net_are_each_given_once() {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        let net = nets.add("NET");
+        for (component, drive) in
+            [(3, Drive::PullUp), (1, Drive::HighZ), (2, Drive::Unknown), (3, Drive::Low)]
+        {
+            let driver =
+                nets.add_driver_on(net, ComponentId(component), rails, Electrical::PLACEHOLDER);
+            nets.drive(driver, drive, Time::ZERO);
+        }
+        assert_eq!(nets.driving(net), [ComponentId(3), ComponentId(2)]);
+        assert_eq!(nets.forcing(net), [ComponentId(3)]);
+    }
+
+    #[test]
+    fn a_supply_is_held_and_a_net_that_is_only_driven_is_not() {
+        let mut nets = Nets::new();
+        let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
+        let (net, battery) = (nets.add("NET"), nets.add("BAT"));
+        nets.add_driver_on(net, BENCH, rails, Electrical::PLACEHOLDER);
+        nets.add_source(battery, rails.gnd, 3.0);
+        let held = [rails.vcc, rails.gnd, net, battery].map(|net| nets.is_held(net));
+        assert_eq!(held, [true, true, false, true]);
+    }
 
     /// The level of a net with drivers driving these.
     fn resolve(drives: &[Drive]) -> Level {

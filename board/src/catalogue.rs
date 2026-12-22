@@ -11,10 +11,12 @@
 //!
 //! Memories with contents are not in it, as their contents are the board's.
 //! [`at27c1024()`], [`at28c16()`], [`at28c256()`] and [`m27c322()`] make
-//! one to place. Nor are resistors and capacitors, whose values are
-//! quantities, not part numbers: [`resistor()`] and [`capacitor()`] make one,
-//! to insert under the value the netlist gives it, such as `10K` or `100nF`.
+//! one to place. Nor are resistors, capacitors and crystals, whose
+//! values are quantities, not part numbers: [`resistor()`], [`capacitor()`]
+//! and [`crystal()`] make one, to insert under the value the netlist gives it,
+//! such as `10K`, `100nF` or `16MHz`.
 
+use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Resistance};
 use microsim_parts::logic::{
     hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
@@ -22,7 +24,7 @@ use microsim_parts::logic::{
     ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, at27c1024, at28c16, at28c256, f189, m27c322};
-use microsim_parts::passive::{capacitor, resistor};
+use microsim_parts::passive::{capacitor, crystal, resistor};
 
 use crate::{Catalogue, Part};
 
@@ -95,6 +97,12 @@ pub fn capacitor(capacitance: Capacitance) -> Part {
     Part::new(capacitor::PACKAGE, move |sim, pin| {
         capacitor::add(sim, [pin(1), pin(2)], capacitance);
     })
+}
+
+/// A crystal or a ceramic resonator with two pins, to place on a board. See
+/// [`mod@crystal`] for what of it is modelled.
+pub fn crystal(crystal: Crystal) -> Part {
+    Part::new(crystal::PACKAGE, move |sim, pin| crystal::add(sim, [pin(1), pin(2)], crystal))
 }
 
 /// An AT27C1024 of `timing`, holding `words`, to place on a board.

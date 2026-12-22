@@ -8,14 +8,15 @@ that does.
 
 ## Elements
 
-The elements are resistors and capacitors. They are a closed `enum`, so that
-code that reads a circuit has to say what it does with each kind. Their values
-are a `Resistance` and a `Capacitance`, exact as a datasheet gives them.
+The elements are resistors, capacitors and crystals. They are a closed `enum`,
+so that code that reads a circuit has to say what it does with each kind. Their
+values are exact, as a datasheet gives them: a `Resistance`, a `Capacitance`,
+and for a crystal a `Frequency` and whatever else its datasheet has.
 
 `Builder::add_element` puts one on its nets, for the component that is being
 built. `Nets::elements_on` lists those on a net, so that a model can look at
-the circuit on its pins. `microsim-parts` has a resistor and a capacitor to
-place on a board.
+the circuit on its pins. `microsim-parts` has a resistor, a capacitor and a
+crystal to place on a board.
 
 ## What is solved
 
@@ -25,8 +26,8 @@ place on a board.
 - An element between its component's rails, or with every terminal on one net,
   changes no voltage.
 
-Any other element is unsolved. That includes a resistor between two signals
-and a capacitor on a signal.
+Any other element is unsolved. That includes a resistor between two signals, a
+capacitor on a signal and every crystal.
 
 ## What is not solved
 
@@ -50,3 +51,25 @@ for an edge on such a net waits for ever, as on any net at an unknown level.
 A net with a source on it, or that a component or driver has as a rail, is
 taken to be held. Elements on it, such as a decoupling capacitor, change
 nothing there.
+
+## Crystals
+
+A crystal is passive: it drives nothing, and oscillates only with an
+amplifier. That is in the chip, so the chip's oscillator looks for the crystal
+and works out the clock from what it says of itself. A clock that toggled a net
+would cost an event for each edge, and there is no logic level on a crystal's
+pins to begin with.
+
+`chip::oscillator::crystal_circuit` in `microsim-core` finds the crystal. It
+knows the usual circuit:
+
+- one crystal or ceramic resonator between the input and the output
+- a capacitor or several from either end of it to ground, or none
+- a feedback resistor across it, or none
+- a resistor between the output and the crystal, or none
+
+Anything else on those nets is refused by name: a crystal that is on one pin
+only, a second one, any other element, and a part that drives or pulls one of
+the nets. Inputs that only listen are fine.
+
+No chip uses this yet. Each still takes its crystal as a setting.
