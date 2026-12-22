@@ -42,7 +42,8 @@
 //! time, so no other CPU sees it early.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -65,7 +66,7 @@ pub use async_cx::AsyncCx;
 pub use builder::Builder;
 pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
-use device::{DeviceSlot, DeviceWaker, Held};
+use device::{DeviceSlot, DeviceWaker, Held, WatchRequest};
 pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
 use run::Batch;
@@ -136,9 +137,10 @@ pub struct Sim {
     wave_watchers: HashMap<NetId, Vec<DeviceId>>,
     /// The events for the next edges.
     edges: HashMap<NetId, EventId>,
-    /// Which devices watch which nets. A device asks again each time it is
+    /// Which devices watch which nets, and whether [`Sim::watch`] says so
+    /// rather than the device alone. A device asks again each time it is
     /// polled, and a net may have thousands of watchers to look through.
-    device_watches: HashSet<(NetId, DeviceId)>,
+    device_watches: HashMap<(NetId, DeviceId), bool>,
     /// Devices to poll at the current instant without an event: new ones.
     ready: Vec<DeviceId>,
     /// Devices whose waker was woken, to poll at the current instant.
@@ -155,7 +157,7 @@ pub struct Sim {
     found: Vec<Finding>,
     batch: Batch,
     next_wakes: Vec<(DeviceId, Option<Time>)>,
-    new_watches: Vec<Watch>,
+    new_watches: Vec<WatchRequest>,
     /// Every finding so far, allowed or not.
     findings: Vec<Finding>,
     allowed: Vec<FindingKind>,
@@ -209,7 +211,7 @@ impl Sim {
             wave_waits: HashMap::new(),
             wave_watchers: HashMap::new(),
             edges: HashMap::new(),
-            device_watches: HashSet::new(),
+            device_watches: HashMap::new(),
             ready: Vec::new(),
             woken: Arc::default(),
             now: Time::ZERO,
@@ -500,21 +502,37 @@ impl Sim {
 
     /// Poll `device` whenever `net` changes.
     pub fn watch(&mut self, net: NetId, device: DeviceId) {
+        self.watch_changes(net, device);
+        self.device_watches.insert((net, device), true);
+    }
+
+    /// Poll `device` whenever `net` changes, until it no longer asks for that.
+    fn watch_changes(&mut self, net: NetId, device: DeviceId) {
         self.nets.watch(net);
         if self.watchers.len() <= net.index() {
             self.watchers.resize_with(net.index() + 1, Vec::new);
         }
-        if self.device_watches.insert((net, device)) {
+        if let Entry::Vacant(watch) = self.device_watches.entry((net, device)) {
+            watch.insert(false);
             self.watchers[net.index()].push(device);
         }
         self.await_edge(net);
     }
 
     /// Poll `device` as it asked.
-    fn watch_for(&mut self, watch: Watch, device: DeviceId) {
-        match watch {
-            Watch::Changes(net) => self.watch(net, device),
-            Watch::Wave(net) => {
+    fn watch_for(&mut self, request: WatchRequest, device: DeviceId) {
+        match request {
+            WatchRequest::Stop(net) => {
+                if let Entry::Occupied(watch) = self.device_watches.entry((net, device))
+                    && !watch.get()
+                {
+                    watch.remove();
+                    // The others are polled in the order they were in.
+                    self.watchers[net.index()].retain(|&watcher| watcher != device);
+                }
+            }
+            WatchRequest::Start(Watch::Changes(net)) => self.watch_changes(net, device),
+            WatchRequest::Start(Watch::Wave(net)) => {
                 self.nets.watch(net);
                 let devices = self.wave_watchers.entry(net).or_default();
                 if !devices.contains(&device) {

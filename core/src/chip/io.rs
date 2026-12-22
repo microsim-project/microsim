@@ -16,7 +16,7 @@ use crate::peripheral::{
     AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset, Peripherals, Reset,
     ResetRequest, Signal, Size, WaitFor, WaitRequest,
 };
-use crate::sim::net::Nets;
+use crate::sim::net::{NetId, Nets};
 use crate::sim::{ClockChange, Time, Watch};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
@@ -68,6 +68,9 @@ pub struct Io {
     oscillator_starts: Vec<(DomainId, Time)>,
     /// The nets that waits are for.
     pub(super) watched: Vec<Watched>,
+    /// The nets to watch no longer, which the chip takes after a poll and
+    /// before what it is to watch.
+    pub(super) unwatched: Vec<NetId>,
     /// The waits for a change of the clock, each with the waker it left.
     pub(super) clock_waits: Vec<(WaitKey, Waker)>,
     /// The waits for the chip to leave reset, each with the waker it left.
@@ -266,6 +269,7 @@ impl Io {
             starts: Vec::new(),
             oscillator_starts: Vec::new(),
             watched: Vec::new(),
+            unwatched: Vec::new(),
             started: false,
             requests: vec![Requests::default(); peripherals.len()],
             reads_sources: peripherals
@@ -528,13 +532,29 @@ impl Io {
             }
         }
         // The waits for a net which has changed since the last poll.
+        let kept = self.unwatched.len();
         for watched in &mut self.watched {
             let count = count(watched.on, cx.nets);
-            if std::mem::replace(&mut watched.seen, count) != count {
-                for (_, waker) in watched.waits.drain(..) {
-                    waker.wake();
-                }
+            if std::mem::replace(&mut watched.seen, count) == count {
+                continue;
             }
+            // Each edge of a clock would have the chip polled for nothing, so
+            // it is watched again only with the next wait. Other nets stay
+            // watched, as most are waited for again after each change.
+            if let Watch::Changes(net) = watched.on
+                && watched.waits.is_empty()
+                && cx.nets.ticks(net)
+            {
+                self.unwatched.push(net);
+            }
+            for (_, waker) in watched.waits.drain(..) {
+                waker.wake();
+            }
+        }
+        let gone = &self.unwatched[kept..];
+        if !gone.is_empty() {
+            let is_gone = |on| matches!(on, Watch::Changes(net) if gone.contains(&net));
+            self.watched.retain(|watched| !is_gone(watched.on));
         }
     }
 

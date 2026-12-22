@@ -115,8 +115,8 @@ Whoever looks at such a net has the choice:
   any net.
 - `TaskCx::changed`, and a device that watches the net, are told of each edge.
   That costs an event for each, as the next edge is put on the timeline for as
-  long as someone waits for it. A chip is told of the edges of a net from the
-  first time that one of its peripherals waited for a change of it.
+  long as someone waits for it. A chip is told of the edges until the first
+  that none of its peripherals waits for, and again from the next wait on.
 
 A chip that runs from a clock on one of its pins has its edges at the clock's
 rising edges. It asks for the clock as it starts, with

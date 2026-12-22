@@ -92,7 +92,7 @@ pub struct DeviceCx<'a> {
     pub nets: &'a Nets,
     pub effects: &'a mut Vec<Effect>,
     pub(super) wake: Option<Time>,
-    pub(super) watch: &'a mut Vec<Watch>,
+    pub(super) watch: &'a mut Vec<WatchRequest>,
     pub(super) waker: &'a Waker,
 }
 
@@ -131,14 +131,22 @@ impl DeviceCx<'_> {
 
     /// Ask to be polled whenever `net` changes, from now on.
     pub fn watch(&mut self, net: NetId) {
-        self.watch.push(Watch::Changes(net));
+        self.watch.push(WatchRequest::Start(Watch::Changes(net)));
+    }
+
+    /// Take back [`DeviceCx::watch`], so that the edges of a clock on `net` no
+    /// longer have the device polled. A watch that [`Sim::watch`] set up stays.
+    ///
+    /// [`Sim::watch`]: super::Sim::watch
+    pub fn unwatch(&mut self, net: NetId) {
+        self.watch.push(WatchRequest::Stop(net));
     }
 
     /// Ask to be polled whenever what `net` carries changes, from now on: as
     /// [`DeviceCx::watch`], but a clock changes only when it starts, stops or
     /// becomes another.
     pub fn watch_wave(&mut self, net: NetId) {
-        self.watch.push(Watch::Wave(net));
+        self.watch.push(WatchRequest::Start(Watch::Wave(net)));
     }
 }
 
@@ -149,6 +157,14 @@ pub(crate) enum Watch {
     Changes(NetId),
     /// Each change of what a net carries: see [`DeviceCx::watch_wave`].
     Wave(NetId),
+}
+
+/// What a device asks about its watches.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum WatchRequest {
+    Start(Watch),
+    /// See [`DeviceCx::unwatch`].
+    Stop(NetId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -492,6 +492,42 @@ fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
     assert_eq!(bench.watched, [Watch::Changes(bench.net)], "asking again asks the simulation once");
 }
 
+/// The edges of a clock would have the chip polled for nothing. A net without
+/// one stays watched, as the next wait for it is not far.
+#[test]
+fn a_clock_that_no_wait_is_for_is_watched_no_longer() {
+    let mut bench =
+        Bench::with(|net| (Probe { watch: Some(net), ..Probe::default() }, Probe::default()));
+    let (id, net, driver) = (bench.ids[0], bench.net, bench.driver);
+    let watching = |bench: &mut Bench, cycle, watch| {
+        bench.io.peripherals.typed_mut::<Probe>(id).watch = watch;
+        bench.write(cycle, 0x10, 0);
+    };
+    watching(&mut bench, 1, None);
+    bench.nets.drive(driver, Drive::High, Time::from_us(2));
+    bench.poll(2);
+    bench.nets.drive(driver, Drive::Low, Time::from_us(3));
+    bench.poll(3);
+    assert_eq!(bench.io.unwatched, [], "no clock");
+
+    let clock = Square::new(Frequency::from_khz(500), Time::from_us(4));
+    bench.nets.drive(driver, Drive::Clock(clock), Time::from_us(4));
+    bench.poll(4);
+    assert_eq!(bench.io.unwatched, [net]);
+    assert_eq!(bench.watched, [Watch::Changes(net)]);
+
+    // The next wait has it watched again, for as long as it is there.
+    bench.io.unwatched.clear();
+    watching(&mut bench, 5, Some(net));
+    assert_eq!(bench.watched, [Watch::Changes(net); 2]);
+    for cycle in 6..9 {
+        bench.nets.advance(Time::from_us(cycle));
+        bench.poll(cycle);
+    }
+    assert_eq!(bench.polls()[0], [0, 1, 2, 5, 6, 7, 8]);
+    assert_eq!((&bench.io.unwatched[..], bench.watched.len()), (&[][..], 2));
+}
+
 #[test]
 fn an_access_polls_the_peripheral_it_goes_to_and_no_other() {
     let mut bench = Bench::new(Probe::default(), Probe::default());

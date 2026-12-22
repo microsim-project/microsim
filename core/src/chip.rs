@@ -599,6 +599,7 @@ impl Chip {
             self.answer = Some((cycle, answer));
         }
 
+        self.io.unwatched.drain(..).for_each(|net| cx.unwatch(net));
         for watch in self.watch.drain(..) {
             match watch {
                 Watch::Changes(net) => cx.watch(net),

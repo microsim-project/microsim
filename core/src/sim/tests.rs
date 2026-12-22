@@ -1905,6 +1905,46 @@ fn a_device_that_watches_a_net_is_polled_at_every_edge_of_a_clock() {
     assert_eq!(*polls.lock().unwrap(), [&ends[..1], &edges, &ends[1..]].concat());
 }
 
+/// A second of a clock of 100 MHz has 200 million edges. A device that no
+/// longer watches the net sleeps through them, and through a later change.
+#[test]
+fn a_device_that_takes_its_watch_back_is_polled_no_more() {
+    let (mut sim, net, driver) = clocked_bench();
+    let polls = Log::default();
+    let log = polls.clone();
+    sim.build(ComponentId(0)).add(Probe(move |cx: &mut DeviceCx| {
+        let ns = cx.time.as_ps() / 1_000;
+        if ns < 13 {
+            cx.watch(net);
+        } else {
+            cx.unwatch(net);
+        }
+        log.lock().unwrap().push((ns, cx.nets.level(net)));
+    }));
+    sim.schedule_drive(driver, Drive::HighZ, Time::from_ms(999));
+    sim.run_to(Time::from_secs(1)).unwrap();
+    let edges = [(0, Level::Floating), (3, Level::High), (8, Level::Low), (13, Level::High)];
+    assert_eq!(*polls.lock().unwrap(), edges);
+}
+
+#[test]
+fn a_device_cannot_take_back_a_watch_set_up_from_outside() {
+    let (mut sim, net, driver) = clocked_bench();
+    let polls = Log::default();
+    let log = polls.clone();
+    let id = sim.build(ComponentId(0)).add(Probe(move |cx: &mut DeviceCx| {
+        cx.watch(net);
+        cx.unwatch(net);
+        log.lock().unwrap().push((cx.time.as_ps() / 1_000, cx.nets.level(net)));
+    }));
+    sim.watch(net, id.device());
+    sim.schedule_drive(driver, Drive::HighZ, Time::from_ns(9));
+    sim.run_to(Time::from_us(1)).unwrap();
+    let ends = [(0, Level::Floating), (9, Level::Floating)];
+    let edges = [(3, Level::High), (8, Level::Low)];
+    assert_eq!(*polls.lock().unwrap(), [&ends[..1], &edges, &ends[1..]].concat());
+}
+
 /// A second of a clock of 100 MHz has 200 million edges.
 #[test]
 fn a_task_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {

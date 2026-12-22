@@ -1209,7 +1209,7 @@ impl Nets {
 
     /// Look at the nets as they are at `time` from now on, if it is later than
     /// what they were looked at before.
-    pub(super) fn advance(&mut self, time: Time) {
+    pub(crate) fn advance(&mut self, time: Time) {
         self.now = self.now.max(time);
     }
 
@@ -1567,6 +1567,12 @@ impl Nets {
         let ticks = state.clocking.as_ref().is_some_and(|clocking| clocking.ticking > 0);
         let tracks = ticks.then(|| std::iter::once(&state.track).chain(inputs));
         tracks.into_iter().flatten().filter(|track| track.last().1.clock().is_some())
+    }
+
+    /// Whether `net` carries a clock now, or an input on it reads one, so that
+    /// each of its edges is a change.
+    pub(crate) fn ticks(&self, net: NetId) -> bool {
+        self.ticking(net).next().is_some()
     }
 
     /// The next edge after now of a clock on `net`, or of what an input on it

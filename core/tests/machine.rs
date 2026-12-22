@@ -20,7 +20,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
     AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size, WaitFor, WaitRequest,
 };
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId, Square};
 use microsim_core::sim::{Builder, Cpu, Id, Rate, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
 use toy::{Config, Done, Op, Toy};
@@ -1019,4 +1019,53 @@ fn peripherals_that_keep_changing_the_clock_are_caught() {
     };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let _ = chip.run_until(Time::from_us(1));
+}
+
+/// A peripheral that waits for two changes of a net, with their times.
+#[derive(Clone, Default)]
+struct Twice(Vec<Time>);
+
+impl MemoryMapped for Twice {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        unreachable!("it has no address")
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        unreachable!("it has no address")
+    }
+}
+
+impl Registers for Twice {}
+
+/// A chip that sleeps for good, on a net with a clock that nothing in it waits
+/// for any more, has nothing left to do.
+#[test]
+fn a_clock_that_a_peripheral_waited_for_once_does_not_keep_the_chip_going() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let mut bench = sim.build_component("bench", None).on(rails);
+    let net = bench.add_net("CLK");
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+    let clock = Square::new(Frequency::from_khz(100), Time::from_us(3));
+    sim.schedule_drive(driver, Drive::Clock(clock), Time::from_us(3));
+
+    let mut config = config(&[], &[], None);
+    config.peripherals = Box::new(move |_: &mut Builder| {
+        let wait = move |cx: Cx<Twice>| async move {
+            for _ in 0..2 {
+                cx.changed(net).await;
+                let now = cx.access(|_, bus| bus.time());
+                cx.regs(|twice| twice.0.push(now));
+            }
+        };
+        let mut peripherals = Peripherals::new();
+        peripherals.push("TWICE", Async::new(Twice::default(), wait));
+        (peripherals, AddressMap::new())
+    });
+    let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
+    assert_eq!(sim.run_until(Time::from_secs(1)), Ok(Stop::Halted));
+    let peripherals = &sim.get(id).chip.io.peripherals;
+    let twice = peripherals.typed::<Async<Twice>>(peripherals.find("TWICE").unwrap());
+    assert_eq!(twice.regs(|twice| twice.0.clone()), [Time::from_us(3), Time::from_us(8)]);
+    assert!(sim.now() < Time::from_us(20), "the next edge is at 13 us");
 }
