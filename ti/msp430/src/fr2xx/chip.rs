@@ -35,8 +35,9 @@
 //! SLAU445I section 1.2.1.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
-//! backup memory, the ports, the timers and eUSCI_A have models. Every other
-//! peripheral faults when firmware touches it, naming the register.
+//! backup memory, the ports, the timers, eUSCI_A and eUSCI_B have models.
+//! Every other peripheral faults when firmware touches it, naming the
+//! register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
 //! bonds, and for RST/NMI, on the board's net or one of its own: see
@@ -90,7 +91,7 @@ use crate::cpux::{Cpux, Step};
 use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
 use crate::port::{self, Functions, Pins};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, timer_a};
+use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, spi, timer_a};
 
 /// An MSP430FR2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
@@ -726,7 +727,8 @@ fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<
 
 /// The functions of the pins that models have: each timer's outputs, on a
 /// net of its own that the port of the pin drives the pin from, and its
-/// capture inputs, and each eUSCI_A's TXD and RXD.
+/// capture inputs, and each eUSCI's SPI signals, whose UCxSTE is an input
+/// only, with eUSCI_A's TXD and RXD.
 fn functions(device: &Description, sim: &mut Builder) -> Functions {
     let mut functions = Functions::default();
     let timers =
@@ -740,11 +742,18 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
     }
-    for peripheral in device.peripherals.iter().filter(|p| p.kind == "eusci_a") {
+    for peripheral in device.peripherals.iter().filter(|p| p.kind.starts_with("eusci")) {
         let name = &peripheral.name;
-        let txd = format!("{name}.TXD");
-        functions.outputs.insert(txd.clone(), sim.add_net(txd));
-        functions.inputs.insert(format!("{name}.RXD"));
+        let (mut outputs, mut inputs) = (vec!["SIMO", "SOMI", "CLK"], vec!["SIMO", "SOMI", "CLK"]);
+        inputs.push("STE");
+        if peripheral.kind == "eusci_a" {
+            outputs.push("TXD");
+            inputs.push("RXD");
+        }
+        for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
+            functions.outputs.insert(output.clone(), sim.add_net(output));
+        }
+        functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
     functions
 }
@@ -766,17 +775,35 @@ fn timer(
     timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), outputs)
 }
 
-/// eUSCI_A `peripheral` of `device`, which drives TXD's net in `functions`
-/// and reads RXD from `pins`.
-fn eusci_a(
+/// Add the eUSCI `peripheral` of `device`, A or B, to `peripherals`: it
+/// drives the nets of its outputs in `functions` and reads its inputs from
+/// `pins`.
+fn push_eusci(
     device: &Description,
     peripheral: &PeripheralDescription,
     (pins, functions): (&Pins, &Functions),
+    peripherals: &mut Peripherals,
     sim: &mut Builder,
-) -> Result<fr2xx::eusci_a::EusciA, String> {
-    let txd = functions.outputs[&format!("{}.TXD", peripheral.name)];
+) -> Result<PeripheralId, String> {
+    let name = &peripheral.name;
+    let drivers = spi_drivers(name, functions, sim);
+    if peripheral.kind == "eusci_b" {
+        let new = fr2xx::eusci_b::new(device, peripheral, pins, drivers)?;
+        return Ok(peripherals.push(name, new));
+    }
+    let txd = functions.outputs[&format!("{name}.TXD")];
     let driver = sim.add_driver(txd, INTERNAL);
-    fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver))
+    let new = fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver), drivers)?;
+    Ok(peripherals.push(name, new))
+}
+
+/// The drivers of the SPI outputs of the eUSCI `name`, on their nets in
+/// `functions`.
+fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Drivers {
+    let net = |signal| functions.outputs[&format!("{name}.{signal}")];
+    let [clk, simo, somi] =
+        ["CLK", "SIMO", "SOMI"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+    spi::Drivers { clk, simo, somi }
 }
 
 /// RST/NMI of `device`, among `pins`, with its pull resistor, which pulls
@@ -806,7 +833,8 @@ fn rst(
 /// peripheral for each of the description's, in its order.
 fn place_counters(device: &Description, chip: &mut Chip) {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
-        if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a") {
+        if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b")
+        {
             let domain = chip.add_following_oscillator();
             chip.place(PeripheralId::from_index(index), domain);
         }
@@ -888,9 +916,9 @@ impl Core for Processor {
                     let new = timer(device, peripheral, (&pins, &functions), sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
-                "eusci_a" => {
-                    let new = eusci_a(device, peripheral, (&pins, &functions), sim);
-                    peripherals.push(name, new.map_err(refuse)?)
+                "eusci_a" | "eusci_b" => {
+                    let wired = (&pins, &functions);
+                    push_eusci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "cs" => match cs.take() {
                     Some(cs) => peripherals.push(name, cs),

@@ -640,9 +640,9 @@ fn a_change_of_the_configuration_out_of_reset_faults() {
 }
 
 /// UCSSELx = 01b selects MODCLK on the MSP430FR2433, SLASE59F table 6-7,
-/// whose requests have no model, and SPI mode has none yet.
+/// whose requests have no model.
 #[test]
-fn modclk_and_spi_mode_fault() {
+fn modclk_faults() {
     assert!(unmodelled(msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
@@ -650,15 +650,6 @@ fn modclk_and_spi_mode_fault() {
          mov #0x0041, &0x0500
          mov #6, &0x0506
          mov #0x22d1, &0x0508
-         bic #1, &0x0500
-         jmp ."
-    )));
-    assert!(unmodelled(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov #0x0181, &0x0500
-         mov #6, &0x0506
          bic #1, &0x0500
          jmp ."
     )));

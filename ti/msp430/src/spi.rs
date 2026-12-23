@@ -106,6 +106,15 @@ pub mod stat {
 /// What findings name as having noticed them.
 const BY: &str = "a USCI's SPI receiver";
 
+/// The level of `signal` at its pin now, if it has a plain one.
+fn level_now(signal: &Signal, cx: &BusCx) -> Option<bool> {
+    match cx.nets.reading_at(signal.pin?.input, cx.time()) {
+        Level::High => Some(true),
+        Level::Low => Some(false),
+        _ => None,
+    }
+}
+
 /// A signal of the SPI: its name, like `USCI_B0.CLK`, as its port gives
 /// its pin, and the pin that carries it, if the package bonds one.
 #[derive(Clone, Debug)]
@@ -406,11 +415,17 @@ impl Spi {
 
     /// UCxSTE's level now, if it has a plain one.
     fn ste(&self, cx: &BusCx) -> Option<bool> {
-        match cx.nets.reading_at(self.signals.ste.pin?.input, cx.time()) {
-            Level::High => Some(true),
-            Level::Low => Some(false),
-            _ => None,
-        }
+        level_now(&self.signals.ste, cx)
+    }
+
+    /// UCxCLK's level at its pin now, if it has a plain one.
+    pub fn clk(&self, cx: &BusCx) -> Option<bool> {
+        level_now(&self.signals.clk, cx)
+    }
+
+    /// Whether UCxSTE holds the module inactive while it runs.
+    pub fn held(&self) -> bool {
+        self.on && !self.active
     }
 
     /// The time of the master's next step: the next clock edge, or the

@@ -14,6 +14,7 @@ pub mod bakmem;
 pub mod chip;
 pub mod cs;
 pub mod eusci_a;
+pub mod eusci_b;
 pub mod frctl;
 pub mod pmm;
 pub mod reset;
@@ -81,6 +82,8 @@ mod port_tests;
 mod rst_tests;
 #[cfg(test)]
 mod snmi_tests;
+#[cfg(test)]
+mod spi_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

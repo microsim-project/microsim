@@ -1,10 +1,12 @@
 //! The enhanced universal serial communication interface A, eUSCI_A, in UART
-//! mode. SLAU445I chapter 22, and SLASE59F section 6.10.8.
+//! mode, SLAU445I chapter 22, and in SPI mode, UCSYNC set, chapter 23. Also
+//! SLASE59F section 6.10.8.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], which hand the UART mode to [`crate::uart`] with
-//! the registers it uses. Their bits are where USCI_A's are: UCAxCTLW0's high
-//! byte is UCAxCTL0, its low byte UCAxCTL1, and UCAxSTATW's low byte UCAxSTAT.
+//! registers are [`Regs`], which hand the UART mode to [`crate::uart`] and the
+//! SPI mode to [`crate::spi`] with the registers they use. Their bits are
+//! where USCI_A's are: UCAxCTLW0's high byte is UCAxCTL0, its low byte
+//! UCAxCTL1, and UCAxSTATW's low byte UCAxSTAT.
 //!
 //! # Clock
 //!
@@ -31,12 +33,22 @@
 //! sheet's, which the user's guide refers to. As it gives no limits, any low
 //! pulse shorter than tt may or may not start a character, and is a finding.
 //!
+//! # SPI mode
+//!
+//! A master counts SMCLK as the UART does, and a slave the clock that its
+//! master gives it. UCSWRST resets UCRXIE, UCTXIE, UCRXIFG, UCOE and UCFE and
+//! sets UCTXIFG, section 23.3.1. UCAxMCTLW should be cleared, section 23.3.6,
+//! and a master's UCSSELx = 00b is reserved: both are undefined. So are the
+//! cases of SLAZ664S USCI47 and USCI50, see [`crate::fr2xx::eusci_b`]. UCSTEM,
+//! the slave enable that a 4-pin master drives, has no model and faults.
+//!
 //! # Interrupts
 //!
 //! UCAxIFG's flags request the module's one interrupt with their enables in
 //! UCAxIE. UCAxIV gives the enabled flag first in priority: UCRXIFG 02h,
 //! UCTXIFG 04h, UCSTTIFG 06h and UCTXCPTIFG 08h. A read of it clears that
-//! flag, and a write clears all that are enabled, section 22.3.15.4.
+//! flag. In UART mode a write clears all that are enabled, section
+//! 22.3.15.4, and in SPI mode only the first, section 23.3.8.3.
 //!
 //! # Access
 //!
@@ -46,7 +58,7 @@
 //!
 //! # Not modelled
 //!
-//! A fault: SPI mode, the multiprocessor formats and UCDORM, UCTXADDR,
+//! A fault: the multiprocessor formats and UCDORM, UCTXADDR,
 //! automatic baud rate detection, the IrDA encoder and decoder, and BRCLK from
 //! UCLK or MODCLK, UCSSELx 00b and 01b.
 //!
@@ -79,7 +91,7 @@ use super::sys::Shared;
 use super::{read_lane, write_lane};
 use crate::bcs::{self, Counting, Tick};
 use crate::port::Pins;
-use crate::spi::Signal;
+use crate::spi::{self, Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi};
 use crate::timer_a::Shared as _;
 use crate::uart::{Generator, Registers as UartRegisters, Uart, ctl0, ctl1, flags, stat};
 
@@ -89,6 +101,13 @@ pub mod mctlw {
     pub const UCBRF: u16 = 0x00F0;
     pub const UCOS16: u16 = 0x0001;
 }
+
+/// UCAxCTLW0's UCSTEM in SPI mode, in its low byte. SLAU445I section 23.4.1.
+const UCSTEM: u8 = 0x02;
+/// UCAxCTLW0's low bits that SPI mode reserves.
+const SPI_RESERVED: u8 = 0x3C;
+/// UCAxSTATW's bits in SPI mode. SLAU445I section 23.4.3.
+const SPI_STAT: u8 = spi::stat::UCLISTEN | spi::stat::UCFE | spi::stat::UCOE;
 
 /// UCAxCTLW1's UCGLITx. SLAU445I section 22.4.2.
 const UCGLIT: u16 = 0x0003;
@@ -195,18 +214,23 @@ pub struct Regs {
     mode: u32,
     /// The module's clock domain.
     counting: Counting,
+    /// UART mode, UCSYNC clear.
     uart: Uart,
+    /// SPI mode, UCSYNC set.
+    spi: Spi,
 }
 
 pub type EusciA = Async<Regs>;
 
 /// eUSCI_A `description` of `device`, which reads its inputs from the pins
-/// in `pins` and drives TXD on `txd` with `driver`.
+/// in `pins`, drives TXD on `txd` with `driver`, and its SPI outputs with
+/// `drivers`.
 pub fn new(
     device: &Chip,
     description: &Description,
     pins: &Pins,
     (txd, driver): (NetId, DriverId),
+    drivers: Drivers,
 ) -> Result<EusciA, String> {
     let name = &description.name;
     let Some(n) = description.n.as_deref() else {
@@ -244,38 +268,59 @@ pub fn new(
         mode: 0,
         counting: Counting::default(),
         uart: Uart::new(name, rxd, txd),
+        spi: Spi::new(Signals::of(device, name, pins), false),
     };
-    Ok(Async::new(regs, move |cx| behaviour(cx, driver)))
+    Ok(Async::new(regs, move |cx| behaviour(cx, driver, drivers)))
 }
 
-/// Keep the registers worked out and drive TXD: again after a write, after
-/// the core sleeps or wakes, after its clock changes, at the next thing that
-/// happens, and at a change of RXD.
-async fn behaviour(cx: Cx<Regs>, driver: DriverId) {
-    let mut driven = None;
+/// Keep the registers worked out and drive the outputs: again after a write,
+/// after the core sleeps or wakes, after its clock changes, at the next thing
+/// that happens, and at a change of an input.
+async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
+    let (mut driven, mut spi_driven) = (None, None);
     loop {
-        let (wake, drive, input) = cx.access(|regs, bus| {
+        let (wake, drive, outputs, inputs) = cx.access(|regs, bus| {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
             regs.counting.follow(regs.clock, bus);
-            let next = regs.uart_view(|uart, uart_regs| uart.next(uart_regs, bus));
-            let input = regs.uart_view(Uart::rx_net);
-            (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), input)
+            let uart = regs.uart_view(|uart, uart_regs| uart.next(uart_regs, bus));
+            let spi = regs.spi_view(|spi, spi_regs| spi.next(spi_regs, bus));
+            let next = [uart, spi].into_iter().flatten().min();
+            let mut inputs: Vec<NetId> = regs.uart_view(Uart::rx_net).into_iter().collect();
+            inputs.extend(regs.spi_view(Spi::watched));
+            let outputs = regs.spi_view(Spi::outputs);
+            (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), outputs, inputs)
         });
         if driven != Some(drive) {
             driven = Some(drive);
             cx.drive(driver, drive);
         }
+        drivers.drive(outputs, &mut spi_driven, |driver, drive| cx.drive(driver, drive));
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
-        first(waits.chain(input.map(|net| cx.changed(net)))).await;
+        first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
 
 impl Regs {
     fn enabled(&self) -> bool {
         self.ctl1 & ctl1::UCSWRST == 0
+    }
+
+    /// Whether UCSYNC selects SPI mode.
+    fn sync(&self) -> bool {
+        self.ctl0 & ctl0::UCSYNC != 0
+    }
+
+    fn master(&self) -> bool {
+        self.ctl0 & spi::ctl0::UCMST != 0
+    }
+
+    /// Whether the module is busy: the UART has a character, or the SPI
+    /// master one to shift.
+    fn busy(&self) -> bool {
+        self.uart.busy() || self.spi.busy()
     }
 
     /// The BRCLK line that UCSSELx selects, if it is SMCLK.
@@ -327,6 +372,42 @@ impl Regs {
         value
     }
 
+    /// `f` with the SPI, the registers it uses, and `cx`.
+    fn with_spi<T>(
+        &mut self,
+        cx: &mut BusCx,
+        f: impl FnOnce(&mut Spi, &mut SpiRegisters, &mut BusCx) -> T,
+    ) -> T {
+        let halted = self.master() && Regs::halted(cx, self.mode);
+        let mut regs = SpiRegisters {
+            ctl0: self.ctl0,
+            br: self.brw,
+            stat: &mut self.stat,
+            rxbuf: &mut self.rxbuf,
+            txbuf: self.txbuf,
+            flags: &mut self.ifg,
+            family: Family::Eusci,
+            halted,
+        };
+        f(&mut self.spi, &mut regs, cx)
+    }
+
+    /// `f` with the SPI and a copy of the registers it uses.
+    fn spi_view<T>(&self, f: impl FnOnce(&Spi, &SpiRegisters) -> T) -> T {
+        let (mut stat, mut rxbuf, mut ifg) = (self.stat, self.rxbuf, self.ifg);
+        let regs = SpiRegisters {
+            ctl0: self.ctl0,
+            br: self.brw,
+            stat: &mut stat,
+            rxbuf: &mut rxbuf,
+            txbuf: self.txbuf,
+            flags: &mut ifg,
+            family: Family::Eusci,
+            halted: false,
+        };
+        f(&self.spi, &regs)
+    }
+
     /// `f` with the UART and a copy of the registers it uses.
     fn uart_view<T>(&self, f: impl FnOnce(&Uart, &UartRegisters) -> T) -> T {
         let (mut ctl1, mut stat, mut rxbuf, mut ifg) = (self.ctl1, self.stat, self.rxbuf, self.ifg);
@@ -334,12 +415,13 @@ impl Regs {
         f(&self.uart, &regs)
     }
 
-    /// The level that TXD is driven with: unknown in reset, and the UART's
-    /// otherwise.
+    /// The level that TXD is driven with: unknown in reset, none in SPI mode,
+    /// and the UART's otherwise.
     fn drive(&self) -> Drive {
-        match self.enabled() {
-            false => Drive::Unknown,
-            true => self.uart.drive(),
+        match () {
+            _ if !self.enabled() => Drive::Unknown,
+            _ if self.sync() => Drive::HighZ,
+            _ => self.uart.drive(),
         }
     }
 
@@ -349,14 +431,24 @@ impl Regs {
         if !self.enabled() {
             return Ok(());
         }
-        self.with_uart(cx, Uart::catch_up::<Shared>)?;
-        if self.uart.busy() && !cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time()) {
+        match self.sync() {
+            true => self.with_spi(cx, Spi::catch_up::<Shared>)?,
+            false => self.with_uart(cx, Uart::catch_up::<Shared>)?,
+        }
+        let counting = self.uart.busy() || self.spi_view(Spi::needs_clock);
+        if counting && !cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time()) {
             cx.report(Finding::unknown_frequency(cx.time(), BY));
         }
         Ok(())
     }
 
     // ---- interrupts ----
+
+    /// The bits of UCAxIFG and UCAxIE: four in UART mode, and UCRXIFG and
+    /// UCTXIFG in SPI mode. SLAU445I sections 22.4.11 and 23.4.7.
+    fn flags(&self) -> u16 {
+        if self.sync() { 0x0003 } else { FLAGS }
+    }
 
     /// What UCAxIV reads: the enabled flag first in priority, as twice its
     /// bit's number and 2, or 0. SLAU445I section 22.4.12.
@@ -374,6 +466,7 @@ impl Regs {
     fn hold(&mut self, cx: &mut BusCx) {
         self.clock = None;
         self.uart.stop();
+        self.spi.stop();
         self.stat &= !(stat::UCRXERR | stat::UCBRK | stat::UCPE | stat::UCOE | stat::UCFE);
         self.abctl &= !TIMEOUTS;
         self.ie &= !(flags::RX | flags::TX);
@@ -391,8 +484,8 @@ impl Regs {
                        settle",
             });
         }
-        if self.ctl0 & ctl0::UCSYNC != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "eUSCI_A's SPI mode" });
+        if self.sync() {
+            return self.check_spi(cx);
         }
         if self.ctl0 & ctl0::UCMODE != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -428,13 +521,65 @@ impl Regs {
         Ok(())
     }
 
+    /// Check what the registers set up for SPI mode, as UCSWRST is cleared.
+    fn check_spi(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let mode = self.ctl0 & spi::ctl0::UCMODE;
+        if mode == spi::ctl0::UCMODE {
+            return Err(PeripheralFault::Undefined {
+                what: "UCMODEx = 11b with UCSYNC set, I2C mode, which eUSCI_A has not",
+            });
+        }
+        if self.mctlw != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "UCAxMCTLW set in SPI mode, where SLAU445I section 23.3.6 says it should be \
+                       cleared",
+            });
+        }
+        if self.master() {
+            match self.ctl1 & ctl1::UCSSEL {
+                0 => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "an SPI master with UCSSELx = 00b, which SLAU445I table 23-3 \
+                               reserves",
+                    });
+                }
+                ctl1::UCSSEL_ACLK => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "an SPI master counting MODCLK, UCSSELx 01b",
+                    });
+                }
+                _ => {}
+            }
+            if mode != 0 && self.ctl1 & UCSTEM != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "UCSTEM, the slave enable that a 4-pin SPI master drives on UCxSTE",
+                });
+            }
+        } else if self.ctl0 & spi::ctl0::UCCKPH != 0 {
+            let idle = self.ctl0 & spi::ctl0::UCCKPL != 0;
+            if self.spi.clk(cx) != Some(idle) {
+                return Err(PeripheralFault::Undefined {
+                    what: "clearing UCSWRST of an SPI slave with UCCKPH set while UCxCLK is not \
+                           at its idle level, after which SLAZ664S USCI47 says it sends and \
+                           receives wrongly",
+                });
+            }
+        }
+        self.spi_view(|_, regs| Spi::check(regs))
+    }
+
     /// Release the module from reset, as clearing UCSWRST does, and have the
-    /// clock system keep BRCLK.
+    /// clock system keep BRCLK, which an SPI slave has not.
     fn release(&mut self, cx: &mut BusCx) {
+        let counts = !self.sync() || self.master();
         let shared = cx.shared_mut::<Shared>();
-        self.clock = Some(shared.clocks.get(Line::Smclk));
-        shared.clocks.count(&self.name, Some(Line::Smclk));
-        self.uart.start(self.clock, cx.time());
+        self.clock = counts.then(|| shared.clocks.get(Line::Smclk));
+        shared.clocks.count(&self.name, counts.then_some(Line::Smclk));
+        let clock = self.clock;
+        match self.sync() {
+            true => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
+            false => self.uart.start(clock, cx.time()),
+        }
     }
 
     /// A write of `value` to a register that may only change in reset,
@@ -447,20 +592,25 @@ impl Regs {
     }
 
     fn write_ctlw0(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let (high, low) = ((value >> 8) as u8, value as u8);
-        if low & ctl1::UCDORM != 0 {
+        let (high, mut low) = ((value >> 8) as u8, value as u8);
+        let sync = high & ctl0::UCSYNC != 0;
+        if sync {
+            low &= !SPI_RESERVED;
+        }
+        if !sync && low & ctl1::UCDORM != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "UCDORM, the dormant mode of eUSCI_A's multiprocessor formats",
             });
         }
-        if low & ctl1::UCTXADDR != 0 {
+        if !sync && low & ctl1::UCTXADDR != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "UCTXADDR, the address of eUSCI_A's multiprocessor formats",
             });
         }
         let releasing = !self.enabled() && low & ctl1::UCSWRST == 0;
         let staying = self.enabled() && low & ctl1::UCSWRST == 0;
-        if staying && (high != self.ctl0 || (self.ctl1 ^ low) & ctl1::UCSSEL != 0) {
+        let frozen = ctl1::UCSSEL | if sync { UCSTEM } else { 0 };
+        if staying && (high != self.ctl0 || (self.ctl1 ^ low) & frozen != 0) {
             return Err(CONFIGURING);
         }
         let old = (self.ctl0, self.ctl1);
@@ -487,7 +637,7 @@ impl Regs {
                        does not function correctly",
             });
         }
-        self.stat = value & !stat::UCBUSY;
+        self.stat = value & if self.sync() { SPI_STAT } else { !stat::UCBUSY };
         Ok(())
     }
 
@@ -496,6 +646,9 @@ impl Regs {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCAxTXBUF while UCSWRST holds eUSCI_A in reset",
             });
+        }
+        if self.sync() {
+            return self.write_spi_txbuf(value, cx);
         }
         if self.ctl1 & ctl1::UCTXBRK != 0 && value != 0 {
             return Err(PeripheralFault::Undefined {
@@ -514,12 +667,43 @@ impl Regs {
         Ok(())
     }
 
+    /// A write to UCAxTXBUF in SPI mode. One that a 4-pin master's UCxSTE
+    /// holds inactive, with UCSTEM clear, is undefined, SLAZ664S USCI50.
+    fn write_spi_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.master() && self.spi.held() {
+            return Err(PeripheralFault::Undefined {
+                what: "a write to UCxTXBUF while UCxSTE holds a 4-pin SPI master inactive, \
+                       whose character SLAZ664S USCI50 says may not go out correctly",
+            });
+        }
+        if self.master() && Regs::halted(cx, self.mode) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "eUSCI_A turning on SMCLK, which a low-power mode stops, to transmit",
+            });
+        }
+        // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
+        self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
+        self.with_spi(cx, Spi::write_txbuf);
+        Ok(())
+    }
+
     /// A read of UCAxRXBUF, which clears UCRXIFG and the error flags.
     fn read_rxbuf(&mut self, cx: &mut BusCx) -> u8 {
-        match self.enabled() {
-            true => self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs)),
-            false => self.rxbuf,
+        match (self.enabled(), self.sync()) {
+            (false, _) => self.rxbuf,
+            (true, true) => self.with_spi(cx, Spi::read_rxbuf),
+            (true, false) => self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs)),
         }
+    }
+
+    /// Clear the enabled flag first in priority, as an access of UCAxIV
+    /// does, and give what it read.
+    fn take_iv(&mut self) -> u16 {
+        let iv = self.iv();
+        if iv != 0 {
+            self.ifg &= !(1 << (iv / 2 - 1));
+        }
+        iv
     }
 
     /// The register at `addr`, if the access may be made.
@@ -546,8 +730,11 @@ impl Regs {
             Register::Mctlw => self.mctlw,
             Register::Statw => {
                 // "When UCPEN = 0, UCPE is read as 0."
-                let pe = if self.ctl0 & ctl0::UCPEN == 0 { stat::UCPE } else { 0 };
-                u16::from(self.stat & !pe | u8::from(self.uart.busy()))
+                let pe = match self.ctl0 & ctl0::UCPEN {
+                    0 if !self.sync() => stat::UCPE,
+                    _ => 0,
+                };
+                u16::from(self.stat & !pe | u8::from(self.busy()))
             }
             Register::Rxbuf => u16::from(self.read_rxbuf(cx)),
             Register::Txbuf => u16::from(self.txbuf),
@@ -555,13 +742,7 @@ impl Regs {
             Register::Irctl => self.irctl,
             Register::Ie => u16::from(self.ie),
             Register::Ifg => u16::from(self.ifg),
-            Register::Iv => {
-                let iv = self.iv();
-                if iv != 0 {
-                    self.ifg &= !(1 << (iv / 2 - 1));
-                }
-                iv
-            }
+            Register::Iv => self.take_iv(),
         }
     }
 }
@@ -615,8 +796,9 @@ impl MemoryMapped for Regs {
                 });
             }
             Register::Irctl => self.irctl = self.configure(self.irctl, value)?,
-            Register::Ie => self.ie = (value & FLAGS) as u8,
-            Register::Ifg => self.ifg = (value & FLAGS) as u8,
+            Register::Ie => self.ie = (value & self.flags()) as u8,
+            Register::Ifg => self.ifg = (value & self.flags()) as u8,
+            Register::Iv if self.sync() => _ = self.take_iv(),
             Register::Iv => self.ifg &= !self.ie,
         }
         Ok(())
@@ -637,7 +819,8 @@ impl Registers for Regs {
             return Ok(false);
         }
         self.catch_up(cx)?;
-        if self.uart.busy() && Regs::halted(cx, mode) {
+        let busy = self.uart.busy() || self.spi_view(Spi::needs_clock);
+        if busy && Regs::halted(cx, mode) {
             return Err(PeripheralFault::Unmodelled {
                 what: "eUSCI_A keeping SMCLK on, which a low-power mode stops with SMCLKREQEN \
                        clear, while it is busy",
