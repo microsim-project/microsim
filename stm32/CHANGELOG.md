@@ -22,6 +22,11 @@ What changes for users of `microsim-stm32`.
 - STM32F303: describes the alternate functions of the pads, with the signals
   of each kind of peripheral. A pin that selects EVENTOUT or IR_OUT is driven
   to an unknown level, as on the other chips, where it was left to its pull.
+- STM32F303: models the U(S)ARTs, as those of the STM32G071 without the
+  prescaler, USART1 on PCLK2 and the others on PCLK1. Firmware that used one
+  faulted before.
+- `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
+- `rcc::f3::APB2ENR` is RCC_APB2ENR's offset.
 - `rtc::Prescaler::tick_after` gives the tick of ck_apre after an edge.
 - `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,

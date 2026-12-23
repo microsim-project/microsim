@@ -15,6 +15,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   from a netlist.
 - MSP430G2553 and MSP430FR2433: the watchdog and Timer_A count on across a
   change of their clock, where that faulted before.
+- STM32F303: models the U(S)ARTs, and describes the pads' alternate
+  functions.
 - STM32G071: TAMP_IN1 on PC13 no longer sets its flag as it is enabled at its
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.

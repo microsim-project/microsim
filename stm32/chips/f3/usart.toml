@@ -1,6 +1,13 @@
 # The USART of the STM32F3 series. RM0316 rev 10 chapter 29.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+
+# Table 160: the features of each instance. On the STM32F303xD/E, UART4 lacks
+# flow control, synchronous and smartcard mode, auto baud rate and the driver
+# enable of USART1 to USART3, and UART5 the DMA too.
+variants = ["usart", "uart4", "uart5"]
+
+# Section 29.8: "The peripheral registers have to be accessed by words (32
+# bits)."
+widths = [32]
 
 # Table 82: each vector is shared with an EXTI line.
 
@@ -13,14 +20,17 @@ interrupts = ["global"]
 signals = { TX = "out", RX = "in", CK = "out", CTS = "in", RTS = "out" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-CR3 = { offset = 0x08, reset = 0x0000_0000 }
-BRR = { offset = 0x0C, reset = 0x0000_0000 }
-GTPR = { offset = 0x10, reset = 0x0000_0000 }
-RTOR = { offset = 0x14, reset = 0x0000_0000 }
-RQR = { offset = 0x18, reset = 0x0000_0000 }
-ISR = { offset = 0x1C, reset = 0x0000_00C0 }
-ICR = { offset = 0x20, reset = 0x0000_0000 }
-RDR = { offset = 0x24, reset = 0x0000_0000 }
-TDR = { offset = 0x28, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 29.8.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 29.8.2
+CR3 = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 29.8.3
+BRR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 29.8.4
+GTPR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 29.8.5
+RTOR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 29.8.6
+RQR = { offset = 0x18, reset = 0x0000_0000, checked = true }  # 29.8.7
+# 29.8.8 gives 0x0200_00C0, with bit 25 set though reserved. A revision Y
+# STM32F303RET6 on a NUCLEO-F303RE reads USART2's as 0x0000_00C0 after reset,
+# as the SVD has it.
+ISR = { offset = 0x1C, reset = 0x0000_00C0, checked = true }
+ICR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 29.8.9
+RDR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 29.8.10
+TDR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 29.8.11

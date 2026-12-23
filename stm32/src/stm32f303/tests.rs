@@ -478,3 +478,139 @@ fn the_iwdg_updates_take_6_lsi_periods() {
         assert!(took > period * 5 && took <= period * 6 + Time::from_us(1), "{took:?}");
     }
 }
+
+/// USART1, on APB2, and USART2, UART4 and UART5, on APB1: RM0316 rev 10
+/// table 3.
+const USART1: u32 = 0x4001_3800;
+const USART2: u32 = 0x4000_4400;
+const UART4: u32 = 0x4000_4C00;
+const UART5: u32 = 0x4000_5000;
+/// RCC_APB2ENR and RCC_APB1ENR, sections 9.4.7 and 9.4.8, with their U(S)ART
+/// enables.
+const APB2ENR: u32 = 0x4002_1018;
+const APB1ENR: u32 = 0x4002_101C;
+const USART1EN: u32 = 1 << 14;
+const USART2EN: u32 = 1 << 17;
+const UART4EN: u32 = 1 << 19;
+const UART5EN: u32 = 1 << 20;
+
+/// A sleeping chip with the clocks of every U(S)ART on.
+fn usarts_clocked() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(APB2ENR, Size::Word, USART1EN).unwrap();
+    mcu.write(APB1ENR, Size::Word, USART2EN | UART4EN | UART5EN).unwrap();
+    mcu
+}
+
+/// The fault of `peripheral` at a reserved bit or feature, `what`.
+fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = PeripheralFault::Unmodelled { what };
+    Fault::Component {
+        component,
+        fault: ComponentFault::Peripheral { peripheral: peripheral.into(), fault },
+    }
+}
+
+/// USART_ISR resets to TXE and TC.
+///
+/// RM0316 rev 10 section 29.8.8 gives 0x0200_00C0, with bit 25 set, though
+/// it is reserved. A revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+/// USART2_ISR as 0x0000_00C0 after reset.
+#[test]
+fn usart_isr_resets_to_txe_and_tc() {
+    let mut mcu = usarts_clocked();
+    for usart in [USART1, USART2, UART4, UART5] {
+        assert_eq!(mcu.read(usart + 0x1C, Size::Word), Ok(0x0000_00C0), "{usart:#x}");
+    }
+}
+
+/// RM0316 rev 10 section 29.8.12: the registers end with USART_TDR at 0x28,
+/// with no prescaler at 0x2C. A revision Y STM32F303RET6 reads 0 there, and
+/// keeps nothing written to it.
+#[test]
+fn the_usart_has_no_prescaler() {
+    let mut mcu = usarts_clocked();
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x2C };
+    let fault = ComponentFault::Peripheral { peripheral: "USART2".into(), fault };
+    let fault = Fault::Component { component, fault };
+    assert_eq!(mcu.read(USART2 + 0x2C, Size::Word), Err(fault.clone()));
+    assert_eq!(mcu.write(USART2 + 0x2C, Size::Word, 0), Err(fault));
+}
+
+/// RM0316 rev 10 section 29.8.1: bits 31 to 29 of USART_CR1 are reserved. A
+/// revision Y STM32F303RET6 reads them as 0 after they are written with 1.
+#[test]
+fn usart_cr1_has_no_fifo_bits() {
+    let mut mcu = usarts_clocked();
+    for bit in 29..32 {
+        let fault = unmodelled("USART2", "a reserved bit of USART_CR1");
+        assert_eq!(mcu.write(USART2, Size::Word, 1 << bit), Err(fault), "bit {bit}");
+    }
+}
+
+/// RM0316 rev 10 table 160: on the STM32F303xD/E, UART4 has DMA and UART5
+/// does not. Section 29.8.3: DMAT is bit 7 of USART_CR3, DMAR bit 6.
+#[test]
+fn uart5_has_no_dma() {
+    let mut mcu = usarts_clocked();
+    for bits in [1 << 6, 1 << 7] {
+        assert_eq!(mcu.write(UART4 + 0x08, Size::Word, bits), Ok(()));
+        let fault = unmodelled("UART5", "a reserved bit of USART_CR3 (UART5 has no DMA)");
+        assert_eq!(mcu.write(UART5 + 0x08, Size::Word, bits), Err(fault));
+    }
+}
+
+/// RM0316 rev 10 section 29.8.9: CTSCF, bit 9, and EOBCF, bit 12, are
+/// reserved where flow control and smartcard mode are not supported, and
+/// table 160 supports neither on UART4 and UART5.
+#[test]
+fn uart4_and_uart5_have_no_ctscf_and_eobcf() {
+    let mut mcu = usarts_clocked();
+    for bit in [9, 12] {
+        assert_eq!(mcu.write(USART2 + 0x20, Size::Word, 1 << bit), Ok(()));
+        for (uart, name) in [(UART4, "UART4"), (UART5, "UART5")] {
+            let fault = unmodelled(name, "a reserved bit of USART_ICR");
+            assert_eq!(mcu.write(uart + 0x20, Size::Word, 1 << bit), Err(fault), "{name}");
+        }
+    }
+}
+
+/// USART1's bits last USARTDIV cycles of PCLK2, USART2's of PCLK1.
+///
+/// RM0316 rev 10 section 29.5.4: with oversampling by 16 the baud rate is the
+/// kernel clock divided by USARTDIV. Section 9.2: USART1 is on APB2 and the
+/// others on APB1, and RCC_CFGR3's USARTxSW selects PCLK after reset (section
+/// 9.4.13). DocID026415 rev 5 table 14: PA9 carries USART1_TX and PA2
+/// USART2_TX as AF7.
+#[test]
+fn usart1_counts_pclk2_and_usart2_pclk1() {
+    // PCLK1 = HCLK / 2 and PCLK2 = HCLK / 4: PPRE1 100, PPRE2 101 (section
+    // 9.4.2).
+    for (usart, pin, pclk_divider) in [(USART1, "PA9", 4), (USART2, "PA2", 2)] {
+        let mut mcu = usarts_clocked();
+        mcu.write(0x4002_1004, Size::Word, 0b100 << 8 | 0b101 << 11).unwrap();
+        mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN).unwrap();
+        // PA2 or PA9 in alternate-function mode, AF7.
+        let index = pin[2..].parse::<u32>().unwrap();
+        let (afr, shift) = if index < 8 { (0x20, 4 * index) } else { (0x24, 4 * (index - 8)) };
+        mcu.write(0x4800_0000 + afr, Size::Word, 7 << shift).unwrap();
+        mcu.write(0x4800_0000, Size::Word, 0xA800_0000 | 0b10 << (2 * index)).unwrap();
+        let net = mcu.pad(pin).unwrap();
+        mcu.write(usart + 0x0C, Size::Word, 16).unwrap();
+        mcu.write(usart, Size::Word, 1 << 3 | 1).unwrap();
+        // The idle frame, ten bits, then a byte of 0x00: a start bit and
+        // eight bits low.
+        let bit = Time::from_ns(125) * (16 * pclk_divider);
+        assert_eq!(mcu.advance_to(mcu.sim.now() + bit * 10), Ok(Stop::Deadline));
+        mcu.write(usart + 0x28, Size::Word, 0x00).unwrap();
+        let start = mcu.sim.now();
+        assert_eq!(mcu.advance_to(start + bit * 12), Ok(Stop::Deadline));
+        let history: Vec<_> =
+            mcu.nets().history(net).iter().copied().filter(|&(time, _)| time >= start).collect();
+        assert_eq!(history.len(), 2, "{pin}: {history:?}");
+        assert_eq!(history[0].1, Level::Low, "{pin}");
+        assert_eq!(history[1], (history[0].0 + bit * 9, Level::High), "{pin}");
+    }
+}

@@ -1,8 +1,8 @@
-//! USART and LPUART, as on the STM32C0 and STM32G0.
+//! USART and LPUART, as on the STM32C0, the STM32G0 and the STM32F3.
 //!
-//! The USART is RM0490 rev 6 section 26 and RM0444 rev 6 chapter 33, the LPUART
-//! RM0444 rev 6 chapter 34. Asynchronous mode, 8 data bits, no parity, one or
-//! two stop bits, with the FIFOs disabled.
+//! The USART is RM0490 rev 6 section 26, RM0444 rev 6 chapter 33 and RM0316 rev
+//! 10 chapter 29, the LPUART RM0444 rev 6 chapter 34. Asynchronous mode, 8 data
+//! bits, no parity, one or two stop bits, with the FIFOs disabled.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter and
@@ -61,6 +61,15 @@
 //!
 //! The registers take words (section 26.8), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
+//!
+//! # The STM32F3
+//!
+//! The USART of RM0316 rev 10 chapter 29 is that of the others without the
+//! FIFOs and the prescaler: there is no USART_PRESC, and CR1's FIFO bits are
+//! reserved (section 29.8). Its kernel clock is the PCLK of the APB it is on,
+//! PCLK2 for USART1 and PCLK1 for the others (section 9.2). Table 160 gives the
+//! STM32F303xD/E's UART4 and UART5 no flow control and no smartcard mode, so
+//! USART_ICR has no CTSCF and EOBCF on them, and UART5 no DMA either.
 //!
 //! # The LPUART
 //!
@@ -129,7 +138,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::apb::Word;
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, rcc};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -205,6 +214,15 @@ const RXFRQ: u32 = 1 << 3;
 // USART_ICR: the clear bits that exist on some instance. Those of
 // features the model lacks have nothing to clear.
 const ICR_BITS: u32 = 0x0012_3BFF;
+/// USART_ICR's on the STM32F3's USART1 to USART3 (RM0316 rev 10 section
+/// 29.8.9).
+const F3_ICR_BITS: u32 = 0x0012_1B5F;
+/// USART_ICR's on its UART4 and UART5, without CTSCF and EOBCF, as they
+/// lack flow control and smartcard mode (table 160).
+const F3_UART_ICR_BITS: u32 = 0x0012_095F;
+/// USART_CR1's reserved bits on the STM32F3, which are the FIFO's on the
+/// STM32C0 and STM32G0 (RM0316 rev 10 section 29.8.1).
+const F3_CR1_RESERVED: u32 = 0x7 << 29;
 /// LPUART_ICR's (RM0444 rev 6 section 34.7.9).
 const LPUART_ICR_BITS: u32 = 0x0012_025F;
 
@@ -220,13 +238,25 @@ const USART_ON_DIVIDED_PCLK: &str =
 const LPUART_BRR_MIN: u32 = 0x300;
 
 /// The feature set of an instance (RM0490 rev 6 table 124, RM0444 rev 6 table
-/// 195).
+/// 195, RM0316 rev 10 table 160).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Variant {
     Full,
     Basic,
     /// The LPUART.
     LowPower,
+    /// The STM32F3's USART1 to USART3.
+    F3Usart,
+    /// The STM32F3's UART4, without flow control.
+    F3Uart4,
+    /// The STM32F3's UART5, without flow control and DMA.
+    F3Uart5,
+}
+
+impl Variant {
+    fn f3(self) -> bool {
+        matches!(self, Variant::F3Usart | Variant::F3Uart4 | Variant::F3Uart5)
+    }
 }
 
 /// Index into `Regs::raised_at`.
@@ -255,6 +285,22 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
 ];
 
+/// The registers of a USART of the STM32F3: those of the others without PRESC
+/// (RM0316 rev 10 section 29.8.12).
+pub const F3_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+    ModelledRegister { name: "GTPR", offset: reg::GTPR, reset: Some(0) },
+    ModelledRegister { name: "RTOR", offset: reg::RTOR, reset: Some(0) },
+    ModelledRegister { name: "RQR", offset: reg::RQR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0x0000_00C0) },
+    ModelledRegister { name: "ICR", offset: reg::ICR, reset: Some(0) },
+    ModelledRegister { name: "RDR", offset: reg::RDR, reset: Some(0) },
+    ModelledRegister { name: "TDR", offset: reg::TDR, reset: Some(0) },
+];
+
 /// The registers of an LPUART: a USART's without GTPR and RTOR (RM0444 rev 6
 /// section 34.7.13).
 pub const LPUART_REGISTERS: &[ModelledRegister] = &[
@@ -280,22 +326,47 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         Some("basic") => Variant::Basic,
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
-    add_variant(description, variant, cx);
+    add_variant(description, variant, Apb::One, cx);
 }
 
 /// Add an LPUART, with its TX and RX signals.
 pub fn add_lpuart(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::LowPower, cx);
+    add_variant(description, Variant::LowPower, Apb::One, cx);
 }
 
-fn add_variant(description: &PeripheralDescription, variant: Variant, cx: &mut Context) {
+/// Add a USART of the STM32F3, with its TX and RX signals. Its kernel clock is
+/// PCLK2 if RCC_APB2ENR gates it, as USART1's, else PCLK1 (RM0316 rev 10
+/// section 9.2).
+pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let variant = match description.variant.as_deref() {
+        Some("usart") => Variant::F3Usart,
+        Some("uart4") => Variant::F3Uart4,
+        Some("uart5") => Variant::F3Uart5,
+        other => panic!("{name} is no USART of the STM32F3: {other:?}"),
+    };
+    let gate = chip.gates.iter().find(|gate| &gate.peripheral == name);
+    let apb2 = gate.is_some_and(|gate| gate.register == rcc::f3::APB2ENR);
+    add_variant(description, variant, if apb2 { Apb::Two } else { Apb::One }, cx);
+}
+
+/// The APB that an instance is on, whose PCLK clocks it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Apb {
+    /// APB1, or the only APB of a chip that has one.
+    One,
+    Two,
+}
+
+fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, cx: &mut Context) {
     let name = &description.name;
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description, variant, cx.gate(name), irq, tx, rx, requests);
+    let mut regs = Regs::new(description, variant, cx.gate(name), irq, tx, rx, requests);
+    regs.apb = apb;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -507,6 +578,7 @@ pub struct Regs {
     base: u32,
     names: Names,
     variant: Variant,
+    apb: Apb,
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
     told: Hold,
@@ -561,6 +633,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             variant,
+            apb: Apb::One,
             gate,
             told: Hold::Idle,
             apb_divider: 1,
@@ -734,6 +807,9 @@ impl Regs {
         if self.variant == Variant::LowPower && value & LPUART_CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
         }
+        if self.variant.f3() && value & F3_CR1_RESERVED != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of USART_CR1" });
+        }
         if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
@@ -780,7 +856,10 @@ impl Regs {
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(value & UE != 0);
-            self.apb_divider = shared.clocks.apb_divider();
+            self.apb_divider = match self.apb {
+                Apb::One => shared.clocks.apb_divider(),
+                Apb::Two => shared.clocks.apb2_divider(),
+            };
         }
         Ok(())
     }
@@ -812,9 +891,20 @@ impl Regs {
         Ok(())
     }
 
-    /// LPUART_ICR's bits, or those that USART_ICR has on some instance.
+    /// LPUART_ICR's bits, those of USART_ICR on an STM32F3 instance, or those
+    /// that USART_ICR has on some instance of the others.
     fn icr_bits(&self) -> u32 {
-        if self.variant == Variant::LowPower { LPUART_ICR_BITS } else { ICR_BITS }
+        match self.variant {
+            Variant::LowPower => LPUART_ICR_BITS,
+            Variant::F3Usart => F3_ICR_BITS,
+            Variant::F3Uart4 | Variant::F3Uart5 => F3_UART_ICR_BITS,
+            Variant::Full | Variant::Basic => ICR_BITS,
+        }
+    }
+
+    /// Whether the instance has USART_PRESC, which the STM32F3's lack.
+    fn has_presc(&self) -> bool {
+        !self.variant.f3()
     }
 
     /// Whether the instance has GTPR and RTOR, which the LPUART lacks.
@@ -893,7 +983,7 @@ impl Regs {
                 self.rdr
             }
             reg::TDR => self.tdr_value,
-            reg::PRESC => self.presc,
+            reg::PRESC if self.has_presc() => self.presc,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -926,6 +1016,12 @@ impl Regs {
                 if value & !(EIE | DMAR | DMAT) != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)",
+                    });
+                }
+                if self.variant == Variant::F3Uart5 && value & (DMAR | DMAT) != 0 {
+                    // RM0316 rev 10 table 160: UART5 has no DMA.
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of USART_CR3 (UART5 has no DMA)",
                     });
                 }
                 self.cr3 = value;
@@ -983,7 +1079,7 @@ impl Regs {
                 self.txe = false;
                 self.tc = false;
             }
-            reg::PRESC => {
+            reg::PRESC if self.has_presc() => {
                 if self.variant == Variant::Basic && value != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "the prescaler of a USART with the basic feature set",
