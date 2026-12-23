@@ -11,33 +11,39 @@
 //! switches off (section 9.3.12). A floating or unknown input reads as low, and
 //! is a finding. An edge that EXTI_RTSR or EXTI_FTSR selects sets the line's
 //! bit in EXTI_PR, one for both edges, but only while EXTI_IMR unmasks the line
-//! (section 12.2.4). Setting a bit of EXTI_SWIER is a rising edge on its line,
-//! whatever EXTI_RTSR says (section 12.3.3). Writing 1 to a bit of EXTI_PR
-//! clears it.
+//! (section 12.2.4). While EXTI_EMR unmasks it, the edge sends the core an
+//! event too, which ends WFE and leaves nothing to clear. Setting a bit of
+//! EXTI_SWIER is a rising edge on its line, whatever EXTI_RTSR says (section
+//! 12.3.3). Writing 1 to a bit of EXTI_PR clears it.
 //!
-//! An edge sets the pending bit at the first HCLK edge after it, and a pending
-//! bit requests the interrupt from the edge after that. Line 16 requests PVD,
-//! lines 17 and 18 the interrupt that the comparators share with the ADC, and
-//! the others EXTI0_1, EXTI2_3 and EXTI4_15 (section 12.1.3).
+//! An edge sets the pending bit, and sends the event, at the first HCLK edge
+//! after it, and a pending bit requests the interrupt from the edge after that.
+//! Line 16 requests PVD, lines 17 and 18 the interrupt that the comparators
+//! share with the ADC, and the others EXTI0_1, EXTI2_3 and EXTI4_15 (section
+//! 12.1.3).
 //!
 //! Lines 17 and 18 see the outputs of the comparators (section 15.3.9, see
 //! [`crate::comp`]), and line 16 that of the voltage detector (section 5.4.2,
 //! see [`crate::pwr`]). Lines 19 and 29 are direct.
-//! Their masks matter only in Stop mode, which the RTC or the LPTIM ends
-//! through them. A bit set in EXTI_PR keeps the chip out of Stop mode (section
+//! Their bits of EXTI_IMR matter only in Stop mode, which the RTC or the LPTIM
+//! ends through them. Their bits of EXTI_EMR have the peripheral's interrupt
+//! request send an event as it rises: "Fixed rising edge trigger" (section
+//! 12.2.1). A bit set in EXTI_PR keeps the chip out of Stop mode (section
 //! 12.2.4), which the model refuses.
 //!
 //! The PY32F002B has lines 0 to 7 on the pins of ports A to C, 17, 18 and 29
 //! (PY32F002B Reference Manual V1.0 section 11.2.6).
 //!
-//! Not modelled, and a fault when selected: CPU events (EXTI_EMR), reserved
-//! ports, and a line on a pin that the option bytes or a crystal take.
+//! Not modelled, and a fault when selected: reserved ports, and a line on a pin
+//! that the option bytes or a crystal take.
 // TODO: measure on hardware: how many HCLK cycles the edge detection and
 // synchronisation take, whether an edge reaches EXTI when its pin leaves analog
 // mode or when EXTI_EXTICRx moves a line to a pin at another level (the model:
 // no), and whether a pending bit still requests the interrupt after its line is
 // masked again (the model: it does), and what the reserved bit 19 of EXTI_RTSR,
-// EXTI_FTSR and EXTI_PR reads and does (the model: 0, and nothing).
+// EXTI_FTSR and EXTI_PR reads and does (the model: 0, and nothing), and whether
+// a direct line sends an event as EXTI_EMR unmasks it while the request is
+// there already (the model: no).
 
 use std::iter;
 
@@ -120,6 +126,36 @@ const F002B: Traits = Traits {
     ports: ['A', 'B', 'C'],
     exticr_bits: [0x0101_0303, 0x0101_0101, 0],
 };
+
+/// A direct line, as the peripheral that it is on drives it.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectLine {
+    /// Its bit in EXTI_IMR and EXTI_EMR.
+    bit: u32,
+    high: bool,
+}
+
+impl DirectLine {
+    pub const fn new(line: u32) -> Self {
+        DirectLine { bit: 1 << line, high: false }
+    }
+
+    /// Follow the peripheral's interrupt request, and send the core an event as
+    /// it rises, if EXTI_EMR unmasks the line.
+    pub fn follow(&mut self, requested: bool, cx: &mut BusCx) {
+        let rises = requested && !self.high;
+        self.high = requested;
+        if rises && cx.shared::<Shared>().exti_events & self.bit != 0 {
+            cx.send_event();
+        }
+    }
+
+    /// Whether the line can wake the chip from Stop mode.
+    pub fn wakes(self, cx: &BusCx) -> bool {
+        let shared = cx.shared::<Shared>();
+        (shared.exti_lines | shared.exti_events) & self.bit != 0
+    }
+}
 
 /// Who reports an unclear input.
 const BY: &str = "an EXTI line";
@@ -207,6 +243,7 @@ pub struct Regs {
     pr: u32,
     exticr: [u32; 3],
     imr: u32,
+    emr: u32,
     /// The pins' changes up to this time have been looked at.
     seen: Time,
     /// What each line that can raise an interrupt has seen by then.
@@ -236,6 +273,7 @@ impl Regs {
             pr: 0,
             exticr: [0; 3],
             imr: traits.direct,
+            emr: 0,
             seen: Time::ZERO,
             last: [None; 19],
             arriving: Vec::new(),
@@ -243,10 +281,10 @@ impl Regs {
         }
     }
 
-    /// The lines on pins and [`OUTPUTS`] that can set a pending bit: an edge
-    /// selected and the interrupt unmasked.
+    /// The lines on pins and [`OUTPUTS`] that can set a pending bit or send an
+    /// event: an edge selected, and the interrupt or the event unmasked.
     fn active(&self) -> u32 {
-        (self.rtsr | self.ftsr) & self.imr & (((1 << PINS) - 1) | OUTPUTS)
+        (self.rtsr | self.ftsr) & (self.imr | self.emr) & (((1 << PINS) - 1) | OUTPUTS)
     }
 
     /// What `line` is on.
@@ -304,15 +342,23 @@ impl Regs {
         for finding in findings {
             cx.report(finding);
         }
-        // Set the pending bits of the edges synchronised by now.
+        // The edges synchronised by now take effect.
         let (due, later) = self.arriving.drain(..).partition(|&(at, _)| at <= cx.cycle);
         self.arriving = later;
         for (at, line) in due {
-            self.raise(line, at);
+            self.trigger(line, at, cx);
         }
     }
 
-    fn raise(&mut self, line: usize, cycle: u64) {
+    /// Set the pending bit of `line` at `cycle`, and send the core an event, as
+    /// far as the masks allow.
+    fn trigger(&mut self, line: usize, cycle: u64, cx: &mut BusCx) {
+        if self.emr >> line & 1 != 0 {
+            cx.send_event();
+        }
+        if self.imr >> line & 1 == 0 {
+            return;
+        }
         if self.pr >> line & 1 == 0 {
             self.raised_at[line] = cycle;
         }
@@ -356,12 +402,13 @@ impl Regs {
             reg::RTSR => self.rtsr,
             reg::FTSR => self.ftsr,
             // Section 12.3.3: "a read returns 0 (after hardware clearing)".
-            reg::SWIER | reg::EXTICR4 | reg::EMR => 0,
+            reg::SWIER | reg::EXTICR4 => 0,
             reg::PR => self.pr,
             reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {
                 self.exticr[((offset - reg::EXTICR1) / 4) as usize]
             }
             reg::IMR => self.imr,
+            reg::EMR => self.emr,
             _ => return Err(self.names.no_model(offset)),
         })
     }
@@ -379,7 +426,7 @@ impl Regs {
         };
         let Traits { lines, ignored, direct, exticr_bits, .. } = self.traits;
         let was_active = self.active();
-        let old = (self.rtsr, self.ftsr, self.exticr, self.imr);
+        let old = (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr);
         match offset {
             reg::RTSR => {
                 only(lines | ignored, "a reserved bit of EXTI_RTSR")?;
@@ -391,8 +438,8 @@ impl Regs {
             }
             reg::SWIER => {
                 only(lines, "a reserved bit of EXTI_SWIER")?;
-                for line in each(value & self.imr) {
-                    self.raise(line, cx.cycle);
+                for line in each(value) {
+                    self.trigger(line, cx.cycle, cx);
                 }
             }
             reg::PR => {
@@ -414,16 +461,20 @@ impl Regs {
                 only(lines | direct, "a reserved bit of EXTI_IMR")?;
                 self.imr = self.imr & !mask | value;
             }
-            reg::EMR => only(0, "CPU events from EXTI (EXTI_EMR)")?,
+            reg::EMR => {
+                only(lines | direct, "a reserved bit of EXTI_EMR")?;
+                self.emr = self.emr & !mask | value;
+            }
             _ => return Err(self.names.no_model(offset)),
         }
         if let Err(fault) = self.check_lines(was_active, cx) {
-            (self.rtsr, self.ftsr, self.exticr, self.imr) = old;
+            (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr) = old;
             return Err(fault);
         }
         // Borrowing what is shared to change it has every peripheral polled.
-        if self.imr != old.3 {
-            cx.shared_mut::<Shared>().exti_lines = self.imr;
+        if (self.imr, self.emr) != (old.3, old.4) {
+            let shared = cx.shared_mut::<Shared>();
+            (shared.exti_lines, shared.exti_events) = (self.imr, self.emr);
         }
         Ok(())
     }

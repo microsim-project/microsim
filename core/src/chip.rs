@@ -228,6 +228,9 @@ pub struct Chip {
     /// Cycles for which the instruction being executed asked to halt the
     /// core after it. See [`BusCx::halt_core`].
     halt: u64,
+    /// A peripheral sent the core an event, which it has yet to see. See
+    /// [`BusCx::send_event`].
+    event: bool,
     /// A peripheral has yet to answer an access. See [`BusCx::defer`].
     deferred: bool,
     /// The answer to the deferred access, and the cycle it came at.
@@ -286,6 +289,7 @@ impl Chip {
             shared,
             speeds: Vec::new(),
             halt: 0,
+            event: false,
             deferred: false,
             answer: None,
             outside: false,
@@ -570,7 +574,7 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let polled = self.polled.take();
         let (performed, mut clocks) = self.perform_once(cx, mem, cycle, polled, act);
-        let Performed { result, halt, deferred, mut answer, mut reset, .. } = performed;
+        let Performed { result, halt, mut event, deferred, mut answer, mut reset, .. } = performed;
 
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
@@ -590,10 +594,12 @@ impl Chip {
             let (again, asked) = self.perform_once(cx, mem, cycle, polled, |_, _| ((), also));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
+            event |= again.event;
             clocks = asked;
         }
 
         self.halt += halt;
+        self.event |= event;
         self.deferred |= deferred;
         if let Some(answer) = answer {
             assert!(self.deferred, "a peripheral answered, and no access waits for it");
@@ -819,6 +825,7 @@ impl Chip {
         cause: Reset,
     ) -> Result<(), ComponentFault> {
         self.halt = 0;
+        self.event = false;
         self.deferred = false;
         self.answer = None;
         self.core_reset = true;
@@ -853,7 +860,8 @@ impl Chip {
                 if let Some(drove) = self.returned.take() {
                     power.set_drove(drove);
                 }
-                (self.halt, self.deferred, self.answer) = (0, false, None);
+                (self.halt, self.event) = (0, false);
+                (self.deferred, self.answer) = (false, None);
                 self.core_reset = true;
                 for speed in &mut self.speeds {
                     speed.set_clock(Frequency::from_hz(0), cx);
@@ -1039,6 +1047,12 @@ pub trait Core: Sized + Send + 'static {
         mem: &mut Self::Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault>;
+
+    /// A peripheral sent the core an event, with [`BusCx::send_event`]. Only a
+    /// core that waits for events takes it.
+    fn receive_event(&mut self) {
+        panic!("a peripheral sent an event to a core that takes none");
+    }
 
     /// Whether an idle core has something to do with these interrupt
     /// requests.

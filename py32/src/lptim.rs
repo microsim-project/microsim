@@ -103,6 +103,7 @@ use microsim_stm32::gate::Gate;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
+use crate::exti::DirectLine;
 use crate::kernel::Kernel;
 use crate::rcc::{LPTIM_LSE, LPTIM_LSI, LPTIMSEL};
 
@@ -133,8 +134,8 @@ pub const CNTSTRT: u32 = 1 << 2;
 pub const COUNTRST: u32 = 1 << 3;
 pub const RSTARE: u32 = 1 << 4;
 
-/// The LPTIM's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
-const EXTI_LINE: u32 = 1 << 29;
+/// The LPTIM's line in EXTI (section 12.2.6).
+const EXTI_LINE: u32 = 29;
 
 /// The kernel cycles that a write of LPTIM_ARR and a start take to arrive.
 const DELAY: u64 = 3;
@@ -196,6 +197,7 @@ fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
+        line: DirectLine::new(EXTI_LINE),
         traits,
         arrm: Flag::default(),
         arrok: Flag::default(),
@@ -227,6 +229,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 bus.fault(fault);
                 return None;
             }
+            regs.line.follow(regs.interrupts(bus.cycle) != 0, bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -297,6 +300,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    /// The line in EXTI that the interrupt request is on.
+    line: DirectLine,
     traits: Traits,
     arrm: Flag,
     arrok: Flag,
@@ -468,9 +473,9 @@ impl Regs {
             return refused("Stop mode while the LPTIM counts PCLK, which it stops");
         }
         let to_come = self.arrm.enabled || self.arrok.enabled && self.pending.is_some();
-        if to_come && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+        if to_come && !self.line.wakes(cx) {
             return refused(
-                "Stop mode with the LPTIM's interrupt on and its line 29 masked in EXTI_IMR, so \
+                "Stop mode with the LPTIM's interrupt on and its line 29 masked in EXTI_IMR and EXTI_EMR, so \
                  that it does not wake the chip",
             );
         }

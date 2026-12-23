@@ -914,7 +914,8 @@ impl Io {
         assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");
         let answer = self.answer.take();
         let (reset, fault) = (cx.take_reset(), self.fault.take());
-        Performed { result, frequency, halt, deferred, answer, reset, fault }
+        let event = cx.take_event();
+        Performed { result, frequency, halt, event, deferred, answer, reset, fault }
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
@@ -1134,6 +1135,8 @@ pub(super) struct Performed<R> {
     pub(super) result: R,
     pub(super) frequency: Option<ClockChange>,
     pub(super) halt: u64,
+    /// Whether a peripheral sent the core an event.
+    pub(super) event: bool,
     pub(super) deferred: bool,
     pub(super) answer: Option<Result<u32, ComponentFault>>,
     pub(super) reset: Option<ResetRequest>,

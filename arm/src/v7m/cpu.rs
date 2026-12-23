@@ -1414,6 +1414,11 @@ impl Cpu {
         self.scs.aux_fault(inputs);
     }
 
+    /// Set the event register, as an event from outside the core does.
+    pub fn receive_event(&mut self) {
+        self.event = true;
+    }
+
     /// Whether WFI or WFE has stopped the core.
     pub fn sleeping(&self) -> bool {
         self.sleep.is_some()

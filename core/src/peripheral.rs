@@ -86,6 +86,8 @@ pub struct BusCx<'a> {
     waits: Vec<WaitRequest>,
     frequency: Option<ClockChange>,
     halt: u64,
+    /// Whether a peripheral sent the core an event.
+    event: bool,
     deferred: bool,
     answer: Option<Result<u32, PeripheralFault>>,
     /// The access is not the core's: see [`BusCx::from_outside`].
@@ -246,6 +248,7 @@ impl<'a> BusCx<'a> {
             waits: Vec::new(),
             frequency: None,
             halt: 0,
+            event: false,
             deferred: false,
             answer: None,
             outside: false,
@@ -722,6 +725,22 @@ impl<'a> BusCx<'a> {
     /// The cycles for which a register access asked to halt the core.
     pub fn take_halt(&mut self) -> u64 {
         std::mem::take(&mut self.halt)
+    }
+
+    /// Send the core an event at `cx.cycle`, as a chip's logic does through a
+    /// Cortex-M's RXEV input. Events sent before the core looks are one.
+    ///
+    /// Only a core that takes events may be sent one: see
+    /// [`Core::receive_event`].
+    ///
+    /// [`Core::receive_event`]: crate::chip::Core::receive_event
+    pub fn send_event(&mut self) {
+        self.event = true;
+    }
+
+    /// Whether a peripheral sent the core an event.
+    pub fn take_event(&mut self) -> bool {
+        std::mem::take(&mut self.event)
     }
 
     /// Leave this access unanswered for now, as a peripheral that stalls

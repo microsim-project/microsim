@@ -349,6 +349,7 @@ impl<C: Core> Machine<C> {
         if self.parked.is_some() {
             return self.carry_on_parked();
         }
+        self.pass_event();
         let lines = self.chip.io.interrupts(self.cpu.now());
         let step = self.cpu.advance(lines, &mut self.mem, &self.chip)?;
         Ok(self.activity(step))
@@ -389,8 +390,16 @@ impl<C: Core> Machine<C> {
         }
     }
 
+    /// Give the core the event that a peripheral sent it, if one did.
+    fn pass_event(&mut self) {
+        if std::mem::take(&mut self.chip.event) {
+            self.cpu.receive_event();
+        }
+    }
+
     /// The core is idle. It is blocked unless an interrupt ends that now.
     fn blocked(&mut self, period: u64) -> Activity {
+        self.pass_event();
         if self.cpu.has_work(self.chip.io.interrupts(self.cpu.now())) {
             return Activity::Running;
         }

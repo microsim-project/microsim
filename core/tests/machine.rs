@@ -41,6 +41,8 @@ const SLOW: u32 = 0x4;
 const HALT: u32 = 0x8;
 /// A register of a [`Dev`] that reads as [`OTHER_READ`].
 const OTHER: u32 = 0xC;
+/// A register of a [`Dev`] whose read has it send the core an event.
+const EVENT: u32 = 0x10;
 
 const VALUE_READ: u32 = 0x1234;
 const OTHER_READ: u32 = 0x9ABC;
@@ -68,6 +70,10 @@ impl MemoryMapped for Dev {
             }
             HALT => {
                 cx.halt_core(HALT_CYCLES);
+                Ok(0)
+            }
+            EVENT => {
+                cx.send_event();
                 Ok(0)
             }
             offset => Err(PeripheralFault::NoModel { register: None, offset }),
@@ -252,6 +258,16 @@ fn a_halt_starts_once_the_instruction_is_over() {
     let mut chip = chip(&[Op::Run(2), Op::Read(DEV + HALT), Op::Read(DEV + VALUE)], None);
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(2, Done::Read(0)), (3 + HALT_CYCLES, Done::Read(VALUE_READ))]);
+}
+
+/// An event that an access has a peripheral send reaches the core once the
+/// instruction is over.
+#[test]
+fn an_event_reaches_the_core_once() {
+    let mut chip = chip(&[Op::Read(DEV + EVENT), Op::Run(3), Op::Read(DEV + VALUE)], None);
+    run_out(&mut chip);
+    let done = [(0, Done::Read(0)), (1, Done::Event), (4, Done::Read(VALUE_READ))];
+    assert_eq!(chip.cpu.done, done);
 }
 
 /// A line is requested if any peripheral requests it.

@@ -40,8 +40,10 @@ const EXTI: u32 = 0x4002_1800;
 const EXTI_SWIER: u32 = EXTI + 0x08;
 const EXTI_PR: u32 = EXTI + 0x0C;
 const EXTI_IMR: u32 = EXTI + 0x80;
+const EXTI_EMR: u32 = EXTI + 0x84;
 const FLASH: u32 = 0x4002_2000;
 const GPIOA: u32 = 0x5000_0000;
+const SCR: u32 = 0xE000_ED10;
 const GPIOB: u32 = 0x5000_0400;
 const SYSCFG_CFGR2: u32 = 0x4001_0018;
 const TIM1: u32 = 0x4001_2C00;
@@ -199,6 +201,16 @@ impl Bench {
         self
     }
 
+    /// Have the firmware sleep with WFE in place of WFI.
+    #[track_caller]
+    fn with_wfe(&mut self) -> &mut Self {
+        let loaded = 0x2000_0100..0x2000_0140;
+        let mut halves = loaded.step_by(2);
+        let wfi = halves.find(|&addr| self.mcu.read(addr, Size::Half) == Ok(0xBF30)).unwrap();
+        self.mcu.write(wfi, Size::Half, 0xBF20).unwrap();
+        self
+    }
+
     /// The text of the fault that going into deep sleep, or what follows,
     /// raises.
     #[track_caller]
@@ -337,6 +349,63 @@ fn a_masked_line_or_a_disabled_interrupt_does_not_wake_the_chip() {
         b.stop().press();
         b.after(Time::from_ms(1));
         assert!(b.stopped());
+    }
+}
+
+/// An EXTI line in event mode ends WFE, from Stop mode or from Sleep mode, and
+/// leaves nothing pending. It does not end WFI.
+///
+/// RM table 6-5: "If using WFE to enter stop mode: - Any EXTI Line configured
+/// in event mode." Section 6.2.2 says the same of Sleep mode, where "it is not
+/// necessary to clear the peripheral interrupt pending bit or the NVIC IRQ
+/// channel pending bit".
+#[test]
+fn an_event_on_a_pin_ends_wfe_but_not_wfi() {
+    for (wfe, deep) in [(true, true), (true, false), (false, true)] {
+        let mut b = bench();
+        b.modify(EXTI_IMR, 1, 0).set(EXTI_EMR, 1);
+        if wfe {
+            b.with_wfe();
+        }
+        if !deep {
+            b.set(CLEAR, SCR);
+        }
+        b.stop().after(Time::from_ms(1));
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        assert_eq!(b.stopped(), !wfe);
+        if wfe {
+            let took = b.went("PA5", Level::Low) - pressed;
+            let least = if deep { Time::from_us(7) } else { Time::ZERO };
+            assert!((least..=least + REACTION).contains(&took), "{took:?}");
+        }
+        assert_eq!(b.read(EXTI_PR), 0);
+    }
+}
+
+/// The direct lines send events too: the interrupt request of the RTC or the
+/// LPTIM ends WFE in Stop mode through EXTI_EMR, with its interrupt disabled in
+/// the NVIC.
+///
+/// RM section 12.2.5: "The direct type event will generate an interrupt in the
+/// EXTI module, and will generate an event signal to wake up the system and the
+/// CPU subsystem."
+#[test]
+fn the_rtc_and_the_lptim_end_wfe_through_their_direct_lines() {
+    let lines = 1 << 19 | 1 << 29;
+    let mut rtc = bench();
+    rtc.rtc(RTC_ON_LSI, 0).set(RTC + 0x04, 0);
+    // Clear SECF right after it was set, and see the next one.
+    while rtc.read(RTC + 0x04) & SECIE == 0 {
+        rtc.after(Time::from_us(1));
+    }
+    rtc.set(RTC + 0x04, 0).set(RTC, SECIE);
+    let mut lptim = with_lse();
+    lptim.lptim(LPTIM_ON_LSI);
+    for (mut b, name) in [(rtc, "the RTC"), (lptim, "the LPTIM")] {
+        b.with_wfe().set(ISER, 0).modify(EXTI_IMR, lines, 0).set(EXTI_EMR, lines);
+        b.stop().after(periods(70));
+        assert!(!b.stopped(), "{name} did not wake the chip");
     }
 }
 

@@ -938,6 +938,12 @@ impl Core for Cpu {
         resume(self, answer, mem, chip)
     }
 
+    /// The RXEV input, which brings events from outside the core, as from
+    /// another processor's SEV (DDI 0419E section B1.5.18).
+    fn receive_event(&mut self) {
+        Cpu::receive_event(self);
+    }
+
     fn has_work(&mut self, lines: u64) -> bool {
         self.set_irq_lines(nvic_lines(lines));
         Cpu::has_work(self)
@@ -996,6 +1002,12 @@ impl Core for v7m::Cpu {
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
         resume(self, answer, mem, chip)
+    }
+
+    /// The RXEV input, which brings events from outside the core, as from
+    /// another processor's SEV (DDI 0403E.e section B1.5.18).
+    fn receive_event(&mut self) {
+        v7m::Cpu::receive_event(self);
     }
 
     fn has_work(&mut self, lines: u64) -> bool {

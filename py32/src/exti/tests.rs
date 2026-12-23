@@ -143,6 +143,21 @@ fn a_masked_line_sets_no_pending_bit() {
     assert_eq!(b.at(120).read(reg::PR), 0);
 }
 
+/// RM section 12.2.4: "The event generated to the CPU after the event is
+/// enabled", while EXTI_PR "is only set when the CPU Interrupt Mask Register
+/// (EXTI_IMR) is configured as unmasked".
+#[test]
+fn an_event_leaves_no_pending_bit() {
+    let mut b = bench();
+    b.lines(0, 1, 0).set(reg::EMR, 1).drive(PA0, Drive::High, 100);
+    assert_eq!(b.at(110).read(reg::PR), 0);
+    b.set(reg::SWIER, 1);
+    assert_eq!((b.read(reg::PR), b.read(reg::EMR)), (0, 1));
+    // Both masks may let the edge through.
+    b.set(reg::IMR, 1).set(reg::SWIER, 1);
+    assert_eq!(b.read(reg::PR), 1);
+}
+
 /// RM section 12.1.3: the interrupts are PVD at position 1 for line 16, EXTI0_1
 /// at 5, EXTI2_3 at 6, EXTI4_15 at 7, and at 12 the comparators' lines 17 and
 /// 18. Section 12.3.3: EXTI_SWIER triggers any configurable line, and reads as
@@ -247,7 +262,7 @@ fn the_rtcs_line_has_no_edges_to_select() {
 #[test]
 fn what_is_not_modelled_is_refused() {
     for (offset, value, what) in [
-        (reg::EMR, 1, "EXTI_EMR"),
+        (reg::EMR, 1 << 20, "EXTI_EMR"),
         (reg::EXTICR1, 3, "reserved port"),
         (reg::EXTICR1, 1 << 2, "reserved port"),
         (reg::EXTICR2, 2 << 8, "reserved port"),

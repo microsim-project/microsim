@@ -50,6 +50,8 @@ pub enum Done {
     Woke,
     /// The chip told the core to start from this address.
     Started(u32),
+    /// An event that a peripheral sent.
+    Event,
 }
 
 /// What a chip with this core is built from.
@@ -186,6 +188,10 @@ impl Core for Toy {
         self.next += 1;
         self.cycle += 1;
         Ok(Step::Running)
+    }
+
+    fn receive_event(&mut self) {
+        self.done.push((self.cycle, Done::Event));
     }
 
     fn start_from(&mut self, address: u32) {

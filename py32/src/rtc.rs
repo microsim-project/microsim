@@ -97,6 +97,7 @@ use microsim_stm32::rcc::RtcClock;
 use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
+use crate::exti::DirectLine;
 
 pub mod reg {
     pub const CRH: u32 = 0x00;
@@ -122,8 +123,8 @@ pub const CNF: u32 = 1 << 4;
 pub const RTOFF: u32 = 1 << 5;
 const FLAGS: u32 = SECF | ALRF | OWF;
 
-/// The RTC's line in EXTI, by its bit in EXTI_IMR (section 12.3.8).
-const EXTI_LINE: u32 = 1 << 19;
+/// The RTC's line in EXTI (section 12.2.6).
+const EXTI_LINE: u32 = 19;
 
 // BKP_RTCCR, section 24.4.11.
 pub const CAL: u32 = 0x7F;
@@ -174,6 +175,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
+        line: DirectLine::new(EXTI_LINE),
         state: State::default(),
         reset_at: Time::ZERO,
     };
@@ -188,6 +190,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
             regs.drive_out(bus);
+            regs.line.follow(regs.interrupts(bus.cycle) != 0, bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -359,6 +362,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    /// The line in EXTI that the interrupt request is on.
+    line: DirectLine,
     state: State,
     /// The last reset by RCC that was seen.
     reset_at: Time,
@@ -693,10 +698,10 @@ impl Registers for Regs {
                  of it",
             );
         }
-        let masked = cx.shared::<Shared>().exti_lines & EXTI_LINE == 0;
+        let masked = !self.line.wakes(cx);
         if *enables != 0 && counter.is_some() && masked {
             return refused(
-                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR, so \
+                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR and EXTI_EMR, so \
                  that it does not wake the chip",
             );
         }
