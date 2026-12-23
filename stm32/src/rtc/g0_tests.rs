@@ -595,7 +595,7 @@ fn what_is_not_modelled_is_refused() {
     for (cr, what) in [
         (ITSE, "the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)"),
         (TAMPTS, "the RTC's timestamp while the calendar does not count"),
-        (COE, "the RTC's calibration output CALIB (RTC_CR COE)"),
+        (COE, "the RTC's calibration output CALIB while the calendar does not count"),
         (1 << 7, "a reserved bit of RTC_CR"),
         (1 << 27, "a reserved bit of RTC_CR"),
     ] {

@@ -12,6 +12,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.
 - STM32G071: models the RTC's output TAMPALRM on RTC_OUT1 and RTC_OUT2.
+- STM32G071: models the RTC's calibration output CALIB.
 - AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
   differential conversion as an ATmega2560 does, also when a trigger starts
   it.

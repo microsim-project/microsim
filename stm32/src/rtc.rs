@@ -138,7 +138,8 @@
 //! the manual rules out. So is the timestamp of the switch to VBAT (ITSE).
 //!
 //! The outputs RTC_OUT1 and RTC_OUT2 carry TAMPALRM, the output of the alarms,
-//! the wakeup timer and the tamper flags: see [`output`].
+//! the wakeup timer and the tamper flags, and the calibration clock CALIB:
+//! see [`output`].
 //!
 //! The timestamp input RTC_TS is on the pad that the chip's description gives
 //! it, PC13 on the G071 (DS12232 rev 5 table 12). While TSE is set, the RTC has
@@ -893,6 +894,9 @@ pub struct Regs {
     /// The net of [`output::TAMPER_FLAGS`], if the family has a model of the
     /// outputs.
     tamper_flags: Option<NetId>,
+    /// The RTCCLK edge at which CALIB takes its pin, its first rising edge
+    /// after COE was set, while COE is set.
+    calib: Option<u64>,
 }
 
 impl Regs {
@@ -938,6 +942,7 @@ impl Regs {
             tsovf: false,
             outputs: [None; 2],
             tamper_flags: None,
+            calib: None,
         }
     }
 
@@ -1552,6 +1557,7 @@ impl Regs {
         regs.stamp = None;
         regs.due.clear();
         regs.tsovf = false;
+        regs.calib = None;
         regs
     }
 
@@ -1567,7 +1573,8 @@ impl Regs {
         };
         let [a, b, wakeup] = self.events.map(|event| event.next);
         let due = self.due.first().map(|due| due.flags_at);
-        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise(), due];
+        let calib = self.calib.filter(|&at| Regs::edge(cx).is_none_or(|edge| edge < at));
+        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise(), due, calib];
         let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
         let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
         let time = event.into_iter().chain(overflow).min()?;
@@ -1772,6 +1779,11 @@ impl Regs {
                 what: "the RTC's initialisation mode while its timestamp is enabled or due",
             });
         }
+        if self.cr & COE != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's initialisation mode while CALIB is on (RTC_CR COE)",
+            });
+        }
         let too_soon = self.too_soon(clock.hz(), cx);
         if too_soon {
             cx.report(Finding::erratum(Regs::now(cx), self.layout.init_erratum));
@@ -1879,6 +1891,9 @@ impl Regs {
         }
         let old = self.cr;
         self.cr = value;
+        if value & !old & COE != 0 {
+            self.calib = self.calib_rise(cx);
+        }
         if (old ^ value) & BYPSHAD != 0 {
             self.locked = None;
             self.rsf_kept = false;

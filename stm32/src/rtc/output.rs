@@ -8,8 +8,16 @@
 //! set (section 30.6.7). With TAMPALRM_TYPE it is open drain: it drives low,
 //! and lets go of the pin for high, with a pull-up while TAMPALRM_PU is set.
 //!
-//! TAMPALRM is on RTC_OUT1. With OUT2EN it is on RTC_OUT2, unless COE puts
-//! CALIB there (table 154).
+//! CALIB, with COE, is a clock from the prescalers (section 30.3.15). With
+//! COSEL clear it is RTCCLK over 64, from the asynchronous prescaler, and with
+//! COSEL RTCCLK over 256 times PREDIV_A + 1, from the synchronous one. The
+//! RTC takes the pin at its first rising edge after COE is set. Until then, the
+//! GPIO has it and IDR reads it. A revision B STM32G071 on a NUCLEO-G071RB has
+//! both at 512 Hz and at 1 Hz with an LSE of 32.768 kHz, the first with
+//! PREDIV_A at 0x7F and 0x3F.
+//!
+//! TAMPALRM is on RTC_OUT1, and CALIB too while TAMPALRM is off. With OUT2EN,
+//! TAMPALRM is on RTC_OUT2, unless COE puts CALIB there (table 154).
 //!
 //! The outputs are on the pads that the chip's description gives them, PC13
 //! and PA4 on the G071 (DS12232 rev 5 table 12). While one is on, the RTC
@@ -19,21 +27,27 @@
 //! with the GPIO in input, analog and output mode, open drain floating
 //! whatever PUPDR says, and with TAMPALRM_PU pulled up, IDR at 0 whatever the
 //! pin's level, and TAMPALRM on RTC_OUT1 with CALIB on RTC_OUT2. It lets go
-//! of a pin within 1 ms (the model: at once).
+//! of a pin for TAMPALRM within 1 ms (the model: at once).
 // TODO: measure on hardware: what EXTI sees on a pin that the RTC drives (the
 // model: nothing, as in analog mode), and how soon TAMPALRM follows a flag
 // (the model: at once).
 //!
 //! Not modelled, and a fault: an output without a pin on the part's package,
-//! and an output on a pin that TAMP has as a tamper input or the RTC as
-//! RTC_TS, which table 153 gives a priority that the model does not follow.
-//! So is CALIB (COE).
+//! two outputs on one pin of a package that bonds PA4 and PC13 together, and
+//! an output on a pin that TAMP has as a tamper input or the RTC as RTC_TS,
+//! which table 153 gives a priority that the model does not follow. So are
+//! CALIB with prescalers that do not make it a square wave, while the
+//! calendar does not count or in initialisation mode, a change of COSEL while
+//! COE is set, and CALIB leaving its pin, as COE is cleared or OSEL, TAMPOE or
+//! OUT2EN move it, which a revision B STM32G071 on a NUCLEO-G071RB does at
+//! irregular times.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square};
+use microsim_core::units::Frequency;
 
-use super::{COE, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE, TAMPOE, TSE};
+use super::{COE, COSEL, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE, TAMPOE, TSE};
 use crate::{Context, Pin, PortInputs, Shared};
 
 /// The signals by which the RTC tells the ports of RTC_OUT1 and RTC_OUT2 that
@@ -108,9 +122,10 @@ pub(super) fn outputs(pads: &[Option<String>; 2], cx: &mut Context) -> [Option<O
     outputs
 }
 
-/// The nets of the pins that the RTC drives as outputs, for TAMP.
+/// The nets of the pins that the RTC drives as outputs, or takes for CALIB,
+/// for TAMP.
 pub fn driven_nets(shared: &Shared) -> Vec<NetId> {
-    nets(shared, |port| port.rtc_output)
+    shared.rtc_outputs.into_iter().flatten().collect()
 }
 
 /// The nets of the pads that `bits` of each port's inputs give.
@@ -164,33 +179,69 @@ impl Regs {
         }
     }
 
+    /// CALIB as a clock, and the RTCCLK edges of its rising edges, from the
+    /// first on, every so many: those of the 6th stage of the asynchronous
+    /// prescaler, or with COSEL of the 8th stage of the synchronous one
+    /// (section 30.3.15), while the calendar counts.
+    ///
+    /// With COSEL clear, it is bit 5 of a counter that counts RTCCLK up from
+    /// each tick of ck_apre: it falls at the tick and rises 32 edges later.
+    /// With COSEL, it is bit 7 of SS, which rises with SS at 0xFF, every 256
+    /// ticks from the first after the calendar starts counting. Both are a
+    /// square wave as the RTC refuses other prescalers.
+    fn calib_wave(&self, cx: &BusCx) -> Option<(Square, u64, u64)> {
+        let clock = Regs::rtcclk(cx)?;
+        let from = self.counter?.from?;
+        let (first, every) = if self.cr & COSEL == 0 {
+            (from + 32, 64)
+        } else {
+            let every = 256 * self.prediv_a();
+            (from + every, every)
+        };
+        let divider = u32::try_from(every).expect("the prescalers are small");
+        let square = Square::new(Frequency::from_hz(clock.hz()), clock.edge(first)?);
+        Some((square.divided_by(divider), first, every))
+    }
+
+    /// The RTCCLK edge of CALIB's first rising edge after the cycle being
+    /// processed, at which the RTC takes its pin.
+    pub(super) fn calib_rise(&self, cx: &BusCx) -> Option<u64> {
+        let (_, first, every) = self.calib_wave(cx)?;
+        let next = Regs::next_edge(cx).max(first);
+        Some(first + (next - first).div_ceil(every) * every)
+    }
+
     /// Drive the outputs as RTC_CR and the flags have them.
     pub(super) fn follow_outputs(&mut self, cx: &mut BusCx) {
         let tampalrm = self.tampalrm(cx);
-        for (output, carried) in self.outputs.iter_mut().zip(carried(self.cr)) {
+        let taken = self.calib.is_some_and(|at| Regs::edge(cx).is_some_and(|edge| edge >= at));
+        let calib = self.calib_wave(cx).filter(|_| taken).map(|(square, ..)| Drive::Clock(square));
+        let mut nets = [None; 2];
+        for ((output, carried), net) in self.outputs.iter_mut().zip(carried(self.cr)).zip(&mut nets)
+        {
             let Some(output) = output else { continue };
             let drive = match carried {
                 Some(Carried::Tampalrm) => Some(tampalrm),
-                Some(Carried::Calib) => unreachable!("the RTC refuses CALIB"),
+                Some(Carried::Calib) => calib,
                 None => None,
             };
+            *net = carried.map(|_| output.pin.net);
             output.follow(drive, cx);
         }
+        cx.shared_mut::<Shared>().rtc_outputs = nets;
     }
 
     /// Refuse a setup of the outputs in RTC_CR `value` that the model does not
     /// have.
     pub(super) fn check_outputs(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        if value & (OSEL | COE | OUT2EN | TAMPOE) == 0 {
+        if (value | self.cr & COE) & (OSEL | COE | OUT2EN | TAMPOE) == 0 {
             return Ok(());
         }
         if !self.layout.outputs {
             return refuse("the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)");
         }
-        if value & COE != 0 {
-            return refuse("the RTC's calibration output CALIB (RTC_CR COE)");
-        }
+        self.check_calib(value, cx)?;
         let mut nets = Vec::new();
         for (output, carried) in self.outputs.iter().zip(carried(value)) {
             match (output, carried) {
@@ -204,6 +255,12 @@ impl Regs {
                 (Some(output), Some(_)) => nets.push(output.pin.net),
             }
         }
+        if nets.len() == 2 && nets[0] == nets[1] {
+            return refuse(
+                "two outputs of the RTC on one pin, which carries RTC_OUT1 and RTC_OUT2 \
+                 (RTC_CR COE, OUT2EN)",
+            );
+        }
         let mut inputs = nets_of_tamper_inputs(cx.shared::<Shared>());
         if value & TSE != 0 {
             inputs.extend(self.timestamp_input.map(|input| input.pin.net));
@@ -212,6 +269,54 @@ impl Regs {
             return refuse(
                 "an output of the RTC on a pin that a tamper input or RTC_TS has (RM0444 rev 6 \
                  table 153)",
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Regs {
+    /// Refuse a setup of CALIB in RTC_CR `value` that the model does not have.
+    fn check_calib(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        let old = self.cr;
+        if old & COE != 0 {
+            if value & COE == 0 {
+                // A revision B STM32G071 on a NUCLEO-G071RB lets go of the pin
+                // at times that the measurements do not explain.
+                return refuse("switching CALIB off (RTC_CR COE)");
+            }
+            if (value ^ old) & COSEL != 0 {
+                return refuse("a change of RTC_CR's COSEL while COE is set");
+            }
+            let calib = |cr| carried(cr).iter().position(|&c| c == Some(Carried::Calib));
+            if calib(value) != calib(old) {
+                return refuse(
+                    "moving CALIB to another pin or off its pin while COE is set (RTC_CR OSEL, \
+                     TAMPOE, OUT2EN)",
+                );
+            }
+        }
+        if value & !old & COE == 0 {
+            return Ok(());
+        }
+        let counts = self.counter.is_some_and(|counter| counter.from.is_some());
+        if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
+            return refuse("the RTC's calibration output CALIB while the calendar does not count");
+        }
+        // Section 30.3.15 gives the frequencies for PREDIV_A at 0x7F, and with
+        // COSEL for PREDIV_S + 1 a multiple of 256. A revision B STM32G071 on
+        // a NUCLEO-G071RB has the same square wave with PREDIV_A at 0x3F, an
+        // irregular one at 0x5F, and none at 0x1F.
+        let square = if value & COSEL == 0 {
+            self.prediv_a().is_multiple_of(64)
+        } else {
+            (self.prediv_s() + 1).is_multiple_of(256)
+        };
+        if !square {
+            return refuse(
+                "CALIB with prescalers that do not make it a square wave (RM0444 rev 6 section \
+                 30.3.15)",
             );
         }
         Ok(())

@@ -16,11 +16,15 @@ What changes for users of `microsim-stm32`.
   OSEL, POL, TAMPALRM_TYPE, TAMPALRM_PU, TAMPOE and OUT2EN. The RTC drives the
   pin whatever the GPIO's setup, and IDR reads 0 for it. Firmware that set OSEL
   or TAMPOE faulted before.
+- STM32G071: models the RTC's calibration output CALIB, with COE and COSEL,
+  where the prescalers make it a square wave. Firmware that set COE faulted
+  before.
 - `rtc::Prescaler::tick_after` gives the tick of ck_apre after an edge.
 - `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,
   `timestamp_input` and `rtc_outputs`, `PortInputs` two, `timestamp` and
-  `rtc_output`, and `Shared` two, `tampts` and `tamper_events`.
+  `rtc_output`, and `Shared` three, `tampts`, `tamper_events` and
+  `rtc_outputs`.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
 - Breaking: uses `microsim-core` 0.2.0.
