@@ -779,10 +779,10 @@ fn dma2_has_five_channels() {
 
 /// The half-transfer flag rises with the only item of a block of one.
 ///
-/// RM0316 rev 10 section 13.4.6 sets HTIF "when half of the data have been
-/// transferred", which leaves a block of one open. A revision Y STM32F303RET6
-/// on a NUCLEO-F303RE reads DMA_ISR as 0x7 after a memory-to-memory block of
-/// one item on DMA1's channel 1.
+/// RM0316 rev 10 section 13.6.1 does not say at which item HTIF rises, which
+/// leaves a block of one open. A revision Y STM32F303RET6 on a NUCLEO-F303RE
+/// reads DMA_ISR as 0x7 after a memory-to-memory block of one item on DMA1's
+/// channel 1.
 #[test]
 fn htif_rises_with_a_block_of_one() {
     let mut mcu = dmas_clocked();
@@ -854,4 +854,19 @@ fn a_dma_channel_serves_only_its_own_requests() {
     dma_start(&mut mcu, DMA1, 4, USART2 + 0x28, SOURCE, 3, DIR | MINC);
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(80)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(dma_channel(DMA1, 4, 0x0C), Size::Word), Ok(3));
+}
+
+/// A DMA transfer to CCM SRAM is a transfer error: RM0316 rev 10 section 3.3
+/// gives the DMA no access to it. A revision Y STM32F303RET6 on a
+/// NUCLEO-F303RE, moving a word from SRAM to 0x1000_0000 on DMA1's channel 1,
+/// reads DMA_ISR as 0x9, with EN clear and DMA_CNDTR1 at 1, as section 13.4.6
+/// has it for a reserved address.
+#[test]
+fn a_dma_transfer_to_ccm_sram_is_a_transfer_error() {
+    let mut mcu = dmas_clocked();
+    dma_start(&mut mcu, DMA1, 1, SOURCE, 0x1000_0000, 1, MEM2MEM | 0b10 << 8 | 0b10 << 10);
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(DMA1, Size::Word), Ok(0x9));
+    assert_eq!(mcu.read(dma_channel(DMA1, 1, 0x08), Size::Word), Ok(0x4A00));
+    assert_eq!(mcu.read(dma_channel(DMA1, 1, 0x0C), Size::Word), Ok(1));
 }

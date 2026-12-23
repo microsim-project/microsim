@@ -255,7 +255,7 @@ impl Traits {
         half: |items| items.div_ceil(2),
         // RM0316 rev 10 section 13.4.3, as RM0490 rev 6 section 11.4.4.
         alternates: true,
-        // Section 13.4.5.
+        // Section 13.4.6.
         error_locks: true,
         // TODO: measure on hardware: the cycles of the DMA's accesses to PWR.
         extra_pwr_cycles: |_, _| 0,
