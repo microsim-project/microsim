@@ -361,6 +361,9 @@ pub struct PortInputs {
     pub analog: u16,
     /// What takes each pin that is not a GPIO pin now.
     pub reserved: [Option<Taken>; 16],
+    /// The pads, one bit each, that TAMP has as tamper inputs, which the port
+    /// does not drive: see [`tamp`]. The port still reads them.
+    pub tamper: u16,
 }
 
 /// The pin of the clock output LSCO.
@@ -500,6 +503,9 @@ pub struct Description {
     pub hse_input: Option<String>,
     /// The pad of the clock output LSCO, if the part's package has it.
     pub lsco: Option<String>,
+    /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, each if the part's
+    /// package has a pin for it.
+    pub tamper_inputs: [Option<String>; 3],
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
@@ -1017,6 +1023,7 @@ impl Description {
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
             hse_input: clock_pin(family.hse_signals, chip, &pins)?,
             lsco: pad_with("LSCO", chip, &pins)?,
+            tamper_inputs: tamper_inputs(chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             nrst_pulse: time(chip, "VNF(NRST)")?,
@@ -1276,6 +1283,12 @@ fn pad_with(signal: &str, chip: &Chip, pins: &[String]) -> Result<Option<String>
         [pad] => Ok(Some(pad.name.clone())),
         _ => error(format!("several pins carry {signal}")),
     }
+}
+
+/// The pads of TAMP_IN1 to TAMP_IN3: see [`Description::tamper_inputs`].
+fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; 3], Error> {
+    let [one, two, three] = ["TAMP_IN1", "TAMP_IN2", "TAMP_IN3"];
+    Ok([pad_with(one, chip, pins)?, pad_with(two, chip, pins)?, pad_with(three, chip, pins)?])
 }
 
 /// The signals `chip`'s pads can carry that a model uses.

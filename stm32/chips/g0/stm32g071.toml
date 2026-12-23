@@ -10,7 +10,8 @@ name = "STM32G071"
 # core's EVENTOUT, chapter 27 the IRTIM's IR_OUT and table 258 the debug port's
 # SWDIO and SWCLK. OSC32_EN is in DS12232 rev 5 table 15 only. NRST is the
 # reset pin, RM0444 section 5.1.2. OSC_IN and OSC_OUT are the HSE oscillator's
-# pins and OSC32_IN and OSC32_OUT the LSE's, DS12232 table 12.
+# pins and OSC32_IN and OSC32_OUT the LSE's, DS12232 table 12. Table 12 gives
+# the additional functions WKUPx, LSCO and TAMP's TAMP_IN1 and TAMP_IN2.
 signals = [
   "EVENTOUT",
   "IR_OUT",
@@ -28,6 +29,8 @@ signals = [
   "WKUP5",
   "WKUP6",
   "LSCO",
+  "TAMP_IN1",
+  "TAMP_IN2",
 ]
 
 # ES0418 rev 6 table 2, the REV_ID of DBG_IDCODE. Y is marked 1 or 2 too, and
@@ -112,7 +115,7 @@ af.4 = "USART4.TX"
 af.5 = "LPTIM1.OUT"
 af.6 = "UCPD2.FRSTX"
 af.7 = "COMP.COMP1_OUT"
-functions = ["WKUP1"]
+functions = ["WKUP1", "TAMP_IN2"]
 checked = true
 
 [pad.PA1]
@@ -523,7 +526,7 @@ checked = true
 
 [pad.PC13]
 af.2 = "TIM1.BKIN"
-functions = ["WKUP2"]
+functions = ["WKUP2", "TAMP_IN1"]
 output = "power_switch"
 checked = true
 

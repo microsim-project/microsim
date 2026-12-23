@@ -419,6 +419,22 @@ fn tamp_wakes_the_chip_and_keeps_its_registers() {
     }
 }
 
+/// A tamper input wakes the chip from Standby, through TAMP's interrupt on the
+/// internal wake-up line, with WKUP1 on the same pin disabled.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.4, and table 163.
+#[test]
+fn a_tamper_input_wakes_the_chip() {
+    let mut b = bench();
+    b.set(PWR + reg::CR3, EIWUL).set(RCC_APBENR1, APB1 | 1 << 10);
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
+    b.set(TAMP + tamp::reg::IER, 1 << 1).set(TAMP + tamp::reg::CR1, tamp::CR1_RESET | 1 << 1);
+    b.standby().after(SHORTEST);
+    b.wake();
+    assert_eq!(b.pwr(reg::SR1), SBF | WUFI);
+    assert_eq!(b.read(TAMP + tamp::reg::SR), 1 << 1);
+}
+
 /// The RTC does not wake the chip while EIWUL is clear, nor by a flag whose
 /// interrupt is disabled.
 ///

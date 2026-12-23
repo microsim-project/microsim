@@ -1,7 +1,8 @@
 //! TAMP tests, on a whole STM32G071, with the bench of its RTC's tests: the RTC
 //! on the LSI, and DBP set.
 
-use microsim_core::Fault;
+use microsim_core::sim::net::Level;
+use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::*;
 use crate::pwr::reg::{CR1 as PWR_CR1, SR1 as PWR_SR1};
@@ -43,6 +44,64 @@ fn fill(b: &mut Bench) {
 
 fn filled() -> [u32; 5] {
     BACKUP.map(|offset| 0xCAFE_0000 | offset)
+}
+
+const RCC_IOPENR: u32 = 0x4002_1034;
+const GPIOA: u32 = 0x5000_0000;
+const GPIOC: u32 = 0x5000_0800;
+/// The offsets of MODER, IDR and BSRR. RM0444 rev 6 section 6.4.
+const MODER: u32 = 0x00;
+const IDR: u32 = 0x10;
+const BSRR: u32 = 0x18;
+/// TAMP_CR1 with TAMP1E or TAMP2E.
+const IN1: u32 = CR1_RESET | 1;
+const IN2: u32 = CR1_RESET | 1 << 1;
+/// TAMP_CR2's TAMP2TRG and TAMP2NOER.
+const TRG2: u32 = 1 << 25;
+const NOER2: u32 = 1 << 1;
+
+/// [`unclocked`], without RTCCLK, with PC13 and PA0, TAMP_IN1 and TAMP_IN2,
+/// driven from outside to `pc13` and `pa0`, and the backup registers filled.
+struct Pins {
+    b: Bench,
+    drivers: [DriverId; 2],
+}
+
+fn pins(pc13: Drive, pa0: Drive) -> Pins {
+    let mut b = unclocked();
+    let part = b.mcu.sim.add_component("bench", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let drivers = ["PC13", "PA0"].map(|pin| {
+        let net = b.mcu.pin(pin).unwrap();
+        b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
+    });
+    let mut pins = Pins { b, drivers };
+    pins.drive(0, pc13).drive(1, pa0);
+    fill(&mut pins.b);
+    pins
+}
+
+impl Pins {
+    /// Drive TAMP_INx, x from 1, from outside, and let a few cycles pass.
+    fn drive(&mut self, input: usize, drive: Drive) -> &mut Self {
+        self.b.mcu.drive(self.drivers[input], drive);
+        self.run()
+    }
+
+    fn run(&mut self) -> &mut Self {
+        let cycle = self.b.mcu.cycles() + 4;
+        self.b.at(cycle);
+        self
+    }
+
+    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+        set(&mut self.b, offset, value);
+        self.run()
+    }
+
+    fn sr(&mut self) -> u32 {
+        read(&mut self.b, reg::SR).unwrap()
+    }
 }
 
 /// The calendar one second before its largest value, 99-12-31 23:59:59, with a
@@ -267,10 +326,9 @@ fn an_access_the_manual_rules_out_is_refused() {
 #[test]
 fn what_is_not_modelled_is_refused() {
     let mut b = unclocked();
-    let inputs = "the tamper inputs (TAMP_CR1 TAMP1E, TAMP2E, TAMP3E)";
+    let unpinned = "a tamper input without a pin on the part's package (TAMP_CR1 TAMPxE)";
     for (offset, value, what) in [
-        (reg::CR1, CR1_RESET | 1, inputs),
-        (reg::CR1, CR1_RESET | 1 << 2, inputs),
+        (reg::CR1, CR1_RESET | 1 << 2, unpinned),
         (reg::CR1, CR1_RESET | 1 << 3, "a reserved bit of TAMP_CR1"),
         (reg::CR1, CR1_RESET & !(1 << 22), "a reserved bit of TAMP_CR1"),
         (reg::CR2, 1 << 3, "a reserved bit of TAMP_CR2"),
@@ -284,4 +342,202 @@ fn what_is_not_modelled_is_refused() {
     let what = "TAMP_IER's TAMPxIE with TAMP_CR2's TAMPxMSK set, which is not allowed";
     set(&mut b, reg::IER, 1);
     assert_eq!(write(&mut b, reg::IER, 1 << 1), refused(what));
+}
+
+/// A rising edge of TAMP_IN2 sets TAMP2F at once, without RTCCLK, and erases
+/// the backup registers, which then take no writes.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.6.8: with TAMPFLT 0, "No latency". A
+/// revision B STM32G071 on a NUCLEO-G071RB has the flag by the second read of
+/// TAMP_SR after the write that enables the input.
+#[test]
+fn a_rising_edge_of_tamp_in2_sets_its_flag_and_erases_the_backup_registers() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2);
+    assert_eq!((p.sr(), backup(&mut p.b)), (0, filled()));
+    p.drive(1, Drive::High);
+    assert_eq!((p.sr(), backup(&mut p.b)), (1 << 1, [0; 5]));
+    set(&mut p.b, BACKUP[0], 1);
+    assert_eq!(backup(&mut p.b), [0; 5]);
+    p.set(reg::SCR, 1 << 1);
+    set(&mut p.b, BACKUP[0], 1);
+    assert_eq!(read(&mut p.b, BACKUP[0]), Ok(1));
+}
+
+/// A rising edge of TAMP_IN1 sets TAMP1F, as TAMP_IN2's does TAMP2F.
+///
+/// RM0444 rev 6 section 31.3.4.
+#[test]
+fn a_rising_edge_of_tamp_in1_sets_its_flag() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN1 | 1 << 1).drive(1, Drive::High).set(reg::SCR, 1 << 1);
+    p.drive(0, Drive::High);
+    assert_eq!(p.sr(), 1);
+}
+
+/// With TAMPxTRG set, a falling edge sets the flag, and a rising one does not.
+///
+/// RM0444 rev 6 section 31.6.2, TAMP2TRG: "Tamper 2 input falling edge and low
+/// level triggers a tamper detection event."
+#[test]
+fn a_falling_edge_sets_the_flag_with_tampxtrg() {
+    let mut p = pins(Drive::Low, Drive::High);
+    p.set(reg::CR2, TRG2).set(reg::CR1, IN2);
+    p.drive(1, Drive::Low);
+    assert_eq!(p.sr(), 1 << 1);
+    p.set(reg::SCR, 1 << 1).drive(1, Drive::High);
+    assert_eq!(p.sr(), 0);
+}
+
+/// An input enabled at its active level sets its flag if that is high, and
+/// not if it is low.
+///
+/// RM0444 rev 6 section 31.3.4: "When TAMPFLT = 00 and TAMPxTRG = 0 (rising
+/// edge detection), a tamper event may be detected by hardware if the tamper
+/// input is already at high level before enabling the tamper detection." A
+/// revision B STM32G071 on a NUCLEO-G071RB sets TAMP2F so every time, and
+/// never with TAMP2TRG set and the pin low.
+#[test]
+fn an_input_enabled_at_high_sets_its_flag_and_one_enabled_at_low_does_not() {
+    for (trg, level, set) in [(0, Drive::High, true), (TRG2, Drive::Low, false)] {
+        let mut p = pins(Drive::Low, level);
+        p.set(reg::CR2, trg).set(reg::CR1, IN2);
+        assert_eq!(p.sr(), if set { 1 << 1 } else { 0 }, "{trg:#x}");
+    }
+}
+
+/// A change of TAMPxTRG while the input is on sets the flag if the pin is at
+/// the level it makes active.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB sets TAMP2F as TAMP2TRG goes from
+/// 0 to 1 with the pin low and from 1 to 0 with it high, and not as it goes
+/// from 0 to 1 with it high.
+#[test]
+fn a_change_of_tampxtrg_to_the_pins_level_sets_the_flag() {
+    for (level, from, to, set) in
+        [(Drive::Low, 0, TRG2, true), (Drive::High, TRG2, 0, true), (Drive::High, 0, TRG2, false)]
+    {
+        let mut p = pins(Drive::Low, level);
+        p.set(reg::CR2, from).set(reg::CR1, IN2).set(reg::SCR, 1 << 1);
+        p.set(reg::CR2, to);
+        assert_eq!(p.sr(), if set { 1 << 1 } else { 0 }, "{level:?} {from:#x}");
+    }
+}
+
+/// The detection is of edges: a flag cleared while the pin stays at its active
+/// level is not set again, and the next edge sets it. Clearing TAMPxE never
+/// sets it.
+///
+/// RM0444 rev 6 section 31.3.4. A revision B STM32G071 on a NUCLEO-G071RB has
+/// it so.
+#[test]
+fn a_flag_is_set_by_edges_and_not_by_levels() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2).drive(1, Drive::High).set(reg::SCR, 1 << 1);
+    assert_eq!(p.sr(), 0);
+    p.drive(1, Drive::Low).drive(1, Drive::High);
+    assert_eq!(p.sr(), 1 << 1);
+    for trg in [0, TRG2] {
+        p.set(reg::SCR, 1 << 1).set(reg::CR2, trg).set(reg::CR1, CR1_RESET);
+        assert_eq!(p.sr(), 0, "{trg:#x}");
+        p.set(reg::CR1, IN2);
+    }
+}
+
+/// With TAMPxNOER, the flag leaves the backup registers alone, and they take
+/// writes.
+///
+/// RM0444 rev 6 section 31.6.2, TAMP2NOER: "Tamper 2 event does not erase the
+/// backup registers." Section 31.6.8 has them forced to their reset value
+/// while any flag is set, but a revision B STM32G071 on a NUCLEO-G071RB takes a
+/// write to TAMP_BKP0R with TAMP2F set and TAMP2NOER.
+#[test]
+fn tampxnoer_keeps_the_backup_registers() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::CR2, NOER2).set(reg::CR1, IN2).drive(1, Drive::High);
+    assert_eq!((p.sr(), backup(&mut p.b)), (1 << 1, filled()));
+    set(&mut p.b, BACKUP[0], 1);
+    assert_eq!(read(&mut p.b, BACKUP[0]), Ok(1));
+}
+
+/// TAMP2F with TAMP2IE sets TAMP2MF and requests the interrupt.
+///
+/// RM0444 rev 6 sections 31.5 and 31.6.6.
+#[test]
+fn tamp2f_requests_the_interrupt_with_tamp2ie() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::IER, 1 << 1).set(reg::CR1, IN2).drive(1, Drive::High);
+    assert_eq!((read(&mut p.b, reg::MISR), p.b.requested()), (Ok(1 << 1), true));
+    p.set(reg::SCR, 1 << 1);
+    assert_eq!((read(&mut p.b, reg::MISR), p.b.requested()), (Ok(0), false));
+}
+
+/// While TAMPxE is set, TAMP has the pin: the port's output does not drive it,
+/// and IDR still reads it. Clearing TAMPxE gives it back.
+///
+/// RM0444 rev 6 section 30.3.3 and table 153 give PC13 "TAMP_IN1 input
+/// floating", "whatever the GPIO configuration". A revision B STM32G071 on a
+/// NUCLEO-G071RB has it so on PA0 too, and lets go of PC13, driven low by its
+/// GPIO, as TAMP1E is set.
+#[test]
+fn tamp_has_the_pin_of_an_enabled_input() {
+    let mut p = pins(Drive::Low, Drive::HighZ);
+    p.b.mcu.sim.allow(FindingKind::FloatingInput);
+    write_at(&mut p.b, RCC_IOPENR, 1 << 2 | 1);
+    let moder = read_at(&mut p.b, GPIOA + MODER);
+    write_at(&mut p.b, GPIOA + MODER, moder & !0b11 | 0b01);
+    write_at(&mut p.b, GPIOA + BSRR, 1);
+    p.run();
+    let pa0 = p.b.mcu.pin("PA0").unwrap();
+    assert_eq!(p.b.mcu.nets().level(pa0), Level::High);
+    p.set(reg::CR1, IN2);
+    assert_eq!(p.b.mcu.nets().level(pa0), Level::Floating);
+    p.drive(1, Drive::High);
+    assert_eq!(read_at(&mut p.b, GPIOA + IDR) & 1, 1);
+    p.drive(1, Drive::HighZ).set(reg::CR1, CR1_RESET);
+    assert_eq!(p.b.mcu.nets().level(pa0), Level::High);
+    let moder = read_at(&mut p.b, GPIOC + MODER);
+    write_at(&mut p.b, GPIOC + MODER, moder & !(0b11 << 26) | 0b01 << 26);
+    p.drive(0, Drive::HighZ).set(reg::CR1, IN1);
+    let pc13 = p.b.mcu.pin("PC13").unwrap();
+    assert_eq!(p.b.mcu.nets().level(pc13), Level::Floating);
+}
+
+/// A floating tamper input is a finding.
+#[test]
+fn a_floating_tamper_input_is_a_finding() {
+    let mut p = pins(Drive::Low, Drive::HighZ);
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, .. }, .. }) =
+        write(&mut p.b, reg::CR1, IN2)
+    else {
+        panic!("no finding")
+    };
+    assert_eq!(kind, FindingKind::FloatingInput);
+}
+
+/// Level detection with filtering, and TAMPxMSK, which only it has, are
+/// refused while an input is enabled, and kept while none is.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.6.3.
+#[test]
+fn level_detection_with_filtering_is_refused() {
+    let mut p = pins(Drive::Low, Drive::Low);
+    p.set(reg::FLTCR, TAMPFLT).set(reg::CR2, 1 << 17);
+    let filtering = "level detection with filtering of the tamper inputs (TAMP_FLTCR TAMPFLT)";
+    assert_eq!(write(&mut p.b, reg::CR1, IN2), refused(filtering));
+    p.set(reg::FLTCR, 0);
+    let masked = "TAMP_CR2's TAMPxMSK in edge detection, which only level detection with \
+                  filtering has";
+    assert_eq!(write(&mut p.b, reg::CR1, IN2), refused(masked));
+    p.set(reg::CR2, 0).set(reg::CR1, IN2);
+    assert_eq!(write(&mut p.b, reg::FLTCR, TAMPFLT), refused(filtering));
+    assert_eq!(write(&mut p.b, reg::CR2, 1 << 17), refused(masked));
+}
+
+fn read_at(b: &mut Bench, addr: u32) -> u32 {
+    b.mcu.read(addr, Size::Word).unwrap()
+}
+
+fn write_at(b: &mut Bench, addr: u32, value: u32) {
+    b.mcu.write(addr, Size::Word, value).unwrap();
 }

@@ -327,6 +327,22 @@ fn the_lptims_end_wfe_through_their_direct_lines() {
     }
 }
 
+/// A tamper input wakes the chip from Stop mode, through TAMP's interrupt on
+/// EXTI's direct line 21, with PA0's own line masked.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.4, and table 163.
+#[test]
+fn a_tamper_input_wakes_the_chip() {
+    let mut b = bench();
+    b.modify(EXTI_IMR1, 1, 0).set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
+    b.modify(ISER, 0, 1 << 2);
+    b.set(TAMP + tamp::reg::IER, 1 << 1).set(TAMP + tamp::reg::CR1, tamp::CR1_RESET | 1 << 1);
+    b.stop().after(Time::from_us(100));
+    assert!(b.stopped());
+    b.wake();
+    assert_eq!(b.read(TAMP + tamp::reg::SR), 1 << 1);
+}
+
 /// HSISYS is the system clock after Stop mode from the PLL, which is off.
 ///
 /// RM0444 rev 6 section 5.3: "When leaving the Stop 0 or Stop 1 modes, HSISYS
