@@ -376,7 +376,7 @@ gate = { register = "RCC.APBENR2", bit = 0 }
 checked = true
 
 [peripheral.TIM1]
-kind = "tim1_f002b"
+kind = "tim1_f002b_c"
 base = 0x4001_2C00
 size = 0x400
 interrupts = { BRK_UP_TRG_COM = 13, CC = 14 }

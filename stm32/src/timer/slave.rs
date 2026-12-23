@@ -30,10 +30,12 @@
 //! ETRF also clears OCxREF, with OCCS and the channel's OCxCE set (section
 //! 18.3.12). OCxREF goes low as ETRF goes high, and stays low until ETRF is low
 //! and the comparison makes it active again, in the next PWM cycle, or with a
-//! duty of 100% until the next overflow. The forced modes take no notice. As
-//! ES0568 rev 4 section 2.6.3 and ES0418 rev 6 section 2.8.3 have it, a reset
-//! mode that restarts the counter before the comparison has made OCxREF
-//! inactive leaves it low for another cycle.
+//! duty of 100% until the next overflow. The forced modes take no notice. With
+//! OCCS clear another input does the same, on a chip that has one and a model
+//! for it (see [`Capabilities::clear_input`]). As ES0568 rev 4 section 2.6.3
+//! and ES0418 rev 6 section 2.8.3 have it, a reset mode that restarts the
+//! counter before the comparison has made OCxREF inactive leaves it low for
+//! another cycle.
 // TODO: measure on hardware whether OCREF clear works on a channel in frozen
 // mode, which the manual does not name (the model: it does), and whether PWM
 // mode 2 with CCRx = 0, also a duty of 100%, returns at the overflow as PWM mode
@@ -128,6 +130,9 @@ pub(super) enum Source {
     Channel(usize),
     /// ETR.
     External,
+    /// The signal that clears OCxREF with OCCS clear (see
+    /// [`ClearInput::Signal`]).
+    Clear,
 }
 
 /// An input of the slave mode controller, and how far its changes are seen.
@@ -156,7 +161,7 @@ impl Input {
         cx: &BusCx,
     ) -> Vec<(u64, Level)> {
         let sampling = match self.source {
-            Source::Internal(_) => Sampling::DIRECT,
+            Source::Internal(_) | Source::Clear => Sampling::DIRECT,
             Source::Channel(index) => ti[index],
             Source::External => etr,
         };
@@ -172,6 +177,7 @@ impl Input {
             Source::Internal(_) => return None,
             Source::Channel(_) => "a timer's trigger input",
             Source::External => ETR,
+            Source::Clear => "a timer's OCREF clear input",
         };
         self.line.unclear(level, time, by, cx)
     }
@@ -262,7 +268,7 @@ impl Regs {
         let source = self.trigger_source();
         let input = self.slave.inputs.iter().find(|input| Some(input.source) == source);
         input.is_some_and(|input| match input.source {
-            Source::Internal(_) => input.high,
+            Source::Internal(_) | Source::Clear => input.high,
             Source::Channel(index) => self.filtered(index, input.high),
             Source::External => input.high != (self.smcr & ETP != 0),
         })
@@ -344,22 +350,24 @@ impl Regs {
         }
     }
 
-    /// Whether ETRF clears OCxREF of a channel with TIMx_CCMRx at `ccmr`.
-    fn clears(smcr: u32, ccmr: [u32; 3]) -> bool {
-        smcr & OCCS != 0 && (1..=6).any(|n| clearable(ccmr, n))
+    /// What clears OCxREF, as OCCS selects it, if a channel has OCxCE.
+    fn clear_source(&self) -> Option<Source> {
+        let source = if self.smcr & OCCS != 0 { Source::External } else { Source::Clear };
+        (1..=6).any(|n| clearable(self.ccmr, n)).then_some(source)
     }
 
-    /// Whether ETRF is high and OCCS sends it to the channels.
+    /// Whether what clears OCxREF is high.
     pub(super) fn clearing(&self) -> bool {
-        self.smcr & OCCS != 0
-            && self.slave.inputs.iter().any(|input| {
-                input.source == Source::External
-                    && input.used
-                    && input.high != (self.smcr & ETP != 0)
-            })
+        let source = self.clear_source();
+        let input = self.slave.inputs.iter().find(|input| Some(input.source) == source);
+        input.is_some_and(|input| {
+            let inverted = input.source == Source::External && self.smcr & ETP != 0;
+            input.used && input.high != inverted
+        })
     }
 
-    /// Hold OCxREF low on the channels that ETRF clears while it is high.
+    /// Hold OCxREF low on the channels with OCxCE while what clears it is
+    /// high.
     pub(super) fn clear_outputs(&mut self) {
         if !self.clearing() {
             return;
@@ -394,14 +402,14 @@ impl Regs {
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
-        let capture = self.capture_source();
+        let (capture, clear) = (self.capture_source(), self.clear_source());
         let ti1 = (!self.inputs.is_empty()).then(|| self.line_of(0));
         for input in &mut self.slave.inputs {
             let encoder = encoding && matches!(input.source, Source::Channel(_));
-            let external = (self.smcr & ECE != 0 || Self::clears(self.smcr, self.ccmr))
-                && input.source == Source::External;
+            let external = self.smcr & ECE != 0 && input.source == Source::External;
             let used = encoder
                 || external
+                || clear == Some(input.source)
                 || trigger == Some(input.source)
                 || capture == Some(input.source);
             if used && !input.used {
@@ -445,8 +453,11 @@ impl Regs {
         {
             self.encoder_edge(index, time, cycle, cx);
         }
-        if source == Source::External {
+        if matches!(source, Source::External | Source::Clear) {
             self.compare();
+        }
+        if source == Source::Clear {
+            return;
         }
         if self.capture_source() == Some(source) && self.is_trigger_edge(source, high) {
             for index in 0..self.channels.len() {
@@ -532,7 +543,9 @@ impl Regs {
             // TI1F".
             Source::Channel(_) if ts_of(self.smcr) == ts::TI1F_ED => true,
             Source::Channel(index) => self.is_active_edge(index, high),
-            Source::External => unreachable!("ETR has a divider"),
+            Source::External | Source::Clear => {
+                unreachable!("ETR has a divider, and TRGI is not the clear input")
+            }
         }
     }
 
@@ -669,7 +682,9 @@ impl Regs {
                 "timer retriggerable one-pulse mode with centre-aligned counting (TIMx_CR1 CMS)"
             } else if down && mode_of(ccmr, index) == mode::RETRIGGERABLE_2 {
                 "timer retriggerable one-pulse mode 2 counting down"
-            } else if smcr & OCCS != 0 && clearable(ccmr, index + 1) {
+            } else if (smcr & OCCS != 0 || self.caps.clear_input == ClearInput::Signal)
+                && clearable(ccmr, index + 1)
+            {
                 "OCREF clear of a timer channel in retriggerable one-pulse mode (OCxCE)"
             } else {
                 check_pulse(channel.ccr, down, self.arr)?;
@@ -688,8 +703,8 @@ impl Regs {
         }
         let what = if smcr & OCCS == 0 {
             match self.caps.clear_input {
-                Some(what) => what,
-                None => return Ok(()),
+                ClearInput::Unmodelled(what) => what,
+                ClearInput::Unconnected | ClearInput::Signal => return Ok(()),
             }
         } else if self.caps.smcr & ECE == 0 {
             "OCREF clear by ETR, which the timer does not have (TIMx_SMCR OCCS)"

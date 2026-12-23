@@ -8,6 +8,7 @@
 use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{Context, PeripheralDescription};
 
+use crate::f002a::TIM1_LACKS;
 use crate::f002b::{ADC_LACKS, PWR_LACKS, SYSCFG_LACKS, TIM14_LACKS, add_boot};
 use crate::{Description, adc, dbg, flash, pwr, spi, syscfg, timer};
 
@@ -50,6 +51,13 @@ pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Co
 pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add_f002b_c(description, chip, cx);
     lacking::add(description, SYSCFG_LACKS, cx);
+}
+
+/// Add TIM1. Sections 15.4.2 and 15.4.4: TIM1_CR2 and TIM1_DIER have nothing
+/// for a DMA either.
+pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM1_F002B_C, description, cx);
+    lacking::add(description, TIM1_LACKS, cx);
 }
 
 /// Add TIM14. Section 16.4.5: TIM14_CCMR1 has no OC1FE either.

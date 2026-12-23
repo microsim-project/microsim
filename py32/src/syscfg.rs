@@ -40,7 +40,8 @@
 //! same pins, I2C_Pxy_EIIC (PY32F002B-C Reference Manual V1.0 section 10.1.1),
 //! which the model keeps too. That chip can also give TIM1 a comparator's
 //! output for its channel 1, TIM1_IC1_SRC, and to clear OCxREF,
-//! COMPx_OCREF_CLR_TIM1. Both are a fault.
+//! COMPx_OCREF_CLR_TIM1. SYSCFG passes the first on as `TIM1_CH1_SRC`, and
+//! drives `TIM1_OCREF_CLR` high while a comparator that is connected to it is.
 //!
 //! The PY32F002B has no system memory. The model takes its Load Flash for what
 //! MEM_MODE's 01 selects, and only if the chip booted from it.
@@ -60,9 +61,12 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
-use microsim_stm32::timer::{external_trigger_of, internal_break_of};
+use microsim_stm32::timer::{
+    clear_input_of, external_trigger_of, first_input_of, internal_break_of,
+};
 use microsim_stm32::{
     BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
 };
 
 use crate::dma;
@@ -86,7 +90,9 @@ const FMP: u32 = 0b1111 << 16;
 /// Reference Manual V1.0 section 10.1.1.
 const EIIC: u32 = 0b1111 << 16;
 /// TIM1_IC1_SRC, and COMP1_OCREF_CLR_TIM1 and COMP2_OCREF_CLR_TIM1: the same.
-const COMP_TO_TIM1: u32 = 0b1111 << 2;
+const IC1_SRC: u32 = 0b11 << 2;
+const OCREF_CLR: [u32; 2] = [1 << 4, 1 << 5];
+const COMP_TO_TIM1: u32 = IC1_SRC | OCREF_CLR[0] | OCREF_CLR[1];
 
 // SYSCFG_CFGR2.
 const LOCKUP_LOCK: u32 = 1 << 0;
@@ -138,6 +144,72 @@ enum Pins {
     Both,
 }
 
+/// A net that SYSCFG drives, and what to so far.
+#[derive(Clone)]
+struct Output {
+    driver: DriverId,
+    driven: Option<Drive>,
+}
+
+impl Output {
+    fn new(signal: &str, cx: &mut Context) -> Self {
+        let net = cx.signal(signal);
+        Output { driver: cx.sim.add_driver(net, Electrical::PLACEHOLDER), driven: None }
+    }
+
+    fn set(&mut self, drive: Drive, cx: &mut BusCx) {
+        if self.driven != Some(drive) {
+            self.driven = Some(drive);
+            cx.drive(self.driver, drive);
+        }
+    }
+
+    /// Pass on the level of `source`.
+    fn follow(&mut self, source: NetId, cx: &mut BusCx) {
+        let drive = match cx.nets.level(source) {
+            Level::Low => Drive::Low,
+            Level::High => Drive::High,
+            Level::Floating => Drive::HighZ,
+            Level::Unknown | Level::Conflict => Drive::Unknown,
+        };
+        self.set(drive, cx);
+    }
+}
+
+/// What the PY32F002B-C's SYSCFG gives TIM1 besides its ETR.
+#[derive(Clone)]
+struct ToTim1 {
+    /// The sources of channel 1 by TIM1_IC1_SRC: the pin, COMP1, COMP2 and the
+    /// pin again.
+    sources: [NetId; 4],
+    input: Output,
+    clear: Output,
+}
+
+impl ToTim1 {
+    fn new(cx: &mut Context) -> Self {
+        let pin = input_signal("TIM1_CH1");
+        ToTim1 {
+            sources: [&pin, "COMP1_OUT", "COMP2_OUT", &pin].map(|signal| cx.signal(signal)),
+            input: Output::new(&first_input_of("TIM1"), cx),
+            clear: Output::new(&clear_input_of("TIM1"), cx),
+        }
+    }
+
+    /// The source of channel 1 with SYSCFG_CFGR1 at `cfgr1`.
+    fn selected(&self, cfgr1: u32) -> NetId {
+        self.sources[((cfgr1 & IC1_SRC) >> 2) as usize]
+    }
+
+    fn drive(&mut self, cfgr1: u32, cx: &mut BusCx) {
+        self.input.follow(self.selected(cfgr1), cx);
+        let comparators = iter::zip(OCREF_CLR, &self.sources[1..]);
+        let clears = |(bit, &net)| cfgr1 & bit != 0 && cx.nets.level(net) == Level::High;
+        let high = comparators.into_iter().any(clears);
+        self.clear.set(if high { Drive::High } else { Drive::Low }, cx);
+    }
+}
+
 #[derive(Clone)]
 pub struct Syscfg {
     pins: Pins,
@@ -148,13 +220,14 @@ pub struct Syscfg {
     requests: u32,
     /// The outputs of the voltage detector, COMP1 and COMP2.
     sources: [NetId; 3],
-    /// The internal breaks of [`BREAKS`], and what each was last driven to.
-    breaks: [(DriverId, Option<bool>); 3],
+    /// The internal breaks of [`BREAKS`].
+    breaks: [Output; 3],
     /// The sources of TIM1's ETR by ETR_SRC_TIM1: the pin, COMP1, COMP2 and the
     /// ADC's watchdog.
     triggers: [NetId; 4],
-    /// TIM1's ETR, and what it was last driven to.
-    trigger: (DriverId, Option<Drive>),
+    /// TIM1's ETR.
+    trigger: Output,
+    to_tim1: Option<ToTim1>,
     /// SYSCFG_CFGR1, without the MEM_MODE that is as the chip booted.
     cfgr1: u32,
     /// Firmware has written MEM_MODE.
@@ -187,7 +260,6 @@ pub(crate) fn add_f002b_c(
 }
 
 fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let trigger = cx.signal(&external_trigger_of("TIM1"));
     let syscfg = Syscfg {
         pins,
         base: description.base,
@@ -195,13 +267,11 @@ fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description,
         gate: cx.gate(&description.name),
         requests: dma::requests(chip),
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal)),
-        breaks: BREAKS.map(|(timer, _)| {
-            let net = cx.signal(&internal_break_of(timer));
-            (cx.sim.add_driver(net, Electrical::PLACEHOLDER), None)
-        }),
+        breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
         triggers: ["TIM1_ETR", "COMP1_OUT", "COMP2_OUT", "ADC_AWD_OUT"]
             .map(|signal| cx.signal(signal)),
-        trigger: (cx.sim.add_driver(trigger, Electrical::PLACEHOLDER), None),
+        trigger: Output::new(&external_trigger_of("TIM1"), cx),
+        to_tim1: (pins == Pins::Both).then(|| ToTim1::new(cx)),
         cfgr1: 0,
         remapped: false,
         memories: [chip.flash.0, chip.ram.0],
@@ -212,16 +282,22 @@ fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description,
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
 }
 
-/// Drive the timers' breaks and TIM1's ETR, again when a register or a source
-/// changes.
+/// Drive the timers' breaks and TIM1's inputs, again when a register or a
+/// source changes.
 async fn behaviour(cx: Cx<Syscfg>) {
     loop {
-        let (breaks, trigger) = cx.access(|syscfg, bus| {
+        let (breaks, trigger, input) = cx.access(|syscfg, bus| {
             syscfg.drive_breaks(bus);
-            syscfg.drive_trigger(bus);
-            (syscfg.sources, syscfg.selected_trigger())
+            let trigger = syscfg.selected_trigger();
+            syscfg.trigger.follow(trigger, bus);
+            let cfgr1 = syscfg.cfgr1;
+            let input = syscfg.to_tim1.as_mut().map(|to_tim1| {
+                to_tim1.drive(cfgr1, bus);
+                to_tim1.selected(cfgr1)
+            });
+            (syscfg.sources, trigger, input)
         });
-        let changes = breaks.into_iter().chain([trigger]).map(|net| cx.changed(net));
+        let changes = breaks.into_iter().chain([trigger]).chain(input).map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(changes)).await;
     }
 }
@@ -237,12 +313,9 @@ impl Syscfg {
 
     fn drive_breaks(&mut self, cx: &mut BusCx) {
         let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
-        for ((_, bits), (driver, driven)) in iter::zip(BREAKS, &mut self.breaks) {
+        for ((_, bits), output) in iter::zip(BREAKS, &mut self.breaks) {
             let breaks = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
-            if *driven != Some(breaks) {
-                *driven = Some(breaks);
-                cx.drive(*driver, if breaks { Drive::High } else { Drive::Low });
-            }
+            output.set(if breaks { Drive::High } else { Drive::Low }, cx);
         }
     }
 
@@ -260,20 +333,6 @@ impl Syscfg {
     /// The source of TIM1's ETR.
     fn selected_trigger(&self) -> NetId {
         self.triggers[((self.cfgr2 & ETR_SRC_TIM1) >> 9) as usize]
-    }
-
-    fn drive_trigger(&mut self, cx: &mut BusCx) {
-        let drive = match cx.nets.level(self.selected_trigger()) {
-            Level::Low => Drive::Low,
-            Level::High => Drive::High,
-            Level::Floating => Drive::HighZ,
-            Level::Unknown | Level::Conflict => Drive::Unknown,
-        };
-        let (driver, driven) = &mut self.trigger;
-        if *driven != Some(drive) {
-            *driven = Some(drive);
-            cx.drive(*driver, drive);
-        }
     }
 
     /// Route the DMA's requests as `value` says.
@@ -308,13 +367,7 @@ impl Syscfg {
                         refuse(value & FMP != 0, "I2C Fast-mode Plus (SYSCFG_CFGR1 I2C_Pxy_FMP)")?;
                         0
                     }
-                    Pins::Both => {
-                        refuse(
-                            value & COMP_TO_TIM1 != 0,
-                            "a comparator's output for TIM1's channel 1 or OCREF_CLR (SYSCFG_CFGR1)",
-                        )?;
-                        EIIC
-                    }
+                    Pins::Both => EIIC | COMP_TO_TIM1,
                 };
                 refuse(value & !(MEM_MODE | pins) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 // "X0: Main Flash", "01: System Flash", "11: SRAM".

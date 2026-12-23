@@ -183,13 +183,13 @@ fn syscfg_keeps_the_filters_of_the_pins() {
 }
 
 /// RM section 10.1.1: TIM1_IC1_SRC and COMPx_OCREF_CLR_TIM1 connect the
-/// comparators to TIM1.
+/// comparators to TIM1. What they do is tested with the timers.
 #[test]
-fn a_comparator_for_tim1s_channel_1_or_ocref_clr_is_refused() {
+fn syscfg_cfgr1_keeps_what_it_connects_to_tim1() {
     let mut mcu = chip();
-    for bit in 2..6 {
-        let fault = refused(&mut mcu, SYSCFG, 1 << bit);
-        assert!(fault.contains("TIM1"), "{bit}: {fault}");
+    for value in [0b1111 << 2, 0] {
+        set(&mut mcu, SYSCFG, value);
+        assert_eq!(read(&mut mcu, SYSCFG), value);
     }
 }
 

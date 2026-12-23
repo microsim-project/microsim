@@ -663,8 +663,9 @@ pub type Source = (u32, &'static str);
 
 const ADC_AWD: &str = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
 /// The input of OCREF clear with OCCS clear on the G0: see TIMx_OR1.
-const COMPARATOR_CLEAR: Option<&str> =
-    Some("a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)");
+const COMPARATOR_CLEAR: ClearInput = ClearInput::Unmodelled(
+    "a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)",
+);
 const COMP1_ETR: &str = "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)";
 const COMP2_ETR: &str = "COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)";
 const COMP1_TI1: TiSource =
@@ -701,6 +702,18 @@ pub enum TiSource {
     /// A signal inside the chip, by its name. Only TI1 can have one.
     Signal(&'static str),
     /// A source without a model, as the fault of selecting it calls it.
+    Unmodelled(&'static str),
+}
+
+/// What clears OCxREF with OCCS clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearInput {
+    /// Nothing.
+    Unconnected,
+    /// The signal `<TIMx>_OCREF_CLR` while it is high, which the chip's own
+    /// model drives (see [`clear_input_of`]).
+    Signal,
+    /// An input without a model, as the fault of using it calls it.
     Unmodelled(&'static str),
 }
 
@@ -753,9 +766,12 @@ pub struct Capabilities {
     pub external_trigger: bool,
     /// Whether the channels have OCxCE, OCREF clear.
     pub ocref_clear: bool,
-    /// Why OCREF clear cannot use the input that it has with OCCS clear, or
-    /// `None` where it is unconnected.
-    pub clear_input: Option<&'static str>,
+    /// The input of OCREF clear with OCCS clear.
+    pub clear_input: ClearInput,
+    /// Whether the input of channel 1 is the signal `<TIMx>_CH1_SRC`, on which
+    /// the chip's own model puts the source that it selects, rather than the
+    /// pin's (see [`first_input_of`]).
+    pub first_input: bool,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
     pub retriggerable: bool,
     /// Whether OCxM has the combined PWM modes, 1100 and 1101.
@@ -854,7 +870,8 @@ pub mod c0 {
         external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -954,7 +971,8 @@ pub mod c0 {
         external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -1014,7 +1032,8 @@ pub mod c0 {
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1067,7 +1086,8 @@ pub mod c0 {
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1163,6 +1183,7 @@ pub mod g0 {
         break_comparators: BKCMPE,
         or1: true,
         clear_input: COMPARATOR_CLEAR,
+        first_input: false,
         tisel: COMPARATOR_INPUTS,
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
@@ -1179,6 +1200,7 @@ pub mod g0 {
         etr_sources: &[(0b0001, COMP1_ETR), (0b0010, COMP2_ETR)],
         or1: true,
         clear_input: COMPARATOR_CLEAR,
+        first_input: false,
         tisel: COMPARATOR_INPUTS,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
@@ -1216,7 +1238,8 @@ pub mod g0 {
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1272,7 +1295,8 @@ pub mod g0 {
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
         external_trigger: false,
         ocref_clear: false,
-        clear_input: None,
+        clear_input: ClearInput::Unconnected,
+        first_input: false,
         retriggerable: true,
         combined: true,
         asymmetric: false,
@@ -1653,8 +1677,11 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
             })
         })
         .collect();
-    let inputs: Vec<_> =
-        (1..=caps.pins).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect();
+    let input = |n| match n {
+        1 if caps.first_input => first_input_of(name),
+        n => input_signal(&format!("{name}_CH{n}")),
+    };
+    let inputs: Vec<_> = (1..=caps.pins).map(|n| cx.signal(&input(n))).collect();
     let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], ["BKIN", "BKIN2"])
         .take(caps.break_inputs)
         .map(|(source, signal)| {
@@ -1761,6 +1788,10 @@ fn slave_inputs(
             if caps.external_trigger { external_trigger_of(name) } else { format!("{name}_ETR") };
         found.push(slave::Input::new(slave::Source::External, cx.signal(&signal)));
     }
+    if caps.clear_input == ClearInput::Signal {
+        let signal = cx.signal(&clear_input_of(name));
+        found.push(slave::Input::new(slave::Source::Clear, signal));
+    }
     found
 }
 
@@ -1768,6 +1799,18 @@ fn slave_inputs(
 /// [`Capabilities::external_trigger`].
 pub fn external_trigger_of(name: &str) -> String {
     format!("{name}_ETR_SRC")
+}
+
+/// The signal of the selected source of channel 1 of the timer `name`: see
+/// [`Capabilities::first_input`].
+pub fn first_input_of(name: &str) -> String {
+    format!("{name}_CH1_SRC")
+}
+
+/// The signal that clears OCxREF of the timer `name`: see
+/// [`ClearInput::Signal`].
+pub fn clear_input_of(name: &str) -> String {
+    format!("{name}_OCREF_CLR")
 }
 
 /// The signal of the internal break sources of the timer `name`: see

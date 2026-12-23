@@ -32,7 +32,8 @@
 //!
 //! The PY32F002B-C has those flags too. Its TIM14 has no one-pulse mode, and
 //! captures its pin or MCO alone (PY32F002B-C Reference Manual V1.0 sections
-//! 16.4.1 and 16.4.11).
+//! 16.4.1 and 16.4.11). SYSCFG selects the source of its TIM1's channel 1, and
+//! whether a comparator clears OCxREF with OCCS clear.
 // TODO: check on hardware on the PY32F002B: that ICxIR and ICxIF are the edges
 // before CCxP, that a capture by CCxG sets neither, as in the model, what one
 // from TRC sets, which is a fault, and that ITR0 is TIM14's OC1. The manual
@@ -56,9 +57,9 @@
 // keeps OCREF of all four.
 
 use microsim_stm32::timer::{
-    self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, DIR, DTG,
-    LOCK, MMS, MOE, MSM, OCCS, OPM, OSSI, OSSR, SMS, TI1S, TiSource, Tisel, UDE, UDIS, UG, UIE,
-    URS, c0, ccde, ccg, ccie, ois, oisn, reg,
+    self, AOE, ARPE, BG, BIE, BKE, BKP, CCDS, CCPC, CEN, CKD, CMS, COMIE, Capabilities, ClearInput,
+    DIR, DTG, LOCK, MMS, MOE, MSM, OCCS, OPM, OSSI, OSSR, SMS, TI1S, TiSource, Tisel, UDE, UDIS,
+    UG, UIE, URS, c0, ccde, ccg, ccie, ois, oisn, reg,
 };
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, PeripheralDescription, mco,
@@ -68,8 +69,9 @@ use microsim_stm32::{
 const TS: u32 = 0b111 << 4;
 /// The input of OCREF clear with OCCS clear. Section 17.4.3 calls it the
 /// OCREF_CLR input, and no section says what drives it.
-const CLEAR_INPUT: Option<&str> =
-    Some("OCREF clear by the undocumented OCREF_CLR input (TIMx_SMCR OCCS clear)");
+const CLEAR_INPUT: ClearInput = ClearInput::Unmodelled(
+    "OCREF clear by the undocumented OCREF_CLR input (TIMx_SMCR OCCS clear)",
+);
 /// TIMx_BDTR, sections 17.4.18 and 20.3.13.
 const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
 
@@ -129,6 +131,11 @@ pub const TIM1_F002A: Capabilities = Capabilities { triggers: [None; 4], ..TIM1 
 /// 15.4.5.
 pub const TIM1_F002B: Capabilities =
     Capabilities { triggers: [Some("TIM14_CH1"), None, None, None], shows_edges: true, ..TIM1 };
+
+/// The PY32F002B-C's TIM1: PY32F002B-C Reference Manual V1.0 section 10.1.1 has
+/// SYSCFG select what its channel 1 captures and what its OCREF_CLR input is.
+pub const TIM1_F002B_C: Capabilities =
+    Capabilities { first_input: true, clear_input: ClearInput::Signal, ..TIM1_F002B };
 
 /// TIM3 (chapter 18): four channels, counting up, down or centre-aligned.
 pub const TIM3: Capabilities = Capabilities {
