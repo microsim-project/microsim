@@ -84,6 +84,11 @@ pub struct Io {
     /// A peripheral's answer to a deferred access, from its poll, with
     /// its fault named.
     answer: Option<Result<u32, ComponentFault>>,
+    /// The peripheral that deferred its answer last.
+    deferred_by: Option<PeripheralId>,
+    /// The peripherals that have yet to answer an access that the core has
+    /// abandoned, once for each.
+    unwanted: Vec<PeripheralId>,
     /// The peripherals not polled since power-on or their last reset, a bit
     /// for each. The next poll reaches them whatever their clock does, so that
     /// they drive their outputs.
@@ -305,6 +310,8 @@ impl Io {
             fault: None,
             frequency: None,
             answer: None,
+            deferred_by: None,
+            unwanted: Vec::new(),
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -679,7 +686,11 @@ impl Io {
             self.fault.get_or_insert(fault);
         }
         if let Some(answer) = cx.take_answer() {
-            self.answer = Some(answer.map_err(|fault| self.named(id, fault)));
+            if let Some(index) = self.unwanted.iter().position(|&asked| asked == id) {
+                self.unwanted.remove(index);
+            } else {
+                self.answer = Some(answer.map_err(|fault| self.named(id, fault)));
+            }
         }
         // Without a clock, it goes on requesting what it did.
         if !cx.is_stopped() {
@@ -1003,6 +1014,9 @@ impl Io {
         };
         cx.enter(DomainId::CHIP);
         cx.set_interrupt_sources(None);
+        if cx.deferred() {
+            self.deferred_by = Some(id);
+        }
         (result.map_err(|fault| self.named(id, fault)), Also::One(id))
     }
 
@@ -1020,6 +1034,11 @@ impl Io {
             }
         }
         sources
+    }
+
+    /// Drop the answer to the deferred access, which the core has abandoned.
+    pub(super) fn drop_answer(&mut self) {
+        self.unwanted.push(self.deferred_by.expect("a peripheral deferred the access"));
     }
 
     /// Offer every peripheral the core's request for a reset, until one
@@ -1118,6 +1137,7 @@ impl Io {
         mark(&mut self.fresh, id);
         self.timers.retain(|timer| timer.wait.0 != id);
         self.answers.retain(|&((asker, _), _)| asker != id);
+        self.unwanted.retain(|&asked| asked != id);
         for watched in &mut self.watched {
             watched.waits.retain(|&((waiting, _), _)| waiting != id);
         }
@@ -1145,6 +1165,7 @@ impl Io {
         self.settling.clear();
         self.timers.clear();
         self.answers.clear();
+        self.unwanted.clear();
         for watched in &mut self.watched {
             watched.waits.clear();
         }

@@ -813,6 +813,16 @@ impl Chip {
         self.running_since
     }
 
+    /// The core starts again alone, and abandons its instruction. If that
+    /// waits for a peripheral, the answer goes to nobody.
+    fn abandon_instruction(&mut self) {
+        if std::mem::take(&mut self.deferred) {
+            self.io.drop_answer();
+        }
+        (self.halt, self.event, self.answer) = (0, false, None);
+        self.clock_stopped = false;
+    }
+
     /// Reset the peripherals at `cycle`, after `cause`. The clock and what
     /// the peripherals share go back to what they were at power-on.
     fn reset(

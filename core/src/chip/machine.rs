@@ -239,9 +239,22 @@ impl<C: Core> Machine<C> {
         Ok(())
     }
 
-    /// Reset the core alone. The peripherals stay as they are.
+    /// Reset the core alone. The peripherals stay as they are. An instruction
+    /// that waits for one of them is abandoned, and does not get its answer.
     pub fn reset_core(&mut self) {
+        self.chip.abandon_instruction();
+        self.abandon_instruction();
         self.cpu.reset(&mut self.mem);
+    }
+
+    /// The core is about to start again: forget the instruction in progress.
+    fn abandon_instruction(&mut self) {
+        self.waiting = None;
+        // The core's clock catches up with the wait that this ends.
+        if let Some(parked) = self.parked.take() {
+            self.cpu.skip_until(parked.reached);
+        }
+        self.idle_period = 1;
     }
 
     /// Reset the chip `id` in `sim` after `cause`, at the cycle its core
@@ -276,12 +289,7 @@ impl<C: Core> Machine<C> {
         if !std::mem::take(&mut self.chip.core_reset) {
             return false;
         }
-        self.waiting = None;
-        // The core's clock catches up with the wait that the reset ends.
-        if let Some(parked) = self.parked.take() {
-            self.cpu.skip_until(parked.reached);
-        }
-        self.idle_period = 1;
+        self.abandon_instruction();
         if powered {
             self.cpu.power_on(&mut self.mem);
         } else {

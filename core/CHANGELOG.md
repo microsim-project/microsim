@@ -23,6 +23,9 @@ What changes for users of `microsim-core`.
 - A run that ends as `Stop::Halted` leaves every CPU at the time it ended.
   Before, each stayed where it had stopped, and could run in the past in the
   next run.
+- `Machine::load` and `Machine::reset_core` end an instruction that waits for a
+  peripheral. Before, the core started again as if the answer were to its first
+  access.
 
 ## 0.1.0
 

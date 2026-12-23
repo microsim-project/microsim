@@ -259,6 +259,34 @@ fn an_answer_given_later_makes_the_instruction_longer() {
     );
 }
 
+/// Loading firmware ends the instruction that waits for a peripheral. The
+/// answer to it comes at cycle 7, when the core waits for another one.
+#[test]
+fn a_load_starts_a_core_that_waits_for_an_answer_again() {
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + SLOW), Op::Read(DEV + VALUE)], None);
+    assert_eq!(chip.run_until(Time::from_us(4)), Ok(Stop::Deadline));
+    chip.load(&[]).unwrap();
+    assert_eq!(chip.cycles(), 4, "the time it waited has passed");
+    run_out(&mut chip);
+    let answered = 2 + SLOW_DELAY + SLOW_DELAY;
+    assert_eq!(
+        chip.cpu.done,
+        [(answered, Done::Read(SLOW_READ)), (answered + 1, Done::Read(VALUE_READ))]
+    );
+}
+
+/// The peripherals start again too, so the first access has no answer.
+#[test]
+fn a_reset_after_a_load_leaves_no_answer_to_come() {
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + SLOW)], None);
+    assert_eq!(chip.run_until(Time::from_us(4)), Ok(Stop::Deadline));
+    chip.load(&[]).unwrap();
+    let id = chip.id;
+    Machine::reset_in(&mut chip.sim, id, Reset::External).unwrap();
+    run_out(&mut chip);
+    assert_eq!(chip.cpu.done, [(4 + 2 + SLOW_DELAY, Done::Read(SLOW_READ))]);
+}
+
 /// A halt that an access asks for starts once its instruction is over.
 #[test]
 fn a_halt_starts_once_the_instruction_is_over() {
@@ -881,6 +909,27 @@ fn a_reset_starts_a_stopped_clock_again() {
     sim.run_to(Time::from_us(20)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(8)]);
+}
+
+/// As after a reset of the whole chip. The supply dips below its range, as the
+/// chip looks at it only when it crosses a limit.
+#[test]
+fn a_reset_of_the_core_starts_a_stopped_clock_again() {
+    let mut ops = vec![Op::Run(1); 20];
+    ops.push(Op::Mode(Some(toy::CLOCK_STOPPED)));
+    let (mut sim, source, id) = graded_with(&ops, 2_000_000, 3.0);
+    sim.allow(FindingKind::SpeedGrade);
+    sim.allow(FindingKind::SupplyRange);
+    sim.run_to(Time::from_us(15)).unwrap();
+    sim.get_mut(id).reset_core();
+    for (us, volts) in [(16, 1.9), (17, 2.5)] {
+        sim.run_to(Time::from_us(us)).unwrap();
+        sim.set_source(source, volts);
+    }
+    sim.run_to(Time::from_us(20)).unwrap();
+    let found: Vec<_> = sim.findings().iter().map(|found| (found.kind, found.time)).collect();
+    let expected = [(FindingKind::SupplyRange, 16), (FindingKind::SpeedGrade, 17)];
+    assert_eq!(found, expected.map(|(kind, us)| (kind, Time::from_us(us))));
 }
 
 /// A chip whose description has no supplies has nothing to check.

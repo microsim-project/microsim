@@ -43,6 +43,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - A run that ends as `Stop::Halted` leaves every chip at the time it ended.
   Before, each stayed where it had stopped, and could run in the past in the
   next run.
+- Firmware that is loaded into a chip starts afresh even if the chip waited for
+  a peripheral, such as a flash controller, to answer.
 
 ## 0.1.0
 
