@@ -151,6 +151,12 @@ pub struct Shared {
     /// The RTC's asynchronous prescaler, which ticks ck_apre, while the RTC
     /// has a calendar: the RTC tells TAMP.
     pub rtc_prescaler: Option<rtc::Prescaler>,
+    /// RTC_CR's TAMPTS: the RTC tells TAMP that a tamper event takes a
+    /// timestamp.
+    pub tampts: bool,
+    /// The RTCCLK edges of the tamper events that take a timestamp, which TAMP
+    /// tells the RTC of: see [`rtc::TAMPER_EVENT`].
+    pub tamper_events: Vec<u64>,
     /// When the RTC's calendar reached its largest value, at which it stands:
     /// the RTC tells TAMP.
     pub calendar_overflowed: Option<Time>,
@@ -265,6 +271,8 @@ impl Shared {
             rtc_needs_clock: false,
             tamp_needs_clock: false,
             rtc_prescaler: None,
+            tampts: false,
+            tamper_events: Vec::new(),
             calendar_overflowed: None,
             dbp: false,
             ccipr: 0,

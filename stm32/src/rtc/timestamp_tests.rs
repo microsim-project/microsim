@@ -246,25 +246,25 @@ fn a_floating_timestamp_input_is_a_finding() {
     assert_eq!(kind, FindingKind::FloatingInput);
 }
 
-/// What the model of the timestamp does not have is refused: TSE while the
-/// calendar does not count, a change of TSEDGE while TSE is set, which section
-/// 30.6.7 rules out, initialisation mode while TSE is set, and the timestamps
-/// of internal events and of tampers.
+/// What the model of the timestamp does not have is refused: TSE or TAMPTS
+/// while the calendar does not count, a change of TSEDGE while TSE is set,
+/// which section 30.6.7 rules out, initialisation mode while TSE is set, and
+/// the timestamp of the switch to VBAT.
 #[test]
 fn what_the_timestamp_does_not_have_is_refused() {
     let mut p = pin(Drive::Low);
     p.b.unlock();
     let refused = refused_by::<()>("RTC", "the RTC's timestamp while the calendar does not count");
     assert_eq!(p.b.write(reg::CR, TSE), refused);
+    assert_eq!(p.b.write(reg::CR, TAMPTS), refused);
     let (mut p, _) = started(Drive::Low, TSE);
     let refused = refused_by("RTC", "a change of RTC_CR's TSEDGE while TSE is set");
     assert_eq!(p.b.write(reg::CR, TSE | TSEDGE), refused);
     let refused =
         refused_by("RTC", "the RTC's initialisation mode while its timestamp is enabled or due");
     assert_eq!(p.b.write(reg::ICSR, INIT), refused);
-    let refused = refused_by("RTC", "the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
+    let refused = refused_by("RTC", "the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
     assert_eq!(p.b.write(reg::CR, TSE | ITSE), refused);
-    assert_eq!(p.b.write(reg::CR, TSE | TAMPTS), refused);
     p.set(reg::CR, 0).set(reg::CR, TSEDGE).set(reg::CR, TSEDGE | TSE);
     assert_eq!(p.read(reg::CR), TSEDGE | TSE, "TSEDGE changes while TSE is clear");
 }

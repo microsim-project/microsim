@@ -767,3 +767,124 @@ fn read_at(b: &mut Bench, addr: u32) -> u32 {
 fn write_at(b: &mut Bench, addr: u32, value: u32) {
     b.mcu.write(addr, Size::Word, value).unwrap();
 }
+
+/// [`sampled`], with the calendar at 12:34:56 on Wednesday 24-12-25, counting
+/// with ck_apre at every RTCCLK edge from edge `from`, which is returned, and
+/// RTC_CR's TAMPTS.
+fn stamping(pc13: Drive, pa0: Drive) -> (Pins, u64) {
+    let mut p = sampled(pc13, pa0);
+    let from = p.b.start(FAST, 0, tr(0x12, 0x34, 0x56), dr(0x24, 3, 0x12, 0x25));
+    p.b.set(rtc_reg::CR, rtc::TAMPTS);
+    (p, from)
+}
+
+impl Pins {
+    /// RTC_SR.
+    fn rtc_sr(&mut self) -> u32 {
+        self.b.read(rtc_reg::SR).unwrap()
+    }
+
+    /// RTC_TSTR, RTC_TSDR and RTC_TSSSR.
+    fn stamp(&mut self) -> (u32, u32, u32) {
+        let mut read = |offset| self.b.read(offset).unwrap();
+        (read(rtc_reg::TSTR), read(rtc_reg::TSDR), read(rtc_reg::TSSSR))
+    }
+}
+
+/// With RTC_CR's TAMPTS, a tamper event in edge detection sets its flag at the
+/// third tick of ck_apre, together with TSF, and the stamp is the calendar
+/// after the second.
+///
+/// RM0444 rev 6 section 31.3.4: the latency is "3 ck_apre cycles when TAMPTS =
+/// 1", and TAMPxF "is set in the TAMP_SR at the same time that TSF or TSOVF is
+/// set in the RTC_SR". A revision B STM32G071 on a NUCLEO-G071RB has TAMP1F
+/// and TSF together at the third tick, and RTC_TSSSR two less than the SS read
+/// before the event.
+#[test]
+fn with_tampts_a_tamper_event_sets_tsf_with_its_flag_at_the_third_tick() {
+    let (mut p, from) = stamping(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2).after_edge(from);
+    p.drive(1, Drive::High);
+    assert_eq!(p.rises_at(from + 3), (0, 1 << 1));
+    assert_eq!(p.rtc_sr(), rtc::TSF);
+    assert_eq!(p.stamp(), (tr(0x12, 0x34, 0x56), dr(0, 3, 0x12, 0x25), 1));
+    assert_eq!(backup(&mut p.b), [0; 5]);
+}
+
+/// With TAMPTS, TSF is clear until the tamper's flag rises.
+#[test]
+fn with_tampts_tsf_rises_with_the_tampers_flag() {
+    let (mut p, from) = stamping(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2).after_edge(from);
+    p.drive(1, Drive::High);
+    let cycle = p.b.edge(from + 3) - 1;
+    p.b.at(cycle);
+    assert_eq!((p.sr(), p.rtc_sr()), (0, 0));
+}
+
+/// A tamper event while TSF is set sets TSOVF with the tamper's flag at the
+/// third tick, and not at once, and keeps the stamp.
+///
+/// Sources disagree. RM0444 rev 6 section 30.3.14: "There is no delay in the
+/// setting of TSOVF." A revision B STM32G071 on a NUCLEO-G071RB sets TSOVF of a
+/// tamper event with TAMP1F, at the third tick.
+#[test]
+fn with_tampts_an_event_while_tsf_is_set_sets_tsovf_at_the_third_tick() {
+    let (mut p, from) = stamping(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2).after_edge(from);
+    p.drive(1, Drive::High);
+    p.after_edge(from + 4);
+    p.set(reg::SCR, 1 << 1).drive(1, Drive::Low).drive(1, Drive::High);
+    assert_eq!(p.rtc_sr(), rtc::TSF);
+    assert_eq!(p.rises_at(from + 7), (0, 1 << 1));
+    assert_eq!(p.rtc_sr(), rtc::TSF | rtc::TSOVF);
+    assert_eq!(p.stamp().2, 1);
+}
+
+/// With TAMPTS, an event on an input whose flag is due is not detected.
+///
+/// RM0444 rev 6 section 31.3.4: "A new tamper occurring on the same pin during
+/// this period and as long as TAMPxF is set cannot be detected."
+#[test]
+fn with_tampts_an_event_during_the_latency_is_not_detected() {
+    let (mut p, from) = stamping(Drive::Low, Drive::Low);
+    p.set(reg::CR1, IN2).after_edge(from);
+    p.drive(1, Drive::High).drive(1, Drive::Low).drive(1, Drive::High);
+    p.after_edge(from + 8);
+    assert_eq!((p.sr(), p.rtc_sr()), (1 << 1, rtc::TSF));
+}
+
+/// With TAMPTS, a tamper event of level detection with filtering takes a
+/// timestamp too, with TSF at the flag's third tick of ck_apre after the last
+/// sample.
+///
+/// RM0444 rev 6 section 31.3.4.
+#[test]
+fn with_tampts_a_filtered_tamper_event_sets_tsf_with_its_flag() {
+    let (mut p, from) = stamping(Drive::High, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1);
+    p.after_edge(from + 4).set(reg::CR1, IN1);
+    // Samples at from + 34 and from + 290, and the stamp at the tick of from +
+    // 292, 292 ticks or 73 seconds on.
+    assert_eq!(p.rises_at(from + 293), (0, 1));
+    assert_eq!(p.rtc_sr(), rtc::TSF);
+    assert_eq!(p.stamp(), (tr(0x12, 0x36, 0x09), dr(0, 3, 0x12, 0x25), 3));
+}
+
+/// What the model of TAMPTS does not have is refused: the timestamp of a
+/// masked input, and of the calendar's overflow, internal tamper 5, which
+/// ES0418 rev 6 section 2.10.2 has fail for internal tamper 3.
+#[test]
+fn what_tampts_does_not_have_is_refused() {
+    let (mut p, _) = stamping(Drive::Low, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, 1 << 17);
+    let what = "the timestamp, with RTC_CR's TAMPTS, of a tamper input with TAMPxMSK set";
+    assert_eq!(write(&mut p.b, reg::CR1, IN2), refused(what));
+    let mut b = bench();
+    let overflow = before_the_overflow(&mut b);
+    b.set(rtc_reg::CR, rtc::TAMPTS);
+    let cycle = b.edge(overflow) + 1;
+    let time = b.mcu.time_of_cycle(cycle);
+    let what = "the timestamp of internal tamper 5, the calendar's overflow, with RTC_CR's TAMPTS";
+    assert_eq!(b.mcu.run_to(time), refused(what));
+}

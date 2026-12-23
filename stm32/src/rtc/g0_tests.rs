@@ -587,11 +587,10 @@ fn wufi_is_set_while_the_rtc_requests_its_interrupt() {
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.unlock();
-    let timestamp = "the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)";
     let outputs = "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)";
     for (cr, what) in [
-        (ITSE, timestamp),
-        (TAMPTS, timestamp),
+        (ITSE, "the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)"),
+        (TAMPTS, "the RTC's timestamp while the calendar does not count"),
         (TAMPOE, outputs),
         (1 << 7, "a reserved bit of RTC_CR"),
         (1 << 27, "a reserved bit of RTC_CR"),
