@@ -241,6 +241,7 @@ fn model(kind: &str) -> Option<Model> {
         "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b" => (f002b::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b_c" => (f002b_c::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
+        "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
         "dma" => (dma::add, dma::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "exti_f002a" => (f002a::add_exti, exti::REGISTERS, &[]),

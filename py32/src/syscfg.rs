@@ -365,6 +365,22 @@ fn refuse(refused: bool, what: &'static str) -> Result<(), PeripheralFault> {
     if refused { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
 }
 
+/// Have the DMA channels from `first`, 0 for channel 1, serve `requests`.
+/// Changing that of an enabled channel is refused as `what`.
+fn route(
+    first: usize,
+    requests: &[Option<u32>],
+    what: &'static str,
+    cx: &mut BusCx,
+) -> Result<(), PeripheralFault> {
+    let routes = &mut cx.shared_mut::<Shared>().dma;
+    for (x, &request) in (first..).zip(requests) {
+        refuse(routes.enabled >> x & 1 != 0 && routes.lines[x] != request, what)?;
+    }
+    routes.lines[first..first + requests.len()].copy_from_slice(requests);
+    Ok(())
+}
+
 fn check_clock(gate: Gate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     refuse(!gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
 }
@@ -387,16 +403,12 @@ impl Syscfg {
     fn write_cfgr3(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let fields = 0x0001_0101 * (DMA_MAP | DMA_ACKLVL);
         refuse(value & !fields != 0, "a reserved bit of SYSCFG_CFGR3")?;
-        let routes = &mut cx.shared_mut::<Shared>().dma;
         let requests = [0, 1, 2].map(|x| value >> (8 * x) & DMA_MAP);
-        for (x, &request) in requests.iter().enumerate() {
+        for request in requests {
             refuse(self.requests >> request & 1 == 0, "a reserved DMA request in SYSCFG_CFGR3")?;
-            refuse(
-                routes.enabled >> x & 1 != 0 && routes.lines[x] != Some(request),
-                "a change of a DMA channel's request in SYSCFG_CFGR3 while it is enabled",
-            )?;
         }
-        routes.lines = requests.map(Some).to_vec();
+        let what = "a change of a DMA channel's request in SYSCFG_CFGR3 while it is enabled";
+        route(0, &requests.map(Some), what, cx)?;
         self.cfgr3 = value;
         Ok(())
     }

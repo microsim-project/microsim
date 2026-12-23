@@ -7,8 +7,8 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::dma::{CIRC, DIR, EN, HTIF, MEM2MEM, MINC, PINC, TCIE, TCIF, TEIF, reg};
 
@@ -240,4 +240,99 @@ fn a_channel_can_be_enabled_again_after_a_transfer_error() {
 fn the_requests_are_those_of_syscfg_cfgr3() {
     let known: Vec<_> = (0..32).filter(|number| requests(device()) >> number & 1 != 0).collect();
     assert_eq!(known, (0..=0b11011).filter(|&n| n != 0b10111).collect::<Vec<_>>());
+}
+
+/// A PY32F040 with its DMA and SYSCFG clocked, whose core sleeps in WFI.
+fn f040() -> Standalone {
+    let mut mcu = Standalone::new(Config::new(crate::py32f040::device()).skip_start_up()).unwrap();
+    // A stack pointer, a reset vector, WFI and a branch back to it.
+    let program = vec![0, 0x10, 0, 0x20, 9, 0, 0, 8, 0x30, 0xBF, 0xFD, 0xE7];
+    mcu.load(&[microsim_loader::Segment { addr: 0x0800_0000, data: program }]).unwrap();
+    let ahbenr = mcu.read(0x4002_1038, Size::Word).unwrap();
+    mcu.write(0x4002_1038, Size::Word, ahbenr | 1).unwrap();
+    mcu.write(0x4002_1040, Size::Word, 1).unwrap();
+    mcu
+}
+
+/// Set channel `x` up to copy `count` words, and enable it with `ccr`.
+fn copy(mcu: &mut Standalone, x: u32, from: u32, count: u32, ccr: u32) {
+    let at = DMA + reg::STRIDE * (x - 1);
+    let ccr = MEM2MEM | PINC | MINC | 0b10 << 8 | 0b10 << 10 | EN | ccr;
+    for (register, value) in
+        [(reg::CPAR, from), (reg::CMAR, DESTINATION), (reg::CNDTR, count), (reg::CCR, ccr)]
+    {
+        mcu.write(at + register, Size::Word, value).unwrap();
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 section 11.2: seven channels. Section 12.1.3:
+/// channel 1 has position 9, channels 2 and 3 have 10, and 4 to 7 have 11.
+#[test]
+fn each_of_the_py32f040s_seven_channels_copies_and_interrupts() {
+    for (x, irq) in (1..).zip([9, 10, 10, 11, 11, 11, 11]) {
+        let mut mcu = f040();
+        mcu.write(SOURCE, Size::Word, 0x1234_5678).unwrap();
+        copy(&mut mcu, x, SOURCE, 1, TCIE);
+        mcu.run_to(Time::from_us(10)).unwrap();
+        assert_eq!(mcu.read(DESTINATION, Size::Word), Ok(0x1234_5678), "channel {x}");
+        let interrupts = mcu.chip.io.interrupts(mcu.cycles()) >> 9 & 0b111;
+        assert_eq!(interrupts, 1 << (irq - 9), "channel {x}");
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 section 11.3.6: no HTIF for one item, and
+/// otherwise at "(NDT - (NDT/2 (rounded) - 1))", 4 of 5 and 6 of 10, as TCIF
+/// is at 1. So that is while the item moves that ends the half.
+#[test]
+fn the_py32f040s_htif_rises_after_half_of_the_items_rounded_down() {
+    for (count, left) in [(1, None), (2, Some(1)), (3, Some(2)), (5, Some(3)), (10, Some(5))] {
+        let mut mcu = f040();
+        copy(&mut mcu, 7, SOURCE, count, 0);
+        let start = mcu.cycles();
+        let mut risen = None;
+        for cycle in start..start + 100 {
+            mcu.run_to(mcu.time_of_cycle(cycle)).unwrap();
+            let isr = mcu.read(DMA + reg::ISR, Size::Word).unwrap() >> 24;
+            if risen.is_none() && isr & HTIF != 0 {
+                risen = Some(mcu.read(DMA + reg::STRIDE * 6 + reg::CNDTR, Size::Word).unwrap());
+            }
+        }
+        assert_eq!(risen, left, "{count} items");
+        assert_ne!(mcu.read(DMA + reg::ISR, Size::Word).unwrap() >> 24 & TCIF, 0);
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 section 11.3.5: EN "cannot be set again by
+/// software (channel x reactivated) until the TEIFx bit of the DMA_ISR register
+/// is cleared".
+#[test]
+fn a_transfer_error_locks_the_py32f040s_channel_until_teif_is_cleared() {
+    let mut mcu = f040();
+    let ccr = DMA + reg::STRIDE * 3 + reg::CCR;
+    copy(&mut mcu, 4, 0x3000_0000, 1, 0);
+    mcu.run_to(Time::from_us(10)).unwrap();
+    assert_eq!(mcu.read(DMA + reg::ISR, Size::Word).unwrap() >> 12 & TEIF, TEIF);
+    copy(&mut mcu, 4, SOURCE, 1, 0);
+    assert_eq!(mcu.read(ccr, Size::Word).unwrap() & EN, 0);
+    mcu.write(DMA + reg::IFCR, Size::Word, TEIF << 12).unwrap();
+    copy(&mut mcu, 4, SOURCE, 1, 0);
+    assert_eq!(mcu.read(ccr, Size::Word).unwrap() & EN, EN);
+}
+
+/// PY32F040 Reference Manual V0.2 section 10.1.3: 49 and those above 50 are
+/// reserved, and 1 and 2 in table 11-3 too. 0x3F is there after reset.
+#[test]
+fn the_py32f040s_requests_are_those_of_syscfg_cfgr3() {
+    let known: Vec<_> =
+        (0..64).filter(|&number| f040_request(number) == Ok(Some(number))).collect();
+    let expected: Vec<_> = (0..=50).filter(|number| ![1, 2, 49].contains(number)).collect();
+    assert_eq!(known, expected);
+    assert_eq!(f040_request(0x3F), Ok(None));
+    // The first and last of runs that the table lists in order.
+    for (number, request) in [(3, ("SPI1", "RX")), (8, ("USART1", "TX")), (25, ("TIM1", "UP"))]
+        .into_iter()
+        .chain([(31, ("TIM2", "TRGI")), (38, ("TIM6", "UP")), (48, ("TIM17", "UP"))])
+    {
+        assert_eq!(F040_REQUESTS[number], Some(request), "{number}");
+    }
 }

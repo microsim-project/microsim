@@ -11,12 +11,19 @@
 //!   transfer holds back the channels below it until its end.
 //! - A transfer error disables the channel (section 11.3.5), and nothing keeps
 //!   firmware from enabling it again with TEIF still set.
+//!
+//! The PY32F040's (PY32F040 Reference Manual V0.2 chapter 11) has seven
+//! channels, whose requests are in SYSCFG_CFGR3 and SYSCFG_CFGR4 (section
+//! 10.1.3, see [`crate::syscfg::f040`]), none of them after reset. It
+//! arbitrates as the PY32F030's, but a channel stays disabled until firmware
+//! clears its TEIF (section 11.3.5), and HTIF rises after half of the items,
+//! rounded down (section 11.3.6).
 // TODO: measure on hardware: the cycles of a transfer, for which the manual has
 // no numbers and the model takes the STM32's, whether a memory-to-memory
 // transfer really holds back other channels, and whether a stopped channel can
 // resume without a new DMA_CNDTRx, which the model refuses.
 
-pub use microsim_stm32::dma::REGISTERS;
+pub use microsim_stm32::dma::{REGISTERS, SEVEN_CHANNELS as F040_REGISTERS};
 use microsim_stm32::dma::{Traits, add_with};
 use microsim_stm32::dmamux::request_of;
 use microsim_stm32::{Context, Description, PeripheralDescription};
@@ -27,6 +34,12 @@ const TRAITS: Traits = Traits {
     error_locks: false,
     extra_pwr_cycles: |_, _| 0,
 };
+
+/// PY32F040 Reference Manual V0.2 sections 11.3.2, 11.3.5 and 11.3.6. Section
+/// 11.3.6 has HTIF "generated when (NDT - (NDT/2 (rounded) - 1))" items are
+/// left, 6 of 10 and 4 of 5, and TCIF at 1. That is while the last item of each
+/// half moves, so HTIF is up after the fifth of ten and the second of five.
+const F040_TRAITS: Traits = Traits { half: |items| items / 2, error_locks: true, ..TRAITS };
 
 /// The requests by their numbers in SYSCFG_CFGR3 (section 10.1.3): the
 /// peripheral, and which of its requests. None is reserved.
@@ -64,6 +77,73 @@ const REQUESTS: [Option<(&str, &str)>; 28] = [
     Some(("TIM17", "UP")),
 ];
 
+/// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
+/// V0.2 section 10.1.3, whose RD and WR are RX and TX here.
+const F040_REQUESTS: [Option<(&str, &str)>; 51] = [
+    Some(("ADC", "")),
+    None,
+    None,
+    Some(("SPI1", "RX")),
+    Some(("SPI1", "TX")),
+    Some(("SPI2", "RX")),
+    Some(("SPI2", "TX")),
+    Some(("USART1", "RX")),
+    Some(("USART1", "TX")),
+    Some(("USART2", "RX")),
+    Some(("USART2", "TX")),
+    Some(("USART3", "RX")),
+    Some(("USART3", "TX")),
+    Some(("USART4", "RX")),
+    Some(("USART4", "TX")),
+    Some(("I2C1", "RX")),
+    Some(("I2C1", "TX")),
+    Some(("I2C2", "RX")),
+    Some(("I2C2", "TX")),
+    Some(("TIM1", "CH1")),
+    Some(("TIM1", "CH2")),
+    Some(("TIM1", "CH3")),
+    Some(("TIM1", "CH4")),
+    Some(("TIM1", "COM")),
+    Some(("TIM1", "TRGI")),
+    Some(("TIM1", "UP")),
+    Some(("TIM2", "CH1")),
+    Some(("TIM2", "CH2")),
+    Some(("TIM2", "CH3")),
+    Some(("TIM2", "CH4")),
+    Some(("TIM2", "UP")),
+    Some(("TIM2", "TRGI")),
+    Some(("TIM3", "CH1")),
+    Some(("TIM3", "CH2")),
+    Some(("TIM3", "CH3")),
+    Some(("TIM3", "CH4")),
+    Some(("TIM3", "UP")),
+    Some(("TIM3", "TRGI")),
+    Some(("TIM6", "UP")),
+    Some(("TIM7", "UP")),
+    Some(("TIM15", "CH1")),
+    Some(("TIM15", "CH2")),
+    Some(("TIM15", "UP")),
+    Some(("TIM15", "TRGI")),
+    Some(("TIM15", "COM")),
+    Some(("TIM16", "CH1")),
+    Some(("TIM16", "UP")),
+    Some(("TIM17", "CH1")),
+    Some(("TIM17", "UP")),
+    None,
+    Some(("LCD", "")),
+];
+
+/// The request that the number `number` in the PY32F040's SYSCFG_CFGR3 and
+/// SYSCFG_CFGR4 selects: None for the 0x3F after reset, which selects none.
+/// Other numbers without a request are an error.
+pub(crate) fn f040_request(number: u32) -> Result<Option<u32>, ()> {
+    match F040_REQUESTS.get(number as usize) {
+        Some(Some(_)) => Ok(Some(number)),
+        None if number == 0x3F => Ok(None),
+        _ => Err(()),
+    }
+}
+
 /// The number in SYSCFG_CFGR3 of a peripheral's request.
 pub(crate) fn request(peripheral: &str, request: &str) -> u32 {
     let number = REQUESTS.iter().position(|&known| known == Some((peripheral, request)));
@@ -82,14 +162,24 @@ pub(crate) fn requests(chip: &Description) -> u32 {
 /// Add the DMA.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     cx.shared.dma.lines = vec![Some(0); 3];
-    let signals = REQUESTS.iter().map(|request| {
+    add_with(description, chip, cx, lines(&REQUESTS), TRAITS);
+}
+
+/// Add the PY32F040's DMA.
+pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    cx.shared.dma.lines = vec![None; 7];
+    add_with(description, chip, cx, lines(&F040_REQUESTS), F040_TRAITS);
+}
+
+/// The requests with their numbers and signals.
+fn lines(requests: &[Option<(&str, &str)>]) -> impl Iterator<Item = (u32, String)> {
+    let signals = requests.iter().map(|request| {
         request.map(|(peripheral, request)| match request {
             "" => format!("{peripheral}_DMA"),
             request => request_of(peripheral, request),
         })
     });
-    let lines = (0..).zip(signals).filter_map(|(number, signal)| Some((number, signal?)));
-    add_with(description, chip, cx, lines, TRAITS);
+    (0..).zip(signals).filter_map(|(number, signal)| Some((number, signal?)))
 }
 
 #[cfg(test)]
