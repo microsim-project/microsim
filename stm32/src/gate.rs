@@ -54,6 +54,8 @@ const RUNNING: &str = "stopping the clock of a peripheral that is running";
 #[derive(Clone, Copy, Debug)]
 struct State {
     on: bool,
+    /// The cycle at which it opened, while PCLK is divided as it was then.
+    opened: Option<u64>,
     hold: Hold,
     domain: Option<DomainId>,
 }
@@ -65,7 +67,7 @@ pub struct Gates(Vec<State>);
 impl Gates {
     /// A new gate, open or closed.
     pub fn add(&mut self, on: bool) -> Gate {
-        self.0.push(State { on, hold: Hold::Idle, domain: None });
+        self.0.push(State { on, opened: None, hold: Hold::Idle, domain: None });
         Gate(Some(self.0.len() - 1))
     }
 
@@ -73,10 +75,11 @@ impl Gates {
         gate.0.is_none_or(|index| self.0[index].on)
     }
 
-    /// Open or close a gate, but not its clock domain: see [`switch`]. Panics
-    /// for [`Gate::ALWAYS_ON`].
+    /// Open or close a gate, but not its clock domain, and without the cycle
+    /// for [`Gates::opened`]: see [`switch`]. Panics for [`Gate::ALWAYS_ON`].
     pub fn set(&mut self, gate: Gate, on: bool) {
-        self.0[Gates::index(gate)].on = on;
+        let state = &mut self.0[Gates::index(gate)];
+        (state.on, state.opened) = (on, None);
     }
 
     /// Have `gate` stop and start the clock of `domain`. Panics for
@@ -87,6 +90,21 @@ impl Gates {
 
     fn index(gate: Gate) -> usize {
         gate.0.expect("a gate that is always on has no switch")
+    }
+
+    /// The cycle at which RCC opened `gate`, from which the peripheral behind
+    /// it has had its clock.
+    ///
+    /// `None` for a gate that is closed or was never closed, and after a change
+    /// of PCLK's divider, when the cycles since do not tell how many PCLK has
+    /// had.
+    pub fn opened(&self, gate: Gate) -> Option<u64> {
+        self.0[gate.0?].opened
+    }
+
+    /// PCLK's divider has changed: see [`Gates::opened`].
+    pub fn pclk_changed(&mut self) {
+        self.0.iter_mut().for_each(|state| state.opened = None);
     }
 
     /// The peripheral behind `gate` starts or stops running. While it runs,
@@ -128,7 +146,9 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         if let (false, Hold::Working(name)) = (on, state.hold) {
             cx.report(Finding::clock_stopped(cx.time(), name));
         }
-        cx.shared_mut::<Shared>().gates.0[index].on = on;
+        let opened = on.then_some(cx.cycle);
+        let state = &mut cx.shared_mut::<Shared>().gates.0[index];
+        (state.on, state.opened) = (on, opened);
         if let Some(domain) = state.domain {
             cx.gate(domain, on);
         }

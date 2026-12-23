@@ -2,8 +2,8 @@
 //! writes registers at chosen cycles, as a debugger would.
 //!
 //! HCLK and PCLK run at the 12 MHz after reset, so that with WDGTB at 0 a step
-//! of the counter is 4096 cycles. The first access, at [`START`] in most
-//! tests, starts the prescaler.
+//! of the counter is 4096 cycles. The WWDG's clock is enabled at [`START`] in
+//! most tests, which starts the prescaler.
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
@@ -27,7 +27,7 @@ const WWDGEN: u32 = 1 << 11;
 const WWDGRSTF: u32 = 1 << 30;
 const PINRSTF: u32 = 1 << 26;
 
-/// The cycle of the first access in most tests.
+/// The cycle at which most tests enable the WWDG's clock.
 const START: u64 = 100;
 /// A step of the counter with WDGTB at 0, in cycles at 12 MHz.
 const STEP: u64 = 4096;
@@ -63,9 +63,10 @@ fn unclocked() -> Bench {
     Bench { mcu }
 }
 
-/// A C031 sleeping in a WFI loop, with the WWDG's clock enabled.
+/// A C031 sleeping in a WFI loop, with the WWDG's clock enabled at [`START`].
 fn bench() -> Bench {
     let mut b = unclocked();
+    b.at(START);
     let enabled = b.mcu.read(RCC_APBENR1, Size::Word).unwrap() | WWDGEN;
     b.mcu.write(RCC_APBENR1, Size::Word, enabled).unwrap();
     b
@@ -131,17 +132,33 @@ fn registers_read_their_reset_values() {
     assert_eq!((b.read(reg::CFR), b.read(reg::SR)), (0x7F, 0));
 }
 
-/// A read of WWDG_CR before firmware writes it is a fault.
+/// The counter counts from 0x7F since its clock was enabled.
 ///
 /// RM0490 rev 6 section 23.3.3: the down-counter "is free-running, counting
-/// down even if the watchdog is disabled", from when its clock was enabled,
-/// which the model does not know.
+/// down even if the watchdog is disabled". Section 23.5.1: WWDG_CR resets to
+/// 0x0000 007F.
+// TODO: check on hardware that both start with the clock.
 #[test]
-fn reading_cr_before_writing_it_is_a_fault() {
+fn before_a_write_the_counter_has_counted_since_its_clock_was_enabled() {
+    for (after, count) in [(0, 0x7F), (STEP - 1, 0x7F), (STEP, 0x7E), (130 * STEP, 0x7D)] {
+        let mut b = bench();
+        assert_eq!(b.at(START + after).read(reg::CR), count, "after {after}");
+        // The prescaler has run since then too.
+        b.set(reg::CR, WDGA | 0x42);
+        b.resets_at(START + (after / STEP + 3) * STEP);
+    }
+}
+
+/// The count is not known if PCLK changed before the first access, even if it
+/// changed back, so reading it before a write is a fault.
+#[test]
+fn after_a_change_of_pclk_the_count_is_not_known() {
     let mut b = bench();
-    b.at(START);
-    let fault = "reading WWDG_CR before writing it, when the counter has counted from whenever \
-                 its clock was enabled";
+    let cfgr = b.mcu.read(RCC_CFGR, Size::Word).unwrap();
+    for ppre in [0b100, 0] {
+        b.mcu.write(RCC_CFGR, Size::Word, cfgr | ppre << 12).unwrap();
+    }
+    let fault = "reading WWDG_CR before writing it, after a change of PCLK's divider";
     assert_eq!(b.mcu.read(WWDG + reg::CR, Size::Word), refused(fault));
     b.set(reg::CR, 0x55);
     assert_eq!(b.read(reg::CR), 0x55);
@@ -213,8 +230,8 @@ fn the_watchdog_resets_the_chip_when_t6_clears() {
 /// The timeout follows RM0490's formula.
 ///
 /// RM0490 rev 6 section 23.3.4: tWWDG = tPCLK × 4096 × 2^WDGTB[2:0] ×
-/// (T[5:0] + 1). The prescaler starts at the first access here, so the
-/// timeout is the formula's exactly.
+/// (T[5:0] + 1). The prescaler starts at the cycle of the load here, so
+/// the timeout is the formula's exactly.
 #[test]
 fn the_timeout_follows_the_formula() {
     let mut b = bench();

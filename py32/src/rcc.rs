@@ -969,6 +969,9 @@ impl Rcc {
             shared.clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
+        if ppre(tree.cfgr) != old_divider {
+            shared.gates.pclk_changed();
+        }
         if tree.sws != self.tree.sws {
             // The system clock runs whatever else asks for it.
             shared.lsi.request(Requester::SysClk, tree.sws == LSI, now);

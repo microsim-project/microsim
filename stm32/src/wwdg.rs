@@ -18,12 +18,15 @@
 //! prescaler's tap for the new division, so the next step comes when the
 //! prescaler next reaches a multiple of it.
 //!
-//! The model starts the prescaler at the WWDG's first access, and from then
-//! on holds PCLK and the WWDG's clock, so that RCC refuses to change the APB
-//! prescaler or stop the clock. The counter is known once firmware writes
-//! WWDG_CR. Until then it has counted from whenever RCC enabled the clock,
-//! which the model does not know, so a read of WWDG_CR before then is a
-//! fault.
+//! The prescaler and the counter start as RCC enables the WWDG's clock, the
+//! counter from the 0x7F it resets to. From the WWDG's first access on, the
+//! model holds PCLK and the WWDG's clock, so that RCC refuses to change the APB
+//! prescaler or stop the clock.
+//!
+//! If the APB prescaler changed between the two, the model does not know where
+//! they stand. Then it starts the prescaler at the first access, and a read of
+//! WWDG_CR before a write is a fault. No chip with this model can reset the
+//! WWDG alone, which would start them again with the clock on.
 //!
 //! Setting WDGA starts the watchdog, which only a reset stops (section
 //! 23.3.2). Then the chip is reset when the counter steps from 0x40 to 0x3F,
@@ -37,16 +40,17 @@
 //! While the watchdog runs, the step to 0x40 sets EWIF in WWDG_SR, and EWIF
 //! with EWI in WWDG_CFR requests the WWDG interrupt (section 23.4). Firmware
 //! clears EWIF by writing 0.
-// TODO: measure on hardware: where the prescaler stands when the WWDG's
-// clock is enabled, and after a change of WDGTB; whether the write that sets
-// WDGA resets the chip if the counter is above the window; whether EWIF is
-// set when the counter reaches 0x40 with the watchdog stopped, or when a
-// write loads 0x40; and whether the counter wraps from 0x00 to 0x7F.
+// TODO: measure on hardware: whether the prescaler and the counter start as the
+// WWDG's clock is enabled; where the prescaler stands after a change of WDGTB;
+// whether the write that sets WDGA resets the chip if the counter is above the
+// window; whether EWIF is set when the counter reaches 0x40 with the watchdog
+// stopped, or when a write loads 0x40; and whether the counter wraps from 0x00
+// to 0x7F.
 //!
-//! Not modelled, and a fault: reading WWDG_CR before writing it, byte
-//! accesses, which section 23.5 rules out, and reserved bits. The option
-//! WWDG_SW has to be as shipped, a software watchdog. The core never halts
-//! for a debugger in the model, so DBG_WWDG_STOP does not apply.
+//! Not modelled, and a fault: byte accesses, which section 23.5 rules out, and
+//! reserved bits. The option WWDG_SW has to be as shipped, a software watchdog.
+//! The core never halts for a debugger in the model, so DBG_WWDG_STOP does not
+//! apply.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -150,7 +154,7 @@ pub struct Regs {
     cfr: u32,
     ewif: bool,
     /// The counter's value at a cycle, from which it steps down at each
-    /// step of the prescaler. `None` until firmware writes WWDG_CR.
+    /// step of the prescaler. `None` while it is not known.
     loaded: Option<(u64, u32)>,
 }
 
@@ -223,8 +227,8 @@ impl Regs {
         }
     }
 
-    /// Start the prescaler at the first access, and hold the clocks it
-    /// counts.
+    /// At the first access, see since when the prescaler and the counter have
+    /// run, and hold the clocks they count.
     fn start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
@@ -236,7 +240,9 @@ impl Regs {
             shared.clocks.hold_pclk(true);
             shared.gates.hold(self.gate, true);
             let apb = shared.clocks.apb_divider();
-            self.prescaler = Some(Prescaler { from: cx.cycle, apb });
+            let since = shared.gates.opened(self.gate);
+            self.prescaler = Some(Prescaler { from: since.unwrap_or(cx.cycle), apb });
+            self.loaded = since.map(|since| (since, COUNTER));
         }
         self.sync(cx.cycle);
         Ok(())
@@ -248,8 +254,7 @@ impl Regs {
         Ok(match offset {
             reg::CR => {
                 let count = self.count_at(cycle).ok_or(PeripheralFault::Unmodelled {
-                    what: "reading WWDG_CR before writing it, when the counter has counted from \
-                           whenever its clock was enabled",
+                    what: "reading WWDG_CR before writing it, after a change of PCLK's divider",
                 })?;
                 if self.active { WDGA | count } else { count }
             }

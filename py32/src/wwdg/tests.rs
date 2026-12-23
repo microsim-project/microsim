@@ -10,9 +10,11 @@ const WWDG: u32 = 0x4000_2C00;
 /// RCC_CSR's WWDGRSTF: RM section 8.6.19.
 const WWDGRSTF: u32 = 1 << 30;
 
-/// A bench with the WWDG's clock enabled: RM section 8.6.15.
+/// A bench with the WWDG's clock enabled at cycle 100: RM section 8.6.15.
 fn bench() -> Bench {
-    Bench::new(WWDG).enable(RCC_APBENR1, 1 << 11)
+    let mut b = Bench::new(WWDG);
+    b.at(100).or(RCC_APBENR1, 1 << 11);
+    b
 }
 
 /// RM section 23.3.5: tWWDG = tPCLK × 4096 × 2^WDGTB × (T[5:0] + 1). Section
@@ -22,8 +24,7 @@ fn bench() -> Bench {
 fn the_timeout_is_4096_pclk_cycles_times_the_prescaler_for_each_count() {
     for wdgtb in 0..4 {
         let mut b = bench();
-        // The first access starts the model's prescaler.
-        b.at(100).set(reg::CFR, wdgtb << 7 | 0x7F).set(reg::CR, WDGA | 0x42);
+        b.set(reg::CFR, wdgtb << 7 | 0x7F).set(reg::CR, WDGA | 0x42);
         assert_eq!(b.resets_at(100 + (4096 << wdgtb) * 3), WWDGRSTF, "WDGTB {wdgtb}");
     }
 }
@@ -44,11 +45,20 @@ fn the_stm32s_prescaler_bits_are_reserved() {
 #[test]
 fn the_early_wakeup_interrupt_comes_at_0x40() {
     let mut b = bench();
-    b.at(100).set(reg::CFR, EWI | 0x7F).set(reg::CR, WDGA | 0x42);
+    b.set(reg::CFR, EWI | 0x7F).set(reg::CR, WDGA | 0x42);
     assert!(!b.at(100 + 2 * 4096 - 1).requests(0));
     assert_eq!(b.at(100 + 2 * 4096).read(reg::SR), 1);
     assert!(b.requests(0));
     assert_eq!(b.set(reg::SR, 0).read(reg::SR), 0);
+}
+
+/// RM section 23.4.1: WWDG_CR resets to 0x7F. Puya's LL driver sets the counter
+/// with a read and a write, right after RCC has enabled the clock.
+#[test]
+fn the_counter_can_be_read_before_it_is_written() {
+    let mut b = bench();
+    assert_eq!(b.read(reg::CR), 0x7F);
+    assert_eq!(b.at(100 + 4096).read(reg::CR), 0x7E);
 }
 
 /// RM sections 23.3.2 and 8.6.15 leave open what a hardware watchdog counts

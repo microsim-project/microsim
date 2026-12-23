@@ -1332,6 +1332,9 @@ impl Rcc {
             clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
+        if ppre(cfgr) != old_divider {
+            cx.shared_mut::<Shared>().gates.pclk_changed();
+        }
         match phase {
             Some(phase) if changed || source != self.sws => {
                 cx.switch_clock(cx.cycle + 1, rate, phase);

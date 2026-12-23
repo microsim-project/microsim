@@ -617,6 +617,9 @@ impl Rcc {
             clocks.set_apb2_divider(old.1).expect("it was allowed a moment ago");
             return Err(fault);
         }
+        if (pclk1, pclk2) != old {
+            cx.shared_mut::<Shared>().gates.pclk_changed();
+        }
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
         match self.hse_edges(tree) {
             Some(phase) if changed || tree.sws != self.tree.sws => {
