@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+exclude.workspace = true
 
 [features]
 default = ["clock", "io", "logic", "memory", "passive", "rtc", "sensor"]
@@ -32,7 +33,10 @@ microsim-proto.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
-microsim-avr.workspace = true
+# By path alone, which cargo leaves out when it publishes: microsim-avr's tests
+# depend on this crate, and with a version here neither could be published
+# before the other.
+microsim-avr = { path = "../avr" }
 
 [[test]]
 name = "avr_24lc256"
