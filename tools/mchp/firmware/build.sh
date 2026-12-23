@@ -3,7 +3,7 @@
 # test programs, built for the ATmega168P. Needs avr-gcc and avr-libc.
 set -eu
 cd "$(dirname "$0")"
-avr=../../avr/tests/firmware
+avr=../../../avr/tests/firmware
 
 for opt in O0 Os O2; do
     avr-gcc -mmcu=atmega168p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c

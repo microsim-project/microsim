@@ -41,8 +41,8 @@ Only what the names do not say:
 - Each chip family has a crate, such as `stm32` or `avr`. A CPU core that more
   than one family uses has a crate of its own, such as `arm`. Other cores are in
   the crate of their family.
-- `mchp` loads Microchip's simulator from the `resources` submodule.
-  It is a reference for tests, not part of the façade.
+- Crates that are not part of the product, such as those in `tools`, have
+  `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
 
@@ -67,9 +67,10 @@ Only what the names do not say:
   keeps the results in `tests/asm`, so that the tests build without it. After
   changing one, run `scripts/asm-cache.sh` and commit the cache.
 - `tools` has what the tests and descriptions are made with, which the
-  product does not depend on: `asm`, the SVD reader `svd`, the reference
-  tracers for the differential tests, and the tools that draft chip
-  descriptions from SVD and ATDF.
+  product does not depend on: `asm`, the readers `svd` and `atdf`, the reference
+  tracers for the differential tests, `mchp`, which loads Microchip's simulator
+  from the `resources` submodule, and the tools that draft chip descriptions
+  from SVD and ATDF.
 
 ## Datasheets
 

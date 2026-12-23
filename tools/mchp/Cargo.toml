@@ -4,7 +4,7 @@ description = "Microchip's simulator cores for the ATmega168P and ATmega2560, as
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = false
 license.workspace = true
 repository.workspace = true
 
