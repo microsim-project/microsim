@@ -593,6 +593,10 @@ pub struct Rcc {
     rtc_enabled_at: Time,
     /// When the LSI started, while the RTC asks for it.
     lsi_since: Option<Time>,
+    /// When the LSI started, while LSION asks for it.
+    lsion_since: Option<Time>,
+    /// LSION keeps the LSI on through Standby, until PWR wakes the chip.
+    lsion_in_standby: bool,
     enables: Vec<Enable>,
     resets: PeripheralResets,
 }
@@ -791,6 +795,8 @@ impl Rcc {
             rtc_reset: None,
             rtc_enabled_at: Time::ZERO,
             lsi_since: None,
+            lsion_since: None,
+            lsion_in_standby: false,
             enables,
             resets,
         };
@@ -1619,7 +1625,9 @@ impl Rcc {
             }
             self.csr2 = self.csr2 & !LSION | value & LSION;
             let now = cx.clock.time_of_edge(cx.cycle);
-            cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, value & LSION != 0, now);
+            let lsi = &mut cx.shared_mut::<Shared>().lsi;
+            lsi.request(Requester::Rcc, value & LSION != 0, now);
+            self.lsion_since = if value & LSION != 0 { lsi.started() } else { None };
         }
         if mask & RMVF != 0 {
             self.csr2 = self.csr2 & !RMVF | value & RMVF;
@@ -1785,6 +1793,11 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
+        if self.lsion_in_standby && cx.shared::<Shared>().woken_until.is_some() {
+            self.lsion_in_standby = false;
+            let now = cx.clock.time_of_edge(cx.cycle);
+            cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, false, now);
+        }
         let followed = self.check_bypass(cx).and_then(|()| self.follow_sw(cx));
         if let Err(fault) = followed.and_then(|()| self.follow_outputs(cx)) {
             cx.fault(fault);
@@ -1810,7 +1823,7 @@ impl Peripheral for Rcc {
             }
             // Standby and Shutdown switch RCC off, and reset it.
             Some(_) => match cx.shared::<Shared>().standby {
-                Some(mode) => self.check_lsco_standby(mode, cx.shared())?,
+                Some(mode) => self.check_lsco_standby(mode)?,
                 None => self.stop(cx)?,
             },
             None => self.wake(cx),
@@ -1845,7 +1858,18 @@ impl Peripheral for Rcc {
     /// Standby and Shutdown take the supply from all of it (section 6.1.1), the
     /// C0's RCC_CSR1 and LSE included, which do not run there (table 27). The
     /// G0's RTC domain keeps its own (RM0444 rev 6 section 5.1.1).
+    ///
+    /// LSION keeps the LSI on in the G0's Standby, which resets it only as the
+    /// chip wakes: a revision B STM32G071 on a NUCLEO-G071RB has LSCO go on in
+    /// Standby on an LSI that only LSION keeps on.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let kept = self.lsion_since.take().filter(|_| {
+            cause == Reset::Standby && self.layout.rtc_in_standby && self.csr2 & LSION != 0
+        });
+        self.lsion_in_standby = kept.is_some();
+        if let Some(started) = kept {
+            cx.shared_mut::<Shared>().lsi.resume(Requester::Rcc, started);
+        }
         let unpowered = matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown);
         if unpowered && (cause == Reset::PowerOn || !self.layout.rtc_in_standby) {
             self.csr1 = 0;

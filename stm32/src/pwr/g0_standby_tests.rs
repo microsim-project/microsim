@@ -2,7 +2,7 @@
 //! STM32C031, whose tests have the bench and what the two chips share.
 
 use microsim_core::param::Param;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, Wave};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::g0_stop_tests::refused;
@@ -187,29 +187,50 @@ fn lsco_goes_on_in_standby() {
     assert_eq!(b.read(RCC_BDCR), bdcr | LSCOEN);
 }
 
-/// Standby clears LSION, and the manual does not say whether LSCO keeps the LSI
-/// on.
-///
-/// RM0444 rev 6 sections 5.2.15 and 5.4.24.
+/// A revision B STM32G071 on a NUCLEO-G071RB has LSCO go on in Standby on an
+/// LSI that only LSION keeps on: the ST-LINK went on receiving it on PA2 with
+/// PWR_SR1's SBF set. The wake-up resets LSION (RM0444 rev 6 section 5.4.24),
+/// which stops the LSI, and the pin is low then, as without a clock.
 #[test]
-fn standby_with_lsco_on_an_lsi_that_only_lsion_keeps_on_is_refused() {
-    let what = "Standby mode with the clock output LSCO on the LSI, which only LSION keeps on";
+fn lsco_goes_on_in_standby_on_the_lsi_that_lsion_keeps_on() {
     let mut b = bench();
-    b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).set(RCC_CSR2, 1);
-    b.after(Time::from_us(200)).set(RCC_BDCR, LSCOEN);
-    assert_eq!(b.sleep(), refused("RCC", what));
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).set(PWR + reg::CR3, EIWUL | 1);
+    b.set(RCC_CSR2, 1).after(Time::from_us(200)).set(RCC_BDCR, LSCOEN);
+    b.after(Time::from_us(100));
+    let pin = b.mcu.pin("PA2").unwrap();
+    let hz = |b: &Bench| b.mcu.nets().wave(pin).clock().map(|clock| clock.frequency().as_hz());
+    b.standby().after(SHORTEST);
+    assert!(b.off());
+    assert_eq!(hz(&b), Some(32_000));
+    b.wake().after(Time::from_us(100));
+    assert_eq!(b.mcu.nets().wave(pin), Wave::Steady(Level::Low));
+    assert_eq!(b.read(RCC_BDCR), LSCOEN);
 }
 
-/// Sources disagree on LSCO in Shutdown mode. DS12232 rev 5 section 3.9 has it
-/// "in all low-power modes", and RM0444 rev 6 section 5.2.15 in Stop 0, Stop 1
-/// and Standby.
+/// DS12232 rev 5 section 3.9 has LSCO "in all low-power modes", and RM0444
+/// rev 6 section 5.2.15 in Stop 0, Stop 1 and Standby. A revision B STM32G071
+/// on a NUCLEO-G071RB has it go on in Shutdown on the LSE.
 #[test]
-fn shutdown_with_lsco_on_is_refused() {
-    let what = "Shutdown mode with the clock output LSCO on, which the documents disagree on";
+fn lsco_goes_on_in_shutdown_on_the_lse() {
     let mut b = bench();
     place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP).set(RCC_BDCR, LSEON);
     b.after(Time::from_ms(200)).set(RCC_BDCR, LSEON | LSCOEN | LSCOSEL);
+    b.after(Time::from_us(100));
+    b.standby().after(SHORTEST);
+    assert!(b.off());
+    let clock = b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock();
+    assert_eq!(clock.map(|clock| clock.frequency().as_hz()), Some(32_768));
+}
+
+/// The LSI stops in Shutdown (RM0444 rev 6 table 27), and so does the pin on a
+/// revision B STM32G071 on a NUCLEO-G071RB, which the model does not follow.
+#[test]
+fn shutdown_with_lsco_on_the_lsi_is_refused() {
+    let what = "Shutdown mode with the clock output LSCO on the LSI, which stops";
+    let mut b = bench();
+    b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP).set(RCC_CSR2, 1);
+    b.after(Time::from_us(200)).set(RCC_BDCR, LSCOEN);
     assert_eq!(b.sleep(), refused("RCC", what));
 }
 

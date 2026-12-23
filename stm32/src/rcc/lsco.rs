@@ -1,7 +1,8 @@
 //! The clock output LSCO, which puts the LSI or the LSE on PA2, as LSCOEN and
 //! LSCOSEL in RCC_CSR1, RCC_BDCR on the G0, set it up.
 //!
-//! It goes on in Stop mode, and on the G0 in Standby. Only a power-on reset of
+//! It goes on in Stop mode, and on the G0 in Standby, and in Shutdown on the
+//! LSE: see [`Rcc::check_lsco_standby`]. Only a power-on reset of
 //! the RTC domain clears its bits (RM0490 rev 6 section 6.4.22 and RM0444 rev 6
 //! section 5.4.23), so it goes on through other resets, where the LSI stops
 //! unless the RTC or the watchdog asks for it. It has no clock then.
@@ -132,28 +133,23 @@ impl Rcc {
         output.carry(what, self.waker.as_ref(), cx);
     }
 
-    /// Refuse a mode, Standby or Shutdown, in which LSCO would not go on as the
-    /// documents have it.
-    pub(super) fn check_lsco_standby(
-        &self,
-        mode: Reset,
-        shared: &Shared,
-    ) -> Result<(), PeripheralFault> {
+    /// Refuse Shutdown mode with LSCO on the LSI, which stops then.
+    ///
+    /// RM0444 rev 6 section 5.2.15 has LSCO in Stop 0, Stop 1 and Standby, and
+    /// DS12232 rev 5 section 3.9 "in all low-power modes". A revision B
+    /// STM32G071 on a NUCLEO-G071RB has it go on in Standby, on the LSI that
+    /// LSION keeps and on the LSE, and in Shutdown on the LSE. In Shutdown on
+    /// the LSI the pin stops, as the LSI does (table 27).
+    pub(super) fn check_lsco_standby(&self, mode: Reset) -> Result<(), PeripheralFault> {
         // The C0's RTC domain has no supply then, which switches LSCO off.
         if self.csr1 & LSCOEN == 0 || !self.layout.rtc_in_standby {
             return Ok(());
         }
-        let what = match mode {
-            // RM0444 rev 6 section 5.2.15 has LSCO in Stop 0, Stop 1 and
-            // Standby, and DS12232 rev 5 section 3.9 "in all low-power modes".
-            Reset::Shutdown => {
-                "Shutdown mode with the clock output LSCO on, which the documents disagree on"
-            }
-            _ if self.csr1 & LSCOSEL == 0 && !shared.lsi.outlasts_reset() => {
-                "Standby mode with the clock output LSCO on the LSI, which only LSION keeps on"
-            }
-            _ => return Ok(()),
-        };
-        Err(PeripheralFault::Unmodelled { what })
+        if mode == Reset::Shutdown && self.csr1 & LSCOSEL == 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Shutdown mode with the clock output LSCO on the LSI, which stops",
+            });
+        }
+        Ok(())
     }
 }
