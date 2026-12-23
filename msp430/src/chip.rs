@@ -1235,7 +1235,7 @@ impl Core for Processor {
                     let bcs = Bcs::new(peripheral, dco.clone(), (vlo, lf_duty)).map_err(refuse)?;
                     peripherals.push(name, bcs)
                 }
-                "wdt_plus" => peripherals.push(name, wdt::new()),
+                "wdt_plus" => peripherals.push(name, wdt::new(peripheral.base.unwrap_or(0))),
                 "flash" => {
                     let new = flash::new(device, peripheral).map_err(refuse)?;
                     let id = peripherals.push(name, new);

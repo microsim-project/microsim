@@ -1136,7 +1136,7 @@ fn push_peripheral(
         }
         "adc" => peripherals.push(name, adc(peripheral, parts)?),
         "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
-        "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
+        "wdt_a" => peripherals.push(name, fr2xx::wdt::new(base)),
         "sys" => peripherals.push(name, Sys::new(peripheral, adc_enables(device, functions, sim))?),
         "pmm" => peripherals.push(name, Pmm::new(base, lock_driver, parts.analog.0)),
         "bakmem" => peripherals.push(name, Bakmem::new(peripheral)?),

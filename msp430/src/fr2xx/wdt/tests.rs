@@ -53,6 +53,73 @@ fn the_watchdog_resets_the_chip_after_2_15_cycles_of_smclk() {
     assert_eq!([r(&mcu, 5), r(&mcu, 6) & 1, r(&mcu, 7)], [0x16, 0, 1]);
 }
 
+/// A change of SMCLK is "synchronized … to avoid critical race conditions",
+/// SLAU445I section 3.2.14, so the watchdog counts on across one: here the
+/// FLL locks SMCLK from 1048576 Hz to 244 × 32768 Hz, as TI's examples lock
+/// it at 8 MHz, while the watchdog counts its 2^15 cycles. The few before the
+/// change count at the old rate, the rest at the new: the timeout comes after
+/// about 4.1 ms, against 31.25 ms without the change, and after the FLL has
+/// locked, so its time is known. R5 has SYSRSTIV after the reset.
+#[test]
+fn the_watchdog_counts_on_across_a_change_of_smclk() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov &0x015e, r5
+         cmp #0x16, r5
+         jeq done
+         bis #0x40, sr
+         mov #0x10, &0x0186
+         mov #0, &0x0180
+         mov #0x0037, &0x0182
+         mov #243, &0x0184
+         nop
+         nop
+         nop
+         bic #0x40, sr
+         wait: jmp wait
+         done: mov #0x5a80, &0x01cc
+         mov #1, r7
+         jmp ."
+    ));
+    run_to(&mut mcu, 4_000);
+    assert_eq!(r(&mcu, 7), 0, "not yet");
+    run_to(&mut mcu, 4_200);
+    assert_eq!([r(&mcu, 5), r(&mcu, 7)], [0x16, 1]);
+}
+
+/// The interval timer counts the cycles of SMCLK before a change at the old
+/// rate: here 30 of its 2^6 at 1048576 Hz, and the rest after CSCTL5's DIVS
+/// is set to 011b, /8, table 3-8. The core polls WDTIFG every 7 cycles of
+/// MCLK after the change, R6 counting the polls: about 34 × 8 cycles, against
+/// 64 × 8 had the change come first and 34 had it not come.
+#[test]
+fn the_interval_timer_counts_the_cycles_before_a_change_of_smclk_at_the_old_rate() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x5a1f, &0x01cc
+         mov #10, r4
+     delay:
+         dec r4
+         jnz delay
+         bis #0x0030, &0x018a
+         clr r6
+     poll:
+         inc r6
+         bit #1, &0x0102
+         jz poll
+         jmp ."
+    ));
+    run_to(&mut mcu, 3_000);
+    let polls = r(&mcu, 6);
+    assert!((36..=40).contains(&polls), "{polls}");
+}
+
 /// A timeout counted on SMCLK from the DCO before the FLL has locked comes at
 /// a time that is not known, SLASE59F table 5-5 giving tFLL,lock as 280 ms.
 #[test]
@@ -158,6 +225,43 @@ fn interval_mode_requests_its_interrupt_each_interval() {
     assert_eq!(r(&mcu, 15) - before, 10);
     let wdtifg = mcu.chip.shared::<Shared>().sfr[1] & 1;
     assert_eq!(wdtifg, 0);
+}
+
+/// The interval timer's interrupts in the first 20 ms, counting ACLK ÷2^6 as
+/// in [`interval_mode_requests_its_interrupt_each_interval`], with CSCTL8 set
+/// to `csctl8` while it counts and the CPU then in LPM4.
+fn counted_in_lpm4(csctl8: u16) -> u32 {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x3000, sp
+         clr r15
+         mov #0x5a3f, &0x01cc
+         bis.b #1, &0x0100
+         mov &0xc500, &0x0190
+         bis #0xf8, sr
+         jmp .
+     isr:
+         inc r15
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 51
+         .word isr
+         "
+    ));
+    mcu.mem.debug_write(0xC500, Size::Half, csctl8.into()).unwrap().unwrap();
+    run_to(&mut mcu, 20_000);
+    r(&mcu, 15)
+}
+
+/// OSCOFF in LPM4 stops ACLK unless a peripheral requests it with CSCTL8's
+/// ACLKREQEN set, SLAU445I section 3.2.12 and table 3-11. The interval timer
+/// hears of a change of CSCTL8 while it counts: with ACLKREQEN cleared, at
+/// 0006h, it stops in LPM4.
+#[test]
+fn aclkreqen_cleared_while_counting_stops_aclk_for_the_interval_timer_in_lpm4() {
+    assert_eq!(counted_in_lpm4(0x0007), 10);
+    assert_eq!(counted_in_lpm4(0x0006), 0);
 }
 
 /// In watchdog mode the WDT_A requests its clock directly, SLAU445I figure

@@ -318,6 +318,71 @@ fn a_count_of_smclk_before_the_fll_locks_is_a_finding() {
     assert_eq!(kind, FindingKind::UnknownFrequency);
 }
 
+/// TA0R at 2, 3, 4 and 5 ms, counting SMCLK in continuous mode from when the
+/// FLL has locked, with `change` made at 3.5 ms.
+fn tar_across(change: impl FnOnce(&mut Standalone)) -> [u32; 4] {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+     wait:
+         bit #0x0300, &0x018e
+         jnz wait
+         mov #0x0220, &0x0380
+         jmp ."
+    ));
+    let tar_at = |mcu: &mut Standalone, us| {
+        let stop = mcu.run_to(Time::from_us(us));
+        assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+        mcu.read(0x0390, Size::Half).unwrap()
+    };
+    let before = [tar_at(&mut mcu, 2_000), tar_at(&mut mcu, 3_000)];
+    let stop = mcu.run_to(Time::from_us(3_500));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    change(&mut mcu);
+    [before[0], before[1], tar_at(&mut mcu, 4_000), tar_at(&mut mcu, 5_000)]
+}
+
+/// Set `bits` in the register at `addr`.
+fn set(mcu: &mut Standalone, addr: u32, bits: u32) {
+    let value = mcu.read(addr, Size::Half).unwrap();
+    mcu.write(addr, Size::Half, value | bits).unwrap();
+}
+
+/// A change of SMCLK is "synchronized … to avoid critical race conditions",
+/// SLAU445I section 3.2.14, and the timer has to be stopped only to change
+/// its own settings, section 13.2.7. So it counts on across a change of
+/// CSCTL5's DIVS to 001b, /2: 1048.6 counts in each millisecond before,
+/// about 786 in the one with the change, which comes at the end of the
+/// instruction after 3.5 ms, and 524.3 after. Table 3-8.
+#[test]
+fn the_timer_counts_on_across_a_change_of_smclk() {
+    let tar = tar_across(|mcu| set(mcu, 0x018a, 0x0010));
+    let counts: Vec<u32> = tar.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let near = |count: u32, to: u32, by| count.abs_diff(to) <= by;
+    assert!(near(counts[0], 1049, 1) && near(counts[1], 786, 3), "{counts:?}");
+    assert!(near(counts[2], 524, 1), "{counts:?}");
+}
+
+/// SMCLKOFF stops SMCLK in active mode unless a peripheral requests it with
+/// CSCTL8's SMCLKREQEN set, as after a reset, SLAU445I section 3.2.12 and
+/// tables 3-8 and 3-11. With SMCLKREQEN clear, CSCTL8 at 0003h, the timer
+/// stops as SMCLKOFF is set.
+#[test]
+fn smclkoff_stops_smclk_for_a_timer_only_without_smclkreqen() {
+    let off = |csctl8| {
+        move |mcu: &mut Standalone| {
+            mcu.write(0x0190, Size::Half, csctl8).unwrap();
+            set(mcu, 0x018a, 0x0100);
+        }
+    };
+    let stopped = tar_across(off(0x0003));
+    assert!(stopped[2] - stopped[1] < 600, "{stopped:?}");
+    assert_eq!(stopped[2], stopped[3], "{stopped:?}");
+    let running = tar_across(off(0x0007));
+    assert!(running[3] > running[2] + 1000, "{running:?}");
+}
+
 // ---- capture ----
 
 /// "If a capture occurs: The timer value is copied into the TAxCCRn

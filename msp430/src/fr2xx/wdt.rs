@@ -40,7 +40,9 @@
 //! The counter counts in a clock domain of its own, so the interval ends at an
 //! edge of its clock, whatever MCLK. An interval that ends on SMCLK from the
 //! DCO before the FLL has locked is a finding, as its time is not known: see
-//! [`crate::fr2xx::cs`].
+//! [`crate::fr2xx::cs`]. The counter counts on across a change of its clock,
+//! or of what decides whether it runs, which the clock system signals: see
+//! [`crate::bcs::CLOCK_CHANGED`].
 //!
 //! Not modelled, and a fault: counting with an interval other than the one
 //! the counter last counted with, without WDTCNTCL and while the counter is
@@ -58,14 +60,14 @@
 // interval's end the PUC or WDTIFG comes.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::cs::{Line, csctl8};
 use super::sfr::{IFG1, ifg1};
 use super::sys::{Shared, flag, source};
-use crate::bcs::{Counting, Tick};
+use crate::bcs::{CLOCK_CHANGED, Counting, Tick};
 
 /// WDTCTL's bits. SLAU445I section 12.3.1, table 12-2.
 pub mod ctl {
@@ -95,6 +97,9 @@ mod mode {
 /// WDTCTL and the counter.
 #[derive(Clone, Debug)]
 pub struct Regs {
+    /// WDTCTL's address, at which the clock system signals a change of the
+    /// clock.
+    base: u32,
     /// WDTCTL's lower byte, without WDTCNTCL, which reads as 0.
     ctl: u8,
     /// The counter's value at a time, from which it counts the edges of
@@ -118,9 +123,11 @@ pub struct Regs {
     violated: bool,
 }
 
-impl Default for Regs {
-    fn default() -> Regs {
+impl Regs {
+    /// The registers at `base`, as after a PUC.
+    fn new(base: u32) -> Regs {
         Regs {
+            base,
             ctl: RESET,
             from: None,
             clock: None,
@@ -137,9 +144,9 @@ impl Default for Regs {
 
 pub type Wdt = Async<Regs>;
 
-/// The WDT_A, as after a PUC.
-pub fn new() -> Wdt {
-    Async::new(Regs::default(), behaviour)
+/// The WDT_A with WDTCTL at `base`, as after a PUC.
+pub fn new(base: u32) -> Wdt {
+    Async::new(Regs::new(base), behaviour)
 }
 
 /// Start counting once the chip runs, and see to the end of each interval.
@@ -219,7 +226,8 @@ impl Regs {
     }
 
     /// Take the clock that WDTSSEL selects, and what decides whether it
-    /// runs, and have the clock system keep it while the counter counts it.
+    /// runs, and have the clock system keep it while the counter counts it,
+    /// and signal a change of it.
     fn follow(&mut self, cx: &mut BusCx) {
         let clocks = &cx.shared::<Shared>().clocks;
         let line = self.line();
@@ -227,7 +235,7 @@ impl Regs {
         (self.smclk_off, self.requests) = (clocks.smclk_off, clocks.requests);
         let counted = (self.ctl & ctl::WDTHOLD == 0).then_some(line);
         if clocks.counted_by(WHO) != counted {
-            cx.shared_mut::<Shared>().clocks.count(WHO, counted);
+            cx.shared_mut::<Shared>().clocks.follow(WHO, counted, self.base);
         }
     }
 
@@ -346,6 +354,19 @@ impl Registers for Regs {
         self.anchor(cx.time());
         self.mode = mode;
         Ok(true)
+    }
+
+    /// The clock changed, [`CLOCK_CHANGED`], or what decides whether it runs:
+    /// count the old one up to now, and go on with the new one. SLAU445I
+    /// section 3.2.14 has a switch of SMCLK "synchronized ... to avoid
+    /// critical race conditions", and says nothing against one while the
+    /// watchdog counts SMCLK, only against changing WDTSSEL then.
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == CLOCK_CHANGED && self.from.is_some() {
+            self.anchor(cx.time());
+            self.follow(cx);
+        }
+        Ok(())
     }
 
     /// The password violation that caused the PUC sets its flag.

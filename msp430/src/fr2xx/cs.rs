@@ -78,6 +78,13 @@
 //! mode: SMCLKOFF and the clock request enables of CSCTL8, section 3.2.12. The
 //! peripherals that count them hear of the low-power modes themselves.
 //!
+//! A switch of SMCLK is "synchronized … to avoid critical race conditions",
+//! section 3.2.14, so a peripheral may count on across one. A peripheral that
+//! follows a change of SMCLK, SMCLKOFF or the request enables, as the
+//! watchdog and Timer_A do, hears of it as [`CLOCK_CHANGED`]: it counts the
+//! cycles before at the old rate and the rest at the new. The new clock
+//! counts from the write, without the synchronisation's delay.
+//!
 //! # Not modelled
 //!
 //! A fault: FLLWARNEN as the FLL unlocks, which sets OFIFG as it locks again
@@ -87,9 +94,10 @@
 //! written to CSCTL0 while the FLL is disabled, as the DCO would run at it
 //! rather than at the target. MODOSCREQEN, whose conditional requests no
 //! peripheral with a model makes.
-//! Changing SMCLK while a peripheral counts it faults too, and so does
-//! changing SMCLKOFF or CSCTL8's request enables while a peripheral counts a
-//! clock.
+//! A change of SMCLK while a peripheral that does not follow one counts it,
+//! and a change of SMCLKOFF or CSCTL8's request enables while such a
+//! peripheral counts a clock. So is such a change that no register access
+//! makes, as the clock system cannot tell the peripherals of it then.
 //! REFOREADY reads as 0: table 3-11 has bits 3-2 as "Reserved" and bit 2 as
 //! REFOREADY, whose bit REFOLP belongs to the enhanced clock system.
 
@@ -101,7 +109,7 @@ use microsim_desc::Peripheral as Description;
 use super::sfr::{IFG1, ifg1};
 use super::sys::{Depth, Shared, depth};
 use super::{read_lane, write_lane};
-use crate::bcs::Tick;
+use crate::bcs::{CLOCK_CHANGED, Tick};
 
 /// The bits of CSCTL0. SLAU445I section 3.3.1.
 pub mod csctl0 {
@@ -250,8 +258,10 @@ pub struct Clocks {
     pub requests: u16,
     /// The nominal frequency of the DCO's range, DCORSEL, in Hz.
     pub dco_nominal: u64,
-    /// The peripherals that count a clock, which may not change then.
-    counted: Vec<(Line, String)>,
+    /// The peripherals that count a clock, each with the register to signal
+    /// a change of it at, [`CLOCK_CHANGED`], if it follows one. A clock
+    /// that one without counts may not change.
+    counted: Vec<(Line, String, Option<u32>)>,
 }
 
 impl Clocks {
@@ -300,14 +310,25 @@ impl Clocks {
 
     /// The clock that `who` counts, if any.
     pub fn counted_by(&self, who: &str) -> Option<Line> {
-        self.counted.iter().find(|(_, by)| by == who).map(|&(line, _)| line)
+        self.counted.iter().find(|(_, by, _)| by == who).map(|&(line, _, _)| line)
     }
 
-    /// Have `who` count `line`, or nothing.
+    /// Have `who` count `line`, or nothing, which may not change while it
+    /// does.
     pub fn count(&mut self, who: &str, line: Option<Line>) {
-        self.counted.retain(|(_, by)| by != who);
+        self.counted.retain(|(_, by, _)| by != who);
         if let Some(line) = line {
-            self.counted.push((line, who.to_owned()));
+            self.counted.push((line, who.to_owned(), None));
+        }
+    }
+
+    /// Have `who` count `line`, or nothing, and follow a change of it, or of
+    /// what decides whether it runs, which the clock system signals at its
+    /// register `addr`.
+    pub fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {
+        self.count(who, line);
+        if let Some(counter) = self.counted.iter_mut().find(|(_, by, _)| by == who) {
+            counter.2 = Some(addr);
         }
     }
 
@@ -319,12 +340,22 @@ impl Clocks {
     }
 
     fn counted(&self, line: Line) -> bool {
-        self.counted.iter().any(|&(counted, _)| counted == line)
+        self.counted.iter().any(|&(counted, ..)| counted == line)
     }
 
-    /// Whether any peripheral counts a clock.
-    fn counting(&self) -> bool {
-        !self.counted.is_empty()
+    /// Whether a peripheral counts `line`, or any clock without it, that does
+    /// not follow a change, or any does if `followed` is false.
+    fn rigid(&self, line: Option<Line>, followed: bool) -> bool {
+        let counts = |counted| line.is_none_or(|line| line == counted);
+        self.counted
+            .iter()
+            .any(|&(counted, _, addr)| counts(counted) && (addr.is_none() || !followed))
+    }
+
+    /// The registers to signal a change of `line`, or of any clock, at.
+    fn followers(&self, line: Option<Line>) -> impl Iterator<Item = u32> + '_ {
+        let counts = move |counted| line.is_none_or(|line| line == counted);
+        self.counted.iter().filter(move |&&(counted, ..)| counts(counted)).filter_map(|c| c.2)
     }
 }
 
@@ -724,8 +755,10 @@ impl Cs {
 
     /// Set the fault flags, and give the clocks as the registers select them.
     /// `fresh` gives the peripherals SMCLK even if it has not changed, as
-    /// after a reset.
-    fn update(&mut self, cx: &mut BusCx, fresh: bool) -> Result<(), PeripheralFault> {
+    /// after a reset. A peripheral that counts a clock that changes and
+    /// follows a change is signalled, unless this is a poll, `polled`, which
+    /// cannot signal: then the change faults, as for one that does not follow.
+    fn update(&mut self, cx: &mut BusCx, fresh: bool, polled: bool) -> Result<(), PeripheralFault> {
         let now = cx.time();
         self.settle(now);
         self.faults(cx);
@@ -755,18 +788,29 @@ impl Cs {
             Source::Dco(hz) => Tick { hz, phase: now },
             Source::Low(tick) => tick,
         };
-        if smclk != clocks.smclk && clocks.counted(Line::Smclk) {
+        let followed = !polled;
+        let smclk_changed = smclk != clocks.smclk;
+        if smclk_changed && clocks.rigid(Some(Line::Smclk), followed) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of SMCLK while a peripheral counts it",
             });
         }
         let (smclk_off, requests) = (self.ctl[5] & csctl5::SMCLKOFF != 0, self.ctl[8]);
-        if (clocks.smclk_off, clocks.requests) != (smclk_off, requests) && clocks.counting() {
+        let gates_changed = (clocks.smclk_off, clocks.requests) != (smclk_off, requests);
+        if gates_changed && clocks.rigid(None, followed) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of SMCLKOFF or of the clock requests while a peripheral counts a \
                        clock",
             });
         }
+        // A change of the gates may start or stop any clock.
+        let changed = if gates_changed { None } else { Some(Line::Smclk) };
+        let mut followers: Vec<u32> = match smclk_changed || gates_changed {
+            true => clocks.followers(changed).collect(),
+            false => Vec::new(),
+        };
+        followers.sort_unstable();
+        followers.dedup();
         self.smclk = Some(smclk_from);
         let smclk_dco = matches!(smclk_from, Source::Dco(_));
         let lock = self.lock();
@@ -782,6 +826,9 @@ impl Cs {
             clocks.smclk_off = smclk_off;
             clocks.requests = requests;
             clocks.dco_nominal = dco_nominal;
+        }
+        for addr in followers {
+            cx.signal_peripheral(addr, CLOCK_CHANGED);
         }
         Ok(())
     }
@@ -919,14 +966,14 @@ impl MemoryMapped for Cs {
                 self.store(index, value, now)?;
             }
         }
-        self.update(cx, false)
+        self.update(cx, false, false)
     }
 }
 
 impl Peripheral for Cs {
     /// Follow OFIFG, which firmware clears in SFRIFG1.
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.update(cx, false) {
+        if let Err(fault) = self.update(cx, false, true) {
             cx.fault(fault);
         }
     }
@@ -944,7 +991,7 @@ impl Peripheral for Cs {
             }
             _ => {}
         }
-        self.update(cx, false)
+        self.update(cx, false, false)
     }
 
     /// The chip has put its clock back to MCLK's frequency after a reset. The
@@ -963,7 +1010,7 @@ impl Peripheral for Cs {
         self.mclk = Source::Dco(self.dcoclkdiv());
         self.smclk = None;
         self.start_locking(cx.time(), Start::Tap(0))?;
-        self.update(cx, true)
+        self.update(cx, true, false)
     }
 }
 

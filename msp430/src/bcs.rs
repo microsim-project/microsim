@@ -68,6 +68,13 @@
 //! edges of the clock it counts and those halfway between them, or MCLK's
 //! while it counts neither: see [`Counting`].
 //!
+//! A switch of SMCLK or ACLK is "synchronized … to avoid critical race
+//! conditions", section 5.2.8, so a peripheral may count on across one. A
+//! peripheral that follows a change, as the watchdog and Timer_A do, hears of
+//! it as [`CLOCK_CHANGED`]: it counts the cycles before at the old rate and
+//! the rest at the new. The new clock counts from the write, without the
+//! synchronisation's delay of up to a cycle of each.
+//!
 //! # BCL12
 //!
 //! SLAZ440K BCL12: switching RSELx from above 13 to below 12, or from below
@@ -87,8 +94,11 @@
 //!
 //! A fault: an external clock on XIN (LFXT1Sx = 11), the external resistor
 //! DCOR, which SLAS735J does not give the MSP430G2553, reading LFXT1OF while
-//! OSCOFF has turned the crystal off, and changing SMCLK or ACLK while a
-//! peripheral counts it. LFXT1Sx = 01, which is reserved, and XTS, which
+//! OSCOFF has turned the crystal off, and a change of SMCLK or ACLK while a
+//! peripheral that does not follow one counts it, or while Timer_A captures
+//! ACLK. So is a change that no register access makes, such as LFXT1
+//! failing, as the module cannot tell the peripherals of it then. LFXT1Sx =
+//! 01, which is reserved, and XTS, which
 //! the MSP430G2xx3 does not support, are undefined. The supply voltage is
 //! not modelled, so neither is its limit on RSELx = 14 and 15 nor on
 //! fSYSTEM. XCAPx has no effect, as the crystal runs at its nominal frequency
@@ -117,7 +127,7 @@ use std::ops::RangeInclusive;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::OscillatorSource;
 use microsim_core::chip::oscillator::crystal_circuit;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::units::Ratio;
 use microsim_desc::Peripheral as Description;
@@ -528,9 +538,18 @@ pub struct Clocks {
     /// The DCO's wake-up time from LPM3 and LPM4 at its setting, unless
     /// SLAS735J figure 15 has none: see [`dco_wake`].
     pub dco_wake: Option<Time>,
-    /// The peripherals that count a clock, which may not change then.
-    counted: Vec<(Line, String)>,
+    /// The peripherals that count a clock, each with the register to signal
+    /// a change of it at, [`CLOCK_CHANGED`], if it follows one. A clock
+    /// that one without counts may not change.
+    counted: Vec<(Line, String, Option<u32>)>,
 }
+
+/// The signal that a clock a peripheral counts has changed.
+///
+/// The clock module signals it to a peripheral that follows a change, see
+/// [`Clocks::follow`]. The peripheral takes the clock again, having counted
+/// the old one up to the change.
+pub const CLOCK_CHANGED: Signal = Signal { number: 0x434c_4b00, data: [0; 2] };
 
 impl Clocks {
     /// As at power-on: MCLK and SMCLK from the DCO at `dco` Hz, and no ACLK
@@ -550,7 +569,7 @@ impl Clocks {
 
     /// The clock that `who` counts, if any.
     pub fn counted_by(&self, who: &str) -> Option<Line> {
-        self.counted.iter().find(|(_, by)| by == who).map(|&(line, _)| line)
+        self.counted.iter().find(|(_, by, _)| by == who).map(|&(line, _, _)| line)
     }
 
     /// The clock that `who` counts, if any, and if it has an oscillator.
@@ -558,16 +577,67 @@ impl Clocks {
         self.counted_by(who).and_then(|line| self.get(line))
     }
 
-    /// Have `who` count `line`, or nothing.
+    /// Have `who` count `line`, or nothing, which may not change while it
+    /// does.
     pub fn count(&mut self, who: &str, line: Option<Line>) {
-        self.counted.retain(|(_, by)| by != who);
+        self.counted.retain(|(_, by, _)| by != who);
         if let Some(line) = line {
-            self.counted.push((line, who.to_owned()));
+            self.counted.push((line, who.to_owned(), None));
         }
     }
 
-    fn counted(&self, line: Line) -> bool {
-        self.counted.iter().any(|&(counted, _)| counted == line)
+    /// Have `who` count `line`, or nothing, and follow a change of it,
+    /// which the clock module signals at its register `addr`.
+    pub fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {
+        self.count(who, line);
+        if let Some(counter) = self.counted.iter_mut().find(|(_, by, _)| by == who) {
+            counter.2 = Some(addr);
+        }
+    }
+
+    /// Whether a peripheral counts `line` that does not follow a change, or
+    /// any does if `followed` is false.
+    fn counted(&self, line: Line, followed: bool) -> bool {
+        self.counted
+            .iter()
+            .any(|&(counted, _, addr)| counted == line && (addr.is_none() || !followed))
+    }
+
+    /// The registers to signal a change of SMCLK, `smclk`, or of ACLK,
+    /// `aclk`, at. A change faults if a peripheral that counts the clock
+    /// does not follow it, or if any counts it and the change cannot be
+    /// signalled, `followed` false.
+    fn to_tell(
+        &self,
+        smclk: bool,
+        aclk: bool,
+        followed: bool,
+    ) -> Result<Vec<u32>, PeripheralFault> {
+        if smclk && self.counted(Line::Smclk, followed) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of SMCLK while a peripheral counts it",
+            });
+        }
+        if aclk && self.counted(Line::Aclk, followed) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts \
+                       or captures ACLK",
+            });
+        }
+        let mut followers: Vec<u32> = Vec::new();
+        for (line, changed) in [(Line::Smclk, smclk), (Line::Aclk, aclk)] {
+            if changed {
+                followers.extend(self.followers(line));
+            }
+        }
+        followers.sort_unstable();
+        followers.dedup();
+        Ok(followers)
+    }
+
+    /// The registers to signal a change of `line` at.
+    fn followers(&self, line: Line) -> impl Iterator<Item = u32> + '_ {
+        self.counted.iter().filter(move |&&(counted, ..)| counted == line).filter_map(|c| c.2)
     }
 }
 
@@ -729,7 +799,10 @@ impl Bcs {
     /// the clocks, as the registers and the low-power mode select them.
     /// `fresh` gives the peripherals SMCLK and ACLK even if they have not
     /// changed, as after a reset.
-    fn update(&mut self, cx: &mut BusCx, fresh: bool) -> Result<(), PeripheralFault> {
+    /// A peripheral that counts a clock that changes and follows a change is
+    /// signalled, unless this is a poll, `polled`, which cannot signal: then
+    /// the change faults, as for one that does not follow.
+    fn update(&mut self, cx: &mut BusCx, fresh: bool, polled: bool) -> Result<(), PeripheralFault> {
         let now = cx.time();
         let mclk_low = self.bcsctl2 & bcsctl2::SELM1 != 0;
         let smclk_low = self.bcsctl2 & bcsctl2::SELS != 0;
@@ -797,17 +870,7 @@ impl Bcs {
         let duty_changed = clocks.aclk_duty != aclk_duty;
         let (smclk_changed, aclk_changed) =
             (changed(Line::Smclk, smclk), changed(Line::Aclk, aclk));
-        if smclk_changed && clocks.counted(Line::Smclk) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a change of SMCLK while a peripheral counts it",
-            });
-        }
-        if aclk_changed && clocks.counted(Line::Aclk) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts \
-                       or captures ACLK",
-            });
-        }
+        let followers = clocks.to_tell(smclk_changed, aclk_changed, !polled)?;
         self.smclk = Some(smclk_from);
         self.publish_dco(cx)?;
         if smclk_changed || aclk_changed || duty_changed {
@@ -815,6 +878,9 @@ impl Bcs {
             clocks.smclk = smclk;
             clocks.aclk = aclk;
             clocks.aclk_duty = aclk_duty;
+        }
+        for addr in followers {
+            cx.signal_peripheral(addr, CLOCK_CHANGED);
         }
         Ok(())
     }
@@ -908,21 +974,21 @@ impl MemoryMapped for Bcs {
                 _ => self.bcsctl3 = value & !(bcsctl3::XT2OF | bcsctl3::LFXT1OF),
             },
         }
-        self.update(cx, false)
+        self.update(cx, false, false)
     }
 }
 
 impl Peripheral for Bcs {
     /// Follow OFIFG, which firmware clears in IFG1.
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.update(cx, false) {
+        if let Err(fault) = self.update(cx, false, true) {
             cx.fault(fault);
         }
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.mode = mode.unwrap_or(0);
-        self.update(cx, false)
+        self.update(cx, false, false)
     }
 
     /// The chip has put its clock back to fDCO(7,3).
@@ -944,7 +1010,7 @@ impl Peripheral for Bcs {
         // P2SEL gives LFXT1 its pins again. If it had not got them, the port
         // says so once it has let go of them, which is not yet.
         cx.shared_mut::<Shared>().xin = self.connected.is_some();
-        self.update(cx, true)
+        self.update(cx, true, false)
     }
 }
 

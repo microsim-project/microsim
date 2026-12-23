@@ -611,6 +611,34 @@ fn changing_the_clock_while_counting_faults() {
     )));
 }
 
+/// A change of SMCLK is "synchronized … to avoid critical race conditions",
+/// SLAU144K section 5.2.8, and the note against modifying the timer's
+/// operation while it counts is about TACTL, section 12.2.1. So the timer
+/// counts on across a change of DIVSx to 01b, /2, at 2.5 ms: 1000 counts in
+/// each millisecond before, 750 in the one with the change and 500 after.
+/// SLAU144K section 5.3.3.
+#[test]
+fn the_timer_counts_on_across_a_change_of_smclk() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x0220, &0x0160
+         jmp ."
+    ));
+    let tar_at = |mcu: &mut Standalone, us| {
+        let stop = mcu.run_to(Time::from_us(us));
+        assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+        read(mcu, TA0R)
+    };
+    let before = [tar_at(&mut mcu, 1_000), tar_at(&mut mcu, 2_000)];
+    let stop = mcu.run_to(Time::from_us(2_500));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+    mcu.write(0x0058, Size::Byte, 0x02).unwrap();
+    let tar = [before[0], before[1], tar_at(&mut mcu, 3_000), tar_at(&mut mcu, 4_000)];
+    let counts: Vec<u32> = tar.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let near = |count: u32, to: u32| count.abs_diff(to) <= 1;
+    assert!(near(counts[0], 1000) && near(counts[1], 750) && near(counts[2], 500), "{counts:?}");
+}
+
 /// "If the new period is less than the current count value, the timer
 /// rolls to zero. However, one additional count may occur before the
 /// counter rolls to zero." SLAU144K section 12.2.3.2.

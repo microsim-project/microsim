@@ -27,6 +27,8 @@
 //! interval timer mode, "there is no fail-safe feature for the clock
 //! source". The counter counts in a clock domain of its own, so the interval
 //! ends at an edge of its clock, whatever MCLK (see [`crate::bcs::Counting`]).
+//! It counts on across a change of its clock, which the basic clock module
+//! signals: see [`crate::bcs::CLOCK_CHANGED`].
 //!
 //! WDTNMI selects the NMI function of the RST/NMI pin, and WDTNMIES its
 //! edge: see [`crate::reset`]. Clearing WDTNMI while the pin is low resets
@@ -38,8 +40,7 @@
 //!
 //! Not modelled, and a fault: the fail-safe's switch to MCLK in watchdog
 //! mode for a clock with no oscillator, and counting a clock while its
-//! crystal starts. The basic clock module faults when the clock that the
-//! counter counts changes. Changing the interval without WDTCNTCL while the
+//! crystal starts. Changing the interval without WDTCNTCL while the
 //! counter is not 0 faults too, as section 10.2.3 warns that it may cause
 //! "an unexpected immediate PUC or interrupt".
 
@@ -48,12 +49,12 @@
 // interval's end the PUC or WDTIFG comes.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::bcs::{Counting, Line, Tick};
+use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::reset::{BY, Nmi};
 use crate::sfr::{IFG1, Shared, ifg1};
 
@@ -78,6 +79,9 @@ const WHO: &str = "the WDT+";
 /// WDTCTL and the counter.
 #[derive(Clone, Debug, Default)]
 pub struct Regs {
+    /// WDTCTL's address, at which the basic clock module signals a change of
+    /// the clock.
+    base: u32,
     /// WDTCTL's lower byte, without WDTCNTCL, which reads as 0.
     ctl: u8,
     /// The counter's value at a time, from which it counts the edges of
@@ -95,9 +99,9 @@ pub struct Regs {
 
 pub type Wdt = Async<Regs>;
 
-/// The WDT+, as after a PUC.
-pub fn new() -> Wdt {
-    Async::new(Regs::default(), behaviour)
+/// The WDT+ with WDTCTL at `base`, as after a PUC.
+pub fn new(base: u32) -> Wdt {
+    Async::new(Regs { base, ..Regs::default() }, behaviour)
 }
 
 /// Start counting once the chip runs, and see to the end of each interval.
@@ -164,7 +168,7 @@ impl Regs {
     }
 
     /// Take the clock that WDTSSEL selects, and have the basic clock module
-    /// keep it while the counter counts it.
+    /// keep it while the counter counts it, and signal a change of it.
     fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let held = self.ctl & ctl::WDTHOLD != 0;
         let line = self.line();
@@ -188,7 +192,7 @@ impl Regs {
         }
         let counted = (!held).then_some(line);
         if clocks.counted_by(WHO) != counted {
-            cx.shared_mut::<Shared>().clocks.count(WHO, counted);
+            cx.shared_mut::<Shared>().clocks.follow(WHO, counted, self.base);
         }
         Ok(())
     }
@@ -316,6 +320,19 @@ impl Registers for Regs {
         self.anchor(cx.time());
         self.smclk_off = smclk_off;
         Ok(true)
+    }
+
+    /// The clock changed, [`CLOCK_CHANGED`]: count the old one up to now, and
+    /// go on with the new one. SLAU144K section 5.2.8 has a switch of MCLK or
+    /// SMCLK "synchronized to avoid critical race conditions", and says
+    /// nothing against one while the WDT+ counts it, only against changing
+    /// WDTSSEL then, section 10.2.3.
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == CLOCK_CHANGED && self.from.is_some() {
+            self.anchor(cx.time());
+            self.follow(cx)?;
+        }
+        Ok(())
     }
 }
 

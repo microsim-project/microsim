@@ -15,7 +15,7 @@ use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::{Calibrated, dco_wake};
 use crate::chip::tests::{
-    MAX_CYCLES, config, finish, named, of_u1, place_crystal, r, standalone, watch_crystal,
+    MAX_CYCLES, config, finish, of_u1, place_crystal, r, standalone, watch_crystal,
 };
 use crate::chip::{Config, Standalone};
 use crate::sfr::{IFG1, Shared, ifg1};
@@ -633,20 +633,50 @@ fn divs_divides_smclk() {
     assert!(flag(&mcu));
 }
 
-/// The WDT+ counts SMCLK after a PUC, and the model cannot change a clock
-/// that a peripheral counts.
+/// A change of SMCLK is "synchronized … to avoid critical race conditions",
+/// SLAU144K section 5.2.8, so the WDT+ counts the cycles before it at the old
+/// rate and the rest at the new one. After the interval timer's first few
+/// cycles at the full SMCLK, DIVSx = 11b, /8, makes the remaining cycles of 64
+/// eight times as long: the flag comes after about 480 cycles, against 64
+/// without the change and 512 with all of them divided. SLAU144K section 5.3.3.
 #[test]
-fn changing_smclk_while_the_watchdog_counts_it_faults() {
-    let fault = of_u1(
-        built(config(), msp430_asm!("mov.b #0x80, &0x0056\n jmp .")).run(MAX_CYCLES).unwrap_err(),
+fn the_watchdog_counts_on_across_a_change_of_smclk() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a1b, &0x0120
+             mov.b #0x06, &0x0058
+             jmp ."
+        ),
     );
-    assert_eq!(
-        fault,
-        named(
-            "BCS",
-            PeripheralFault::Unmodelled { what: "a change of SMCLK while a peripheral counts it" }
-        )
+    let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
+    let at = |mcu: &Standalone, cycle| mcu.time_of_cycle(cycle);
+    assert_eq!(mcu.run_to(at(&mcu, 460)), Ok(Stop::Deadline));
+    assert!(!flag(&mcu));
+    assert_eq!(mcu.run_to(at(&mcu, 500)), Ok(Stop::Deadline));
+    assert!(flag(&mcu));
+}
+
+/// The WDT+ hears of a change of ACLK too: here DIVAx = 01b, /2, SLAU144K
+/// section 5.3.2, just after the interval timer starts to count ACLK from the
+/// VLO at 12 kHz, so that its 64 cycles take 10.67 ms rather than 5.33 ms.
+#[test]
+fn the_watchdog_counts_on_across_a_change_of_aclk() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0x20, &0x0053
+             mov #0x5a1f, &0x0120
+             bis.b #0x10, &0x0057
+             jmp ."
+        ),
     );
+    let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
+    assert_eq!(mcu.run_to(Time::from_us(10_500)), Ok(Stop::Deadline));
+    assert!(!flag(&mcu));
+    assert_eq!(mcu.run_to(Time::from_us(10_800)), Ok(Stop::Deadline));
+    assert!(flag(&mcu));
 }
 
 /// "BCSCTL1 87h with POR": XT2OFF, XTS and DIVAx are rw-(0) and rw-(1),

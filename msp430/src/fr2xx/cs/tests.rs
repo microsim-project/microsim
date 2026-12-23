@@ -3,7 +3,7 @@
 //! The registers are CSCTL0 at 0180h to CSCTL8 at 0190h, SLASE59F table 6-26.
 //! The FLL locks in 1 ms rather than tFLL,lock's typical 280 ms, unless a test
 //! says otherwise. Each program first holds the watchdog, as TI's examples
-//! do, since a change of SMCLK while the watchdog counts it has no model.
+//! do.
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::Memory;

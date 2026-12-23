@@ -23,11 +23,16 @@ What changes for users of `microsim-msp430`.
   writes the DCO's tap. The FLL that starts above its target reads too fast,
   sets FLLULIFG and locks after tFLL,lock, where it faulted before. FLLWARNEN
   can be set while the FLL stays locked.
+- MSP430G2553 and MSP430FR2433: the watchdog and Timer_A count on across a
+  change of the clock they count, where the clock module faulted before. On the
+  MSP430FR2433 that includes SMCLKOFF and CSCTL8's request enables.
 - Breaking: `adc10::Params` has new fields.
 - Breaking: `fr2xx::adc::new`, `fr2xx::pmm::Pmm::new` and `fr2xx::cs::Cs::new`
   take another parameter.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
+- Breaking: `wdt::new` and `fr2xx::wdt::new` take the address of WDTCTL, and
+  `timer_a::Shared` has a new method, `follow`.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

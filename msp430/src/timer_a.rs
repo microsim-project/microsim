@@ -21,7 +21,10 @@
 //! mode. SCG1 turns SMCLK off, SLAU144K section 2.3, which stops a timer
 //! that counts it, and a clock with no oscillator has no edges. The timer
 //! counts in a clock domain of its own, so it acts at its clock's edges,
-//! whatever MCLK (see [`crate::bcs::Counting`]).
+//! whatever MCLK (see [`crate::bcs::Counting`]). It counts on across a
+//! change of its clock, which the clock module signals: see
+//! [`crate::bcs::CLOCK_CHANGED`]. Only TASSELx and IDx have to be left alone
+//! while it counts, SLAU144K section 12.2.1 and SLAU445I section 13.2.7.
 //!
 //! # Capture/compare blocks
 //!
@@ -70,8 +73,8 @@
 //! port does not give to the timer, captures that SCS
 //! synchronises to the clock, TACCR0 capturing while it sets the period, a
 //! timer that counts through a PUC, and counting a clock whose crystal is
-//! starting. The basic clock module faults when the clock that the timer
-//! counts changes.
+//! starting. A change of ACLK while a block captures it faults in the clock
+//! module.
 //!
 //! What SLAU144K leaves unsettled faults too: a change of TASSELx or IDx
 //! while the timer counts, which section 12.2.1 says to stop it for, a
@@ -139,14 +142,14 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal as Told, Size};
 use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Ratio;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 
-use crate::bcs::{Counting, Line, Tick};
+use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::fr2xx::cs::{self, csctl8};
 use crate::fr2xx::sys::{self, Depth, depth};
 use crate::port::{self, Pin, Pins};
@@ -168,6 +171,9 @@ pub trait Shared: port::Shared {
     fn counted_by(&self, who: &str) -> Option<Line>;
     /// Have `who` count `line`, or nothing.
     fn count(&mut self, who: &str, line: Option<Line>);
+    /// Have `who` count `line`, or nothing, and follow a change of it, which
+    /// the clock module signals at the register `addr`.
+    fn follow(&mut self, who: &str, line: Option<Line>, addr: u32);
     /// ACLK's duty cycle, if the chip gives it one.
     fn aclk_duty(&self) -> Option<Ratio> {
         None
@@ -193,6 +199,10 @@ impl Shared for sfr::Shared {
 
     fn count(&mut self, who: &str, line: Option<Line>) {
         self.clocks.count(who, line);
+    }
+
+    fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {
+        self.clocks.follow(who, line, addr);
     }
 
     fn aclk_duty(&self) -> Option<Ratio> {
@@ -234,6 +244,10 @@ impl Shared for sys::Shared {
 
     fn count(&mut self, who: &str, line: Option<Line>) {
         self.clocks.count(who, line.map(fr_line));
+    }
+
+    fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {
+        self.clocks.follow(who, line.map(fr_line), addr);
     }
 
     /// "Timer_A ... registers are initialized" after a BOR or a POR, SLAU445I
@@ -451,6 +465,9 @@ impl Input {
 pub struct Regs<S> {
     /// The timer's name, like TA0, as it counts a clock.
     name: String,
+    /// Its first register's address, at which the clock module signals a
+    /// change of the clock.
+    base: u32,
     family: Family,
     /// Each register's address.
     registers: Vec<(u32, Register)>,
@@ -549,8 +566,12 @@ pub fn new<S: Shared>(
         Input { name: format!("{name}.{signal}"), source: Source::Pin(pin) }
     };
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
+    let Some(&(base, _)) = registers.first() else {
+        return Err(format!("{name} has no registers"));
+    };
     let regs = Regs {
         name: name.clone(),
+        base,
         family,
         registers,
         ctl: 0,
@@ -664,7 +685,7 @@ impl<S: Shared> Regs<S> {
     }
 
     /// Take the clock that TASSELx selects, and have the basic clock module
-    /// keep it while the timer counts it.
+    /// keep it while the timer counts it, and signal a change of it.
     fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let running = self.mode() != Mode::Stop;
         let line = self.line();
@@ -681,7 +702,7 @@ impl<S: Shared> Regs<S> {
         }
         let counted = line.filter(|_| running);
         if shared.counted_by(&self.name) != counted {
-            cx.shared_mut::<S>().count(&self.name, counted);
+            cx.shared_mut::<S>().follow(&self.name, counted, self.base);
         }
         Ok(())
     }
@@ -1341,6 +1362,19 @@ impl<S: Shared> Registers for Regs<S> {
         }
         *ccr0 &= !cctl::CCIFG;
         true
+    }
+
+    /// The clock changed, [`CLOCK_CHANGED`], or what decides whether it runs:
+    /// count the old one up to now, and go on with the new one. SLAU144K
+    /// section 12.2.1 and SLAU445I section 13.2.7 ask for the timer to be
+    /// stopped to change its own settings, such as TASSELx, and say nothing
+    /// against a change of the clock it selects.
+    fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == CLOCK_CHANGED && self.at.is_some() {
+            self.catch_up(cx)?;
+            self.follow(cx)?;
+        }
+        Ok(())
     }
 
     /// The low-power mode may stop the timer's clock: see [`Shared::stops`].
