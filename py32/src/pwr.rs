@@ -200,7 +200,8 @@ pub fn stops(kind: &str) -> bool {
 /// see [`microsim_stm32::gate`].
 pub fn freezes(kind: &str) -> bool {
     let kind = common_kind(kind);
-    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "dma")
+    kind.starts_with("tim")
+        || matches!(kind, "usart" | "spi" | "i2c" | "adc" | "comp" | "lptim" | "led" | "dma")
 }
 
 /// `kind` without the name of the chip whose variant it is.

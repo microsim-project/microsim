@@ -71,7 +71,7 @@ impl<'a> Bus<'a> {
 
     /// What happened since the lines were last looked at. Only levels count, as
     /// the I2C samples the lines with its clock: while that stops, as in Stop
-    /// mode, it sees nothing.
+    /// mode or by RCC, it sees nothing.
     ///
     /// Section 25.5.6, BUSY: "Set by hardware when SDA or SCL is detected low",
     /// "Hardware clears when a stop condition is detected", and "this
@@ -80,10 +80,6 @@ impl<'a> Bus<'a> {
     /// by hardware".
     pub(super) fn look(&mut self) -> Event {
         let now = self.lines();
-        let clocked = self.cx.access(|regs, bus| regs.gate.is_on(bus));
-        if !clocked {
-            return Event::Other;
-        }
         let event = match (std::mem::replace(&mut self.seen, now), now) {
             ((false, _), (true, _)) => Event::Rise,
             ((true, _), (false, _)) => Event::Fall,
@@ -187,7 +183,7 @@ impl<'a> Bus<'a> {
     pub(super) fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         self.cx.access(|regs, bus| {
             let result = regs.noting(bus.cycle, |regs| change(&mut regs.state));
-            regs.drive_requests(bus);
+            regs.drive_outputs(bus);
             result
         })
     }

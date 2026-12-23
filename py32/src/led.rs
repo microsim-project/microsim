@@ -24,7 +24,10 @@
 //! mA to 80 mA (section 16.3.1). The LED controller drives a net with it, which
 //! has the GPIO port drive the pin through that output: see [`STRENGTHS`].
 //!
-//! Stop mode stops PCLK, so a digit that is lit stays lit in it.
+//! Stop mode stops PCLK, so a digit that is lit stays lit in it. So it does
+//! when RCC stops the clock in a scan, which is a finding, and the scan goes on
+//! where it was once the clock is back. With an APB prescaler above 1 that is a
+//! fault, as PCLK need not have an edge there.
 //!
 //! Not modelled, and a fault: LEDON with T1 at 0, changes of LED_PR, LED_TR and
 //! LED_COM_SEL while LEDON is set, reserved bits, and accesses narrower than a
@@ -37,7 +40,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::strength::{Pads, Strength};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -262,6 +265,19 @@ impl Regs {
         }
     }
 
+    /// What closing the gate does to the controller.
+    fn hold(&self, cx: &BusCx) -> Hold {
+        if self.scan(cx).is_none() {
+            Hold::Idle
+        } else if cx.shared::<Shared>().clocks.apb_divider() > 1 {
+            Hold::Unstoppable(
+                "stopping the clock of an LED controller that scans, with an APB prescaler above 1",
+            )
+        } else {
+            Hold::Working("an LED controller")
+        }
+    }
+
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let changed = self.cr ^ value;
         if self.cr & value & LEDON != 0 && changed & LED_COM_SEL != 0 {
@@ -275,8 +291,9 @@ impl Regs {
         }
         self.cr = value;
         if changed & LEDON != 0 {
+            let hold = self.hold(cx);
             let shared = cx.shared_mut::<Shared>();
-            shared.gates.hold(self.gate, value & LEDON != 0);
+            shared.gates.set_hold(self.gate, hold);
             shared.clocks.hold_pclk(value & LEDON != 0);
             self.light(None, cx);
         } else {
@@ -357,7 +374,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.cr & LEDON != 0 {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }

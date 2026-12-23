@@ -12,6 +12,8 @@ use crate::testing::{
     Bench, HSE_PADS, LSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, add_crystal, lsi_edge,
 };
 
+mod gate;
+
 const LPTIM: u32 = 0x4000_7C00;
 /// RCC_APBENR1's LPTIMEN: RM section 8.6.15.
 const LPTIMEN: u32 = 1 << 31;

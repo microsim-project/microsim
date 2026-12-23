@@ -19,6 +19,7 @@ use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1};
 
 mod f002b;
 mod f002b_c;
+mod gate;
 
 const ADC: u32 = 0x4001_2400;
 const RCC_APBENR2: u32 = 0x4002_1040;
@@ -1187,16 +1188,4 @@ fn writing_0_to_aden_does_not_disable_the_adc() {
     let mut b = bench();
     b.set(reg::CR, ADEN).set(reg::CR, 0);
     assert_eq!(b.read(reg::CR), ADEN);
-}
-
-/// RCC cannot take the ADC's clock away while it is on, and can afterwards.
-#[test]
-fn the_clock_stays_on_while_the_adc_is_enabled() {
-    let mut b = with_inputs(&[("PA1", 1.0)]);
-    b.set(reg::CR, ADEN);
-    assert!(b.mcu.write(RCC_APBENR2, Size::Word, 0).is_err());
-    let mut b = with_inputs(&[("PA1", 1.0)]);
-    b.start();
-    b.result();
-    b.mcu.write(RCC_APBENR2, Size::Word, 0).unwrap();
 }

@@ -58,6 +58,8 @@ struct State {
     on: bool,
     /// The cycle at which it opened, while PCLK is divided as it was then.
     opened: Option<u64>,
+    /// How often it opened.
+    openings: u64,
     hold: Hold,
     domain: Option<DomainId>,
 }
@@ -69,7 +71,7 @@ pub struct Gates(Vec<State>);
 impl Gates {
     /// A new gate, open or closed.
     pub fn add(&mut self, on: bool) -> Gate {
-        self.0.push(State { on, opened: None, hold: Hold::Idle, domain: None });
+        self.0.push(State { on, opened: None, openings: 0, hold: Hold::Idle, domain: None });
         Gate(Some(self.0.len() - 1))
     }
 
@@ -102,6 +104,12 @@ impl Gates {
     /// had.
     pub fn opened(&self, gate: Gate) -> Option<u64> {
         self.0[gate.0?].opened
+    }
+
+    /// How often RCC has opened `gate`, so that the peripheral behind it can
+    /// tell that it had no clock for a while.
+    pub fn openings(&self, gate: Gate) -> u64 {
+        gate.0.map_or(0, |index| self.0[index].openings)
     }
 
     /// PCLK's divider has changed: see [`Gates::opened`].
@@ -156,6 +164,7 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         let opened = on.then_some(cx.cycle);
         let state = &mut cx.shared_mut::<Shared>().gates.0[index];
         (state.on, state.opened) = (on, opened);
+        state.openings += u64::from(on);
         if let Some(domain) = state.domain {
             cx.gate(domain, on);
         }

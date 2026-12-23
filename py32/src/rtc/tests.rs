@@ -11,6 +11,8 @@ use microsim_core::sim::net::{Level, NetId};
 use super::*;
 use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CSR, add_crystal, lsi_edge};
 
+mod gate;
+
 const RTC: u32 = 0x4000_2800;
 const PWR_CR1: u32 = 0x4000_7000;
 const RCC_CR: u32 = 0x4002_1000;
@@ -482,14 +484,4 @@ fn the_rtc_counts_the_hse_divided_by_128() {
     assert!(text.contains("clearing HSEON while the HSE clocks the RTC"), "{text}");
     let text = b.mcu.reset(Reset::Software).unwrap_err().to_string();
     assert!(text.contains("a system reset, which stops the HSE"), "{text}");
-}
-
-/// RCC keeps the RTC's bus clock while the RTC counts, as the model would go on
-/// without it.
-#[test]
-fn rcc_refuses_to_stop_a_counting_rtc() {
-    let mut b = bench();
-    b.at(edge(1)).read(reg::CRL);
-    let text = b.mcu.write(RCC_APBENR1, Size::Word, 0).unwrap_err().to_string();
-    assert!(text.contains("stopping the clock of a peripheral that is running"), "{text}");
 }

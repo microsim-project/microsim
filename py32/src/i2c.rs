@@ -93,6 +93,12 @@
 //!
 //! # Without the clock
 //!
+//! RCC may stop the I2C's clock. In a transfer that it takes part in, or with
+//! START set, that is a finding. It holds the lines as they were until the
+//! clock is back, and then goes on. It sees nothing of what happens on the bus
+//! meanwhile. With an APB prescaler above 1 that is a fault, as PCLK need not
+//! have an edge where the I2C goes on.
+//!
 //! No document says what a register does with the clock off in RCC. Puya's HAL
 //! clears PE in I2C_CR1 as it deinitialises an I2C, before it has ever enabled
 //! the clock. The model has that work while the register is 0: it reads as 0,
@@ -123,7 +129,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::dmamux::Requests;
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -487,11 +493,25 @@ impl Regs {
             && routes.channel(self.rx_request).is_some_and(|x| routes.left.get(x) == Some(&1))
     }
 
-    /// Drive the DMA requests that changed (section 25.3.8).
-    fn drive_requests(&mut self, cx: &mut BusCx) {
+    /// Drive the DMA requests that changed (section 25.3.8), and tell the gate
+    /// what closing it does from now on.
+    fn drive_outputs(&mut self, cx: &mut BusCx) {
         let sr1 = if self.state.cr2 & DMAEN != 0 { self.state.sr1() } else { 0 };
         for (driver, drive) in self.requests.changes([sr1 & TXE != 0, sr1 & RXNE != 0]) {
             cx.drive(driver, drive);
+        }
+        let hold = self.hold_of_gate();
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+    }
+
+    /// What closing the gate does to the I2C.
+    fn hold_of_gate(&self) -> Hold {
+        if self.state.cr1 & START == 0 && !self.state.transferring() {
+            Hold::Idle
+        } else if self.pclk > 1 {
+            Hold::Unstoppable("stopping the clock of a busy I2C with an APB prescaler above 1")
+        } else {
+            Hold::Working("an I2C interface")
         }
     }
 
@@ -625,7 +645,6 @@ impl Regs {
         }
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        shared.gates.hold(self.gate, on);
         self.pclk = shared.clocks.apb_divider();
         if !on {
             self.enabled += 1;
@@ -752,7 +771,7 @@ impl MemoryMapped for Regs {
             }
             self.noting(cycle, |regs| regs.read_register(offset))
         });
-        self.drive_requests(cx);
+        self.drive_outputs(cx);
         result
     }
 
@@ -770,7 +789,7 @@ impl MemoryMapped for Regs {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, cx))
         });
-        self.drive_requests(cx);
+        self.drive_outputs(cx);
         result
     }
 }
@@ -793,7 +812,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.state.cr1 & PE != 0 {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }

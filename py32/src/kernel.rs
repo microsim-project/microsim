@@ -4,7 +4,6 @@
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 use microsim_stm32::Shared;
-use microsim_stm32::gate::Gate;
 use microsim_stm32::oscillator::Oscillator;
 
 /// A peripheral's kernel clock, whose edges count what happens.
@@ -72,13 +71,11 @@ impl Kernel {
         cx.clock.edge_at_or_after(time.expect("RCC keeps the kernel clock running"))
     }
 
-    /// Tell RCC that the peripheral behind `gate` runs from this clock, or
-    /// stops, so that it keeps the clock as it is meanwhile.
-    pub fn hold(self, gate: Gate, running: bool, cx: &mut BusCx) {
-        let shared = cx.shared_mut::<Shared>();
-        shared.gates.hold(gate, running);
+    /// Tell RCC that a peripheral runs from this clock, or stops, so that it
+    /// keeps PCLK as it is meanwhile, if that is the clock.
+    pub fn hold(self, running: bool, cx: &mut BusCx) {
         if matches!(self, Kernel::Pclk { .. }) {
-            shared.clocks.hold_pclk(running);
+            cx.shared_mut::<Shared>().clocks.hold_pclk(running);
         }
     }
 }

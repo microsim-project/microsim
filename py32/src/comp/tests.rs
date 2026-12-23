@@ -16,6 +16,7 @@ use crate::testing::{Bench as Chip, RCC_APBENR1, RCC_CCIPR, RCC_CSR, lsi_edge};
 
 mod f002b;
 mod f002b_c;
+mod gate;
 
 const RCC_APBENR2: u32 = 0x4002_1040;
 const RCC_APBRSTR2: u32 = 0x4002_1030;
@@ -589,7 +590,7 @@ fn rcc_refuses_to_stop_or_change_the_clock_of_a_comparator_that_is_on() {
         (RCC_CSR, 0, "clearing LSION while the LSI clocks a comparator"),
         (RCC_CCIPR, 0, "a change of a comparator's clock"),
         (RCC_BDCR, 1 << 25, "a change of RCC_BDCR's LSCOSEL"),
-        (RCC_APBENR2, 0, "a peripheral that is running"),
+        (RCC_APBENR2, 0, "a comparator that is on, on the LSI or the LSE"),
     ] {
         let text = b.mcu.write(address, Size::Word, value).unwrap_err().to_string();
         assert!(text.contains(what), "{text}");

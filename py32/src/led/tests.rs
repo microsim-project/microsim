@@ -21,6 +21,8 @@ const DIGITS: [u32; 4] = [0x3F, 0x86, 0x5B, 0xCF];
 /// The digit that is lit while none is.
 const NONE: (u32, u32) = (0b1111, 0);
 
+mod gate;
+
 /// The bench from cycle 100, with the controller's pins set up and a digit in
 /// each LED_DRx.
 fn bench() -> Bench {
@@ -193,8 +195,6 @@ fn what_is_not_modelled_is_refused() {
         let text = b.refused(offset, value);
         assert!(text.contains(what), "{text}");
     }
-    let text = b.mcu.write(RCC_APBENR2, Size::Word, 0).unwrap_err().to_string();
-    assert!(text.contains("a peripheral that is running"), "{text}");
     let text = Bench::new(LED).unreadable(reg::CR);
     assert!(text.contains("the LED controller with its clock disabled"), "{text}");
 }

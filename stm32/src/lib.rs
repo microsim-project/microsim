@@ -336,15 +336,6 @@ impl Shared {
             lsco.pin.give(&mut self.inputs, Taken::Lsco, to_output);
         }
     }
-
-    /// Let go of PCLK and of `gate`, for a peripheral that RCC resets alone and
-    /// that holds both while it runs, if it does.
-    pub fn release(&mut self, gate: Gate) {
-        if self.gates.is_held(gate) {
-            self.gates.hold(gate, false);
-            self.clocks.hold_pclk(false);
-        }
-    }
 }
 
 /// A pin of the chip: its net, and the input that reads it by the pad's

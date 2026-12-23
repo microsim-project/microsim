@@ -111,6 +111,13 @@
 //! The interrupt is any flag of ADC_ISR whose bit in ADC_IER is set, from the
 //! edge after the flag rises.
 //!
+//! RCC may stop the ADC's clock. With ADSTART set, or in a calibration, that is
+//! a finding. The ADC on PCLK then stands still until the clock is back, and
+//! goes on where it was. It misses a hardware trigger that comes and goes
+//! meanwhile. A fault: with ADEN set on the HSI, of which no document says
+//! whether ADCEN stops it too, and a busy ADC with an APB prescaler above 1, as
+//! PCLK need not have an edge where the ADC goes on.
+//!
 //! Not modelled, and a fault: channel 4 of TIM1 as the hardware trigger
 //! (TIM1_CC4), and the temperature sensor without a temperature for it to
 //! measure.
@@ -188,7 +195,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dmamux::ready_of;
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::timer::trigger_output_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
@@ -1036,11 +1043,24 @@ impl Regs {
         Ok(volts)
     }
 
-    /// Hold PCLK and the gate while the ADC runs.
+    /// Hold PCLK while the ADC is on or calibrates.
     fn hold(&self, on: bool, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().clocks.hold_pclk(on);
+    }
+
+    /// Tell the gate what closing it does to the ADC from now on.
+    fn tell_gate(&self, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
-        shared.gates.hold(self.gate, on);
+        let hold = if self.aden && self.cfgr2 & CKMODE_HSI != 0 {
+            Hold::Unstoppable("stopping the clock of an ADC that is on, on the HSI")
+        } else if !self.adstart && self.calibrating.is_none() {
+            Hold::Idle
+        } else if shared.clocks.apb_divider() > 1 {
+            Hold::Unstoppable("stopping the clock of a busy ADC with an APB prescaler above 1")
+        } else {
+            Hold::Working("an ADC")
+        };
+        shared.gates.set_hold(self.gate, hold);
     }
 
     // ---- conversions ----
@@ -1288,6 +1308,7 @@ impl Regs {
         }
         self.ready_at = cx.cycle + self.clock(cx).cycles(AFTER_CALIBRATION);
         self.hold(false, cx);
+        self.tell_gate(cx);
     }
 
     // ---- interrupts and DMA ----
@@ -1304,8 +1325,10 @@ impl Regs {
         result
     }
 
-    /// Drive the DMA request and the watchdog's output, if they changed.
+    /// Drive the DMA request and the watchdog's output, if they changed, and
+    /// tell the gate.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
+        self.tell_gate(cx);
         if self.watchdog_driven != Some(self.watchdog) {
             self.watchdog_driven = Some(self.watchdog);
             cx.drive(self.wiring.watchdog, self.watchdog);
@@ -1674,7 +1697,10 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        if self.aden || self.calibrating.is_some() {
+            self.hold(false, cx);
+        }
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

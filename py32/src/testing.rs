@@ -8,6 +8,7 @@
 //! and its period 244.14 cycles.
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::chip::oscillator::{self, Pins};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
@@ -177,6 +178,19 @@ impl Bench {
     #[track_caller]
     pub fn unreadable(&mut self, offset: u32) -> String {
         self.mcu.read(self.base + offset, Size::Word).unwrap_err().to_string()
+    }
+
+    /// Have the RCC enable register at `address` hold `bits` alone, after the
+    /// edge of `cycle`. Returns the text of the fault that this raises.
+    #[track_caller]
+    pub fn clocks(&mut self, address: u32, bits: u32, cycle: u64) -> Result<(), String> {
+        self.at(cycle).mcu.write(address, Size::Word, bits).map_err(|fault| fault.to_string())
+    }
+
+    /// What each finding that a clock was stopped names.
+    pub fn stopped(&self) -> Vec<&'static str> {
+        let findings = self.mcu.sim.findings().iter();
+        findings.filter(|f| f.kind == FindingKind::ClockStopped).map(|f| f.by).collect()
     }
 
     /// Whether interrupt `irq` is requested at the cycle the chip is at.

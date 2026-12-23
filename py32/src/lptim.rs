@@ -40,6 +40,14 @@
 //! keeps the chip out of it (table 6-5), and with line 29 masked while the
 //! interrupt is to come.
 //!
+//! RCC may stop PCLK under the LPTIM. While it counts PCLK, or something is on
+//! its way to the kernel, it stands still until the clock is back, which is a
+//! finding, and then goes on where it was. That is a fault with ENABLE set on
+//! the LSI or the LSE, or with an APB prescaler above 1, as PCLK need not have
+//! an edge where the LPTIM goes on.
+// TODO: check on hardware whether LPTIMEN stops the LSI and the LSE for the
+// LPTIM too. The manual says so only of the comparators' enable bits.
+//!
 //! The PY32F002B has ARROK besides, which rises as a write of LPTIM_ARR arrives
 //! and can request the interrupt as ARRM does (PY32F002B Reference Manual V1.0
 //! sections 17.6.1 to 17.6.3).
@@ -101,7 +109,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
@@ -235,6 +243,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 return None;
             }
             regs.line.follow(regs.interrupts(bus.cycle) != 0, bus);
+            regs.tell_gate(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -453,6 +462,22 @@ impl Regs {
         Counter::Running(at)
     }
 
+    /// Tell the gate what closing it does to the LPTIM from now on.
+    fn tell_gate(&self, cx: &mut BusCx) {
+        let hold = match self.enabled.map(|enabled| enabled.kernel) {
+            None => Hold::Idle,
+            Some(Kernel::Lsi | Kernel::Lse) => Hold::Unstoppable(
+                "stopping the clock of an LPTIM that is on, on the LSI or the LSE",
+            ),
+            Some(Kernel::Pclk { divider: 2.., .. }) => Hold::Unstoppable(
+                "stopping the clock of an LPTIM that is on, with an APB prescaler above 1",
+            ),
+            Some(Kernel::Pclk { .. }) if self.next_event().is_none() => Hold::Idle,
+            Some(Kernel::Pclk { .. }) => Hold::Working("an LPTIM"),
+        };
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+    }
+
     /// When to wake next: at the next event, and at the cycle after a flag
     /// rose, when it requests the interrupt.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
@@ -578,7 +603,7 @@ impl Regs {
                 self.check_kernel(kernel, cx);
                 let from = kernel.after(2 * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
-                kernel.hold(self.gate, true, cx);
+                kernel.hold(true, cx);
             }
             (Some(Enabled { kernel, .. }), false) => {
                 if self.pending.is_some() {
@@ -588,7 +613,7 @@ impl Regs {
                 (self.enabled, self.start) = (None, None);
                 (self.continue_at, self.reset, self.continuous) = (None, None, false);
                 self.counter = Counter::Stopped(0);
-                kernel.hold(self.gate, false, cx);
+                kernel.hold(false, cx);
             }
             (Some(enabled), true) => {
                 let arrival = Some(self.arrival(enabled, cx));
@@ -728,6 +753,7 @@ impl MemoryMapped for Regs {
             reg::ARR => self.write_arr(value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
+        self.tell_gate(cx);
         Ok(())
     }
 }
@@ -747,8 +773,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(enabled) = self.enabled {
-            enabled.kernel.hold(self.gate, false, cx);
+            enabled.kernel.hold(false, cx);
         }
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

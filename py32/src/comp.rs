@@ -46,6 +46,12 @@
 //! SCALER_EN for a part of VREFINT too (Puya's application note AN1065 V1.6
 //! section 6).
 //!
+//! RCC_APBENR2 stops a comparator's PCLK and the clock of its latch and filter
+//! (section 15.3.7). One that is on then holds its output, which is a finding,
+//! and goes on from the comparison as it is when the clock is back. That is a
+//! fault on the LSI or the LSE, and with an APB prescaler above 1, as the model
+//! does not know which edge comes first then.
+//!
 //! No document says what a register does while RCC_APBENR2 has its clock off.
 //! Puya's HAL reads COMPx_CSR before it enables the clock, and clears bits in
 //! the other comparator's. The model has that work while the registers are 0,
@@ -109,7 +115,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -766,6 +772,21 @@ impl Regs {
         Ok(kernel)
     }
 
+    /// Tell the gate what closing it does to the comparator from now on.
+    fn tell_gate(&self, cx: &mut BusCx) {
+        let hold = match self.enabled.map(|enabled| enabled.kernel) {
+            None => Hold::Idle,
+            Some(Kernel::Lsi | Kernel::Lse) => Hold::Unstoppable(
+                "stopping the clock of a comparator that is on, on the LSI or the LSE",
+            ),
+            Some(Kernel::Pclk { divider: 2.., .. }) => Hold::Unstoppable(
+                "stopping the clock of a comparator that is on, with an APB prescaler above 1",
+            ),
+            Some(Kernel::Pclk { .. }) => Hold::Working("a comparator"),
+        };
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+    }
+
     fn write_csr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.traits.bits[self.which] != 0 {
             return refused("a reserved bit of COMPx_CSR");
@@ -779,8 +800,9 @@ impl Regs {
                 None => self.kernel(cx)?,
             };
             let on = value & EN != 0;
-            kernel.hold(self.gate, on, cx);
+            kernel.hold(on, cx);
             self.enabled = on.then(|| Enabled { kernel, since: cx.time() });
+            self.tell_gate(cx);
             (self.above, self.latched, self.out) = (false, false, false);
             (self.clear, self.latching, self.filtering) = (true, None, None);
         }
@@ -888,8 +910,9 @@ impl Registers for Regs {
             return refused("a reset by RCC_APBRSTR2 of a comparator that is locked");
         }
         if let Some(enabled) = self.enabled {
-            enabled.kernel.hold(self.gate, false, cx);
+            enabled.kernel.hold(false, cx);
         }
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

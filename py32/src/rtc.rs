@@ -66,6 +66,17 @@
 // TODO: check on hardware: whether a system reset clears RTC_CRH. Section 24.4.1
 // has "all interrupts are masked after system reset", against section 24.3.2.
 //!
+//! # Without the bus clock
+//!
+//! RTCAPBEN stops the clock of the registers alone, as the RTC core and that
+//! clock "are completely independent" (section 24.3.3). The RTC counts on, and
+//! RTC_OUT goes on with it. As after a reset, RTC_CNT and RTC_DIV cannot be
+//! read until RSF was cleared and set again (section 24.4.2). Closing the gate
+//! is a fault while an interrupt is enabled, as no document says whether it is
+//! requested then, and while CNF is set or RTOFF clear.
+// TODO: check on hardware that the flags rise without the bus clock (the model:
+// yes, as in Stop mode).
+//!
 //! # Stop mode
 //!
 //! The RTC counts on, and its interrupt wakes the chip through EXTI's line 19.
@@ -84,14 +95,14 @@
 //! "cannot be generated correctly", clearing CNF without RTCCLK, PCLK not above
 //! four times RTCCLK (section 24.2), reserved bits outside RTC_CRL, accesses
 //! narrower than a word, and accesses with RTCAPBEN clear or BDRST set. RCC
-//! refuses to stop RTCCLK or the RTC's gate while the RTC counts.
+//! refuses to stop RTCCLK while the RTC counts.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::oscillator::Oscillator;
 use microsim_stm32::rcc::RtcClock;
 use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -178,6 +189,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         line: DirectLine::new(EXTI_LINE),
         state: State::default(),
         reset_at: Time::ZERO,
+        openings: 0,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -190,6 +202,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
             regs.drive_out(bus);
+            regs.tell_gate(bus);
             regs.line.follow(regs.interrupts(bus.cycle) != 0, bus);
             regs.next_wake(bus)
         });
@@ -367,6 +380,8 @@ pub struct Regs {
     state: State,
     /// The last reset by RCC that was seen.
     reset_at: Time,
+    /// How often RCC has started the bus clock, as last seen.
+    openings: u64,
     /// The driver of RTC_OUT, and what it drives: None before the first time.
     out: DriverId,
     driven: Option<Drive>,
@@ -419,6 +434,14 @@ impl Regs {
         if domain.held {
             return;
         }
+        let openings = cx.shared::<Shared>().gates.openings(self.gate);
+        if std::mem::replace(&mut self.openings, openings) != openings
+            && self.state.counter.is_some()
+        {
+            self.state.stale = true;
+            self.state.rsf_from = self.state.rsf_from.max(self.next_edge(cx));
+        }
+        let clocked = self.gate.is_on(cx);
         let state = &mut self.state;
         if state.counter.is_none()
             && let Some(clock) = Regs::rtcclk(cx)
@@ -427,9 +450,6 @@ impl Regs {
             let from = state.calibration.calibrated(from);
             state.counter = Some(Counter { count: 0, from, flagged: false, alarm: false });
             state.rsf_from = state.rsf_from.max(from);
-        }
-        if state.counter.is_some() && self.gate.is_on(cx) {
-            cx.shared_mut::<Shared>().gates.hold(self.gate, true);
         }
         let Some(now) = Regs::rtcclk_edge(cx) else { return };
         let now = state.calibration.calibrated(now);
@@ -459,9 +479,22 @@ impl Regs {
                 }
             }
         }
-        if !state.rsf && now >= state.rsf_from && state.counter.is_some() {
+        if clocked && !state.rsf && now >= state.rsf_from && state.counter.is_some() {
             (state.rsf, state.stale) = (true, false);
         }
+    }
+
+    /// Tell the gate what closing it does to the RTC from now on.
+    fn tell_gate(&self, cx: &mut BusCx) {
+        let State { enables, config, update, .. } = &self.state;
+        let hold = if *enables != 0 {
+            Hold::Unstoppable("stopping the RTC's bus clock with an interrupt enabled in RTC_CRH")
+        } else if config.is_some() || update.is_some() {
+            Hold::Unstoppable("stopping the RTC's bus clock with CNF set or RTOFF clear in RTC_CRL")
+        } else {
+            Hold::Idle
+        };
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
     }
 
     /// What RTC_OUT has, as BKP_RTCCR selects it.
@@ -674,7 +707,9 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx);
-        self.write_register(addr - self.base, value, cx)
+        let result = self.write_register(addr - self.base, value, cx);
+        self.tell_gate(cx);
+        result
     }
 }
 
@@ -714,7 +749,7 @@ impl Registers for Regs {
         } else {
             self.state.stale = true;
         }
-        self.driven = None;
+        (self.driven, self.openings) = (None, 0);
     }
 }
 
