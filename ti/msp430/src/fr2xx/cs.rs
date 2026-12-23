@@ -216,6 +216,8 @@ pub struct Clocks {
     pub smclk_off: bool,
     /// CSCTL8's request enables, see [`csctl8`].
     pub requests: u16,
+    /// The nominal frequency of the DCO's range, DCORSEL, in Hz.
+    pub dco_nominal: u64,
     /// The peripherals that count a clock, which may not change then.
     counted: Vec<(Line, String)>,
 }
@@ -235,6 +237,8 @@ impl Clocks {
             lock: Lock::Off,
             smclk_off: false,
             requests: csctl8::SMCLKREQEN | csctl8::MCLKREQEN | csctl8::ACLKREQEN,
+            // DCORSEL is 001b after a PUC, SLAU445I table 3-5.
+            dco_nominal: NOMINAL[1],
             counted: Vec::new(),
         }
     }
@@ -273,6 +277,13 @@ impl Clocks {
         if let Some(line) = line {
             self.counted.push((line, who.to_owned()));
         }
+    }
+
+    /// Whether SMCLK runs in LPM3 and LPM4: a peripheral counts it, which
+    /// requests it, and SMCLKREQEN lets the request through, with SMCLKOFF
+    /// clear. SLAU445I section 3.2.12.
+    pub fn smclk_requested(&self) -> bool {
+        self.counted(Line::Smclk) && self.requests & csctl8::SMCLKREQEN != 0 && !self.smclk_off
     }
 
     fn counted(&self, line: Line) -> bool {
@@ -568,8 +579,10 @@ impl Cs {
         self.smclk = Some(smclk_from);
         let smclk_dco = matches!(smclk_from, Source::Dco(_));
         let lock = self.lock();
+        let dco_nominal = NOMINAL[usize::from((self.ctl[1] & csctl1::DCORSEL) >> 1)];
         let same = (clocks.smclk, clocks.smclk_dco, clocks.lock, clocks.smclk_off, clocks.requests)
-            == (smclk, smclk_dco, lock, smclk_off, requests);
+            == (smclk, smclk_dco, lock, smclk_off, requests)
+            && clocks.dco_nominal == dco_nominal;
         if !same {
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.smclk = smclk;
@@ -577,6 +590,7 @@ impl Cs {
             clocks.lock = lock;
             clocks.smclk_off = smclk_off;
             clocks.requests = requests;
+            clocks.dco_nominal = dco_nominal;
         }
         Ok(())
     }

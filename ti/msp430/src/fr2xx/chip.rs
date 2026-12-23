@@ -38,6 +38,13 @@
 //! affects. So a blank chip of those enters LPM4, and one of any other
 //! revision faults, as the boot loader has no model.
 //!
+//! Four advisories of SLAZ664S are findings of the chip, as what they lead
+//! to may or may not happen: CS13 and PMM32, an entry to LPM3 or LPM4 with
+//! an interrupt requested, while the DCO is above 2 MHz or SMCLK differs
+//! from MCLK and does not run, GC4, UBDRSTEN while the core runs from FRAM
+//! with MCLK above 12 MHz, and GC5, a wake-up from LPM1 to LPM4 with
+//! UBDRSTEN, UBDIE or CBDIE set.
+//!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
 //! backup memory, the ports, the timers, eUSCI_A and eUSCI_B have models.
 //! Every other peripheral faults when firmware touches it, naming the
@@ -85,7 +92,7 @@ use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
 use super::cs::Cs;
-use super::frctl::Frctl;
+use super::frctl::{Frctl, gcctl0};
 use super::pmm::Pmm;
 use super::reset::Rst;
 use super::sfr::{RPCR, Sfr};
@@ -303,6 +310,10 @@ pub struct Processor {
     one_instruction: bool,
     /// A blank chip enters LPM4, rather than invoking the boot loader.
     blank_sleeps: bool,
+    /// An interrupt was requested as the step started.
+    requested: bool,
+    /// The last instruction that the core started met GC4's conditions.
+    gc4: bool,
 }
 
 /// What a step of the core waits for.
@@ -331,6 +342,8 @@ impl Processor {
             system_nmi,
             one_instruction: false,
             blank_sleeps,
+            requested: false,
+            gc4: false,
         }
     }
 
@@ -424,11 +437,18 @@ impl Processor {
         &mut self,
         step: Step,
         before: Option<crate::cpux::Registers>,
-        waits: u64,
+        (waits, errata): (u64, Errata),
         mem: &Memory,
     ) -> Result<CoreStep, ComponentFault> {
         let now = self.cpu.now();
         self.follow_handlers(step)?;
+        if let Some(before) = before {
+            let gc4 = errata.gc4 && mem.is_fram(before.pc());
+            if gc4 && !self.gc4 {
+                self.tell.push_back(Request::Report(FindingKind::Erratum, "SLAZ664S GC4"));
+            }
+            self.gc4 = gc4;
+        }
         let then = match step {
             Step::Waiting { cycle, access } => return Ok(self.wait(cycle, access, mem)),
             Step::Illegal { pc, opcode } => {
@@ -455,7 +475,17 @@ impl Processor {
         };
         let low_power = self.cpu.registers().sr() & LOW_POWER;
         if low_power != self.low_power {
+            // The core leaves a mode with CPUOFF only as it wakes.
+            let woken = self.low_power & flag::CPUOFF != 0 && self.low_power & LPM1_TO_LPM4 != 0;
+            if woken && errata.gc5 {
+                self.tell.push_back(Request::Report(FindingKind::Erratum, "SLAZ664S GC5"));
+            }
             self.low_power = low_power;
+            if low_power & LPM3 == LPM3 && self.requested {
+                for by in errata.sleep.into_iter().flatten() {
+                    self.tell.push_back(Request::Report(FindingKind::Erratum, by));
+                }
+            }
             let mode = u32::from(low_power >> 4);
             self.tell.push_back(Request::Sleep((mode != 0).then_some(mode)));
         }
@@ -572,6 +602,10 @@ impl Memory {
     /// Whether `addr` is in RAM.
     fn is_ram(&self, addr: u32) -> bool {
         self.find(addr).is_some_and(|(region, _)| region.kind == Kind::Ram)
+    }
+
+    fn is_fram(&self, addr: u32) -> bool {
+        self.find(addr).is_some_and(|(region, _)| region.kind == Kind::Fram)
     }
 
     /// The addresses of `size` from `addr`, if all of them are memory.
@@ -933,6 +967,66 @@ fn system_nmi(device: &Description) -> Option<u32> {
     sys.interrupts.iter().find(|i| i.name == "system_nmi").map(|i| i.number)
 }
 
+/// The conditions of errata that the chip meets as its clocks and its FRAM
+/// controller are, see [`errata`].
+#[derive(Clone, Copy, Debug)]
+struct Errata {
+    /// The names of those that an entry to LPM3 or LPM4 meets, with an
+    /// interrupt requested.
+    sleep: [Option<&'static str>; 2],
+    /// GC4's, which an instruction fetched from FRAM meets.
+    gc4: bool,
+    /// GC5's, which a wake-up from LPM1 to LPM4 meets.
+    gc5: bool,
+}
+
+/// SR's bits of LPM3, CPUOFF, SCG0 and SCG1, which LPM4 has too. SLAU445I
+/// table 1-2.
+const LPM3: u16 = flag::CPUOFF | flag::SCG0 | flag::SCG1;
+
+/// SR's bits that LPM1 to LPM4 set beyond LPM0's CPUOFF. SLAU445I table 1-2.
+const LPM1_TO_LPM4: u16 = flag::SCG0 | flag::SCG1;
+
+/// The fastest MCLK at which GC4 does not apply, in Hz.
+const GC4_HZ: u64 = 12_000_000;
+
+/// The errata that an entry from active mode to LPM3 or LPM4 meets the
+/// conditions of, on `chip` as its clocks are, if an interrupt is requested
+/// "at the same time". SLAZ664S gives both as a lockup that may happen:
+///
+/// - CS13, "if DCO frequency is above 2 MHz", which the model takes as a range
+///   of DCORSEL above 2 MHz, as the 2^21 Hz DCOCLK after a PUC is DCORSEL's 2
+///   MHz.
+/// - PMM32's second condition: "Neither MODCLK nor SMCLK are running" and
+///   "SMCLK is configured with a different frequency than MCLK". No peripheral
+///   with a model runs MODCLK. Its first, a request of MODCLK as the chip
+///   enters the mode, does not arise for the same reason.
+///
+/// The request is the one that the instruction which enters the mode starts
+/// with, as at the exit of a handler while another interrupt is pending. One
+/// that comes during that instruction is not caught.
+///
+/// SLAZ664S gives two more for GCCTL0's bits, as bit errors in FRAM that do
+/// not exist:
+///
+/// - GC4, "During execution from FRAM" with UBDRSTEN set, if "MCLK is sourced
+///   from DCO frequency of 16 MHz" or from a source "above 12 MHz", which the
+///   model takes as MCLK above 12 MHz, as its workaround to "Set the MCLK to
+///   maximum 12MHz" does. Its PUC "will not be recognized by the SYSRSTIV
+///   register".
+/// - GC5, "after wakeup from LPM1/2/3/4" with UBDRSTEN, UBDIE or CBDIE set.
+fn errata(chip: &Chip) -> Errata {
+    let shared = chip.shared::<Shared>();
+    let clocks = &shared.clocks;
+    let cs13 = clocks.dco_nominal > 2_000_000;
+    let pmm32 = !clocks.smclk_requested() && clocks.smclk.hz != chip.clock().hz();
+    Errata {
+        sleep: [cs13.then_some("SLAZ664S CS13"), pmm32.then_some("SLAZ664S PMM32")],
+        gc4: shared.ecc & gcctl0::UBDRSTEN != 0 && chip.clock().hz() > GC4_HZ,
+        gc5: shared.ecc != 0,
+    }
+}
+
 /// Whether a blank chip built from `config` enters LPM4. SLAU445I section
 /// 1.2.1 says that "the device automatically enters operating mode LPM4".
 /// SLAZ664S BSL18 says instead that an empty reset vector "should invoke the
@@ -1072,13 +1166,14 @@ impl Core for Processor {
     ) -> Result<CoreStep, ComponentFault> {
         self.check_returned(lines)?;
         self.cpu.set_requests(self.requests(lines));
+        self.requested = lines != 0;
         let before = self.cpu.registers();
         let mut bus = ChipBus::new(mem, chip);
         let step = self.cpu.step(&mut bus)?;
         self.one_instruction = false;
         let waits = self.wait_states(step, bus.fram, chip)?;
         self.told_reads([bus.vacant, bus.stray]);
-        self.stepped(step, Some(before), waits, mem)
+        self.stepped(step, Some(before), (waits, errata(chip)), mem)
     }
 
     fn resume(
@@ -1099,7 +1194,7 @@ impl Core for Processor {
         let step = self.cpu.resume(&mut bus, answer)?;
         let waits = self.wait_states(step, bus.fram, chip)?;
         self.told_reads([bus.vacant, bus.stray]);
-        self.stepped(step, None, waits, mem)
+        self.stepped(step, None, (waits, errata(chip)), mem)
     }
 
     /// An NMI that the core returned from to sleep, and that is not

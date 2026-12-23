@@ -44,7 +44,7 @@ pub mod frctl0 {
 }
 
 /// The bits of GCCTL0. SLAU445I table 6-3.
-mod gcctl0 {
+pub mod gcctl0 {
     pub const UBDRSTEN: u16 = 0x0080;
     pub const UBDIE: u16 = 0x0040;
     pub const CBDIE: u16 = 0x0020;
@@ -131,7 +131,13 @@ impl Frctl {
         frctl0::READ | u16::from(self.nwaits) << 4
     }
 
-    fn write_gcctl0(&mut self, offset: u32, size: Size, value: u32) -> Result<(), PeripheralFault> {
+    fn write_gcctl0(
+        &mut self,
+        offset: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let new = write_lane(self.gcctl0(), offset, size, value);
         if new & gcctl0::FRPWR == 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -150,6 +156,7 @@ impl Frctl {
             });
         }
         self.ecc = new & (gcctl0::UBDRSTEN | gcctl0::UBDIE | gcctl0::CBDIE);
+        cx.shared_mut::<Shared>().ecc = self.ecc;
         Ok(())
     }
 
@@ -195,7 +202,7 @@ impl MemoryMapped for Frctl {
             return Ok(());
         }
         match register {
-            GCCTL0 => self.write_gcctl0(offset, size, value),
+            GCCTL0 => self.write_gcctl0(offset, size, value, cx),
             _ => Ok(()),
         }
     }
@@ -222,6 +229,7 @@ impl Peripheral for Frctl {
             self.ecc = 0;
         }
         shared.nwaits = self.nwaits;
+        shared.ecc = self.ecc;
         Ok(())
     }
 }

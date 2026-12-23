@@ -137,6 +137,9 @@ pub struct Shared {
     /// FRCTL0's NWAITS, the wait states of an access to FRAM: see
     /// [`crate::fr2xx::frctl`].
     pub nwaits: u8,
+    /// GCCTL0's UBDRSTEN, UBDIE and CBDIE, which the FRAM controller sets:
+    /// see [`crate::fr2xx::frctl`].
+    pub ecc: u16,
     /// The inputs of peripherals that the ports give pins to, named like
     /// `TA0.CCI1A`: see [`crate::port`].
     pub inputs: BTreeSet<String>,
@@ -161,6 +164,7 @@ impl Shared {
             clocks,
             wdt_interval: false,
             nwaits: 0,
+            ecc: 0,
             inputs: BTreeSet::new(),
         })
     }
