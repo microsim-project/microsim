@@ -458,6 +458,30 @@ maximum = "2.65 V"
 conditions = "IVREF+ <= IVREF+max, REF2_5V = 1, VCC = 3 V"
 checked = true
 
+# SLAS735J, "10-Bit ADC, Built-In Voltage Reference": tREFON, the "Settling
+# time of internal reference voltage to 99.9%" after REFON is set, which
+# firmware has to wait for.
+[parameter.tREFON]
+type = "time"
+maximum = "30 us"
+conditions = "IVREF+ = 0.5 mA, REF2_5V = 0, REFON = 0 -> 1, VCC = 3.6 V"
+checked = true
+
+# SLAS735J, "10-Bit ADC, Temperature Sensor and Built-In VMID": the least
+# sample times of the temperature sensor, channel 10, and of VMID, channel 11,
+# for an "Error of conversion result <= 1 LSB".
+[parameter."tSensor(sample)"]
+type = "time"
+minimum = "30 us"
+conditions = "ADC10ON = 1, INCHx = 0Ah, VCC = 3 V"
+checked = true
+
+[parameter."tVMID(sample)"]
+type = "time"
+minimum = "1220 ns"
+conditions = "ADC10ON = 1, INCHx = 0Bh, VCC = 3 V"
+checked = true
+
 # SLAS735J, "Comparator_A+": the voltages at the taps of the reference,
 # V(Ref025) and V(Ref050), given as 0.24 and 0.48 of VCC at VCC = 3 V, the
 # offset V(offset), given as ±10 mV, and the response time t(response),

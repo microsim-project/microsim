@@ -56,9 +56,10 @@
 //! pin of VeREF+, buffered or not, and VR− is VSS or the pin of
 //! VREF-/VeREF-. The internal reference is the parameter VREF+(1.5V) or
 //! VREF+(2.5V) of the chip's description, as REF2_5V selects. Using it with
-//! REFON clear, within SLAS735J's 30 µs tREFON of setting REFON, or with VCC
-//! below its VCC,REF+ of 2.2 V or 2.9 V faults, as does a VR+ not above
-//! VR−, and VMID sampled for less than its 1220 ns.
+//! REFON clear, within the longest tREFON of setting REFON, 30 µs by
+//! SLAS735J, or with VCC below its VCC,REF+ of 2.2 V or 2.9 V faults, as does
+//! a VR+ not above VR−, and VMID sampled for less than tVMID(sample), 1220
+//! ns. These times are parameters of the chip's description.
 //!
 //! REFBURST set keeps the reference buffer on only while the ADC10 samples
 //! and converts (section 22.2.3), which changes nothing but the current the
@@ -69,7 +70,8 @@
 //! REFOUT with REFON puts the internal reference on the pin of VREF+ while the
 //! buffer is on, through the resistance that SLAS735J's load regulation comes
 //! to. More than its ILD,VREF+ of 1 mA is a finding. The pin is at a level
-//! nobody knows until the reference has settled, tREFON after REFON was set and
+//! nobody knows until the reference has settled, this chip's tREFON after
+//! REFON was set and
 //! tREFBURST after the buffer came on or changed its voltage. It is also
 //! without the analog enable of the pin, with which table 18 of SLAS735J has
 //! VREF+ on it. The ADC10 itself converts against the reference as it is
@@ -86,7 +88,7 @@
 //! others, is what
 //! [`Config::adc10_calibrated`](crate::chip::Config::adc10_calibrated)
 //! gives, the chip's own readings at 30 °C and 85 °C. Sampling the sensor
-//! for less than SLAS735J's tSensor(sample) of 30 µs faults. Selecting it
+//! for less than tSensor(sample), 30 µs by SLAS735J, faults. Selecting it
 //! "automatically turns on the on-chip reference generator", but leaves
 //! the references as for any channel (section 22.2.8).
 //!
@@ -234,21 +236,9 @@ const FULL_SCALE: f64 = 1023.0;
 /// set, in Hz. SLAS735J "10-Bit ADC, Timing Parameters".
 const FADC10CLK: [std::ops::RangeInclusive<u64>; 2] = [450_000..=6_300_000, 450_000..=1_500_000];
 
-/// tREFON, the internal reference's settling time. SLAS735J "10-Bit ADC,
-/// Built-In Voltage Reference".
-const TREFON: Time = Time::from_us(30);
-
 /// VCC,REF+, the least VCC for the internal reference at 1.5 V and 2.5 V.
 /// SLAS735J "10-Bit ADC, Built-In Voltage Reference".
 const VCC_REF: [f64; 2] = [2.2, 2.9];
-
-/// tVMID(sample), the least sample time for VMID. SLAS735J "10-Bit ADC,
-/// Temperature Sensor and Built-In VMID".
-const TVMID: Time = Time::from_ns(1220);
-
-/// tSensor(sample), the least sample time for the temperature sensor.
-/// SLAS735J "10-Bit ADC, Temperature Sensor and Built-In VMID".
-const TSENSOR: Time = Time::from_us(30);
 
 /// tREFBURST, the reference buffer's settling time at `volts` with ADC10SR
 /// clear or set: "tREFBURST = SR × VRef − 0.5 µs", where SR is "~1 µs/V when
@@ -349,6 +339,13 @@ pub struct Params {
     pub vref: [f64; 2],
     /// The temperature that the temperature sensor reads, in °C, if given.
     pub temperature: Option<Measured<f64>>,
+    /// tREFON, the internal reference's settling time: this chip's, and the
+    /// longest, which a conversion has to wait for.
+    pub refon: [Time; 2],
+    /// tVMID(sample) and tSensor(sample), the least sample times of VMID and
+    /// of the temperature sensor.
+    pub vmid_sample: Time,
+    pub sensor_sample: Time,
 }
 
 /// Where a conversion is.
@@ -834,9 +831,11 @@ impl Regs {
             12..=15 if wiring.channels[usize::from(channel)].is_some() => {
                 self.pin(wiring.channels[usize::from(channel)], cx)
             }
-            _ if sample.end - sample.start < TVMID => Err(PeripheralFault::Undefined {
-                what: "VMID sampled for less than SLAS735J's tVMID(sample), 1220 ns",
-            }),
+            _ if sample.end - sample.start < self.params.vmid_sample => {
+                Err(PeripheralFault::Undefined {
+                    what: "VMID sampled for less than its tVMID(sample)",
+                })
+            }
             _ => Ok(Some(self.vcc(cx)? / 2.0)),
         }
     }
@@ -851,10 +850,9 @@ impl Regs {
                        (Config::temperature, or the Die of a part built by name)",
             });
         };
-        if sample.end - sample.start < TSENSOR {
+        if sample.end - sample.start < self.params.sensor_sample {
             return Err(PeripheralFault::Undefined {
-                what: "the temperature sensor sampled for less than SLAS735J's \
-                       tSensor(sample), 30 µs",
+                what: "the temperature sensor sampled for less than its tSensor(sample)",
             });
         }
         Ok(Some(sensor_volts(celsius)))
@@ -883,12 +881,18 @@ impl Regs {
                 what: "a conversion against the ADC10's internal reference with REFON clear",
             });
         };
-        if cx.time() < since + TREFON {
+        if cx.time() < since + self.params.refon[1] {
             return Err(PeripheralFault::Undefined {
-                what: "a conversion against the ADC10's internal reference within SLAS735J's \
-                       tREFON, 30 µs, of setting REFON",
+                what: "a conversion against the ADC10's internal reference within the longest \
+                       tREFON of setting REFON",
             });
         }
+        self.reference(cx)
+    }
+
+    /// The internal reference, which is on, at the voltage that REF2_5V
+    /// selects, if VCC is high enough for it.
+    fn reference(&self, cx: &BusCx) -> Result<f64, PeripheralFault> {
         let high = usize::from(self.ctl0 & ctl0::REF2_5V != 0);
         if self.vcc(cx)? < VCC_REF[high] {
             return Err(PeripheralFault::Undefined {
@@ -915,11 +919,11 @@ impl Regs {
         let volts = self.params.vref[usize::from(self.ctl0 & ctl0::REF2_5V != 0)];
         let buffer = *self.buffer_since.get_or_insert(cx.time());
         let settles = t_refburst(volts, self.ctl0 & ctl0::ADC10SR != 0);
-        let settled = (refon + TREFON).max(buffer + settles);
+        let settled = (refon + self.params.refon[0]).max(buffer + settles);
         if cx.time() < settled {
             return Ok((Drive::Unknown, Some(settled)));
         }
-        let volts = Voltage::from_uv((self.internal(cx)? * 1e6).round() as i64);
+        let volts = Voltage::from_uv((self.reference(cx)? * 1e6).round() as i64);
         let connected = self.enabled() & 1 << channel != 0;
         Ok((if connected { Drive::Voltage(volts) } else { Drive::Unknown }, None))
     }

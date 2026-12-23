@@ -333,6 +333,52 @@ fn refout_puts_the_settled_reference_on_its_pin() {
     }
 }
 
+/// tREFON is a parameter of the chip, 30 µs at most by SLAS735J "10-Bit ADC,
+/// Built-In Voltage Reference": 25 µs after REFON, a chip whose reference
+/// settles in 20 µs has it on VREF+, and one that takes the 30 µs not yet.
+#[test]
+fn refout_puts_the_reference_on_its_pin_once_this_chip_has_settled() {
+    for (trefon, volts) in [("20 us", Some(1.5)), ("30 us", None)] {
+        let mut mcu = built(
+            config().param("tREFON", trefon).unwrap(),
+            msp430_asm!(
+                "mov #0x5a80, &0x0120
+                 mov.b #0x10, &0x004a
+                 mov #0x0220, &0x01b0
+                 jmp ."
+            ),
+        );
+        // REFON is set as the third instruction ends, at about 19 µs.
+        run_to(&mut mcu, 19 + 25);
+        assert_eq!(vref_pin(&mcu).0, volts, "tREFON {trefon}");
+    }
+}
+
+/// A conversion against the internal reference within the 30 µs of tREFON
+/// faults on a chip whose reference has settled in 20 µs too, as another
+/// chip's may not have: here 25 µs after REFON. SLAS735J "10-Bit ADC, Built-In
+/// Voltage Reference".
+#[test]
+fn a_conversion_against_a_reference_that_settled_early_faults_within_the_longest_trefon() {
+    let config = config().param("tREFON", "20 us").unwrap();
+    let mut mcu = built(
+        config,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             mov.b #0x01, &0x004a
+             mov #0x2070, &0x01b0
+             mov #6, r4
+         settle:
+             dec r4
+             jnz settle
+             bis #0x0003, &0x01b0
+             jmp ."
+        ),
+    );
+    divider(&mut mcu, "P1.0", 10_000, 40_000);
+    assert!(undefined(mcu, "tREFON"));
+}
+
 /// SLAS735J table 18 has VREF+ on P1.4 with ADC10AE.4 set, and says nothing of
 /// the pin with REFOUT set and that clear.
 #[test]

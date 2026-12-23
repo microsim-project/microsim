@@ -83,7 +83,7 @@ use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
     Step as CoreStep, SupplyPin, Wiring, oscillator,
 };
-use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::param::{Limits, Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{NetId, Rails};
@@ -690,7 +690,11 @@ fn new_adc10(
     let osc_hz = frequency(device, "fADC10OSC", params, sim, component)?;
     let volts = |symbol| voltage(device, symbol, params, sim, component);
     let vref = [volts("VREF+(1.5V)")?, volts("VREF+(2.5V)")?];
-    adc10::new(peripheral, wiring, adc10::Params { osc_hz, vref, temperature }, enables)
+    let refon = [time(device, "tREFON", params, sim, component)?, longest(device, "tREFON")?];
+    let (vmid_sample, sensor_sample) =
+        (least(device, "tVMID(sample)")?, least(device, "tSensor(sample)")?);
+    let params = adc10::Params { osc_hz, vref, temperature, refon, vmid_sample, sensor_sample };
+    adc10::new(peripheral, wiring, params, enables)
 }
 
 /// The Comparator_A+ `peripheral` of `device`, which reads the pins in
@@ -1141,6 +1145,26 @@ fn time(
         return Err(format!("its description needs a checked parameter {symbol}, a time"));
     };
     parameter.time_in(params, sim, component)
+}
+
+/// The maximum of `device`'s checked parameter `symbol`, a time: what firmware
+/// has to wait for on any chip.
+fn longest(device: &Description, symbol: &str) -> Result<Time, String> {
+    let limits = time_limits(device, symbol)?;
+    limits.maximum.ok_or_else(|| format!("its parameter {symbol} needs a maximum"))
+}
+
+/// The minimum of `device`'s checked parameter `symbol`, a time: what firmware
+/// has to keep to on any chip.
+fn least(device: &Description, symbol: &str) -> Result<Time, String> {
+    let limits = time_limits(device, symbol)?;
+    limits.minimum.ok_or_else(|| format!("its parameter {symbol} needs a minimum"))
+}
+
+fn time_limits(device: &Description, symbol: &str) -> Result<Limits<Time>, String> {
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+    let limits = parameter.and_then(microsim_desc::Parameter::time);
+    limits.ok_or_else(|| format!("its description needs a checked parameter {symbol}, a time"))
 }
 
 impl Core for Processor {
