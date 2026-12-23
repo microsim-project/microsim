@@ -1,9 +1,25 @@
-//! The analog-to-digital converter of the ATmega640 family, and its analog
-//! comparator.
+//! The analog-to-digital converter of the ATmega640 and ATmega48 families, and
+//! its analog comparator.
 //!
 //! The converter is that of DS40002211A chapter 26: single-ended conversions of
 //! ADC0 to ADC15, the bandgap reference and GND. The analog comparator of
-//! chapter 25 shares its multiplexer: see [`crate::comparator`].
+//! chapter 25 shares its multiplexer: see [`crate::comparator`]. The sections
+//! below are DS40002211A's.
+//!
+//! The ATmega328P and the ATmega168P have the same converter, by chapter 24 of
+//! DS40002061B and of DS40002065A, but for its channels and references
+//! ([`Kind`]). MUX3:0 select ADC0 to ADC7, a temperature sensor, the bandgap
+//! reference or GND. ADC6 and ADC7 have pins on the 32-pin packages alone
+//! (section 1.1.9), and float on the others. The internal reference is of 1.1
+//! V. What the boards below show has been measured on the ATmega2560 alone.
+//!
+//! The temperature sensor reads the temperature that
+//! [`Config::temperature`](crate::mega::Config::temperature) gives, its errors
+//! included, on straight lines through the typical voltages of DS40002061B
+//! table 24-2: "The voltage sensitivity is approximately 1 mV/°C and the
+//! accuracy of the temperature measurement is +/- 10°C". Section 24.8 has the
+//! 1.1 V reference "must also be selected", and single conversion mode.
+//! Anything else is a fault.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function converts and compares.
@@ -62,13 +78,15 @@
 //! - the differential channels, with or without gain (section 26.4.1)
 //! - AREF as the reference
 //! - auto triggering from anything but ADIF (ADTS)
+//! - the temperature sensor without a temperature for it to read
 //! - disabling the pins' digital inputs (DIDR0, DIDR2)
 //!
 //! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
 //! as clear, and a later write of ADEN starts no conversion.
 //!
 //! What the datasheet leaves open is a fault too: a change of ADPS during a
-//! conversion, a conversion of the reserved channels, ADC noise reduction and
+//! conversion, a conversion of the reserved channels or with a reserved
+//! reference, ADC noise reduction and
 //! idle mode with the ADC busy or auto triggered, and a sleep mode that stops
 //! the chip's clock during a conversion.
 
@@ -112,6 +130,13 @@ const MUX: u8 = 0x1F;
 const BANDGAP: u8 = 0b01_1110;
 const GROUND: u8 = 0b01_1111;
 
+/// The channels of the ATmega48 family's MUX3:0 that are not pins (DS40002061B
+/// table 24-4).
+const MUX3_0: u8 = 0x0F;
+const TEMPERATURE_48: u8 = 0b1000;
+const BANDGAP_48: u8 = 0b1110;
+const GROUND_48: u8 = 0b1111;
+
 /// The cycles of the ADC's clock that a conversion takes, and the half cycles
 /// from its start to the sample and hold (table 26-1). The first after ADEN
 /// initialises the analog circuitry.
@@ -130,8 +155,53 @@ const MAX_HZ: u64 = 1_000_000;
 /// What reads the pins and the result, in findings.
 const BY: &str = "the ADC";
 
-/// The registers the model implements.
-pub const REGISTERS: [ModelledRegister; 6] = [
+/// Which family's channels and references an ADC has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// ADC0 to ADC15, and references of 1.1 V and 2.56 V (DS40002211A tables
+    /// 26-3 and 26-4).
+    Atmega640,
+    /// ADC0 to ADC7 and a temperature sensor, and a reference of 1.1 V
+    /// (DS40002061B tables 24-3 and 24-4).
+    Atmega48,
+}
+
+impl Kind {
+    /// How many channels are pins.
+    pub fn pins(self) -> usize {
+        match self {
+            Kind::Atmega640 => 16,
+            Kind::Atmega48 => 8,
+        }
+    }
+
+    /// The registers the model implements.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Kind::Atmega640 => &REGISTERS,
+            // Without DIDR2, the last.
+            Kind::Atmega48 => &REGISTERS[..5],
+        }
+    }
+
+    /// The bits of ADMUX that can be written.
+    fn admux(self) -> u8 {
+        match self {
+            Kind::Atmega640 => 0xFF,
+            Kind::Atmega48 => 0b1110_1111,
+        }
+    }
+
+    /// The bits of ADCSRB that can be written.
+    fn adcsrb(self) -> u8 {
+        match self {
+            Kind::Atmega640 => ACME | MUX5 | ADTS,
+            Kind::Atmega48 => ACME | ADTS,
+        }
+    }
+}
+
+const REGISTERS: [ModelledRegister; 6] = [
     ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
     ModelledRegister { name: "ADCSRA", bytes: &[ADCSRA], reset: Some(0) },
     ModelledRegister { name: "ADCSRB", bytes: &[ADCSRB], reset: Some(0) },
@@ -141,10 +211,10 @@ pub const REGISTERS: [ModelledRegister; 6] = [
 ];
 
 /// The nets the ADC converts and the comparator compares.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Wires {
-    /// The nets of ADC0 to ADC15.
-    pub inputs: [NetId; 16],
+    /// The nets of ADC0 to ADC7, or to ADC15.
+    pub inputs: Vec<NetId>,
     /// The nets of AIN0 and AIN1.
     pub ain: [NetId; 2],
     /// The comparator's crossing, which `Nets::add_movable_crossing`
@@ -158,20 +228,22 @@ pub struct Wires {
 /// chip's parameters have them for the run.
 #[derive(Clone, Copy, Debug)]
 pub struct References {
-    /// VINT1 and VINT2, in volts.
-    pub vint1: f64,
-    pub vint2: f64,
+    /// The internal references that REFS 10 and 11 select, in volts, if they
+    /// are not reserved.
+    pub internal: [Option<f64>; 2],
     pub bandgap: Bandgap,
+    /// The temperature that the temperature sensor reads, in °C, if given.
+    pub temperature: Option<f64>,
     /// tACID.
     pub comparator_delay: Time,
 }
 
 /// The reference a conversion compares its input with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Reference {
     Avcc,
-    Vint1,
-    Vint2,
+    /// An internal one, in volts.
+    Internal(f64),
 }
 
 /// The input a conversion samples.
@@ -179,6 +251,7 @@ enum Reference {
 enum Input {
     /// ADC0 to ADC15.
     Pin(usize),
+    Temperature,
     Bandgap,
     Ground,
 }
@@ -197,6 +270,7 @@ struct Latched {
 /// The ADC's registers and the conversion under way.
 #[derive(Clone, Debug)]
 pub struct Regs {
+    kind: Kind,
     layout: Layout,
     vector: u32,
     wires: Wires,
@@ -231,10 +305,11 @@ pub struct Regs {
 
 pub type Adc = Async<Regs>;
 
-/// The ADC with its registers and the comparator's where a device has them,
-/// its interrupt at `vector` and the comparator's at `comparator`,
+/// The ADC of `kind` with its registers and the comparator's where a device has
+/// them, its interrupt at `vector` and the comparator's at `comparator`,
 /// converting and comparing `wires` against `references`.
 pub fn placed(
+    kind: Kind,
     layout: Layout,
     vector: u32,
     comparator: u32,
@@ -244,6 +319,7 @@ pub fn placed(
     let compared =
         comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
     let regs = Regs {
+        kind,
         layout,
         vector,
         wires,
@@ -349,6 +425,14 @@ fn code(volts: f64, reference: f64) -> u16 {
     (volts * 1024.0 / reference).floor().clamp(0.0, 1023.0) as u16
 }
 
+/// The temperature sensor's typical voltage at `celsius`: DS40002061B and
+/// DS40002065A table 24-2 have 242 mV at -45 °C, 314 mV at 25 °C and 380 mV at
+/// 85 °C.
+fn sensor_volts(celsius: f64) -> f64 {
+    let above = celsius - 25.0;
+    0.314 + above * if above < 0.0 { 0.072 / 70.0 } else { 0.066 / 60.0 }
+}
+
 impl Regs {
     /// Whether a conversion is asked for or under way.
     fn busy(&self) -> bool {
@@ -375,23 +459,50 @@ impl Regs {
         first + cycle.saturating_sub(first).div_ceil(division) * division
     }
 
+    /// The input that the multiplexer selects for a conversion.
+    fn input(&self) -> Result<Input, PeripheralFault> {
+        if self.kind == Kind::Atmega48 {
+            return match self.admux & MUX3_0 {
+                channel @ 0..=7 => Ok(Input::Pin(channel.into())),
+                TEMPERATURE_48 => Ok(Input::Temperature),
+                BANDGAP_48 => Ok(Input::Bandgap),
+                GROUND_48 => Ok(Input::Ground),
+                _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
+            };
+        }
+        let channel = u8::from(self.mux5) << 5 | self.admux & MUX;
+        match channel {
+            0..=7 => Ok(Input::Pin(channel.into())),
+            0x20..=0x27 => Ok(Input::Pin(usize::from(channel) - 0x18)),
+            BANDGAP => Ok(Input::Bandgap),
+            GROUND => Ok(Input::Ground),
+            0x3E | 0x3F => undefined("an ADC conversion of a reserved channel (MUX5:0)"),
+            _ => unmodelled("the ADC's differential channels (MUX5:0)"),
+        }
+    }
+
     /// Start a conversion: latch its channel and reference.
     fn begin(&mut self, cx: &mut BusCx) -> Result<Latched, PeripheralFault> {
-        let channel = u8::from(self.mux5) << 5 | self.admux & MUX;
-        let input = match channel {
-            0..=7 => Input::Pin(channel.into()),
-            0x20..=0x27 => Input::Pin(usize::from(channel) - 0x18),
-            BANDGAP => Input::Bandgap,
-            GROUND => Input::Ground,
-            0x3E | 0x3F => return undefined("an ADC conversion of a reserved channel (MUX5:0)"),
-            _ => return unmodelled("the ADC's differential channels (MUX5:0)"),
-        };
+        let input = self.input()?;
+        let internal = self.references.internal;
         let reference = match self.admux >> REFS_SHIFT {
             0 => return unmodelled("AREF as the ADC's reference (REFS)"),
             1 => Reference::Avcc,
-            2 => Reference::Vint1,
-            _ => Reference::Vint2,
+            refs => match internal[usize::from(refs & 1)] {
+                Some(volts) => Reference::Internal(volts),
+                None => return undefined("a reserved reference of the ADC (REFS)"),
+            },
         };
+        if input == Input::Temperature {
+            if reference == Reference::Avcc {
+                return undefined(
+                    "the ADC's temperature sensor without the 1.1 V reference (REFS)",
+                );
+            }
+            if self.adate {
+                return undefined("the ADC's temperature sensor with auto triggering (ADATE)");
+            }
+        }
         let division = self.division();
         if cx.clock.nominal_hz() / division > MAX_HZ {
             let (kind, time) = (FindingKind::ClockFrequency, cx.time());
@@ -411,14 +522,22 @@ impl Regs {
         let references = &self.references;
         let reference = match latched.reference {
             Reference::Avcc => self.vcc(cx)?,
-            Reference::Vint1 => references.vint1,
-            Reference::Vint2 => references.vint2,
+            Reference::Internal(volts) => volts,
         };
         if latched.reference != Reference::Avcc || latched.input == Input::Bandgap {
             self.check_bandgap("an ADC conversion with the bandgap reference within tBG", cx);
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
+            Input::Temperature => match references.temperature {
+                Some(celsius) => Some(sensor_volts(celsius)),
+                None => {
+                    return unmodelled(
+                        "the ADC's temperature sensor without a temperature for it to read \
+                         (Config::temperature)",
+                    );
+                }
+            },
             Input::Bandgap => Some(references.bandgap.volts),
             Input::Ground => Some(0.0),
         };
@@ -443,7 +562,7 @@ impl Regs {
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for AVCC" })
     }
 
-    /// The voltage of ADC0 to ADC15, if it is known.
+    /// The voltage of the pin of a channel, if it is known.
     fn pin(&self, pin: usize, cx: &mut BusCx) -> Option<f64> {
         let net = self.wires.inputs[pin];
         let volts = cx.nets.voltage(net, self.wires.rails.gnd);
@@ -520,6 +639,7 @@ impl Regs {
     }
 
     fn write_adcsrb(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        let value = value & self.kind.adcsrb();
         self.acme = value & ACME != 0;
         self.mux5 = value & MUX5 != 0;
         self.adts = value & ADTS;
@@ -550,7 +670,7 @@ impl Compares for Regs {
     }
 
     /// AIN1, or with ACME set and ADEN clear a channel of the multiplexer
-    /// (table 25-1).
+    /// (table 25-1, DS40002061B table 23-1).
     fn negative(&self) -> NetId {
         if self.acme && !self.aden {
             let pin = u8::from(self.mux5) << 3 | self.admux & 0b111;
@@ -599,12 +719,15 @@ impl MemoryMapped for Regs {
             ADCSRA => self.write_adcsra(value, cx.cycle),
             ADCSRB => self.write_adcsrb(value),
             ADMUX => {
-                self.admux = value;
+                self.admux = value & self.kind.admux();
                 Ok(())
             }
             ACSR => self.comparator.write(value, cx),
-            DIDR0 | DIDR2 if value != 0 => {
-                unmodelled("disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)")
+            DIDR0 if value != 0 => {
+                unmodelled("disabling the digital inputs of the ADC's pins (DIDR0)")
+            }
+            DIDR2 if value != 0 => {
+                unmodelled("disabling the digital inputs of the ADC's pins (DIDR2)")
             }
             DIDR1 if value != 0 => {
                 unmodelled("disabling the digital inputs of AIN0 and AIN1 (DIDR1)")

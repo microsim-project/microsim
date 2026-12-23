@@ -1,12 +1,14 @@
-//! The analog comparator of DS40002211A chapter 25 and Atmel-7799E chapter 22.
+//! The analog comparator of DS40002211A chapter 25, DS40002061B and DS40002065A
+//! chapter 23, and Atmel-7799E chapter 22.
 //!
 //! It compares AIN0, or the bandgap reference with ACBG, against a negative
-//! input. On the ATmega640 family that is AIN1, or with ACME and ADEN clear a
-//! pin of the ADC's multiplexer (table 25-1), so that there the comparator is
-//! part of [the ADC's model](crate::adc). The ATmega16U2 has no ADC. Its
+//! input. On the ATmega640 and ATmega48 families that is AIN1, or with ACME and
+//! ADEN clear a pin of the ADC's multiplexer (table 25-1), so that there the
+//! comparator is part of [the ADC's model](crate::adc). The ATmega16U2 has no ADC. Its
 //! comparator is [`Regs`], a peripheral of its own, whose ACMUX selects AIN1 to
 //! AIN6 (Atmel-7799E table 22-2). The sections below are DS40002211A's, and
-//! Atmel-7799E's section 22.2.1 says the same of ACSR.
+//! Atmel-7799E's section 22.2.1 and DS40002061B's section 23.3.2 say the same
+//! of ACSR.
 //!
 //! The comparison is high while the positive input is above the negative one.
 //! It reaches the synchroniser tACID after the inputs cross, the parameter of

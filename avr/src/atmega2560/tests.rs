@@ -148,8 +148,8 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Ac { .. } => panic!("the ATmega2560's comparator is the ADC's"),
             Model::Adc { vector, inputs, comparator, ain, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
-                let expected = std::array::from_fn(|n| pin(port(n as u8), n as u8 % 8));
-                assert_eq!((*vector, *inputs), (29, expected));
+                let channel = |n| Some(SignalPin::Port(pin(port(n), n % 8)));
+                assert_eq!((*vector, inputs), (29, &(0..16).map(channel).collect()));
                 assert_eq!((*comparator, *ain), (28, [pin('E', 2), pin('E', 3)]));
             }
             // Tables 13-3, 13-9 and 13-21: AD0 to AD7 on port A, A8 to A15

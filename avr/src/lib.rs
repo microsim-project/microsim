@@ -6,11 +6,12 @@
 //! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
 //! USARTs, SPI, watchdog and self-programming of the flash modelled. The
 //! ATmega328P and ATmega168P have Timer/Counter2 too, in synchronous operation,
-//! and the TWI but for arbitration and bus errors. The ATmega32U4 has
+//! the TWI but for arbitration and bus errors, and the ADC and the analog
+//! comparator. The ATmega32U4 has
 //! Timer/Counter3 and 4, the TWI likewise, its PLL, USB controller and JTAG
 //! pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI likewise, its
-//! external memory interface and JTAG pins, and the ATmega16U2 its analog
-//! comparator, PLL and USB controller.
+//! ADC, analog comparator, external memory interface and JTAG pins, and the
+//! ATmega16U2 its analog comparator, PLL and USB controller.
 //! Their other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what

@@ -617,6 +617,41 @@ typical = "4.3 V"
 maximum = "4.5 V"
 checked = true
 
+# Table 29-3: the bandgap reference, which the ADC and the analog comparator
+# call 1.1V (VBG).
+[parameter.VBG]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Table 29-3: how long the bandgap reference takes to start.
+[parameter.tBG]
+type = "time"
+typical = "40 us"
+maximum = "70 us"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Section 29.2: the analog comparator's propagation delay, typically 500 ns.
+# The datasheet gives no limits.
+[parameter.tACID]
+type = "time"
+typical = "500 ns"
+conditions = "VCC = 4.0 V"
+checked = true
+
+# Table 29-7: the ADC's internal reference. Section 24.5.2 has it made from the
+# bandgap reference through an amplifier.
+[parameter.VINT]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+checked = true
+
 # Section 29.2: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

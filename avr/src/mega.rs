@@ -128,6 +128,8 @@ pub struct Config {
     skip_start_up: bool,
     /// The calibration byte of the RC oscillator in the signature row.
     calibration: Option<u8>,
+    /// The temperature that the ADC's temperature sensor reads, in °C.
+    temperature: Option<f64>,
 }
 
 impl Config {
@@ -140,6 +142,7 @@ impl Config {
             params: Params::default(),
             skip_start_up: false,
             calibration: None,
+            temperature: None,
         }
     }
 
@@ -149,6 +152,14 @@ impl Config {
     /// faults, as the byte differs from chip to chip.
     pub fn calibration(mut self, byte: u8) -> Self {
         self.calibration = Some(byte);
+        self
+    }
+
+    /// The temperature that the ADC's temperature sensor reads, in °C, its
+    /// errors included, for the whole run: see [`crate::adc`]. Without it,
+    /// converting the sensor faults.
+    pub fn temperature(mut self, celsius: f64) -> Self {
+        self.temperature = Some(celsius);
         self
     }
 
@@ -353,14 +364,22 @@ impl Config {
 
     /// The ADC's internal references and its comparator's propagation delay,
     /// for the chip that `sim` builds, if it has a model of the ADC: its
-    /// description's checked parameters VINT1, VINT2, VBG, tBG and tACID.
+    /// description's checked parameters VINT1 and VINT2, or VINT where it has
+    /// one internal reference, VBG, tBG and tACID.
     fn adc_references(&self, sim: &Builder) -> Result<Option<adc::References>, String> {
-        if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Adc { .. })) {
-            return Ok(None);
-        }
+        let kind = self.device.models.iter().find_map(|planned| match planned.model {
+            Model::Adc { kind, .. } => Some(kind),
+            _ => None,
+        });
+        let Some(kind) = kind else { return Ok(None) };
+        let reference = |symbol| self.reference(symbol, sim).map(Some);
+        let internal = match kind {
+            adc::Kind::Atmega640 => [reference("VINT1")?, reference("VINT2")?],
+            adc::Kind::Atmega48 => [None, reference("VINT")?],
+        };
         Ok(Some(adc::References {
-            vint1: self.reference("VINT1", sim)?,
-            vint2: self.reference("VINT2", sim)?,
+            internal,
+            temperature: self.temperature,
             bandgap: self.bandgap(sim)?,
             comparator_delay: self.time("tACID", sim)?,
         }))
@@ -1552,6 +1571,16 @@ fn chip_pins(
         output: net_of(device.xtal[1], "XTAL2"),
         ground: rails.gnd,
     };
+    let models = device.models.iter();
+    let adc = models.filter_map(|planned| match &planned.model {
+        Model::Adc { inputs, .. } => Some(inputs),
+        _ => None,
+    });
+    for (channel, pin) in adc.flat_map(|inputs| inputs.iter().enumerate()) {
+        if let Some(pin) = pin {
+            net_of(*pin, &format!("ADC{channel}"));
+        }
+    }
     let reset = reset_pin.map(|pin| net_of(pin, "RESET"));
     let reset = reset.map(|net| {
         let now = sim.now();
@@ -1582,8 +1611,9 @@ fn chip_pins(
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
 }
 
-/// The nets of the ADC's channels, ADC0 to ADC15, and of the comparator's
-/// AIN0 and AIN1, the comparator's crossing, and the chip's rails.
+/// The nets of the ADC's channels and of the comparator's AIN0 and AIN1, the
+/// comparator's crossing, and the chip's rails. A channel that the part's
+/// package has no pin for is on a net that nothing else is on.
 fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &mut Builder) -> adc::Wires {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
     let Some(Model::Adc { inputs, ain, .. }) = planned.map(|planned| &planned.model) else {
@@ -1592,12 +1622,15 @@ fn adc_wires(device: &Device, names: &BTreeMap<String, NetId>, sim: &mut Builder
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     let crossing = sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
     let net = |pin: &Pin| names[&port_pin_name(pin)];
-    adc::Wires {
-        inputs: inputs.map(|pin| net(&pin)),
-        ain: ain.map(|pin| net(&pin)),
-        crossing,
-        rails,
-    }
+    let channels = inputs.iter().enumerate().map(|(channel, pin)| {
+        let name = format!("ADC{channel}");
+        match pin {
+            Some(SignalPin::Port(pin)) => net(pin),
+            Some(SignalPin::Dedicated) => names[&name],
+            None => sim.add_net(name),
+        }
+    });
+    adc::Wires { inputs: channels.collect(), ain: ain.map(|pin| net(&pin)), crossing, rails }
 }
 
 /// The nets of the comparator that is not part of the ADC, its crossing, and
@@ -2227,9 +2260,9 @@ fn add_model(
             let ac = comparator::placed(layout.clone(), *vector, wires, negatives, parameters);
             peripherals.push(name, ac)
         }
-        Model::Adc { layout, vector, comparator, .. } => {
-            let (wires, references) = wiring.adc.expect("the ADC is wired");
-            let adc = adc::placed(layout.clone(), *vector, *comparator, wires, references);
+        Model::Adc { layout, vector, kind, comparator, .. } => {
+            let (wires, references) = wiring.adc.clone().expect("the ADC is wired");
+            let adc = adc::placed(*kind, layout.clone(), *vector, *comparator, wires, references);
             peripherals.push(name, adc)
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {

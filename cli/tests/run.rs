@@ -157,7 +157,11 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
         "PZ9",
     ]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("no pin PZ9. Its pins are PB0, PB1,"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no pin PZ9. Its pins are ADC6, ADC7, PB0, PB1,"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 /// A chip's name alone is not a part, as it does not say which package.

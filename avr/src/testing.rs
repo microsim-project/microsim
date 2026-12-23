@@ -112,6 +112,10 @@ impl Board {
         self.with(|config| config.calibration(byte))
     }
 
+    pub fn temperature(self, celsius: f64) -> Board {
+        self.with(|config| config.temperature(celsius))
+    }
+
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Board, String> {
         Ok(Board { config: self.config.param(symbol, value)?, ..self })
     }

@@ -11,7 +11,7 @@ use crate::testing::{
     Board, crystal, crystal_for, in_atmega328p, in_u1, label, load_elf_for, step_to,
     without_self_programming,
 };
-use crate::{ComponentFault, atmega168p, cpu, timer16};
+use crate::{ComponentFault, adc, atmega168p, cpu, timer16};
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
@@ -45,8 +45,20 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     assert_eq!((device.ram_start, device.ram_end), (RAM_START, RAM_END));
     for planned in &device.models {
         match &planned.model {
-            Model::Ac { .. } => panic!("the ATmega328P's comparator has no model"),
-            Model::Adc { .. } => panic!("the ATmega328P's ADC has no model"),
+            Model::Ac { .. } => panic!("the ATmega328P's comparator is the ADC's"),
+            // Table 12-6: ADC is vector 22 and ANALOG COMP 24, counted from 1.
+            // Table 14-6: ADC0 to ADC5 are PC0 to PC5. Section 1.1.9: ADC6 and
+            // ADC7 have pins of their own. Table 14-9: AIN0 on PD6 and AIN1
+            // on PD7.
+            Model::Adc { layout, vector, kind, inputs, comparator, ain } => {
+                assert_eq!((layout, *kind), (&Layout::default(), adc::Kind::Atmega48));
+                let mut expected: Vec<_> =
+                    (0..6).map(|bit| Some(SignalPin::Port(Pin { port: 'C', bit }))).collect();
+                expected.extend([Some(SignalPin::Dedicated); 2]);
+                assert_eq!((*vector, inputs), (21, &expected));
+                let pd = |bit| Pin { port: 'D', bit };
+                assert_eq!((*comparator, *ain), (23, [pd(6), pd(7)]));
+            }
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
             Model::Timer8 { layout, vectors, asynchronous: false, t, outputs } => {
                 let expected = timer8::Vectors::as_on_the_atmega328p();
@@ -132,8 +144,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
-        "EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
-        "SPM",
+        "EXINT", "EEPROM", "ADC", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM",
+        "GPIOR", "SPM",
     ];
     assert_eq!(names, expected);
 }
@@ -173,19 +185,19 @@ fn the_atmega168p_has_half_the_memory() {
     assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
-        "EXINT", "EEPROM", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR",
-        "SPM",
+        "EXINT", "EEPROM", "ADC", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM",
+        "GPIOR", "SPM",
     ];
     assert_eq!(names, expected);
 }
 
-/// The pins of the three ports that the TQFP has, and no others: ADC6 and
-/// ADC7 are pins of their own (DS40002061B section 1.1.9).
+/// The pins of the three ports that the TQFP has, and ADC6 and ADC7, which are
+/// pins of their own (DS40002061B section 1.1.9).
 #[test]
-fn the_atmega328p_has_the_port_pins_of_its_package() {
+fn the_atmega328p_has_the_pins_of_its_package() {
     let mcu = crystal(16_000_000).build().unwrap();
     let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
-    let mut expected: Vec<String> = Vec::new();
+    let mut expected = vec!["ADC6".to_owned(), "ADC7".to_owned()];
     for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {
         expected.extend(bits.map(|bit| format!("P{port}{bit}")));
     }

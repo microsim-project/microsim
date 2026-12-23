@@ -15,6 +15,8 @@ use crate::atmega2560::{Standalone, device};
 use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
+mod atmega48;
+
 const VCC: f64 = 5.0;
 
 /// ADMUX's REFS for AREF, AVCC, 1.1 V and 2.56 V (table 26-3).
@@ -697,7 +699,7 @@ fn disabling_a_digital_input_faults() {
         ),
     );
     mcu.set_volts(VCC);
-    let what = "disabling the digital inputs of the ADC's pins (DIDR0, DIDR2)";
+    let what = "disabling the digital inputs of the ADC's pins (DIDR0)";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 

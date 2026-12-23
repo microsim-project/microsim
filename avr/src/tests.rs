@@ -18,11 +18,11 @@ use super::atmega328p::{self, Mcu, PART, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::device::Device;
 use super::testing::{
-    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, label,
-    load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
+    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, in_u1,
+    label, load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
 };
 use super::timer8::Timer8;
-use super::{ComponentFault, atmega16u2, exint};
+use super::{ComponentFault, atmega16u2, atmega32u4, exint};
 
 // ---- the assembler itself ----
 
@@ -994,14 +994,19 @@ fn unmodelled_io_registers_are_faults() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, 0x87
-            sts ADCSRA, r16         ; start the ADC
+            sts PRR, r16            ; stop the clocks of peripherals
         done:
             rjmp done
         "
     ));
-    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "ADCSRA" })));
-    let mut mcu = load_elf(avr_asm!("in r16, ACSR ; through the I/O space"));
-    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "ACSR" })));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "PRR" })));
+    let through_io = avr_asm!(mcu = "atmega32u4", "in r16, ACSR ; through the I/O space");
+    let mut mcu = load_elf_for(
+        Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE").skip_start_up(),
+        through_io,
+    );
+    let fault = ComponentFault::Unmodelled { what: "ACSR" };
+    assert_eq!(mcu.run(100), Err(in_u1("ATmega32U4", fault)));
     let mut mcu = load_elf(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
     let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };
     assert_eq!(mcu.run(100), Err(in_atmega328p(reserved)));
@@ -1011,9 +1016,9 @@ fn unmodelled_io_registers_are_faults() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, 0x87
-            sts ADCSRA, r16
+            sts PRR, r16
             sbi 0x00, 3
-            lds r17, ADCSRA
+            lds r17, PRR
             in r18, 0x00
         done:
             rjmp done
@@ -1059,8 +1064,8 @@ fn a_debugger_reads_and_writes_sram_and_registers() {
     mcu.write(0x003E, Size::Byte, 0xA5).unwrap(); // GPIOR0
     assert_eq!(mcu.read(0x003E, Size::Byte), Ok(0xA5));
 
-    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "ADCSRA" });
-    assert_eq!(mcu.read(0x007A, Size::Byte), Err(fault));
+    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "PRR" });
+    assert_eq!(mcu.read(0x0064, Size::Byte), Err(fault));
     let fault = in_atmega328p(ComponentFault::BadDataAddress { addr: 0x0900 });
     assert_eq!(mcu.read(0x0900, Size::Byte), Err(fault));
 }
@@ -2170,7 +2175,11 @@ fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     };
     assert_eq!((&error.chip[..], &error.pin[..]), ("ATmega328P", "PC7"));
     assert!(error.pins.iter().any(|pin| pin == "PC6"));
-    assert!(error.to_string().starts_with("the ATmega328P has no pin PC7. Its pins are PB0, "));
+    assert!(
+        error
+            .to_string()
+            .starts_with("the ATmega328P has no pin PC7. Its pins are ADC6, ADC7, PB0, ")
+    );
 }
 
 // ---- images: one program for many chips ----
