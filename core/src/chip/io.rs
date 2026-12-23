@@ -445,9 +445,11 @@ impl Io {
                     let bit = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
                     let id = PeripheralId::from_index(64 * word + bit);
-                    // Without a clock edge, nothing happens. The domain's
-                    // start polls it.
-                    if !cx.ticks(self.domains[id.index()]) {
+                    // Without a clock edge, nothing happens but what needs
+                    // none. The domain's start polls it.
+                    if !cx.ticks(self.domains[id.index()])
+                        && !self.peripherals.get(id).runs_between_edges()
+                    {
                         continue;
                     }
                     cx.set_woken(woken[word] >> bit & 1 != 0);
@@ -616,14 +618,18 @@ impl Io {
     fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
         let index = id.index();
         let domain = self.domains[index];
-        cx.enter(domain);
+        if cx.ticks(domain) {
+            cx.enter(domain);
+        } else {
+            cx.enter_stopped(domain);
+        }
         self.poll_in_domain(id, cx, watch);
         cx.enter(DomainId::CHIP);
     }
 
     /// Poll one peripheral, with `cx` seen from its domain.
     fn poll_in_domain(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
-        let (index, domain) = (id.index(), cx.domain());
+        let domain = cx.domain();
         // The peripheral's answers, for its poll. Those it does not take
         // stay for a later one.
         let answered = self.answers.iter().any(|&((asker, _), _)| asker == id);
@@ -653,7 +659,17 @@ impl Io {
         if let Some(answer) = cx.take_answer() {
             self.answer = Some(answer.map_err(|fault| self.named(id, fault)));
         }
-        let peripheral = self.peripherals.get_mut(id);
+        // Without a clock, it goes on requesting what it did.
+        if !cx.is_stopped() {
+            self.note_requests(id, cx);
+        }
+        self.take_waits(id, cx, watch);
+    }
+
+    /// Note what the peripheral `id`, which was just polled, requests.
+    fn note_requests(&mut self, id: PeripheralId, cx: &BusCx) {
+        let (index, domain) = (id.index(), cx.domain());
+        let peripheral = self.peripherals.get(id);
         let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
         // Nothing new is the same request as at its last poll, now and from
         // the next cycle on.
@@ -663,6 +679,11 @@ impl Io {
         self.requests_changed |= [now, next, before.now] != [before.next; 3];
         let polled = cx.last_chip_edge_of_cycle();
         self.requests[index] = Requests { polled, own: cx.cycle, now, next };
+    }
+
+    /// Take in what the peripheral `id`, which was just polled, waits and asks
+    /// for.
+    fn take_waits(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
         for request in cx.take_waits() {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {

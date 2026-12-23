@@ -18,6 +18,7 @@ use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
 use crate::testing::{in_u1, place_crystal};
+use crate::timer::{BIE, BIF, BKBID, BKE, BKF, BKP, CC1NE, MOE, OSSI, cce, ois, oisn};
 
 const PWR_CR1: u32 = 0x4000_7000;
 const RCC_CR: u32 = 0x4002_1000;
@@ -176,6 +177,11 @@ impl Bench {
     /// Whether PA5 is high: the firmware is in deep sleep.
     fn stopped(&self) -> bool {
         self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+    }
+
+    /// The levels of PA8, PA7 and PA11, TIM1's outputs in [`breaking`].
+    fn levels(&self) -> [Level; 3] {
+        ["PA8", "PA7", "PA11"].map(|pin| self.mcu.nets().level(self.mcu.pin(pin).unwrap()))
     }
 
     /// When a pin last went to `level`.
@@ -560,14 +566,113 @@ fn stop_with_a_peripheral_that_would_miss_edges_is_refused() {
     let what = "Stop mode with a timer that follows a trigger, whose clock it stops";
     assert_eq!(b.sleep(), refused("TIM3", what));
 
-    // BKE, active high, with TIM1_BKIN on PA6 (AF2) pulled down.
-    let mut b = bench();
-    b.after(Time::from_us(1));
-    b.modify(GPIOA, 0b11 << 12, 0b10 << 12).modify(GPIOA + 0x0C, 0, 0b10 << 12);
-    b.set(GPIOA + 0x20, 2 << 24).after(Time::from_us(1));
-    b.set(TIM1 + 0x44, 1 << 13 | 1 << 12);
-    let what = "Stop mode with a break input enabled (TIMx_BDTR BKE, BK2E)";
+    // Section 17.3.16: "An asynchronous (clockless) operation is only
+    // guaranteed when the programmable filter is disabled."
+    let (mut b, _) = breaking(MOE | OSSI | BKE | BKP | 1 << BKF.trailing_zeros());
+    let what = "Stop mode with a filter on a break input (TIMx_BDTR BKF, BK2F), \
+                whose clock it stops";
     assert_eq!(b.sleep(), refused("TIM1", what));
+}
+
+/// A break enabled right before Stop mode might not act in it.
+///
+/// RM0490 rev 6 section 17.3.16: a write of BKE is effective after "a delay of
+/// 1 APB clock cycle". PCLK is HCLK / 16 here, PPRE at 111.
+#[test]
+fn stop_before_a_break_input_is_enabled_is_refused() {
+    let (mut b, _) = breaking(MOE | OSSI | BKP);
+    b.modify(RCC_CFGR, 0, 0b111 << 12).after(Time::from_us(5)).set(GO, 1);
+    while !b.stopped() {
+        b.after(Time::from_ns(10));
+    }
+    b.set(TIM1 + 0x44, MOE | OSSI | BKP | BKE);
+    let what = "Stop mode before a write of the break's bits in TIMx_BDTR has taken effect, \
+                for which it needs its clock";
+    assert_eq!(b.run(Time::from_us(10)), refused("TIM1", what));
+}
+
+/// No document says whether a timer without a clock holds a bidirectional break
+/// input low.
+#[test]
+fn stop_with_a_bidirectional_break_input_is_refused() {
+    let (mut b, bkin) = breaking(MOE | OSSI | BKP);
+    b.mcu.drive(bkin, Drive::High);
+    b.after(Time::from_us(1)).set(TIM1 + 0x44, MOE | OSSI | BKE | BKBID);
+    let what = "Stop mode with a bidirectional break input (TIMx_BDTR BKBID, BK2BID)";
+    assert_eq!(b.sleep(), refused("TIM1", what));
+}
+
+/// A chip whose TIM1 has TIMx_BDTR at `bdtr`, with TIM1_BKIN on PA6 driven low
+/// by the driver returned.
+///
+/// OC1 is active on PA8, with its complement on PA7 idling high. OC4, which has
+/// no complement, is inactive on PA11 and idles high. RM0490 rev 6 section
+/// 17.4.8 for OCxM and section 17.4.2 for OISx.
+fn breaking(bdtr: u32) -> (Bench, DriverId) {
+    let mut b = bench();
+    let part = b.mcu.sim.add_component("break", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let net = b.mcu.pin("PA6").unwrap();
+    let bkin = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(bkin, Drive::Low);
+    // PA6, PA7, PA8 and PA11 on AF2.
+    b.set(GPIOA + 0x20, 2 << 24 | 2 << 28).set(GPIOA + 0x24, 2 | 2 << 12);
+    b.modify(GPIOA, 0b11_1111 << 12 | 0b11 << 22, 0b10_1010 << 12 | 0b10 << 22);
+    b.set(TIM1 + 0x04, ois(4) | oisn(1));
+    b.set(TIM1 + 0x18, 0b101 << 4).set(TIM1 + 0x1C, 0b100 << 12);
+    b.set(TIM1 + 0x20, cce(1) | CC1NE | cce(4)).set(TIM1 + 0x0C, BIE);
+    b.set(TIM1 + 0x44, bdtr).after(Time::from_us(1));
+    (b, bkin)
+}
+
+/// A break in Stop mode turns the outputs off at once, and the dead-time and
+/// the interrupt follow once the chip wakes, for which the break is no reason.
+///
+/// RM0490 rev 6 section 17.3.16: "The MOE bit is cleared asynchronously [...]
+/// This feature is enabled even if the MCU oscillator is off", and "The outputs
+/// are first put in inactive state (depending on the polarity). This is done
+/// asynchronously so that it works even if no clock is provided to the timer.
+/// If the timer clock is still present, then the dead-time generator is
+/// reactivated". Section 5.3.5: EXTI wakes the chip.
+#[test]
+fn a_break_in_stop_mode_turns_the_outputs_off_at_once() {
+    for pulse in [None, Some(Time::from_ns(10))] {
+        let (mut b, bkin) = breaking(MOE | OSSI | BKE | BKP | 4);
+        b.set(ISER, 1 << 13 | EXTI0_1_IRQ).stop().after(Time::from_ns(1_234_567));
+        assert_eq!(b.levels(), [Level::High, Level::Low, Level::Low], "held until the break");
+
+        b.mcu.drive(bkin, Drive::High);
+        let broke = b.mcu.sim.now();
+        if let Some(pulse) = pulse {
+            b.after(pulse).mcu.drive(bkin, Drive::Low);
+        }
+        b.after(Time::from_ms(1));
+        assert!(b.stopped(), "a break wakes nothing");
+        assert_eq!(b.levels(), [Level::Low, Level::Low, Level::High]);
+        assert_eq!((b.went("PA8", Level::Low), b.went("PA11", Level::High)), (broke, broke));
+
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        assert!(!b.stopped());
+        assert_eq!(b.levels(), [Level::Low, Level::High, Level::High]);
+        assert!(b.went("PA7", Level::High) > pressed, "the dead-time needs the clock");
+        assert_eq!((b.read(TIM1 + 0x10) & BIF, b.read(TIM1 + 0x44) & MOE), (BIF, 0));
+        assert_eq!(b.sleep(), Ok(Stop::Deadline));
+        assert!(!b.stopped(), "TIM1_BRK_UP_TRG_COM is requested now");
+    }
+}
+
+/// RM0490 rev 6 section 17.3.16: "If OSSI=0, the timer releases the output
+/// control".
+#[test]
+fn a_break_in_stop_mode_releases_the_outputs_without_ossi() {
+    let (mut b, bkin) = breaking(MOE | BKE | BKP);
+    b.stop().after(Time::from_ns(12_345));
+    b.mcu.drive(bkin, Drive::High);
+    let broke = b.mcu.sim.now();
+    b.after(Time::from_us(10));
+    assert_eq!(b.levels(), [Level::Floating; 3]);
+    assert_eq!(b.went("PA8", Level::Floating), broke);
 }
 
 /// An SPI target that is selected does not keep the chip out of Stop mode, but

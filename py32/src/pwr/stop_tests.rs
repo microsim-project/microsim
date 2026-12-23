@@ -15,6 +15,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
 use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::timer::{BIF, BKE, CC1E, MOE, OSSI, oc1m};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -42,6 +43,8 @@ const EXTI_IMR: u32 = EXTI + 0x80;
 const FLASH: u32 = 0x4002_2000;
 const GPIOA: u32 = 0x5000_0000;
 const GPIOB: u32 = 0x5000_0400;
+const SYSCFG_CFGR2: u32 = 0x4001_0018;
+const TIM1: u32 = 0x4001_2C00;
 const TIM3: u32 = 0x4000_0400;
 const TIM3_CNT: u32 = TIM3 + 0x24;
 const RTC: u32 = 0x4000_2800;
@@ -890,6 +893,33 @@ fn stop_with_a_comparator_that_cannot_work_in_it_is_refused() {
         let text = b.refused(Time::from_us(10));
         assert!(text.contains("COMP1") && text.contains(what), "{text}");
     }
+}
+
+/// A comparator that breaks TIM1 in Stop mode turns its outputs off there.
+///
+/// RM section 17.3.12: "This feature functions even if the MCU oscillator is
+/// off". Section 10.1.2: COMP1_BRK_TIM1, bit 3 of SYSCFG_CFGR2.
+#[test]
+fn a_comparator_breaks_a_timer_in_stop() {
+    let mut b = with_lse();
+    let input = with_comparator(&mut b, 0, Some(1 << 25 | 1));
+    // TIM1_BKIN pulled up on PA6, and OC1 active on PA8 (AF2).
+    b.modify(RCC_APBENR2, 0, 1 | 1 << 11).set(SYSCFG_CFGR2, 1 << 3);
+    b.modify(EXTI_IMR, 1 << 17, 0);
+    b.modify(GPIOA + 0x0C, 0, 1 << 12).modify(GPIOA + 0x20, 0, 2 << 24);
+    b.set(GPIOA + 0x24, 2).modify(GPIOA, 0b110011 << 12, 0b100010 << 12);
+    b.after(Time::from_us(1));
+    b.set(TIM1 + 0x18, oc1m(0b101)).set(TIM1 + 0x20, CC1E);
+    b.set(TIM1 + 0x44, MOE | OSSI | BKE).stop().after(Time::from_ms(1));
+    let level = |b: &Bench| b.mcu.nets().level(b.mcu.pin("PA8").unwrap());
+    assert_eq!(level(&b), Level::High);
+    b.mcu.sim.set_source(input, 2.5);
+    b.after(Time::from_ms(1));
+    assert!(b.stopped());
+    assert_eq!(level(&b), Level::Low);
+    b.press();
+    b.after(Time::from_us(50));
+    assert_eq!((b.read(TIM1 + 0x10) & BIF, b.read(TIM1 + 0x44) & MOE), (BIF, 0));
 }
 
 /// RM table 6-2: the PVD works in Stop mode and wakes the chip from it. Section

@@ -8,7 +8,10 @@
 //! peripheral in it counts the same cycles as the chip, less those it was
 //! stopped for. A stopped domain has no edges, so whatever counts it is
 //! frozen: its count, its waits for cycles and its interrupt requests hold
-//! until it runs again.
+//! until it runs again. Only a peripheral that does something with no clock is
+//! polled meanwhile: see [`Peripheral::runs_between_edges`].
+//!
+//! [`Peripheral::runs_between_edges`]: crate::peripheral::Peripheral::runs_between_edges
 //!
 //! A gate opens or closes from the chip's next edge: the edge at which it
 //! is set is the last one that the domain has, or the last one it lacks.

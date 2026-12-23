@@ -143,6 +143,18 @@ fn chip_requesting(
     drive: Option<u64>,
     open: bool,
 ) -> Standalone<Toy> {
+    chip_with(|ticks| Async::new(ticks, tick), irq_from, ops, plan, drive, open)
+}
+
+/// [`chip_requesting`], with the ticker that `ticker` makes.
+fn chip_with(
+    ticker: impl FnOnce(Ticks) -> Async<Ticks> + Send + 'static,
+    irq_from: u64,
+    ops: &[Op],
+    plan: &[(u64, bool)],
+    drive: Option<u64>,
+    open: bool,
+) -> Standalone<Toy> {
     let domain = Arc::new(OnceLock::new());
     let plan = plan.to_vec();
     let keeper_domain = domain.clone();
@@ -152,7 +164,7 @@ fn chip_requesting(
         let mut peripherals = Peripherals::new();
         let (ticks, heard, clocked) = (Vec::new(), Vec::new(), Vec::new());
         let ticks = Ticks { net, irq_from, ticks, heard, clocked };
-        let ticker = peripherals.push("TICKER", Async::new(ticks, tick));
+        let ticker = peripherals.push("TICKER", ticker(ticks));
         let keeper = Keeper { domain: keeper_domain, plan, drive: drive.map(|at| (at, driver)) };
         let keeper = peripherals.push("KEEPER", Async::new(keeper, keep));
         let mut map = AddressMap::new();
@@ -205,6 +217,31 @@ fn a_peripheral_hears_of_a_change_while_its_clock_is_stopped_once_it_runs() {
     let mut chip = chip(&[], &[(25, false), (55, true)], Some(40), true);
     let _ = chip.run_until(us(75));
     assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(26, us(56))]);
+}
+
+/// A function that runs between edges hears of the change at once, before the
+/// edge that the clock starts again with. The interrupt it raises for that edge
+/// is requested from the one after.
+#[test]
+fn a_function_between_edges_hears_of_a_change_while_its_clock_is_stopped() {
+    async fn hear(cx: Cx<Ticks>) {
+        cx.changed(cx.regs(|regs| regs.net)).await;
+        assert!(cx.early());
+        cx.access(|regs, bus| {
+            regs.heard.push((bus.cycle, bus.moment()));
+            regs.irq_from = bus.cycle + 1;
+        });
+        cx.edge().await;
+        assert!(!cx.early());
+        let now = now(&cx);
+        cx.regs(|regs| regs.heard.push(now));
+    }
+    let ticker = |ticks| Async::new(ticks, hear).between_edges();
+    let plan = [(25, false), (55, true)];
+    let mut chip = chip_with(ticker, u64::MAX, &[Op::Spin(1)], &plan, Some(40), true);
+    let _ = chip.run_until(us(75));
+    assert_eq!(self::ticker(&chip, |ticks| ticks.heard.clone()), [(26, us(40)), (26, us(56))]);
+    assert_eq!(chip.cpu.done, [(57, Done::Spun(1))]);
 }
 
 /// A register read while the clock is stopped sees the cycle the

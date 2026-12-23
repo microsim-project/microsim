@@ -301,9 +301,16 @@
 // idle levels, and break 2 makes the outputs inactive, as table 78 reads).
 //!
 //! Stop mode stops the timer's clock: the counter and the outputs hold until
-//! the chip wakes. Stop mode is a fault while a channel captures, as it would
-//! miss edges, in a slave mode for the same reason, and while BKE or BK2E is
-//! set, as the registers follow a break only at an edge of the clock.
+//! the chip wakes. Only a break without a filter acts, "even if the MCU
+//! oscillator is off" (section 17.3.16). It clears MOE, and the outputs go to
+//! their inactive levels or are released. The dead-time before the idle levels
+//! of a pair, and the interrupt, wait for the clock.
+//!
+//! Stop mode is a fault while a channel captures, as it would miss edges, in a
+//! slave mode for the same reason, with a filter on a break that is enabled,
+//! which samples with the clock, within the delay of a write of the break's
+//! bits, and with a bidirectional break input, as no document says whether the
+//! timer holds its pin low without a clock.
 //!
 //! With CCxS = 11 a channel captures from TRC, which is the internal trigger or
 //! TI1F_ED that TS selects, whatever the slave mode (figures 85 and 112). TRC
@@ -1836,7 +1843,8 @@ pub fn second_trigger_output_of(name: &str) -> String {
 /// channel captures from changes. The counting and the capturing are in
 /// [`Regs::catch_up`], which the registers also run before each access.
 ///
-/// All of that is at the edges of the clock. Between them, only a break acts.
+/// All of that is at the edges of the clock. Between them, and in Stop mode,
+/// which has none, only a break acts.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let (wake, clocked, watched) = cx.access(|regs, bus| {
@@ -1934,6 +1942,17 @@ impl BreakSource {
         };
         if bits == 0 { Sampling::DIRECT } else { Sampling::new(bits, cr1, ck_int) }
     }
+}
+
+/// Why to look at a break.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Its input changed before the edge, or while the clock is stopped.
+    Early,
+    /// Its input changed, as of the edge.
+    Input,
+    /// Its setting changed at the edge.
+    Setting,
 }
 
 /// A break input, and the break it requests.
@@ -2875,11 +2894,11 @@ impl Regs {
                 }
                 Event::Break(which, level) => {
                     self.breaks[which].level = level;
-                    self.look_at_break(which, cycle, time, true, cx);
+                    self.look_at_break(which, cycle, time, Look::Input, cx);
                 }
                 Event::Settle => {
                     for which in 0..self.breaks.len() {
-                        self.look_at_break(which, cycle, time, false, cx);
+                        self.look_at_break(which, cycle, time, Look::Setting, cx);
                     }
                 }
             }
@@ -2891,7 +2910,9 @@ impl Regs {
     /// Follow the break inputs without a filter between two edges, before the
     /// edge `cx.cycle`. A break clears MOE "asynchronously" (section 17.3.16),
     /// so the outputs go off at once. The rest of the timer follows at the
-    /// edge.
+    /// edge, which in Stop mode is the first after the chip wakes: "This is
+    /// done asynchronously so that it works even if no clock is provided to the
+    /// timer."
     fn follow_breaks(&mut self, cx: &mut BusCx) {
         // Not up to the edge, as more can change until then.
         let now = cx.moment();
@@ -2909,7 +2930,7 @@ impl Regs {
             for change in cx.nets.changes_since(brk.net, &mut brk.seen, now) {
                 self.breaks[which].level = change.to;
                 self.breaks[which].filter = Filter::new(change.to);
-                self.look_at_break(which, cx.cycle, change.time, true, cx);
+                self.look_at_break(which, cx.cycle, change.time, Look::Early, cx);
                 looked = true;
             }
         }
@@ -2943,22 +2964,19 @@ impl Regs {
         (enabled, (af & BKINP != 0) != (bits & polarity != 0))
     }
 
-    /// Look at break `which` at `cycle`, the edge of `time`, after its input
-    /// changed if `edge`, or after its setting did. A break that becomes
-    /// requested clears MOE and sets BIF or B2IF (section 17.3.16). An input
-    /// that floats or is at a level nobody knows while it is enabled is a
-    /// finding, and reads as low.
+    /// Look at break `which` at `cycle`, for what happened at `time`. A break
+    /// that becomes requested clears MOE and sets BIF or B2IF (section
+    /// 17.3.16). An input that floats or is at a level nobody knows while it is
+    /// enabled is a finding, and reads as low.
     ///
-    /// A change between two edges has a `time` before `cycle`, and meets the
-    /// settings as they are until then.
-    fn look_at_break(&mut self, which: usize, cycle: u64, time: Time, edge: bool, cx: &mut BusCx) {
+    /// A change before the edge meets the settings as they are until then.
+    fn look_at_break(&mut self, which: usize, cycle: u64, time: Time, look: Look, cx: &mut BusCx) {
         let source = self.breaks[which].source;
-        let between = time < cx.clock.time_of_edge(cycle);
-        let set = if between { cycle.saturating_sub(1) } else { cycle };
+        let set = if look == Look::Early { cycle.saturating_sub(1) } else { cycle };
         let (enabled, active_high) = self.break_setting(source, set);
         let brk = &self.breaks[which];
         if enabled
-            && (edge || !brk.enabled)
+            && (look != Look::Setting || !brk.enabled)
             && let Some(finding) = Finding::unclear_input(brk.level, brk.net, time, "a timer break")
         {
             cx.report(finding);
@@ -3076,7 +3094,7 @@ impl Regs {
     fn look_at_breaks(&mut self, cx: &mut BusCx) {
         let time = cx.clock.time_of_edge(cx.cycle);
         for which in 0..self.breaks.len() {
-            self.look_at_break(which, cx.cycle, time, false, cx);
+            self.look_at_break(which, cx.cycle, time, Look::Setting, cx);
         }
     }
 
@@ -4573,10 +4591,31 @@ impl Registers for Regs {
                 what: "Stop mode with a timer that follows a trigger, whose clock it stops",
             });
         }
-        if self.bdtr & (BKE | BK2E) != 0 {
+        if cx.cycle < self.breaks_at {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with a break input enabled (TIMx_BDTR BKE, BK2E)",
+                what: "Stop mode before a write of the break's bits in TIMx_BDTR has taken \
+                       effect, for which it needs its clock",
             });
+        }
+        let unit = self.timer_clock(cx);
+        for which in 0..self.breaks.len() {
+            let source = self.breaks[which].source;
+            let filtered = source.sampling(self.bdtr, self.cr1, unit) != Sampling::DIRECT;
+            // Section 17.3.16: "An asynchronous (clockless) operation is only
+            // guaranteed when the programmable filter is disabled."
+            if filtered && self.break_setting(source, cx.cycle).0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop mode with a filter on a break input (TIMx_BDTR BKF, BK2F), \
+                           whose clock it stops",
+                });
+            }
+            // TODO: measure on hardware whether a break in Stop mode forces a
+            // bidirectional input low before the chip wakes.
+            if self.is_bidirectional(which, cx.cycle) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop mode with a bidirectional break input (TIMx_BDTR BKBID, BK2BID)",
+                });
+            }
         }
         Ok(false)
     }

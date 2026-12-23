@@ -749,6 +749,10 @@ impl<R> Async<R> {
     /// takes a pulse shorter than a cycle, or a shift register that a pin
     /// clocks. There the function sees the clock at the next edge already, so
     /// that it must not take in for that edge what may still change before it.
+    ///
+    /// It runs while its clock is stopped too, as in a chip's Stop mode. The
+    /// next edge is then the one that the clock starts again with, which has no
+    /// time yet.
     #[must_use]
     pub fn between_edges(mut self) -> Self {
         self.between_edges = true;
@@ -925,6 +929,11 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
     /// are accessed.
     fn polled_when_shared_changes(&self) -> bool {
         false
+    }
+
+    /// As [`Async::between_edges`] said.
+    fn runs_between_edges(&self) -> bool {
+        self.between_edges
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

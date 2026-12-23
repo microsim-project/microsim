@@ -40,7 +40,9 @@ pub(crate) enum PeripheralReset {
 /// A peripheral counts the cycles of its clock domain, which is the chip's
 /// clock unless the chip put it in another: see [`crate::chip::domain`].
 /// `cycle` and `clock` are its domain's. While the domain is stopped,
-/// `cycle` is its last edge, which may be long before [`BusCx::time`].
+/// `cycle` is its last edge, which may be long before [`BusCx::time`]. Only a
+/// poll of a peripheral that [`Peripheral::runs_between_edges`] sees the edge
+/// after that one, whose time nobody knows yet.
 pub struct BusCx<'a> {
     /// The cycle being processed of the peripheral's clock: its last edge
     /// at or before the chip's edge being processed, or for an oscillator
@@ -62,6 +64,9 @@ pub struct BusCx<'a> {
     /// The domain entered is an oscillator: the time is `at`, not the
     /// chip's edge.
     own_time: bool,
+    /// The domain entered is stopped, and `cycle` is the edge it starts again
+    /// with. See [`BusCx::enter_stopped`].
+    stopped: bool,
     /// The chip's clock domains, if it has others than its own.
     domains: Option<&'a Domains>,
     /// The domain of the peripheral being polled or accessed.
@@ -229,6 +234,7 @@ impl<'a> BusCx<'a> {
             at: None,
             polled: None,
             own_time: false,
+            stopped: false,
             domains: None,
             domain: DomainId::CHIP,
             gates: Vec::new(),
@@ -337,11 +343,12 @@ impl<'a> BusCx<'a> {
     }
 
     /// Whether the edge of its clock that the peripheral sees, `cycle`, is yet
-    /// to come, as when a net it waits for changes between two edges. A
-    /// peripheral in an oscillator sees its last edge, which has come.
+    /// to come, as when a net it waits for changes between two edges, or while
+    /// its clock is stopped. A peripheral in an oscillator sees its last edge,
+    /// which has come.
     pub(crate) fn early(&self) -> bool {
         let edge = || self.chip_clock.time_of_edge(self.chip_cycle);
-        !self.own_time && self.polled.is_some_and(|time| time < edge())
+        self.stopped || !self.own_time && self.polled.is_some_and(|time| time < edge())
     }
 
     /// The time being processed, also for a peripheral on the chip's clock
@@ -365,11 +372,27 @@ impl<'a> BusCx<'a> {
             Some(domains) if domains.is_oscillator(id) => self.enter_oscillator(domains, id),
             Some(domains) => {
                 self.own_time = false;
+                self.stopped = false;
                 self.cycle = domains.cycle_at(id, self.chip_cycle);
                 self.clock = domains.clock(id);
             }
             None => assert_eq!(id, DomainId::CHIP, "a chip without domains has only its own"),
         }
+    }
+
+    /// For the chip: [`BusCx::enter`] the domain `id`, which is stopped, to
+    /// poll a peripheral that [`Peripheral::runs_between_edges`]. It sees the
+    /// next edge as between any two, though only the domain's start will say
+    /// when that comes.
+    pub(crate) fn enter_stopped(&mut self, id: DomainId) {
+        self.enter(id);
+        self.stopped = true;
+        self.cycle += 1;
+    }
+
+    /// Whether the peripheral is polled while its clock is stopped.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     /// [`BusCx::enter`] for an oscillator, kept out of line for the chip's
@@ -788,7 +811,8 @@ impl<'a> BusCx<'a> {
     /// While the clock is stopped, it is the edge that it starts again with.
     pub fn next_edge(&self) -> u64 {
         let between = self.own_time && self.clock.time_of_edge(self.cycle) != self.own_moment();
-        if between || self.clock.stopped().is_some() { self.cycle + 1 } else { self.cycle }
+        let stopped = self.clock.stopped().is_some() && !self.stopped;
+        if between || stopped { self.cycle + 1 } else { self.cycle }
     }
 
     /// The time being processed. For a peripheral whose domain is the
@@ -1178,6 +1202,16 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// default is yes, which is always right.
     fn polled_when_shared_changes(&self) -> bool {
         true
+    }
+
+    /// Whether the chip polls the peripheral also while its clock is stopped,
+    /// for what it does with no clock, with `cx.cycle` at the edge that the
+    /// clock starts again with. The default is no: the peripheral hears of
+    /// everything at that edge.
+    ///
+    /// An interrupt that such a poll raises is requested once the clock runs.
+    fn runs_between_edges(&self) -> bool {
+        false
     }
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
