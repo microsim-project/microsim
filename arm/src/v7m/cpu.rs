@@ -49,9 +49,23 @@ use crate::deep_sleep::{self, DeepSleep};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::{Answer, Bus, ComponentFault, Cycles, Size};
 
-/// From the last instruction boundary to the first instruction of the
-/// handler, with no wait states (100166 0001-04 section 3.9.2).
+/// From the request to the first instruction of the handler, with no wait
+/// states (100166 0001-04 section 3.9.2). A request the model sees only at
+/// an instruction boundary counts from there.
 const ENTRY_CYCLES: Cycles = 12;
+/// The cycles after a request in which the core runs on.
+///
+/// On a revision Y STM32F303RET6, the core goes on running for 3 cycles
+/// after a store to ICSR, NVIC_ISPRn or STIR requests an exception. It
+/// finishes the instructions that end within them and abandons one that
+/// would end later, such as a load or a division, to run it again after
+/// the return. The handler still starts 12 cycles after the request.
+//
+// TODO: run on. The model takes the exception at the boundary after the
+// store, with the entry shortened by the cycles since the request, so the
+// handler starts when it does on the chip. The instructions the chip runs
+// in those cycles run after the return instead.
+const RUN_ON_CYCLES: u64 = 3;
 /// The instruction that returns from an exception, including unstacking
 /// (section 3.9.2).
 const RETURN_CYCLES: Cycles = 10;
@@ -250,6 +264,10 @@ pub struct Cpu {
     /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
     /// after the instruction.
     pub(crate) reset_requested: bool,
+    /// The exceptions that the last store to ICSR, NVIC_ISPRn or STIR made
+    /// pending, and the cycle that store started in: see
+    /// [`RUN_ON_CYCLES`].
+    requested: (scs::Set, u64),
     /// The System Control Space: NVIC, SysTick, System Control Block.
     pub scs: Scs,
     config: Config,
@@ -580,11 +598,11 @@ impl<Io> Cx<Cpu, Io> {
         let slow = self.with(|cpu, _| cpu.slow.take().expect("begin left something to finish"));
         let cycles = match slow {
             Slow::Exception(number) => {
-                let pc = self.with(|cpu, _| {
+                let (pc, since) = self.with(|cpu, _| {
                     cpu.at = cpu.pc;
-                    cpu.pc
+                    (cpu.pc, cpu.since_request(number))
                 });
-                self.take_exception(number, pc).await?
+                self.take_exception(number, pc).await? - since
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -803,6 +821,7 @@ impl Cpu {
             deep_sleep: None,
             event: false,
             reset_requested: false,
+            requested: (scs::Set::default(), 0),
             scs: Scs::new(config),
             config,
             now: 0,
@@ -1089,6 +1108,11 @@ impl Cpu {
             // before the next one. DDI 0403E.e B3.2.6: SYSRESETREQ "does not
             // guarantee that the reset takes place immediately".
             self.reset_requested |= requests.reset;
+            // The request comes in the cycle the store starts, a cycle
+            // before its data.
+            if !requests.pended.is_empty() {
+                self.requested = (requests.pended, self.now + u64::from(cycle) - 1);
+            }
             return Ok(Answer::Now(()));
         }
         Ok(bus.write(addr, size, value, cycle)?)
@@ -1473,6 +1497,17 @@ impl Cpu {
     /// An instruction or feature that is not modelled yet.
     fn unsupported(&self, what: &'static str) -> Trap {
         Trap::Fault(ComponentFault::Unsupported { pc: self.at, what })
+    }
+
+    /// The cycles since a store requested exception `number`, if it did
+    /// so within the cycles the core runs on for: those count towards the
+    /// entry. See [`RUN_ON_CYCLES`].
+    fn since_request(&self, number: u32) -> Cycles {
+        let (numbers, cycle) = self.requested;
+        match self.now - cycle {
+            since if numbers.contains(number) && since <= RUN_ON_CYCLES => since as Cycles,
+            _ => 0,
+        }
     }
 
     /// Run until the next instruction boundary: take an exception, or

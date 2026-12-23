@@ -202,3 +202,132 @@ fn cps_and_msr_take_2_cycles_where_they_mask_more() {
     let setup = |m: &mut M4| m.cpu.r[..4].copy_from_slice(&[0x80, 0x40, 0, 1]);
     assert_eq!(cycles(&code, setup), [2, 1, 2, 1, 2, 1, 1, 2, 1, 2, 1]);
 }
+
+/// A machine that runs `main`, with PendSV and IRQ 0 going to a handler
+/// that halts. IRQ 0 is enabled.
+fn exception_machine(main: &[u8]) -> M4 {
+    let mut m = Machine::cortex_m4();
+    m.load(&parse_elf(main, EM_ARM).unwrap()).unwrap();
+    m.reset().unwrap();
+    // NVIC_ISER0, as a debugger would write it.
+    m.cpu.scs.write(0x100, Size::Word, 1, 0, 0).unwrap();
+    m
+}
+
+/// The cycles of each step of `m` until the core is in a handler.
+fn steps_to_handler(m: &mut M4) -> Vec<u32> {
+    let mut steps = Vec::new();
+    while m.cpu.ipsr == 0 {
+        steps.push(m.step().unwrap());
+    }
+    steps
+}
+
+/// A store to ICSR, NVIC_ISPRn or STIR that pends an exception requests it
+/// in the cycle it starts. The handler's first instruction starts 12
+/// cycles after that, so the entry takes the cycles of the store less.
+///
+/// 100166 0001-04 section 3.9.2 gives 12 cycles from the request to the
+/// handler. Where the request comes is that of a revision Y STM32F303RET6.
+#[test]
+fn a_store_that_pends_an_exception_starts_its_handler_12_cycles_after_it() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 14
+            .word handler
+            .org 4 * 16
+            .word handler
+            .org 4 * 48
+            .thumb_func
+        main:
+            str r7, [r5]
+            b .
+            .thumb_func
+        handler:
+            b .
+        "
+    );
+    let cases = [(0xE000_ED04, 1 << 28, PENDSV), (0xE000_E200, 1, IRQ0), (STIR, 0, IRQ0)];
+    for (addr, value, number) in cases {
+        let mut m = exception_machine(elf);
+        (m.cpu.r[5], m.cpu.r[7]) = (addr, value);
+        let steps = steps_to_handler(&mut m);
+        assert_eq!((steps.iter().sum::<u32>(), steps.len()), (12, 2), "{addr:#x}");
+        assert_eq!(m.cpu.ipsr, number);
+    }
+}
+
+/// An exception requested by a store more than 3 cycles before the
+/// instruction boundary it is taken at, as when PRIMASK held it, takes 12
+/// cycles from that boundary.
+///
+/// 100166 0001-04 section 3.9.2. The 3 cycles the core runs on for after
+/// a request are those of a revision Y STM32F303RET6.
+#[test]
+fn an_exception_held_back_takes_12_cycles_from_the_boundary() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20003000, main
+            .org 4 * 14
+            .word handler
+            .org 4 * 48
+            .thumb_func
+        main:
+            cpsid i
+            str r7, [r5]
+            nop
+            nop
+            nop
+            cpsie i
+            b .
+            .thumb_func
+        handler:
+            b .
+        "
+    );
+    let mut m = exception_machine(elf);
+    (m.cpu.r[5], m.cpu.r[7]) = (0xE000_ED04, 1 << 28);
+    let steps = steps_to_handler(&mut m);
+    assert_eq!(steps.last(), Some(&12));
+    assert_eq!(m.cpu.ipsr, PENDSV);
+}
+
+/// With lazy stacking off, the handler of an exception that a store pends
+/// with CONTROL.FPCA set starts 29 cycles after the store starts.
+///
+/// 100166 0001-04 section 3.9.2 gives 29 cycles for an entry that stacks
+/// the floating-point state. Where the request comes is that of a revision Y
+/// STM32F303RET6.
+#[test]
+fn a_store_that_pends_an_exception_stacks_the_fp_state_29_cycles_after_it() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .fpu fpv4-sp-d16
+            .word 0x20003000, main
+            .org 4 * 14
+            .word handler
+            .org 4 * 48
+            .thumb_func
+        main:
+            vmov s0, r0
+            str r7, [r5]
+            b .
+            .thumb_func
+        handler:
+            b .
+        "
+    );
+    let mut m = exception_machine(elf);
+    // FPCCR with ASPEN and not LSPEN, then CPACR with full access to CP10
+    // and CP11.
+    m.cpu.scs.write(0xF34, Size::Word, 1 << 31, 0, 0).unwrap();
+    m.cpu.scs.write(0xD88, Size::Word, 0xF << 20, 0, 0).unwrap();
+    (m.cpu.r[5], m.cpu.r[7]) = (0xE000_ED04, 1 << 28);
+    let steps = steps_to_handler(&mut m);
+    assert_eq!((steps[1..].iter().sum::<u32>(), steps.len()), (29, 3));
+    assert_eq!(m.cpu.msp(), 0x2000_3000 - 0x68);
+}

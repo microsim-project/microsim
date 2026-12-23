@@ -60,6 +60,7 @@ mod reg {
     pub const NVIC_ICER0: u32 = 0x180;
     pub const NVIC_ICER15: u32 = 0x1BC;
     pub const NVIC_ISPR0: u32 = 0x200;
+    pub const NVIC_ISPR15: u32 = 0x23C;
     pub const NVIC_ICPR15: u32 = 0x2BC;
     pub const NVIC_IABR0: u32 = 0x300;
     pub const NVIC_IABR15: u32 = 0x33C;
@@ -405,6 +406,9 @@ pub struct Requests {
     pub event: bool,
     /// AIRCR.SYSRESETREQ was written.
     pub reset: bool,
+    /// The exceptions that a write to ICSR, NVIC_ISPRn or STIR made
+    /// pending.
+    pub pended: Set,
 }
 
 #[derive(Clone, Debug)]
@@ -953,6 +957,7 @@ impl Scs {
             return Ok(Requests::default());
         }
         let mut requests = Requests::default();
+        let before = self.pending;
         match offset {
             // ACTLR disables parts of the processor's pipeline and write
             // buffer (100166 0001-04 section 4.2), which the model does not
@@ -1088,6 +1093,11 @@ impl Scs {
                 requests = self.pend_irqs(irq);
             }
             _ => return Err(UNMODELLED),
+        }
+        let pends = matches!(offset, reg::ICSR | reg::STIR | reg::NVIC_ISPR0..=reg::NVIC_ISPR15);
+        let new = self.pending.difference(before);
+        if pends {
+            requests.pended = new;
         }
         Ok(requests)
     }
