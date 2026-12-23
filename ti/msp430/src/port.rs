@@ -540,8 +540,7 @@ impl<S: Shared> Regs<S> {
     /// XIN and XOUT: one, or those of USCI at that number, or none.
     fn selected(&self, pin: usize) -> impl Iterator<Item = &Function> {
         let bit = 1 << pin;
-        let none =
-            self.locked || self.function() & bit == 0 || self.crystal() && self.xin & bit != 0;
+        let none = self.function() & bit == 0 || self.crystal() && self.xin & bit != 0;
         let af = (self.sel2 & bit != 0) as u8 * 2 + (self.sel & bit != 0) as u8;
         let output = self.dir & bit != 0;
         let functions = self.functions[pin].iter();
@@ -559,7 +558,9 @@ impl<S: Shared> Regs<S> {
         if self.xin != 0 && !self.crystal() && cx.shared::<S>().xin() {
             cx.shared_mut::<S>().set_xin(false);
         }
-        let selected = (0..8).flat_map(|pin| self.selected(pin));
+        // LOCKLPM5 holds the functions too.
+        let pins = if self.locked { 0..0 } else { 0..8 };
+        let selected = pins.flat_map(|pin| self.selected(pin));
         let input = |f: &&Function| f.direction != Direction::Out;
         let given: BTreeSet<&String> = selected.filter(input).map(|f| &f.name).collect();
         let all = self.functions.iter().flatten().filter(input);

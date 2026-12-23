@@ -1,5 +1,6 @@
-//! Timer_A, such as the MSP430G2553's Timer0_A3 and Timer1_A3. SLAU144K
-//! chapter 12.
+//! Timer_A, such as the MSP430G2553's Timer0_A3 and Timer1_A3: SLAU144K
+//! chapter 12 for the MSP430G2xx, and SLAU445I chapter 13 for the
+//! MSP430FR2xx, whose differences follow below.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which work out the counter and what it does from
@@ -96,14 +97,44 @@
 //! a finding, as "the results may be unpredictable" (section 12.2.1), as is
 //! a read of CCI in capture mode while the input has no level the timer
 //! knows.
+//!
+//! # MSP430FR2xx
+//!
+//! A timer whose description has TAxEX0 is the MSP430FR2xx's. TAxEX0's
+//! TAIDEX divides the clock again after IDx, by 1 to 8, SLAU445I section
+//! 13.2.1.1, and TAxIV reads 0Eh for TAIFG, table 13-8. SLAZ664S has no
+//! erratum of its Timer_A, so those of SLAZ440K above do not apply, but that
+//! the first count after a POR or TACLR comes at the clock's first edge,
+//! which section 13.2.1.1 gives. The registers are words, table 13-3, so a
+//! byte access faults. The low-power mode stops a clock that the timer
+//! counts only where CSCTL8 does not let the timer request it, section
+//! 3.2.12, see [`crate::fr2xx::cs`]. A count that does something on SMCLK
+//! from the DCO before the FLL locks is a finding, as its time is not known.
+//!
+//! What SLAU445I leaves unsettled faults: a change of TAIDEX while the timer
+//! counts, section 13.2.1.1, a switch between modes that count, section
+//! 13.2.3, TACLR while it counts, section 13.2.7, a change of TAxCCR0 while
+//! it counts to it, and a start in up or up/down mode with TAxCCR0 at or
+//! below TAxR, sections 13.2.3.1.1 and 13.2.3.4.1. Section 13.2.4.2 says a
+//! write of TAxCCRn while the timer counts "could result in unexpected
+//! behaviors", but section 13.2.3.3 shows how to add intervals to them as it
+//! does, and section 13.2.7 lists OUTMODx among what not to change, but
+//! section 13.2.5.1.3 shows how. The model follows the examples, as for the
+//! MSP430G2xx.
 
 // TODO: measure on an MSP430G2553 how many cycles of MCLK after the count
 // the flags are set and OUTx changes, what a capture with SCS set takes,
 // what CCI and SCCI read of a pin that its port has not given to the timer,
 // what OUTx is with CCRx equal to TACCR0 in modes 2, 3, 6 and 7, and what
-// TAR reads after a write of 0 to TACCR0 has stopped it.
+// TAR reads after a write of 0 to TACCR0 has stopped it. Measure on an
+// MSP430FR2433 whether a timer that starts on ACLK at once after a write
+// selects it counts as SLAU445I's note "Changing Timer Clock source", in
+// section 13.2.6.2.1, fears, which asks for 1.5 cycles of the clock between,
+// and whether writes of TAxCCRn while the timer counts work as on the
+// MSP430G2553.
 
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -111,13 +142,125 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
+use microsim_core::units::Ratio;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDescription};
 
 use crate::bcs::{Counting, Line, Tick};
-use crate::port::{Pin, Pins};
-use crate::reset;
-use crate::sfr::Shared;
+use crate::fr2xx::cs::{self, csctl8};
+use crate::fr2xx::sys::{self, Depth, depth};
+use crate::port::{self, Pin, Pins};
+use crate::{reset, sfr};
+
+/// What a timer needs of what the peripherals of its chip share: the inputs
+/// that the ports give it, and the clocks it counts.
+pub trait Shared: port::Shared {
+    /// ACLK or SMCLK, unless it has no oscillator.
+    fn clock(&self, line: Line) -> Option<Tick>;
+    /// Whether `line` stops for a peripheral that counts it in the low-power
+    /// mode `mode`, SR's bits 7:4 shifted down.
+    fn stops(&self, line: Line, mode: u32) -> bool;
+    /// Whether the frequency of `line` is known at `time`.
+    fn known_at(&self, _: Line, _: Time) -> bool {
+        true
+    }
+    /// The clock that `who` counts, if any.
+    fn counted_by(&self, who: &str) -> Option<Line>;
+    /// Have `who` count `line`, or nothing.
+    fn count(&mut self, who: &str, line: Option<Line>);
+    /// ACLK's duty cycle, if the chip gives it one.
+    fn aclk_duty(&self) -> Option<Ratio> {
+        None
+    }
+    /// Whether a reset after `cause` is a POR, which resets the timer.
+    fn por(cause: Reset) -> bool;
+}
+
+/// The MSP430G2xx's: see [`crate::bcs`].
+impl Shared for sfr::Shared {
+    fn clock(&self, line: Line) -> Option<Tick> {
+        self.clocks.get(line)
+    }
+
+    /// SCG1 turns SMCLK off, SLAU144K section 2.3.
+    fn stops(&self, line: Line, mode: u32) -> bool {
+        line == Line::Smclk && mode & 0b1000 != 0
+    }
+
+    fn counted_by(&self, who: &str) -> Option<Line> {
+        self.clocks.counted_by(who)
+    }
+
+    fn count(&mut self, who: &str, line: Option<Line>) {
+        self.clocks.count(who, line);
+    }
+
+    fn aclk_duty(&self) -> Option<Ratio> {
+        self.clocks.aclk_duty
+    }
+
+    fn por(cause: Reset) -> bool {
+        reset::por(cause)
+    }
+}
+
+/// The MSP430FR2xx's: see [`crate::fr2xx::cs`].
+impl Shared for sys::Shared {
+    fn clock(&self, line: Line) -> Option<Tick> {
+        Some(self.clocks.get(fr_line(line)))
+    }
+
+    /// A peripheral requests its clock, SLAU445I section 3.2.12: SMCLK runs
+    /// unless SCG1 or SMCLKOFF stops it and SMCLKREQEN is clear, and ACLK
+    /// unless OSCOFF stops it and ACLKREQEN is clear.
+    fn stops(&self, line: Line, mode: u32) -> bool {
+        let requested = |enable| self.clocks.requests & enable != 0;
+        match line {
+            Line::Smclk => {
+                !requested(csctl8::SMCLKREQEN) && (mode & 0b1000 != 0 || self.clocks.smclk_off)
+            }
+            Line::Aclk => !requested(csctl8::ACLKREQEN) && mode & 0b0010 != 0,
+        }
+    }
+
+    fn known_at(&self, line: Line, time: Time) -> bool {
+        self.clocks.known_at(fr_line(line), time)
+    }
+
+    fn counted_by(&self, who: &str) -> Option<Line> {
+        let line = self.clocks.counted_by(who)?;
+        Some(if line == cs::Line::Aclk { Line::Aclk } else { Line::Smclk })
+    }
+
+    fn count(&mut self, who: &str, line: Option<Line>) {
+        self.clocks.count(who, line.map(fr_line));
+    }
+
+    /// "Timer_A ... registers are initialized" after a BOR or a POR, SLAU445I
+    /// section 13.2.2, and its bits are reset by a POR, `-(0)`, section 13.3.
+    fn por(cause: Reset) -> bool {
+        depth(cause).is_ok_and(|depth| depth >= Depth::Por)
+    }
+}
+
+/// The MSP430FR2xx's clock that is `line`.
+fn fr_line(line: Line) -> cs::Line {
+    match line {
+        Line::Smclk => cs::Line::Smclk,
+        Line::Aclk => cs::Line::Aclk,
+    }
+}
+
+/// Which family's Timer_A the timer is, which its description tells by
+/// TAxEX0, which only the MSP430FR2xx's has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// The MSP430G2xx's, SLAU144K chapter 12, with the errata of SLAZ440K.
+    X2xx,
+    /// The MSP430FR2xx's, SLAU445I chapter 13. SLAZ664S has no erratum of
+    /// it.
+    Fr2xx,
+}
 
 /// TACTL's bits. SLAU144K section 12.3.1, table 12-4.
 pub mod ctl {
@@ -153,17 +296,24 @@ pub mod cctl {
     pub const WRITTEN: u16 = CM | CCIS | SCS | CAP | OUTMOD | CCIE | OUT | COV | CCIFG;
 }
 
-/// What TAIV reads for TAIFG. SLAU144K table 12-9.
-const TAIV_TAIFG: u16 = 0x0A;
+impl Family {
+    /// What TAIV reads for TAIFG. SLAU144K table 12-9, SLAU445I table 13-8.
+    fn taiv_taifg(self) -> u16 {
+        match self {
+            Family::X2xx => 0x0A,
+            Family::Fr2xx => 0x0E,
+        }
+    }
+}
 
 /// What reads of the timer's inputs are reported as.
 const BY: &str = "a Timer_A capture input";
 
 /// ACLK's level at `cx`'s time, while it has a duty cycle: see
 /// [`crate::bcs`]. Low while it has no oscillator, or before its first edge.
-fn aclk_level(cx: &BusCx) -> Option<bool> {
-    let clocks = &cx.shared::<Shared>().clocks;
-    match (clocks.aclk, clocks.aclk_duty) {
+fn aclk_level<S: Shared>(cx: &BusCx) -> Option<bool> {
+    let shared = cx.shared::<S>();
+    match (shared.clock(Line::Aclk), shared.aclk_duty()) {
         (None, _) => Some(false),
         (Some(tick), Some(duty)) => Some(tick.high_at(cx.time(), duty)),
         (Some(_), None) => None,
@@ -178,6 +328,8 @@ enum Register {
     Cctl(usize),
     Ccr(usize),
     Iv,
+    /// TAxEX0, of the MSP430FR2xx.
+    Ex0,
 }
 
 impl Register {
@@ -190,6 +342,7 @@ impl Register {
             "CTL" => Register::Ctl,
             "R" => Register::R,
             "IV" => Register::Iv,
+            "EX0" => Register::Ex0,
             _ => match (index("CCTL"), index("CCR")) {
                 (Some(x), _) => Register::Cctl(x),
                 (_, Some(x)) => Register::Ccr(x),
@@ -275,9 +428,8 @@ enum Source {
 impl Input {
     /// Whether the timer has it: a pin's while its port gives it to the
     /// timer.
-    fn given(&self, cx: &BusCx) -> bool {
-        matches!(self.source, Source::Signal(_))
-            || cx.shared::<Shared>().inputs.contains(&self.name)
+    fn given<S: Shared>(&self, cx: &BusCx) -> bool {
+        matches!(self.source, Source::Signal(_)) || cx.shared::<S>().inputs().contains(&self.name)
     }
 
     /// The net it is read from, if it has one.
@@ -294,15 +446,18 @@ impl Input {
     }
 }
 
-/// The timer's registers.
+/// The timer's registers, on a chip whose peripherals share `S`.
 #[derive(Clone, Debug)]
-pub struct Regs {
+pub struct Regs<S> {
     /// The timer's name, like TA0, as it counts a clock.
     name: String,
+    family: Family,
     /// Each register's address.
     registers: Vec<(u32, Register)>,
     /// TACTL, without TACLR.
     ctl: u16,
+    /// TAxEX0's TAIDEX.
+    taidex: u16,
     tar: u16,
     /// The latched direction of up/down mode.
     down: bool,
@@ -322,8 +477,10 @@ pub struct Regs {
     at: Option<Time>,
     /// The clock that TASSELx selects, unless it has no oscillator.
     clock: Option<Tick>,
-    /// SCG1 is set: SMCLK is off.
-    smclk_off: bool,
+    /// The low-power mode, SR's bits 7:4 shifted down.
+    mode: u32,
+    /// The low-power mode stops the clock that TASSELx selects.
+    stopped: bool,
     /// A write of 0 to TACCR0 has stopped the timer in up or up/down mode,
     /// and a write of another value starts it from 0.
     stopped_by_ccr0: bool,
@@ -336,9 +493,10 @@ pub struct Regs {
     through_puc: bool,
     /// The timer's clock domain.
     counting: Counting,
+    shared: PhantomData<fn() -> S>,
 }
 
-pub type Timer = Async<Regs>;
+pub type Timer<S> = Async<Regs<S>>;
 
 /// The number of capture/compare blocks of the timer `description`: those
 /// of its TACCTLx.
@@ -355,12 +513,12 @@ pub fn blocks(description: &Description) -> usize {
 ///
 /// It reads its capture inputs from the pins in `pins`, or from the
 /// signals in `internal`, by the input's name, such as `CCI1B`.
-pub fn new(
+pub fn new<S: Shared>(
     device: &Chip,
     description: &Description,
     (pins, internal): (&Pins, &BTreeMap<String, Signal>),
     drivers: Vec<DriverId>,
-) -> Result<Timer, String> {
+) -> Result<Timer<S>, String> {
     let name = &description.name;
     let mut registers = Vec::new();
     for register in &description.registers {
@@ -369,6 +527,8 @@ pub fn new(
         };
         registers.push((register.address, which));
     }
+    let ex0 = registers.iter().any(|&(_, register)| register == Register::Ex0);
+    let family = if ex0 { Family::Fr2xx } else { Family::X2xx };
     let blocks = blocks(description);
     if drivers.len() != blocks {
         return Err(format!("{name} has {blocks} blocks, but {} outputs", drivers.len()));
@@ -391,8 +551,10 @@ pub fn new(
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
     let regs = Regs {
         name: name.clone(),
+        family,
         registers,
         ctl: 0,
+        taidex: 0,
         tar: 0,
         down: false,
         prescale: 0,
@@ -401,24 +563,26 @@ pub fn new(
         unsettled: false,
         at: None,
         clock: None,
-        smclk_off: false,
+        mode: 0,
+        stopped: false,
         stopped_by_ccr0: false,
         channels: vec![Channel::default(); blocks],
         inputs: Arc::new(inputs.collect()),
         vectors,
         through_puc: false,
         counting: Counting::default(),
+        shared: PhantomData,
     };
-    Ok(Async::new(regs, move |cx| behaviour(cx, drivers.clone())))
+    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers.clone())))
 }
 
 /// Start once the chip runs, then keep the registers worked out and drive
 /// the outputs: again after a write, after the core sleeps or wakes, after
 /// its clock changes, at the next count that does something, and at a change
 /// of a capture input.
-async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
+async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
     cx.running().await;
-    cx.access(Regs::start);
+    cx.access(Regs::<S>::start);
     let mut driven = vec![None; drivers.len()];
     loop {
         let (wake, outputs, inputs) = cx.access(|regs, bus| {
@@ -445,7 +609,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: Vec<DriverId>) {
     }
 }
 
-impl Regs {
+impl<S: Shared> Regs<S> {
     fn mode(&self) -> Mode {
         match self.ctl & ctl::MC {
             0 => Mode::Stop,
@@ -464,9 +628,9 @@ impl Regs {
         }
     }
 
-    /// The divider that IDx selects.
+    /// The divider that IDx selects, and TAIDEX after it.
     fn divider(&self) -> u64 {
-        1 << ((self.ctl & ctl::ID) >> 6)
+        (1 << ((self.ctl & ctl::ID) >> 6)) * (u64::from(self.taidex) + 1)
     }
 
     fn ccr0(&self) -> u16 {
@@ -482,8 +646,7 @@ impl Regs {
     /// with its clock running.
     fn counting(&self) -> bool {
         let period = !self.periodic() || self.ccr0() != 0;
-        let off = self.smclk_off && self.line() == Some(Line::Smclk);
-        self.mode() != Mode::Stop && period && self.clock.is_some() && !off
+        self.mode() != Mode::Stop && period && self.clock.is_some() && !self.stopped
     }
 
     /// Start working the registers out, as the chip starts to run.
@@ -508,16 +671,17 @@ impl Regs {
         if running && line.is_none() {
             return Err(PeripheralFault::Unmodelled { what: "Timer_A counting TACLK or INCLK" });
         }
-        let clocks = &cx.shared::<Shared>().clocks;
-        self.clock = line.and_then(|line| clocks.get(line));
+        let shared = cx.shared::<S>();
+        self.clock = line.and_then(|line| shared.clock(line));
+        self.stopped = line.is_some_and(|line| shared.stops(line, self.mode));
         if running && self.clock.is_some_and(|clock| clock.phase > cx.time()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Timer_A counting a clock whose crystal is starting",
             });
         }
         let counted = line.filter(|_| running);
-        if clocks.counted_by(&self.name) != counted {
-            cx.shared_mut::<Shared>().clocks.count(&self.name, counted);
+        if shared.counted_by(&self.name) != counted {
+            cx.shared_mut::<S>().count(&self.name, counted);
         }
         Ok(())
     }
@@ -638,7 +802,14 @@ impl Regs {
 
     /// See to a count that does something, which has just been counted.
     /// Sections 12.2.3 to 12.2.5.
+    /// A count that does something on SMCLK from the DCO before the FLL has
+    /// locked is a finding, as its time is not known: see
+    /// [`crate::fr2xx::cs`].
     fn counted(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let line = self.line().expect("the timer counts ACLK or SMCLK");
+        if !cx.shared::<S>().known_at(line, cx.time()) {
+            cx.report(Finding::unknown_frequency(cx.time(), "Timer_A"));
+        }
         if std::mem::take(&mut self.taifg_on_restart) && self.mode() == Mode::Up {
             self.ctl |= ctl::TAIFG;
         }
@@ -689,9 +860,9 @@ impl Regs {
             ccis => return Some(ccis == 3),
         };
         if input.aclk() {
-            return aclk_level(cx);
+            return aclk_level::<S>(cx);
         }
-        let pin = input.pin().filter(|_| input.given(cx))?;
+        let pin = input.pin().filter(|_| input.given::<S>(cx))?;
         let (Pin { net, input }, time) = (pin, cx.time());
         match cx.nets.reading_at(input, time) {
             Level::High => Some(true),
@@ -767,7 +938,7 @@ impl Regs {
                 if !edge || !self.channels[x].captures(level) {
                     continue;
                 }
-                if !input.given(cx) {
+                if !input.given::<S>(cx) {
                     return Err(PeripheralFault::Unmodelled {
                         what: "an edge at a Timer_A capture input whose pin its port has not \
                                given to the timer",
@@ -788,11 +959,11 @@ impl Regs {
     /// ACLK, captures, if ACLK runs. A fall faults unless ACLK has a duty
     /// cycle.
     fn aclk_edge(&self, x: usize, from: Time, cx: &BusCx) -> Result<Option<Time>, PeripheralFault> {
-        let clocks = &cx.shared::<Shared>().clocks;
-        let Some(tick) = clocks.aclk else { return Ok(None) };
+        let shared = cx.shared::<S>();
+        let Some(tick) = shared.clock(Line::Aclk) else { return Ok(None) };
         let channel = &self.channels[x];
         let rise = channel.captures(true).then(|| tick.nth_after(from, 1));
-        let fall = match (channel.captures(false), clocks.aclk_duty) {
+        let fall = match (channel.captures(false), shared.aclk_duty()) {
             (false, _) => None,
             (true, Some(duty)) => Some(tick.fall_after(from, duty)),
             (true, None) => {
@@ -819,8 +990,8 @@ impl Regs {
         let capturing =
             (0..self.channels.len()).any(|x| self.capture_input(x).is_some_and(Input::aclk));
         let line = capturing.then_some(Line::Aclk);
-        if cx.shared::<Shared>().clocks.counted_by(&who) != line {
-            cx.shared_mut::<Shared>().clocks.count(&who, line);
+        if cx.shared::<S>().counted_by(&who) != line {
+            cx.shared_mut::<S>().count(&who, line);
         }
     }
 
@@ -845,7 +1016,9 @@ impl Regs {
         let block = self.channels.iter().enumerate().skip(1).find(|(_, c)| enabled(c));
         match block {
             Some((x, _)) => 2 * x as u16,
-            None if self.ctl & ctl::TAIE != 0 && self.ctl & ctl::TAIFG != 0 => TAIV_TAIFG,
+            None if self.ctl & ctl::TAIE != 0 && self.ctl & ctl::TAIFG != 0 => {
+                self.family.taiv_taifg()
+            }
             None => 0,
         }
     }
@@ -855,7 +1028,7 @@ impl Regs {
         let taiv = self.taiv();
         match taiv {
             0 => {}
-            TAIV_TAIFG => self.ctl &= !ctl::TAIFG,
+            _ if taiv == self.family.taiv_taifg() => self.ctl &= !ctl::TAIFG,
             _ => self.channels[usize::from(taiv / 2)].cctl &= !cctl::CCIFG,
         }
         taiv
@@ -864,9 +1037,16 @@ impl Regs {
     // ---- access ----
 
     /// The register at `addr`, and whether the access is a byte's.
+    /// The MSP430FR2xx's registers are words, SLAU445I table 13-3.
     fn register(&self, addr: u32, size: Size) -> Result<(Register, bool), PeripheralFault> {
         let byte = match size {
             Size::Half => false,
+            Size::Byte if self.family == Family::Fr2xx => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a byte access to Timer_A, whose registers SLAU445I table 13-3 gives \
+                           word access",
+                });
+            }
             Size::Byte if addr.is_multiple_of(2) => true,
             _ => {
                 return Err(PeripheralFault::Undefined {
@@ -905,11 +1085,15 @@ impl Regs {
         if self.mode() != Mode::Stop && value & ctl::MC != 0 && changed != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "a change of Timer_A's clock or divider while it counts, which SLAU144K \
-                       section 12.2.1 says to stop the timer for",
+                       section 12.2.1 and SLAU445I section 13.2.1.1 say to stop the timer for",
             });
         }
+        if self.family == Family::Fr2xx {
+            self.check_fr_ctl(value)?;
+        }
         if value & ctl::TACLR != 0 {
-            self.taifg_on_restart = self.mode() == Mode::Stop && self.tar == self.ccr0();
+            self.taifg_on_restart =
+                self.family == Family::X2xx && self.mode() == Mode::Stop && self.tar == self.ccr0();
             (self.tar, self.prescale, self.down, self.cleared) = (0, 0, false, true);
         }
         self.ctl = value & !ctl::TACLR;
@@ -917,11 +1101,67 @@ impl Regs {
         Ok(())
     }
 
-    /// Write TACCRx of block `x`. Sections 12.2.2, 12.2.3.2 and 12.2.3.6.
+    /// What SLAU445I leaves unsettled in a write of `value` to TAxCTL: a
+    /// switch between modes that count, "first stop the timer", section
+    /// 13.2.3, TACLR while the timer counts, section 13.2.7, and a start in
+    /// up or up/down mode with TAxCCR0 at or below TAxR, where "one additional
+    /// count may occur", sections 13.2.3.1.1 and 13.2.3.4.1.
+    fn check_fr_ctl(&self, value: u16) -> Result<(), PeripheralFault> {
+        let (old, new) = (self.ctl & ctl::MC, value & ctl::MC);
+        if old != 0 && new != 0 && old != new {
+            return Err(PeripheralFault::Undefined {
+                what: "a switch of Timer_A between modes that count, which SLAU445I section \
+                       13.2.3 says to stop the timer for",
+            });
+        }
+        if old != 0 && value & ctl::TACLR != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "TACLR while Timer_A counts, which SLAU445I section 13.2.7 says to stop \
+                       the timer for",
+            });
+        }
+        let ccr0 = self.ccr0();
+        let periodic = matches!(new, ctl::MC_UP | ctl::MC_UP_DOWN);
+        let tar = if value & ctl::TACLR != 0 { 0 } else { self.tar };
+        if old == 0 && periodic && ccr0 != 0 && ccr0 <= tar {
+            return Err(PeripheralFault::Undefined {
+                what: "Timer_A started in up or up/down mode with TAxCCR0 at or below TAxR, \
+                       where SLAU445I section 13.2.3.1.1 says one additional count may occur",
+            });
+        }
+        Ok(())
+    }
+
+    /// Write TAxEX0: TAIDEX, which SLAU445I section 13.2.1.1 says not to
+    /// change while the timer counts. Its other bits read 0, table 13-9.
+    fn write_ex0(&mut self, value: u16) -> Result<(), PeripheralFault> {
+        let taidex = value & 0x0007;
+        if self.mode() != Mode::Stop && taidex != self.taidex {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of TAIDEX while Timer_A counts, which SLAU445I section 13.2.1.1 \
+                       says to stop the timer for",
+            });
+        }
+        self.taidex = taidex;
+        Ok(())
+    }
+
+    /// Write TACCRx of block `x`. SLAU144K sections 12.2.2, 12.2.3.2 and
+    /// 12.2.3.6. On the MSP430FR2xx a change of TAxCCR0 while the timer counts
+    /// to it "may result in unexpected behaviors", SLAU445I sections
+    /// 13.2.3.1.1 and 13.2.3.4.1.
     fn write_ccr(&mut self, x: usize, value: u16) -> Result<(), PeripheralFault> {
         let channel = &self.channels[x];
+        let fr2xx = self.family == Family::Fr2xx;
+        let counting_to = x == 0 && self.periodic() && self.mode() != Mode::Stop;
+        if fr2xx && counting_to && value != channel.ccr {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of TAxCCR0 while Timer_A counts to it, which SLAU445I section \
+                       13.2.3.1.1 says may result in unexpected behaviors",
+            });
+        }
         let at_ccr = !channel.capture() && self.tar == channel.ccr;
-        if self.mode() != Mode::Stop && at_ccr && value == self.tar.wrapping_add(1) {
+        if !fr2xx && self.mode() != Mode::Stop && at_ccr && value == self.tar.wrapping_add(1) {
             return Err(PeripheralFault::Undefined {
                 what: "a write of TAR + 1 to TACCRx in compare mode while TAR = TACCRx, whose \
                        compare SLAZ440K TA12 says is lost",
@@ -996,7 +1236,7 @@ impl Regs {
     }
 }
 
-impl MemoryMapped for Regs {
+impl<S: Shared> MemoryMapped for Regs<S> {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let (register, byte) = self.register(addr, size)?;
         if self.unsettled && matches!(register, Register::Ctl | Register::Iv) {
@@ -1035,6 +1275,7 @@ impl MemoryMapped for Regs {
                 self.channels[x].ccr
             }
             Register::Iv => self.clear_taiv(),
+            Register::Ex0 => self.taidex,
         };
         Ok(u32::from(if byte { value & 0xFF } else { value }))
     }
@@ -1072,6 +1313,7 @@ impl MemoryMapped for Regs {
             Register::Iv => {
                 new.clear_taiv();
             }
+            Register::Ex0 => new.write_ex0(value)?,
         }
         new.check()?;
         if register == Register::Ctl {
@@ -1082,7 +1324,7 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {
+impl<S: Shared> Registers for Regs<S> {
     /// TACCR0's CCIFG requests `ccr0`, and TAIV's flag `taiv`.
     fn interrupts(&self, _: u64) -> u64 {
         let ccr0 = self.channels[0].cctl;
@@ -1101,27 +1343,29 @@ impl Registers for Regs {
         true
     }
 
-    /// SCG1 is bit 3 of the mode, see [`crate::chip`].
+    /// The low-power mode may stop the timer's clock: see [`Shared::stops`].
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        let smclk_off = mode.is_some_and(|mode| mode & 0b1000 != 0);
-        if smclk_off == self.smclk_off {
+        let mode = mode.unwrap_or(0);
+        let stopped = self.line().is_some_and(|line| cx.shared::<S>().stops(line, mode));
+        self.mode = mode;
+        if stopped == self.stopped {
             return Ok(false);
         }
         self.catch_up(cx)?;
-        self.smclk_off = smclk_off;
+        self.stopped = stopped;
         Ok(true)
     }
 
     /// The registers are "00h with POR", SLAU144K table 12-3: a PUC leaves
-    /// them alone.
+    /// them alone. So too SLAU445I section 13.3, see [`Shared::por`].
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if reset::por(cause) {
+        if S::por(cause) {
             self.clone_from(initial);
             return;
         }
         self.through_puc = self.mode() != Mode::Stop;
-        self.unsettled |= cause == Reset::Watchdog;
-        (self.at, self.smclk_off) = (None, false);
+        self.unsettled |= self.family == Family::X2xx && cause == Reset::Watchdog;
+        (self.at, self.mode, self.stopped) = (None, 0, false);
         // The reset has the domain follow MCLK again.
         self.counting = Counting::default();
     }

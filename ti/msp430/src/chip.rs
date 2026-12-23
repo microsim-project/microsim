@@ -803,7 +803,7 @@ fn new_timer(
     (pins, functions): (&Pins, &Functions),
     rails: Rails,
     sim: &mut Builder,
-) -> Result<timer_a::Timer, String> {
+) -> Result<timer_a::Timer<Shared>, String> {
     let name = &peripheral.name;
     let outputs: Vec<_> = (0..timer_a::blocks(peripheral))
         .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
@@ -820,7 +820,7 @@ fn new_timer(
     if peripheral.n.as_deref() == Some("0") {
         internal.insert("CCI0B".to_owned(), timer_a::Signal::Aclk);
     }
-    timer_a::new(device, peripheral, (pins, &internal), outputs)
+    timer_a::new::<Shared>(device, peripheral, (pins, &internal), outputs)
 }
 
 /// What a memory is.

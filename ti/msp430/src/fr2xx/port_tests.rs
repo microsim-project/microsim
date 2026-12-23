@@ -535,3 +535,29 @@ fn selecting_a_function_without_a_model_faults() {
     let PeripheralFault::Unmodelled { what } = fault else { panic!("{fault:?}") };
     assert!(what.contains("a function that PxSEL"), "{what}");
 }
+
+/// "Initialize Ports ... Clear LOCKLPM5", SLAU445I section 8.3.1: a function
+/// selected while LOCKLPM5 holds the pins drives its pin once it is
+/// cleared, here TA0.1 on P1.1, which P1SEL1.1 and P1DIR.1 select, with
+/// TA0CCTL1's OUT set in output mode 0. SLASE59F table 6-17.
+#[test]
+fn a_function_selected_while_locklpm5_holds_the_pins_takes_them_as_it_is_cleared() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x02, &0x020c
+         bis.b #0x02, &0x0204
+         mov #0x0004, &0x0384
+         mov #100, r4
+     wait:
+         dec r4
+         jnz wait
+         bic #1, &0x0130
+         jmp ."
+    ));
+    run_to(&mut mcu, 100);
+    assert_eq!(level(&mcu, "P1.1"), Level::Floating);
+    run_to(&mut mcu, 1000);
+    assert_eq!(level(&mcu, "P1.1"), Level::High);
+}

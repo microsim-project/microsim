@@ -35,8 +35,8 @@
 //! SLAU445I section 1.2.1.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
-//! backup memory and the ports have models. Every other peripheral faults
-//! when firmware touches it, naming the register.
+//! backup memory, the ports and the timers have models. Every other peripheral
+//! faults when firmware touches it, naming the register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
 //! bonds, on the board's net or one of its own: see [`crate::port`].
@@ -54,7 +54,7 @@
 //! the masking, and an NMI requested again as its handler returns, which
 //! section 1.3.2 gives only for the system NMI.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use microsim_core::chip::{
@@ -65,7 +65,7 @@ use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::{ComponentFault, FindingKind};
-use microsim_desc::{Chip as Description, set_param};
+use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
@@ -76,9 +76,9 @@ use super::sfr::Sfr;
 use super::sys::{Shared, Sys, syscfg0};
 use crate::cpux::{Cpux, Step};
 use crate::pins::{INTERNAL, nets, package, pad_drivers, pads, pin_nets};
-use crate::port::{self, Functions};
+use crate::port::{self, Functions, Pins};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx};
+use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, timer_a};
 
 /// An MSP430FR2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
@@ -687,6 +687,42 @@ fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<
     Cs::new(description, oscillators, lock)
 }
 
+/// The functions of the pins that models have: each timer's outputs, on a
+/// net of its own that the port of the pin drives the pin from, and its
+/// capture inputs.
+fn functions(device: &Description, sim: &mut Builder) -> Functions {
+    let mut functions = Functions::default();
+    let timers =
+        device.peripherals.iter().filter(|p| matches!(&p.kind[..], "timer_a3" | "timer_a2"));
+    for peripheral in timers {
+        let name = &peripheral.name;
+        for x in 0..timer_a::blocks(peripheral) {
+            let output = format!("{name}.OUT{x}");
+            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.inputs.insert(format!("{name}.CCI{x}A"));
+            functions.inputs.insert(format!("{name}.CCI{x}B"));
+        }
+    }
+    functions
+}
+
+/// The timer `peripheral` of `device`, which drives its outputs' nets in
+/// `functions` and reads its capture inputs from `pins`. The inputs that
+/// SLASE59F tables 6-11 to 6-14 connect inside the chip, to the RTC and to
+/// another timer's outputs, have no model.
+fn timer(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    (pins, functions): (&Pins, &Functions),
+    sim: &mut Builder,
+) -> Result<timer_a::Timer<Shared>, String> {
+    let name = &peripheral.name;
+    let outputs = (0..timer_a::blocks(peripheral))
+        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
+        .collect();
+    timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), outputs)
+}
+
 /// The vectors of `device`'s NMIs, which GIE does not mask: SYS's, which
 /// collects their sources. SLAU445I section 1.3.1.
 fn nonmaskable(device: &Description) -> u64 {
@@ -722,7 +758,7 @@ impl Core for Processor {
         let pins = pin_nets(device, (package, false), &wiring.pins, rails, sim)
             .map_err(BuildError::NoSuchPin)?;
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
-        let functions = Functions::default();
+        let functions = functions(device, sim);
         let lock = sim.add_net("PMM.LOCKLPM5");
         let lock_driver = sim.add_driver(lock, INTERNAL);
         let delay = fr2xx::reset::delay(device, &params, sim, sim.component()).map_err(refuse)?;
@@ -751,6 +787,10 @@ impl Core for Processor {
                     );
                     peripherals.push(name, new.map_err(refuse)?)
                 }
+                "timer_a3" | "timer_a2" => {
+                    let new = timer(device, peripheral, (&pins, &functions), sim);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
                 "cs" => match cs.take() {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
@@ -766,11 +806,12 @@ impl Core for Processor {
         peripherals.push("RESET", fr2xx::reset::new(delay, !skip_start_up));
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
-        // The watchdog counts in a clock domain of its own, which follows MCLK
-        // until it counts a clock: see [`crate::bcs::Counting`]. The chip has
-        // a peripheral for each of the description's, in its order.
+        // The watchdog and the timers count in clock domains of their own,
+        // which follow MCLK until they count a clock: see
+        // [`crate::bcs::Counting`]. The chip has a peripheral for each of the
+        // description's, in its order.
         for (index, peripheral) in device.peripherals.iter().enumerate() {
-            if peripheral.kind == "wdt_a" {
+            if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2") {
                 let domain = chip.add_following_oscillator();
                 chip.place(PeripheralId::from_index(index), domain);
             }
