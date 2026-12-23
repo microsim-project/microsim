@@ -5,7 +5,6 @@
 //! the FR2433's FRAM, with the reset vector pointing there.
 
 use microsim_asm::msp430_asm;
-use microsim_core::chip::BuildError;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
@@ -132,14 +131,6 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #1, &0x01c0\n jmp .");
     let register = Some("CRCDI".to_owned());
     assert_eq!(fault(elf), named("CRC", PeripheralFault::NoModel { register, offset: 0 }));
-}
-
-/// RST/NMI is not a pin as yet.
-#[test]
-fn a_board_that_wires_rst_is_refused() {
-    let built = Standalone::wired(config(), |_, rails, chip| chip.connect("RST", rails.vcc));
-    let Err(BuildError::NoSuchPin(refused)) = built else { panic!("not refused") };
-    assert_eq!(refused.pin, "RST");
 }
 
 // ---- resets ----

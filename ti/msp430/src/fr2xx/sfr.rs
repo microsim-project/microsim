@@ -2,8 +2,9 @@
 //! section 1.14.
 //!
 //! Each bit belongs to a module, whose model gives it its meaning: WDTIE to
-//! the watchdog, OFIFG to the clock system, SFRRPCR's bits to the RST/NMI
-//! pin. The registers are what the peripherals share, see
+//! the watchdog, OFIFG to the clock system, NMIIFG and SFRRPCR's bits to the
+//! RST/NMI pin, whose reset logic has SFRRPCR (see [`crate::fr2xx::reset`]).
+//! The registers are what the peripherals share, see
 //! [`Shared::sfr`](super::sys::Shared::sfr). A write that changes a bit whose
 //! owner has no model faults, naming the bit and its owner.
 //!
@@ -17,6 +18,10 @@
 //! flag must be cleared by software", SLAU445I section 3.2.13. The clock
 //! system sets OFIFG while a fault flag is set, see [`crate::fr2xx::cs`], and
 //! reading SYSUNIV clears it, see [`crate::fr2xx::sys`].
+//!
+//! NMIIFG with NMIIE set requests the user NMI too, and entering its handler
+//! clears neither. The pin's edge sets NMIIFG in its NMI function, and
+//! reading SYSUNIV clears it, which gives it ahead of OFIFG.
 //! A bit that "Always reads as 0" ignores what is written to it, and so does
 //! bit 5 of SFRIE1, which table 1-9 has as "RW" and "Reserved".
 //!
@@ -38,15 +43,29 @@ pub const IFG1: usize = 1;
 pub mod ifg1 {
     pub const WDTIFG: u16 = 0x0001;
     pub const OFIFG: u16 = 0x0002;
+    pub const NMIIFG: u16 = 0x0010;
 }
 
-/// The bits of SFRIE1, SFRIFG1 and SFRRPCR, by register, that the chip
-/// has. SLAU445I figures 1-18 to 1-20.
-const BITS: [u16; 3] = [0x00DB, 0x00DB, 0x001F];
+/// SFRRPCR's index among the SFRs.
+pub const RPCR: usize = 2;
 
-/// The bits whose owners have models, by register: WDTIE, OFIE, WDTIFG and
-/// OFIFG.
-const MODELLED: [u16; 3] = [0x0003, 0x0003, 0];
+/// The bits of SFRRPCR. SLAU445I section 1.14.3.
+pub mod rpcr {
+    pub const SYSNMI: u16 = 0x0001;
+    pub const SYSNMIIES: u16 = 0x0002;
+    pub const SYSRSTUP: u16 = 0x0004;
+    pub const SYSRSTRE: u16 = 0x0008;
+    /// The bits that the chip has.
+    pub const BITS: u16 = 0x001F;
+}
+
+/// The bits of SFRIE1 and SFRIFG1, by register, that the chip has. SLAU445I
+/// figures 1-18 and 1-19.
+const BITS: [u16; 2] = [0x00DB, 0x00DB];
+
+/// The bits whose owners have models, by register: WDTIE, OFIE, NMIIE,
+/// WDTIFG, OFIFG and NMIIFG.
+const MODELLED: [u16; 2] = [0x0013, 0x0013];
 
 /// SFRIE1's index among the SFRs.
 pub const IE1: usize = 0;
@@ -55,13 +74,14 @@ pub const IE1: usize = 0;
 pub mod ie1 {
     pub const WDTIE: u16 = 0x0001;
     pub const OFIE: u16 = 0x0002;
+    pub const NMIIE: u16 = 0x0010;
 }
 
 /// The bits that only a POR resets, by register. SLAU445I figure 1-19.
 const POR_ONLY: [u16; 3] = [0, 0x00C2, 0];
 
 /// Each bit, by register, with what a write that changes it faults with.
-const OWNERS: [[Option<&str>; 8]; 3] = [
+const OWNERS: [[Option<&str>; 8]; 2] = [
     [
         Some("WDTIE in SFRIE1, the watchdog's"),
         Some("OFIE in SFRIE1, the clock system's"),
@@ -82,16 +102,6 @@ const OWNERS: [[Option<&str>; 8]; 3] = [
         Some("JMBINIFG in SFRIFG1, the JTAG mailbox's"),
         Some("JMBOUTIFG in SFRIFG1, the JTAG mailbox's"),
     ],
-    [
-        Some("SYSNMI in SFRRPCR, the RST/NMI pin's function"),
-        Some("SYSNMIIES in SFRRPCR, the RST/NMI pin's NMI edge"),
-        Some("SYSRSTUP in SFRRPCR, the RST/NMI pin's pull"),
-        Some("SYSRSTRE in SFRRPCR, the RST/NMI pin's resistor"),
-        Some("SYSFLTE in SFRRPCR, the RST/NMI pin's filter"),
-        None,
-        None,
-        None,
-    ],
 ];
 
 /// The SFRs.
@@ -105,6 +115,8 @@ pub struct Sfr {
     interval: Option<u32>,
     /// The vector of the clock system's oscillator fault interrupt.
     oscillator_fault: Option<u32>,
+    /// The vector of the user NMI, which the RST/NMI pin requests.
+    user_nmi: Option<u32>,
     /// The interrupts the flags request.
     lines: u64,
 }
@@ -123,14 +135,16 @@ impl Sfr {
         };
         let interval = vector("wdt_a", "interval")?;
         let oscillator_fault = vector("cs", "oscillator_fault")?;
-        Ok(Sfr { base, seen: shared.sfr, interval, oscillator_fault, lines: 0 })
+        let user_nmi = vector("sys", "user_nmi")?;
+        Ok(Sfr { base, seen: shared.sfr, interval, oscillator_fault, user_nmi, lines: 0 })
     }
 
-    /// The index of the register at `addr` among the SFRs.
+    /// The index of the register at `addr` among the SFRs. SFRRPCR is the
+    /// reset logic's.
     fn register(&self, addr: u32) -> Result<usize, PeripheralFault> {
         let offset = addr - self.base;
         match offset / 2 {
-            index @ 0..3 => Ok(index as usize),
+            index @ 0..2 => Ok(index as usize),
             _ => Err(PeripheralFault::NoModel { register: None, offset }),
         }
     }
@@ -171,9 +185,13 @@ impl Peripheral for Sfr {
         let wdt = shared.wdt_interval
             && shared.sfr[IE1] & ie1::WDTIE != 0
             && shared.sfr[IFG1] & ifg1::WDTIFG != 0;
-        let oscillator = shared.sfr[IE1] & ie1::OFIE != 0 && shared.sfr[IFG1] & ifg1::OFIFG != 0;
+        let pending = shared.sfr[IE1] & shared.sfr[IFG1];
+        let oscillator = pending & ifg1::OFIFG != 0;
+        let pin = pending & ifg1::NMIIFG != 0;
         let line = |vector: Option<u32>, on| vector.filter(|_| on).map_or(0, |vector| 1 << vector);
-        self.lines = line(self.interval, wdt) | line(self.oscillator_fault, oscillator);
+        self.lines = line(self.interval, wdt)
+            | line(self.oscillator_fault, oscillator)
+            | line(self.user_nmi, pin);
     }
 
     fn interrupts(&self, _: u64) -> u64 {

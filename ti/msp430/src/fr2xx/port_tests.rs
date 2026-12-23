@@ -67,14 +67,16 @@ fn port_fault(elf: &[u8]) -> PeripheralFault {
 
 // ---- pins ----
 
-/// SLASE59F table 4-1: the RGE package bonds P1, P2 and P3.0 to P3.2. P2.3,
-/// P2.7, P3.0 and P3.2 are a port's bits and nothing else, table 4-2.
+/// SLASE59F table 4-1: the RGE package bonds P1, P2 and P3.0 to P3.2, and
+/// RST/NMI. P2.3, P2.7, P3.0 and P3.2 are a port's bits and nothing else,
+/// table 4-2.
 #[test]
-fn the_chip_has_a_pin_for_each_pad_of_a_port_its_package_bonds() {
+fn the_chip_has_a_pin_for_each_pad_of_a_port_its_package_bonds_and_rst() {
     let mcu = chip(msp430_asm!(cpu = "msp430x", base = "0xc400", "jmp ."));
     let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
     let bits = |port: u8, count: u8| (0..count).map(move |bit| format!("P{port}.{bit}"));
-    let expected: Vec<_> = bits(1, 8).chain(bits(2, 8)).chain(bits(3, 3)).collect();
+    let ports = bits(1, 8).chain(bits(2, 8)).chain(bits(3, 3));
+    let expected: Vec<_> = ports.chain(["RST".to_owned()]).collect();
     assert_eq!(pins, expected);
 }
 

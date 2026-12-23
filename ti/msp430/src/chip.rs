@@ -557,7 +557,7 @@ fn reset_logic(
         true => None,
         false => Some(reset::delay(device, params, sim, sim.component())?),
     };
-    Ok(reset::new(delay, rst, reset::shortest_pulse(device)?))
+    Ok(reset::new(delay, rst, reset::shortest_pulse(device, "t(reset)")?))
 }
 
 /// The nets of XIN and XOUT among `pins`, if the package has both, with the

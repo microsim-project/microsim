@@ -92,14 +92,14 @@ pub fn delay(
 }
 
 /// The shortest low pulse on RST/NMI that surely resets `chip`: the minimum
-/// of t(reset), its description's checked parameter of that name.
-pub fn shortest_pulse(chip: &Chip) -> Result<Time, String> {
-    let parameter = chip.parameter("t(reset)").filter(|parameter| parameter.checked);
+/// of `symbol`, its description's checked parameter of that name.
+pub fn shortest_pulse(chip: &Chip, symbol: &str) -> Result<Time, String> {
+    let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
     match parameter.and_then(microsim_desc::Parameter::time).and_then(|limits| limits.minimum) {
         Some(minimum) => Ok(minimum),
-        None => Err("its description needs a checked parameter t(reset), a time with a \
-                     minimum"
-            .to_owned()),
+        None => Err(format!(
+            "its description needs a checked parameter {symbol}, a time with a minimum"
+        )),
     }
 }
 
@@ -197,7 +197,7 @@ fn state(history: &[(Time, Level)], clock: &Clock, now: u64, held: u64) -> State
 
 /// When the pin fell and rose again, in the last low pulse of `history`,
 /// if it rose at or after `since` and is the last change.
-fn last_pulse(history: &[(Time, Level)], since: Time) -> Option<(Time, Time)> {
+pub(crate) fn last_pulse(history: &[(Time, Level)], since: Time) -> Option<(Time, Time)> {
     let [.., (fell, Level::Low), (rose, Level::High)] = history else { return None };
     (*rose >= since).then_some((*fell, *rose))
 }
@@ -303,6 +303,20 @@ fn check_pulse(cx: &Cx<Logic>, pin: Pin, shortest: Time, fell: Time, rose: Time)
 /// report a level that nobody knows.
 fn nmi_edges(cx: &Cx<Logic>, pin: Pin, nmi: Nmi, seen: &mut Time) {
     let from = (*seen).max(nmi.since);
+    if nmi_edges_after(cx, pin, (from, nmi.falling), seen) {
+        cx.access(|_, bus| bus.shared_mut::<Shared>().sfr[IFG1] |= ifg1::NMIIFG);
+    }
+}
+
+/// Whether `pin` had an edge after `from` that `falling` selects, falling
+/// or rising, reporting a level that nobody knows. `seen` becomes the time
+/// of the last change of the pin.
+pub(crate) fn nmi_edges_after<R>(
+    cx: &Cx<R>,
+    pin: Pin,
+    (from, falling): (Time, bool),
+    seen: &mut Time,
+) -> bool {
     let (edges, unclear) = cx.nets(|nets, _| {
         let history = nets.readings(pin.input);
         let mut edges = 0;
@@ -310,8 +324,8 @@ fn nmi_edges(cx: &Cx<Logic>, pin: Pin, nmi: Nmi, seen: &mut Time) {
         for pair in history.windows(2).filter(|pair| pair[1].0 > from) {
             let ((_, was), (at, level)) = (pair[0], pair[1]);
             match (was, level) {
-                (Level::Low, Level::High) if !nmi.falling => edges += 1,
-                (Level::High, Level::Low) if nmi.falling => edges += 1,
+                (Level::Low, Level::High) if !falling => edges += 1,
+                (Level::High, Level::Low) if falling => edges += 1,
                 (_, Level::Low | Level::High) => {}
                 (_, level) => unclear = unclear.or(Some((level, at))),
             }
@@ -324,9 +338,7 @@ fn nmi_edges(cx: &Cx<Logic>, pin: Pin, nmi: Nmi, seen: &mut Time) {
     {
         cx.report(finding);
     }
-    if edges > 0 {
-        cx.access(|_, bus| bus.shared_mut::<Shared>().sfr[IFG1] |= ifg1::NMIIFG);
-    }
+    edges > 0
 }
 
 #[cfg(test)]

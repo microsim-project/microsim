@@ -238,7 +238,7 @@ fn the_registers_read_as_after_reset() {
     assert_eq!(registers, reset);
 }
 
-/// The chip is built without its pins, so XT1 never runs. Selected as the
+/// XT1's oscillator has no model, so XT1 never runs. Selected as the
 /// FLL's reference, which it is after a reset, it has a fault, which sets
 /// XT1OFFG, and the REFO takes its place. XT1OFFG is set again as firmware
 /// clears it while the fault lasts, and the fault sets OFIFG. SLAU445I

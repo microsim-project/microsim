@@ -14,10 +14,10 @@
 //!
 //! # XT1
 //!
-//! The chip is built without its pins as yet, so XT1 has no crystal and never
-//! runs. Selected, it has a fault: XT1OFFG is set, and stays set however often
-//! firmware clears it. A clock that XT1 sources falls back to the REFO, as
-//! SLAU445I section 3.2.13 says for LF mode. That includes the FLL's
+//! XT1's oscillator has no model, so it takes no crystal on XIN and XOUT, and
+//! never runs. Selected, it has a fault: XT1OFFG is set, and stays set however
+//! often firmware clears it. A clock that XT1 sources falls back to the REFO,
+//! as SLAU445I section 3.2.13 says for LF mode. That includes the FLL's
 //! reference, which XT1 is after a PUC: "a crystal fault automatically causes
 //! the FLL reference source, FLLREFCLK, to be sourced by the REFO".
 //!

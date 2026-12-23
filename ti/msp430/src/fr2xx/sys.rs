@@ -20,13 +20,14 @@
 //! [`crate::fr2xx::pmm`]): a reset that a peripheral asks for sets its flag as
 //! the peripheral resets. A brownout clears all of them but its own.
 //!
-//! SYSUNIV gives the user NMI's sources, of which only the oscillator fault,
-//! OFIFG, has a model: it reads 04h while OFIFG and OFIE are set, as
-//! "Disabled interrupts do not affect the SYSRSTIV, SYSSNIV, SYSUNIV values",
-//! and the read clears OFIFG, SLASE59F table 6-9. A write clears OFIFG too:
-//! "Writing to this register clears all pending user NMI flags", SLAU445I
-//! table 1-20. The NMI pin's NMIIFG has no model, as NMIIE faults (see
-//! [`crate::fr2xx::sfr`]). Neither has any of the system NMI's sources, so
+//! SYSUNIV gives the user NMI's sources: the NMI pin's NMIIFG, 02h, ahead of
+//! the oscillator fault's OFIFG, 04h, each while it and its enable are set,
+//! as "Disabled interrupts do not affect the SYSRSTIV, SYSSNIV, SYSUNIV
+//! values", and the read clears the flag it gives, SLASE59F table 6-9. A
+//! write clears both: "Writing to this register clears all pending user NMI
+//! flags", SLAU445I table 1-20. SVSH, which table 6-9 gives NMIIFG to as
+//! well, has no model (see [`crate::fr2xx::pmm`]). None of the system NMI's
+//! sources has a model, so
 //! SYSSNIV reads as 0, "No interrupt pending", and a write to it faults. The
 //! boot loader's SYSBSLC, the JTAG mailbox and SYSCFG1 and SYSCFG2, which
 //! belong to the infrared modulation and the ADC, have no model.
@@ -172,8 +173,10 @@ pub mod syscfg0 {
     pub const PASSWORD: u16 = 0xA500;
 }
 
-/// SYSUNIV's value for the oscillator fault. SLASE59F table 6-9.
-const UNIV_OFIFG: u32 = 0x04;
+/// SYSUNIV's sources, each its enable, its flag and its value, from the
+/// highest priority. SLASE59F table 6-9.
+const UNIV: [(u16, u16, u32); 2] =
+    [(ie1::NMIIE, ifg1::NMIIFG, 0x02), (ie1::OFIE, ifg1::OFIFG, 0x04)];
 
 /// The offsets of the registers that have a model.
 const SYSCTL: u32 = 0x00;
@@ -226,11 +229,13 @@ impl MemoryMapped for Sys {
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
             SYSUNIV => {
                 let sfr = &mut cx.shared_mut::<Shared>().sfr;
-                if sfr[IE1] & ie1::OFIE == 0 || sfr[IFG1] & ifg1::OFIFG == 0 {
+                let pending = sfr[IE1] & sfr[IFG1];
+                let Some(&(_, bit, value)) = UNIV.iter().find(|(_, bit, _)| pending & bit != 0)
+                else {
                     return Ok(0);
-                }
-                sfr[IFG1] &= !ifg1::OFIFG;
-                Ok(UNIV_OFIFG)
+                };
+                sfr[IFG1] &= !bit;
+                Ok(value)
             }
             SYSSNIV => Ok(0),
             SYSRSTIV => {
@@ -281,7 +286,7 @@ impl MemoryMapped for Sys {
             }
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
             SYSUNIV => {
-                cx.shared_mut::<Shared>().sfr[IFG1] &= !ifg1::OFIFG;
+                cx.shared_mut::<Shared>().sfr[IFG1] &= !(ifg1::OFIFG | ifg1::NMIIFG);
                 Ok(())
             }
             SYSSNIV => Err(PeripheralFault::Unmodelled {

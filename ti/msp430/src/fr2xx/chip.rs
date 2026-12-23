@@ -39,8 +39,8 @@
 //! faults when firmware touches it, naming the register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
-//! bonds, on the board's net or one of its own: see [`crate::port`].
-//! RST/NMI is not a pin as yet, so a board that wires it is refused.
+//! bonds, and for RST/NMI, on the board's net or one of its own: see
+//! [`crate::port`] and [`crate::fr2xx::reset`].
 //!
 //! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
 //! and the watchdog runs after a PUC, see [`crate::fr2xx::wdt`].
@@ -65,17 +65,20 @@ use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::{ComponentFault, FindingKind};
-use microsim_desc::{Chip as Description, Peripheral as PeripheralDescription, set_param};
+use microsim_desc::{
+    Chip as Description, PadDrivers, Peripheral as PeripheralDescription, set_param,
+};
 use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
 use super::cs::Cs;
 use super::frctl::Frctl;
 use super::pmm::Pmm;
-use super::sfr::Sfr;
+use super::reset::Rst;
+use super::sfr::{RPCR, Sfr};
 use super::sys::{Shared, Sys, syscfg0};
 use crate::cpux::{Cpux, Step};
-use crate::pins::{INTERNAL, nets, package, pad_drivers, pads, pin_nets};
+use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
 use crate::port::{self, Functions, Pins};
 use crate::unmodelled::Unmodelled;
 use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, timer_a};
@@ -723,6 +726,27 @@ fn timer(
     timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), outputs)
 }
 
+/// RST/NMI of `device`, among `pins`, with its pull resistor, which pulls
+/// up after power-on as SFRRPCR's reset value has it, through what
+/// `pad_drivers` give its pad.
+fn rst(
+    device: &Description,
+    (pins, pad_drivers): (&Pins, &PadDrivers),
+    sim: &mut Builder,
+) -> Result<Rst, String> {
+    let Some(pad) = device.pads.iter().find(|pad| is_rst(pad)) else {
+        return Err("it has no RST/NMI".to_owned());
+    };
+    let Some(&pin) = pins.get(&pad.name) else {
+        return Err("its package bonds no RST/NMI pin".to_owned());
+    };
+    let sfr = device.peripherals.iter().find(|p| p.kind == "sfr");
+    let sfrrpcr = sfr.and_then(|sfr| sfr.registers.iter().find(|r| r.name == "SFRRPCR"));
+    let Some(sfrrpcr) = sfrrpcr else { return Err("its SFRs have no SFRRPCR".to_owned()) };
+    let pull = sim.add_driver(pin.net, pad_drivers.of(&pad.name));
+    Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
+}
+
 /// The vectors of `device`'s NMIs, which GIE does not mask: SYS's, which
 /// collects their sources. SLAU445I section 1.3.1.
 fn nonmaskable(device: &Description) -> u64 {
@@ -754,14 +778,15 @@ impl Core for Processor {
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
         let package = package(device, part.as_deref()).map_err(refuse)?;
-        // RST/NMI is not a pin as yet.
-        let pins = pin_nets(device, (package, false), &wiring.pins, rails, sim)
+        let pins = pin_nets(device, (package, true), &wiring.pins, rails, sim)
             .map_err(BuildError::NoSuchPin)?;
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
+        let rst = rst(device, (&pins, &pad_drivers), sim).map_err(refuse)?;
         let functions = functions(device, sim);
         let lock = sim.add_net("PMM.LOCKLPM5");
         let lock_driver = sim.add_driver(lock, INTERNAL);
         let delay = fr2xx::reset::delay(device, &params, sim, sim.component()).map_err(refuse)?;
+        let shortest = crate::reset::shortest_pulse(device, "tRESET").map_err(refuse)?;
         let cs = clock_system(device, &params, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
         let mclk = cs.reset_hz();
@@ -799,11 +824,18 @@ impl Core for Processor {
                 "frctl" => peripherals.push(name, Frctl::new(base)),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
-            for register in &peripheral.registers {
+            // SFRRPCR is the reset logic's.
+            let claimed = peripheral.registers.iter().filter(|r| r.address != rst.sfrrpcr);
+            for register in claimed {
                 map.claim(register.address, register.address + register.size / 8 - 1, id);
             }
         }
-        peripherals.push("RESET", fr2xx::reset::new(delay, !skip_start_up));
+        let pulled = fr2xx::reset::pull(shared.sfr[RPCR]);
+        let now = sim.now();
+        sim.nets_mut().drive(rst.pull, pulled, now);
+        let logic = fr2xx::reset::new((delay, !skip_start_up), rst, shortest, pulled);
+        let id = peripherals.push("RESET", logic);
+        map.claim(rst.sfrrpcr, rst.sfrrpcr + 1, id);
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
         // The watchdog and the timers count in clock domains of their own,

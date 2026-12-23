@@ -275,6 +275,14 @@ typical = "1 ms"
 conditions = "VCC = 3 V"
 checked = true
 
+# SLASE59F table 5-3: tRESET, "Pulse duration required at RST/NMI pin to
+# accept a reset".
+[parameter.tRESET]
+type = "time"
+minimum = "2 us"
+conditions = "VCC = 3 V"
+checked = true
+
 # SLASE59F table 5-7: the REFO's calibrated frequency, typically 32768 Hz,
 # within its "absolute calibrated tolerance" of ±3.5 %: 31621.1 to 33914.9 Hz,
 # rounded inwards.
