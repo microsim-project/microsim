@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["elf", "intel-hex", "firmware", "loader", "microsim"]
+categories = ["embedded", "parser-implementations"]
 exclude.workspace = true
 
 [dependencies]

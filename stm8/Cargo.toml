@@ -1,12 +1,14 @@
 [package]
 name = "microsim-stm8"
-description = "STM8 CPU core and STM8S chips for Microsim"
+description = "STM8 CPU core and STM8S chips for Microsim: the STM8S003, STM8S103, STM8S105 and STM8S207"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["stm8", "stm8s", "emulator", "simulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
 
 [dependencies]

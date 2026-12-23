@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["rp2040", "raspberry-pi", "pico", "emulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
 
 [dependencies]

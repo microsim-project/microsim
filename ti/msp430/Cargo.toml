@@ -1,12 +1,14 @@
 [package]
 name = "microsim-msp430"
-description = "MSP430 CPU core for Microsim"
+description = "MSP430 CPU core and chips for Microsim: the MSP430G2553 and MSP430FR2433"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["msp430", "ti", "emulator", "simulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
 
 [dependencies]

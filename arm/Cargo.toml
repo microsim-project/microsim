@@ -1,12 +1,14 @@
 [package]
 name = "microsim-arm"
-description = "ARM Cortex-M0+ (ARMv6-M) CPU core for Microsim"
+description = "ARM Cortex-M0+ (ARMv6-M) and Cortex-M4 (ARMv7-M) CPU cores for Microsim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["arm", "cortex-m", "emulator", "simulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
 
 [dependencies]

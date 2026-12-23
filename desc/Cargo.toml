@@ -7,6 +7,14 @@ rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = [
+  "microcontroller",
+  "registers",
+  "peripheral",
+  "simulator",
+  "microsim",
+]
+categories = ["embedded", "simulation"]
 exclude.workspace = true
 
 [dependencies]

@@ -1,12 +1,19 @@
 [package]
 name = "microsim"
-description = "Microsim, a simulator that runs unmodified microcontroller firmware: one crate for all of it"
+description = "Simulate microcontrollers and the circuits around them, to test unmodified firmware like ordinary software"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = true
 license.workspace = true
 repository.workspace = true
+keywords = ["simulator", "emulator", "firmware", "microcontroller", "testing"]
+categories = [
+  "embedded",
+  "emulators",
+  "simulation",
+  "development-tools::testing",
+]
 exclude.workspace = true
 
 [features]
