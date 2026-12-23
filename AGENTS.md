@@ -156,11 +156,15 @@ Each published crate has a version of its own, apart from `microsim` and
   the next version: a patch, such as 0.1.1, or a minor version, such as 0.2.0,
   if the change is breaking. A breaking change turns an unreleased patch into a
   minor version.
-- A crate that exposes the types of another is broken by a breaking change of
-  that one. `microsim` re-exports nearly every crate, so it is broken by them
-  too.
 - Set the version in the crate's `Cargo.toml`, and the same version for it in
   the root `Cargo.toml`, in the same change.
+- After a patch, the crates that depend on it keep their versions, as their
+  published releases accept it.
+- After a breaking change, the crates that depend on it, directly or not, get a
+  new minor version too, with an entry that names the new version of the
+  dependency. Otherwise they do not work together with crates that use it. For
+  `microsim-core`, that is every crate but `microsim-loader` and
+  `microsim-netlist`.
 - `just semver` compares the APIs with the published crates and fails if a
   version is too low for its changes. It does not see changes in behaviour, or
   those that a crate only re-exports.
@@ -183,5 +187,6 @@ examples, publish the crates whose versions are new, and tag each as
 ## Issues
 
 Work is tracked in Linear, in the project "microsim". Move an issue to In
-Progress when starting it, and mention it in the commit message body where it
-helps the reader.
+Progress when starting it, move it to "In Review" when commits exist and move
+them to "Done" when it is merged. Don't reference tickets in commit messages.
+
