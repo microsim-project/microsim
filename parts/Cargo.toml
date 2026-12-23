@@ -4,7 +4,6 @@ description = "Models of real parts for Microsim, written from their datasheets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["electronics", "simulator", "sensor", "flash", "microsim"]

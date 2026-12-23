@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
   "arm",
-  "atdf",
   "avr",
   "board",
   "cli",
@@ -11,7 +10,6 @@ members = [
   "devices",
   "examples/game-of-life",
   "loader",
-  "mchp",
   "microsim",
   "netlist",
   "parts",
@@ -23,7 +21,9 @@ members = [
   "stm8",
   "msp430",
   "tools/asm",
+  "tools/atdf",
   "tools/atdf2chipdesc",
+  "tools/mchp",
   "tools/svd",
   "tools/svd2chipdesc",
   "wdc",
@@ -33,8 +33,6 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
-# Crates that may be published say so with publish = true.
-publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/microsim-project/microsim"
 # The published crates leave out their tests, which need tools that are not
@@ -43,12 +41,12 @@ repository = "https://github.com/microsim-project/microsim"
 exclude = ["/tests", "/atdf"]
 
 [workspace.dependencies]
-# The crates that may be published need a version beside their path, kept in
+# The published crates need a version beside their path, kept in
 # step with the workspace's. The tools that only tests use need none.
 microsim = { path = "microsim", version = "0.1.0" }
 microsim-arm = { path = "arm", version = "0.1.0" }
 microsim-asm = { path = "tools/asm" }
-microsim-atdf = { path = "atdf" }
+microsim-atdf = { path = "tools/atdf" }
 microsim-avr = { path = "avr", version = "0.1.0" }
 microsim-board = { path = "board", version = "0.1.0" }
 microsim-core = { path = "core", version = "0.1.0" }

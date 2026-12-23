@@ -4,7 +4,6 @@ description = "Western Design Center's W65C02S CPU core for Microsim, and a boar
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["6502", "65c02", "w65c02s", "emulator", "microsim"]

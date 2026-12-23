@@ -10,7 +10,7 @@
 # The programs are stripped to keep them small.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-suite="$here/../../../../vendor/riscv-arch-test"
+suite="$here/../../../vendor/riscv-arch-test"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

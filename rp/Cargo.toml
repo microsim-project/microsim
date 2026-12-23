@@ -4,7 +4,6 @@ description = "Raspberry Pi microcontrollers for Microsim: the RP2040"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["rp2040", "raspberry-pi", "pico", "emulator", "microsim"]

@@ -4,7 +4,6 @@ description = "STM32 microcontrollers for Microsim: the STM32C031, STM32G071 and
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["stm32", "arm", "cortex-m", "emulator", "microsim"]

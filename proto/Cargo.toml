@@ -4,7 +4,6 @@ description = "Bus protocols for Microsim: I²C, SPI, 1-Wire and USB at the pins
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["i2c", "spi", "onewire", "usb", "microsim"]

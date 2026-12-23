@@ -4,7 +4,6 @@ description = "Simulate microcontrollers and the circuits around them, to test u
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["simulator", "emulator", "firmware", "microcontroller", "testing"]

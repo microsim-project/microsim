@@ -4,7 +4,6 @@ description = "AVR CPU core and megaAVR chips for Microsim: the ATmega328P, ATme
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["avr", "atmega328p", "arduino", "emulator", "microsim"]

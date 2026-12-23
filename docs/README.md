@@ -202,14 +202,15 @@ firmware.
 The tools are what the tests and chip descriptions are made with. Microsim does
 not depend on them.
 
-- `mchp`, `tools/simavr-trace`, `tools/unicorn-trace`, `tools/hazard3-trace`,
-  `tools/ucsim-trace` and `tools/msp430-trace` run other simulators for the
-  differential tests: Microchip's own, [simavr][simavr], [Unicorn][unicorn],
-  Hazard3's RTL, SDCC's ucsim_stm8 and GDB's MSP430 simulator.
+- `tools/mchp`, `tools/simavr-trace`, `tools/unicorn-trace`,
+  `tools/hazard3-trace`, `tools/ucsim-trace` and `tools/msp430-trace` run other
+  simulators for the differential tests: Microchip's own, [simavr][simavr],
+  [Unicorn][unicorn], Hazard3's RTL, SDCC's ucsim_stm8 and GDB's MSP430
+  simulator.
 - `tools/asm` assembles the small programs of the tests with the platform's own
   toolchain.
-- `tools/svd`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read the vendors'
-  descriptions and draft chip descriptions from them.
+- `tools/svd`, `tools/atdf`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read
+  the vendors' descriptions and draft chip descriptions from them.
 
 ## Further reading
 

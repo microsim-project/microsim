@@ -4,7 +4,6 @@ description = "Firmware image loading (ELF, Intel HEX) for Microsim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["elf", "intel-hex", "firmware", "loader", "microsim"]

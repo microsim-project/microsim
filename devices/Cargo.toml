@@ -4,7 +4,6 @@ description = "Test bench devices for Microsim: a serial port and a USB host tha
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["uart", "usb", "simulator", "testing", "microsim"]

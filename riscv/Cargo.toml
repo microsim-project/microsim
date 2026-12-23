@@ -4,7 +4,6 @@ description = "RISC-V CPU core for Microsim: the Hazard3 of the RP2350"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = true
 license.workspace = true
 repository.workspace = true
 keywords = ["riscv", "hazard3", "rp2350", "emulator", "microsim"]
