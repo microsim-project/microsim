@@ -298,6 +298,19 @@ fn a_reset_puts_the_clock_and_the_shared_state_back() {
     assert_eq!(shared, [read(1), read(2), read(0), read(1), read(2)]);
 }
 
+/// The read asks for the clock to change from the next cycle, and the reset
+/// comes before that.
+#[test]
+fn a_reset_drops_a_change_of_the_clock_that_has_yet_to_come() {
+    let mut chip = chip(&[Op::Run(100)]);
+    chip.read(FAST, Size::Word).unwrap();
+    chip.reset(Reset::External).unwrap();
+    let clock = chip.chip.clock();
+    assert_eq!(clock.hz(), HZ);
+    assert_eq!(clock.time_of_edge(2) - clock.time_of_edge(1), Time::from_us(1));
+    run_out(&mut chip);
+}
+
 /// While a peripheral holds the chip in reset, its core does not run. Let
 /// go, it starts again from the beginning. A release of a chip that is not
 /// held changes nothing, and so does a hold of one that is: the reset

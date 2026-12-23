@@ -6,6 +6,11 @@ What changes for users of `microsim-core`.
 
 - A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer
   lost when the clock of another domain changes first.
+- `Clock::change` replaces a change from the same edge altogether. Before, the
+  edge kept the time that a first change with a phase had moved it to. It also
+  replaces a change from the edge after, which was a panic.
+- A chip's reset just before a change of its clock no longer panics. The change
+  does not come.
 
 ## 0.1.0
 

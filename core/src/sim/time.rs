@@ -297,6 +297,9 @@ struct Segment {
     /// plus `periods + n` periods.
     phase: Time,
     periods: u64,
+    /// The time the base edge would have had without the segment, which a
+    /// phase moves it from.
+    due: Time,
     /// Whether the clock was stopped before the base edge.
     restarted: bool,
 }
@@ -305,8 +308,16 @@ impl Segment {
     /// A segment from `edge` at `time`, whose periods count from there.
     fn new(rate: Rate, edge: u64, time: Time) -> Segment {
         let Rate { hz, nominal_hz } = rate;
-        let (base_edge, base_time, phase) = (edge, time, time);
-        Segment { hz, nominal_hz, base_edge, base_time, phase, periods: 0, restarted: false }
+        Segment {
+            hz,
+            nominal_hz,
+            base_edge: edge,
+            base_time: time,
+            phase: time,
+            periods: 0,
+            due: time,
+            restarted: false,
+        }
     }
 
     fn time_of_edge(&self, edge: u64) -> Time {
@@ -480,6 +491,7 @@ impl Clock {
             base_time: lead.time_of_edge(other_edge),
             phase: lead.phase,
             periods: lead.periods + (other_edge - lead.base_edge),
+            due: lead.time_of_edge(other_edge),
             restarted: self.stopped.is_some() || last.restarted && from_edge == last.base_edge,
         };
         if from_edge > 0 {
@@ -499,18 +511,33 @@ impl Clock {
     }
 
     /// Change the frequency as `change` says. Edges before its edge keep
-    /// their times.
+    /// their times. It replaces a change from the same edge, or from the edge
+    /// after, as if that had not been made.
     pub fn change(&mut self, change: ClockChange) {
+        self.change_at(Time::ZERO, change);
+    }
+
+    /// [`Clock::change`], made at `now`: the edge that it is from may be the
+    /// one that a change with a phase moved, and does not come before `now`.
+    pub(crate) fn change_at(&mut self, now: Time, change: ClockChange) {
         let ClockChange { from_edge, rate, phase } = change;
         let Rate { hz, nominal_hz } = rate;
         Self::check(hz);
         assert!(self.stopped.is_none(), "a stopped clock has no frequency to change");
+        // The change from the edge after never happens.
+        let base = self.segments[self.segments.len() - 1].base_edge;
+        let dropped = self.segments.len() > 1 && base == from_edge + 1;
+        if dropped {
+            self.segments.pop();
+        }
         let last = self.segments[self.segments.len() - 1];
         assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
-        let time = last.time_of_edge(from_edge);
-        let restarted = last.restarted && from_edge == last.base_edge;
+        let replaces = from_edge == last.base_edge;
+        let due = if replaces { last.due } else { last.time_of_edge(from_edge) };
+        let time = due.max(now);
+        let restarted = last.restarted && replaces;
         let segment = match phase {
-            None => Segment { restarted, ..Segment::new(rate, from_edge, time) },
+            None => Segment { due, restarted, ..Segment::new(rate, from_edge, time) },
             Some(phase) => {
                 let periods =
                     if time < phase { 0 } else { Segment::period_at_or_after(phase, hz, time) };
@@ -522,13 +549,21 @@ impl Clock {
                     base_time,
                     phase,
                     periods,
+                    due,
                     restarted,
                 }
             }
         };
         if segment != last {
             self.begin(segment);
+        } else if dropped {
+            self.changes += 1;
         }
+    }
+
+    /// Whether the clock's last change is from an edge after `edge`.
+    pub(crate) fn changes_after(&self, edge: u64) -> bool {
+        self.segments[self.segments.len() - 1].base_edge > edge
     }
 
     /// Go on with `segment`, which replaces the last one if it is from the same
@@ -812,6 +847,61 @@ mod tests {
             phase: Some(Time::from_us(5)),
         });
         assert_eq!(clock.time_of_edge(4), Time::from_us(5));
+    }
+
+    /// Without the first change, edge 100 is at 50 µs, wherever its phase put
+    /// it.
+    #[test]
+    fn a_change_replaces_one_with_a_phase_from_the_same_edge() {
+        let phased = |hz: u64, us| ClockChange {
+            from_edge: 100,
+            rate: hz.into(),
+            phase: Some(Time::from_us(us)),
+        };
+        let mut clock = Clock::new(2_000_000);
+        clock.change(phased(120_000, 1_000));
+        assert_eq!(clock.time_of_edge(100), Time::from_us(1_000));
+        clock.set_frequency(100, 1_000_000);
+        assert_eq!(clock.time_of_edge(100), Time::from_us(50));
+        assert_eq!(clock.time_of_edge(101), Time::from_us(51));
+        clock.change(phased(120_000, 1_000));
+        clock.change(phased(250_000, 60));
+        assert_eq!(clock.time_of_edge(100), Time::from_us(60));
+        assert_eq!(clock.time_of_edge(99), Time::from_us(49) + Time::from_ns(500));
+    }
+
+    /// Edge 100, moved from 50 µs to 1 ms, comes at once if the change is
+    /// replaced at 70 µs, and at its own time if that is at 40 µs.
+    #[test]
+    fn an_edge_that_a_phase_moved_does_not_come_before_the_change_is_replaced() {
+        let phase = Some(Time::from_us(1_000));
+        let slow = ClockChange { from_edge: 100, rate: 120_000.into(), phase };
+        let fast = ClockChange { from_edge: 100, rate: 1_000_000.into(), phase: None };
+        for (now, expected) in [(70, 70), (40, 50)] {
+            let mut clock = Clock::new(2_000_000);
+            clock.change(slow);
+            clock.change_at(Time::from_us(now), fast);
+            assert_eq!(clock.time_of_edge(100), Time::from_us(expected));
+            assert_eq!(clock.time_of_edge(101), Time::from_us(expected + 1));
+        }
+    }
+
+    /// A change from edge 11 has not come yet at edge 10. That it does not come
+    /// counts, though the clock is as it was before.
+    #[test]
+    fn a_change_from_the_edge_before_another_replaces_it() {
+        let mut clock = Clock::new(1_000_000);
+        clock.set_frequency(4, 500_000);
+        clock.set_frequency(11, 4_000_000);
+        clock.set_frequency(10, 1_000_000);
+        assert_eq!(clock.time_of_edge(10), Time::from_us(16));
+        assert_eq!(clock.time_of_edge(12), Time::from_us(18));
+
+        let mut clock = Clock::new(1_000_000);
+        clock.set_frequency(1, 4_000_000);
+        clock.set_frequency(0, 1_000_000);
+        assert_eq!(clock.changes(), 2);
+        assert_eq!(clock.time_of_edge(5), Time::from_us(5));
     }
 
     #[test]

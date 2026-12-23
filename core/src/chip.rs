@@ -376,7 +376,8 @@ impl Chip {
                         let BoardClock { hz, phase } = clock;
                         self.rate = hz.into();
                         let rate = self.rate;
-                        self.domains.change_chip(ClockChange { from_edge, rate, phase });
+                        let change = ClockChange { from_edge, rate, phase };
+                        self.domains.change_chip(time, change);
                     } else if self.has_run {
                         self.domains.restart_oscillator(domain, clock, time);
                     } else {
@@ -732,7 +733,8 @@ impl Chip {
         cycle: u64,
     ) {
         if let Some(change) = frequency {
-            self.domains.change_chip(change);
+            let now = self.clock().time_of_edge(cycle);
+            self.domains.change_chip(now, change);
         }
         for &(domain, open) in gates {
             let changed = self.domains.set(domain, open, cycle);
@@ -830,8 +832,11 @@ impl Chip {
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
         let rate = self.rate;
-        if self.clock().rate() != rate {
-            self.domains.change_chip(ClockChange { from_edge: cycle, rate, phase: None });
+        // A change that a peripheral asked for from the next edge does not
+        // come.
+        if self.clock().rate() != rate || self.clock().changes_after(cycle) {
+            let now = self.clock().time_of_edge(cycle);
+            self.domains.change_chip(now, ClockChange { from_edge: cycle, rate, phase: None });
         }
         let changed = self.domains.reset(cycle);
         self.io.domains_changed(&changed, cycle);
