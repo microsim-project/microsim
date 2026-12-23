@@ -4,7 +4,8 @@
 //! IWDG_SW = 0 starts it at reset (section 22.3.2).
 //!
 //! The PY32F002B-C has the option IWDG_STOP, which at 0 freezes the counter in
-//! Stop mode (PY32F002B-C Reference Manual V1.0 section 4.8.6). Without it the
+//! Stop mode (PY32F002B-C Reference Manual V1.0 section 4.8.6), and so has the
+//! PY32F040 (PY32F040 Reference Manual V0.2 section 4.7.6). Without it the
 //! watchdog runs on there.
 // TODO: measure on hardware: how long the updates of IWDG_PR and IWDG_RLR
 // take, on which the manual gives nothing. Puya's HAL has "5 RC LSI divided by

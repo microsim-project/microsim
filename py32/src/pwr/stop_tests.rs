@@ -623,6 +623,29 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
     assert_ne!(b.read(TIM3_CNT), 0);
 }
 
+/// PY32F040 Reference Manual V0.2 section 4.7.6, IWDG_STOP: "Set the timer
+/// running state of iwdg in stop mode", 0 to freeze it and 1, as shipped, to
+/// have it run on. Section 25.3.1: from 0xFFF, over 4, that is 500 ms.
+#[test]
+fn iwdg_stop_freezes_the_py32f040s_watchdog_in_stop() {
+    for (option, resets) in [(1, true), (0, false)] {
+        let mut b = f040(&[("IWDG_STOP", option)]);
+        b.set(IWDG_KR, 0xCCCC).stop().after(Time::from_ms(490));
+        assert!(b.stopped());
+        b.after(Time::from_ms(30));
+        assert_eq!(b.read(RCC_CSR) >> 29 & 1 == 1, resets, "IWDGRSTF with {option}");
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 table 6-2: the RTC runs on in Stop mode and
+/// wakes the chip, through EXTI's line 19 (section 12.2.6).
+#[test]
+fn the_rtc_wakes_the_py32f040_from_stop() {
+    let mut b = f040(&[]);
+    b.rtc(RTC_ON_LSI, SECIE).set(RTC + 0x04, 0).stop().after(periods(5));
+    assert!(!b.stopped());
+}
+
 /// The chip wakes on the HSI, at the frequency it had, undivided and through
 /// the same prescaler, with the PLL and the HSE off, and no HSIRDYF.
 ///

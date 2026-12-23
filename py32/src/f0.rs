@@ -237,6 +237,7 @@ fn model(kind: &str) -> Option<Model> {
         "comp_f002b_c" => (comp::add_f002b_c, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
+        "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b" => (f002b::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b_c" => (f002b_c::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
@@ -325,7 +326,6 @@ const KINDS: &[(&str, &str)] = &[
     ("comp_f002b_c", include_str!("../chips/f0/comp.toml")),
     ("comp_f040", include_str!("../chips/f0/comp.toml")),
     ("crc", include_str!("../chips/f0/crc.toml")),
-    ("crc_f040", include_str!("../chips/f0/crc.toml")),
     ("ctc", include_str!("../chips/f0/ctc.toml")),
     ("dbg", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002a", include_str!("../chips/f0/dbg.toml")),
@@ -351,7 +351,6 @@ const KINDS: &[(&str, &str)] = &[
     ("i2c_f002b", include_str!("../chips/f0/i2c.toml")),
     ("i2c_f040", include_str!("../chips/f0/i2c_f040.toml")),
     ("iwdg", include_str!("../chips/f0/iwdg.toml")),
-    ("iwdg_f040", include_str!("../chips/f0/iwdg.toml")),
     ("lcd", include_str!("../chips/f0/lcd.toml")),
     ("led", include_str!("../chips/f0/led.toml")),
     ("lptim", include_str!("../chips/f0/lptim.toml")),
@@ -371,7 +370,6 @@ const KINDS: &[(&str, &str)] = &[
     ("rcc_f003", include_str!("../chips/f0/rcc_f003.toml")),
     ("rcc_f040", include_str!("../chips/f0/rcc_f040.toml")),
     ("rtc", include_str!("../chips/f0/rtc.toml")),
-    ("rtc_f040", include_str!("../chips/f0/rtc.toml")),
     ("spi", include_str!("../chips/f0/spi.toml")),
     ("spi_f002a", include_str!("../chips/f0/spi.toml")),
     ("spi_f002b", include_str!("../chips/f0/spi.toml")),
@@ -403,7 +401,6 @@ const KINDS: &[(&str, &str)] = &[
     ("usart_f002b", include_str!("../chips/f0/usart.toml")),
     ("usart_f040", include_str!("../chips/f0/usart_f040.toml")),
     ("wwdg", include_str!("../chips/f0/wwdg.toml")),
-    ("wwdg_f040", include_str!("../chips/f0/wwdg.toml")),
 ];
 
 /// The PY32F030, as its description files give it.

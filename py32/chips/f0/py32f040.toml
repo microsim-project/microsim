@@ -895,7 +895,7 @@ gate = { register = "RCC.APBENR2", bit = 21 }
 checked = true
 
 [peripheral.CRC]
-kind = "crc_f040"
+kind = "crc"
 base = 0x4002_3000
 size = 0x400
 gate = { register = "RCC.AHBENR", bit = 12 }
@@ -994,7 +994,7 @@ gate = { register = "RCC.APBENR1", bit = 22 }
 checked = true
 
 [peripheral.IWDG]
-kind = "iwdg_f040"
+kind = "iwdg"
 base = 0x4000_3000
 size = 0x400
 checked = true
@@ -1038,7 +1038,7 @@ interrupts = { global = 4 }
 checked = true
 
 [peripheral.RTC]
-kind = "rtc_f040"
+kind = "rtc"
 base = 0x4000_2800
 size = 0x400
 interrupts = { global = 2 }
@@ -1173,7 +1173,7 @@ gate = { register = "RCC.APBENR1", bit = 19 }
 checked = true
 
 [peripheral.WWDG]
-kind = "wwdg_f040"
+kind = "wwdg"
 base = 0x4000_2C00
 size = 0x400
 interrupts = { global = 0 }

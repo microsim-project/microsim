@@ -7,10 +7,15 @@
 //!
 //! The PY32F002B-C's is 0x2020_0061 (PY32F002B-C Reference Manual V1.0 section
 //! 22.9.1).
+//!
+//! The PY32F040's DBG_IDCODE has no value in its manual either, and it has more
+//! freeze bits (PY32F040 Reference Manual V0.2 section 31.9). DBG_SLEEP, which
+//! keeps HCLK running for a debugger while the core sleeps, changes nothing.
 
 use microsim_stm32::dbg::{
-    Bits, DBG_IWDG_STOP, DBG_LPTIM1_STOP, DBG_RTC_STOP, DBG_STOP, DBG_TIM1_STOP, DBG_TIM3_STOP,
-    DBG_TIM14_STOP, DBG_TIM16_STOP, DBG_TIM17_STOP, DBG_WWDG_STOP, add_with,
+    Bits, DBG_I2C1_SMBUS_TIMEOUT, DBG_IWDG_STOP, DBG_LPTIM1_STOP, DBG_RTC_STOP, DBG_STOP,
+    DBG_TIM1_STOP, DBG_TIM2_STOP, DBG_TIM3_STOP, DBG_TIM6_STOP, DBG_TIM7_STOP, DBG_TIM14_STOP,
+    DBG_TIM15_STOP, DBG_TIM16_STOP, DBG_TIM17_STOP, DBG_WWDG_STOP, add_with,
 };
 use microsim_stm32::{Context, PeripheralDescription};
 
@@ -25,9 +30,28 @@ const BITS: Bits = Bits {
     ],
 };
 
+/// PY32F040 Reference Manual V0.2 sections 31.9.2 to 31.9.4. The bit of the
+/// I2C2 reads as 0.
+///
+/// The table of DBG_APB_FZ2 reserves bit 16, which the register's drawing and
+/// Puya's header give to TIM15.
+const F040_BITS: Bits = Bits {
+    cr: DBG_STOP | DBG_SLEEP,
+    fz: [
+        BITS.fz[0] | DBG_I2C1_SMBUS_TIMEOUT | DBG_TIM7_STOP | DBG_TIM6_STOP | DBG_TIM2_STOP,
+        BITS.fz[1] | DBG_TIM15_STOP,
+    ],
+};
+const DBG_SLEEP: u32 = 1 << 0;
+
 /// Add DBG.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, cx, BITS, None);
+}
+
+/// Add the PY32F040's DBG.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, cx, F040_BITS, None);
 }
 
 /// Add the PY32F002B-C's DBG, with the DBG_IDCODE of its description:

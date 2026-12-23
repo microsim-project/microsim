@@ -14,6 +14,11 @@
 //!
 //! Not modelled, and a fault: accesses narrower than a word, as the unit
 //! takes "32-bit data input" (section 13.2), and reserved bits.
+//!
+//! The PY32F040's is the same. The PY32F040 Reference Manual V0.2 "supports
+//! configuration of CRC initial values" (section 13.2), and names a register
+//! CRC_INIT in the description of RESET (section 13.4.3), but it has no such
+//! register in its list, so an access past CRC_CR is a fault there too.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};

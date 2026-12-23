@@ -41,6 +41,26 @@ fn the_registers_keep_the_bits_of_the_chips_peripherals_and_no_others() {
     }
 }
 
+/// PY32F040 Reference Manual V0.2 sections 31.9.1 to 31.9.4: no value for
+/// DBG_IDCODE, DBG_STOP and DBG_SLEEP, the freeze bits of the LPTIM, the I2C1,
+/// the IWDG, the WWDG, the RTC, TIM7, TIM6, TIM3 and TIM2, and those of TIM17
+/// to TIM14 and TIM1. Section 8.5.15 has DBG's clock in RCC_APBENR2.
+#[test]
+fn the_py32f040_has_the_bits_of_its_peripherals() {
+    let config = crate::py32f040::Config::new(crate::py32f040::device());
+    let mut b = Bench::with(config, DBG).enable(RCC_APBENR1 + 4, 1 << 10);
+    assert!(b.unreadable(reg::IDCODE).contains("DBG_IDCODE"));
+    for (offset, bits) in
+        [(reg::CR, 0b11), (reg::APB_FZ1, 0x8020_1C33), (reg::APB_FZ2, 0x0007_8800)]
+    {
+        assert_eq!(b.read(offset), 0, "{offset:#x}");
+        assert_eq!(b.set(offset, bits).read(offset), bits, "{offset:#x}");
+        for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+            assert!(b.refused(offset, 1 << bit).contains("reserved"), "{offset:#x} bit {bit}");
+        }
+    }
+}
+
 /// RM section 28.9.2: DBG_CR "is asynchronously reset by a power-on reset (not
 /// a system reset)".
 #[test]

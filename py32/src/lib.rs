@@ -29,7 +29,8 @@
 //! other bits in some of its peripherals.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
-//! PWR, SYSCFG, the flash, the ports and EXTI have models.
+//! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the CRC, the watchdogs and the
+//! RTC have models.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the
