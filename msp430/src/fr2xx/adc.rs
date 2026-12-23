@@ -716,8 +716,8 @@ impl Regs {
         let temperature = self.params.temperature.as_ref();
         let Some(celsius) = temperature.and_then(|given| cx.measure(given, sample.end)) else {
             return Err(PeripheralFault::Unmodelled {
-                what: "the ADC's temperature sensor without a temperature for it to read, \
-                       which Config::temperature gives",
+                what: "the ADC's temperature sensor without a temperature for it to read \
+                       (Config::temperature, or the Die of a part built by name)",
             });
         };
         Ok(Some(sensor_volts(celsius)))

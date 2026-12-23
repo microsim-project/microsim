@@ -19,6 +19,7 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
         ("py32f040c1bt6", "PY32F040C1BT6", Family::Py32, "PY32F040", "LQFP48_C1"),
         ("stm8s103f3p", "STM8S103F3P", Family::Stm8, "STM8S103", "TSSOP20"),
         ("MSP430g2553in20", "MSP430G2553IN20", Family::Msp430, "MSP430G2553", "N20"),
+        ("msp430fr2433irge", "MSP430FR2433IRGE", Family::Msp430, "MSP430FR2433", "RGE"),
         ("rp2040", "RP2040", Family::Rp, "RP2040", "QFN56"),
     ];
     for (asked, name, family, chip, package) in expected {

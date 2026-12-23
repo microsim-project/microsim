@@ -180,6 +180,111 @@ fn an_msp430_built_by_name_measures_the_temperature_of_its_die() {
     assert!(error.contains("without a temperature") && error.contains("Die"), "{error}");
 }
 
+/// The FRAM of an MSP430FR2433 that runs `code` from its start, 0C400h,
+/// with the reset vector at 0FFFEh. SLASE59F table 6-23.
+fn msp430fr_fram(code: &[u16]) -> Vec<u8> {
+    let mut fram = vec![0xFF; 0x3C00];
+    for (word, bytes) in code.iter().zip(fram.chunks_mut(2)) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    fram[0x3BFE..].copy_from_slice(&0xC400_u16.to_le_bytes());
+    fram
+}
+
+/// FRAM for an MSP430FR2433 that stops the watchdog, makes P1.0 an output,
+/// low, unlocks the pins and toggles it, every 6 cycles, for ever. SLASE59F
+/// tables 6-31 and 6-41: WDTCTL is at 01CCh, P1OUT at 0202h and P1DIR at
+/// 0204h. PM5CTL0, whose LOCKLPM5 holds the pins after a power-on, is at
+/// 0130h, SLAU445I section 8.3.1.
+fn msp430fr_toggler() -> Vec<u8> {
+    msp430fr_fram(&[
+        0x40B2, 0x5A80, 0x01CC, // mov.w #WDTPW|WDTHOLD, &WDTCTL
+        0x43C2, 0x0202, // mov.b #0, &P1OUT
+        0xD3D2, 0x0204, // bis.b #1, &P1DIR
+        0xC392, 0x0130, // bic.w #LOCKLPM5, &PM5CTL0
+        0xE3D2, 0x0202, // xor.b #1, &P1OUT
+        0x3FFD, // jmp to the xor.b
+    ])
+}
+
+/// FRAM for an MSP430FR2433 that converts the temperature sensor for ever,
+/// on channel 12 against AVCC at 3.3 V, and has P1.0 high while the result is
+/// at least 340. The typical sensor gives 913 mV and 3.35 mV/°C, SLASE59F
+/// table 5-22: 314 at 30 °C and 371 at 85 °C. PMMCTL2 at 0124h turns the
+/// sensor and the reference on, behind the password in PMMCTL0's upper byte,
+/// and the ADC samples for 192 cycles of MODCLK, more than tSENSOR(sample).
+fn msp430fr_thermostat() -> Vec<u8> {
+    msp430fr_fram(&[
+        0x40B2, 0x5A80, 0x01CC, // mov.w #WDTPW|WDTHOLD, &WDTCTL
+        0x40F2, 0x00A5, 0x0121, // mov.b #PMMPW_H, &PMMCTL0_H
+        0x40B2, 0x0009, 0x0124, // mov.w #TSENSOREN|INTREFEN, &PMMCTL2
+        0x43C2, 0x0202, // mov.b #0, &P1OUT
+        0xD3D2, 0x0204, // bis.b #1, &P1DIR
+        0xC392, 0x0130, // bic.w #LOCKLPM5, &PM5CTL0
+        0x4034, 0x000F, // mov.w #15, r4
+        0x8314, // dec.w r4
+        0x23FE, // jnz to the dec.w, for the reference to settle
+        0x40B2, 0x0710, 0x0700, // mov.w #ADCSHT_7|ADCON, &ADCCTL0
+        0x40B2, 0x0200, 0x0702, // mov.w #ADCSHP, &ADCCTL1
+        0x40B2, 0x000C, 0x070A, // mov.w #ADCINCH_12, &ADCMCTL0
+        0xD0B2, 0x0003, 0x0700, // again: bis.w #ADCENC|ADCSC, &ADCCTL0
+        0xB392, 0x071C, // bit.w #ADCIFG0, &ADCIFG
+        0x27FD, // jz to the bit.w
+        0x90B2, 0x0154, 0x0712, // cmp.w #340, &ADCMEM0, which clears ADCIFG0
+        0x2C03, // jhs to the bis.b
+        0xC3D2, 0x0202, // bic.b #1, &P1OUT
+        0x3FF3, // jmp again
+        0xD3D2, 0x0202, // bis.b #1, &P1OUT
+        0x3FF0, // jmp again
+    ])
+}
+
+/// The MSP430FR2433 is built by name too, from the FRAM it was programmed
+/// with. RST/NMI is on VCC.
+#[test]
+fn an_msp430fr2433_built_by_name_runs_from_the_fram_it_was_programmed_with() {
+    let (mut sim, rails, led) = board();
+    let u1 = part("msp430fr2433irge")
+        .and_then(|part| part.pad("P1.0", led))
+        .and_then(|part| part.pad("RST", rails.vcc))
+        .and_then(|part| part.memory("fram", &msp430fr_toggler()))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(u1.name(), "MSP430FR2433");
+
+    assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    let levels = levels(&sim, led);
+    assert_eq!(levels[..4], [Level::Low, Level::High, Level::Low, Level::High]);
+}
+
+/// The MSP430FR2433's handle is its die too, whose temperature its sensor
+/// reads.
+#[test]
+fn an_msp430fr2433_built_by_name_measures_the_temperature_of_its_die() {
+    let build = || {
+        let (mut sim, rails, led) = board();
+        let u1 = part("MSP430FR2433IRGE")
+            .and_then(|part| part.pad("P1.0", led))
+            .and_then(|part| part.pad("RST", rails.vcc))
+            .and_then(|part| part.memory("fram", &msp430fr_thermostat()))
+            .and_then(|part| part.rails(rails).build("U1", &mut sim))
+            .unwrap_or_else(|error| panic!("{error}"));
+        (sim, led, u1.handle::<Die>().unwrap().clone())
+    };
+
+    let (mut sim, led, die) = build();
+    die.set_temperature(&mut sim, 30.0);
+    die.temperature().set(&mut sim, Time::from_ms(5), 85.0);
+    assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(led), Level::Low);
+    assert_eq!(sim.run_until(Time::from_ms(6)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(led), Level::High);
+
+    let (mut sim, ..) = build();
+    let error = sim.run_until(Time::from_ms(5)).unwrap_err().to_string();
+    assert!(error.contains("without a temperature") && error.contains("Die"), "{error}");
+}
+
 /// Every PY32 model has the temperature sensor, and no STM32's.
 #[test]
 fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
@@ -259,6 +364,12 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses() {
     let error = refused(n20().fuse("BSLSKEY", 0));
     let PartError::Fuse { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "the MSP430G2553 has no fuse BSLSKEY");
+
+    let rge = || part("MSP430FR2433IRGE").unwrap();
+    assert!(rge().memory("info", &[0xFF; 0x200]).is_ok());
+    let error = refused(rge().memory("ram", &[0]));
+    let PartError::Memory { why, .. } = error else { panic!("{error}") };
+    assert_eq!(why, "ram is not a memory to program: those are fram, info");
 
     let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(n20().firmware(&elf));

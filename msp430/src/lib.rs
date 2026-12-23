@@ -44,7 +44,7 @@ mod tests;
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
 pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] =
-    &[x2xx::msp430g2553];
+    &[x2xx::msp430g2553, fr2xx::msp430fr2433];
 
 pub use cpu::{Access, Cpu, Registers, Requests, Step, flag};
 pub use decode::Width;
