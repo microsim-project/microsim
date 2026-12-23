@@ -100,6 +100,11 @@
 //! The LSI and the LSE can be the system clock too. While one is, it runs
 //! whatever else asks for it, and LSION or LSEON may not be cleared.
 //!
+//! RCC_ICSCR's HSICAL differs from chip to chip (section 6.4.2), and the model
+//! reads it as 0. HSITRIM can only be written with its reset value, at which
+//! the HSI has the frequency of the datasheet.
+// TODO: read HSICAL on a C031 and a G071.
+//!
 //! RCC_CIER enables the clock ready interrupts: a flag in RCC_CIFR rises
 //! when its clock becomes ready while its enable is set, and RCC requests
 //! its interrupt while a flag is set. RCC_CICR clears them.
@@ -107,16 +112,16 @@
 //! RCC_CFGR puts clocks out on the pins MCO and MCO2: see [`outputs`].
 //! RCC_CSR1 puts the LSI or the LSE out on LSCO: see the `lsco` module.
 //!
-//! Not modelled, and a fault: the LSE's bypass, the HSE or the LSE without a
-//! crystal that it takes on its pins or a clock for a bypassed HSE, setting
-//! HSEON or HSION again before HSERDY or HSIRDY drops, the PLL running from
-//! HSI16 with HSION clear, PLLRCLK as the system clock with PLLREN clear, the
-//! clock security system, RTCCLK from HSE/32, setting LSEON again before LSERDY
-//! drops, an RTC domain reset while the LSE runs or LSERDY is set, a write to
-//! RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a USART,
-//! LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an HCLK that is not a
-//! whole number of hertz (such as HSIDIV × AHB prescaler above 1024), reserved
-//! values, and every register not mentioned here.
+//! Not modelled, and a fault: trimming the HSI, the LSE's bypass, the HSE or
+//! the LSE without a crystal that it takes on its pins or a clock for a
+//! bypassed HSE, setting HSEON or HSION again before HSERDY or HSIRDY drops,
+//! the PLL running from HSI16 with HSION clear, PLLRCLK as the system clock
+//! with PLLREN clear, the clock security system, RTCCLK from HSE/32, setting
+//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
+//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
+//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
+//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
+//! above 1024), reserved values, and every register not mentioned here.
 //! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
 //! for when those have models.
 
@@ -140,6 +145,7 @@ use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralRe
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 const CR: u32 = 0x00;
+const ICSCR: u32 = 0x04;
 const CFGR: u32 = 0x08;
 const CIER: u32 = 0x18;
 const CIFR: u32 = 0x1C;
@@ -256,6 +262,11 @@ const CSR2_BITS: u32 = RESET_FLAGS | RMVF | LSIRDY | LSION;
 
 const RESERVED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "setting a reserved bit in an RCC register" };
+
+/// RCC_ICSCR's HSITRIM. Section 6.4.2.
+const HSITRIM: u32 = 0x7F << 8;
+/// RCC_ICSCR after reset, with HSICAL at 0.
+const ICSCR_RESET: u32 = 0x4000;
 
 /// A kernel clock selection in RCC_CCIPR, and the values of it that are
 /// refused.
@@ -605,6 +616,7 @@ pub struct Rcc {
 /// gates'.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(C0.cr_reset) },
+    ModelledRegister { name: "ICSCR", offset: ICSCR, reset: Some(ICSCR_RESET) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
     ModelledRegister { name: "CIFR", offset: CIFR, reset: Some(0) },
@@ -621,6 +633,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The registers of the clock tree on the G0, as [`REGISTERS`] on the C0.
 pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(G0.cr_reset) },
+    ModelledRegister { name: "ICSCR", offset: ICSCR, reset: Some(ICSCR_RESET) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "PLLCFGR", offset: PLLCFGR, reset: Some(pll::RESET) },
     ModelledRegister { name: "CIER", offset: CIER, reset: Some(0) },
@@ -1041,6 +1054,7 @@ impl Rcc {
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         match offset {
             CR => Ok(self.cr),
+            ICSCR => Ok(ICSCR_RESET),
             CFGR => Ok(self.cfgr | self.sw | self.sws << 3),
             CIER => Ok(self.cier),
             CIFR => Ok(self.cifr),
@@ -1056,6 +1070,19 @@ impl Rcc {
                 value.ok_or_else(|| self.names.no_model(offset))
             }
         }
+    }
+
+    /// Check a write of `value` to RCC_ICSCR, whose HSICAL is read-only.
+    fn check_icscr(value: u32) -> Result<(), PeripheralFault> {
+        if value & !(HSITRIM | 0xFF) != 0 {
+            return Err(RESERVED);
+        }
+        if value & HSITRIM != ICSCR_RESET {
+            return Err(PeripheralFault::Unmodelled {
+                what: "trimming the HSI (RCC_ICSCR HSITRIM)",
+            });
+        }
+        Ok(())
     }
 
     fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1718,11 +1745,12 @@ impl Rcc {
                 self.cifr &= !value;
                 Ok(())
             }
-            CR | CFGR | CCIPR | CSR1 | PLLCFGR => {
+            CR | ICSCR | CFGR | CCIPR | CSR1 | PLLCFGR => {
                 // A narrow write keeps the other bytes as they read.
                 let new = (self.register(register)? & !mask) | value;
                 match register {
                     CR => self.write_cr(new, cx),
+                    ICSCR => Rcc::check_icscr(new),
                     CFGR => self.write_cfgr(new & !SWS, cx),
                     PLLCFGR => self.write_pllcfgr(new, cx),
                     CSR1 => self.write_csr1(new, cx),
@@ -1954,11 +1982,6 @@ mod tests {
     /// RCC refusing something it does not model.
     fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what })
-    }
-
-    /// An RCC register the model does not implement.
-    fn no_model<T>(register: &str, offset: u32) -> Result<T, PeripheralFault> {
-        Err(PeripheralFault::NoModel { register: Some(register.into()), offset })
     }
 
     struct Bench {
@@ -2398,9 +2421,21 @@ mod tests {
         assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 30), refusal, "ADCSEL 01");
         // FDCAN1SEL is reserved on the C031.
         assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 8), reserved);
-        // ICSCR holds a factory value.
-        assert_eq!(b.read(0x04, Size::Word), no_model("ICSCR", 0x04));
+        // HSITRIM at 65, and a reserved bit.
+        let refusal = refused("trimming the HSI (RCC_ICSCR HSITRIM)");
+        assert_eq!(b.write(ICSCR, Size::Word, 0x4100), refusal);
+        assert_eq!(b.write(ICSCR, Size::Word, 0xC000), reserved);
         assert_eq!(b.read(CFGR, Size::Word), Ok(0));
         assert_eq!(b.read(CCIPR, Size::Word), Ok(0));
+    }
+
+    // RM0490 rev 6 section 6.4.2 and RM0444 rev 6 section 5.4.2: "Reset value:
+    // 0x0000 40XX", with HSITRIM at 64. The HAL writes it back.
+    #[test]
+    fn icscr_resets_to_the_middle_trim_and_takes_it_again() {
+        let mut b = bench();
+        assert_eq!(b.read(ICSCR, Size::Word), Ok(0x4000));
+        assert_eq!(b.write(ICSCR, Size::Word, 0x4000), Ok(()));
+        assert_eq!(b.read(ICSCR, Size::Word), Ok(0x4000));
     }
 }

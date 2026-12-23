@@ -199,8 +199,6 @@ pub const WUTWF: u32 = 1 << 2;
 // 24.6.4 says only "must be kept at reset value".
 const ICSR_RESERVED: u32 = WUTWF | ALRBWF;
 pub const ICSR_RESET: u32 = ICSR_RESERVED | ALRAWF;
-/// The bits of RTC_ICSR that read as they are: SHPF and RECALPF too.
-const ICSR_BITS: u32 = 1 << 16 | INIT | INITF | RSF | INITS | 1 << 3 | ICSR_RESERVED | ALRAWF;
 
 // RTC_PRER, section 24.6.5.
 pub const PREDIV_S: u32 = 0x7FFF;
@@ -1403,10 +1401,13 @@ impl Regs {
         Ok(())
     }
 
+    /// Take a write of RTC_ICSR, of which only INIT and RSF can be written.
+    ///
+    /// Sources disagree on the reserved bits. RM0490 rev 6 section 24.6.4 has
+    /// them "kept at reset value", which is 0, while LL_RTC_EnableInitMode and
+    /// LL_RTC_DisableInitMode of ST's STM32CubeC0 1.4 write 1 to all of them.
+    /// The model ignores what is written there.
     fn write_icsr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !ICSR_BITS != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_ICSR" });
-        }
         // RSF is rc_w0: writing 0 clears it until the next copy.
         if value & RSF == 0 {
             self.rsf_kept = false;

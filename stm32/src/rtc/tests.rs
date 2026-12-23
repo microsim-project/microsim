@@ -16,6 +16,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::crystal::LSE_HZ;
+use crate::rtc::INITS;
 use crate::stm32c031::{Config, device};
 use crate::testing::{in_u1, place_crystal};
 
@@ -480,6 +481,22 @@ fn the_calendar_stops_in_initialisation_mode() {
     assert_eq!(b.time(), (tr(0x11, 0, 0), date));
 }
 
+/// Ones in RTC_ICSR's reserved bits are ignored.
+///
+/// RM0490 rev 6 section 24.6.4 has the bits "kept at reset value". ST's
+/// drivers write 1 to them: LL_RTC_EnableInitMode writes 0xFFFF_FFFF, and
+/// LL_RTC_DisableInitMode writes 0xFFFF_FF7F.
+#[test]
+fn ones_in_the_reserved_bits_of_icsr_are_ignored() {
+    let mut b = bench();
+    b.at(edge(3) + 10).unlock().set(reg::ICSR, 0xFFFF_FFFF);
+    b.at(edge(5));
+    assert_eq!(b.icsr() & !(RSF | INITS), ICSR_RESET & !1 | INIT | INITF);
+    b.set(reg::ICSR, 0xFFFF_FF7F);
+    b.at(edge(10));
+    assert_eq!(b.icsr() & (INIT | INITF | 0xFFFF_FF00), 0);
+}
+
 /// RTCCLK can stop once the calendar has stopped for initialisation mode,
 /// and the calendar counts again from where it stopped when it is back.
 ///
@@ -862,7 +879,6 @@ fn what_is_not_modelled_is_refused() {
     }
     assert_eq!(b.write(reg::CALR, 1), refused("smooth calibration (RTC_CALR)"));
     assert_eq!(b.write(reg::SHIFTR, 0), refused("a shift of the RTC's calendar (RTC_SHIFTR)"));
-    assert_eq!(b.write(reg::ICSR, 1 << 8), refused("a reserved bit of RTC_ICSR"));
     assert_eq!(b.write(reg::WPR, 0x100), refused("a reserved bit of RTC_WPR"));
     assert_eq!(b.write(reg::SCR, 1 << 1), refused("a reserved bit of RTC_SCR"));
     let apbenr1 = b.mcu.read(RCC_APBENR1, Size::Word).unwrap();
