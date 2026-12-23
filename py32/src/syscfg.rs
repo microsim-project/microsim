@@ -48,6 +48,8 @@
 // TODO: check on hardware what MEM_MODE reads after that, and what 01 shows
 // after another boot.
 //!
+//! The PY32F040's has other registers: see [`f040`].
+//!
 //! Not modelled, and a fault: the system memory at address 0, reserved bits and
 //! requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set, of which no section
 //! says whether it ends the lock.
@@ -70,6 +72,8 @@ use microsim_stm32::{
 };
 
 use crate::dma;
+
+pub mod f040;
 
 pub mod reg {
     pub const CFGR1: u32 = 0x00;
@@ -210,6 +214,65 @@ impl ToTim1 {
     }
 }
 
+/// MEM_MODE, and the memory that it has address 0 show.
+#[derive(Clone)]
+struct Mapping {
+    /// Where the main flash and the SRAM are.
+    memories: [u32; 2],
+    /// MEM_MODE as firmware wrote it. Until then it is as the chip booted.
+    mode: Option<u32>,
+}
+
+impl Mapping {
+    fn new(chip: &Description) -> Self {
+        Mapping { memories: [chip.flash.0, chip.ram.0], mode: None }
+    }
+
+    /// What MEM_MODE reads.
+    fn mode(&self, cx: &BusCx) -> u32 {
+        self.mode.unwrap_or(match cx.shared::<Shared>().booted_from {
+            BootMemory::Flash => 0b00,
+            BootMemory::FlashFrom(_) => 0b01,
+            BootMemory::Sram => 0b11,
+        })
+    }
+
+    /// Set MEM_MODE to that of `cfgr1`.
+    fn select(&mut self, cfgr1: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // "X0: Main Flash", "01: System Flash", "11: SRAM".
+        let booted_from = cx.shared::<Shared>().booted_from;
+        let memory = match (cfgr1 & MEM_MODE, booted_from) {
+            (0b01, BootMemory::FlashFrom(_)) => booted_from,
+            (0b01, _) => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)",
+                });
+            }
+            (0b11, _) => BootMemory::Sram,
+            _ => BootMemory::Flash,
+        };
+        self.show(memory, cx);
+        self.mode = Some(cfgr1 & MEM_MODE);
+        Ok(())
+    }
+
+    /// Have address 0 show what the chip booted from.
+    fn reset(&self, cx: &mut BusCx) {
+        self.show(cx.shared::<Shared>().booted_from, cx);
+    }
+
+    /// Have address 0 show `memory`.
+    fn show(&self, memory: BootMemory, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().at_zero = memory;
+        let addr = match memory {
+            BootMemory::Flash => self.memories[0],
+            BootMemory::FlashFrom(addr) => addr,
+            BootMemory::Sram => self.memories[1],
+        };
+        cx.memory(MemoryRequest::Show { at: 0, addr });
+    }
+}
+
 #[derive(Clone)]
 pub struct Syscfg {
     pins: Pins,
@@ -228,12 +291,9 @@ pub struct Syscfg {
     /// TIM1's ETR.
     trigger: Output,
     to_tim1: Option<ToTim1>,
-    /// SYSCFG_CFGR1, without the MEM_MODE that is as the chip booted.
+    mapping: Mapping,
+    /// SYSCFG_CFGR1 but for MEM_MODE.
     cfgr1: u32,
-    /// Firmware has written MEM_MODE.
-    remapped: bool,
-    /// Where the main flash and the SRAM are.
-    memories: [u32; 2],
     cfgr2: u32,
     /// SYSCFG_CFGR3, or GPIO_ENS.
     cfgr3: u32,
@@ -272,9 +332,8 @@ fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description,
             .map(|signal| cx.signal(signal)),
         trigger: Output::new(&external_trigger_of("TIM1"), cx),
         to_tim1: (pins == Pins::Both).then(|| ToTim1::new(cx)),
+        mapping: Mapping::new(chip),
         cfgr1: 0,
-        remapped: false,
-        memories: [chip.flash.0, chip.ram.0],
         cfgr2: 0,
         cfgr3: 0,
     };
@@ -306,28 +365,17 @@ fn refuse(refused: bool, what: &'static str) -> Result<(), PeripheralFault> {
     if refused { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
 }
 
-impl Syscfg {
-    fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        refuse(!self.gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
-    }
+fn check_clock(gate: Gate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    refuse(!gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
+}
 
+impl Syscfg {
     fn drive_breaks(&mut self, cx: &mut BusCx) {
         let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
         for ((_, bits), output) in iter::zip(BREAKS, &mut self.breaks) {
             let breaks = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
             output.set(if breaks { Drive::High } else { Drive::Low }, cx);
         }
-    }
-
-    /// Have address 0 show `memory`.
-    fn show(&self, memory: BootMemory, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().at_zero = memory;
-        let addr = match memory {
-            BootMemory::Flash => self.memories[0],
-            BootMemory::FlashFrom(addr) => addr,
-            BootMemory::Sram => self.memories[1],
-        };
-        cx.memory(MemoryRequest::Show { at: 0, addr });
     }
 
     /// The source of TIM1's ETR.
@@ -370,20 +418,8 @@ impl Syscfg {
                     Pins::Both => EIIC | COMP_TO_TIM1,
                 };
                 refuse(value & !(MEM_MODE | pins) != 0, "a reserved bit of SYSCFG_CFGR1")?;
-                // "X0: Main Flash", "01: System Flash", "11: SRAM".
-                let booted_from = cx.shared::<Shared>().booted_from;
-                let memory = match (value & MEM_MODE, booted_from) {
-                    (0b01, BootMemory::FlashFrom(_)) => booted_from,
-                    (0b01, _) => {
-                        return Err(PeripheralFault::Unmodelled {
-                            what: "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)",
-                        });
-                    }
-                    (0b11, _) => BootMemory::Sram,
-                    _ => BootMemory::Flash,
-                };
-                self.show(memory, cx);
-                (self.cfgr1, self.remapped) = (value, true);
+                self.mapping.select(value, cx)?;
+                self.cfgr1 = value & !MEM_MODE;
             }
             reg::CFGR2 => {
                 refuse(value & (1 << 1 | !0x7FF) != 0, "a reserved bit of SYSCFG_CFGR2")?;
@@ -407,18 +443,10 @@ impl Syscfg {
 
 impl MemoryMapped for Syscfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_clock(cx)?;
+        check_clock(self.gate, cx)?;
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
-            reg::CFGR1 => {
-                let mode = match cx.shared::<Shared>().booted_from {
-                    _ if self.remapped => 0,
-                    BootMemory::Flash => 0b00,
-                    BootMemory::FlashFrom(_) => 0b01,
-                    BootMemory::Sram => 0b11,
-                };
-                self.cfgr1 | mode
-            }
+            reg::CFGR1 => self.cfgr1 | self.mapping.mode(cx),
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => self.cfgr3,
             offset => return Err(self.names.no_model(offset)),
@@ -433,7 +461,7 @@ impl MemoryMapped for Syscfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_clock(cx)?;
+        check_clock(self.gate, cx)?;
         let word = Word::of(addr, size);
         self.write_register(word.addr - self.base, word.written(value), cx)
     }
@@ -443,7 +471,7 @@ impl Registers for Syscfg {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(self.cfgr2 & PVD_LOCK != 0, "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set")?;
         self.write_register(reg::CFGR3, 0, cx)?;
-        self.show(cx.shared::<Shared>().booted_from, cx);
+        self.mapping.reset(cx);
         self.clone_from(initial);
         Ok(())
     }
