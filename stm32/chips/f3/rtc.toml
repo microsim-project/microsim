@@ -10,6 +10,9 @@
 # RM0316 rev 10 table 82.
 interrupts = ["TAMP_STAMP", "WKUP", "ALARM"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+signals = { REFIN = "in" }
+
 [register]
 TR = { offset = 0x00, reset = 0x0000_0000 }
 DR = { offset = 0x04, reset = 0x0000_2101 }

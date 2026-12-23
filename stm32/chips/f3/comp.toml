@@ -2,6 +2,16 @@
 # The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
 # version 1.8, and unchecked until a model uses them.
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+[signals]
+COMP1_OUT = "out"
+COMP2_OUT = "out"
+COMP3_OUT = "out"
+COMP4_OUT = "out"
+COMP5_OUT = "out"
+COMP6_OUT = "out"
+COMP7_OUT = "out"
+
 [register]
 COMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
 COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }

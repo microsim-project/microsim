@@ -17,8 +17,32 @@ name = "STM32F303xE"
 
 # Signals of no peripheral with registers. DocID026415 rev 5 table 13: OSC_IN
 # and OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the
-# LSE's. BOOT0 selects the boot memory, RM0316 rev 10 section 3.5.
-signals = ["OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT", "BOOT0"]
+# LSE's. BOOT0 selects the boot memory, RM0316 rev 10 section 3.5. Table 14
+# gives the core's EVENTOUT, the IRTIM's IR-OUT, here IR_OUT, the debug port's
+# SWDIO-JTMS, SWCLK-JTCK, JTDI, JTDO-TRACESWO and JTRST, where each of two
+# names is a signal, and the trace port's TRACECK and TRACED0 to TRACED3.
+signals = [
+  "OSC_IN",
+  "OSC_OUT",
+  "OSC32_IN",
+  "OSC32_OUT",
+  "BOOT0",
+  "EVENTOUT",
+  "IR_OUT",
+  "SWDIO",
+  "JTMS",
+  "SWCLK",
+  "JTCK",
+  "JTDI",
+  "JTDO",
+  "TRACESWO",
+  "JTRST",
+  "TRACECK",
+  "TRACED0",
+  "TRACED1",
+  "TRACED2",
+  "TRACED3",
+]
 
 # ES0261 rev 5 section 1: the core is a Cortex-M4 r0p1, whose CPUID PM0214
 # rev 10 section 4.4.2 gives as 0x410F_C241. RM0316 section 14.1.1: "4 bits of
@@ -57,16 +81,892 @@ STM32F303RET = { package = "LQFP64", memory = { flash = 0x8_0000 }, checked = tr
 # DocID026415 rev 5 table 13: what the pads carry besides their alternate
 # functions: the oscillators' pins, and NRST and BOOT0, pins of their own and
 # no port's. Nothing models NRST and BOOT0 yet, so a board cannot wire them.
-# The alternate functions of table 14 are not described yet: they are for a
-# model of the GPIO to add, with the signals of the kinds they name.
+# Its additional functions, the analog inputs and outputs, the wake-up pins and
+# the RTC's, are not described yet.
+#
+# Table 14: what each pad carries, by alternate function. A function that the
+# table gives two names, such as SPI2_NSS/I2S2_WS, has both. The I2S is a mode
+# of the SPI, and its signals are the SPI's. TIM2_CH1/TIM2_ETR is both TIM2's
+# CH1 and its ETR. Table 13 gives each pin the same functions. Both give PE3
+# and PE4 SPI4_NSS, and PF9 and PF10 SPI2_SCK.
 [pad]
-PC13 = { functions = [], output = "power_switch", checked = true }
-PC14 = { functions = ["OSC32_IN"], output = "power_switch", checked = true }
-PC15 = { functions = ["OSC32_OUT"], output = "power_switch", checked = true }
-PF0 = { functions = ["OSC_IN"], checked = true }
-PF1 = { functions = ["OSC_OUT"], checked = true }
 NRST = { functions = ["RCC.NRST"], port = false, checked = true }
 BOOT0 = { functions = ["BOOT0"], port = false, checked = true }
+
+[pad.PA0]
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.3 = "TSC.G1_IO1"
+af.7 = "USART2.CTS"
+af.8 = "COMP.COMP1_OUT"
+af.9 = "TIM8.BKIN"
+af.10 = "TIM8.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA1]
+af.0 = "RTC.REFIN"
+af.1 = "TIM2.CH2"
+af.3 = "TSC.G1_IO2"
+af.7 = "USART2.RTS"
+af.9 = "TIM15.CH1N"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA2]
+af.1 = "TIM2.CH3"
+af.3 = "TSC.G1_IO3"
+af.7 = "USART2.TX"
+af.8 = "COMP.COMP2_OUT"
+af.9 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA3]
+af.1 = "TIM2.CH4"
+af.3 = "TSC.G1_IO4"
+af.7 = "USART2.RX"
+af.9 = "TIM15.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA4]
+af.2 = "TIM3.CH2"
+af.3 = "TSC.G2_IO1"
+af.5 = "SPI1.NSS"
+af.6 = ["SPI3.NSS", "SPI3.I2S_WS"]
+af.7 = "USART2.CK"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA5]
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.3 = "TSC.G2_IO2"
+af.5 = "SPI1.SCK"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA6]
+af.1 = "TIM16.CH1"
+af.2 = "TIM3.CH1"
+af.3 = "TSC.G2_IO3"
+af.4 = "TIM8.BKIN"
+af.5 = "SPI1.MISO"
+af.6 = "TIM1.BKIN"
+af.8 = "COMP.COMP1_OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA7]
+af.1 = "TIM17.CH1"
+af.2 = "TIM3.CH2"
+af.3 = "TSC.G2_IO4"
+af.4 = "TIM8.CH1N"
+af.5 = "SPI1.MOSI"
+af.6 = "TIM1.CH1N"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA8]
+af.0 = "RCC.MCO"
+af.3 = "I2C3.SCL"
+af.4 = "I2C2.SMBA"
+af.5 = "SPI2.I2S_MCK"
+af.6 = "TIM1.CH1"
+af.7 = "USART1.CK"
+af.8 = "COMP.COMP3_OUT"
+af.10 = "TIM4.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA9]
+af.2 = "I2C3.SMBA"
+af.3 = "TSC.G4_IO1"
+af.4 = "I2C2.SCL"
+af.5 = "SPI3.I2S_MCK"
+af.6 = "TIM1.CH2"
+af.7 = "USART1.TX"
+af.8 = "COMP.COMP5_OUT"
+af.9 = "TIM15.BKIN"
+af.10 = "TIM2.CH3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA10]
+af.1 = "TIM17.BKIN"
+af.3 = "TSC.G4_IO2"
+af.4 = "I2C2.SDA"
+af.5 = ["SPI2.MISO", "I2S2ext.SD"]
+af.6 = "TIM1.CH3"
+af.7 = "USART1.RX"
+af.8 = "COMP.COMP6_OUT"
+af.10 = "TIM2.CH4"
+af.11 = "TIM8.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA11]
+af.5 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.6 = "TIM1.CH1N"
+af.7 = "USART1.CTS"
+af.8 = "COMP.COMP1_OUT"
+af.9 = "CAN.RX"
+af.10 = "TIM4.CH1"
+af.11 = "TIM1.CH4"
+af.12 = "TIM1.BKIN2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA12]
+af.1 = "TIM16.CH1"
+af.5 = "RCC.I2S_CKIN"
+af.6 = "TIM1.CH2N"
+af.7 = "USART1.RTS"
+af.8 = "COMP.COMP2_OUT"
+af.9 = "CAN.TX"
+af.10 = "TIM4.CH2"
+af.11 = "TIM1.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA13]
+af.0 = ["SWDIO", "JTMS"]
+af.1 = "TIM16.CH1N"
+af.3 = "TSC.G4_IO3"
+af.5 = "IR_OUT"
+af.7 = "USART3.CTS"
+af.10 = "TIM4.CH3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA14]
+af.0 = ["SWCLK", "JTCK"]
+af.3 = "TSC.G4_IO4"
+af.4 = "I2C1.SDA"
+af.5 = "TIM8.CH2"
+af.6 = "TIM1.BKIN"
+af.7 = "USART2.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA15]
+af.0 = "JTDI"
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.2 = "TIM8.CH1"
+af.3 = "TSC.SYNC"
+af.4 = "I2C1.SCL"
+af.5 = "SPI1.NSS"
+af.6 = ["SPI3.NSS", "SPI3.I2S_WS"]
+af.7 = "USART2.RX"
+af.9 = "TIM1.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB0]
+af.2 = "TIM3.CH3"
+af.3 = "TSC.G3_IO2"
+af.4 = "TIM8.CH2N"
+af.6 = "TIM1.CH2N"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB1]
+af.2 = "TIM3.CH4"
+af.3 = "TSC.G3_IO3"
+af.4 = "TIM8.CH3N"
+af.6 = "TIM1.CH3N"
+af.8 = "COMP.COMP4_OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB2]
+af.3 = "TSC.G3_IO4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB3]
+af.0 = ["JTDO", "TRACESWO"]
+af.1 = "TIM2.CH2"
+af.2 = "TIM4.ETR"
+af.3 = "TSC.G5_IO1"
+af.4 = "TIM8.CH1N"
+af.5 = "SPI1.SCK"
+af.6 = ["SPI3.SCK", "SPI3.I2S_CK"]
+af.7 = "USART2.TX"
+af.10 = "TIM3.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB4]
+af.0 = "JTRST"
+af.1 = "TIM16.CH1"
+af.2 = "TIM3.CH1"
+af.3 = "TSC.G5_IO2"
+af.4 = "TIM8.CH2N"
+af.5 = "SPI1.MISO"
+af.6 = ["SPI3.MISO", "I2S3ext.SD"]
+af.7 = "USART2.RX"
+af.10 = "TIM17.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB5]
+af.1 = "TIM16.BKIN"
+af.2 = "TIM3.CH2"
+af.3 = "TIM8.CH3N"
+af.4 = "I2C1.SMBA"
+af.5 = "SPI1.MOSI"
+af.6 = ["SPI3.MOSI", "SPI3.I2S_SD"]
+af.7 = "USART2.CK"
+af.8 = "I2C3.SDA"
+af.10 = "TIM17.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB6]
+af.1 = "TIM16.CH1N"
+af.2 = "TIM4.CH1"
+af.3 = "TSC.G5_IO3"
+af.4 = "I2C1.SCL"
+af.5 = "TIM8.CH1"
+af.6 = "TIM8.ETR"
+af.7 = "USART1.TX"
+af.10 = "TIM8.BKIN2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB7]
+af.1 = "TIM17.CH1N"
+af.2 = "TIM4.CH2"
+af.3 = "TSC.G5_IO4"
+af.4 = "I2C1.SDA"
+af.5 = "TIM8.BKIN"
+af.7 = "USART1.RX"
+af.10 = "TIM3.CH4"
+af.12 = "FMC.NADV"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB8]
+af.1 = "TIM16.CH1"
+af.2 = "TIM4.CH3"
+af.3 = "TSC.SYNC"
+af.4 = "I2C1.SCL"
+af.7 = "USART3.RX"
+af.8 = "COMP.COMP1_OUT"
+af.9 = "CAN.RX"
+af.10 = "TIM8.CH2"
+af.12 = "TIM1.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB9]
+af.1 = "TIM17.CH1"
+af.2 = "TIM4.CH4"
+af.4 = "I2C1.SDA"
+af.6 = "IR_OUT"
+af.7 = "USART3.TX"
+af.8 = "COMP.COMP2_OUT"
+af.9 = "CAN.TX"
+af.10 = "TIM8.CH3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB10]
+af.1 = "TIM2.CH3"
+af.3 = "TSC.SYNC"
+af.7 = "USART3.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB11]
+af.1 = "TIM2.CH4"
+af.3 = "TSC.G6_IO1"
+af.7 = "USART3.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB12]
+af.3 = "TSC.G6_IO2"
+af.4 = "I2C2.SMBA"
+af.5 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.6 = "TIM1.BKIN"
+af.7 = "USART3.CK"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB13]
+af.3 = "TSC.G6_IO3"
+af.5 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.6 = "TIM1.CH1N"
+af.7 = "USART3.CTS"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB14]
+af.1 = "TIM15.CH1"
+af.3 = "TSC.G6_IO4"
+af.5 = ["SPI2.MISO", "I2S2ext.SD"]
+af.6 = "TIM1.CH2N"
+af.7 = "USART3.RTS"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB15]
+af.0 = "RTC.REFIN"
+af.1 = "TIM15.CH2"
+af.2 = "TIM15.CH1N"
+af.4 = "TIM1.CH3N"
+af.5 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC0]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH1"
+checked = true
+
+[pad.PC1]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH2"
+checked = true
+
+[pad.PC2]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH3"
+af.3 = "COMP.COMP7_OUT"
+checked = true
+
+[pad.PC3]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH4"
+af.6 = "TIM1.BKIN2"
+checked = true
+
+[pad.PC4]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.ETR"
+af.7 = "USART1.TX"
+checked = true
+
+[pad.PC5]
+af.1 = "EVENTOUT"
+af.2 = "TIM15.BKIN"
+af.3 = "TSC.G3_IO1"
+af.7 = "USART1.RX"
+checked = true
+
+[pad.PC6]
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH1"
+af.4 = "TIM8.CH1"
+af.6 = "SPI2.I2S_MCK"
+af.7 = "COMP.COMP6_OUT"
+checked = true
+
+[pad.PC7]
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH2"
+af.4 = "TIM8.CH2"
+af.6 = "SPI3.I2S_MCK"
+af.7 = "COMP.COMP5_OUT"
+checked = true
+
+[pad.PC8]
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH3"
+af.4 = "TIM8.CH3"
+af.7 = "COMP.COMP3_OUT"
+checked = true
+
+[pad.PC9]
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH4"
+af.3 = "I2C3.SDA"
+af.4 = "TIM8.CH4"
+af.5 = "RCC.I2S_CKIN"
+af.6 = "TIM8.BKIN2"
+checked = true
+
+[pad.PC10]
+af.1 = "EVENTOUT"
+af.4 = "TIM8.CH1N"
+af.5 = "UART4.TX"
+af.6 = ["SPI3.SCK", "SPI3.I2S_CK"]
+af.7 = "USART3.TX"
+checked = true
+
+[pad.PC11]
+af.1 = "EVENTOUT"
+af.4 = "TIM8.CH2N"
+af.5 = "UART4.RX"
+af.6 = ["SPI3.MISO", "I2S3ext.SD"]
+af.7 = "USART3.RX"
+checked = true
+
+[pad.PC12]
+af.1 = "EVENTOUT"
+af.4 = "TIM8.CH3N"
+af.5 = "UART5.TX"
+af.6 = ["SPI3.MOSI", "SPI3.I2S_SD"]
+af.7 = "USART3.CK"
+checked = true
+
+[pad.PC13]
+af.1 = "EVENTOUT"
+af.4 = "TIM1.CH1N"
+output = "power_switch"
+checked = true
+
+[pad.PC14]
+af.1 = "EVENTOUT"
+functions = ["OSC32_IN"]
+output = "power_switch"
+checked = true
+
+[pad.PC15]
+af.1 = "EVENTOUT"
+functions = ["OSC32_OUT"]
+output = "power_switch"
+checked = true
+
+[pad.PD0]
+af.1 = "EVENTOUT"
+af.7 = "CAN.RX"
+af.12 = "FMC.D2"
+checked = true
+
+[pad.PD1]
+af.1 = "EVENTOUT"
+af.4 = "TIM8.CH4"
+af.6 = "TIM8.BKIN2"
+af.7 = "CAN.TX"
+af.12 = "FMC.D3"
+checked = true
+
+[pad.PD2]
+af.1 = "EVENTOUT"
+af.2 = "TIM3.ETR"
+af.4 = "TIM8.BKIN"
+af.5 = "UART5.RX"
+checked = true
+
+[pad.PD3]
+af.1 = "EVENTOUT"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+af.7 = "USART2.CTS"
+af.12 = "FMC.CLK"
+checked = true
+
+[pad.PD4]
+af.1 = "EVENTOUT"
+af.2 = "TIM2.CH2"
+af.7 = "USART2.RTS"
+af.12 = "FMC.NOE"
+checked = true
+
+[pad.PD5]
+af.1 = "EVENTOUT"
+af.7 = "USART2.TX"
+af.12 = "FMC.NWE"
+checked = true
+
+[pad.PD6]
+af.1 = "EVENTOUT"
+af.2 = "TIM2.CH4"
+af.7 = "USART2.RX"
+af.12 = "FMC.NWAIT"
+checked = true
+
+[pad.PD7]
+af.1 = "EVENTOUT"
+af.2 = "TIM2.CH3"
+af.7 = "USART2.CK"
+af.12 = ["FMC.NE1", "FMC.NCE2"]
+checked = true
+
+[pad.PD8]
+af.1 = "EVENTOUT"
+af.7 = "USART3.TX"
+af.12 = "FMC.D13"
+checked = true
+
+[pad.PD9]
+af.1 = "EVENTOUT"
+af.7 = "USART3.RX"
+af.12 = "FMC.D14"
+checked = true
+
+[pad.PD10]
+af.1 = "EVENTOUT"
+af.7 = "USART3.CK"
+af.12 = "FMC.D15"
+checked = true
+
+[pad.PD11]
+af.1 = "EVENTOUT"
+af.7 = "USART3.CTS"
+af.12 = "FMC.A16"
+checked = true
+
+[pad.PD12]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.CH1"
+af.3 = "TSC.G8_IO1"
+af.7 = "USART3.RTS"
+af.12 = "FMC.A17"
+checked = true
+
+[pad.PD13]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.CH2"
+af.3 = "TSC.G8_IO2"
+af.12 = "FMC.A18"
+checked = true
+
+[pad.PD14]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.CH3"
+af.3 = "TSC.G8_IO3"
+af.12 = "FMC.D0"
+checked = true
+
+[pad.PD15]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.CH4"
+af.3 = "TSC.G8_IO4"
+af.6 = "SPI2.NSS"
+af.12 = "FMC.D1"
+checked = true
+
+[pad.PE0]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.ETR"
+af.4 = "TIM16.CH1"
+af.6 = "TIM20.ETR"
+af.7 = "USART1.TX"
+af.12 = "FMC.NBL0"
+checked = true
+
+[pad.PE1]
+af.1 = "EVENTOUT"
+af.4 = "TIM17.CH1"
+af.6 = "TIM20.CH4"
+af.7 = "USART1.RX"
+af.12 = "FMC.NBL1"
+checked = true
+
+[pad.PE2]
+af.0 = "TRACECK"
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH1"
+af.3 = "TSC.G7_IO1"
+af.5 = "SPI4.SCK"
+af.6 = "TIM20.CH1"
+af.12 = "FMC.A23"
+checked = true
+
+[pad.PE3]
+af.0 = "TRACED0"
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH2"
+af.3 = "TSC.G7_IO2"
+af.5 = "SPI4.NSS"
+af.6 = "TIM20.CH2"
+af.12 = "FMC.A19"
+checked = true
+
+[pad.PE4]
+af.0 = "TRACED1"
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH3"
+af.3 = "TSC.G7_IO3"
+af.5 = "SPI4.NSS"
+af.6 = "TIM20.CH1N"
+af.12 = "FMC.A20"
+checked = true
+
+[pad.PE5]
+af.0 = "TRACED2"
+af.1 = "EVENTOUT"
+af.2 = "TIM3.CH4"
+af.3 = "TSC.G7_IO4"
+af.5 = "SPI4.MISO"
+af.6 = "TIM20.CH2N"
+af.12 = "FMC.A21"
+checked = true
+
+[pad.PE6]
+af.0 = "TRACED3"
+af.1 = "EVENTOUT"
+af.5 = "SPI4.MOSI"
+af.6 = "TIM20.CH3N"
+af.12 = "FMC.A22"
+checked = true
+
+[pad.PE7]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.ETR"
+af.12 = "FMC.D4"
+checked = true
+
+[pad.PE8]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH1N"
+af.12 = "FMC.D5"
+checked = true
+
+[pad.PE9]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH1"
+af.12 = "FMC.D6"
+checked = true
+
+[pad.PE10]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH2N"
+af.12 = "FMC.D7"
+checked = true
+
+[pad.PE11]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH2"
+af.5 = "SPI4.NSS"
+af.12 = "FMC.D8"
+checked = true
+
+[pad.PE12]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH3N"
+af.5 = "SPI4.SCK"
+af.12 = "FMC.D9"
+checked = true
+
+[pad.PE13]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH3"
+af.5 = "SPI4.MISO"
+af.12 = "FMC.D10"
+checked = true
+
+[pad.PE14]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.CH4"
+af.5 = "SPI4.MOSI"
+af.6 = "TIM1.BKIN2"
+af.12 = "FMC.D11"
+checked = true
+
+[pad.PE15]
+af.1 = "EVENTOUT"
+af.2 = "TIM1.BKIN"
+af.7 = "USART3.RX"
+af.12 = "FMC.D12"
+checked = true
+
+[pad.PF0]
+af.1 = "EVENTOUT"
+af.4 = "I2C2.SDA"
+af.5 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.6 = "TIM1.CH3N"
+functions = ["OSC_IN"]
+checked = true
+
+[pad.PF1]
+af.1 = "EVENTOUT"
+af.4 = "I2C2.SCL"
+af.5 = ["SPI2.SCK", "SPI2.I2S_CK"]
+functions = ["OSC_OUT"]
+checked = true
+
+[pad.PF2]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH3"
+af.12 = "FMC.A2"
+checked = true
+
+[pad.PF3]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH4"
+af.12 = "FMC.A3"
+checked = true
+
+[pad.PF4]
+af.1 = "EVENTOUT"
+af.2 = "COMP.COMP1_OUT"
+af.3 = "TIM20.CH1N"
+af.12 = "FMC.A4"
+checked = true
+
+[pad.PF5]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH2N"
+af.12 = "FMC.A5"
+checked = true
+
+[pad.PF6]
+af.1 = "EVENTOUT"
+af.2 = "TIM4.CH4"
+af.4 = "I2C2.SCL"
+af.7 = "USART3.RTS"
+af.12 = "FMC.NIORD"
+checked = true
+
+[pad.PF7]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN"
+af.12 = "FMC.NREG"
+checked = true
+
+[pad.PF8]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN2"
+af.12 = "FMC.NIOWR"
+checked = true
+
+[pad.PF9]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN"
+af.3 = "TIM15.CH1"
+af.5 = "SPI2.SCK"
+af.12 = "FMC.CD"
+checked = true
+
+[pad.PF10]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN2"
+af.3 = "TIM15.CH2"
+af.5 = "SPI2.SCK"
+af.12 = "FMC.INTR"
+checked = true
+
+[pad.PF11]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.ETR"
+checked = true
+
+[pad.PF12]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH1"
+af.12 = "FMC.A6"
+checked = true
+
+[pad.PF13]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH2"
+af.12 = "FMC.A7"
+checked = true
+
+[pad.PF14]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH3"
+af.12 = "FMC.A8"
+checked = true
+
+[pad.PF15]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH4"
+af.12 = "FMC.A9"
+checked = true
+
+[pad.PG0]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH1N"
+af.12 = "FMC.A10"
+checked = true
+
+[pad.PG1]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH2N"
+af.12 = "FMC.A11"
+checked = true
+
+[pad.PG2]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH3N"
+af.12 = "FMC.A12"
+checked = true
+
+[pad.PG3]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN"
+af.12 = "FMC.A13"
+checked = true
+
+[pad.PG4]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.BKIN2"
+af.12 = "FMC.A14"
+checked = true
+
+[pad.PG5]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.ETR"
+af.12 = "FMC.A15"
+checked = true
+
+[pad.PG6]
+af.1 = "EVENTOUT"
+af.12 = "FMC.INT2"
+checked = true
+
+[pad.PG7]
+af.1 = "EVENTOUT"
+af.12 = "FMC.INT3"
+checked = true
+
+[pad.PG8]
+af.1 = "EVENTOUT"
+checked = true
+
+[pad.PG9]
+af.1 = "EVENTOUT"
+af.12 = ["FMC.NE2", "FMC.NCE3"]
+checked = true
+
+[pad.PG10]
+af.1 = "EVENTOUT"
+af.12 = ["FMC.NCE4_1", "FMC.NE3"]
+checked = true
+
+[pad.PG11]
+af.1 = "EVENTOUT"
+af.12 = "FMC.NCE4_2"
+checked = true
+
+[pad.PG12]
+af.1 = "EVENTOUT"
+af.12 = "FMC.NE4"
+checked = true
+
+[pad.PG13]
+af.1 = "EVENTOUT"
+af.12 = "FMC.A24"
+checked = true
+
+[pad.PG14]
+af.1 = "EVENTOUT"
+af.12 = "FMC.A25"
+checked = true
+
+[pad.PG15]
+af.1 = "EVENTOUT"
+checked = true
+
+[pad.PH0]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH1"
+af.12 = "FMC.A0"
+checked = true
+
+[pad.PH1]
+af.1 = "EVENTOUT"
+af.2 = "TIM20.CH2"
+af.12 = "FMC.A1"
+checked = true
+
+[pad.PH2]
+af.1 = "EVENTOUT"
+checked = true
 
 # The supplies. DocID026415 rev 5 table 13 and section 3.7.1.
 #

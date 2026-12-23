@@ -5,6 +5,18 @@
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry. The I2S is a
+# mode of the SPI, and its signals are the SPI's, as SPI2_NSS/I2S2_WS.
+[signals]
+NSS = "inout"
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+I2S_WS = "inout"
+I2S_CK = "inout"
+I2S_SD = "inout"
+I2S_MCK = "out"
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0700 }

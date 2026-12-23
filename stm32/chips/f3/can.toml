@@ -8,6 +8,9 @@
 # RM0316 rev 10 table 82.
 interrupts = ["TX", "RX0", "RX1", "SCE"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+signals = { RX = "in", TX = "out" }
+
 [register]
 MCR = { offset = 0x00, reset = 0x0001_0002 }
 MSR = { offset = 0x04, reset = 0x0000_0C02 }

@@ -5,6 +5,9 @@
 # I2S2ext and I2S3ext work with I2S2 and I2S3 in full-duplex mode. Table 82
 # gives them no vector of their own.
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+signals = { SD = "inout" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0700 }

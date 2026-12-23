@@ -7,6 +7,11 @@
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry, CTS and RTS
+# for RM0316's nCTS and nRTS. CK is an output: section 29.5.11 has the USART
+# only as the synchronous master.
+signals = { TX = "out", RX = "in", CK = "out", CTS = "in", RTS = "out" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

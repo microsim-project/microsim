@@ -30,3 +30,7 @@ CFGR3 = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 9.4.13
 # output on the NRST pin".
 [signals]
 NRST = "inout"
+# DocID026415 rev 5 table 14: the clock output, and the I2S clock input that
+# RCC_CFGR's I2SSRC selects (RM0316 section 9.4.2).
+MCO = "out"
+I2S_CKIN = "in"

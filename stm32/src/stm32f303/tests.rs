@@ -71,6 +71,47 @@ fn the_crystals_go_on_pc14_and_pc15_and_pf0_and_pf1() {
     assert_eq!(device().hse_pins, Some(["PF0".into(), "PF1".into()]));
 }
 
+/// DocID026415 rev 5 table 14, a sample of each port: the NUCLEO-F303RE's
+/// USART2 on PA2 and PA3, TIM2_CH1/TIM2_ETR as both signals, SPI3 with its
+/// I2S names and I2S3ext, a debug pin of two names, and the FMC.
+#[test]
+fn pads_carry_the_alternate_functions_of_table_14() {
+    let chip = crate::f3::stm32f303xe().unwrap();
+    let carries = |pad: &str, af: Option<u8>, peripheral: Option<&str>, signal: &str| {
+        let pad = chip.pads.iter().find(|candidate| candidate.name == pad).unwrap();
+        pad.functions.iter().any(|function| {
+            function.af == af
+                && function.peripheral.as_deref() == peripheral
+                && function.signal == signal
+        })
+    };
+    let cases = [
+        ("PA2", Some(7), Some("USART2"), "TX"),
+        ("PA3", Some(7), Some("USART2"), "RX"),
+        ("PA5", Some(1), Some("TIM2"), "CH1"),
+        ("PA5", Some(1), Some("TIM2"), "ETR"),
+        ("PA8", Some(0), Some("RCC"), "MCO"),
+        ("PA13", Some(0), None, "SWDIO"),
+        ("PA13", Some(0), None, "JTMS"),
+        ("PB3", Some(6), Some("SPI3"), "SCK"),
+        ("PB3", Some(6), Some("SPI3"), "I2S_CK"),
+        ("PB4", Some(6), Some("I2S3ext"), "SD"),
+        ("PB5", Some(4), Some("I2C1"), "SMBA"),
+        ("PC4", Some(7), Some("USART1"), "TX"),
+        ("PC10", Some(5), Some("UART4"), "TX"),
+        ("PD7", Some(12), Some("FMC"), "NE1"),
+        ("PE2", Some(0), None, "TRACECK"),
+        ("PF4", Some(2), Some("COMP"), "COMP1_OUT"),
+        ("PG10", Some(12), Some("FMC"), "NCE4_1"),
+        ("PH0", Some(2), Some("TIM20"), "CH1"),
+        ("PA15", Some(15), None, "EVENTOUT"),
+        ("PF0", None, None, "OSC_IN"),
+    ];
+    for (pad, af, peripheral, signal) in cases {
+        assert!(carries(pad, af, peripheral, signal), "{pad} AF{af:?} {peripheral:?} {signal}");
+    }
+}
+
 /// DocID026415 rev 5 table 13: NRST is pin 7, a pin of its own and no
 /// port's, which nothing models.
 #[test]

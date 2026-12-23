@@ -5,6 +5,9 @@
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+signals = { CH1 = "inout", CH1N = "out", BKIN = "in" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

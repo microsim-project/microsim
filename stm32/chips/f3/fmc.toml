@@ -5,6 +5,28 @@
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+[signals]
+"A{i}" = "out"
+"D{i}" = "inout"
+CLK = "out"
+NOE = "out"
+NWE = "out"
+NWAIT = "in"
+"NE{i}" = "out"
+NCE2 = "out"
+NCE3 = "out"
+NCE4_1 = "out"
+NCE4_2 = "out"
+"NBL{i}" = "out"
+NADV = "out"
+NIORD = "out"
+NIOWR = "out"
+NREG = "out"
+CD = "in"
+INTR = "in"
+"INT{i}" = "in"
+
 [register]
 BCR1 = { offset = 0x00, reset = 0x0000_30D0 }
 BTR1 = { offset = 0x04, reset = 0xFFFF_FFFF }
