@@ -9,7 +9,8 @@
 use microsim_desc::Chip;
 
 use crate::{
-    Constructor, Direction, Error, Model, exti, flash, gpio, iwdg, pwr, rcc, syscfg, usart, wwdg,
+    Constructor, Direction, Error, Model, crc, exti, flash, gpio, iwdg, pwr, rcc, syscfg, usart,
+    wwdg,
 };
 
 /// The family file.
@@ -67,6 +68,7 @@ pub fn stm32f303xe() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let mut signals: &[_] = &[];
     let (add, registers, unraised): (Constructor, _, &[_]) = match kind {
+        "crc" => (crc::add_f3, crc::REGISTERS, &[]),
         // EXTI never raises the comparators' interrupts: see exti::f3.
         "exti" => (exti::f3::add, exti::f3::REGISTERS, &["COMP1_2_3", "COMP4_5_6", "COMP7"]),
         "flash" => (flash::f3::add, flash::f3::REGISTERS, &[]),

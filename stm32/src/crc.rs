@@ -26,6 +26,11 @@
 // AN4187 works through (the model: as the other sizes), and what CRC_DR's
 // bits above the polynomial's size read (the model: 0 after a computation).
 //!
+//! The STM32F3's CRC is the same, with 8 bits in CRC_IDR (RM0316 rev 10 chapter
+//! 6). A revision Y STM32F303RET6 on a NUCLEO-F303RE keeps only those of a
+//! write to it. That chip also keeps bit 1 of CRC_CR, which section 6.4.3 has
+//! reserved, and what it does is not known.
+//!
 //! Not modelled, and a fault: accesses narrower than a word to registers
 //! other than CRC_DR, and to CRC_DR other than right-aligned ones (section
 //! 15.4); an even polynomial, which section 15.3.3 says is not supported,
@@ -72,7 +77,21 @@ pub type Crc = Async<Regs>;
 
 /// Add the CRC.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let regs = Regs::new(description);
+    add_with(description, cx, u32::MAX);
+}
+
+/// CRC_IDR's bits on the STM32F3: RM0316 rev 10 section 6.4.2.
+pub const F3_IDR: u32 = 0xFF;
+
+/// Add the CRC of the STM32F3, whose CRC_IDR has 8 bits.
+pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_with(description, cx, F3_IDR);
+}
+
+/// Add a CRC whose CRC_IDR has the bits `idr`.
+fn add_with(description: &PeripheralDescription, cx: &mut Context, idr: u32) {
+    let mut regs = Regs::new(description);
+    regs.idr_bits = idr;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -99,6 +118,8 @@ pub struct Regs {
     /// the polynomial's size, or what CRC_INIT loaded.
     dr: u32,
     idr: u32,
+    /// CRC_IDR's bits. The others are reserved.
+    idr_bits: u32,
     cr: u32,
     init: u32,
     pol: u32,
@@ -116,6 +137,7 @@ impl Regs {
             names: Names::new(description),
             dr: 0xFFFF_FFFF,
             idr: 0,
+            idr_bits: u32::MAX,
             cr: 0,
             init: 0xFFFF_FFFF,
             pol: CRC32,
@@ -265,7 +287,12 @@ impl Regs {
         }
         Regs::word_only(offset, size)?;
         match offset {
-            reg::IDR => self.idr = value,
+            reg::IDR => {
+                if value & !self.idr_bits != 0 {
+                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of CRC_IDR" });
+                }
+                self.idr = value;
+            }
             reg::CR => {
                 if value & !(RESET | POLYSIZE | REV_IN | REV_OUT) != 0 {
                     return Err(PeripheralFault::Unmodelled { what: "a reserved bit of CRC_CR" });

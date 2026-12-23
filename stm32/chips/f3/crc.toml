@@ -1,10 +1,17 @@
 # The CRC of the STM32F3 series. RM0316 rev 10 chapter 6.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+
+# Section 6.4: "The CRC_DR register can be accessed by words, right-aligned
+# half-words and right-aligned bytes. For the other registers only 32-bit
+# accesses are allowed."
+widths = [32]
 
 [register]
-DR = { offset = 0x00, reset = 0xFFFF_FFFF }
-IDR = { offset = 0x04, reset = 0x0000_0000 }
-CR = { offset = 0x08, reset = 0x0000_0000 }
-INIT = { offset = 0x10, reset = 0xFFFF_FFFF }
-POL = { offset = 0x14, reset = 0x04C1_1DB7 }
+DR = { offset = 0x00, widths = [
+  8,
+  16,
+  32,
+], reset = 0xFFFF_FFFF, checked = true } # 6.4.1
+IDR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 6.4.2
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 6.4.3
+INIT = { offset = 0x10, reset = 0xFFFF_FFFF, checked = true } # 6.4.4
+POL = { offset = 0x14, reset = 0x04C1_1DB7, checked = true } # 6.4.5

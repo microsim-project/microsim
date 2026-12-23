@@ -27,6 +27,9 @@ What changes for users of `microsim-stm32`.
   faulted before.
 - STM32F303: models the WWDG, with WDGTB in two bits of WWDG_CFR. Firmware
   that used it faulted before.
+- STM32F303: models the CRC, with 8 bits in CRC_IDR. Firmware that used it
+  faulted before.
+- `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.
 - `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
 - `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
 - `rcc::f3::APB2ENR` is RCC_APB2ENR's offset.

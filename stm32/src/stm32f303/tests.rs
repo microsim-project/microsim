@@ -344,10 +344,10 @@ fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> 
     Err(Fault::Component { component, fault })
 }
 
-/// RM0316 rev 10 section 6.4.1: CRC_DR is at offset 0.
+/// RM0316 rev 10 section 19.6.1: TSC_CR is at offset 0.
 #[test]
 fn a_peripheral_without_a_model_names_the_register() {
-    assert_eq!(load_from(0x4002_3000), no_model("CRC", "DR", 0));
+    assert_eq!(load_from(0x4002_4000), no_model("TSC", "CR", 0));
 }
 
 /// RM0316 rev 10 section 9.4.8: PWREN, RCC_APB1ENR's bit 28, is clear after
@@ -660,4 +660,36 @@ fn wdgtb_is_two_bits_of_wwdg_cfr() {
     assert_eq!(mcu.read(WWDG, Size::Word), Ok(0xFF - 10));
     let fault = unmodelled("WWDG", "a reserved bit of WWDG_CFR");
     assert_eq!(mcu.write(WWDG + 0x04, Size::Word, 1 << 11 | 0x7F), Err(fault));
+}
+
+/// The CRC, RM0316 rev 10 section 6.4, and its enable in RCC_AHBENR, section
+/// 9.4.6, with the reset value's SRAMEN and FLITFEN.
+const CRC: u32 = 0x4002_3000;
+const CRCEN: u32 = 1 << 6;
+
+/// CRC_IDR has 8 bits, and keeps what is written to them: RM0316 rev 10
+/// section 6.4.2, "General-purpose 8-bit data register bits". A revision Y
+/// STM32F303RET6 on a NUCLEO-F303RE keeps only those bits of a write of
+/// 0xFFFF_FFFF.
+#[test]
+fn crc_idr_has_8_bits() {
+    let mut mcu = sleeping();
+    mcu.write(AHBENR, Size::Word, 0x14 | CRCEN).unwrap();
+    mcu.write(CRC + 0x04, Size::Word, 0xA5).unwrap();
+    assert_eq!(mcu.read(CRC + 0x04, Size::Word), Ok(0xA5));
+    let fault = unmodelled("CRC", "a reserved bit of CRC_IDR");
+    assert_eq!(mcu.write(CRC + 0x04, Size::Word, 0x1A5), Err(fault));
+}
+
+/// The CRC computes CRC-32 after reset: RM0316 rev 10 section 6.4.5 resets
+/// CRC_POL to 0x04C1_1DB7, and section 6.4.1 CRC_DR to 0xFFFF_FFFF. Without
+/// reversal, CRC-32/MPEG-2 of the word 0x1234_5678 is 0xDF8A_8A2B, which a
+/// revision Y STM32F303RET6 on a NUCLEO-F303RE reads.
+#[test]
+fn the_crc_computes_crc_32_after_reset() {
+    let mut mcu = sleeping();
+    mcu.write(AHBENR, Size::Word, 0x14 | CRCEN).unwrap();
+    mcu.write(CRC, Size::Word, 0x1234_5678).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CRC, Size::Word), Ok(0xDF8A_8A2B));
 }
