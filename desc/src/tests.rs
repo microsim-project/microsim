@@ -1352,6 +1352,20 @@ fn a_pin_is_a_number_or_letters_and_a_number() {
     }
 }
 
+/// A pad that a package bonds without an entry of its own is a port's bit,
+/// and nothing else.
+#[test]
+fn a_bare_pad_is_a_port_s_bit() {
+    let chip = avr();
+    let pd1 = chip.bare_pads.iter().find(|pad| pad.name == "PD1").unwrap();
+    assert_eq!(pd1.port, Some(PortBit { peripheral: "PORTD".to_owned(), bit: 1 }));
+    assert!(pd1.functions.is_empty());
+    assert!(chip.pad("PD1").is_none());
+    assert!(chip.bare_pads.iter().all(|pad| chip.pad(&pad.name).is_none()));
+    assert!(chip.every_pad().any(|pad| pad.name == "PD1"));
+    assert_eq!(chip.every_pad().count(), chip.pads.len() + chip.bare_pads.len());
+}
+
 #[test]
 fn a_pad_of_no_port_says_so_and_a_package_may_carry_it() {
     let chip = avr();

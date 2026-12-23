@@ -374,3 +374,39 @@ E2 = "DVCC"
 E3 = "P2.1"
 E4 = "P2.0"
 E5 = "P2.7"
+
+# The ports' Schmitt-trigger inputs. SLASE59F table 5-10 gives VIT- from 0.25
+# VCC and VIT+ up to 0.75 VCC at both 2 V and 3 V, so a pin is sure to read low
+# only up to 0.25 VCC and high only from 0.75 VCC. The table holds "over
+# recommended ranges of supply voltage", from 1.8 V.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.25 }
+high = { of_vcc = 0.75 }
+checked = true
+
+# SLASE59F table 5-11: VOH and VOL at their limits. Note 1 limits all outputs
+# together to 48 mA for them to hold. Section 5.1, "Absolute Maximum Ratings",
+# has no current for a pin but for its diodes, so there is no maximum here.
+[output.standard]
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.0
+low = { volts = 0.6, current = "3 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "3 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.0
+low = { volts = 0.6, current = "5 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "5 mA" }
+checked = true
+
+# SLASE59F table 5-10: the pull-up and the pull-down of a pad.
+[parameter.RPull]
+type = "resistance"
+minimum = "20 kohm"
+typical = "35 kohm"
+maximum = "50 kohm"
+checked = true

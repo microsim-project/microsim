@@ -24,7 +24,9 @@
 //! LOCKLPM5 is set after a BOR, figure 2-9, which leaves the pins
 //! "high-impedance with Schmitt triggers and module functions disabled"
 //! until firmware clears it, SLASE59F section 6.10.3. A POR and a PUC keep
-//! it. The ports find it among what the peripherals share.
+//! it. The PMM drives a net of the chip's, `PMM.LOCKLPM5`, high while it is
+//! set and low while it is clear, which the ports follow: see
+//! [`crate::port`].
 //!
 //! PMMCTL2, the shared reference and the temperature sensor, has no model.
 //! Neither have LPM3.5 and LPM4.5: entering one faults. Nor has the LPM3.5
@@ -33,6 +35,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId};
 
 use super::sys::{Depth, Shared, depth, flag, source};
 use super::{read_lane, write_lane};
@@ -97,17 +100,27 @@ pub struct Pmm {
     /// The PUC that the module asked for, by its cause, which it adds to
     /// SYSRSTIV's flags as it resets.
     requested: Option<u16>,
+    /// The driver of LOCKLPM5's net.
+    lock: DriverId,
 }
 
 impl Pmm {
-    pub fn new(base: u32) -> Pmm {
+    /// The PMM at `base`, which drives LOCKLPM5's net with `lock`.
+    pub fn new(base: u32, lock: DriverId) -> Pmm {
         Pmm {
             base,
             unlocked: false,
             pmmctl0: pmmctl0::SVSHE,
             pm5ctl0: pm5ctl0::LPM5SW | pm5ctl0::LOCKLPM5,
             requested: None,
+            lock,
         }
+    }
+
+    /// Drive LOCKLPM5's net as PM5CTL0 has it.
+    fn drive_lock(&self, cx: &mut BusCx) {
+        let locked = self.pm5ctl0 & pm5ctl0::LOCKLPM5 != 0;
+        cx.drive(self.lock, if locked { Drive::High } else { Drive::Low });
     }
 
     /// Reset the chip with a PUC for a password violation.
@@ -208,7 +221,7 @@ impl MemoryMapped for Pmm {
             }
             // LPM5SW only reports the switch in the automatic mode.
             self.pm5ctl0 = new & pm5ctl0::LOCKLPM5 | self.pm5ctl0 & pm5ctl0::LPM5SW;
-            cx.shared_mut::<Shared>().locklpm5 = new & pm5ctl0::LOCKLPM5 != 0;
+            self.drive_lock(cx);
             return Ok(());
         }
         if !self.unlocked {
@@ -252,7 +265,7 @@ impl Peripheral for Pmm {
     /// PMMCTL0's SVSHE and PMMREGOFF, and PM5CTL0's bits, are `-[0]` or `-[1]`:
     /// a BOR resets them. SLAU445I figures 2-4 and 2-9.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let initial = Pmm::new(self.base);
+        let initial = Pmm::new(self.base, self.lock);
         if depth(cause)? >= Depth::Bor {
             (self.pmmctl0, self.pm5ctl0) = (initial.pmmctl0, initial.pm5ctl0);
         }
@@ -263,7 +276,7 @@ impl Peripheral for Pmm {
         {
             shared.resets |= flag(source);
         }
-        shared.locklpm5 = self.pm5ctl0 & pm5ctl0::LOCKLPM5 != 0;
+        self.drive_lock(cx);
         Ok(())
     }
 }

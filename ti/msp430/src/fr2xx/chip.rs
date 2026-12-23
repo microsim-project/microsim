@@ -34,10 +34,13 @@
 //! of a blank device, the device automatically enters operating mode LPM4",
 //! SLAU445I section 1.2.1.
 //!
-//! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller and the
-//! backup memory have models. Every other peripheral faults when firmware
-//! touches it, naming the register. The chip is built
-//! without its pins as yet: a board that wires one is refused.
+//! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
+//! backup memory and the ports have models. Every other peripheral faults
+//! when firmware touches it, naming the register.
+//!
+//! The chip has a pin for each pad of a port that the package of its part
+//! bonds, on the board's net or one of its own: see [`crate::port`].
+//! RST/NMI is not a pin as yet, so a board that wires it is refused.
 //!
 //! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
 //! and the watchdog runs after a PUC, see [`crate::fr2xx::wdt`].
@@ -51,12 +54,12 @@
 //! the masking, and an NMI requested again as its handler returns, which
 //! section 1.3.2 gives only for the system NMI.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
-    SharedState, Step as CoreStep, SupplyPin, Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
+    Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
@@ -72,6 +75,8 @@ use super::pmm::Pmm;
 use super::sfr::Sfr;
 use super::sys::{Shared, Sys, syscfg0};
 use crate::cpux::{Cpux, Step};
+use crate::pins::{INTERNAL, nets, package, pad_drivers, pads, pin_nets};
+use crate::port::{self, Functions};
 use crate::unmodelled::Unmodelled;
 use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx};
 
@@ -203,9 +208,8 @@ impl Config {
         force: bool,
     ) -> Result<Config, String> {
         let device = self.device;
-        let pads: Vec<String> = device.pads.iter().map(|pad| pad.name.clone()).collect();
         let (name, parameters) = (&device.name, &device.parameters);
-        set_param(name, parameters, &pads, &mut self.params, symbol, value, force)?;
+        set_param(name, parameters, &pads(device), &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -665,31 +669,6 @@ fn bytes(width: Width) -> u32 {
     }
 }
 
-/// Refuse a board that wires any pin of `device`, which is built without
-/// its pins as yet, and a part that `device` does not have.
-fn check_wiring(
-    device: &Description,
-    part: Option<&str>,
-    wiring: &Wiring,
-) -> Result<(), BuildError> {
-    let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-    let Some(part) = part else {
-        let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
-        return Err(refuse(format!(
-            "its part decides its pins: give it with Config::part, one of {}",
-            parts.join(", ")
-        )));
-    };
-    if device.part(part).is_none() {
-        return Err(refuse(format!("it has no part {part}")));
-    }
-    if let Some(pin) = wiring.pins.keys().next() {
-        let (chip, pin) = (device.name.clone(), pin.clone());
-        return Err(BuildError::NoSuchPin(NoSuchPin { chip, pin, pins: Vec::new() }));
-    }
-    Ok(())
-}
-
 /// The clock system of `device`, with its oscillators' frequencies and the
 /// FLL's lock time as `params` choose them.
 fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<Cs, String> {
@@ -736,7 +715,16 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config { device, part, params, skip_start_up } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        check_wiring(device, part.as_deref(), &wiring)?;
+        let rails =
+            wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
+        let package = package(device, part.as_deref()).map_err(refuse)?;
+        // RST/NMI is not a pin as yet.
+        let pins = pin_nets(device, (package, false), &wiring.pins, rails, sim)
+            .map_err(BuildError::NoSuchPin)?;
+        let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
+        let functions = Functions::default();
+        let lock = sim.add_net("PMM.LOCKLPM5");
+        let lock_driver = sim.add_driver(lock, INTERNAL);
         let delay = fr2xx::reset::delay(device, &params, sim, sim.component()).map_err(refuse)?;
         let cs = clock_system(device, &params, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
@@ -750,7 +738,19 @@ impl Core for Processor {
                 "sfr" => peripherals.push(name, Sfr::new(device, base, &shared).map_err(refuse)?),
                 "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
                 "sys" => peripherals.push(name, Sys::new(peripheral).map_err(refuse)?),
-                "pmm" => peripherals.push(name, Pmm::new(base)),
+                "pmm" => peripherals.push(name, Pmm::new(base, lock_driver)),
+                "port" | "port_no_interrupt" => {
+                    let wired = (&pins, Some(lock));
+                    let new = port::new::<Shared>(
+                        device,
+                        peripheral,
+                        wired,
+                        &functions,
+                        &pad_drivers,
+                        sim,
+                    );
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
                 "cs" => match cs.take() {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
@@ -777,7 +777,7 @@ impl Core for Processor {
         }
         let memory = Memory::new(device).map_err(refuse)?;
         let processor = Processor::new(nonmaskable(device));
-        Ok(Machine::new(device.name.clone(), processor, memory, chip, BTreeMap::new()))
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
 
     fn now(&self) -> u64 {

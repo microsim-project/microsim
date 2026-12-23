@@ -1,4 +1,6 @@
-//! A digital I/O port, P1, P2 or P3. SLAU144K chapter 8.
+//! A digital I/O port, such as P1: SLAU144K chapter 8 for the MSP430G2xx,
+//! and SLAU445I chapter 8 for the MSP430FR2xx, whose differences follow
+//! below.
 //!
 //! Each pad that the part's package bonds to a pin has a net, named like
 //! `P1.3`, and a driver on it. PxDIR makes a pin an input or an output,
@@ -69,6 +71,21 @@
 //! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
 //! that a peripheral has or that is analog, and the pin oscillator, which
 //! PxSEL2 selects without PxSEL.
+//!
+//! # MSP430FR2xx
+//!
+//! A port whose description has PxSEL0 and PxSEL1 is the MSP430FR2xx's.
+//! They select a pin's function as PxSEL and PxSEL2 do, but each alone
+//! selects one, and PxSELC complements both at once, SLAU445I section 8.2.5.
+//! PxIV gives the highest pending interrupt that is enabled, and an access
+//! to its lower byte clears that flag, section 8.2.6. PxOUT and PxIES are
+//! undefined after every reset, not only after power-on.
+//!
+//! After a BOR, LOCKLPM5 holds the pins "high-impedance with Schmitt
+//! triggers and their module functions disabled" until firmware clears it,
+//! section 8.3.1. The PMM drives a net that is high while it does, which the
+//! port follows: see [`crate::fr2xx::pmm`]. The registers then do not reach
+//! the pins, an edge sets no PxIFG, and reading PxIN faults.
 
 // TODO: measure on an MSP430G2553 how long after an edge at a pin PxIFG is
 // set, and how old the level is that a read of PxIN returns. The model has
@@ -79,12 +96,17 @@
 // how long after a peripheral's output changes its pin follows: the model has
 // it a cycle of MCLK later. Check what P2.7 is with P2SEL.6 set and P2SEL.7
 // clear, which SLAS735J table 22 does not list: the model has it the port's.
+// Check on an MSP430FR2433 what PxIN reads while LOCKLPM5 holds the pins, and
+// whether PxOUT keeps its value through a PUC, which SLAU445I calls undefined.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
 use std::iter;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use microsim_core::chip::oscillator::crystal_circuit;
+use microsim_core::chip::oscillator::{self, crystal_circuit};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
@@ -92,7 +114,59 @@ use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Direction, PadDrivers, Peripheral as Description};
 
-use crate::sfr::Shared;
+use crate::fr2xx::sys;
+use crate::sfr;
+
+/// What a port needs of what the peripherals of its chip share.
+pub trait Shared: Any + Send + Clone + Debug {
+    /// The inputs of peripherals that the ports give pins to, named like
+    /// `TA0.CCI1A`.
+    fn inputs(&self) -> &BTreeSet<String>;
+    fn inputs_mut(&mut self) -> &mut BTreeSet<String>;
+    /// Whether the port has let go of XIN and XOUT, which it gives the
+    /// crystal: see [`crate::bcs`]. A chip whose ports have no XIN has no
+    /// such state.
+    fn xin(&self) -> bool {
+        false
+    }
+    fn set_xin(&mut self, _: bool) {}
+    /// The nets of XIN and XOUT, if the package has both.
+    fn oscillator(&self) -> Option<oscillator::Pins> {
+        None
+    }
+}
+
+impl Shared for sfr::Shared {
+    fn inputs(&self) -> &BTreeSet<String> {
+        &self.inputs
+    }
+
+    fn inputs_mut(&mut self) -> &mut BTreeSet<String> {
+        &mut self.inputs
+    }
+
+    fn xin(&self) -> bool {
+        self.xin
+    }
+
+    fn set_xin(&mut self, xin: bool) {
+        self.xin = xin;
+    }
+
+    fn oscillator(&self) -> Option<oscillator::Pins> {
+        self.oscillator
+    }
+}
+
+impl Shared for sys::Shared {
+    fn inputs(&self) -> &BTreeSet<String> {
+        &self.inputs
+    }
+
+    fn inputs_mut(&mut self) -> &mut BTreeSet<String> {
+        &mut self.inputs
+    }
+}
 
 /// A pin of the chip: its net, and the input that reads it by the ports'
 /// thresholds.
@@ -153,7 +227,8 @@ impl Function {
     }
 }
 
-/// A port's register.
+/// A port's register. `Sel` is PxSEL or PxSEL0, the lower bit of a pin's
+/// function, and `Sel2` PxSEL2 or PxSEL1, the upper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Register {
     In,
@@ -164,7 +239,12 @@ enum Register {
     Ie,
     Sel,
     Sel2,
+    /// PxSELC, which complements PxSEL0 and PxSEL1 together.
+    SelC,
     Ren,
+    /// PxIV, and its upper byte.
+    Iv,
+    IvHigh,
 }
 
 impl Register {
@@ -178,19 +258,42 @@ impl Register {
             "IFG" => Register::Ifg,
             "IES" => Register::Ies,
             "IE" => Register::Ie,
-            "SEL" => Register::Sel,
-            "SEL2" => Register::Sel2,
+            "SEL" | "SEL0" => Register::Sel,
+            "SEL2" | "SEL1" => Register::Sel2,
+            "SELC" => Register::SelC,
             "REN" => Register::Ren,
+            "IV" => Register::Iv,
             _ => return None,
         })
     }
 }
 
-/// A port's registers, and what its pads are.
+/// Which registers select a pin's function, which tells the port's family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Select {
+    /// PxSEL and PxSEL2, as on the MSP430G2xx. PxSEL2 alone selects the pin
+    /// oscillator, and PxSEL alone with PxDIR clear leaves a pin that it
+    /// gives no function an input. A reset keeps PxOUT and PxIES, SLAU144K
+    /// table 8-2.
+    Sel2,
+    /// PxSEL0 and PxSEL1, as on the MSP430FR2xx, of which each alone
+    /// selects a function, SLAU445I table 8-3. PxOUT and PxIES are
+    /// undefined after every reset, tables 8-10 and 8-16.
+    Sel1,
+}
+
+/// A port's registers, and what its pads are, on a chip whose peripherals
+/// share `S`.
 #[derive(Clone, Debug)]
-pub struct Regs {
+pub struct Regs<S> {
     /// Each register's address.
     registers: Vec<(u32, Register)>,
+    select: Select,
+    /// The net that is low while LOCKLPM5 lets the pins go, if the chip has
+    /// it: see [`crate::fr2xx::pmm`].
+    lock: Option<NetId>,
+    /// Whether LOCKLPM5 holds the pins, as the port last saw its net.
+    locked: bool,
     out: u8,
     dir: u8,
     ifg: u8,
@@ -223,21 +326,25 @@ pub struct Regs {
     functions: Arc<[Vec<Function>; 8]>,
     /// Each pin's level as the function last saw it, to find edges.
     levels: [Option<bool>; 8],
+    shared: PhantomData<fn() -> S>,
 }
 
-pub type Port = Async<Regs>;
+pub type Port<S> = Async<Regs<S>>;
 
 /// The port `description` of `device`, which drives the nets of its pads in
-/// `pins`, those that the package bonds, and connects them to the
-/// `functions` that models have. They pull through `pulls`.
-pub fn new(
+/// `pins`, those that the package bonds.
+///
+/// It connects them to the `functions` that models have. They pull through
+/// `pad_drivers`. LOCKLPM5 holds the pins while `lock`, if the chip has it,
+/// is not low.
+pub fn new<S: Shared>(
     device: &Chip,
     description: &Description,
-    pins: &Pins,
+    (pins, lock): (&Pins, Option<NetId>),
     functions: &Functions,
     pad_drivers: &PadDrivers,
     sim: &mut Builder,
-) -> Result<Port, String> {
+) -> Result<Port<S>, String> {
     let name = &description.name;
     let mut registers = Vec::new();
     for register in &description.registers {
@@ -245,7 +352,12 @@ pub fn new(
             return Err(format!("{name} has a register {} that a port has not", register.name));
         };
         registers.push((register.address, which));
+        if which == Register::Iv {
+            registers.push((register.address + 1, Register::IvHigh));
+        }
     }
+    let sel1 = description.registers.iter().any(|r| r.name.ends_with("SEL1"));
+    let select = if sel1 { Select::Sel1 } else { Select::Sel2 };
     let reset = |which| {
         let register =
             description.registers.iter().find(|r| Register::named(name, &r.name) == Some(which));
@@ -254,6 +366,9 @@ pub fn new(
     let vector = description.interrupts.iter().find(|i| i.name == "global").map(|i| i.number);
     let mut regs = Regs {
         registers,
+        select,
+        lock,
+        locked: lock.is_some(),
         out: 0,
         dir: 0,
         ifg: 0,
@@ -273,56 +388,71 @@ pub fn new(
         xout: 0,
         functions: Arc::default(),
         levels: [None; 8],
+        shared: PhantomData,
     };
-    let mut drivers = [None; 8];
-    let (mut selected, mut analog): ([Vec<Function>; 8], [Vec<NetId>; 8]) = Default::default();
-    for pad in &device.pads {
-        let Some(bit) = pad.port.as_ref().filter(|bit| bit.peripheral == *name).map(|b| b.bit)
-        else {
-            continue;
-        };
-        let bit = bit as usize;
-        for function in &pad.functions {
-            if let (None, Some(peripheral)) = (function.af, &function.peripheral) {
-                let name = format!("{peripheral}.{}", function.signal);
-                if let Some(&net) = functions.analog.get(&name) {
-                    analog[bit].push(net);
-                }
-            }
-            let (Some(af), Some(peripheral), Some(direction)) =
-                (function.af, &function.peripheral, function.direction)
-            else {
-                continue;
-            };
-            match (&peripheral[..], &function.signal[..]) {
-                ("BCS", "XIN") => regs.xin |= 1 << bit,
-                ("BCS", "XOUT") => (regs.xin, regs.xout) = (regs.xin | 1 << bit, 1 << bit),
-                _ => {
-                    let name = format!("{peripheral}.{}", function.signal);
-                    let net = functions.outputs.get(&name).copied();
-                    let modelled = net.is_some() || functions.inputs.contains(&name);
-                    let kind = device.peripherals.iter().find(|p| p.name == *peripheral);
-                    let by_peripheral = kind.is_some_and(|p| p.kind.starts_with("usci"));
-                    let function = Function { af, name, direction, modelled, by_peripheral, net };
-                    selected[bit].push(function);
-                }
-            }
-        }
-        let Some(&pin) = pins.get(&pad.name) else { continue };
-        regs.pins[bit] = Some(pin);
-        drivers[bit] = Some(sim.add_driver(pin.net, pad_drivers.of(&pad.name)));
-    }
-    (regs.functions, regs.analog) = (Arc::new(selected), Arc::new(analog));
+    let drivers = regs.connect((device, name), (pins, functions, pad_drivers), sim);
     if regs.xin != 0 && regs.sel_reset != regs.xin {
         return Err(format!("{name}SEL does not give XIN and XOUT their pads after a PUC"));
     }
-    Ok(Async::new(regs, move |cx| behaviour(cx, drivers)).between_edges())
+    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers)).between_edges())
+}
+
+impl<S> Regs<S> {
+    /// Take the pads of `device` that are bits of the port `port`: those in
+    /// `pins`, with the drivers of `pad_drivers` that the port drives them
+    /// with, and the `functions` that models have.
+    fn connect(
+        &mut self,
+        (device, port): (&Chip, &str),
+        (pins, functions, pad_drivers): (&Pins, &Functions, &PadDrivers),
+        sim: &mut Builder,
+    ) -> [Option<DriverId>; 8] {
+        let mut drivers = [None; 8];
+        let (mut selected, mut analog): ([Vec<Function>; 8], [Vec<NetId>; 8]) = Default::default();
+        for pad in device.every_pad() {
+            let bit = pad.port.as_ref().filter(|bit| bit.peripheral == port).map(|b| b.bit);
+            let Some(bit) = bit else { continue };
+            let bit = bit as usize;
+            for function in &pad.functions {
+                if let (None, Some(peripheral)) = (function.af, &function.peripheral) {
+                    let name = format!("{peripheral}.{}", function.signal);
+                    if let Some(&net) = functions.analog.get(&name) {
+                        analog[bit].push(net);
+                    }
+                }
+                let (Some(af), Some(peripheral), Some(direction)) =
+                    (function.af, &function.peripheral, function.direction)
+                else {
+                    continue;
+                };
+                match (&peripheral[..], &function.signal[..]) {
+                    ("BCS", "XIN") => self.xin |= 1 << bit,
+                    ("BCS", "XOUT") => (self.xin, self.xout) = (self.xin | 1 << bit, 1 << bit),
+                    _ => {
+                        let name = format!("{peripheral}.{}", function.signal);
+                        let net = functions.outputs.get(&name).copied();
+                        let modelled = net.is_some() || functions.inputs.contains(&name);
+                        let kind = device.peripherals.iter().find(|p| p.name == *peripheral);
+                        let by_peripheral = kind.is_some_and(|p| p.kind.contains("usci"));
+                        let function =
+                            Function { af, name, direction, modelled, by_peripheral, net };
+                        selected[bit].push(function);
+                    }
+                }
+            }
+            let Some(&pin) = pins.get(&pad.name) else { continue };
+            self.pins[bit] = Some(pin);
+            drivers[bit] = Some(sim.add_driver(pin.net, pad_drivers.of(&pad.name)));
+        }
+        (self.functions, self.analog) = (Arc::new(selected), Arc::new(analog));
+        drivers
+    }
 }
 
 /// Drive the pins as the registers and the peripherals' outputs say, and
-/// set PxIFG on the edges at them: again after each write, and when a pin
-/// or an output changes.
-async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
+/// set PxIFG on the edges at them: again after each write, and when a pin,
+/// an output or LOCKLPM5 changes.
+async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
     let mut driven = [Drive::HighZ; 8];
     // Whether the pins of XIN and XOUT may have been let go of at this cycle,
     // as a reset does, so that their nets do not show it yet.
@@ -335,7 +465,15 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
     let mut outputs: Vec<NetId> =
         cx.regs(|regs| regs.functions.iter().flatten().filter_map(|f| f.net).collect());
     outputs.extend(cx.regs(|regs| regs.analog.iter().flatten().copied().collect::<Vec<_>>()));
+    outputs.extend(cx.regs(|regs| regs.lock));
     loop {
+        cx.access(|regs, bus| {
+            let locked = regs.lock.is_some_and(|net| bus.nets.level(net) != Level::Low);
+            if locked != regs.locked {
+                regs.locked = locked;
+                regs.publish(bus);
+            }
+        });
         let analog = cx.regs(|regs| regs.analog_pins(|net| cx.level(net)));
         if cx.regs(|regs| regs.ren & analog != 0) {
             cx.fault(PeripheralFault::Unmodelled {
@@ -362,13 +500,13 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
                 let_go |= cx.regs(|regs| regs.xin & 1 << pin != 0);
             }
         }
-        cx.access(Regs::edges);
-        if cx.access(|regs, bus| regs.crystal() && !bus.shared::<Shared>().xin) {
+        cx.access(Regs::<S>::edges);
+        if cx.access(|regs, bus| regs.crystal() && !bus.shared::<S>().xin()) {
             if std::mem::take(&mut let_go) {
                 cx.clocks(1).await;
                 continue;
             }
-            cx.access(|_, bus| bus.shared_mut::<Shared>().xin = true);
+            cx.access(|_, bus| bus.shared_mut::<S>().set_xin(true));
         }
         let mut nets: Vec<NetId> =
             cx.regs(|regs| regs.pins.iter().flatten().map(|pin| pin.net).collect());
@@ -377,7 +515,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: [Option<DriverId>; 8]) {
     }
 }
 
-impl Regs {
+impl<S: Shared> Regs<S> {
     /// The pins that are analog, one bit each, where `level` is a net's.
     fn analog_pins(&self, level: impl Fn(NetId) -> Level) -> u8 {
         let analog = |pin: usize| self.analog[pin].iter().any(|&net| level(net) == Level::High);
@@ -402,7 +540,8 @@ impl Regs {
     /// XIN and XOUT: one, or those of USCI at that number, or none.
     fn selected(&self, pin: usize) -> impl Iterator<Item = &Function> {
         let bit = 1 << pin;
-        let none = self.function() & bit == 0 || self.crystal() && self.xin & bit != 0;
+        let none =
+            self.locked || self.function() & bit == 0 || self.crystal() && self.xin & bit != 0;
         let af = (self.sel2 & bit != 0) as u8 * 2 + (self.sel & bit != 0) as u8;
         let output = self.dir & bit != 0;
         let functions = self.functions[pin].iter();
@@ -417,15 +556,15 @@ impl Regs {
     /// Tell the peripherals, in what they share, that the port has taken the
     /// crystal's pins, and which of their inputs the pins are given to.
     fn publish(&self, cx: &mut BusCx) {
-        if self.xin != 0 && !self.crystal() && cx.shared::<Shared>().xin {
-            cx.shared_mut::<Shared>().xin = false;
+        if self.xin != 0 && !self.crystal() && cx.shared::<S>().xin() {
+            cx.shared_mut::<S>().set_xin(false);
         }
         let selected = (0..8).flat_map(|pin| self.selected(pin));
         let input = |f: &&Function| f.direction != Direction::Out;
         let given: BTreeSet<&String> = selected.filter(input).map(|f| &f.name).collect();
         let all = self.functions.iter().flatten().filter(input);
         let (mut taken, mut named) = (Vec::new(), Vec::new());
-        let inputs = &cx.shared::<Shared>().inputs;
+        let inputs = cx.shared::<S>().inputs();
         for function in all {
             match (given.contains(&function.name), inputs.contains(&function.name)) {
                 (true, false) => named.push(function.name.clone()),
@@ -436,7 +575,7 @@ impl Regs {
         if taken.is_empty() && named.is_empty() {
             return;
         }
-        let inputs = &mut cx.shared_mut::<Shared>().inputs;
+        let inputs = cx.shared_mut::<S>().inputs_mut();
         for name in taken {
             inputs.remove(name);
         }
@@ -446,8 +585,13 @@ impl Regs {
     /// What pin `pin` is driven with, where `outputs` are the levels of the
     /// peripherals' outputs that it carries: the one that is driven, and a
     /// level nobody knows if more are. SLAU144K sections 8.2.2 to 8.2.4.
+    /// While LOCKLPM5 holds the pins after a BOR they are "in their
+    /// high-impedance state", SLAU445I section 8.3.1.
     fn drive_of(&self, pin: usize, outputs: &[Level]) -> Drive {
         let bit = 1 << pin;
+        if self.locked {
+            return Drive::HighZ;
+        }
         if self.function() & bit != 0 {
             let mut driven = outputs.iter().filter(|&&level| level != Level::Floating);
             return match (driven.next(), driven.next()) {
@@ -481,7 +625,13 @@ impl Regs {
 
     /// Set PxIFG for each edge at a pin since the last look, as PxIES
     /// selects. SLAU144K section 8.2.7.
+    /// While LOCKLPM5 holds the pins their Schmitt triggers are disabled,
+    /// SLAU445I section 8.3.1, so they have no edges.
     fn edges(&mut self, cx: &mut BusCx) {
+        if self.locked {
+            self.levels = [None; 8];
+            return;
+        }
         let levels = self.sample(cx);
         let before = std::mem::replace(&mut self.levels, levels);
         if self.vector.is_none() {
@@ -525,7 +675,7 @@ impl Regs {
     /// Whether pad `pin` is XIN or XOUT, with a crystal between them and
     /// nothing that drives them.
     fn on_crystal(&self, pin: usize, cx: &BusCx) -> bool {
-        let pins = cx.shared::<Shared>().oscillator;
+        let pins = cx.shared::<S>().oscillator();
         self.xin & 1 << pin != 0
             && pins.is_some_and(|pins| matches!(crystal_circuit(cx.nets, pins), Ok(Some(_))))
     }
@@ -578,7 +728,8 @@ impl Regs {
             if self.function() & bit == 0 || self.crystal() && self.xin & bit != 0 {
                 continue;
             }
-            if self.sel & bit == 0 {
+            let legacy = self.select == Select::Sel2;
+            if legacy && self.sel & bit == 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the pin oscillator, which PxSEL2 selects without PxSEL",
                 });
@@ -589,13 +740,15 @@ impl Regs {
             // it sets PxSEL before PxSEL2. The functions at PxSEL alone need
             // PxDIR set or clear, so PxDIR gives the direction there: the
             // pin is an input that nothing takes. SLAS735J tables 16 to 23.
-            if selected.peek().is_none() && (self.dir | self.sel2) & bit == 0 {
+            // PxSELC sets PxSEL0 and PxSEL1 together, so the MSP430FR2xx
+            // needs no such pass.
+            if legacy && selected.peek().is_none() && (self.dir | self.sel2) & bit == 0 {
                 continue;
             }
             if selected.peek().is_none() {
                 return Err(PeripheralFault::Undefined {
-                    what: "a setting of PxSEL, PxSEL2 and PxDIR for a pin that SLAS735J tables \
-                           16 to 23 give no function",
+                    what: "a setting of a pin's function select bits and PxDIR that the \
+                           datasheet's tables give no function",
                 });
             }
             if !selected.any(|function| function.modelled) {
@@ -623,6 +776,10 @@ impl Regs {
     /// 8.2.7.2's table says PxIFG "may be set", for a pin whose flag is
     /// clear.
     fn check_ies(&self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+        // LOCKLPM5 holds the interrupt configuration as well.
+        if self.locked {
+            return Ok(());
+        }
         let levels = self.sample(cx);
         let changed = (value ^ self.ies) & self.ies_known & !self.ifg & !self.function();
         for (pin, level) in levels.into_iter().enumerate() {
@@ -640,15 +797,31 @@ impl Regs {
         Ok(())
     }
 
-    /// The register at `addr`, if the access may be made.
+    /// The register at `addr`, if the access may be made: a byte, or a
+    /// word of PxIV, "word or byte access", SLAU445I section 8.2.6.
     fn register(&self, addr: u32, size: Size) -> Result<Register, PeripheralFault> {
-        if size != Size::Byte {
+        let found = self.registers.iter().find(|&&(at, _)| at == addr);
+        let register =
+            found.map(|&(_, register)| register).ok_or(PeripheralFault::BadDataAddress { addr })?;
+        if size != Size::Byte && register != Register::Iv {
             return Err(PeripheralFault::Undefined {
                 what: "a word access to a port's byte registers",
             });
         }
-        let found = self.registers.iter().find(|&&(at, _)| at == addr);
-        found.map(|&(_, register)| register).ok_or(PeripheralFault::BadDataAddress { addr })
+        Ok(register)
+    }
+
+    /// PxIV: twice one more than the pin of the highest pending interrupt
+    /// that is enabled, PxIFG.0 highest, or 0 if none. An access to its
+    /// lower byte clears that flag. SLAU445I section 8.2.6 and table 8-5.
+    fn vector_word(&mut self) -> u8 {
+        let pending = self.ifg & self.ie;
+        if pending == 0 {
+            return 0;
+        }
+        let pin = pending.trailing_zeros() as u8;
+        self.ifg &= !(1 << pin);
+        2 * (pin + 1)
     }
 
     /// Report a read of `known`'s complement in `bits` as undefined.
@@ -659,27 +832,36 @@ impl Regs {
     }
 }
 
-impl MemoryMapped for Regs {
+impl<S: Shared> MemoryMapped for Regs<S> {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let value = match self.register(addr, size)? {
+            Register::In if self.locked => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a read of PxIN while LOCKLPM5 holds the pins, with their Schmitt \
+                           triggers disabled",
+                });
+            }
             Register::In => self.input(cx),
             Register::Out => {
-                Regs::defined(0xFF, self.out_known, cx);
+                Self::defined(0xFF, self.out_known, cx);
                 self.out
             }
             Register::Dir => self.dir,
             Register::Ifg => {
-                Regs::defined(self.ifg_unknown, 0, cx);
+                Self::defined(self.ifg_unknown, 0, cx);
                 self.ifg
             }
             Register::Ies => {
-                Regs::defined(0xFF, self.ies_known, cx);
+                Self::defined(0xFF, self.ies_known, cx);
                 self.ies
             }
             Register::Ie => self.ie,
             Register::Sel => self.sel,
             Register::Sel2 => self.sel2,
+            // "Always reads as 0", SLAU445I table 8-15.
+            Register::SelC | Register::IvHigh => 0,
             Register::Ren => self.ren,
+            Register::Iv => self.vector_word(),
         };
         Ok(value.into())
     }
@@ -698,8 +880,8 @@ impl MemoryMapped for Regs {
         match self.register(addr, size)? {
             // "Writing to these read-only registers results in increased
             // current consumption while the write attempt is active."
-            // SLAU144K section 8.2.1.
-            Register::In => return Ok(()),
+            // SLAU144K section 8.2.1. PxIV's upper byte is r0.
+            Register::In | Register::IvHigh => return Ok(()),
             Register::Out => {
                 new.out = value;
                 new.out_known = 0xFF;
@@ -725,7 +907,13 @@ impl MemoryMapped for Regs {
             }
             Register::Sel => new.sel = value,
             Register::Sel2 => new.sel2 = value,
+            Register::SelC => (new.sel, new.sel2) = (new.sel ^ value, new.sel2 ^ value),
             Register::Ren => new.ren = value,
+            // PxIV is read only, but a write to its lower byte is an access
+            // too, which clears the flag it gives.
+            Register::Iv => {
+                new.vector_word();
+            }
         }
         new.check()?;
         new.publish(cx);
@@ -734,7 +922,7 @@ impl MemoryMapped for Regs {
     }
 }
 
-impl Registers for Regs {
+impl<S: Shared> Registers for Regs<S> {
     /// PxIFG with PxIE set requests the port's interrupt, which only
     /// software clears. SLAU144K section 8.2.7.1.
     fn interrupts(&self, _: u64) -> u64 {
@@ -746,12 +934,16 @@ impl Registers for Regs {
 
     /// "PxDIR: 00h with PUC", and so are PxIFG, PxIE, PxSEL, PxSEL2 and
     /// PxREN, but P2SEL is C0h, and PxOUT and PxIES are "Unchanged".
-    /// SLAU144K table 8-2.
+    /// SLAU144K table 8-2. On the MSP430FR2xx, the registers reset as their
+    /// descriptions say, and PxOUT and PxIES are "Undefined", SLAU445I tables
+    /// 8-10 and 8-16. LOCKLPM5's net tells whether it holds the pins.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         let (out, ies) = (self.out, self.ies);
         let (out_known, ies_known) = (self.out_known, self.ies_known);
+        let locked = self.locked;
         self.clone_from(initial);
-        if cause != Reset::PowerOn {
+        self.locked = locked;
+        if cause != Reset::PowerOn && self.select == Select::Sel2 {
             (self.out, self.ies) = (out, ies);
             (self.out_known, self.ies_known) = (out_known, ies_known);
         }

@@ -36,6 +36,10 @@ pub struct Chip {
     /// Registers that several peripherals use.
     pub shared: Vec<Shared>,
     pub pads: Vec<Pad>,
+    /// The pads that a package bonds and that are a port's bit and nothing
+    /// else, without an entry of their own, in the order of their names.
+    /// They carry no functions.
+    pub bare_pads: Vec<Pad>,
     /// What the chip is supplied through, in the order of the names.
     pub supplies: Vec<Supply>,
     pub packages: Vec<Package>,
@@ -852,6 +856,11 @@ impl Chip {
         self.pads.iter().find(|pad| pad.name == name)
     }
 
+    /// Every pad: those with entries, then the bare ones.
+    pub fn every_pad(&self) -> impl Iterator<Item = &Pad> {
+        self.pads.iter().chain(&self.bare_pads)
+    }
+
     /// The parameters that are checked, which are those a model may use.
     pub fn checked_parameters(&self) -> Vec<Parameter> {
         self.parameters.iter().filter(|parameter| parameter.checked).cloned().collect()
@@ -1337,6 +1346,7 @@ impl Loader<'_> {
         let pads = self.pads(chip)?;
         let supplies = supplies(chip)?;
         let packages = self.packages(chip)?;
+        let bare_pads = self.bare_pads(chip, &packages)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
         let parts = self.parts(chip, &memories, &fuses, &locks, &supplies)?;
@@ -1360,6 +1370,7 @@ impl Loader<'_> {
             peripherals,
             shared,
             pads,
+            bare_pads,
             supplies,
             packages,
             fuses,
@@ -1827,6 +1838,22 @@ impl Loader<'_> {
             return invalid(CHIP, format!("{pad} belongs to {port}, which the chip does not have"));
         }
         Ok((port, bit))
+    }
+
+    /// The pads that `packages` bond without an entry of their own, which
+    /// are a port's bit each.
+    fn bare_pads(&self, chip: &file::Chip, packages: &[Package]) -> Result<Vec<Pad>, Error> {
+        let names = packages.iter().flat_map(|package| &package.pins).flat_map(|(_, pads)| pads);
+        let bare: BTreeSet<&String> = names.filter(|pad| !chip.pad.contains_key(*pad)).collect();
+        let mut pads = Vec::new();
+        for name in bare {
+            let (peripheral, bit) = self.port(chip, name)?;
+            let port = Some(PortBit { peripheral, bit });
+            let (functions, thresholds) = (Vec::new(), Vec::new());
+            let name = name.clone();
+            pads.push(Pad { name, port, functions, open_drain: false, thresholds, checked: true });
+        }
+        Ok(pads)
     }
 
     fn pads(&self, chip: &file::Chip) -> Result<Vec<Pad>, Error> {

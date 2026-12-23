@@ -31,6 +31,8 @@
 //! boot loader's SYSBSLC, the JTAG mailbox and SYSCFG1 and SYSCFG2, which
 //! belong to the infrared modulation and the ADC, have no model.
 
+use std::collections::BTreeSet;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_desc::{Chip, Peripheral as Description};
@@ -108,9 +110,6 @@ pub struct Shared {
     /// The flags of the causes of resets, see [`flag`]: as after power-on,
     /// a brownout's.
     pub resets: u32,
-    /// PM5CTL0's LOCKLPM5, which holds the pins as they are: see
-    /// [`crate::fr2xx::pmm`].
-    pub locklpm5: bool,
     /// SYSCFG0's DFWP and PFWP, which protect the information memory and the
     /// main memory from writes.
     pub write_protect: u16,
@@ -122,6 +121,9 @@ pub struct Shared {
     /// FRCTL0's NWAITS, the wait states of an access to FRAM: see
     /// [`crate::fr2xx::frctl`].
     pub nwaits: u8,
+    /// The inputs of peripherals that the ports give pins to, named like
+    /// `TA0.CCI1A`: see [`crate::port`].
+    pub inputs: BTreeSet<String>,
 }
 
 impl Shared {
@@ -139,11 +141,11 @@ impl Shared {
         Ok(Shared {
             sfr: values,
             resets: flag(source::BOR),
-            locklpm5: true,
             write_protect: syscfg0::DFWP | syscfg0::PFWP,
             clocks,
             wdt_interval: false,
             nwaits: 0,
+            inputs: BTreeSet::new(),
         })
     }
 }

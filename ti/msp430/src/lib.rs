@@ -22,6 +22,7 @@ pub mod i2c;
 mod journal;
 pub mod msp430fr2433;
 pub mod msp430g2553;
+mod pins;
 pub mod port;
 pub mod reset;
 pub mod sfr;

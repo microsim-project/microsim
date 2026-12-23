@@ -134,9 +134,9 @@ fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
     assert_eq!(fault(elf), named("CRC", PeripheralFault::NoModel { register, offset: 0 }));
 }
 
-/// The chip is built without its pins as yet.
+/// RST/NMI is not a pin as yet.
 #[test]
-fn a_board_that_wires_a_pin_is_refused() {
+fn a_board_that_wires_rst_is_refused() {
     let built = Standalone::wired(config(), |_, rails, chip| chip.connect("RST", rails.vcc));
     let Err(BuildError::NoSuchPin(refused)) = built else { panic!("not refused") };
     assert_eq!(refused.pin, "RST");
