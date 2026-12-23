@@ -209,8 +209,14 @@ impl Core for Toy {
 pub struct NoMemory;
 
 impl Memory for NoMemory {
-    fn load(&mut self, _: &[Segment], _: &mut Io) -> Result<(), LoadError> {
-        Ok(())
+    /// Takes no firmware: there is nowhere to put it.
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+        match segments.iter().find(|segment| !segment.data.is_empty()) {
+            Some(segment) => {
+                Err(LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() })
+            }
+            None => Ok(()),
+        }
     }
 
     fn power_off(&mut self) {}

@@ -1356,6 +1356,30 @@ mod tests {
         assert_eq!(poll(12, Some(12)), (false, Some(20)), "the chip has left reset");
     }
 
+    #[test]
+    fn the_waits_for_a_wave_of_a_peripheral_polled_by_hand_are_kept_track_of() {
+        let mut nets = Nets::new();
+        let net = nets.add("CLK");
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
+            crate::sim::first([cx.wave_changed(net), cx.until(3)]).await;
+            cx.until(10).await;
+            cx.wave_changed(net).await;
+            cx.until(20).await;
+        });
+        let (clock, mut waits) = (Clock::new(1_000_000), Waits::default());
+        let mut poll = |cycle: u64, nets: &Nets| {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, nets, &clock, &mut Vec::new()));
+            (waits.waves(), waits.next_cycle())
+        };
+        assert_eq!(poll(0, &nets), (vec![net], Some(3)));
+        assert_eq!(poll(1, &nets), (vec![net], Some(3)), "nothing has happened");
+        assert_eq!(poll(3, &nets), (vec![], Some(10)), "the wait for the wave is given up");
+        assert_eq!(poll(10, &nets), (vec![net], None));
+        nets.drive(driver, Drive::High, Time::from_us(12));
+        assert_eq!(poll(12, &nets), (vec![], Some(20)), "the wave has changed");
+    }
+
     /// Registers that refuse every write, and count how often their
     /// function saw one.
     #[derive(Clone, Default)]
@@ -1855,6 +1879,17 @@ mod tests {
         assert!(!peripheral.reset_requested(&mut cx));
     }
 
+    /// Registers that do not say how a reset of the peripheral alone leaves
+    /// them stop the machine on one.
+    #[test]
+    fn a_reset_alone_is_not_modelled_by_default() {
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
+        let mut peripheral = Async::new(0u8, |_: Cx<u8>| async {});
+        let unmodelled = PeripheralFault::Unmodelled { what: "a reset of it alone" };
+        assert_eq!(peripheral.reset_alone(&mut cx), Err(unmodelled));
+    }
+
     /// Registers that request an interrupt from cycle 3, can tell a read
     /// ahead, and take a reset request.
     #[derive(Clone)]
@@ -1900,6 +1935,7 @@ mod tests {
     struct Seen {
         last_reset: Option<(Reset, u64)>,
         running_since: Option<u64>,
+        powered_at: Time,
     }
 
     impl MemoryMapped for Seen {
@@ -1923,16 +1959,20 @@ mod tests {
         let finding = Finding::floating_input(net, Time::from_us(7), "a pin");
         let mut peripheral = Async::new(Seen::default(), move |cx: Cx<Seen>| async move {
             let (last_reset, running_since) = (cx.last_reset(), cx.running_since());
-            cx.regs(|seen| *seen = Seen { last_reset, running_since });
+            let powered_at = cx.powered_at();
+            cx.regs(|seen| *seen = Seen { last_reset, running_since, powered_at });
             cx.report(finding);
         });
         let mut cx = BusCx::new(7, &nets, &clock, &mut effects)
             .with_last_reset(Some((Reset::Software, 4)))
             .with_running_since(Some(4));
+        // The supply returned at the chip's edge 2.
+        cx.powered = 2;
         Waits::default().poll(&mut peripheral, &mut cx);
         let seen = peripheral.regs(Seen::clone);
         assert_eq!(seen.last_reset, Some((Reset::Software, 4)));
         assert_eq!(seen.running_since, Some(4));
+        assert_eq!(seen.powered_at, Time::from_us(2));
         assert_eq!(effects, [Effect::Finding(finding)]);
     }
 

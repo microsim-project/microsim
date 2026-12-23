@@ -411,4 +411,10 @@ mod tests {
     fn a_square_without_a_frequency_is_refused() {
         square(0, Time::ZERO);
     }
+
+    #[test]
+    #[should_panic(expected = "a clock's divider is out of range")]
+    fn a_square_divided_by_zero_is_refused() {
+        let _ = square(1_000, Time::ZERO).divided_by(0);
+    }
 }

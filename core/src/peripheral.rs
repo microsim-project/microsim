@@ -1468,6 +1468,9 @@ mod tests {
             [65, 66, 67].map(Ok)
         );
         assert_eq!(peripherals.typed::<Byte>(ids[2]).0, 67);
+        // A write to B goes to the wrapper, which ignores it.
+        assert_eq!(peripherals.get_mut(ids[1]).write(0, Size::Byte, 0, cx), Ok(()));
+        assert_eq!(peripherals.get_mut(ids[1]).read(0, Size::Byte, cx), Ok(66));
     }
 
     #[test]
@@ -1574,6 +1577,13 @@ mod tests {
         assert_eq!(byte.peek(0, Size::Byte, &PeekCx::new(5, &shared)), None);
     }
 
+    /// Polling one for a change of what the peripherals share is always
+    /// right, so that is what a peripheral says unless it knows better.
+    #[test]
+    fn a_peripheral_is_polled_for_a_change_of_what_they_share_by_default() {
+        assert!(Byte(0).polled_when_shared_changes());
+    }
+
     #[test]
     fn peripherals_are_found_by_name() {
         let mut peripherals = Peripherals::new();
@@ -1637,5 +1647,16 @@ mod tests {
         let finding = Finding::floating_input(net, Time::from_us(5), "a pin");
         BusCx::new(5, &nets, &clock, &mut effects).report(finding);
         assert_eq!(effects, [Effect::Finding(finding)]);
+    }
+
+    #[test]
+    fn a_comparator_aimed_on_the_bus_is_aimed_at_the_time_being_processed() {
+        let (mut nets, clock, mut effects) = bench();
+        let (net, against) = (nets.add("AIN"), nets.add("VREF"));
+        let crossing = nets.add_movable_crossing(net, against, 1.0, Time::ZERO);
+        let volts = Voltage::from_mv(500);
+        BusCx::new(5, &nets, &clock, &mut effects).aim_crossing(crossing, net, against, volts);
+        let time = Time::from_us(5);
+        assert_eq!(effects, [Effect::AimCrossing { crossing, net, against, volts, time }]);
     }
 }

@@ -1018,6 +1018,52 @@ mod tests {
     }
 
     #[test]
+    fn a_frequency_of_its_own_is_kept_as_it_is_given() {
+        let (sim, u1) = sim(0);
+        let mhz = |mhz| Some(Frequency::from_mhz(mhz));
+        let limits = Limits { minimum: mhz(1), typical: mhz(8), maximum: mhz(16) };
+        let mut params = Params::default();
+        let setting = Setting::Explicit(Frequency::from_khz(12_345));
+        params.set("fHSI", &limits, setting, false).unwrap();
+        assert_eq!(params.value("fHSI", &limits, &sim, u1), Ok(Frequency::from_khz(12_345)));
+        assert_eq!(params.explicit("fHSI"), Some(Frequency::from_khz(12_345)));
+    }
+
+    #[test]
+    fn only_a_value_of_its_own_is_explicit() {
+        let mut params = Params::default();
+        params.set("tTEMP", &ALL, Setting::Explicit(Time::from_us(312)), false).unwrap();
+        params.set("tRSTTEMPO", &ALL, Setting::Preset(Param::Maximum), false).unwrap();
+        assert_eq!(params.explicit("tTEMP"), Some(Time::from_us(312)));
+        assert_eq!(params.explicit::<Time>("tRSTTEMPO"), None);
+        assert_eq!(params.explicit::<Time>("tOTHER"), None);
+    }
+
+    #[test]
+    fn a_drawn_identifier_has_as_many_bytes_as_its_parameter() {
+        let (sim, u1) = sim(7);
+        let params = Params::default();
+        for bytes in [1, 8, 12, 16] {
+            let identifier = params.identifier("UID", bytes, &sim, u1);
+            assert_eq!(identifier.bytes(), bytes);
+            assert_eq!(identifier, params.identifier("UID", bytes, &sim, u1));
+        }
+        let long = params.identifier("UID", 16, &sim, u1).value();
+        assert_ne!(long >> 64, 0, "the high bytes are drawn too");
+        let short = params.identifier("UID", 8, &sim, u1).value();
+        assert_eq!(long as u64, short as u64, "the low bytes are the same draw");
+    }
+
+    #[test]
+    fn an_identifier_set_of_its_own_wins_over_the_draw() {
+        let (sim, u1) = sim(7);
+        let mut params = Params::default();
+        let serial = Identifier::new(6, 0x0A1B_2C3D);
+        params.set_identifier("UID", 6, Setting::Explicit(serial)).unwrap();
+        assert_eq!(params.identifier("UID", 6, &sim, u1), serial);
+    }
+
+    #[test]
     fn the_same_seed_gives_the_same_values_in_whatever_order_parts_are_built() {
         let params = Params::default();
         let mut first = Sim::with_seed(42);

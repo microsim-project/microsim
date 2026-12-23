@@ -287,3 +287,19 @@ fn a_clock_is_found_by_the_pin_that_reads_it() {
         assert_eq!(finding, (!clear).then_some(FindingKind::UnknownInput), "{volts} V");
     }
 }
+
+#[test]
+fn each_reason_a_part_does_not_belong_says_what_the_part_is() {
+    let shown = [Why::CrystalElsewhere, Why::SecondCrystal, Why::Element, Why::Driven]
+        .map(|why| (why.to_string(), why.what()));
+    assert_eq!(
+        shown.clone().map(|(text, _)| text),
+        [
+            "a crystal that does not join the oscillator's pins",
+            "a second crystal on the oscillator's pins",
+            "a part that a crystal's circuit does not have there",
+            "a driver on a net of a crystal's circuit",
+        ]
+    );
+    assert!(shown.iter().all(|(text, what)| text == what));
+}

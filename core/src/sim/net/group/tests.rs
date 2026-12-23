@@ -398,3 +398,42 @@ fn the_currents_into_every_net_add_up_to_zero() {
     }
     assert!(solved > 5_000, "only {solved} nets had a voltage");
 }
+
+/// Outputs that oppose each other on a net give it no level, and pull those
+/// behind it both ways.
+#[test]
+fn a_net_in_conflict_keeps_its_level_and_leaves_those_behind_it_unknown() {
+    let mut b = Bench::new();
+    let [fought, behind] = b.nets();
+    b.resistor([fought, behind], 1_000);
+    b.drive(fought, Drive::High);
+    b.drive(fought, Drive::Low);
+    assert_eq!((b.nets.level(fought), b.nets.level(behind)), (Level::Conflict, Level::Unknown));
+}
+
+/// Pulls that oppose each other leave a net unknown, and the nets behind it
+/// too, as either pull may win through the resistor.
+#[test]
+fn a_net_that_pulls_oppose_pulls_those_behind_it_both_ways() {
+    let mut b = Bench::new();
+    let [pulled, behind] = b.nets();
+    b.resistor([pulled, behind], 1_000);
+    b.drive(pulled, Drive::PullUp);
+    b.drive(pulled, Drive::PullDown);
+    assert_eq!((b.nets.level(pulled), b.nets.level(behind)), (Level::Unknown, Level::Unknown));
+}
+
+/// A resistor from its component's VCC is a pull of 10 kΩ, not part of the
+/// network: 5 V over 10 kΩ, then 10 kΩ and 25 Ω to an output that is low.
+#[test]
+fn a_pull_resistor_on_a_net_of_a_group_is_counted_once() {
+    let mut b = Bench::new();
+    let [pulled, output] = b.nets();
+    b.nets.set_rails(C, b.rails);
+    let resistance = Resistance::from_ohms(10_000);
+    let pull = Element::Resistor { ends: [b.rails.vcc, pulled], resistance };
+    b.nets.add_element(C, pull, Time::ZERO);
+    b.resistor([pulled, output], 10_000);
+    b.drive(output, Drive::Low);
+    assert_near(b.volts(pulled), 5.0 * 10_025.0 / 20_025.0);
+}

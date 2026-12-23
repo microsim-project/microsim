@@ -384,6 +384,35 @@ mod tests {
     }
 
     #[test]
+    fn an_element_with_every_terminal_on_one_net_changes_nothing() {
+        let (mut nets, rails, net) = bench();
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::High, Time::ZERO);
+        nets.add_element(C1, capacitor([net, net]), Time::from_ns(5));
+        assert_eq!((nets.level(net), nets.voltage(net, rails.gnd)), (Level::High, Some(5.0)));
+        assert_eq!(nets.unsolved(net), []);
+    }
+
+    /// R1 pulls one net up and another down, as drivers of its own do, and a
+    /// resistor of no component's between the two divides the supply. The
+    /// pulls are not resistors of the network as well.
+    #[test]
+    fn a_resistor_from_a_rail_pulls_its_other_net_as_a_driver_of_its_component() {
+        let (mut nets, rails, up) = bench();
+        let down = nets.add("DOWN");
+        nets.add_element(R1, resistor([rails.vcc, up]), Time::ZERO);
+        nets.add_element(R1, resistor([down, rails.gnd]), Time::ZERO);
+        assert_eq!((nets.driving(up), nets.driving(down)), (vec![R1], vec![R1]));
+        assert_eq!((nets.level(up), nets.level(down)), (Level::High, Level::Low));
+        // On no rails, so that it is no pull.
+        let link = ComponentId(3);
+        nets.add_element(link, resistor([up, down]), Time::ZERO);
+        let [up, down] = [up, down].map(|net| nets.voltage(net, rails.gnd).expect("a voltage"));
+        assert!((up - 5.0 * 2.0 / 3.0).abs() < 1e-9, "{up} V");
+        assert!((down - 5.0 / 3.0).abs() < 1e-9, "{down} V");
+    }
+
+    #[test]
     #[should_panic(expected = "a capacitor of 0 F")]
     fn a_capacitor_without_capacitance_is_refused() {
         let (mut nets, rails, net) = bench();

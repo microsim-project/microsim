@@ -22,16 +22,26 @@ use toy::{Config, Done, Op, Toy};
 const TICKER: u32 = 0x4000_0000;
 const KEEPER: u32 = 0x4000_1000;
 
+/// The ticker's id. It is not the chip's first peripheral, so that what the
+/// chip does for it by its index is seen to reach it.
+fn ticker_id() -> PeripheralId {
+    PeripheralId::from_index(1)
+}
+
 /// A peripheral that notes every tenth cycle of its clock, each change of
 /// a net and each change of its clock, with the time. It requests interrupt
-/// 0 from its cycle `irq_from` on, and its register reads as its cycle.
+/// 0 from its cycle `irq_from` on, and its register reads as its cycle. It
+/// notes the chip's last reset and since when it runs as it starts. It waits
+/// for its clock to change only if it `heeds_clock`.
 #[derive(Clone)]
 struct Ticks {
+    heeds_clock: bool,
     net: NetId,
     irq_from: u64,
     ticks: Vec<(u64, Time)>,
     heard: Vec<(u64, Time)>,
     clocked: Vec<(u64, Time)>,
+    started: (Option<(Reset, u64)>, Option<u64>),
 }
 
 impl MemoryMapped for Ticks {
@@ -56,6 +66,8 @@ fn now<R: Registers>(cx: &Cx<R>) -> (u64, Time) {
 }
 
 async fn tick(cx: Cx<Ticks>) {
+    let started = (cx.last_reset(), cx.running_since());
+    cx.regs(|regs| regs.started = started);
     let ticks = async {
         loop {
             cx.clocks(10).await;
@@ -72,6 +84,9 @@ async fn tick(cx: Cx<Ticks>) {
         }
     };
     let clocked = async {
+        if !cx.regs(|regs| regs.heeds_clock) {
+            return std::future::pending().await;
+        }
         loop {
             cx.clock_changed().await;
             let now = now(&cx);
@@ -143,18 +158,37 @@ fn chip_requesting(
     drive: Option<u64>,
     open: bool,
 ) -> Standalone<Toy> {
-    chip_with(|ticks| Async::new(ticks, tick), irq_from, ops, plan, drive, open)
+    chip_with(Ticker { irq_from, heeds_clock: true, under: false }, ticking, ops, plan, drive, open)
 }
 
-/// [`chip_requesting`], with the ticker that `ticker` makes.
-fn chip_with(
-    ticker: impl FnOnce(Ticks) -> Async<Ticks> + Send + 'static,
+/// The ticker as [`tick`] runs it.
+fn ticking(ticks: Ticks) -> Async<Ticks> {
+    Async::new(ticks, tick)
+}
+
+/// What is different about the ticker.
+#[derive(Clone, Copy)]
+struct Ticker {
+    /// The cycle from which it requests its interrupt.
     irq_from: u64,
+    /// Whether it waits for its clock to change.
+    heeds_clock: bool,
+    /// Whether its domain has one under it, with nothing in it, that starts
+    /// and stops with it.
+    under: bool,
+}
+
+/// [`chip_requesting`], with the ticker as `ticker` says, run as `make` makes
+/// it.
+fn chip_with(
+    ticker: Ticker,
+    make: impl FnOnce(Ticks) -> Async<Ticks> + Send + 'static,
     ops: &[Op],
     plan: &[(u64, bool)],
     drive: Option<u64>,
     open: bool,
 ) -> Standalone<Toy> {
+    let Ticker { irq_from, heeds_clock, under } = ticker;
     let domain = Arc::new(OnceLock::new());
     let plan = plan.to_vec();
     let keeper_domain = domain.clone();
@@ -163,10 +197,11 @@ fn chip_with(
         let driver = b.add_driver(net, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let (ticks, heard, clocked) = (Vec::new(), Vec::new(), Vec::new());
-        let ticks = Ticks { net, irq_from, ticks, heard, clocked };
-        let ticker = peripherals.push("TICKER", ticker(ticks));
+        let started = (None, None);
+        let ticks = Ticks { heeds_clock, net, irq_from, ticks, heard, clocked, started };
         let keeper = Keeper { domain: keeper_domain, plan, drive: drive.map(|at| (at, driver)) };
         let keeper = peripherals.push("KEEPER", Async::new(keeper, keep));
+        let ticker = peripherals.push("TICKER", make(ticks));
         let mut map = AddressMap::new();
         map.claim(TICKER, TICKER + 0xff, ticker);
         map.claim(KEEPER, KEEPER + 0xff, keeper);
@@ -174,7 +209,10 @@ fn chip_with(
     });
     let setup = Box::new(move |chip: &mut microsim_core::chip::Chip| {
         let gated = chip.add_domain(DomainId::CHIP, open);
-        chip.place(PeripheralId::from_index(0), gated);
+        chip.place(ticker_id(), gated);
+        if under {
+            chip.add_domain(gated, true);
+        }
         domain.set(gated).expect("set once");
     });
     let config = Config {
@@ -191,8 +229,7 @@ fn chip_with(
 
 /// What the ticker noted.
 fn ticker<T>(chip: &Standalone<Toy>, read: impl FnOnce(&Ticks) -> T) -> T {
-    let id = PeripheralId::from_index(0);
-    chip.chip.io.peripherals.typed::<Async<Ticks>>(id).regs(read)
+    chip.chip.io.peripherals.typed::<Async<Ticks>>(ticker_id()).regs(read)
 }
 
 fn us(us: u64) -> Time {
@@ -238,7 +275,8 @@ fn a_function_between_edges_hears_of_a_change_while_its_clock_is_stopped() {
     }
     let ticker = |ticks| Async::new(ticks, hear).between_edges();
     let plan = [(25, false), (55, true)];
-    let mut chip = chip_with(ticker, u64::MAX, &[Op::Spin(1)], &plan, Some(40), true);
+    let hearing = Ticker { irq_from: u64::MAX, heeds_clock: true, under: false };
+    let mut chip = chip_with(hearing, ticker, &[Op::Spin(1)], &plan, Some(40), true);
     let _ = chip.run_until(us(75));
     assert_eq!(self::ticker(&chip, |ticks| ticks.heard.clone()), [(26, us(40)), (26, us(56))]);
     assert_eq!(chip.cpu.done, [(57, Done::Spun(1))]);
@@ -294,6 +332,40 @@ fn a_peripheral_waiting_for_its_clock_to_change_hears_it_stop_and_start() {
     assert_eq!(ticker(&chip, |ticks| ticks.clocked.clone()), [(20, us(20)), (21, us(51))]);
 }
 
+/// A domain under the ticker's, which starts with it, has the ticker hear
+/// its clock start all the same.
+#[test]
+fn a_peripheral_hears_its_clock_start_with_a_domain_under_its_own() {
+    let under = Ticker { irq_from: 30, heeds_clock: true, under: true };
+    let mut chip = chip_with(under, ticking, &[], &[(20, false), (50, true)], None, true);
+    let _ = chip.run_until(us(75));
+    assert_eq!(ticker(&chip, |ticks| ticks.clocked.clone()), [(20, us(20)), (21, us(51))]);
+}
+
+/// The ticker is polled at its cycle 20, as its clock stops, and asks for its
+/// interrupt from its cycle 21. It does not wait for its clock, so the chip
+/// polls it again only as it starts, at the chip's 51: until then, it requests
+/// what it did at the stop.
+#[test]
+fn a_peripheral_polled_as_its_clock_stops_requests_nothing_new_without_another_poll() {
+    let unheeding = Ticker { irq_from: 21, heeds_clock: false, under: false };
+    let mut chip =
+        chip_with(unheeding, ticking, &[Op::Spin(1)], &[(20, false), (50, true)], None, true);
+    let _ = chip.run_until(us(100));
+    assert_eq!(chip.cpu.done, [(51, Done::Spun(1))]);
+}
+
+/// The ticker is polled at its cycle 10 and asks for its interrupt from its
+/// cycle 11. Its clock stops at 15, after that, so the request stays.
+#[test]
+fn a_peripheral_whose_clock_stops_after_its_request_came_holds_it() {
+    let unheeding = Ticker { irq_from: 11, heeds_clock: false, under: false };
+    let ops = [Op::Sleep(20), Op::Spin(1)];
+    let mut chip = chip_with(unheeding, ticking, &ops, &[(15, false)], None, true);
+    let _ = chip.run_until(us(100));
+    assert_eq!(chip.cpu.done, [(20, Done::Woke), (20, Done::Spun(1))]);
+}
+
 /// A domain whose gate is closed at power-on has only its first edge until
 /// the gate opens.
 #[test]
@@ -316,4 +388,17 @@ fn a_reset_opens_the_gates_that_are_open_at_power_on() {
     // The reset at the chip's cycle 40 finds the ticker at its 25, and it
     // runs again from 26 at 41.
     assert_eq!(ticks, [(36, us(51)), (46, us(61))]);
+}
+
+/// A peripheral sees the chip's last reset and since when it runs in the
+/// cycles of its own domain: the reset at the chip's cycle 40 is at the
+/// ticker's 25, where its clock stopped.
+#[test]
+fn a_peripheral_sees_the_last_reset_in_the_cycles_of_its_domain() {
+    let mut chip = chip(&[Op::Sleep(40)], &[(25, false)], None, true);
+    let _ = chip.run_until(us(40));
+    chip.reset(Reset::External).expect("the chip resets");
+    let _ = chip.run_until(us(45));
+    let started = ticker(&chip, |ticks| ticks.started);
+    assert_eq!(started, (Some((Reset::External, 25)), Some(25)));
 }

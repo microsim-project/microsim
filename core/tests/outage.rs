@@ -11,10 +11,13 @@ use microsim_core::FindingKind;
 use microsim_core::chip::{
     BoardClock, Chip, Io, Machine, SharedState, Standalone, StartCx, Supply, SupplyPin,
 };
-use microsim_core::fault::PeripheralFault;
+use microsim_core::fault::{ComponentFault, PeripheralFault};
+use microsim_core::finding::ComponentId;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, SourceId};
+use microsim_core::peripheral::{
+    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
+};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use toy::{Config, Done, Op, Toy};
 
@@ -78,6 +81,35 @@ async fn run(cx: Cx<Port>) {
     microsim_core::sim::join(rise, answer).await;
 }
 
+/// A peripheral with a pin, LATCH, which is low as the chip is built and which
+/// it drives high as it is first polled. A reset leaves it as it is.
+struct Latch {
+    out: DriverId,
+    driven: bool,
+}
+
+impl MemoryMapped for Latch {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: None, offset: addr })
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: None, offset: addr })
+    }
+}
+
+impl Peripheral for Latch {
+    fn poll(&mut self, cx: &mut BusCx) {
+        if !std::mem::replace(&mut self.driven, true) {
+            cx.drive(self.out, Drive::High);
+        }
+    }
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
 fn pin(pin: &str, name: &str, kind: Supply) -> SupplyPin {
     SupplyPin { pin: pin.into(), name: name.into(), kind, range: None, speed: None, from: None }
 }
@@ -86,6 +118,7 @@ fn pin(pin: &str, name: &str, kind: Supply) -> SupplyPin {
 struct Board {
     chip: Standalone<Toy>,
     out: NetId,
+    latch: NetId,
     source: SourceId,
 }
 
@@ -95,19 +128,42 @@ fn board(ops: &[Op], volts: f64, other: Option<Supply>) -> (Board, Option<Source
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", volts);
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    let out = sim.add_net("OUT");
+    let aux = other.map(|kind| {
+        let net = sim.add_net("VAUX");
+        (kind, net, sim.add_source(net, rails.gnd, 3.0))
+    });
+    let other = aux.map(|(kind, net, _)| (kind, net));
+    let board = build(sim, rails, source, ops, other, toy::as_built());
+    (board, aux.map(|(_, _, source)| source))
+}
+
+/// A chip on `rails` of `sim`, of which `source` holds VCC, that runs `ops`,
+/// with the other supply `other` on its net, and set up by `setup`.
+fn build(
+    mut sim: Sim,
+    rails: Rails,
+    source: SourceId,
+    ops: &[Op],
+    other: Option<(Supply, NetId)>,
+    setup: toy::Setup,
+) -> Board {
+    let (out, latch) = (sim.add_net("OUT"), sim.add_net("LATCH"));
     let peripherals = Box::new(move |b: &mut Builder| {
-        let driver = b.add_driver(out, Electrical::PLACEHOLDER);
         let now = b.now();
-        b.nets_mut().drive(driver, Drive::Low, now);
+        let [port, latched] = [out, latch].map(|net| {
+            let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+            b.nets_mut().drive(driver, Drive::Low, now);
+            driver
+        });
         let mut peripherals = Peripherals::new();
-        let port = peripherals.push("PORT", Async::new(Port { reads: 0, out: driver }, run));
+        let port = peripherals.push("PORT", Async::new(Port { reads: 0, out: port }, run));
+        peripherals.push("LATCH", Latch { out: latched, driven: false });
         let mut map = AddressMap::new();
         map.claim(COUNT, COUNT + 0xff, port);
         (peripherals, map)
     });
     let mut supplies = vec![pin("1", "VCC", Supply::Positive), pin("2", "GND", Supply::Ground)];
-    supplies.extend(other.map(|kind| pin("3", "VAUX", kind)));
+    supplies.extend(other.map(|(kind, _)| pin("3", "VAUX", kind)));
     let config = Config {
         rate: 1_000_000.into(),
         ops: ops.to_vec(),
@@ -115,19 +171,29 @@ fn board(ops: &[Op], volts: f64, other: Option<Supply>) -> (Board, Option<Source
         shared: SharedState::default(),
         pins: BTreeMap::new(),
         supplies,
-        setup: toy::as_built(),
+        setup,
     };
     let mut builder = Machine::<Toy>::builder("U1", config).rails(rails);
-    let aux = other.map(|_| {
-        let net = sim.add_net("VAUX");
-        (net, sim.add_source(net, rails.gnd, 3.0))
-    });
-    if let Some((net, _)) = aux {
+    if let Some((_, net)) = other {
         builder = builder.supply("3", net);
     }
     let id = builder.build(&mut sim).expect("the chip builds");
     let chip = Standalone { sim, id, rails };
-    (Board { chip, out, source }, aux.map(|(_, source)| source))
+    Board { chip, out, latch, source }
+}
+
+/// A component of the bench in `sim` on a supply of its own, of 5 V above
+/// `gnd`, with a driver that drives `net` high from the start.
+fn bench(sim: &mut Sim, gnd: NetId, net: NetId) -> (ComponentId, DriverId) {
+    let five = sim.add_net("5V");
+    sim.add_source(five, gnd, 5.0);
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, Rails { vcc: five, gnd });
+    let mut b = sim.build(bench);
+    let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+    let now = b.now();
+    b.nets_mut().drive(driver, Drive::High, now);
+    (bench, driver)
 }
 
 /// [`board`] at 5 V, where a supply that is off is allowed.
@@ -151,6 +217,11 @@ impl Board {
     /// The level of OUT at `us`.
     fn out(&self, us: u64) -> Level {
         self.chip.nets().level_at(self.out, Time::from_us(us))
+    }
+
+    /// The level of LATCH at `us`.
+    fn latch(&self, us: u64) -> Level {
+        self.chip.nets().level_at(self.latch, Time::from_us(us))
     }
 }
 
@@ -186,7 +257,8 @@ fn a_chip_whose_supply_is_off_runs_no_code_and_drives_no_pin() {
     assert_eq!(levels, [Level::Low, Level::High, Level::Floating, Level::Floating]);
 }
 
-/// The core counts its cycles on. What the peripherals time starts anew.
+/// The core counts its cycles on. What the peripherals time starts anew. A
+/// pin that the reset leaves is as the peripheral last drove it.
 #[test]
 fn a_chip_starts_as_at_power_on_when_its_supply_returns() {
     let ops = [Op::Read(COUNT), Op::Read(POWERED), Op::Read(POWER_ON)];
@@ -200,6 +272,8 @@ fn a_chip_starts_as_at_power_on_when_its_supply_returns() {
     assert_eq!(board.chip.now(), Time::from_us(303));
     let levels = [99, 100, 109, 110].map(|us| board.out(us));
     assert_eq!(levels, [Level::Floating, Level::Low, Level::Low, Level::High]);
+    let levels = [19, 99, 101].map(|us| board.latch(us));
+    assert_eq!(levels, [Level::High, Level::Floating, Level::High]);
 }
 
 #[test]
@@ -235,6 +309,67 @@ fn a_supply_that_only_flickers_does_not_start_the_chip() {
     assert_eq!(board.chip.run_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(board.chip.cpu.done, [read(0, 1)]);
     assert_eq!(board.out(50), Level::Floating);
+}
+
+/// After the chip has seen it, in the instant in which it returns.
+#[test]
+fn a_supply_that_goes_off_again_as_it_returns_does_not_start_the_chip() {
+    let mut sim = Sim::new();
+    let (gnd, vcc) = (sim.add_net("GND"), sim.add_net("VCC"));
+    let (bench, driver) = bench(&mut sim, gnd, vcc);
+    let rails = Rails { vcc, gnd };
+    let five = sim.nets().source_between(sim.rails(bench).unwrap().vcc, gnd).unwrap();
+    let ops = then_run(&[Op::Read(COUNT)], 500);
+    let mut board = build(sim, rails, five, &ops, None, toy::as_built());
+    board.chip.sim.allow(FindingKind::Unpowered);
+    board.chip.sim.build(bench).spawn(move |cx| async move {
+        cx.delay(Time::from_us(10)).await;
+        cx.drive(driver, Drive::Low);
+        cx.delay(Time::from_us(10)).await;
+        cx.drive(driver, Drive::High);
+        cx.changed(vcc).await;
+        cx.drive(driver, Drive::Low);
+    });
+    assert_eq!(board.chip.run_to(Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.cpu.done, [read(0, 1)]);
+    assert!(board.chip.chip.is_off());
+    assert_eq!(board.out(50), Level::Floating);
+}
+
+/// The chip gets its supply back at 20 us, but no clock until 35 us. Its
+/// supply is off again from 30 us to 40 us.
+#[test]
+fn a_chip_that_loses_its_supply_before_it_starts_again_drives_its_pins_as_it_did() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+    let clk = sim.add_net("CLK");
+    let (_, clock) = bench(&mut sim, rails.gnd, clk);
+    sim.schedule_drive(clock, Drive::Low, Time::from_us(15));
+    sim.schedule_drive(clock, Drive::High, Time::from_us(35));
+    let find = move |cx: &mut StartCx| {
+        if cx.nets.level(clk) == Level::High {
+            return Ok(BoardClock { hz: 1_000_000, phase: None });
+        }
+        cx.wait_for_clock(clk, "CLK");
+        Err(ComponentFault::Unmodelled { what: "a chip without its clock" })
+    };
+    let setup: toy::Setup = Box::new(move |chip| {
+        let none = Io::new(Peripherals::new(), AddressMap::new());
+        let io = std::mem::replace(&mut chip.io, none);
+        *chip = Chip::clocked_by_board(io, find);
+    });
+    let mut board = build(sim, rails, source, &then_run(&[], 500), None, setup);
+    board.chip.sim.allow(FindingKind::Unpowered);
+    board.chip.sim.allow(FindingKind::NoClock);
+    for (us, volts) in [(10, 0.0), (20, 5.0), (30, 0.0), (40, 5.0)] {
+        board.supply_at(us, volts);
+    }
+    assert_eq!(board.chip.run_to(Time::from_us(50)), Ok(Stop::Deadline));
+    assert!(board.chip.chip.started());
+    let levels = [5, 15, 25, 35, 45].map(|us| board.latch(us));
+    let [high, floating, low] = [Level::High, Level::Floating, Level::Low];
+    assert_eq!(levels, [high, floating, low, floating, high]);
 }
 
 #[test]
@@ -307,6 +442,31 @@ fn a_backup_supply_that_is_on_while_the_chips_supply_is_off_is_a_fault() {
     let (mut board, _) = board(&then_run(&[], 500), 5.0, Some(Supply::Backup));
     board.chip.sim.allow(FindingKind::Unpowered);
     board.supply_at(20, 0.0);
+    let error = board.chip.run_to(Time::from_us(30)).unwrap_err().to_string();
+    let fault = "a backup supply that is on while the chip's supply is off";
+    assert!(error.contains(fault), "{error}");
+}
+
+/// Until it comes on again. It goes off in the instant in which the chip's
+/// supply does, after the chip has seen that.
+#[test]
+fn a_backup_supply_that_goes_off_as_the_chips_supply_does_is_no_fault() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+    let vaux = sim.add_net("VAUX");
+    let (bench, driver) = bench(&mut sim, rails.gnd, vaux);
+    sim.build(bench).spawn(move |cx| async move {
+        cx.changed(rails.vcc).await;
+        cx.drive(driver, Drive::Low);
+        cx.delay(Time::from_us(5)).await;
+        cx.drive(driver, Drive::High);
+    });
+    let other = Some((Supply::Backup, vaux));
+    let mut board = build(sim, rails, source, &then_run(&[], 500), other, toy::as_built());
+    board.chip.sim.allow(FindingKind::Unpowered);
+    board.supply_at(20, 0.0);
+    assert_eq!(board.chip.run_to(Time::from_us(24)), Ok(Stop::Deadline));
     let error = board.chip.run_to(Time::from_us(30)).unwrap_err().to_string();
     let fault = "a backup supply that is on while the chip's supply is off";
     assert!(error.contains(fault), "{error}");

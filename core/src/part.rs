@@ -215,6 +215,60 @@ impl std::error::Error for NoSuchHandle {}
 mod tests {
     use super::*;
 
+    /// A family that leaves to the trait what it may.
+    struct Plain;
+
+    impl Blueprint for Plain {
+        fn elf_machine(&self) -> Option<u16> {
+            None
+        }
+
+        fn fuse(&mut self, _: &str, _: u32) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn param(&mut self, _: &str, _: &dyn Parameter, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn params(&mut self, _: Param) {}
+
+        fn memory(&self, _: &str) -> Result<u32, String> {
+            Ok(0)
+        }
+
+        fn build(
+            self: Box<Self>,
+            _: &str,
+            _: Wiring,
+            _: &[Segment],
+            _: &mut Sim,
+        ) -> Result<Part, BuildError> {
+            unreachable!("never built")
+        }
+    }
+
+    #[test]
+    fn a_family_without_revisions_refuses_every_one() {
+        assert_eq!(
+            Plain.revision("B"),
+            Err("its description lists no silicon revisions".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_family_without_contents_refuses_them() {
+        assert_eq!(
+            Plain.contents(&[0xFF]),
+            Err("its memories take firmware, or data by the memory's name".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_handle_shows_the_type_it_holds() {
+        assert_eq!(format!("{:?}", Handle::new(7_u8)), "Handle(\"u8\")");
+    }
+
     #[test]
     fn a_part_gives_its_handle_only_as_the_type_it_is() {
         let mut sim = Sim::new();

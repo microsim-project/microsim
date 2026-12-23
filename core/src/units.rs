@@ -621,6 +621,7 @@ mod tests {
         }
         assert_eq!("20uA".parse(), Ok(Current::from_ua(20)));
         assert_eq!(Current::from_ma(20).as_amps(), 0.02);
+        assert_eq!(Current::from_ua(3).as_na(), 3_000);
         assert_eq!("-1mA".parse::<Current>(), Err(ParseUnitError::Negative("-1mA".into())));
     }
 
@@ -671,6 +672,7 @@ mod tests {
         let error = |text: &str| text.parse::<Resistance>().unwrap_err().to_string();
         assert_eq!(error("5m"), "\"m\" is not a unit of resistance: use uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
         assert_eq!(error("103"), "\"103\" needs a unit: uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
+        assert_eq!(error("R4x"), "\"R4x\" is not a resistance: it needs a number first");
         for text in ["", "R", "K", "4k7k", "1.5k5", "10K 1%", "10Kx", "BR1"] {
             assert!(text.parse::<Resistance>().is_err(), "{text}");
         }

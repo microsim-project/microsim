@@ -179,6 +179,16 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_grade_keeps_its_points() {
+        let speed = speed(&[(1800, 4_000), (2700, 10_000)]).unwrap();
+        let points = [
+            (Voltage::from_mv(1800), Frequency::from_mhz(4)),
+            (Voltage::from_mv(2700), Frequency::from_mhz(10)),
+        ];
+        assert_eq!(speed.points(), points);
+    }
+
+    #[test]
     fn points_that_do_not_rise_are_refused() {
         assert_eq!(speed(&[]).unwrap_err(), "no frequency is given at any voltage");
         for (points, why) in [

@@ -211,6 +211,22 @@ mod tests {
         assert_eq!(ran, [true, true, false, true, true]);
     }
 
+    /// One without a supply has power throughout: a task that ends is not
+    /// started again.
+    #[test]
+    fn a_task_of_a_component_without_a_supply_runs_once() {
+        let mut sim = Sim::new();
+        let mut u1 = sim.build_component("U1", None);
+        let starts = u1.state(0);
+        let counted = starts.clone();
+        u1.spawn_powered(move |_| {
+            counted.clone().with(|starts| *starts += 1);
+            std::future::ready(())
+        });
+        sim.run_until(NS(100)).unwrap();
+        assert_eq!(sim.with_state(&starts, |starts| *starts), 1);
+    }
+
     #[test]
     fn a_component_whose_supply_nobody_knows_runs() {
         let mut sim = Sim::new();

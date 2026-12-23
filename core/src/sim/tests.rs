@@ -2032,3 +2032,30 @@ fn a_run_stops_over_a_net_that_two_clocks_decide_and_names_them() {
     let names: Vec<_> = parts.iter().map(|part| part.reference.as_str()).collect();
     assert_eq!(names, ["bench", "X2"]);
 }
+
+/// One task giving up its waits for a net leaves another's waits for it,
+/// for a change and for a wave.
+#[test]
+fn a_wait_given_up_leaves_the_others_on_the_net() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let mut bench = sim.build_component("bench", None).on(rails);
+    let net = bench.add_net("A");
+    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+    bench.spawn(move |cx| async move {
+        cx.within(Time::from_ns(2), cx.changed(net)).await;
+        cx.within(Time::from_ns(2), cx.wave_changed(net)).await;
+    });
+    let change = bench.spawn(move |cx| async move {
+        cx.changed(net).await;
+        cx.now()
+    });
+    let wave = bench.spawn(move |cx| async move {
+        cx.wave_changed(net).await;
+        cx.now()
+    });
+    sim.schedule_drive(driver, Drive::High, Time::from_ns(10));
+    sim.run_to(Time::from_ns(20)).unwrap();
+    assert_eq!(sim.take_result(&change), Some(Time::from_ns(10)));
+    assert_eq!(sim.take_result(&wave), Some(Time::from_ns(10)));
+}

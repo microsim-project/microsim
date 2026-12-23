@@ -103,6 +103,12 @@ mod tests {
     }
 
     #[test]
+    fn an_identifier_of_the_low_bits_drops_the_others() {
+        assert_eq!(Identifier::low(1, 0x1234), Identifier::new(1, 0x34));
+        assert_eq!(Identifier::low(16, u128::MAX), Identifier::new(16, u128::MAX));
+    }
+
+    #[test]
     #[should_panic(expected = "the value does not fit")]
     fn a_value_too_large_for_its_bytes_panics() {
         Identifier::new(1, 0x100);

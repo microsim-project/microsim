@@ -23,6 +23,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId, Square};
 use microsim_core::sim::{Builder, Cpu, Id, Rate, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
+use microsim_loader::{LoadError, Segment};
 use toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
@@ -381,6 +382,20 @@ fn a_connection_to_a_pin_the_chip_lacks_is_refused() {
         panic!("the chip was built");
     };
     assert_eq!((&error.chip[..], &error.pin[..]), ("toy", "PB9"));
+}
+
+/// The toy has no memory to put firmware in.
+#[test]
+fn a_chip_whose_memory_does_not_take_its_firmware_is_not_built() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let toy = || Machine::<Toy>::builder("U1", config(&[], &[], None)).rails(rails);
+    let firmware = [Segment { addr: 0x100, data: vec![1, 2] }];
+    let Err(error) = toy().load(&firmware).build(&mut sim) else {
+        panic!("the chip was built");
+    };
+    assert_eq!(error, BuildError::Load(LoadError::OutOfRange { addr: 0x100, len: 2 }));
+    toy().load(&[]).build(&mut sim).expect("the chip builds without firmware");
 }
 
 /// Nothing powers a chip unless the board does: a chip is built on the

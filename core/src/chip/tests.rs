@@ -1577,6 +1577,116 @@ fn a_bus_master_cannot_reset_a_peripheral() {
     assert_eq!(bench.answers(), []);
 }
 
+/// A reset controller that does to the peripheral at the address in the
+/// bits above the low four of a write what those bits say: 0 lets it out of
+/// reset, 1 holds it there and 2 has it settle for 5 cycles.
+struct ResetsAt;
+
+impl MemoryMapped for ResetsAt {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let addr = value & !0xF;
+        match value & 0xF {
+            2 => cx.settle_peripheral(addr, cx.cycle + 5, "an early access"),
+            what => cx.reset_peripheral(addr, what == 1),
+        }
+        Ok(())
+    }
+}
+
+impl Peripheral for ResetsAt {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Bench {
+    /// `first` at 0x10, [`ResetsAt`] at 0x20 and an async peripheral that
+    /// does nothing at 0x30, for it to reset.
+    fn beside_resets(first: impl Peripheral) -> Bench {
+        let mut nets = Nets::new();
+        let net = nets.add("NET");
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let mut peripherals = Peripherals::new();
+        let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", ResetsAt)];
+        let idle = Async::new(Notes::default(), |_| std::future::pending());
+        let third = peripherals.push("THIRD", idle);
+        let mut map = AddressMap::new();
+        map.claim(0x10, 0x13, ids[0]);
+        map.claim(0x20, 0x23, ids[1]);
+        map.claim(0x30, 0x33, third);
+        let io = Io::new(peripherals, map);
+        let clock = Clock::new(1_000_000);
+        let mem = Box::new(Ram::default());
+        let (watched, running_since, shared) = (Vec::new(), Some(0), 0);
+        let mut bench =
+            Bench { io, mem, nets, clock, shared, net, driver, ids, watched, running_since };
+        bench.at(0, |_, _| ((), Also::Nothing));
+        bench
+    }
+}
+
+/// A reset of one peripheral forgets its own waits, not those of the others:
+/// one waiting for the clock to change and for the chip to run hears of both.
+#[test]
+fn a_reset_of_one_peripheral_leaves_the_waits_of_the_others() {
+    let function = |cx: Cx<Notes>| async move {
+        let clock = async {
+            cx.clock_changed().await;
+            cx.regs(|notes| notes.done.push(("clock", cx.now())));
+        };
+        let running = async {
+            cx.running().await;
+            cx.regs(|notes| notes.done.push(("running", cx.now())));
+        };
+        crate::sim::join(clock, running).await;
+    };
+    let mut bench = Bench::beside_resets(Async::new(Notes::default(), function));
+    bench.running_since = None;
+    assert_eq!(bench.at(3, |io, cx| io.reset(Reset::External, cx)), Ok(()));
+    bench.write(5, 0x20, 0x31);
+    bench.clock.set_frequency(7, 2_000_000);
+    bench.poll(7);
+    bench.running_since = Some(8);
+    bench.poll(8);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("clock", 7), ("running", 8)]);
+}
+
+/// An answer to a bus master's access that it is yet to take stays for it
+/// through a reset of another peripheral. It takes it as the chip polls
+/// every peripheral after the reset.
+#[test]
+fn a_reset_of_one_peripheral_leaves_the_answers_of_the_others() {
+    let mut bench = Bench::beside_resets(Late::default());
+    assert_eq!(bench.mem.debug_write(RAM, Size::Byte, 0x5A), Some(Ok(())));
+    bench.write(2, 0x10, 0);
+    bench.write(3, 0x20, 0x31);
+    let late = bench.io.peripherals.typed::<Late>(bench.ids[0]);
+    assert_eq!((late.polls, late.answer), (4, Some(Ok(0x5A))));
+}
+
+/// One peripheral that is let out of reset to settle leaves another settling
+/// as it was.
+#[test]
+fn an_early_access_is_a_finding_while_another_peripheral_settles_too() {
+    let mut bench = Bench::beside_resets(Probe::default());
+    bench.write(10, 0x20, 0x12);
+    bench.write(11, 0x20, 0x32);
+    assert_eq!(bench.findings_of_a_read(12, 0x10), 1);
+    assert_eq!(bench.findings_of_a_read(12, 0x30), 1);
+}
+
 // ---- bus masters ----
 
 impl Bench {
@@ -1943,7 +2053,8 @@ fn a_chip_configured_so_it_cannot_run_says_why() {
     assert_eq!(error.to_string(), "cannot build the ATtiny85: no clock on CLKI");
 }
 
-/// A core that says only what every core must.
+/// A core that says only what every core must. A reset counts in the first
+/// byte of its memory.
 struct Bare;
 
 impl Core for Bare {
@@ -1958,7 +2069,9 @@ impl Core for Bare {
         0
     }
 
-    fn reset(&mut self, _: &mut Ram) {}
+    fn reset(&mut self, mem: &mut Ram) {
+        mem.bytes[0] += 1;
+    }
 
     fn advance(&mut self, _: u64, _: &mut Ram, _: &Chip) -> Result<Step, ComponentFault> {
         unreachable!("these tests only ask the core")
@@ -1983,6 +2096,23 @@ impl Core for Bare {
 #[test]
 fn a_core_has_nothing_of_its_own_to_do_unless_it_says() {
     assert_eq!(Bare.next_event(), None);
+}
+
+#[test]
+fn a_core_keeps_nothing_through_an_outage_unless_it_says() {
+    let mut ram = Ram::default();
+    Bare.power_on(&mut ram);
+    assert_eq!(ram.bytes[0], 1, "as at a reset");
+}
+
+#[test]
+fn a_core_stops_no_clock_in_sleep_unless_it_says() {
+    assert!((0..4).all(|mode| !Bare::stops_clock(mode)));
+}
+
+#[test]
+fn a_memory_shows_no_other_memory_unless_it_says() {
+    assert!(!Ram::default().take_remapped());
 }
 
 #[test]

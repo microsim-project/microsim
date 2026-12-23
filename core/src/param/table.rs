@@ -451,6 +451,32 @@ mod tests {
     }
 
     #[test]
+    fn a_table_finds_a_row_by_its_symbol() {
+        assert_eq!(TABLE.row("ten"), Some(&TABLE.rows[1]));
+        assert_eq!(TABLE.row("tdis"), None);
+        assert_eq!(Parameters::new(TABLE).rows(), TABLE.rows);
+    }
+
+    #[test]
+    fn values_name_their_quantity() {
+        fn none<T>() -> Limits<T> {
+            Limits { minimum: None, typical: None, maximum: None }
+        }
+        let quantities = [
+            Values::Time(none()).quantity(),
+            Values::Frequency(none()).quantity(),
+            Values::Voltage(none()).quantity(),
+            Values::Resistance(none()).quantity(),
+            Values::Ratio(none()).quantity(),
+            Values::Identifier(4).quantity(),
+        ];
+        assert_eq!(
+            quantities,
+            ["time", "frequency", "voltage", "resistance", "ratio", "identifier"]
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "the table has no time tdis")]
     fn a_model_that_asks_for_a_parameter_its_table_lacks_panics() {
         let mut sim = Sim::new();

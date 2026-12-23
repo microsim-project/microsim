@@ -1636,6 +1636,22 @@ mod tests {
         assert_eq!(nets.voltage(battery.vcc, mains.gnd), Some(8.0));
     }
 
+    /// A rail that a driver drives to a level nobody knows is at a voltage
+    /// nobody knows, whatever else drives it.
+    #[test]
+    fn a_rail_driven_to_an_unknown_level_has_no_voltage() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let switched = Rails { vcc: nets.add("SWITCHED"), gnd: board.gnd };
+        let part = nets.add("PART");
+        driven_through(&mut nets, part, switched, Drive::HighZ);
+        driven_through(&mut nets, switched.vcc, board, Drive::High);
+        assert_eq!(nets.voltage(switched.vcc, board.gnd), Some(5.0));
+        driven_through(&mut nets, switched.vcc, board, Drive::Unknown);
+        assert_eq!(nets.voltage(switched.vcc, board.gnd), None);
+    }
+
     /// A driver driving [`Drive::Unknown`] connects its net to a net nobody
     /// knows, so a net that it drives, and that drivers from two circuits
     /// force, does not join them.
@@ -2051,6 +2067,55 @@ mod tests {
         drive_through(nets, net, board, ohms(10_000.0), Drive::PullUp);
         drive_through(nets, net, board, ohms(10_000.0), Drive::PullDown);
         (board, net)
+    }
+
+    /// A comparator that a multiplexer moves away leaves the other inputs on
+    /// its net reading it.
+    #[test]
+    fn a_comparator_aimed_elsewhere_leaves_the_other_inputs_on_its_net() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let crossing = nets.add_movable_crossing(net, board.gnd, 1.0, Time::ZERO);
+        nets.aim_crossing(crossing, board.vcc, board.gnd, 1.0, Time::from_ns(10));
+        let output = driven_through(&mut nets, net, board, Drive::HighZ);
+        nets.drive(output, Drive::High, Time::from_ns(20));
+        assert_eq!(nets.reading(input), Level::High);
+    }
+
+    /// A comparator aimed at another net reads again when the net it is now
+    /// compared against moves: 2.5 V above 1 V, then below 5 V.
+    #[test]
+    fn a_comparator_aimed_elsewhere_reads_again_when_its_new_reference_moves() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let reference = nets.add("REFERENCE");
+        let low = drive_through(&mut nets, reference, board, ohms(10_000.0), Drive::PullDown);
+        drive_through(&mut nets, reference, board, ohms(40_000.0), Drive::PullUp);
+        let crossing = nets.add_movable_crossing(board.vcc, board.gnd, 1.0, Time::ZERO);
+        nets.aim_crossing(crossing, net, reference, 0.0, Time::from_ns(5));
+        assert_eq!(nets.reading(crossing), Level::High);
+        nets.drive(low, Drive::HighZ, Time::from_ns(10));
+        assert_eq!(nets.reading(crossing), Level::Low);
+    }
+
+    /// A comparator that starts to read a clock that runs already is a change
+    /// of its net, and of the wave there, as a clock that starts is.
+    #[test]
+    fn a_comparator_that_starts_to_read_a_running_clock_changes_its_net() {
+        use super::super::Square;
+        use crate::units::Frequency;
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let net = nets.add("CLK");
+        let square = Square::new(Frequency::from_mhz(100), Time::ZERO);
+        driven_through(&mut nets, net, board, Drive::Clock(square));
+        nets.advance(Time::from_ns(12));
+        let counts = |nets: &Nets| (nets.changes(net), nets.wave_changes(net));
+        let (changes, waves) = counts(&nets);
+        nets.add_crossing(net, board.gnd, 2.5, Time::from_ns(12));
+        assert_eq!(counts(&nets), (changes + 1, waves + 1));
     }
 
     #[test]

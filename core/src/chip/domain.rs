@@ -639,6 +639,34 @@ mod tests {
         assert_eq!(domains.clock(gated).time_of_edge(11), Time::from_us(11));
     }
 
+    /// A domain that started again later than the chip has the chip's edge
+    /// it stops at, and keeps it if its gate opens again at that edge.
+    #[test]
+    fn a_domain_that_lags_the_chip_has_the_edge_it_stops_at() {
+        let (mut domains, _, gated) = domains();
+        domains.set(gated, false, 10);
+        domains.set(gated, true, 19);
+        domains.set(gated, false, 30);
+        assert!(domains.ticks(gated, 30) && !domains.ticks(gated, 31));
+        domains.set(gated, true, 30);
+        assert!(domains.ticks(gated, 30) && domains.ticks(gated, 31));
+        assert_eq!(domains.cycle_at(gated, 31), 22);
+    }
+
+    #[test]
+    fn a_chip_with_domains_of_its_own_is_not_empty() {
+        let mut domains = Domains::new(Clock::new(1_000_000));
+        assert!(domains.is_empty() && domains.len() == 1);
+        assert_eq!(DomainId::CHIP.index(), 0);
+        let first = domains.add(DomainId::CHIP, true);
+        let second = domains.add(first, true);
+        assert!(!domains.is_empty() && domains.len() == 3);
+        assert_eq!((first.index(), second.index()), (1, 2));
+        assert!(!domains.has_oscillators());
+        domains.add_oscillator(32_768, true);
+        assert!(domains.has_oscillators());
+    }
+
     #[test]
     fn a_domain_stops_with_its_parent_and_starts_with_it() {
         let (mut domains, master, gated) = domains();
@@ -919,6 +947,20 @@ mod tests {
         assert_eq!(domains.clock(lsi).time_of_edge(47), Time::from_us(20));
         assert_eq!(domains.clock(lsi).time_of_edge(48), Time::from_us(22));
         assert_eq!(domains.reset(20), [], "it has no gate");
+    }
+
+    /// A change of the chip's clock at the edge an oscillator follows it from
+    /// leaves the oscillator's own last edge where it was.
+    #[test]
+    fn an_oscillator_that_follows_the_chip_from_a_change_keeps_its_last_own_edge() {
+        let (mut domains, lsi) = stopped();
+        domains.oscillate(lsi, Oscillate::Start { first: Time::from_us(1), hz: Some(4_000_000) });
+        domains.oscillate(lsi, Oscillate::Stop(Time::from_us(10)));
+        let last = domains.clock(lsi).time_of_edge(37);
+        domains.oscillate(lsi, Oscillate::Follow(Time::from_us(10)));
+        domains.change_chip(ClockChange { from_edge: 10, rate: 500_000.into(), phase: None });
+        assert_eq!(domains.clock(lsi).time_of_edge(37), last);
+        assert_eq!(domains.clock(lsi).time_of_edge(38), domains.chip().time_of_edge(11));
     }
 
     /// One that follows the chip's clock stops at an edge of it, and has

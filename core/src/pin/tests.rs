@@ -1,3 +1,4 @@
+use super::check::{check_frequency, check_pulse};
 use super::{In, Out};
 use crate::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, Threshold, Thresholds};
 use crate::sim::{Builder, Sim, Stop, Time, first};
@@ -350,4 +351,143 @@ fn an_output_without_power_is_released_and_forgets_the_changes_to_come() {
             (ns(165), Level::Low),
         ]
     );
+}
+
+#[test]
+fn a_delay_to_high_or_low_is_its_own_and_to_anything_else_the_shorter() {
+    let delays = super::Delays::ns(10, 15);
+    assert_eq!(delays.to(Drive::High), ns(10));
+    assert_eq!(delays.to(Drive::Low), ns(15));
+    assert_eq!(delays.to(Drive::Unknown), ns(10));
+    assert_eq!(super::Delays::ns(15, 10).to(Drive::HighZ), ns(10));
+}
+
+#[test]
+fn a_released_output_leaves_its_net_floating() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let y = sim.add_net("Y");
+    let mut chip = sim.build_component("U1", None).on(rails);
+    let mut output = Out::new(&mut chip, y, Electrical::PLACEHOLDER);
+    chip.spawn(move |cx| async move {
+        output.drive(Drive::High);
+        cx.until(ns(100)).await;
+        output.release();
+    });
+    assert_eq!(sim.run_until(ns(200)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().history(y), [(Time::ZERO, Level::High), (ns(100), Level::Floating)]);
+}
+
+/// An input tells when its level began, and which level it had before.
+#[test]
+fn an_input_knows_when_it_changed_and_what_it_was_before() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    sim.drive(stimulus, Drive::Low);
+    sim.schedule_drive(stimulus, Drive::High, ns(100));
+    let chip = sim.build_component("U1", None).on(rails);
+    let input = In::new(&chip, a);
+    let mut chip = chip;
+    let task = chip.spawn(move |cx| async move {
+        let at_start = input.previous();
+        input.changed().await;
+        cx.until(ns(150)).await;
+        (at_start, input.changed_at(), input.previous())
+    });
+    assert_eq!(sim.run_until(ns(200)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task), Some((None, ns(100), Some((Time::ZERO, Level::Low)))));
+}
+
+/// A part that requires pulses of at least 20 ns, high and low, on A: as a
+/// clock's tWH and tWL.
+fn pulse_checker(sim: &mut Sim, rails: Rails) -> DriverId {
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    sim.drive(stimulus, Drive::Low);
+    let mut chip = sim.build_component("U1", None).on(rails);
+    let input = In::new(&chip, a);
+    chip.spawn(move |cx| async move {
+        loop {
+            let before = input.level();
+            input.changed().await;
+            check_pulse(cx, input, before, Some(("tWL", ns(20))), Some(("tWH", ns(20))));
+        }
+    });
+    stimulus
+}
+
+#[test]
+fn a_pulse_shorter_than_its_minimum_is_a_finding_when_it_ends() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let stimulus = pulse_checker(&mut sim, rails);
+    sim.schedule_drive(stimulus, Drive::High, ns(100));
+    sim.schedule_drive(stimulus, Drive::Low, ns(119));
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, time, by, .. }, .. }) =
+        sim.run_until(ns(200))
+    else {
+        panic!("no finding")
+    };
+    assert_eq!((kind, time, by), (FindingKind::PulseDuration, ns(119), "tWH"));
+}
+
+#[test]
+fn a_pulse_as_long_as_its_minimum_is_no_finding() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let stimulus = pulse_checker(&mut sim, rails);
+    for (at, drive) in [(100, Drive::High), (120, Drive::Low), (140, Drive::High)] {
+        sim.schedule_drive(stimulus, drive, ns(at));
+    }
+    sim.schedule_drive(stimulus, Drive::Low, ns(500));
+    assert_eq!(sim.run_until(ns(600)), Ok(Stop::Deadline));
+}
+
+/// A part clocked by A at up to 10 MHz, which checks the time between rising
+/// edges.
+fn clocked(sim: &mut Sim, rails: Rails) -> DriverId {
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    sim.drive(stimulus, Drive::Low);
+    let mut chip = sim.build_component("U1", None).on(rails);
+    let input = In::new(&chip, a);
+    chip.spawn(move |cx| async move {
+        let mut previous = None;
+        loop {
+            input.rising().await;
+            check_frequency(cx, input, previous, 10_000_000, "fCLK");
+            previous = Some(cx.now());
+        }
+    });
+    stimulus
+}
+
+#[test]
+fn an_edge_sooner_than_the_highest_frequency_allows_is_a_finding() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let stimulus = clocked(&mut sim, rails);
+    for (at, drive) in
+        [(100, Drive::High), (150, Drive::Low), (200, Drive::High), (220, Drive::Low)]
+    {
+        sim.schedule_drive(stimulus, drive, ns(at));
+    }
+    sim.schedule_drive(stimulus, Drive::High, ns(299));
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, time, by, .. }, .. }) =
+        sim.run_until(ns(400))
+    else {
+        panic!("no finding")
+    };
+    assert_eq!((kind, time, by), (FindingKind::ClockFrequency, ns(299), "fCLK"));
+}
+
+#[test]
+fn edges_a_period_of_the_highest_frequency_apart_are_no_finding() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let stimulus = clocked(&mut sim, rails);
+    for at in [100, 200, 300] {
+        sim.schedule_drive(stimulus, Drive::High, ns(at));
+        sim.schedule_drive(stimulus, Drive::Low, ns(at + 50));
+    }
+    assert_eq!(sim.run_until(ns(400)), Ok(Stop::Deadline));
 }

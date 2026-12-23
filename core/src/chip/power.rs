@@ -333,3 +333,148 @@ pub fn power(
     }
     Ok(Power { rails, pins, supplies: needs })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::net::{Drive, Electrical, SourceId};
+    use crate::sim::{Sim, Time};
+
+    fn supplied(name: &str, net: NetId) -> Supplied {
+        Supplied { name: name.into(), net, range: None, speed: None, own: false, backup: false }
+    }
+
+    /// What `sim` found, by whom, on which net and when.
+    fn findings(sim: &Sim) -> Vec<String> {
+        let net = |net: Option<NetId>| sim.nets().name(net.unwrap()).to_owned();
+        let findings = sim.findings().iter();
+        findings.map(|f| format!("{} {} on {} at {}", f.by, f.kind, net(f.net), f.time)).collect()
+    }
+
+    /// A component that watches VCC, on rails of 3.3 V, as it is the
+    /// component's own, and VBAT, on a source of 3 V, as its backup.
+    fn backed_up() -> (Sim, SourceId, SourceId) {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let vcc = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+        let net = sim.add_net("VBAT");
+        let vbat = sim.add_source(net, rails.gnd, 3.0);
+        let component = sim.add_component("U1", None);
+        sim.set_rails(component, rails);
+        let mut b = sim.build(component);
+        let backup = Supplied { backup: true, ..supplied("VBAT", net) };
+        watch_backed_up(&mut b, vec![supplied("VCC", rails.vcc)], backup, rails.gnd);
+        sim.allow(FindingKind::Unpowered);
+        (sim, vcc, vbat)
+    }
+
+    /// Run `sim` to each time, in microseconds, and set the source then.
+    fn set(sim: &mut Sim, changes: &[(u64, SourceId, f64)]) {
+        for &(us, source, volts) in changes {
+            sim.run_to(Time::from_us(us)).unwrap();
+            sim.set_source(source, volts);
+        }
+        sim.run_to(Time::from_us(10)).unwrap();
+    }
+
+    #[test]
+    fn a_supply_that_is_off_is_no_finding_while_the_backup_is_on() {
+        let (mut sim, vcc, vbat) = backed_up();
+        set(&mut sim, &[(1, vcc, 0.0), (2, vbat, 0.0)]);
+        assert_eq!(findings(&sim), ["VCC was at 0 V on VCC at 2 µs"]);
+    }
+
+    #[test]
+    fn a_backup_that_is_off_is_no_finding() {
+        let (mut sim, _, vbat) = backed_up();
+        set(&mut sim, &[(1, vbat, 0.0)]);
+        assert_eq!(findings(&sim), [""; 0]);
+    }
+
+    /// A component on rails of 3.3 V that is powered from VCC, and that
+    /// drives CORE high from it while it is: with `made`, it makes its own
+    /// supply VCORE on CORE.
+    fn makes_its_own(made: bool) -> (Sim, SourceId) {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let vcc = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+        let core = sim.add_net("CORE");
+        let component = sim.add_component("U1", None);
+        sim.set_rails(component, rails);
+        let mut b = sim.build(component);
+        b.power_from(rails.vcc, rails.gnd);
+        if made {
+            let driver = b.add_driver(core, Electrical::PLACEHOLDER);
+            let now = b.now();
+            b.nets_mut().drive(driver, Drive::High, now);
+            b.spawn_powered(move |cx| async move { cx.drive(driver, Drive::High) });
+        }
+        let own = Supplied { own: true, ..supplied("VCORE", core) };
+        watch_supplies(&mut b, vec![supplied("VCC", rails.vcc), own], rails.gnd);
+        sim.allow(FindingKind::Unpowered);
+        sim.allow(FindingKind::UnknownVoltage);
+        (sim, vcc)
+    }
+
+    /// It comes in the instant in which the component's supply returns,
+    /// after that.
+    #[test]
+    fn a_supply_that_a_component_makes_itself_is_off_with_it() {
+        let (mut sim, vcc) = makes_its_own(true);
+        set(&mut sim, &[(1, vcc, 0.0), (2, vcc, 3.3)]);
+        assert_eq!(findings(&sim), ["VCC was at 0 V on VCC at 1 µs"]);
+    }
+
+    /// Unlike when its supply returns, the component has made it once it is
+    /// built.
+    #[test]
+    fn a_supply_that_a_component_does_not_make_is_a_finding_from_the_start() {
+        let (mut sim, _) = makes_its_own(false);
+        set(&mut sim, &[]);
+        assert_eq!(findings(&sim), ["VCORE had no known voltage on CORE at 0 s"]);
+    }
+
+    #[test]
+    fn a_supply_above_its_maximum_is_named_with_it() {
+        let mut sim = Sim::new();
+        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let component = sim.add_component("U1", None);
+        let maximum = Some(Voltage::from_mv(3000));
+        let range = Some(Limits { minimum: None, typical: None, maximum });
+        let vcc = Supplied { range, ..supplied("VCC", rails.vcc) };
+        watch_supplies(&mut sim.build(component), vec![vcc], rails.gnd);
+        sim.allow(FindingKind::SupplyRange);
+        set(&mut sim, &[]);
+        let finding = "VCC (up to 3 V) was outside its operating range on VCC at 0 s";
+        assert_eq!(findings(&sim), [finding]);
+    }
+
+    fn pin(pin: &str, name: &str, kind: Supply, from: Option<&str>) -> SupplyPin {
+        let from = from.map(str::to_owned);
+        SupplyPin { pin: pin.into(), name: name.into(), kind, range: None, speed: None, from }
+    }
+
+    /// Such as the RP2040's DVDD, on the net of VREG_VOUT or another.
+    #[test]
+    fn a_supply_is_the_chips_own_only_on_the_pin_that_it_drives_with_it() {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let (vout, other) = (sim.add_net("VOUT"), sim.add_net("1V1"));
+        let supplies = [
+            pin("1", "VCC", Supply::Positive, None),
+            pin("2", "GND", Supply::Ground, None),
+            pin("3", "VCORE", Supply::Separate, Some("VOUT")),
+            pin("4", "VOUT", Supply::Optional, None),
+        ];
+        let own = |core| {
+            let wired = BTreeMap::from([("3".to_owned(), core), ("4".to_owned(), vout)]);
+            let wiring = Wiring { supplies: wired, rails: Some(rails), ..Wiring::default() };
+            let power = power("U1", &supplies, &wiring).expect("the chip is powered");
+            let own = power.supplies.iter().map(|supply| (supply.name.clone(), supply.own));
+            own.collect::<Vec<(String, bool)>>()
+        };
+        let expected = |core| vec![("VCC".to_owned(), false), ("VCORE".to_owned(), core)];
+        assert_eq!(own(vout), expected(true));
+        assert_eq!(own(other), expected(false));
+    }
+}

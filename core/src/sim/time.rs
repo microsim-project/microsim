@@ -895,6 +895,30 @@ mod tests {
         assert_eq!(gated.cycle_start(12), Time::from_us(25));
     }
 
+    /// A clock that starts again and changes its frequency at that edge still
+    /// leaves out the time it was stopped, now a period of the new
+    /// frequency.
+    #[test]
+    fn a_clock_that_changes_its_frequency_as_it_starts_again_leaves_out_the_time_it_was_stopped() {
+        let lead = Clock::new(1_000_000);
+        let mut gated = Clock::new(1_000_000);
+        gated.stop(10);
+        gated.follow(11, &lead, 25);
+        gated.set_frequency(11, 2_000_000);
+        assert_eq!(gated.cycle_start(11), Time::from_ns(24_500));
+        assert_eq!(gated.cycle_start(12), Time::from_us(25));
+    }
+
+    /// A clock that does not stop has each cycle start with the edge before,
+    /// also when it becomes faster.
+    #[test]
+    fn a_cycle_at_a_change_to_a_higher_frequency_starts_with_the_edge_before() {
+        let mut clock = Clock::new(1_000_000);
+        clock.set_frequency(10, 2_000_000);
+        assert_eq!(clock.cycle_start(10), Time::from_us(9));
+        assert_eq!(clock.cycle_start(11), Time::from_us(10));
+    }
+
     /// A clock that follows one which has a phase of its own takes that
     /// phase too.
     #[test]

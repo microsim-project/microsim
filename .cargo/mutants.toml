@@ -24,7 +24,7 @@ exclude_re = [
   # Which nets have their currents worked out, and which have their
   # drivers looked at one by one, only saves time: the check of each
   # driver decides. The count of drivers over their maximum only feeds it.
-  ':\d+:(26|50): replace > with >= in Nets::settle',
+  ':\d+:(26|50|64): replace > with >= in Nets::settle',
   ':\d+:(50|74): replace && with \|\| in Nets::settle',
   ':\d+:46: replace > with < in Nets::check_currents',
   ':\d+:50: replace \|\| with && in Nets::check_currents',
@@ -38,4 +38,78 @@ exclude_re = [
   ':\d+:56: replace > with >= in join',
   # Which net a domain is kept against changes voltages only by rounding.
   ':\d+:26: replace > with (==|<|>=) in join',
+  # An identifier of 8 bytes keeps only the low draw, and the high draw
+  # sits above it, so the bytes it takes from either are the same.
+  ':\d+:29: replace > with >= in Params::identifier',
+  ':\d+:43: replace \| with \^ in Params::identifier',
+  # The applying task wakes at the time of an overtaken change anyway, and
+  # finds nothing due then.
+  ':\d+:49: replace != with == in Out::drive_after',
+  # A wait for a wave woken at an edge finds the wave as it was and waits
+  # again.
+  ':\d+:18: replace && with \|\| in Sim::tell',
+  # A clock's first segment starts at edge 0, so no stop is before it.
+  ':\d+:52: replace > with >= in Clock::stop',
+  # Whether a change on a net is worked out for that net alone or for all
+  # only saves time: working everything out again gives the same.
+  'replace Net::joins -> bool with true',
+  ':\d+:34: replace && with \|\| in Net::joins',
+  'replace Net::is_loaded -> bool with true',
+  ':\d+:26: replace && with \|\| in Net::is_loaded',
+  # Counting more clocks or ticking tracks than there are only saves less
+  # time: each track is checked for a clock.
+  ':\d+:30: replace -= with \+= in Net::count_ticking',
+  ':\d+:25: replace -= with \+= in Nets::set',
+  ':\d+:85: replace > with >= in Nets::ticking',
+  # Spreading from a net without resistors finds no group.
+  ':\d+:60: replace > with >= in Nets::set',
+  # Grouping a held net again when no resistor is on it, or when nothing
+  # about it changed, changes nothing.
+  ':\d+:39: replace > with >= in Nets::hold',
+  ':\d+:43: replace && with \|\| in Nets::hold',
+  # The diagonal of `between` is always 0: a resistor with both ends on one
+  # net is no part of a network, and the elimination never writes there. So
+  # starting a range at the net itself adds nothing.
+  ':\d+:(24|30|37|42): replace \+ with \* in solve$',
+  # LOW ^ HIGH is LOW | HIGH.
+  'replace \| with \^ in pulls$',
+  # A net that pulls both ways and one at an unknown level read alike:
+  # whatever else reaches them, any reach but none, LOW or HIGH is unknown.
+  ':\d+:(47|60): (delete !|replace \| with \^) in Nets::group_levels$',
+  # A net in a group has resistors, all of them to nets of its own group, so
+  # looking through them finds that group.
+  'replace \|\| with && in Nets::groups_at$',
+  # A track without clocks has only steady waves, which are at their level
+  # at any time.
+  'replace match guard self.clocks.is_none\(\) with false in Track::level_before$',
+  # Ties all to one net are placed exactly there either way: the divider of
+  # a single net keeps it.
+  'replace == with != in Potentials::divider$',
+  # Without `several` the divider averages one net's voltage to itself but
+  # for rounding.
+  '(delete !|replace match guard !self.several with false) in Divider::add$',
+  # At the chip's edge, a stopped oscillator's last edge is at or before the
+  # time, so working it out finds the same edge. The guard only saves time.
+  ':\d+:27: replace match guard self.at.is_none\(\) with false in BusCx<.a>::enter_oscillator',
+  # Without an oscillator, no request is held past the next cycle and no wait
+  # is in one: looking for them finds none.
+  'replace BusCx<.a>::has_oscillators -> bool with true',
+  # The chip's domain notes its last reset and since when it runs, as the
+  # chip does.
+  ':\d+:30: replace match guard self.domain != DomainId::CHIP with true in BusCx<.a>::(last_reset|running_since)',
+  # Working the lines out again a cycle early, or waking the chip a cycle
+  # early for it, gives the same lines.
+  ':\d+:71: replace > with >= in Io::update_lines',
+  ':\d+:53: replace \+ with \* in Io::update_lines',
+  # Asking only cross-checks the lines in a debug build. The requests a
+  # peripheral holds are what it answers, unless it breaks its contract.
+  ':\d+:80: replace == with != in Io::ask',
+  # Keeping another peripheral's settling at its last cycle reports nothing:
+  # an access then is not early.
+  ':\d+:40: replace < with <= in Io::check_settled',
+  # The default already returns an empty list.
+  'replace Core::supplies -> Vec<SupplyPin> with vec!\[\]',
+  # The pins are driven as built as the supply returns, so driving those
+  # that drove so again after the power-on reset changes nothing.
+  'replace PowerSwitch::built -> &Drives with Box::leak',
 ]

@@ -509,6 +509,44 @@ mod tests {
     }
 
     #[test]
+    fn a_track_added_late_floats_before_it() {
+        let track = Track::new(NS(5), Wave::Steady(High));
+        assert_eq!([3, 5, 6].map(|ns| track.level_before(NS(ns))), [Floating, Floating, High]);
+    }
+
+    #[test]
+    fn the_changes_of_levels_say_how_many_they_are() {
+        let mut track = Track::new(NS(0), Wave::Steady(Low));
+        track.note(Wave::Steady(High), NS(10));
+        track.note(Wave::Steady(Low), NS(20));
+        assert_eq!(track.changes_in(..).size_hint(), (2, Some(2)));
+        assert_eq!(burst().changes_in(..).size_hint(), (0, None));
+    }
+
+    /// A clock whose edges fall on the picoseconds that end with the last.
+    #[test]
+    fn an_edge_at_the_end_of_time_is_the_last_change() {
+        let to_end = Time::MAX.as_ps() % 5_000;
+        let clock = Square::new(Frequency::from_mhz(100), Time::from_ps(to_end));
+        let track = Track::new(NS(0), Wave::Clock { clock, high: High, low: Low });
+        let changes: Vec<Change> = track.changes_in(Time::MAX - NS(5)..).collect();
+        let times: Vec<Time> = changes.iter().map(|change| change.time).collect();
+        assert_eq!(times, [Time::MAX - NS(5), Time::MAX]);
+    }
+
+    #[test]
+    fn the_changes_of_a_clock_show_what_is_left_of_them() {
+        let track = burst();
+        let mut changes = track.changes_in(NS(12)..NS(30));
+        changes.next();
+        let debug = format!("{changes:?}");
+        assert!(
+            debug.contains("Window { times: Some((Time(15001), Time(29999))), .. }"),
+            "{debug}"
+        );
+    }
+
+    #[test]
     fn a_clock_that_starts_low_has_no_change_from_low() {
         let mut track = Track::new(NS(0), Wave::Steady(Low));
         track.note(clock(0, High, Low), NS(6));

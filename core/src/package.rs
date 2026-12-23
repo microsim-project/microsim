@@ -41,3 +41,35 @@ impl Package {
         self.gnd.into_iter().chain(self.second_gnd)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dip_puts_vcc_on_the_last_pin_and_gnd_on_the_last_of_the_first_row() {
+        let package = Package::dip(14);
+        assert_eq!(package.vcc_pins().collect::<Vec<_>>(), [14]);
+        assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn a_passive_package_has_no_supply_pins() {
+        let package = Package::passive(2);
+        assert_eq!(package.vcc_pins().count(), 0);
+        assert_eq!(package.gnd_pins().count(), 0);
+    }
+
+    #[test]
+    fn supply_pins_include_the_second_ones() {
+        let package = Package {
+            pins: 20,
+            vcc: Some(20),
+            gnd: Some(10),
+            second_vcc: Some(5),
+            second_gnd: Some(15),
+        };
+        assert_eq!(package.vcc_pins().collect::<Vec<_>>(), [20, 5]);
+        assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [10, 15]);
+    }
+}

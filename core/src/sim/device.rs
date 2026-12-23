@@ -295,3 +295,23 @@ impl Wake for DeviceWaker {
         self.woken.add(self.device);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(device: u32) -> Id<dyn Cpu> {
+        Id { device: DeviceId(device), marker: PhantomData }
+    }
+
+    #[test]
+    fn ids_are_equal_when_they_refer_to_the_same_device() {
+        assert_eq!(id(3), id(3));
+        assert_ne!(id(3), id(4));
+    }
+
+    #[test]
+    fn an_id_shows_its_device() {
+        assert_eq!(format!("{:?}", id(3)), "Id(DeviceId(3))");
+    }
+}

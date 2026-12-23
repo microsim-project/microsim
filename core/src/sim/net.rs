@@ -1893,6 +1893,65 @@ mod tests {
     }
 
     #[test]
+    fn a_component_has_had_power_or_been_without_since_its_supplies_last_changed() {
+        let mut nets = Nets::new();
+        let [vcc, avcc, gnd] = ["VCC", "AVCC", "GND"].map(|name| nets.add(name));
+        let sources = [vcc, avcc].map(|supply| nets.add_source(supply, gnd, 0.0));
+        let part = ComponentId(1);
+        nets.power_from(part, &[vcc, avcc], gnd, Time::ZERO);
+        assert_eq!(nets.power_since(BENCH), None, "nothing checks its power");
+        assert_eq!(nets.power_since(part), Some(Time::ZERO));
+        nets.set_source(sources[0], 5.0, Time::from_ns(10));
+        assert_eq!(nets.power_since(part), Some(Time::from_ns(10)));
+        nets.set_source(sources[1], 5.0, Time::from_ns(20));
+        nets.set_source(sources[0], 0.0, Time::from_ns(30));
+        assert!(nets.is_powered(part));
+        assert_eq!(nets.power_since(part), Some(Time::from_ns(30)));
+    }
+
+    /// What a driver's net carries changes with any of its drivers.
+    #[test]
+    fn a_driver_s_net_last_changed_with_whichever_driver_changed_it() {
+        let mut nets = Nets::new();
+        let net = nets.add("NET");
+        let [first, second] = [0, 1].map(|_| nets.add_driver(net, BENCH, Electrical::PLACEHOLDER));
+        nets.drive(first, Drive::High, Time::from_ns(10));
+        assert_eq!(nets.last_change_of(first), Time::from_ns(10));
+        nets.drive(second, Drive::PullDown, Time::from_ns(20));
+        assert_eq!(nets.last_change_of(first), Time::from_ns(10), "the net stays high");
+        nets.drive(second, Drive::Low, Time::from_ns(30));
+        assert_eq!(nets.last_change_of(first), Time::from_ns(30));
+    }
+
+    /// A held net that no driver gives a level passes on, through a resistor,
+    /// the level of the end of a supply that it is. One that is the VCC of one
+    /// component and the GND of another is neither.
+    #[test]
+    fn a_resistor_to_a_held_net_pulls_to_the_end_of_a_supply_that_it_is() {
+        let mut nets = Nets::new();
+        let [vcc, mid, gnd, high, low, between] =
+            ["VCC", "MID", "GND", "HIGH", "LOW", "BETWEEN"].map(|name| nets.add(name));
+        nets.add_source(vcc, gnd, 5.0);
+        let [upper, lower] = [ComponentId(1), ComponentId(2)];
+        for (component, rails) in [
+            (BENCH, Rails { vcc, gnd }),
+            (upper, Rails { vcc, gnd: mid }),
+            (lower, Rails { vcc: mid, gnd }),
+        ] {
+            let unused = nets.add("UNUSED");
+            nets.add_driver_on(unused, component, rails, Electrical::PLACEHOLDER);
+        }
+        // On no rails, so that none is taken for a pull.
+        let resistors = ComponentId(3);
+        for ends in [[high, vcc], [low, gnd], [between, mid]] {
+            let resistance = crate::units::Resistance::from_ohms(1_000);
+            nets.add_element(resistors, Element::Resistor { ends, resistance }, Time::ZERO);
+        }
+        let levels = [high, low, between].map(|net| nets.level(net));
+        assert_eq!(levels, [Level::High, Level::Low, Level::Unknown]);
+    }
+
+    #[test]
     fn only_a_low_or_high_level_is_a_bit() {
         assert_eq!(Level::Low.bit(), Some(false));
         assert_eq!(Level::High.bit(), Some(true));
