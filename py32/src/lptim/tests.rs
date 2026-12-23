@@ -366,19 +366,32 @@ fn arrm_and_arrok_request_the_interrupt_apart() {
     assert!(!b.at(120).requests(IRQ), "ARROKIE was set after ARROK");
 }
 
-/// PY32F002B Reference Manual V1.0 sections 17.6.1 to 17.6.5. Puya's header has
-/// CNTSTRT and COUNTRST at bits 2 and 3 of LPTIM_CR, which the manual reserves.
-/// The other chips have no ARROK: RM sections 21.6.2 and 21.6.3.
+/// PY32F002B Reference Manual V1.0 sections 17.6.1 to 17.6.5. The other chips
+/// have no ARROK, CNTSTRT and COUNTRST: RM sections 21.6.2 to 21.6.5.
 #[test]
-fn only_the_py32f002b_has_arrok_and_it_has_no_continuous_mode() {
+fn only_the_py32f002b_has_arrok_and_a_continuous_mode() {
     for offset in [reg::ICR, reg::IER] {
         f002b().set(offset, ARRM | ARROK);
         assert!(bench().refused(offset, ARROK).contains("reserved"), "{offset:#x}");
         assert!(f002b().refused(offset, 1).contains("reserved"), "{offset:#x}");
     }
-    for bit in [2, 3] {
-        assert!(f002b().refused(reg::CR, ENABLE | 1 << bit).contains("reserved"), "bit {bit}");
+    for bit in [CNTSTRT, COUNTRST] {
+        assert!(bench().refused(reg::CR, ENABLE | bit).contains("reserved"), "{bit:#x}");
     }
+}
+
+/// Puya's header for the PY32F002B, `py32f002bx5.h`, has CNTSTRT and COUNTRST
+/// at bits 2 and 3 of LPTIM_CR. PY32F002B Reference Manual V1.0 section 17.6.5
+/// has those bits as reserved, but that of the PY32F002B-C has what they do.
+// TODO: check on hardware.
+#[test]
+fn the_py32f002b_has_the_continuous_mode_that_its_manual_lacks() {
+    let mut b = f002b();
+    b.at(100).set(reg::CR, ENABLE).set(reg::ARR, 3).at(105).set(reg::CR, ENABLE | CNTSTRT);
+    assert_eq!(counts(&mut b, [108, 109, 111, 112, 115, 116]), [0, 1, 3, 0, 3, 0]);
+    b.at(117).set(reg::CR, ENABLE | COUNTRST);
+    assert_eq!(b.at(119).read(reg::CR), ENABLE | COUNTRST);
+    assert_eq!((b.at(120).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
 }
 
 /// AN1065 V1.6 is about the PY32F030, PY32F003 and PY32F002A, so nothing that

@@ -44,12 +44,9 @@
 //! and can request the interrupt as ARRM does (PY32F002B Reference Manual V1.0
 //! sections 17.6.1 to 17.6.3).
 // TODO: check on hardware when ARROK rises, and whether it does without a start.
-// Puya's header has two more bits in the PY32F002B's LPTIM_CR, which the manual
-// does not: CNTSTRT, bit 2, for the continuous mode of section 17.3.5, and
-// COUNTRST, bit 3. They are a fault there.
 //!
-//! The PY32F002B-C has ARROK and both of those bits (PY32F002B-C Reference
-//! Manual V1.0 sections 17.3.4, 17.3.7 and 17.6.5):
+//! The PY32F002B and the PY32F002B-C have two more bits in LPTIM_CR
+//! (PY32F002B-C Reference Manual V1.0 sections 17.3.4, 17.3.7 and 17.6.5):
 //!
 //! - CNTSTRT starts the counter in continuous mode, in which it goes on from 0
 //!   a counter clock after it was at LPTIM_ARR. Set while the counter counts
@@ -58,15 +55,20 @@
 //!   has arrived takes effect as the counter goes to 0.
 //! - COUNTRST sets the counter to 0 three kernel cycles later, and reads as 1
 //!   until then. Setting it again before is a fault.
-//! - A kernel clock of PCLK needs a prescaler of 2 or more, so enabling the
-//!   LPTIM with 1 is a fault (section 17.3.3).
+//!
+//! The manual of the PY32F002B has bits 2 and 3 as reserved, but Puya's header
+//! for it, `py32f002bx5.h`, has both, and Puya's examples start the counter
+//! with CNTSTRT. The model has them do there what they do on the PY32F002B-C.
+//!
+//! On the PY32F002B-C alone, a kernel clock of PCLK needs a prescaler of 2 or
+//! more, so enabling the LPTIM with 1 is a fault (section 17.3.3).
 //!
 //! Setting CNTSTRT and SNGSTRT at once is a fault, and so is an LPTIM_ARR that
 //! arrives without PRELOAD while the counter is at the last one.
-// TODO: check on hardware on the PY32F002B-C: that the counter is at LPTIM_ARR
-// for a whole counter clock, as "restart as soon as it reaches ARR" could also
-// mean that it is not, and whether COUNTRST restarts the prescaler, as the model
-// has it.
+// TODO: check on hardware that CNTSTRT and COUNTRST work on the PY32F002B, that
+// the counter is at LPTIM_ARR for a whole counter clock, as "restart as soon as
+// it reaches ARR" could also mean that it is not, and whether COUNTRST restarts
+// the prescaler, as the model has it.
 //!
 //! What Puya's application note AN1065 V1.6 section 16 warns of is a finding,
 //! an [`Erratum`](microsim_core::FindingKind::Erratum). The model then goes on
@@ -129,7 +131,7 @@ pub const PRELOAD: u32 = 1 << 22;
 // LPTIM_CR, section 21.6.5.
 pub const ENABLE: u32 = 1 << 0;
 pub const SNGSTRT: u32 = 1 << 1;
-/// On the PY32F002B-C alone, as COUNTRST is.
+/// On the PY32F002B and the PY32F002B-C alone, as COUNTRST is.
 pub const CNTSTRT: u32 = 1 << 2;
 pub const COUNTRST: u32 = 1 << 3;
 pub const RSTARE: u32 = 1 << 4;
@@ -170,10 +172,13 @@ struct Traits {
 const F030: Traits =
     Traits { flags: ARRM, cr: ENABLE | SNGSTRT | RSTARE, an1065: true, least_on_pclk: 1 };
 
-const F002B: Traits = Traits { flags: ARRM | ARROK, an1065: false, ..F030 };
+///
+/// CNTSTRT and COUNTRST are Puya's header's. The manual does not have them.
+const F002B: Traits =
+    Traits { flags: ARRM | ARROK, cr: F030.cr | CNTSTRT | COUNTRST, an1065: false, ..F030 };
 
 /// PY32F002B-C Reference Manual V1.0 sections 17.3.3 and 17.6.5.
-const F002B_C: Traits = Traits { cr: F030.cr | CNTSTRT | COUNTRST, least_on_pclk: 2, ..F002B };
+const F002B_C: Traits = Traits { least_on_pclk: 2, ..F002B };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -185,7 +190,7 @@ pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut 
     add_with(description, F002B, cx);
 }
 
-/// Add the PY32F002B-C's LPTIM, with its continuous mode.
+/// Add the PY32F002B-C's LPTIM, which has a rule for its prescaler.
 pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B_C, cx);
 }

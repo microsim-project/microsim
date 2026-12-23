@@ -189,6 +189,20 @@ fn the_filter_passes_what_holds_for_fltcnt_plus_1_periods() {
     assert_eq!(b.get(RCC_CFGR) >> 8 & 0xF, 0, "PCLK is HCLK");
 }
 
+/// RM section 8.6.17 has COMP1SEL and COMP2SEL at bits 10 and 11 of RCC_CCIPR,
+/// and bits 8 and 9 as reserved. `__HAL_RCC_COMP1_CONFIG` of Puya's HAL sets
+/// each in both places.
+#[test]
+fn the_clock_can_be_selected_at_both_places_at_once() {
+    let mut b = chip();
+    b.put(RCC_CCIPR, 0x500);
+    assert_eq!(b.get(RCC_CCIPR), 0x400);
+    b.put(RCC_CCIPR, 0xF00);
+    assert_eq!(b.get(RCC_CCIPR), 0xC00);
+    assert!(b.mcu.write(RCC_CCIPR, Size::Word, 0x600).is_err());
+    assert!(b.mcu.write(RCC_CCIPR, Size::Word, 0x100).is_err());
+}
+
 // ---- the registers ----
 
 /// RM sections 14.4.1 to 14.4.4. COMP_VCDIV resets to 0111 in the table of

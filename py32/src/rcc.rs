@@ -97,9 +97,11 @@
 //! RCC_CCIPR selects the clocks of the LPTIM, the comparators and the filter of
 //! the voltage detector: see [`crate::lptim`], [`crate::comp`] and
 //! [`crate::pwr`]. For the last two it is PCLK or the low-speed clock LSC,
-//! which RCC_BDCR's LSCOSEL makes the LSI or the LSE. RCC refuses to change a
-//! clock or to stop it while its peripheral is enabled. It refuses to stop the
-//! RTC's clock too, but by BDRST.
+//! which RCC_BDCR's LSCOSEL makes the LSI or the LSE. The PY32F002B has
+//! COMP1SEL and COMP2SEL at bits 10 and 11, not 8 and 9. Puya's HAL writes them
+//! at both places at once there, which the model takes if both agree. RCC
+//! refuses to change a clock or to stop it while its peripheral is enabled. It
+//! refuses to stop the RTC's clock too, but by BDRST.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -1580,6 +1582,12 @@ impl Rcc {
             }
             CCIPR => {
                 let shift = self.traits.compsel_shift;
+                // Puya's HAL reads the bits and writes them back with a copy
+                // where the PY32F030 has them, which the manual reserves.
+                // TODO: check on hardware whether the manual's alone work.
+                let copy = new >> shift & COMPSELS;
+                let new =
+                    if new & COMPSELS == copy { new & !COMPSELS | copy << shift } else { new };
                 if new & !(LPTIMSEL | COMPSELS << shift | PVDSEL) != 0 {
                     return refused(RESERVED);
                 }

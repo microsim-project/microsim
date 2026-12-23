@@ -158,14 +158,29 @@ fn a_conversion_before_vrefbuf_has_started_is_a_finding() {
 }
 
 /// RM section 13.10.3, `Vrefbuff_sel`: "00: 1.5V. Other: reserved". DS section
-/// 2.9 and table 5-28 have 2.048 V and 2.5 V too, without the values that
-/// select them.
+/// 2.9 and table 5-28 have 2.048 V and 2.5 V too, and `py32f002b_ll_adc.h` of
+/// Puya's LL driver selects them with 01 and 10.
+// TODO: check on hardware.
 #[test]
-fn another_voltage_of_vrefbuf_is_refused() {
-    for value in 1..4 {
-        let text = chip().refused(reg::CR, value << 6 | VREFBUF_EN);
-        assert!(text.contains("Vrefbuff_sel"), "{text}");
+fn vrefbuf_has_two_more_voltages_than_the_manual() {
+    for (select, symbol, volts) in
+        [(1 << 6, "VREF20", [1.988, 2.048, 2.108]), (2 << 6, "VREF25", [2.425, 2.5, 2.575])]
+    {
+        for (param, full) in [Param::Minimum, Param::Typical, Param::Maximum].into_iter().zip(volts)
+        {
+            let config = Config::new(py32f002b::device()).param(symbol, param).unwrap();
+            let mut b = chip_with(config);
+            put(&mut b, "PB1", 1.0);
+            let on = select | VREFBUF_EN;
+            b.set(reg::CHSELR, 1).set(reg::CR, on).wait(15 * US);
+            b.set(reg::CR, on | ADEN).wait(32).set(reg::CR, on | ADSTART);
+            assert_eq!(b.result(), (4095.0_f64 / full).round() as u32);
+            assert!(b.kinds().is_empty());
+            assert_eq!(b.read(reg::CR), on);
+        }
     }
+    let text = chip().refused(reg::CR, 0b11 << 6 | VREFBUF_EN);
+    assert!(text.contains("Vrefbuff_sel"), "{text}");
 }
 
 // ---- enabling and calibration ----
@@ -308,7 +323,9 @@ fn what_the_adc_lacks_is_a_fault() {
 
 /// RM table 4-4: 0x1FFF_0020 has "1.2 Vrefint" and 0x1FFF_002C "1.5 Vrefbuf",
 /// each in "the upper 16 bits". DS section 5.3.17: "0x1501 from address
-/// 0x1FFF002E indicates a reference voltage precise value of 1.501 V".
+/// 0x1FFF002E indicates a reference voltage precise value of 1.501 V", with
+/// those at 2.048 V and 2.5 V at 0x1FFF_0032 and 0x1FFF_0036, which the manual
+/// has as reserved.
 #[test]
 fn the_factory_words_have_the_references_in_bcd() {
     let mut b = chip();
@@ -316,9 +333,12 @@ fn the_factory_words_have_the_references_in_bcd() {
         assert_eq!(b.mcu.read(address, Size::Word), Ok(value), "{address:#x}");
     }
     let config = Config::new(py32f002b::device()).param("VREF15", "1.501 V").unwrap();
+    let config = config.param("VREF20", "2 V").unwrap().param("VREF25", "2.543 V").unwrap();
     let mut b = chip_with(config.param("VREFINT", "1.17 V").unwrap());
     assert_eq!(b.mcu.read(0x1FFF_002E, Size::Half), Ok(0x1501));
     assert_eq!(b.mcu.read(0x1FFF_0022, Size::Half), Ok(0x1170));
+    assert_eq!(b.mcu.read(0x1FFF_0032, Size::Half), Ok(0x2000));
+    assert_eq!(b.mcu.read(0x1FFF_0036, Size::Half), Ok(0x2543));
 }
 
 /// RM section 13.8 has the temperature sensor's words at 0x1FFF_0F14 and

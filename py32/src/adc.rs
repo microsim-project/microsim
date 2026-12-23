@@ -141,38 +141,40 @@
 //!
 //! - The temperature sensor is channel 8 and VREFINT channel 9, and both are
 //!   sampled for at least 20 µs. The other channels are on other pins.
-//! - VREFBUF, a reference of 1.5 V, takes VCC's place as what the full scale is
-//!   while ADC_CR has it on. A conversion that ends its sampling within the 15
-//!   µs that it takes to start is a finding. The signal `<name>_VREFBUF` says
-//!   that it is on, for the comparators.
+//! - VREFBUF, a reference of 1.5 V, 2.048 V or 2.5 V as `Vrefbuff_sel` selects,
+//!   takes VCC's place as what the full scale is while ADC_CR has it on. A
+//!   conversion that ends its sampling within the 15 µs that it takes to start
+//!   is a finding. VREFBUF starts again as its voltage changes. A VCC no higher
+//!   than it is a fault. The signal `<name>_VREFBUF` says that it is on, for
+//!   the comparators.
 //! - ADDIS clears ADEN, before a conversion has.
 //! - A calibration sets OFFSUC and CALSUC if it succeeds.
 //! - AN1065 is not about this chip, so what that alone says fails works.
 //! - The words of the factory are elsewhere: see [`calibration_f002b`].
 //!
-//! VREFBUF at 2.048 V and 2.5 V is a fault, as the datasheet has them but no
-//! document says how `Vrefbuff_sel` selects them. So are CALSET and CALBYP,
-//! whose registers the manual does not have.
+//! The manual reserves every `Vrefbuff_sel` but 00, for 1.5 V. The datasheet
+//! has the other voltages, and Puya's LL driver selects them as the PY32F002B-C
+//! does, so the model has them. CALSET and CALBYP, whose registers the manual
+//! does not have, are a fault.
 //!
 //! The PY32F002B-C's ADC ([`add_f002b_c`]) is that one but for this. By the
 //! PY32F002B-C Reference Manual V1.0 chapter 13 and the PY32F002B-C Datasheet
 //! V1.1 section 5.3.13:
 //!
 //! - Channel 10 is a third of VCC, which nothing switches on or off.
-//! - `Vrefbuff_sel` selects 1.5 V, 2.048 V or 2.5 V. VREFBUF starts again as it
-//!   changes. On VREFBUF the ADC's clock is 0.375 to 0.75 MHz, and a VCC no
-//!   higher than it is a fault.
+//! - On VREFBUF the ADC's clock is 0.375 to 0.75 MHz.
 //! - CALBYP is set by writing 1, and cleared as a calibration or a conversion
 //!   starts. It changes no result, as the model's ADC has no offset.
-//! - The words of the factory have all three voltages of VREFBUF and the
-//!   temperature sensor's: see [`calibration_f002b_c`].
+//! - The words of the factory have the temperature sensor's too: see
+//!   [`calibration_f002b_c`].
 //!
 //! Signals named `<name>_VREFEN` and `<name>_VREFBUF_SEL0` and `1` have those
 //! bits for the comparators.
 // TODO: check on hardware on the PY32F002B-C: whether VREFBUF needs VREFEN for
 // the ADC too, as section 14.3.8 of the manual has it for the comparators, how
 // long it takes to change its voltage, and how far below VCC it has to be.
-// TODO: check on hardware: that VREFBUF is the reference whenever it is on.
+// TODO: check on hardware: that VREFBUF is the reference whenever it is on, and
+// that `Vrefbuff_sel` works on the PY32F002B.
 // Section 13.10.3 of the manual says only that the bit enables it, and section
 // 2.9 of the datasheet that the reference is "VREFBUF or VCC". And whether the
 // limits of the ADC's clock are lower on it. Table 5-22 has them for VCC alone.
@@ -369,9 +371,10 @@ pub const F002B_C_FACTORY: [(u32, u32); 6] = [
 const F002B_C_TS_CAL1: u32 = 0x1FFF_0114;
 const F002B_C_TS_CAL2: u32 = 0x1FFF_0118;
 
-/// The PY32F002B's: VREFINT and VREFBUF. See [`calibration_f002b`].
-pub const F002B_FACTORY: [(u32, u32); 2] =
-    [(F002B_VREFINT_CAL, 0x1200_0000), (F002B_VREFBUF_CAL, 0x1500_0000)];
+/// The PY32F002B's: VREFINT, and VREFBUF at each voltage. See
+/// [`calibration_f002b`].
+pub const F002B_FACTORY: [(u32, u32); 4] =
+    [F002B_C_FACTORY[0], F002B_C_FACTORY[1], F002B_C_FACTORY[2], F002B_C_FACTORY[3]];
 const F002B_VREFINT_CAL: u32 = 0x1FFF_0020;
 const F002B_VREFBUF_CAL: u32 = 0x1FFF_002C;
 
@@ -443,7 +446,7 @@ const F002B: Traits = Traits {
     slowest: 800_000,
     calibration: F002B_CALIBRATION,
     an1065: false,
-    vrefbuf: &["VREF15"],
+    vrefbuf: &["VREF15", "VREF20", "VREF25"],
     on_vrefbuf: None,
     has_calbyp: false,
 };
@@ -453,7 +456,6 @@ const F002B: Traits = Traits {
 const F002B_C: Traits = Traits {
     supply: Some(10),
     idle_channels: 0,
-    vrefbuf: &["VREF15", "VREF20", "VREF25"],
     on_vrefbuf: Some(375_000..=750_000),
     has_calbyp: true,
     ..F002B
@@ -524,9 +526,10 @@ pub fn calibration(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
 
 /// The same of a PY32F002B, as the words of [`F002B_FACTORY`] have it.
 ///
-/// They have VREFINT and VREFBUF at 1.5 V, in millivolts as four BCD digits in
-/// the upper half (PY32F002B Reference Manual V1.0 table 4-4, and the example
-/// under table 5-28 of its Datasheet V1.8).
+/// They have VREFINT, and VREFBUF at 1.5 V, 2.048 V and 2.5 V, in millivolts as
+/// four BCD digits in the upper half (PY32F002B Reference Manual V1.0 table
+/// 4-4, and the notes under table 5-28 of its Datasheet V1.8, which alone has
+/// the last two).
 ///
 /// Section 13.8 of the manual has the temperature sensor's at 0x1FFF_0F14 and
 /// 0x1FFF_0F18, as on the PY32F030, but table 3-2 has nothing there. The model
@@ -536,8 +539,13 @@ pub fn calibration(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
 // is a fault too, as section 13.10.3 does not have the bits of ADC_CR that it
 // is for.
 pub fn calibration_f002b(_: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
-    let word = |symbol| millivolts_in_bcd(voltages, symbol) << 16;
-    vec![(F002B_VREFINT_CAL, word("VREFINT")), (F002B_VREFBUF_CAL, word("VREF15"))]
+    references(voltages).to_vec()
+}
+
+/// The words with VREFINT and with VREFBUF at each voltage.
+fn references(voltages: &Voltages) -> [(u32, u32); 4] {
+    let words = [("VREFINT", 0), ("VREF15", 1), ("VREF20", 2), ("VREF25", 3)];
+    words.map(|(symbol, index)| (F002B_FACTORY[index].0, millivolts_in_bcd(voltages, symbol) << 16))
 }
 
 /// The same of a PY32F002B-C, as the words of [`F002B_C_FACTORY`] have it.
@@ -551,11 +559,7 @@ pub fn calibration_f002b_c(chip: &Description, voltages: &Voltages) -> Vec<(u32,
     let high = if is_x7(&chip.name) { 105.0 } else { 85.0 };
     let result = |celsius| u32::from(code(sensor.volts(celsius), 3.3));
     let mut words = vec![(F002B_C_TS_CAL1, result(30.0)), (F002B_C_TS_CAL2, result(high))];
-    let references = [("VREFINT", 0), ("VREF15", 1), ("VREF20", 2), ("VREF25", 3)];
-    let word = |(symbol, index): (&str, usize)| {
-        (F002B_C_FACTORY[index].0, millivolts_in_bcd(voltages, symbol) << 16)
-    };
-    words.extend(references.map(word));
+    words.extend(references(voltages));
     words
 }
 

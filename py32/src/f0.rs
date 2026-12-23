@@ -149,10 +149,10 @@ const F002B_C_FACTORY: [(u32, u32); 31] = {
 };
 
 /// The factory configuration bytes of the PY32F002B that have a model.
-const F002B_FACTORY: [(u32, u32); 9] = {
+const F002B_FACTORY: [(u32, u32); 11] = {
     let ([hsi, lsi], [one, two, three, four, five]) = (rcc::F002B_FACTORY, flash::F002B_FACTORY);
-    let [vrefint, vrefbuf] = adc::F002B_FACTORY;
-    [vrefint, vrefbuf, hsi, one, two, three, four, five, lsi]
+    let [vrefint, vref15, vref20, vref25] = adc::F002B_FACTORY;
+    [vrefint, vref15, vref20, vref25, hsi, one, two, three, four, five, lsi]
 };
 
 /// The factory configuration bytes of the PY32F002A that have a model:

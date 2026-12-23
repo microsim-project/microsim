@@ -77,17 +77,17 @@
 //! - The positive input of COMP2 can be VREFCMP: 1 to 16 sixteenths, by
 //!   COMP1_CSR's COMP_VCDIV, of VREFBUF or, with COMP_VCSEL, of VCC. It takes
 //!   up to 15 µs to start after COMP_VCDIV_EN.
-//! - VREFBUF is the ADC's (see [`crate::adc`]). VREFCMP from it while ADC_CR
-//!   has it off is a fault, and so is VREFCMP from VCC while it is on, as
-//!   "VREFBUF is not available" then.
+//! - VREFBUF is the ADC's (see [`crate::adc`]), at the voltage that ADC_CR's
+//!   `Vrefbuff_sel` selects. VREFCMP from it while ADC_CR has it off is a
+//!   fault, and so is VREFCMP from VCC while it is on, as "VREFBUF is not
+//!   available" then.
 //! - They run on in Stop mode on either regulator (section 14.3.5).
 //!
 //! The PY32F002B-C's comparators ([`add_f002b_c`]) are those but for this, by
 //! the PY32F002B-C Reference Manual V1.0 chapter 14:
 //!
-//! - VREFBUF has the voltage that ADC_CR's `Vrefbuff_sel` selects, and VREFCMP
-//!   from it needs VREFEN in ADC_CCR too (section 14.3.8), without which it is
-//!   a fault.
+//! - VREFCMP from VREFBUF needs VREFEN in ADC_CCR too (section 14.3.8), without
+//!   which it is a fault.
 //! - COMP_OUT is the output before POLARITY (section 14.4.1), which reverses
 //!   `<name>_OUT` alone.
 // TODO: check on hardware: whether COMP_VCDIV_EN switches VREFBUF on by itself.
@@ -221,18 +221,13 @@ const F002B: Traits = Traits {
     inputs: Regs::f002b_inputs,
     delay: [[Time::from_ns(200), Time::from_ns(150)]; 2],
     needs_main_regulator: false,
-    vrefbuf: &["VREF15"],
+    vrefbuf: &["VREF15", "VREF20", "VREF25"],
     needs_vrefen: false,
     reads_before_polarity: false,
 };
 
 /// PY32F002B-C Datasheet V1.1 table 5-26 has the same delays.
-const F002B_C: Traits = Traits {
-    vrefbuf: &["VREF15", "VREF20", "VREF25"],
-    needs_vrefen: true,
-    reads_before_polarity: true,
-    ..F002B
-};
+const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside it loads.
