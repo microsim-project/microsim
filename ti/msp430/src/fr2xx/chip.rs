@@ -24,8 +24,9 @@
 //!
 //! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
 //! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
-//! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, has no model,
-//! and an access to it faults. What is neither is vacant memory, which reads
+//! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, and the
+//! device descriptors (TLV), 1A00h to 1AFFh, table 6-22, have no model, and
+//! an access to them faults. What is neither is vacant memory, which reads
 //! 3FFFh, and a fetch from which is taken as JMP $: see
 //! [`crate::fr2xx::vacant`].
 //!
@@ -111,8 +112,14 @@ const PUC: &str = "a PUC by an instruction fetch from the peripherals' addresses
 /// The address of the reset vector.
 const RESET_VECTOR: u32 = crate::cpux::RESET_VECTOR;
 
-/// The boot loader's memories. SLASE59F table 6-23.
-const BOOT_LOADER: [Range<u32>; 2] = [0x1000..0x1800, 0xF_FC00..0x10_0000];
+/// The memories without a model, which an access faults on: the boot
+/// loader's, SLASE59F table 6-23, and the device descriptors at 1A00h, table
+/// 6-22, 2^6 32-bit words for an Info length of 6, SLAU445I equation 1.
+const LEFT_OUT: [(Range<u32>, ComponentFault); 3] = [
+    (0x1000..0x1800, BOOT_LOADER_ACCESS),
+    (0xF_FC00..0x10_0000, BOOT_LOADER_ACCESS),
+    (0x1A00..0x1B00, DESCRIPTOR_ACCESS),
+];
 
 /// The end of the peripherals' addresses. SLAU445I section 1.9.1.
 const PERIPHERALS_END: u32 = 0x1000;
@@ -120,6 +127,11 @@ const PERIPHERALS_END: u32 = 0x1000;
 /// What an access to the boot loader's memory faults with.
 const BOOT_LOADER_ACCESS: ComponentFault =
     ComponentFault::Unmodelled { what: "the boot loader's memory, which is left out" };
+
+/// What an access to the device descriptors faults with.
+const DESCRIPTOR_ACCESS: ComponentFault = ComponentFault::Unmodelled {
+    what: "the device descriptors (TLV), whose values differ from unit to unit and are left out",
+};
 
 /// What a read of FRAM faults with before firmware is loaded there.
 const UNKNOWN_FRAM: ComponentFault = ComponentFault::Undefined {
@@ -533,15 +545,16 @@ impl Memory {
         Some(value)
     }
 
-    /// Whether `addr` is in the boot loader's memory.
-    fn is_boot_loader(addr: u32) -> bool {
-        BOOT_LOADER.iter().any(|range| range.contains(&addr))
+    /// What an access to `addr` faults with, if it is in a memory without a
+    /// model.
+    fn left_out(addr: u32) -> Option<ComponentFault> {
+        LEFT_OUT.iter().find(|(range, _)| range.contains(&addr)).map(|(_, fault)| fault.clone())
     }
 
-    /// The ranges of the memories, and of the boot loader's.
+    /// The ranges of the memories, and of those without a model.
     fn taken(&self) -> Vec<Range<u32>> {
         let memories = self.regions.iter().map(|r| r.start..r.start + r.bytes.len() as u32);
-        memories.chain(BOOT_LOADER).collect()
+        memories.chain(LEFT_OUT.iter().map(|(range, _)| range.clone())).collect()
     }
 }
 
@@ -619,8 +632,7 @@ impl CoreMemory for Memory {
         match self.find(addr) {
             Some((Region { kind: Kind::Ram, .. }, _)) => Err(UNWRITTEN_READ),
             Some(_) => Err(UNKNOWN_FRAM),
-            None if Memory::is_boot_loader(addr) => Err(BOOT_LOADER_ACCESS),
-            None => Err(ComponentFault::BadDataAddress { addr }),
+            None => Err(Memory::left_out(addr).unwrap_or(ComponentFault::BadDataAddress { addr })),
         }
     }
 }
@@ -653,14 +665,14 @@ impl<'a> ChipBus<'a> {
 impl Bus for ChipBus<'_> {
     fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
         let Some((region, _)) = self.mem.find(addr) else {
-            return match () {
-                () if addr < PERIPHERALS_END => Ok(None),
-                () if Memory::is_boot_loader(addr) => Err(BOOT_LOADER_ACCESS),
-                () => {
-                    self.vacant = Some(addr);
-                    Ok(Some(vacant::WORD))
-                }
-            };
+            if addr < PERIPHERALS_END {
+                return Ok(None);
+            }
+            if let Some(fault) = Memory::left_out(addr) {
+                return Err(fault);
+            }
+            self.vacant = Some(addr);
+            return Ok(Some(vacant::WORD));
         };
         let kind = region.kind;
         self.count(kind);

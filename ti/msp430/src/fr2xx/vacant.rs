@@ -10,8 +10,9 @@
 //! byte of 3FFFh that its address selects, as "the value 03FFFh is driven on
 //! the data bus", table 1-6, note 2.
 //!
-//! Vacant memory is what is neither a memory, the boot loader's memory nor
-//! the peripherals' addresses, 0h to 0FFFh, of the 20-bit address space. An
+//! Vacant memory is what is neither a memory, a memory without a model, such
+//! as the boot loader's, nor the peripherals' addresses, 0h to 0FFFh, of the
+//! 20-bit address space. An
 //! address among the peripherals' that no peripheral has is left out: a
 //! fetch from one causes a PUC, section 1.9.2, and a read or a write faults,
 //! as the documents do not say whether a peripheral answers in the gaps
