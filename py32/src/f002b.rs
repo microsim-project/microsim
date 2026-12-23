@@ -191,8 +191,8 @@ const WITH_SWDIO_ON_PC0: [(char, &str, u32); 6] = [
 /// The bits of the pins that are not there are a fault to set, and so are those
 /// of alternate functions above 7 (section 9.4.9).
 pub fn add_gpio(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    const EIGHT: [(u32, Lack); 9] = lacks_of_port(8);
-    const TWO: [(u32, Lack); 9] = lacks_of_port(2);
+    const EIGHT: [(u32, Lack); 9] = lacks_of_port(8, 7);
+    const TWO: [(u32, Lack); 9] = lacks_of_port(2, 7);
     let letter = description.name.chars().last().expect("a port's name ends in its letter");
     let mut port = description.clone();
     let &[options, ..] = cx.options.as_slice() else { panic!("the chip has user options") };
@@ -206,20 +206,21 @@ pub fn add_gpio(description: &PeripheralDescription, chip: &Description, cx: &mu
     lacking::add(description, if letter == 'C' { &TWO } else { &EIGHT }, cx);
 }
 
-/// What a port of `pins` pins lacks of one with sixteen.
-const fn lacks_of_port(pins: u32) -> [(u32, Lack); 9] {
+/// What a port of `pins` pins, with the alternate functions up to `last`, lacks
+/// of one with sixteen.
+pub(crate) const fn lacks_of_port(pins: u32, last: u64) -> [(u32, Lack); 9] {
     let one = (1 << pins) - 1;
     let two = (1 << (2 * pins)) - 1;
-    let functions = (0x7777_7777_u64 & ((1 << (4 * pins)) - 1)) as u32;
+    let functions = (last * 0x1111_1111_1111_1111) & ((1 << (4 * pins)) - 1);
     [
-        (0x00, Lack::Bits(!two)),               // MODER
-        (0x04, Lack::Bits(!one)),               // OTYPER
-        (0x08, Lack::Bits(!two)),               // OSPEEDR
-        (0x0C, Lack::Bits(!two)),               // PUPDR
-        (0x14, Lack::Bits(!one)),               // ODR
-        (0x18, Lack::Bits(!(one << 16 | one))), // BSRR
-        (0x20, Lack::Bits(!functions)),         // AFRL
-        (0x24, Lack::Bits(!0)),                 // AFRH
-        (0x28, Lack::Bits(!one)),               // BRR
+        (0x00, Lack::Bits(!two)),                      // MODER
+        (0x04, Lack::Bits(!one)),                      // OTYPER
+        (0x08, Lack::Bits(!two)),                      // OSPEEDR
+        (0x0C, Lack::Bits(!two)),                      // PUPDR
+        (0x14, Lack::Bits(!one)),                      // ODR
+        (0x18, Lack::Bits(!(one << 16 | one))),        // BSRR
+        (0x20, Lack::Bits(!functions as u32)),         // AFRL
+        (0x24, Lack::Bits(!(functions >> 32) as u32)), // AFRH
+        (0x28, Lack::Bits(!one)),                      // BRR
     ]
 }

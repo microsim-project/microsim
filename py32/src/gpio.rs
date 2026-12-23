@@ -14,25 +14,56 @@
 //! fault: booting from the system memory, whose image has no model, and booting
 //! from the SRAM with the read protection on, which then keeps all code from
 //! the main flash (section 4.6.2).
+//!
+//! The PY32F040 has the boot pin on PF8 (PY32F040 Reference Manual V0.2 section
+//! 9.3.1), and port F has ten pins.
 // TODO: the boot loader in the system memory, with an image from the user.
 // TODO: check on hardware when the chip samples BOOT0. The model takes its
-// level as the chip leaves reset, after any reset.
+// level as the chip leaves reset, after any reset. PY32F040 Reference Manual
+// V0.2 section 3.5 has it latched "on the 4th SYSCLK after a reset".
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::net::Level;
 use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{BootMemory, Context, Description, PeripheralDescription, Pin, Shared, gpio};
+
+use crate::f002b::lacks_of_port;
 
 /// The letter of the port and the number of the pin that BOOT0 is on.
 ///
 /// Reference manual V1.6 section 9.3.1: "PF4-Boot".
 const BOOT0: (char, usize) = ('F', 4);
 
+/// The PY32F040's: PY32F040 Reference Manual V0.2 section 9.3.1, "PF8-Boot".
+const F040_BOOT0: (char, usize) = ('F', 8);
+
 /// Add a port to the chip being built, and with port F the boot pin.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(BOOT0, description, chip, cx);
+}
+
+/// Add a port of the PY32F040.
+///
+/// PY32F040 Reference Manual V0.2 section 9.1: port F has pins 0 to 9. Section
+/// 9.4 describes the registers for sixteen, and the bits of those that are not
+/// there are a fault to set.
+pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F040_BOOT0, description, chip, cx);
+    if description.name == "GPIOF" {
+        const TEN: [(u32, Lack); 9] = lacks_of_port(10, 0xF);
+        lacking::add(description, &TEN, cx);
+    }
+}
+
+fn add_with(
+    (port, pin): (char, usize),
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     gpio::add(description, chip, cx);
-    let (port, pin) = BOOT0;
     if description.name.ends_with(port) {
         let pin = cx.shared.inputs[&port].pads[pin];
         let boot = Boot { pin, flash: chip.flash.0, ram: chip.ram.0 };

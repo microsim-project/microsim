@@ -355,3 +355,60 @@ fn booting_from_the_sram_with_the_read_protection_on_is_refused() {
     let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
     assert!(text.contains("with the read protection on"), "{text}");
 }
+
+/// PY32F040 Reference Manual V0.2 section 9.3.1: "PA14-SWCLK: in pull-down
+/// mode", "PA13-SWDIO: in pull-up mode" and "PF8-Boot: in pull-down mode".
+/// Section 7.1.3 has NRST, PF2, with a pull-up. The other pins are in analog
+/// mode.
+#[test]
+fn only_the_debug_boot_and_reset_pins_of_the_py32f040_have_pulls_after_reset() {
+    let device = crate::py32f040::device();
+    let mcu = chip(Config::new(device).skip_start_up(), IDLE);
+    for pin in &device.pins {
+        let expected = match pin.as_str() {
+            "PA13" | "PF2" => Level::High,
+            "PA14" | "PF8" => Level::Low,
+            _ => Level::Floating,
+        };
+        assert_eq!(level(&mcu, pin), expected, "{pin}");
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 table 3-3: with BOOT0, PF8, at 1, the boot
+/// area is the SRAM if nBOOT1 is 0, and otherwise the system memory, which is
+/// not modelled.
+#[test]
+fn the_py32f040_boots_by_pf8() {
+    let config = || Config::new(crate::py32f040::device()).skip_start_up();
+    let mut mcu = chip(config().option("NBOOT1", 0), IDLE);
+    load_into_sram(&mut mcu);
+    let boot0 = bench(&mut mcu, "PF8");
+    mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+    mcu.run_to(Time::from_ms(10)).unwrap();
+    assert_eq!((mcu.cpu.pc, mcu.cpu.sp()), (SRAM + 8, 0x2000_0C00));
+    let mut mcu = chip(config(), IDLE);
+    let boot0 = bench(&mut mcu, "PF8");
+    mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+    let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+    assert!(text.contains("BOOT0 is high at reset"), "{text}");
+}
+
+/// PY32F040 Reference Manual V0.2 section 9.1: port F has PF0 to PF9. Section
+/// 9.4.10: GPIOx_AFRH selects one of 16 functions for pins 8 to 15.
+#[test]
+fn port_f_of_the_py32f040_has_ten_pins() {
+    const GPIOF: u32 = 0x5000_1400;
+    let mut mcu = chip(Config::new(crate::py32f040::device()).skip_start_up(), IDLE);
+    mcu.write(0x4002_1034, Size::Word, 1 << 5).unwrap(); // RCC_IOPENR
+    for (offset, reset, kept, lacked) in [
+        (0x00, 0x000C_FFFF, 0x000F_FFFF, 1 << 20),
+        // PF2 is NRST, whose bits stay.
+        (0x04, 0, 0x3FB, 1 << 10),
+        (0x24, 0, 0xFF, 1 << 8),
+    ] {
+        assert_eq!(mcu.read(GPIOF + offset, Size::Word), Ok(reset));
+        mcu.write(GPIOF + offset, Size::Word, kept).unwrap();
+        assert_eq!(mcu.read(GPIOF + offset, Size::Word), Ok(kept));
+        assert!(mcu.write(GPIOF + offset, Size::Word, lacked).is_err(), "{offset:#x}");
+    }
+}

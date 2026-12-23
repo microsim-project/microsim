@@ -34,6 +34,11 @@
 //! The PY32F002B has lines 0 to 7 on the pins of ports A to C, 17, 18 and 29
 //! (PY32F002B Reference Manual V1.0 section 11.2.6).
 //!
+//! On the PY32F040 every line on a pin selects among the ports A, B, C and F,
+//! in four registers (PY32F040 Reference Manual V0.2 sections 12.3.5 to
+//! 12.3.8). Its registers have a bit for a configurable line 20, which section
+//! 12.2.6 reserves. The model refuses it.
+//!
 //! Not modelled, and a fault when selected: reserved ports, and a line on a pin
 //! that the option bytes or a crystal take.
 // TODO: measure on hardware: how many HCLK cycles the edge detection and
@@ -66,7 +71,8 @@ pub mod reg {
     pub const EXTICR1: u32 = 0x60;
     pub const EXTICR2: u32 = 0x64;
     pub const EXTICR3: u32 = 0x68;
-    /// Not in the manual. Puya's HAL accesses it for lines 12 to 15.
+    /// The PY32F040's. Not in the PY32F030's manual, but Puya's HAL accesses it
+    /// for lines 12 to 15.
     pub const EXTICR4: u32 = 0x6C;
     pub const IMR: u32 = 0x80;
     pub const EMR: u32 = 0x84;
@@ -90,9 +96,9 @@ const IMR_RESET: u32 = 1 << 29 | 1 << 19;
 /// PY32F002A and the PY32F002B lack the first.
 const GROUPS: [u32; 5] = [1 << 16, 0b11, 0b1100, 0xFFF0, 0b11 << 17];
 
-/// The bits of EXTI_EXTICR1 to EXTI_EXTICR3: two for lines 0 to 4, which port F
+/// The bits of EXTI_EXTICR1 to EXTI_EXTICR4: two for lines 0 to 4, which port F
 /// has too, and one for lines 5 to 8.
-const EXTICR_BITS: [u32; 3] = [0x0303_0303, 0x0101_0103, 0x1];
+const EXTICR_BITS: [u32; 4] = [0x0303_0303, 0x0101_0103, 0x1, 0];
 
 /// What EXTI of a chip of the series has of its own.
 #[derive(Clone, Copy)]
@@ -103,17 +109,28 @@ struct Traits {
     ignored: u32,
     /// The direct lines, which are unmasked after reset.
     direct: u32,
-    /// The ports by EXTI_EXTICRx's values, and the bits of the three registers.
-    ports: [char; 3],
-    exticr_bits: [u32; 3],
+    /// The ports by EXTI_EXTICRx's values, and the bits of the four registers.
+    ports: &'static [char],
+    exticr_bits: [u32; 4],
+    /// The lines that the last of four ports has a pin for, one bit each.
+    fourth_port: u32,
 }
 
 const F030: Traits = Traits {
     lines: LINES,
     ignored: RTC_LINE,
     direct: IMR_RESET,
-    ports: ['A', 'B', 'F'],
+    ports: &['A', 'B', 'F'],
     exticr_bits: EXTICR_BITS,
+    fourth_port: 0,
+};
+
+/// PY32F040 Reference Manual V0.2 sections 12.2.6 and 12.3.
+const F040: Traits = Traits {
+    ports: &['A', 'B', 'C', 'F'],
+    exticr_bits: [0x0303_0303; 4],
+    fourth_port: 0x3FF,
+    ..F030
 };
 
 /// PY32F002B Reference Manual V1.0 sections 11.2.6 and 11.3: lines 0 to 7 are
@@ -123,8 +140,9 @@ const F002B: Traits = Traits {
     lines: 0b11 << 17 | 0xFF,
     ignored: 0,
     direct: 1 << 29,
-    ports: ['A', 'B', 'C'],
-    exticr_bits: [0x0101_0303, 0x0101_0101, 0],
+    ports: &['A', 'B', 'C'],
+    exticr_bits: [0x0101_0303, 0x0101_0101, 0, 0],
+    fourth_port: 0,
 };
 
 /// Who reports an unclear input.
@@ -144,6 +162,19 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "EMR", offset: reg::EMR, reset: Some(0) },
 ];
 
+/// The registers of EXTI on the PY32F040: PY32F040 Reference Manual V0.2
+/// section 12.3.
+pub const F040_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [REGISTERS[0]; REGISTERS.len() + 1];
+    let (mut index, added) = (0, REGISTERS.len());
+    while index < added {
+        registers[index] = REGISTERS[index];
+        index += 1;
+    }
+    registers[added] = ModelledRegister { name: "EXTICR4", offset: reg::EXTICR4, reset: Some(0) };
+    registers
+};
+
 /// The registers of EXTI on the PY32F002B: PY32F002B Reference Manual V1.0
 /// section 11.3.
 pub const F002B_REGISTERS: &[ModelledRegister] = &[
@@ -160,6 +191,11 @@ pub const F002B_REGISTERS: &[ModelledRegister] = &[
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(F030, description, cx);
+}
+
+/// Add the PY32F040's EXTI.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F040, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes
@@ -211,7 +247,7 @@ pub struct Regs {
     rtsr: u32,
     ftsr: u32,
     pr: u32,
-    exticr: [u32; 3],
+    exticr: [u32; 4],
     imr: u32,
     emr: u32,
     /// The pins' changes up to this time have been looked at.
@@ -241,7 +277,7 @@ impl Regs {
             rtsr: 0,
             ftsr: 0,
             pr: 0,
-            exticr: [0; 3],
+            exticr: [0; 4],
             imr: traits.direct,
             emr: 0,
             seen: Time::ZERO,
@@ -273,8 +309,8 @@ impl Regs {
 
     /// The inputs of the port that `line` is on, one of the lines on pins.
     fn port<'a>(&self, line: usize, shared: &'a Shared) -> &'a PortInputs {
-        let port = self.exticr.get(line / 4).map_or(0, |ports| ports >> (8 * (line % 4)) & 0b11);
-        // The value 11 is reserved, and checked on writing.
+        // Reserved values are refused on writing.
+        let port = self.exticr[line / 4] >> (8 * (line % 4)) & 0b11;
         &shared.inputs[&self.traits.ports[port as usize]]
     }
 
@@ -372,9 +408,9 @@ impl Regs {
             reg::RTSR => self.rtsr,
             reg::FTSR => self.ftsr,
             // Section 12.3.3: "a read returns 0 (after hardware clearing)".
-            reg::SWIER | reg::EXTICR4 => 0,
+            reg::SWIER => 0,
             reg::PR => self.pr,
-            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {
+            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 | reg::EXTICR4 => {
                 self.exticr[((offset - reg::EXTICR1) / 4) as usize]
             }
             reg::IMR => self.imr,
@@ -394,7 +430,7 @@ impl Regs {
         let only = |bits: u32, what: &'static str| {
             if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
-        let Traits { lines, ignored, direct, exticr_bits, .. } = self.traits;
+        let Traits { lines, ignored, direct, exticr_bits, fourth_port, .. } = self.traits;
         let was_active = self.active();
         let old = (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr);
         match offset {
@@ -416,17 +452,21 @@ impl Regs {
                 only(lines | ignored, "a reserved bit of EXTI_PR")?;
                 self.pr &= !value;
             }
-            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 => {
+            reg::EXTICR4 if exticr_bits[3] == 0 => {
+                only(0, "a port other than A for EXTI lines 12 to 15")?;
+            }
+            reg::EXTICR1 | reg::EXTICR2 | reg::EXTICR3 | reg::EXTICR4 => {
                 let index = ((offset - reg::EXTICR1) / 4) as usize;
                 only(exticr_bits[index], "a reserved port or bit of EXTI_EXTICRx")?;
-                if value & value >> 1 & 0x0101_0101 != 0 {
+                let fourth = (0..4).filter(|lane| value >> (8 * lane) & 0b11 == 0b11);
+                if fourth.fold(0, |lines, lane| lines | 1 << (4 * index + lane)) & !fourth_port != 0
+                {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a reserved port or bit of EXTI_EXTICRx",
                     });
                 }
                 self.exticr[index] = self.exticr[index] & !mask | value;
             }
-            reg::EXTICR4 => only(0, "a port other than A for EXTI lines 12 to 15")?,
             reg::IMR => {
                 only(lines | direct, "a reserved bit of EXTI_IMR")?;
                 self.imr = self.imr & !mask | value;

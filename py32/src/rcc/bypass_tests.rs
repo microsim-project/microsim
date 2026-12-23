@@ -8,7 +8,7 @@ use microsim_core::units::Frequency;
 
 use super::*;
 use crate::testing::Bench;
-use crate::{py32f002a, py32f003};
+use crate::{py32f002a, py32f003, py32f040};
 
 const BASE: u32 = 0x4002_1000;
 const GPIOF_MODER: u32 = 0x5000_1400;
@@ -20,9 +20,14 @@ fn clock(hz: u64, from: Time) -> Drive {
 
 /// `b` with port F clocked, HSE_FREQ at 01, and a clock of `hz` on PF0.
 fn bench_of(mut b: Bench, hz: u64) -> (Bench, DriverId) {
-    b.set(0x34, 1 << 5);
     let ecscr = b.read(ECSCR);
     b.set(ECSCR, ecscr | 0b01 << 2);
+    with_clock(b, hz)
+}
+
+/// `b` with port F clocked, and a clock of `hz` on PF0.
+fn with_clock(mut b: Bench, hz: u64) -> (Bench, DriverId) {
+    b.set(0x34, 1 << 5);
     let (rails, net) = (b.mcu.rails, b.mcu.pin("PF0").unwrap());
     let mut u2 = b.mcu.sim.build_component("U2", None).on(rails);
     let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
@@ -134,4 +139,28 @@ fn a_reset_clears_hsebyp() {
     b.set(CR, HSION | HSEBYP | HSEON);
     b.system_reset();
     assert_eq!(b.read(CR), HSION | HSIRDY);
+}
+
+/// PY32F040 Reference Manual V0.2 section 8.5.5: HSE_STARTUP counts 2048, 1024
+/// or 4096 clocks of the HSE before HSERDY, or 1 at 11.
+#[test]
+fn hserdy_follows_the_clocks_that_hse_startup_counts_on_the_py32f040() {
+    for (startup, clocks) in [(0b00, 2048), (0b01, 1024), (0b10, 4096), (0b11, 1)] {
+        let config = py32f003::Config::new(py32f040::device());
+        let (mut b, _) = with_clock(Bench::with(config, BASE), 8 * MHZ);
+        b.set(ECSCR, F040_ECSCR_RESET | startup << 3);
+        b.set(CR, HSION | HSEBYP | HSEON);
+        let start = b.mcu.now();
+        while b.read(CR) & HSERDY == 0 {
+            let next = b.mcu.now() + Time::from_ns(125);
+            b.mcu.run_to(next).unwrap();
+        }
+        let took = b.mcu.now() - start;
+        // From the first of the edges to the last.
+        let expected = Time::from_ns(125 * (clocks - 1));
+        let latest = expected + Time::from_ns(500);
+        assert!((expected..=latest).contains(&took), "{startup:#04b}: {took}");
+        b.set(CFGR, HSE);
+        assert_eq!(b.read(CFGR), HSE << 3 | HSE);
+    }
 }

@@ -27,9 +27,9 @@ const PB0: usize = 1;
 const PF0: usize = 2;
 const PA12: usize = 3;
 
-/// A PY32F030 sleeping in a WFI loop, with the ports clocked.
-fn bench() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+/// A chip sleeping in a WFI loop.
+fn sleeping(device: &'static Description) -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -40,6 +40,12 @@ fn bench() -> Bench {
         "
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// A PY32F030 with the ports clocked.
+fn bench() -> Bench {
+    let mut mcu = sleeping(device());
     for (addr, value) in [
         (0x4002_1034, 0x23),        // RCC_IOPENR: GPIOA, GPIOB and GPIOF
         (0x5000_0000, 0xE8FF_FFFC), // GPIOA_MODER: PA0 and PA12 inputs
@@ -284,6 +290,80 @@ fn a_line_on_the_nrst_pin_is_a_fault() {
     b.set(reg::EXTICR1, 2 << 16).set(reg::RTSR, 1 << 2);
     assert!(b.refused(reg::IMR, IMR_RESET | 1 << 2).contains("the NRST pin"));
     assert_eq!(b.read(reg::IMR), IMR_RESET, "the line stays masked");
+}
+
+/// The pins of ports A, B, C and F that the tests of the PY32F040 use.
+const F040_PINS: [&str; 6] = ["PA5", "PB5", "PC5", "PF5", "PA12", "PC13"];
+
+/// A PY32F040 with [`F040_PINS`] as inputs, driven low from outside.
+fn f040() -> (Standalone, [DriverId; 6]) {
+    let mut mcu = sleeping(crate::py32f040::device());
+    mcu.write(0x4002_1034, Size::Word, 0x27).unwrap(); // RCC_IOPENR
+    for (port, pins) in [(0, 1 << 5 | 1 << 12), (1, 1 << 5), (2, 1 << 5 | 1 << 13), (5, 1 << 5)] {
+        let moder = 0x5000_0000 + 0x400 * port;
+        let analog = mcu.read(moder, Size::Word).unwrap();
+        let inputs = each(pins).fold(analog, |moder, pin| moder & !(0b11 << (2 * pin)));
+        mcu.write(moder, Size::Word, inputs).unwrap();
+    }
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let drivers = F040_PINS.map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        mcu.drive(driver, Drive::Low);
+        driver
+    });
+    (mcu, drivers)
+}
+
+/// PY32F040 Reference Manual V0.2 sections 12.3.6 to 12.3.8: 00 is port A, 01
+/// port B, 10 port C and 11 port F, and lines 12 to 15 have EXTI_EXTICR4.
+#[test]
+fn every_line_of_the_py32f040_selects_among_four_ports() {
+    for (register, port, line, pin) in [
+        (reg::EXTICR2, 0, 5, 0),
+        (reg::EXTICR2, 1, 5, 1),
+        (reg::EXTICR2, 2, 5, 2),
+        (reg::EXTICR2, 3, 5, 3),
+        (reg::EXTICR4, 0, 12, 4),
+        (reg::EXTICR4, 2, 13, 5),
+    ] {
+        let (mut mcu, drivers) = f040();
+        for (offset, value) in [
+            (register, port << (8 * (line % 4))),
+            (reg::RTSR, 1 << line),
+            (reg::IMR, IMR_RESET | 1 << line),
+        ] {
+            mcu.write(EXTI + offset, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(EXTI + offset, Size::Word), Ok(value));
+        }
+        let mut pending_after = |raised: &[DriverId]| {
+            raised.iter().for_each(|&driver| mcu.drive(driver, Drive::High));
+            mcu.run_to(mcu.now() + Time::from_us(1)).unwrap();
+            mcu.read(EXTI + reg::PR, Size::Word).unwrap()
+        };
+        let others: Vec<_> = drivers.into_iter().filter(|&other| other != drivers[pin]).collect();
+        assert_eq!(pending_after(&others), 0, "{}", F040_PINS[pin]);
+        assert_eq!(pending_after(&[drivers[pin]]), 1 << line, "{}", F040_PINS[pin]);
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 sections 12.3.7 and 12.3.8: 11 is reserved
+/// for lines 10 to 15, as port F has pins 0 to 9. Section 12.2.6 has nothing on
+/// line 20, for which sections 12.3.1 to 12.3.4 have a bit.
+#[test]
+fn a_port_without_the_pin_and_line_20_are_refused_on_the_py32f040() {
+    let (mut mcu, _) = f040();
+    mcu.write(EXTI + reg::EXTICR3, Size::Word, 0x0202_0303).unwrap();
+    for (offset, value, what) in [
+        (reg::EXTICR3, 3 << 16, "reserved port"),
+        (reg::EXTICR4, 3, "reserved port"),
+        (reg::RTSR, 1 << 20, "EXTI_RTSR"),
+        (reg::SWIER, 1 << 20, "EXTI_SWIER"),
+    ] {
+        let text = mcu.write(EXTI + offset, Size::Word, value).unwrap_err().to_string();
+        assert!(text.contains(what), "{text}");
+    }
 }
 
 /// Firmware that sleeps until a button pulls PB0 low: EXTI line 0 on the

@@ -4,8 +4,8 @@ What changes for users of `microsim-py32`.
 
 ## 0.2.0 (unreleased)
 
-- Adds the PY32F040, in `py32f040`. Of its peripherals, RCC and the flash have
-  models.
+- Adds the PY32F040, in `py32f040`. Of its peripherals, RCC, the flash, the
+  ports and EXTI have models.
 - Breaking: `Family` and `Description` are those of `microsim-stm32` 0.2.0.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.

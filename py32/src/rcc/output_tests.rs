@@ -7,6 +7,7 @@ use microsim_core::sim::net::{Level, Wave};
 use microsim_loader::Segment;
 
 use super::*;
+use crate::py32f030::Config;
 use crate::testing::{Bench, HSE_PADS, LSE_PADS, add_crystal};
 use crate::{py32f002a, py32f003};
 
@@ -98,6 +99,23 @@ fn the_pll_is_output() {
     assert!(fault.contains("a clock output (RCC_CFGR MCOSEL) of a clock that is off"), "{fault}");
 }
 
+/// PY32F040 Reference Manual V0.2 section 8.5.3: MCOSEL 1000 is HCLK and 1001
+/// PCLK. PY32F040 Datasheet V1.1 table 3-3: MCO is AF0 of PA8.
+#[test]
+fn hclk_and_pclk_are_output_by_the_py32f040() {
+    let config = Config::new(crate::py32f040::device());
+    let mut b = Bench::with(config, BASE).enable(BASE + 0x34, 1);
+    let moder = b.mcu.read(GPIOA_MODER, Size::Word).unwrap();
+    b.mcu.write(GPIOA_MODER, Size::Word, moder & !(0b11 << 16) | 0b10 << 16).unwrap();
+    // HPRE divides by 2 and PPRE by 4.
+    for (value, hz) in [(0b1000, 4 * MHZ), (0b1001, MHZ), (0b0001, 8 * MHZ)] {
+        b.set(CFGR, value << 24 | 0b101 << 12 | 0b1000 << 8);
+        wait(&mut b, us(20));
+        let wave = b.mcu.nets().wave(b.mcu.pin("PA8").unwrap()).clock().unwrap();
+        assert_eq!(wave.frequency().as_hz() / u64::from(wave.divider()), hz, "{value:#06b}");
+    }
+}
+
 /// RM section 8.6.3: MCOPRE divides by 1 to 128, a power of two.
 #[test]
 fn mcopre_divides_the_clock() {
@@ -155,8 +173,8 @@ fn the_output_follows_a_change_of_the_hsi() {
 fn clocks_that_the_chip_or_the_model_lacks_are_refused() {
     let fault = bench().refused(CFGR, select(0b010, 0));
     assert!(fault.contains("the clock output MCO of the HSI_10M (RCC_CFGR MCOSEL)"), "{fault}");
-    let f003 = || Bench::with(py32f003::Config::new(py32f003::device()), BASE);
-    let f002a = || Bench::with(py32f002a::Config::new(py32f002a::device()), BASE);
+    let f003 = || Bench::with(Config::new(py32f003::device()), BASE);
+    let f002a = || Bench::with(Config::new(py32f002a::device()), BASE);
     let lacks = "a clock in an RCC register that the PY32F030 has and this chip not";
     for value in [0b101, 0b111] {
         assert!(on_pa1(f003()).refused(CFGR, select(value, 0)).contains(lacks));
