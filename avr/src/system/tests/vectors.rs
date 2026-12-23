@@ -206,9 +206,8 @@ fn ivce_clears_after_four_cycles_or_with_the_write_of_ivsel() {
 /// "If IVSEL is not written, interrupts remain disabled for four cycles."
 ///
 /// Microchip's simulator core runs a fifth instruction of one cycle before
-/// it takes the interrupt, as IVCE has to be clear for a cycle first. The
-/// model does the same.
-// TODO: measure on hardware.
+/// it takes the interrupt, as IVCE has to be clear for a cycle first. So does
+/// an ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/eeprom.c`).
 #[test]
 fn ivce_disables_interrupts_for_four_cycles() {
     assert_eq!(on_atmega328p(&[(0, IVCE)]), (APPLICATION, 5));
@@ -271,18 +270,25 @@ fn blb12_leaves_interrupts_in_the_boot_loader_section_with_the_vectors_there() {
 }
 
 /// The datasheet has IVCE cleared "four cycles after it is written", which does
-/// not say whether another write while it is set starts them again.
-/// Microchip's simulator core does not. It faults.
+/// not say whether another write while it is set starts them again. On an
+/// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/eeprom.c`) it does
+/// not: five instructions run after the first write, as without the second.
+/// Microchip's simulator core does not either.
+#[test]
+fn a_write_of_ivce_while_it_is_set_does_not_start_its_cycles_again() {
+    assert_eq!(on_atmega328p(&[(0, IVCE), (2, IVCE)]), (APPLICATION, 4));
+}
+
+/// The board wrote IVSEL as it was along with the second IVCE. A change of
+/// IVSEL then faults.
 // TODO: measure on hardware.
 #[test]
-fn a_write_of_ivce_while_it_is_set_faults() {
-    let what = "a write of IVCE while it is set (MCUCR)";
+fn a_change_of_ivsel_along_with_ivce_while_it_is_set_faults() {
+    let what = "a change of IVSEL along with IVCE while IVCE is set (MCUCR)";
     let fault = in_atmega328p(in_peripheral("SYSTEM", PeripheralFault::Undefined { what }));
-    for again in [IVCE, BOTH] {
-        let mut mcu = atmega328p_with(0xFF);
-        fill(&mut mcu, 0, &[(0, IVCE), (1, again)]);
-        assert_eq!(mcu.run(10_000), Err(fault.clone()));
-    }
+    let mut mcu = atmega328p_with(0xFF);
+    fill(&mut mcu, 0, &[(0, IVCE), (1, BOTH)]);
+    assert_eq!(mcu.run(10_000), Err(fault));
 }
 
 /// The datasheet does not say whether an interrupt wakes the chip while IVCE

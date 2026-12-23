@@ -426,19 +426,12 @@ const ACCESSES: &[u8] = avr_asm!(
 );
 
 /// What DS40002061B section 8.6.3 does not say the outcome of faults: a write
-/// in the mode "Reserved for future use", one without an erase that would set a
-/// bit which is clear, one along with a read, and a read, another write, and a
-/// write of EEDR during one. It has firmware "Wait until EEPE becomes zero"
-/// first.
+/// in the mode "Reserved for future use", and one along with a read.
 #[test]
 fn what_the_datasheet_does_not_say_of_writes_faults() {
     let cases = [
         ([0x34, 0x32, 0x30], "an EEPROM write with the reserved mode of EEPM"),
-        ([0x24, 0x22, 0x20], "an EEPROM write without an erase that sets a clear bit"),
         ([0x04, 0x03, 0x00], "an EEPROM read and write at once"),
-        ([0x04, 0x02, 0x01], "an EEPROM read during an EEPROM write"),
-        ([0x04, 0x02, 0x04], "the start of an EEPROM write during another"),
-        ([0x04, 0x02, 0x00], "a write of EEDR during an EEPROM write"),
     ];
     for (eecr, what) in cases {
         let mut mcu = load_elf(ACCESSES);
@@ -447,6 +440,89 @@ fn what_the_datasheet_does_not_say_of_writes_faults() {
         let fault = in_peripheral("EEPROM", PeripheralFault::Undefined { what });
         assert_eq!(mcu.run(100), Err(in_atmega328p(fault)), "{eecr:02x?}");
     }
+}
+
+/// Start to erase and write 0x5A over 0x3C at 0x105, write r17 and r18 to EECR,
+/// keep EEDR in r2, write r19 to EEDR, keep EEDR in r3, and wait until EEPE is
+/// clear.
+const DURING_A_WRITE: &[u8] = avr_asm!(
+    "
+        ldi r16, hi8(0x105)
+        out EEARH, r16
+        ldi r16, lo8(0x105)
+        out EEARL, r16
+        ldi r16, 0x5A
+        out EEDR, r16
+        ldi r16, 0
+        out EECR, r16
+        sbi EECR, EEMPE
+        sbi EECR, EEPE
+        out EECR, r17
+        out EECR, r18
+        in r2, EEDR
+        out EEDR, r19
+        in r3, EEDR
+    wait:
+        sbic EECR, EEPE
+        rjmp wait
+    done:
+        rjmp done
+    "
+);
+
+/// A chip at 16 MHz with [`DURING_A_WRITE`], 0x3C at 0x105, and the writes of
+/// `eecr` and `eedr`.
+fn during_a_write(eecr: [u8; 2], eedr: u8) -> Standalone {
+    let board = crystal_for(atmega2560::device(), 16_000_000).fuse("CKSEL", 0b1111);
+    let mut mcu = load_elf_for(board.fuse("SUT", 0b11), DURING_A_WRITE);
+    mcu.eeprom_mut().contents_mut()[0x105] = 0x3C;
+    (mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]) = (eecr[0], eecr[1], eedr);
+    mcu
+}
+
+/// DS40002061B section 8.6.3: during a write "it is neither possible to read
+/// the EEPROM". What a read does then it does not say. On an ATmega2560 on an
+/// Elegoo Mega 2560 board (`tests/firmware/eeprom.c`) EEDR keeps what it holds.
+#[test]
+fn a_read_during_a_write_leaves_eedr_as_it_was() {
+    let mut mcu = during_a_write([EERE, 0], 0x5A);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[2], 0x5A);
+    assert_eq!(mcu.eeprom().contents()[0x105], 0x5A);
+}
+
+/// The datasheet does not say whether a write of EEDR during a write changes
+/// the byte. On an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/eeprom.c`) it does not. EEDR itself is "R/W" (DS40002061B
+/// section 8.6.2), and takes what is written.
+#[test]
+fn a_write_of_eedr_during_a_write_leaves_the_byte_as_the_write_started() {
+    let mut mcu = during_a_write([0, 0], 0xCC);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[3], 0xCC);
+    assert_eq!(mcu.eeprom().contents()[0x105], 0x5A);
+}
+
+/// The datasheet does not say what another start does during a write. On an
+/// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/eeprom.c`) it does
+/// nothing: the write ends when it would have.
+#[test]
+fn another_start_during_a_write_does_nothing() {
+    let mut mcu = during_a_write([EEMPE, EEPE], 0x5A);
+    let cycles = run_to_halt(&mut mcu);
+    assert!((tenths(34)..tenths(34) + 30).contains(&cycles), "{cycles}");
+    assert_eq!(mcu.eeprom().contents()[0x105], 0x5A);
+}
+
+/// The datasheet does not say what a write only gives that would set a clear
+/// bit. On an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/eeprom.c`) 0xF0 over 0x0F gives 0x00: it clears bits and
+/// sets none.
+#[test]
+fn a_write_only_ands_the_byte_with_eedr() {
+    let mut mcu = writes(atmega2560::device(), 0x20, 0x0F, 0xF0);
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.eeprom().contents()[0x105], 0x00);
 }
 
 /// DS40002061B section 8.6.1: "A proper value must be written before the EEPROM

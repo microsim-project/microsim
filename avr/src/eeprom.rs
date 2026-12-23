@@ -36,6 +36,16 @@
 //! (section 8.6.3). SPM does nothing then either, and the EEPROM cannot be
 //! written while SPM programs the flash: see [`crate::spm`].
 //!
+//! What the datasheets leave open of a write, an ATmega2560 on an Elegoo Mega
+//! 2560 board settles (`tests/firmware/eeprom.c`):
+//!
+//! - a read during a write does nothing: EEDR keeps what it holds
+//! - another start during a write does nothing, and the write ends when it
+//!   would have
+//! - a write of EEDR during a write leaves the byte as the write started
+//! - a write only gives the byte ANDed with EEDR, as it clears bits and sets
+//!   none
+//!
 //! A reset does not end a write: "the write operation will be completed
 //! provided that the power supply voltage is sufficient" (section 8.4.2). EEPE
 //! and EEPM stay set until it is over.
@@ -43,8 +53,6 @@
 //! What the datasheets do not say faults:
 //!
 //! - a write with EEPM at 11, "Reserved for future use"
-//! - a write only that would set a bit which is clear
-//! - a read, a write of EEDR, or the start of another write during a write
 //! - a write while SPM programs the flash, and one along with a read
 //! - a loss of the supply during a write
 //! - a sleep mode that stops the main clock during a write
@@ -280,13 +288,9 @@ impl Eeprom {
         self.show_eerie(cx)?;
 
         let undefined = |what| Err(PeripheralFault::Undefined { what });
+        // Neither a read nor another start does anything during a write.
+        // TODO: measure whether the read halts the CPU, as one does otherwise.
         if self.writing.is_some() {
-            if value & EERE != 0 {
-                return undefined("an EEPROM read during an EEPROM write");
-            }
-            if value & EEMPE != 0 {
-                return undefined("the start of an EEPROM write during another");
-            }
             return Ok(());
         }
         if armed && value & EEPE != 0 {
@@ -335,10 +339,7 @@ impl Eeprom {
         let (byte, time) = match (self.eecr & EEPM) >> 4 {
             0b00 => (self.eedr, self.times.erase_and_write),
             0b01 => (0xFF, self.times.erase),
-            0b10 if self.eedr & !old != 0 => {
-                return undefined("an EEPROM write without an erase that sets a clear bit");
-            }
-            0b10 => (self.eedr, self.times.write),
+            0b10 => (self.eedr & old, self.times.write),
             _ => return undefined("an EEPROM write with the reserved mode of EEPM"),
         };
         self.writing = Some(Write { address, byte, end: cx.time() + time });
@@ -397,11 +398,7 @@ impl MemoryMapped for Eeprom {
                 self.eear = (self.eear & 0x00FF | u16::from(value) << 8) & self.eear_bits;
                 self.eear_written |= 0xFF00;
             }
-            EEDR if self.writing.is_some() => {
-                return Err(PeripheralFault::Undefined {
-                    what: "a write of EEDR during an EEPROM write",
-                });
-            }
+            // A write under way has its byte already.
             EEDR => self.eedr = value,
             EECR => self.write_eecr(value, cx)?,
             _ => unreachable!("not an EEPROM register: {addr:#x}"),

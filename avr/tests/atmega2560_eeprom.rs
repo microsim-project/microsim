@@ -13,8 +13,8 @@ mod crystal;
 use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
+use microsim_core::Fault;
 use microsim_core::sim::Time;
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, parse_elf};
 
@@ -48,7 +48,7 @@ fn run() -> (String, Result<(), Fault>) {
             log.lock().unwrap().extend(byte);
         }
     });
-    let stop = mcu.run_until(Time::from_secs(3)).map(|_| ());
+    let stop = mcu.run_until(Time::from_secs(4)).map(|_| ());
     let text = String::from_utf8_lossy(&received.lock().unwrap()).replace("\r\n", "\n");
     (text, stop)
 }
@@ -86,27 +86,19 @@ done
 ///   its calibrated RC oscillator (DS40002211A section 8.3.1), which runs a
 ///   little fast or slow on each chip. The model takes table 9-1's typical
 ///   times.
-const UNLIKE: [&str; 3] = ["erase and write:", "erase only:", "write only:"];
+const UNLIKE: [&str; 4] =
+    ["erase and write:", "erase only:", "write only:", "a write started again"];
 
-/// The model writes what the board does, but for the lines of [`UNLIKE`], up to
-/// the read during a write, which faults until what the EEPROM does then is
-/// decided.
+/// The model writes what the board does, but for the lines of [`UNLIKE`].
 #[test]
 fn eeprom_writes_and_ivce_are_as_on_the_board() {
     let (text, stop) = run();
+    assert_eq!(stop, Ok(()));
     let board: Vec<&str> = BOARD.lines().collect();
     let model: Vec<&str> = text.lines().collect();
-    let ends = board.iter().position(|line| line.starts_with("a read during a write"));
-    assert_eq!(model.len(), ends.unwrap(), "the model writes up to the read:\n{text}");
+    assert_eq!(model.len(), board.len(), "the model writes:\n{text}");
     for (model, board) in model.iter().zip(&board) {
         let unlike = UNLIKE.iter().any(|start| board.starts_with(start));
         assert_eq!(model != board, unlike, "the model writes {model:?}, the board {board:?}");
     }
-    let what = "an EEPROM read during an EEPROM write";
-    let component = Component { reference: "U1".into(), value: Some("ATmega2560".into()) };
-    let fault = ComponentFault::Peripheral {
-        peripheral: "EEPROM".into(),
-        fault: PeripheralFault::Undefined { what },
-    };
-    assert_eq!(stop, Err(Fault::Component { component, fault }));
 }

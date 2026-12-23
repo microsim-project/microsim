@@ -477,10 +477,16 @@ impl System {
         let armed = self.ivce_until.is_some_and(|until| cycle <= until);
         // The first cycle in which IVCE is clear again.
         let clear = if value & MCUCR_IVCE != 0 {
-            if armed {
+            // An ATmega2560 on an Elegoo Mega 2560 board does not start the
+            // four cycles again (`tests/firmware/eeprom.c`). It wrote IVSEL as
+            // it was.
+            if armed && (value ^ self.mcucr) & MCUCR_IVSEL != 0 {
                 return Err(PeripheralFault::Undefined {
-                    what: "a write of IVCE while it is set (MCUCR)",
+                    what: "a change of IVSEL along with IVCE while IVCE is set (MCUCR)",
                 });
+            }
+            if armed {
+                return Ok(());
             }
             self.ivce_until = Some(cycle + IVCE_CYCLES);
             cycle + IVCE_CYCLES

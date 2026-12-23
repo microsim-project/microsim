@@ -14,7 +14,7 @@
  *   pending interrupt (section 14.4.1: "interrupts remain disabled for four
  *   cycles"), and after the write of IVSEL that follows it ("until after the
  *   instruction following the write to IVSEL")
- * - last, as the model faults on them, one at a time: what a read gives
+ * - last, one at a time, as a model may fault on them: what a read gives
  *   during a write, what a write of EEDR during a write does to the byte, how
  *   long a write takes that is started again during itself, what a write
  *   without an erase gives that would set a clear bit, and whether a second
@@ -212,7 +212,7 @@ int main(void)
     fprintf(&serial, "after IVCE and IVSEL: %u\n", incs_after_ivsel());
     flush();
 
-    /* Last, as the model faults on them. */
+    /* Last, one at a time, as a model may fault on them. */
     timed_write(ERASE_AND_WRITE, BASE + 3, 0x44);
     start_write(ERASE_AND_WRITE, BASE + 3, 0x33);
     EECR |= _BV(EERE);
