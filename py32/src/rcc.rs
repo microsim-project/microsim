@@ -107,6 +107,7 @@ use std::task::Waker;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
+use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
@@ -742,8 +743,11 @@ impl Rcc {
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
             sysclk_changes: 0,
             // RCC's other waits are 0 to 2.
-            mco: Output::new(mco::MCO, 3, cx),
-            timer_clocks: [Output::new(mco::RTCCLK, 4, cx), Output::new(mco::HSE_32, 5, cx)],
+            mco: Output::new(mco::MCO, 3, Drive::Unknown, cx),
+            timer_clocks: [
+                Output::new(mco::RTCCLK, 4, Drive::Unknown, cx),
+                Output::new(mco::HSE_32, 5, Drive::Unknown, cx),
+            ],
             sw: HSISYS,
             pllcfgr: 0,
             ecscr: ECSCR_RESET,

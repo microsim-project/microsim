@@ -202,8 +202,9 @@ fn the_g0_puts_out_its_pll() {
     let from = mcu.now();
     wait(&mut mcu, us(10));
     assert_eq!(rises(&mcu, from, from + us(10)).len(), 80, "64 MHz over 8");
-    let fault = refusal(&mut mcu, RCC_PLLCFGR, pllren, 0);
-    assert!(fault.contains("a clock output (RCC_CFGR MCOSEL) of a clock that is off"), "{fault}");
+    modify(&mut mcu, RCC_PLLCFGR, pllren, 0);
+    wait(&mut mcu, us(1));
+    assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), Wave::Steady(Level::Low));
 }
 
 /// RM0490 rev 6 section 6.4.3: MCOPRE divides by 1 to 128, a power of two.
@@ -263,10 +264,10 @@ fn reserved_clocks_are_refused() {
     }
 }
 
-/// The manuals do not say that an output starts its clock, nor what it carries
+/// RM0490 does not say that an output starts its clock, nor what it carries
 /// while that is off.
 #[test]
-fn an_output_of_a_clock_that_is_off_is_refused() {
+fn an_output_of_a_clock_that_is_off_is_refused_on_the_c0() {
     let off = "a clock output (RCC_CFGR MCOSEL) of a clock that is off";
     let mut mcu = c031();
     for select in [HSE, LSI, LSE] {
@@ -284,6 +285,63 @@ fn an_output_of_a_clock_that_is_off_is_refused() {
     modify(&mut mcu, RCC_CFGR, 0, mco(HSI, 0) | 0b001);
     wait(&mut mcu, us(10));
     assert!(refusal(&mut mcu, RCC_CR, HSION, 0).contains(off));
+}
+
+/// RM0444 rev 6 section 5.4.3 does not say what MCO carries with no clock.
+/// A revision B STM32G071 on a NUCLEO-G071RB drives it low with MCOSEL at 0
+/// and as a reset clears MCOSEL, with the pull up or down.
+#[test]
+fn the_g0s_output_is_low_with_no_clock() {
+    let mut mcu = chip(stm32g071::device());
+    let pin = mcu.pin("PA8").unwrap();
+    assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Low));
+    modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b111));
+    wait(&mut mcu, us(100));
+    modify(&mut mcu, RCC_CFGR, 0xFF << 24, 0);
+    wait(&mut mcu, us(100));
+    assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Low));
+    modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0));
+    wait(&mut mcu, us(1));
+    mcu.reset(Reset::External).unwrap();
+    wait(&mut mcu, us(100));
+    modify(&mut mcu, RCC_IOPENR, 0, 1);
+    modify(&mut mcu, GPIOA_MODER, 0b11 << 16, 0b10 << 16);
+    assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Low));
+}
+
+/// A revision B STM32G071 on a NUCLEO-G071RB drives MCO low with HSI16, the
+/// HSE, the PLL, the LSI or the LSE that MCOSEL selects off, and with PLLREN
+/// clear. MCOSEL starts none of them: RCC_CR and RCC_CSR stay at their reset
+/// values. An oscillator that then starts is output.
+#[test]
+fn the_g0s_output_of_a_clock_that_is_off_is_low() {
+    let low = Wave::Steady(Level::Low);
+    for select in [HSE, PLLR, LSI, LSE] {
+        let mut mcu = chip(stm32g071::device());
+        modify(&mut mcu, RCC_CFGR, 0, mco(select, 0));
+        wait(&mut mcu, us(1_000));
+        assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), low, "{select:#06b}");
+        let ready = (read(&mut mcu, RCC_CR), read(&mut mcu, RCC_CSR2) & 0b11);
+        assert_eq!(ready, (0x0000_0500, 0), "{select:#06b}");
+        if select == LSI {
+            modify(&mut mcu, RCC_CSR2, 0, 1);
+            wait(&mut mcu, us(1_000));
+            assert_eq!(clock_on(&mcu, "PA8"), Some((32_000, 1)));
+        }
+    }
+    // Switched off while it is output, HSI16 with the HSE as SYSCLK.
+    let clocks =
+        [(HSE, RCC_CR, HSEON), (HSI, RCC_CR, HSION), (LSI, RCC_CSR2, 1), (LSE, RCC_CSR1, 1)];
+    for (select, address, bit) in clocks {
+        let mut mcu = with_all_clocks(stm32g071::device());
+        let sw = if select == HSI { 0b001 } else { 0 };
+        modify(&mut mcu, RCC_CFGR, 0, mco(select, 0) | sw);
+        wait(&mut mcu, us(10));
+        assert!(clock_on(&mcu, "PA8").is_some(), "{select:#06b}");
+        modify(&mut mcu, address, bit, 0);
+        wait(&mut mcu, us(100));
+        assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), low, "{select:#06b}");
+    }
 }
 
 /// An oscillator that starts is output from when it is ready.

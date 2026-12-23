@@ -231,33 +231,58 @@ fn the_pin_reads_as_0() {
     assert!(was_high, "the pin was high at some of them");
 }
 
-/// LSCO needs its clock: neither manual says what the pin does without one.
+/// LSCO needs its clock on the C0: RM0490 does not say what the pin does
+/// without one.
 #[test]
-fn lsco_of_a_clock_that_is_off_is_refused() {
+fn lsco_of_a_clock_that_is_off_is_refused_on_the_c0() {
     let what = "the clock output LSCO (LSCOEN) of a clock that is off";
-    for device in devices() {
-        let mut mcu = running(device, LOOP);
-        refuses(&mut mcu, RCC_CSR1, 0, LSCOEN, what);
-        let mut mcu = with_lsi(device);
-        // The bit alone does nothing.
-        set(&mut mcu, RCC_CSR1, LSCOSEL);
-        refuses(&mut mcu, RCC_CSR1, 0, LSCOEN, what);
-    }
+    let mut mcu = running(stm32c031::device(), LOOP);
+    refuses(&mut mcu, RCC_CSR1, 0, LSCOEN, what);
+    let mut mcu = with_lsi(stm32c031::device());
+    // The bit alone does nothing.
+    set(&mut mcu, RCC_CSR1, LSCOSEL);
+    refuses(&mut mcu, RCC_CSR1, 0, LSCOEN, what);
 }
 
 #[test]
-fn stopping_the_clock_that_lsco_puts_out_is_refused() {
+fn stopping_the_clock_that_lsco_puts_out_is_refused_on_the_c0() {
     let what = "the clock output LSCO (LSCOEN) of a clock that is off";
-    for device in devices() {
-        let mut mcu = with_lsi(device);
-        set(&mut mcu, RCC_CSR1, LSCOEN);
-        refuses(&mut mcu, RCC_CSR2, LSION, 0, what);
-        let mut mcu = with_both(device);
-        set(&mut mcu, RCC_CSR1, LSCOEN | LSCOSEL);
-        // The LSI is free to stop.
-        clear(&mut mcu, RCC_CSR2, LSION);
-        refuses(&mut mcu, RCC_CSR1, LSEON, 0, what);
-    }
+    let mut mcu = with_lsi(stm32c031::device());
+    set(&mut mcu, RCC_CSR1, LSCOEN);
+    refuses(&mut mcu, RCC_CSR2, LSION, 0, what);
+    let mut mcu = with_both(stm32c031::device());
+    set(&mut mcu, RCC_CSR1, LSCOEN | LSCOSEL);
+    // The LSI is free to stop.
+    clear(&mut mcu, RCC_CSR2, LSION);
+    refuses(&mut mcu, RCC_CSR1, LSEON, 0, what);
+}
+
+/// A revision B STM32G071 on a NUCLEO-G071RB drives PA2 low with LSCOSEL at
+/// the LSI and LSION clear, which LSCO does not set. Setting LSION puts the LSI
+/// on the pin, and clearing it stops the LSI and takes it off the pin. RM0444
+/// rev 6 section 5.2.15 says neither.
+#[test]
+fn the_g0s_lsco_of_a_clock_that_is_off_is_low() {
+    let mut mcu = running(stm32g071::device(), LOOP);
+    set(&mut mcu, RCC_CSR1, LSCOEN);
+    wait(&mut mcu, us(1_000));
+    assert_eq!(wave(&mcu), Wave::Steady(Level::Low));
+    assert_eq!(read(&mut mcu, RCC_CSR2) & (LSION | LSIRDY), 0);
+    set(&mut mcu, RCC_CSR2, LSION);
+    wait(&mut mcu, us(200));
+    assert_eq!(hz(&mcu), LSI);
+    clear(&mut mcu, RCC_CSR2, LSION);
+    wait(&mut mcu, us(100));
+    assert_eq!(wave(&mcu), Wave::Steady(Level::Low));
+    assert_eq!(read(&mut mcu, RCC_CSR2) & LSIRDY, 0);
+    // The LSE alike, which the board was not tried with.
+    let mut mcu = with_both(stm32g071::device());
+    set(&mut mcu, RCC_CSR1, LSCOEN | LSCOSEL);
+    wait(&mut mcu, us(100));
+    assert_eq!(hz(&mcu), LSE);
+    clear(&mut mcu, RCC_CSR1, LSEON);
+    wait(&mut mcu, us(100));
+    assert_eq!(wave(&mcu), Wave::Steady(Level::Low));
 }
 
 /// A change of the clock lets the high half it falls into end, as the model has
@@ -332,7 +357,10 @@ fn a_system_reset_stops_the_lsi_on_lsco() {
         wait(&mut mcu, us(100));
         mcu.reset(Reset::External).unwrap();
         wait(&mut mcu, us(100));
-        assert_eq!(wave(&mcu), Wave::Steady(Level::Unknown), "{}", device.name);
+        // Low on the G0, as without a clock before.
+        let idle =
+            if device.name == stm32g071::device().name { Level::Low } else { Level::Unknown };
+        assert_eq!(wave(&mcu), Wave::Steady(idle), "{}", device.name);
         // Other registers of RCC are free to change.
         set(&mut mcu, RCC_IOPENR, 1);
         set(&mut mcu, RCC_CSR2, LSION);

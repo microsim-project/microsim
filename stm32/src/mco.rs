@@ -17,11 +17,14 @@
 //! to capture: RTCCLK, the HSE over 32, the LSI and the LSE. A net whose clock
 //! is off is at a level nobody knows.
 //!
-//! With no clock selected, the net is at a level nobody knows, as the manuals
-//! do not say what a pin with the output's alternate function does then. LSCO
-//! drives its pin itself, and lets go of it at once as it is switched off.
-// TODO: measure on hardware what the pin does with no clock selected, how the
-// output starts, and how it passes from one clock to another.
+//! With no clock, the output drives its idle level. On the C0 that is a level
+//! nobody knows, as RM0490 does not say what a pin with the output's alternate
+//! function does then. A revision B STM32G071 on a NUCLEO-G071RB drives MCO
+//! low with MCOSEL at 0, and with any clock it selects off, and LSCO low while
+//! its clock is off, so the G0 drives them low. LSCO drives its pin itself,
+//! and lets go of it at once as it is switched off.
+// TODO: measure on hardware how the output starts, and how it passes from one
+// clock to another.
 
 use std::task::Waker;
 
@@ -81,8 +84,8 @@ impl Source {
     }
 
     /// An oscillator at `rate` over `divider` that is or will be ready at
-    /// `ready`. It is `None` for one that is off, which is refused: the manuals
-    /// do not have the output start it.
+    /// `ready`. It is `None` for one that is off, which is refused: RM0490
+    /// does not have the output start it, nor say what it carries then.
     pub fn oscillator(rate: (Rate, u64), ready: Option<Time>) -> Result<Source, PeripheralFault> {
         let Some(ready) = ready else {
             return Err(PeripheralFault::Unmodelled {
@@ -119,7 +122,7 @@ impl Source {
 pub enum Carried {
     /// It leaves it undriven.
     Released,
-    /// It has no clock, and drives it to a level nobody knows.
+    /// It has no clock, and drives its idle level.
     NoClock,
     Clock(Source),
 }
@@ -134,24 +137,27 @@ pub struct Output {
     /// It waits for the end of the high half it is in.
     waits: bool,
     carried: Carried,
+    /// What it drives with no clock.
+    idle: Drive,
 }
 
 impl Output {
-    /// The output on the net of `signal`, such as `"RCC_MCO"`, with no clock.
-    /// RCC keeps the number `wait` for its wait.
-    pub fn new(signal: &str, wait: u64, cx: &mut Context) -> Output {
+    /// The output on the net of `signal`, such as `"RCC_MCO"`, with no clock,
+    /// which drives `idle` then. RCC keeps the number `wait` for its wait.
+    pub fn new(signal: &str, wait: u64, idle: Drive, cx: &mut Context) -> Output {
         let net = cx.signal(signal);
         // Nothing outside the chip loads the net.
         let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
-        cx.sim.nets_mut().drive(driver, Drive::Unknown, now);
-        Output { net, driver, wait, waits: false, carried: Carried::NoClock }
+        cx.sim.nets_mut().drive(driver, idle, now);
+        Output { net, driver, wait, waits: false, carried: Carried::NoClock, idle }
     }
 
     /// An output that drives `net` with `driver` itself, and has left it
-    /// undriven so far. RCC keeps the number `wait` for its wait.
-    pub fn on_net(net: NetId, driver: DriverId, wait: u64) -> Output {
-        Output { net, driver, wait, waits: false, carried: Carried::Released }
+    /// undriven so far. It drives `idle` with no clock. RCC keeps the number
+    /// `wait` for its wait.
+    pub fn on_net(net: NetId, driver: DriverId, wait: u64, idle: Drive) -> Output {
+        Output { net, driver, wait, waits: false, carried: Carried::Released, idle }
     }
 
     /// Carry `source`, or no clock, as RCC is polled: see [`Output::carry`].
@@ -179,7 +185,7 @@ impl Output {
         let now = cx.clock.time_of_edge(cx.cycle);
         let drive = match what {
             Carried::Released => Drive::HighZ,
-            Carried::NoClock => Drive::Unknown,
+            Carried::NoClock => self.idle,
             Carried::Clock(source) => source.drive_from(now),
         };
         cx.pass_on(self.driver, drive);
@@ -196,7 +202,7 @@ impl Output {
     /// waits.
     pub fn reset(&mut self, cx: &mut BusCx) {
         (self.carried, self.waits) = (Carried::NoClock, false);
-        cx.pass_on(self.driver, Drive::Unknown);
+        cx.pass_on(self.driver, self.idle);
     }
 }
 

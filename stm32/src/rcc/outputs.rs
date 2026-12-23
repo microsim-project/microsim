@@ -11,8 +11,11 @@
 //! (RM0490 rev 6 section 6.2.14, RM0444 rev 6 section 5.2.16). RTCCLK runs with
 //! RTCEN set.
 //!
-//! An output of a clock that is off is a fault, also as the clock is switched
-//! off, and so is PLLRCLK with PLLREN clear.
+//! On the C0, an output of a clock that is off is a fault, also as the clock is
+//! switched off. On the G0 it is low, as it is with PLLRCLK while PLLREN is
+//! clear: a revision B STM32G071 on a NUCLEO-G071RB has MCO low with HSI16,
+//! the HSE, the PLL, the LSI and the LSE off, and with PLLREN clear, and does
+//! not start the LSI or the HSE that MCOSEL selects.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
@@ -80,30 +83,31 @@ impl Rcc {
         shared: &Shared,
     ) -> Result<Option<Source>, PeripheralFault> {
         let field = cfgr >> SELECT[index];
-        let of = |source| {
-            Source::oscillator(self.sysclk(self.cr, source), self.ready_at(source, shared))
-        };
-        let source = match (self.layout.series, field & 0xF) {
+        let divider = 1 << (field >> 4 & 0b111);
+        let of = |source| (self.sysclk(self.cr, source), self.ready_at(source, shared));
+        let (rate, ready) = match (self.layout.series, field & 0xF) {
             // RM0444: "Other: no clock".
             (_, 0b0000) | (Series::G0, 0b1100..=0b1111) => return Ok(None),
-            (_, 0b0001) => self.sysclk_output(),
+            (_, 0b0001) => return Ok(Some(self.sysclk_output().divided_by(divider))),
             // HSI48 on the C0, HSI16 on the G0, before HSIDIV.
-            (_, 0b0011) => Source::oscillator((self.hsi.rate, 1), self.hsi_ready_at)?,
-            (_, 0b0100) => of(SW_HSE)?,
+            (_, 0b0011) => ((self.hsi.rate, 1), self.hsi_ready_at),
+            (_, 0b0100) => of(SW_HSE),
             (Series::G0, 0b0101) => {
                 let on = self.pllcfgr & pll::PLLREN != 0;
-                let ready = self.pll_ready_at().filter(|_| on);
-                Source::oscillator(self.sysclk(self.cr, SW_PLLRCLK), ready)?
+                (self.sysclk(self.cr, SW_PLLRCLK), self.pll_ready_at().filter(|_| on))
             }
-            (_, 0b0110) => of(SW_LSI)?,
-            (_, 0b0111) => of(SW_LSE)?,
+            (_, 0b0110) => of(SW_LSI),
+            (_, 0b0111) => of(SW_LSE),
             _ => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reserved clock of a clock output (RCC_CFGR MCOSEL or MCO2SEL)",
                 });
             }
         };
-        Ok(Some(source.divided_by(1 << (field >> 4 & 0b111))))
+        if ready.is_none() && self.layout.outputs_low {
+            return Ok(None);
+        }
+        Ok(Some(Source::oscillator(rate, ready)?.divided_by(divider)))
     }
 
     /// SYSCLK, as an output carries it.

@@ -13,13 +13,17 @@
 //! in which the port neither drives nor pulls the pin, and refuses the others,
 //! and a change of it while LSCO is on.
 //!
-//! Switching it on with its clock off is a fault, and so is stopping its clock.
-// TODO: measure on hardware: what the pin does with the clock off, whether LSCO
-// keeps the LSI running, how it passes from one clock to the other, and whether
-// a pull of the port acts on the pin.
+//! On the C0, switching it on with its clock off is a fault, and so is stopping
+//! its clock. On the G0 the pin is low then. A revision B STM32G071 on a
+//! NUCLEO-G071RB drives PA2 low with LSCOSEL at the LSI and LSION clear, and
+//! does not start the LSI. Clearing LSION with LSCO on stops the LSI, and the
+//! pin goes low.
+// TODO: measure on hardware how it passes from one clock to the other, and
+// whether a pull of the port acts on the pin.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::net::Drive;
 
 use super::{LSCOEN, LSCOSEL, Rcc, SW_LSE, SW_LSI};
 use crate::Shared;
@@ -47,7 +51,8 @@ impl Rcc {
         shared: &Shared,
     ) -> Result<(), PeripheralFault> {
         let (setup, runs) = self.lsco_setup(shared);
-        if setup & LSCOEN != 0 && !runs && (before.1 || setup != before.0) {
+        let refused = !self.layout.outputs_low && setup & LSCOEN != 0 && !runs;
+        if refused && (before.1 || setup != before.0) {
             return Err(PeripheralFault::Unmodelled {
                 what: "the clock output LSCO (LSCOEN) of a clock that is off",
             });
@@ -86,7 +91,8 @@ impl Rcc {
             None => Carried::NoClock,
         };
         // RCC's other waits are 0 to 8.
-        let output = self.lsco.get_or_insert_with(|| Output::on_net(pin.net, *driver, 9));
+        let idle = if self.layout.outputs_low { Drive::Low } else { Drive::Unknown };
+        let output = self.lsco.get_or_insert_with(|| Output::on_net(pin.net, *driver, 9, idle));
         output.carry(what, self.waker.as_ref(), cx);
     }
 

@@ -304,6 +304,9 @@ struct Layout {
     rtc_in_standby: bool,
     /// The family has the PLL.
     pll: bool,
+    /// The clock outputs drive low with no clock, and with one that is off,
+    /// which the other family's refuse.
+    outputs_low: bool,
     /// The clock ready interrupts, in RCC_CIER's bits.
     ready_interrupts: u32,
 }
@@ -341,6 +344,7 @@ const C0: Layout = Layout {
     dbp: false,
     rtc_in_standby: false,
     pll: false,
+    outputs_low: false,
     // HSIUSB48RDYIE is on the C071 only.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF,
 };
@@ -417,6 +421,8 @@ const G0: Layout = Layout {
     dbp: true,
     rtc_in_standby: true,
     pll: true,
+    // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco.
+    outputs_low: true,
     // HSI48RDYIE is on chips with the HSI48, the G0B1 and G0C1.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF,
 };
@@ -644,9 +650,12 @@ fn add(
 fn clock_outputs(layout: &Layout, cx: &mut Context) -> (Vec<Output>, Vec<Output>) {
     // RCC's other waits are 0 to 2.
     let mut waits = 3..;
-    let mut output = |&name: &&str| Output::new(name, waits.next().expect("it goes on"), cx);
-    let outputs = layout.outputs.iter().map(&mut output).collect();
-    (outputs, outputs::TIMER_CLOCKS.iter().map(output).collect())
+    let mut output =
+        |&name: &&str, idle| Output::new(name, waits.next().expect("it goes on"), idle, cx);
+    let idle = if layout.outputs_low { Drive::Low } else { Drive::Unknown };
+    let outputs = layout.outputs.iter().map(|name| output(name, idle)).collect();
+    let timer_clocks = outputs::TIMER_CLOCKS.iter().map(|name| output(name, Drive::Unknown));
+    (outputs, timer_clocks.collect())
 }
 
 /// The enable registers of `chip`, in their reset state, with the gates
