@@ -13,16 +13,13 @@
 //! input: the HSI divided by 2, or the HSI or the HSE divided by PREDIV
 //! (RCC_CFGR2, whose bit 0 is RCC_CFGR's PLLXTPRE). Section 9.4.2 has PLLSRC
 //! 00 as "HSI/2 used as PREDIV1 entry and PREDIV1 forced to div by 2", which
-//! could be read as HSI/4. Figure 14 has no divider of the HSI but PREDIV, so
-//! the model takes 00 as the HSI through PREDIV forced to 2, 4 MHz, as ST's HAL
-//! does. The configuration may change only while PLLON is clear (section
-//! 9.2.3). As PLLON is set, the input has to be 1 to 24 MHz and the output 16
-//! to 72 MHz (DocID026415 table 42). PLLRDY rises tLOCK after PLLON, or after
-//! the input is ready if that is later.
-// TODO: measure on hardware how long PLLRDY takes after PLLON, and to drop
-// after PLLON is cleared (the model: 200 µs, the most table 42 gives, and at
-// once).
-// TODO: measure on hardware what PLLSRC 00 gives the PLL, 4 or 2 MHz.
+//! could be read as HSI/4. Figure 14 has no divider of the HSI but PREDIV.
+//! The model takes 00 as the HSI through PREDIV forced to 2, 4 MHz, as ST's
+//! HAL does and as a revision Y STM32F303RET6 runs: PLLMUL x4 gives 16 MHz.
+//! The configuration may change only while PLLON is clear (section 9.2.3). As
+//! PLLON is set, the input has to be 1 to 24 MHz and the output 16 to 72 MHz
+//! (DocID026415 table 42). PLLRDY rises tLOCK after PLLON, or after the input
+//! is ready if that is later, and drops a few HSI cycles after PLLON clears.
 //!
 //! HSION, HSEON and PLLON may not be cleared while their clock is the system
 //! clock or is asked for as one, directly or through the PLL (sections 9.2.6
@@ -236,7 +233,24 @@ const HSI_START_UP: Time = Time::from_us(2);
 
 /// tLOCK, the PLL's lock time: at most 200 µs (DocID026415 rev 5 table 42),
 /// which the model takes.
+///
+/// A revision Y STM32F303RET6 locks well within it, and not in a fixed
+/// time: 53 µs to 16 MHz from 8 MHz, 80 µs to 36 MHz from 4 MHz and 125 µs
+/// to 72 MHz from 8 MHz. To 16 MHz from 2 MHz it took 62 µs in one run and
+/// 77 µs in the next.
 const PLL_LOCK: Time = Time::from_us(200);
+
+/// From clearing PLLON to PLLRDY going low. RM0316 rev 10 section 9.2.3
+/// says only to wait for it.
+///
+/// On a revision Y STM32F303RET6, with SYSCLK the HSI, the time is the same
+/// whatever the PLL's input, and does not scale with HPRE. With HCLK SYSCLK,
+/// the model reads PLLRDY as the chip does with 3 HSI cycles.
+//
+// With HCLK SYSCLK/2 and SYSCLK/4, the chip reads PLLRDY clear one core
+// cycle before the model. All three fit 4 HSI cycles, with the RCC_CR read a
+// cycle later after the store than the model has it.
+const PLL_STOP: Time = Time::from_ps(3_000_000_000_000 / HSI_HZ);
 
 /// fPLL_IN and fPLL_OUT, DocID026415 rev 5 table 42.
 const PLL_IN: RangeInclusive<u64> = 1_000_000..=24_000_000;
@@ -378,6 +392,8 @@ pub struct Rcc {
     hsi_ready_at: Option<Time>,
     /// Until when HSIRDY stays set after HSION was last cleared.
     hsi_ready_until: Time,
+    /// Until when PLLRDY stays set after PLLON was last cleared.
+    pll_ready_until: Time,
     /// The HSE, once HSEON was set, with the crystal or the clock found then.
     hse: Option<Oscillator>,
     /// The clock on its pin, if it was switched on with HSEBYP set.
@@ -453,6 +469,7 @@ impl Rcc {
             pll_since: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
+            pll_ready_until: Time::ZERO,
             hse: None,
             bypass: None,
             lse: None,
@@ -578,7 +595,8 @@ impl Rcc {
             CR => {
                 let hsirdy = if self.hsi_ready(now) { HSIRDY } else { 0 };
                 let hserdy = if self.hse_ready(now) { HSERDY } else { 0 };
-                self.tree.cr | hsirdy | hserdy | self.ready(PLLRDYF, PLLRDY, now, shared)
+                let stopping = if now < self.pll_ready_until { PLLRDY } else { 0 };
+                self.tree.cr | hsirdy | hserdy | self.ready(PLLRDYF, PLLRDY, now, shared) | stopping
             }
             CFGR => self.tree.cfgr(self.sw),
             CIR => self.cier << 8 | self.cifr,
@@ -743,6 +761,7 @@ impl Rcc {
             _ => {}
         }
         let now = cx.clock.time_of_edge(cx.cycle);
+        let pll_ready = self.pll_ready_at().is_some_and(|at| now >= at);
         if starts & HSION != 0 && self.hsi_ready(now) {
             // TODO: measure on hardware: whether the oscillator starts again
             // from the beginning when HSION is set before HSIRDY drops.
@@ -779,6 +798,9 @@ impl Rcc {
         if starts & PLLON != 0 {
             self.pll_since = Some(now);
         } else if stops & PLLON != 0 {
+            if pll_ready {
+                self.pll_ready_until = now + PLL_STOP;
+            }
             self.pll_since = None;
         }
         self.follow_sw(cx)
@@ -1224,6 +1246,7 @@ impl Peripheral for Rcc {
         (self.tree, self.sw, self.cfgr3) = (Tree::RESET, HSI, 0);
         (self.pll_since, self.hsi_ready_at, self.hsi_ready_until) =
             (None, Some(Time::ZERO), Time::ZERO);
+        self.pll_ready_until = Time::ZERO;
         (self.cier, self.cifr) = (0, 0);
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; 5], None);

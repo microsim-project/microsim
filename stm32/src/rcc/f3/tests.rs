@@ -323,6 +323,25 @@ fn hsirdy_drops_six_cycles_after_hsion_is_cleared() {
     assert_eq!(b.read(CR).map(|cr| cr & HSIRDY), Ok(HSIRDY));
 }
 
+/// PLLRDY stays set for 3 HSI cycles after PLLON is cleared.
+///
+/// RM0316 rev 10 section 9.2.3 says only to wait "until PLLRDY is cleared".
+/// The cycles are those of a revision Y STM32F303RET6, with HCLK the HSI.
+#[test]
+fn pllrdy_drops_three_hsi_cycles_after_pllon_is_cleared() {
+    let mut b = bench();
+    b.write(CFGR, PLLSRC_HSI_2 | 0b0010 << 18).unwrap();
+    b.write(CR, 0x83 | PLLON).unwrap();
+    b.cycle += us(200);
+    assert_eq!(b.read(CR).map(|cr| cr & PLLRDY), Ok(PLLRDY));
+    b.write(CR, 0x83).unwrap();
+    let off = b.cycle;
+    b.cycle = off + 2;
+    assert_eq!(b.read(CR).map(|cr| cr & PLLRDY), Ok(PLLRDY));
+    b.cycle = off + 3;
+    assert_eq!(b.read(CR).map(|cr| cr & PLLRDY), Ok(0));
+}
+
 /// RM0316 rev 10 section 9.4.1: HSION "cannot be reset if the HSI is used
 /// directly or indirectly as system clock or is selected to become the system
 /// clock".
@@ -394,7 +413,8 @@ fn the_pll_gives_72_mhz_from_the_hse_times_9() {
 ///
 /// RM0316 rev 10 section 9.4.2: "00: HSI/2 used as PREDIV1 entry and PREDIV1
 /// forced to div by 2", and PLLMUL 1110 multiplies by 16. Figure 14 has no
-/// divider of the HSI but PREDIV.
+/// divider of the HSI but PREDIV. A revision Y STM32F303RET6 runs at 16 MHz
+/// from PLLSRC 00 and PLLMUL x4, so the HSI is divided by 2, not by 4.
 #[test]
 fn the_pll_gives_64_mhz_from_hsi_over_2_times_16() {
     let mut b = bench();
