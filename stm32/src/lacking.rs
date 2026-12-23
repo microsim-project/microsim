@@ -83,7 +83,9 @@ impl MemoryMapped for Lacking {
     }
 }
 
-/// Everything but the accesses goes to the model.
+/// Everything but the accesses goes to the model. The lint has every method be
+/// here, as a default would answer for the model.
+#[deny(clippy::missing_trait_methods)]
 impl Peripheral for Lacking {
     fn poll(&mut self, cx: &mut BusCx) {
         self.inner.poll(cx);
@@ -91,6 +93,10 @@ impl Peripheral for Lacking {
 
     fn polled_when_shared_changes(&self) -> bool {
         self.inner.polled_when_shared_changes()
+    }
+
+    fn runs_between_edges(&self) -> bool {
+        self.inner.runs_between_edges()
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

@@ -16,6 +16,8 @@ What changes for users of `microsim-stm32`.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` one,
   `timestamp_input`, `PortInputs` one, `timestamp`, and `Shared` two, `tampts`
   and `tamper_events`.
+- A model behind `lacking::add` still does what it does without a clock, such as
+  a timer's break.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

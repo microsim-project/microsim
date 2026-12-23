@@ -16,6 +16,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Peripherals that wait for their clock to change, such as timers and flash
   controllers, no longer miss it after firmware switches another peripheral's
   clock on or off.
+- PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
+  also while its clock is stopped, as in Stop mode.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
   `microsim-loader` and `microsim-netlist`.
 

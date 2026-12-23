@@ -2,6 +2,7 @@
 //! ("RM"). TIM1's CH1 to CH4 are on PA0, PA1, PA4 and PA7 (AF2), and TIM14's
 //! CH1 is on PA5 (AF5): PY32F002B Datasheet V1.8 table 3-4.
 
+use microsim_core::FindingKind;
 use microsim_stm32::timer::{CC1G, OC1FE, TI1S, ccof, icif, icir};
 
 use super::*;
@@ -217,6 +218,29 @@ fn a_comparator_breaks_tim1() {
         let expected = if connected { (0, BIF) } else { (MOE, 0) };
         assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), expected);
     }
+}
+
+/// RM section 15.3.12, a break: "The MOE bit is cleared asynchronously […] This
+/// feature functions even if the MCU oscillator is off". OC1 on PA0 goes low
+/// without TIM1's clock, once BKIN on PB4 is at its active level, low.
+#[test]
+fn a_break_turns_the_outputs_off_without_the_clock() {
+    let mut b = chip(TIM1_BASE);
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    let gnd = b.mcu.rails.gnd;
+    let bkin = b.mcu.pin("PB4").unwrap();
+    let bkin = b.mcu.sim.add_source(bkin, gnd, 3.3);
+    b.or(GPIOB + 0x20, 2 << 16);
+    let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
+    b.mcu.write(GPIOB, Size::Word, moder & !(0b11 << 8) | 0b10 << 8).unwrap();
+    alternate(&mut b, 0, 2);
+    b.set(reg::CCMR1, oc1m(0b101)).set(reg::CCER, CC1E).set(reg::BDTR, MOE | OSSI | BKE);
+    let clocks = b.mcu.read(RCC_APBENR2, Size::Word).unwrap();
+    assert_eq!(b.clocks(RCC_APBENR2, clocks & !(1 << 11), 1000), Ok(()));
+    let output = b.mcu.pin("PA0").unwrap();
+    assert_eq!(b.at(1100).mcu.nets().level(output), Level::High);
+    b.mcu.sim.set_source(bkin, 0.0);
+    assert_eq!(b.at(1200).mcu.nets().level(output), Level::Low);
 }
 
 /// RM section 13.10.4, EXTSEL 000: TIM1's TRGO starts a conversion.
