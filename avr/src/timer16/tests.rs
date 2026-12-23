@@ -356,25 +356,27 @@ fn a_third_compare_unit_sets_ocfnc() {
 /// (ICR1). The event will also set the Input Capture Flag (ICF1)".
 ///
 /// Section 16.6.1 has ICP1 sampled as T1 is, which section 17.3 has
-/// updating the counter 2.5 to 3.5 cycles after the pin's edge: here, at
-/// the edge three after the pin's. Microchip's simulator core for the
-/// ATmega168P captures a value poked into PINB a cycle later. Its pins are
-/// not connected, so the poke may not go through the synchroniser as a
-/// pin would. The model follows the datasheet.
+/// updating the counter 2.5 to 3.5 cycles after the pin's edge. An ATmega2560
+/// on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`) captures two
+/// cycles sooner than that, at the edge after the pin's, whose synchroniser
+/// sample sees it: ICR1 gets the count of the first cycle in which PINx would
+/// read the pin changed. Microchip's simulator core for the ATmega168P too
+/// raises ICF1 a cycle after a value poked into PINB, though its pins are not
+/// connected, so the poke may not go through the synchroniser as a pin would.
 #[test]
 fn an_edge_on_icp1_of_the_kind_ices1_selects_captures_tcnt1() {
     let mut bench = bench();
     bench.start(1, ICES, 0);
     bench.icp(Drive::High, 100);
-    assert_eq!(bench.read(TIFR1, 102), 0);
-    assert_eq!(bench.read(TIFR1, 103), ICF);
-    assert_eq!(bench.read16(ICR1L, 103), 103);
+    assert_eq!(bench.read(TIFR1, 100), 0);
+    assert_eq!(bench.read(TIFR1, 101), ICF);
+    assert_eq!(bench.read16(ICR1L, 101), 101);
     bench.icp(Drive::Low, 200);
-    assert_eq!(bench.read16(ICR1L, 300), 103, "a falling edge is not captured");
+    assert_eq!(bench.read16(ICR1L, 300), 101, "a falling edge is not captured");
     bench.write(TCCR1B, 1, 300).unwrap();
     bench.icp(Drive::High, 400);
     bench.icp(Drive::Low, 500);
-    assert_eq!(bench.read16(ICR1L, 600), 503);
+    assert_eq!(bench.read16(ICR1L, 600), 501);
 }
 
 /// Section 16.6.1: "the input of the noise canceler and edge detector is
@@ -933,8 +935,9 @@ mod at_the_pins {
 
     /// DS40002061B section 16.6: "If enabled (ICIE1 = 1), the Input Capture
     /// Flag generates an Input Capture interrupt", which is vector 11 of
-    /// table 12-6. The handler reads the count at the edge, 2.5 to 3.5
-    /// cycles after it (section 17.3).
+    /// table 12-6. The handler reads the count at the edge after the pin's,
+    /// as on an ATmega2560 on an Elegoo Mega 2560 board
+    /// (`tests/firmware/analog-edges.c`).
     #[test]
     fn a_rising_edge_on_pb0_runs_the_capture_handler() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
@@ -948,9 +951,9 @@ mod at_the_pins {
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20], 1);
         // The JMP takes cycles 0 to 2, the LDI cycle 3 and the STS to TCCR1B
-        // cycles 4 and 5, so the timer counts from cycle 6. The capture is 3
-        // cycles after the edge.
-        assert_eq!(u16::from(mcu.cpu.r[22]) << 8 | u16::from(mcu.cpu.r[21]), 103 - 6);
+        // cycles 4 and 5, so the timer counts from cycle 6. The capture is at
+        // the edge after the pin's.
+        assert_eq!(u16::from(mcu.cpu.r[22]) << 8 | u16::from(mcu.cpu.r[21]), 101 - 6);
     }
 
     /// DS40002061B section 11.1: "During reset, all I/O Registers are set to

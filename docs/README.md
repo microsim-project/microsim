@@ -141,9 +141,8 @@ The chips that are currently implemented are:
   [ATmega168P][atmega168p] without timer 2's asynchronous operation and the
   TWI's arbitration and bus errors. The [ATmega32U4][atmega32u4] without its
   ADC, analog comparator, and the TWI's arbitration and bus errors. The
-  [ATmega2560][atmega2560] without timer 2's asynchronous operation, its ADC's
-  differential conversions but the first since ADEN, and the TWI's arbitration
-  and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
+  [ATmega2560][atmega2560] without timer 2's asynchronous operation and the
+  TWI's arbitration and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
   input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`

@@ -144,7 +144,14 @@ impl Bandgap {
 }
 
 /// The drivers of the nets through which Timer/Counter1's input capture
-/// follows the comparator: high while ACIC is set, and while ACO is.
+/// follows the comparator: high while ACIC is set, and while ACO is from the
+/// edge before.
+///
+/// An ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
+/// captures ACO in the cycle in which ACSR first reads it changed, as it
+/// captures ICP1 in the cycle in which PINx would. The input capture's
+/// synchroniser samples its source half a cycle before an edge, so that the net
+/// changes an edge before ACO does.
 #[derive(Clone, Copy, Debug)]
 pub struct Capture {
     pub acic: DriverId,
@@ -263,10 +270,14 @@ impl Comparator {
         if acic != Some(self.acic) {
             cx.drive(capture.acic, level(self.acic));
         }
-        if aco != Some(self.aco) {
-            cx.drive(capture.aco, level(self.aco));
+        let next = match self.syncing {
+            Some((edge, compared)) if edge <= cx.cycle + 1 => compared,
+            _ => self.aco,
+        };
+        if aco != Some(next) {
+            cx.drive(capture.aco, level(next));
         }
-        self.capturing = Some((self.acic, self.aco));
+        self.capturing = Some((self.acic, next));
     }
 
     pub(crate) fn interrupts(&self) -> u64 {
@@ -360,7 +371,11 @@ impl Comparator {
                 self.take(compared, edge, cx.cycle);
             }
         }
-        [self.syncing.map(|(edge, _)| edge), self.flagging].into_iter().flatten().min()
+        let syncing = self.syncing.map(|(edge, _)| edge);
+        // Timer/Counter1 sees ACO's change an edge early: see [`Capture`].
+        let early = syncing.filter(|_| self.capture.is_some()).map(|edge| edge - 1);
+        let early = early.filter(|&edge| edge > cx.cycle);
+        [early.or(syncing), self.flagging].into_iter().flatten().min()
     }
 
     /// Whether `aim` is high now. An input whose voltage nobody knows is a

@@ -1067,12 +1067,11 @@ fn known_disagreement_waking_from_idle_takes_a_cycle_more() {
 /// comes 1 to N + 1 cycles after the start. The models follow the
 /// datasheet.
 ///
-/// Not the input capture from ICP1: Microchip's core raises ICF1 a cycle
-/// after a value poked into PINB, where DS40002061B section 16.6.1 has the
-/// pin sampled as T1 is, which section 17.3 has taking 2.5 to 3.5 cycles.
-/// The core has no pins, so the poke may not go through the synchroniser
-/// as a pin would. The model follows the datasheet, and its own tests
-/// check that.
+/// Not the input capture from ICP1: the core has no pins, so a value poked
+/// into PINB may not go through the synchroniser as a pin would. It raises
+/// ICF1 a cycle after the poke, as the model does a cycle after a pin's edge,
+/// and as an ATmega2560 on an Elegoo Mega 2560 board captures. The model's
+/// own tests check that.
 #[test]
 #[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn timer1_runs_as_in_microchips_core() {

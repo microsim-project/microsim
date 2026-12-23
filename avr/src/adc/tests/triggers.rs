@@ -286,3 +286,17 @@ fn a_sleep_that_stops_the_adc_with_int0_as_its_trigger_faults() {
     let what = "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
 }
+
+/// Section 26.4.1: "If differential channels are used and conversions are
+/// started by Auto Triggering, the ADC must be switched off between
+/// conversions", as the trigger resets the prescaler and the conversion "will
+/// not be valid". One but the first since ADEN faults.
+#[test]
+fn an_auto_triggered_differential_conversion_but_the_first_faults() {
+    let mut mcu = following(TC0_OVERFLOW, BY_128);
+    set(&mut mcu, ADMUX, AVCC | 0b1_0000);
+    set(&mut mcu, TCCR0B, 1);
+    let what = "an auto triggered differential conversion of the ADC but the first since ADEN \
+                (ADATE)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}

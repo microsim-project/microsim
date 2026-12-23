@@ -65,18 +65,21 @@ fn acic_reads_as_written() {
 
 /// Section 25.2.2: with ACIC set, "the input capture function in
 /// Timer/Counter1 [is] triggered by the Analog Comparator". Section 17.6.1 has
-/// ACO "sampled using the same technique as for the Tn pin", as ICP1 is: the
-/// edge detector sees it at the edge after it changes and captures two edges
-/// later, while ACI is set at the edge after ACO changes. So ICF1 is set two
-/// cycles after ACI, with TCNT1 in ICR1.
+/// ACO "sampled using the same technique as for the Tn pin", as ICP1 is. An
+/// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
+/// captures it in the cycle in which ACSR first reads it changed, as it
+/// captures ICP1 in the cycle in which PINx would. ACI is set at the edge
+/// after ACO changes. So ICF1 is set with ACO, a cycle before ACI, with TCNT1
+/// in ICR1.
 #[test]
 fn acic_has_timer_counter1_capture_aco() {
     let (mut mcu, ain0, _) = capturing(ICES1 | CS10, ACIC, 1.0, 0.0);
     step_to(&mut mcu, CAPTURE, "ready");
     assert_eq!(mcu.read(TIFR1, Size::Byte), Ok(0), "no capture before ACO rises");
     mcu.sim.set_source(ain0, 3.0);
-    let [aci, icf1] = until_set(&mut mcu, [(ACSR.into(), ACI), (TIFR1, ICF1)]);
-    assert_eq!(icf1.expect("ICF1 set") - aci.expect("ACI set"), 2);
+    let flags = [(ACSR.into(), ACO), (TIFR1, ICF1), (ACSR.into(), ACI)];
+    let [aco, icf1, aci] = until_set(&mut mcu, flags).map(|set| set.expect("set"));
+    assert_eq!((icf1, aci), (aco, aco + 1));
     let icr1 = mcu.read(ICR1L, Size::Byte).unwrap() | mcu.read(ICR1L + 1, Size::Byte).unwrap() << 8;
     assert_ne!(icr1, 0, "ICR1 holds a count");
 }

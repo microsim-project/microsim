@@ -5,7 +5,6 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::Reset;
 use microsim_core::{Fault, PeripheralFault};
 
-use crate::atmega328p::Standalone;
 use crate::testing::{
     Board, crystal_for, in_peripheral, in_u1, load_elf, load_elf_for, run_to_halt,
 };
@@ -235,40 +234,84 @@ fn a_reset_enables_the_digital_inputs() {
     }
 }
 
-/// Write DIDR0 from r16, PCMSK1 from r17, PCICR from r18, and DIDR0 again from
-/// r19.
-fn with_pin_change(didr0: u8, pcmsk1: u8, pcicr: u8, then: u8) -> Standalone {
-    let mut mcu = load_elf(avr_asm!(
-        "
-            sts DIDR0, r16
-            sts PCMSK1, r17
-            sts PCICR, r18
-            sts DIDR0, r19
-        halt:
-            rjmp halt
-        "
-    ));
-    mcu.cpu.r[16..20].copy_from_slice(&[didr0, pcmsk1, pcicr, then]);
-    mcu
-}
-
 const CONFLICT: PeripheralFault = PeripheralFault::Undefined {
-    what: "an external or pin change interrupt on a pin whose digital input is disabled (DIDRn)",
+    what: "an external interrupt on a pin whose digital input is disabled (DIDRn)",
 };
 
-/// DS40002061B section 24.9.5 has the input of ADC0 "disabled" with ADC0D set.
-/// Table 14-8 has PCINT8 keep it on while PCIE1 enables that.
+/// With the pull-up of PK0 on, set ADC8D, PCINT16 and PCIE2 one by one and
+/// read PINK into r0 to r2. Then, with PCIE2 set and again clear, clear and
+/// set ADC8D, reading PCIFR after each into r3 to r6.
+const PIN_CHANGES: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        ldi r20, 1
+        ldi r21, 1 << PCIE2
+        clr r22
+        sts PORTK, r20
+        sts DIDR2, r20
+        nop
+        lds r0, PINK
+        sts PCMSK2, r20
+        nop
+        lds r1, PINK
+        sts PCICR, r21
+        nop
+        lds r2, PINK
+        out PCIFR, r21
+        sts DIDR2, r22
+        nop
+        nop
+        nop
+        in r3, PCIFR
+        out PCIFR, r21
+        sts DIDR2, r20
+        nop
+        nop
+        nop
+        in r4, PCIFR
+        sts PCICR, r22
+        out PCIFR, r21
+        sts DIDR2, r22
+        nop
+        nop
+        nop
+        in r5, PCIFR
+        out PCIFR, r21
+        sts DIDR2, r20
+        nop
+        nop
+        nop
+        in r6, PCIFR
+    halt:
+        rjmp halt
+    "
+);
+
+/// DS40002061B table 14-8 has an enabled pin change interrupt keep the digital
+/// input on: DIEOE is PCINTn • PCIE1 + ADCnD, and DIEOV is PCINTn • PCIE1. So
+/// does an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/analog-edges.c`), whose PINK0 reads 0 with ADC8D set, and
+/// with PCINT16 too, but 1 once PCIE2 is set as well.
 #[test]
-fn a_pin_change_interrupt_on_a_disabled_input_faults() {
-    let fault = |peripheral| in_u1("ATmega328P", in_peripheral(peripheral, CONFLICT));
-    let mut mcu = with_pin_change(1, 1, 2, 1);
-    assert_eq!(mcu.run(1000), Err(fault("EXINT")));
-    let mut mcu = with_pin_change(0, 1, 2, 1);
-    assert_eq!(mcu.run(1000), Err(fault("ADC")));
-    // Another pin, a group that is not enabled, or a bit that is clear by then.
-    for [didr0, pcmsk1, pcicr, then] in [[2, 1, 2, 2], [1, 1, 0, 1], [0, 1, 2, 0]] {
-        run_to_halt(&mut with_pin_change(didr0, pcmsk1, pcicr, then));
-    }
+fn an_enabled_pin_change_interrupt_keeps_a_disabled_input_on() {
+    let board = crystal_for(atmega2560::device(), 16_000_000);
+    let mut mcu = load_elf_for(board, PIN_CHANGES);
+    run_to_halt(&mut mcu);
+    let pink: Vec<u8> = mcu.cpu.r[..3].iter().map(|pink| pink & 1).collect();
+    assert_eq!(pink, [0, 0, 1]);
+}
+
+/// The ATmega2560 on the board sets PCIF2 as ADC8D switches the input of the
+/// high PK0 that PCINT16 selects, off or on, while PCIE2 is clear. With PCIE2
+/// set the input stays on, and neither sets it.
+#[test]
+fn the_pin_change_logic_sees_a_disabled_input_as_zero() {
+    const PCIF2: u8 = 1 << 2;
+    let board = crystal_for(atmega2560::device(), 16_000_000);
+    let mut mcu = load_elf_for(board, PIN_CHANGES);
+    run_to_halt(&mut mcu);
+    let pcifr: Vec<u8> = mcu.cpu.r[3..7].iter().map(|pcifr| pcifr & PCIF2).collect();
+    assert_eq!(pcifr, [0, 0, PCIF2, PCIF2]);
 }
 
 /// Atmel-7799E table 12-10 has an enabled INT6 keep the input of PD6 on, which

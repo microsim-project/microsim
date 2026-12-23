@@ -111,29 +111,87 @@ fn each_differential_channel_has_its_inputs_and_gain() {
     }
 }
 
-/// Section 26.4.1: a differential conversion "initiated by the user when
-/// CKADC2 is high will take 14 ADC clock cycles", and 13 when it is low. The
-/// datasheet does not say which phase CKADC2 has at which edge, so a
-/// conversion but the first since ADEN, which takes 25 by table 26-1, faults.
+/// Convert ADC0 against ADC1 once from ADEN, then after r20 times 3 cycles
+/// write ADCSRA from r19.
+const AGAIN_AFTER: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        sts ADMUX, r17
+        sts ADCSRA, r16
+    first:
+        lds r21, ADCSRA
+        sbrs r21, ADIF
+        rjmp first
+    wait:
+        dec r20
+        brne wait
+        sts ADCSRA, r19
+    written:
+        .rept 1000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
+/// ADC0 against ADC1 with gain 1, MUX5:0 0b010000 (table 26-4).
+const ADC0_ADC1: u8 = 0b1_0000;
+
+/// Section 26.4.1: differential conversions "are synchronized to the internal
+/// clock CKADC2 equal to half the ADC clock", and take 13 cycles of the ADC's
+/// clock from the next if CKADC2 is low then, and 14 if it is high. An
+/// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
+/// has CKADC2 rise two cycles of the ADC's clock apart from the write of ADEN,
+/// and starts the conversion at the edge of the ADC's clock after the first
+/// rise at or after the write of ADSC. So it takes 15 cycles from the next
+/// edge for a write in the half cycle after a rise.
 #[test]
-fn a_second_differential_conversion_since_aden_faults() {
-    let mut mcu = chip(board(), LOCK, ADEN | ADSC | BY_128, AVCC | 0b1_0000, 0);
-    hold(&mut mcu, "PF0", 2.0);
-    hold(&mut mcu, "PF1", 1.0);
-    let what = "a differential conversion of the ADC but the first since ADEN, whose length \
-                depends on the phase of CKADC2 (MUX5:0)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+fn a_differential_conversion_starts_after_a_rise_of_ckadc2() {
+    let mut phases = Vec::new();
+    for loops in 1..=32 {
+        let mut mcu = chip(board(), AGAIN_AFTER, ADEN | ADSC | BY_16, AVCC | ADC0_ADC1, 0);
+        mcu.cpu.r[19] = ADEN | ADSC | ADIF | BY_16;
+        mcu.cpu.r[20] = loops;
+        hold(&mut mcu, "PF0", 2.0);
+        hold(&mut mcu, "PF1", 1.0);
+        // The write is at the edge that ends STS, the label's.
+        let written = step_to(&mut mcu, AGAIN_AFTER, "written") - enabled_at(&mcu);
+        let rise = written.div_ceil(32) * 32;
+        let end = until_adif(&mut mcu) - SEEN_AFTER - enabled_at(&mcu);
+        assert_eq!(end, rise + 8 + 13 * 16, "ADSC {written} after ADEN");
+        let next = 8 + (written + 8).div_ceil(16) * 16 - 16;
+        let cycles = (end - next) / 16;
+        let expected = match written % 32 {
+            0 | 25..=31 => 13,
+            1..=8 => 15,
+            _ => 14,
+        };
+        assert_eq!(cycles, expected, "ADSC {written} after ADEN, from the next edge");
+        phases.push(written % 32);
+    }
+    phases.sort_unstable();
+    phases.dedup();
+    assert_eq!(phases.len(), 32, "each phase of CKADC2");
 }
 
-/// Table 26-6, note: "Free running mode cannot be used for differential
-/// channels".
+/// Section 26.4.1: "all automatically started (that is, all but the first)
+/// Free Running conversions will take 14 ADC clock cycles". So they do on an
+/// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`),
+/// though the note of table 26-6 has it that "Free running mode cannot be used
+/// for differential channels".
 #[test]
-fn free_running_mode_with_a_differential_channel_faults() {
-    let mut mcu = chip(board(), RUN, ADEN | ADSC | ADATE | BY_128, AVCC | 0b1_0000, 0);
-    hold(&mut mcu, "PF0", 2.0);
+fn free_running_differential_conversions_take_14_cycles_of_the_adcs_clock() {
+    let mut mcu = chip(board(), RUN, ADEN | ADSC | ADATE | BY_16, AVCC | ADC0_ADC1, 0);
+    let source = hold(&mut mcu, "PF0", 2.0);
     hold(&mut mcu, "PF1", 1.0);
-    let what = "free running mode with a differential channel of the ADC (ADTS)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+    let first = until_adif(&mut mcu);
+    assert_eq!(adc(&mcu, |regs| regs.result), Some(102));
+    mcu.sim.set_source(source, 3.0);
+    while adc(&mcu, |regs| regs.result) != Some(204) {
+        mcu.step().unwrap();
+    }
+    assert_eq!(mcu.cycles() - first, 14 * 16);
 }
 
 /// Table 31-10: the ADC's clock for the differential channels is 50 to 200

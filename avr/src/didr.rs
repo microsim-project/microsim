@@ -10,14 +10,22 @@
 //! input, such as Timer/Counter1 on T1. The analog functions go on, and so does
 //! the TWI, whose SCL and SDA are analog inputs (DS40002061B table 14-7).
 //!
-//! An external or pin change interrupt that is enabled on a pin whose input is
-//! disabled is a fault. The text says that the input is disabled, but
 //! DS40002061B tables 14-7 and 14-8 have an enabled pin change interrupt keep
-//! it on: DIEOE is PCINTn • PCIE1 + ADCnD, and DIEOV is PCINTn • PCIE1. The
-//! tables of the ATmega2560 do not have DIDRn at all. Atmel-7799E table 12-11
-//! has an AIN0 ENABLE in both signals of PD1, beside INT1 ENABLE in DIEOE, and
-//! does not say what it is.
-// TODO: measure on hardware what the input reads with both.
+//! the input on all the same: DIEOE is PCINTn • PCIE1 + ADCnD, and DIEOV is
+//! PCINTn • PCIE1. The tables of the ATmega2560 do not have DIDRn at all, but
+//! an ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
+//! does as those of the ATmega328P: PINK0 reads 0 with ADC8D set, and with
+//! PCINT16 set too, and the level of the pin once PCIE2 is set as well. The pin
+//! change logic sees the input as PINx does. With PCIE2 clear, clearing ADC8D
+//! of the high pin sets PCIF2, and setting it again does too. With PCIE2 set,
+//! neither does.
+//!
+//! An external interrupt that is enabled on a pin whose input is disabled is a
+//! fault. Only the ATmega16U2 has such pins. Its Atmel-7799E table 12-10 has
+//! an enabled INT6 keep the input of PD6 on, as the pin change interrupts do,
+//! but table 12-11 has an AIN0 ENABLE in both signals of PD1, beside INT1
+//! ENABLE in DIEOE, and does not say what it is.
+// TODO: measure on an ATmega16U2 what the input reads with both.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
@@ -35,33 +43,67 @@ pub type Bits = [Option<InputId>; 8];
 pub struct Inputs {
     /// Those that a DIDRn disables.
     disabled: Vec<InputId>,
-    /// Those of the enabled external and pin change interrupts.
-    interrupting: Vec<InputId>,
+    /// Those of the enabled external interrupts.
+    external: Vec<InputId>,
+    /// Those of the enabled pin change interrupts, which keep their inputs on.
+    pin_changes: Vec<InputId>,
 }
 
 impl Inputs {
-    /// Fault if an interrupt is enabled on a disabled input.
+    /// Whether `input` is on as the registers have it.
+    fn on(&self, input: InputId) -> bool {
+        !self.disabled.contains(&input) || self.pin_changes.contains(&input)
+    }
+
+    /// Fault if an external interrupt is enabled on a disabled input.
     fn check(&self) -> Result<(), PeripheralFault> {
-        if self.disabled.iter().any(|input| self.interrupting.contains(input)) {
+        if self.disabled.iter().any(|input| self.external.contains(input)) {
             return Err(PeripheralFault::Undefined {
-                what: "an external or pin change interrupt on a pin whose digital input is \
-                       disabled (DIDRn)",
+                what: "an external interrupt on a pin whose digital input is disabled (DIDRn)",
             });
         }
         Ok(())
     }
 }
 
-/// Note that `inputs` are those of the enabled external and pin change
-/// interrupts, and fault if one is disabled.
+/// Change the inputs as `change` does, switch on and off those that it
+/// switches, and fault if an external interrupt is then enabled on a disabled
+/// input.
+fn update(cx: &mut BusCx, change: impl FnOnce(&mut Inputs)) -> Result<(), PeripheralFault> {
+    let before = cx.shared::<Shared>().inputs.clone();
+    let mut after = before.clone();
+    change(&mut after);
+    if after == before {
+        return Ok(());
+    }
+    let mut touched: Vec<InputId> =
+        [&before.disabled, &before.pin_changes, &after.disabled, &after.pin_changes]
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+    touched.sort_unstable();
+    touched.dedup();
+    for input in touched.into_iter().filter(|&input| before.on(input) != after.on(input)) {
+        cx.enable_input(input, after.on(input));
+    }
+    let checked = after.check();
+    cx.shared_mut::<Shared>().inputs = after;
+    checked
+}
+
+/// Note that `external` are the inputs of the enabled external interrupts, and
+/// `pin_changes` those of the enabled pin change interrupts, and fault if an
+/// external interrupt is enabled on a disabled input.
 pub(crate) fn interrupts_enabled(
-    inputs: Vec<InputId>,
+    external: Vec<InputId>,
+    pin_changes: Vec<InputId>,
     cx: &mut BusCx,
 ) -> Result<(), PeripheralFault> {
-    if cx.shared::<Shared>().inputs.interrupting != inputs {
-        cx.shared_mut::<Shared>().inputs.interrupting = inputs;
-    }
-    cx.shared::<Shared>().inputs.check()
+    update(cx, |inputs| {
+        inputs.external = external;
+        inputs.pin_changes = pin_changes;
+    })
 }
 
 /// One DIDRn.
@@ -84,22 +126,23 @@ impl Didr {
     pub(crate) fn write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let before = self.value;
         self.value = 0;
+        let mut changed = Vec::new();
         for (bit, input) in self.bits.iter().enumerate() {
             let Some(input) = *input else { continue };
             let disable = value & 1 << bit;
             self.value |= disable;
-            if disable == before & 1 << bit {
-                continue;
-            }
-            cx.enable_input(input, disable == 0);
-            let disabled = &mut cx.shared_mut::<Shared>().inputs.disabled;
-            if disable == 0 {
-                disabled.retain(|&other| other != input);
-            } else {
-                disabled.push(input);
+            if disable != before & 1 << bit {
+                changed.push((input, disable != 0));
             }
         }
-        cx.shared::<Shared>().inputs.check()
+        update(cx, |inputs| {
+            for (input, disable) in changed {
+                inputs.disabled.retain(|&other| other != input);
+                if disable {
+                    inputs.disabled.push(input);
+                }
+            }
+        })
     }
 
     /// Enable the inputs again that were disabled before a reset, which clears

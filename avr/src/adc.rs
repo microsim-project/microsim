@@ -107,7 +107,13 @@
 //! from -512 to 511 in two's complement (section 26.7). The first since ADEN
 //! takes 25 cycles of the ADC's clock, as a single ended one does (table
 //! 26-1), and section 26.4.1 has such an "extended conversion" valid,
-//! however it starts.
+//! however it starts. The others are synchronised to CKADC2, half the ADC's
+//! clock, and take 13 to 15 cycles of it from the next edge, as an ATmega2560
+//! on an Elegoo Mega 2560 board has them: see `Regs::differential_from`.
+//! Free running mode works with them, at 14 cycles a conversion after the
+//! first, as section 26.4.1 has it and the board does, though the note of
+//! table 26-6 has it that free running mode "cannot be used for differential
+//! channels".
 //!
 //! An ADC clock faster than the 1000 kHz of table 31-9 is a finding, and so is
 //! one outside 50 to 200 kHz for a differential conversion (table 31-10).
@@ -117,9 +123,6 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - a differential conversion but the first since ADEN, which takes 13 or 14
-//!   cycles of the ADC's clock as the phase of CKADC2 has it (section 26.4.1),
-//!   a phase that the datasheet does not give
 //! - the temperature sensor without a temperature for it to read
 //!
 //! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
@@ -127,9 +130,9 @@
 //!
 //! What the datasheet leaves open is a fault too: a change of ADPS during a
 //! conversion, a conversion of the reserved channels or with a reserved
-//! reference, free running mode with a differential channel, ADC noise
-//! reduction and
-//! idle mode with the ADC busy or auto triggered, and a sleep mode that stops
+//! reference, an auto triggered differential conversion but the first since
+//! ADEN, which section 26.4.1 has "not valid", ADC noise reduction and idle
+//! mode with the ADC busy or auto triggered, and a sleep mode that stops
 //! the chip's clock during a conversion or while INT0, which wakes the chip,
 //! triggers one.
 
@@ -360,6 +363,7 @@ struct Latched {
     division: u64,
     /// Whether it initialises the analog circuitry, as the first after ADEN.
     first: bool,
+    differential: bool,
 }
 
 /// The ADC's registers and the conversion under way.
@@ -497,13 +501,20 @@ async fn converter(cx: &Cx<Regs>) {
 /// Convert as `request` asks, and on in free running mode, until the ADC is
 /// disabled, which it has been `disabled` times before.
 async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), PeripheralFault> {
-    let mut start = cx.regs(|regs| regs.edge_from(request.at));
-    let mut synchronising = if request.triggered { SYNCHRONISING } else { 0 };
+    let (mut at, mut triggered) = (request.at, request.triggered);
     loop {
+        let mut start = cx.regs(|regs| regs.edge_from(at));
+        let synchronising = if triggered { SYNCHRONISING } else { 0 };
         if !reach(cx, start, disabled).await {
             return Ok(());
         }
-        let latched = cx.access(Regs::begin)?;
+        let latched = cx.access(|regs, bus| regs.begin(triggered, bus))?;
+        if latched.differential && !latched.first {
+            start = cx.regs(|regs| regs.differential_from(at));
+            if !reach(cx, start, disabled).await {
+                return Ok(());
+            }
+        }
         let (halves, cycles) = if latched.first {
             (FIRST_SAMPLE_HALVES, FIRST_CYCLES)
         } else {
@@ -521,7 +532,7 @@ async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), P
         if !cx.regs(|regs| regs.complete(code)) {
             return Ok(());
         }
-        (start, synchronising) = (end, 0);
+        (at, triggered) = (end, false);
     }
 }
 
@@ -611,6 +622,29 @@ impl Regs {
         first + cycle.saturating_sub(first).div_ceil(division) * division
     }
 
+    /// The edge at which a differential conversion but the first since ADEN
+    /// starts, as asked for at the edge `cycle`: the first rising edge of the
+    /// ADC's clock after a rising edge of CKADC2 at or after `cycle`.
+    ///
+    /// Section 26.4.1 has such conversions "synchronized to the internal
+    /// clock CKADC2 equal to half the ADC clock", taking 13 cycles of the
+    /// ADC's clock from the next if CKADC2 is low then, and 14 if it is high,
+    /// as all but the first in free running mode do. It does not say when
+    /// CKADC2 is high. An ATmega2560 on an Elegoo Mega 2560 board
+    /// (`tests/firmware/analog-edges.c`), with ADPS 7, ends those that ADSC
+    /// starts from 3627 to 3837 cycles after ADEN at the same cycle, and those
+    /// from 3857 to 3867 two cycles of the ADC's clock later. So CKADC2 rises
+    /// two cycles of the ADC's clock apart from the write of ADEN, half a cycle
+    /// before a rising edge of the ADC's clock, and a write of ADSC in that
+    /// half cycle takes 15 cycles from the next edge. The board does not place
+    /// the rise between 3837 and 3857 cycles, which the model puts at 3840.
+    fn differential_from(&self, cycle: u64) -> u64 {
+        let period = 2 * self.division();
+        let from = self.prescaler_from.expect("a conversion is asked for with ADEN set");
+        let rise = from + cycle.saturating_sub(from).div_ceil(period) * period;
+        rise + self.division() / 2
+    }
+
     /// The input that the multiplexer selects for a conversion.
     fn input(&self) -> Result<Input, PeripheralFault> {
         if self.kind == Kind::Atmega48 {
@@ -635,7 +669,7 @@ impl Regs {
     }
 
     /// Start a conversion: latch its channel and reference.
-    fn begin(&mut self, cx: &mut BusCx) -> Result<Latched, PeripheralFault> {
+    fn begin(&mut self, triggered: bool, cx: &mut BusCx) -> Result<Latched, PeripheralFault> {
         let input = self.input()?;
         let internal = self.references.internal;
         let reference = match self.admux >> REFS_SHIFT {
@@ -658,15 +692,14 @@ impl Regs {
         }
         let first = !self.initialised;
         let differential = matches!(input, Input::Differential { .. });
-        if differential && self.free_running() {
-            // Table 26-6, note: "Free running mode cannot be used for
-            // differential channels".
-            return undefined("free running mode with a differential channel of the ADC (ADTS)");
-        }
-        if differential && !first {
-            return unmodelled(
-                "a differential conversion of the ADC but the first since ADEN, whose length \
-                 depends on the phase of CKADC2 (MUX5:0)",
+        if differential && !first && triggered {
+            // Section 26.4.1: "When Auto Triggering is used, the ADC prescaler
+            // is reset before the conversion is started. Since the stage is
+            // dependent of a stable ADC clock prior to the conversion, this
+            // conversion will not be valid."
+            return undefined(
+                "an auto triggered differential conversion of the ADC but the first since ADEN \
+                 (ADATE)",
             );
         }
         let division = self.division();
@@ -685,7 +718,7 @@ impl Regs {
         self.requested = None;
         self.converting = true;
         self.initialised = true;
-        Ok(Latched { input, reference, division, first })
+        Ok(Latched { input, reference, division, first, differential })
     }
 
     /// Sample the input of a conversion and convert it, to a code if the

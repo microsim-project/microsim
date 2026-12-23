@@ -19,9 +19,10 @@
 //! ACIC. Both are "sampled using the same technique as for the Tn pin", so
 //! that the edge detector sees ACO as it sees the pin. A change of ACIC that
 //! changes the level it sees is an edge too, as "changing trigger source can
-//! trigger a capture".
-// TODO: measure on hardware whether the capture samples ACO, after the
-// comparator's synchroniser, or the comparison ahead of it.
+//! trigger a capture". An ATmega2560 on an Elegoo Mega 2560 board
+//! (`tests/firmware/analog-edges.c`) captures ACO in the cycle in which ACSR
+//! first reads it changed, which the comparator's net gives:
+//! see [`crate::comparator::Capture`].
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx is not 0 and leaves alone
@@ -115,16 +116,6 @@ impl Vectors {
         fixed.into_iter().chain(compc.map(|compc| (OCFC, compc)))
     }
 }
-
-/// Edges from the one at which the input capture's edge detector sees a
-/// change of ICPn to the one at which it copies TCNTn to ICRn and raises
-/// ICFn.
-///
-/// Section 16.6.1 has ICPn "sampled using the same technique as for the T1
-/// pin", which section 17.3 has updating the counter 2.5 to 3.5 cycles after
-/// the pin's edge. From the synchroniser's sample, half a cycle before an
-/// edge, that is two edges more.
-const CAPTURE_DELAY: u64 = 2;
 
 /// The nets through which Timer/Counter1's input capture follows the analog
 /// comparator: high while ACIC is set, and while ACO is.
@@ -279,8 +270,16 @@ impl Timer16 {
             if high != self.icp_high {
                 self.icp_high = high;
                 let rising = self.tccrb & ICES != 0;
+                // Section 16.6.1 has ICPn "sampled using the same technique
+                // as for the T1 pin", which section 17.3 has updating the
+                // counter 2.5 to 3.5 cycles after the pin's edge. An ATmega2560
+                // on an Elegoo Mega 2560 board
+                // (`tests/firmware/analog-edges.c`) captures sooner, at the
+                // edge whose sample sees the change: of a pin that SBI sets,
+                // ICR1 gets the count of the first cycle in which PINx reads it
+                // set. Its ICF1 was not timed, and is taken to come with ICR1.
                 if self.capturing() && high == rising {
-                    self.captures.push(edge + CAPTURE_DELAY);
+                    self.captures.push(edge);
                 }
             }
         }

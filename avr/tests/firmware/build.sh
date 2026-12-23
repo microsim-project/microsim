@@ -55,3 +55,8 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o analog.elf anal
 # What the datasheet leaves open about EEPROM writes and IVCE. A test to run
 # on an Arduino Mega 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o eeprom.elf eeprom.c
+
+# More of what the datasheet leaves open about the input capture of the
+# comparator, the differential conversions and DIDR. A test to run on an
+# Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o analog-edges.elf analog-edges.c

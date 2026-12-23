@@ -60,8 +60,9 @@
 //! PCMSKx whose group PCICR does not enable, so the pin change logic holds the
 //! level that a clamped pin had. No other model sees its pins in those modes.
 //!
-//! An interrupt enabled on a pin whose digital input DIDRn disables is a fault:
-//! see [`crate::didr`].
+//! An enabled pin change interrupt keeps the digital input of its pin on, which
+//! DIDRn disables otherwise, and an external interrupt enabled on a disabled
+//! input is a fault: see [`crate::didr`].
 // TODO: confirm the timing and the records of INTn on hardware, and measure
 // whether a pin that changes while clamped sets PCIFx.
 
@@ -622,16 +623,28 @@ impl Exint {
     /// INTn while EIMSK enables it, and a pin of a group that PCICR enables
     /// while its bit in PCMSKx is set.
     fn enabled(&self) -> impl Iterator<Item = InputId> {
+        self.external().chain(self.pin_changes())
+    }
+
+    /// The pins of INTn while EIMSK enables it.
+    fn external(&self) -> impl Iterator<Item = InputId> {
         let ints = self.ints.iter().filter(|&&int| self.eimsk & 1 << int != 0);
-        let ints = ints.filter_map(|&int| self.pins.int[int]);
-        let pcints = self.groups.iter().filter(|&&group| self.pcicr & 1 << group != 0).flat_map(
-            move |&group| {
-                let pins = self.pins.pcint[group].into_iter().enumerate();
-                let enabled = move |bit: usize| self.pcmsk[group] & 1 << bit != 0;
-                pins.filter_map(move |(bit, input)| input.filter(|_| enabled(bit)))
-            },
-        );
-        ints.chain(pcints)
+        ints.filter_map(|&int| self.pins.int[int])
+    }
+
+    /// The pins of the groups that PCICR enables while their bits in PCMSKx
+    /// are set.
+    fn pin_changes(&self) -> impl Iterator<Item = InputId> {
+        self.groups.iter().filter(|&&group| self.pcicr & 1 << group != 0).flat_map(move |&group| {
+            let pins = self.pins.pcint[group].into_iter().enumerate();
+            let enabled = move |bit: usize| self.pcmsk[group] & 1 << bit != 0;
+            pins.filter_map(move |(bit, input)| input.filter(|_| enabled(bit)))
+        })
+    }
+
+    /// Tell DIDRn which interrupts are enabled.
+    fn tell_didr(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        didr::interrupts_enabled(self.external().collect(), self.pin_changes().collect(), cx)
     }
 
     /// The next edge after `cycle` at which the logic has something to do.
@@ -742,7 +755,7 @@ impl MemoryMapped for Exint {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Exint::write(self, addr as u16, value as u8, cx);
-        didr::interrupts_enabled(self.enabled().collect(), cx)
+        self.tell_didr(cx)
     }
 
     fn write_bit(
@@ -753,7 +766,7 @@ impl MemoryMapped for Exint {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         Exint::write_bit(self, addr as u16, bit, value, cx);
-        didr::interrupts_enabled(self.enabled().collect(), cx)
+        self.tell_didr(cx)
     }
 }
 
