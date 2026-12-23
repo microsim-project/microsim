@@ -34,7 +34,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `microsim-loader` and `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
-- Adds the PY32F040. RCC is the only one of its peripherals with a model.
+- Adds the PY32F040. Of its peripherals, RCC and the flash have models.
 
 ## 0.1.0
 

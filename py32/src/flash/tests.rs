@@ -17,6 +17,7 @@ use crate::testing::{RCC_AHBENR, RCC_CFGR, RCC_CSR};
 
 mod f002b;
 mod f002b_c;
+mod f040;
 
 const FLASH: u32 = 0x0800_0000;
 const BASE: u32 = 0x4002_2000;
@@ -528,7 +529,7 @@ fn a_page_that_is_not_written_as_the_manual_says_is_a_fault() {
         rig.set(reg::CR, PG);
         words.iter().find_map(|word| rig.poke(TARGET + 4 * word, 0).err()).unwrap()
     };
-    let order = "not written as 32 words from its first to its last";
+    let order = "not written word by word from its first to its last";
     assert!(fault(&[1]).contains(order));
     assert!(fault(&[0, 2]).contains(order));
     assert!(fault(&[0, 0]).contains(order));
@@ -538,7 +539,7 @@ fn a_page_that_is_not_written_as_the_manual_says_is_a_fault() {
 
     let mut rig = unlocked();
     rig.set(reg::CR, PG);
-    assert!(rig.refused(reg::CR, PG | PGSTRT).contains("other than after 31 words"));
+    assert!(rig.refused(reg::CR, PG | PGSTRT).contains("other than before the last word"));
     let mut rig = unlocked();
     rig.set(reg::CR, PG);
     rig.poke(TARGET, 0).unwrap();

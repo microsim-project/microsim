@@ -138,17 +138,32 @@ pub const F040_FAMILY: Family = Family {
     // PY32F040 Reference Manual V0.2 section 4.7.1: LATENCY 0 is for a system
     // clock of up to 24 MHz, 1 for up to 48 MHz and 2 for up to 72 MHz.
     flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000, 72_000_000]]),
-    modelled_options: &[],
+    modelled_options: &["IWDG_STOP", "BOR_EN", "BOR_LEV", "RDP"],
     strengths: &[],
     stops: None,
     freezes: |_| false,
-    factory: &rcc::F040_FACTORY,
+    factory: &F040_FACTORY,
     calibration: |_, _| Vec::new(),
     // PY32F040 Reference Manual V0.2 section 4.2.1 has it in the 256 bytes from
     // 0x1FFF_3000, and gives no layout.
     unique_id: None,
     temperature_sensor: false,
     ..FAMILY
+};
+
+/// The factory configuration bytes of the PY32F040 that have a model:
+/// [`rcc::F040_FACTORY`] and [`flash::F040_FACTORY`].
+const F040_FACTORY: [(u32, u32); 31] = {
+    let mut words = [(0, 0); 31];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0..6 => rcc::F040_FACTORY[index],
+            _ => flash::F040_FACTORY[index - 6],
+        };
+        index += 1;
+    }
+    words
 };
 
 /// The factory configuration bytes of the PY32F002B-C that have a model:
@@ -234,6 +249,7 @@ fn model(kind: &str) -> Option<Model> {
         "flash" => (flash::add, flash::REGISTERS, &[]),
         "flash_f002b" => (f002b::add_flash, flash::F002B_REGISTERS, &[]),
         "flash_f002b_c" => (f002b_c::add_flash, flash::F002B_REGISTERS, &[]),
+        "flash_f040" => (flash::add_f040, flash::F040_REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
         "gpio_f002b" => (f002b::add_gpio, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c" => (i2c::add, i2c::REGISTERS, i2c::SIGNALS),

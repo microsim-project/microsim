@@ -326,7 +326,9 @@ pub const F002B_C_FACTORY: [(u32, u32); 5] = [
 /// and that of the LSI at 32.768 kHz: PY32F040 Reference Manual V0.2 table 4-4
 /// and section 8.5.2. These have the reset values of HSI_TRIM and LSI_TRIM too.
 // Section 8.5.2 lists the HSI's addresses in the reverse order. The Chinese
-// manual V0.4 has the table's order in its section 8.5.2 too.
+// manual V0.4 has the table's order in its section 8.5.2 too. Section 4.4.1
+// draws HSI_FS in bits 16 to 18. Puya's flash loader for the chip copies the
+// words to RCC_ICSCR, which has it in bits 13 to 15.
 pub const F040_FACTORY: [(u32, u32); 6] = [
     (0x1FFF_3200, 0x1080),
     (0x1FFF_3208, 0b001 << 13 | 0x1080),
