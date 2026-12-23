@@ -19,18 +19,18 @@ The files are with the crates that model each family:
 
 | Directory                        | Chips                             |
 | -------------------------------- | --------------------------------- |
-| `stm32/chips/c0`              | STM32C031                         |
-| `stm32/chips/g0`              | STM32G071                         |
-| `stm32/chips/f3`              | STM32F303xE                       |
-| `py32/chips/f0`               | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C |
-| `stm8/chips/stm8s`            | STM8S103, STM8S003, STM8S105      |
+| `stm32/chips/c0`                 | STM32C031                         |
+| `stm32/chips/g0`                 | STM32G071                         |
+| `stm32/chips/f3`                 | STM32F303xE                       |
+| `py32/chips/f0`                  | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C |
+| `stm8/chips/stm8s`               | STM8S103, STM8S003, STM8S105      |
 | `microchip/avr/chips/atmega48`   | ATmega328P, ATmega168P            |
 | `microchip/avr/chips/atmega16u4` | ATmega32U4                        |
 | `microchip/avr/chips/atmega640`  | ATmega2560                        |
 | `microchip/avr/chips/atmega8u2`  | ATmega16U2                        |
 | `rp/chips/rp2040`                | RP2040                            |
-| `ti/msp430/chips/x2xx`         | MSP430G2553                       |
-| `ti/msp430/chips/fr2xx`        | MSP430FR2433                      |
+| `msp430/chips/x2xx`              | MSP430G2553                       |
+| `msp430/chips/fr2xx`             | MSP430FR2433                      |
 | `wdc/boards/sbc`                 | the W65C02S single-board computer |
 
 A board is described the same way as a chip: the W65C02S board's file is its

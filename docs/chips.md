@@ -18,8 +18,8 @@ A description is a set of TOML files in our own format, which
 The descriptions are with the crates that model the families: `stm32/chips/c0`,
 `py32/chips/f0`, `stm8/chips/stm8s`, `microchip/avr/chips/atmega48`,
 `microchip/avr/chips/atmega16u4`, `microchip/avr/chips/atmega8u2`,
-`ti/msp430/chips/x2xx` and `ti/msp430/chips/fr2xx`. A board is described the same way, with its memories
-and peripherals where it decodes them: `wdc/boards/sbc`.
+`msp430/chips/x2xx` and `msp430/chips/fr2xx`. A board is described the same
+way, with its memories and peripherals where it decodes them: `wdc/boards/sbc`.
 
 The format is ours, not a vendor's, because the vendors' files are not the
 datasheet. They have mistakes, and they leave out what a simulation needs,
@@ -192,25 +192,25 @@ The simulation refuses to guess. A `Fault` stops the run and says why:
 - An access to an address with nothing there faults with the address.
 - What the architecture leaves UNPREDICTABLE faults, rather than taking one
   chip's behaviour.
-- Every fault names the component it happened in first, as in
-  "IC3 (PCF8574): …", and a fault in a peripheral names the peripheral next.
-- A short circuit names the net and the components that force it high and
-  low. A simulation that does not settle names the components that keep
-  waking each other.
+- Every fault names the component it happened in first, as in "IC3 (PCF8574):
+  …", and a fault in a peripheral names the peripheral next.
+- A short circuit names the net and the components that force it high and low.
+  A simulation that does not settle names the components that keep waking each
+  other.
 
 A register without a model that acted as plain memory could make broken
 firmware look like it works. A fault shows what to model next.
 
 ## Findings
 
-A finding is softer than a fault: something that works by luck on hardware,
-if at all, such as reading an input that nothing drives, or a setup time
-violated at a flip-flop. A finding stops the run as a fault does, unless the
-simulation was told to allow that kind of finding, everywhere or on the net it
-is about. Allowed findings are still recorded. `core/src/finding.rs` lists the kinds.
+A finding is softer than a fault: something that works by luck on hardware, if
+at all, such as reading an input that nothing drives, or a setup time violated
+at a flip-flop. A finding stops the run as a fault does, unless the simulation
+was told to allow that kind of finding, everywhere or on the net it is about.
+Allowed findings are still recorded. `core/src/finding.rs` lists the kinds.
 
 A finding says what noticed it, such as the pin `CP`, and in which component.
 A model is built through the `Builder` of a component, which `Sim::build`
-gives, and its findings name that component. The board builder builds each
-part it places in its own, such as "IC7 (74HCT574)", and a chip is one too,
-such as "U1 (ATmega328P)".
+gives, and its findings name that component. The board builder builds each part
+it places in its own, such as "IC7 (74HCT574)", and a chip is one too, such as
+"U1 (ATmega328P)".

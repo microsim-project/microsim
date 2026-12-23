@@ -58,7 +58,7 @@ flowchart TD
         arm["arm<br>Cortex-M0+, Cortex-M4"]
         riscv["riscv<br>Hazard3"]
         stm8["stm8<br>STM8"]
-        msp430["ti/msp430<br>MSP430"]
+        msp430["msp430<br>MSP430"]
     end
 
     subgraph board [Off the chip]
@@ -172,7 +172,7 @@ is in `cores`, and the others stay with their vendor.
   and RAM.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and
   its chips.
-- `microsim-msp430` (`ti/msp430`) has the [MSP430][msp430] core, a bare
+- `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare
   machine, and its chips.
 - `microsim-avr` (`microchip/avr`) has the [AVR][avr] core, together with its
   chips.
