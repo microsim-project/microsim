@@ -505,7 +505,7 @@ const UNREFRESHED: &[u8] = thumb_asm!(
 #[test]
 fn without_its_clock_the_wwdg_refuses_accesses() {
     let mut b = unclocked();
-    let fault = refused("the WWDG with its clock disabled in RCC_APBENR1");
+    let fault = refused("the WWDG with its clock disabled in RCC");
     assert_eq!(b.at(START).mcu.read(WWDG + reg::CFR, Size::Word), fault);
     assert_eq!(b.write(reg::CR, 0x7F), fault.map(|_| ()));
 }

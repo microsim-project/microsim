@@ -25,6 +25,9 @@ What changes for users of `microsim-stm32`.
 - STM32F303: models the U(S)ARTs, as those of the STM32G071 without the
   prescaler, USART1 on PCLK2 and the others on PCLK1. Firmware that used one
   faulted before.
+- STM32F303: models the WWDG, with WDGTB in two bits of WWDG_CFR. Firmware
+  that used it faulted before.
+- `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
 - `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
 - `rcc::f3::APB2ENR` is RCC_APB2ENR's offset.
 - `rtc::Prescaler::tick_after` gives the tick of ck_apre after an edge.

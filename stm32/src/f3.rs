@@ -9,7 +9,7 @@
 use microsim_desc::Chip;
 
 use crate::{
-    Constructor, Direction, Error, Model, exti, flash, gpio, iwdg, pwr, rcc, syscfg, usart,
+    Constructor, Direction, Error, Model, exti, flash, gpio, iwdg, pwr, rcc, syscfg, usart, wwdg,
 };
 
 /// The family file.
@@ -80,6 +80,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             signals = &[("TX", Direction::Out), ("RX", Direction::In)];
             (usart::add_f3, usart::F3_REGISTERS, &[])
         }
+        "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals, optional: &[], unraised })

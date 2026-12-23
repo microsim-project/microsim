@@ -51,6 +51,11 @@
 // stopped, or when a write loads 0x40; and whether the counter wraps from 0x00
 // to 0x7F.
 //!
+//! The STM32F3's WWDG is the same, with WDGTB in bits 8:7 of WWDG_CFR, and on
+//! PCLK1 (RM0316 rev 10 chapter 26). It has no option WWDG_SW. A revision Y
+//! STM32F303RET6 on a NUCLEO-F303RE resets 32.8 ms after WDGA is set with T at
+//! 0x7F, WDGTB at 0 and PCLK1 at 8 MHz: 64 steps of 4096 PCLK1 cycles.
+//!
 //! Not modelled, and a fault: byte accesses, which section 23.5 rules out, and
 //! reserved bits. The option WWDG_SW has to be as shipped, a software watchdog.
 //! The core never halts for a debugger in the model, so DBG_WWDG_STOP does not
@@ -103,6 +108,14 @@ pub type Wwdg = Async<Regs>;
 /// Add the WWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, WDGTB);
+}
+
+/// WDGTB in the STM32F3's WWDG_CFR: RM0316 rev 10 section 26.5.2.
+pub const F3_WDGTB: u32 = 0b11 << 7;
+
+/// Add the WWDG of the STM32F3, with WDGTB in two bits.
+pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_with(description, cx, F3_WDGTB);
 }
 
 /// Add a WWDG whose WWDG_CFR has WDGTB in the bits `wdgtb`.
@@ -236,7 +249,7 @@ impl Regs {
     fn start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
-                what: "the WWDG with its clock disabled in RCC_APBENR1",
+                what: "the WWDG with its clock disabled in RCC",
             });
         }
         if self.prescaler.is_none() {

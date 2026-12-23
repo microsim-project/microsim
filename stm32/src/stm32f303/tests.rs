@@ -614,3 +614,50 @@ fn usart1_counts_pclk2_and_usart2_pclk1() {
         assert_eq!(history[1], (history[0].0 + bit * 9, Level::High), "{pin}");
     }
 }
+
+/// The WWDG, RM0316 rev 10 section 26.5, and its enable in RCC_APB1ENR,
+/// section 9.4.8.
+const WWDG: u32 = 0x4000_2C00;
+const WWDGEN: u32 = 1 << 11;
+
+/// A sleeping chip whose WWDG is started with T at 0x7F and WDGTB at `wdgtb`.
+fn wwdg_started(wdgtb: u32) -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, WWDGEN).unwrap();
+    mcu.write(CSR, Size::Word, RMVF).unwrap();
+    mcu.write(WWDG + 0x04, Size::Word, wdgtb << 7 | 0x7F).unwrap();
+    mcu.write(WWDG, Size::Word, 0xFF).unwrap();
+    mcu
+}
+
+/// The WWDG resets the chip when its counter steps from 0x40 to 0x3F, 64
+/// steps after T = 0x7F, which sets WWDGRSTF and PINRSTF.
+///
+/// RM0316 rev 10 section 26.5.1: the counter steps every 4096 × 2^WDGTB PCLK
+/// cycles, and section 26.3 resets the chip "when the 7-bit down-counter is
+/// decremented from 0x40 to 0x3F". 64 × 4096 cycles of PCLK1 at 8 MHz is
+/// 32.77 ms. A revision Y STM32F303RET6 on a NUCLEO-F303RE resets 32.8 ms
+/// after WDGA is set, with RCC_CSR then at 0x4400_0000 (section 9.4.10).
+#[test]
+fn the_wwdg_resets_the_chip_64_steps_after_it_starts() {
+    let mut mcu = wwdg_started(0);
+    let start = mcu.sim.now();
+    let step = Time::from_ns(125) * 4096;
+    assert_eq!(mcu.advance_to(start + step * 64 - Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CSR, Size::Word), Ok(0));
+    assert_eq!(mcu.advance_to(start + step * 64 + Time::from_ms(4)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CSR, Size::Word), Ok(0x4400_0000));
+}
+
+/// WDGTB is bits 8:7 of WWDG_CFR, dividing the counter's clock by 2^WDGTB:
+/// RM0316 rev 10 section 26.5.2. At 11, a step is 8 × 4096 cycles of PCLK1.
+#[test]
+fn wdgtb_is_two_bits_of_wwdg_cfr() {
+    let mut mcu = wwdg_started(0b11);
+    let start = mcu.sim.now();
+    let step = Time::from_ns(125) * 4096 * 8;
+    assert_eq!(mcu.advance_to(start + step * 10 + Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(WWDG, Size::Word), Ok(0xFF - 10));
+    let fault = unmodelled("WWDG", "a reserved bit of WWDG_CFR");
+    assert_eq!(mcu.write(WWDG + 0x04, Size::Word, 1 << 11 | 0x7F), Err(fault));
+}

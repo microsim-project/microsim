@@ -1,11 +1,13 @@
 # The WWDG of the STM32F3 series. RM0316 rev 10 chapter 26.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+
+# Section 26.5: "The peripheral registers can be accessed by halfwords (16-bit)
+# or words (32-bit)."
+widths = [16, 32]
 
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_007F }
-CFR = { offset = 0x04, reset = 0x0000_007F }
-SR = { offset = 0x08, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_007F, checked = true }  # 26.5.1
+CFR = { offset = 0x04, reset = 0x0000_007F, checked = true } # 26.5.2
+SR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 26.5.3
