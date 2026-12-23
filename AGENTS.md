@@ -27,7 +27,7 @@ ordinary software. [README.md](README.md) has the goals and
 - **Tests work at the pins,** as a test bench would. Firmware symbols are not
   the default, as production firmware has none.
 - **Chips come from descriptions.** A chip is built from its description in
-  our own format (`chipdesc`), with a model registered per kind of
+  our own format (`desc`), with a model registered per kind of
   peripheral. Vendor files, ATDF and SVD, are witnesses that tests check the
   descriptions against. Do not hard-wire one variant's layout.
 - Devices are `Send`. Do not work around that with `unsafe impl Send`.
@@ -38,10 +38,10 @@ Only what the names do not say:
 
 - `microsim` is the façade crate that users depend on. It re-exports the others
   behind features.
-- Chips are grouped by vendor: `microchip`, `st`, `rp`, `ti` and `wdc`. A CPU core
-  that more than one vendor's chips use is in `cores`. Other cores stay with
-  their vendor.
-- `microchip/mchp` loads Microchip's simulator from the `resources` submodule.
+- Each chip family has a crate, such as `stm32` or `avr`. A CPU core that more
+  than one family uses has a crate of its own, such as `arm`. Other cores are in
+  the crate of their family.
+- `mchp` loads Microchip's simulator from the `resources` submodule.
   It is a reference for tests, not part of the façade.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
@@ -143,9 +143,11 @@ This covers documentation, comments, commit messages and issues.
 - Agents do not commit, stage or rebase. Commits are signed with a key only
   the maintainer holds. End a change with a suggested commit message.
 - Each change is one step that passes the checks on its own.
-- A commit message is a one-line summary in the imperative, such as "Model the
-  74HC595", without a prefix. A body, if needed, is plain prose that says what
-  changed and why, without Markdown.
+- A commit message is a one-line summary in the imperative, after the short name
+  of the component it changes: "parts: Model the 74HC595". The short name is the
+  crate's without `microsim-`, such as `stm32` or `cli`, or `docs` for the
+  documentation. A body, if needed, is plain prose that says what changed and
+  why, without Markdown.
 
 ## Issues
 
