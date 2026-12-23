@@ -190,6 +190,26 @@ fn the_reserved_bits_of_admux_and_adcsrb_read_as_zero() {
     }
 }
 
+/// Section 24.9.5: bits 7:6 of DIDR0 are read-only, as "ADC pins ADC7 and
+/// ADC6 do not have digital input buffers". ADC0D:ADC5D make the bits of PC0
+/// to PC5 in PINC read 0 (table 14-6).
+#[test]
+fn didr0_has_no_bits_for_adc7_and_adc6_and_disables_pc0_to_pc5() {
+    for device in devices() {
+        let mut mcu = chip(on(device), RUN, 0, 0, 0);
+        for pin in &PINS[..6] {
+            hold(&mut mcu, pin, VCC);
+        }
+        mcu.write(DIDR0.into(), Size::Byte, 0xFF).unwrap();
+        assert_eq!(mcu.read(DIDR0.into(), Size::Byte), Ok(0b0011_1111));
+        mcu.step().unwrap();
+        assert_eq!(mcu.read(0x26, Size::Byte), Ok(0), "PINC");
+        mcu.write(DIDR0.into(), Size::Byte, 0b0010_0000).unwrap();
+        mcu.step().unwrap();
+        assert_eq!(mcu.read(0x26, Size::Byte), Ok(0b0001_1111), "PINC");
+    }
+}
+
 /// Table 24-1: the first conversion takes 25 cycles of the ADC's clock and one
 /// after it 13. Where its edges fall is as on the ATmega2560.
 #[test]

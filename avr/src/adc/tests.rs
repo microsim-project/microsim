@@ -16,6 +16,7 @@ use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 mod atmega48;
+mod digital_inputs;
 mod triggers;
 
 const VCC: f64 = 5.0;
@@ -676,26 +677,6 @@ fn aref_as_the_reference_faults() {
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 
-/// Sections 26.8.6 and 26.8.7: disabling the digital inputs has no model.
-#[test]
-fn disabling_a_digital_input_faults() {
-    let mut mcu = load_elf_for(
-        board(),
-        avr_asm!(
-            mcu = "atmega2560",
-            "
-            ldi r16, 1
-            sts DIDR0, r16
-        halt:
-            rjmp halt
-            "
-        ),
-    );
-    mcu.set_volts(VCC);
-    let what = "disabling the digital inputs of the ADC's pins (DIDR0)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
-}
-
 /// Section 26.8.3 does not say what ADSC does with ADEN clear. On an Arduino
 /// Mega 2560 (`tests/firmware/analog.c`) it does nothing: ADSC reads as
 /// clear, and a later write of ADEN starts no conversion.
@@ -1014,24 +995,4 @@ fn changing_acis_with_acie_set_faults() {
     mcu.set_volts(VCC);
     let what = "a change of the analog comparator's ACD or ACIS with ACIE set";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
-}
-
-/// Section 25.2.3: disabling the digital inputs has no model.
-#[test]
-fn disabling_the_digital_inputs_of_ain0_and_ain1_faults() {
-    let mut mcu = load_elf_for(
-        board(),
-        avr_asm!(
-            mcu = "atmega2560",
-            "
-            ldi r16, 1 << AIN0D
-            sts DIDR1, r16
-        halt:
-            rjmp halt
-            "
-        ),
-    );
-    mcu.set_volts(VCC);
-    let what = "disabling the digital inputs of AIN0 and AIN1 (DIDR1)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }

@@ -1646,6 +1646,7 @@ fn chip_pins(
 fn adc_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
+    digital_inputs: &DigitalInputs,
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
@@ -1674,13 +1675,75 @@ fn adc_wires(
     let wired =
         |source: usize| adc::Trigger { driver: drivers[source], selected: selected[source] };
     let ain = ain.map(|pin| net(&pin));
-    let wires = adc::Wires { inputs, ain, crossing, rails, triggers, aci: drivers[0], selects };
+    let wires = adc::Wires {
+        inputs,
+        ain,
+        crossing,
+        rails,
+        triggers,
+        aci: drivers[0],
+        selects,
+        digital_inputs: digital_inputs.adc.clone(),
+        ain_digital_inputs: digital_inputs.ain,
+    };
     let triggers = Triggers {
         int0: wired(1),
         tc0: [(timer::OCFA, wired(2)), (timer::TOV, wired(3))],
         tc1: [(timer::OCFB, wired(4)), (timer::TOV, wired(5)), (timer::ICF, wired(6))],
     };
     (wires, triggers)
+}
+
+/// What the bits of DIDR0 to DIDR2 are wired to, which the ports have to know
+/// before they are built.
+#[derive(Clone, Debug)]
+struct DigitalInputs {
+    /// Of ADC0 to ADC15, where the channel is a port pin.
+    adc: Vec<Option<adc::DigitalInput>>,
+    /// Of AIN0 and AIN1.
+    ain: [adc::DigitalInput; 2],
+    /// Of the pins of PCINT0 to PCINT23 among them, by the number of each.
+    pin_changes: BTreeMap<u32, exint::DigitalInput>,
+}
+
+/// The nets of DIDR0 to DIDR2's bits, where the chip has a model of the ADC,
+/// each of which disables the digital input of its pin. A pin with a pin
+/// change interrupt has a net of PCMSKx's bit too.
+fn digital_inputs(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<DigitalInputs> {
+    let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
+    let Model::Adc { inputs, ain, .. } = &planned?.model else {
+        unreachable!("found above");
+    };
+    let pcint = device.models.iter().find_map(|planned| match &planned.model {
+        Model::Exint { pcint, .. } => Some(&pcint[..]),
+        _ => None,
+    });
+    let mut pin_changes = BTreeMap::new();
+    let mut disable = |sim: &mut Builder, pin: &Pin, name: String| {
+        let net = sim.add_net(name);
+        let off = sim.add_driver(net, INTERNAL);
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::DigitalInputOff(net));
+        let index = pcint.unwrap_or_default().iter().find(|(_, on)| on == pin);
+        let pin_change = index.map(|&(index, _)| {
+            let masked = sim.add_net(format!("PCINT{index} MASKED"));
+            let driver = sim.add_driver(masked, INTERNAL);
+            pin_changes.insert(index, exint::DigitalInput { masked: driver, off: net });
+            masked
+        });
+        adc::DigitalInput { off, pin_change }
+    };
+    let channels = inputs.iter().enumerate().map(|(channel, pin)| match pin {
+        Some(SignalPin::Port(pin)) => Some(disable(sim, pin, format!("ADC{channel}D"))),
+        _ => None,
+    });
+    let adc = channels.collect();
+    let ain = [0, 1].map(|n| disable(sim, &ain[n], format!("AIN{n}D")));
+    Some(DigitalInputs { adc, ain, pin_changes })
 }
 
 /// What the ADC's auto trigger sources are wired to, which are Timer/Counter0,
@@ -2032,6 +2095,8 @@ struct Wiring<'a> {
     adc: Option<(adc::Wires, adc::References)>,
     /// See [`Triggers`], where the chip has a model of the ADC.
     triggers: Option<Triggers>,
+    /// See [`DigitalInputs`].
+    pin_changes: BTreeMap<u32, exint::DigitalInput>,
     /// The comparator's nets and its negative inputs, if it is not part of
     /// the ADC, and its bandgap reference and propagation delay.
     comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
@@ -2355,10 +2420,16 @@ fn add_model(
         }
         Model::Exint { layout, vectors, int, pcint, synchronous } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
-            let mut pins =
-                exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], clock: wiring.clock };
+            let mut pins = exint::Pins {
+                int,
+                pcint: [[None; 8]; exint::GROUPS],
+                clock: wiring.clock,
+                digital_inputs: [[None; 8]; exint::GROUPS],
+            };
             for (index, pin) in pcint {
-                pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
+                let (group, bit) = (*index as usize / 8, *index as usize % 8);
+                pins.pcint[group][bit] = Some(wiring.input(pin));
+                pins.digital_inputs[group][bit] = wiring.pin_changes.get(index).copied();
             }
             let trigger = wiring.triggers.map(|triggers| triggers.int0);
             let exint = exint::placed(pins, layout.clone(), *vectors, *synchronous, trigger);
@@ -2445,6 +2516,7 @@ impl Core for Cpu {
         let xmem = xmem_pins(device, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
+        let digital_inputs = digital_inputs(device, sim, &mut pins);
 
         let reset_input = reset_net.map(|(_, input)| input);
         let reset_on_port = reset_pin.and_then(SignalPin::on_port).zip(reset_input);
@@ -2459,7 +2531,8 @@ impl Core for Cpu {
         let clock_pin = clock_pins.first().filter(|_| from_xtal1);
         let clock_input = clock_pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]);
         let adc = adc_references.map(|references| {
-            let (wires, triggers) = adc_wires(device, &names, sim);
+            let digital_inputs = digital_inputs.as_ref().expect("a chip with an ADC has its DIDRx");
+            let (wires, triggers) = adc_wires(device, &names, digital_inputs, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
@@ -2482,6 +2555,7 @@ impl Core for Cpu {
             eeprom_times,
             adc,
             triggers,
+            pin_changes: digital_inputs.map(|inputs| inputs.pin_changes).unwrap_or_default(),
             comparator: comparator
                 .map(|parameters| (comparator_wires(device, &names, sim), parameters)),
         };
