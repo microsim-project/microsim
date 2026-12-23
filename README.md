@@ -4,11 +4,36 @@ Microsim runs unmodified firmware (the same `.elf` you would flash) on an
 emulated microcontroller. The surrounding hardware is simulated too, so you can
 write ordinary automated tests against embedded systems:
 
-```python
-# The kind of test this project exists for
-psu = Board("my_power_supply.yaml", firmware="build/psu.elf")
-psu.uart.send("SET 7.0\n")
-await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
+```rust,no_run
+use microsim::devices::serial::SerialPort;
+use microsim::sim::{Sim, Stop, Time};
+
+// An STM32C031 on a 3.3 V supply, with the firmware to test.
+let mut sim = Sim::new();
+let rails = sim.add_supply("VCC", "GND", 3.3);
+let elf = std::fs::read("firmware.elf").unwrap();
+let mcu = microsim::part("STM32C031C6T")
+    .and_then(|part| part.firmware(&elf))
+    .and_then(|part| part.rails(rails).build("U1", &mut sim))
+    .unwrap();
+
+// A serial port on its USART pins, and a script that talks to it.
+let mut bench = sim.build_component("bench", None).on(rails);
+let (rx, tx) = (mcu.pin("PA3").unwrap(), mcu.pin("PA2").unwrap());
+let mut port = SerialPort::new(&mut bench, rx, tx, 115_200);
+let cx = bench.cx();
+let script = bench.spawn(|_| async move {
+    // Give the firmware time to start.
+    cx.delay(Time::from_ms(1)).await;
+    port.send(b"hello").await;
+    let reply = port.receive_bytes(5).await;
+    cx.stop();
+    reply
+});
+
+// This firmware answers in upper case.
+assert_eq!(sim.run_until(Time::from_secs(1)), Ok(Stop::Requested));
+assert_eq!(sim.take_result(&script).unwrap(), b"HELLO");
 ```
 
 ## Goals
@@ -22,9 +47,9 @@ await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
   as it's measured against real hardware.
 - **Deterministic.** The same firmware, inputs and seed always produce the same
   run, so tests are reproducible and failures can be replayed.
-- **Multi-architecture.** STM32 first. The design must not assume ARM.
-- **Library first.** The core is a Rust crate with no I/O. The CLI, Python
-  bindings, GDB server, waveform output and any UI are frontends on top of it.
+- **Multi-architecture.** The design does not assume ARM.
+- **Library first.** The core is a Rust crate with no I/O. The CLI and any other
+  frontend sit on top of it.
 - **Mixed-signal later.** Firmware that controls analog hardware (PWM to a
   converter, ADC reading the result) should eventually be testable in a closed
   loop.
@@ -35,47 +60,48 @@ await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
   determinism come before speed.
 - Modelling every peripheral of every chip at once. Peripherals are added as
   real firmware needs them.
-- Analog simulation in v1 (see roadmap).
+- Analog simulation (see roadmap).
 
-## Target hardware
+## Supported hardware
 
-| Priority | Core | Chips |
+| Crate | Core | Chips |
 |---|---|---|
-| 1 | ARMv6-M (Cortex-M0+) | STM32C0 / G0, RP2040 |
-| 2 | ARMv7-M / ARMv7E-M (Cortex-M3 / M4F) | STM32F1 / F3 / F4 / G4 |
-| 3 | RV32 (Hazard3) | RP2350 |
-| 4 | ARMv8-M (Cortex-M33) | RP2350, STM32 U5 / H5 |
-| Later | AVR | ATmega |
-| Later | STM8 | STM8S003 / S103 / S105 / S207 |
+| `microsim-stm32` | Cortex-M0+, Cortex-M4 | STM32C031, STM32G071, STM32F303 |
+| `microsim-py32` | Cortex-M0+ | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C |
+| `microsim-rp` | Cortex-M0+ | RP2040 |
+| `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2 |
+| `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |
+| `microsim-msp430` | MSP430 | MSP430G2553, MSP430FR2433 |
+| `microsim-wdc` | W65C02S | a board with W65C22s and W65C51Ns |
+| `microsim-riscv` | Hazard3 (RV32) | the core alone |
 
-The order may change to reach the first real test case (the power supply
-firmware) sooner.
+Not every peripheral of every chip is modelled. Firmware that touches one that
+is not stops with a fault that names it.
 
 ## Roadmap
 
-1. **Core.** ARMv6-M interpreter, NVIC, SysTick, ELF loading. Differentially
-   tested against Unicorn.
-2. **Time.** Global scheduler and event queue, clock tree (RCC), GPIO, one
-   general-purpose timer.
-3. **Talk to it.** USART, Python test API (PyO3), log of accesses to unmodelled
-   registers.
-4. **See into it.** VCD waveform output (GTKWave / Surfer), GDB server.
-5. **Behavioural plant models.** Simple Rust models of external hardware (e.g.
-   an averaged buck-boost converter) for closed-loop tests.
-6. **More cores.** RV32 for the RP2350's Hazard3, then ARMv7E-M with FPU
-   and ARMv8-M.
-7. **SPICE co-simulation.** ngspice in shared-library mode, synchronised with
-   the emulator's event queue.
-8. **Further out.** AVR, RP2040 PIO, a web UI (WASM) with live pin and
-   peripheral views.
+- **More chips.** The RP2350, and more of the STM32 families, up to ARMv8-M.
+- **Python test API** and a **GDB server**, as frontends on the library.
+- **Behavioural plant models.** Simple Rust models of external hardware (e.g.
+  an averaged buck-boost converter) for closed-loop tests.
+- **Analog simulation** of the circuits around the chip.
+- **A web UI** (WASM) with live pin and peripheral views.
 
 See [docs](docs/README.md) for the design.
 
 ## Using it
 
+In a Rust project, depend on the `microsim` crate, with a feature for each chip
+family you need:
+
+```toml
+[dev-dependencies]
+microsim = { version = "0.1", features = ["stm32"] }
+```
+
 With Nix, run the command line tool straight from the repository:
 
-```
+```sh
 nix run .# -- run --chip ATmega328P-PU firmware.elf --uart 38400
 ```
 
@@ -85,7 +111,7 @@ for the test firmware, taplo and cargo-deny for `scripts/pre-commit.sh`, and
 the reference tracers of the differential tests. In it, this runs those
 tests too:
 
-```
+```sh
 cargo test --workspace --no-fail-fast -- --include-ignored
 ```
 

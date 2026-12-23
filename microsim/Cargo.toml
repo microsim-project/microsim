@@ -16,6 +16,10 @@ categories = [
 ]
 exclude.workspace = true
 
+# The chips are not among the default features, so docs.rs would show none.
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["devices", "parts", "proto", "board"]
 # Every architecture, chip family and part library.

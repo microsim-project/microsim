@@ -16,12 +16,12 @@
 //! | Feature   | Module      | What it has                                   |
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
-//! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
+//! | `arm`     | `arm`       | the Cortex-M0+ and Cortex-M4 cores and a bare machine |
 //! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
-//! | `msp430`  | `msp430`    | the MSP430 core and a bare machine            |
+//! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
@@ -41,8 +41,8 @@ mod builder;
 pub mod registry;
 
 pub use builder::{PartBuilder, PartError, part};
-/// ARM Cortex-M0+: the CPU core and a bare machine with only flash and
-/// RAM. See [`microsim_arm`].
+/// ARM Cortex-M0+ and Cortex-M4: the CPU cores and a bare machine with only
+/// flash and RAM. See [`microsim_arm`].
 #[cfg(feature = "arm")]
 pub use microsim_arm as arm;
 /// AVR: the CPU core, and chips built from their descriptions. See
@@ -65,8 +65,8 @@ pub use microsim_board as board;
 /// [`microsim_devices`].
 #[cfg(feature = "devices")]
 pub use microsim_devices as devices;
-/// TI MSP430: the CPU core of the MSP430G2xx and a bare machine with only
-/// flash and RAM. See [`microsim_msp430`].
+/// TI MSP430: the CPU core, a bare machine with only flash and RAM, and the
+/// MSP430G2553 and MSP430FR2433. See [`microsim_msp430`].
 #[cfg(feature = "msp430")]
 pub use microsim_msp430 as msp430;
 /// Models of real parts, written from their datasheets. See
@@ -96,7 +96,7 @@ pub use microsim_riscv as riscv;
 #[cfg(feature = "rp")]
 pub use microsim_rp as rp;
 /// STM8: the CPU core of ST's 8-bit microcontrollers, a bare machine with
-/// only flash and RAM, and the STM8S103 and STM8S003. See
+/// only flash and RAM, and the STM8S003, STM8S103, STM8S105 and STM8S207. See
 /// [`microsim_stm8`].
 #[cfg(feature = "stm8")]
 pub use microsim_stm8 as stm8;
@@ -124,3 +124,12 @@ pub use microsim_stm32 as stm32;
 /// ```
 #[cfg(feature = "wdc")]
 pub use microsim_wdc as wdc;
+
+/// The examples of the READMEs, which are compiled with the doctests.
+#[cfg(all(doctest, feature = "stm32", feature = "devices"))]
+mod readme {
+    #[doc = include_str!("../README.md")]
+    struct Crate;
+    #[doc = include_str!("../../README.md")]
+    struct Repository;
+}

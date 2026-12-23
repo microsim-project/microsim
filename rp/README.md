@@ -1,0 +1,10 @@
+# microsim-rp
+
+Raspberry Pi's microcontrollers for Microsim: the RP2040.
+
+A peripheral that is not modelled stops the run with a fault that names it when
+the firmware touches it.
+
+This crate is part of [Microsim](https://github.com/microsim-project/microsim).
+To simulate a chip or a board, depend on
+[`microsim`](https://crates.io/crates/microsim), which re-exports it.

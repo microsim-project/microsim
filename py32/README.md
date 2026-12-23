@@ -1,0 +1,11 @@
+# microsim-py32
+
+Puya's PY32 microcontrollers for Microsim: the PY32F030, PY32F003, PY32F002A,
+PY32F002B and PY32F002B-C.
+
+A peripheral that is not modelled stops the run with a fault that names it when
+the firmware touches it.
+
+This crate is part of [Microsim](https://github.com/microsim-project/microsim).
+To simulate a chip or a board, depend on
+[`microsim`](https://crates.io/crates/microsim), which re-exports it.

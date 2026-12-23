@@ -21,3 +21,7 @@ luck on hardware, such as reading an input that nothing drives, is a finding.
 
 It does no I/O and never reads the wall clock, so the same inputs always give
 the same run.
+
+This crate is part of [Microsim](https://github.com/microsim-project/microsim).
+To simulate a chip or a board, depend on
+[`microsim`](https://crates.io/crates/microsim), which re-exports it.
