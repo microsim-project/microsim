@@ -47,8 +47,7 @@ pub const FAMILY: Family = Family {
     remaps: &[],
     strengths: led::STRENGTHS,
     stops: Some(pwr::stops),
-    // TODO: the USARTs and the SPIs too, as the STM32's.
-    freezes: |kind| kind.starts_with("tim"),
+    freezes: pwr::freezes,
     lsco_over_port: false,
     factory: &FACTORY,
     calibration: adc::calibration,

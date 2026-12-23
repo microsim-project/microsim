@@ -191,10 +191,22 @@ pub const F002B_C_REGISTERS: &[ModelledRegister] =
 /// The others stay on the chip's clock, which goes on in Stop mode as a measure
 /// of time.
 pub fn stops(kind: &str) -> bool {
-    let suffixes = ["_f002a", "_f002b", "_f002b_c"];
-    let kind = suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind);
+    let kind = common_kind(kind);
     kind.starts_with("tim")
         || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
+}
+
+/// Whether the model of a `kind` of peripheral stands still without its clock:
+/// see [`microsim_stm32::gate`].
+pub fn freezes(kind: &str) -> bool {
+    let kind = common_kind(kind);
+    kind.starts_with("tim") || matches!(kind, "usart" | "spi" | "dma")
+}
+
+/// `kind` without the name of the chip whose variant it is.
+fn common_kind(kind: &str) -> &str {
+    let suffixes = ["_f002a", "_f002b", "_f002b_c"];
+    suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 
 #[derive(Clone)]

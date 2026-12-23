@@ -126,6 +126,12 @@
 //! as 0, and writing 0 does nothing. Any other access with the clock off is a
 //! fault.
 //!
+//! RCC may stop the clock of an SPI. A controller with frames to shift stands
+//! still until the clock is back, which is a finding, and then goes on where it
+//! was. With an APB prescaler above 1 that is a fault, as PCLK need not have an
+//! edge where the controller goes on. So it is for a target with SPE set, as no
+//! document says what one does with an SCK that runs meanwhile.
+//!
 //! Not modelled, and a fault: changes that sections 27.3.6 and 27.4 rule out
 //! while SPE is set or a frame is under way, a change of the direction then,
 //! except to end RXONLY, clearing SPE before a frame that is sent, or that a
@@ -144,7 +150,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::dmamux::{Requests, Serving};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -447,6 +453,7 @@ impl<'a> Shifter<'a> {
             if regs.stopping {
                 regs.switch(false, bus);
             }
+            regs.tell_gate(bus);
         });
         Ok(())
     }
@@ -533,6 +540,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
     irq: u32,
     pins: Pins,
     requests: Requests,
@@ -584,6 +593,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             gate,
+            told: Hold::Idle,
             irq,
             pins,
             requests,
@@ -762,12 +772,29 @@ impl Regs {
     }
 
     /// Drive the DMA requests that changed: TXE with TXDMAEN, and RXNE with
-    /// RXDMAEN (section 27.3.9.5).
+    /// RXDMAEN (section 27.3.9.5). Tell the gate, too.
     fn drive_requests(&mut self, cx: &mut BusCx) {
         let on = |bit: u32| self.cr2 & bit != 0;
         let levels = [self.txe() && on(TXDMAEN), self.rxne() && on(RXDMAEN)];
         for (driver, drive) in self.requests.changes(levels) {
             cx.drive(driver, drive);
+        }
+        self.tell_gate(cx);
+    }
+
+    /// Tell the gate what closing it would do to the SPI now, if that changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let hold = if self.is_target() {
+            Hold::Unstoppable("stopping the clock of an SPI target with SPE set")
+        } else if !self.busy() {
+            Hold::Idle
+        } else if self.pclk > 1 {
+            Hold::Unstoppable("stopping the clock of a busy SPI with an APB prescaler above 1")
+        } else {
+            Hold::Working(BY)
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
         }
     }
 
@@ -1032,13 +1059,13 @@ impl Regs {
     fn switch(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        shared.gates.hold(self.gate, on);
         self.pclk = shared.clocks.apb_divider();
         self.enabled += 1;
         self.shifting = false;
         self.stopping = false;
         self.enable_pins(on && self.running(), cx);
         self.switch_target(cx);
+        self.tell_gate(cx);
     }
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
@@ -1169,7 +1196,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.cr1 & SPE != 0 || self.stopping {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }

@@ -130,6 +130,12 @@
 //! 0: they read as 0, and writing 0 does nothing. Any other access with the
 //! clock off is a fault.
 //!
+//! RCC may stop the clock of a USART. One that sends stands still until the
+//! clock is back, which is a finding, and then goes on where it was. With an
+//! APB prescaler above 1 that is a fault, as PCLK need not have an edge where
+//! the USART goes on. So it is while the USART watches RX or CTS, whose changes
+//! it would miss.
+//!
 //! # Stop mode
 //!
 //! The clock stops in Stop mode. A frame that is being sent stands still, and
@@ -169,7 +175,7 @@ use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::apb::Word;
 use microsim_stm32::dmamux::Requests;
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -332,7 +338,10 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.regs(|regs| regs.frame_sent(now));
         }
         cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
-        cx.regs(|regs| regs.sending = false);
+        cx.access(|regs, bus| {
+            regs.sending = false;
+            regs.tell_gate(bus);
+        });
     }
 }
 
@@ -468,11 +477,9 @@ async fn measure(cx: &Cx<Regs>, rx: NetId, start: u64) -> bool {
     false
 }
 
-/// Drive RTS and the DMA requests, if they changed.
+/// Drive RTS and the DMA requests, if they changed, and tell the gate.
 fn drive_outputs(cx: &Cx<Regs>) {
-    for (driver, drive) in cx.regs(Regs::output_changes) {
-        cx.drive(driver, drive);
-    }
+    cx.access(Regs::drive_outputs);
 }
 
 /// What the receiver made of a frame.
@@ -636,6 +643,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
     /// HCLK cycles per PCLK cycle, read from the clock tree when UE is set. The
     /// clock tree keeps it while UE is.
     apb_divider: u64,
@@ -717,6 +726,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             gate,
+            told: Hold::Idle,
             apb_divider: 1,
             irq,
             pins,
@@ -834,6 +844,34 @@ impl Regs {
             changes.push((self.pins.rts, rts));
         }
         changes
+    }
+
+    /// Drive the outputs that changed, and tell the gate.
+    fn drive_outputs(&mut self, cx: &mut BusCx) {
+        for (driver, drive) in self.output_changes() {
+            cx.drive(driver, drive);
+        }
+        self.tell_gate(cx);
+    }
+
+    /// Tell the gate what closing it would do to the USART now, if that
+    /// changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let sending = self.sending || self.tdr.is_some() || self.break_due();
+        let hold = if self.listens() {
+            Hold::Unstoppable("stopping the clock of a USART with its receiver on")
+        } else if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
+            Hold::Unstoppable("stopping the clock of a USART with CTSE set")
+        } else if !sending {
+            Hold::Idle
+        } else if self.apb_divider > 1 {
+            Hold::Unstoppable("stopping the clock of a USART at work with an APB prescaler above 1")
+        } else {
+            Hold::Working("a USART")
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        }
     }
 
     /// Set the flag CTS if the pin has changed since the last call.
@@ -1086,7 +1124,6 @@ impl Regs {
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(value & UE != 0);
-            shared.gates.hold(self.gate, value & UE != 0);
             self.apb_divider = shared.clocks.apb_divider();
         }
         Ok(())
@@ -1237,9 +1274,7 @@ impl MemoryMapped for Regs {
         }
         self.check_clock(cx)?;
         let value = self.read_register(word.addr - self.base)?;
-        for (driver, drive) in self.output_changes() {
-            cx.drive(driver, drive);
-        }
+        self.drive_outputs(cx);
         Ok(word.read(value))
     }
 
@@ -1256,9 +1291,7 @@ impl MemoryMapped for Regs {
         }
         self.check_clock(cx)?;
         self.write_register(word.addr - self.base, word.written(value), cx)?;
-        for (driver, drive) in self.output_changes() {
-            cx.drive(driver, drive);
-        }
+        self.drive_outputs(cx);
         Ok(())
     }
 }
@@ -1302,7 +1335,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.cr1 & UE != 0 {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }

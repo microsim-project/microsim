@@ -144,7 +144,7 @@ fn a_reset_stops_a_running_peripheral() {
         (APBRSTR1, 21, &[(0x4000_5404, 8), (0x4000_541C, 40), (0x4000_5420, 9), (0x4000_5400, 1)]),
         (APBRSTR1, 31, &[(0x4000_7C0C, 1 << 9), (0x4000_7C10, 1)]), // LPTIM
         (APBRSTR2, 11, &[(0x4001_2C2C, 999), (0x4001_2C00, 1)]),    // TIM1
-        (APBRSTR2, 12, &[(0x4001_3000, 0x0344)]),                   // SPI1
+        (APBRSTR2, 12, &[(0x4001_3000, 0x0344), (0x4001_300C, 0x55)]), // SPI1
         (APBRSTR2, 20, &[(0x4001_2408, 1 << 31)]),                  // ADC, calibrating
     ];
     for (offset, bit, writes) in start {
@@ -156,9 +156,9 @@ fn a_reset_stops_a_running_peripheral() {
         let on = b.read(enables);
         let text = b.refused(enables, on & !(1 << bit));
         let kept = text.contains("a peripheral that is running");
-        // A timer stands still without its clock, which is a finding.
-        let timer = text.contains("a timer had its clock stopped while at work");
-        assert!(kept || timer, "{offset:#x} bit {bit}: {text}");
+        // One that stands still without its clock is a finding.
+        let stands = text.contains("had its clock stopped while at work");
+        assert!(kept || stands, "{offset:#x} bit {bit}: {text}");
         b.pulse(offset, 1 << bit);
         b.put(RCC_CFGR, 0b100 << 12); // PPRE: by 2
         b.set(enables, on & !(1 << bit));
