@@ -46,7 +46,8 @@
 //! UBDRSTEN, UBDIE or CBDIE set.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
-//! backup memory, the ports, the timers, eUSCI_A and eUSCI_B have models.
+//! CRC module, the backup memory, the ports, the timers, eUSCI_A and eUSCI_B
+//! have models.
 //! Every other peripheral faults when firmware touches it, naming the
 //! register.
 //!
@@ -91,6 +92,7 @@ use microsim_desc::{
 use microsim_loader::{LoadError, Segment};
 
 use super::bakmem::Bakmem;
+use super::crc::Crc;
 use super::cs::Cs;
 use super::frctl::{Frctl, gcctl0};
 use super::pmm::Pmm;
@@ -1116,6 +1118,7 @@ impl Core for Processor {
                 },
                 "bakmem" => peripherals.push(name, Bakmem::new(peripheral).map_err(refuse)?),
                 "frctl" => peripherals.push(name, Frctl::new(base)),
+                "crc" => peripherals.push(name, Crc::new(base)),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             // SFRRPCR is the reset logic's.

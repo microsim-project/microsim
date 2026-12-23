@@ -148,12 +148,12 @@ fn the_chip_is_of_revision_c_unless_built_as_a() {
 
 // ---- peripherals ----
 
-/// The CRC module, at 01C0h, SLASE59F table 6-30, has no model yet.
+/// The ADC, at 0700h, SLASE59F table 6-44, has no model yet.
 #[test]
 fn touching_a_peripheral_without_a_model_faults_naming_its_register() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #1, &0x01c0\n jmp .");
-    let register = Some("CRCDI".to_owned());
-    assert_eq!(fault(elf), named("CRC", PeripheralFault::NoModel { register, offset: 0 }));
+    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #1, &0x0700\n jmp .");
+    let register = Some("ADCCTL0".to_owned());
+    assert_eq!(fault(elf), named("ADC", PeripheralFault::NoModel { register, offset: 0 }));
 }
 
 // ---- resets ----

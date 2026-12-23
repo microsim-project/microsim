@@ -12,6 +12,7 @@ use microsim_desc::{Chip, Error};
 
 pub mod bakmem;
 pub mod chip;
+pub mod crc;
 pub mod cs;
 pub mod eusci_a;
 pub mod eusci_b;
@@ -76,6 +77,8 @@ pub(crate) fn write_lane(old: u16, offset: u32, size: Size, value: u32) -> u16 {
     }
 }
 
+#[cfg(test)]
+mod crc_tests;
 #[cfg(test)]
 mod errata_tests;
 #[cfg(test)]
