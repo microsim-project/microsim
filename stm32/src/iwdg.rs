@@ -24,15 +24,17 @@
 //! nothing (section 22.3.4). A write starts an update, which IWDG_SR shows
 //! until it completes at the fifth LSI edge after the write for the
 //! prescaler, and at the edge five counter steps on for the others (section
-//! 22.4.4). Until then the watchdog works with the old value, and the
-//! registers read it.
-// TODO: measure on hardware: how long the updates take, which section 22.4.4
-// gives as "up to five" cycles (the model: five); where the prescaler starts
-// counting after a reload and after a new prescaler value (the model: from
-// the next LSI edge, and from the update's edge); whether a system reset
-// stops a watchdog that software started, and restarts the counter of a
-// hardware watchdog, as the model does, when section 22.4.1 gives IWDG_KR's
-// reset value as "reset by Standby mode".
+//! 22.4.4). On the STM32F3 each takes 6 LSI edges: see [`Updates`]. Until
+//! then the watchdog works with the old value, and the registers read it.
+//!
+//! A system reset stops a watchdog that software started. On a revision Y
+//! STM32F303RET6 neither a software reset nor the IWDG's own reset leaves it
+//! running.
+// TODO: measure on hardware: where the prescaler starts counting after a
+// reload and after a new prescaler value (the model: from the next LSI edge,
+// and from the update's edge), and whether a system reset restarts the
+// counter of a hardware watchdog, as the model does, when section 22.4.1
+// gives IWDG_KR's reset value as "reset by Standby mode".
 //!
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
 //! the watchdog is started, when the LSI need not run, or while the update
@@ -90,8 +92,22 @@ pub const WVU: u32 = 1 << 2;
 /// reset value of IWDG_RLR and IWDG_WINR.
 const FULL: u32 = 0xFFF;
 
-/// The LSI or counter cycles an update takes: "up to five" (section
-/// 22.4.4).
+/// How long an update of IWDG_PR, IWDG_RLR or IWDG_WINR takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Updates {
+    /// Five LSI edges for the prescaler, and five counter steps for the
+    /// others: "up to five" (RM0490 rev 6 section 22.4.4).
+    CounterSteps,
+    /// These LSI edges for each, whatever the prescaler.
+    ///
+    /// RM0316 rev 10 section 25.4.4 gives "up to five RC 40 kHz cycles" for
+    /// each. A revision Y STM32F303RET6 takes 6 periods of its LSI, at PR /4
+    /// and /16 alike.
+    Lsi(u64),
+}
+
+/// The LSI edges or counter steps an update takes on the C0 and the G0: "up
+/// to five" (RM0490 rev 6 section 22.4.4).
 const UPDATE_CYCLES: u64 = 5;
 
 /// The registers of the IWDG, with the reset values of section 22.4.
@@ -107,12 +123,24 @@ pub type Iwdg = Async<Regs>;
 
 /// Add the IWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_with(description, cx, true);
+    add_with(description, cx, true, Updates::CounterSteps);
 }
 
-/// Add an IWDG that has IWDG_WINR, or one that does not, and so no window.
-pub fn add_with(description: &PeripheralDescription, cx: &mut Context, window: bool) {
-    let regs = Regs::new(description, window);
+/// Add the IWDG of the STM32F3, whose updates take 6 LSI edges: see
+/// [`Updates::Lsi`].
+pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_with(description, cx, true, Updates::Lsi(6));
+}
+
+/// Add an IWDG that has IWDG_WINR, or one that does not, and so no window,
+/// with updates that take `updates`.
+pub fn add_with(
+    description: &PeripheralDescription,
+    cx: &mut Context,
+    window: bool,
+    updates: Updates,
+) {
+    let regs = Regs::new(description, window, updates);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -167,6 +195,8 @@ pub struct Regs {
     names: Names,
     /// Whether it has IWDG_WINR.
     window: bool,
+    /// How long an update takes.
+    timing: Updates,
     started: bool,
     /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
     unlocked: bool,
@@ -191,11 +221,12 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, window: bool) -> Self {
+    fn new(description: &PeripheralDescription, window: bool, timing: Updates) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             window,
+            timing,
             started: false,
             unlocked: false,
             pr: 0,
@@ -430,9 +461,12 @@ impl Regs {
                 },
             });
         }
-        let cycles = match value {
-            Value::Prescaler => UPDATE_CYCLES,
-            Value::Reload | Value::Window => UPDATE_CYCLES * self.divider(),
+        let cycles = match (self.timing, value) {
+            (Updates::Lsi(edges), _) => edges,
+            (Updates::CounterSteps, Value::Prescaler) => UPDATE_CYCLES,
+            (Updates::CounterSteps, Value::Reload | Value::Window) => {
+                UPDATE_CYCLES * self.divider()
+            }
         };
         // The update completes at the last of those edges.
         let edge = Regs::next_edge(cx) + cycles - 1;

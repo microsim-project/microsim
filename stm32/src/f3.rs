@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, exti, flash, gpio, pwr, rcc, syscfg};
+use crate::{Constructor, Error, Model, exti, flash, gpio, iwdg, pwr, rcc, syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f3/family.toml");
@@ -68,6 +68,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::f3::add, exti::f3::REGISTERS, &["COMP1_2_3", "COMP4_5_6", "COMP7"]),
         "flash" => (flash::f3::add, flash::f3::REGISTERS, &[]),
         "gpio" => (gpio::add, gpio::REGISTERS, &[]),
+        "iwdg" => (iwdg::add_f3, iwdg::REGISTERS, &[]),
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         // The FPU's interrupt is not modelled.

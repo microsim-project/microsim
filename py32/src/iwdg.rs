@@ -10,7 +10,7 @@
 // take, on which the manual gives nothing. Puya's HAL has "5 RC LSI divided by
 // prescaler clock", as on the STM32.
 
-use microsim_stm32::iwdg::{REGISTERS as STM32, add_with};
+use microsim_stm32::iwdg::{REGISTERS as STM32, Updates, add_with};
 use microsim_stm32::{Context, ModelledRegister, PeripheralDescription};
 
 use crate::Description;
@@ -21,7 +21,7 @@ pub const REGISTERS: &[ModelledRegister] = STM32.split_at(4).0;
 
 /// Add the IWDG.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(description, cx, false);
+    add_with(description, cx, false, Updates::CounterSteps);
 }
 
 #[cfg(test)]

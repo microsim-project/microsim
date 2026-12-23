@@ -333,3 +333,81 @@ fn a_peripheral_without_a_block_answers_only_at_its_registers() {
 fn a_peripheral_past_irq63_without_a_model_names_the_register() {
     assert_eq!(load_from(0x4001_3C00), no_model("SPI4", "CR1", 0));
 }
+
+/// A chip that sleeps in a WFI loop, built with the typical parameters.
+fn sleeping() -> Standalone {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    let mut mcu =
+        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// The IWDG, RM0316 rev 10 section 25.4.
+const IWDG: u32 = 0x4000_3000;
+/// RCC_CSR, section 9.4.10, and its RMVF.
+const CSR: u32 = 0x4002_1024;
+const RMVF: u32 = 1 << 24;
+
+/// The IWDG's reset sets IWDGRSTF and PINRSTF in RCC_CSR, and stops the
+/// watchdog.
+///
+/// RM0316 rev 10 section 9.4.10: IWDGRSTF is "set by hardware when an
+/// independent watchdog reset from VDD domain occurs", and section 9.1.2
+/// has every system reset act on NRST. On a revision Y STM32F303RET6 the
+/// watchdog that software started does not run on after its reset.
+#[test]
+fn the_iwdg_reset_sets_iwdgrstf_and_stops_the_watchdog() {
+    let mut mcu = sleeping();
+    mcu.write(CSR, Size::Word, RMVF).unwrap();
+    for key in [0xCCCC, 0x5555] {
+        mcu.write(IWDG, Size::Word, key).unwrap();
+    }
+    mcu.write(IWDG + 0x08, Size::Word, 0x10).unwrap();
+    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    // 17 steps of 4 periods of the typical 40 kHz LSI: 1.7 ms.
+    mcu.write(IWDG, Size::Word, 0xAAAA).unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CSR, Size::Word), Ok(0x2400_0000));
+    mcu.write(CSR, Size::Word, RMVF).unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CSR, Size::Word), Ok(0));
+}
+
+/// IWDG_SR's PVU and RVU each clear at the sixth LSI edge after the write,
+/// more than 5 and at most 6 LSI periods later, whatever the prescaler.
+///
+/// RM0316 rev 10 section 25.4.4 gives each update as taking "up to five RC
+/// 40 kHz cycles". A revision Y STM32F303RET6 takes 6 LSI periods, at PR /4
+/// and /16 alike.
+#[test]
+fn the_iwdg_updates_take_6_lsi_periods() {
+    let mut mcu = sleeping();
+    for key in [0xCCCC, 0x5555] {
+        mcu.write(IWDG, Size::Word, key).unwrap();
+    }
+    // Past the LSI's start-up.
+    assert_eq!(mcu.run_to(Time::from_us(200)), Ok(Stop::Deadline));
+    // 25 µs a period at the typical 40 kHz.
+    let period = Time::from_us(25);
+    for (offset, value, flag) in [(0x04, 2, 1), (0x08, 0x10, 2)] {
+        let written = mcu.sim.now();
+        mcu.write(IWDG + offset, Size::Word, value).unwrap();
+        let mut now = written;
+        while mcu.read(IWDG + 0x0C, Size::Word).unwrap() & flag != 0 {
+            now += Time::from_us(1);
+            assert_eq!(mcu.run_to(now), Ok(Stop::Deadline));
+        }
+        let took = now - written;
+        assert!(took > period * 5 && took <= period * 6 + Time::from_us(1), "{took:?}");
+    }
+}
