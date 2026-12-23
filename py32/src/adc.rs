@@ -54,10 +54,10 @@
 //! Channel 11 is the temperature sensor, which puts out V30 at 30 °C and
 //! Avg_Slope more for each degree above, parameters of the chip's description
 //! from DS table 5-27. The test gives the temperature, as
-//! [`Config::temperature`](crate::Config::temperature). A conversion of it that
-//! samples for less than tS_temp, or ends its sampling within the 120 µs that
-//! the sensor takes to start, tSTART, is a finding. Puya's HAL waits only 10 µs
-//! after it sets TSEN.
+//! [`Config::temperature`](crate::Config::temperature), and the sensor is read
+//! as its sampling ends. A conversion of it that samples for less than tS_temp,
+//! or ends its sampling within the 120 µs that the sensor takes to start,
+//! tSTART, is a finding. Puya's HAL waits only 10 µs after it sets TSEN.
 //!
 //! Production measures the sensor at 30 °C and 85 °C with VCC at 3.3 V, and
 //! VREFINT, and programs the results into words that the chip's parameters give
@@ -112,8 +112,8 @@
 //! edge after the flag rises.
 //!
 //! Not modelled, and a fault: channel 4 of TIM1 as the hardware trigger
-//! (TIM1_CC4), the temperature sensor without a temperature for it to measure,
-//! and one that changes during the run.
+//! (TIM1_CC4), and the temperature sensor without a temperature for it to
+//! measure.
 // TODO: measure on hardware what TIM1_CC4 is: a pulse as channel 4 matches or
 // captures, as the "event" of Puya's LL driver suggests, or OC4REF, which rises
 // at another time in PWM mode.
@@ -183,7 +183,7 @@ use std::sync::Arc;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dmamux::ready_of;
 use microsim_stm32::gate::Gate;
@@ -646,7 +646,7 @@ fn add_with(
         vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         sensor: Sensor::new(&cx.voltages),
         ts_temp: ts_temp.expect("the chip has a least sampling time"),
-        temperature: cx.temperature,
+        temperature: cx.temperature.clone(),
     };
     let regs = Regs::new(traits, description, cx.gate(name), irq, wiring);
     let last = description.base + description.size - 1;
@@ -683,7 +683,7 @@ struct Wiring {
     /// The least sampling time of the sensor.
     ts_temp: Time,
     /// The temperature of the die, in °C, if the test gives it.
-    temperature: Option<f64>,
+    temperature: Option<Measured<f64>>,
 }
 
 /// Calibrate and convert as ADC_CR asks.
@@ -1146,7 +1146,8 @@ impl Regs {
         let Some(since) = self.sensor_since else {
             return undefined("a conversion of the temperature sensor with TSEN clear");
         };
-        let Some(celsius) = self.wiring.temperature else {
+        let temperature = self.wiring.temperature.as_ref();
+        let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time())) else {
             return refused(
                 "the ADC's temperature sensor without a temperature for it to measure \
                  (Config::temperature)",

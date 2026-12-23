@@ -41,8 +41,18 @@ impl<C: Core> Standalone<C> {
         config: impl Into<C::Config>,
         wire: impl FnOnce(&mut Sim, Rails, MachineBuilder<C>) -> MachineBuilder<C>,
     ) -> Result<Self, BuildError> {
+        Standalone::within(Sim::new(), config, wire)
+    }
+
+    /// Put a chip built from `config` into `sim`, which has nothing else in it,
+    /// as [`Standalone::wired`] does: for a config that needs the simulation,
+    /// as one with a [`Quantity`](crate::sim::Quantity) does.
+    pub fn within(
+        mut sim: Sim,
+        config: impl Into<C::Config>,
+        wire: impl FnOnce(&mut Sim, Rails, MachineBuilder<C>) -> MachineBuilder<C>,
+    ) -> Result<Self, BuildError> {
         let config = config.into();
-        let mut sim = Sim::new();
         let rails = match nominal(&C::supplies(&config)) {
             Some(volts) => sim.add_supply("VCC", "GND", volts.as_volts()),
             None => sim.add_rails("VCC", "GND"),

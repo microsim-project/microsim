@@ -1,6 +1,6 @@
 //! Physical quantities that parts measure, as a test sets them.
 
-use super::task::State;
+use super::task::{State, States};
 use super::{Sim, Time};
 
 /// A physical quantity that a part measures, such as a temperature.
@@ -11,7 +11,8 @@ use super::{Sim, Time};
 /// The value is what the part measures, its errors included: a sensor
 /// reads it as it is, to its resolution. A part reads it as of the time it
 /// measures, with [`Quantity::at`], or over the time a measurement could
-/// have been made, with [`Quantity::during`].
+/// have been made, with [`Quantity::during`]. A chip's peripheral reads it with
+/// [`BusCx::measure`](crate::peripheral::BusCx::measure).
 ///
 /// The past is fixed, so that a run stays deterministic: a test sets
 /// values only for times still to come. A quantity that is
@@ -91,6 +92,43 @@ impl<T: Clone + Send + 'static> Quantity<T> {
     }
 }
 
+/// What a chip is given to measure, such as the temperature of its die: one
+/// value for the whole run, or a [`Quantity`] that a test changes.
+///
+/// A chip's peripheral reads it with
+/// [`BusCx::measure`](crate::peripheral::BusCx::measure).
+#[derive(Clone, Debug)]
+pub enum Measured<T> {
+    Constant(T),
+    Quantity(Quantity<T>),
+}
+
+impl<T: Clone + Send + 'static> Measured<T> {
+    /// The value at `time`, or `None` if nobody has set any. `states` are those
+    /// of the simulation, which only a quantity needs.
+    pub(crate) fn at(&self, time: Time, states: Option<States>) -> Option<T> {
+        match self {
+            Measured::Constant(value) => Some(value.clone()),
+            Measured::Quantity(quantity) => {
+                let states = states.expect("a quantity is only read in a chip in a simulation");
+                states.get(&quantity.steps, |steps| value_at(steps, time).cloned())
+            }
+        }
+    }
+}
+
+impl From<f64> for Measured<f64> {
+    fn from(value: f64) -> Self {
+        Measured::Constant(value)
+    }
+}
+
+impl<T> From<Quantity<T>> for Measured<T> {
+    fn from(quantity: Quantity<T>) -> Self {
+        Measured::Quantity(quantity)
+    }
+}
+
 /// The value of the step that `time` falls in, which is the first for a time
 /// before it.
 fn value_at<T>(steps: &[(Time, T)], time: Time) -> Option<&T> {
@@ -101,6 +139,8 @@ fn value_at<T>(steps: &[(Time, T)], time: Time) -> Option<&T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peripheral::BusCx;
+    use crate::sim::Clock;
 
     const fn ms(ms: u64) -> Time {
         Time::from_ms(ms)
@@ -190,6 +230,43 @@ mod tests {
         quantity.set(&mut sim, ms(15), 2);
         let q = quantity.clone();
         assert_eq!(read(&mut sim, ms(20), move || q.at(ms(16))), Some(2));
+    }
+
+    /// What a chip's peripheral measures of `measured` at each of `times`.
+    fn measure(sim: &Sim, measured: &Measured<f64>, times: [Time; 3]) -> [Option<f64>; 3] {
+        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, sim.nets(), &clock, &mut effects);
+        cx.set_states(States(&sim.scope));
+        times.map(|time| cx.measure(measured, time))
+    }
+
+    #[test]
+    fn a_peripheral_measures_a_quantity_as_of_a_time() {
+        let mut sim = Sim::new();
+        let quantity = Quantity::new(&sim, 25.0);
+        quantity.set(&mut sim, ms(10), 85.0);
+        let values = measure(&sim, &quantity.into(), [ms(0), ms(9), ms(10)]);
+        assert_eq!(values, [25.0, 25.0, 85.0].map(Some));
+    }
+
+    #[test]
+    fn a_peripheral_measures_a_constant_at_any_time() {
+        let values = measure(&Sim::new(), &25.0.into(), [ms(0), ms(9), ms(10)]);
+        assert_eq!(values, [Some(25.0); 3]);
+    }
+
+    #[test]
+    fn a_peripheral_measures_nothing_of_a_quantity_that_nobody_has_set() {
+        let sim = Sim::new();
+        let quantity = Quantity::unset(&sim);
+        assert_eq!(measure(&sim, &quantity.into(), [ms(0), ms(9), ms(10)]), [None; 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a handle can only be used in the simulation it came from")]
+    fn a_peripheral_cannot_measure_a_quantity_of_another_simulation() {
+        let quantity = Quantity::new(&Sim::new(), 25.0);
+        measure(&Sim::new(), &quantity.into(), [ms(0); 3]);
     }
 
     #[test]

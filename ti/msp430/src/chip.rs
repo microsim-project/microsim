@@ -87,7 +87,7 @@ use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, NetId, Rails};
-use microsim_core::sim::{Builder, Sim, Time};
+use microsim_core::sim::{Builder, Measured, Sim, Time};
 use microsim_core::units::Ratio;
 use microsim_core::{ComponentFault, ComponentId, FindingKind};
 use microsim_desc::{
@@ -182,7 +182,7 @@ pub struct Config {
     /// The ADC10's calibration in segment A.
     adc10: Option<Adc10Calibration>,
     /// The temperature that the ADC10's temperature sensor reads, in °C.
-    temperature: Option<f64>,
+    temperature: Option<Measured<f64>>,
 }
 
 impl Config {
@@ -236,10 +236,11 @@ impl Config {
     }
 
     /// The temperature that the ADC10's temperature sensor reads, in °C,
-    /// its errors included, for the whole run: see [`crate::adc10`].
+    /// its errors included: see [`crate::adc10`]. It is one value for the
+    /// whole run, or a [`Quantity`](microsim_core::sim::Quantity) that changes.
     /// Without it, converting the sensor faults.
-    pub fn temperature(mut self, celsius: f64) -> Config {
-        self.temperature = Some(celsius);
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
         self
     }
 
@@ -722,7 +723,7 @@ fn new_adc10(
     peripheral: &PeripheralDescription,
     pins: &Pins,
     functions: &Functions,
-    (rails, params, temperature): (Rails, &Params, Option<f64>),
+    (rails, params, temperature): (Rails, &Params, Option<Measured<f64>>),
     sim: &mut Builder,
 ) -> Result<adc10::Adc10, String> {
     let name = &peripheral.name;
@@ -1309,7 +1310,7 @@ impl Core for Processor {
                     push_usci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "adc10" => {
-                    let analog = (rails, &params, temperature);
+                    let analog = (rails, &params, temperature.clone());
                     let new = new_adc10(device, peripheral, &pins, &functions, analog, sim);
                     *adc10_id.insert(peripherals.push(name, new.map_err(refuse)?))
                 }

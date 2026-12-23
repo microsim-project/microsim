@@ -17,7 +17,7 @@ use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
-use crate::sim::{Clock, ClockChange, Effect, Rate, Time};
+use crate::sim::{Clock, ClockChange, Effect, Measured, Rate, States, Time};
 use crate::units::Voltage;
 
 pub mod task;
@@ -101,6 +101,8 @@ pub struct BusCx<'a> {
     bus_answers: Vec<(u64, Result<u32, BusError>)>,
     /// See [`BusCx::interrupt_sources`].
     sources: Option<Box<[u32; 64]>>,
+    /// See [`BusCx::measure`].
+    states: Option<States<'a>>,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -249,7 +251,27 @@ impl<'a> BusCx<'a> {
             powered: 0,
             bus_answers: Vec::new(),
             sources: None,
+            states: None,
         }
+    }
+
+    /// The value at `time` of what the chip is given to measure, or `None` if
+    /// nobody has set any.
+    ///
+    /// A test may still change what comes after the time being processed, so
+    /// `time` is not to be later.
+    pub fn measure<T: Clone + Send + 'static>(
+        &self,
+        measured: &Measured<T>,
+        time: Time,
+    ) -> Option<T> {
+        measured.at(time, self.states)
+    }
+
+    /// For the chip: with the states of its simulation, for
+    /// [`BusCx::measure`].
+    pub(crate) fn set_states(&mut self, states: States<'a>) {
+        self.states = Some(states);
     }
 
     /// Which sources of the other peripherals request the interrupt `line`

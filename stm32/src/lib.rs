@@ -37,7 +37,7 @@ use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::net::{DriverId, Electricals, InputId, NetId, Thresholds};
-use microsim_core::sim::{self, Rate, Time};
+use microsim_core::sim::{self, Measured, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::{
@@ -1344,7 +1344,7 @@ pub struct Context<'a, 'b> {
     pub pad_drivers: PadDrivers,
     /// The temperature of the chip's die in °C, if it is given: see
     /// [`Config::temperature`].
-    pub temperature: Option<f64>,
+    pub temperature: Option<Measured<f64>>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1576,7 +1576,7 @@ pub struct Config {
     /// The factory words that the test chose, by address: see [`factory`].
     factory: Vec<(u32, u32)>,
     /// The temperature of the chip's die, in °C.
-    temperature: Option<f64>,
+    temperature: Option<Measured<f64>>,
 }
 
 /// The options whose effect is modelled, besides the family's
@@ -1647,11 +1647,13 @@ impl Config {
         Ok(self)
     }
 
-    /// The temperature of the chip's die in °C, for the whole run, which its
-    /// temperature sensor measures. Without it, converting the sensor is a
-    /// fault.
-    pub fn temperature(mut self, celsius: f64) -> Self {
-        self.temperature = Some(celsius);
+    /// The temperature of the chip's die in °C, which its temperature sensor
+    /// measures.
+    ///
+    /// It is one value for the whole run, or a [`Quantity`](sim::Quantity) that
+    /// changes. Without it, converting the sensor is a fault.
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Self {
+        self.temperature = Some(celsius.into());
         self
     }
 
@@ -2011,7 +2013,7 @@ struct Options {
     /// See [`Context::pad_drivers`], and what the driver of NRST is like.
     pad_drivers: (PadDrivers, Electricals),
     /// See [`Context::temperature`].
-    temperature: Option<f64>,
+    temperature: Option<Measured<f64>>,
     /// See [`Context::options`].
     words: Vec<u32>,
     /// See [`Context::revision`].

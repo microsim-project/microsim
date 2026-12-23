@@ -68,9 +68,10 @@ pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
 use device::{DeviceSlot, DeviceWaker, Held, WatchRequest};
 pub use loan::{Loan, LoanMut, Taken};
-pub use quantity::Quantity;
+pub use quantity::{Measured, Quantity};
 use run::Batch;
 pub use scheduler::{EventId, Scheduler};
+pub(crate) use task::States;
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Rate, Time};
 

@@ -85,7 +85,13 @@ impl Bench {
     }
 
     pub fn with(config: Config, base: u32) -> Bench {
-        let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
+        Bench::within(Sim::new(), config, base)
+    }
+
+    /// The same in `sim`, for a config with something of it.
+    pub fn within(sim: Sim, config: Config, base: u32) -> Bench {
+        let config = config.params(Param::Typical).skip_start_up();
+        let mut mcu = Standalone::within(sim, config, |_, _, chip| chip).unwrap();
         let elf = thumb_asm!(
             "
                 .word 0x20001000, main

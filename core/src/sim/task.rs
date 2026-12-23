@@ -662,6 +662,18 @@ impl<R: 'static> State<R> {
     }
 }
 
+/// The [`State`]s of a simulation, for a device while it is polled. A device
+/// runs outside the scope of the tasks, so it cannot use [`State::get`].
+#[derive(Clone, Copy)]
+pub(crate) struct States<'a>(pub(super) &'a Scope);
+
+impl States<'_> {
+    /// Read `state`.
+    pub(super) fn get<R: 'static, T>(self, state: &State<R>, read: impl FnOnce(&R) -> T) -> T {
+        self.0.use_state(state, |value| read(value))
+    }
+}
+
 /// A spawned task, as seen from outside the simulation. Ask the simulation
 /// about it: [`Sim::is_finished`](super::Sim::is_finished) and
 /// [`Sim::take_result`](super::Sim::take_result).

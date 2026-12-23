@@ -638,6 +638,7 @@ impl Chip {
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> (Performed<R>, ClockRequests) {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
+        bus.set_states(cx.states);
         bus.set_chip(
             &self.domains,
             &mut *self.shared.value,

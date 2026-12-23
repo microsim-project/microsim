@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Wake, Waker};
 
 use super::net::{Drive, DriverId, InputId, NetId, Nets};
-use super::{ComponentFault, ComponentId, EventId, Finding, Time, Woken};
+use super::{ComponentFault, ComponentId, EventId, Finding, States, Time, Woken};
 use crate::units::Voltage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,6 +94,8 @@ pub struct DeviceCx<'a> {
     pub(super) wake: Option<Time>,
     pub(super) watch: &'a mut Vec<WatchRequest>,
     pub(super) waker: &'a Waker,
+    /// For a chip, whose peripherals read a [`Quantity`](super::Quantity).
+    pub(crate) states: States<'a>,
 }
 
 impl DeviceCx<'_> {

@@ -77,7 +77,9 @@ The past is fixed: a test sets a quantity only for times still to come, so a
 run stays deterministic.
 
 The temperature of a chip's die, which its own temperature sensor measures, is
-one value for the whole run: `Config::temperature`.
+set by `Config::temperature`: one value for the whole run, or a `Quantity`. One
+`Quantity` can be shared by a chip and the sensors next to it. For a chip on its
+own, `Standalone::within` takes the simulation that the `Quantity` is of.
 
 ## Test programs
 

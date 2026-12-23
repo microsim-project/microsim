@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use super::task::{self, TaskId};
 use super::{
     Activity, Component, ComponentId, Cpu, Device, DeviceCx, DeviceId, Effect, Event, Fault,
-    Finding, Held, Id, Sim, Stop, Time,
+    Finding, Held, Id, Sim, States, Stop, Time,
 };
 
 /// Rounds at one instant before the simulation is declared stuck.
@@ -196,6 +196,7 @@ impl Sim {
                 wake: None,
                 watch: &mut new_watches,
                 waker: &slot.waker,
+                states: States(&self.scope),
             };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake));
@@ -459,6 +460,7 @@ impl Sim {
             wake: None,
             watch: &mut watch,
             waker: &slot.waker,
+            states: States(&self.scope),
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;

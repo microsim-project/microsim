@@ -43,7 +43,12 @@ pub(crate) fn config() -> Config {
 /// The chip `config` builds, on its own, with RST/NMI on VCC, as a board
 /// with the pull-up that SLAU144K table 2-3 asks for has it.
 pub(crate) fn standalone(config: Config) -> Result<Standalone, BuildError> {
-    Standalone::wired(config, |_, rails, chip| chip.connect("RST", rails.vcc))
+    standalone_in(Sim::new(), config)
+}
+
+/// The same in `sim`, for a config with something of it.
+pub(crate) fn standalone_in(sim: Sim, config: Config) -> Result<Standalone, BuildError> {
+    Standalone::within(sim, config, |_, rails, chip| chip.connect("RST", rails.vcc))
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.

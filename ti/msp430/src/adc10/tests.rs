@@ -9,17 +9,19 @@
 use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Element, Level, NetId};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Quantity, Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::ctl1;
-use crate::chip::tests::{config, of_u1, r, standalone};
+use crate::chip::tests::{config, of_u1, r, standalone_in};
 use crate::chip::{Config, Standalone};
 use crate::usci_a::tests::bench;
 
+const ADC10CTL0: u32 = 0x01B0;
 const ADC10CTL1: u32 = 0x01B2;
+const ADC10MEM: u32 = 0x01B4;
 
 /// The most cycles a test program runs.
 const CYCLES: u64 = 20_000;
@@ -31,7 +33,12 @@ fn chip(elf: &[u8]) -> Standalone {
 
 /// The chip that `config` builds, on 3 V with `elf` loaded.
 fn built(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = standalone(config).unwrap();
+    built_in(Sim::new(), config, elf)
+}
+
+/// The same in `sim`, for a config with something of it.
+fn built_in(sim: Sim, config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = standalone_in(sim, config).unwrap();
     mcu.set_volts(3.0);
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
@@ -511,6 +518,47 @@ fn the_temperature_sensor_reads_its_typical_voltage_at_the_temperature() {
         finish(&mut mcu);
         assert_eq!(r(&mcu, 5), code, "{celsius} °C");
     }
+}
+
+/// The chip with [`TEMPERATURE`], its die at 25 °C, run until ADC10BUSY is set.
+/// The next 51.2 µs sample the sensor, and the 10.4 µs after convert.
+fn sampling_at_25_degrees() -> (Standalone, Quantity<f64>) {
+    let sim = Sim::new();
+    let temperature = Quantity::new(&sim, 25.0);
+    let mut mcu = built_in(sim, config().temperature(temperature.clone()), TEMPERATURE);
+    while mcu.read(ADC10CTL1, Size::Half).unwrap() & u32::from(ctl1::BUSY) == 0 {
+        mcu.step().unwrap();
+    }
+    (mcu, temperature)
+}
+
+/// The sensor is read as SAMPCON falls, SLAU144K figure 22-3: at 85 °C if the
+/// die steps to that while it is sampled, and at 25 °C if only the conversion
+/// is still going on.
+#[test]
+fn the_temperature_sensor_reads_the_temperature_as_its_sampling_ends() {
+    for (after, code) in [(40, 878), (56, 733)] {
+        let (mut mcu, temperature) = sampling_at_25_degrees();
+        let at = mcu.now() + Time::from_us(after);
+        temperature.set(&mut mcu.sim, at, 85.0);
+        finish(&mut mcu);
+        assert_eq!(r(&mcu, 5), code, "after {after} µs");
+    }
+}
+
+/// A conversion before the die's temperature steps and one after it read the
+/// two temperatures.
+#[test]
+fn the_temperature_sensor_follows_a_temperature_that_changes() {
+    let (mut mcu, temperature) = sampling_at_25_degrees();
+    finish(&mut mcu);
+    assert_eq!(r(&mcu, 5), 733);
+    temperature.set_now(&mut mcu.sim, 85.0);
+    // ADC10SC with ENC set starts another. ADC10ON, REFON, ADC10SHT = 64 and
+    // SREF = 1 stay as they are.
+    mcu.write(ADC10CTL0, Size::Half, 0x3833).unwrap();
+    finish(&mut mcu);
+    assert_eq!(mcu.read(ADC10MEM, Size::Half), Ok(878));
 }
 
 /// "When using the temperature sensor, the sample period must be greater

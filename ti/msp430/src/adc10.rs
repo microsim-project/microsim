@@ -81,8 +81,9 @@
 //! 3.55 mV/°C from 0.986 V at 0 °C (SLAU144K figure 22-13, SLAS735J
 //! TCSENSOR). The documents give only typical values, and "The temperature
 //! sensor offset error is large" (section 22.2.8): a test sets the
-//! temperature that the sensor reads, not that of the die. The calibration
-//! in segment A, CAL_ADC_15T30 and the others, is what
+//! temperature that the sensor reads, not that of the die. The sensor is read
+//! as sampling ends. The calibration in segment A, CAL_ADC_15T30 and the
+//! others, is what
 //! [`Config::adc10_calibrated`](crate::chip::Config::adc10_calibrated)
 //! gives, the chip's own readings at 30 °C and 85 °C. Sampling the sensor
 //! for less than SLAS735J's tSensor(sample) of 30 µs faults. Selecting it
@@ -127,12 +128,12 @@
 //! # Faults
 //!
 //! Not modelled, and a fault: the temperature sensor without a temperature
-//! for it to read, a temperature that changes during the run, ISSH with ADC10SC
-//! as SHI, a clock source without an oscillator or whose crystal is starting, a
-//! DTC transfer in LPM2 to LPM4 with MCLK from LFXT1 or the VLO, one to
-//! anywhere but RAM and flash, and a conversion going on through a PUC. The
-//! basic clock module faults when ACLK or SMCLK changes while the ADC10 counts
-//! it, and the ADC10 does when MCLK does.
+//! for it to read, ISSH with ADC10SC as SHI, a clock source without an
+//! oscillator or whose crystal is starting, a DTC transfer in LPM2 to LPM4 with
+//! MCLK from LFXT1 or the VLO, one to anywhere but RAM and flash, and a
+//! conversion going on through a PUC. The basic clock module faults when ACLK
+//! or SMCLK changes while the ADC10 counts it, and the ADC10 does when MCLK
+//! does.
 //!
 //! What SLAU144K leaves unsettled faults too: a change of the bits that
 //! "can be modified only when ENC = 0" while ENC is set, a change of
@@ -160,7 +161,7 @@ use std::sync::Arc;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault, Voltage};
 use microsim_desc::Peripheral as Description;
 
@@ -340,14 +341,14 @@ pub struct Wiring {
 }
 
 /// The parameters that the chip's description gives the ADC10.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Params {
     /// fADC10OSC, in Hz.
     pub osc_hz: u64,
     /// The internal reference with REF2_5V clear and set, in volts.
     pub vref: [f64; 2],
     /// The temperature that the temperature sensor reads, in °C, if given.
-    pub temperature: Option<f64>,
+    pub temperature: Option<Measured<f64>>,
 }
 
 /// Where a conversion is.
@@ -778,7 +779,7 @@ impl Regs {
         };
         match code {
             None => {
-                let code = Some(self.convert(channel, sampled - start, cx)?);
+                let code = Some(self.convert(channel, start..sampled, cx)?);
                 self.state = State::Converting { channel, start, sampled, done, code };
                 Ok(())
             }
@@ -817,11 +818,11 @@ impl Regs {
         Ok(self.volts(net, cx))
     }
 
-    /// The voltage of `channel`, sampled for `sample`. Table 22-5.
+    /// The voltage of `channel`, sampled over `sample`. Table 22-5.
     fn input(
         &self,
         channel: u16,
-        sample: Time,
+        sample: Range<Time>,
         cx: &mut BusCx,
     ) -> Result<Option<f64>, PeripheralFault> {
         let wiring = Arc::clone(&self.wiring);
@@ -829,27 +830,28 @@ impl Regs {
             0..=7 => self.pin(wiring.channels[usize::from(channel)], cx),
             8 => self.pin(wiring.veref_plus, cx),
             9 => self.pin(wiring.vref_minus, cx),
-            10 => self.sensor(sample),
+            10 => self.sensor(sample, cx),
             12..=15 if wiring.channels[usize::from(channel)].is_some() => {
                 self.pin(wiring.channels[usize::from(channel)], cx)
             }
-            _ if sample < TVMID => Err(PeripheralFault::Undefined {
+            _ if sample.end - sample.start < TVMID => Err(PeripheralFault::Undefined {
                 what: "VMID sampled for less than SLAS735J's tVMID(sample), 1220 ns",
             }),
             _ => Ok(Some(self.vcc(cx)? / 2.0)),
         }
     }
 
-    /// The temperature sensor's voltage, sampled for `sample`. SLAU144K
+    /// The temperature sensor's voltage, sampled over `sample`. SLAU144K
     /// section 22.2.8: "the sample period must be greater than 30 µs".
-    fn sensor(&self, sample: Time) -> Result<Option<f64>, PeripheralFault> {
-        let Some(celsius) = self.params.temperature else {
+    fn sensor(&self, sample: Range<Time>, cx: &BusCx) -> Result<Option<f64>, PeripheralFault> {
+        let temperature = self.params.temperature.as_ref();
+        let Some(celsius) = temperature.and_then(|given| cx.measure(given, sample.end)) else {
             return Err(PeripheralFault::Unmodelled {
                 what: "the ADC10's temperature sensor without a temperature for it to read \
                        (Config::temperature)",
             });
         };
-        if sample < TSENSOR {
+        if sample.end - sample.start < TSENSOR {
             return Err(PeripheralFault::Undefined {
                 what: "the temperature sensor sampled for less than SLAS735J's \
                        tSensor(sample), 30 µs",
@@ -940,17 +942,18 @@ impl Regs {
         Ok(())
     }
 
-    /// The code that `channel`, sampled for `sample`, converts to, if its
+    /// The code that `channel`, sampled over `sample`, converts to, if its
     /// voltage and the references' are known. Section 22.2.1.
     fn convert(
         &self,
         channel: u16,
-        sample: Time,
+        sample: Range<Time>,
         cx: &mut BusCx,
     ) -> Result<Option<u16>, PeripheralFault> {
+        let sampled_for = sample.end - sample.start;
         let vin = self.input(channel, sample, cx)?;
         let [Some(plus), Some(minus)] = self.references(cx)? else { return Ok(None) };
-        self.check_burst(plus, sample)?;
+        self.check_burst(plus, sampled_for)?;
         let Some(vin) = vin else { return Ok(None) };
         if plus <= minus {
             return Err(PeripheralFault::Undefined {

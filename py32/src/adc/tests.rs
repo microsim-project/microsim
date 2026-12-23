@@ -7,6 +7,7 @@
 //! cycles.
 
 use microsim_core::param::Param;
+use microsim_core::sim::{Quantity, Sim};
 use microsim_core::units::Voltage;
 
 use super::*;
@@ -793,7 +794,12 @@ fn a_hasty_conversion_of_vrefint_is_a_finding() {
 /// The bench with the temperature sensor on and selected, sampled for 239.5
 /// cycles at 8 MHz, 30 µs, from 200 µs after TSEN.
 fn with_sensor(config: Config) -> Bench {
-    let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
+    with_sensor_in(Sim::new(), config)
+}
+
+/// The same in `sim`, for a config with something of it.
+fn with_sensor_in(sim: Sim, config: Config) -> Bench {
+    let mut b = Bench::within(sim, config, ADC).enable(RCC_APBENR2, 1 << 20);
     b.mcu.set_volts(VCC);
     b.at(100).set(reg::CHSELR, 1 << 11).set(reg::CCR, TSEN).set(reg::SMPR, 7).wait(1600);
     b
@@ -818,6 +824,26 @@ fn channel_11_is_the_temperature_sensor() {
         assert_eq!(b.result(), code(volts), "{param:?} at {celsius} degrees C");
         assert!(b.kinds().is_empty());
     }
+}
+
+/// The sensor is sampled as the sampling ends (RM section 14.3.7), so a step of
+/// the die's temperature during the 239.5 cycles of sampling counts, and one
+/// during the conversion after it only for the next.
+#[test]
+fn the_temperature_sensor_follows_a_temperature_that_changes() {
+    let sim = Sim::new();
+    let temperature = Quantity::new(&sim, 30.0);
+    let config = Config::new(device()).temperature(temperature.clone());
+    let mut b = with_sensor_in(sim, config);
+    let start = b.start();
+    b.at(start + 200);
+    temperature.set_now(&mut b.mcu.sim, 85.0);
+    b.at(start + 245);
+    temperature.set_now(&mut b.mcu.sim, -40.0);
+    assert_eq!(b.result(), code(0.8975));
+    b.start();
+    assert_eq!(b.result(), code(0.585));
+    assert!(b.kinds().is_empty());
 }
 
 /// RM section 14.8: "Temperature (in °C) = (85 °C - 30 °C) / (TSCAL2 - TSCAL1)
