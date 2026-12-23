@@ -14,6 +14,36 @@
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Rate;
 
+use crate::Description;
+
+/// An APB, whose PCLK clocks the peripherals on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apb {
+    /// APB1, or the only APB of a chip that has one.
+    One,
+    /// APB2, on a chip with two.
+    Two,
+}
+
+/// The APB that `peripheral` is on, as the RCC register with its clock enable
+/// names it, or None for one off the APBs.
+///
+/// RM0316 rev 10 sections 9.4.7 and 9.4.8 give the STM32F3 RCC_APB2ENR for
+/// APB2 and RCC_APB1ENR for APB1. RM0490 rev 6 sections 6.4.14 and 6.4.15 give
+/// the STM32C0 RCC_APBENR1 and RCC_APBENR2, both for its one APB, as RM0444
+/// does the STM32G0.
+pub fn apb_of(chip: &Description, peripheral: &str) -> Option<Apb> {
+    let gate = chip.gates.iter().find(|gate| gate.peripheral == peripheral)?;
+    let rcc = chip.peripherals.iter().find(|rcc| rcc.name == "RCC")?;
+    let register =
+        rcc.registers.iter().find(|register| register.address - rcc.base == gate.register)?;
+    match register.name.as_str() {
+        "APB2ENR" => Some(Apb::Two),
+        name if name.starts_with("APB") => Some(Apb::One),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Clocks {
     hclk: Rate,
@@ -144,6 +174,14 @@ impl Clocks {
     /// HCLK cycles per PCLK2 cycle, on a chip with two APBs.
     pub fn apb2_divider(&self) -> u64 {
         self.apb2_divider
+    }
+
+    /// HCLK cycles per cycle of the PCLK of `apb`.
+    pub fn divider(&self, apb: Apb) -> u64 {
+        match apb {
+            Apb::One => self.apb_divider,
+            Apb::Two => self.apb2_divider,
+        }
     }
 
     pub fn flash_latency(&self) -> u32 {

@@ -32,7 +32,8 @@ What changes for users of `microsim-stm32`.
 - `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.
 - `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
 - `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
-- `rcc::f3::APB2ENR` is RCC_APB2ENR's offset.
+- `clocks::Apb` names an APB, `clocks::apb_of` the one a peripheral is on, and
+  `Clocks::divider` its PCLK's divider.
 - `rtc::Prescaler::tick_after` gives the tick of ck_apre after an edge.
 - `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,

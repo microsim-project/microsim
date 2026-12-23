@@ -84,6 +84,7 @@ use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
+use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Serving;
 use crate::gate::{Gate, Hold};
 use crate::{
@@ -345,7 +346,11 @@ async fn item(
         if let Err(what) = found {
             bus.fault(PeripheralFault::Unmodelled { what });
         }
-        found.ok().map(|on| (on, bus.shared::<Shared>().clocks.apb_divider()))
+        found.ok().map(|on| {
+            let clocks = &bus.shared::<Shared>().clocks;
+            let divider = if let Bus::Apb(_, apb) = on { clocks.divider(apb) } else { 1 };
+            (on, divider)
+        })
     });
     let (on, divider) = bus?;
     // The access is the one the CPU would make. The bridge makes a narrow one
@@ -360,7 +365,7 @@ async fn item(
         // AN2548 rev 9 section 5.1.2: "two APB clock cycles as the base
         // minimum, one extra AHB cycle for bridge synchronization if the APB
         // frequency is lower than AHB".
-        (Bus::Apb(extra), _) => (2 + extra) * divider + u64::from(divider > 1),
+        (Bus::Apb(extra, _), _) => (2 + extra) * divider + u64::from(divider > 1),
     };
     Some((answer, cycles))
 }
@@ -370,9 +375,9 @@ async fn item(
 enum Bus {
     /// Memory, or nothing.
     Memory,
-    /// A peripheral on the APB, with the APB clock cycles the access takes
+    /// A peripheral on an APB, with the APB clock cycles the access takes
     /// beyond a standard one.
-    Apb(u64),
+    Apb(u64, Apb),
 }
 
 /// A peripheral's registers as the DMA reaches them.
@@ -380,8 +385,8 @@ enum Bus {
 struct Target {
     first: u32,
     last: u32,
-    /// Whether the peripheral is on the APB.
-    apb: bool,
+    /// The APB the peripheral is on, if it is.
+    apb: Option<Apb>,
     /// The APB clock cycles an access to a register takes beyond a standard
     /// one, for its offset and whether it is a write.
     extra: fn(u32, bool) -> u64,
@@ -491,19 +496,6 @@ impl Channel {
     }
 }
 
-/// Whether `peripheral` is on the APB, as the RCC register with its clock
-/// enable says: APBENR1 or APBENR2 (RM0490 rev 6 sections 6.4.14 and 6.4.15).
-fn on_apb(chip: &Description, peripheral: &PeripheralDescription) -> bool {
-    let Some(gate) = chip.gates.iter().find(|gate| gate.peripheral == peripheral.name) else {
-        return false;
-    };
-    let rcc = chip.peripherals.iter().find(|rcc| rcc.name == "RCC");
-    let register = rcc.and_then(|rcc| {
-        rcc.registers.iter().find(|register| register.address - rcc.base == gate.register)
-    });
-    register.is_some_and(|register| register.name.starts_with("APB"))
-}
-
 /// `addr` with the bits below `size` cleared. Sections 11.6.5 and 11.6.6:
 /// for 16 bits "bit 0 … is ignored", and for 32 bits "bits 1 and 0".
 fn aligned(addr: u32, size: Size) -> u32 {
@@ -561,7 +553,7 @@ impl Regs {
         let peripherals = chip.peripherals.iter().map(|p| Target {
             first: p.base,
             last: p.base + (p.size - 1),
-            apb: on_apb(chip, p),
+            apb: apb_of(chip, &p.name),
             extra: if p.kind == "pwr" { traits.extra_pwr_cycles } else { |_, _| 0 },
         });
         let irqs = interrupts_of(description);
@@ -605,7 +597,9 @@ impl Regs {
             self.peripherals.iter().find(|target| (target.first..=target.last).contains(&addr));
         match found {
             None => Ok(Bus::Memory),
-            Some(target) if target.apb => Ok(Bus::Apb((target.extra)(addr - target.first, write))),
+            Some(&Target { apb: Some(apb), first, extra, .. }) => {
+                Ok(Bus::Apb(extra(addr - first, write), apb))
+            }
             Some(_) => Err("a DMA transfer to or from the registers of a peripheral off the APB"),
         }
     }

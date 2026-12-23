@@ -103,8 +103,6 @@ const CIR: u32 = 0x08;
 const APB2RSTR: u32 = 0x0C;
 const APB1RSTR: u32 = 0x10;
 const AHBENR: u32 = 0x14;
-/// RCC_APB2ENR, whose bits gate the peripherals on APB2 (section 9.4.7).
-pub const APB2ENR: u32 = 0x18;
 const BDCR: u32 = 0x20;
 const CSR: u32 = 0x24;
 const AHBRSTR: u32 = 0x28;

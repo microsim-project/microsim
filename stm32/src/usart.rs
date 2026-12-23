@@ -136,9 +136,10 @@ use microsim_core::sim::{Clock, Time, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
+use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, rcc};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -335,8 +336,8 @@ pub fn add_lpuart(description: &PeripheralDescription, _chip: &Description, cx: 
 }
 
 /// Add a USART of the STM32F3, with its TX and RX signals. Its kernel clock is
-/// PCLK2 if RCC_APB2ENR gates it, as USART1's, else PCLK1 (RM0316 rev 10
-/// section 9.2).
+/// the PCLK of its APB, PCLK2 for USART1 and PCLK1 for the others (RM0316 rev
+/// 10 section 9.2).
 pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let variant = match description.variant.as_deref() {
@@ -345,17 +346,8 @@ pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut 
         Some("uart5") => Variant::F3Uart5,
         other => panic!("{name} is no USART of the STM32F3: {other:?}"),
     };
-    let gate = chip.gates.iter().find(|gate| &gate.peripheral == name);
-    let apb2 = gate.is_some_and(|gate| gate.register == rcc::f3::APB2ENR);
-    add_variant(description, variant, if apb2 { Apb::Two } else { Apb::One }, cx);
-}
-
-/// The APB that an instance is on, whose PCLK clocks it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Apb {
-    /// APB1, or the only APB of a chip that has one.
-    One,
-    Two,
+    let apb = apb_of(chip, name).expect("a USART is on an APB");
+    add_variant(description, variant, apb, cx);
 }
 
 fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, cx: &mut Context) {
@@ -856,10 +848,7 @@ impl Regs {
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(value & UE != 0);
-            self.apb_divider = match self.apb {
-                Apb::One => shared.clocks.apb_divider(),
-                Apb::Two => shared.clocks.apb2_divider(),
-            };
+            self.apb_divider = shared.clocks.divider(self.apb);
         }
         Ok(())
     }
