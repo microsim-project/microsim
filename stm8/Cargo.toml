@@ -1,7 +1,7 @@
 [package]
 name = "microsim-stm8"
 description = "STM8 CPU core and STM8S chips for Microsim: the STM8S003, STM8S103, STM8S105 and STM8S207"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

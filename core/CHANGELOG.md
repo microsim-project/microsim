@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-core`.
 
-## 0.1.1 (unreleased)
+## 0.2.0 (unreleased)
 
 - A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer
   lost when the clock of another domain changes first.
@@ -11,6 +11,8 @@ What changes for users of `microsim-core`.
   replaces a change from the edge after, which was a panic.
 - A chip's reset just before a change of its clock no longer panics. The change
   does not come.
+- Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
+  whose own methods do the same, the latter in cycles.
 
 ## 0.1.0
 

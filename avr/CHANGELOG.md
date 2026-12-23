@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-avr`.
 
-## 0.1.1 (unreleased)
+## 0.2.0 (unreleased)
 
 - ADC: ADIF and ADSC show the end of a conversion that ADSC starts 2 cycles
   after its last edge of the ADC's clock, as on an ATmega2560, and no longer 3.
@@ -12,6 +12,7 @@ What changes for users of `microsim-avr`.
   CKADC2, as the later ones do, and so ends later than before.
 - ADC: an auto triggered first differential conversion faults, as when it
   starts is not known. It was timed as one that ADSC starts before.
+- Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0
 

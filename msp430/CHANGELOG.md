@@ -11,6 +11,7 @@ What changes for users of `microsim-msp430`.
   that differ from unit to unit.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
+- Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0
 

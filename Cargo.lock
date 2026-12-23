@@ -228,9 +228,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "log"
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-arm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-avr"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-atdf",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-board"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-core",
  "microsim-netlist",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "microsim-loader",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-desc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-core",
  "serde",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-devices"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-core",
  "microsim-proto",
@@ -393,7 +393,7 @@ version = "0.1.0"
 
 [[package]]
 name = "microsim-parts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-avr",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-core",
 ]
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-riscv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-rp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-stm8"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-wdc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",

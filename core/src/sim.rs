@@ -50,7 +50,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Waker;
 
-mod async_cx;
 mod builder;
 mod device;
 mod loan;
@@ -62,7 +61,6 @@ mod scheduler;
 pub mod task;
 mod time;
 
-pub use async_cx::AsyncCx;
 pub use builder::Builder;
 pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};

@@ -2,6 +2,10 @@
 
 What changes for users of `microsim-parts`.
 
+## 0.2.0 (unreleased)
+
+- Breaking: uses `microsim-core` 0.2.0.
+
 ## 0.1.0
 
 The first release, with 74-series and 4000-series logic, memories, I/O

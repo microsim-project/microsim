@@ -5,6 +5,7 @@ What changes for users of `microsim-py32`.
 ## 0.2.0 (unreleased)
 
 - Breaking: `Family` and `Description` are those of `microsim-stm32` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0
 

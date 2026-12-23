@@ -57,7 +57,7 @@ use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
-use crate::sim::{AsyncCx, Clock, Effect, LoanMut, Taken, Time};
+use crate::sim::{Clock, Effect, LoanMut, Taken, Time};
 
 /// The register side of an async peripheral: register access, and what
 /// the peripheral adds to it.
@@ -190,9 +190,8 @@ const ELSEWHERE: &str = "a peripheral's context only works in its own function";
 /// An async peripheral's handle to its registers, its chip and the nets.
 /// It is `Copy`: pass it around freely.
 ///
-/// Its own methods count time in cycles of its clock: the chip's, or that
-/// of the clock domain it is in. Through
-/// [`AsyncCx`], it counts in [`Time`], as a task does.
+/// It counts time in cycles of its clock: the chip's, or that of the clock
+/// domain it is in.
 pub struct Cx<R> {
     /// The [`Async`] this belongs to.
     id: u64,
@@ -424,51 +423,6 @@ impl<R> Cx<R> {
     /// registers deferred.
     pub fn written(&self) -> Wait<'_, R> {
         self.wait(On::Written(self.with_shared(|shared| shared.writes)))
-    }
-}
-
-impl<R> AsyncCx for Cx<R> {
-    /// The time of the edge of its clock being processed.
-    fn now(&self) -> Time {
-        self.with_bus(|bus| bus.clock.time_of_edge(bus.cycle))
-    }
-
-    fn nets<T>(&self, read: impl FnOnce(&Nets) -> T) -> T {
-        Cx::nets(self, |nets, _| read(nets))
-    }
-
-    fn drive(&self, driver: DriverId, drive: Drive) {
-        Cx::drive(self, driver, drive);
-    }
-
-    fn report(&self, finding: Finding<()>) {
-        Cx::report(self, finding);
-    }
-
-    fn unmodelled(&self, what: &'static str) {
-        self.fault(PeripheralFault::Unmodelled { what });
-    }
-
-    fn undefined(&self, what: &'static str) {
-        self.fault(PeripheralFault::Undefined { what });
-    }
-
-    /// Wait for the first edge of its clock at or after `time`.
-    async fn until(&self, time: Time) {
-        loop {
-            // A change of the clock's frequency moves its edges, so the edge
-            // is found again then.
-            let edge = self.with_bus(|bus| bus.clock.edge_at_or_after(time));
-            let (which, ()) =
-                crate::sim::first([Cx::until(self, edge), self.clock_changed()]).await;
-            if which == 0 {
-                return;
-            }
-        }
-    }
-
-    fn changed(&self, net: NetId) -> impl Future<Output = ()> + Send {
-        Cx::changed(self, net)
     }
 }
 
@@ -753,7 +707,8 @@ impl<R> Async<R> {
     ///
     /// It runs while its clock is stopped too, as in a chip's Stop mode. The
     /// next edge is then the one that the clock starts again with, which has no
-    /// time yet.
+    /// time yet: [`Clock::time_of_edge`] panics for it. [`BusCx::moment`] is
+    /// the time then.
     #[must_use]
     pub fn between_edges(mut self) -> Self {
         self.between_edges = true;
@@ -2044,135 +1999,5 @@ mod tests {
         peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
         waits.poll(&mut peripheral, &mut cx);
         assert_eq!(waits.next_cycle(), Some(10), "the wait for cycle 20 is given up");
-    }
-
-    /// The times that a function saw, through [`AsyncCx`].
-    type Times = Arc<Mutex<Vec<Time>>>;
-
-    /// An async peripheral whose function `behaviour` gets its context and
-    /// somewhere to keep the times it sees.
-    fn seeing<F: Future<Output = ()> + Send + 'static>(
-        behaviour: impl Fn(Cx<u8>, Times) -> F + Send + 'static,
-    ) -> (Async<u8>, Times) {
-        let times = Times::default();
-        let kept = times.clone();
-        (Async::new(0u8, move |cx| behaviour(cx, kept.clone())), times)
-    }
-
-    /// Through [`AsyncCx`], the function counts in time: now is the time of
-    /// the edge being processed, and a wait for a time ends at the first
-    /// edge at or after it.
-    #[test]
-    fn a_peripherals_async_context_counts_time_at_the_edges_of_its_clock() {
-        let (mut peripheral, times) = seeing(|cx, times| async move {
-            AsyncCx::until(&cx, Time::from_ns(2_500)).await;
-            times.lock().unwrap().push(AsyncCx::now(&cx));
-            AsyncCx::delay(&cx, Time::from_us(2)).await;
-            times.lock().unwrap().push(AsyncCx::now(&cx));
-        });
-        let (nets, clock, mut waits) = (Nets::new(), Clock::new(1_000_000), Waits::default());
-        let mut poll = |cycle: u64| {
-            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, &clock, &mut Vec::new()));
-            waits.next_cycle()
-        };
-        assert_eq!(poll(0), Some(3), "2.5 µs is between the edges at 2 µs and 3 µs");
-        assert_eq!(poll(3), Some(5));
-        assert_eq!(poll(5), None);
-        assert_eq!(*times.lock().unwrap(), [Time::from_us(3), Time::from_us(5)]);
-    }
-
-    /// A change of the clock's frequency moves its edges, and a wait for a
-    /// time follows them.
-    #[test]
-    fn a_peripherals_wait_for_a_time_follows_a_change_of_its_clock() {
-        let (mut peripheral, times) = seeing(|cx, times| async move {
-            AsyncCx::until(&cx, Time::from_us(10)).await;
-            times.lock().unwrap().push(AsyncCx::now(&cx));
-        });
-        let (nets, mut clock, mut waits) = (Nets::new(), Clock::new(1_000_000), Waits::default());
-        let mut poll = |cycle: u64, clock: &Clock| {
-            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, clock, &mut Vec::new()));
-            (waits.next_cycle(), waits.waits_for_clock())
-        };
-        assert_eq!(poll(0, &clock), (Some(10), true));
-        // From the edge at 4 µs, the edges are 0.5 µs apart: 12 more to 10 µs.
-        clock.set_frequency(4, 2_000_000);
-        assert_eq!(poll(4, &clock), (Some(16), true));
-        assert_eq!(poll(16, &clock), (None, false));
-        assert_eq!(*times.lock().unwrap(), [Time::from_us(10)]);
-    }
-
-    #[test]
-    fn a_peripheral_waits_for_a_net_and_drives_through_its_async_context() {
-        let mut nets = Nets::new();
-        let (input, output) = (nets.add("IN"), nets.add("OUT"));
-        let stimulus = nets.add_driver(input, BENCH, Electrical::PLACEHOLDER);
-        let out = nets.add_driver(output, BENCH, Electrical::PLACEHOLDER);
-        let (mut peripheral, _) = seeing(move |cx, _| async move {
-            AsyncCx::changed(&cx, input).await;
-            if AsyncCx::level(&cx, input) == Level::High {
-                AsyncCx::drive(&cx, out, Drive::High);
-            }
-        });
-        let (clock, mut waits) = (Clock::new(1_000_000), Waits::default());
-        let mut poll = |cycle: u64, nets: &Nets| {
-            let mut effects = Vec::new();
-            waits.poll(&mut peripheral, &mut BusCx::new(cycle, nets, &clock, &mut effects));
-            effects
-        };
-        assert_eq!(poll(0, &nets), []);
-        nets.drive(stimulus, Drive::High, Time::from_us(7));
-        let driven = Effect::Drive { driver: out, drive: Drive::High, time: Time::from_us(7) };
-        assert_eq!(poll(7, &nets), [driven]);
-    }
-
-    /// A wait that is given up returns `None` at the first edge at or after
-    /// the end of its span.
-    #[test]
-    fn a_peripheral_gives_up_a_wait_through_its_async_context() {
-        let mut nets = Nets::new();
-        let input = nets.add("IN");
-        let (mut peripheral, times) = seeing(move |cx, times| async move {
-            let given_up = AsyncCx::within(&cx, Time::from_ns(2_500), cx.changed(input)).await;
-            assert_eq!(given_up, None);
-            times.lock().unwrap().push(AsyncCx::now(&cx));
-        });
-        let (clock, mut waits) = (Clock::new(1_000_000), Waits::default());
-        let mut poll = |cycle: u64| {
-            waits.poll(&mut peripheral, &mut BusCx::new(cycle, &nets, &clock, &mut Vec::new()));
-            (waits.next_cycle(), waits.nets())
-        };
-        assert_eq!(poll(0), (Some(3), vec![input]));
-        assert_eq!(poll(3), (None, vec![]));
-        assert_eq!(*times.lock().unwrap(), [Time::from_us(3)]);
-    }
-
-    #[test]
-    fn a_peripheral_reports_a_finding_through_its_async_context() {
-        let mut nets = Nets::new();
-        let net = nets.add("IN");
-        let finding = Finding::protocol(net, Time::ZERO, "a test");
-        let (mut peripheral, _) = seeing(move |cx, _| async move { AsyncCx::report(&cx, finding) });
-        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
-        peripheral.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
-        assert_eq!(effects, [Effect::Finding(Finding::protocol(net, Time::ZERO, "a test"))]);
-    }
-
-    #[test]
-    fn a_peripheral_stops_the_machine_on_what_is_not_modelled() {
-        let (mut peripheral, _) = seeing(|cx, _| async move { cx.unmodelled("a test") });
-        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
-        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
-        peripheral.poll(&mut cx);
-        assert_eq!(cx.take_fault(), Some(PeripheralFault::Unmodelled { what: "a test" }));
-    }
-
-    #[test]
-    fn a_peripheral_stops_the_machine_on_what_is_undefined() {
-        let (mut peripheral, _) = seeing(|cx, _| async move { cx.undefined("a test") });
-        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
-        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
-        peripheral.poll(&mut cx);
-        assert_eq!(cx.take_fault(), Some(PeripheralFault::Undefined { what: "a test" }));
     }
 }
