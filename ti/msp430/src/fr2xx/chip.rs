@@ -33,7 +33,10 @@
 //! "A device that is unprogrammed or blank is defined as having its reset
 //! vector value, at memory address FFFEh, equal to FFFFh. Upon system reset
 //! of a blank device, the device automatically enters operating mode LPM4",
-//! SLAU445I section 1.2.1.
+//! SLAU445I section 1.2.1. SLAZ664S BSL18 says that an empty reset vector
+//! invokes the boot loader instead, except on the revisions that the erratum
+//! affects. So a blank chip of those enters LPM4, and one of any other
+//! revision faults, as the boot loader has no model.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
 //! backup memory, the ports, the timers, eUSCI_A and eUSCI_B have models.
@@ -76,7 +79,7 @@ use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
-    Chip as Description, PadDrivers, Peripheral as PeripheralDescription, set_param,
+    Chip as Description, PadDrivers, Peripheral as PeripheralDescription, Revision, set_param,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -165,11 +168,20 @@ const UNWRITTEN_FETCH: ComponentFault =
 const UNWRITTEN_READ: ComponentFault =
     ComponentFault::Undefined { what: "a read of RAM that nothing has written" };
 
+/// What a blank chip of a revision that SLAZ664S BSL18 does not affect
+/// faults with: its empty reset vector invokes the boot loader.
+const BLANK_BOOTS: ComponentFault = ComponentFault::Unmodelled {
+    what: "the boot loader, which an empty reset vector invokes on revisions that SLAZ664S BSL18 \
+           does not affect",
+};
+
 /// What an MSP430FR2xx chip is built from: the chip, as its description
-/// gives it, its part and its parameters.
+/// gives it, its silicon revision, its part and its parameters.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
+    /// The silicon revision, if the description lists any.
+    revision: Option<Revision>,
     /// The part, which decides the package.
     part: Option<String>,
     params: Params,
@@ -181,7 +193,32 @@ impl Config {
     /// the simulation chooses them. Building it fails until it is given its
     /// part.
     pub fn new(device: &'static Description) -> Config {
-        Config { device, part: None, params: Params::default(), skip_start_up: false }
+        let revision = device.revisions.last().cloned();
+        Config { device, revision, part: None, params: Params::default(), skip_start_up: false }
+    }
+
+    /// Build the chip as its silicon revision `name`, as the chip is marked,
+    /// such as `"A"`: the errata that not every revision has are those of
+    /// that one. Refused if the description does not list it.
+    ///
+    /// Without it, the chip is of the latest revision that the description
+    /// lists, the one with the highest number.
+    pub fn revision(mut self, name: &str) -> Result<Config, String> {
+        let Description { name: chip, revisions, .. } = self.device;
+        if revisions.is_empty() {
+            return Err(format!("the description of the {chip} lists no silicon revisions"));
+        }
+        let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
+            let names: Vec<_> = revisions.iter().map(|revision| &revision.name[..]).collect();
+            return Err(format!("the {chip} has no revision {name}, only {}", names.join(", ")));
+        };
+        self.revision = Some(revision.clone());
+        Ok(self)
+    }
+
+    /// Whether the chip is of one of the silicon revisions `names`.
+    fn is_revision(&self, names: &[&str]) -> bool {
+        self.revision.as_ref().is_some_and(|revision| names.contains(&&revision.name[..]))
     }
 
     /// The part, such as `MSP430FR2433IRGE`. Building the chip fails if the
@@ -264,6 +301,8 @@ pub struct Processor {
     /// The next instruction runs with every interrupt masked: the system
     /// NMI was requested as its handler returned.
     one_instruction: bool,
+    /// A blank chip enters LPM4, rather than invoking the boot loader.
+    blank_sleeps: bool,
 }
 
 /// What a step of the core waits for.
@@ -279,7 +318,7 @@ enum Waiting {
 }
 
 impl Processor {
-    fn new(nonmaskable: u64, system_nmi: Option<u32>) -> Processor {
+    fn new(nonmaskable: u64, system_nmi: Option<u32>, blank_sleeps: bool) -> Processor {
         Processor {
             cpu: Cpux::new(),
             waiting: None,
@@ -291,6 +330,7 @@ impl Processor {
             returned: None,
             system_nmi,
             one_instruction: false,
+            blank_sleeps,
         }
     }
 
@@ -395,7 +435,11 @@ impl Processor {
             }
             Step::FetchReset { .. } => return Ok(CoreStep::Waiting(now, Request::Reset(PUC))),
             Step::Started(_) => {
-                if mem.value(RESET_VECTOR..RESET_VECTOR + 2) == Some(0xFFFF) {
+                let blank = mem.value(RESET_VECTOR..RESET_VECTOR + 2) == Some(0xFFFF);
+                if blank && !self.blank_sleeps {
+                    return Err(BLANK_BOOTS);
+                }
+                if blank {
                     let mut registers = self.cpu.registers();
                     registers.r[2] |= u32::from(LOW_POWER);
                     self.cpu.set_registers(registers);
@@ -865,6 +909,15 @@ fn system_nmi(device: &Description) -> Option<u32> {
     sys.interrupts.iter().find(|i| i.name == "system_nmi").map(|i| i.number)
 }
 
+/// Whether a blank chip built from `config` enters LPM4. SLAU445I section
+/// 1.2.1 says that "the device automatically enters operating mode LPM4".
+/// SLAZ664S BSL18 says instead that an empty reset vector "should invoke the
+/// BSL, but it does not on affected devices", the MSP430FR2433's revision A.
+/// The model follows the errata: only a chip that BSL18 affects sleeps.
+fn blank_sleeps(config: &Config) -> bool {
+    config.device.name == "MSP430FR2433" && config.is_revision(&["A"])
+}
+
 /// The vectors of `device`'s NMIs, which GIE does not mask: SYS's, which
 /// collects their sources. SLAU445I section 1.3.1.
 fn nonmaskable(device: &Description) -> u64 {
@@ -891,7 +944,8 @@ impl Core for Processor {
     }
 
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
-        let Config { device, part, params, skip_start_up } = config;
+        let blank_sleeps = blank_sleeps(&config);
+        let Config { device, part, params, skip_start_up, .. } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
@@ -966,7 +1020,7 @@ impl Core for Processor {
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
         place_counters(device, &mut chip);
-        let processor = Processor::new(nonmaskable(device), system_nmi(device));
+        let processor = Processor::new(nonmaskable(device), system_nmi(device), blank_sleeps);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
 

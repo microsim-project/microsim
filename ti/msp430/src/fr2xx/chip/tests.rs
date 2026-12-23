@@ -115,13 +115,35 @@ fn an_access_to_the_device_descriptors_faults() {
 /// "A device that is unprogrammed or blank is defined as having its reset
 /// vector value, at memory address FFFEh, equal to FFFFh. Upon system reset of
 /// a blank device, the device automatically enters operating mode LPM4",
-/// SLAU445I section 1.2.1.
+/// SLAU445I section 1.2.1. SLAZ664S BSL18 says that an empty reset vector
+/// "should invoke the BSL, but it does not on affected devices", revision A
+/// only: on A the chip sleeps, and on C, which invokes the boot loader, it
+/// faults, as that has no model.
 #[test]
-fn a_blank_chip_enters_lpm4() {
-    let mut mcu = Standalone::new(config()).unwrap();
-    mcu.load(&[Segment { addr: 0xFFFE, data: vec![0xFF, 0xFF] }]).unwrap();
-    mcu.run(MAX_CYCLES).unwrap();
-    assert_eq!(mcu.cpu.cpu.registers().sr(), 0x00F0);
+fn a_blank_chip_enters_lpm4_only_on_revision_a() {
+    let blank = |config: Config| {
+        let mut mcu = Standalone::new(config).unwrap();
+        mcu.load(&[Segment { addr: 0xFFFE, data: vec![0xFF, 0xFF] }]).unwrap();
+        (mcu.run(MAX_CYCLES), mcu.cpu.cpu.registers().sr())
+    };
+    let (stop, sr) = blank(config().revision("A").unwrap());
+    assert!(stop.is_ok(), "{stop:?}");
+    assert_eq!(sr, 0x00F0);
+    let (stop, _) = blank(config().revision("C").unwrap());
+    assert_eq!(of_u1(stop.unwrap_err()), super::BLANK_BOOTS);
+}
+
+/// The chip is of its latest revision, C, unless it is built as another.
+/// SLAZ664S section 5.3 gives revision A the hardware revision 10h and B and
+/// C 11h, which the description lists C alone with, as B has C's errata.
+#[test]
+fn the_chip_is_of_revision_c_unless_built_as_a() {
+    let revision =
+        |config: Config| config.revision.map(|revision| (revision.name, revision.number));
+    assert_eq!(revision(config()), Some(("C".to_owned(), 0x11)));
+    assert_eq!(revision(config().revision("A").unwrap()), Some(("A".to_owned(), 0x10)));
+    let refused = config().revision("B").unwrap_err();
+    assert_eq!(refused, "the MSP430FR2433 has no revision B, only A, C");
 }
 
 // ---- peripherals ----
