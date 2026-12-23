@@ -736,7 +736,9 @@ impl Net {
         let (since, before) = self.track.last();
         self.count_ticking(before, wave);
         self.track.put_right(wave);
-        self.changes += before.edges_between(since, now);
+        // The edges of a clock that goes on are still counted as its own.
+        let [over, running] = [before, wave].map(|wave| wave.edges_between(since, now));
+        self.changes += over.saturating_sub(running);
     }
 
     /// The push-pull driver that forces the net while another driver forces

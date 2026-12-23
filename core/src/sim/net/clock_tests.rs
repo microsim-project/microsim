@@ -250,6 +250,21 @@ fn each_edge_is_a_change_but_not_one_of_the_wave() {
     assert_eq!(nets.changes(net), changes + 4, "divided, it rises at 20 ns");
 }
 
+/// A source added to a net behind a resistor changes nothing about the clock
+/// before it.
+#[test]
+fn a_net_that_becomes_a_supply_changes_nothing_on_a_clocked_net_behind_a_resistor() {
+    let (mut nets, rails, net) = bench();
+    let far = nets.add("FAR");
+    resistor(&mut nets, [net, far], 1_000);
+    let osc = nets.add_driver(net, OSC, PLACEHOLDER);
+    nets.drive(osc, Drive::Clock(square(0)), Time::ZERO);
+    nets.advance(NS(12));
+    let (changes, wave) = (nets.changes(net), nets.wave(net));
+    nets.add_source(far, rails.gnd, 2.0);
+    assert_eq!((nets.changes(net), nets.wave(net)), (changes, wave));
+}
+
 /// A comparator that starts to read a clock that runs already has edges for
 /// whoever watches its net.
 #[test]
