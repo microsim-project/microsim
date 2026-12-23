@@ -1000,7 +1000,7 @@ impl Rcc {
                        chip fails to enter (ES0418 rev 6 section 2.2.6)",
             });
         }
-        if self.outputs_on() {
+        if self.outputs_stop() {
             return Err(mco::IN_STOP);
         }
         let now = cx.clock.time_of_edge(cx.cycle);

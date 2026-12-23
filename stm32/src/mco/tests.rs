@@ -493,6 +493,32 @@ fn a_clock_on_an_open_drain_pin_is_a_fault() {
     assert!(fault.contains("a clock output on an open-drain pin (GPIO OTYPER)"), "{fault}");
 }
 
+/// A revision B STM32G071 on a NUCLEO-G071RB has MCO on the LSI go on in Stop
+/// 0 and Stop 1, waking the core with an EXTI event at each rising edge, and
+/// MCO of SYSCLK not. RM0444 rev 6 section 5.2.15 does not say. Stop mode is
+/// refused with MCO of a clock that it stops, whose level is not known then.
+#[test]
+fn the_g0s_output_of_the_lsi_goes_on_in_stop_mode() {
+    // As for the C0's Stop mode below.
+    let code = [0x2104_4802, 0xBF30_6001, 0xBF00_E7FE, 0xE000_ED10];
+    let mut mcu = running(stm32g071::device(), &code);
+    modify(&mut mcu, RCC_CSR2, 0, 1);
+    wait(&mut mcu, us(200));
+    modify(&mut mcu, RCC_CFGR, 0, mco(LSI, 0));
+    wait(&mut mcu, us(100));
+    let from = mcu.now();
+    wait(&mut mcu, us(1_000));
+    let gated = mcu.chip.shared::<crate::Shared>().stopped.unwrap();
+    assert!(!mcu.chip.domains().running(gated), "the chip is in Stop mode");
+    assert_eq!(clock_on(&mcu, "PA8"), Some((32_000, 1)));
+    assert!((31..=33).contains(&rises(&mcu, from, mcu.now()).len()), "32 periods in 1 ms");
+    let mut mcu = running(stm32g071::device(), &code);
+    modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0));
+    let until = mcu.now() + us(10);
+    let fault = mcu.run_to(until).unwrap_err().to_string();
+    assert!(fault.contains("Stop mode with a clock output on (RCC_CFGR MCOSEL)"), "{fault}");
+}
+
 /// RM0490 rev 6 section 6.2.13 has it that LSCO "remains available in Stop
 /// mode", and says nothing of MCO.
 #[test]

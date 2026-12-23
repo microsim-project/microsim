@@ -34,9 +34,18 @@ pub(super) const TIMER_CLOCKS: [&str; 4] = [RTCCLK, HSE_32, LSI, LSE];
 const SELECT: [u32; 2] = [24, 16];
 
 impl Rcc {
-    /// Whether RCC_CFGR has any output carry a clock.
-    pub(super) fn outputs_on(&self) -> bool {
-        SELECT.iter().any(|shift| self.cfgr >> shift & 0xF != 0)
+    /// Whether RCC_CFGR has an output carry a clock that Stop mode stops, or
+    /// any clock, on a family whose outputs in Stop mode are not known.
+    ///
+    /// A revision B STM32G071 on a NUCLEO-G071RB has MCO on the LSI go on in
+    /// Stop 0 and Stop 1, and MCO of SYSCLK not: the LSI and the LSE go on.
+    pub(super) fn outputs_stop(&self) -> bool {
+        SELECT.iter().any(|shift| {
+            let select = self.cfgr >> shift & 0xF;
+            let kept = self.layout.series == Series::G0
+                && matches!(select, 0b0110 | 0b0111 | 0b1100..=0b1111);
+            select != 0 && !kept
+        })
     }
 
     /// Refuse the outputs that RCC_CFGR `cfgr` asks for if their clocks are
