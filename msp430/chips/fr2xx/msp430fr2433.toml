@@ -287,6 +287,29 @@ typical = "1 ms"
 conditions = "VCC = 3 V"
 checked = true
 
+# SLASE59F table 5-3: tWAKE-UP LPM3.5 and tWAKE-UP LPM4.5, the "Wake-up time
+# from LPM3.5 to active mode" and from LPM4.5, from "the edge of an external
+# wake-up signal" until "the first instruction of the user program is
+# executed" (note 2). From LPM4.5 it is 350 us with SVSHE = 1 and 1 ms with
+# SVSHE = 0, the latter here as tWAKE-UP-LPM4.5-NOSVS.
+[parameter."tWAKE-UP-LPM3.5"]
+type = "time"
+typical = "350 us"
+conditions = "VCC = 3 V"
+checked = true
+
+[parameter."tWAKE-UP-LPM4.5"]
+type = "time"
+typical = "350 us"
+conditions = "VCC = 3 V, SVSHE = 1"
+checked = true
+
+[parameter."tWAKE-UP-LPM4.5-NOSVS"]
+type = "time"
+typical = "1 ms"
+conditions = "VCC = 3 V, SVSHE = 0"
+checked = true
+
 # SLASE59F table 5-3: tRESET, "Pulse duration required at RST/NMI pin to
 # accept a reset".
 [parameter.tRESET]

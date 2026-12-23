@@ -91,6 +91,8 @@ mod errata_tests;
 #[cfg(test)]
 mod i2c_tests;
 #[cfg(test)]
+mod lpmx5_tests;
+#[cfg(test)]
 mod mpy32_tests;
 #[cfg(test)]
 mod port_tests;

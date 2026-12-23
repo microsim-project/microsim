@@ -59,6 +59,7 @@ use std::collections::BTreeSet;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_desc::{Chip, Peripheral as Description};
 
@@ -72,6 +73,8 @@ pub mod source {
     pub const BOR: u16 = 0x02;
     /// RST/NMI low in its reset function.
     pub const RST: u16 = 0x04;
+    /// A wake-up from LPM3.5 or LPM4.5, a BOR.
+    pub const LPMX5: u16 = 0x08;
     /// PMMSWBOR, a software BOR.
     pub const PMMSWBOR: u16 = 0x06;
     /// PMMSWPOR, a software POR.
@@ -107,18 +110,22 @@ pub enum Depth {
     Brownout,
 }
 
-/// How deep a reset after `cause` goes. A watchdog's reset and a software
-/// reset are PUCs, SLAU445I section 1.2, which [`Reset::Software`] stands
-/// for whatever its source.
+/// How deep a reset after `cause` goes.
+///
+/// A watchdog's reset and a software reset are PUCs, SLAU445I section 1.2,
+/// which [`Reset::Software`] stands for whatever its source. LPM3.5 and
+/// LPM4.5, [`Reset::Standby`] and
+/// [`Reset::Shutdown`], lose "The register content of all modules", and
+/// "Any exit from LPMx.5 causes a BOR", section 1.4.3: a BOR, which the
+/// chip enters the mode with.
 pub fn depth(cause: Reset) -> Result<Depth, PeripheralFault> {
     match cause {
         Reset::PowerOn => Ok(Depth::Brownout),
-        Reset::External | Reset::SoftwareBrownout => Ok(Depth::Bor),
+        Reset::External | Reset::SoftwareBrownout | Reset::Standby | Reset::Shutdown => {
+            Ok(Depth::Bor)
+        }
         Reset::SoftwarePowerOn => Ok(Depth::Por),
         Reset::Software | Reset::Watchdog => Ok(Depth::Puc),
-        Reset::Standby | Reset::Shutdown => {
-            Err(PeripheralFault::Unmodelled { what: "a wake-up from LPM3.5 or LPM4.5" })
-        }
         Reset::WindowWatchdog | Reset::OptionBytes => Err(PeripheralFault::Unmodelled {
             what: "a reset by a window watchdog or for option bytes, which the chip does not have",
         }),
@@ -152,7 +159,47 @@ pub struct Shared {
     /// The inputs of peripherals that the ports give pins to, named like
     /// `TA0.CCI1A`: see [`crate::port`].
     pub inputs: BTreeSet<String>,
+    /// PMMCTL0's PMMREGOFF, with which LPM4's bits enter LPM3.5 or LPM4.5:
+    /// see [`crate::fr2xx::pmm`].
+    pub regulator_off: bool,
+    /// LPM3.5 or LPM4.5, while the chip is in it.
+    pub lpmx5: Option<Lpmx5>,
 }
+
+/// LPM3.5 or LPM4.5, which the chip is in. See [`crate::fr2xx::pmm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lpmx5 {
+    /// LPM3.5, in which the RTC counts, rather than LPM4.5.
+    pub rtc: bool,
+    /// The chip entered it with SVSHE set.
+    pub svs: bool,
+    /// When a wake-up event came, if one has.
+    pub woken: Option<Time>,
+}
+
+impl Shared {
+    /// Whether the low-power mode `mode`, SR's bits from CPUOFF, is LPM3.5
+    /// or LPM4.5: LPM4's bits with PMMREGOFF set. SLAU445I table 1-2.
+    pub fn enters_lpmx5(&self, mode: u32) -> bool {
+        self.regulator_off && mode & LPM4 == LPM4
+    }
+
+    /// Whether the chip is in LPM3.5 or LPM4.5, and nothing has woken it.
+    pub fn asleep_in_lpmx5(&self) -> bool {
+        self.lpmx5.is_some_and(|lpmx5| lpmx5.woken.is_none())
+    }
+
+    /// Wake the chip from LPM3.5 or LPM4.5 by an event at `time`, unless
+    /// an earlier one has.
+    pub fn wake_from_lpmx5(&mut self, time: Time) {
+        if let Some(lpmx5) = &mut self.lpmx5 {
+            lpmx5.woken.get_or_insert(time);
+        }
+    }
+}
+
+/// LPM4's bits of SR, CPUOFF, OSCOFF, SCG0 and SCG1, from CPUOFF.
+const LPM4: u32 = 0b1111;
 
 impl Shared {
     /// What the peripherals of `device` share after power-on, as the
@@ -175,6 +222,8 @@ impl Shared {
             nwaits: 0,
             ecc: 0,
             inputs: BTreeSet::new(),
+            regulator_off: false,
+            lpmx5: None,
         })
     }
 }

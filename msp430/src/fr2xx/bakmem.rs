@@ -5,6 +5,8 @@
 //! and section 7.1 has the memory work "from AM to LPM3.5", in which only
 //! the RTC's supply stays: so it keeps what is written to it through any
 //! reset that leaves the supply on, and holds nothing known after power-on.
+//! It keeps it in LPM3.5, and loses it in LPM4.5, as SLASE59F table 6-1 has
+//! the backup memory on in LPM3.5 and off in LPM4.5.
 //! A read of a byte that nothing has written since faults.
 
 use microsim_core::PeripheralFault;
@@ -78,9 +80,9 @@ impl Peripheral for Bakmem {
         false
     }
 
-    /// Only power-on loses what it holds.
+    /// Only power-on and LPM4.5 lose what it holds.
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             self.bytes.fill(None);
         }
         Ok(())

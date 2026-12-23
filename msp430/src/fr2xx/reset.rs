@@ -47,6 +47,21 @@
 //!
 //! A POR or a PUC that a peripheral starts holds the chip for a cycle.
 //!
+//! In LPM3.5 and LPM4.5 the chip is held in reset, see [`crate::fr2xx::pmm`].
+//! The RAM loses its supply as it enters one, "The SRAM content is lost",
+//! SLAU445I section 1.4.3. The reset logic waits for a wake-up event, which
+//! the ports and the RTC signal on a net of the chip's, `PMM.WAKE`, and
+//! then sets SYSRSTIV's flag 08h, "LPMx.5 wakeup (BOR)", SLASE59F table 6-9,
+//! and lets the chip go after the wake-up time, from the event to "the
+//! first instruction of the user program", table 5-3 and its note 2. That
+//! is tWAKE-UP LPM3.5 from LPM3.5, and from LPM4.5 tWAKE-UP LPM4.5, which
+//! is longer with SVSHE clear, as "enabling the SVS also results in
+//! approximately 10 times faster start-up time", SLAU445I section 2.2.4. Each
+//! is a parameter of the chip's description. RST/NMI low in LPM3.5 or LPM4.5
+//! resets the chip as it does otherwise: "Pulling the reset pin during the
+//! LPM4.5 low-power reset state causes the device to enter its default reset
+//! state", section 2.2.5.
+//!
 //! Not modelled: "The external RST/NMI terminal is pulled low on a BOR reset
 //! condition", SLAU445I section 2.2.10, for a time that the documents do not
 //! give, and Spy-Bi-Wire, which shares the pin.
@@ -65,14 +80,14 @@
 
 use microsim_core::param::Params;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Time, first};
 use microsim_core::{ComponentId, Finding, PeripheralFault};
 use microsim_desc::Chip;
 
 use super::sfr::{IFG1, RPCR, ifg1, rpcr};
-use super::sys::{Depth, Shared, depth, flag, source};
+use super::sys::{Depth, Lpmx5, Shared, depth, flag, source};
 use super::{read_lane, write_lane};
 use crate::port::Pin;
 use crate::reset::{BY, last_pulse, nmi_edges_after};
@@ -91,6 +106,43 @@ pub fn delay(
         return Err("its description needs a checked parameter tWAKE-UP-RESET, a time".to_owned());
     };
     parameter.time_in(params, sim, component)
+}
+
+/// What the reset logic needs to see the chip through LPM3.5 and LPM4.5.
+#[derive(Clone, Copy, Debug)]
+pub struct Wake {
+    /// The net on which the ports and the RTC wake the chip.
+    pub net: NetId,
+    /// The address of the RAM, which loses its supply.
+    pub ram: u32,
+    /// tWAKE-UP LPM3.5.
+    pub lpm35: Time,
+    /// tWAKE-UP LPM4.5 with SVSHE clear, and with it set.
+    pub lpm45: [Time; 2],
+}
+
+/// What the reset logic of `chip` needs for LPM3.5 and LPM4.5, with the
+/// wake-up net `net` and the RAM at `ram`.
+///
+/// The wake-up times are the description's checked parameters
+/// `tWAKE-UP-LPM3.5`, `tWAKE-UP-LPM4.5` and `tWAKE-UP-LPM4.5-NOSVS`, as
+/// `params` choose their values.
+pub fn wake(
+    chip: &Chip,
+    params: &Params,
+    (sim, component): (&Sim, ComponentId),
+    (net, ram): (NetId, u32),
+) -> Result<Wake, String> {
+    let time = |symbol: &str| {
+        let parameter = chip.parameter(symbol).filter(|parameter| parameter.checked);
+        let Some(parameter) = parameter.filter(|parameter| parameter.time().is_some()) else {
+            return Err(format!("its description needs a checked parameter {symbol}, a time"));
+        };
+        parameter.time_in(params, sim, component)
+    };
+    let lpm35 = time("tWAKE-UP-LPM3.5")?;
+    let lpm45 = [time("tWAKE-UP-LPM4.5-NOSVS")?, time("tWAKE-UP-LPM4.5")?];
+    Ok(Wake { net, ram, lpm35, lpm45 })
 }
 
 /// RST/NMI: its pin, the driver of its pull resistor and the address of
@@ -120,6 +172,8 @@ pub struct Logic {
     pulled: Drive,
     /// When the last pulse fell that was reported as too short.
     reported: Option<Time>,
+    /// What it needs for LPM3.5 and LPM4.5.
+    wake: Wake,
 }
 
 impl MemoryMapped for Logic {
@@ -180,12 +234,14 @@ impl Registers for Logic {
 ///
 /// It holds the chip in reset for `delay` after a BOR, and after power-on
 /// if `at_power_on`. A low pulse of `shortest` on the pin surely resets the
-/// chip. The pull resistor drives the pin with `pulled` at power-on.
+/// chip. The pull resistor drives the pin with `pulled` at power-on. `wake`
+/// sees the chip through LPM3.5 and LPM4.5.
 pub fn new(
     (delay, at_power_on): (Time, bool),
     rst: Rst,
     shortest: Time,
     pulled: Drive,
+    wake: Wake,
 ) -> Async<Logic> {
     let logic = Logic {
         delay,
@@ -196,6 +252,7 @@ pub fn new(
         nmi_since: None,
         pulled,
         reported: None,
+        wake,
     };
     Async::new(logic, behaviour)
 }
@@ -209,7 +266,8 @@ pub fn pull(value: u16) -> Drive {
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { delay, at_power_on, rst, .. } = cx.regs(|logic| logic.clone());
+    let Logic { delay, at_power_on, rst, wake, .. } = cx.regs(|logic| logic.clone());
+    lpmx5(&cx, rst, wake).await;
     let start = cx.now();
     let started = cx.nets(|_, clock| clock.time_of_edge(start));
     let powered = cx.nets(|_, clock| clock.edge_at_or_after(cx.powered_at() + delay));
@@ -294,6 +352,71 @@ async fn behaviour(cx: Cx<Logic>) {
                 }
                 first([changed, written]).await;
             }
+        }
+    }
+}
+
+/// See the chip through LPM3.5 or LPM4.5, if it entered one as it reset.
+///
+/// It takes the RAM's supply, waits for a wake-up event, and lets the chip go
+/// the wake-up time after it, unless RST/NMI resets the chip first.
+async fn lpmx5(cx: &Cx<Logic>, rst: Rst, wake: Wake) {
+    let off = matches!(cx.last_reset(), Some((Reset::Standby | Reset::Shutdown, _)));
+    if !off || cx.running_since().is_some() {
+        return;
+    }
+    cx.access(|_, bus| bus.memory(MemoryRequest::PowerOff(wake.ram)));
+    drive_pull(cx, rst, cx.access(|_, bus| bus.shared::<Shared>().sfr[RPCR]));
+    let (woken, lpmx5) = loop {
+        let changed = [cx.changed(rst.pin.net), cx.changed(wake.net)];
+        if by_rst(cx, rst) {
+            return std::future::pending().await;
+        }
+        let lpmx5 = cx.access(|_, bus| bus.shared::<Shared>().lpmx5);
+        let lpmx5 = lpmx5.expect("the PMM has the chip enter LPM3.5 or LPM4.5 as it resets");
+        if let Some(woken) = lpmx5.woken {
+            break (woken, lpmx5);
+        }
+        first(changed).await;
+    };
+    cx.access(|_, bus| bus.shared_mut::<Shared>().resets |= flag(source::LPMX5));
+    let time = match lpmx5 {
+        Lpmx5 { rtc: true, .. } => wake.lpm35,
+        Lpmx5 { svs, .. } => wake.lpm45[usize::from(svs)],
+    };
+    let until = cx.nets(|_, clock| clock.edge_at_or_after(woken + time));
+    loop {
+        let changed = cx.changed(rst.pin.net);
+        if by_rst(cx, rst) {
+            return std::future::pending().await;
+        }
+        if cx.now() >= until || first([cx.until(until), changed]).await.0 == 0 {
+            break;
+        }
+    }
+    cx.access(|_, bus| {
+        bus.shared_mut::<Shared>().lpmx5 = None;
+        bus.release_reset();
+    });
+}
+
+/// Reset the chip by RST/NMI `rst`, in its reset function, if the pin is
+/// low, and report a level that is not plain. Returns whether it reset it.
+fn by_rst(cx: &Cx<Logic>, rst: Rst) -> bool {
+    let (at, level) = cx.nets(|nets, _| {
+        *nets.readings(rst.pin.input).last().expect("a net's history is never empty")
+    });
+    match level {
+        Level::Low => {
+            cx.access(|_, bus| bus.hold_in_reset(Reset::External));
+            true
+        }
+        Level::High => false,
+        level => {
+            if let Some(finding) = Finding::unclear_input(level, rst.pin.net, at, BY) {
+                cx.report(finding);
+            }
+            false
         }
     }
 }

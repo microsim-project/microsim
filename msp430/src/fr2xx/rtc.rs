@@ -45,6 +45,26 @@
 //! which [`Depth::Brownout`] stands for, and keep their values through a PUC,
 //! a POR and a BOR.
 //!
+//! # LPM3.5 and LPM4.5
+//!
+//! The RTC is on the RTC LDO, which keeps its supply in LPM3.5, SLAU445I
+//! section 1.4.3, and the chip enters LPM3.5 rather than LPM4.5 while it
+//! counts (see [`crate::fr2xx::pmm`]). It goes on counting the VLO there, which
+//! runs in LPM3.5, SLASE59F table 6-1, and an overflow with RTCIE set wakes
+//! the chip, "The corresponding interrupt flag in the RTC is set", SLAU445I
+//! section 1.4.3.2: the RTC drives a net of the chip's high for it, which the
+//! reset logic follows (see [`crate::fr2xx::reset`]). In LPM4.5 "the RTC LDO
+//! and the connected modules are switched off", so the registers are as after
+//! a brownout once the chip wakes.
+//!
+//! After LPM3.5 "the state of the I/Os and the modules connected to the RTC
+//! LDO are locked and remain unchanged until you clear the LOCKLPM5 bit",
+//! section 1.4.3.2, and section 1.4.3.3 has firmware set the registers "exactly
+//! the same way as they were configured before" meanwhile. So the counter
+//! counts on, and reads see it, but neither document says what a write does
+//! then: a write, or a read of RTCIV, which clears RTCIFG, faults until
+//! LOCKLPM5 is cleared.
+//!
 //! # Not modelled, or not settled
 //!
 //! A fault, as not modelled: XT1CLK, which has no model, the counter counting
@@ -65,6 +85,9 @@
 //! - LPM4 while the counter counts the VLO, as SLAU445I section 15.1 has the
 //!   RTC count "in AM and all LPMs except LPM4.5", and SLASE59F section 6.10.11
 //!   and table 6-1 have it off in LPM4,
+//! - LPM3.5 while the counter counts SMCLK, which is off in LPM3.5, SLASE59F
+//!   table 6-1, and while RTCIFG requests the interrupt, as neither document
+//!   says whether a flag that is set already wakes the chip,
 //! - a byte read of RTCIV's upper byte, which may or may not clear RTCIFG, and
 //!   writes of RTCIV and RTCCNT, whose bits are read-only, tables 15-3 and
 //!   15-5.
@@ -76,6 +99,7 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::Peripheral as Description;
@@ -109,7 +133,7 @@ mod offset {
 const RTCMOD_RESET: u16 = 0xBEEF;
 
 /// What the RTC is named as among those that count a clock.
-const WHO: &str = "the RTC";
+pub const WHO: &str = "the RTC";
 
 /// The low-power mode's bits, SR's bits 7:4 shifted down.
 mod mode {
@@ -143,12 +167,19 @@ pub struct Regs {
     through_reset: bool,
     /// The counter's clock domain.
     counting: Counting,
+    /// LOCKLPM5's net, which is low while it lets the RTC go.
+    lock: NetId,
+    /// The driver of the net that wakes the chip from LPM3.5.
+    wake: DriverId,
+    /// The chip has been in LPM3.5, and LOCKLPM5 may hold the registers.
+    held: bool,
 }
 
 pub type Rtc = Async<Regs>;
 
-/// The RTC `description`, as after a brownout.
-pub fn new(description: &Description) -> Result<Rtc, String> {
+/// The RTC `description`, as after a brownout, which LOCKLPM5's net `lock`
+/// holds after LPM3.5, and which wakes the chip from LPM3.5 with `wake`.
+pub fn new(description: &Description, (lock, wake): (NetId, DriverId)) -> Result<Rtc, String> {
     let interrupt = description.interrupts.iter().find(|i| i.name == "global");
     let Some(vector) = interrupt.map(|i| i.number) else {
         return Err(format!("{} has no interrupt global", description.name));
@@ -166,16 +197,24 @@ pub fn new(description: &Description) -> Result<Rtc, String> {
         mode: 0,
         through_reset: false,
         counting: Counting::default(),
+        lock,
+        wake,
+        held: false,
     };
     Ok(Async::new(regs, behaviour))
 }
 
-/// Start once the chip runs, then keep the counter worked out: again after a
-/// write, after the core sleeps or wakes, after its clock changes, and at the
-/// next overflow.
+/// Start once the chip runs, or at once in LPM3.5, then keep the counter
+/// worked out: again after a write, after the core sleeps or wakes, after its
+/// clock changes, and at the next overflow.
 async fn behaviour(cx: Cx<Regs>) {
-    cx.running().await;
-    cx.access(Regs::start);
+    let standby = matches!(cx.last_reset(), Some((Reset::Standby, _)));
+    if standby && cx.running_since().is_none() {
+        cx.access(Regs::follow);
+    } else {
+        cx.running().await;
+        cx.access(Regs::start);
+    }
     loop {
         let wake = cx.access(|regs, bus| {
             regs.catch_up(bus);
@@ -227,8 +266,10 @@ impl Regs {
         self.follow(cx);
     }
 
-    /// Have the clock system keep the clock that RTCSS selects.
-    fn follow(&self, cx: &mut BusCx) {
+    /// Have the clock system keep the clock that RTCSS selects, and stop
+    /// waking the chip.
+    fn follow(&mut self, cx: &mut BusCx) {
+        cx.drive(self.wake, Drive::HighZ);
         let counted = self.line();
         if cx.shared::<Shared>().clocks.counted_by(WHO) != counted {
             cx.shared_mut::<Shared>().clocks.count(WHO, counted);
@@ -261,6 +302,10 @@ impl Regs {
             (self.at, self.prescale) = (Some(time), 0);
             (self.count, self.shadow, self.reload) = (0, Some(self.modulo), false);
             self.ctl |= ctl::RTCIFG;
+            if self.ctl & ctl::RTCIE != 0 && cx.shared::<Shared>().asleep_in_lpmx5() {
+                cx.shared_mut::<Shared>().wake_from_lpmx5(time);
+                cx.drive(self.wake, Drive::High);
+            }
         }
         let Some(at) = self.at else { return };
         if let Some(clock) = self.clock(cx).filter(|_| self.cycles_to_overflow().is_some()) {
@@ -273,6 +318,19 @@ impl Regs {
             self.count += cycles as u16;
         }
         self.at = Some(at.max(to));
+    }
+
+    /// Fault for an access that would change the RTC, if LOCKLPM5 holds it
+    /// after LPM3.5.
+    fn check_held(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        self.held &= cx.nets.level(self.lock) != Level::Low;
+        match self.held {
+            true => Err(PeripheralFault::Undefined {
+                what: "a write to the RTC, or a read of RTCIV, while LOCKLPM5 holds it after \
+                       LPM3.5, which SLAU445I section 1.4.3.2 says \"remain[s] unchanged\"",
+            }),
+            false => Ok(()),
+        }
     }
 
     /// The offset of the register at `addr`, which the chip maps the RTC's
@@ -328,7 +386,10 @@ impl MemoryMapped for Regs {
                     what: "a read of RTCIV_H, which SLAU445I does not say clears RTCIFG or not",
                 });
             }
-            offset::RTCIV => self.clear_iv(),
+            offset::RTCIV => {
+                self.check_held(cx)?;
+                self.clear_iv()
+            }
             offset::RTCMOD => self.modulo,
             offset::RTCCNT => self.count,
             _ => unreachable!("the chip maps the RTC's registers only"),
@@ -344,6 +405,7 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
+        self.check_held(cx)?;
         match self.offset(addr) {
             offset::RTCCTL => self.write_ctl(write_lane(self.ctl, addr, size, value), cx),
             offset::RTCMOD => {
@@ -375,7 +437,22 @@ impl Registers for Regs {
             return Ok(false);
         }
         let requests = cx.shared::<Shared>().clocks.requests;
+        let lpm35 = cx.shared::<Shared>().enters_lpmx5(mode) && self.line().is_some();
+        let pending = self.ctl & (ctl::RTCIE | ctl::RTCIFG) == ctl::RTCIE | ctl::RTCIFG;
         match self.line() {
+            Some(Line::Smclk) if lpm35 => {
+                return Err(PeripheralFault::Undefined {
+                    what: "LPM3.5 while the RTC counts SMCLK, which SLASE59F table 6-1 has off \
+                           in LPM3.5",
+                });
+            }
+            _ if lpm35 && pending => {
+                return Err(PeripheralFault::Undefined {
+                    what: "LPM3.5 while RTCIFG requests the RTC's interrupt, which the documents \
+                           do not say wakes the chip or not",
+                });
+            }
+            _ if lpm35 => {}
             Some(Line::Smclk) if mode & mode::SCG1 != 0 && requests & csctl8::SMCLKREQEN != 0 => {
                 return Err(PeripheralFault::Undefined {
                     what: "LPM3 or LPM4 while the RTC counts SMCLK with SMCLKREQEN set, which \
@@ -396,10 +473,16 @@ impl Registers for Regs {
     }
 
     /// The registers reset with a brownout only, `-{0}`: a PUC, a POR and a
-    /// BOR leave them alone.
+    /// BOR leave them alone. LPM4.5 takes their supply, and in LPM3.5 the RTC
+    /// counts on.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if depth(cause).is_ok_and(|depth| depth == Depth::Brownout) {
+        if depth(cause).is_ok_and(|depth| depth == Depth::Brownout) || cause == Reset::Shutdown {
             self.clone_from(initial);
+            return;
+        }
+        if cause == Reset::Standby {
+            (self.mode, self.held) = (0, true);
+            self.counting = Counting::default();
             return;
         }
         self.through_reset = self.line().is_some();

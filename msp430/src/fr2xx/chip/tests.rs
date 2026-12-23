@@ -357,22 +357,6 @@ fn the_pmm_s_registers_read_their_reset_values() {
     assert_eq!([5, 6, 7].map(|n| r(&mcu, n)), [0x9640, 0x9600, 0x0000]);
 }
 
-/// "Regulator is turned off when going to LPM3 or LPM4. System enters LPM3.5
-/// or LPM4.5", SLAU445I table 2-2, which have no model.
-#[test]
-fn entering_lpmx_5_faults() {
-    let elf = msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov.b #0xa5, &0x0121
-         bis.b #0x10, &0x0120
-         bis #0xf0, sr
-         jmp ."
-    );
-    let what = "LPM3.5 and LPM4.5";
-    assert_eq!(fault(elf), named("PMM", PeripheralFault::Unmodelled { what }));
-}
-
 // ---- SFR, SYS and BAKMEM ----
 
 /// SFRIFG1 is 0082h after reset, JMBOUTIFG and OFIFG set, and SFRRPCR 001Ch.

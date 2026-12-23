@@ -85,7 +85,29 @@
 //! triggers and their module functions disabled" until firmware clears it,
 //! section 8.3.1. The PMM drives a net that is high while it does, which the
 //! port follows: see [`crate::fr2xx::pmm`]. The registers then do not reach
-//! the pins, an edge sets no PxIFG, and reading PxIN faults.
+//! the pins, an edge sets no PxIFG, and reading PxIN faults. "PxIFG flag
+//! cannot be cleared until the LOCKLPM5 bit has been cleared", section 8.3.3,
+//! so neither a write to PxIFG nor PxIV clears a flag while it holds them.
+//!
+//! "During LPMx.5 the I/O pin states are held and locked based on the
+//! settings before LPMx.5 entry", and "Upon exit from LPMx.5, all peripheral
+//! registers are set to their default conditions but the I/O pins remain
+//! locked while LOCKLPM5 remains set", section 8.3.3. So in LPM3.5 and LPM4.5,
+//! and after them until firmware clears LOCKLPM5, the port drives each pin
+//! as it did as the chip entered the mode, also through a PUC or a POR. A BOR
+//! other than the wake-up leaves the pins high-impedance. A pin given to a
+//! peripheral's function as the chip enters the mode faults: firmware is to
+//! "Set all I/Os to general-purpose I/Os", and a peripheral without its supply
+//! drives nothing known.
+//!
+//! An edge that a pin's PxIES selects, at a pin whose PxIE was set and PxIFG
+//! clear as the chip entered the mode, wakes it, and sets the pin's PxIFG, as
+//! "It is not possible to wake up from a port interrupt if its respective
+//! port interrupt flag is already asserted", section 8.3.3, and SLAU445I
+//! section 1.4.3.2. P1 and P2 wake the chip, SLASE59F section 6.10.3. The port
+//! drives a net of the chip's high for the wake-up, which the reset logic
+//! follows (see [`crate::fr2xx::reset`]). A pin armed so whose PxIES nothing
+//! has written faults as the chip enters the mode.
 
 // TODO: measure on an MSP430G2553 how long after an edge at a pin PxIFG is
 // set, and how old the level is that a read of PxIN returns. The model has
@@ -110,11 +132,12 @@ use microsim_core::chip::oscillator::{self, crystal_circuit};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
-use microsim_core::sim::{Builder, first};
+use microsim_core::sim::{Builder, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Direction, PadDrivers, Peripheral as Description};
 
-use crate::fr2xx::sys;
+use crate::fr2xx::sys::{self, Depth, depth};
+use crate::pins::INTERNAL;
 use crate::sfr;
 
 /// What a port needs of what the peripherals of its chip share.
@@ -134,6 +157,17 @@ pub trait Shared: Any + Send + Clone + Debug {
     fn oscillator(&self) -> Option<oscillator::Pins> {
         None
     }
+    /// Whether the low-power mode `mode` is LPM3.5 or LPM4.5. A chip
+    /// without them has no such mode.
+    fn enters_lpmx5(&self, _: u32) -> bool {
+        false
+    }
+    /// Whether the chip is in LPM3.5 or LPM4.5, and nothing has woken it.
+    fn asleep_in_lpmx5(&self) -> bool {
+        false
+    }
+    /// Wake the chip from LPM3.5 or LPM4.5 by an event at `time`.
+    fn wake_from_lpmx5(&mut self, _: Time) {}
 }
 
 impl Shared for sfr::Shared {
@@ -166,6 +200,41 @@ impl Shared for sys::Shared {
     fn inputs_mut(&mut self) -> &mut BTreeSet<String> {
         &mut self.inputs
     }
+
+    fn enters_lpmx5(&self, mode: u32) -> bool {
+        sys::Shared::enters_lpmx5(self, mode)
+    }
+
+    fn asleep_in_lpmx5(&self) -> bool {
+        sys::Shared::asleep_in_lpmx5(self)
+    }
+
+    fn wake_from_lpmx5(&mut self, time: Time) {
+        sys::Shared::wake_from_lpmx5(self, time);
+    }
+}
+
+/// LOCKLPM5 of an MSP430FR2xx, which the port follows: see
+/// [`crate::fr2xx::pmm`].
+#[derive(Clone, Copy, Debug)]
+pub struct Lock {
+    /// The net that is low while LOCKLPM5 lets the pins go.
+    pub net: NetId,
+    /// The net that a port with an interrupt wakes the chip from LPM3.5 and
+    /// LPM4.5 on.
+    pub wake: NetId,
+}
+
+/// What a port holds its pins with in LPM3.5 and LPM4.5, and after them
+/// while LOCKLPM5 is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    /// What each pin was driven with as the chip entered the mode.
+    drives: [Drive; 8],
+    /// The pins whose edges wake the chip, one bit each.
+    armed: u8,
+    /// PxIES, which selects their edges.
+    ies: u8,
 }
 
 /// A pin of the chip: its net, and the input that reads it by the ports'
@@ -294,6 +363,11 @@ pub struct Regs<S> {
     lock: Option<NetId>,
     /// Whether LOCKLPM5 holds the pins, as the port last saw its net.
     locked: bool,
+    /// What the pins are held with since LPM3.5 or LPM4.5.
+    held: Option<Held>,
+    /// The driver of the net that wakes the chip from LPM3.5 and LPM4.5,
+    /// if the port does.
+    wake: Option<DriverId>,
     out: u8,
     dir: u8,
     ifg: u8,
@@ -335,12 +409,12 @@ pub type Port<S> = Async<Regs<S>>;
 /// `pins`, those that the package bonds.
 ///
 /// It connects them to the `functions` that models have. They pull through
-/// `pad_drivers`. LOCKLPM5 holds the pins while `lock`, if the chip has it,
-/// is not low.
+/// `pad_drivers`. LOCKLPM5 holds the pins while its net in `lock`, if the
+/// chip has it, is not low.
 pub fn new<S: Shared>(
     device: &Chip,
     description: &Description,
-    (pins, lock): (&Pins, Option<NetId>),
+    (pins, lock): (&Pins, Option<Lock>),
     functions: &Functions,
     pad_drivers: &PadDrivers,
     sim: &mut Builder,
@@ -364,11 +438,14 @@ pub fn new<S: Shared>(
         register.map_or(0, |register| register.reset.value as u8)
     };
     let vector = description.interrupts.iter().find(|i| i.name == "global").map(|i| i.number);
+    let wake = lock.filter(|_| vector.is_some()).map(|lock| sim.add_driver(lock.wake, INTERNAL));
     let mut regs = Regs {
         registers,
         select,
-        lock,
+        lock: lock.map(|lock| lock.net),
         locked: lock.is_some(),
+        held: None,
+        wake,
         out: 0,
         dir: 0,
         ifg: 0,
@@ -457,6 +534,9 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
     // Whether the pins of XIN and XOUT may have been let go of at this cycle,
     // as a reset does, so that their nets do not show it yet.
     let mut let_go = cx.last_reset().is_some();
+    if let Some(wake) = cx.regs(|regs| regs.wake) {
+        cx.drive(wake, Drive::HighZ);
+    }
     cx.access(|regs, bus| {
         regs.levels = regs.sample(bus);
         // After a reset, which gives the pins back to the port.
@@ -467,10 +547,17 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
     outputs.extend(cx.regs(|regs| regs.analog.iter().flatten().copied().collect::<Vec<_>>()));
     outputs.extend(cx.regs(|regs| regs.lock));
     loop {
+        // The chip is held in LPM3.5 or LPM4.5, whose BOR sets LOCKLPM5,
+        // which its net may not show yet.
+        let off = cx.running_since().is_none();
         cx.access(|regs, bus| {
-            let locked = regs.lock.is_some_and(|net| bus.nets.level(net) != Level::Low);
+            let low = regs.lock.is_some_and(|net| bus.nets.level(net) == Level::Low);
+            let locked = regs.lock.is_some() && (!low || off && regs.held.is_some());
             if locked != regs.locked {
                 regs.locked = locked;
+                if !locked {
+                    regs.held = None;
+                }
                 regs.publish(bus);
             }
         });
@@ -587,11 +674,12 @@ impl<S: Shared> Regs<S> {
     /// peripherals' outputs that it carries: the one that is driven, and a
     /// level nobody knows if more are. SLAU144K sections 8.2.2 to 8.2.4.
     /// While LOCKLPM5 holds the pins after a BOR they are "in their
-    /// high-impedance state", SLAU445I section 8.3.1.
+    /// high-impedance state", SLAU445I section 8.3.1, and after LPM3.5 and
+    /// LPM4.5 as they were as the chip entered it, section 8.3.3.
     fn drive_of(&self, pin: usize, outputs: &[Level]) -> Drive {
         let bit = 1 << pin;
         if self.locked {
-            return Drive::HighZ;
+            return self.held.map_or(Drive::HighZ, |held| held.drives[pin]);
         }
         if self.function() & bit != 0 {
             let mut driven = outputs.iter().filter(|&&level| level != Level::Floating);
@@ -627,10 +715,14 @@ impl<S: Shared> Regs<S> {
     /// Set PxIFG for each edge at a pin since the last look, as PxIES
     /// selects. SLAU144K section 8.2.7.
     /// While LOCKLPM5 holds the pins their Schmitt triggers are disabled,
-    /// SLAU445I section 8.3.1, so they have no edges.
+    /// SLAU445I section 8.3.1, so they have no edges, but for those that wake
+    /// the chip from LPM3.5 or LPM4.5.
     fn edges(&mut self, cx: &mut BusCx) {
         if self.locked {
-            self.levels = [None; 8];
+            match self.held.filter(|_| cx.shared::<S>().asleep_in_lpmx5()) {
+                Some(held) => self.wake_edges(held, cx),
+                None => self.levels = [None; 8],
+            }
             return;
         }
         let levels = self.sample(cx);
@@ -671,6 +763,68 @@ impl<S: Shared> Regs<S> {
                 _ => {}
             }
         }
+    }
+
+    /// Set PxIFG for each edge since the last look at a pin that `held` arms
+    /// to wake the chip from LPM3.5 or LPM4.5, as its PxIES selects, and wake
+    /// the chip if one came. SLAU445I section 8.3.3.
+    fn wake_edges(&mut self, held: Held, cx: &mut BusCx) {
+        let levels = self.sample(cx);
+        let before = std::mem::replace(&mut self.levels, levels);
+        let time = cx.time();
+        let mut woken = false;
+        for pin in 0..8 {
+            let bit = 1 << pin;
+            let Some(Pin { net, input }) = self.pins[pin].filter(|_| held.armed & bit != 0) else {
+                continue;
+            };
+            match (before[pin], levels[pin]) {
+                (Some(was), Some(is)) if was != is && is == (held.ies & bit == 0) => {
+                    self.ifg |= bit;
+                    woken = true;
+                }
+                (_, None) => {
+                    let by = "a port's wake-up from LPM3.5 or LPM4.5";
+                    match cx.nets.reading_at(input, time) {
+                        Level::Floating => cx.report(Finding::floating_input(net, time, by)),
+                        _ => cx.report(Finding::unknown_input(net, time, by)),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(wake) = self.wake.filter(|_| woken) {
+            cx.shared_mut::<S>().wake_from_lpmx5(time);
+            cx.drive(wake, Drive::High);
+        }
+    }
+
+    /// Hold the pins as they are as the chip enters LPM3.5 or LPM4.5, with
+    /// the pins whose interrupts are enabled and their flags clear armed to
+    /// wake it. While LOCKLPM5 holds them already, they stay as they are.
+    fn hold(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.locked {
+            self.held.get_or_insert(Held { drives: [Drive::HighZ; 8], armed: 0, ies: 0 });
+            return Ok(());
+        }
+        let bonded = (0..8).filter(|&pin| self.pins[pin].is_some()).fold(0, |b, pin| b | 1 << pin);
+        let analog = self.analog_pins(|net| cx.nets.level(net));
+        if (self.function() | analog) & bonded != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a pin given to a peripheral's function, or analog, as the chip enters \
+                       LPM3.5 or LPM4.5, which SLAU445I section 8.3.3 has firmware give the port",
+            });
+        }
+        let armed = if self.wake.is_some() { self.ie & !self.ifg } else { 0 };
+        if armed & !self.ies_known != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a pin armed to wake the chip from LPM3.5 or LPM4.5 whose PxIES nothing \
+                       has written",
+            });
+        }
+        let drives = std::array::from_fn(|pin| self.drive_of(pin, &[]));
+        self.held = Some(Held { drives, armed, ies: self.ies });
+        Ok(())
     }
 
     /// Whether pad `pin` is XIN or XOUT, with a crystal between them and
@@ -821,7 +975,9 @@ impl<S: Shared> Regs<S> {
             return 0;
         }
         let pin = pending.trailing_zeros() as u8;
-        self.ifg &= !(1 << pin);
+        if !self.locked {
+            self.ifg &= !(1 << pin);
+        }
         2 * (pin + 1)
     }
 
@@ -889,7 +1045,7 @@ impl<S: Shared> MemoryMapped for Regs<S> {
             }
             Register::Dir => new.dir = value,
             Register::Ifg => {
-                new.ifg = value;
+                new.ifg = if self.locked { value | self.ifg } else { value };
                 new.ifg_unknown = 0;
             }
             Register::Ies => {
@@ -933,17 +1089,30 @@ impl<S: Shared> Registers for Regs<S> {
         }
     }
 
+    /// The port holds its pins as the chip enters LPM3.5 or LPM4.5.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some_and(|mode| cx.shared::<S>().enters_lpmx5(mode)) {
+            self.hold(cx)?;
+        }
+        Ok(false)
+    }
+
     /// "PxDIR: 00h with PUC", and so are PxIFG, PxIE, PxSEL, PxSEL2 and
     /// PxREN, but P2SEL is C0h, and PxOUT and PxIES are "Unchanged".
     /// SLAU144K table 8-2. On the MSP430FR2xx, the registers reset as their
     /// descriptions say, and PxOUT and PxIES are "Undefined", SLAU445I tables
-    /// 8-10 and 8-16. LOCKLPM5's net tells whether it holds the pins.
+    /// 8-10 and 8-16. LOCKLPM5's net tells whether it holds the pins. They
+    /// stay held as LPM3.5 or LPM4.5 left them through any reset but a BOR.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         let (out, ies) = (self.out, self.ies);
         let (out_known, ies_known) = (self.out_known, self.ies_known);
-        let locked = self.locked;
+        let (locked, held) = (self.locked, self.held);
         self.clone_from(initial);
         self.locked = locked;
+        let off = matches!(cause, Reset::Standby | Reset::Shutdown);
+        if off || depth(cause).is_ok_and(|depth| depth < Depth::Bor) {
+            self.held = held;
+        }
         if cause != Reset::PowerOn && self.select == Select::Sel2 {
             (self.out, self.ies) = (out, ies);
             (self.out_known, self.ies_known) = (out_known, ies_known);

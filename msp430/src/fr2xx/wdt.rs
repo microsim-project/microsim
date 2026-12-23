@@ -328,7 +328,17 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// "If the WDT is enabled and in watchdog mode, the device does not
+    /// enter LPMx.5", SLAU445I section 1.4.3.1, which does not say what it
+    /// does instead: that faults.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let watchdog = self.ctl & ctl::WDTHOLD == 0 && !self.interval_mode();
+        if watchdog && mode.is_some_and(|mode| cx.shared::<Shared>().enters_lpmx5(mode)) {
+            return Err(PeripheralFault::Undefined {
+                what: "LPM3.5 or LPM4.5 with the watchdog in watchdog mode, which SLAU445I \
+                       section 1.4.3.1 says the chip does not enter, without saying what it does",
+            });
+        }
         let mode = mode.unwrap_or(0);
         if mode == self.mode {
             return Ok(false);

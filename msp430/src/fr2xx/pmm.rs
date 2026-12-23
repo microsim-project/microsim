@@ -28,17 +28,44 @@
 //! set and low while it is clear, which the ports follow: see
 //! [`crate::port`].
 //!
+//! # LPM3.5 and LPM4.5
+//!
+//! LPM4's bits in SR with PMMREGOFF set enter LPM3.5 or LPM4.5, SLAU445I
+//! table 1-2. "The device enters LPM3.5 if any module that is connected to
+//! the RTC LDO is enabled ... LPM4.5 if none", section 1.4.3.1: on the
+//! MSP430FR2433 that is the RTC, which is enabled while RTCSS selects a clock.
+//! The chip is held in reset as it enters the mode, [`Reset::Standby`] for
+//! LPM3.5 and [`Reset::Shutdown`] for LPM4.5, which is a BOR (see
+//! [`crate::fr2xx::sys::depth`]): "The register content of all modules and
+//! the CPU is lost", and so is the RAM. A BOR sets LOCKLPM5, so the ports
+//! hold their pins as they were (see [`crate::port`]), and the RTC goes on
+//! counting in LPM3.5 (see [`crate::fr2xx::rtc`]), as does the backup memory
+//! keep what it holds (see [`crate::fr2xx::bakmem`]).
+//!
+//! An edge at a pin of P1 or P2 that its PxIE and PxIES armed, the RTC's
+//! interrupt in LPM3.5, or RST/NMI low wakes the chip, section 1.4.3.2. The
+//! wake-up is a BOR, which sets PMMLPM5IFG, SYSRSTIV's 08h, and the reset
+//! logic lets the chip go after tWAKE-UP LPM3.5 or tWAKE-UP LPM4.5 (see
+//! [`crate::fr2xx::reset`]). RST/NMI resets the chip as it does otherwise.
+//!
+//! What the documents leave open faults: LPM3's bits with PMMREGOFF set,
+//! which table 1-2 gives no mode, and LPM4's with the watchdog in watchdog
+//! mode, as then "the device does not enter LPMx.5", section 1.4.3.1, without
+//! saying what it does instead (see [`crate::fr2xx::wdt`]).
+//!
+//! # Not modelled
+//!
 //! PMMCTL2, the shared reference and the temperature sensor, has no model.
-//! Neither have LPM3.5 and LPM4.5: entering one faults. Nor has the LPM3.5
-//! switch's manual mode, LPM5SM in PM5CTL0. The supply voltage supervisor is
-//! not modelled either: the chip's supply does not drop below its level.
+//! Nor has the LPM3.5 switch's manual mode, LPM5SM in PM5CTL0. The supply
+//! voltage supervisor is not modelled either: the chip's supply does not drop
+//! below its level.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 
-use super::sys::{Depth, Shared, depth, flag, source};
-use super::{read_lane, write_lane};
+use super::sys::{Depth, Lpmx5, Shared, depth, flag, source};
+use super::{read_lane, rtc, write_lane};
 
 /// The offsets of the registers.
 const PMMCTL0: u32 = 0x00;
@@ -66,8 +93,8 @@ const PMMCTL1_VALUE: u16 = 0x9600;
 /// The bits of PMMIFG with the causes of resets they are the flags of.
 /// SLAU445I section 2.3.5 and SLASE59F table 6-9.
 const PMMIFG_FLAGS: [(u16, u16); 5] = [
-    (0x8000, 0x08), // PMMLPM5IFG, an LPMx.5 wake-up
-    (0x2000, 0x0E), // SVSHIFG, an SVSH event
+    (0x8000, source::LPMX5), // PMMLPM5IFG
+    (0x2000, 0x0E),          // SVSHIFG, an SVSH event
     (0x0400, source::PMMSWPOR),
     (0x0200, source::RST),
     (0x0100, source::PMMSWBOR),
@@ -102,6 +129,8 @@ pub struct Pmm {
     requested: Option<u16>,
     /// The driver of LOCKLPM5's net.
     lock: DriverId,
+    /// LPM3.5 or LPM4.5, which the chip enters as it resets.
+    entering: Option<Lpmx5>,
 }
 
 impl Pmm {
@@ -114,6 +143,7 @@ impl Pmm {
             pm5ctl0: pm5ctl0::LPM5SW | pm5ctl0::LOCKLPM5,
             requested: None,
             lock,
+            entering: None,
         }
     }
 
@@ -137,6 +167,7 @@ impl Pmm {
             });
         }
         self.pmmctl0 = low & (pmmctl0::SVSHE | pmmctl0::PMMREGOFF);
+        cx.shared_mut::<Shared>().regulator_off = self.pmmctl0 & pmmctl0::PMMREGOFF != 0;
         if low & pmmctl0::PMMSWBOR != 0 {
             cx.hold_in_reset(Reset::SoftwareBrownout);
         } else if low & pmmctl0::PMMSWPOR != 0 {
@@ -252,12 +283,24 @@ impl Peripheral for Pmm {
         false
     }
 
-    /// LPM3 and LPM4 with PMMREGOFF set are LPM3.5 and LPM4.5. SLAU445I
-    /// section 2.3.1.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// LPM4 with PMMREGOFF set is LPM3.5 while the RTC counts, and LPM4.5
+    /// otherwise, which the chip enters as it resets. SLAU445I table 1-2 and
+    /// section 1.4.3.1.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(mode) = mode else { return Ok(()) };
+        let shared = cx.shared::<Shared>();
+        if shared.enters_lpmx5(mode) {
+            let rtc = shared.clocks.counted_by(rtc::WHO).is_some();
+            let svs = self.pmmctl0 & pmmctl0::SVSHE != 0;
+            self.entering = Some(Lpmx5 { rtc, svs, woken: None });
+            cx.hold_in_reset(if rtc { Reset::Standby } else { Reset::Shutdown });
+            return Ok(());
+        }
         let lpm3 = mode::CPUOFF | mode::SCG0 | mode::SCG1;
-        if mode.is_some_and(|mode| mode & lpm3 == lpm3) && self.pmmctl0 & pmmctl0::PMMREGOFF != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "LPM3.5 and LPM4.5" });
+        if mode & lpm3 == lpm3 && shared.regulator_off {
+            return Err(PeripheralFault::Undefined {
+                what: "LPM3 with PMMREGOFF set, which SLAU445I table 1-2 gives no mode",
+            });
         }
         Ok(())
     }
@@ -271,6 +314,11 @@ impl Peripheral for Pmm {
         }
         self.unlocked = false;
         let shared = cx.shared_mut::<Shared>();
+        shared.regulator_off = self.pmmctl0 & pmmctl0::PMMREGOFF != 0;
+        let entering = self.entering.take();
+        if matches!(cause, Reset::Standby | Reset::Shutdown) {
+            shared.lpmx5 = entering;
+        }
         if let Some(source) = self.requested.take()
             && cause == Reset::Software
         {

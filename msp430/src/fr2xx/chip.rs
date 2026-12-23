@@ -20,7 +20,8 @@
 //! above 8 MHz and NWAITS = 0 is undefined, as SLASE59F section 5.3 allows
 //! it up to 8 MHz only, and "a PUC might be generated", SLAU445I section 6.5.
 //! RAM holds nothing known after power-on, and a read of it before a write is a
-//! finding, as on the MSP430G2xx (see [`crate::chip`]).
+//! finding, as on the MSP430G2xx (see [`crate::chip`]). It loses what it holds
+//! in LPM3.5 and LPM4.5 too, see [`crate::fr2xx::pmm`].
 //!
 //! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
 //! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
@@ -83,7 +84,8 @@ use microsim_core::chip::{
     Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
-use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::peripheral::task::Async;
+use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{DriverId, NetId, Rails};
 use microsim_core::{ComponentFault, FindingKind};
@@ -688,6 +690,22 @@ impl CoreMemory for Memory {
         }
     }
 
+    /// The RAM loses its supply in LPM3.5 and LPM4.5, see
+    /// [`crate::fr2xx::pmm`]. Nothing else asks anything of the memories.
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        let MemoryRequest::PowerOff(addr) = request else {
+            return Err(ComponentFault::Unmodelled { what: "a peripheral's request of memory" });
+        };
+        match self.find_mut(addr) {
+            Some((region, _)) if region.kind == Kind::Ram => {
+                region.bytes.fill(0);
+                region.known.fill(false);
+                Ok(())
+            }
+            _ => Err(ComponentFault::BadDataAddress { addr }),
+        }
+    }
+
     /// The MSP430 is little-endian: the byte at `addr` is the least
     /// significant. SLAU445I section 4.3.5. Memory that holds no known value
     /// is left to [`CoreMemory::unclaimed`].
@@ -1001,6 +1019,27 @@ fn rst(
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
 }
 
+/// The reset logic of `device`, with RST/NMI `rst`, whose pull resistor
+/// pulls as SFRRPCR in `shared` has it, and the wake-up net `wake` of LPM3.5
+/// and LPM4.5. Power-on holds the chip unless `skip_start_up`.
+fn reset_logic(
+    device: &Description,
+    (params, skip_start_up): (&Params, bool),
+    (rst, shared): (Rst, &Shared),
+    wake: NetId,
+    sim: &mut Builder,
+) -> Result<Async<fr2xx::reset::Logic>, String> {
+    let delay = fr2xx::reset::delay(device, params, sim, sim.component())?;
+    let shortest = crate::reset::shortest_pulse(device, "tRESET")?;
+    let ram = device.memories.iter().find(|memory| memory.name == "ram");
+    let Some(ram) = ram.map(|memory| memory.start) else { return Err("it has no RAM".to_owned()) };
+    let wake = fr2xx::reset::wake(device, params, (sim, sim.component()), (wake, ram))?;
+    let pulled = fr2xx::reset::pull(shared.sfr[RPCR]);
+    let now = sim.now();
+    sim.nets_mut().drive(rst.pull, pulled, now);
+    Ok(fr2xx::reset::new((delay, !skip_start_up), rst, shortest, pulled, wake))
+}
+
 /// What the peripherals of a chip are built with.
 struct Parts<'a> {
     device: &'a Description,
@@ -1011,6 +1050,9 @@ struct Parts<'a> {
     pad_drivers: &'a PadDrivers,
     /// PMM.LOCKLPM5's net, and the PMM's driver of it.
     lock: (NetId, DriverId),
+    /// PMM.WAKE's net, on which the ports and the RTC wake the chip from
+    /// LPM3.5 and LPM4.5.
+    wake: NetId,
     rails: Rails,
 }
 
@@ -1022,11 +1064,11 @@ fn push_peripheral(
     peripherals: &mut Peripherals,
     sim: &mut Builder,
 ) -> Result<PeripheralId, String> {
-    let Parts { device, shared, pins, functions, lock: (lock, lock_driver), .. } = *parts;
+    let Parts { device, shared, pins, functions, lock: (lock, lock_driver), wake, .. } = *parts;
     let (name, base) = (&peripheral.name, peripheral.base.unwrap_or(0));
     Ok(match &peripheral.kind[..] {
         "port" | "port_no_interrupt" => {
-            let wired = (pins, Some(lock));
+            let wired = (pins, Some(port::Lock { net: lock, wake }));
             let new =
                 port::new::<Shared>(device, peripheral, wired, functions, parts.pad_drivers, sim);
             peripherals.push(name, new?)
@@ -1040,7 +1082,10 @@ fn push_peripheral(
         "frctl" => peripherals.push(name, Frctl::new(base)),
         "crc" => peripherals.push(name, Crc::new(base)),
         "mpy32" => peripherals.push(name, Mpy32::new(base)),
-        "rtc" => peripherals.push(name, fr2xx::rtc::new(peripheral)?),
+        "rtc" => {
+            let wake = sim.add_driver(wake, INTERNAL);
+            peripherals.push(name, fr2xx::rtc::new(peripheral, (lock, wake))?)
+        }
         _ => peripherals.push(name, Unmodelled::new(peripheral)),
     })
 }
@@ -1199,8 +1244,7 @@ impl Core for Processor {
         let functions = functions(device, sim);
         let lock = sim.add_net("PMM.LOCKLPM5");
         let lock_driver = sim.add_driver(lock, INTERNAL);
-        let delay = fr2xx::reset::delay(device, &params, sim, sim.component()).map_err(refuse)?;
-        let shortest = crate::reset::shortest_pulse(device, "tRESET").map_err(refuse)?;
+        let wake = sim.add_net("PMM.WAKE");
         let cs = clock_system(device, &params, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
         let mclk = cs.reset_hz();
@@ -1215,6 +1259,7 @@ impl Core for Processor {
             functions: &functions,
             pad_drivers: &pad_drivers,
             lock,
+            wake,
             rails,
         };
         for peripheral in &device.peripherals {
@@ -1245,11 +1290,8 @@ impl Core for Processor {
                 map.claim(register.address, register.address + register.size / 8 - 1, id);
             }
         }
-        let pulled = fr2xx::reset::pull(shared.sfr[RPCR]);
-        let now = sim.now();
-        sim.nets_mut().drive(rst.pull, pulled, now);
-        let logic = fr2xx::reset::new((delay, !skip_start_up), rst, shortest, pulled);
-        let id = peripherals.push("RESET", logic);
+        let logic = reset_logic(device, (&params, skip_start_up), (rst, &shared), wake, sim);
+        let id = peripherals.push("RESET", logic.map_err(refuse)?);
         map.claim(rst.sfrrpcr, rst.sfrrpcr + 1, id);
         let memory = Memory::new(device, descriptors).map_err(refuse)?;
         let id = peripherals.push("VACANT", Vacant);
