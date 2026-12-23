@@ -76,6 +76,9 @@ Exactly one key says what it is:
 | `capacitor` | a capacitor, by its capacitance                               |
 | `crystal`   | a crystal or ceramic resonator, by its frequency              |
 
+A resistor, a capacitor and a crystal have the pins `1` and `2`, and a value
+that is not zero.
+
 The other keys are optional:
 
 | Key         | For               | What it gives                                   |

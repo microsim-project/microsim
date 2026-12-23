@@ -7,6 +7,7 @@ What changes for users of `microsim-board`.
 - Breaking: uses `microsim-core` 0.2.0.
 - Breaking: `Error` is `#[non_exhaustive]`, so a `match` on it needs an arm for
   the rest.
+- Reads board files, TOML files that describe a board, with `file::File`.
 
 ## 0.1.0
 

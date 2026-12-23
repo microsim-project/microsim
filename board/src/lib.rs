@@ -89,6 +89,7 @@ use microsim_parts::description::Description;
 use microsim_parts::passive::resistor::Resistor;
 
 pub mod catalogue;
+pub mod file;
 
 pub use microsim_netlist as netlist;
 

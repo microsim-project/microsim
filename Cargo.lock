@@ -315,6 +315,8 @@ dependencies = [
  "microsim-core",
  "microsim-netlist",
  "microsim-parts",
+ "serde",
+ "toml",
 ]
 
 [[package]]
