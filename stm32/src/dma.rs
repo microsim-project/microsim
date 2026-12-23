@@ -75,6 +75,19 @@
 //!
 //! Another family's DMA with these registers can use the model through
 //! [`add_with`], with what differs in [`Traits`].
+//!
+//! # The STM32F3
+//!
+//! RM0316 rev 10 chapter 13 gives the F303xB/C/D/E's DMA1 7 channels and DMA2
+//! 5 (table 75), each with an interrupt of its own, and the C0's registers and
+//! behaviour. There is no DMAMUX: the requests of each channel's row in tables
+//! 76 and 78 are ORed into it (section 13.3.2). [`add_f3`] serves those of the
+//! U(S)ARTs. With no DMAMUX, [`dmamux::Routes`] does not see what the F3's
+//! DMAs do, so the F3's SPIs and I2Cs need another way to see it once they are
+//! modelled. A transfer to or from GPIO, which is on the AHB, is a fault as
+//! one to any peripheral off the APB.
+// TODO: route the timers' requests of tables 76 and 78 when the F3's timers
+// are modelled, and those of the other peripherals with theirs.
 
 use std::ops::Range;
 
@@ -183,6 +196,27 @@ pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
     ModelledRegister { name: "CMAR7", offset: reg::CMAR + 6 * reg::STRIDE, reset: Some(0) },
 ];
 
+/// The registers of channels 4 to 7, which a DMA of the STM32F3 has where its
+/// description gives them, with the reset values of RM0316 rev 10 section
+/// 13.6.
+pub const F3_CHANNELS: &[ModelledRegister] = SEVEN_CHANNELS.split_at(2 + 4 * 3).1;
+
+/// The U(S)ART requests that each channel of the STM32F303xB/C/D/E's DMA1
+/// serves, from channel 1 (RM0316 rev 10 table 76).
+const F3_DMA1_REQUESTS: [Option<(&str, &str)>; 7] = [
+    None,
+    Some(("USART3", "TX")),
+    Some(("USART3", "RX")),
+    Some(("USART1", "TX")),
+    Some(("USART1", "RX")),
+    Some(("USART2", "RX")),
+    Some(("USART2", "TX")),
+];
+
+/// Those of its DMA2 (table 78).
+const F3_DMA2_REQUESTS: [Option<(&str, &str)>; 5] =
+    [None, None, Some(("UART4", "RX")), None, Some(("UART4", "TX"))];
+
 pub type Dma = Async<Regs>;
 
 /// What differs between the DMAs that share this model.
@@ -212,11 +246,42 @@ impl Traits {
         error_locks: true,
         extra_pwr_cycles: pwr::extra_apb_cycles,
     };
+
+    /// Those of the STM32F3.
+    pub const STM32F3: Traits = Traits {
+        // Measured on a revision Y STM32F303RET6 on a NUCLEO-F303RE: a
+        // memory-to-memory block of one item leaves DMA_ISR at 0x7. An odd
+        // number of more is the model's choice, as on the STM32C0.
+        half: |items| items.div_ceil(2),
+        // RM0316 rev 10 section 13.4.3, as RM0490 rev 6 section 11.4.4.
+        alternates: true,
+        // Section 13.4.5.
+        error_locks: true,
+        // TODO: measure on hardware: the cycles of the DMA's accesses to PWR.
+        extra_pwr_cycles: |_, _| 0,
+    };
 }
 
 /// Add the DMA, with the request lines of the DMAMUX.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(description, chip, cx, dmamux::request_lines(chip), Traits::STM32C0);
+}
+
+/// Add DMA1 or DMA2 of the STM32F303xB/C/D/E, whose channels each serve fixed
+/// requests, without a DMAMUX.
+pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let requests = match description.name.as_str() {
+        "DMA1" => F3_DMA1_REQUESTS.as_slice(),
+        "DMA2" => F3_DMA2_REQUESTS.as_slice(),
+        name => panic!("the STM32F3 has no {name}"),
+    };
+    let has = |peripheral| chip.peripheral(peripheral).is_some();
+    let lines = (0..).zip(requests).filter_map(|(x, request)| {
+        let &(peripheral, request) = request.as_ref()?;
+        has(peripheral).then(|| (x, dmamux::request_of(peripheral, request)))
+    });
+    let lines: Vec<_> = lines.collect();
+    add_routed(description, chip, cx, lines.into_iter(), Traits::STM32F3, true);
 }
 
 /// Add a DMA that serves `lines`: the number of each, which
@@ -236,6 +301,19 @@ pub fn add_with(
     lines: impl Iterator<Item = (u32, String)>,
     traits: Traits,
 ) {
+    add_routed(description, chip, cx, lines, traits, false);
+}
+
+/// Add a DMA, whose channel x serves the line numbered x - 1 if `fixed`, and
+/// otherwise the line that [`dmamux::Routes`] gives it.
+fn add_routed(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+    lines: impl Iterator<Item = (u32, String)>,
+    traits: Traits,
+    fixed: bool,
+) {
     let lines = lines.map(|(id, signal)| {
         let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
         let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
@@ -245,7 +323,8 @@ pub fn add_with(
     });
     let lines = lines.collect();
     let gate = cx.gate(&description.name);
-    let regs = Regs::new(description, chip, gate, lines, traits);
+    let mut regs = Regs::new(description, chip, gate, lines, traits);
+    regs.fixed = fixed;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -292,7 +371,10 @@ async fn behaviour(cx: Cx<Regs>) {
         let read = cx.access(|regs, bus| {
             regs.serving = Some(x);
             regs.acknowledge(x, bus);
-            bus.shared_mut::<Shared>().dma.serving = Some(regs.item_under_way(x));
+            let serving = regs.item_under_way(x);
+            if let Some(routes) = regs.routes(bus) {
+                routes.serving = Some(serving);
+            }
             regs.channels[x].source()
         });
         cx.until(read_at).await;
@@ -316,7 +398,9 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.transferred(x, bus.cycle, done);
             regs.drive_ready(bus);
             regs.tell_gate(bus);
-            bus.shared_mut::<Shared>().dma.serving = None;
+            if let Some(routes) = regs.routes(bus) {
+                routes.serving = None;
+            }
         });
         cx.until(done).await;
         // AN2548 rev 9 section 5.2: "When more than one channel is
@@ -512,6 +596,10 @@ pub struct Regs {
     /// The interrupts, each with its channels.
     irqs: Vec<(u32, Range<usize>)>,
     channels: Vec<Channel>,
+    /// Whether channel x serves the line numbered x - 1, without a DMAMUX.
+    /// The DMA then keeps what it does from [`dmamux::Routes`], which serves
+    /// one DMA only.
+    fixed: bool,
     /// The channel whose item was the last, if it is a memory-to-memory
     /// transfer.
     after_memory: Option<usize>,
@@ -565,6 +653,7 @@ impl Regs {
             traits,
             irqs,
             channels: vec![Channel::default(); channels],
+            fixed: false,
             after_memory: None,
             serving: None,
             peripherals: peripherals.collect(),
@@ -630,7 +719,9 @@ impl Regs {
     /// The bus refused channel `x`'s item.
     fn fail(&mut self, x: usize, cx: &mut BusCx) {
         self.transfer_error(x, cx.cycle);
-        cx.shared_mut::<Shared>().dma.serving = None;
+        if let Some(routes) = self.routes(cx) {
+            routes.serving = None;
+        }
         self.tell_gate(cx);
     }
 
@@ -797,9 +888,18 @@ impl Regs {
         Ok(())
     }
 
+    /// What the DMA tells the DMAMUX and the peripherals, unless its routing
+    /// is fixed.
+    fn routes<'a>(&self, cx: &'a mut BusCx) -> Option<&'a mut dmamux::Routes> {
+        (!self.fixed).then(|| &mut cx.shared_mut::<Shared>().dma)
+    }
+
     /// The request line that is routed to channel `x`, as it is when the
     /// channel is enabled: on the STM32C0 by DMAMUX channel x - 1.
     fn line(&self, x: usize, cx: &BusCx) -> Result<Option<usize>, PeripheralFault> {
+        if self.fixed {
+            return Ok(self.lines.iter().position(|known| known.id as usize == x));
+        }
         let routes = &cx.shared::<Shared>().dma;
         let line = routes.lines.get(x).copied().flatten();
         let others = self.channels.iter().enumerate().filter(|&(y, c)| y != x && c.enabled());
@@ -822,9 +922,10 @@ impl Regs {
     /// channel with items left serves the line. Tell the other peripherals how
     /// many items are left, too.
     fn drive_ready(&mut self, cx: &mut BusCx) {
-        let left = &mut cx.shared_mut::<Shared>().dma.left;
-        left.clear();
-        left.extend(self.channels.iter().map(|channel| channel.ndt));
+        if let Some(routes) = self.routes(cx) {
+            routes.left.clear();
+            routes.left.extend(self.channels.iter().map(|channel| channel.ndt));
+        }
         for (index, line) in self.lines.iter_mut().enumerate() {
             let serves = |channel: &Channel| channel.line == Some(index);
             let waiting = self.channels.iter().any(|c| c.enabled() && c.ndt != 0 && serves(c));
@@ -847,7 +948,9 @@ impl Regs {
         let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
         let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
         // The DMAMUX keeps a channel's request line while it is enabled.
-        cx.shared_mut::<Shared>().dma.enabled = enabled;
+        if let Some(routes) = self.routes(cx) {
+            routes.enabled = enabled;
+        }
         self.tell_gate(cx);
     }
 

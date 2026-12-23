@@ -9,8 +9,8 @@
 use microsim_desc::Chip;
 
 use crate::{
-    Constructor, Direction, Error, Model, crc, exti, flash, gpio, iwdg, pwr, rcc, syscfg, usart,
-    wwdg,
+    Constructor, Direction, Error, Model, crc, dma, exti, flash, gpio, iwdg, pwr, rcc, syscfg,
+    usart, wwdg,
 };
 
 /// The family file.
@@ -67,8 +67,13 @@ pub fn stm32f303xe() -> Result<Chip, Error> {
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let mut signals: &[_] = &[];
+    let mut optional: &[_] = &[];
     let (add, registers, unraised): (Constructor, _, &[_]) = match kind {
         "crc" => (crc::add_f3, crc::REGISTERS, &[]),
+        "dma1" | "dma2" => {
+            optional = dma::F3_CHANNELS;
+            (dma::add_f3, dma::REGISTERS, &[])
+        }
         // EXTI never raises the comparators' interrupts: see exti::f3.
         "exti" => (exti::f3::add, exti::f3::REGISTERS, &["COMP1_2_3", "COMP4_5_6", "COMP7"]),
         "flash" => (flash::f3::add, flash::f3::REGISTERS, &[]),
@@ -85,7 +90,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
         _ => return None,
     };
-    Some(Model { add, registers, signals, optional: &[], unraised })
+    Some(Model { add, registers, signals, optional, unraised })
 }
 
 #[cfg(test)]

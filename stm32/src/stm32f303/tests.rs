@@ -1,6 +1,6 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
@@ -692,4 +692,166 @@ fn the_crc_computes_crc_32_after_reset() {
     mcu.write(CRC, Size::Word, 0x1234_5678).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(CRC, Size::Word), Ok(0xDF8A_8A2B));
+}
+
+/// DMA1 and DMA2, RM0316 rev 10 table 3, and their enables in RCC_AHBENR,
+/// section 9.4.6.
+const DMA1: u32 = 0x4002_0000;
+const DMA2: u32 = 0x4002_0400;
+const DMA1EN: u32 = 1 << 0;
+const DMA2EN: u32 = 1 << 1;
+/// Where the DMA tests' blocks are, in SRAM.
+const SOURCE: u32 = 0x2000_0100;
+const DESTINATION: u32 = 0x2000_0200;
+
+/// The address of `dma`'s channel `x`'s register at `offset` for channel 1:
+/// section 13.6.3 puts channel x's 0x14 × (x - 1) further on.
+fn dma_channel(dma: u32, x: u32, offset: u32) -> u32 {
+    dma + offset + 0x14 * (x - 1)
+}
+
+/// A sleeping chip with both DMAs clocked, and SRAM and the flash interface
+/// as after reset.
+fn dmas_clocked() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA1EN | DMA2EN).unwrap();
+    mcu
+}
+
+/// Move `count` items from `cpar` to `cmar`, or the other way with DIR, on
+/// `dma`'s channel `x`, enabled with `ccr`.
+fn dma_start(mcu: &mut Standalone, dma: u32, x: u32, cpar: u32, cmar: u32, count: u32, ccr: u32) {
+    mcu.write(dma_channel(dma, x, 0x10), Size::Word, cpar).unwrap();
+    mcu.write(dma_channel(dma, x, 0x14), Size::Word, cmar).unwrap();
+    mcu.write(dma_channel(dma, x, 0x0C), Size::Word, count).unwrap();
+    mcu.write(dma_channel(dma, x, 0x08), Size::Word, ccr | 1).unwrap();
+}
+
+/// DMA_CCRx's bits, RM0316 rev 10 section 13.6.3.
+const TCIE: u32 = 1 << 1;
+const DIR: u32 = 1 << 4;
+const PINC: u32 = 1 << 6;
+const MINC: u32 = 1 << 7;
+const MEM2MEM: u32 = 1 << 14;
+
+/// DMA2's fifth channel moves a block from memory to memory, and its
+/// transfer-complete flag requests IRQ 60.
+///
+/// RM0316 rev 10 table 75 gives DMA2 5 channels, and table 82 DMA2_CH5 the
+/// position 60. Section 13.6.1: TCIF5 is bit 17 of DMA_ISR, and GIF5 bit 16.
+#[test]
+fn dma2_moves_a_block_on_channel_5_and_requests_irq_60() {
+    let mut mcu = dmas_clocked();
+    mcu.write(SOURCE, Size::Word, 0x1234_5678).unwrap();
+    mcu.write(SOURCE + 4, Size::Word, 0x9ABC_DEF0).unwrap();
+    dma_start(
+        &mut mcu,
+        DMA2,
+        5,
+        SOURCE,
+        DESTINATION,
+        2,
+        MEM2MEM | PINC | MINC | TCIE | 0b10 << 8 | 0b10 << 10,
+    );
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(DESTINATION, Size::Word), Ok(0x1234_5678));
+    assert_eq!(mcu.read(DESTINATION + 4, Size::Word), Ok(0x9ABC_DEF0));
+    assert_eq!(mcu.read(DMA2, Size::Word), Ok(0b0111 << 16));
+    let interrupts = mcu.chip.io.interrupts(mcu.cycles());
+    assert_eq!(interrupts, 1 << 60);
+}
+
+/// DMA2 has no sixth channel: RM0316 rev 10 table 75.
+#[test]
+fn dma2_has_five_channels() {
+    let mut mcu = dmas_clocked();
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x6C };
+    let fault = ComponentFault::Peripheral { peripheral: "DMA2".into(), fault };
+    let fault = Fault::Component { component, fault };
+    assert_eq!(mcu.write(dma_channel(DMA2, 6, 0x08), Size::Word, 0), Err(fault));
+    let fault = unmodelled(
+        "DMA2",
+        "a bit of DMA_IFCR that is reserved, or for a channel the chip does not have",
+    );
+    assert_eq!(mcu.write(DMA2 + 0x04, Size::Word, 1 << 20), Err(fault));
+}
+
+/// The half-transfer flag rises with the only item of a block of one.
+///
+/// RM0316 rev 10 section 13.4.6 sets HTIF "when half of the data have been
+/// transferred", which leaves a block of one open. A revision Y STM32F303RET6
+/// on a NUCLEO-F303RE reads DMA_ISR as 0x7 after a memory-to-memory block of
+/// one item on DMA1's channel 1.
+#[test]
+fn htif_rises_with_a_block_of_one() {
+    let mut mcu = dmas_clocked();
+    dma_start(&mut mcu, DMA1, 1, SOURCE, DESTINATION, 1, MEM2MEM);
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(DMA1, Size::Word), Ok(0x7));
+}
+
+/// USART2 with BRR = 16, sending on PA2 (AF7, DocID026415 rev 5 table 14),
+/// with `cr3`.
+fn usart2_sending(cr3: u32) -> Standalone {
+    let mut mcu = dmas_clocked();
+    mcu.write(APB1ENR, Size::Word, USART2EN).unwrap();
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA1EN | DMA2EN | IOPAEN).unwrap();
+    mcu.write(0x4800_0020, Size::Word, 7 << 8).unwrap();
+    mcu.write(0x4800_0000, Size::Word, 0xA800_0000 | 0b10 << 4).unwrap();
+    mcu.write(USART2 + 0x0C, Size::Word, 16).unwrap();
+    mcu.write(USART2 + 0x08, Size::Word, cr3).unwrap();
+    // TE and UE.
+    mcu.write(USART2, Size::Word, 1 << 3 | 1).unwrap();
+    mcu
+}
+
+/// The bytes that `net` carries as frames of 8 data bits, at `bit` a bit.
+fn frames_on(mcu: &Standalone, net: NetId, bit: Time) -> Vec<u8> {
+    let history = mcu.nets().history(net);
+    let level_at = |time: Time| {
+        let changes = history.iter().take_while(|&&(at, _)| at <= time);
+        changes.last().map(|&(_, level)| level)
+    };
+    let half = Time::from_ps(bit.as_ps() / 2);
+    let mut bytes = Vec::new();
+    let mut from = Time::ZERO;
+    while let Some(&(start, _)) =
+        history.iter().find(|&&(at, level)| at > from && level == Level::Low)
+    {
+        let sample =
+            |index: u32| level_at(start + bit * u64::from(index) + half) == Some(Level::High);
+        bytes.push((0..8).fold(0, |byte, index| byte | u8::from(sample(index + 1)) << index));
+        from = start + bit * 9 + half;
+    }
+    bytes
+}
+
+/// DMA1's channel 7 serves USART2_TX, and sends a block through USART2_TDR.
+///
+/// RM0316 rev 10 table 76 gives channel 7 USART2_TX, and section 29.5.15 has
+/// the USART request an item while TXE is set and DMAT, bit 7 of USART_CR3,
+/// is. At 8 MHz and BRR = 16 a bit is 2 µs.
+#[test]
+fn usart2_sends_a_block_by_dma1_channel_7() {
+    let mut mcu = usart2_sending(1 << 7);
+    for (index, byte) in (0..).zip(b"DMA") {
+        mcu.write(SOURCE + index, Size::Byte, u32::from(*byte)).unwrap();
+    }
+    dma_start(&mut mcu, DMA1, 7, USART2 + 0x28, SOURCE, 3, DIR | MINC);
+    let bit = Time::from_us(2);
+    assert_eq!(mcu.advance_to(mcu.sim.now() + bit * 40), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(dma_channel(DMA1, 7, 0x0C), Size::Word), Ok(0));
+    let tx = mcu.pad("PA2").unwrap();
+    assert_eq!(frames_on(&mcu, tx, bit), b"DMA");
+}
+
+/// A channel serves only the requests of its row in table 76: channel 4
+/// serves USART1_TX, so USART2's requests leave it waiting.
+#[test]
+fn a_dma_channel_serves_only_its_own_requests() {
+    let mut mcu = usart2_sending(1 << 7);
+    dma_start(&mut mcu, DMA1, 4, USART2 + 0x28, SOURCE, 3, DIR | MINC);
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(80)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(dma_channel(DMA1, 4, 0x0C), Size::Word), Ok(3));
 }
