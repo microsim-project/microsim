@@ -26,15 +26,15 @@ const BIT: u64 = 16;
 const IRQ_USART2: u32 = 28;
 
 /// `peripheral` refusing something it does not model.
-fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
+pub(super) fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
         peripheral: peripheral.into(),
         fault: PeripheralFault::Unmodelled { what },
     }))
 }
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
     /// PA2, USART2_TX.
     tx: NetId,
     /// A sender outside the chip, on PA3 (USART2_RX).
@@ -45,7 +45,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA, USART1 and USART2 clocked,
 /// PA2/PA3 on USART2 and PA9/PA10 on USART1. The sender holds PA3 and
 /// PA10 high.
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     let elf = thumb_asm!(
         "
@@ -82,7 +82,7 @@ fn bench() -> Bench {
 
 impl Bench {
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
@@ -93,16 +93,16 @@ impl Bench {
         self.mcu.write(self.usart + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn read(&mut self, offset: u32) -> u32 {
+    pub(super) fn read(&mut self, offset: u32) -> u32 {
         self.mcu.read(self.usart + offset, Size::Word).unwrap()
     }
 
-    fn isr(&mut self) -> u32 {
+    pub(super) fn isr(&mut self) -> u32 {
         self.read(reg::ISR)
     }
 
@@ -124,14 +124,14 @@ impl Bench {
     }
 
     /// The changes on PA2.
-    fn tx_history(&self) -> Vec<(u64, Level)> {
+    pub(super) fn tx_history(&self) -> Vec<(u64, Level)> {
         self.history(self.tx)
     }
 
     /// Put a frame on PA3 starting at `start`, `bit` cycles per bit. With
     /// `stop` false the line stays low through the stop bit, and goes high
     /// a bit later.
-    fn send(&mut self, start: u64, byte: u8, stop: bool, bit: u64) {
+    pub(super) fn send(&mut self, start: u64, byte: u8, stop: bool, bit: u64) {
         let at = |mcu: &Standalone, cycle: u64| mcu.time_of_cycle(cycle);
         let mut levels = vec![(start, false)];
         levels.extend((0..8).map(|index| (start + (index + 1) * bit, byte >> index & 1 != 0)));
@@ -146,7 +146,7 @@ impl Bench {
     }
 
     /// A short pulse of the opposite level on PA3 at `cycle`.
-    fn glitch(&mut self, cycle: u64, cycles: u64, low: bool) {
+    pub(super) fn glitch(&mut self, cycle: u64, cycles: u64, low: bool) {
         let (during, after) =
             if low { (Drive::Low, Drive::High) } else { (Drive::High, Drive::Low) };
         let (from, to) = (self.mcu.time_of_cycle(cycle), self.mcu.time_of_cycle(cycle + cycles));
@@ -155,13 +155,13 @@ impl Bench {
     }
 
     /// BRR = 16, then UE with `cr1`, at `cycle`.
-    fn enable(&mut self, cycle: u64, cr1: u32) -> &mut Self {
+    pub(super) fn enable(&mut self, cycle: u64, cr1: u32) -> &mut Self {
         self.at(cycle).set(reg::BRR, 16).set(reg::CR1, UE | cr1)
     }
 }
 
 /// The edges of a frame sent with its start bit at `start`.
-fn frame(start: u64, byte: u8, bit: u64) -> Vec<(u64, Level)> {
+pub(super) fn frame(start: u64, byte: u8, bit: u64) -> Vec<(u64, Level)> {
     let mut edges = vec![(start, Level::Low)];
     let mut level = Level::Low;
     for index in 0..8 {
@@ -734,19 +734,6 @@ fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     b.usart = USART2;
     b.at(400).set(reg::CR1, 0);
     assert_eq!(ppre(&mut b, 0b100), Ok(()));
-}
-
-/// The clock of an enabled USART stays on: the model would go on sending and
-/// receiving without it.
-#[test]
-fn the_clock_of_an_enabled_usart_stays_on() {
-    let mut b = bench();
-    b.enable(100, TE);
-    let apbenr1 = |b: &mut Bench, value: u32| b.mcu.write(0x4002_103C, Size::Word, value);
-    let refusal = refused("RCC", "stopping the clock of a peripheral that is running");
-    assert_eq!(apbenr1(&mut b, 0), refusal);
-    b.at(400).set(reg::CR1, 0);
-    assert_eq!(apbenr1(&mut b, 0), Ok(()));
 }
 
 /// When HCLK slows down in the middle of a frame, PCLK slows with it, and the

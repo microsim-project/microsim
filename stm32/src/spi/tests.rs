@@ -18,6 +18,7 @@ use super::*;
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
+mod gate;
 mod target;
 mod ti;
 

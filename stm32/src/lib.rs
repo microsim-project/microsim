@@ -702,6 +702,9 @@ pub struct Family {
     /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
     /// sleep is a fault.
     pub stops: Option<fn(&str) -> bool>,
+    /// Whether the model of a kind of peripheral stands still without its
+    /// clock, so that its gate is a clock domain: see [`gate`].
+    pub freezes: fn(&str) -> bool,
     /// LSCO has its pin whatever the port's setup of it, and the port's input
     /// data register reads the pin. Without it, a setup that drives or pulls
     /// the pin is refused, and the pin reads as 0.
@@ -750,6 +753,7 @@ impl Family {
         remaps: syscfg::REMAPS,
         strengths: syscfg::FAST_MODE_PLUS,
         stops: Some(pwr::stops),
+        freezes: gate::freezes,
         lsco_over_port: false,
         factory: &[],
         calibration: signature::c0,
@@ -777,6 +781,7 @@ impl Family {
         // Its SYSCFG, which has Fast-mode Plus, has no model.
         strengths: &[],
         stops: Some(pwr::stops),
+        freezes: gate::freezes,
         // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.
         lsco_over_port: true,
         factory: &[],
@@ -807,6 +812,7 @@ impl Family {
         remaps: &[],
         strengths: syscfg::f3::FAST_MODE_PLUS,
         stops: None,
+        freezes: gate::freezes,
         lsco_over_port: false,
         factory: &[],
         calibration: signature::f3,
@@ -2170,8 +2176,8 @@ impl Clocked {
         });
         let gated = chip.gates.iter().filter_map(|gate| {
             let name = &gate.peripheral;
-            let has_domain = gate::has_domain(&chip.peripheral(name)?.kind);
-            has_domain.then(|| (id(name), cx.gate(name), gate.reset))
+            let freezes = (chip.family.freezes)(&chip.peripheral(name)?.kind);
+            freezes.then(|| (id(name), cx.gate(name), gate.reset))
         });
         Clocked { stopped, gated: gated.collect() }
     }

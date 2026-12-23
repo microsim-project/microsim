@@ -113,6 +113,12 @@
 //! sections 33.6 and 34.5), so Stop mode with the receiver on is a fault. With
 //! only the transmitter on it freezes, and TX holds its level until the chip
 //! wakes, in the middle of a frame too.
+//!
+//! RCC may stop the clock of a USART. One that sends, or has its receiver on,
+//! stands still until the clock is back, which is a finding, and then goes on
+//! where it was. What RX does meanwhile is lost, but for a level that is there
+//! when the clock is back. With an APB prescaler above 1 that is a
+//! fault, as the kernel clock need not have an edge where the USART goes on.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -122,7 +128,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::dmamux::Requests;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -205,6 +211,10 @@ const LPUART_ICR_BITS: u32 = 0x0012_025F;
 /// LPUART_CR1's reserved bits, which are OVER8, RTOIE and EOBIE in USART_CR1
 /// (RM0444 rev 6 sections 34.7.1 and 34.7.2).
 const LPUART_CR1_RESERVED: u32 = 1 << 15 | 1 << 26 | 1 << 27;
+
+/// The fault of stopping the clock of a USART at work on a divided PCLK.
+const USART_ON_DIVIDED_PCLK: &str =
+    "stopping the clock of a USART at work with an APB prescaler above 1";
 
 /// The smallest LPUART_BRR allowed (RM0444 rev 6 section 34.7.5).
 const LPUART_BRR_MIN: u32 = 0x300;
@@ -313,7 +323,7 @@ async fn transmit(cx: &Cx<Regs>) {
             let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
                 break;
             };
-            drive_requests(cx);
+            cx.access(Regs::drive_requests);
             sent = true;
             cx.drive(tx, Drive::Low);
             cx.clocks(timing.advance(&mut phase, 1)).await;
@@ -325,7 +335,10 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.clocks(timing.advance(&mut phase, timing.stop_bits)).await;
         }
         let now = cx.now();
-        cx.regs(|regs| regs.transmitter_idle(sent, now));
+        cx.access(|regs, bus| {
+            regs.transmitter_idle(sent, now);
+            regs.tell_gate(bus);
+        });
     }
 }
 
@@ -391,7 +404,7 @@ async fn receive(cx: &Cx<Regs>) {
             regs.search_from = decided;
             regs.receive(byte, noise, !stop, now);
         });
-        drive_requests(cx);
+        cx.access(Regs::drive_requests);
     }
 }
 
@@ -467,13 +480,6 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
     level == Level::High
 }
 
-/// Drive the DMA requests that changed.
-fn drive_requests(cx: &Cx<Regs>) {
-    for (driver, drive) in cx.regs(Regs::request_changes) {
-        cx.drive(driver, drive);
-    }
-}
-
 /// How long a frame's bits are.
 #[derive(Clone, Copy)]
 struct BitTiming {
@@ -502,6 +508,8 @@ pub struct Regs {
     names: Names,
     variant: Variant,
     gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
     /// HCLK cycles per PCLK cycle, read from the clock tree when UE is set.
     /// The clock tree keeps it while UE is.
     apb_divider: u64,
@@ -554,6 +562,7 @@ impl Regs {
             names: Names::new(description),
             variant,
             gate,
+            told: Hold::Idle,
             apb_divider: 1,
             irq,
             tx,
@@ -647,6 +656,7 @@ impl Regs {
 
     /// Sample 1 of a start bit: the first edge after RX fell, if it fell
     /// since the receiver started looking, by `now`, and the receiver is on.
+    /// The edge before has to see it high.
     fn start_edge(&self, nets: &Nets, clock: &Clock, now: Time) -> Option<u64> {
         if !self.receiver_on() {
             return None;
@@ -654,7 +664,10 @@ impl Regs {
         let last = nets.changes_in(self.rx, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
-        (fell && edge >= self.search_from).then_some(edge)
+        // While the clock is stopped, RX can rise and fall between two edges,
+        // which both see it low.
+        let before = || nets.level_before(self.rx, clock.time_of_edge(edge.saturating_sub(1)));
+        (fell && edge >= self.search_from && before() == Level::High).then_some(edge)
     }
 
     fn receive(&mut self, byte: u8, noise: bool, frame_error: bool, cycle: u64) {
@@ -760,7 +773,6 @@ impl Regs {
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(value & UE != 0);
-            shared.gates.hold(self.gate, value & UE != 0);
             self.apb_divider = shared.clocks.apb_divider();
         }
         Ok(())
@@ -823,6 +835,22 @@ impl Regs {
             });
         }
         Ok(())
+    }
+
+    /// Tell the gate what closing it would do to the USART now, if that
+    /// changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let sending = self.tx_busy || self.tdr.is_some();
+        let hold = if !sending && !self.receiver_on() {
+            Hold::Idle
+        } else if self.apb_divider > 1 {
+            Hold::Unstoppable(USART_ON_DIVIDED_PCLK)
+        } else {
+            Hold::Working(if self.variant == Variant::LowPower { "an LPUART" } else { "a USART" })
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        }
     }
 
     // ---- interrupts ----
@@ -965,10 +993,12 @@ impl Regs {
 }
 
 impl Regs {
+    /// Drive the DMA requests that changed, and tell the gate.
     fn drive_requests(&mut self, cx: &mut BusCx) {
         for (driver, drive) in self.request_changes() {
             cx.drive(driver, drive);
         }
+        self.tell_gate(cx);
     }
 }
 
@@ -1012,12 +1042,18 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.cr1 & UE != 0 {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }
 }
 
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod lpuart_tests;
 #[cfg(test)]

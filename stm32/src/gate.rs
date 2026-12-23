@@ -2,9 +2,10 @@
 //! behind each one checks. The chip owns them, in [`crate::Shared`].
 //!
 //! The gate of a peripheral whose model can stand still is a clock domain,
-//! which RCC opens and closes with it: see [`has_domain`]. The peripheral holds
-//! where it was behind a closed gate, and says what that does to it with a
-//! [`Hold`]. Any other peripheral keeps its gate open while it runs.
+//! which RCC opens and closes with it: see [`crate::Family::freezes`]. The
+//! peripheral holds where it was behind a closed gate, and says what that does
+//! to it with a [`Hold`]. Any other peripheral keeps its gate open while it
+//! runs.
 // TODO: give the other peripherals a domain too.
 
 use microsim_core::PeripheralFault;
@@ -28,9 +29,10 @@ impl Gate {
     }
 }
 
-/// Whether a peripheral of `kind` has a clock domain behind its gate.
-pub fn has_domain(kind: &str) -> bool {
-    kind.starts_with("tim")
+/// Whether the model of a `kind` of peripheral of the STM32 stands still
+/// without its clock.
+pub fn freezes(kind: &str) -> bool {
+    kind.starts_with("tim") || matches!(kind, "usart" | "lpuart" | "spi")
 }
 
 /// What closing the gate of a peripheral does to it.

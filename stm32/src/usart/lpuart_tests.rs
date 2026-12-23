@@ -10,7 +10,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::{Component, ComponentFault, Fault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -386,4 +386,18 @@ fn the_lpuart_lacks_the_usarts_guard_time_and_receiver_timeout() {
     assert_eq!(b.write(reg::CR1, 1 << 15), refused("a reserved bit of LPUART_CR1"));
     // RTOCF, which USART_ICR has.
     assert_eq!(b.write(reg::ICR, 1 << 11), refused("a reserved bit of USART_ICR"));
+}
+
+/// A receiver without its clock is a finding, which names the LPUART.
+///
+/// RM0444 rev 6 section 5.4.15: LPUART1EN is bit 20 of RCC_APBENR1.
+#[test]
+fn an_lpuart_that_listens_without_its_clock_is_a_finding() {
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    b.at(100).set(reg::BRR, BRR_4).set(reg::CR1, UE | RE);
+    b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
+    let findings = b.mcu.sim.findings();
+    assert_eq!(findings.len(), 1);
+    assert_eq!((findings[0].kind, findings[0].by), (FindingKind::ClockStopped, "an LPUART"));
 }
