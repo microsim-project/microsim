@@ -28,6 +28,8 @@ What changes for users of `microsim-core`.
   access.
 - `check_frequency` no longer reports a clock at exactly the maximum frequency,
   if its period is no whole number of picoseconds.
+- A chip that is held in reset, or asleep with its clock stopped, no longer
+  reports a speed grade finding for a clock of 0 Hz.
 
 ## 0.1.0
 

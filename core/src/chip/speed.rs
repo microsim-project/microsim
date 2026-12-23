@@ -72,6 +72,18 @@ impl SpeedGrade {
 /// More than any supply has, for a clock that no voltage allows.
 const NEVER: Voltage = Voltage::from_uv(i64::MAX);
 
+/// Less than any supply has, for a clock that is stopped.
+const ALWAYS: Voltage = Voltage::from_uv(i64::MIN);
+
+/// The voltage above which the check finds the clock slow enough. That moves
+/// as a clock starts, so that the check looks again then.
+fn threshold(speed: &SpeedGrade, clock: Frequency) -> Voltage {
+    if clock.as_hz() == 0 {
+        return ALWAYS;
+    }
+    speed.lowest_voltage(clock).unwrap_or(NEVER)
+}
+
 /// Watches that a supply allows the frequency of the chip's clock.
 pub(super) struct SpeedCheck {
     speed: SpeedGrade,
@@ -93,7 +105,7 @@ impl SpeedCheck {
     pub(super) fn new(sim: &mut Builder, supply: &Supplied, gnd: NetId) -> Option<SpeedCheck> {
         let speed = supply.speed.clone()?;
         let (clock, now) = (Frequency::from_hz(0), sim.now());
-        let volts = speed.lowest_voltage(clock).unwrap_or(NEVER).as_volts();
+        let volts = threshold(&speed, clock).as_volts();
         let enough = sim.nets_mut().add_movable_crossing(supply.net, gnd, volts, now);
         let supply = supply.clone();
         Some(SpeedCheck { speed, supply, gnd, clock, enough, seen: None, reported: false })
@@ -105,7 +117,7 @@ impl SpeedCheck {
             return;
         }
         self.clock = clock;
-        cx.move_crossing(self.enough, self.speed.lowest_voltage(clock).unwrap_or(NEVER));
+        cx.move_crossing(self.enough, threshold(&self.speed, clock));
     }
 
     /// Report a clock that has become too fast for the supply. A supply that

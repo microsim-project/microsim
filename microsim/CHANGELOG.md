@@ -47,6 +47,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   a peripheral, such as a flash controller, to answer.
 - Parts no longer report a clock at exactly their maximum frequency, such as
   30 MHz, whose period is no whole number of picoseconds.
+- A chip that is held in reset, or asleep with its clock stopped, no longer
+  reports a speed grade finding for a clock of 0 Hz.
 
 ## 0.1.0
 

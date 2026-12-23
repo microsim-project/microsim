@@ -895,6 +895,32 @@ fn a_supply_too_low_for_a_clock_that_runs_on_in_sleep_is_a_finding_at_once() {
     assert_eq!(too_fast_around_sleep(0), [5]);
 }
 
+/// Nothing runs that the supply could be too low for. The supply is in its
+/// range, which starts below the first voltage that has a speed.
+#[test]
+fn a_supply_is_never_too_low_for_a_clock_that_is_stopped() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.0);
+    let minimum = Some(Voltage::from_mv(1_800));
+    let range = Some(Limits { minimum, typical: None, maximum: None });
+    let speed = SpeedGrade::new(vec![(Voltage::from_volts(2), Frequency::from_mhz(1))]).unwrap();
+    let asleep = [Op::Mode(Some(toy::CLOCK_STOPPED)), Op::Sleep(9), Op::Mode(None), Op::Run(1)];
+    let mut config = config(&asleep, &[], None);
+    config.supplies = vec![
+        SupplyPin { range, speed: Some(speed), ..pin("1", "VCC", Supply::Positive) },
+        pin("2", "GND", Supply::Ground),
+    ];
+    Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
+    let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+    sim.run_to(Time::from_us(3)).unwrap();
+    sim.set_source(source, 1.9);
+    assert_eq!(sim.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+    let error = sim.run_to(Time::from_us(20)).unwrap_err().to_string();
+    let finding = "U1 (toy): the clock (1 MHz, which needs VCC at 2 V) was faster than the supply \
+                   allows on VCC at 10 µs";
+    assert!(error.starts_with(finding), "{error}");
+}
+
 /// The core starts again without waking first.
 #[test]
 fn a_reset_starts_a_stopped_clock_again() {
