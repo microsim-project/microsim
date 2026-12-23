@@ -480,6 +480,45 @@ fn an_edge_sooner_than_the_highest_frequency_allows_is_a_finding() {
     assert_eq!((kind, time, by), (FindingKind::ClockFrequency, ns(299), "fCLK"));
 }
 
+/// What a part that is clocked at up to 30 MHz makes of a clock with edges at
+/// `hz`. A period of 30 MHz is no whole number of picoseconds.
+fn clocked_at(hz: u64) -> Result<Stop, Fault> {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    sim.drive(stimulus, Drive::Low);
+    let mut chip = sim.build_component("U1", None).on(rails);
+    let input = In::new(&chip, a);
+    chip.spawn(move |cx| async move {
+        let mut previous = None;
+        loop {
+            input.rising().await;
+            check_frequency(cx, input, previous, 30_000_000, "fCLK");
+            previous = Some(cx.now());
+        }
+    });
+    for edge in 1..10 {
+        let half = 1_000_000_000_000 / 2;
+        let at = |halves: u64| Time::from_ps(halves * half / hz);
+        sim.schedule_drive(stimulus, Drive::High, at(2 * edge));
+        sim.schedule_drive(stimulus, Drive::Low, at(2 * edge + 1));
+    }
+    sim.run_until(ns(1_000))
+}
+
+/// Though the picoseconds between two of its edges are rounded.
+#[test]
+fn a_clock_at_exactly_the_highest_frequency_is_no_finding() {
+    assert_eq!(clocked_at(30_000_000), Ok(Stop::Deadline));
+}
+
+/// Its period is a picosecond shorter than any of 30 MHz.
+#[test]
+fn a_clock_just_above_the_highest_frequency_is_a_finding() {
+    let fault = clocked_at(30_001_900).unwrap_err().to_string();
+    assert!(fault.contains("fCLK"), "{fault}");
+}
+
 #[test]
 fn edges_a_period_of_the_highest_frequency_apart_are_no_finding() {
     let mut sim = Sim::new();

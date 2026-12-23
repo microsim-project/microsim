@@ -41,7 +41,9 @@ pub fn check_frequency(
 ) {
     let Some(previous) = previous else { return };
     let period = u128::from((cx.now() - previous).as_ps());
-    if period * u128::from(max_hz) < 1_000_000_000_000 {
+    // Both edges are rounded down to the picosecond, so the period is up to one
+    // longer than what is between them.
+    if (period + 1) * u128::from(max_hz) <= 1_000_000_000_000 {
         cx.report(Finding::clock_frequency(input.net(), cx.now(), by));
     }
 }

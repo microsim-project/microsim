@@ -26,6 +26,8 @@ What changes for users of `microsim-core`.
 - `Machine::load` and `Machine::reset_core` end an instruction that waits for a
   peripheral. Before, the core started again as if the answer were to its first
   access.
+- `check_frequency` no longer reports a clock at exactly the maximum frequency,
+  if its period is no whole number of picoseconds.
 
 ## 0.1.0
 

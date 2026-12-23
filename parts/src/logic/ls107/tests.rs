@@ -463,6 +463,7 @@ fn clr_must_be_inactive_before_the_falling_edge() {
 ///
 /// Page 5, recommended operating conditions of the SN74LS107A: fclock 0 to 30
 /// MHz, a period of 33.3 ns. tw, CLK high, 20 ns, and no minimum for CLK low.
+/// Edge times are rounded down, so cycles at 30 MHz take 33333 or 33334 ps.
 #[test]
 fn the_clock_must_not_be_faster_than_30_mhz() {
     use Drive::{High, Low};
@@ -474,11 +475,11 @@ fn the_clock_must_not_be_faster_than_30_mhz() {
             (EDGE + period, Pin::Clk(0), Low),
         ])
     };
-    assert_eq!(period(ps(33_334)), OK);
+    assert_eq!(period(ps(33_333)), OK);
     let by = "1CLK frequency";
     assert_eq!(
-        period(ps(33_333)),
-        found(FindingKind::ClockFrequency, "1CLK", EDGE + ps(33_333), by)
+        period(ps(33_332)),
+        found(FindingKind::ClockFrequency, "1CLK", EDGE + ps(33_332), by)
     );
 }
 

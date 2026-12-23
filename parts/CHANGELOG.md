@@ -5,6 +5,8 @@ What changes for users of `microsim-parts`.
 ## 0.2.0 (unreleased)
 
 - Breaking: uses `microsim-core` 0.2.0.
+- Parts no longer report a clock at exactly their maximum frequency, such as
+  30 MHz, whose period is no whole number of picoseconds.
 
 ## 0.1.0
 

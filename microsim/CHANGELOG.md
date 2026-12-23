@@ -45,6 +45,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   next run.
 - Firmware that is loaded into a chip starts afresh even if the chip waited for
   a peripheral, such as a flash controller, to answer.
+- Parts no longer report a clock at exactly their maximum frequency, such as
+  30 MHz, whose period is no whole number of picoseconds.
 
 ## 0.1.0
 
