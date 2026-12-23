@@ -156,8 +156,8 @@ The chips that are currently implemented are:
 - The Puya [PY32F002B][py32f0] and its wafer version C, the
   [PY32F002B-C][py32f0], in the same crate, without TIM1's channel 4 as the
   ADC's hardware trigger.
-- The Puya [PY32F040][py32f0], in the same crate, as a description: none of
-  its peripherals has a model.
+- The Puya [PY32F040][py32f0], in the same crate, as a description with models
+  of some of its peripherals, which the crate's documentation lists.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.

@@ -142,7 +142,7 @@ pub const F040_FAMILY: Family = Family {
     strengths: &[],
     stops: None,
     freezes: |_| false,
-    factory: &[],
+    factory: &rcc::F040_FACTORY,
     calibration: |_, _| Vec::new(),
     // PY32F040 Reference Manual V0.2 section 4.2.1 has it in the 256 bytes from
     // 0x1FFF_3000, and gives no layout.
@@ -253,6 +253,7 @@ fn model(kind: &str) -> Option<Model> {
         "rcc_f002b" => (rcc::add_f002b, rcc::F003_REGISTERS, rcc::SIGNALS),
         "rcc_f002b_c" => (rcc::add_f002b_c, rcc::F003_REGISTERS, rcc::SIGNALS),
         "rcc_f003" => (rcc::add_f003, rcc::F003_REGISTERS, rcc::SIGNALS),
+        "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
         "rtc" => (rtc::add, rtc::REGISTERS, rtc::SIGNALS),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "spi_f002a" => (f002a::add_spi, spi::REGISTERS, spi::SIGNALS),

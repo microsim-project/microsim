@@ -28,6 +28,11 @@ struct Bench {
 /// RCC of `chip`, on a board with an HSE crystal of `hse` hertz and an LSE
 /// crystal.
 fn bench_of(chip: &Description, hse: u64) -> Bench {
+    bench_with(F030, chip, hse)
+}
+
+/// The same with `traits`.
+fn bench_with(traits: Traits, chip: &Description, hse: u64) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let mut builder = Builder::new("TEST", Core::cortex_m0plus(), chip.reset_hz);
@@ -43,7 +48,7 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
     let (hse_nets, lse_nets) = (nets(&chip.hse_pins), nets(&chip.lse_pins));
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, Some(rails.gnd));
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, Some(rails.gnd));
-    let rcc = Rcc::new(F030, chip.peripheral("RCC").unwrap(), chip, &mut cx);
+    let rcc = Rcc::new(traits, chip.peripheral("RCC").unwrap(), chip, &mut cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
     add_crystal(&mut sim, hse_nets, rails.gnd, hse, Some(Time::from_ms(2)));
     add_crystal(&mut sim, lse_nets, rails.gnd, LSE_HZ, Some(Time::from_ms(5)));
@@ -591,3 +596,5 @@ fn an_lsi_outside_the_datasheet_is_refused() {
     assert!(set(25_428).is_ok() && set(40_501).is_ok());
     assert!(set(25_427).is_err() && set(40_502).is_err());
 }
+
+mod f040;

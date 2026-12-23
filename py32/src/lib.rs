@@ -28,7 +28,7 @@
 //! [`py32f002b_c`] those of its wafer version C, which has a faster clock and
 //! other bits in some of its peripherals.
 //!
-//! [`py32f040`] has the PY32F040's, a larger chip. No kind of its peripherals
+//! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC
 //! has a model.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,

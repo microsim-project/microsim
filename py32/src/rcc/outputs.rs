@@ -24,7 +24,7 @@ use microsim_stm32::mco::Source;
 
 use super::{
     HSE, HSERDYF, HSIRDYF, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, RtcClock, Tree,
-    refused,
+    hpre, ppre, refused,
 };
 use crate::rcc::LSE_HZ;
 
@@ -38,7 +38,6 @@ impl Rcc {
     ) -> Result<Option<Source>, PeripheralFault> {
         let of = |rate: Rate, flag| Source::oscillator((rate, 1), self.ready_at(flag, shared));
         let source = match (cfgr & MCOSEL) >> MCOSEL.trailing_zeros() {
-            0b000 => return Ok(None),
             0b001 => self.sysclk_output()?,
             0b010 => return refused("the clock output MCO of the HSI_10M (RCC_CFGR MCOSEL)"),
             // The HSI before HSIDIV, as figure 8-1 has it.
@@ -49,7 +48,13 @@ impl Rcc {
                 of(rate, PLLRDYF)?
             }
             0b110 => of(self.lsi_hz.into(), LSIRDYF)?,
-            _ => of(LSE_HZ.into(), LSERDYF)?,
+            0b111 => of(LSE_HZ.into(), LSERDYF)?,
+            // PY32F040 Reference Manual (Chinese) V0.4 section 8.5.3. V0.2 has
+            // the bit and lists no clock above 0111.
+            0b1000 => self.sysclk_output()?.divided_by(hpre(cfgr)),
+            0b1001 => self.sysclk_output()?.divided_by(hpre(cfgr) * ppre(cfgr)),
+            // 0000 is no clock too.
+            _ => return Ok(None),
         };
         Ok(Some(source.divided_by(1 << ((cfgr & MCOPRE) >> MCOPRE.trailing_zeros()))))
     }
