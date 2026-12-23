@@ -3,7 +3,7 @@
 ; Microsim and Microchip's core are compared after every step.
 ;
 ; It does not sleep: waking from idle takes Microchip's core two cycles more
-; than the datasheet gives, which microchip/mchp/tests/compare.rs pins down.
+; than the datasheet gives, which mchp/tests/compare.rs pins down.
 ;
 ; r2, r3 and r4 count the overflow, compare A and compare B interrupts.
 

@@ -47,18 +47,18 @@ flowchart TD
     microsim --> chips & cores & board
 
     subgraph chips [Chips]
-        stm32["stm32<br>STM32C031"]
+        stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303"]
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C"]
         rp["rp<br>RP2040"]
         avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
+        stm8["stm8<br>STM8S003, STM8S103,<br>STM8S105, STM8S207<br>and the STM8 core"]
+        msp430["msp430<br>MSP430G2553, MSP430FR2433<br>and the MSP430 core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
     end
 
     subgraph cores [Cores]
         arm["arm<br>Cortex-M0+, Cortex-M4"]
         riscv["riscv<br>Hazard3"]
-        stm8["stm8<br>STM8"]
-        msp430["msp430<br>MSP430"]
     end
 
     subgraph board [Off the chip]
@@ -146,7 +146,11 @@ The chips that are currently implemented are:
   and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
   input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-.
-- The [STM32C031][stm32c031], in the `microsim-stm32` crate.
+- The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
+  crate.
+- The [STM8S003, STM8S103, STM8S105 and STM8S207][stm8], in the `microsim-stm8`
+  crate.
+- The [MSP430G2553 and MSP430FR2433][msp430], in the `microsim-msp430` crate.
 - The Puya [PY32F030][py32f0], [PY32F003][py32f0] and [PY32F002A][py32f0], in
   the `microsim-py32` crate, without TIM1's channel 4 as the ADC's hardware
   trigger.
@@ -165,8 +169,7 @@ are in the crate of their family.
 - `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
   and `microsim-rp` fill in. It also has the ARMv7-M core of the
-  [Cortex-M4][cortex-m4], a type of its own, which so far runs on a bare
-  machine with only flash and RAM.
+  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 is built on.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
