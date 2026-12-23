@@ -13,6 +13,9 @@ What changes for users of `microsim-core`.
   does not come.
 - A comparator that is aimed at another net with the same clock no longer counts
   the edges from before as changes of that net.
+- A driven net that becomes a rail, or gets a source on it, is at its new voltage
+  at once, and inputs read what is added from then on. Before, both could keep
+  the old value until something else changed.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
   whose own methods do the same, the latter in cycles.
 

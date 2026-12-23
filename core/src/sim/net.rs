@@ -665,6 +665,11 @@ impl Net {
         }
     }
 
+    /// Whether any of its drivers drives or pulls it.
+    fn is_driven(&self) -> bool {
+        self.counts.0[Counts::index(Drive::PullDown)..].iter().any(|&count| count > 0)
+    }
+
     /// The level that its drivers give it in `half` of a clock's period, by
     /// themselves. Different clocks that force it oppose each other sooner or
     /// later.
@@ -899,7 +904,7 @@ impl Nets {
         self.sources.push(Source { positive, negative, volts });
         self.hold(positive, Side::Vcc);
         self.hold(negative, Side::Gnd);
-        self.potentials.take();
+        self.invalidate();
         SourceId(self.sources.len() as u32 - 1)
     }
 
@@ -911,10 +916,10 @@ impl Nets {
 
     /// Change the voltage that a source holds, from `time` on.
     pub fn set_source(&mut self, source: SourceId, volts: f64, time: Time) {
+        self.advance(time);
         self.sources[source.0 as usize].volts = volts;
-        self.potentials.take();
+        self.invalidate();
         self.recheck.get_or_insert(time);
-        self.reread = Reread::All;
         self.reread(time);
     }
 
@@ -1092,12 +1097,27 @@ impl Nets {
         self.attach(net, component, Some(rails), &electricals.into())
     }
 
+    /// Work every voltage out again when next asked for, and have every input
+    /// read again, after something was added or a source changed.
+    ///
+    /// The inputs read when [`Nets::reread`] is next called, which
+    /// [`Nets::advance`] does before time moves on. Doing so each time would
+    /// have a board take a time to build that grows with the square of its
+    /// size.
+    fn invalidate(&mut self) {
+        self.potentials.take();
+        self.reread = Reread::All;
+    }
+
     /// Count one more source or driver that has `net` as a rail, as its `side`,
     /// so that it is no leaf.
     fn hold(&mut self, net: NetId, side: Side) {
         let state = &mut self.nets[net.0 as usize];
         let was_unsolved = state.is_unsolved();
         let before = state.side;
+        // A leaf is where the divider of its drivers puts it, and a held net
+        // where they force it, as if through no resistance.
+        let moves = state.joined == 0 && state.is_driven();
         state.joined += 1;
         state.side = state.side.and(side);
         // The first hold changes the side too, as a leaf is on neither.
@@ -1111,8 +1131,9 @@ impl Nets {
             // right, rather than changed.
             let state = &mut self.nets[net.index()];
             state.put_right(state.wave(), self.now);
-            self.potentials.take();
-            self.reread = Reread::All;
+        }
+        if was_unsolved || clocked || moves {
+            self.invalidate();
         }
         if regroup {
             self.regroup(&[net], None);
@@ -1241,7 +1262,18 @@ impl Nets {
     /// Look at the nets as they are at `time` from now on, if it is later than
     /// what they were looked at before.
     pub(crate) fn advance(&mut self, time: Time) {
-        self.now = self.now.max(time);
+        if time > self.now {
+            self.catch_up();
+            self.now = time;
+        }
+    }
+
+    /// Have the inputs read now what was added since they last did.
+    pub(super) fn catch_up(&mut self) {
+        // In the middle of a batch they read at its end.
+        if self.touched.is_empty() {
+            self.reread(self.now);
+        }
     }
 
     /// Count and report the nets whose wave differs from before the batch.

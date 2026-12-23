@@ -234,6 +234,7 @@ impl Nets {
     /// input buffer that is clamped to ground. If that changes its reading, it
     /// counts as a change of its net.
     pub fn enable_input(&mut self, input: InputId, enabled: bool, time: Time) {
+        self.advance(time);
         let Compare::Gated { enabled: before, .. } = &mut self.inputs[input.0 as usize].compare
         else {
             panic!("only an input that was registered as gated can be enabled and disabled");
@@ -304,6 +305,7 @@ impl Nets {
     /// against `volts` from `time` on. If that changes its reading, it counts
     /// as a change of its net.
     pub fn move_crossing(&mut self, crossing: InputId, volts: f64, time: Time) {
+        self.advance(time);
         let input = &mut self.inputs[crossing.0 as usize];
         let Compare::Movable { volts: at, .. } = &mut input.compare else {
             panic!("only a comparator that was registered as movable can be moved");
@@ -1047,9 +1049,11 @@ mod tests {
         Change, Cursor, Drive, DriverId, Electrical, Electricals, InputId, Level, NetId, Nets,
         Overcurrent, Rails, SourceId, Threshold, Thresholds, Unpowered, When,
     };
-    use super::Potentials;
+    use super::{Input, Potentials};
     use crate::finding::ComponentId;
     use crate::sim::Time;
+    use crate::sim::net::Element;
+    use crate::units::Resistance;
 
     /// The component every driver of these tests belongs to.
     const BENCH: ComponentId = ComponentId(0);
@@ -1287,10 +1291,35 @@ mod tests {
         assert_eq!(nets.readings(input), [(Time::ZERO, Level::High)]);
     }
 
+    /// Make `net` the rail of a driver, put it on a source, or have a resistor
+    /// connect it to a pin, by `index`. The driver, if one was added.
+    fn grow(
+        nets: &mut Nets,
+        index: usize,
+        net: NetId,
+        board: Rails,
+        pins: &[NetId],
+    ) -> Option<DriverId> {
+        match index % 4 {
+            0 => {
+                let rails = Rails { vcc: net, gnd: board.gnd };
+                return Some(nets.add_driver_on(pins[2], BENCH, rails, Electrical::PLACEHOLDER));
+            }
+            1 => _ = nets.add_source(net, board.gnd, 2.0),
+            _ => {
+                let resistance = Resistance::from_ohms(100);
+                let resistor = Element::Resistor { ends: [net, pins[index % 3]], resistance };
+                nets.add_element(BENCH, resistor, nets.now);
+            }
+        }
+        None
+    }
+
     /// What a change of a leaf's drive updates in place is what working
     /// everything out again gives, over random drives through different
     /// resistances, of nets of which some are rails and some are on
-    /// sources, from two circuits, and nets added on the way.
+    /// sources, from two circuits, and with nets, sources, rails and resistors
+    /// added on the way. So are the readings of the inputs.
     #[test]
     fn voltages_updated_in_place_are_those_worked_out_again() {
         let mut nets = Nets::new();
@@ -1324,10 +1353,32 @@ mod tests {
             [Drive::HighZ, Drive::Low, Drive::High, Drive::PullDown, Drive::PullUp, Drive::Unknown];
         let mut seed = 12345_u64;
         let mut all: Vec<NetId> = nets.ids().collect();
+        // Those that something is added to on the way.
+        let grown: Vec<NetId> = (0..8).map(|index| nets.add(format!("GROWN{index}"))).collect();
+        for &net in &grown {
+            all.push(net);
+            drivers.push(nets.add_driver_on(net, BENCH, board, ohms(1_000.0)));
+            drivers.push(nets.add_driver_on(net, BENCH, board, Electrical::PLACEHOLDER));
+        }
+        let inputs: Vec<InputId> = all
+            .iter()
+            .flat_map(|&net| {
+                [
+                    nets.add_input(net, board, CMOS.to_vec(), Time::ZERO),
+                    nets.add_crossing(net, board.gnd, 2.4, Time::ZERO),
+                ]
+            })
+            .collect();
         for step in 0..2000 {
             if step % 97 == 0 {
                 // A net added keeps the voltages worked out.
                 all.push(nets.add(format!("NEW{step}")));
+            }
+            if step % 200 == 100 {
+                let index = step as usize / 200;
+                if let Some(&net) = grown.get(index) {
+                    drivers.extend(grow(&mut nets, index, net, board, &pins));
+                }
             }
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let driver = drivers[(seed >> 33) as usize % drivers.len()];
@@ -1336,6 +1387,10 @@ mod tests {
             if step % 3 == 0 {
                 // Fill the cache, so that later changes update it in place.
                 nets.voltage(pins[0], board.gnd);
+            }
+            for &input in &inputs {
+                let Input { net, compare, .. } = &nets.inputs[input.0 as usize];
+                assert_eq!(nets.reading_wave(input), nets.compare(*net, compare), "step {step}");
             }
             let fresh = Potentials::of(&nets);
             for &net in &all {
@@ -1349,6 +1404,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// SW is at 4.996 V, as 25 Ω to 5 V and 30 kΩ to GND divide the supply. As
+    /// the VCC of another driver it is taken to be held, at 5 V: from then on,
+    /// and not from when something else changes.
+    #[test]
+    fn a_driven_net_that_becomes_a_rail_is_held_from_then_on() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        let [sw, other] = ["SW", "OTHER"].map(|name| nets.add(name));
+        for drive in [Drive::High, Drive::PullDown] {
+            let electrical = Electrical { high: 25.0, pull_down: 30_000.0, ..ohms(25.0) };
+            let driver = nets.add_driver_on(sw, BENCH, board, electrical);
+            nets.drive(driver, drive, Time::ZERO);
+        }
+        let crossing = nets.add_crossing(sw, board.gnd, 4.999, Time::ZERO);
+        let volts = nets.voltage(sw, board.gnd).expect("a voltage");
+        assert!((volts - 5.0 * 30_000.0 / 30_025.0).abs() < 1e-9, "{volts} V");
+
+        nets.advance(Time::from_ns(10));
+        let switched = Rails { vcc: sw, gnd: board.gnd };
+        let driver = nets.add_driver_on(other, BENCH, switched, Electrical::PLACEHOLDER);
+        assert_eq!(nets.voltage(sw, board.gnd), Some(5.0));
+        nets.drive(driver, Drive::High, Time::from_ns(20));
+        let reads = [(Time::ZERO, Level::Low), (Time::from_ns(10), Level::High)];
+        assert_eq!(nets.readings(crossing), reads);
+    }
+
+    /// A source between two nets that nothing drove holds them from when it was
+    /// added.
+    #[test]
+    fn an_input_reads_a_source_from_when_it_was_added() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        let crossing = nets.add_crossing(board.vcc, board.gnd, 2.0, Time::ZERO);
+        nets.advance(Time::from_ns(10));
+        nets.add_source(board.vcc, board.gnd, 5.0);
+        nets.advance(Time::from_ns(20));
+        assert_eq!(nets.reading(crossing), Level::High);
+        let reads = [(Time::ZERO, Level::Floating), (Time::from_ns(10), Level::High)];
+        assert_eq!(nets.readings(crossing), reads);
     }
 
     /// A net added after voltages were worked out has voltages too, and

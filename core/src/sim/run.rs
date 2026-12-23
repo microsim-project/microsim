@@ -98,6 +98,7 @@ impl Sim {
         let mut rounds = 0;
         let mut round_time = self.now;
         let mut batch = std::mem::take(&mut self.batch);
+        self.nets.catch_up();
         loop {
             // Only what lasts until time moves on is a short or a
             // contention.

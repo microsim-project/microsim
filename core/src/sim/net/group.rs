@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::element::Element;
 use super::voltage::{Place, Potentials, UNKNOWN as UNKNOWN_DOMAIN, alone};
 use super::wave::Half;
-use super::{Drive, Level, Net, NetId, Nets, Reread, Side, Time, Wave};
+use super::{Drive, Level, Net, NetId, Nets, Side, Time, Wave};
 
 /// Leaves that resistors connect, directly or through each other.
 #[derive(Default)]
@@ -109,8 +109,7 @@ impl Nets {
                 None => self.nets[net.index()].put_right(wave, self.now),
             }
         }
-        self.potentials.take();
-        self.reread = Reread::All;
+        self.invalidate();
         if let Some(time) = time {
             self.recheck.get_or_insert(time);
         }

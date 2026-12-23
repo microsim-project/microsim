@@ -18,6 +18,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   clock on or off.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
+- A component that is added to nets which are driven already, such as a chip on a
+  supply that is switched on, changes their voltages and what is read from them
+  at once. Before, that could wait for the next change on the board.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
   `microsim-loader` and `microsim-netlist`.
 

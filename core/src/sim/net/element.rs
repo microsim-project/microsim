@@ -149,6 +149,7 @@ impl Nets {
                 assert!(frequency.as_hz() > 0, "a crystal of {frequency}");
             }
         }
+        self.advance(time);
         let id = ElementId(self.elements.len() as u32);
         let rails = self.rails(component);
         let mut nets: Vec<NetId> = element.nets().collect();
