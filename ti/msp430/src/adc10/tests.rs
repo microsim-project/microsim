@@ -584,7 +584,7 @@ fn the_temperature_sensor_sampled_for_less_than_tsensor_faults() {
 fn the_temperature_sensor_without_a_temperature_is_not_modelled() {
     let mcu = chip(TEMPERATURE);
     let what = "the ADC10's temperature sensor without a temperature for it to read \
-                (Config::temperature)";
+                (Config::temperature, or the Die of a part built by name)";
     assert_eq!(adc10_fault(mcu), PeripheralFault::Unmodelled { what });
 }
 

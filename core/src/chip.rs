@@ -41,6 +41,7 @@ use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time, Watch};
 use crate::units::Frequency;
 
+mod die;
 pub mod domain;
 mod io;
 mod machine;
@@ -50,6 +51,7 @@ mod power;
 mod speed;
 mod standalone;
 
+pub use die::Die;
 use domain::Oscillate;
 pub use domain::{DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};

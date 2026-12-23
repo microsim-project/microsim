@@ -79,7 +79,10 @@ run stays deterministic.
 The temperature of a chip's die, which its own temperature sensor measures, is
 set by `Config::temperature`: one value for the whole run, or a `Quantity`. One
 `Quantity` can be shared by a chip and the sensors next to it. For a chip on its
-own, `Standalone::within` takes the simulation that the `Quantity` is of.
+own, `Standalone::within` takes the simulation that the `Quantity` is of. A chip
+that is built by its name has its temperature set through its handle, like any
+part: `part.handle::<Die>()`. Only a chip whose temperature sensor is modelled
+has that handle.
 
 ## Test programs
 

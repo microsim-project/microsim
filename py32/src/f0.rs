@@ -51,6 +51,7 @@ pub const FAMILY: Family = Family {
     factory: &FACTORY,
     calibration: adc::calibration,
     unique_id: Some(UNIQUE_ID),
+    temperature_sensor: true,
 };
 
 /// Reference manual V1.6 section 4.3: the lot's number in ASCII in bytes 0 to 3

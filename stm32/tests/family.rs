@@ -37,6 +37,7 @@ const OTHER: Family = Family {
     factory: &[],
     calibration: |_, _| Vec::new(),
     unique_id: None,
+    temperature_sensor: false,
 };
 
 fn model(kind: &str) -> Option<Model> {

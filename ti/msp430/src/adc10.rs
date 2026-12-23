@@ -848,7 +848,7 @@ impl Regs {
         let Some(celsius) = temperature.and_then(|given| cx.measure(given, sample.end)) else {
             return Err(PeripheralFault::Unmodelled {
                 what: "the ADC10's temperature sensor without a temperature for it to read \
-                       (Config::temperature)",
+                       (Config::temperature, or the Die of a part built by name)",
             });
         };
         if sample.end - sample.start < TSENSOR {

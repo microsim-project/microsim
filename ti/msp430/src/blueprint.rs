@@ -1,9 +1,9 @@
 //! MSP430 parts as blueprints: what a builder that knows a part only by its
 //! name builds an MSP430 through.
 
-use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Part};
+use microsim_core::part::{self, Blueprint, Handle, Part};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_MSP430, Segment};
@@ -54,6 +54,7 @@ impl Blueprint for Msp430 {
         Err(format!("{name} is not a memory to program: those are {}", names.join(", ")))
     }
 
+    /// The part's handle is its [`Die`], for the ADC10's temperature sensor.
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -61,6 +62,9 @@ impl Blueprint for Msp430 {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        part::place::<Processor>(self.0, reference, wiring, firmware, sim)
+        let die = Die::new(sim);
+        let config = self.0.temperature(die.temperature().clone());
+        let part = part::place::<Processor>(config, reference, wiring, firmware, sim)?;
+        Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

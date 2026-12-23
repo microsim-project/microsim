@@ -6,9 +6,12 @@
 //! 125 ns and a conversion of 12 bits with the shortest sampling takes 16
 //! cycles.
 
+use microsim_asm::thumb_asm;
+use microsim_core::chip::{Die, Wiring};
 use microsim_core::param::Param;
 use microsim_core::sim::{Quantity, Sim};
 use microsim_core::units::Voltage;
+use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::py32f030::{Config, device};
@@ -955,6 +958,85 @@ fn an_internal_channel_that_is_off_or_has_nothing_to_measure_is_a_fault() {
         let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
         assert!(text.contains(why), "{text}");
     }
+}
+
+/// Measures the temperature for ever, and has PA0 high while the result is
+/// above 1030, 0.83 V: between the 0.785 V of any chip at 30 °C and the 0.8685
+/// V at 85 °C, by DS table 5-27. It waits for more than the sensor's 120 µs
+/// first, and sets ADEN for each conversion, as the hardware clears it after
+/// one.
+const THERMOSTAT: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40021000
+        movs r1, #1
+        str r1, [r0, #0x34]
+        lsls r1, r1, #20
+        str r1, [r0, #0x40]
+        ldr r2, =0x50000000
+        ldr r1, [r2]
+        movs r3, #2
+        bics r1, r3
+        str r1, [r2]
+        ldr r0, =0x40012400
+        ldr r1, =0x40012708
+        ldr r3, =0x00800000
+        str r3, [r1]
+        movs r1, #7
+        str r1, [r0, #0x14]
+        ldr r1, =0x800
+        str r1, [r0, #0x28]
+        ldr r1, =1000
+    settle:
+        subs r1, #1
+        bne settle
+        ldr r5, =1030
+    again:
+        movs r1, #1
+        str r1, [r0, #0x08]
+        movs r1, #8
+    enable:
+        subs r1, #1
+        bne enable
+        movs r1, #4
+        str r1, [r0, #0x08]
+    wait:
+        ldr r3, [r0]
+        tst r3, r1
+        beq wait
+        ldr r3, [r0, #0x40]
+        movs r4, #1
+        cmp r3, r5
+        bhi set
+        lsls r4, r4, #16
+    set:
+        str r4, [r2, #0x18]
+        b again
+        .pool
+    "
+);
+
+/// A part built by its name has its temperature from its handle. DS table 5-6:
+/// it starts within 7.5 ms, tRSTTEMPO at most.
+#[test]
+fn a_part_built_by_name_measures_the_temperature_of_its_die() {
+    let chip = crate::f0::py32f030().unwrap();
+    let mut sim = Sim::new();
+    let (rails, pa0) = (sim.add_supply("VCC", "GND", VCC), sim.add_net("PA0"));
+    let pins = [("PA0".to_owned(), pa0)].into();
+    let wiring = Wiring { rails: Some(rails), pins, ..Wiring::default() };
+    let firmware = parse_elf(THERMOSTAT, EM_ARM).unwrap();
+    let blueprint = crate::blueprint::blueprint(&chip, "PY32F030K28T6").unwrap();
+    let part = blueprint.build("U1", wiring, &firmware, &mut sim).unwrap();
+    let die = part.handle::<Die>().unwrap();
+    die.set_temperature(&mut sim, 30.0);
+    die.temperature().set(&mut sim, Time::from_ms(10), 85.0);
+    sim.run_until(Time::from_ms(10)).unwrap();
+    assert_eq!(sim.nets().level(pa0), Level::Low);
+    sim.run_until(Time::from_ms(11)).unwrap();
+    assert_eq!(sim.nets().level(pa0), Level::High);
 }
 
 // ---- calibration ----

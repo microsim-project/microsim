@@ -711,6 +711,9 @@ pub struct Family {
     pub calibration: Calibration,
     /// The unique ID of each chip, if the family has one: see [`signature`].
     pub unique_id: Option<UniqueId>,
+    /// Whether its models have the chip's temperature sensor, which measures
+    /// [`Context::temperature`].
+    pub temperature_sensor: bool,
 }
 
 /// A chip's checked parameters that are voltages, by their symbols.
@@ -747,6 +750,7 @@ impl Family {
         factory: &[],
         calibration: signature::c0,
         unique_id: Some(signature::C0),
+        temperature_sensor: false,
     };
 
     pub const G0: Family = Family {
@@ -774,6 +778,7 @@ impl Family {
         factory: &[],
         calibration: signature::g0,
         unique_id: Some(signature::G0),
+        temperature_sensor: false,
     };
 
     pub const F3: Family = Family {
@@ -802,6 +807,7 @@ impl Family {
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
+        temperature_sensor: false,
     };
 }
 

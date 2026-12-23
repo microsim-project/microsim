@@ -2,8 +2,8 @@
 
 #![cfg(feature = "full")]
 
-use microsim::chip::BuildError;
 use microsim::chip::oscillator::{Pins, add_crystal};
+use microsim::chip::{BuildError, Die};
 use microsim::loader::{LoadError, Segment};
 use microsim::param::Param;
 use microsim::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
@@ -123,6 +123,76 @@ fn msp430_flash(code: &[u16]) -> Vec<u8> {
     }
     flash[0x3FFE..].copy_from_slice(&0xC000_u16.to_le_bytes());
     flash
+}
+
+/// Flash for an MSP430G2553 that converts the temperature sensor for ever, as
+/// SLAU144K section 22.2.8 has it, against the 1.5 V reference, and has P1.0
+/// high while the result is at least 800. The typical sensor reads 745 at 30 °C
+/// and 878 at 85 °C, by its figure 22-13.
+fn thermostat() -> Vec<u8> {
+    msp430_flash(&[
+        0x40B2, 0x5A80, 0x0120, // mov.w #WDTPW|WDTHOLD, &WDTCTL
+        0x43C2, 0x0021, // mov.b #0, &P1OUT
+        0xD3D2, 0x0022, // bis.b #1, &P1DIR
+        0x40B2, 0xA060, 0x01B2, // mov.w #INCH_10|ADC10DIV_3, &ADC10CTL1
+        0x40B2, 0x3830, 0x01B0, // mov.w #SREF_1|ADC10SHT_3|REFON|ADC10ON, &ADC10CTL0
+        0x4034, 0x0014, // mov.w #20, r4
+        0x8314, // dec.w r4
+        0x23FE, // jnz to the dec.w, for the 30 us of tREFON
+        0xD0B2, 0x0003, 0x01B0, // again: bis.w #ENC|ADC10SC, &ADC10CTL0
+        0xB2A2, 0x01B0, // bit.w #ADC10IFG, &ADC10CTL0
+        0x27FD, // jz to the bit.w
+        0xC2A2, 0x01B0, // bic.w #ADC10IFG, &ADC10CTL0
+        0x90B2, 0x0320, 0x01B4, // cmp.w #800, &ADC10MEM
+        0x2C03, // jhs to the bis.b
+        0xC3D2, 0x0021, // bic.b #1, &P1OUT
+        0x3FF1, // jmp again
+        0xD3D2, 0x0021, // bis.b #1, &P1OUT
+        0x3FEE, // jmp again
+    ])
+}
+
+/// The part's handle is its die, which has no temperature until the test sets
+/// one.
+#[test]
+fn an_msp430_built_by_name_measures_the_temperature_of_its_die() {
+    let build = || {
+        let (mut sim, rails, led) = board();
+        let u1 = part("MSP430G2553IN20")
+            .and_then(|part| part.pad("P1.0", led))
+            .and_then(|part| part.pad("RST", rails.vcc))
+            .and_then(|part| part.memory("flash", &thermostat()))
+            .and_then(|part| part.rails(rails).build("U1", &mut sim))
+            .unwrap_or_else(|error| panic!("{error}"));
+        (sim, led, u1.handle::<Die>().unwrap().clone())
+    };
+
+    let (mut sim, led, die) = build();
+    die.set_temperature(&mut sim, 30.0);
+    die.temperature().set(&mut sim, Time::from_ms(5), 85.0);
+    assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(led), Level::Low);
+    assert_eq!(sim.run_until(Time::from_ms(6)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(led), Level::High);
+
+    let (mut sim, ..) = build();
+    let error = sim.run_until(Time::from_ms(5)).unwrap_err().to_string();
+    assert!(error.contains("without a temperature") && error.contains("Die"), "{error}");
+}
+
+/// Every PY32 model has the temperature sensor, and no STM32's.
+#[test]
+fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
+    let py32 =
+        ["PY32F002AW15S6", "PY32F002BF15P6", "PY32F002BW15S7-C", "PY32F003W16S6", "PY32F030F18P6"];
+    let stm32 = ["STM32C031C6T"];
+    for (names, has) in [(&py32[..], true), (&stm32[..], false)] {
+        for name in names {
+            let (mut sim, rails, _) = board();
+            let u1 = part(name).unwrap().rails(rails).build("U1", &mut sim).unwrap();
+            assert_eq!(u1.handle::<Die>().is_ok(), has, "{name}");
+        }
+    }
 }
 
 /// RST/NMI is on VCC, as SLAU144K table 2-3 has a board pull it up.

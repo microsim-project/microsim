@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use microsim_arm::Cpu;
-use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Part};
+use microsim_core::part::{self, Blueprint, Handle, Part};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_ARM, Segment};
@@ -87,6 +87,8 @@ impl Blueprint for Stm32 {
         }
     }
 
+    /// The part's handle is its [`Die`], in a family whose models measure its
+    /// temperature.
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -94,6 +96,12 @@ impl Blueprint for Stm32 {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        part::place::<Cpu>(self.0, reference, wiring, firmware, sim)
+        if !self.0.device.family.temperature_sensor {
+            return part::place::<Cpu>(self.0, reference, wiring, firmware, sim);
+        }
+        let die = Die::new(sim);
+        let config = self.0.temperature(die.temperature().clone());
+        let part = part::place::<Cpu>(config, reference, wiring, firmware, sim)?;
+        Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

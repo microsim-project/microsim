@@ -1150,7 +1150,7 @@ impl Regs {
         let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time())) else {
             return refused(
                 "the ADC's temperature sensor without a temperature for it to measure \
-                 (Config::temperature)",
+                 (Config::temperature, or the Die of a part built by name)",
             );
         };
         if !JUNCTION.contains(&celsius) {
