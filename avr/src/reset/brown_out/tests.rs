@@ -141,7 +141,7 @@ fn the_level_is_between_the_datasheets_limits() {
 #[test]
 fn a_chip_with_bodlevel_unprogrammed_has_no_brown_out_reset() {
     let mut mcu = atmega328p(0b111);
-    assert!(!held_at(&mut mcu, 1.0, us(100)));
+    assert!(!held_at(&mut mcu, 1.5, us(100)));
     assert_eq!((runs(&mcu), mcusr(&mut mcu)), (Some(1), MCUSR_PORF));
 }
 
@@ -465,6 +465,21 @@ fn the_detector_is_on_again_after_the_sleep() {
     assert!(!held_at(&mut mcu, 5.0, us(100)));
     assert_eq!((mcu.mem.peek(0x0201), mcusr(&mut mcu)), (Some(1), MCUSR_PORF));
     assert!(held_at(&mut mcu, 2.5, us(10)));
+}
+
+/// BODS turns off the brown-out detector alone. A drop below VPOT is a power-on
+/// reset in every sleep mode: DS40002061B section 11.3, "The POR is activated
+/// whenever VCC is below the detection level."
+#[test]
+fn a_drop_below_vpot_resets_a_chip_that_sleeps_with_the_detector_off() {
+    let board = on_crystal(atmega328p::device(), AT_2V7);
+    let mut mcu = sleeper(board, smcr(Mode::PowerDown), Some(0));
+    int0(&mut mcu);
+    assert!(!held_at(&mut mcu, 5.0, us(100)));
+    assert!(!held_at(&mut mcu, 1.5, us(100)));
+    assert!(held_at(&mut mcu, 1.0, us(100)));
+    assert!(!held_at(&mut mcu, 5.0, us(1100)));
+    assert_eq!((runs(&mcu), mcusr(&mut mcu)), (Some(2), MCUSR_PORF));
 }
 
 /// How long the chip on `board` takes from INT0 falling to the handler.

@@ -599,6 +599,22 @@ type = "time"
 maximum = "2.5 us"
 checked = true
 
+# Table 29-11: below which VCC the chip is in its power-on reset, as VCC rises and
+# as it falls.
+[parameter."VPOT(rising)"]
+type = "voltage"
+minimum = "1.1 V"
+typical = "1.4 V"
+maximum = "1.6 V"
+checked = true
+
+[parameter."VPOT(falling)"]
+type = "voltage"
+minimum = "0.6 V"
+typical = "1.3 V"
+maximum = "1.6 V"
+checked = true
+
 # Table 29-11: the brown-out detector's hysteresis, and for how long VCC has to
 # be too low for it.
 [parameter.VHYST]

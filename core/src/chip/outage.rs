@@ -10,8 +10,9 @@
 //!
 //! One of several supplies that is off alone stops nothing, and is only a
 //! finding.
-// TODO: a supply between 0 V and the lowest operating voltage is for the
-// power-on reset and the brown-out detector.
+//!
+//! What a chip does on a supply between 0 V and its lowest operating voltage is
+//! for its own power-on reset and brown-out detector.
 
 use std::collections::BTreeMap;
 

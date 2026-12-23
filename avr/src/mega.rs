@@ -2257,6 +2257,8 @@ impl Core for Cpu {
         let eeprom_times = config.eeprom_times(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let brown_out = config.brown_out(sim).map_err(refused)?;
+        let vpot = ["VPOT(falling)", "VPOT(rising)"].map(|symbol| config.reference(symbol, sim));
+        let [vpot_falling, vpot_rising] = vpot.map(|volts| volts.map_err(refused));
         let adc_references = config.adc_references(sim).map_err(refused)?;
         let comparator = config.comparator_parameters(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
@@ -2334,7 +2336,9 @@ impl Core for Cpu {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
         let brown_out = brown_out.map(|(levels, off)| reset::Detector::new(sim, levels, off));
-        let logic = reset::logic(reset_input, shortest_reset, delay, power_on, hwb, brown_out);
+        let supply = reset::PowerOn::new(sim, vpot_falling?, vpot_rising?);
+        let logic =
+            reset::logic(reset_input, shortest_reset, delay, power_on, hwb, supply, brown_out);
         let reset = peripherals.push("RESET", logic);
         let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
         let has_switch = device
