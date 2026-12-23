@@ -71,7 +71,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         }
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (RTC, rtc::REGISTERS, &[]),
-        "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
+        "syscfg" => return Some(syscfg::MODEL),
         "tim1" => (TIM1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim3" => (TIM3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim14" => (TIM14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),

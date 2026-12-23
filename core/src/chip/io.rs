@@ -1029,7 +1029,8 @@ impl Io {
             let (mut lines, asked) = (requests.at(cycle), requests.asked(cycle));
             while lines != 0 {
                 let line = lines.trailing_zeros();
-                sources[line as usize] |= self.peripherals.get(id).interrupt_sources(line, asked);
+                let requested = self.peripherals.get(id).interrupt_sources(line, asked);
+                sources[line as usize] |= requested << self.peripherals.sources_at(id, line);
                 lines &= lines - 1;
             }
         }

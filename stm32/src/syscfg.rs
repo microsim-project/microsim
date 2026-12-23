@@ -42,7 +42,9 @@
 //! is while its flag and the flag's interrupt enable are both set. A source
 //! whose peripheral has no model, or refuses the enable, never does. The
 //! peripheral of a line with several sources says which request it (see
-//! [`microsim_core::peripheral::Peripheral::interrupt_sources`]).
+//! [`microsim_core::peripheral::Peripheral::interrupt_sources`]), from the bit
+//! that the chip's description gives its interrupt on. The chip has the
+//! registers of the lines that its description gives SYSCFG.
 // TODO: measure on hardware: whether an ITLINE bit needs the source's
 // interrupt enable, or follows its flag alone (the model: it needs the
 // enable). The manual says only "set by hardware when there is corresponding
@@ -67,7 +69,9 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 
 use crate::gate::Gate;
 use crate::strength::{Pads, Strength};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
+use crate::{
+    Context, Description, Model, ModelledRegister, Names, PeripheralDescription, Shared, gpio,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -81,45 +85,6 @@ pub mod reg {
     pub const CFGR3: u32 = 0x3C;
     /// SYSCFG_ITLINE0. That of line x is 4 × x after it.
     pub const ITLINE0: u32 = 0x80;
-}
-
-/// The interrupt lines of the STM32C031, each with the bit of its first
-/// source in SYSCFG_ITLINEx, from sections 9.1.4 to 9.1.30.
-///
-/// Most lines have one source: WWDG, RTC, FLASH_ITF, RCC, DMA1_CH1, DMAMUX,
-/// ADC, TIM1_CC, TIM3, TIM14, TIM16, TIM17, I2C1, SPI1, USART1 and USART2.
-/// The other bits of ITLINE4 and ITLINE11 are reserved on the STM32C031.
-/// The peripheral of a line with several sources numbers them from bit 0:
-/// EXTI for ITLINE5 to 7, DMA1 for ITLINE10 and TIM1 for ITLINE13.
-const SOURCES: [(u32, u32); 21] = [
-    (0, 0),
-    (2, 1),
-    (3, 1),
-    (4, 0),
-    (5, 0),
-    (6, 0),
-    (7, 0),
-    (9, 0),
-    (10, 0),
-    (11, 0),
-    (12, 0),
-    (13, 0),
-    (14, 0),
-    (16, 0),
-    (19, 0),
-    (21, 0),
-    (22, 0),
-    (23, 0),
-    (25, 0),
-    (27, 0),
-    (28, 0),
-];
-
-/// The line of the SYSCFG_ITLINEx at `offset`, and the bit of its first
-/// source, if the chip has that register.
-fn itline(offset: u32) -> Option<(u32, u32)> {
-    let after = offset.checked_sub(reg::ITLINE0).filter(|after| after % 4 == 0)?;
-    SOURCES.into_iter().find(|&(line, _)| line == after / 4)
 }
 
 // SYSCFG_CFGR1, section 9.1.1.
@@ -136,6 +101,10 @@ pub const I2C2_FMP: u32 = 1 << 21;
 // SYSCFG_CFGR2, section 9.1.2.
 pub const LOCKUP_LOCK: u32 = 1 << 0;
 
+/// The model of the STM32C0's SYSCFG.
+pub const MODEL: Model =
+    Model { add, registers: REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+
 /// The registers of SYSCFG that the model implements, with the reset values
 /// of section 9.1. MEM_MODE's is the boot mode's, and the model boots from
 /// main flash.
@@ -143,32 +112,55 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
     ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+];
+
+/// SYSCFG_ITLINE0 to SYSCFG_ITLINE31, of which the model implements those
+/// that the chip's description has: a part has a register for each line
+/// with a source on it.
+pub const ITLINES: &[ModelledRegister] = &[
     itline_register("ITLINE0", 0),
+    itline_register("ITLINE1", 1),
     itline_register("ITLINE2", 2),
     itline_register("ITLINE3", 3),
     itline_register("ITLINE4", 4),
     itline_register("ITLINE5", 5),
     itline_register("ITLINE6", 6),
     itline_register("ITLINE7", 7),
+    itline_register("ITLINE8", 8),
     itline_register("ITLINE9", 9),
     itline_register("ITLINE10", 10),
     itline_register("ITLINE11", 11),
     itline_register("ITLINE12", 12),
     itline_register("ITLINE13", 13),
     itline_register("ITLINE14", 14),
+    itline_register("ITLINE15", 15),
     itline_register("ITLINE16", 16),
+    itline_register("ITLINE17", 17),
+    itline_register("ITLINE18", 18),
     itline_register("ITLINE19", 19),
+    itline_register("ITLINE20", 20),
     itline_register("ITLINE21", 21),
     itline_register("ITLINE22", 22),
     itline_register("ITLINE23", 23),
+    itline_register("ITLINE24", 24),
     itline_register("ITLINE25", 25),
+    itline_register("ITLINE26", 26),
     itline_register("ITLINE27", 27),
     itline_register("ITLINE28", 28),
+    itline_register("ITLINE29", 29),
+    itline_register("ITLINE30", 30),
+    itline_register("ITLINE31", 31),
 ];
 
 /// SYSCFG_ITLINEx, `name`, of interrupt line `line`, which resets to 0.
 const fn itline_register(name: &'static str, line: u32) -> ModelledRegister {
     ModelledRegister { name, offset: reg::ITLINE0 + 4 * line, reset: Some(0) }
+}
+
+/// The lines of the SYSCFG_ITLINEx that `description` has.
+fn lines(description: &PeripheralDescription) -> Vec<u32> {
+    let names = description.registers.iter().map(|register| register.name.as_str());
+    names.filter_map(|name| name.strip_prefix("ITLINE")?.parse().ok()).collect()
 }
 
 /// A bit of SYSCFG_CFGR1 that puts a GPIO on the pin of another of the same
@@ -304,6 +296,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         remaps,
         fast,
         irtim,
+        lines: lines(description),
         cfgr1: 0,
         cfgr2: 0,
     };
@@ -351,11 +344,20 @@ pub struct Regs {
     fast: Vec<DriverId>,
     /// The IRTIM, if a pin can carry IR_OUT.
     irtim: Option<Irtim>,
+    /// The lines of the SYSCFG_ITLINEx that the chip has.
+    lines: Vec<u32>,
     cfgr1: u32,
     cfgr2: u32,
 }
 
 impl Regs {
+    /// The line of the SYSCFG_ITLINEx at `offset`, if the chip has that
+    /// register.
+    fn itline(&self, offset: u32) -> Option<u32> {
+        let after = offset.checked_sub(reg::ITLINE0).filter(|after| after % 4 == 0)?;
+        self.lines.iter().copied().find(|&line| line == after / 4)
+    }
+
     fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
@@ -382,10 +384,8 @@ impl Regs {
             reg::CFGR1 => self.cfgr1,
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => 0,
-            offset => match itline(offset) {
-                Some((line, bit)) => {
-                    cx.interrupt_sources(line).expect("SYSCFG reads the sources") << bit
-                }
+            offset => match self.itline(offset) {
+                Some(line) => cx.interrupt_sources(line).expect("SYSCFG reads the sources"),
                 None => return Err(self.names.no_model(offset)),
             },
         })
@@ -422,7 +422,7 @@ impl Regs {
                     });
                 }
             }
-            offset if itline(offset).is_some() => {
+            offset if self.itline(offset).is_some() => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write to SYSCFG_ITLINEx, which is read-only",
                 });

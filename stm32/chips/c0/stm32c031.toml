@@ -741,11 +741,12 @@ interrupts = { EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7 }
 checked = true
 
 # Section 6.4.13: on after reset.
+# Section 9.1.7: FLASH_ITF is bit 1 of SYSCFG_ITLINE3.
 [peripheral.FLASH]
 kind = "flash"
 base = 0x4002_2000
 size = 0x400
-interrupts = { global = 3 }
+interrupts = { global = { number = 3, source = 1 } }
 gate = { register = "RCC.AHBENR", bit = 8, reset = true }
 checked = true
 
@@ -815,12 +816,13 @@ size = 0x400
 interrupts = { global = 4 }
 checked = true
 
-# Section 6.4.14: RTCAPBEN gates its registers.
+# Section 6.4.14: RTCAPBEN gates its registers. Section 9.1.6: it is bit 1 of
+# SYSCFG_ITLINE2.
 [peripheral.RTC]
 kind = "rtc"
 base = 0x4000_2800
 size = 0x400
-interrupts = { global = 2 }
+interrupts = { global = { number = 2, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 10 }
 checked = true
 

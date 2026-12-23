@@ -697,6 +697,9 @@ pub struct PeripheralDescription {
     pub interrupts: Vec<u32>,
     /// The names of its interrupts, in the same order.
     pub interrupt_names: Vec<String>,
+    /// The bit of its first source of each interrupt in SYSCFG_ITLINEx, in
+    /// the same order: 0 but on a line that several peripherals share.
+    pub interrupt_sources: Vec<u32>,
     /// In the order of their addresses.
     pub registers: Vec<Register>,
 }
@@ -1341,6 +1344,7 @@ fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>
             blocks,
             interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
             interrupt_names: peripheral.interrupts.iter().map(|irq| irq.name.clone()).collect(),
+            interrupt_sources: peripheral.interrupts.iter().map(|irq| irq.source).collect(),
             registers: peripheral.registers.clone(),
         };
         if let Some(model) = modelled {
@@ -2195,6 +2199,7 @@ fn describe<K>(
             Some(model) => (model.add)(peripheral, chip, &mut cx),
             None => Unmodelled::add(peripheral, &mut cx),
         }
+        place_sources(peripheral, cx.builder);
     }
     cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
     // A flash that knows of the others has set them already.
@@ -2317,6 +2322,17 @@ impl Names {
             .find(|(start, size, _)| (*start..start + size).contains(&offset))
             .map(|(_, _, name)| name.clone());
         PeripheralFault::NoModel { register, offset }
+    }
+}
+
+/// Have the sources of `peripheral` start at the bits of SYSCFG_ITLINEx that
+/// its description gives.
+fn place_sources(peripheral: &PeripheralDescription, builder: &mut Layout) {
+    let lines = peripheral.interrupts.iter().zip(&peripheral.interrupt_sources);
+    for (&line, &bit) in lines.filter(|&(_, &bit)| bit != 0) {
+        let id = builder.find(&peripheral.name);
+        let id = id.expect("a model adds its peripheral by the name of its description");
+        builder.place_sources(id, line, bit);
     }
 }
 

@@ -281,6 +281,19 @@ fn the_lines_whose_sources_cannot_request_them_read_0() {
     }
 }
 
+/// The STM32C031 has no ITLINE register of a line without a source, which its
+/// description leaves out: a read of one faults.
+///
+/// RM0490 rev 6 sections 9.1.4 to 9.1.30 give ITLINE1, 8, 15, 20, 24 and 26
+/// only for other parts of the series, and no ITLINE17 or ITLINE18.
+#[test]
+fn an_itline_that_the_chip_lacks_faults() {
+    let mut b = bench();
+    for line in [1, 8, 15, 17, 18, 20, 24, 26, 29, 31] {
+        assert!(b.itline(line).is_err(), "line {line}");
+    }
+}
+
 /// The ITLINE registers are read-only.
 ///
 /// RM0490 rev 6 section 9.1.4: "All bits in those registers are read only".

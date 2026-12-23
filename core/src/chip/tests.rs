@@ -825,6 +825,20 @@ fn a_line_with_one_source_shows_it_as_bit_0() {
     }
 }
 
+/// A peripheral's sources start at the bit placed for them on their line, and
+/// not at that of another line, as each peripheral of a line that several share
+/// has its own bits, such as the STM32G071's RTC at bit 1 of SYSCFG_ITLINE2
+/// (RM0444 rev 6 section 8.1.5).
+#[test]
+fn a_peripherals_sources_start_at_the_bit_placed_for_them() {
+    let several = Sources { line: 3, sources: 0b101 };
+    let mut bench = Bench::of(|_| (Async::new(several, |_| async {}), Reader(3)));
+    bench.io.peripherals.place_sources(bench.ids[0], 3, 2);
+    bench.io.peripherals.place_sources(bench.ids[0], 4, 7);
+    let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(0b10100)));
+}
+
 /// Only a peripheral that says it reads them is told the sources.
 #[test]
 fn only_a_peripheral_that_reads_them_is_told_the_sources() {

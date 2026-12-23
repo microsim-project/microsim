@@ -232,6 +232,10 @@ ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, 
 # a W65C51N's XTLI: clock = 1_843_200. An interrupt that wakes the chip from
 # some of the family's sleep modes is a table with its number and those
 # modes, such as interrupts = { global = { number = 28, wakeup = ["stop"] } }.
+# An interrupt that several peripherals share gives the bit of the
+# peripheral's first source in the register that shows which request it, such
+# as an STM32's SYSCFG_ITLINEx: interrupts = { global = { number = 2, source =
+# 1 } }. It is 0 otherwise.
 [peripheral.USART2]
 kind = "usart"
 variant = "basic"

@@ -4,6 +4,9 @@ What changes for users of `microsim-desc`.
 
 ## 0.2.0 (unreleased)
 
+- An interrupt in a chip file may give `source`, the bit of the peripheral's
+  first source in the register that shows which sources request it.
+- Breaking: `Interrupt` has a new field, `source`.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

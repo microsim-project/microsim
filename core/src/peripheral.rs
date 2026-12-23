@@ -287,7 +287,8 @@ impl<'a> BusCx<'a> {
     }
 
     /// Which sources of the other peripherals request the interrupt `line`
-    /// at this cycle, as [`Peripheral::interrupt_sources`] numbers them.
+    /// at this cycle, each at the bit that [`Peripherals::place_sources`]
+    /// gives it.
     ///
     /// Only in an access to a peripheral that reads them, as
     /// [`Peripheral::reads_interrupt_sources`] says, and `None` otherwise.
@@ -1306,8 +1307,9 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// Which of the peripheral's sources request the interrupt `line` at
     /// the clock edge `cycle`, one bit each.
     ///
-    /// The bits are numbered as the chip's register that shows the sources
-    /// numbers them, such as an STM32's SYSCFG_ITLINEx. The chip asks only
+    /// The bits are numbered from 0, and the chip moves them to where the
+    /// register that shows the sources has them, such as an STM32's
+    /// SYSCFG_ITLINEx: see [`Peripherals::place_sources`]. The chip asks only
     /// for a line that [`Peripheral::interrupts`] gave when it last polled
     /// the peripheral, and only for a cycle it asked that for. The default,
     /// bit 0, is for a line with one source.
@@ -1405,6 +1407,9 @@ pub struct Peripherals {
     items: Vec<Box<dyn Peripheral>>,
     names: Vec<String>,
     by_name: HashMap<String, PeripheralId>,
+    /// The bit of each peripheral's first source of a line, by peripheral and
+    /// line, where it is not 0.
+    placed: HashMap<(PeripheralId, u32), u32>,
 }
 
 impl Peripherals {
@@ -1431,6 +1436,22 @@ impl Peripherals {
     ) {
         let inner = self.items.remove(id.0);
         self.items.insert(id.0, Box::new(wrap(inner)));
+    }
+
+    /// Have the sources of peripheral `id` that request interrupt `line` start
+    /// at bit `bit` of the line's, as the chip's register that shows the
+    /// sources numbers them, such as an STM32's SYSCFG_ITLINEx.
+    ///
+    /// [`Peripheral::interrupt_sources`] numbers them from bit 0, as the
+    /// peripheral knows nothing of the others on the line.
+    pub fn place_sources(&mut self, id: PeripheralId, line: u32, bit: u32) {
+        self.placed.insert((id, line), bit);
+    }
+
+    /// The bit of the first source of peripheral `id` on interrupt `line`, as
+    /// [`Peripherals::place_sources`] has it, and 0 otherwise.
+    pub fn sources_at(&self, id: PeripheralId, line: u32) -> u32 {
+        self.placed.get(&(id, line)).copied().unwrap_or(0)
     }
 
     /// The name a peripheral was added with.

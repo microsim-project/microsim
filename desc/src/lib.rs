@@ -490,6 +490,11 @@ pub struct Interrupt {
     pub number: u32,
     /// The sleep modes it wakes the chip from, as the family names them.
     pub wakeup: Vec<String>,
+    /// The bit of the peripheral's first source of it in the register that
+    /// shows which sources request it, such as an STM32's SYSCFG_ITLINEx, for
+    /// an interrupt that several peripherals share. 0 unless the chip's file
+    /// says otherwise.
+    pub source: u32,
 }
 
 /// The clock enable bit of a peripheral.
@@ -1709,8 +1714,15 @@ impl Loader<'_> {
                     format!("{name}'s {interrupt} wakes from {mode:?}, not a sleep mode"),
                 );
             }
+            let source = entry.source();
+            if source > 31 {
+                return invalid(
+                    CHIP,
+                    format!("{name}'s {interrupt} has its first source at bit {source}, past 31"),
+                );
+            }
             let wakeup = entry.wakeup().to_vec();
-            interrupts.push(Interrupt { name: interrupt.clone(), number, wakeup });
+            interrupts.push(Interrupt { name: interrupt.clone(), number, wakeup, source });
         }
         Ok(interrupts)
     }

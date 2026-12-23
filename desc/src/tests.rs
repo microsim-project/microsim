@@ -621,7 +621,7 @@ fn access_widths_come_from_the_register_the_kind_or_the_family() {
 fn interrupts_are_numbered_from_0() {
     let chip = arm();
     let usart = chip.peripheral("USART2").unwrap();
-    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec![] };
+    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec![], source: 0 };
     assert_eq!(usart.interrupts, [global]);
     // The AVR family writes VectorNo, which counts RESET as 1.
     let chip = avr();
@@ -882,8 +882,31 @@ fn an_interrupt_wakes_the_chip_from_the_sleep_modes_it_names() {
     );
     let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
     let usart = chip.peripheral("USART2").unwrap();
-    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec!["stop".into()] };
+    let wakeup = vec!["stop".into()];
+    let global = Interrupt { name: "global".into(), number: 28, wakeup, source: 0 };
     assert_eq!(usart.interrupts, [global]);
+}
+
+#[test]
+fn an_interrupt_gives_the_bit_of_its_first_source() {
+    let text = with(
+        ARM_CHIP,
+        "interrupts = { global = 28 }",
+        "interrupts = { global = { number = 28, source = 3 } }",
+    );
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    let usart = chip.peripheral("USART2").unwrap();
+    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec![], source: 3 };
+    assert_eq!(usart.interrupts, [global]);
+}
+
+#[test]
+fn a_first_source_past_bit_31_is_refused() {
+    let message = arm_error(
+        "interrupts = { global = 28 }",
+        "interrupts = { global = { number = 28, source = 32 } }",
+    );
+    assert!(message.contains("USART2's global has its first source at bit 32"), "{message}");
 }
 
 #[test]

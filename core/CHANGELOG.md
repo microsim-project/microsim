@@ -16,6 +16,9 @@ What changes for users of `microsim-core`.
 - A driven net that becomes a rail, or gets a source on it, is at its new voltage
   at once, and inputs read what is added from then on. Before, both could keep
   the old value until something else changed.
+- `Peripherals::place_sources` has a peripheral's sources of an interrupt line
+  start at another bit than 0 in what `BusCx::interrupt_sources` gives, for a
+  line that several peripherals share.
 - Breaking: a change of a net from before its last one stops the run with a new
   `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,

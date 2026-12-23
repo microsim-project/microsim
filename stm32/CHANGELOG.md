@@ -29,8 +29,14 @@ What changes for users of `microsim-stm32`.
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven
   for example. `dma::SEVEN_CHANNELS` lists the registers of these.
+- SYSCFG_ITLINEx shows each source at the bit that its peripheral's interrupt
+  in the chip's description gives, and the registers of the lines that the
+  description has.
 - Breaking: `dma::Traits` has `half` for `half_of_one`: after how many items of
   a block HTIF rises.
+- Breaking: `PeripheralDescription` has a new field, `interrupt_sources`.
+  `syscfg::REGISTERS` no longer holds SYSCFG_ITLINEx, which `syscfg::ITLINES`
+  does, and `syscfg::MODEL` is SYSCFG's model on the STM32C0.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

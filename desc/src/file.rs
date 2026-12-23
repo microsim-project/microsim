@@ -373,33 +373,43 @@ pub struct Peripheral {
 }
 
 /// An interrupt's number, alone or with the sleep modes it wakes the chip
-/// from.
+/// from and the bit of its first source.
 #[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Interrupt {
     Number(u32),
-    Waking(Waking),
+    Detailed(Detailed),
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Waking {
+pub struct Detailed {
     pub number: u32,
+    #[serde(default)]
     pub wakeup: Vec<String>,
+    #[serde(default)]
+    pub source: u32,
 }
 
 impl Interrupt {
     pub fn number(&self) -> u32 {
         match self {
             Interrupt::Number(number) => *number,
-            Interrupt::Waking(waking) => waking.number,
+            Interrupt::Detailed(detailed) => detailed.number,
         }
     }
 
     pub fn wakeup(&self) -> &[String] {
         match self {
             Interrupt::Number(_) => &[],
-            Interrupt::Waking(waking) => &waking.wakeup,
+            Interrupt::Detailed(detailed) => &detailed.wakeup,
+        }
+    }
+
+    pub fn source(&self) -> u32 {
+        match self {
+            Interrupt::Number(_) => 0,
+            Interrupt::Detailed(detailed) => detailed.source,
         }
     }
 }

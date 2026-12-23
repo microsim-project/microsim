@@ -560,6 +560,13 @@ impl Layout {
         self.peripherals.push(name, peripheral)
     }
 
+    /// Have the sources of `peripheral` that request interrupt `line` start at
+    /// bit `bit` of the line's: see [`Peripherals::place_sources`].
+    pub fn place_sources(&mut self, peripheral: PeripheralId, line: u32, bit: u32) -> &mut Self {
+        self.peripherals.place_sources(peripheral, line, bit);
+        self
+    }
+
     /// Give a peripheral the addresses `first..=last` too.
     pub fn claim(&mut self, peripheral: PeripheralId, first: u32, last: u32) -> &mut Self {
         self.map.claim(first, last, peripheral);
