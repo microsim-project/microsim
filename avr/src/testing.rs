@@ -5,7 +5,7 @@ use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Rails, SourceId};
-use microsim_core::sim::{Id, Sim};
+use microsim_core::sim::{Id, Measured, Sim};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
@@ -112,7 +112,7 @@ impl Board {
         self.with(|config| config.calibration(byte))
     }
 
-    pub fn temperature(self, celsius: f64) -> Board {
+    pub fn temperature(self, celsius: impl Into<Measured<f64>>) -> Board {
         self.with(|config| config.temperature(celsius))
     }
 
@@ -126,8 +126,13 @@ impl Board {
 
     /// The chip, with the crystal or the oscillator placed after it.
     pub fn build(self) -> Result<Standalone, BuildError> {
+        self.build_in(Sim::new())
+    }
+
+    /// The chip as [`Board::build`] has it, in the simulation `sim`.
+    pub fn build_in(self, sim: Sim) -> Result<Standalone, BuildError> {
         let device = self.config.device;
-        let mut mcu = Standalone::new(self.config)?;
+        let mut mcu = Standalone::within(sim, self.config, |_, _, chip| chip)?;
         if let Some(crystal) = self.crystal {
             let pins = crystal_pins(&mcu.sim, mcu.id, device);
             let mut y1 = mcu.sim.build_component("Y1", None);

@@ -17,9 +17,9 @@
 //! [`Config::temperature`](crate::mega::Config::temperature) gives, its errors
 //! included, on straight lines through the typical voltages of DS40002061B
 //! table 24-2: "The voltage sensitivity is approximately 1 mV/°C and the
-//! accuracy of the temperature measurement is +/- 10°C". Section 24.8 has the
-//! 1.1 V reference "must also be selected", and single conversion mode.
-//! Anything else is a fault.
+//! accuracy of the temperature measurement is +/- 10°C". It is read as the
+//! input is sampled. Section 24.8 has the 1.1 V reference "must also be
+//! selected", and single conversion mode. Anything else is a fault.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function converts and compares.
@@ -93,7 +93,7 @@
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{InputId, Level, NetId, Rails};
-use microsim_core::sim::{Time, first, join};
+use microsim_core::sim::{Measured, Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1};
@@ -226,14 +226,14 @@ pub struct Wires {
 
 /// The internal references, and the comparator's propagation delay, as the
 /// chip's parameters have them for the run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct References {
     /// The internal references that REFS 10 and 11 select, in volts, if they
     /// are not reserved.
     pub internal: [Option<f64>; 2],
     pub bandgap: Bandgap,
     /// The temperature that the temperature sensor reads, in °C, if given.
-    pub temperature: Option<f64>,
+    pub temperature: Option<Measured<f64>>,
     /// tACID.
     pub comparator_delay: Time,
 }
@@ -529,15 +529,17 @@ impl Regs {
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
-            Input::Temperature => match references.temperature {
-                Some(celsius) => Some(sensor_volts(celsius)),
-                None => {
+            Input::Temperature => {
+                let temperature = references.temperature.as_ref();
+                let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time()))
+                else {
                     return unmodelled(
                         "the ADC's temperature sensor without a temperature for it to read \
                          (Config::temperature)",
                     );
-                }
-            },
+                };
+                Some(sensor_volts(celsius))
+            }
             Input::Bandgap => Some(references.bandgap.volts),
             Input::Ground => Some(0.0),
         };

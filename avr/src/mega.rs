@@ -29,7 +29,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
-use microsim_core::sim::{Builder, Rate, Sim, Time};
+use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, PeripheralFault};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
@@ -129,7 +129,7 @@ pub struct Config {
     /// The calibration byte of the RC oscillator in the signature row.
     calibration: Option<u8>,
     /// The temperature that the ADC's temperature sensor reads, in °C.
-    temperature: Option<f64>,
+    temperature: Option<Measured<f64>>,
 }
 
 impl Config {
@@ -156,10 +156,11 @@ impl Config {
     }
 
     /// The temperature that the ADC's temperature sensor reads, in °C, its
-    /// errors included, for the whole run: see [`crate::adc`]. Without it,
+    /// errors included: see [`crate::adc`]. It is one value for the whole run,
+    /// or a [`Quantity`](microsim_core::sim::Quantity) that changes. Without it,
     /// converting the sensor faults.
-    pub fn temperature(mut self, celsius: f64) -> Self {
-        self.temperature = Some(celsius);
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Self {
+        self.temperature = Some(celsius.into());
         self
     }
 
@@ -379,7 +380,7 @@ impl Config {
         };
         Ok(Some(adc::References {
             internal,
-            temperature: self.temperature,
+            temperature: self.temperature.clone(),
             bandgap: self.bandgap(sim)?,
             comparator_delay: self.time("tACID", sim)?,
         }))

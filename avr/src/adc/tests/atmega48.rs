@@ -3,6 +3,8 @@
 //! DS40002065A.
 
 use microsim_core::param::Param;
+use microsim_core::sim::{Quantity, Sim};
+use microsim_loader::{EM_AVR, parse_elf};
 
 use super::*;
 use crate::device::Device;
@@ -115,6 +117,31 @@ fn the_temperature_sensor_reads_its_typical_voltage_at_the_temperature() {
             let board = on(device).temperature(celsius);
             assert_eq!(converted(board, VINT | SENSOR, 0.0), code, "{celsius} °C");
         }
+    }
+}
+
+/// The sensor is read as the first conversion samples it, 13.5 cycles of the
+/// ADC's clock after it starts (table 24-1): at 85 °C if the die has stepped to
+/// that by then, and else at 25 °C. The next conversion is at 85 °C either way.
+#[test]
+fn the_temperature_sensor_reads_the_temperature_as_it_is_sampled() {
+    let us = Time::from_us(1);
+    for (stepped_before, code) in [(true, 353), (false, 292)] {
+        let sim = Sim::new();
+        let temperature = Quantity::new(&sim, 25.0);
+        let board = on(atmega328p::device()).temperature(temperature.clone());
+        let mut mcu = board.build_in(sim).unwrap();
+        mcu.load(&parse_elf(CONVERT, EM_AVR).unwrap()).unwrap();
+        (mcu.cpu.r[16], mcu.cpu.r[17]) = (START, VINT | SENSOR);
+        step_to(&mut mcu, CONVERT, "written");
+        let sampled = Time::from_ns((enabled_at(&mcu) + 64 + 27 * 64) * 125 / 2);
+        let at = if stepped_before { sampled - us } else { sampled + us };
+        temperature.set(&mut mcu.sim, at, 85.0);
+        step_to(&mut mcu, CONVERT, "read");
+        assert_eq!(read(&mcu), code);
+        mcu.write(ADCSRA.into(), Size::Byte, u32::from(START | ADIF)).unwrap();
+        until_adif(&mut mcu);
+        assert_eq!(adc(&mcu, |regs| regs.result), Some(353));
     }
 }
 
