@@ -39,7 +39,7 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::first;
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
@@ -60,6 +60,18 @@ pub mod ctl1 {
 const RX: u8 = 0x04;
 /// UCB0TXIE and UCB0TXIFG in IE2 and IFG2.
 const TX: u8 = 0x08;
+
+/// USCI_B0's bits of IFG2 and IE2, and where the I2C module keeps them.
+const IFG2_FLAGS: [(u8, u16); 2] = [(RX, i2c::flags::RX0), (TX, i2c::flags::TX0)];
+
+/// UCBxSTAT's flags, and UCBxI2CIE's enables at the same bits, and where the
+/// I2C module keeps them.
+const STAT_FLAGS: [(u8, u16); 4] = [
+    (i2c::stat::UCALIFG, i2c::flags::AL),
+    (i2c::stat::UCSTTIFG, i2c::flags::STT),
+    (i2c::stat::UCSTPIFG, i2c::flags::STP),
+    (i2c::stat::UCNACKIFG, i2c::flags::NACK),
+];
 
 /// What a change of the configuration while UCSWRST is clear faults with.
 const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
@@ -124,6 +136,10 @@ pub struct Regs {
     txbuf: u8,
     i2coa: u16,
     i2csa: u16,
+    /// The flags of UCBxSTAT that hold no defined value, see [`crate::i2c`].
+    unsettled: u8,
+    /// The vectors of the receive and transmit interrupts.
+    vectors: (u32, u32),
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
     /// The module's clock domain.
@@ -171,14 +187,12 @@ pub fn new(
         txbuf: 0,
         i2coa: 0,
         i2csa: 0,
+        unsettled: 0,
+        vectors: (vector("rx")?, vector("tx")?),
         smclk_off: false,
         counting: Counting::default(),
         spi: Spi::new(Signals::of(device, name, pins), false),
-        i2c: I2c::new(
-            ["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins)),
-            (RX, TX),
-            (vector("rx")?, vector("tx")?),
-        ),
+        i2c: I2c::new(["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins))),
     };
     Ok(Async::new(regs, move |cx| behaviour(cx, drivers, i2c_drivers)))
 }
@@ -198,7 +212,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
             let (spi_wake, outputs, mut inputs) = regs.spi_view(|spi, spi_regs| {
                 (spi.next(spi_regs, bus), spi.outputs(spi_regs), spi.watched(spi_regs))
             });
-            let i2c_wake = regs.i2c_view(|i2c, i2c_regs| i2c.next(i2c_regs, bus));
+            let i2c_wake = regs.i2c_view(bus, |i2c, i2c_regs| i2c.next(i2c_regs, bus));
             inputs.extend(regs.i2c.watched());
             let wake = [spi_wake, i2c_wake].into_iter().flatten().min();
             let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
@@ -244,34 +258,68 @@ impl Regs {
         shared.i2c_state = i2c && self.stat & self.i2cie & i2c::stat::FLAGS != 0;
     }
 
-    /// `f` with the I2C module and the registers it uses.
-    fn with_i2c<T>(&mut self, f: impl FnOnce(&mut I2c, &mut I2cRegisters) -> T) -> T {
+    /// The I2C module's flags, those of them that hold no defined value,
+    /// their enables, and when the core last entered the handlers of the
+    /// receive and transmit interrupts, from IFG2, IE2, UCBxSTAT and
+    /// UCBxI2CIE: see [`i2c::flags`].
+    fn i2c_flags(&self, shared: &Shared) -> (u16, u16, u16, [Option<Time>; 2]) {
+        let flags = widen(shared.sfr[IFG2], &IFG2_FLAGS) | widen(self.stat, &STAT_FLAGS);
+        let undefined =
+            widen(shared.undefined[IFG2], &IFG2_FLAGS) | widen(self.unsettled, &STAT_FLAGS);
+        let ie = widen(shared.sfr[IE2], &IFG2_FLAGS) | widen(self.i2cie, &STAT_FLAGS);
+        let entered = [self.vectors.0, self.vectors.1]
+            .map(|vector| shared.entered.get(vector as usize).copied().flatten());
+        (flags, undefined, ie, entered)
+    }
+
+    /// `f` with the I2C module, the registers it uses, and `cx`, whose
+    /// flags in IFG2 and UCBxSTAT the module keeps.
+    fn with_i2c<T>(
+        &mut self,
+        cx: &mut BusCx,
+        f: impl FnOnce(&mut I2c, &mut I2cRegisters, &mut BusCx) -> T,
+    ) -> T {
         let halted = self.halted();
+        let (mut flags, mut undefined, ie, entered) = self.i2c_flags(cx.shared::<Shared>());
         let mut regs = I2cRegisters {
             ctl0: &mut self.ctl0,
             ctl1: &mut self.ctl1,
             br: self.br,
             stat: &mut self.stat,
-            i2cie: self.i2cie,
+            flags: &mut flags,
+            undefined: &mut undefined,
+            ie,
+            entered,
             rxbuf: &mut self.rxbuf,
             txbuf: self.txbuf,
             i2coa: self.i2coa,
             i2csa: self.i2csa,
             halted,
         };
-        f(&mut self.i2c, &mut regs)
+        let value = f(&mut self.i2c, &mut regs, cx);
+        self.stat = self.stat & !i2c::stat::FLAGS | narrow(flags, &STAT_FLAGS);
+        self.unsettled = narrow(undefined, &STAT_FLAGS);
+        let shared = cx.shared_mut::<Shared>();
+        let both = RX | TX;
+        shared.sfr[IFG2] = shared.sfr[IFG2] & !both | narrow(flags, &IFG2_FLAGS);
+        shared.undefined[IFG2] = shared.undefined[IFG2] & !both | narrow(undefined, &IFG2_FLAGS);
+        value
     }
 
     /// `f` with the I2C module and a copy of the registers it uses.
-    fn i2c_view<T>(&self, f: impl FnOnce(&I2c, &I2cRegisters) -> T) -> T {
+    fn i2c_view<T>(&self, cx: &BusCx, f: impl FnOnce(&I2c, &I2cRegisters) -> T) -> T {
         let (mut ctl0, mut ctl1, mut stat, mut rxbuf) =
             (self.ctl0, self.ctl1, self.stat, self.rxbuf);
+        let (mut flags, mut undefined, ie, entered) = self.i2c_flags(cx.shared::<Shared>());
         let regs = I2cRegisters {
             ctl0: &mut ctl0,
             ctl1: &mut ctl1,
             br: self.br,
             stat: &mut stat,
-            i2cie: self.i2cie,
+            flags: &mut flags,
+            undefined: &mut undefined,
+            ie,
+            entered,
             rxbuf: &mut rxbuf,
             txbuf: self.txbuf,
             i2coa: self.i2coa,
@@ -342,7 +390,7 @@ impl Regs {
 
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match (self.enabled(), self.i2c_mode()) {
-            (true, true) => self.with_i2c(|i2c, regs| i2c.catch_up(regs, cx)),
+            (true, true) => self.with_i2c(cx, I2c::catch_up::<Shared>),
             (true, false) => self.with_spi(cx, Spi::catch_up::<Shared>),
             (false, _) => Ok(()),
         }
@@ -354,6 +402,7 @@ impl Regs {
     fn hold(&mut self, cx: &mut BusCx) {
         self.spi.stop();
         self.i2c.stop();
+        self.unsettled = 0;
         let i2c = self.i2c_mode();
         self.stat &= if i2c { 0x80 } else { !(stat::UCOE | stat::UCFE) };
         let shared = cx.shared_mut::<Shared>();
@@ -396,7 +445,7 @@ impl Regs {
             }
         }
         match self.i2c_mode() {
-            true => self.i2c_view(|i2c, regs| i2c.check(regs, clock, cx)),
+            true => self.i2c_view(cx, |i2c, regs| i2c.check::<Shared>(regs, clock, cx)),
             false => self.spi_view(|_, regs| Spi::check(regs)),
         }
     }
@@ -408,7 +457,7 @@ impl Regs {
         let clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
         cx.shared_mut::<Shared>().clocks.count(&self.name, line);
         match self.i2c_mode() {
-            true => self.with_i2c(|i2c, regs| i2c.start(regs, clock, cx)),
+            true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
             false => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
         }
     }
@@ -458,7 +507,7 @@ impl Regs {
         }
         if self.enabled() && value & ctl1::UCSWRST == 0 && self.i2c_mode() {
             let old = std::mem::replace(&mut self.ctl1, value);
-            return self.with_i2c(|i2c, regs| i2c.write_ctl1(old, regs, cx));
+            return self.with_i2c(cx, |i2c, regs, cx| i2c.write_ctl1(old, regs, cx));
         }
         let old = std::mem::replace(&mut self.ctl1, value);
         if releasing {
@@ -476,7 +525,7 @@ impl Regs {
     fn write_stat(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.i2c_mode() {
             self.stat = value & i2c::stat::WRITABLE;
-            self.i2c.stat_written();
+            self.unsettled = 0;
             return Ok(());
         }
         if self.enabled() && (self.stat ^ value) & stat::UCLISTEN != 0 {
@@ -505,7 +554,7 @@ impl Regs {
         }
         if self.i2c_mode() {
             self.txbuf = value;
-            return self.with_i2c(|i2c, regs| i2c.write_txbuf(regs, cx));
+            return self.with_i2c(cx, I2c::write_txbuf);
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
@@ -546,13 +595,13 @@ impl Regs {
     ) -> Result<u32, PeripheralFault> {
         let value = match register {
             Register::Stat if self.i2c_mode() => {
-                if self.i2c.stt_unsettled() {
+                if self.unsettled & i2c::stat::UCSTTIFG != 0 {
                     cx.report(Finding::undefined_register(cx.time(), "UCBxSTAT's UCSTTIFG"));
                 }
                 self.stat | self.i2c.status()
             }
             Register::Rxbuf if self.enabled() && self.i2c_mode() => {
-                let (value, wake) = self.with_i2c(|i2c, regs| i2c.read_rxbuf(regs, cx))?;
+                let (value, wake) = self.with_i2c(cx, I2c::read_rxbuf)?;
                 if wake {
                     cx.wake();
                 }
@@ -592,7 +641,8 @@ impl Regs {
                 self.br = self.br & 0x00FF | u16::from(high) << 8;
             }
             Register::I2cie => {
-                if self.i2c.stt_unsettled() && value & !self.i2cie & i2c::UCSTTIE != 0 {
+                let unsettled = self.unsettled & i2c::stat::UCSTTIFG != 0;
+                if unsettled && value & !self.i2cie & i2c::UCSTTIE != 0 {
                     return Err(i2c::unsettled_stt());
                 }
                 self.i2cie = value;
@@ -620,7 +670,7 @@ impl Registers for Regs {
             return Ok(false);
         }
         self.catch_up(cx)?;
-        let busy = self.spi_view(Spi::needs_clock) || self.i2c_view(I2c::needs_clock);
+        let busy = self.spi_view(Spi::needs_clock) || self.i2c_view(cx, I2c::needs_clock);
         if smclk_off && busy && self.line() == Some(Line::Smclk) {
             return Err(PeripheralFault::Unmodelled {
                 what: "USCI keeping SMCLK on, which SCG1 stops, while it is busy",
@@ -629,6 +679,17 @@ impl Registers for Regs {
         self.smclk_off = smclk_off;
         Ok(true)
     }
+}
+
+/// The flags of `byte`, at the bits that `map` gives, where the I2C module
+/// keeps them.
+fn widen(byte: u8, map: &[(u8, u16)]) -> u16 {
+    map.iter().filter(|&&(bit, _)| byte & bit != 0).fold(0, |all, &(_, flag)| all | flag)
+}
+
+/// The bits of `map` that the I2C module's flags `flags` set.
+fn narrow(flags: u16, map: &[(u8, u16)]) -> u8 {
+    map.iter().filter(|&&(_, flag)| flags & flag != 0).fold(0, |all, &(bit, _)| all | bit)
 }
 
 #[cfg(test)]

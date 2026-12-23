@@ -1129,7 +1129,7 @@ fn a_late_ack_without_ucmm_is_a_stretched_acknowledge() {
 /// UCSTPIFG and counts in R5, and a controller that addresses it, makes a
 /// STOP, and a START again `gap` after it.
 fn stop_then_start(gap: Time) -> Standalone {
-    let mut mcu = board(msp430_asm!(
+    let mcu = board(msp430_asm!(
         "mov #0x0400, sp
          mov #0x5a80, &0x0120
          bis.b #0xc0, &0x0026
@@ -1149,6 +1149,12 @@ fn stop_then_start(gap: Time) -> Standalone {
          .space 2 * 23
          .word isr"
     ));
+    stop_then_start_on(mcu, gap)
+}
+
+/// `mcu` with a controller that addresses its slave at 48h, makes a STOP,
+/// and a START again `gap` after it.
+fn stop_then_start_on(mut mcu: Standalone, gap: Time) -> Standalone {
     with_controller(&mut mcu, move |bus| async move {
         bus.start().await;
         bus.send(0x90).await;
@@ -1180,4 +1186,33 @@ fn a_start_after_the_handler_cleared_ucstpifg_is_no_usci29() {
     let mut mcu = stop_then_start(Time::from_us(50));
     run_to(&mut mcu, Time::from_ms(1));
     assert_eq!(r(&mcu, 5), 2);
+}
+
+/// A START that clears UCSTPIFG after the core entered its handler, which
+/// leaves it set, is no USCI29: the core has taken the request. SLAZ440K
+/// USCI29.
+#[test]
+fn a_start_after_the_handler_was_entered_is_no_usci29() {
+    let mcu = board(msp430_asm!(
+        "mov #0x0400, sp
+         mov #0x5a80, &0x0120
+         bis.b #0xc0, &0x0026
+         bis.b #0xc0, &0x0041
+         mov.b #0x07, &0x0068
+         mov #0x48, &0x0118
+         bic.b #0x01, &0x0069
+         mov.b #0x04, &0x006c
+         clr r5
+         eint
+         jmp .
+     isr:
+         mov #1, r5
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 23
+         .word isr"
+    ));
+    let mut mcu = stop_then_start_on(mcu, Time::from_us(50));
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(r(&mcu, 5), 1);
 }
