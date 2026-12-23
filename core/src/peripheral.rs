@@ -95,6 +95,8 @@ pub struct BusCx<'a> {
     reset: Option<ResetRequest>,
     /// See [`BusCx::reset_peripheral`].
     peripheral_resets: Vec<PeripheralReset>,
+    /// See [`BusCx::signal_peripheral`].
+    signals: Vec<(u32, Signal)>,
     /// See [`BusCx::fault`].
     fault: Option<PeripheralFault>,
     /// See [`BusCx::last_reset`].
@@ -254,6 +256,7 @@ impl<'a> BusCx<'a> {
             outside: false,
             reset: None,
             peripheral_resets: Vec::new(),
+            signals: Vec::new(),
             fault: None,
             last_reset: None,
             running_since: Some(0),
@@ -711,6 +714,21 @@ impl<'a> BusCx<'a> {
     /// What to do with the resets of single peripherals, in order.
     pub(crate) fn take_peripheral_resets(&mut self) -> Vec<PeripheralReset> {
         std::mem::take(&mut self.peripheral_resets)
+    }
+
+    /// Tell the peripheral with the register at `addr` something, as a power
+    /// reduction register does that is about to stop its clock.
+    ///
+    /// The chip does it once the access is over, with [`Peripheral::signal`],
+    /// and polls every peripheral. A gate that the same access closes with
+    /// [`BusCx::gate`] is still open then.
+    pub fn signal_peripheral(&mut self, addr: u32, signal: Signal) {
+        self.signals.push((addr, signal));
+    }
+
+    /// The signals to give, with a register of each one's peripheral, in order.
+    pub(crate) fn take_signals(&mut self) -> Vec<(u32, Signal)> {
+        std::mem::take(&mut self.signals)
     }
 
     /// Halt the core for `cycles` after the instruction that made this
@@ -1188,11 +1206,13 @@ pub enum Reset {
     Shutdown,
 }
 
-/// Something the core tells one peripheral other than by an access to its
-/// registers.
+/// Something the core or another peripheral tells one peripheral other than by
+/// an access to its registers.
 ///
 /// An instruction for one peripheral does this, such as an AVR's WDR, which
-/// restarts the watchdog. See [`Request::Signal`].
+/// restarts the watchdog. See [`Request::Signal`]. So does a register write
+/// that another peripheral has to answer for, such as one that stops its clock.
+/// See [`BusCx::signal_peripheral`].
 ///
 /// [`Request::Signal`]: crate::chip::Request::Signal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1219,8 +1239,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// for no reason must be harmless.
     ///
     /// A peripheral is not polled because another one was accessed. What
-    /// it has to hear of from another reaches it through a net or through
-    /// what they share.
+    /// it has to hear of from another reaches it through a net, through
+    /// what they share or with [`BusCx::signal_peripheral`].
     fn poll(&mut self, cx: &mut BusCx);
 
     /// Whether the chip polls the peripheral after a change of what the
@@ -1292,8 +1312,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
         Ok(())
     }
 
-    /// The core tells the peripheral something, at `cx.cycle`, and the chip
-    /// polls it after. See [`Signal`].
+    /// The core, or another peripheral, tells the peripheral something, at
+    /// `cx.cycle`, and the chip polls it after. See [`Signal`].
     ///
     /// A peripheral that does not expect the signal faults.
     fn signal(&mut self, _signal: Signal, _cx: &mut BusCx) -> Result<(), PeripheralFault> {

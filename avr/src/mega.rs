@@ -35,7 +35,7 @@ use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, FlowPins, Model, Pin, Planned, SignalPin};
+use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, SignalPin};
 use super::eeprom::{self, Eeprom};
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
@@ -47,6 +47,7 @@ use super::{
     timer16, twi, usart, usb, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
+use crate::power::{self, Gate, Reduction};
 use crate::{Shared, Vectors};
 
 /// The electrical characteristics of the bus keepers, whose strength the
@@ -689,6 +690,8 @@ pub struct Memory {
     watchdog: Option<PeripheralId>,
     /// Self-programming, if it has a model, which SPM reaches.
     spm: Option<SelfProgramming>,
+    /// The system registers, which say what clocks are stopped.
+    system: Option<PeripheralId>,
 }
 
 /// What the flash is to self-programming.
@@ -719,6 +722,7 @@ impl Memory {
             xmem: None,
             watchdog: None,
             spm: None,
+            system: None,
         }
     }
 
@@ -1207,8 +1211,26 @@ impl InstructionBus<'_> {
         Ok(())
     }
 
+    /// Fault with `what` if a power reduction register stops the clock of the
+    /// peripheral `gated`. See [`power`](crate::power).
+    fn needs_clock(&self, gated: Option<&Gated>, what: &'static str) -> Result<(), Stopped> {
+        let Some(Gated { name, bit }) = gated else { return Ok(()) };
+        let system = self.mem.system.expect("the chip has its system registers");
+        if self.io.peripherals.typed::<System>(system).stops(*bit) {
+            let (peripheral, fault) = (name.clone(), PeripheralFault::Undefined { what });
+            return Err(ComponentFault::Peripheral { peripheral, fault }.into());
+        }
+        Ok(())
+    }
+
+    /// An access to the I/O register at `addr` needs its peripheral's clock.
+    fn check_clock(&self, addr: u16) -> Result<(), Stopped> {
+        self.needs_clock(self.mem.device.power.with_register(addr), power::STOPPED_ACCESS)
+    }
+
     /// The core has entered the handler for `vector` at `cycle`.
     fn acknowledge(&mut self, cycle: u64, vector: u32) -> Result<(), Stopped> {
+        self.needs_clock(self.mem.device.power.with_vector(vector), power::STOPPED_INTERRUPT)?;
         self.request(cycle, Request::Acknowledge(vector)).map(|_| ())
     }
 }
@@ -1228,6 +1250,7 @@ impl Bus for InstructionBus<'_> {
         if addr >= self.mem.device.ram_start {
             return Ok(self.mem.data[usize::from(addr)]);
         }
+        self.check_clock(addr)?;
         self.request(self.start + u64::from(cycle), Request::Access(access))
             .map(|value| value as u8)
     }
@@ -1241,6 +1264,7 @@ impl Bus for InstructionBus<'_> {
             self.mem.data[usize::from(addr)] = value;
             return Ok(());
         }
+        self.check_clock(addr)?;
         // The write takes effect at the edge that ends its cycle. Events at
         // that same edge still see the old value.
         let edge = self.start + u64::from(cycle) + 1;
@@ -1258,6 +1282,7 @@ impl Bus for InstructionBus<'_> {
     fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
         let edge = self.start + u64::from(cycle) + 1;
         let access = IoAccess::WriteBit(u32::from(addr), bit, value);
+        self.check_clock(addr)?;
         self.request(edge, Request::Access(access)).map(|_| ())
     }
 
@@ -2149,24 +2174,32 @@ impl FromBoard {
 }
 
 /// The chip of `peripherals`, with those that run from clkI/O in a clock
-/// domain for it. `chip` puts it on its clock.
+/// domain for it, or in one under it that a power reduction register stops.
+/// `chip` puts it on its clock.
 fn clocked(
     device: &Device,
     peripherals: Peripherals,
     map: AddressMap,
     chip: impl FnOnce(Io) -> Chip,
 ) -> Chip {
-    let on_io_clock: Vec<PeripheralId> = device
-        .models
-        .iter()
-        .filter(|planned| on_io_clock(&planned.model))
-        .map(|planned| peripherals.find(&planned.name).expect("the models were added"))
-        .collect();
     let mut chip = chip(Io::new(peripherals, map));
     let io_clock = chip.add_domain(DomainId::CHIP, true);
-    for id in on_io_clock {
-        chip.place(id, io_clock);
+    let mut gates = Vec::new();
+    for Planned { name, addresses, model } in &device.models {
+        let gated = device.power.gated.iter().find(|gated| gated.name == *name);
+        let mut domain = None;
+        if on_io_clock(model) {
+            domain = gated.map(|_| chip.add_domain(io_clock, true));
+            let id = chip.io.peripherals.find(name).expect("the models were added");
+            chip.place(id, domain.unwrap_or(io_clock));
+        }
+        if let Some(&Gated { bit, .. }) = gated {
+            gates.push(Gate { bit, register: addresses[0], domain });
+        }
     }
+    let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
+    let power = Reduction::new(device.power.bits(), gates);
+    chip.io.peripherals.typed_mut::<System>(system).reduce_power(power);
     let shared = Shared { io_clock: Some(io_clock), ..Shared::default() };
     chip.with_shared(SharedState::new(shared))
 }
@@ -2427,6 +2460,7 @@ impl Core for Cpu {
         memory.calibration = calibration;
         memory.xmem = reached.xmem;
         memory.watchdog = reached.watchdog;
+        memory.system = Some(system);
         memory.spm = reached.spm.map(|(id, rww_words)| SelfProgramming {
             id,
             boot: fuses::boot_reset(device, &memory.fuses),

@@ -1358,3 +1358,54 @@ fn timer1_pwm_runs_as_in_microchips_core() {
     let r = pair.ours.cpu.r;
     assert_eq!((r[25], r[26], r[27]), (9, 0x80, 0));
 }
+
+/// Each of Timer/Counter0 and 1 stands while its bit in PRR is set, and then
+/// counts at the edges of the prescaler they share, which has run on.
+///
+/// Microchip's core has the registers of a stopped timer read as they were
+/// left and ignores writes to them, where the model faults. It keeps the
+/// reserved bit 4 of PRR too, which "will always read as zero" (DS40002061B
+/// section 10.11.3).
+#[test]
+fn stopped_timers_go_on_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+        .macro stop bit, cycles
+            ldi r16, 1 << \\bit
+            sts PRR, r16
+            lds r2, PRR
+            .rept \\cycles
+            nop
+            .endr
+            sts PRR, r17
+            .rept 30
+            nop
+            .endr
+        .endm
+            ldi r17, 0
+            ldi r18, 1 << CS01      ; clk/8
+            .rept 5                 ; to the prescaler's edge, where that core
+            nop                     ; restarts it with the timer
+            .endr
+            out TCCR0B, r18
+            sts TCCR1B, r18
+            stop PRTIM0, 43
+            stop PRTIM1, 38
+            stop PRTIM0, 1
+            ldi r18, 1 << CS00      ; clk/1
+            out TCCR0B, r18
+            stop PRTIM0, 10
+            stop PRTIM1, 5
+            lds r3, TCNT1L
+            ldi r16, 0xEF
+            sts PRR, r16
+            lds r4, PRR
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("power", elf);
+    pair.compare(u64::MAX);
+    assert_eq!(pair.ours.cpu.r[4], 0xEF);
+}

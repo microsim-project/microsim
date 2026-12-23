@@ -37,12 +37,13 @@
 use std::collections::VecDeque;
 use std::ops::Bound;
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::net::{Change, Drive, DriverId, Edges, InputId, Level, NetId};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gpio::sample_time;
+use crate::{Shared, power};
 
 // Bits of TIFRn and TIMSKn, sections 15.9.6 and 16.11.9, and Atmel-7766J
 // section 14.10.19.
@@ -461,6 +462,9 @@ pub struct Timer {
     own_prescaler: bool,
     /// The cycle from which the prescaler counts.
     prescaler_from: u64,
+    /// How many cycles the prescaler has counted that the timer has not, whose
+    /// clock a power reduction register stopped.
+    prescaler_lead: u64,
     pub timsk: u8,
     pub tifr: u8,
     /// The flags there are, which are TIMSKn's bits too.
@@ -525,6 +529,7 @@ impl Timer {
             clocks,
             own_prescaler: false,
             prescaler_from: 0,
+            prescaler_lead: 0,
             timsk: 0,
             tifr: 0,
             flags: TOV | if capture { ICF } else { 0 } | compare_flags,
@@ -619,14 +624,20 @@ impl Timer {
         }
     }
 
+    /// The cycles that the prescaler has counted by `cycle`.
+    fn prescaled(&self, cycle: u64) -> u64 {
+        cycle + self.prescaler_lead - self.prescaler_from
+    }
+
     /// Catch up with every count at or before `cycle`: those of the
     /// prescaler, or those from Tn that are due.
     pub fn count(&mut self, cycle: u64, clock: &Clock) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
         if let Some(division) = self.division() {
-            let from = self.prescaler_from;
-            let first = (self.synced - from) / division;
-            self.advance((cycle - from) / division - first, |n| from + (first + n) * division);
+            let (from, lead) = (self.prescaler_from, self.prescaler_lead);
+            let first = self.prescaled(self.synced) / division;
+            let ticks = self.prescaled(cycle) / division - first;
+            self.advance(ticks, |n| from + (first + n) * division - lead);
         }
         while let Some(counts) = self.tn_counts.pop_front() {
             let due = counts.due(cycle, clock);
@@ -795,6 +806,37 @@ impl Timer {
         Ok(false)
     }
 
+    /// A power reduction register stops the timer's clock from the next edge,
+    /// or lets it run. "When the Timer/Counter1 is enabled, operation will
+    /// continue like before the shutdown" (DS40002061B section 10.11.3). What
+    /// becomes of Tn's edges meanwhile the datasheets do not say.
+    pub fn signal(&mut self, signal: Signal, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if signal == power::STOP && self.external() {
+            return Err(PeripheralFault::Undefined {
+                what: "stopping the clock of a timer that counts Tn (PRR, TCCRnB CSn)",
+            });
+        }
+        self.follow_prescaler(cx);
+        Ok(())
+    }
+
+    /// Count from the prescaler that the timer shares with others as it is
+    /// now, also after the timer's own clock was stopped.
+    ///
+    /// DS40002061B section 17.2: "The prescaler is free running, i.e.,
+    /// operates independently of the Clock Select logic of the
+    /// Timer/Counter, and it is shared by Timer/Counter1 and
+    /// Timer/Counter0." So the model has it run on while a power reduction
+    /// register stops one of them, and all of them. The datasheets do not say
+    /// so. Microchip's simulator core for the ATmega168P does it with one.
+    // TODO: measure on hardware whether the prescaler counts on.
+    pub fn follow_prescaler(&mut self, cx: &BusCx) {
+        let io = cx.shared::<Shared>().io_clock.filter(|_| !self.own_prescaler);
+        if let Some(io) = io {
+            self.prescaler_lead = cx.cycle_of(io) - cx.cycle;
+        }
+    }
+
     fn switch_tn(&mut self, to_tn: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(tn) = self.tn else {
             return Err(PeripheralFault::Undefined {
@@ -949,8 +991,9 @@ impl Timer {
     /// The cycle of the `n`-th count from now, counting from 1, if it is known.
     fn cycle_of(&self, mut n: u64, cx: &BusCx) -> Option<u64> {
         if let Some(division) = self.division() {
-            let from = self.prescaler_from;
-            return Some(from + ((self.synced - from) / division + n) * division);
+            let (from, lead) = (self.prescaler_from, self.prescaler_lead);
+            let counts = self.prescaled(self.synced) / division + n;
+            return Some(from + counts * division - lead);
         }
         for counts in &self.tn_counts {
             if n <= counts.count() {

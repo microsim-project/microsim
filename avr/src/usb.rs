@@ -32,13 +32,13 @@ pub mod endpoints;
 
 use endpoints::{Dpram, Endpoints};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
+use crate::{power, sleep};
 
 // Data-space addresses, of the USB controller on the ATmega32U4. The
 // ATmega328P has none.
@@ -657,6 +657,17 @@ impl Registers for Usb {
             });
         }
         Ok(false)
+    }
+
+    /// See `power.rs`.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == power::STOP && self.usbcon & USBCON_USBE != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "stopping the clock of the USB controller while it is enabled (PRR1 PRUSB, \
+                       USBCON USBE)",
+            });
+        }
+        Ok(())
     }
 }
 

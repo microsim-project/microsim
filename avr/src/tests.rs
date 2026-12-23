@@ -994,12 +994,12 @@ fn unmodelled_io_registers_are_faults() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, 0x87
-            sts PRR, r16            ; stop the clocks of peripherals
+            sts GTCCR + 0x20, r16   ; halt the timers
         done:
             rjmp done
         "
     ));
-    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "PRR" })));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "GTCCR" })));
     let through_io = avr_asm!(mcu = "atmega32u4", "in r16, ACSR ; through the I/O space");
     let mut mcu = load_elf_for(
         Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE").skip_start_up(),
@@ -1016,9 +1016,9 @@ fn unmodelled_io_registers_are_faults() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, 0x87
-            sts PRR, r16
+            sts GTCCR + 0x20, r16
             sbi 0x00, 3
-            lds r17, PRR
+            lds r17, GTCCR + 0x20
             in r18, 0x00
         done:
             rjmp done
@@ -1064,8 +1064,8 @@ fn a_debugger_reads_and_writes_sram_and_registers() {
     mcu.write(0x003E, Size::Byte, 0xA5).unwrap(); // GPIOR0
     assert_eq!(mcu.read(0x003E, Size::Byte), Ok(0xA5));
 
-    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "PRR" });
-    assert_eq!(mcu.read(0x0064, Size::Byte), Err(fault));
+    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "GTCCR" });
+    assert_eq!(mcu.read(0x0043, Size::Byte), Err(fault));
     let fault = in_atmega328p(ComponentFault::BadDataAddress { addr: 0x0900 });
     assert_eq!(mcu.read(0x0900, Size::Byte), Err(fault));
 }

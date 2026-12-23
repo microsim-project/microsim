@@ -895,7 +895,14 @@ impl Io {
         for &reset in &resets {
             self.reset_one(reset, cx);
         }
-        let changed = frequency.is_some() || !resets.is_empty();
+        let signals = cx.take_signals();
+        for &(addr, signal) in &signals {
+            let id = self.map.find(addr).expect("a peripheral that gets a signal has registers");
+            if let (Err(fault), _) = self.signal(id, signal, cx) {
+                self.fault.get_or_insert(fault);
+            }
+        }
+        let changed = frequency.is_some() || !resets.is_empty() || !signals.is_empty();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last
@@ -910,6 +917,7 @@ impl Io {
         assert_eq!(cx.take_halt(), 0, "only a register access or a signal halts the core");
         let resets = cx.take_peripheral_resets();
         assert!(resets.is_empty(), "only a register access resets a peripheral");
+        assert!(cx.take_signals().is_empty(), "only a register access signals a peripheral");
         assert!(!cx.take_deferred(), "only a register access is deferred");
         assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");
         let answer = self.answer.take();
@@ -1030,7 +1038,7 @@ impl Io {
         (Ok(()), Also::All)
     }
 
-    /// Give the peripheral `id` the core's `signal`. One that does not expect
+    /// Give the peripheral `id` a `signal`. One that does not expect
     /// it faults, by its name.
     pub(super) fn signal(
         &mut self,

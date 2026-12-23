@@ -524,13 +524,15 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it() {
 /// values that it takes, and let the chip run with them. That leaves the
 /// SPI a master with no byte sent yet, whose MOSI no document gives a level,
 /// and the pin change interrupt reads it. PUD turns the pull-ups off, so other
-/// pins float.
+/// pins float. The power reduction registers would stop the clocks of what it
+/// turned on.
 fn change_every_register(mcu: &mut Standalone, device: &Device) {
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
-    for address in ports.chain(models) {
+    let power = [power::PRR0, power::PRR1];
+    for address in ports.chain(models).filter(|address| !power.contains(address)) {
         for value in [0xFF, 0x0F, 0x01] {
             if mcu.write(u32::from(address), Size::Byte, value).is_ok() {
                 break;
@@ -1150,4 +1152,17 @@ fn a_chip_without_flash_pages_has_no_self_programming() {
     mcu.mem.load_flash(0, &0x95E8u16.to_le_bytes()).unwrap();
     let fault = ComponentFault::Unsupported { pc: 0, what: "SPM" };
     assert_eq!(mcu.step(), Err(in_atmega328p(fault)));
+}
+
+/// The registers have a bit for each gate: DS40002061B section 10.11.3.
+#[test]
+fn a_clock_that_no_bit_of_prr_stops_is_unsupported() {
+    let gate = "gate = { register = \"CPU.PRR\", bit = 5, off_when = 1, reset = true }";
+    let elsewhere = altered(gate, &gate.replace("PRR", "SMCR"));
+    assert_eq!(unsupported(&elsewhere, PART), "TC0's clock is stopped by SMCR");
+    let why = "TC0's clock is not one that a set bit stops";
+    let running = altered(gate, &gate.replace("off_when = 1", "off_when = 0"));
+    assert_eq!(unsupported(&running, PART), why);
+    let stopped = altered(gate, &gate.replace("reset = true", "reset = false"));
+    assert_eq!(unsupported(&stopped, PART), why);
 }

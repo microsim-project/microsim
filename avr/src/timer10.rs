@@ -52,14 +52,14 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Clock, first};
 
 use super::Shared;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::TimerClock;
-use crate::sleep;
+use crate::{power, sleep};
 
 // Data-space addresses, of Timer/Counter4 on the ATmega32U4. The ATmega328P
 // has no such timer.
@@ -1086,6 +1086,18 @@ impl Registers for Timer10 {
             });
         }
         Ok(false)
+    }
+
+    /// Its prescaler is its own, so it stands with it.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        let running = self.tccrb & TCCR4B_CS != 0;
+        if signal == power::STOP && running && self.clock != TimerClock::default() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "stopping the clock of Timer/Counter4 while it runs from the PLL (PRR1, \
+                       PLLFRQ PLLTM)",
+            });
+        }
+        Ok(())
     }
 }
 

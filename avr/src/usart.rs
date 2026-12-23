@@ -54,12 +54,13 @@
 use std::collections::VecDeque;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, Nets};
 use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
+use crate::power;
 
 #[cfg(test)]
 mod tests;
@@ -682,5 +683,13 @@ impl Registers for Regs {
 
     fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
         Regs::acknowledge(self, vector)
+    }
+
+    /// See `power.rs`.
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == power::STOP && self.ucsr0b & (RXEN | TXEN) != 0 {
+            cx.report(Finding::clock_stopped(cx.time(), "an enabled USART"));
+        }
+        Ok(())
     }
 }

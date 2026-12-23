@@ -96,8 +96,9 @@ pub trait Registers: MemoryMapped + Send + 'static {
         Ok(false)
     }
 
-    /// The core tells the peripheral something, at `cx.cycle`. Like a write,
-    /// that wakes the function's waits for writes. See [`Peripheral::signal`].
+    /// The core, or another peripheral, tells the peripheral something, at
+    /// `cx.cycle`. Like a write, that wakes the function's waits for writes.
+    /// See [`Peripheral::signal`].
     fn signal(&mut self, _signal: Signal, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a signal from the core" })
     }

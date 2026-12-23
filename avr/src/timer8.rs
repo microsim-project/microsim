@@ -22,7 +22,7 @@ use std::iter;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{DriverId, InputId};
 
@@ -334,6 +334,17 @@ impl Registers for Timer8 {
             });
         }
         self.base.sleep(mode)
+    }
+
+    /// The prescaler runs on, also where the timer's clock was stopped.
+    fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        self.clone_from(initial);
+        self.base.follow_prescaler(cx);
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        self.base.signal(signal, cx)
     }
 }
 

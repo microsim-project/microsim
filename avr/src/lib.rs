@@ -48,6 +48,7 @@ pub mod jtag;
 pub mod layout;
 pub mod mega;
 pub mod pll;
+pub mod power;
 pub mod reset;
 mod sleep;
 pub mod spi;

@@ -24,7 +24,7 @@
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{DriverId, InputId, Level};
 use microsim_core::{Finding, PeripheralFault};
@@ -490,6 +490,17 @@ impl Registers for Timer16 {
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         self.base.sleep(mode)
+    }
+
+    /// The prescaler runs on, also where the timer's clock was stopped.
+    fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        self.clone_from(initial);
+        self.base.follow_prescaler(cx);
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        self.base.signal(signal, cx)
     }
 }
 

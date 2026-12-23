@@ -116,13 +116,13 @@
 //! which may or may not have passed through it.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
+use crate::{power, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -1160,5 +1160,15 @@ impl Registers for Regs {
             });
         }
         Ok(false)
+    }
+
+    /// See `power.rs`.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == power::STOP && self.enabled() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "stopping the clock of the TWI while it is enabled (PRR PRTWI, TWCR TWEN)",
+            });
+        }
+        Ok(())
     }
 }

@@ -29,7 +29,8 @@ use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
 use crate::{
-    adc, comparator, cpu, exint, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt, xmem,
+    adc, comparator, cpu, exint, power, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt,
+    xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -131,6 +132,81 @@ pub struct Device {
     /// The sleep modes besides idle, each with the vectors that wake the
     /// chip from it, a bit each.
     pub(crate) sleep_modes: Vec<(Mode, u64)>,
+    /// The peripherals whose clocks the power reduction registers stop.
+    pub(crate) power: PowerReduction,
+}
+
+/// The peripherals whose clocks the power reduction registers stop, and what
+/// belongs to each.
+#[derive(Debug, Default)]
+pub(crate) struct PowerReduction {
+    pub gated: Vec<Gated>,
+    /// For each byte of the I/O space from 0x20 up to SRAM, whose register it
+    /// is, as an index into `gated`.
+    registers: Vec<Option<u8>>,
+    /// For each vector, whose it is, as an index into `gated`.
+    vectors: Vec<Option<u8>>,
+}
+
+/// A peripheral whose clock a bit of the power reduction registers stops.
+#[derive(Debug)]
+pub(crate) struct Gated {
+    pub name: String,
+    pub bit: power::Bit,
+}
+
+impl PowerReduction {
+    /// Take the gates of the chip's peripherals from its description, which
+    /// has the ones without a model too.
+    fn new(chip: &Chip, ram_start: u16) -> Result<Self, Error> {
+        let mut power = PowerReduction {
+            gated: Vec::new(),
+            registers: vec![None; usize::from(ram_start - IO_START)],
+            vectors: vec![None; u64::BITS as usize],
+        };
+        for peripheral in &chip.peripherals {
+            let Some(gate) = &peripheral.gate else { continue };
+            let name = &peripheral.name;
+            let first = match &gate.register[..] {
+                "PRR" | "PRR0" => 0,
+                "PRR1" => 8,
+                other => return unsupported(format!("{name}'s clock is stopped by {other}")),
+            };
+            if gate.on_when_set || !gate.on_at_reset || gate.bit >= 8 {
+                return unsupported(format!("{name}'s clock is not one that a set bit stops"));
+            }
+            let index = Some(power.gated.len() as u8);
+            power.gated.push(Gated { name: name.clone(), bit: first + gate.bit as u8 });
+            for register in &peripheral.registers {
+                let start = (register.address - u32::from(IO_START)) as usize;
+                power.registers[start..][..register.size as usize / 8].fill(index);
+            }
+            for interrupt in &peripheral.interrupts {
+                if let Some(vector) = power.vectors.get_mut(interrupt.number as usize) {
+                    *vector = index;
+                }
+            }
+        }
+        Ok(power)
+    }
+
+    /// The bits that the registers have, PRR0's from 0 and PRR1's from 8.
+    pub fn bits(&self) -> u16 {
+        self.gated.iter().fold(0, |bits, gated| bits | 1 << gated.bit)
+    }
+
+    /// The peripheral with the register at the data-space address `addr`, if
+    /// its clock can be stopped.
+    pub fn with_register(&self, addr: u16) -> Option<&Gated> {
+        let index = usize::from(addr.checked_sub(IO_START)?);
+        self.registers.get(index)?.map(|index| &self.gated[usize::from(index)])
+    }
+
+    /// The peripheral that requests the interrupt `vector`, if its clock can be
+    /// stopped.
+    pub fn with_vector(&self, vector: u32) -> Option<&Gated> {
+        self.vectors.get(vector as usize)?.map(|index| &self.gated[usize::from(index)])
+    }
 }
 
 /// The pin that carries a signal of the chip's own, such as RESET.
@@ -867,6 +943,11 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let clock_switch = has("CLKSEL0");
     let mut registers = System::REGISTERS.to_vec();
+    if has("PRR") {
+        registers.push(power::PRR_REGISTER);
+    } else {
+        registers.extend(power::PRR_REGISTERS);
+    }
     if clock_switch {
         registers.extend(ClockSwitch::REGISTERS);
         if has("RCCTRL") {
@@ -1668,6 +1749,7 @@ impl<'a> Planner<'a> {
             jtag: self.jtag,
             clocks: self.clocks,
             sleep_modes: sleep_modes(self.chip)?,
+            power: PowerReduction::new(self.chip, self.ram_start)?,
         })
     }
 

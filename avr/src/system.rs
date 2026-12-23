@@ -24,6 +24,7 @@ use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use crate::power::{self, Reduction};
 use crate::sleep::{self, Mode, Slept};
 
 /// Sleep mode control register.
@@ -185,6 +186,8 @@ pub struct System {
     is_bod_off: bool,
     /// The start-up time from power-down that the fuses select.
     start_up: StartUp,
+    /// The power reduction registers.
+    power: Reduction,
 }
 
 /// The cycles of the clock source in which the chip wakes from the standby
@@ -241,6 +244,7 @@ impl System {
             bod_off: None,
             is_bod_off: false,
             start_up: StartUp { ck: 6, crystal: false },
+            power: Reduction::default(),
         }
     }
 
@@ -321,8 +325,19 @@ impl System {
         self
     }
 
-    /// The registers the model implements. MCUSR's flags say which resets
-    /// there were, and CLKPR starts as the CKDIV8 fuse says.
+    /// Have the power reduction registers stop the clocks they do on the chip.
+    pub(crate) fn reduce_power(&mut self, power: Reduction) {
+        self.power = power;
+    }
+
+    /// Whether the power reduction registers stop the clock that `bit` does.
+    pub(crate) fn stops(&self, bit: power::Bit) -> bool {
+        self.power.stops(bit)
+    }
+
+    /// The registers the model implements, besides the power reduction
+    /// registers, of which a chip has one or two. MCUSR's flags say which
+    /// resets there were, and CLKPR starts as the CKDIV8 fuse says.
     pub const REGISTERS: [ModelledRegister; 5] = [
         ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) },
         ModelledRegister { name: "MCUSR", bytes: &[MCUSR], reset: None },
@@ -616,6 +631,7 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.switch().read(addr, cx.time())?,
+            addr @ (power::PRR0 | power::PRR1) => self.power.read(addr),
             addr @ (pll::PLLCSR | pll::PLLFRQ) => {
                 let pll = self.pll.as_ref().expect("only a chip with a PLL has its registers");
                 pll.read(addr, cx.time())
@@ -663,6 +679,7 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.write_switch(addr, value, cx)?,
+            addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx),
             addr @ (pll::PLLCSR | pll::PLLFRQ) => {
                 let switch =
                     self.switch.as_mut().expect("only a chip with a PLL has a clock switch");
@@ -759,6 +776,7 @@ impl Peripheral for System {
         let (pud, bod_off) = (self.pud, self.bod_off);
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let (external, crystal_start) = (self.external, self.crystal_start);
+        let power = std::mem::take(&mut self.power).reset();
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
@@ -770,7 +788,7 @@ impl Peripheral for System {
             .with_bod_sleep(self.bod_sleep)
             .with_bod_off(bod_off)
             .with_calibration(self.calibration);
-        (self.jtd, self.pud) = (jtd, pud);
+        (self.jtd, self.pud, self.power) = (jtd, pud, power);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         self.mcusr = mcusr;

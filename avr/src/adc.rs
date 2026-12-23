@@ -91,13 +91,14 @@
 //! the chip's clock during a conversion.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{InputId, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1};
 use crate::layout::{Layout, ModelledRegister};
+use crate::power;
 use crate::sleep::Mode;
 
 pub const ADCL: u16 = 0x78;
@@ -781,6 +782,22 @@ impl Registers for Regs {
         }
         self.requested = Some(cx.cycle);
         Ok(true)
+    }
+
+    /// PRADC. DS40002061B section 10.11.3: "The ADC must be disabled before
+    /// shut down. The analog comparator cannot use the ADC input MUX when the
+    /// ADC is shut down." Disabled, the ADC does nothing with its clock, and
+    /// the comparator has clkI/O's.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal != power::STOP {
+            Ok(())
+        } else if self.aden {
+            undefined("shutting the ADC down while it is enabled (PRADC, ADCSRA ADEN)")
+        } else if self.acme {
+            undefined("shutting the ADC down with ACME set, which the comparator needs it for")
+        } else {
+            Ok(())
+        }
     }
 }
 

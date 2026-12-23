@@ -45,6 +45,8 @@ const SHARE: u32 = 1;
 const CLOCK: u32 = 2;
 const DEFER: u32 = 3;
 const HALT: u32 = 4;
+const TELL: u32 = 5;
+const TELL_WRONG: u32 = 6;
 
 impl MemoryMapped for Probe {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -53,7 +55,8 @@ impl MemoryMapped for Probe {
 
     /// Writing [`SHARE`] changes what the peripherals share, writing
     /// [`CLOCK`] the clock, writing [`DEFER`] is answered later, and
-    /// writing [`HALT`] halts the core.
+    /// writing [`HALT`] halts the core. Writing [`TELL`] or [`TELL_WRONG`]
+    /// gives the peripheral at 0x20 signal 1 or 0.
     fn write(
         &mut self,
         _: u32,
@@ -66,6 +69,8 @@ impl MemoryMapped for Probe {
             CLOCK => cx.set_frequency(cx.cycle, 2_000_000),
             DEFER => cx.defer()?,
             HALT => cx.halt_core(2),
+            TELL => cx.signal_peripheral(0x20, Signal { number: 1, data: [0; 2] }),
+            TELL_WRONG => cx.signal_peripheral(0x20, Signal { number: 0, data: [0; 2] }),
             _ => {}
         }
         Ok(())
@@ -754,6 +759,27 @@ fn a_peripheral_that_does_not_expect_a_signal_faults_by_its_name() {
     };
     let signal = Signal { number: 0, data: [0; 2] };
     assert_eq!(bench.at(7, |io, cx| io.signal(id, signal, cx)), Err(fault));
+}
+
+/// The peripheral hears of it as the access ends, and is polled then.
+#[test]
+fn a_register_write_can_signal_another_peripheral() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    bench.write(7, 0x10, TELL);
+    let signals = bench.ids.map(|id| bench.io.peripherals.typed::<Probe>(id).signals.clone());
+    assert_eq!(signals, [vec![], vec![Signal { number: 1, data: [0; 2] }]]);
+    assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+}
+
+#[test]
+fn a_signal_from_another_peripheral_faults_by_the_name_of_the_one_that_refuses_it() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    let write = IoAccess::Write(0x10, Size::Word, TELL_WRONG);
+    let performed = bench.performing(7, |io, cx| io.access(write, cx));
+    assert_eq!(performed.result, Ok(Some(0)));
+    let fault = PeripheralFault::Unmodelled { what: "signal 0" };
+    let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
+    assert_eq!(performed.fault, Some(fault));
 }
 
 /// A flag raised at one edge requests its interrupt from the next, and

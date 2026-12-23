@@ -79,13 +79,13 @@
 use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
+use crate::{power, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -686,5 +686,21 @@ impl Registers for Regs {
             });
         }
         Ok(false)
+    }
+
+    /// See `power.rs`.
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match self.mode() {
+            Mode::Master if signal == power::STOP => {
+                cx.report(Finding::clock_stopped(cx.time(), "an enabled SPI"));
+            }
+            Mode::Slave if signal == power::STOP => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "stopping the clock of the SPI as a slave (PRR PRSPI, SPCR SPE, MSTR)",
+                });
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
