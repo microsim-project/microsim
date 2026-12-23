@@ -21,8 +21,8 @@
 //!   not modelled.
 //! - PORT28, TEST's pulldown with SYSRSTRE cleared: see
 //!   [`crate::fr2xx::reset`].
-//! - RTC15, of the RTC counter: does not apply yet, as the RTC has no model and
-//!   faults.
+//! - RTC15, of the RTC counter switching from a stopped XT1CLK: does not apply,
+//!   as the RTC counting XT1CLK faults, see [`crate::fr2xx::rtc`].
 //! - USCI42, a UART's UCTXCPTIFG: see [`crate::uart`].
 //! - USCI45, USCI47 and USCI50: see [`crate::fr2xx::eusci_b`].
 

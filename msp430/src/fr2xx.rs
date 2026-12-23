@@ -20,6 +20,7 @@ pub mod frctl;
 pub mod mpy32;
 pub mod pmm;
 pub mod reset;
+pub mod rtc;
 pub mod sfr;
 pub mod sys;
 pub mod vacant;
@@ -90,6 +91,8 @@ mod mpy32_tests;
 mod port_tests;
 #[cfg(test)]
 mod rst_tests;
+#[cfg(test)]
+mod rtc_tests;
 #[cfg(test)]
 mod snmi_tests;
 #[cfg(test)]

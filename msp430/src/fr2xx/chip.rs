@@ -46,8 +46,8 @@
 //! UBDRSTEN, UBDIE or CBDIE set.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
-//! CRC module, the multiplier, the backup memory, the ports, the timers,
-//! eUSCI_A and eUSCI_B have models.
+//! CRC module, the multiplier, the backup memory, the ports, the timers, the
+//! RTC, eUSCI_A and eUSCI_B have models.
 //! Every other peripheral faults when firmware touches it, naming the
 //! register.
 //!
@@ -951,13 +951,15 @@ fn rst(
 }
 
 /// Put the peripherals of `device` that count in clock domains of their own
-/// in `chip`: the watchdog, the timers and eUSCI, whose domains follow MCLK
-/// until they count a clock, see [`crate::bcs::Counting`]. The chip has a
+/// in `chip`: the watchdog, the timers, the RTC and eUSCI, whose domains follow
+/// MCLK until they count a clock, see [`crate::bcs::Counting`]. The chip has a
 /// peripheral for each of the description's, in its order.
 fn place_counters(device: &Description, chip: &mut Chip) {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
-        if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b")
-        {
+        if matches!(
+            &peripheral.kind[..],
+            "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b" | "rtc"
+        ) {
             let domain = chip.add_following_oscillator();
             chip.place(PeripheralId::from_index(index), domain);
         }
@@ -1121,6 +1123,7 @@ impl Core for Processor {
                 "frctl" => peripherals.push(name, Frctl::new(base)),
                 "crc" => peripherals.push(name, Crc::new(base)),
                 "mpy32" => peripherals.push(name, Mpy32::new(base)),
+                "rtc" => peripherals.push(name, fr2xx::rtc::new(peripheral).map_err(refuse)?),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             // SFRRPCR is the reset logic's.
