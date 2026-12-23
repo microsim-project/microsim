@@ -1,15 +1,16 @@
 //! TAMP tests, on a whole STM32G071, with the bench of its RTC's tests: the RTC
 //! on the LSI, and DBP set.
 
+use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::*;
 use crate::pwr::reg::{CR1 as PWR_CR1, SR1 as PWR_SR1};
 use crate::pwr::{CR1_RESET as PWR_CR1_RESET, DBP, WUFI};
-use crate::rtc::g0_tests::{BDRST, PWR, RCC_BDCR, bench, enable, refused_by, unclocked};
+use crate::rtc::g0_tests::{BDRST, FROM_LSI, PWR, RCC_BDCR, bench, enable, refused_by, unclocked};
 use crate::rtc::tests::{Bench, FAST, RCC_APBENR1, dr, tr};
-use crate::rtc::{DR_RESET, reg as rtc_reg};
+use crate::rtc::{self, DR_RESET, reg as rtc_reg};
 
 const TAMP_BASE: u32 = 0x4000_B000;
 /// The offsets of the backup registers.
@@ -56,7 +57,8 @@ const BSRR: u32 = 0x18;
 /// TAMP_CR1 with TAMP1E or TAMP2E.
 const IN1: u32 = CR1_RESET | 1;
 const IN2: u32 = CR1_RESET | 1 << 1;
-/// TAMP_CR2's TAMP2TRG and TAMP2NOER.
+/// TAMP_CR2's TAMP1TRG, TAMP2TRG and TAMP2NOER.
+const TRG1: u32 = 1 << 24;
 const TRG2: u32 = 1 << 25;
 const NOER2: u32 = 1 << 1;
 
@@ -68,7 +70,18 @@ struct Pins {
 }
 
 fn pins(pc13: Drive, pa0: Drive) -> Pins {
-    let mut b = unclocked();
+    pins_on(unclocked(), pc13, pa0)
+}
+
+/// [`pins`], with the LSI as RTCCLK from cycle 0, whose edge `k` is at cycle
+/// `1280 + 500 * k`.
+fn sampled(pc13: Drive, pa0: Drive) -> Pins {
+    let mut p = pins_on(bench(), pc13, pa0);
+    p.after_edge(1);
+    p
+}
+
+fn pins_on(mut b: Bench, pc13: Drive, pa0: Drive) -> Pins {
     let part = b.mcu.sim.add_component("bench", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let drivers = ["PC13", "PA0"].map(|pin| {
@@ -102,6 +115,28 @@ impl Pins {
     fn sr(&mut self) -> u32 {
         read(&mut self.b, reg::SR).unwrap()
     }
+
+    /// Run to just after RTCCLK edge `k`.
+    fn after_edge(&mut self, k: u64) -> &mut Self {
+        let cycle = self.b.edge(k) + 1;
+        self.b.at(cycle);
+        self
+    }
+
+    /// TAMP_SR just before RTCCLK edge `k`, and at it.
+    fn rises_at(&mut self, k: u64) -> (u32, u32) {
+        let cycle = self.b.edge(k) - 1;
+        let before = self.b.at(cycle).mcu.read(TAMP_BASE + reg::SR, Size::Word).unwrap();
+        let cycle = self.b.edge(k);
+        let at = self.b.at(cycle).mcu.read(TAMP_BASE + reg::SR, Size::Word).unwrap();
+        (before, at)
+    }
+}
+
+/// TAMP_FLTCR with TAMPFREQ `freq`, TAMPFLT `flt` and TAMPPUDIS, without
+/// precharge.
+fn without_precharge(freq: u32, flt: u32) -> u32 {
+    freq | flt << 3 | TAMPPUDIS
 }
 
 /// The calendar one second before its largest value, 99-12-31 23:59:59, with a
@@ -515,23 +550,190 @@ fn a_floating_tamper_input_is_a_finding() {
     assert_eq!(kind, FindingKind::FloatingInput);
 }
 
-/// Level detection with filtering, and TAMPxMSK, which only it has, are
-/// refused while an input is enabled, and kept while none is.
+/// TAMPxMSK is refused in edge detection, which does not have it.
 ///
-/// RM0444 rev 6 sections 31.3.4 and 31.6.3.
+/// RM0444 rev 6 section 31.3.4: the mask "is available only when the tamper is
+/// configured in the Level detection with filtering".
 #[test]
-fn level_detection_with_filtering_is_refused() {
+fn tampxmsk_is_refused_in_edge_detection() {
     let mut p = pins(Drive::Low, Drive::Low);
-    p.set(reg::FLTCR, TAMPFLT).set(reg::CR2, 1 << 17);
-    let filtering = "level detection with filtering of the tamper inputs (TAMP_FLTCR TAMPFLT)";
-    assert_eq!(write(&mut p.b, reg::CR1, IN2), refused(filtering));
-    p.set(reg::FLTCR, 0);
+    p.set(reg::CR2, 1 << 17);
     let masked = "TAMP_CR2's TAMPxMSK in edge detection, which only level detection with \
                   filtering has";
     assert_eq!(write(&mut p.b, reg::CR1, IN2), refused(masked));
     p.set(reg::CR2, 0).set(reg::CR1, IN2);
-    assert_eq!(write(&mut p.b, reg::FLTCR, TAMPFLT), refused(filtering));
     assert_eq!(write(&mut p.b, reg::CR2, 1 << 17), refused(masked));
+}
+
+/// With filtering, the flag rises at the third tick of ck_apre after the last
+/// of TAMPFLT's samples in a row at the active level, the first of which comes
+/// 30 RTCCLK edges after the write that enables the input and the others every
+/// RTCCLK / 256 with TAMPFREQ 7.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.6.3: "Tamper event is activated after 2
+/// consecutive samples at the active level", and the flag follows "3 ck_apre
+/// cycles" after. With PREDIV_A at its reset value 127 and no calendar, ck_apre
+/// ticks every 128 edges here from RTCEN. A revision B STM32G071 on a
+/// NUCLEO-G071RB has the flag 542 to 670 LSE edges after the write, by the
+/// phase of ck_apre.
+#[test]
+fn a_filtered_input_flags_after_its_samples_and_three_ticks_of_ck_apre() {
+    let mut p = sampled(Drive::High, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1);
+    p.after_edge(10).set(reg::CR1, IN1);
+    // Samples at edges 40 and 296, and ticks at 384, 512 and 640.
+    assert_eq!(p.rises_at(640), (0, 1));
+}
+
+/// Each sample further that TAMPFLT asks for takes one period of TAMPFREQ.
+///
+/// RM0444 rev 6 section 31.6.3. With PREDIV_A 0, the three ticks of ck_apre are
+/// three edges. A revision B STM32G071 on a NUCLEO-G071RB has the flag 289 LSE
+/// edges after the write with 2 samples at RTCCLK / 256, 801 with 4, 1825 with
+/// 8, and 545 with 2 at RTCCLK / 512.
+#[test]
+fn the_samples_take_periods_of_tampfreq() {
+    for (freq, flt, edges) in [(7, 1, 289), (7, 2, 801), (7, 3, 1825), (6, 1, 545)] {
+        let mut p = sampled(Drive::High, Drive::Low);
+        p.b.start(FAST, 0, 0, DR_RESET);
+        p.set(reg::FLTCR, without_precharge(freq, flt)).set(reg::CR2, TRG1);
+        let from = p.b.next_edge() + 1;
+        p.after_edge(from).set(reg::CR1, IN1);
+        assert_eq!(p.rises_at(from + edges), (0, 1), "{freq} {flt}");
+    }
+}
+
+/// A sample at the inactive level starts the count again.
+///
+/// RM0444 rev 6 section 31.3.4: "consecutive samples".
+#[test]
+fn a_sample_at_the_inactive_level_starts_the_count_again() {
+    let mut p = sampled(Drive::Low, Drive::Low);
+    p.b.start(FAST, 0, 0, DR_RESET);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1);
+    let from = p.b.next_edge() + 1;
+    // Samples at from + 30, + 286 and + 542.
+    p.after_edge(from).set(reg::CR1, IN1).after_edge(from + 100).drive(0, Drive::High);
+    assert_eq!(p.rises_at(from + 545), (0, 1));
+}
+
+/// TAMPxTRG 0 makes the low level the active one, and 1 the high one.
+///
+/// RM0444 rev 6 section 31.6.2: "If TAMPFLT ≠ 00 Tamper 1 input staying low
+/// triggers a tamper detection event." A revision B STM32G071 on a
+/// NUCLEO-G071RB does not set the flag with PC13 high and TAMP1TRG 0.
+#[test]
+fn tampxtrg_selects_the_active_level_with_filtering() {
+    for (level, trg, set) in
+        [(Drive::High, 0, false), (Drive::Low, 0, true), (Drive::Low, TRG1, false)]
+    {
+        let mut p = sampled(level, Drive::Low);
+        p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, trg).set(reg::CR1, IN1);
+        p.after_edge(1000);
+        assert_eq!(p.sr(), u32::from(set), "{level:?} {trg:#x}");
+    }
+}
+
+/// After the flag, the count starts again from the next sample: those up to
+/// the flag and while it is set do not count.
+///
+/// RM0444 rev 6 section 31.3.4: "A new tamper occurring on the same pin during
+/// this period and as long as TAMPxF is set cannot be detected." A revision B
+/// STM32G071 on a NUCLEO-G071RB has the flag again 512 edges after it is
+/// cleared, with PREDIV_A 0 and 2 samples at RTCCLK / 256.
+#[test]
+fn a_cleared_flag_rises_again_after_new_samples() {
+    let mut p = sampled(Drive::High, Drive::Low);
+    p.b.start(FAST, 0, 0, DR_RESET);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1);
+    let from = p.b.next_edge() + 1;
+    p.after_edge(from).set(reg::CR1, IN1).after_edge(from + 289);
+    assert_eq!(p.sr(), 1);
+    p.after_edge(from + 1000).set(reg::SCR, 1);
+    // The samples at from + 1054 and 1310.
+    assert_eq!(p.rises_at(from + 1313), (0, 1));
+}
+
+/// The precharge pulls a floating pin up before each sample, for TAMPPRCH
+/// edges, so that it reads high. Without it, TAMPPUDIS, the pin floats, which
+/// reads low and is a finding.
+///
+/// RM0444 rev 6 sections 31.3.4 and 31.6.3. A revision B STM32G071 on a
+/// NUCLEO-G071RB flags PA0, floating, at its high level with the precharge, and
+/// at its low level without it.
+#[test]
+fn the_precharge_pulls_the_pin_up_before_each_sample() {
+    let mut p = sampled(Drive::Low, Drive::HighZ);
+    p.b.start(FAST, 0, 0, DR_RESET);
+    p.b.mcu.sim.allow(FindingKind::FloatingInput);
+    // TAMPPRCH 2: four edges.
+    p.set(reg::FLTCR, 7 | 1 << 3 | 2 << 5).set(reg::CR2, TRG2);
+    let from = p.b.next_edge() + 1;
+    p.after_edge(from).set(reg::CR1, IN2);
+    let pa0 = p.b.mcu.pin("PA0").unwrap();
+    for (edge, level) in
+        [(from + 25, Level::Floating), (from + 27, Level::High), (from + 31, Level::Floating)]
+    {
+        p.after_edge(edge);
+        assert_eq!(p.b.mcu.nets().level(pa0), level, "{edge}");
+    }
+    assert_eq!(p.rises_at(from + 289), (0, 1 << 1));
+    let mut p = sampled(Drive::Low, Drive::HighZ);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG2).set(reg::CR1, IN2);
+    let cycle = p.b.edge(1000);
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, .. }, .. }) =
+        p.b.mcu.run_to(p.b.mcu.time_of_cycle(cycle))
+    else {
+        panic!("no finding")
+    };
+    assert_eq!(kind, FindingKind::FloatingInput);
+}
+
+/// With TAMPxMSK, a tamper event sets no flag and erases nothing.
+///
+/// RM0444 rev 6 section 31.6.2, TAMP1MSK: "TAMP1F is masked and internally
+/// cleared by hardware. The backup registers are not erased."
+#[test]
+fn tampxmsk_masks_the_flag() {
+    let mut p = sampled(Drive::High, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1 | 1 << 16).set(reg::CR1, IN1);
+    p.after_edge(2000);
+    assert_eq!((p.sr(), backup(&mut p.b)), (0, filled()));
+}
+
+/// What filtering does not have in the model is refused: filtering without
+/// RTCCLK, a change of its setup while an input is enabled, a flag while the
+/// RTC's prescaler stands, and a change of RTCCLK while TAMP samples.
+///
+/// RM0444 rev 6 section 31.6.1: the detection "must be configured before
+/// enabling the tamper detection".
+#[test]
+fn what_filtering_does_not_have_is_refused() {
+    let mut p = pins(Drive::High, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1);
+    let unclocked = "level detection with filtering of the tamper inputs without RTCCLK";
+    assert_eq!(write(&mut p.b, reg::CR1, IN1), refused(unclocked));
+    let mut p = sampled(Drive::High, Drive::Low);
+    p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG1).set(reg::CR1, IN1);
+    let change = "a change of TAMP_FLTCR, or of TAMP_CR2 for an input with filtering, while a \
+                  tamper input is enabled";
+    assert_eq!(write(&mut p.b, reg::FLTCR, without_precharge(6, 1)), refused(change));
+    assert_eq!(write(&mut p.b, reg::CR2, 0), refused(change));
+    p.set(reg::CR2, TRG1 | 1 << 1);
+    let what = "a change of RTCCLK in RCC_BDCR while TAMP samples a tamper input on it";
+    let stop = p.b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI & !(1 << 15));
+    assert_eq!(stop, refused_by("RCC", what));
+    for key in [rtc::KEY1, rtc::KEY2] {
+        p.b.set(rtc_reg::WPR, key);
+    }
+    p.b.set(rtc_reg::ICSR, rtc::INIT);
+    let what = "level detection with filtering of a tamper input while the RTC's prescaler \
+                stands, in initialisation mode";
+    let cycle = p.b.edge(1000);
+    assert_eq!(
+        p.b.mcu.run_to(p.b.mcu.time_of_cycle(cycle)),
+        refused(what).map(|()| Stop::Deadline)
+    );
 }
 
 fn read_at(b: &mut Bench, addr: u32) -> u32 {

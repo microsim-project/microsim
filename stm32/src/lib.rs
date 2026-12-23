@@ -145,6 +145,12 @@ pub struct Shared {
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
+    /// Whether TAMP samples a tamper input on RTCCLK: RCC refuses to change
+    /// RTCCLK then too (see [`tamp`]).
+    pub tamp_needs_clock: bool,
+    /// The RTC's asynchronous prescaler, which ticks ck_apre, while the RTC
+    /// has a calendar: the RTC tells TAMP.
+    pub rtc_prescaler: Option<rtc::Prescaler>,
     /// When the RTC's calendar reached its largest value, at which it stands:
     /// the RTC tells TAMP.
     pub calendar_overflowed: Option<Time>,
@@ -257,6 +263,8 @@ impl Shared {
             dma: dmamux::Routes::default(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
+            tamp_needs_clock: false,
+            rtc_prescaler: None,
             calendar_overflowed: None,
             dbp: false,
             ccipr: 0,

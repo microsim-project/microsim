@@ -583,6 +583,22 @@ enum Protection {
     Unlocked,
 }
 
+/// The RTC's asynchronous prescaler, for TAMP, whose latency counts its ticks
+/// of ck_apre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prescaler {
+    /// The RTCCLK edge from which it ticks, every `divider` edges, or `None`
+    /// while it stands, in initialisation mode.
+    pub from: Option<u64>,
+    /// PREDIV_A + 1.
+    pub divider: u64,
+}
+
+/// RTCCLK's oscillator, while it runs and reaches the RTC domain.
+pub(crate) fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
+    Regs::rtcclk(cx)
+}
+
 /// The signal that the calendar has reached its largest value, for TAMP: high
 /// while [`Shared::calendar_overflowed`] says since when.
 pub const CALENDAR_OVERFLOW: &str = "RTC_CALOVF";
@@ -1213,12 +1229,25 @@ impl Regs {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
         let requests = self.misr() != 0;
         self.line.follow(requests, cx);
-        let overflowed = self.overflowed;
+        let (overflowed, prescaler) = (self.overflowed, self.prescaler());
         if let Some(Signals { wakes, overflows }) = &mut self.signals {
+            cx.shared_mut::<Shared>().rtc_prescaler = prescaler;
             cx.shared_mut::<Shared>().calendar_overflowed = overflowed;
             wakes.set(requests, cx);
             overflows.set(overflowed.is_some(), cx);
         }
+    }
+
+    /// The asynchronous prescaler, while the RTC has a calendar or is in
+    /// initialisation mode. It stands from INIT until the calendar counts
+    /// again.
+    fn prescaler(&self) -> Option<Prescaler> {
+        let divider = self.prediv_a();
+        if self.init.is_some() {
+            return Some(Prescaler { from: None, divider });
+        }
+        let counter = self.counter?;
+        Some(Prescaler { from: counter.from.filter(|_| counter.stop.is_none()), divider })
     }
 
     /// These registers as after power-on.

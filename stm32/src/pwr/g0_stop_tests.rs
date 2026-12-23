@@ -343,6 +343,27 @@ fn a_tamper_input_wakes_the_chip() {
     assert_eq!(b.read(TAMP + tamp::reg::SR), 1 << 1);
 }
 
+/// A tamper input with filtering wakes the chip from Stop mode on the LSI,
+/// which runs on there.
+///
+/// RM0444 rev 6 table 162: "level detection with filtering mode which remain
+/// active only when the clock source is LSE or LSI." With PA0 low, TAMP2TRG 0
+/// is its active level, and the flag rises up to 670 LSI edges, 21 ms, after
+/// the input is enabled.
+#[test]
+fn a_tamper_input_with_filtering_wakes_the_chip() {
+    let mut b = bench();
+    b.modify(EXTI_IMR1, 1, 0).set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
+    b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2).after(Time::from_us(200));
+    b.set(TAMP + tamp::reg::FLTCR, 7 | 1 << 3 | tamp::TAMPPUDIS);
+    b.set(TAMP + tamp::reg::IER, 1 << 1).set(TAMP + tamp::reg::CR1, tamp::CR1_RESET | 1 << 1);
+    b.stop().after(Time::from_ms(5));
+    assert!(b.stopped());
+    b.after(Time::from_ms(20));
+    assert!(!b.stopped());
+    assert_eq!(b.read(TAMP + tamp::reg::SR), 1 << 1);
+}
+
 /// HSISYS is the system clock after Stop mode from the PLL, which is off.
 ///
 /// RM0444 rev 6 section 5.3: "When leaving the Stop 0 or Stop 1 modes, HSISYS

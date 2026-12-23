@@ -1470,21 +1470,9 @@ impl Rcc {
         let old = self.csr1;
         self.csr1 = value;
         self.note_lsco_select(old, cx.time());
-        let shared = cx.shared::<Shared>();
-        // RTCCLK, and whether the LSE runs while it is RTCCLK.
-        let clock = |domain: RtcDomain, csr1: u32| {
-            let lse = domain.source == Some(RtcClock::Lse) && csr1 & LSEON != 0;
-            (domain.source, domain.enabled, lse)
-        };
-        if value & RTCRST == 0
-            && shared.rtc_needs_clock
-            && clock(shared.rtc, old) != clock(self.rtc_domain(), value)
-        {
+        if let Err(fault) = self.check_rtcclk(old, value, cx.shared::<Shared>()) {
             self.csr1 = old;
-            return Err(self.refused(
-                "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
-                "a change of RTCCLK in RCC_BDCR while the RTC needs its edges",
-            ));
+            return Err(fault);
         }
         if found.is_some() {
             self.lse = found;
@@ -1503,6 +1491,7 @@ impl Rcc {
         if value & RTCRST != 0 {
             // The domain's reset stops the RTC.
             cx.shared_mut::<Shared>().rtc_needs_clock = false;
+            cx.shared_mut::<Shared>().tamp_needs_clock = false;
         }
         self.publish_rtc(cx);
         Ok(())
@@ -1583,6 +1572,32 @@ impl Rcc {
 
     /// The refusal of something the model does not do, as the C0 or the G0
     /// names its register.
+    /// Refuse a change of RTCCLK from RCC_CSR1 or RCC_BDCR `old` to `value`
+    /// while the RTC or TAMP needs its edges.
+    fn check_rtcclk(&self, old: u32, value: u32, shared: &Shared) -> Result<(), PeripheralFault> {
+        // RTCCLK, and whether the LSE runs while it is RTCCLK.
+        let clock = |domain: RtcDomain, csr1: u32| {
+            let lse = domain.source == Some(RtcClock::Lse) && csr1 & LSEON != 0;
+            (domain.source, domain.enabled, lse)
+        };
+        if value & RTCRST != 0 || clock(shared.rtc, old) == clock(self.rtc_domain(), value) {
+            return Ok(());
+        }
+        if shared.rtc_needs_clock {
+            return Err(self.refused(
+                "a change of RTCCLK in RCC_CSR1 while the RTC needs its edges",
+                "a change of RTCCLK in RCC_BDCR while the RTC needs its edges",
+            ));
+        }
+        if shared.tamp_needs_clock {
+            return Err(self.refused(
+                "a change of RTCCLK in RCC_CSR1 while TAMP samples a tamper input on it",
+                "a change of RTCCLK in RCC_BDCR while TAMP samples a tamper input on it",
+            ));
+        }
+        Ok(())
+    }
+
     fn refused(&self, c0: &'static str, g0: &'static str) -> PeripheralFault {
         let what = match self.layout.series {
             Series::C0 => c0,
