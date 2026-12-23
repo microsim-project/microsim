@@ -40,6 +40,10 @@ use crate::Context;
 pub const MCO: &str = "RCC_MCO";
 pub const MCO2: &str = "RCC_MCO2";
 
+/// The signal that is high while LSCO has its pin, for the ports to let go of
+/// it.
+pub const LSCO_PIN: &str = "RCC_LSCO_PIN";
+
 /// The signals of the clocks that only the timers read: RM0490 rev 6 section
 /// 6.2.14.
 pub const RTCCLK: &str = "RCC_RTCCLK";

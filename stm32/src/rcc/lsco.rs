@@ -9,25 +9,38 @@
 //! LSCO has its pin from LSCOEN on. RM0444 section 5.2.15 has it as an
 //! additional function, which RM0490 section 8.3.1 sets "regardless of the
 //! GPIOx_MODER register setting", with analog mode recommended. RM0490 section
-//! 6.2.13 asks for alternate function mode instead. The model takes any setup
-//! in which the port neither drives nor pulls the pin, and refuses the others,
-//! and a change of it while LSCO is on.
+//! 6.2.13 asks for alternate function mode instead. On the C0, the model takes
+//! any setup in which the port neither drives nor pulls the pin, and refuses
+//! the others, and a change of it while LSCO is on. On the G0 it takes any
+//! setup, and the port lets go of the pin: a revision B STM32G071 on a
+//! NUCLEO-G071RB has LSCO on PA2, or PA2 low without its clock, with the port
+//! in input mode with either pull, in output mode driving high or low, in
+//! analog mode and on AF0.
 //!
 //! On the C0, switching it on with its clock off is a fault, and so is stopping
 //! its clock. On the G0 the pin is low then. A revision B STM32G071 on a
 //! NUCLEO-G071RB drives PA2 low with LSCOSEL at the LSI and LSION clear, and
 //! does not start the LSI. Clearing LSION with LSCO on stops the LSI, and the
 //! pin goes low.
-// TODO: measure on hardware how it passes from one clock to the other, and
-// whether a pull of the port acts on the pin.
+// TODO: measure on hardware how it passes from one clock to the other.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::net::Drive;
 
 use super::{LSCOEN, LSCOSEL, Rcc, SW_LSE, SW_LSI};
-use crate::Shared;
 use crate::mco::{Carried, Output, Source};
+use crate::{LscoPin, Shared};
+
+/// Give LSCO its pin, or give it back to the port, and tell the ports.
+pub(super) fn give_lsco_pin(on: bool, cx: &mut BusCx) {
+    let shared = cx.shared_mut::<Shared>();
+    shared.give_lsco_pin(on);
+    if let Some(lsco) = &shared.lsco {
+        let taken = lsco.taken;
+        cx.pass_on(taken, if on { Drive::High } else { Drive::Low });
+    }
+}
 
 impl Rcc {
     /// The bits of RCC_CSR1 that set LSCO up, and whether the clock that they
@@ -63,28 +76,27 @@ impl Rcc {
     /// Give LSCO its pin, or give it back, as a write of RCC_CSR1 switches it
     /// to `on`.
     pub(super) fn switch_lsco(&self, on: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let nets = cx.nets;
-        let shared = cx.shared_mut::<Shared>();
         if on {
-            let Some((pin, _)) = &shared.lsco else {
+            let Some(lsco) = &cx.shared::<Shared>().lsco else {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the clock output LSCO (LSCOEN) on a part without its pin",
                 });
             };
-            if nets.driving(pin.net).contains(&pin.chip) {
+            let pin = &lsco.pin;
+            if !lsco.over_port && cx.nets.driving(pin.net).contains(&pin.chip) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the clock output LSCO (LSCOEN) while a GPIO port drives or pulls its pin",
                 });
             }
         }
-        shared.give_lsco_pin(on);
+        give_lsco_pin(on, cx);
         Ok(())
     }
 
     /// Have LSCO carry what RCC_CSR1 asks for, as RCC is polled.
     pub(super) fn follow_lsco(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
-        let Some((pin, driver)) = &shared.lsco else { return };
+        let Some(LscoPin { pin, driver, .. }) = &shared.lsco else { return };
         let what = match self.lsco_clock(shared) {
             _ if self.csr1 & LSCOEN == 0 => Carried::Released,
             Some(clock) => Carried::Clock(clock),

@@ -1852,7 +1852,7 @@ impl Peripheral for Rcc {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
             shared.give_lse_pins(self.csr1 & LSEON != 0);
-            shared.give_lsco_pin(self.csr1 & LSCOEN != 0);
+            give_lsco_pin(self.csr1 & LSCOEN != 0, cx);
         }
         self.lsco.iter_mut().for_each(Output::forget_wait);
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
@@ -1882,6 +1882,7 @@ impl Peripheral for Rcc {
 
 pub mod f3;
 mod lsco;
+use lsco::give_lsco_pin;
 pub mod outputs;
 mod pll;
 

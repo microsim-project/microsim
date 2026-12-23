@@ -171,7 +171,8 @@ struct Pins {
     on: [Pin; 16],
     /// The GPIO on each pad, if any.
     pad_gpio: [Option<usize>; 16],
-    /// The nets of SYSCFG's remaps, which change [`Pins::on`].
+    /// The nets of SYSCFG's remaps, which change [`Pins::on`], and that of
+    /// [`mco::LSCO_PIN`], if the part has LSCO.
     remaps: Vec<NetId>,
     routes: Vec<PinRoute>,
 }
@@ -246,7 +247,12 @@ fn parts(
     for loose in &loose {
         loose_pins[loose.gpio] = Some(loose.pin);
     }
-    let remaps = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
+    let mut remaps: Vec<_> = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
+    // The port of LSCO's pad, or of a GPIO that the package bonds to it.
+    let mut lsco = chip.lsco.iter().flat_map(|pad| chip.bonded(pad));
+    if lsco.any(|pad| pad.strip_prefix('P').and_then(|pad| pad.chars().next()) == Some(letter)) {
+        remaps.push(cx.signal(crate::mco::LSCO_PIN));
+    }
     let routes = pin_routes(routes, letter, cx);
     let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2], ospeedr };
     let pad_gpio = std::array::from_fn(Some);
@@ -343,9 +349,13 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         cx.running().await;
     }
     loop {
-        let (setup, on) = cx.access(|regs, bus| (regs.setup, regs.inputs(bus).pins));
+        let (setup, on, lsco) = cx.access(|regs, bus| {
+            let inputs = regs.inputs(bus);
+            let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
+            (regs.setup, inputs.pins, lsco.fold(0u16, |bits, pin| bits | 1 << pin))
+        });
         pins.rewire(on);
-        pins.drive(setup, &cx);
+        pins.drive(setup, lsco, &cx);
         let remaps = pins.remaps.iter().map(|&net| (net, false));
         let followed = pins.followed(setup).chain(remaps);
         let followed =
@@ -482,14 +492,15 @@ impl Pins {
 
     /// Ask for every pad, loose net and input signal whose drive has
     /// changed to be driven anew, at the cycle being processed. A pad
-    /// without a GPIO is left undriven.
-    fn drive(&mut self, setup: Setup, cx: &Cx<Regs>) {
+    /// without a GPIO is left undriven, and so are the GPIOs of `lsco`, one bit
+    /// each, which LSCO has.
+    fn drive(&mut self, setup: Setup, lsco: u16, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
             let drivers = self.selected(setup, nets);
             for pad in 0..16 {
                 let drive = match self.pad_gpio[pad] {
-                    Some(gpio) => self.drive_of(gpio, setup, nets),
-                    None => Drive::HighZ,
+                    Some(gpio) if lsco >> gpio & 1 == 0 => self.drive_of(gpio, setup, nets),
+                    _ => Drive::HighZ,
                 };
                 if let (Drive::Clock(_), Some(gpio)) = (drive, self.pad_gpio[pad])
                     && setup.otyper >> gpio & 1 != 0
@@ -571,20 +582,24 @@ impl Regs {
     }
 
     /// The input data register. Pins in analog mode read as 0, and so does the
-    /// one that LSCO is on. A floating pin reads as 0 too, but on hardware it
-    /// would be noise: if something on the board is connected to it, that is a
-    /// finding. A pin nothing is connected to is usually one the firmware does
-    /// not look at, although it reads the whole register. A pin at a level
-    /// nobody knows, or at a voltage between VIL and VIH, reads as 0 and is
-    /// always a finding.
+    /// one that LSCO is on, unless LSCO has it over the port. A floating pin
+    /// reads as 0 too, but on hardware it would be noise: if something on the
+    /// board is connected to it, that is a finding. A pin nothing is connected
+    /// to is usually one the firmware does not look at, although it reads the
+    /// whole register. A pin at a level nobody knows, or at a voltage between
+    /// VIL and VIH, reads as 0 and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
         let PortInputs { pins, reserved, .. } = *self.inputs(cx);
         // RM0444 rev 6 section 5.2.15 on the G0's pin of LSCO: "its input
-        // buffer is disabled by hardware".
+        // buffer is disabled by hardware". A revision B STM32G071 on a
+        // NUCLEO-G071RB reads the clock on PA2 in input mode, so the G0 reads
+        // the pin.
         // TODO: measure on a C0, whose RM0490 does not say.
+        let over_port = cx.shared::<Shared>().lsco.as_ref().is_some_and(|lsco| lsco.over_port);
         let is_on = |pin: &usize| {
-            Setup::field(self.setup.moder, *pin) != ANALOG && reserved[*pin] != Some(Taken::Lsco)
+            Setup::field(self.setup.moder, *pin) != ANALOG
+                && (over_port || reserved[*pin] != Some(Taken::Lsco))
         };
         let mut value = 0;
         for pin in (0..16).filter(is_on) {
@@ -683,7 +698,12 @@ impl Regs {
         let shift = 8 * (offset & 3);
         let setup = self.setup;
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
-        if let Some(taken) = self.changes_reserved(setup, &self.inputs(cx).reserved) {
+        let over_port = cx.shared::<Shared>().lsco.as_ref().is_some_and(|lsco| lsco.over_port);
+        let mut reserved = self.inputs(cx).reserved;
+        if over_port {
+            reserved = reserved.map(|taken| taken.filter(|&taken| taken != Taken::Lsco));
+        }
+        if let Some(taken) = self.changes_reserved(setup, &reserved) {
             self.setup = setup;
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }

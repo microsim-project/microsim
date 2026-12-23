@@ -47,6 +47,7 @@ pub const FAMILY: Family = Family {
     remaps: &[],
     strengths: led::STRENGTHS,
     stops: Some(pwr::stops),
+    lsco_over_port: false,
     factory: &FACTORY,
     calibration: adc::calibration,
     unique_id: Some(UNIQUE_ID),

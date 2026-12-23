@@ -23,6 +23,7 @@ const PWR_CR1: u32 = 0x4000_7000;
 const GPIOA_MODER: u32 = 0x5000_0000;
 const GPIOA_PUPDR: u32 = GPIOA_MODER + 0x0C;
 const GPIOA_IDR: u32 = GPIOA_MODER + 0x10;
+const GPIOA_ODR: u32 = GPIOA_MODER + 0x14;
 const EXTI_RTSR1: u32 = 0x4002_1800;
 const EXTI_IMR1: u32 = 0x4002_1880;
 
@@ -213,13 +214,13 @@ fn an_exti_line_on_the_pin_is_refused() {
     assert!(fault.contains("an EXTI line on a pin that LSCO has while it is on"), "{fault}");
 }
 
-/// The input data register reads the pin as 0, and no finding comes of it.
-///
-/// RM0444 rev 6 section 5.2.15: "When this additional function is activated on
-/// a GPIO, its input buffer is disabled by hardware."
+/// On the C0 the input data register reads the pin as 0, and no finding comes
+/// of it, as RM0444 rev 6 section 5.2.15 has it for the G0: "When this
+/// additional function is activated on a GPIO, its input buffer is disabled by
+/// hardware." RM0490 does not say.
 #[test]
-fn the_pin_reads_as_0() {
-    let mut mcu = with_lsi(stm32g071::device());
+fn the_c0s_pin_reads_as_0() {
+    let mut mcu = with_lsi(stm32c031::device());
     clear(&mut mcu, GPIOA_MODER, 0b11 << 4);
     set(&mut mcu, RCC_CSR1, LSCOEN);
     let mut was_high = false;
@@ -229,6 +230,54 @@ fn the_pin_reads_as_0() {
         assert_eq!(read(&mut mcu, GPIOA_IDR) & 1 << 2, 0);
     }
     assert!(was_high, "the pin was high at some of them");
+}
+
+/// A revision B STM32G071 on a NUCLEO-G071RB has GPIOA_IDR bit 2 follow LSCO
+/// in input mode, against RM0444 rev 6 section 5.2.15's "its input buffer is
+/// disabled by hardware".
+#[test]
+fn the_g0s_pin_reads_the_clock() {
+    let mut mcu = with_lsi(stm32g071::device());
+    clear(&mut mcu, GPIOA_MODER, 0b11 << 4);
+    set(&mut mcu, RCC_CSR1, LSCOEN);
+    let mut read_high = false;
+    for _ in 0..20 {
+        wait(&mut mcu, us(7));
+        let high = mcu.nets().level_at(mcu.pin("PA2").unwrap(), mcu.now()) == Level::High;
+        assert_eq!(read(&mut mcu, GPIOA_IDR) & 1 << 2 != 0, high);
+        read_high |= high;
+    }
+    assert!(read_high, "the pin was high at some of them");
+}
+
+/// A revision B STM32G071 on a NUCLEO-G071RB has LSCO on PA2, or PA2 low
+/// without its clock, with the port in input mode with either pull, in output
+/// mode driving high or low, in analog mode and on AF0. RM0444 rev 6 section
+/// 5.2.15 does not say. The port has the pin back as LSCO goes off.
+#[test]
+fn the_g0s_port_does_not_act_on_lscos_pin() {
+    let setups =
+        [(0b00, 0b01, 0), (0b00, 0b10, 0), (0b01, 0, 1), (0b01, 0, 0), (0b11, 0, 0), (0b10, 0, 0)];
+    for (moder, pupdr, odr) in setups {
+        let mut mcu = running(stm32g071::device(), LOOP);
+        modify(&mut mcu, GPIOA_MODER, 0b11 << 4, moder << 4).unwrap();
+        modify(&mut mcu, GPIOA_PUPDR, 0b11 << 4, pupdr << 4).unwrap();
+        modify(&mut mcu, GPIOA_ODR, 1 << 2, odr << 2).unwrap();
+        set(&mut mcu, RCC_CSR1, LSCOEN);
+        wait(&mut mcu, us(100));
+        assert_eq!(wave(&mcu), Wave::Steady(Level::Low), "{moder:#b} {pupdr:#b} {odr}");
+        set(&mut mcu, RCC_CSR2, LSION);
+        wait(&mut mcu, us(200));
+        assert_eq!(hz(&mcu), LSI, "{moder:#b} {pupdr:#b} {odr}");
+        // Changes of the setup are free too.
+        modify(&mut mcu, GPIOA_MODER, 0b11 << 4, 0b01 << 4).unwrap();
+        modify(&mut mcu, GPIOA_ODR, 0, 1 << 2).unwrap();
+        wait(&mut mcu, us(100));
+        assert_eq!(hz(&mcu), LSI, "{moder:#b} {pupdr:#b} {odr}");
+        clear(&mut mcu, RCC_CSR1, LSCOEN);
+        wait(&mut mcu, us(100));
+        assert_eq!(wave(&mcu), Wave::Steady(Level::High), "the port drives it again");
+    }
 }
 
 /// LSCO needs its clock on the C0: RM0490 does not say what the pin does
@@ -342,8 +391,15 @@ fn a_system_reset_keeps_lsco_on() {
         assert_eq!(hz(&mcu), LSE, "{}", device.name);
         assert_eq!(read(&mut mcu, RCC_CSR1) & (LSCOEN | LSCOSEL), LSCOEN | LSCOSEL);
         set(&mut mcu, RCC_IOPENR, 1);
-        let what = "a change of a GPIO pin that LSCO has while it is on";
-        refuses(&mut mcu, GPIOA_MODER, 0b11 << 4, 0b01 << 4, what);
+        // The C0's port may not change the pin, which the G0's may.
+        if device.name == stm32c031::device().name {
+            let what = "a change of a GPIO pin that LSCO has while it is on";
+            refuses(&mut mcu, GPIOA_MODER, 0b11 << 4, 0b01 << 4, what);
+        } else {
+            set(&mut mcu, GPIOA_MODER, 0b01 << 4);
+            wait(&mut mcu, us(100));
+            assert_eq!(hz(&mcu), LSE);
+        }
     }
 }
 

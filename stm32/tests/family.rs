@@ -33,6 +33,7 @@ const OTHER: Family = Family {
     remaps: &[],
     strengths: &[],
     stops: None,
+    lsco_over_port: false,
     factory: &[],
     calibration: |_, _| Vec::new(),
     unique_id: None,

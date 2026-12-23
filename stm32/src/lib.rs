@@ -36,7 +36,9 @@ use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
-use microsim_core::sim::net::{DriverId, Electricals, InputId, NetId, Thresholds};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, Electricals, InputId, NetId, Thresholds,
+};
 use microsim_core::sim::{self, Measured, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{ComponentId, PeripheralFault};
@@ -136,9 +138,8 @@ pub struct Shared {
     pub hse_pins: Option<CrystalPins>,
     /// The pin of the HSE that takes a clock, if the part's package has it.
     pub hse_input: Option<ClockPin>,
-    /// The pin of the clock output LSCO, with the driver that puts it out, if
-    /// the part's package has it.
-    pub lsco: Option<(ClockPin, DriverId)>,
+    /// The pin of the clock output LSCO, if the part's package has it.
+    pub lsco: Option<LscoPin>,
     pub dma: dmamux::Routes,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -327,8 +328,8 @@ impl Shared {
     /// Give LSCO its pin as it is switched on, or give it back to the port as
     /// it is switched off.
     pub fn give_lsco_pin(&mut self, to_output: bool) {
-        if let Some((pin, _)) = &self.lsco {
-            pin.give(&mut self.inputs, Taken::Lsco, to_output);
+        if let Some(lsco) = &self.lsco {
+            lsco.pin.give(&mut self.inputs, Taken::Lsco, to_output);
         }
     }
 
@@ -366,6 +367,19 @@ pub struct PortInputs {
     pub analog: u16,
     /// What takes each pin that is not a GPIO pin now.
     pub reserved: [Option<Taken>; 16],
+}
+
+/// The pin of the clock output LSCO.
+#[derive(Clone, Debug)]
+pub struct LscoPin {
+    pub pin: ClockPin,
+    /// The driver that puts LSCO out.
+    pub driver: DriverId,
+    /// The driver of [`mco::LSCO_PIN`].
+    pub taken: DriverId,
+    /// LSCO has the pin whatever its port's setup, as
+    /// [`Family::lsco_over_port`] has it.
+    pub over_port: bool,
 }
 
 /// What makes a pad something other than a GPIO pin.
@@ -684,6 +698,10 @@ pub struct Family {
     /// family whose models see to deep sleep: see [`pwr`]. Without it, deep
     /// sleep is a fault.
     pub stops: Option<fn(&str) -> bool>,
+    /// LSCO has its pin whatever the port's setup of it, and the port's input
+    /// data register reads the pin. Without it, a setup that drives or pulls
+    /// the pin is refused, and the pin reads as 0.
+    pub lsco_over_port: bool,
     /// The words that production programs into each chip, by address, as on a
     /// typical chip: see [`factory`].
     pub factory: &'static [(u32, u32)],
@@ -725,6 +743,7 @@ impl Family {
         remaps: syscfg::REMAPS,
         strengths: syscfg::FAST_MODE_PLUS,
         stops: Some(pwr::stops),
+        lsco_over_port: false,
         factory: &[],
         calibration: signature::c0,
         unique_id: Some(signature::C0),
@@ -750,6 +769,8 @@ impl Family {
         // Its SYSCFG, which has Fast-mode Plus, has no model.
         strengths: &[],
         stops: Some(pwr::stops),
+        // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.
+        lsco_over_port: true,
         factory: &[],
         calibration: signature::g0,
         unique_id: Some(signature::G0),
@@ -777,6 +798,7 @@ impl Family {
         remaps: &[],
         strengths: syscfg::f3::FAST_MODE_PLUS,
         stops: None,
+        lsco_over_port: false,
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
@@ -1486,6 +1508,19 @@ impl<'a, 'b> Context<'a, 'b> {
         Some(CrystalPins { nets, pads, bonded, chip: self.sim.component() })
     }
 
+    /// The pin of `chip`'s clock output LSCO, if the part has it and a model of
+    /// its port has taken it, with the signal [`mco::LSCO_PIN`] low.
+    fn lsco_pin(&mut self, chip: &Description) -> Option<LscoPin> {
+        let pad = chip.lsco.as_ref()?;
+        let pin = self.clock_pin(chip, Some(pad))?;
+        let driver = self.sim.add_driver(pin.net, self.pad_drivers.of(pad));
+        let net = self.signal(mco::LSCO_PIN);
+        let taken = self.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let now = self.sim.now();
+        self.sim.nets_mut().drive(taken, Drive::Low, now);
+        Some(LscoPin { pin, driver, taken, over_port: chip.family.lsco_over_port })
+    }
+
     /// The pin of a bypassed oscillator of `chip` on `pad`, if the part has it
     /// and a model of its port has taken it.
     pub fn clock_pin(&self, chip: &Description, pad: Option<&String>) -> Option<ClockPin> {
@@ -2081,10 +2116,7 @@ fn describe<K>(
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
-    cx.shared.lsco = chip.lsco.as_ref().and_then(|pad| {
-        let pin = cx.clock_pin(chip, Some(pad))?;
-        Some((pin.clone(), cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad))))
-    });
+    cx.shared.lsco = cx.lsco_pin(chip);
     let pwr = chip.peripheral("PWR").map(|pwr| pwr.kind.as_str());
     let stopped: Option<Vec<_>> = stops(chip.family, pwr).map(|stops| {
         let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
