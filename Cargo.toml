@@ -37,6 +37,10 @@ rust-version = "1.91"
 publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/microsim-project/microsim"
+# The published crates leave out their tests, which need tools that are not
+# published, and the vendor files that only tests read. Some of these files are
+# under licences of their own.
+exclude = ["/tests", "/atdf"]
 
 [workspace.dependencies]
 # The crates that may be published need a version beside their path, kept in

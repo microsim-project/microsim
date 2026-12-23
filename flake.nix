@@ -55,6 +55,8 @@
                 [
                   ./Cargo.toml
                   ./Cargo.lock
+                  ./LICENSE-APACHE
+                  ./LICENSE-MIT
                   ./firmware
                 ]
                 ++ map (member: ./. + "/${member}") cargo.workspace.members
