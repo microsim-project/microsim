@@ -13,6 +13,7 @@ use microsim_desc::{Chip, Error};
 pub mod bakmem;
 pub mod chip;
 pub mod cs;
+pub mod eusci_a;
 pub mod frctl;
 pub mod pmm;
 pub mod reset;
@@ -84,3 +85,5 @@ mod snmi_tests;
 mod tests;
 #[cfg(test)]
 mod timer_tests;
+#[cfg(test)]
+mod uart_tests;

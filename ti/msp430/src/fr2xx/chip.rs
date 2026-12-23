@@ -35,8 +35,8 @@
 //! SLAU445I section 1.2.1.
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
-//! backup memory, the ports and the timers have models. Every other peripheral
-//! faults when firmware touches it, naming the register.
+//! backup memory, the ports, the timers and eUSCI_A have models. Every other
+//! peripheral faults when firmware touches it, naming the register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
 //! bonds, and for RST/NMI, on the board's net or one of its own: see
@@ -726,7 +726,7 @@ fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<
 
 /// The functions of the pins that models have: each timer's outputs, on a
 /// net of its own that the port of the pin drives the pin from, and its
-/// capture inputs.
+/// capture inputs, and each eUSCI_A's TXD and RXD.
 fn functions(device: &Description, sim: &mut Builder) -> Functions {
     let mut functions = Functions::default();
     let timers =
@@ -739,6 +739,12 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}A"));
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
+    }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "eusci_a") {
+        let name = &peripheral.name;
+        let txd = format!("{name}.TXD");
+        functions.outputs.insert(txd.clone(), sim.add_net(txd));
+        functions.inputs.insert(format!("{name}.RXD"));
     }
     functions
 }
@@ -760,6 +766,19 @@ fn timer(
     timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), outputs)
 }
 
+/// eUSCI_A `peripheral` of `device`, which drives TXD's net in `functions`
+/// and reads RXD from `pins`.
+fn eusci_a(
+    device: &Description,
+    peripheral: &PeripheralDescription,
+    (pins, functions): (&Pins, &Functions),
+    sim: &mut Builder,
+) -> Result<fr2xx::eusci_a::EusciA, String> {
+    let txd = functions.outputs[&format!("{}.TXD", peripheral.name)];
+    let driver = sim.add_driver(txd, INTERNAL);
+    fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver))
+}
+
 /// RST/NMI of `device`, among `pins`, with its pull resistor, which pulls
 /// up after power-on as SFRRPCR's reset value has it, through what
 /// `pad_drivers` give its pad.
@@ -779,6 +798,19 @@ fn rst(
     let Some(sfrrpcr) = sfrrpcr else { return Err("its SFRs have no SFRRPCR".to_owned()) };
     let pull = sim.add_driver(pin.net, pad_drivers.of(&pad.name));
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
+}
+
+/// Put the peripherals of `device` that count in clock domains of their own
+/// in `chip`: the watchdog, the timers and eUSCI, whose domains follow MCLK
+/// until they count a clock, see [`crate::bcs::Counting`]. The chip has a
+/// peripheral for each of the description's, in its order.
+fn place_counters(device: &Description, chip: &mut Chip) {
+    for (index, peripheral) in device.peripherals.iter().enumerate() {
+        if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a") {
+            let domain = chip.add_following_oscillator();
+            chip.place(PeripheralId::from_index(index), domain);
+        }
+    }
 }
 
 /// The vector of `device`'s system NMI, SYS's.
@@ -856,6 +888,10 @@ impl Core for Processor {
                     let new = timer(device, peripheral, (&pins, &functions), sim);
                     peripherals.push(name, new.map_err(refuse)?)
                 }
+                "eusci_a" => {
+                    let new = eusci_a(device, peripheral, (&pins, &functions), sim);
+                    peripherals.push(name, new.map_err(refuse)?)
+                }
                 "cs" => match cs.take() {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
@@ -883,16 +919,7 @@ impl Core for Processor {
         }
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
-        // The watchdog and the timers count in clock domains of their own,
-        // which follow MCLK until they count a clock: see
-        // [`crate::bcs::Counting`]. The chip has a peripheral for each of the
-        // description's, in its order.
-        for (index, peripheral) in device.peripherals.iter().enumerate() {
-            if matches!(&peripheral.kind[..], "wdt_a" | "timer_a3" | "timer_a2") {
-                let domain = chip.add_following_oscillator();
-                chip.place(PeripheralId::from_index(index), domain);
-            }
-        }
+        place_counters(device, &mut chip);
         let processor = Processor::new(nonmaskable(device), system_nmi(device));
         Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }

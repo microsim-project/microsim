@@ -1,7 +1,7 @@
 //! The UART mode of USCI_A and eUSCI_A: UCSYNC clear. SLAU144K chapter 15
 //! and SLAU445I chapter 22.
 //!
-//! [`Uart`] is what [`crate::usci_a`] and the MSP430FR2xx's eUSCI_A hand
+//! [`Uart`] is what [`crate::usci_a`] and [`crate::fr2xx::eusci_a`] hand
 //! their UART mode to: it works out what the transmitter and the receiver
 //! have done from the edges of BRCLK and the level of RXD since they last
 //! looked, from the registers that its module keeps, see [`Registers`].
