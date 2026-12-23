@@ -1,0 +1,16 @@
+# PWR, the power controller of the PY32F040. PY32F040 Reference Manual V0.2
+# section 6.6.
+
+# Section 6.6: "The peripheral 's registers can be accessed through half-word or
+# word."
+widths = [16, 32]
+
+# DS V1.1 tables 3-3 to 3-6.
+[signals]
+PVD_OUT = "out"
+
+[register]
+# Puya's SVD gives 0x0003_0000.
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 6.6.1
+CR2 = { offset = 0x04, reset = 0x0000_0500, checked = true } # 6.6.2
+SR = { offset = 0x14, reset = 0x0000_0000, checked = true }  # 6.6.3

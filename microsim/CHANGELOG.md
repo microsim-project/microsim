@@ -34,6 +34,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `microsim-loader` and `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
+- Adds the PY32F040. None of its peripherals has a model.
 
 ## 0.1.0
 

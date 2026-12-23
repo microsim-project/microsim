@@ -1,0 +1,40 @@
+# TIM1, the advanced-control timer of the PY32F040. PY32F040 Reference Manual
+# V0.2, cited as RM, section 19.4.
+
+# RM section 12.1.3.
+interrupts = ["BRK_UP_TRG_COM", "CC"]
+
+# DS V1.1 tables 3-3 to 3-6.
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH3 = "inout"
+CH4 = "inout"
+CH1N = "out"
+CH2N = "out"
+CH3N = "out"
+ETR = "in"
+BKIN = "in"
+BKIN2 = "in"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 19.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 19.4.2
+SMCR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 19.4.3
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 19.4.4
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 19.4.5
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 19.4.6
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 19.4.7
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 19.4.8
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 19.4.9
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 19.4.10
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 19.4.11
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 19.4.12
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 19.4.13
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 19.4.14
+CCR2 = { offset = 0x38, reset = 0x0000_0000, checked = true }  # 19.4.15
+CCR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 19.4.16
+CCR4 = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 19.4.17
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 19.4.18
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true }   # 19.4.19
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }  # 19.4.20

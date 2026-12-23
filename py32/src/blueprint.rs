@@ -17,6 +17,7 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
         "PY32F002B-C" => blueprint_in(f0::F002B_C_FAMILY, chip, part),
         "PY32F003" => blueprint_in(f0::F003_FAMILY, chip, part),
         "PY32F030" => blueprint_in(f0::FAMILY, chip, part),
+        "PY32F040" => blueprint_in(f0::F040_FAMILY, chip, part),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }
 }

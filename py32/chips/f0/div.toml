@@ -1,0 +1,11 @@
+# DIV, the hardware divider of the PY32F040. PY32F040 Reference Manual V0.2
+# section 18.4.
+
+[register]
+DEND = { offset = 0x00, reset = 0x0000_0000, checked = true } # 18.4.1
+# Puya's SVD gives 0.
+SOR = { offset = 0x04, reset = 0x0000_0001, checked = true }  # 18.4.2
+QUOT = { offset = 0x08, reset = 0x0000_0000, checked = true } # 18.4.3
+REMD = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 18.4.4
+SIGN = { offset = 0x10, reset = 0x0000_0000, checked = true } # 18.4.5
+STAT = { offset = 0x14, reset = 0x0000_0000, checked = true } # 18.4.6

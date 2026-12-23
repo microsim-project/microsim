@@ -21,6 +21,7 @@ pub fn read(variable: &str, file: &str) -> microsim_svd::Device {
 fn svd_name(name: &str) -> &str {
     match name {
         "DBGMCU" => "DBG",
+        "LPTIM1" => "LPTIM",
         name => name,
     }
 }
@@ -71,7 +72,11 @@ pub fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
                 Reset { value: their.reset_value & their.reset_mask, defined: their.reset_mask };
             let our_reset =
                 Reset { value: register.reset.value & register.reset.defined, ..register.reset };
-            if our_reset != their_reset {
+            // Bits outside the SVD's mask are reserved, and it says nothing of
+            // them.
+            let same = our_reset.value & their_reset.defined == their_reset.value
+                && our_reset.defined & their_reset.defined == their_reset.defined;
+            if !same {
                 differences.push(format!(
                     "{name}.{}: reset {}, SVD {}",
                     register.name,

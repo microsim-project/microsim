@@ -1,0 +1,14 @@
+# SYSCFG, the system configuration controller of the PY32F040. PY32F040
+# Reference Manual V0.2 section 10.1.
+
+[register]
+# MEM_MODE, bits 1:0, follows the boot mode.
+CFGR1 = { offset = 0x00, reset = "0b0000_0000_0000_0000_0000_0000_0000_00XX", checked = true } # 10.1.1
+CFGR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }                                 # 10.1.2
+CFGR3 = { offset = 0x08, reset = 0x3F3F_3F3F, checked = true }                                 # 10.1.3
+CFGR4 = { offset = 0x0C, reset = 0x003F_3F3F, checked = true }                                 # 10.1.4
+PA_ENS = { offset = 0x10, reset = 0x0000_0000, checked = true }                                # 10.1.5
+PB_ENS = { offset = 0x14, reset = 0x0000_0000, checked = true }                                # 10.1.6
+PC_ENS = { offset = 0x18, reset = 0x0000_0000, checked = true }                                # 10.1.7
+PF_ENS = { offset = 0x1C, reset = 0x0000_0000, checked = true }                                # 10.1.8
+EIIC = { offset = 0x20, reset = 0x0000_0000, checked = true }                                  # 10.1.9

@@ -1,0 +1,27 @@
+# The flash memory interface of the PY32F040. PY32F040 Reference Manual V0.2,
+# cited as RM, section 4.7. The bits that a reset loads from the option bytes
+# are undefined here.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+[register]
+# Puya's SVD gives 0x0000_0500.
+ACR = { offset = 0x00, reset = 0x0000_0700, checked = true }                                  # 4.7.1
+KEYR = { offset = 0x08, reset = 0x0000_0000, checked = true }                                 # 4.7.2
+OPTKEYR = { offset = 0x0C, reset = 0x0000_0000, checked = true }                              # 4.7.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }                                   # 4.7.4
+CR = { offset = 0x14, reset = 0xC000_0000, checked = true }                                   # 4.7.5
+OPTR = { offset = 0x20, reset = "0x0000_XXXX", checked = true }                               # 4.7.6
+SDKR = { offset = 0x24, reset = "0b0000_0000_0000_0000_XXXX_XXXX_00XX_XXXX", checked = true } # 4.7.7
+WRPR = { offset = 0x2C, reset = "0x0000_XXXX", checked = true }                               # 4.7.8
+STCR = { offset = 0x90, reset = 0x0000_6400, checked = true }                                 # 4.7.9
+TS0 = { offset = 0x100, reset = 0x0000_00B4, checked = true }                                 # 4.7.10
+TS1 = { offset = 0x104, reset = 0x0000_01B0, checked = true }                                 # 4.7.11
+TS2P = { offset = 0x108, reset = 0x0000_00B4, checked = true }                                # 4.7.12
+TPS3 = { offset = 0x10C, reset = 0x0000_06C0, checked = true }                                # 4.7.13
+TS3 = { offset = 0x110, reset = 0x0000_00B4, checked = true }                                 # 4.7.14
+PERTPE = { offset = 0x114, reset = 0x0001_4820, checked = true }                              # 4.7.15
+SMERTPE = { offset = 0x118, reset = 0x0001_4820, checked = true }                             # 4.7.16
+PRGTPE = { offset = 0x11C, reset = 0x0000_5DC0, checked = true }                              # 4.7.17
+PRETPE = { offset = 0x120, reset = 0x0000_12C0, checked = true }                              # 4.7.18

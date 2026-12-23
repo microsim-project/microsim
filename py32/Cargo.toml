@@ -1,6 +1,6 @@
 [package]
 name = "microsim-py32"
-description = "Puya PY32 microcontrollers for Microsim: the PY32F030, PY32F003, PY32F002A, PY32F002B and PY32F002B-C"
+description = "Puya PY32 microcontrollers for Microsim: the PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C and PY32F040"
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true

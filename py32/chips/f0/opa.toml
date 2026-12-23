@@ -1,0 +1,7 @@
+# OPA, the operational amplifiers of the PY32F040. PY32F040 Reference Manual
+# V0.2 section 17.4.
+
+[register]
+# Puya's SVD gives 0xFFFF_FFFF.
+CR0 = { offset = 0x30, reset = 0x0000_0000, checked = true } # 17.4.1
+CR1 = { offset = 0x34, reset = 0x0000_0000, checked = true } # 17.4.2

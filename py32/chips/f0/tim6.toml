@@ -1,0 +1,15 @@
+# TIM6 and TIM7, the basic timers of the PY32F040. PY32F040 Reference Manual
+# V0.2, cited as RM, section 21.4.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 21.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 21.4.2
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 21.4.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }   # 21.4.4
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }  # 21.4.5
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }  # 21.4.6
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }  # 21.4.7
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }  # 21.4.8

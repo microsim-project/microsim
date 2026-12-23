@@ -1,0 +1,28 @@
+# The LCD controller of the PY32F040. PY32F040 Reference Manual V0.2, cited as
+# RM, section 15.10. Puya's SVD resets every register to 0.
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+[register]
+CR0 = { offset = 0x00, reset = 0x0000_00C2, checked = true }    # 15.10.1
+CR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }    # 15.10.2
+INTCLR = { offset = 0x08, reset = 0x0000_0400, checked = true } # 15.10.3
+POEN0 = { offset = 0x0C, reset = 0xFFFF_FFFF, checked = true }  # 15.10.4
+POEN1 = { offset = 0x10, reset = 0x0000_1FFF, checked = true }  # 15.10.5
+RAM0 = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM1 = { offset = 0x18, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM3 = { offset = 0x20, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM4 = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM5 = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM6 = { offset = 0x2C, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM7 = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 15.10.6
+RAM8 = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 15.10.7
+RAM9 = { offset = 0x38, reset = 0x0000_0000, checked = true }   # 15.10.7
+RAM10 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 15.10.7
+RAM11 = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 15.10.7
+RAM12 = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 15.10.7
+RAM13 = { offset = 0x48, reset = 0x0000_0000, checked = true }  # 15.10.7
+RAM14 = { offset = 0x4C, reset = 0x0000_0000, checked = true }  # 15.10.7
+RAM15 = { offset = 0x50, reset = 0x0000_0000, checked = true }  # 15.10.7
