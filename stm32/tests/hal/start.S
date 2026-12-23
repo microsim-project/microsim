@@ -1,0 +1,75 @@
+@ Startup for C programs with ST's HAL: the vector table, .data and .bss.
+    .syntax unified
+    .cpu cortex-m0plus
+    .thumb
+
+    @ A handler that a program does not define stops it.
+    .macro handler name
+    .weak \name
+    .thumb_set \name, unexpected
+    .word \name
+    .endm
+
+    .section .vectors, "a"
+    .word _stack_top
+    .word reset
+    handler NMI_Handler
+    handler HardFault_Handler
+    .word 0, 0, 0, 0, 0, 0, 0
+    handler SVC_Handler
+    .word 0, 0
+    handler PendSV_Handler
+    handler SysTick_Handler
+    handler WWDG_IRQHandler                 @ 0
+    .word 0
+    handler RTC_IRQHandler
+    handler FLASH_IRQHandler
+    handler RCC_IRQHandler
+    handler EXTI0_1_IRQHandler
+    handler EXTI2_3_IRQHandler
+    handler EXTI4_15_IRQHandler
+    .word 0                                 @ 8
+    handler DMA1_Channel1_IRQHandler
+    handler DMA1_Channel2_3_IRQHandler
+    handler DMAMUX1_IRQHandler
+    handler ADC1_IRQHandler
+    handler TIM1_BRK_UP_TRG_COM_IRQHandler
+    handler TIM1_CC_IRQHandler
+    .word 0
+    handler TIM3_IRQHandler                 @ 16
+    .word 0
+    .word 0
+    handler TIM14_IRQHandler
+    .word 0
+    handler TIM16_IRQHandler
+    handler TIM17_IRQHandler
+    handler I2C1_IRQHandler
+    .word 0                                 @ 24
+    handler SPI1_IRQHandler
+    .word 0
+    handler USART1_IRQHandler
+    handler USART2_IRQHandler
+
+    .text
+    .thumb_func
+    .global reset
+reset:
+    ldr r0, =_data
+    ldr r1, =_data_end
+    ldr r2, =_data_image
+    b 2f
+1:  ldmia r2!, {r3}
+    stmia r0!, {r3}
+2:  cmp r0, r1
+    blo 1b
+    ldr r1, =_bss_end
+    movs r3, #0
+    b 4f
+3:  stmia r0!, {r3}
+4:  cmp r0, r1
+    blo 3b
+    bl SystemInit
+    bl main
+    .thumb_func
+unexpected:
+    b unexpected

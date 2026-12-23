@@ -18,6 +18,7 @@ microsim-arm.workspace = true
 microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
+microsim-proto.workspace = true
 microsim-svd.workspace = true
 
 [[bench]]

@@ -1,0 +1,367 @@
+//! Programs that drive the STM32C031's peripherals through ST's HAL.
+//!
+//! Each checks what the HAL returns and reports on USART2. The tests work at
+//! the pins, with that console among them. Rebuild the programs with
+//! `tests/hal/build.sh`.
+
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Stop, TaskCx, Time};
+use microsim_core::{ComponentId, FindingKind};
+use microsim_devices::serial::SerialPort;
+use microsim_loader::{EM_ARM, parse_elf};
+use microsim_parts::memory::{eeprom_24xx, w25q16jv};
+use microsim_proto::spi;
+use microsim_stm32::stm32c031::{Config, Param, Standalone, device};
+
+/// The other end of the console.
+struct Console(SerialPort);
+
+impl Console {
+    /// The next line. A program that fails says `failed at line` and stops.
+    async fn line(&mut self) -> String {
+        let mut line = String::new();
+        loop {
+            match self.0.receive_bytes(1).await[0] {
+                b'\n' => return line,
+                byte => line.push(char::from(byte)),
+            }
+        }
+    }
+
+    #[track_caller]
+    fn expect(&mut self, line: &str) -> impl Future<Output = ()> {
+        let caller = std::panic::Location::caller();
+        async move {
+            let got = self.line().await;
+            assert_eq!(got, line, "at {caller}");
+        }
+    }
+
+    /// The number after `name` in the next line.
+    async fn number(&mut self, name: &str) -> u32 {
+        let line = self.line().await;
+        let number = line.strip_prefix(name).and_then(|rest| rest.trim_start().parse().ok());
+        number.unwrap_or_else(|| panic!("{line:?} is not {name:?} and a number"))
+    }
+}
+
+/// A chip with a program, and what is around it.
+struct Board {
+    mcu: Standalone,
+    bench: ComponentId,
+}
+
+impl Board {
+    fn new(program: &str) -> Board {
+        let path = format!("{}/tests/hal/stm32c031-{program}.elf", env!("CARGO_MANIFEST_DIR"));
+        let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+        mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+        let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
+        Board { mcu, bench }
+    }
+
+    fn pin(&self, name: &str) -> NetId {
+        self.mcu.pin(name).unwrap()
+    }
+
+    /// Drive `net` from the bench.
+    fn drive(&mut self, net: NetId, drive: Drive) -> DriverId {
+        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        self.mcu.sim.drive(driver, drive);
+        driver
+    }
+
+    fn port(&mut self, tx: &str, rx: &str, baud: u64) -> SerialPort {
+        let (tx, rx) = (self.pin(tx), self.pin(rx));
+        SerialPort::new(&mut self.mcu.sim.build(self.bench), rx, tx, baud)
+    }
+
+    /// Run `session` with the console on PA2 and PA3 until it ends, which has
+    /// to be before `end`.
+    #[track_caller]
+    fn run<F>(&mut self, end: Time, session: impl FnOnce(TaskCx, Console) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let console = Console(self.port("PA2", "PA3", 115_200));
+        let task = self.mcu.sim.build(self.bench).spawn(|cx| session(cx, console));
+        assert_eq!(self.mcu.run_until(end), Ok(Stop::Deadline));
+        assert!(self.mcu.sim.take_result(&task).is_some(), "the session has not ended by {end}");
+    }
+
+    /// Put a W25Q16JV, which holds "Microsim", on the pins of /CS, SCK, MOSI
+    /// and MISO. HAL_SPI_Transmit reads SPI_DR at its end, to clear OVR, and
+    /// RXFIFO may be empty by then. It ignores the value, so this allows that
+    /// finding.
+    fn add_flash(&mut self, [cs, clk, di, r#do]: [&str; 4]) {
+        self.mcu.sim.allow(FindingKind::UndefinedRegister);
+        let [wp, hold] = ["WP", "HOLD"].map(|name| self.mcu.sim.add_net(name));
+        self.drive(wp, Drive::High);
+        self.drive(hold, Drive::High);
+        let [cs, clk, di, r#do] = [cs, clk, di, r#do].map(|name| self.pin(name));
+        self.drive(cs, Drive::PullUp);
+        let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
+        let u2 = self.mcu.sim.add_component("U2", Some("W25Q16JV"));
+        self.mcu.sim.set_rails(u2, self.mcu.rails);
+        let (part, timing) = (w25q16jv::Part::Iq, w25q16jv::Timing::MAX_3V0);
+        w25q16jv::add(&mut self.mcu.sim.build(u2), pins, part, timing, b"Microsim");
+    }
+
+    /// Put a 24LC256 with pull-ups on SCL and SDA.
+    fn add_eeprom(&mut self, scl: &str, sda: &str) -> eeprom_24xx::Eeprom {
+        let (scl, sda) = (self.pin(scl), self.pin(sda));
+        self.drive(scl, Drive::PullUp);
+        self.drive(sda, Drive::PullUp);
+        let [a0, a1, a2, wp] = ["A0", "A1", "A2", "EEPROM_WP"].map(|name| {
+            let net = self.mcu.sim.add_net(name);
+            self.drive(net, Drive::Low);
+            net
+        });
+        let u3 = self.mcu.sim.add_component("U3", Some("24LC256"));
+        self.mcu.sim.set_rails(u3, self.mcu.rails);
+        let size = eeprom_24xx::Size::Kbit256;
+        let pins = eeprom_24xx::Pins { a0, a1, a2, scl, sda, wp };
+        let memory = vec![0xFF; size.bytes()];
+        let timing = eeprom_24xx::Timing::VCC_2V5;
+        eeprom_24xx::add(&mut self.mcu.sim.build(u3), pins, size, timing, memory)
+    }
+
+    /// The changes of a pin's level after `start`.
+    fn changes(&self, name: &str, start: Time) -> Vec<(Time, Level)> {
+        let history = self.mcu.nets().history(self.pin(name));
+        history.iter().copied().filter(|&(at, _)| at > start).collect()
+    }
+}
+
+fn us(time: Time) -> f64 {
+    time.as_ps() as f64 / 1e6
+}
+
+/// The period of a pin and how long it is high in it, in µs, from its last
+/// three changes.
+fn period_and_width(changes: &[(Time, Level)]) -> (f64, f64) {
+    let last = changes.iter().rposition(|&(_, level)| level == Level::High).unwrap();
+    let [(rise, Level::High), (fall, Level::Low), (next, _)] = changes[last - 2..=last] else {
+        panic!("not a square wave: {changes:?}");
+    };
+    (us(next - rise), us(fall - rise))
+}
+
+#[track_caller]
+fn assert_near(value: f64, expected: f64, tolerance: f64) {
+    assert!((value - expected).abs() <= tolerance, "{value} is not {expected} ± {tolerance}");
+}
+
+/// `HAL_Delay` waits for a tick more than it is asked to. EXTI's interrupts
+/// call the callback at each edge of a pin.
+#[test]
+fn gpio_delays_and_external_interrupts() {
+    let mut b = Board::new("gpio");
+    let pins = [b.pin("PB3"), b.pin("PA12")];
+    let [pb3, pa12] = pins.map(|net| b.drive(net, Drive::High));
+    b.run(Time::from_ms(50), move |cx, mut console| async move {
+        console.expect("ready").await;
+        for driver in [pb3, pa12] {
+            for drive in [Drive::Low, Drive::High] {
+                cx.delay(Time::from_ms(1)).await;
+                cx.drive(driver, drive);
+            }
+        }
+        console.expect("edges 22").await;
+        console.expect("done").await;
+    });
+    let toggles = b.changes("PA6", Time::ZERO);
+    let levels: Vec<_> = toggles.iter().map(|&(_, level)| level).collect();
+    let (high, low) = (Level::High, Level::Low);
+    // Low as an output, the four edges, and off.
+    assert_eq!(levels, [low, high, low, high, low, Level::Floating]);
+    let blinks = b.changes("PA5", Time::ZERO);
+    for pair in blinks[2..11].windows(2) {
+        assert_near(us(pair[1].0 - pair[0].0), 3_000.0, 20.0);
+    }
+}
+
+#[test]
+fn a_usart_echoes_polled_by_interrupt_and_by_dma() {
+    let mut b = Board::new("uart");
+    let mut port = b.port("PA9", "PA10", 1_000_000);
+    b.run(Time::from_ms(30), |cx, mut console| async move {
+        for (way, text) in
+            [("polled", b"by hand!"), ("interrupt", b"by call!"), ("dma", b"by wire!")]
+        {
+            console.expect(way).await;
+            cx.delay(Time::from_us(100)).await;
+            port.send(text).await;
+            assert_eq!(port.receive_bytes(8).await, text, "{way}");
+        }
+        console.expect("done").await;
+    });
+}
+
+#[test]
+fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver() {
+    let mut b = Board::new("spi");
+    b.add_flash(["PA4", "PA5", "PA7", "PA6"]);
+    b.run(Time::from_ms(20), |_, mut console| async move {
+        // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
+        // Mbit.
+        for line in ["maker 239", "capacity 21", "polled", "interrupt", "dma", "receiver"] {
+            console.expect(line).await;
+        }
+    });
+}
+
+/// NSS goes high between the bytes with NSSP, and before each byte in TI mode.
+///
+/// RM0490 rev 6 sections 27.5.12 and 27.5.13.
+#[test]
+fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode() {
+    let mut b = Board::new("wires");
+    b.add_flash(["PB0", "PB3", "PB5", "PB5"]);
+    let [nss, miso, mosi] = ["PA4", "PA6", "PA7"].map(|name| b.pin(name));
+    let wire = b.drive(miso, Drive::Low);
+    b.mcu.sim.build(b.bench).spawn(move |cx| async move {
+        loop {
+            let high = cx.level(mosi) == Level::High;
+            cx.drive(wire, if high { Drive::High } else { Drive::Low });
+            cx.changed(mosi).await;
+        }
+    });
+    b.run(Time::from_ms(20), |_, mut console| async move {
+        for line in ["one wire", "pulses", "ti"] {
+            console.expect(line).await;
+        }
+    });
+    let highs = b.mcu.nets().history(nss).iter().filter(|(_, level)| *level == Level::High);
+    // One from the set-up, and one for each of 4 bytes in both modes.
+    assert_eq!(highs.count(), 9);
+}
+
+#[test]
+fn an_spi_target_answers_by_interrupt() {
+    let mut b = Board::new("target");
+    let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| b.pin(name));
+    let mut bench = b.mcu.sim.build(b.bench);
+    let spi = spi::testing::Controller::on(&mut bench, spi::Pins { cs, clk, di, r#do });
+    b.run(Time::from_ms(20), move |cx, mut console| async move {
+        let pause = Time::from_us(100);
+        console.expect("spi").await;
+        cx.delay(pause).await;
+        // Bytes far enough apart for the interrupt.
+        spi.select().await;
+        for byte in *b"C031" {
+            spi.send(&[byte]).await;
+            cx.delay(pause).await;
+        }
+        spi.deselect().await;
+        console.expect("next").await;
+        cx.delay(pause).await;
+        spi.select().await;
+        for byte in *b"D142" {
+            assert_eq!(spi.receive().await, Some(byte));
+            cx.delay(pause).await;
+        }
+        spi.deselect().await;
+        console.expect("done").await;
+    });
+}
+
+#[test]
+fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
+    let mut b = Board::new("i2c");
+    let eeprom = b.add_eeprom("PB6", "PB7");
+    b.run(Time::from_ms(60), |_, mut console| async move {
+        for line in ["polled", "interrupt", "dma"] {
+            console.expect(line).await;
+        }
+    });
+    let memory = eeprom.memory(&mut b.mcu.sim);
+    for (address, text) in [(0x100, b"by hand\0"), (0x200, b"by call\0"), (0x300, b"by wire\0")] {
+        assert_eq!(&memory[address..address + 8], text);
+    }
+}
+
+/// TIM1 at 48 MHz counts 1000 cycles, 250 of them high, and the complement
+/// follows each edge after a dead time of 48 cycles, 1 µs. TIM3 makes 1 kHz,
+/// and TIM14 captures a wave of the bench's with a period of 700 µs.
+#[test]
+fn the_timers_make_and_measure_waves() {
+    let mut b = Board::new("timers");
+    let net = b.pin("PA4");
+    let pa4 = b.drive(net, Drive::Low);
+    let wave = move |cx: TaskCx| async move {
+        loop {
+            for drive in [Drive::Low, Drive::High] {
+                cx.drive(pa4, drive);
+                cx.delay(Time::from_us(350)).await;
+            }
+        }
+    };
+    b.mcu.sim.build(b.bench).spawn(wave);
+    b.run(Time::from_ms(25), |_, mut console| async move {
+        console.expect("ready").await;
+        assert!((9..=10).contains(&console.number("updates").await));
+        assert!((699..=701).contains(&console.number("period").await));
+    });
+    let start = Time::from_ms(15);
+    let main = b.changes("PA8", start);
+    let (period, width) = period_and_width(&main);
+    assert_near(period, 1_000.0 / 48.0, 0.001);
+    // The dead time shortens it.
+    assert_near(width, 250.0 / 48.0 - 1.0, 0.001);
+    let (period, width) = period_and_width(&b.changes("PA7", start));
+    assert_near(period, 1_000.0 / 48.0, 0.001);
+    assert_near(width, 750.0 / 48.0 - 1.0, 0.001);
+    let (period, width) = period_and_width(&b.changes("PB4", start));
+    assert_near(period, 1_000.0, 0.1);
+    assert_near(width, 250.0, 0.1);
+}
+
+/// The alarm comes at each "second", a tenth of one.
+#[test]
+fn stop_mode_ends_by_a_pin_and_the_rtc() {
+    let mut b = Board::new("stop");
+    let net = b.pin("PA0");
+    let pa0 = b.drive(net, Drive::High);
+    let pa5 = b.pin("PA5");
+    b.run(Time::from_ms(400), move |cx, mut console| async move {
+        cx.until(Time::from_ms(20)).await;
+        assert_eq!(cx.level(pa5), Level::Low, "in Stop mode");
+        cx.drive(pa0, Drive::Low);
+        for line in ["ready", "pin", "alarm", "alarm", "dog", "watchdog"] {
+            console.expect(line).await;
+        }
+    });
+    let wakes: Vec<_> = b
+        .changes("PA5", Time::from_ms(21))
+        .iter()
+        .filter(|&&(_, level)| level == Level::High)
+        .map(|&(at, _)| us(at) / 1_000.0)
+        .collect();
+    let [first, second] = wakes[..] else { panic!("{wakes:?}") };
+    assert_near(second - first, 100.0, 0.1);
+}
+
+#[test]
+fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets() {
+    let mut b = Board::new("calendar");
+    b.run(Time::from_ms(120), |_, mut console| async move {
+        console.expect("before 2282359").await;
+        console.expect("midnight 2290000").await;
+        assert_eq!(console.number("crc").await, crc(0x0101_0101));
+        console.expect(&format!("check {}", 0x29B1)).await;
+        console.expect("refreshed").await;
+        console.expect("calendar 0").await;
+    });
+}
+
+/// The CRC of the 32 multiples of `step` from 0: RM0490 rev 6 chapter 15, with
+/// the polynomial 4C11DB7h from FFFF_FFFFh.
+fn crc(step: u32) -> u32 {
+    (0..32).fold(u32::MAX, |crc, index| {
+        (0..32).fold(crc ^ (step * index), |crc, _| {
+            (crc << 1) ^ if crc >> 31 != 0 { 0x04C1_1DB7 } else { 0 }
+        })
+    })
+}
