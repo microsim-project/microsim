@@ -1,6 +1,6 @@
 //! How neighbouring instructions change each other's cycles: loads that
-//! pipeline, and addresses that wait for the register bank (100166 0001-04
-//! section 3.3.3).
+//! pipeline, addresses that wait for the register bank, and stores that
+//! hold up the next access (100166 0001-04 section 3.3.3).
 //!
 //! "LDR [any] are pipelined when possible. This means that if the next
 //! instruction is an LDR or STR, and the destination of the first LDR is not
@@ -8,37 +8,89 @@
 //! removed from the cost of the next instruction." And "any load or store
 //! that generates an address dependent on the result of a preceding data
 //! processing operation stalls the pipeline for an additional cycle".
+//!
+//! A revision Y STM32F303RET6 shows that the pair pipelines only where both
+//! accesses use the same bus, of those that table 3-3 gives each region: the
+//! DCode bus, the system bus and the PPB. A load from flash, literals
+//! included, does not pipeline with one from SRAM. A store after a load
+//! takes no cycle of its own. VLDR and VSTR of a single register pipeline as
+//! LDR and STR do. And an access right after a store to another bus waits a
+//! cycle.
 //
 // TODO: measure on hardware:
 // - The model takes "data processing" as any instruction other than a load or
 //   store that writes a core register, MRS and the multiplies among them.
 // - Whether the writeback of a load or store stalls the next address as data
 //   processing does. The model treats it as a load's destination.
-// - "LDR Rx,[PC,#imm] might add a cycle because of contention with the fetch
-//   unit". The model adds none.
-// - The floating-point loads and stores, which section 3.3.3 does not name. The
-//   model neither pipelines nor stalls them.
 // - An instruction that fails its condition. The model lets it end a pipelined
 //   pair.
+// - Whether a store before LDM, STM, PUSH, POP, LDRD or STRD to another bus
+//   holds them up. The model lets it not.
 // - The cycle in which a pipelined or stalled access reaches the bus. The model
 //   keeps it where it would be alone.
 
 use super::{Cycles, PC, SP};
 
+/// The bus an access goes out on, by its region (100166 0001-04 table 3-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v7m) enum Port {
+    /// The DCode bus, of the Code region below 0x2000_0000.
+    Code,
+    /// The Private Peripheral Bus, from 0xE000_0000 to 0xE00F_FFFF.
+    Ppb,
+    /// The system bus, of the rest.
+    System,
+}
+
+impl Port {
+    /// The bus of an access at `addr`.
+    pub(in crate::v7m) fn of(addr: u32) -> Port {
+        match addr {
+            0..=0x1FFF_FFFF => Port::Code,
+            0xE000_0000..=0xE00F_FFFF => Port::Ppb,
+            _ => Port::System,
+        }
+    }
+}
+
 /// What an instruction leaves for the timing of the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::v7m) enum Pipeline {
     /// Nothing the next instruction waits for or pipelines with: a branch,
-    /// an exception, a store, or a load that "cannot be pipelined with
+    /// an exception, or a load or store that "cannot be pipelined with
     /// preceding or following instructions".
     #[default]
     Empty,
-    /// A load that the next load or store pipelines with, unless its
-    /// address uses a register the load wrote.
-    Load,
+    /// A load on a bus, that the next load or store on that bus pipelines
+    /// with, unless its address uses a register the load wrote.
+    Load(Port),
+    /// A store on a bus, that holds up the next access to another.
+    Store(Port),
     /// An instruction other than a load or store, whose results the next
     /// address waits for.
     Wrote,
+}
+
+/// What a single load or store leaves for the next instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v7m) enum Leaves {
+    /// Nothing: LDM, STM, LDRD, STRD and their kin, and the table branches.
+    Nothing,
+    /// A load the next access may pipeline with.
+    Load,
+    /// A store that may hold up the next access.
+    Store,
+}
+
+impl Leaves {
+    /// What the access leaves, once it went out on `port`, if it did.
+    pub(in crate::v7m) fn on(self, port: Option<Port>) -> Pipeline {
+        match (self, port) {
+            (Leaves::Load, Some(port)) => Pipeline::Load(port),
+            (Leaves::Store, Some(port)) => Pipeline::Store(port),
+            _ => Pipeline::Empty,
+        }
+    }
 }
 
 /// What a load or store needs of the pipeline.
@@ -47,12 +99,12 @@ pub(in crate::v7m) struct Use {
     /// The registers its address is computed from.
     pub regs: u16,
     /// Whether it pipelines after a load: the single loads and stores,
-    /// LDREX and STREX.
+    /// LDREX and STREX, and VLDR and VSTR of a single register.
     pub pipelines: bool,
-    /// Whether the next load or store pipelines after it: the single loads
-    /// other than into the PC, LDREX and STREX, which "is treated more like
-    /// an LDR".
-    pub leaves: Pipeline,
+    /// What the next access finds: the single loads other than into the
+    /// PC, LDREX and STREX, which "is treated more like an LDR", and VLDR of
+    /// a single register leave a load, the single stores a store.
+    pub leaves: Leaves,
 }
 
 /// What the load or store `op`, with its second halfword if it has one,
@@ -63,9 +115,9 @@ pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
     let single = |regs: u16, load: bool| Use {
         regs,
         pipelines: true,
-        leaves: if load { Pipeline::Load } else { Pipeline::Empty },
+        leaves: if load { Leaves::Load } else { Leaves::Store },
     };
-    let blocking = |regs: u16| Use { regs, pipelines: false, leaves: Pipeline::Empty };
+    let blocking = |regs: u16| Use { regs, pipelines: false, leaves: Leaves::Nothing };
     let Some(op2) = op2 else {
         let (n, m) = (op >> 3 & 7, op >> 6 & 7);
         return Some(match op >> 11 {
@@ -112,20 +164,30 @@ pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
     if op & 0xFE40 == 0xE800 {
         return Some(blocking(reg(n)));
     }
+    // VLDR and VSTR of a single register (A6.5 table A6-7). Those of a
+    // doubleword neither pipeline after a load nor leave one.
+    if op & 0xFF20 == 0xED00 && op2 & 0x0F00 == 0x0A00 {
+        return Some(single(reg(n), op & 0x10 != 0));
+    }
     None
 }
 
-/// The cycles of a load or store that takes `cycles` alone, after an
-/// instruction that left `before` and wrote the registers `written`.
+/// The cycles of a load or store that takes `cycles` alone and went out on
+/// `port`, if it did, after an instruction that left `before` and wrote the
+/// registers `written`.
 pub(in crate::v7m) fn pipelined(
     before: Pipeline,
     written: u16,
     address: Use,
+    port: Option<Port>,
     cycles: Cycles,
 ) -> Cycles {
     let depends = address.regs & written != 0;
     match before {
-        Pipeline::Load if address.pipelines && !depends => cycles.saturating_sub(1).max(1),
+        Pipeline::Load(from) if address.pipelines && !depends && port == Some(from) => {
+            cycles.saturating_sub(1)
+        }
+        Pipeline::Store(to) if port.is_some_and(|port| port != to) => cycles + 1,
         Pipeline::Wrote if depends => cycles + 1,
         _ => cycles,
     }

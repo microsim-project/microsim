@@ -15,14 +15,16 @@
 //! that the architecture raises is raised as a UsageFault, BusFault or
 //! MemManage fault, or escalates to a HardFault (DDI 0403E.e B1.5.4).
 //
-// TODO: measure on hardware: P, the cycles of a pipeline refill. Table 3-1
-// gives 1 to 3, "depending on the alignment and width of the target
-// instruction, and whether the processor manages to speculate the address
-// early". The model takes 1 for branches, and 3 for loads into PC, which
-// section 3.3.3 gives for LDR PC.
-//
-// TODO: measure on hardware: MRS, MSR and CPS take "1 or 2" cycles (table
-// 3-1). The model takes 1.
+// P, the cycles of a pipeline refill, is 1 to 3, "depending on the
+// alignment and width of the target instruction, and whether the processor
+// manages to speculate the address early" (100166 0001-04 table 3-1). On a
+// revision Y STM32F303RET6 it is 1 after B, BL and a taken B<cond>, and 2
+// after a taken CBZ or CBNZ, and after BX, BLX and MOV PC through a
+// register. Through LR it is 1, unless the instruction before wrote LR
+// and did not branch.
+// After a load into PC it is 3, which section 3.3.3 gives for LDR PC. A
+// 32-bit instruction at a halfword address that a branch lands on takes a
+// cycle more.
 //
 // TODO: late arrival, as on the ARMv6-M core. DDI 0403E.e B1.5.11 leaves
 // "what conditions, if any, cause late arrival preemption" IMPLEMENTATION
@@ -40,7 +42,7 @@ mod load_store;
 pub(super) mod pipeline;
 mod thumb2;
 
-use self::pipeline::Pipeline;
+use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::deep_sleep::{self, DeepSleep};
@@ -69,8 +71,11 @@ const FP_RETURN_CYCLES: Cycles = 27;
 // the lazy save.
 const PRESERVE_CYCLES: Cycles = 17;
 
-/// P, the cycles of a pipeline refill after a branch. See the TODO above.
+/// P, the cycles of a pipeline refill after B, BL and B<cond>. See above.
 const REFILL: Cycles = 1;
+/// P after CBZ and CBNZ, and after a branch through a register that the
+/// core does not speculate. See above.
+const LATE_REFILL: Cycles = 2;
 /// The pipeline refill after a load into PC: "three cycles for the
 /// pipeline reload" (100166 0001-04 section 3.3.3).
 const LOAD_REFILL: Cycles = 3;
@@ -261,6 +266,20 @@ pub struct Cpu {
     /// timing, and the core registers it wrote, as a bit each.
     pipeline: Pipeline,
     written: u16,
+    /// The core registers that the instruction before wrote.
+    wrote_before: u16,
+    /// The bus that the single load or store being executed went out on.
+    port: Option<Port>,
+    /// The single store being executed did not go through the write
+    /// buffer, and leaves what a load does.
+    unbuffered: bool,
+    /// A branch emptied the pipeline, so that the instruction it lands on
+    /// is fetched anew.
+    refilled: bool,
+    /// The instruction being executed is one a branch landed on.
+    landed: bool,
+    /// The last instruction is one that IT folds onto.
+    folds: bool,
     /// What the slow part of a step has to do, when [`Cpu::begin`] could
     /// not finish it.
     slow: Option<Slow>,
@@ -298,6 +317,28 @@ fn sets_flags_outside_it_blocks(op: u16) -> bool {
 /// A5.1).
 fn wide(op: u16) -> bool {
     op >> 11 >= 0b11101
+}
+
+/// Whether IT folds onto the 16-bit instruction `op` before it, and takes
+/// no cycle (100166 0001-04 table 3-1). On a revision Y STM32F303RET6 it
+/// folds onto the shifts, adds, subtracts, moves and compares by immediate,
+/// the data processing other than MULS, ADD, CMP and MOV of high registers
+/// other than into SP or PC, ADD Rd, SP, the extends, the reverses, NOP and
+/// YIELD, outside an IT block. Not onto loads, stores, MULS, ADD SP, CPS or
+/// branches. The others are not measured, and the model folds onto none.
+fn folds_onto(op: u16) -> bool {
+    let rd = (op >> 4 & 8) | (op & 7);
+    match op >> 10 {
+        0b00_0000..=0b00_1111 => true,
+        0b01_0000 => op >> 6 & 0xF != 0b1101,
+        0b01_0001 => op >> 8 & 3 != 3 && rd != SP as u16 && rd != PC as u16,
+        _ => {
+            op >> 11 == 0b10101
+                || op & 0xFF00 == 0xB200
+                || matches!(op & 0xFFC0, 0xBA00 | 0xBA40 | 0xBAC0)
+                || matches!(op, 0xBF00 | 0xBF10)
+        }
+    }
 }
 
 /// Whether `addr` is Device or Strongly-ordered memory in the default
@@ -770,6 +811,12 @@ impl Cpu {
             access: None,
             pipeline: Pipeline::Empty,
             written: 0,
+            wrote_before: 0,
+            port: None,
+            unbuffered: false,
+            refilled: false,
+            landed: false,
+            folds: false,
             slow: None,
             waiting: None,
             id: step::next_id(),
@@ -917,6 +964,8 @@ impl Cpu {
     fn branch_to(&mut self, addr: u32) {
         self.pc = addr & !1;
         self.pipeline = Pipeline::Empty;
+        self.refilled = true;
+        self.folds = false;
     }
 
     /// BX, BLX and POP into PC. In Handler mode, an address starting with
@@ -1135,6 +1184,10 @@ impl Cpu {
         // fault (100166 0001-04 section 3.9.1).
         self.thumb = vector & 1 != 0;
         self.branch_to(vector);
+        // The cycles of the entry count to the handler's first instruction
+        // (section 3.9.2). How its width and alignment change them is not
+        // measured.
+        self.refilled = false;
     }
 
     /// The first part of an exception return: check EXC_RETURN, and leave
@@ -1685,11 +1738,26 @@ impl Cpu {
         Some(self.execute(bus, op, op2))
     }
 
+    /// Run the instruction `op`, with its second halfword if it has one.
+    ///
+    /// On a revision Y STM32F303RET6, a 32-bit instruction at a halfword
+    /// address that a branch lands on takes a cycle more, as its halfwords
+    /// come in two fetches.
+    fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
+        self.landed = std::mem::take(&mut self.refilled);
+        let split = self.landed && op2.is_some() && self.at & 2 != 0;
+        let in_block = self.in_it_block();
+        let result = self.conditional(bus, op, op2);
+        self.folds = !in_block && op2.is_none() && folds_onto(op);
+        result.map(|cycles| cycles + Cycles::from(split))
+    }
+
     /// Run the instruction `op`, with its second halfword if it has one,
     /// under the condition of the IT block it is in, if any.
-    fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
+    fn conditional(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
         let before = (std::mem::take(&mut self.pipeline), std::mem::take(&mut self.written));
+        self.wrote_before = before.1;
         self.pipeline = Pipeline::Wrote;
         if !self.in_it_block() {
             let result = match op2 {
@@ -1705,11 +1773,9 @@ impl Cpu {
         let bkpt = op2.is_none() && op >> 8 == 0xBE;
         let result = if !bkpt && !crate::alu::condition(self.apsr, cond) {
             // An instruction that fails its condition does nothing, even an
-            // undefined one (A7.3.2).
-            //
-            // TODO: measure on hardware: 100166 0001-04 does not give the
-            // cycles of an instruction that fails its condition. The model
-            // takes 1.
+            // undefined one (A7.3.2). 100166 0001-04 does not give its
+            // cycles. On a revision Y STM32F303RET6 it takes 1, a load, a
+            // store and a division too.
             Ok(1)
         } else {
             let result = match op2 {
@@ -1739,15 +1805,17 @@ impl Cpu {
     /// left: `before`. Records what it leaves for the next.
     fn timed(&mut self, before: (Pipeline, u16), op: u16, op2: Option<u16>, result: Exec) -> Exec {
         let address = pipeline::address_use(op, op2);
+        let (port, unbuffered) = (self.port.take(), std::mem::take(&mut self.unbuffered));
         // A branch has emptied the pipeline already.
         if self.pipeline == Pipeline::Wrote
             && let Some(address) = address
         {
-            self.pipeline = address.leaves;
+            let leaves = if unbuffered { pipeline::Leaves::Load } else { address.leaves };
+            self.pipeline = leaves.on(port);
         }
         let cycles = result?;
         Ok(match address {
-            Some(address) => pipeline::pipelined(before.0, before.1, address, cycles),
+            Some(address) => pipeline::pipelined(before.0, before.1, address, port, cycles),
             None => cycles,
         })
     }
@@ -1801,16 +1869,27 @@ impl Cpu {
     /// and leave the rest to the slow part. The instruction takes
     /// `cycles`, and a cycle more for each part past the first of an
     /// unaligned access (100166 0001-04 section 3.3.3).
-    //
-    // TODO: measure on hardware. Section 3.3.3 also says "A STR or STRH
-    // cannot delay the processor because of the write buffer", which may
-    // mean that unaligned stores take no more cycles. The model adds them to
-    // stores too.
+    ///
+    /// Section 3.3.3 also says "A STR or STRH cannot delay the processor
+    /// because of the write buffer", which the PPB has none of (section
+    /// 3.5). On a revision Y STM32F303RET6, a store that does not go through
+    /// the buffer, being unaligned or to the PPB, takes as long as a load: 2
+    /// cycles, and 1 a part past the first. It leaves what a load does for
+    /// the next access.
     fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, cycles: Cycles) -> Exec {
+        self.port = match access {
+            Access::Load { addr, .. } | Access::Store { addr, .. } | Access::Float { addr, .. } => {
+                Some(Port::of(addr))
+            }
+            _ => None,
+        };
         let extra = match access.single() {
             Some((addr, size)) => {
                 self.check_unaligned(addr, size)?;
-                Split::count(addr, size) - 1
+                let parts = Split::count(addr, size);
+                self.unbuffered = matches!(access, Access::Store { .. })
+                    && (parts > 1 || self.port == Some(Port::Ppb));
+                parts - 1 + Cycles::from(self.unbuffered)
             }
             None => 0,
         };
@@ -1913,8 +1992,8 @@ impl Cpu {
             // Loads and stores with an immediate offset. 100166 0001-04
             // table 3-1 gives 2 cycles for a store, but section 3.3.3 says
             // "STR Rx,[Ry,#imm] is always one cycle", as the data goes out
-            // while the next instruction runs. The model takes 1. TODO:
-            // measure on hardware.
+            // while the next instruction runs. A revision Y STM32F303RET6
+            // takes 1.
             0b01100..=0b10001 => {
                 let imm = op >> 6 & 0x1F;
                 let (size, scale) = match op >> 11 {
@@ -2119,7 +2198,7 @@ impl Cpu {
                 let value = self.reg(m);
                 if dn == PC {
                     self.branch_to(value);
-                    return Ok(1 + REFILL);
+                    return Ok(1 + self.register_refill(m));
                 }
                 self.set_reg(dn, value);
                 Ok(1)
@@ -2136,7 +2215,7 @@ impl Cpu {
                     self.set_reg(LR, self.at.wrapping_add(2) | 1);
                 }
                 self.bx_write_pc(target);
-                Ok(1 + REFILL)
+                Ok(1 + self.register_refill(m))
             }
         }
     }
@@ -2161,13 +2240,14 @@ impl Cpu {
                 Ok(1)
             }
             // CBZ and CBNZ (DDI 0403E.e A7.7.21): 1 cycle, or 1+P taken
-            // (100166 0001-04 table 3-1).
+            // (100166 0001-04 table 3-1), with the P of a branch through a
+            // register.
             0b0001 | 0b0011 | 0b1001 | 0b1011 => {
                 let offset = (op >> 9 & 1) << 6 | (op >> 3 & 0x1F) << 1;
                 let nonzero = op & (1 << 11) != 0;
                 if nonzero == (self.r[d] != 0) {
                     self.branch_to(self.reg(PC).wrapping_add(offset));
-                    Ok(1 + REFILL)
+                    Ok(1 + LATE_REFILL)
                 } else {
                     Ok(1)
                 }
@@ -2207,14 +2287,14 @@ impl Cpu {
                 if !self.privileged() {
                     return Ok(1);
                 }
-                let disable = op & 0x10 != 0;
+                let (disable, before) = (op & 0x10 != 0, self.masks());
                 if op & 1 != 0 {
                     self.set_faultmask(disable);
                 }
                 if op & 2 != 0 {
                     self.primask = disable;
                 }
-                Ok(1)
+                Ok(self.mask_cycles(before))
             }
             // REV, REV16, REVSH.
             0b1010 if op >> 6 & 3 != 2 => {
@@ -2249,16 +2329,16 @@ impl Cpu {
             // Without a debugger attached, BKPT escalates to a HardFault
             // (DDI 0403E.e B1.5.14 and C1.4).
             0b1110 => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
-            // IT, which is not modelled yet.
             // IT (DDI 0403E.e A7.7.38). One cycle, unless it folds onto the
-            // instruction before (100166 0001-04 table 3-1). TODO: folding.
+            // instruction before (100166 0001-04 table 3-1), as
+            // [`folds_onto`] says.
             0b1111 if op & 0xF != 0 => {
                 let (firstcond, mask) = (op >> 4 & 0xF, op & 0xF);
                 if firstcond == 0xF || (firstcond == 0xE && mask.count_ones() != 1) {
                     return Err(self.unpredictable("IT with an invalid condition"));
                 }
                 self.itstate = (op & 0xFF) as u8;
-                Ok(1)
+                Ok(if self.folds { 0 } else { 1 })
             }
             // Hints (table A5-7).
             0b1111 => self.hint(op >> 4 & 0xF),
@@ -2299,6 +2379,26 @@ impl Cpu {
         if !set || self.scs.execution_priority(self.masks()) > -1 {
             self.faultmask = set;
         }
+    }
+
+    /// The cycles of CPS or MSR, which changed the masks from `before`.
+    /// Table 3-1 of 100166 0001-04 gives "1 or 2". On a revision Y
+    /// STM32F303RET6 it is 2 where PRIMASK, FAULTMASK or BASEPRI masks more
+    /// than it did, whatever the others mask, and 1 otherwise.
+    fn mask_cycles(&self, before: Masks) -> Cycles {
+        let after = self.masks();
+        let basepri = after.basepri != 0 && (before.basepri == 0 || after.basepri < before.basepri);
+        let raised = after.primask && !before.primask || after.faultmask && !before.faultmask;
+        if raised || basepri { 2 } else { 1 }
+    }
+
+    /// P after BX, BLX or MOV PC through register `m`: on a revision Y
+    /// STM32F303RET6, the core speculates the target in LR, unless the
+    /// instruction before wrote LR and did not branch, as BL does, and no
+    /// other.
+    fn register_refill(&self, m: usize) -> Cycles {
+        let late = self.wrote_before & (1 << LR) != 0 && !self.landed;
+        if m == LR && !late { REFILL } else { LATE_REFILL }
     }
 
     /// The 32-bit instructions (DDI 0403E.e A5.3). Each class of table A5-9
@@ -2395,7 +2495,7 @@ impl Cpu {
         if n == SP || n == PC || mask == 0 || op2 & 0x0300 != 0 || op1 & 0x10 != 0 {
             return Err(self.unpredictable("MSR with SP, PC, or a reserved field"));
         }
-        let value = self.reg(n);
+        let (value, before) = (self.reg(n), self.masks());
         match sysm {
             // Only the views that include APSR write it: N, Z, C, V and Q
             // with bit 1 of the mask, the GE bits with bit 0, which needs the
@@ -2424,13 +2524,13 @@ impl Cpu {
             }
             sysm::PRIMASK => {
                 self.primask = value & 1 != 0;
-                Ok(1)
+                Ok(self.mask_cycles(before))
             }
             // Its low bits are those of a priority that the NVIC does not
             // implement (DDI 0403E.e B1.4.3).
             sysm::BASEPRI => {
                 self.basepri = self.scs.priority_bits(value);
-                Ok(1)
+                Ok(self.mask_cycles(before))
             }
             // BASEPRI_MAX only raises the priority it masks to.
             sysm::BASEPRI_MAX => {
@@ -2438,11 +2538,11 @@ impl Cpu {
                 if new != 0 && (new < self.basepri || self.basepri == 0) {
                     self.basepri = new;
                 }
-                Ok(1)
+                Ok(self.mask_cycles(before))
             }
             sysm::FAULTMASK => {
                 self.set_faultmask(value & 1 != 0);
-                Ok(1)
+                Ok(self.mask_cycles(before))
             }
             sysm::CONTROL => {
                 self.npriv = value & 1 != 0;

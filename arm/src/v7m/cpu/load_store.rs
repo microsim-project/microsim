@@ -11,18 +11,14 @@ use crate::{Bus, Cycles, Size};
 
 /// The cycles of a store with an immediate offset. Table 3-1 gives 2, but
 /// section 3.3.3 says "STR Rx,[Ry,#imm] is always one cycle", as the data
-/// goes out while the next instruction runs. The model takes 1, as for the
-/// 16-bit stores.
-//
-// TODO: measure on hardware.
+/// goes out while the next instruction runs. A revision Y STM32F303RET6
+/// takes 1, for the 16-bit stores too.
 const STORE_IMMEDIATE_CYCLES: Cycles = 1;
 
 /// The cycles of TBB and TBH. Table 3-1 gives 2+P, 5 cycles, but section
 /// 3.3.3 says "at least two cycles for the load, one cycle for the add, and
 /// three cycles for the pipeline reload. This means at least six cycles".
-/// The model takes 6.
-//
-// TODO: measure on hardware.
+/// A revision Y STM32F303RET6 takes 6.
 const TABLE_BRANCH_CYCLES: Cycles = 6;
 
 /// How a single load or store finds its address.
@@ -149,10 +145,8 @@ impl Cpu {
                 Err(self.unpredictable("a byte or halfword load into the PC"))
             }
             _ if size == Size::Half => Err(self.unsupported("an unallocated memory hint")),
-            // PLD and PLI. 100166 0001-04 table 3-1 does not list them. The
-            // model takes 1 cycle.
-            //
-            // TODO: measure on hardware.
+            // PLD and PLI. 100166 0001-04 table 3-1 does not list them. A
+            // revision Y STM32F303RET6 takes 1 cycle.
             _ => Ok(1),
         }
     }

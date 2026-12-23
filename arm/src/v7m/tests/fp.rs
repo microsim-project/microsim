@@ -151,11 +151,13 @@ fn without_an_fpu_cp10_and_cp11_are_absent() {
     assert_eq!(m.step(), Err(ComponentFault::HardFault { pc: CODE + 8, why }));
 }
 
-/// VMOV moves a word between a core register and an S register in 2
-/// cycles, or half of a D register in 1, and two words between two core
+/// VMOV moves a word from a core register to an S register in 1 cycle and
+/// back in 2, half of a D register in 1, and two words between two core
 /// registers and two S registers or a D register in 2.
 ///
-/// DDI 0403E.e A7.7.241 to A7.7.245. 100166 0001-04 table 7-1.
+/// DDI 0403E.e A7.7.241 to A7.7.245. 100166 0001-04 table 7-1 gives 2 for a
+/// word between a core register and an S register. A revision Y
+/// STM32F303RET6 takes 1 from the core register.
 #[test]
 fn vmov_moves_words_between_core_and_fp_registers() {
     let program = code(thumb_asm!(
@@ -175,7 +177,7 @@ fn vmov_moves_words_between_core_and_fp_registers() {
         m.cpu.r[1] = 0x1111_1111;
         m.cpu.r[2] = 0x2222_2222;
     };
-    assert_eq!(cycles(&program, setup), [2, 2, 1, 1, 2, 2]);
+    assert_eq!(cycles(&program, setup), [1, 2, 1, 1, 2, 2]);
     let m = run(&program, setup);
     assert_eq!(m.cpu.s[3..8], [0x1111_1111, 0, 0x2222_2222, 0x1111_1111, 0x2222_2222]);
     assert_eq!(
@@ -208,10 +210,12 @@ fn vmrs_and_vmsr_move_fpscr() {
     assert_eq!(fault, ComponentFault::Unmodelled { what: "FPSCR's reserved bits" });
 }
 
-/// VLDR and VSTR move an S register in 2 cycles, and a D register in 3,
-/// at an offset from a core register, or VLDR from the word-aligned PC.
+/// VLDR moves an S register in 2 cycles and VSTR in 1, and both a D
+/// register in 3, at an offset from a core register, or VLDR from the
+/// word-aligned PC.
 ///
-/// DDI 0403E.e A7.7.236 and A7.7.259. 100166 0001-04 table 7-1.
+/// DDI 0403E.e A7.7.236 and A7.7.259. 100166 0001-04 table 7-1 gives VSTR.32
+/// 2 cycles. A revision Y STM32F303RET6 takes 1, as for STR.
 #[test]
 fn vldr_and_vstr_move_one_register() {
     let program = code(thumb_asm!(
@@ -229,7 +233,7 @@ fn vldr_and_vstr_move_one_register() {
         m.cpu.s[1..4].copy_from_slice(&[0x1111_1111, 0x2222_2222, 0x3333_3333]);
         m.cpu.r[1] = DATA;
     };
-    assert_eq!(cycles(&program, setup), [2, 3, 2, 3]);
+    assert_eq!(cycles(&program, setup), [1, 3, 2, 3]);
     let m = run(&program, setup);
     let words = [DATA - 8, DATA - 4, DATA + 4].map(|a| m.mem.peek(a, Size::Word).unwrap());
     assert_eq!(words, [0x2222_2222, 0x3333_3333, 0x1111_1111]);
@@ -636,4 +640,57 @@ fn exc_return_bit_4_clear_without_an_fpu_is_unpredictable() {
         matches!(fault, ComponentFault::Unpredictable { what, .. } if what.contains("bit 4")),
         "{fault:?}"
     );
+}
+
+/// VLDR and VSTR of an S register pipeline after a load as LDR and STR do,
+/// and leave a load for the next to pipeline with. Those of a D register
+/// do neither.
+///
+/// 100166 0001-04 section 3.3.3 names only LDR and STR. The cycles are those
+/// of a revision Y STM32F303RET6.
+#[test]
+fn vldr_and_vstr_of_a_word_pipeline_as_ldr_and_str() {
+    for (program, expected) in [
+        (
+            code(thumb_asm!(
+                cpu = "cortex-m4",
+                ".fpu fpv4-sp-d16\n ldr r0, [r1]\n vldr s0, [r1, #4]"
+            )),
+            [2, 1],
+        ),
+        (
+            code(thumb_asm!(
+                cpu = "cortex-m4",
+                ".fpu fpv4-sp-d16\n ldr r0, [r1]\n vstr s0, [r1, #4]"
+            )),
+            [2, 0],
+        ),
+        (
+            code(thumb_asm!(
+                cpu = "cortex-m4",
+                ".fpu fpv4-sp-d16\n vldr s0, [r1]\n ldr r0, [r1, #4]"
+            )),
+            [2, 1],
+        ),
+        (
+            code(thumb_asm!(
+                cpu = "cortex-m4",
+                ".fpu fpv4-sp-d16\n ldr r0, [r1]\n vldr d0, [r1, #8]"
+            )),
+            [2, 3],
+        ),
+        (
+            code(thumb_asm!(
+                cpu = "cortex-m4",
+                ".fpu fpv4-sp-d16\n vldr d0, [r1]\n ldr r0, [r1, #8]"
+            )),
+            [3, 2],
+        ),
+    ] {
+        let setup = |m: &mut M4| {
+            enable_fpu(m);
+            m.cpu.r[1] = DATA;
+        };
+        assert_eq!(cycles(&program, setup), expected, "{program:x?}");
+    }
 }

@@ -174,7 +174,8 @@ impl Cpu {
     /// A7.7.235, A7.7.236, A7.7.251, A7.7.252, A7.7.258 and A7.7.259).
     /// VPUSH and VPOP are VSTMDB and VLDMIA with SP and writeback. Each
     /// takes 1 cycle and 1 a word, apart from VLDR and VSTR, which take 2
-    /// for a word and 3 for two (100166 0001-04 table 7-1). Their addresses
+    /// for a word and 3 for two (100166 0001-04 table 7-1). On a revision Y
+    /// STM32F303RET6, VSTR of a word takes 1, as STR does. Their addresses
     /// must be word-aligned (A3.2.1).
     fn fp_load_store(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let (index, up) = (op1 & 0x100 != 0, op1 & 0x80 != 0);
@@ -204,7 +205,8 @@ impl Cpu {
                 cycle: 1,
                 then: Then::Nothing,
             };
-            return self.leave(bus, access, 1 + words);
+            let cycles = if !load && words == 1 { 1 } else { 1 + words };
+            return self.leave(bus, access, cycles);
         }
         // The rest are VLDM and VSTM, increment after, with or without
         // writeback, or decrement before, with it.
@@ -252,7 +254,9 @@ impl Cpu {
     /// VMOV between a core register and an S register, or half of a D
     /// register, VMRS and VMSR (DDI 0403E.e A6.6 table A6-8, A7.7.241 to
     /// A7.7.243, A7.7.246 and A7.7.247). VMOV with an S register takes 2
-    /// cycles, the rest 1 (100166 0001-04 table 7-1).
+    /// cycles, the rest 1 (100166 0001-04 table 7-1). On a revision Y
+    /// STM32F303RET6, VMOV from a core register to an S register takes 1.
+    /// The other way is not measured.
     fn fp_transfer32(&mut self, op1: u32, op2: u32) -> Exec {
         let to_core = op1 & 0x10 != 0;
         let (c, a, b) = (op2 & 0x100 != 0, op1 >> 5 & 7, op2 >> 5 & 3);
@@ -273,10 +277,11 @@ impl Cpu {
                 let n = (v << 1 | op2 >> 7 & 1) as usize;
                 if to_core {
                     self.set_reg(t, self.s[n]);
+                    Ok(2)
                 } else {
                     self.s[n] = self.reg(t);
+                    Ok(1)
                 }
-                Ok(2)
             }
             // VMRS and VMSR, of FPSCR, the only register there is (B1.6.2
             // table B1-10).

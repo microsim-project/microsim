@@ -2,7 +2,7 @@
 //! registers, multiplication and division, and the wide branches (DDI
 //! 0403E.e A5.3.1 to A5.3.4 and A5.3.11 to A5.3.17).
 //!
-//! Each takes one cycle, multiplications included, a division up to 12,
+//! Each takes one cycle, multiplications included, a division 2 to 12,
 //! and a taken branch 1+P (100166 0001-04 table 3-1).
 
 use super::{Cpu, Cycles, Exec, PC, REFILL, SP, Trap};
@@ -12,11 +12,25 @@ use crate::v7m::scs::Fault;
 /// The cycles of SDIV and UDIV: "2 to 12", and the division "terminate[s]
 /// when the divide calculation completes, with the number of cycles required
 /// dependent on the values of the input operands" (100166 0001-04 table
-/// 3-1). With no formula given, the model takes the most.
-//
-// TODO: measure on hardware how the cycles of a division depend on its
-// operands.
-const DIVIDE_CYCLES: Cycles = 12;
+/// 3-1).
+///
+/// On a revision Y STM32F303RET6, 2 if either operand is 0. Otherwise the
+/// quotient has at most `bits` = clz(divisor) - clz(dividend) + 1 bits, up to
+/// 32, and the division takes 3 if that is 0 or less, else 4 and a cycle for
+/// each 4 bits. SDIV sizes the magnitude of the dividend, but the ones'
+/// complement of a negative divisor.
+fn divide_cycles(signed: bool, dividend: u32, divisor: u32) -> Cycles {
+    if dividend == 0 || divisor == 0 {
+        return 2;
+    }
+    let (dividend, divisor) = match signed {
+        true if (divisor as i32) < 0 => ((dividend as i32).unsigned_abs(), !divisor),
+        true => ((dividend as i32).unsigned_abs(), divisor),
+        false => (dividend, divisor),
+    };
+    let bits = (divisor.leading_zeros() as i32 - dividend.leading_zeros() as i32 + 1).min(32);
+    if bits <= 0 { 3 } else { 4 + (bits as Cycles).div_ceil(4) }
+}
 
 /// The Q flag of APSR, set by saturation (DDI 0403E.e A2.3.2).
 pub(super) const Q: u32 = 1 << 27;
@@ -541,7 +555,7 @@ impl Cpu {
                         _ => x / y,
                     },
                 );
-                Ok(DIVIDE_CYCLES)
+                Ok(divide_cycles(op == 1, x, y))
             }
             // SMULL, UMULL, SMLAL and UMLAL.
             (op @ (0 | 2 | 4 | 6), 0) => {

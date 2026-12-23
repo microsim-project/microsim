@@ -14,9 +14,11 @@ fn pointers(m: &mut M4) {
 
 /// A load or store after a load takes a cycle less, if its address does
 /// not use what the load wrote: the section's four examples take three,
-/// three, three and four cycles.
+/// two, three and four cycles.
 ///
-/// 100166 0001-04 section 3.3.3.
+/// 100166 0001-04 section 3.3.3 gives the second, LDR R0,[R1,R2]; STR
+/// R0,[R3,#20], "normally three cycles total". A revision Y STM32F303RET6
+/// takes two: the STR after a load takes no cycle of its own.
 #[test]
 fn a_load_or_store_after_a_load_takes_a_cycle_less() {
     // Where r2 is a pointer rather than an offset.
@@ -43,7 +45,7 @@ fn a_load_or_store_after_a_load_takes_a_cycle_less() {
             cycles(code, setup).iter().sum()
         })
         .collect();
-    assert_eq!(totals, [3, 3, 3, 4]);
+    assert_eq!(totals, [3, 2, 3, 4]);
 }
 
 /// A load whose address uses the register the load before it wrote does
@@ -148,16 +150,19 @@ fn an_address_from_the_instruction_before_waits_a_cycle() {
 }
 
 /// A branch empties the pipeline: the target neither pipelines with a load
-/// before the branch, nor waits for the link register BL wrote.
+/// before the branch, nor waits for the link register BL wrote. The LDRH
+/// takes one more, as a 32-bit instruction at a halfword address that BL
+/// lands on.
 ///
-/// 100166 0001-04 table 3-1 and section 3.3.3.
+/// 100166 0001-04 table 3-1 and section 3.3.3. The cycle more is that of a
+/// revision Y STM32F303RET6.
 #[test]
 fn a_branch_empties_the_pipeline() {
     let code = code(thumb_asm!(
         cpu = "cortex-m4",
         "ldr r0, [r1]\n b 1f\n 1: ldr r0, [r1]\n bl 2f\n 2: ldrh.w r0, [lr, #-1]"
     ));
-    assert_eq!(cycles(&code, pointers), [2, 2, 2, 2, 2]);
+    assert_eq!(cycles(&code, pointers), [2, 2, 2, 2, 3]);
 }
 
 /// Exception entry and return empty the pipeline: the first instruction
@@ -236,7 +241,7 @@ fn an_interrupt_empties_the_pipeline() {
 /// DDI 0403E.e A5.2.4, A5.3.5 to A5.3.10.
 #[test]
 fn the_loads_and_stores_name_their_address_registers() {
-    use crate::v7m::cpu::pipeline::{Pipeline, address_use};
+    use crate::v7m::cpu::pipeline::{Leaves, address_use};
     let uses = |code: &[u16]| {
         let wide = code[0] >> 11 >= 0b11101;
         address_use(code[0], wide.then(|| code[1]))
@@ -262,7 +267,7 @@ fn the_loads_and_stores_name_their_address_registers() {
     ] {
         let used = uses(&code).unwrap_or_else(|| panic!("{code:x?} is a load or store"));
         assert_eq!(used.regs, regs, "{code:x?}");
-        let leaves = used.leaves == Pipeline::Load;
+        let leaves = used.leaves == Leaves::Load;
         assert_eq!((used.pipelines, leaves), kind, "{code:x?}");
     }
     for code in [
@@ -273,4 +278,86 @@ fn the_loads_and_stores_name_their_address_registers() {
     ] {
         assert_eq!(uses(&code), None, "{code:x?}");
     }
+}
+
+/// Registers pointing at SRAM, r1 and r5, at flash, r3, and at SHCSR on
+/// the PPB, r4. r0 is 0.
+fn buses(m: &mut M4) {
+    m.cpu.r[..6].copy_from_slice(&[0, RAM_BASE, 0, FLASH_BASE, SHCSR, RAM_BASE + 0x40]);
+}
+
+/// A load from flash, on the DCode bus, does not pipeline with one from
+/// SRAM, on the system bus, either way round. Two from flash do.
+///
+/// 100166 0001-04 section 3.3.3 and table 3-3, which gives each region its
+/// bus. That pipelining needs both on one bus is what a revision Y
+/// STM32F303RET6 does.
+#[test]
+fn loads_pipeline_only_on_the_same_bus() {
+    let sram_flash = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]\n ldr r2, [r3]"));
+    let flash_sram = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r3]\n ldr r0, [r1]"));
+    let flash_flash = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r3]\n ldr r2, [r3, #4]"));
+    let sram_ppb = code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]\n ldr r2, [r4]"));
+    let totals = [sram_flash, flash_sram, flash_flash, sram_ppb].map(|code| cycles(&code, buses));
+    assert_eq!(totals, [[2, 2], [2, 2], [2, 1], [2, 2]]);
+}
+
+/// A store after a load on the same bus takes no cycle of its own.
+///
+/// 100166 0001-04 section 3.3.3: "one cycle is removed from the cost of the
+/// next instruction". That this leaves the STR none is what a revision Y
+/// STM32F303RET6 does.
+#[test]
+fn a_store_after_a_load_takes_no_cycle() {
+    let code =
+        code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]\n str r0, [r1, #4]\n strh r0, [r5]"));
+    assert_eq!(cycles(&code, buses), [2, 0, 1]);
+}
+
+/// An access right after a store to another bus waits a cycle, a load or a
+/// store. On the same bus, or with an instruction between, it does not.
+///
+/// 100166 0001-04 section 3.5: "If the write buffer is full, subsequent
+/// accesses to the bus stall until the write buffer has drained." The cycle
+/// is that of a revision Y STM32F303RET6.
+#[test]
+fn an_access_after_a_store_to_another_bus_waits_a_cycle() {
+    let load = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r3]"));
+    let store = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n str r0, [r4]"));
+    let same = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r5]"));
+    let between = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n nop\n ldr r2, [r3]"));
+    assert_eq!(cycles(&load, buses), [1, 3]);
+    assert_eq!(cycles(&store, buses), [1, 3]);
+    assert_eq!(cycles(&same, buses), [1, 2]);
+    assert_eq!(cycles(&between, buses), [1, 1, 2]);
+}
+
+/// A store to the PPB, which has no write buffer, takes 2 cycles, as a load
+/// does. The next access on the PPB pipelines with it, and one on another
+/// bus does not wait.
+///
+/// 100166 0001-04 section 3.3.3: "If the store is to the write buffer, and
+/// the write buffer is full or not enabled, the next instruction is delayed
+/// until the store can complete." The cycles are those of a revision Y
+/// STM32F303RET6.
+#[test]
+fn a_store_to_the_ppb_takes_2_cycles() {
+    let alone = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r4]"));
+    let ppb = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r4]\n ldr r2, [r4]"));
+    let sram = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r4]\n ldr r2, [r1]"));
+    assert_eq!(cycles(&alone, buses), [2]);
+    assert_eq!(cycles(&ppb, buses), [2, 1]);
+    assert_eq!(cycles(&sram, buses), [2, 2]);
+}
+
+/// The access after an unaligned store pipelines with it, as after a load.
+///
+/// 100166 0001-04 section 3.3.3. The cycles are those of a revision Y
+/// STM32F303RET6.
+#[test]
+fn an_access_after_an_unaligned_store_pipelines() {
+    let load = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, #1]\n ldr r2, [r1, #8]"));
+    let flash = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, #2]\n ldr r2, [r3]"));
+    assert_eq!(cycles(&load, buses), [4, 1]);
+    assert_eq!(cycles(&flash, buses), [3, 2]);
 }

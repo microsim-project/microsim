@@ -38,6 +38,7 @@ mod faults;
 mod fp;
 mod mpu;
 mod pipeline;
+mod timing;
 
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute
@@ -169,10 +170,11 @@ fn the_armv6m_instructions_run() {
     assert_eq!(m.cpu.sp(), STACK_TOP);
 }
 
-/// Data processing, multiplication, ADR, ADD SP, NOP and CPS take one cycle
-/// each.
+/// Data processing, multiplication, ADR, ADD SP, NOP and CPSIE take one
+/// cycle each, and CPSID, which masks interrupts here, two.
 ///
-/// 100166 0001-04 table 3-1. CPS takes "1 or 2"; the model takes 1.
+/// 100166 0001-04 table 3-1. It gives CPS "1 or 2". A revision Y
+/// STM32F303RET6 takes 2 for a CPS that masks more.
 #[test]
 fn data_processing_takes_one_cycle() {
     let code = code(thumb_asm!(
@@ -191,7 +193,7 @@ fn data_processing_takes_one_cycle() {
         cpsie i
         "
     ));
-    assert_eq!(cycles(&code, |_| {}), [1; 11]);
+    assert_eq!(cycles(&code, |_| {}), [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1]);
 }
 
 /// Loads take two cycles, and so do stores with a register offset. A store
@@ -243,10 +245,13 @@ fn push_and_pop_take_one_cycle_per_register() {
     assert_eq!(cycles(&code, setup), [5, 4, 5]);
 }
 
-/// Taken branches take 1+P cycles, with P taken as 1. A conditional branch
-/// not taken takes one.
+/// Taken branches take 1+P cycles, and a conditional branch not taken one.
+/// P is 1 after B and BL, and 2 after BX through a register other than LR.
+/// BL takes one more, as a 32-bit instruction at a halfword address that B
+/// lands on.
 ///
-/// 100166 0001-04 table 3-1: B, BL and BX take 1+P, B<cc> "1 or 1 + P".
+/// 100166 0001-04 table 3-1: B, BL and BX take 1+P, B<cc> "1 or 1 + P",
+/// with P 1 to 3. The values of P are those of a revision Y STM32F303RET6.
 #[test]
 fn taken_branches_take_two_cycles() {
     let code = code(thumb_asm!(
@@ -263,7 +268,7 @@ fn taken_branches_take_two_cycles() {
             udf #0
         "
     ));
-    assert_eq!(cycles(&code, |_| {}), [2, 2, 1, 2, 1, 1, 1, 2]);
+    assert_eq!(cycles(&code, |_| {}), [2, 3, 1, 2, 1, 1, 1, 3]);
 }
 
 /// BL takes a 25-bit offset either way, and leaves the return address with
@@ -725,8 +730,10 @@ fn unaligned_loads_and_stores_take_a_cycle_per_extra_part() {
     );
     assert_eq!(m.cpu.r[5..8], [0x4433_2211, 0xFFFF_8866, 0xDDCC_BBAA]);
     assert_eq!(m.cpu.r[0], 0x4433);
-    // The NOPs keep the loads from pipelining.
-    assert_eq!(cycles(&code, setup), [3, 2, 2, 4, 1, 3, 1, 3, 1, 3]);
+    // An unaligned store takes 1 cycle and 1 a part, as a load does, and
+    // the store after it pipelines with it, a cycle less. The NOPs keep the
+    // loads from pipelining.
+    assert_eq!(cycles(&code, setup), [4, 2, 2, 3, 1, 3, 1, 3, 1, 3]);
 }
 
 /// TBH may read an unaligned table entry.
@@ -743,7 +750,8 @@ fn tbh_reads_an_unaligned_entry() {
         m.cpu.r[2] = 2;
     };
     assert_eq!(run(&code, setup).cpu.r[3], 0);
-    assert_eq!(cycles(&code, setup), [3, 7]);
+    // The STR is unaligned, in three parts.
+    assert_eq!(cycles(&code, setup), [4, 7]);
 }
 
 /// With CCR.UNALIGN_TRP set, an unaligned LDR raises an UNALIGNED
@@ -1079,9 +1087,10 @@ fn msr_apsr_sets_the_flags_and_q() {
 }
 
 /// CBZ and CBNZ branch forward on a register being zero or not, in 1+P cycles
-/// taken and 1 not.
+/// taken and 1 not, with P 2.
 ///
-/// DDI 0403E.e A7.7.21. 100166 0001-04 table 3-1: "1 or 1 + P".
+/// DDI 0403E.e A7.7.21. 100166 0001-04 table 3-1: "1 or 1 + P", with P 1 to
+/// 3. P is that of a revision Y STM32F303RET6.
 #[test]
 fn cbz_and_cbnz_branch_on_zero() {
     let code = code(thumb_asm!(
@@ -1094,7 +1103,7 @@ fn cbz_and_cbnz_branch_on_zero() {
         2:
         "
     ));
-    assert_eq!(cycles(&code, |_| {}), [2, 1, 1]);
+    assert_eq!(cycles(&code, |_| {}), [3, 1, 1]);
     let m = run(&code, |_| {});
     assert_eq!((m.cpu.r[1], m.cpu.r[2]), (0, 1));
     let m = run(&code, |m| m.cpu.r[0] = 1);
@@ -1147,13 +1156,13 @@ fn data_processing_in_an_it_block_leaves_the_flags() {
     assert!(!m.cpu.flag(flag::Z) && m.cpu.flag(flag::N));
 }
 
-/// IT takes one cycle, and so does an instruction that fails its condition.
+/// An instruction that fails its condition takes one cycle, a load too.
+/// IT folds onto the CMP before it.
 ///
-/// 100166 0001-04 table 3-1 gives IT 1 cycle, or none when it folds, which
-/// the model does not do. It gives no count for an instruction that fails
-/// its condition.
+/// 100166 0001-04 table 3-1 gives no count for an instruction that fails its
+/// condition. A revision Y STM32F303RET6 takes 1.
 #[test]
-fn it_and_instructions_failing_their_condition_take_one_cycle() {
+fn an_instruction_failing_its_condition_takes_one_cycle() {
     let code = code(thumb_asm!(
         cpu = "cortex-m4",
         "
@@ -1163,7 +1172,7 @@ fn it_and_instructions_failing_their_condition_take_one_cycle() {
         movne r2, #1
         "
     ));
-    assert_eq!(cycles(&code, |m| m.cpu.r[2] = RAM_BASE), [1, 1, 1, 1]);
+    assert_eq!(cycles(&code, |m| m.cpu.r[2] = RAM_BASE), [1, 0, 1, 1]);
 }
 
 /// An undefined instruction that fails its condition does nothing.
@@ -1734,8 +1743,7 @@ fn long_multiplies() {
     assert_eq!(cycles(&code, |_| {}), [1; 8]);
 }
 
-/// SDIV and UDIV round towards zero, and a division by zero gives 0. The
-/// model takes 12 cycles, the most that 100166 0001-04 table 3-1 gives.
+/// SDIV and UDIV round towards zero, and a division by zero gives 0.
 ///
 /// DDI 0403E.e A7.7.127 and A7.7.195.
 #[test]
@@ -1758,7 +1766,6 @@ fn divisions_round_towards_zero_and_by_zero_give_zero() {
     });
     assert_eq!(m.cpu.r[2..5], [(-3i32) as u32, ((-7i32) as u32) / 2, 0]);
     assert_eq!((m.cpu.r[6], m.cpu.r[7]), (0, 0x8000_0000));
-    assert_eq!(cycles(&code, |m| m.cpu.r[1] = 1), [12; 5]);
 }
 
 /// A long multiply into one register for both halves is UNPREDICTABLE.
