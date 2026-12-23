@@ -2,7 +2,8 @@
 //! its analog comparator.
 //!
 //! The converter is that of DS40002211A chapter 26: single-ended conversions of
-//! ADC0 to ADC15, the bandgap reference and GND. The analog comparator of
+//! ADC0 to ADC15, the bandgap reference and GND, and differential ones of the
+//! pairs of table 26-4. The analog comparator of
 //! chapter 25 shares its multiplexer: see [`crate::comparator`]. The sections
 //! below are DS40002211A's.
 //!
@@ -91,7 +92,20 @@
 //! for ADIE too, but without it the Arduino Mega converts all the same. In
 //! idle mode it starts one as well.
 //!
-//! An ADC clock faster than the 1000 kHz of table 31-9 is a finding.
+//! The reference is AREF, AVCC or an internal one, as REFS selects (table
+//! 26-3). AREF's voltage is that of its pin, and a pin that nothing is on, or
+//! that has no known voltage, is a finding, with a result whose value is not
+//! known. The internal references and AVCC are not put on AREF, as the chip
+//! does, so that a source on AREF does not show them shorted.
+//!
+//! A differential conversion's result is (VPOS - VNEG) · GAIN · 512 / VREF,
+//! from -512 to 511 in two's complement (section 26.7). The first since ADEN
+//! takes 25 cycles of the ADC's clock, as a single ended one does (table
+//! 26-1), and section 26.4.1 has such an "extended conversion" valid,
+//! however it starts.
+//!
+//! An ADC clock faster than the 1000 kHz of table 31-9 is a finding, and so is
+//! one outside 50 to 200 kHz for a differential conversion (table 31-10).
 //!
 //! A bit of DIDR0, DIDR1 or DIDR2 disables the digital input of its pin,
 //! whose bit of PINx then reads 0 (sections 25.2.3, 26.8.6 and 26.8.7). Bits
@@ -103,8 +117,9 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - the differential channels, with or without gain (section 26.4.1)
-//! - AREF as the reference
+//! - a differential conversion but the first since ADEN, which takes 13 or 14
+//!   cycles of the ADC's clock as the phase of CKADC2 has it (section 26.4.1),
+//!   a phase that the datasheet does not give
 //! - the temperature sensor without a temperature for it to read
 //!
 //! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
@@ -112,7 +127,8 @@
 //!
 //! What the datasheet leaves open is a fault too: a change of ADPS during a
 //! conversion, a conversion of the reserved channels or with a reserved
-//! reference, ADC noise reduction and
+//! reference, free running mode with a differential channel, ADC noise
+//! reduction and
 //! idle mode with the ADC busy or auto triggered, and a sleep mode that stops
 //! the chip's clock during a conversion.
 
@@ -179,6 +195,9 @@ const SEEN_AFTER: u64 = 3;
 /// The fastest clock of the ADC, table 31-9.
 const MAX_HZ: u64 = 1_000_000;
 
+/// The clock of the ADC for the differential channels, table 31-10.
+const DIFFERENTIAL_HZ: std::ops::RangeInclusive<u64> = 50_000..=200_000;
+
 /// What reads the pins and the result, in findings.
 const BY: &str = "the ADC";
 
@@ -244,6 +263,8 @@ pub struct Wires {
     pub inputs: Vec<NetId>,
     /// The nets of AIN0 and AIN1.
     pub ain: [NetId; 2],
+    /// The net of AREF, which is a net of its own where nothing is on the pin.
+    pub aref: NetId,
     /// The comparator's crossing, which `Nets::add_movable_crossing`
     /// registered.
     pub crossing: InputId,
@@ -303,16 +324,23 @@ pub struct References {
 /// The reference a conversion compares its input with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reference {
+    Aref,
     Avcc,
     /// An internal one, in volts.
     Internal(f64),
 }
 
 /// The input a conversion samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     /// ADC0 to ADC15.
     Pin(usize),
+    /// The difference of two of ADC0 to ADC15, times `gain`.
+    Differential {
+        positive: usize,
+        negative: usize,
+        gain: f64,
+    },
     Temperature,
     Bandgap,
     Ground,
@@ -513,6 +541,31 @@ fn code(volts: f64, reference: f64) -> u16 {
     (volts * 1024.0 / reference).floor().clamp(0.0, 1023.0) as u16
 }
 
+/// The code of a differential input of `volts`, after the gain, against
+/// `reference`, by section 26.7: from -512 to 511, in two's complement.
+fn differential_code(volts: f64, reference: f64) -> u16 {
+    let code = (volts * 512.0 / reference).floor().clamp(-512.0, 511.0) as i16;
+    code as u16 & 0x3FF
+}
+
+/// The differential input of the channels 0b01000 to 0b11101 of MUX4:0
+/// (table 26-4), of ADC0 to ADC7, or of ADC8 to ADC15 with MUX5, which adds
+/// `offset`.
+fn differential(mux: u8, offset: usize) -> Input {
+    let (positive, negative, gain) = match mux {
+        // Gain 10 and 200, of ADC0 and ADC1 against ADC0, and of ADC2 and
+        // ADC3 against ADC2.
+        0x08..=0x0F => {
+            let negative = usize::from(mux & 0b100) >> 1;
+            let gain = if mux & 0b10 == 0 { 10.0 } else { 200.0 };
+            (negative + usize::from(mux & 1), negative, gain)
+        }
+        0x10..=0x17 => (usize::from(mux - 0x10), 1, 1.0),
+        _ => (usize::from(mux - 0x18), 2, 1.0),
+    };
+    Input::Differential { positive: positive + offset, negative: negative + offset, gain }
+}
+
 /// The temperature sensor's typical voltage at `celsius`: DS40002061B and
 /// DS40002065A table 24-2 have 242 mV at -45 °C, 314 mV at 25 °C and 380 mV at
 /// 85 °C.
@@ -565,7 +618,8 @@ impl Regs {
             BANDGAP => Ok(Input::Bandgap),
             GROUND => Ok(Input::Ground),
             0x3E | 0x3F => undefined("an ADC conversion of a reserved channel (MUX5:0)"),
-            _ => unmodelled("the ADC's differential channels (MUX5:0)"),
+            0x08..=0x1D => Ok(differential(channel, 0)),
+            _ => Ok(differential(channel & MUX, 8)),
         }
     }
 
@@ -574,7 +628,7 @@ impl Regs {
         let input = self.input()?;
         let internal = self.references.internal;
         let reference = match self.admux >> REFS_SHIFT {
-            0 => return unmodelled("AREF as the ADC's reference (REFS)"),
+            0 => Reference::Aref,
             1 => Reference::Avcc,
             refs => match internal[usize::from(refs & 1)] {
                 Some(volts) => Reference::Internal(volts),
@@ -582,7 +636,7 @@ impl Regs {
             },
         };
         if input == Input::Temperature {
-            if reference == Reference::Avcc {
+            if !matches!(reference, Reference::Internal(_)) {
                 return undefined(
                     "the ADC's temperature sensor without the 1.1 V reference (REFS)",
                 );
@@ -591,15 +645,34 @@ impl Regs {
                 return undefined("the ADC's temperature sensor with auto triggering (ADATE)");
             }
         }
+        let first = !self.initialised;
+        let differential = matches!(input, Input::Differential { .. });
+        if differential && self.free_running() {
+            // Table 26-6, note: "Free running mode cannot be used for
+            // differential channels".
+            return undefined("free running mode with a differential channel of the ADC (ADTS)");
+        }
+        if differential && !first {
+            return unmodelled(
+                "a differential conversion of the ADC but the first since ADEN, whose length \
+                 depends on the phase of CKADC2 (MUX5:0)",
+            );
+        }
         let division = self.division();
-        if cx.clock.nominal_hz() / division > MAX_HZ {
+        let hz = cx.clock.nominal_hz() / division;
+        let by = match () {
+            () if hz > MAX_HZ => Some("the ADC's clock, above 1000 kHz"),
+            () if differential && !DIFFERENTIAL_HZ.contains(&hz) => {
+                Some("the ADC's clock for a differential channel, outside 50 to 200 kHz")
+            }
+            () => None,
+        };
+        if let Some(by) = by {
             let (kind, time) = (FindingKind::ClockFrequency, cx.time());
-            let by = "the ADC's clock, above 1000 kHz";
             cx.report(Finding { kind, net: None, time, by, component: () });
         }
         self.requested = None;
         self.converting = true;
-        let first = !self.initialised;
         self.initialised = true;
         Ok(Latched { input, reference, division, first })
     }
@@ -609,14 +682,24 @@ impl Regs {
     fn sample(&self, latched: Latched, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
         let references = &self.references;
         let reference = match latched.reference {
+            Reference::Aref => match self.aref(cx) {
+                Some(volts) => volts,
+                None => return Ok(None),
+            },
             Reference::Avcc => self.vcc(cx)?,
             Reference::Internal(volts) => volts,
         };
-        if latched.reference != Reference::Avcc || latched.input == Input::Bandgap {
+        let internal = matches!(latched.reference, Reference::Internal(_));
+        if internal || latched.input == Input::Bandgap {
             self.check_bandgap("an ADC conversion with the bandgap reference within tBG", cx);
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
+            Input::Differential { positive, negative, gain } => {
+                let (positive, negative) = (self.pin(positive, cx), self.pin(negative, cx));
+                let volts = positive.zip(negative).map(|(p, n)| (p - n) * gain);
+                return Ok(volts.map(|volts| differential_code(volts, reference)));
+            }
             Input::Temperature => {
                 let temperature = references.temperature.as_ref();
                 let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time()))
@@ -652,9 +735,18 @@ impl Regs {
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for AVCC" })
     }
 
+    /// The voltage of AREF, if it is known.
+    fn aref(&self, cx: &mut BusCx) -> Option<f64> {
+        self.voltage(self.wires.aref, cx)
+    }
+
     /// The voltage of the pin of a channel, if it is known.
     fn pin(&self, pin: usize, cx: &mut BusCx) -> Option<f64> {
-        let net = self.wires.inputs[pin];
+        self.voltage(self.wires.inputs[pin], cx)
+    }
+
+    /// The voltage of `net`, if it is known, and a finding if it is not.
+    fn voltage(&self, net: NetId, cx: &mut BusCx) -> Option<f64> {
         let volts = cx.nets.voltage(net, self.wires.rails.gnd);
         if volts.is_none() {
             cx.report(match cx.nets.level(net) {

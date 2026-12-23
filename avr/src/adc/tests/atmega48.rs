@@ -177,6 +177,19 @@ fn the_reserved_channels_and_the_reserved_reference_fault() {
     assert_eq!(refused(START, RESERVED), PeripheralFault::Undefined { what });
 }
 
+/// Table 24-3: REFS 00 takes AREF as the reference, as on the ATmega2560.
+#[test]
+fn refs_00_takes_the_voltage_of_aref_as_the_reference() {
+    for device in devices() {
+        let mut mcu = chip(on(device).aref(), CONVERT, START, AREF, 0);
+        hold(&mut mcu, "PC0", 1.0);
+        let (net, gnd) = (crate::testing::aref(&mcu, device), mcu.rails.gnd);
+        mcu.sim.add_source(net, gnd, 2.5);
+        step_to(&mut mcu, CONVERT, "read");
+        assert_eq!(read(&mcu), 409, "{}", device.name);
+    }
+}
+
 /// Section 24.9.1: bit 4 of ADMUX "will always read as zero". Section 24.9.4:
 /// bits 7 and 5:3 of ADCSRB are read-only and zero.
 #[test]

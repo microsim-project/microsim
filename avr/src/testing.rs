@@ -4,7 +4,9 @@
 use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Rails, SourceId};
+use microsim_core::sim::net::{
+    Crystal, Drive, DriverId, Electrical, Element, NetId, Rails, SourceId,
+};
 use microsim_core::sim::{Id, Measured, Sim};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
@@ -49,11 +51,13 @@ pub struct Board {
     pub without_load: bool,
     /// The frequency of an oscillator on XTAL1.
     pub external: Option<u64>,
+    /// AREF is on a net of the board's, named AREF, rather than left open.
+    pub aref: bool,
 }
 
 impl From<Config> for Board {
     fn from(config: Config) -> Board {
-        Board { config, crystal: None, without_load: false, external: None }
+        Board { config, crystal: None, without_load: false, external: None, aref: false }
     }
 }
 
@@ -104,6 +108,11 @@ impl Board {
         Board { external: Some(hz), crystal: None, ..self }
     }
 
+    /// Put AREF on a net of the board's, named AREF, that [`aref`] finds.
+    pub fn aref(self) -> Board {
+        Board { aref: true, ..self }
+    }
+
     pub fn skip_start_up(self) -> Board {
         self.with(Config::skip_start_up)
     }
@@ -132,7 +141,12 @@ impl Board {
     /// The chip as [`Board::build`] has it, in the simulation `sim`.
     pub fn build_in(self, sim: Sim) -> Result<Standalone, BuildError> {
         let device = self.config.device;
-        let mut mcu = Standalone::within(sim, self.config, |_, _, chip| chip)?;
+        let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
+        let aref = aref.filter(|_| self.aref).map(|supply| supply.pin.clone());
+        let mut mcu = Standalone::within(sim, self.config, |sim, _, chip| match aref {
+            Some(pin) => chip.supply(pin, sim.nets_mut().add("AREF")),
+            None => chip,
+        })?;
         if let Some(crystal) = self.crystal {
             let pins = crystal_pins(&mcu.sim, mcu.id, device);
             let mut y1 = mcu.sim.build_component("Y1", None);
@@ -160,6 +174,14 @@ impl Board {
         mcu.start().map_err(|fault| fault.to_string())?;
         Ok(mcu.chip.clock().hz())
     }
+}
+
+/// The net of AREF of `mcu`, a `device`, which a board puts the pin on with
+/// [`Board::aref`].
+pub fn aref(mcu: &Standalone, device: &Device) -> NetId {
+    let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
+    let pin = &aref.expect("the chip has AREF").pin;
+    mcu.sim.get(mcu.id).supply(pin).expect("AREF is on a net")
 }
 
 /// A board without a chip, with a crystal of `hz` between the pins of an

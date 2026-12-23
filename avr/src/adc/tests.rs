@@ -17,6 +17,7 @@ use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 mod atmega48;
 mod capture;
+mod differential;
 mod digital_inputs;
 mod triggers;
 
@@ -654,28 +655,12 @@ fn an_adc_clock_above_1000_khz_is_a_finding() {
 
 // ---- what faults ----
 
-/// Section 26.4.1: the differential channels have no model.
-#[test]
-fn a_differential_channel_faults() {
-    let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC | 0b0_1001, 0);
-    let what = "the ADC's differential channels (MUX5:0)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
-}
-
 /// Table 26-4: MUX5:0 at 111110 and 111111 are reserved.
 #[test]
 fn a_reserved_channel_faults() {
     let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AVCC | 0b1_1110, MUX5);
     let what = "an ADC conversion of a reserved channel (MUX5:0)";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
-}
-
-/// Table 26-3: AREF as the reference has no model.
-#[test]
-fn aref_as_the_reference_faults() {
-    let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AREF, 0);
-    let what = "AREF as the ADC's reference (REFS)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 
 /// Section 26.8.3 does not say what ADSC does with ADEN clear. On an Arduino

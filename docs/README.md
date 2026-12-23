@@ -138,16 +138,13 @@ files stay witnesses: tests check the descriptions against them.
 The chips that are currently implemented are:
 
 - In the `microsim-avr` crate, the [ATmega328P][atmega328p] and
-  [ATmega168P][atmega168p] without timer 2's asynchronous operation, their ADC's
-  external reference and triggers, their analog comparator as Timer/Counter1's
-  input capture, and the TWI's arbitration and bus errors. The
-  [ATmega32U4][atmega32u4] without its ADC, analog comparator, and the TWI's
-  arbitration and bus errors. The [ATmega2560][atmega2560] without timer 2's
-  asynchronous operation, its ADC's external reference, triggers and
-  differential channels, its analog comparator as Timer/Counter1's input
-  capture, and the TWI's arbitration and bus errors. The
-  [ATmega16U2][atmega16u2] without its analog comparator as Timer/Counter1's
-  input capture, its watchdog's clock dividers above 7, its unique serial
+  [ATmega168P][atmega168p] without timer 2's asynchronous operation and the
+  TWI's arbitration and bus errors. The [ATmega32U4][atmega32u4] without its
+  ADC, analog comparator, and the TWI's arbitration and bus errors. The
+  [ATmega2560][atmega2560] without timer 2's asynchronous operation, its ADC's
+  differential conversions but the first since ADEN, and the TWI's arbitration
+  and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
+  input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Puya [PY32F030][py32f0], [PY32F003][py32f0] and [PY32F002A][py32f0], in

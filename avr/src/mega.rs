@@ -1648,6 +1648,7 @@ fn adc_wires(
     names: &BTreeMap<String, NetId>,
     digital_inputs: &DigitalInputs,
     capture: Option<(comparator::Capture, timer16::Comparator)>,
+    aref: Option<NetId>,
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
@@ -1680,6 +1681,7 @@ fn adc_wires(
         capture: capture.map(|(capture, _)| capture),
         inputs,
         ain,
+        aref: aref.unwrap_or_else(|| sim.add_net("AREF")),
         crossing,
         rails,
         triggers,
@@ -2562,7 +2564,9 @@ impl Core for Cpu {
         let clock_input = clock_pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]);
         let adc = adc_references.map(|references| {
             let digital_inputs = digital_inputs.as_ref().expect("a chip with an ADC has its DIDRx");
-            let (wires, triggers) = adc_wires(device, &names, digital_inputs, capture, sim);
+            let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
+            let aref = aref.and_then(|supply| wiring.supplies.get(&supply.pin).copied());
+            let (wires, triggers) = adc_wires(device, &names, digital_inputs, capture, aref, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
