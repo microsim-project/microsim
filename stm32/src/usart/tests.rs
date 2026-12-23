@@ -326,7 +326,7 @@ fn the_transmitter_cannot_be_disabled_while_it_sends() {
 fn a_frame_is_received_and_delivered_at_its_stop_bit() {
     let mut b = bench();
     b.enable(100, RE | RXNEIE);
-    assert_eq!(b.isr() & (REACK | BUSY), 0, "USART2 has the basic feature set: no REACK");
+    assert_eq!(b.isr() & (REACK | BUSY), REACK);
     b.send(1000, 0xA3, true, BIT);
     b.at(1009);
     assert_eq!(b.isr() & BUSY, 0, "sample 10 of the start bit is at 1010");

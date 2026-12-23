@@ -67,8 +67,15 @@
 //! A line that it holds low stays low. With an APB prescaler above 1 that is a
 //! fault, as PCLK need not have an edge where the controller goes on.
 //!
-//! Not modelled, and a fault: target mode (own addresses, general call,
-//! byte control, NOSTRETCH, NACK), 10-bit addressing, SMBus (PEC, alerts,
+//! The own addresses can be on, as ST's HAL turns OA1 on for a controller too,
+//! and so can I2C_CR2's NACK, which "is used only in target mode" (section
+//! 25.9.2). A START from another controller, which may go on with an own
+//! address, is a fault then. A controller does not answer to its own address:
+//! in ST's I2C_TwoBoards_AdvComIT for the NUCLEO-C031C6 both boards have the
+//! address that the one sends to.
+//!
+//! Not modelled, and a fault: the rest of target mode (general call, byte
+//! control, NOSTRETCH), 10-bit addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
 //! other than PCLK, which RCC refuses, configuration that sections 25.4.5
 //! and 25.9 rule out while PE is set, I2C_TIMINGR that breaks the clock
@@ -170,12 +177,16 @@ pub const ALERTCF: u32 = 1 << 13;
 
 /// OA1EN in I2C_OAR1 and OA2EN in I2C_OAR2 (sections 25.9.3 and 25.9.4).
 const OA_EN: u32 = 1 << 15;
+/// OA1MODE in I2C_OAR1: a 10-bit address (section 25.9.3).
+const OA1MODE: u32 = 1 << 10;
 /// TIMOUTEN and TEXTEN in I2C_TIMEOUTR (section 25.9.6).
 const TIMEOUT_EN: u32 = 1 << 15 | 1 << 31;
 // The reserved bits of the registers that have them, sections 25.9.1,
-// 25.9.2, 25.9.5, 25.9.8 and 25.9.11.
+// 25.9.2 to 25.9.5, 25.9.8 and 25.9.11.
 const CR1_RESERVED: u32 = 0xFF00_2000;
 const CR2_RESERVED: u32 = 0xF800_0000;
+const OAR1_RESERVED: u32 = !(OA_EN | OA1MODE | 0x3FF);
+const OAR2_RESERVED: u32 = !(OA_EN | 0x7FE);
 const TIMINGR_RESERVED: u32 = 0xF << 24;
 const ICR_RESERVED: u32 =
     !(ADDRCF | NACKCF | STOPCF | BERRCF | ARLOCF | OVRCF | PECCF | TIMOUTCF | ALERTCF);
@@ -236,9 +247,25 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 /// Wait for START with PE set, and run the transfers that follow, until a
 /// STOP or until PE is cleared.
 async fn behaviour(cx: Cx<Regs>) {
+    let (scl, sda) = cx.regs(|regs| (regs.scl.input, regs.sda.input));
     loop {
+        let mut before = cx.level(sda);
         while !cx.regs(|regs| regs.cr1 & PE != 0 && regs.cr2 & START != 0) {
-            cx.written().await;
+            if cx.regs(|regs| regs.listens()) {
+                first([cx.written(), cx.changed(sda)]).await;
+            } else {
+                cx.written().await;
+            }
+            let after = cx.level(sda);
+            let start = before == Level::High && after == Level::Low;
+            if start && cx.level(scl) == Level::High && cx.regs(|regs| regs.listens()) {
+                cx.fault(PeripheralFault::Unmodelled {
+                    what: "I2C target mode: a START from another controller while an own address \
+                           is on (OA1EN, OA2EN)",
+                });
+                std::future::pending::<()>().await;
+            }
+            before = after;
         }
         let mut controller = Controller::new(&cx);
         // Clearing PE released the lines. A fault stops the machine.
@@ -524,7 +551,7 @@ impl<'a> Controller<'a> {
         self.change(|regs, cycle| {
             regs.stopf = true;
             regs.busy = false;
-            regs.cr2 &= !STOP;
+            regs.cr2 &= !(STOP | NACK);
             regs.writing = false;
             regs.free_at = cycle;
         });
@@ -731,6 +758,36 @@ impl Regs {
         (self.cr2 & 0xFE) as u8 | u8::from(self.cr2 & RD_WRN != 0)
     }
 
+    /// Whether the I2C would answer to an own address.
+    fn listens(&self) -> bool {
+        self.cr1 & PE != 0 && (self.oar1 | self.oar2) & OA_EN != 0
+    }
+
+    /// Take a write of I2C_OAR1 or I2C_OAR2, whose address "can be written only
+    /// when" its enable bit is clear (sections 25.9.3 and 25.9.4).
+    fn write_own_address(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        let (oar, reserved, reserved_bit) = if offset == reg::OAR1 {
+            (&mut self.oar1, OAR1_RESERVED, "a reserved bit of I2C_OAR1")
+        } else {
+            (&mut self.oar2, OAR2_RESERVED, "a reserved bit of I2C_OAR2")
+        };
+        if value & reserved != 0 {
+            return Err(PeripheralFault::Unmodelled { what: reserved_bit });
+        }
+        if offset == reg::OAR1 && value & (OA_EN | OA1MODE) == OA_EN | OA1MODE {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a 10-bit own address (I2C_OAR1 OA1MODE)",
+            });
+        }
+        if *oar & OA_EN != 0 && (*oar ^ value) & !OA_EN != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing an own address while it is on (OA1EN, OA2EN)",
+            });
+        }
+        *oar = value;
+        Ok(())
+    }
+
     fn txis(&self) -> bool {
         self.writing && self.txe && self.to_load > 0
     }
@@ -934,9 +991,6 @@ impl Regs {
                 what: "SMBus packet error checking (PECBYTE)",
             });
         }
-        if value & NACK != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "I2C target mode (NACK)" });
-        }
         let fixed = SADD | RD_WRN | NBYTES;
         if self.cr2 & START != 0 && (self.cr2 ^ value) & fixed != 0 {
             // Section 25.9.2: "Changing these bits when the START bit is set
@@ -953,11 +1007,14 @@ impl Regs {
         if value & START != 0 && value & STOP != 0 {
             return Err(PeripheralFault::Unmodelled { what: "setting START and STOP together" });
         }
-        // START and STOP stay set until the hardware clears them: writing 0
-        // has no effect.
-        let kept = self.cr2 & (START | STOP);
+        // START, STOP and NACK stay set until the hardware clears them: writing
+        // 0 has no effect. PE = 0 keeps NACK clear.
+        let kept = self.cr2 & (START | STOP | NACK);
         let nbytes_written = value & NBYTES != 0;
         self.cr2 = value | kept;
+        if self.cr1 & PE == 0 {
+            self.cr2 &= !NACK;
+        }
         if self.tcr && nbytes_written {
             self.tcr = false;
         }
@@ -976,14 +1033,7 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => self.write_cr2(value)?,
-            reg::OAR1 | reg::OAR2 => {
-                if value & OA_EN != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "I2C target mode (OA1EN, OA2EN)",
-                    });
-                }
-                if offset == reg::OAR1 { self.oar1 = value } else { self.oar2 = value }
-            }
+            reg::OAR1 | reg::OAR2 => self.write_own_address(offset, value)?,
             reg::TIMINGR => {
                 if value & TIMINGR_RESERVED != 0 {
                     return Err(PeripheralFault::Unmodelled {

@@ -12,9 +12,9 @@
 //!
 //! RM0490 rev 6 table 124 gives each instance the full or the basic feature
 //! set. What the model covers is the same in both, except that only the full
-//! set has the prescaler (USART_PRESC) and REACK. RM0444 rev 6 table 195 gives
-//! the LPUART the low-power feature set, which has both. Its registers are the
-//! USART's without GTPR and RTOR, and faults name them as the USART's.
+//! set has the prescaler (USART_PRESC). RM0444 rev 6 table 195 gives the LPUART
+//! the low-power feature set, which has it too. Its registers are the USART's
+//! without GTPR and RTOR, and faults name them as the USART's.
 //!
 //! # Timing model
 //!
@@ -702,6 +702,13 @@ impl Regs {
 
     // ---- registers ----
 
+    /// What USART_ISR reads as.
+    ///
+    /// Sources disagree on REACK of a USART with the basic feature set. RM0490
+    /// rev 6 section 26.8.10 has it reserved where wake-up from Stop is not
+    /// supported. ST's HAL waits for it on every USART in HAL_UART_Init, which
+    /// would never return on USART2 without it. The model sets it.
+    // TODO: measure on hardware: REACK of a basic USART.
     fn isr(&self) -> u32 {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         bit(self.fe, FE)
@@ -712,7 +719,7 @@ impl Regs {
             | bit(self.txe, TXE)
             | bit(self.busy, BUSY)
             | bit(self.transmitter_on(), TEACK)
-            | bit(self.variant != Variant::Basic && self.receiver_on(), REACK)
+            | bit(self.receiver_on(), REACK)
     }
 
     /// The flags after UE is cleared: "all the USART_ISR status flags are

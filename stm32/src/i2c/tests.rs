@@ -586,7 +586,6 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, PE | 1 << 8),
         refused("changing the I2C noise filters while PE is set")
     );
-    assert_eq!(b.write(reg::OAR1, 1 << 15 | 0x42), refused("I2C target mode (OA1EN, OA2EN)"));
     assert_eq!(b.write(reg::CR2, ADD10), refused("I2C 10-bit addressing (ADD10, HEAD10R)"));
     assert_eq!(b.write(reg::TIMINGR, 0), refused("changing I2C_TIMINGR while PE is set"));
     assert_eq!(b.write(reg::TIMEOUTR, 1 << 15), refused("SMBus timeouts (TIMOUTEN, TEXTEN)"));
@@ -885,16 +884,53 @@ fn sda_set_up_for_less_than_one_i2cclk_period_is_a_finding() {
     assert_eq!(result, Err(in_u1(finding)));
 }
 
-/// Target mode is a fault, and with it what START does when the chip is
-/// addressed as a target.
+/// An own address can be on, as ST's HAL has it for every I2C, and a transfer
+/// as a controller works as before. Another controller's START is a fault then,
+/// and with it what START does when the chip is addressed as a target.
 ///
 /// ES0418 rev 6 section 2.11.4: "the START bit is cleared upon setting, by
 /// software, the ADDRCF bit of the I2C_ICR register", not upon the address
 /// match that some reference manual revisions give.
 #[test]
-fn target_mode_is_a_fault() {
+fn another_controllers_start_is_a_fault_while_an_own_address_is_on() {
+    for (on, result) in [
+        (0, Ok(Stop::Halted)),
+        (
+            OA_EN,
+            refused(
+                "I2C target mode: a START from another controller while an own address is on \
+                 (OA1EN, OA2EN)",
+            ),
+        ),
+    ] {
+        let mut b = bench();
+        b.set(reg::OAR1, on | 0x42).set(reg::CR2, NACK);
+        b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START).set(reg::TXDR, 0xA5);
+        b.mcu.run_until(Time::from_us(300)).unwrap();
+        assert_eq!(b.read(reg::ISR) & (STOPF | NACKF | BUSY), STOPF);
+        assert_eq!(b.read(reg::CR2) & NACK, 0, "cleared by the STOP");
+        let sda = b.mcu.pin("PB7").unwrap();
+        let other = b.mcu.sim.add_component("other", None);
+        b.mcu.sim.set_rails(other, b.mcu.rails);
+        let driver = b.mcu.sim.build(other).add_driver(sda, Electrical::PLACEHOLDER);
+        b.mcu.schedule_drive(driver, Drive::Low, Time::from_us(310));
+        assert_eq!(b.mcu.run_until(Time::from_us(320)), result);
+    }
+}
+
+/// RM0490 rev 6 sections 25.9.3 and 25.9.4: "can be written only when OA1EN =
+/// 0".
+#[test]
+fn own_addresses_change_only_while_they_are_off() {
     let mut b = bench();
-    assert_eq!(b.write(reg::OAR1, 1 << 15 | 0x42), refused("I2C target mode (OA1EN, OA2EN)"));
+    b.set(reg::OAR1, OA_EN | 0x42);
+    let refusal = refused("changing an own address while it is on (OA1EN, OA2EN)");
+    assert_eq!(b.write(reg::OAR1, OA_EN | 0x44), refusal);
+    b.set(reg::OAR1, 0x42).set(reg::OAR1, 0x44);
+    let refusal = refused("a 10-bit own address (I2C_OAR1 OA1MODE)");
+    assert_eq!(b.write(reg::OAR1, OA_EN | OA1MODE | 0x44), refusal);
+    assert_eq!(b.write(reg::OAR1, 1 << 11), refused("a reserved bit of I2C_OAR1"));
+    assert_eq!(b.write(reg::OAR2, 1), refused("a reserved bit of I2C_OAR2"));
 }
 
 /// SMBus timeouts are a fault.

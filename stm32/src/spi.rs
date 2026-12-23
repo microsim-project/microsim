@@ -928,7 +928,8 @@ impl Regs {
     }
 
     /// Take a byte from RXFIFO, or two for a half-word. What RXFIFO does not
-    /// have is a finding, and reads as 0.
+    /// have is a finding, and reads as 0. ST's HAL makes such a read at the end
+    /// of HAL_SPI_Transmit, to clear OVR, and ignores the value.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
