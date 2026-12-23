@@ -45,6 +45,10 @@
 // TODO: measure on hardware which input encoder modes 1 and 2 count, which are
 // a fault until then: with SMS = 001 it is TI2 in the manual (sections 17.3.16
 // and 17.4.3), and TI1 in Puya's HAL (TIM_ENCODERMODE_TI1).
+// TODO: measure on hardware what TIMx_ARR at 0 does, which is a fault until
+// then: "The counter is blocked while the auto-reload value is null" in section
+// 18.4.12, but Puya's example TIM1_TIM3_Cascade has TIM3 divide by one that
+// way, and its readme says that the LED blinks.
 // TODO: measure on hardware until when OCREF clear holds OCxREF low: "until the
 // next update event of UEV occurs" in section 17.3.13, but "until the next
 // transition to the active state, on the following PWM cycle" in the STM32C0's

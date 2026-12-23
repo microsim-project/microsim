@@ -94,6 +94,9 @@
 // Section 14.4.1 of the manual says so of VREFINT alone. And what else
 // COMP_VCSEL makes unavailable: the same section has VREFINT there too, which
 // the ADC's model does not know of.
+// TODO: check on hardware whether COMP1_CSR takes writes with COMP2's clock on
+// alone, which are a fault until then. HAL_COMP_Init of Puya's HAL writes it so
+// for COMP2.
 // TODO: an input above VCC - 1.5 V, the end of the PY32F002B's range in table
 // 5-25, as a finding.
 
