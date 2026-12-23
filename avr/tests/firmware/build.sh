@@ -51,3 +51,7 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o timing.elf timi
 # What the datasheet leaves open about the ADC and the analog comparator. A
 # test to run on an Arduino Mega 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o analog.elf analog.c
+
+# What the datasheet leaves open about EEPROM writes and IVCE. A test to run
+# on an Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o eeprom.elf eeprom.c
