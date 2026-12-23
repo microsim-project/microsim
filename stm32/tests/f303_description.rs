@@ -286,6 +286,10 @@ const DIFFERENCES: &[&str] = &[
     "TIM20: interrupts [77, 78, 79, 80], SVD [27, 77, 78, 79, 80]",
     "TIM20.OR: not in the SVD",
     "TIM20: SVD has OR at 0x60",
+    // Section 22.4.8, and a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+    // 0xFFFF in both.
+    "TIM6.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM7.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM8.OR: not in the SVD",
     "TIM8: SVD has OR at 0x60",
     "TSC: interrupts [8], SVD []",

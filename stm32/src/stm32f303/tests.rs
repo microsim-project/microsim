@@ -870,3 +870,128 @@ fn a_dma_transfer_to_ccm_sram_is_a_transfer_error() {
     assert_eq!(mcu.read(dma_channel(DMA1, 1, 0x08), Size::Word), Ok(0x4A00));
     assert_eq!(mcu.read(dma_channel(DMA1, 1, 0x0C), Size::Word), Ok(1));
 }
+
+/// TIM6 and TIM7, RM0316 rev 10 table 3, their enables in RCC_APB1ENR, section
+/// 9.4.8, and RCC_CFGR, section 9.4.2.
+const TIM6: u32 = 0x4000_1000;
+const TIM7: u32 = 0x4000_1400;
+const TIM6EN: u32 = 1 << 4;
+const TIM7EN: u32 = 1 << 5;
+const CFGR: u32 = 0x4002_1004;
+
+/// The offsets of a timer's registers, section 22.4.
+const TIM_CR1: u32 = 0x00;
+const TIM_DIER: u32 = 0x0C;
+const TIM_SR: u32 = 0x10;
+const TIM_PSC: u32 = 0x28;
+const TIM_ARR: u32 = 0x2C;
+
+/// A sleeping chip with TIM6 and TIM7 clocked, and RCC_CFGR at `cfgr`.
+fn basic_timers(cfgr: u32) -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(CFGR, Size::Word, cfgr).unwrap();
+    mcu.write(APB1ENR, Size::Word, TIM6EN | TIM7EN).unwrap();
+    mcu
+}
+
+/// TIMx_ARR of TIM6 and TIM7 resets to 0xFFFF: RM0316 rev 10 section 22.4.8.
+/// A revision Y STM32F303RET6 on a NUCLEO-F303RE reads 0xFFFF in both.
+#[test]
+fn basic_timer_arr_resets_to_0xffff() {
+    let mut mcu = basic_timers(0);
+    for timer in [TIM6, TIM7] {
+        assert_eq!(mcu.read(timer + TIM_ARR, Size::Word), Ok(0xFFFF), "{timer:#x}");
+    }
+}
+
+/// TIM6 counts twice PCLK1 with APB1's prescaler above 1, whatever APB2's.
+///
+/// RM0316 rev 10 section 9.2: the timers' clock is PCLK "if the APB
+/// prescaler is 1, otherwise ... twice the frequency" of PCLK. With HCLK at
+/// 8 MHz and PPRE1 at 4, TIM6 counts 4 MHz, so PSC = 3 and ARR = 999 make an
+/// update every 1 ms. PPRE2 at 16 does not change it.
+#[test]
+fn tim6_counts_twice_pclk1() {
+    // PPRE1 101, /4, and PPRE2 111, /16 (section 9.4.2).
+    let mut mcu = basic_timers(0b101 << 8 | 0b111 << 11);
+    mcu.write(TIM6 + TIM_PSC, Size::Word, 3).unwrap();
+    mcu.write(TIM6 + TIM_ARR, Size::Word, 999).unwrap();
+    // UG loads PSC, which is preloaded (section 22.4.7), and sets UIF.
+    mcu.write(TIM6 + 0x14, Size::Word, 1).unwrap();
+    mcu.write(TIM6 + TIM_SR, Size::Word, 0).unwrap();
+    mcu.write(TIM6 + TIM_CR1, Size::Word, 1).unwrap();
+    let start = mcu.sim.now();
+    assert_eq!(mcu.advance_to(start + Time::from_us(990)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM6 + TIM_SR, Size::Word), Ok(0));
+    assert_eq!(mcu.advance_to(start + Time::from_us(1010)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM6 + TIM_SR, Size::Word), Ok(1));
+}
+
+/// TIM7's update requests IRQ 55, TIM7: RM0316 rev 10 table 82. UIE is bit 0
+/// of TIMx_DIER (section 22.4.3).
+#[test]
+fn tim7_requests_irq_55() {
+    let mut mcu = basic_timers(0);
+    mcu.write(TIM7 + TIM_ARR, Size::Word, 99).unwrap();
+    mcu.write(TIM7 + TIM_DIER, Size::Word, 1).unwrap();
+    mcu.write(TIM7 + TIM_CR1, Size::Word, 1).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 55);
+}
+
+/// TIM6's update requests DMA2's channel 3, as RM0316 rev 10 table 78 has it
+/// with SYSCFG_CFGR1 as after reset. UDE is bit 8 of TIMx_DIER (section
+/// 22.4.3).
+#[test]
+fn tim6_updates_request_dma2_channel_3() {
+    let mut mcu = basic_timers(0);
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA2EN).unwrap();
+    for (index, value) in (0..).zip([100, 200, 300]) {
+        mcu.write(SOURCE + 4 * index, Size::Word, value).unwrap();
+    }
+    // Each update writes the next ARR.
+    dma_start(&mut mcu, DMA2, 3, TIM6 + TIM_ARR, SOURCE, 3, DIR | MINC | 0b10 << 8 | 0b10 << 10);
+    mcu.write(TIM6 + TIM_ARR, Size::Word, 49).unwrap();
+    mcu.write(TIM6 + TIM_DIER, Size::Word, 1 << 8).unwrap();
+    mcu.write(TIM6 + TIM_CR1, Size::Word, 1).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(dma_channel(DMA2, 3, 0x0C), Size::Word), Ok(0));
+    assert_eq!(mcu.read(TIM6 + TIM_ARR, Size::Word), Ok(300));
+}
+
+/// UART4_RX and TIM6_UP, which DMA2's channel 3 ORs, requesting at once are a
+/// fault: RM0316 rev 10 section 13.3.2 has "only one request must be enabled
+/// at a time".
+#[test]
+fn two_requests_at_once_on_a_dma_channel_are_refused() {
+    let mut mcu = basic_timers(0);
+    mcu.write(APB1ENR, Size::Word, TIM6EN | UART4EN).unwrap();
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA2EN | IOPCEN).unwrap();
+    // PC11, UART4_RX, in alternate-function mode, AF5 (DocID026415 rev 5
+    // table 14), with a sender outside the chip holding it high.
+    mcu.write(0x4800_0824, Size::Word, 5 << 12).unwrap();
+    mcu.write(0x4800_0800, Size::Word, 0b10 << 22).unwrap();
+    let rx = mcu.pad("PC11").unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let sender = mcu.nets_mut().add_driver(rx, bench, Electrical::PLACEHOLDER);
+    mcu.drive(sender, Drive::High);
+    // UART4 with BRR = 16, 2 µs a bit, DMAR, then UE and RE.
+    mcu.write(UART4 + 0x0C, Size::Word, 16).unwrap();
+    mcu.write(UART4 + 0x08, Size::Word, 1 << 6).unwrap();
+    mcu.write(UART4, Size::Word, 1 << 2 | 1).unwrap();
+    // TIM6 requests at its first update, which nothing serves yet.
+    mcu.write(TIM6 + TIM_ARR, Size::Word, 9).unwrap();
+    mcu.write(TIM6 + TIM_DIER, Size::Word, 1 << 8).unwrap();
+    mcu.write(TIM6 + TIM_CR1, Size::Word, 1).unwrap();
+    // A frame of 0x00 on PC11: the start bit and eight bits low, then the
+    // stop bit high. UART4 then requests too, with RXNE set.
+    let start = mcu.sim.now() + Time::from_us(10);
+    mcu.schedule_drive(sender, Drive::Low, start);
+    mcu.schedule_drive(sender, Drive::High, start + Time::from_us(18));
+    assert_eq!(mcu.advance_to(start + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(UART4 + 0x1C, Size::Word).map(|isr| isr & 1 << 5), Ok(1 << 5));
+    dma_start(&mut mcu, DMA2, 3, UART4 + 0x24, DESTINATION, 2, MINC);
+    let fault = unmodelled("DMA2", "two DMA requests at once on one channel");
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(10)), Err(fault));
+}

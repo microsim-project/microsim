@@ -1,6 +1,8 @@
 # The basic timer of the STM32F3 series. RM0316 rev 10 chapter 22.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+
+# Section 22.4: "The peripheral registers can be accessed by half-words (16-bit)
+# or words (32-bit)."
+widths = [16, 32]
 
 # Table 82: TIM6's vector is shared with DAC1's underrun.
 
@@ -8,11 +10,11 @@
 interrupts = ["global"]
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 22.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 22.4.2
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 22.4.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 22.4.4
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 22.4.5
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true } # 22.4.6
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true } # 22.4.7
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true } # 22.4.8

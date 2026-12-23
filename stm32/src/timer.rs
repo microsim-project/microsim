@@ -1,11 +1,12 @@
-//! The timers of the STM32C0 and the STM32G0.
+//! The timers of the STM32C0, the STM32G0 and the STM32F3.
 //!
 //! Another family's timers with these registers can use the model through
 //! [`add`], with a table of [`Capabilities`] of their own.
 //!
 //! The C0's TIM1, TIM3, TIM14, TIM16 and TIM17 follow RM0490 rev 6 chapters 17
 //! to 20, and the G0's, with TIM2, TIM6, TIM7 and TIM15, RM0444 rev 6 chapters
-//! 21 to 25 (see [`g0`]). The sections cited are RM0490's.
+//! 21 to 25 (see [`g0`]). The F3's follow RM0316 rev 10 (see [`f3`]). The
+//! sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -369,6 +370,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
+use crate::clocks::Apb;
 use crate::gate::{Gate, Hold};
 use crate::mco::{HSE_32, LSE, LSI, MCO, MCO2, RTCCLK};
 use crate::{
@@ -1405,6 +1407,15 @@ pub mod g0 {
     pub const TIM17_B: Capabilities = Capabilities { on_sysclk: true, ..TIM17 };
 }
 
+/// The STM32F3's timers, from RM0316 rev 10.
+pub mod f3 {
+    use super::*;
+
+    /// TIM6 and TIM7, the basic timers (chapter 22): the G0's, whose
+    /// registers section 22.4 gives the same bits.
+    pub const TIM6: Capabilities = g0::TIM6;
+}
+
 impl Capabilities {
     /// Whether it has the slave mode controller and TIMx_SMCR.
     fn slave(&self) -> bool {
@@ -1684,8 +1695,19 @@ pub const TIM16_SIGNALS: &[(&str, Direction)] =
 /// requests.
 ///
 /// A family's model of a timer calls it with the timer's entry in the
-/// family's table, such as [`c0::TIM1`].
+/// family's table, such as [`c0::TIM1`]. The timer is on APB1, or the only
+/// APB: see [`add_on`].
 pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx: &mut Context) {
+    add_on(caps, description, Apb::One, cx);
+}
+
+/// Add a timer as [`add`] does, on `apb`, whose PCLK clocks it.
+pub fn add_on(
+    caps: &'static Capabilities,
+    description: &PeripheralDescription,
+    apb: Apb,
+    cx: &mut Context,
+) {
     let name = &description.name;
     if caps.on_sysclk {
         cx.shared.on_sysclk.push(cx.gate(name));
@@ -1746,7 +1768,8 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
         })
         .collect();
     let pins = Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers };
-    let regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
+    let mut regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
+    regs.apb = apb;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(
         name,
@@ -2113,6 +2136,8 @@ const CC_FLAGS: u32 = 0b1_1110;
 #[derive(Clone)]
 pub struct Regs {
     caps: &'static Capabilities,
+    /// The APB whose PCLK clocks the timer.
+    apb: Apb,
     base: u32,
     names: Names,
     /// Each register's word, by offset, with the bits of it that no register
@@ -2289,6 +2314,7 @@ impl Regs {
             .collect();
         Regs {
             caps,
+            apb: Apb::One,
             base: description.base,
             names: Names::new(description),
             reserved: reserved_bits(description),
@@ -2477,7 +2503,7 @@ impl Regs {
         if self.caps.on_sysclk {
             return 1;
         }
-        (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1)
+        (cx.shared::<Shared>().clocks.divider(self.apb) / 2).max(1)
     }
 
     /// The event of `mode` at `cycle`: a pulse on each trigger output whose
@@ -3818,7 +3844,7 @@ impl Regs {
         }
         self.off = off;
         self.lock_frozen = true;
-        let apb = cx.shared::<Shared>().clocks.apb_divider();
+        let apb = cx.shared::<Shared>().clocks.divider(self.apb);
         let before = self.break_bits(cycle);
         let old = std::mem::replace(&mut self.bdtr, value);
         if (old ^ value) & BREAK_BITS != 0 {

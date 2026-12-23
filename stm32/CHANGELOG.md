@@ -29,10 +29,15 @@ What changes for users of `microsim-stm32`.
   that used it faulted before.
 - STM32F303: models the CRC, with 8 bits in CRC_IDR. Firmware that used it
   faulted before.
-- STM32F303: models DMA1 and DMA2, with the requests of the U(S)ARTs on the
-  channels of RM0316 tables 76 and 78. Firmware that used them faulted before.
+- STM32F303: models DMA1 and DMA2, with the requests of the U(S)ARTs and the
+  timers ORed on the channels of RM0316 tables 76 and 78. Two requests at once
+  on a channel are a fault. Firmware that used the DMAs faulted before.
+- STM32F303: models TIM6 and TIM7, on twice PCLK1 with APB1's prescaler above
+  1. Firmware that used them faulted before.
 - `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
   `dma::Traits::STM32F3` its traits.
+- `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's
+  timers.
 - `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.
 - `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
 - `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.

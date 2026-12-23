@@ -8,9 +8,10 @@
 
 use microsim_desc::Chip;
 
+use crate::clocks::apb_of;
 use crate::{
-    Constructor, Direction, Error, Model, crc, dma, exti, flash, gpio, iwdg, pwr, rcc, syscfg,
-    usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dma,
+    exti, flash, gpio, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -83,6 +84,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         // The FPU's interrupt is not modelled.
         "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &["FPU"]),
+        "tim6" => (TIM6, timer::G0_TIM6_REGISTERS, &[]),
         "usart" => {
             signals = &[("TX", Direction::Out), ("RX", Direction::In)];
             (usart::add_f3, usart::F3_REGISTERS, &[])
@@ -92,6 +94,21 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     };
     Some(Model { add, registers, signals, optional, unraised })
 }
+
+/// Add a timer with `caps`, on the APB whose enable register gates it.
+fn add_timer(
+    caps: &'static timer::Capabilities,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
+    timer::add_on(caps, description, apb, cx);
+}
+
+/// TIM6 and TIM7, which have no signals but their DMA request's.
+const TIM6: Constructor =
+    |description, chip, cx| add_timer(&timer::f3::TIM6, description, chip, cx);
 
 #[cfg(test)]
 mod tests {
