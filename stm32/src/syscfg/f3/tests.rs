@@ -117,7 +117,8 @@ fn a_line_that_exti_watches_may_not_move() {
     let mut b = bench();
     b.write(EXTICR4, 0x0020).unwrap(); // PC13
     b.shared.exti_watched = 1 << 13;
-    let what = "moving an EXTI line that can set its pending bit to another port (SYSCFG_EXTICRx)";
+    let what =
+        "moving an unmasked EXTI line with an edge selected to another port (SYSCFG_EXTICRx)";
     assert_eq!(b.write(EXTICR4, 0x0000), refusal(what));
     assert_eq!(b.write(EXTICR4, 0x1120), Ok(()), "lines 12, 14 and 15 move");
     assert_eq!(b.reset_alone(), refusal(what), "SYSCFGRST would move it too");

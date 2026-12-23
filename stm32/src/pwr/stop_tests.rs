@@ -17,7 +17,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
-use crate::testing::{in_u1, place_crystal};
+use crate::testing::{WFE, WFI, in_u1, patched, place_crystal};
 use crate::timer::{BIE, BIF, BKBID, BKE, BKF, BKP, CC1NE, MOE, OSSI, cce, ois, oisn};
 
 const PWR_CR1: u32 = 0x4000_7000;
@@ -34,7 +34,9 @@ const RCC_CSR2: u32 = 0x4002_1060;
 const EXTI: u32 = 0x4002_1800;
 const EXTI_RTSR1: u32 = EXTI;
 const EXTI_SWIER1: u32 = EXTI + 0x08;
+const EXTI_RPR1: u32 = EXTI + 0x0C;
 const EXTI_IMR1: u32 = EXTI + 0x80;
+const EXTI_EMR1: u32 = EXTI + 0x84;
 const GPIOA: u32 = 0x5000_0000;
 const TIM1: u32 = 0x4001_2C00;
 const TIM3: u32 = 0x4000_0400;
@@ -98,6 +100,10 @@ pub(super) const FIRMWARE: &[u8] = thumb_asm!(
     "
 );
 
+/// FIRMWARE's `movs r6, #4`, which sets SLEEPDEEP, and the same with 0, which
+/// leaves it clear.
+pub(super) const DEEP: (u16, u16) = (0x2604, 0x2600);
+
 /// PWR refusing something it does not model, or another peripheral.
 fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {
     Err(in_u1(ComponentFault::Peripheral {
@@ -118,8 +124,17 @@ fn bench() -> Bench {
 }
 
 fn on(config: Config) -> Bench {
+    running(FIRMWARE, config)
+}
+
+/// [`bench`] with firmware that sleeps with WFE in place of WFI.
+fn with_wfe() -> Bench {
+    running(&patched(FIRMWARE, &[(WFI, WFE)]), Config::new(device()).params(Param::Typical))
+}
+
+fn running(elf: &[u8], config: Config) -> Bench {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
     let net = mcu.pin("PA0").unwrap();
@@ -275,6 +290,49 @@ fn a_masked_line_or_a_disabled_interrupt_does_not_wake_the_chip() {
         b.after(Time::from_ms(1));
         assert!(b.stopped());
     }
+}
+
+/// An EXTI line that only EXTI_EMR1 unmasks ends WFE, from Stop mode or from
+/// Sleep mode, and leaves nothing pending. It does not end WFI.
+///
+/// RM0490 rev 6 table 28: "WFE" with an "EXTI event" ends either. Section
+/// 14.3.1: the pending registers are "not set for an unmasked CPU event".
+/// DS13867 rev 4 table 36, tWULPSTOP: 5.9 µs from Stop mode with
+/// the flash memory powered down, as after reset.
+#[test]
+fn an_event_on_a_pin_ends_wfe_but_not_wfi() {
+    for (wfe, deep) in [(true, true), (true, false), (false, true)] {
+        let mut patches = vec![];
+        patches.extend(wfe.then_some((WFI, WFE)));
+        patches.extend((!deep).then_some(DEEP));
+        let config = Config::new(device()).params(Param::Typical);
+        let mut b = running(&patched(FIRMWARE, &patches), config);
+        b.modify(EXTI_IMR1, 1, 0).set(EXTI_EMR1, 1).stop().after(Time::from_ms(1));
+        assert!(b.stopped());
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        assert_eq!(b.stopped(), !wfe);
+        if wfe {
+            let took = b.went("PA5", Level::Low) - pressed;
+            let least = if deep { Time::from_ns(5_900) } else { Time::ZERO };
+            assert!((least..=least + Time::from_ns(500)).contains(&took), "{took:?}");
+        }
+        assert_eq!(b.read(EXTI_RPR1), 0);
+    }
+}
+
+/// The RTC's alarm ends WFE in Stop mode through EXTI_EMR1's line 19, with its
+/// interrupt disabled in the NVIC.
+///
+/// RM0490 rev 6 section 14.3.2: "The EXTI direct event is able to generate a
+/// CPU event. This CPU event wakes up the CPU."
+#[test]
+fn the_alarm_ends_wfe_through_its_direct_line() {
+    let mut b = with_wfe();
+    b.rtc(FROM_LSI).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
+    b.set(ISER, 0).modify(EXTI_IMR1, 1 << 19, 0).set(EXTI_EMR1, 1 << 19);
+    b.stop().after(Time::from_ms(1));
+    assert!(!b.stopped());
 }
 
 /// The RTC counts on in Stop mode, from the LSI or the LSE, and its alarm
@@ -505,8 +563,8 @@ fn stop_with_the_alarm_on_and_its_line_masked_is_refused() {
     let mut b = bench();
     b.rtc(FROM_LSI).modify(EXTI_IMR1, 1 << 19, 0);
     b.set(RTC_ALRMAR, 0x8023_5959).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
-    let what = "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1, so \
-                that it does not wake the chip";
+    let what = "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1 and \
+                EXTI_EMR1, so that it does not wake the chip";
     assert_eq!(b.sleep(), refused("RTC", what));
 
     let mut b = bench();

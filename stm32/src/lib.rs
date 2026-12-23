@@ -183,8 +183,7 @@ pub struct Shared {
     pub woken_until: Option<Time>,
     /// EXTI_IMR1: the lines that wake the chip from Stop mode.
     pub exti_lines: u32,
-    /// EXTI_EMR: the lines that send the core an event, on a chip whose EXTI
-    /// models them.
+    /// EXTI_EMR1: the lines that send the core an event.
     pub exti_events: u32,
     /// SYSCFG_EXTICR1 to SYSCFG_EXTICR4, on a chip whose EXTI lines take their
     /// ports from SYSCFG, such as the STM32F3: see [`syscfg::f3`].

@@ -2,7 +2,7 @@
 //!
 //! An async peripheral, like the C0's and G0's (see [`super`]): the registers
 //! are [`Regs`], and the function wakes when the pin of a line that can set
-//! its pending bit changes.
+//! its pending bit or send an event changes.
 //!
 //! There are 36 lines, 0 to 31 in the first set of registers and 32 to 35 in
 //! the second (section 14.2.6). The external lines, 0 to 22 and 29 to 33, have
@@ -19,21 +19,26 @@
 //! both (section 14.3.5). Unmasking a line later sets no pending bit. A
 //! revision Y STM32F303RET6 on a NUCLEO-F303RE does all of this.
 //!
-//! An edge sets the pending bit at the first clock edge after it, and a
-//! pending bit requests the interrupt from the edge after that, as on the
-//! C0. Lines 0 to 4 each have an interrupt, lines 5 to 9 share EXTI9_5,
-//! lines 10 to 15 EXTI15_10, and line 16 is the PVD's (table 82).
-// TODO: measure on hardware how many cycles the edge detection and
-// synchronisation take.
+//! While EXTI_EMRx unmasks a line, the edge or the software trigger sends the
+//! core an event, which ends WFE and leaves no pending bit (section 14.2.5).
 //!
-//! Not modelled, and a fault: accesses narrower than a word (section 14.3);
-//! CPU events (EXTI_EMRx); the edges of lines 16 to 22 and 29 to 33, whose
-//! sources have no model; a software trigger of lines 17 to 20, whose vectors
-//! the RTC and USB have, or of the comparators' lines 21,
-//! 22 and 29 to 33, whose vectors are past those that the core reaches; and
-//! lines on a port the chip does not have, or on a pin that a crystal
-//! oscillator has. The internal lines' sources run only in Stop mode, which
-//! RCC refuses, so their masks are kept.
+//! An edge sets the pending bit, and sends the event, at the first clock edge
+//! after it, and a pending bit requests the interrupt from the edge after that,
+//! as on the C0. Lines 0 to 4 each have an interrupt, lines 5 to 9 share
+//! EXTI9_5, lines 10 to 15 EXTI15_10, and line 16 is the PVD's (table 82).
+// TODO: measure on hardware how many cycles the edge detection and
+// synchronisation take, and whether a software trigger sends an event while the
+// line's bit of EXTI_SWIERx is still 1 (the model: no, as it sets no pending bit
+// then).
+//!
+//! Not modelled, and a fault: accesses narrower than a word (section 14.3); the
+//! edges of lines 16 to 22 and 29 to 33, whose sources have no model; a
+//! software trigger of lines 17 to 20, whose vectors the RTC and USB have, or
+//! of the comparators' lines 21, 22 and 29 to 33, whose vectors are past those
+//! that the core reaches; and lines on a port the chip does not have, or on a
+//! pin that a crystal oscillator has. The internal lines' interrupts and events
+//! "can be triggered only when the system is in STOP mode" (section 14.2.5),
+//! which RCC refuses, so their masks are kept.
 
 use std::iter;
 
@@ -163,9 +168,12 @@ pub struct Regs {
     lines: u64,
     /// The lines with a mask, external and internal.
     masked_lines: u64,
+    /// The lines with a bit in EXTI_EMRx.
+    event_lines: u64,
     /// Each interrupt's number and its lines.
     groups: Vec<(u32, u64)>,
     imr: u64,
+    emr: u64,
     rtsr: u64,
     ftsr: u64,
     swier: u64,
@@ -212,8 +220,10 @@ impl Regs {
             names: Names::new(description),
             lines,
             masked_lines: self::lines(description, "IMR1", "IMR2"),
+            event_lines: self::lines(description, "EMR1", "EMR2"),
             groups,
             imr: u64::from(IMR1_RESET) | u64::from(IMR2_RESET) << 32,
+            emr: 0,
             rtsr: 0,
             ftsr: 0,
             swier: 0,
@@ -225,10 +235,10 @@ impl Regs {
         }
     }
 
-    /// The GPIO lines that can set their pending bits: an edge selected and
-    /// the line unmasked.
+    /// The GPIO lines that can set their pending bits or send an event: an edge
+    /// selected, and the interrupt or the event unmasked.
     fn active(&self) -> u64 {
-        (self.rtsr | self.ftsr) & self.imr & GPIO_LINES
+        (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES
     }
 
     /// The port of GPIO line `line`, and its inputs, if the chip has it.
@@ -273,20 +283,21 @@ impl Regs {
         for finding in findings {
             cx.report(finding);
         }
-        self.sync(cx.cycle);
-    }
-
-    /// Set the pending bits of the edges synchronised by `cycle`.
-    fn sync(&mut self, cycle: u64) {
-        let (due, later) = self.arriving.drain(..).partition(|&(at, _)| at <= cycle);
+        // The edges synchronised by now take effect.
+        let (due, later) = self.arriving.drain(..).partition(|&(at, _)| at <= cx.cycle);
         self.arriving = later;
         for (at, line) in due {
-            self.raise(line, at);
+            self.trigger(line, at, cx);
         }
     }
 
-    fn raise(&mut self, line: usize, cycle: u64) {
-        if self.pr >> line & 1 == 0 {
+    /// Set the pending bit of `line` at `cycle`, and send the core an event, as
+    /// far as the masks allow.
+    fn trigger(&mut self, line: usize, cycle: u64, cx: &mut BusCx) {
+        if self.emr >> line & 1 != 0 {
+            cx.send_event();
+        }
+        if (self.imr & !self.pr) >> line & 1 != 0 {
             self.raised_at[line] = cycle;
             self.pr |= 1 << line;
         }
@@ -331,7 +342,7 @@ impl Regs {
     fn lines_of(&self, offset: u32) -> Option<u64> {
         Some(match offset {
             reg::IMR1 | reg::IMR2 => self.imr,
-            reg::EMR1 | reg::EMR2 => 0,
+            reg::EMR1 | reg::EMR2 => self.emr,
             reg::RTSR1 | reg::RTSR2 => self.rtsr,
             reg::FTSR1 | reg::FTSR2 => self.ftsr,
             reg::SWIER1 | reg::SWIER2 => self.swier,
@@ -362,7 +373,7 @@ impl Regs {
         };
         let merge = |old: u64| old & !register | word;
         let was_active = self.active();
-        let old = (self.imr, self.rtsr, self.ftsr);
+        let old = (self.imr, self.emr, self.rtsr, self.ftsr);
         match offset {
             reg::IMR1 | reg::IMR2 => {
                 // Section 14.3.7: IMR2's reserved bits "must be kept at reset
@@ -372,7 +383,10 @@ impl Regs {
                 }
                 self.imr = merge(self.imr) & self.masked_lines;
             }
-            reg::EMR1 | reg::EMR2 => reserved(0, "CPU events from EXTI (EXTI_EMRx)")?,
+            reg::EMR1 | reg::EMR2 => {
+                reserved(self.event_lines, "a reserved bit of EXTI_EMRx")?;
+                self.emr = merge(self.emr);
+            }
             reg::RTSR1 | reg::RTSR2 => {
                 reserved(self.lines, "a reserved bit of EXTI_RTSRx")?;
                 check_sources(word)?;
@@ -385,7 +399,7 @@ impl Regs {
             }
             reg::SWIER1 | reg::SWIER2 => {
                 reserved(self.lines, "a reserved bit of EXTI_SWIERx")?;
-                self.trigger(word & !self.swier, cx.cycle)?;
+                self.software_trigger(word & !self.swier, cx)?;
             }
             _ => {
                 reserved(self.lines, "a reserved bit of EXTI_PRx")?;
@@ -394,7 +408,7 @@ impl Regs {
             }
         }
         if let Err(fault) = self.check_lines(was_active, cx) {
-            (self.imr, self.rtsr, self.ftsr) = old;
+            (self.imr, self.emr, self.rtsr, self.ftsr) = old;
             return Err(fault);
         }
         // Borrowing what is shared to change it has every peripheral polled.
@@ -406,7 +420,7 @@ impl Regs {
     }
 
     /// Trigger `lines` from software, those whose bit of EXTI_SWIERx was 0.
-    fn trigger(&mut self, lines: u64, cycle: u64) -> Result<(), PeripheralFault> {
+    fn software_trigger(&mut self, lines: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if lines & FOREIGN_LINES != 0 {
             return refused(
                 "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have",
@@ -419,10 +433,11 @@ impl Regs {
         }
         // Section 14.3.5: "If the interrupt is enabled on this line in the
         // EXTI_IMR, writing a '1' to this bit when it is at '0' sets the
-        // corresponding pending bit in EXTI_PR".
+        // corresponding pending bit in EXTI_PR". Section 14.2.5: "an
+        // interrupt/event request can also be generated by software".
         self.swier |= lines;
-        for line in each64(lines & self.imr) {
-            self.raise(line, cycle);
+        for line in each64(lines) {
+            self.trigger(line, cx.cycle, cx);
         }
         Ok(())
     }

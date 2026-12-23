@@ -127,36 +127,6 @@ const F002B: Traits = Traits {
     exticr_bits: [0x0101_0303, 0x0101_0101, 0],
 };
 
-/// A direct line, as the peripheral that it is on drives it.
-#[derive(Clone, Copy)]
-pub(crate) struct DirectLine {
-    /// Its bit in EXTI_IMR and EXTI_EMR.
-    bit: u32,
-    high: bool,
-}
-
-impl DirectLine {
-    pub const fn new(line: u32) -> Self {
-        DirectLine { bit: 1 << line, high: false }
-    }
-
-    /// Follow the peripheral's interrupt request, and send the core an event as
-    /// it rises, if EXTI_EMR unmasks the line.
-    pub fn follow(&mut self, requested: bool, cx: &mut BusCx) {
-        let rises = requested && !self.high;
-        self.high = requested;
-        if rises && cx.shared::<Shared>().exti_events & self.bit != 0 {
-            cx.send_event();
-        }
-    }
-
-    /// Whether the line can wake the chip from Stop mode.
-    pub fn wakes(self, cx: &BusCx) -> bool {
-        let shared = cx.shared::<Shared>();
-        (shared.exti_lines | shared.exti_events) & self.bit != 0
-    }
-}
-
 /// Who reports an unclear input.
 const BY: &str = "an EXTI line";
 

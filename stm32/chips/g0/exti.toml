@@ -23,8 +23,8 @@ EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }
 EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }
 EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }
 IMR1 = { offset = 0x80, reset = 0xFFF8_0000, bits = 0xFEAF_FFFF, checked = true }
-EMR1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
+EMR1 = { offset = 0x84, reset = 0x0000_0000, bits = 0xFEAF_FFFF, checked = true }
 # Section 13.5.14 writes the reset value as "0x0x0000 001B", and the SVD gives
 # 0xFFFF_FFFF. A revision B chip reads 0x0000_0003 after reset.
 IMR2 = { offset = 0x90, reset = 0x0000_0003, bits = 0x0000_0003, checked = true }
-EMR2 = { offset = 0x94, reset = 0x0000_0000, checked = true }
+EMR2 = { offset = 0x94, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }

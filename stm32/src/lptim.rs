@@ -44,7 +44,9 @@
 //!
 //! A flag requests the interrupt from the cycle after it rises while its enable
 //! is set. An enable set while its flag is already set does not request it
-//! until the flag rises again (section 26.6).
+//! until the flag rises again (section 26.6). The request is on EXTI's line 29
+//! for LPTIM1 and 30 for LPTIM2 (table 65), and sends the core an event as it
+//! rises if EXTI_EMR1 unmasks the line.
 //!
 //! RSTARE makes each read of LPTIM_CNT reset the counter (section 26.4.14).
 //! Clearing ENABLE resets the kernel: the counter stops at 0 and the output
@@ -89,6 +91,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::apb::Word;
+use crate::exti::DirectLine;
 use crate::gate::{Gate, Hold};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -161,15 +164,16 @@ pub type Lptim = Async<Regs>;
 /// Add an LPTIM, with its output signal.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let name = &description.name;
-    let encoder = match description.variant.as_deref() {
-        Some("full") => true,
-        Some("reduced") => false,
+    // LPTIM1 is the full one. Table 65 has its EXTI line, and LPTIM2's.
+    let (encoder, line) = match description.variant.as_deref() {
+        Some("full") => (true, 29),
+        Some("reduced") => (false, 30),
         other => panic!("{name} is neither a full nor a reduced LPTIM: {other:?}"),
     };
     let signal = cx.signal(&format!("{name}_OUT"));
     let out = cx.sim.add_driver(signal, INTERNAL);
     let &[irq] = description.interrupts.as_slice() else { panic!("an LPTIM has one interrupt") };
-    let regs = Regs::new(description, encoder, cx.gate(name), irq, out);
+    let regs = Regs::new(description, encoder, cx.gate(name), irq, line, out);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -182,6 +186,7 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.sync(bus.cycle);
             regs.drive_output(bus);
             regs.tell_gate(bus);
+            regs.line.follow(regs.interrupts(bus.cycle) != 0, bus);
             regs.next_wake(bus.cycle)
         });
         first([cx.written()].into_iter().chain(wake.map(|cycle| cx.until(cycle)))).await;
@@ -232,6 +237,8 @@ pub struct Regs {
     /// What the gate was last told: see [`Regs::tell_gate`].
     told: Hold,
     irq: u32,
+    /// The line in EXTI that the interrupt request is on.
+    line: DirectLine,
     out: DriverId,
     /// What the output driver last drove: None before the first time.
     driven: Option<bool>,
@@ -277,6 +284,7 @@ impl Regs {
         encoder: bool,
         gate: Gate,
         irq: u32,
+        line: u32,
         out: DriverId,
     ) -> Self {
         Regs {
@@ -286,6 +294,7 @@ impl Regs {
             gate,
             told: Hold::Idle,
             irq,
+            line: DirectLine::new(line),
             out,
             driven: None,
             isr: 0,

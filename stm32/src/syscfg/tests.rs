@@ -337,7 +337,7 @@ fn a_remap_under_an_armed_exti_line_is_refused() {
     let fault = ComponentFault::Peripheral {
         peripheral: "EXTI".into(),
         fault: PeripheralFault::Unmodelled {
-            what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
+            what: "a SYSCFG remap of a pin under an unmasked EXTI line with an edge selected",
         },
     };
     let time = b.mcu.time_of_cycle(b.mcu.cycles() + 10);

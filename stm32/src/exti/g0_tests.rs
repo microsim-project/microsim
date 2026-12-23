@@ -228,18 +228,25 @@ fn lines_32_and_33_can_be_masked() {
     assert_eq!(b.read(reg::IMR2), 0x2, "a byte leaves the others alone");
 }
 
-/// RM0444 rev 6 sections 13.5.13 and 13.5.15.
+/// RM0444 rev 6 sections 13.5.13 and 13.5.15: EXTI_EMR1 has every line of the
+/// STM32G071 but 20, 22 and 24, and EXTI_EMR2 lines 32 and 33, all masked after
+/// reset. Of the direct lines (table 65), the model has the events of the RTC,
+/// TAMP and the LPTIMs.
 #[test]
-fn cpu_events_are_refused() {
+fn events_can_be_unmasked_for_the_lines_whose_sources_send_them() {
     let mut b = bench();
-    for (offset, what) in [
-        (reg::EMR1, "CPU events from EXTI (EXTI_EMR1)"),
-        (reg::EMR2, "CPU events from EXTI (EXTI_EMR2)"),
-    ] {
-        assert_eq!(b.write(offset, 1), refused(what));
-        b.set(offset, 0);
-        assert_eq!(b.read(offset), 0);
+    assert_eq!((b.read(reg::EMR1), b.read(reg::EMR2)), (0, 0));
+    for line in 0..32 {
+        let written = b.write(reg::EMR1, 1 << line);
+        match line {
+            20 | 22 | 24 => assert_eq!(written, refused("a reserved bit of EXTI_EMR1")),
+            0..=19 | 21 | 29 | 30 => assert_eq!((written, b.read(reg::EMR1)), (Ok(()), 1 << line)),
+            _ => assert_eq!(written, refused(NO_EVENTS)),
+        }
+        let what = if line < 2 { NO_EVENTS } else { "a reserved bit of EXTI_EMR2" };
+        assert_eq!(b.write(reg::EMR2, 1 << line), refused(what));
     }
+    assert_eq!(b.read(reg::EMR2), 0);
 }
 
 /// RM0444 rev 6 section 13.5.11: 0x04 is port E, which table 1 gives the

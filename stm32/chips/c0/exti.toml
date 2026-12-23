@@ -22,4 +22,4 @@ EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }
 EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }
 EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }
 IMR1 = { offset = 0x80, reset = 0xFFF8_0000, bits = 0x8288_FFFF, checked = true }
-EMR1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
+EMR1 = { offset = 0x84, reset = 0x0000_0000, bits = 0x8288_FFFF, checked = true }

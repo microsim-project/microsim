@@ -184,6 +184,38 @@ fn a_masked_line_sets_no_pending_bit() {
     assert_eq!(b.at(160).pending(), (0, 0), "the edge before is gone");
 }
 
+/// RM0490 rev 6 section 14.4, table 61: with EXTI_EMR1 alone, no pending bit is
+/// latched, and with both masks set, one is. Section 14.5.3: EXTI_SWIER1 is a
+/// rising edge.
+#[test]
+fn an_event_leaves_no_pending_bit() {
+    let mut b = bench();
+    let pa0 = b.pa0;
+    b.set(reg::RTSR1, 1).set(reg::EMR1, 1).drive(pa0, Drive::High, 100);
+    assert_eq!(b.at(110).pending(), (0, 0));
+    b.set(reg::SWIER1, 1);
+    assert_eq!((b.pending(), b.read(reg::EMR1)), ((0, 0), 1));
+    b.set(reg::IMR1, IMR_RESET | 1).set(reg::SWIER1, 1);
+    assert_eq!(b.pending(), (1, 0));
+}
+
+/// RM0490 rev 6 section 14.5.13: EXTI_EMR1 has lines 0 to 15, 19, 23, 25 and
+/// 31, all masked after reset. The model has no source for the events of the
+/// last three, which table 60 gives I2C1, USART1 and the LSE's security system.
+#[test]
+fn events_can_be_unmasked_for_the_pins_and_the_rtc() {
+    let mut b = bench();
+    assert_eq!(b.read(reg::EMR1), 0);
+    for line in 0..32 {
+        let written = b.write(reg::EMR1, 1 << line);
+        match line {
+            0..=15 | 19 => assert_eq!((written, b.read(reg::EMR1)), (Ok(()), 1 << line)),
+            23 | 25 | 31 => assert_eq!(written, refused(NO_EVENTS)),
+            _ => assert_eq!(written, refused("a reserved bit of EXTI_EMR1")),
+        }
+    }
+}
+
 /// RM0490 rev 6 section 14.5.4: a pending bit "is cleared by writing 1 into
 /// it", and the other bits stay.
 #[test]
@@ -310,7 +342,6 @@ fn registers_take_bytes_and_halfwords() {
 #[test]
 fn unmodelled_settings_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::EMR1, 1), refused("CPU events from EXTI (EXTI_EMR1)"));
     assert_eq!(
         b.write(reg::EXTICR1, 0x04),
         refused("an EXTI_EXTICRx value of no port of the chip")

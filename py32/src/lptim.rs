@@ -109,11 +109,11 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::exti::DirectLine;
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
-use crate::exti::DirectLine;
 use crate::kernel::Kernel;
 use crate::rcc::{LPTIM_LSE, LPTIM_LSI, LPTIMSEL};
 

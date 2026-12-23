@@ -51,8 +51,9 @@
 //! each tick of ck_apre, or at each new second with MASKSS = 0 (section
 //! 24.6.14). A match sets ALRAF, and ALRAF with ALRAIE requests the
 //! interrupt. That goes to the NVIC directly, and wakes the chip from Stop
-//! mode if EXTI_IMR1 unmasks EXTI's line 19 (sections 5.3 and 14.3.2). Stop
-//! mode is a fault while the line is masked and the alarm could request its
+//! mode if EXTI_IMR1 unmasks EXTI's line 19 (sections 5.3 and 14.3.2). If
+//! EXTI_EMR1 does, the request sends the core an event as it rises. Stop
+//! mode is a fault while both mask the line and the alarm could request its
 //! interrupt, and while it does request it without waking the core, which
 //! aborts the entry on the chip (table 28, note 2). ALRAWF rises at the second
 //! RTCCLK edge after ALRAE is cleared.
@@ -143,6 +144,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
@@ -318,8 +320,8 @@ pub const G0: Layout = Layout {
                    6 section 2.10.1)",
 };
 
-/// The RTC's line in EXTI_IMR1. RM0490 rev 6 section 5.3 and table 60.
-const EXTI_LINE: u32 = 1 << 19;
+/// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
+const EXTI_LINE: u32 = 19;
 
 /// The registers of the STM32C0's RTC, with their power-on values.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -667,6 +669,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    /// The line in EXTI that the interrupt request is on.
+    line: DirectLine,
     protection: Protection,
     /// The calendar, `None` until it is initialised after a reset of the RTC.
     counter: Option<Counter>,
@@ -726,6 +730,7 @@ impl Regs {
             names: Names::new(description),
             gate,
             irq,
+            line: DirectLine::new(EXTI_LINE),
             protection: Protection::Locked,
             counter: None,
             prer: PRER_RESET,
@@ -1185,10 +1190,10 @@ impl Regs {
                 continue;
             }
             let on = self.cr & ALRAE << i != 0;
-            if !standby && on && cx.shared::<Shared>().exti_lines & EXTI_LINE == 0 {
+            if !standby && on && !self.line.wakes(cx) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
-                           EXTI_IMR1, so that it does not wake the chip",
+                           EXTI_IMR1 and EXTI_EMR1, so that it does not wake the chip",
                 });
             }
             if self.events[i].flag.is_some() {
@@ -1204,11 +1209,12 @@ impl Regs {
         Ok(())
     }
 
-    /// Tell RCC whether the RTC needs RTCCLK, PWR whether it requests its
-    /// interrupt, and TAMP whether the calendar has overflowed.
+    /// Tell RCC whether the RTC needs RTCCLK, EXTI and PWR whether it requests
+    /// its interrupt, and TAMP whether the calendar has overflowed.
     fn publish(&mut self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
         let requests = self.misr() != 0;
+        self.line.follow(requests, cx);
         let overflowed = self.overflowed;
         if let Some(Signals { wakes, overflows }) = &mut self.signals {
             cx.shared_mut::<Shared>().calendar_overflowed = overflowed;

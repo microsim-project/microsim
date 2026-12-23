@@ -10,11 +10,11 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
-use super::stop_tests::{FIRMWARE, GO, ISER};
+use super::stop_tests::{DEEP, FIRMWARE, GO, ISER};
 use super::*;
 use crate::stm32g071::{Config, PART, Param, device};
-use crate::testing::place_crystal;
-use crate::{rtc, tamp};
+use crate::testing::{WFE, WFI, patched, place_crystal};
+use crate::{lptim, rtc, tamp};
 
 const RTC: u32 = 0x4000_2800;
 const TAMP: u32 = 0x4000_B000;
@@ -30,10 +30,12 @@ const RCC_CSR: u32 = 0x4002_1060;
 const FLASH_ACR: u32 = 0x4002_2000;
 const EXTI_RTSR1: u32 = 0x4002_1800;
 const EXTI_IMR1: u32 = 0x4002_1880;
+const EXTI_EMR1: u32 = 0x4002_1884;
 const GPIOA: u32 = 0x5000_0000;
 const IWDG_KR: u32 = 0x4000_3000;
 const I2C1: u32 = 0x4000_5400;
 const LPTIM1: u32 = 0x4000_7C00;
+const LPTIM2: u32 = 0x4000_9400;
 const LPUART1: u32 = 0x4000_8000;
 
 /// RCC_APBENR1's bits: LPUART1, I2C1, PWR and LPTIM1. RM0444 rev 6 section
@@ -73,9 +75,20 @@ fn bench() -> Bench {
 
 /// [`bench`] with the chip that `config` describes.
 fn bench_as(config: Config) -> Bench {
+    running(FIRMWARE, config)
+}
+
+/// [`bench`] with firmware that sleeps with WFE in place of WFI, and with the
+/// other `patches`.
+fn with_wfe(patches: &[(u16, u16)]) -> Bench {
+    let patches = [&[(WFI, WFE)], patches].concat();
+    running(&patched(FIRMWARE, &patches), Config::new(device()))
+}
+
+fn running(elf: &[u8], config: Config) -> Bench {
     let config = config.params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
     let net = mcu.pin("PA0").unwrap();
@@ -243,14 +256,23 @@ fn the_rtc_wakes_the_chip() {
     }
 }
 
+/// The mask that lets EXTI's line 21 through.
+#[derive(Clone, Copy, PartialEq)]
+enum Unmasked {
+    Interrupt,
+    Event,
+    Neither,
+}
+
 /// The interrupt of TAMP wakes the chip from Stop mode, through EXTI's direct
-/// line 21. With the line masked, the entry is refused.
+/// line 21, and so does the line's event, which ends WFE with the interrupt
+/// disabled in the NVIC. With the line masked, the entry is refused.
 ///
-/// RM0444 rev 6 tables 65 and 163.
+/// RM0444 rev 6 tables 31, 65 and 163.
 #[test]
 fn tamp_wakes_the_chip() {
-    for masked in [false, true] {
-        let mut b = bench();
+    for unmasked in [Unmasked::Interrupt, Unmasked::Event, Unmasked::Neither] {
+        let mut b = if unmasked == Unmasked::Event { with_wfe(&[]) } else { bench() };
         b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
         b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2);
         for key in [rtc::KEY1, rtc::KEY2] {
@@ -260,10 +282,15 @@ fn tamp_wakes_the_chip() {
         b.set(RTC + rtc::reg::PRER, 3).set(RTC + rtc::reg::TR, 0x0023_5950);
         b.set(RTC + rtc::reg::DR, 0x0099_9231).set(RTC + rtc::reg::ICSR, 0);
         b.set(TAMP + tamp::reg::IER, tamp::ITAMP5);
-        if masked {
-            b.modify(EXTI_IMR1, 1 << 21, 0);
+        if unmasked != Unmasked::Interrupt {
+            b.modify(EXTI_IMR1, 1 << 21, 0).set(ISER, 0);
+        }
+        if unmasked == Unmasked::Event {
+            b.set(EXTI_EMR1, 1 << 21);
+        }
+        if unmasked == Unmasked::Neither {
             let what = "Stop mode with an interrupt of TAMP on and its line 21 masked in \
-                        EXTI_IMR1, so that it does not wake the chip";
+                        EXTI_IMR1 and EXTI_EMR1, so that it does not wake the chip";
             assert_eq!(b.sleep(), refused("TAMP", what));
             continue;
         }
@@ -273,6 +300,30 @@ fn tamp_wakes_the_chip() {
         b.after(Time::from_ms(1));
         assert!(!b.stopped());
         assert_eq!(b.read(TAMP + tamp::reg::SR), tamp::ITAMP5);
+    }
+}
+
+/// LPTIM1 and LPTIM2 end WFE in Sleep mode through EXTI's direct lines 29 and
+/// 30, with their interrupts disabled in the NVIC.
+///
+/// RM0444 rev 6 table 65 and section 13.3.2: "The EXTI direct event is able to
+/// generate a CPU event. This CPU event wakes up the CPU."
+#[test]
+fn the_lptims_end_wfe_through_their_direct_lines() {
+    for (base, line) in [(LPTIM1, 29), (LPTIM2, 30)] {
+        for unmasked in [true, false] {
+            let mut b = with_wfe(&[DEEP]);
+            b.set(RCC_APBENR1, 0b11 << 30).set(ISER, 0);
+            b.set(EXTI_EMR1, u32::from(unmasked) << line);
+            b.set(base + lptim::reg::IER, lptim::ARRM).set(base + lptim::reg::CR, lptim::ENABLE);
+            b.set(base + lptim::reg::ARR, 800).after(Time::from_us(1));
+            b.set(base + lptim::reg::CR, lptim::ENABLE | lptim::SNGSTRT);
+            // 800 periods of 16 MHz are 50 µs.
+            b.stop().after(Time::from_us(30));
+            assert!(b.stopped());
+            b.after(Time::from_us(20));
+            assert_eq!(b.stopped(), !unmasked, "line {line}");
+        }
     }
 }
 

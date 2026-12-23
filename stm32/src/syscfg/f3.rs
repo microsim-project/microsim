@@ -262,7 +262,7 @@ fn set_exticr(old: [u32; 4], exticr: [u32; 4], cx: &mut BusCx) -> Result<(), Per
     let moved = (0..16).filter(|&line| port_value(&old, line) != port_value(&exticr, line));
     if moved.into_iter().any(|line| shared.exti_watched >> line & 1 != 0) {
         return refused(
-            "moving an EXTI line that can set its pending bit to another port (SYSCFG_EXTICRx)",
+            "moving an unmasked EXTI line with an edge selected to another port (SYSCFG_EXTICRx)",
         );
     }
     if exticr != old {

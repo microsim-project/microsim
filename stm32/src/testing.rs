@@ -39,3 +39,21 @@ pub(crate) fn add_crystal(sim: &mut Sim, pins: Option<&CrystalPins>, hz: u64, st
     let crystal = Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(hz)) };
     crystal_with_load(&mut sim.build_component("Y1", None), pins, crystal, LOAD);
 }
+
+/// The instructions WFI and WFE. DDI 0419E sections A6.7.76 and A6.7.75.
+pub(crate) const WFI: u16 = 0xBF30;
+pub(crate) const WFE: u16 = 0xBF20;
+
+/// The firmware `elf` with other instructions: of each pair, the first is in it
+/// once and becomes the second.
+pub(crate) fn patched(elf: &[u8], instructions: &[(u16, u16)]) -> Vec<u8> {
+    let mut elf = elf.to_vec();
+    for &(from, to) in instructions {
+        let (halves, _) = elf.as_chunks_mut::<2>();
+        let mut halves = halves.iter_mut().filter(|half| **half == from.to_le_bytes());
+        let half = halves.next().expect("the firmware has the instruction");
+        assert!(halves.next().is_none(), "{from:#06x} is in the firmware twice");
+        *half = to.to_le_bytes();
+    }
+    elf
+}

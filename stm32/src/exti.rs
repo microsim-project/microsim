@@ -11,45 +11,52 @@
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function wakes when the pin of a line that
-//! can raise an interrupt changes.
+//! can raise an interrupt or send an event changes.
 //!
 //! Each line selects a pin from a port in EXTI_EXTICRx (section 14.5.11), and
 //! sees that pin's input, which analog mode switches off (section 8.3.12).
 //! A floating or unknown input reads as low, and is a finding. An edge that
 //! EXTI_RTSR1 or EXTI_FTSR1 selects sets the line's rising or falling
 //! pending bit, but only while EXTI_IMR1 unmasks the line (section 14.3.1:
-//! "The pending register is only set for an unmasked interrupt"). Setting a
-//! bit of EXTI_SWIER1 is a rising edge on its line, whatever RTSR1 says
-//! (section 14.4). Writing 1 to a pending bit clears it.
+//! "The pending register is only set for an unmasked interrupt"). While
+//! EXTI_EMR1 unmasks the line, the edge sends the core an event too, which
+//! ends WFE and leaves nothing to clear (table 61). Setting a bit of
+//! EXTI_SWIER1 is a rising edge on its line, whatever RTSR1 says (section
+//! 14.4). Writing 1 to a pending bit clears it.
 //!
-//! An edge sets the pending bit at the first HCLK edge after it, and a
-//! pending bit requests the interrupt from the edge after that. Lines 0 and
-//! 1 share the interrupt EXTI0_1, lines 2 and 3 EXTI2_3, and lines 4 to 15
-//! EXTI4_15 (table 56). On the G0, line 16, the PVD's, has the interrupt PVD,
-//! and lines 17 and 18, the comparators', COMP (RM0444 rev 6 tables 61 and
-//! 65).
+//! An edge sets the pending bit, and sends the event, at the first HCLK edge
+//! after it, and a pending bit requests the interrupt from the edge after that.
+//! Lines 0 and 1 share the interrupt EXTI0_1, lines 2 and 3 EXTI2_3, and lines
+//! 4 to 15 EXTI4_15 (table 56). On the G0, line 16, the PVD's, has the
+//! interrupt PVD, and lines 17 and 18, the comparators', COMP (RM0444 rev 6
+//! tables 61 and 65).
 // TODO: measure on hardware: how many HCLK cycles the edge detection and
 // synchronisation take; whether an edge reaches EXTI when its pin leaves
 // analog mode, or when EXTI_EXTICRx moves a line to a pin at another level
 // (the model: no); whether a pending bit still requests the interrupt after
 // its line is masked again (the model: it does, as the mask comes before the
-// pending register in figure 26).
+// pending register in figure 26); and whether a direct line sends an event as
+// EXTI_EMR1 unmasks it while its request is there already (the model: no).
 //!
-//! Not modelled, and a fault when selected: CPU events (EXTI_EMR1 and
-//! EXTI_EMR2), the edges of lines 16 to 18, whose sources have no model, though
-//! EXTI_SWIER1 can trigger the lines, and lines on a port the chip does not
+//! Not modelled, and a fault when selected: the edges of lines 16 to 18, whose
+//! sources have no model, though EXTI_SWIER1 can trigger the lines, the events
+//! of the direct lines but those below, and lines on a port the chip does not
 //! have, on a reserved port value, or on a pin that the option bytes make
 //! something else or that a crystal oscillator has. A SYSCFG remap that moves
-//! the GPIO of a line that can set its pending bit to another pin is a fault
+//! the GPIO of an unmasked line with an edge selected to another pin is a fault
 //! too (see [`crate::syscfg`]): neither document says whether the move is an
 //! edge.
 //!
 //! A line that EXTI_IMR1 unmasks wakes the chip from Stop mode with its
-//! interrupt (see [`crate::pwr`]). The direct line 19 is the RTC's, which
-//! checks its mask. The masks of the other direct lines are kept, but their
-//! sources do not wake the chip in the model. Stop mode with a pending bit
-//! set whose interrupt does not wake the core is a fault: the chip aborts
-//! the entry then, whatever the NVIC has enabled (RM0490 rev 6 table 28,
+//! interrupt, and one that EXTI_EMR1 unmasks with its event, if WFE entered it
+//! (see [`crate::pwr`]). The direct lines have no edge to select and no pending
+//! bit, and send their event as their source's interrupt request rises (section
+//! 14.4). Line 19 is the RTC's, and on the G0 line 21 is TAMP's and lines 29
+//! and 30 the LPTIMs' (RM0444 rev 6 table 65). The RTC and TAMP check their
+//! masks as the chip stops. The interrupt masks of the other direct lines are
+//! kept, but their sources do not wake the chip in the model. Stop mode with a
+//! pending bit set whose interrupt does not wake the core is a fault: the chip
+//! aborts the entry then, whatever the NVIC has enabled (RM0490 rev 6 table 28,
 //! note 2).
 
 use std::iter;
@@ -91,6 +98,10 @@ const PVD_LINE: u32 = 1 << 16;
 /// The lines of the outputs of COMP1 and COMP2. RM0444 rev 6 table 65.
 const COMP_LINES: u32 = 0b11 << 17;
 
+/// The direct lines whose sources send events: the RTC's, TAMP's, and those of
+/// LPTIM1 and LPTIM2. RM0490 rev 6 table 60 and RM0444 rev 6 table 65.
+const EVENT_LINES: u32 = 1 << 19 | 1 << 21 | 0b11 << 29;
+
 /// EXTI_IMR1's reset value, with the direct lines unmasked.
 const IMR_RESET: u32 = 0xFFF8_0000;
 
@@ -110,6 +121,9 @@ const GROUPS: [(&str, u32); 5] = [
     ("EXTI4_15", 0xFFF0),
     ("COMP", COMP_LINES),
 ];
+
+/// Why a direct line's event cannot be unmasked.
+const NO_EVENTS: &str = "the events of a direct EXTI line whose source sends none in the model";
 
 /// Who reports an unclear input.
 const BY: &str = "an EXTI line";
@@ -156,6 +170,36 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.shared.exti_lines = IMR_RESET;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// A direct line, as the peripheral that it is on drives it.
+#[derive(Clone, Copy)]
+pub struct DirectLine {
+    /// Its bit in the masks.
+    bit: u32,
+    high: bool,
+}
+
+impl DirectLine {
+    pub const fn new(line: u32) -> Self {
+        DirectLine { bit: 1 << line, high: false }
+    }
+
+    /// Follow the peripheral's interrupt request, and send the core an event as
+    /// it rises, if the event mask lets it through.
+    pub fn follow(&mut self, requested: bool, cx: &mut BusCx) {
+        let rises = requested && !self.high;
+        self.high = requested;
+        if rises && cx.shared::<Shared>().exti_events & self.bit != 0 {
+            cx.send_event();
+        }
+    }
+
+    /// Whether the line can wake the chip from Stop mode.
+    pub fn wakes(self, cx: &BusCx) -> bool {
+        let shared = cx.shared::<Shared>();
+        (shared.exti_lines | shared.exti_events) & self.bit != 0
+    }
 }
 
 /// Catch up, and again when a watched pin changes, when a pending bit's
@@ -271,7 +315,9 @@ pub struct Regs {
     lines: u32,
     /// The lines with a bit in EXTI_IMR1, configurable and direct.
     imr_bits: u32,
-    /// The bits of EXTI_IMR2, on a chip that has it.
+    /// The lines with a bit in EXTI_EMR1.
+    emr_bits: u32,
+    /// The bits of EXTI_IMR2 and EXTI_EMR2, on a chip that has them.
     imr2_bits: Option<u32>,
     /// Each interrupt's number and its lines.
     groups: Vec<(u32, u32)>,
@@ -282,6 +328,7 @@ pub struct Regs {
     exticr: [u32; 4],
     imr: u32,
     imr2: u32,
+    emr: u32,
     /// The pins' changes up to this time have been looked at.
     seen: Time,
     /// Edges found but not yet synchronised: the cycle at which each sets its
@@ -291,7 +338,7 @@ pub struct Regs {
     raised_at: [u64; 32],
     /// The nets of SYSCFG's remaps.
     remaps: Vec<NetId>,
-    /// For each line that can set its pending bit, its port value and the
+    /// For each active line (see [`Regs::active`]), its port value and the
     /// net it was last caught up on.
     watching: [Option<(u32, NetId)>; 16],
     /// What each of these lines has seen at `seen`.
@@ -320,6 +367,7 @@ impl Regs {
             names: Names::new(description),
             lines,
             imr_bits: bits(description, "IMR1"),
+            emr_bits: bits(description, "EMR1"),
             imr2_bits: description.register("IMR2").map(|_| bits(description, "IMR2")),
             groups,
             rtsr: 0,
@@ -329,6 +377,7 @@ impl Regs {
             exticr: [0; 4],
             imr: IMR_RESET,
             imr2: IMR2_RESET,
+            emr: 0,
             seen: Time::ZERO,
             arriving: Vec::new(),
             raised_at: [0; 32],
@@ -338,10 +387,10 @@ impl Regs {
         }
     }
 
-    /// The lines whose pin can set a pending bit: an edge selected and the
-    /// interrupt unmasked.
+    /// The lines whose pin can set a pending bit or send an event: an edge
+    /// selected, and the interrupt or the event unmasked.
     fn active(&self) -> u32 {
-        (self.rtsr | self.ftsr) & self.imr & GPIO_LINES
+        (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES
     }
 
     /// The port value that EXTI_EXTICRx gives `line`.
@@ -402,22 +451,26 @@ impl Regs {
         }
         if remapped {
             cx.fault(PeripheralFault::Unmodelled {
-                what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
+                what: "a SYSCFG remap of a pin under an unmasked EXTI line with an edge selected",
             });
         }
-        self.sync(cx.cycle);
-    }
-
-    /// Set the pending bits of the edges synchronised by `cycle`.
-    fn sync(&mut self, cycle: u64) {
-        let (due, later) = self.arriving.drain(..).partition(|&(at, ..)| at <= cycle);
+        // The edges synchronised by now take effect.
+        let (due, later) = self.arriving.drain(..).partition(|&(at, ..)| at <= cx.cycle);
         self.arriving = later;
         for (at, line, rising) in due {
-            self.raise(line, rising, at);
+            self.trigger(line, rising, at, cx);
         }
     }
 
-    fn raise(&mut self, line: usize, rising: bool, cycle: u64) {
+    /// Set the pending bit of `line` at `cycle`, and send the core an event, as
+    /// far as the masks allow.
+    fn trigger(&mut self, line: usize, rising: bool, cycle: u64, cx: &mut BusCx) {
+        if self.emr >> line & 1 != 0 {
+            cx.send_event();
+        }
+        if self.imr >> line & 1 == 0 {
+            return;
+        }
         if (self.rpr | self.fpr) >> line & 1 == 0 {
             self.raised_at[line] = cycle;
         }
@@ -477,7 +530,7 @@ impl Regs {
                 self.exticr[((offset - reg::EXTICR1) / 4) as usize]
             }
             reg::IMR1 => self.imr,
-            reg::EMR1 => 0,
+            reg::EMR1 => self.emr,
             reg::IMR2 if self.imr2_bits.is_some() => self.imr2,
             reg::EMR2 if self.imr2_bits.is_some() => 0,
             offset => return Err(self.names.no_model(offset)),
@@ -498,7 +551,7 @@ impl Regs {
         };
         let merge = |old: u32| old & !mask | value;
         let was_active = self.active();
-        let old = (self.rtsr, self.ftsr, self.exticr, self.imr);
+        let old = (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr);
         match offset {
             reg::RTSR1 => {
                 reserved(self.lines, "a reserved bit of EXTI_RTSR1")?;
@@ -513,10 +566,9 @@ impl Regs {
             reg::SWIER1 => {
                 reserved(self.lines, "a reserved bit of EXTI_SWIER1")?;
                 // Section 14.4: a rising edge, "irrespective of the EXTI_RTSR1
-                // register setting", which sets the pending bit only while the
-                // line is unmasked (table 61).
-                for line in each(value & self.imr) {
-                    self.raise(line, true, cx.cycle);
+                // register setting".
+                for line in each(value) {
+                    self.trigger(line, true, cx.cycle, cx);
                 }
             }
             reg::RPR1 => {
@@ -551,19 +603,24 @@ impl Regs {
                 }
                 self.imr = merge(self.imr);
             }
-            reg::EMR1 => reserved(0, "CPU events from EXTI (EXTI_EMR1)")?,
+            reg::EMR1 => {
+                reserved(self.emr_bits, "a reserved bit of EXTI_EMR1")?;
+                reserved(self.lines | EVENT_LINES, NO_EVENTS)?;
+                self.emr = merge(self.emr);
+            }
             offset if self.imr2_bits.is_some() && matches!(offset, reg::IMR2 | reg::EMR2) => {
                 self.write_masks_2(offset, value, mask)?;
             }
             offset => return Err(self.names.no_model(offset)),
         }
         if let Err(fault) = self.check_lines(was_active, cx) {
-            (self.rtsr, self.ftsr, self.exticr, self.imr) = old;
+            (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr) = old;
             return Err(fault);
         }
         // Borrowing what is shared to change it has every peripheral polled.
-        if self.imr != old.3 {
-            cx.shared_mut::<Shared>().exti_lines = self.imr;
+        if (self.imr, self.emr) != (old.3, old.4) {
+            let shared = cx.shared_mut::<Shared>();
+            (shared.exti_lines, shared.exti_events) = (self.imr, self.emr);
         }
         Ok(())
     }
@@ -573,7 +630,10 @@ impl Regs {
     fn write_masks_2(&mut self, offset: u32, value: u32, mask: u32) -> Result<(), PeripheralFault> {
         let bits = self.imr2_bits.unwrap_or(0);
         let refusal = match offset {
-            reg::EMR2 => (value != 0).then_some("CPU events from EXTI (EXTI_EMR2)"),
+            reg::EMR2 => {
+                let reserved = (value & !bits != 0).then_some("a reserved bit of EXTI_EMR2");
+                reserved.or((value != 0).then_some(NO_EVENTS))
+            }
             // RM0444 rev 6 section 13.5.14: the reserved bits "must be kept
             // at reset value".
             _ => {

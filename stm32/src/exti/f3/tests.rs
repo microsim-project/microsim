@@ -14,6 +14,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32f303::{Config, PART, Standalone, device};
+use crate::testing::{WFE, WFI, patched};
 
 const EXTI: u32 = 0x4001_0400;
 const SYSCFG_EXTICR4: u32 = 0x4001_0014;
@@ -56,19 +57,22 @@ struct Bench {
     pc13: DriverId,
 }
 
-/// An F303 sleeping in a WFI loop, with GPIOA, GPIOC and SYSCFG clocked, and
-/// PA0 and PC13 inputs, as they reset, driven high from outside.
-fn bench() -> Bench {
-    bench_running(thumb_asm!(
-        cpu = "cortex-m4",
-        "
+/// A WFI loop.
+const SLEEPER: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    "
             .word 0x20001000, main
             .thumb_func
         main:
             wfi
             b main
         "
-    ))
+);
+
+/// An F303 sleeping in a WFI loop, with GPIOA, GPIOC and SYSCFG clocked, and
+/// PA0 and PC13 inputs, as they reset, driven high from outside.
+fn bench() -> Bench {
+    bench_running(SLEEPER)
 }
 
 /// The chip of [`bench`] running `elf`.
@@ -308,15 +312,44 @@ fn a_reserved_bit_is_refused() {
     assert_eq!(b.write(reg::IMR2, 0xFFFF_FFFC), refused("a reserved bit of EXTI_IMR2"));
 }
 
-/// RM0316 rev 10 sections 14.3.2 and 14.3.8: EMR1 and EMR2 unmask events to
-/// the CPU, which are not modelled.
+/// RM0316 rev 10 sections 14.3.2 and 14.3.8: EMR1 has every line of the first
+/// set, and EMR2 lines 32 to 35, all masked after reset.
 #[test]
-fn cpu_events_are_refused() {
+fn events_can_be_unmasked_for_every_line() {
     let mut b = bench();
-    b.set(reg::EMR1, 0).set(reg::EMR2, 0);
-    let what = "CPU events from EXTI (EXTI_EMRx)";
-    assert_eq!(b.write(reg::EMR1, 1), refused(what));
-    assert_eq!(b.write(reg::EMR2, 1), refused(what));
+    assert_eq!((b.read(reg::EMR1), b.read(reg::EMR2)), (0, 0));
+    b.set(reg::EMR1, u32::MAX).set(reg::EMR2, 0xF);
+    assert_eq!((b.read(reg::EMR1), b.read(reg::EMR2)), (u32::MAX, 0xF));
+    assert_eq!(b.write(reg::EMR2, 0x10), refused("a reserved bit of EXTI_EMRx"));
+}
+
+/// An edge or a software trigger on a line that only EXTI_EMR1 unmasks ends WFE
+/// and sets no pending bit. A masked line does not end it.
+///
+/// RM0316 rev 10 section 14.2.5: "When the selected edge occurs on the event
+/// line, an event pulse is generated. The pending bit corresponding to the
+/// event line is not set." It has software generate an "interrupt/event
+/// request" too.
+#[test]
+fn an_event_ends_wfe_and_leaves_no_pending_bit() {
+    // WFE in place of WFI, and then B to itself.
+    let program = patched(SLEEPER, &[(WFI, WFE), (0xE7FD, 0xE7FE)]);
+    for (unmasked, software) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut b = bench_running(&program);
+        let pc13 = b.pc13;
+        b.set(reg::FTSR1, 1 << 13).set(reg::EMR1, u32::from(unmasked) << 13);
+        b.at(1000);
+        assert!(b.mcu.cpu.sleeping());
+        if software {
+            b.set(reg::SWIER1, 1 << 13);
+        } else {
+            b.drive(pc13, Drive::Low, 1000);
+        }
+        let time = b.mcu.time_of_cycle(1100);
+        assert_eq!(b.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(b.mcu.cpu.sleeping(), !unmasked, "software: {software}");
+        assert_eq!(b.read(reg::PR1), 0);
+    }
 }
 
 /// The line of a pin is that which SYSCFG_EXTICRx selects (RM0316 rev 10
@@ -330,7 +363,7 @@ fn a_line_sees_the_port_that_syscfg_selects_and_keeps_it_while_watched() {
         b.mcu.write(SYSCFG_EXTICR4, Size::Word, 0),
         refused_by(
             "SYSCFG",
-            "moving an EXTI line that can set its pending bit to another port (SYSCFG_EXTICRx)"
+            "moving an unmasked EXTI line with an edge selected to another port (SYSCFG_EXTICRx)"
         )
     );
     b.drive(pc13, Drive::Low, 100);

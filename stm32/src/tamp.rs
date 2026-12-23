@@ -21,10 +21,10 @@
 //!
 //! The interrupt goes to the NVIC, on the RTC's vector, and to PWR's internal
 //! wake-up line, which wakes the chip from Standby and Shutdown. It wakes it
-//! from Stop mode if EXTI_IMR1 unmasks EXTI's line 21 (table 65). As with the
-//! RTC, Stop mode is a fault while the line is masked and an interrupt of TAMP
-//! is on, and any of the modes is while it is requested, which aborts the
-//! entry.
+//! from Stop mode if EXTI_IMR1 unmasks EXTI's line 21 (table 65), and sends the
+//! core an event if EXTI_EMR1 does. As with the RTC, Stop mode is a fault while
+//! both mask the line and an interrupt of TAMP is on, and any of the modes is
+//! while it is requested, which aborts the entry.
 //!
 //! Not modelled, and a fault: the tamper inputs TAMP_INx, whose settings in
 //! TAMP_CR2 and TAMP_FLTCR are kept, as they change nothing while TAMPxE is
@@ -44,6 +44,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
 
+use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::rcc::RTC_DOMAIN_RESET;
 use crate::rtc::CALENDAR_OVERFLOW;
@@ -76,8 +77,8 @@ const CR2_BITS: u32 = TAMP << 24 | TAMP << 16 | TAMP;
 /// Section 31.6.3.
 const FLTCR_BITS: u32 = 0xFF;
 
-/// TAMP's line in EXTI_IMR1. Table 65.
-const EXTI_LINE: u32 = 1 << 21;
+/// TAMP's line in EXTI. Table 65.
+const EXTI_LINE: u32 = 21;
 
 /// TAMP's registers, with their reset values after an RTC domain reset.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -106,6 +107,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
+        line: DirectLine::new(EXTI_LINE),
         cr1: CR1_RESET,
         cr2: 0,
         fltcr: 0,
@@ -141,6 +143,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    /// The line in EXTI that the interrupt request is on.
+    line: DirectLine,
     cr1: u32,
     cr2: u32,
     fltcr: u32,
@@ -191,9 +195,10 @@ impl Regs {
         self.sr & self.ier
     }
 
-    /// Tell PWR whether TAMP requests its interrupt.
+    /// Tell EXTI and PWR whether TAMP requests its interrupt.
     fn publish(&mut self, cx: &mut BusCx) {
         let requests = self.misr() != 0;
+        self.line.follow(requests, cx);
         let (driver, high) = &mut self.wakes;
         if *high != requests {
             *high = requests;
@@ -322,10 +327,10 @@ impl Registers for Regs {
         }
         let shared = cx.shared::<Shared>();
         let on = self.cr1 & self.ier & ITAMP5 != 0;
-        if shared.standby.is_none() && on && shared.exti_lines & EXTI_LINE == 0 {
+        if shared.standby.is_none() && on && !self.line.wakes(cx) {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with an interrupt of TAMP on and its line 21 masked in EXTI_IMR1, \
-                       so that it does not wake the chip",
+                what: "Stop mode with an interrupt of TAMP on and its line 21 masked in EXTI_IMR1 \
+                       and EXTI_EMR1, so that it does not wake the chip",
             });
         }
         if self.misr() != 0 {

@@ -37,7 +37,8 @@
 //! system clock (see [`crate::rcc`]).
 //!
 //! An interrupt from an EXTI line wakes the chip: of a pin, or the RTC's
-//! alarm through line 19 (tables 28 and 29). HCLK runs again, and the core
+//! alarm through line 19 (tables 28 and 29). If WFE entered Stop mode, a line's
+//! event does too. HCLK runs again, and the core
 //! with it, the wake-up time after that, which is longer if FPD_STOP powered
 //! the flash memory down. The wake-up times are parameters of the chip, such as
 //! tWUSTOP0.

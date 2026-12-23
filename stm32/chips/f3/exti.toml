@@ -36,13 +36,13 @@ interrupts = [
 # that chip reads 0x0000_000C.
 [register]
 IMR1 = { offset = 0x00, reset = 0x1F80_0000, bits = 0xFFFF_FFFF, checked = true }
-EMR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+EMR1 = { offset = 0x04, reset = 0x0000_0000, bits = 0xFFFF_FFFF, checked = true }
 RTSR1 = { offset = 0x08, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 FTSR1 = { offset = 0x0C, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 SWIER1 = { offset = 0x10, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 PR1 = { offset = 0x14, reset = 0x0000_0000, bits = 0xE07F_FFFF, checked = true }
 IMR2 = { offset = 0x20, reset = 0x0000_000C, bits = 0x0000_000F, checked = true }
-EMR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+EMR2 = { offset = 0x24, reset = 0x0000_0000, bits = 0x0000_000F, checked = true }
 RTSR2 = { offset = 0x28, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }
 FTSR2 = { offset = 0x2C, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }
 SWIER2 = { offset = 0x30, reset = 0x0000_0000, bits = 0x0000_0003, checked = true }

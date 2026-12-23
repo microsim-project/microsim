@@ -102,13 +102,13 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::exti::DirectLine;
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::oscillator::Oscillator;
 use microsim_stm32::rcc::RtcClock;
 use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
-use crate::exti::DirectLine;
 
 pub mod reg {
     pub const CRH: u32 = 0x00;
