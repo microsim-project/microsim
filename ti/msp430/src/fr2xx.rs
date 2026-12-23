@@ -18,6 +18,7 @@ pub mod pmm;
 pub mod reset;
 pub mod sfr;
 pub mod sys;
+pub mod vacant;
 pub mod wdt;
 
 /// The family file.
@@ -77,6 +78,8 @@ pub(crate) fn write_lane(old: u16, offset: u32, size: Size, value: u32) -> u16 {
 mod port_tests;
 #[cfg(test)]
 mod rst_tests;
+#[cfg(test)]
+mod snmi_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

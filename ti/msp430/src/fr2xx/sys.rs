@@ -26,11 +26,26 @@
 //! values", and the read clears the flag it gives, SLASE59F table 6-9. A
 //! write clears both: "Writing to this register clears all pending user NMI
 //! flags", SLAU445I table 1-20. SVSH, which table 6-9 gives NMIIFG to as
-//! well, has no model (see [`crate::fr2xx::pmm`]). None of the system NMI's
-//! sources has a model, so
-//! SYSSNIV reads as 0, "No interrupt pending", and a write to it faults. The
-//! boot loader's SYSBSLC, the JTAG mailbox and SYSCFG1 and SYSCFG2, which
-//! belong to the infrared modulation and the ADC, have no model.
+//! well, has no model (see [`crate::fr2xx::pmm`]).
+//!
+//! SYSSNIV gives the system NMI's sources in the same way: vacant memory's
+//! VMAIFG, 12h, ahead of the JTAG mailbox's JMBINIFG, 14h, and JMBOUTIFG, 16h,
+//! and a write clears all three. Its other sources are never set: the FRAM
+//! has no bit errors (see [`crate::fr2xx::frctl`]), and the SVS has no
+//! low-power reset entry (see [`crate::fr2xx::pmm`]).
+//!
+//! The JTAG mailbox is as without a debugger, SLAU445I section 1.10: nothing
+//! reads the outgoing messages or sends incoming ones. A message written to
+//! SYSJMBO0 or SYSJMBO1, its upper byte or the word, clears JMBOUT0FG or
+//! JMBOUT1FG in SYSJMBC, which then stays clear, and SYSJMBI0 and SYSJMBI1
+//! read as 0. The message clears JMBOUTIFG too, in 16-bit mode as SYSJMBO0
+//! is written, and in 32-bit mode, JMBMODE set, once both are, section
+//! 1.10.4. A write that changes JMBOUT0FG or JMBOUT1FG is undefined, as
+//! figure 1-23 has them read-only and table 1-15 "RW". One that sets
+//! JMBIN0FG or JMBIN1FG faults, as only a debugger's message sets them.
+//!
+//! The boot loader's SYSBSLC, and SYSCFG1 and SYSCFG2, which belong to the
+//! infrared modulation and the ADC, have no model.
 
 use std::collections::BTreeSet;
 
@@ -178,8 +193,46 @@ pub mod syscfg0 {
 const UNIV: [(u16, u16, u32); 2] =
     [(ie1::NMIIE, ifg1::NMIIFG, 0x02), (ie1::OFIE, ifg1::OFIFG, 0x04)];
 
+/// SYSSNIV's sources that can be set, in the same way. SLASE59F table 6-9.
+const SNIV: [(u16, u16, u32); 3] = [
+    (ie1::VMAIE, ifg1::VMAIFG, 0x12),
+    (ie1::JMBINIE, ifg1::JMBINIFG, 0x14),
+    (ie1::JMBOUTIE, ifg1::JMBOUTIFG, 0x16),
+];
+
+/// The flags of the system NMI's sources, which a write to SYSSNIV clears.
+const SNIV_FLAGS: u16 = ifg1::VMAIFG | ifg1::JMBINIFG | ifg1::JMBOUTIFG;
+
+/// The value of a vector generator of `sources` with SFRIE1 and SFRIFG1 at
+/// `sfr`: that of the highest source that is set and enabled, whose flag the
+/// read clears, or 0.
+fn vector_of(sfr: &mut [u16; 3], sources: &[(u16, u16, u32)]) -> u32 {
+    let pending = sfr[IE1] & sfr[IFG1];
+    let Some(&(_, bit, value)) = sources.iter().find(|(_, bit, _)| pending & bit != 0) else {
+        return 0;
+    };
+    sfr[IFG1] &= !bit;
+    value
+}
+
+/// The bits of SYSJMBC. SLAU445I section 1.15.3.
+mod sysjmbc {
+    pub const JMBIN0FG: u16 = 0x0001;
+    pub const JMBIN1FG: u16 = 0x0002;
+    pub const JMBOUT0FG: u16 = 0x0004;
+    pub const JMBOUT1FG: u16 = 0x0008;
+    pub const JMBMODE: u16 = 0x0010;
+    /// The bits that the chip has.
+    pub const BITS: u16 = 0x00DF;
+}
+
 /// The offsets of the registers that have a model.
 const SYSCTL: u32 = 0x00;
+const SYSJMBC: u32 = 0x06;
+const SYSJMBI0: u32 = 0x08;
+const SYSJMBI1: u32 = 0x0A;
+const SYSJMBO0: u32 = 0x0C;
+const SYSJMBO1: u32 = 0x0E;
 const SYSUNIV: u32 = 0x1A;
 const SYSSNIV: u32 = 0x1C;
 const SYSRSTIV: u32 = 0x1E;
@@ -192,6 +245,11 @@ pub struct Sys {
     /// The address, size in bytes and name of each register.
     registers: Vec<(u32, u32, String)>,
     sysctl: u16,
+    sysjmbc: u16,
+    /// SYSJMBC after power-on.
+    sysjmbc_reset: u16,
+    /// SYSJMBO0 and SYSJMBO1.
+    sysjmbo: [u16; 2],
     /// The flags of the causes of resets, as the module last saw them: a
     /// reset other than a brownout keeps them.
     resets: u32,
@@ -202,7 +260,18 @@ impl Sys {
         let Some(base) = description.base else { return Err("its SYS has no base".to_owned()) };
         let registers = description.registers.iter();
         let registers = registers.map(|r| (r.address, r.size / 8, r.name.clone())).collect();
-        Ok(Sys { base, registers, sysctl: 0, resets: flag(source::BOR) })
+        let sysjmbc = description.registers.iter().find(|r| r.name == "SYSJMBC");
+        let Some(sysjmbc) = sysjmbc else { return Err("its SYS has no SYSJMBC".to_owned()) };
+        let sysjmbc = sysjmbc.reset.value as u16;
+        Ok(Sys {
+            base,
+            registers,
+            sysctl: 0,
+            sysjmbc,
+            sysjmbc_reset: sysjmbc,
+            sysjmbo: [0; 2],
+            resets: flag(source::BOR),
+        })
     }
 
     /// The fault for an access at `addr` to a register without a model.
@@ -227,17 +296,14 @@ impl MemoryMapped for Sys {
         match offset & !1 {
             SYSCTL => Ok(read_lane(self.sysctl, offset, size)),
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
-            SYSUNIV => {
-                let sfr = &mut cx.shared_mut::<Shared>().sfr;
-                let pending = sfr[IE1] & sfr[IFG1];
-                let Some(&(_, bit, value)) = UNIV.iter().find(|(_, bit, _)| pending & bit != 0)
-                else {
-                    return Ok(0);
-                };
-                sfr[IFG1] &= !bit;
-                Ok(value)
+            SYSJMBC => Ok(read_lane(self.sysjmbc, offset, size)),
+            SYSJMBI0 | SYSJMBI1 => Ok(0),
+            SYSJMBO0 | SYSJMBO1 => {
+                let n = ((offset & !1) - SYSJMBO0) as usize / 2;
+                Ok(read_lane(self.sysjmbo[n], offset, size))
             }
-            SYSSNIV => Ok(0),
+            SYSUNIV => Ok(vector_of(&mut cx.shared_mut::<Shared>().sfr, &UNIV)),
+            SYSSNIV => Ok(vector_of(&mut cx.shared_mut::<Shared>().sfr, &SNIV)),
             SYSRSTIV => {
                 let resets = &mut cx.shared_mut::<Shared>().resets;
                 // The lowest value is the highest priority, SLASE59F table 6-9.
@@ -289,9 +355,22 @@ impl MemoryMapped for Sys {
                 cx.shared_mut::<Shared>().sfr[IFG1] &= !(ifg1::OFIFG | ifg1::NMIIFG);
                 Ok(())
             }
-            SYSSNIV => Err(PeripheralFault::Unmodelled {
-                what: "a write to SYSSNIV, which clears the flags of the system NMI's sources",
+            SYSSNIV => {
+                cx.shared_mut::<Shared>().sfr[IFG1] &= !SNIV_FLAGS;
+                Ok(())
+            }
+            SYSJMBC => self.write_sysjmbc(write_lane(self.sysjmbc, offset, size, value)),
+            SYSJMBI0 | SYSJMBI1 => Err(PeripheralFault::Undefined {
+                what: "a write to SYSJMBI0 or SYSJMBI1, whose bits are read-only",
             }),
+            SYSJMBO0 | SYSJMBO1 => {
+                let n = ((offset & !1) - SYSJMBO0) as usize / 2;
+                self.sysjmbo[n] = write_lane(self.sysjmbo[n], offset, size, value);
+                if size != Size::Byte || offset & 1 != 0 {
+                    self.sent(n, cx);
+                }
+                Ok(())
+            }
             SYSRSTIV => {
                 cx.shared_mut::<Shared>().resets = 0;
                 self.resets = 0;
@@ -320,6 +399,42 @@ impl MemoryMapped for Sys {
     }
 }
 
+impl Sys {
+    /// Write `value` to SYSJMBC.
+    fn write_sysjmbc(&mut self, value: u16) -> Result<(), PeripheralFault> {
+        let new = value & sysjmbc::BITS;
+        let out = sysjmbc::JMBOUT0FG | sysjmbc::JMBOUT1FG;
+        if (self.sysjmbc ^ new) & out != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a write that changes JMBOUT0FG or JMBOUT1FG, which SLAU445I figure 1-23 \
+                       has read-only and table 1-15 \"RW\"",
+            });
+        }
+        if !self.sysjmbc & new & (sysjmbc::JMBIN0FG | sysjmbc::JMBIN1FG) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "JMBIN0FG or JMBIN1FG set by firmware, as the JTAG mailbox has no debugger",
+            });
+        }
+        self.sysjmbc = new;
+        Ok(())
+    }
+
+    /// A message was written to SYSJMBO0 or SYSJMBO1, by `n`: it is not
+    /// ready for another, and JMBOUTIFG clears once the mode's messages are
+    /// all written. SLAU445I sections 1.10.4 and 1.15.3.
+    fn sent(&mut self, n: usize, cx: &mut BusCx) {
+        let out = [sysjmbc::JMBOUT0FG, sysjmbc::JMBOUT1FG];
+        self.sysjmbc &= !out[n];
+        let all = match self.sysjmbc & sysjmbc::JMBMODE != 0 {
+            true => self.sysjmbc & (out[0] | out[1]) == 0,
+            false => n == 0,
+        };
+        if all {
+            cx.shared_mut::<Shared>().sfr[IFG1] &= !ifg1::JMBOUTIFG;
+        }
+    }
+}
+
 impl Peripheral for Sys {
     /// Keeps the flags of the causes of resets as they are, which a PMM's
     /// PMMIFG changes too.
@@ -338,6 +453,13 @@ impl Peripheral for Sys {
         if depth >= Depth::Bor {
             self.sysctl = 0;
         }
+        // SYSJMBC's JMBMODE is `-0`, its other bits `-(0)` and `-(1)`, and
+        // SYSJMBO0 and SYSJMBO1 are `-0`, SLAU445I figures 1-23 to 1-27.
+        self.sysjmbo = [0; 2];
+        self.sysjmbc = match depth >= Depth::Por {
+            true => self.sysjmbc_reset,
+            false => self.sysjmbc & !sysjmbc::JMBMODE,
+        };
         let shared = cx.shared_mut::<Shared>();
         if depth != Depth::Brownout {
             let own = match cause {

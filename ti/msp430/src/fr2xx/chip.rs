@@ -25,9 +25,9 @@
 //! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
 //! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
 //! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, has no model,
-//! and neither has vacant memory: "Reads from vacant memory result in the
-//! value 3FFFh", and an access requests the system NMI, SLAU445I section
-//! 1.9.2. An access to either faults.
+//! and an access to it faults. What is neither is vacant memory, which reads
+//! 3FFFh, and a fetch from which is taken as JMP $: see
+//! [`crate::fr2xx::vacant`].
 //!
 //! "A device that is unprogrammed or blank is defined as having its reset
 //! vector value, at memory address FFFEh, equal to FFFFh. Upon system reset
@@ -49,10 +49,18 @@
 //! does not mask. "When an NMI interrupt is accepted, other NMIs of that
 //! level are automatically disabled", SLAU445I section 1.3.1, until its
 //! handler returns: the core masks the NMIs of its level and below while it
-//! is in progress. Not modelled, and a fault: a maskable interrupt taken
-//! within an NMI's handler, as SLAU445I does not say whether its RETI ends
-//! the masking, and an NMI requested again as its handler returns, which
-//! section 1.3.2 gives only for the system NMI.
+//! is in progress. "Consecutive SNMIs that occur at a higher rate than they
+//! can be handled (interrupt storm) allow the main program to execute one
+//! instruction after the SNMI handler is finished with a RETI instruction,
+//! before the SNMI handler is executed again. Consecutive SNMIs are not
+//! interrupted by UNMIs in this case", section 1.3.2: a system NMI requested
+//! as its handler returns masks every interrupt for the next instruction,
+//! which the model takes literally, maskable ones too. A core that returns to
+//! a low-power mode runs no instruction, and takes the system NMI at once.
+//! Not modelled, and a fault: a maskable interrupt taken within an NMI's
+//! handler, as SLAU445I does not say whether its RETI ends the masking, and
+//! a user NMI requested again as its handler returns, which nothing
+//! describes.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -77,6 +85,7 @@ use super::pmm::Pmm;
 use super::reset::Rst;
 use super::sfr::{RPCR, Sfr};
 use super::sys::{Shared, Sys, syscfg0};
+use super::vacant::{self, Vacant};
 use crate::cpux::{Cpux, Step};
 use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
 use crate::port::{self, Functions, Pins};
@@ -110,11 +119,6 @@ const PERIPHERALS_END: u32 = 0x1000;
 /// What an access to the boot loader's memory faults with.
 const BOOT_LOADER_ACCESS: ComponentFault =
     ComponentFault::Unmodelled { what: "the boot loader's memory, which is left out" };
-
-/// What an access to vacant memory faults with.
-const VACANT: ComponentFault = ComponentFault::Unmodelled {
-    what: "an access to vacant memory, which reads 3FFFh and requests the system NMI",
-};
 
 /// What a read of FRAM faults with before firmware is loaded there.
 const UNKNOWN_FRAM: ComponentFault = ComponentFault::Undefined {
@@ -242,6 +246,11 @@ pub struct Processor {
     handling: Vec<u32>,
     /// The NMI whose handler the last step returned from.
     returned: Option<u32>,
+    /// The vector of the system NMI.
+    system_nmi: Option<u32>,
+    /// The next instruction runs with every interrupt masked: the system
+    /// NMI was requested as its handler returned.
+    one_instruction: bool,
 }
 
 /// What a step of the core waits for.
@@ -257,7 +266,7 @@ enum Waiting {
 }
 
 impl Processor {
-    fn new(nonmaskable: u64) -> Processor {
+    fn new(nonmaskable: u64, system_nmi: Option<u32>) -> Processor {
         Processor {
             cpu: Cpux::new(),
             waiting: None,
@@ -267,6 +276,8 @@ impl Processor {
             nonmaskable,
             handling: Vec::new(),
             returned: None,
+            system_nmi,
+            one_instruction: false,
         }
     }
 
@@ -276,6 +287,9 @@ impl Processor {
     /// automatically disabled", SLAU445I section 1.3.1, and the system NMI
     /// is above the user NMI in priority, table 1-1.
     fn requests(&self, lines: u64) -> Requests {
+        if self.one_instruction {
+            return Requests { maskable: 0, nonmaskable: 0 };
+        }
         let nmi = self.handling.iter().filter(|&&vector| self.is_nmi(vector)).max();
         let masked = nmi.map_or(0, |&vector| u64::MAX >> (63 - vector));
         let nonmaskable = lines & self.nonmaskable & !masked;
@@ -286,16 +300,21 @@ impl Processor {
         self.nonmaskable & 1 << vector != 0
     }
 
-    /// Fault if the NMI whose handler the last step returned from is
-    /// requested again at once: SLAU445I section 1.3.2 says when the system
-    /// NMI's handler runs again, which has no source with a model yet, and
-    /// nothing says it for the user NMI.
+    /// Let one instruction run if the system NMI, whose handler the last
+    /// step returned from, is requested again at once, SLAU445I section
+    /// 1.3.2. Fault if the user NMI is, as nothing says when its handler
+    /// runs again.
     fn check_returned(&mut self, lines: u64) -> Result<(), ComponentFault> {
         match self.returned.take() {
-            Some(vector) if lines & 1 << vector != 0 => Err(ComponentFault::Unmodelled {
-                what: "an NMI requested again as its handler returns",
+            Some(vector) if lines & 1 << vector == 0 => Ok(()),
+            Some(vector) if Some(vector) == self.system_nmi => {
+                self.one_instruction = true;
+                Ok(())
+            }
+            Some(_) => Err(ComponentFault::Unmodelled {
+                what: "a user NMI requested again as its handler returns",
             }),
-            _ => Ok(()),
+            None => Ok(()),
         }
     }
 
@@ -332,6 +351,14 @@ impl Processor {
         let waits = u64::from(fram) * u64::from(nwaits);
         self.cpu.skip_until(self.cpu.now() + waits);
         Ok(waits)
+    }
+
+    /// A fetch from vacant memory at `addr` is an access to it too, which
+    /// the peripherals hear of after the step, as a read.
+    fn fetched_vacant(&mut self, addr: Option<u32>) {
+        if let Some(addr) = addr {
+            self.tell.push_back(Request::Access(IoAccess::Read(addr, Size::Half)));
+        }
     }
 
     /// What a step of the core comes to for the chip. `before` is the
@@ -505,14 +532,15 @@ impl Memory {
         Some(value)
     }
 
-    /// What a fetch or a read where no memory is faults with, if anything
-    /// in the chip's address space but the peripherals' addresses: the boot
-    /// loader's memory, or vacant memory.
-    fn nothing_at(addr: u32) -> ComponentFault {
-        match BOOT_LOADER.iter().any(|range| range.contains(&addr)) {
-            true => BOOT_LOADER_ACCESS,
-            false => VACANT,
-        }
+    /// Whether `addr` is in the boot loader's memory.
+    fn is_boot_loader(addr: u32) -> bool {
+        BOOT_LOADER.iter().any(|range| range.contains(&addr))
+    }
+
+    /// The ranges of the memories, and of the boot loader's.
+    fn taken(&self) -> Vec<Range<u32>> {
+        let memories = self.regions.iter().map(|r| r.start..r.start + r.bytes.len() as u32);
+        memories.chain(BOOT_LOADER).collect()
     }
 }
 
@@ -590,8 +618,8 @@ impl CoreMemory for Memory {
         match self.find(addr) {
             Some((Region { kind: Kind::Ram, .. }, _)) => Err(UNWRITTEN_READ),
             Some(_) => Err(UNKNOWN_FRAM),
-            None if addr < PERIPHERALS_END => Err(ComponentFault::BadDataAddress { addr }),
-            None => Err(Memory::nothing_at(addr)),
+            None if Memory::is_boot_loader(addr) => Err(BOOT_LOADER_ACCESS),
+            None => Err(ComponentFault::BadDataAddress { addr }),
         }
     }
 }
@@ -604,11 +632,13 @@ struct ChipBus<'a> {
     protect: u16,
     /// The accesses to FRAM so far.
     fram: u32,
+    /// The address in vacant memory that a fetch was from, if one was.
+    vacant: Option<u32>,
 }
 
 impl<'a> ChipBus<'a> {
     fn new(mem: &'a mut Memory, chip: &Chip) -> ChipBus<'a> {
-        ChipBus { mem, protect: chip.shared::<Shared>().write_protect, fram: 0 }
+        ChipBus { mem, protect: chip.shared::<Shared>().write_protect, fram: 0, vacant: None }
     }
 
     /// Count an access to `region` if it is FRAM.
@@ -622,9 +652,13 @@ impl<'a> ChipBus<'a> {
 impl Bus for ChipBus<'_> {
     fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
         let Some((region, _)) = self.mem.find(addr) else {
-            return match addr < PERIPHERALS_END {
-                true => Ok(None),
-                false => Err(Memory::nothing_at(addr)),
+            return match () {
+                () if addr < PERIPHERALS_END => Ok(None),
+                () if Memory::is_boot_loader(addr) => Err(BOOT_LOADER_ACCESS),
+                () => {
+                    self.vacant = Some(addr);
+                    Ok(Some(vacant::WORD))
+                }
             };
         };
         let kind = region.kind;
@@ -747,6 +781,12 @@ fn rst(
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
 }
 
+/// The vector of `device`'s system NMI, SYS's.
+fn system_nmi(device: &Description) -> Option<u32> {
+    let sys = device.peripherals.iter().find(|p| p.kind == "sys")?;
+    sys.interrupts.iter().find(|i| i.name == "system_nmi").map(|i| i.number)
+}
+
 /// The vectors of `device`'s NMIs, which GIE does not mask: SYS's, which
 /// collects their sources. SLAU445I section 1.3.1.
 fn nonmaskable(device: &Description) -> u64 {
@@ -836,6 +876,11 @@ impl Core for Processor {
         let logic = fr2xx::reset::new((delay, !skip_start_up), rst, shortest, pulled);
         let id = peripherals.push("RESET", logic);
         map.claim(rst.sfrrpcr, rst.sfrrpcr + 1, id);
+        let memory = Memory::new(device).map_err(refuse)?;
+        let id = peripherals.push("VACANT", Vacant);
+        for range in vacant::ranges(PERIPHERALS_END, memory.taken()) {
+            map.claim(range.start, range.end - 1, id);
+        }
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
         // The watchdog and the timers count in clock domains of their own,
@@ -848,8 +893,7 @@ impl Core for Processor {
                 chip.place(PeripheralId::from_index(index), domain);
             }
         }
-        let memory = Memory::new(device).map_err(refuse)?;
-        let processor = Processor::new(nonmaskable(device));
+        let processor = Processor::new(nonmaskable(device), system_nmi(device));
         Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
 
@@ -865,6 +909,7 @@ impl Core for Processor {
         self.low_power = 0;
         self.handling.clear();
         self.returned = None;
+        self.one_instruction = false;
         self.cpu.reset();
     }
 
@@ -879,7 +924,9 @@ impl Core for Processor {
         let before = self.cpu.registers();
         let mut bus = ChipBus::new(mem, chip);
         let step = self.cpu.step(&mut bus)?;
+        self.one_instruction = false;
         let waits = self.wait_states(step, bus.fram, chip)?;
+        self.fetched_vacant(bus.vacant);
         self.stepped(step, Some(before), waits, mem)
     }
 
@@ -900,12 +947,14 @@ impl Core for Processor {
         let mut bus = ChipBus::new(mem, chip);
         let step = self.cpu.resume(&mut bus, answer)?;
         let waits = self.wait_states(step, bus.fram, chip)?;
+        self.fetched_vacant(bus.vacant);
         self.stepped(step, None, waits, mem)
     }
 
     /// An NMI that the core returned from to sleep, and that is not
     /// requested as it sleeps, is over.
     fn has_work(&mut self, lines: u64) -> bool {
+        self.one_instruction = false;
         if self.returned.is_some_and(|vector| lines & 1 << vector == 0) {
             self.returned = None;
         }

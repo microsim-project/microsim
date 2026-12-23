@@ -150,7 +150,7 @@ fn the_user_nmi_requested_as_its_handler_returns_faults() {
          .word unmi
          "
     );
-    let what = "an NMI requested again as its handler returns";
+    let what = "a user NMI requested again as its handler returns";
     assert_eq!(fault(elf), ComponentFault::Unmodelled { what });
 }
 

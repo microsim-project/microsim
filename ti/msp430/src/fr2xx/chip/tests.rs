@@ -100,17 +100,6 @@ fn an_access_to_the_boot_loader_s_memory_faults() {
     assert_eq!(fault(elf), super::BOOT_LOADER_ACCESS);
 }
 
-/// Nothing is between RAM's end at 3000h and the FRAM's start at 0C400h,
-/// SLASE59F table 6-23: vacant memory, which reads 3FFFh and requests the
-/// system NMI, SLAU445I section 1.9.2, which has no model.
-#[test]
-fn an_access_to_vacant_memory_faults() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov &0x8000, r5\n jmp .");
-    assert_eq!(fault(elf), super::VACANT);
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "br #0x8000");
-    assert_eq!(fault(elf), super::VACANT);
-}
-
 /// "A device that is unprogrammed or blank is defined as having its reset
 /// vector value, at memory address FFFEh, equal to FFFFh. Upon system reset of
 /// a blank device, the device automatically enters operating mode LPM4",
@@ -389,12 +378,19 @@ fn the_sfrs_read_their_reset_values() {
     assert_eq!([5, 6, 7].map(|n| r(&mcu, n)), [0x0000, 0x0082, 0x001C]);
 }
 
-/// VMAIE is the vacant memory access interrupt's, SLAU445I section 1.14.1,
-/// which has no model yet.
+/// JMBOUTIFG is set when a debugger has read the outgoing messages,
+/// SLAU445I section 1.10.4, and the JTAG mailbox has no debugger: firmware
+/// that sets it faults.
 #[test]
-fn setting_an_sfr_bit_of_a_module_without_a_model_faults_naming_the_bit() {
-    let elf = msp430_asm!(cpu = "msp430x", base = "0xc400", "bis.b #8, &0x0100\n jmp .");
-    let what = "VMAIE in SFRIE1, the vacant memory access interrupt's";
+fn setting_jmboutifg_in_firmware_faults() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "bic.b #0x80, &0x0102
+         bis.b #0x80, &0x0102
+         jmp ."
+    );
+    let what = "JMBINIFG or JMBOUTIFG set by firmware, as the JTAG mailbox has no debugger";
     assert_eq!(fault(elf), named("SFR", PeripheralFault::Unmodelled { what }));
 }
 

@@ -3,10 +3,11 @@
 //!
 //! Each bit belongs to a module, whose model gives it its meaning: WDTIE to
 //! the watchdog, OFIFG to the clock system, NMIIFG and SFRRPCR's bits to the
-//! RST/NMI pin, whose reset logic has SFRRPCR (see [`crate::fr2xx::reset`]).
-//! The registers are what the peripherals share, see
-//! [`Shared::sfr`](super::sys::Shared::sfr). A write that changes a bit whose
-//! owner has no model faults, naming the bit and its owner.
+//! RST/NMI pin, whose reset logic has SFRRPCR (see [`crate::fr2xx::reset`]),
+//! VMAIFG to vacant memory (see [`crate::fr2xx::vacant`]), and JMBINIFG and
+//! JMBOUTIFG to the JTAG mailbox (see [`crate::fr2xx::sys`]). The registers
+//! are what the peripherals share, see
+//! [`Shared::sfr`](super::sys::Shared::sfr).
 //!
 //! WDTIFG with WDTIE set requests the watchdog's interval timer interrupt
 //! while the watchdog is in interval timer mode, and entering its handler
@@ -22,6 +23,14 @@
 //! NMIIFG with NMIIE set requests the user NMI too, and entering its handler
 //! clears neither. The pin's edge sets NMIIFG in its NMI function, and
 //! reading SYSUNIV clears it, which gives it ahead of OFIFG.
+//!
+//! VMAIFG with VMAIE set, JMBINIFG with JMBINIE and JMBOUTIFG with JMBOUTIE
+//! request the system NMI, SLAU445I sections 1.9.2 and 1.10.4, and entering
+//! its handler clears none of them. Reading SYSSNIV clears the flag it
+//! gives. The mailbox's flags are set by a debugger, which has no model: a
+//! write that sets JMBINIFG or JMBOUTIFG faults, as nothing says how the
+//! mailbox goes on from there. JMBOUTIFG is set after a POR.
+//!
 //! A bit that "Always reads as 0" ignores what is written to it, and so does
 //! bit 5 of SFRIE1, which table 1-9 has as "RW" and "Reserved".
 //!
@@ -43,7 +52,10 @@ pub const IFG1: usize = 1;
 pub mod ifg1 {
     pub const WDTIFG: u16 = 0x0001;
     pub const OFIFG: u16 = 0x0002;
+    pub const VMAIFG: u16 = 0x0008;
     pub const NMIIFG: u16 = 0x0010;
+    pub const JMBINIFG: u16 = 0x0040;
+    pub const JMBOUTIFG: u16 = 0x0080;
 }
 
 /// SFRRPCR's index among the SFRs.
@@ -63,10 +75,6 @@ pub mod rpcr {
 /// figures 1-18 and 1-19.
 const BITS: [u16; 2] = [0x00DB, 0x00DB];
 
-/// The bits whose owners have models, by register: WDTIE, OFIE, NMIIE,
-/// WDTIFG, OFIFG and NMIIFG.
-const MODELLED: [u16; 2] = [0x0013, 0x0013];
-
 /// SFRIE1's index among the SFRs.
 pub const IE1: usize = 0;
 
@@ -74,35 +82,14 @@ pub const IE1: usize = 0;
 pub mod ie1 {
     pub const WDTIE: u16 = 0x0001;
     pub const OFIE: u16 = 0x0002;
+    pub const VMAIE: u16 = 0x0008;
     pub const NMIIE: u16 = 0x0010;
+    pub const JMBINIE: u16 = 0x0040;
+    pub const JMBOUTIE: u16 = 0x0080;
 }
 
 /// The bits that only a POR resets, by register. SLAU445I figure 1-19.
 const POR_ONLY: [u16; 3] = [0, 0x00C2, 0];
-
-/// Each bit, by register, with what a write that changes it faults with.
-const OWNERS: [[Option<&str>; 8]; 2] = [
-    [
-        Some("WDTIE in SFRIE1, the watchdog's"),
-        Some("OFIE in SFRIE1, the clock system's"),
-        None,
-        Some("VMAIE in SFRIE1, the vacant memory access interrupt's"),
-        Some("NMIIE in SFRIE1, the RST/NMI pin's"),
-        None,
-        Some("JMBINIE in SFRIE1, the JTAG mailbox's"),
-        Some("JMBOUTIE in SFRIE1, the JTAG mailbox's"),
-    ],
-    [
-        Some("WDTIFG in SFRIFG1, the watchdog's"),
-        Some("OFIFG in SFRIFG1, the clock system's"),
-        None,
-        Some("VMAIFG in SFRIFG1, the vacant memory access interrupt's"),
-        Some("NMIIFG in SFRIFG1, the RST/NMI pin's"),
-        None,
-        Some("JMBINIFG in SFRIFG1, the JTAG mailbox's"),
-        Some("JMBOUTIFG in SFRIFG1, the JTAG mailbox's"),
-    ],
-];
 
 /// The SFRs.
 #[derive(Clone, Debug)]
@@ -117,6 +104,9 @@ pub struct Sfr {
     oscillator_fault: Option<u32>,
     /// The vector of the user NMI, which the RST/NMI pin requests.
     user_nmi: Option<u32>,
+    /// The vector of the system NMI, which vacant memory and the JTAG
+    /// mailbox request.
+    system_nmi: Option<u32>,
     /// The interrupts the flags request.
     lines: u64,
 }
@@ -136,7 +126,9 @@ impl Sfr {
         let interval = vector("wdt_a", "interval")?;
         let oscillator_fault = vector("cs", "oscillator_fault")?;
         let user_nmi = vector("sys", "user_nmi")?;
-        Ok(Sfr { base, seen: shared.sfr, interval, oscillator_fault, user_nmi, lines: 0 })
+        let system_nmi = vector("sys", "system_nmi")?;
+        let seen = shared.sfr;
+        Ok(Sfr { base, seen, interval, oscillator_fault, user_nmi, system_nmi, lines: 0 })
     }
 
     /// The index of the register at `addr` among the SFRs. SFRRPCR is the
@@ -166,11 +158,12 @@ impl MemoryMapped for Sfr {
         let register = self.register(addr)?;
         let old = cx.shared::<Shared>().sfr[register];
         let new = write_lane(old, addr - self.base, size, value) & BITS[register];
-        let changed = (old ^ new) & !MODELLED[register];
-        if changed != 0 {
-            let bit = changed.trailing_zeros() as usize;
-            let what = OWNERS[register][bit].expect("a bit the chip has");
-            return Err(PeripheralFault::Unmodelled { what });
+        let mailbox = ifg1::JMBINIFG | ifg1::JMBOUTIFG;
+        if register == IFG1 && !old & new & mailbox != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "JMBINIFG or JMBOUTIFG set by firmware, as the JTAG mailbox has no \
+                       debugger",
+            });
         }
         cx.shared_mut::<Shared>().sfr[register] = new;
         Ok(())
@@ -188,10 +181,12 @@ impl Peripheral for Sfr {
         let pending = shared.sfr[IE1] & shared.sfr[IFG1];
         let oscillator = pending & ifg1::OFIFG != 0;
         let pin = pending & ifg1::NMIIFG != 0;
+        let system = pending & (ifg1::VMAIFG | ifg1::JMBINIFG | ifg1::JMBOUTIFG) != 0;
         let line = |vector: Option<u32>, on| vector.filter(|_| on).map_or(0, |vector| 1 << vector);
         self.lines = line(self.interval, wdt)
             | line(self.oscillator_fault, oscillator)
-            | line(self.user_nmi, pin);
+            | line(self.user_nmi, pin)
+            | line(self.system_nmi, system);
     }
 
     fn interrupts(&self, _: u64) -> u64 {
