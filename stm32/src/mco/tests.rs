@@ -385,10 +385,9 @@ fn sysclk_is_output_before_hpre_and_with_the_chips_edges() {
     assert!(cycles.count() >= 6);
 }
 
-/// An output of SYSCLK follows it from one clock to another, and ends the high
-/// half it is in: no pulse is shorter than half a period of the faster clock.
+/// An output of SYSCLK follows it from one clock to another.
 #[test]
-fn a_change_of_the_clock_cuts_no_pulse_short() {
+fn an_output_of_sysclk_follows_it() {
     let mut mcu = with_all_clocks(stm32c031::device());
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0));
     wait(&mut mcu, us(1));
@@ -407,10 +406,34 @@ fn a_change_of_the_clock_cuts_no_pulse_short() {
     modify(&mut mcu, RCC_CFGR, 0b111 << 28, mco(0, 0b101));
     wait(&mut mcu, us(3));
     assert_eq!(clock_on(&mcu, "PA8"), Some((48 * MHZ, 32)));
-    let changes = changes(&mcu, from, mcu.now());
-    for pair in changes.windows(2) {
-        let length = (pair[1].0 - pair[0].0).as_ps();
-        assert!(length >= 41_666, "{:?} for {length} ps", pair[0]);
+    assert!(changes(&mcu, from, mcu.now()).len() > 100);
+}
+
+/// RM0490 rev 6 section 6.4.3 and RM0444 rev 6 section 5.4.3: "This clock
+/// output may have some truncated cycles at startup or during MCO clock source
+/// switching." A revision B STM32G071 on a NUCLEO-G071RB changes at once, in
+/// the middle of a high half of SYSCLK over 128: to no clock, to the LSI, and
+/// to SYSCLK over 64.
+#[test]
+fn a_change_of_the_clock_cuts_the_half_it_is_in_short() {
+    let to =
+        [(0, None), (mco(LSI, 0), Some((32_000, 1))), (mco(SYSCLK, 0b110), Some((16 * MHZ, 64)))];
+    for (value, clock) in to {
+        let mut mcu = with_all_clocks(stm32g071::device());
+        let pin = mcu.pin("PA8").unwrap();
+        modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b111));
+        wait(&mut mcu, us(20));
+        while mcu.nets().level(pin) != Level::High {
+            wait(&mut mcu, Time::from_ns(250));
+        }
+        // A high half is 4 µs.
+        wait(&mut mcu, us(1));
+        modify(&mut mcu, RCC_CFGR, 0xFF << 24, value);
+        wait(&mut mcu, Time::from_ns(250));
+        assert_eq!(clock_on(&mcu, "PA8"), clock, "{value:#x}");
+        if clock.is_none() {
+            assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Low));
+        }
     }
 }
 
@@ -437,9 +460,8 @@ fn a_bypassed_hse_passes_through_with_its_edges() {
     }
 }
 
-/// With MCOSEL at 0, "no clock" (RM0490 rev 6 section 6.4.3), the manuals do
-/// not say what the pin does, and reading it is a finding. An output that stops
-/// ends its high half first.
+/// With MCOSEL at 0, "no clock" (RM0490 rev 6 section 6.4.3), the manual does
+/// not say what the pin does, and reading it is a finding.
 #[test]
 fn a_pin_without_a_clock_is_at_a_level_nobody_knows() {
     let mut mcu = c031();
@@ -452,7 +474,7 @@ fn a_pin_without_a_clock_is_at_a_level_nobody_knows() {
     wait(&mut mcu, us(100));
     assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Unknown));
     let last = mcu.nets().changes_in(pin, ..mcu.now()).filter(|change| change.time >= from);
-    assert!(last.count() <= 3, "it stops with the period it is in");
+    assert!(last.count() <= 3, "it stops within the period it is in");
     mcu.sim.allow(FindingKind::UnknownInput);
     modify(&mut mcu, GPIOA_OTYPER, 0, 0);
     mcu.read(GPIOA_MODER + 0x10, Size::Word).unwrap();

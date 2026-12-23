@@ -22,10 +22,17 @@
 //! NUCLEO-G071RB drives PA2 low with LSCOSEL at the LSI and LSION clear, and
 //! does not start the LSI. Clearing LSION with LSCO on stops the LSI, and the
 //! pin goes low.
-// TODO: measure on hardware how it passes from one clock to the other.
+//!
+//! On the C0, a change of LSCOSEL ends the high half the pin is in, and goes
+//! on with the next rising edge of the new clock, as nothing says otherwise.
+//! On the G0 it changes at once. A revision B STM32G071 on a NUCLEO-G071RB
+//! cuts the half short and has the LSE at its level, but holds the pin low
+//! for one to two periods of the LSI before it has the LSI: the model until
+//! its second rising edge.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
 use super::{LSCOEN, LSCOSEL, Rcc, SW_LSE, SW_LSI};
@@ -53,7 +60,23 @@ impl Rcc {
     fn lsco_clock(&self, shared: &Shared) -> Option<Source> {
         let source = if self.csr1 & LSCOSEL != 0 { SW_LSE } else { SW_LSI };
         let ready = self.ready_at(source, shared)?;
-        Some(Source::from_ready(self.sysclk(self.cr, source), ready))
+        let clock = Source::from_ready(self.sysclk(self.cr, source), ready);
+        Some(match self.lsco_to_lsi {
+            Some(time) if source == SW_LSI => clock.from_second_rise_after(time),
+            _ => clock,
+        })
+    }
+
+    /// Note a change of LSCOSEL from the LSE to the LSI at `now`, by a write of
+    /// RCC_CSR1 that found it at `old`, with LSCO on before and after.
+    pub(super) fn note_lsco_select(&mut self, old: u32, now: Time) {
+        let lsi = self.csr1 & (LSCOEN | LSCOSEL) == LSCOEN;
+        if !lsi {
+            self.lsco_to_lsi = None;
+        } else if old & (LSCOEN | LSCOSEL) == LSCOEN | LSCOSEL && self.layout.lsco_waits_for_the_lsi
+        {
+            self.lsco_to_lsi = Some(now);
+        }
     }
 
     /// Refuse what a write has made of LSCO, which was set up as `before`.
@@ -64,7 +87,8 @@ impl Rcc {
         shared: &Shared,
     ) -> Result<(), PeripheralFault> {
         let (setup, runs) = self.lsco_setup(shared);
-        let refused = !self.layout.outputs_low && setup & LSCOEN != 0 && !runs;
+        let unknown = self.layout.lsco_traits.idle == Drive::Unknown;
+        let refused = unknown && setup & LSCOEN != 0 && !runs;
         if refused && (before.1 || setup != before.0) {
             return Err(PeripheralFault::Unmodelled {
                 what: "the clock output LSCO (LSCOEN) of a clock that is off",
@@ -103,8 +127,8 @@ impl Rcc {
             None => Carried::NoClock,
         };
         // RCC's other waits are 0 to 8.
-        let idle = if self.layout.outputs_low { Drive::Low } else { Drive::Unknown };
-        let output = self.lsco.get_or_insert_with(|| Output::on_net(pin.net, *driver, 9, idle));
+        let traits = self.layout.lsco_traits;
+        let output = self.lsco.get_or_insert_with(|| Output::on_net(pin.net, *driver, 9, traits));
         output.carry(what, self.waker.as_ref(), cx);
     }
 

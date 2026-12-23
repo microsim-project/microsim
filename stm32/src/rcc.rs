@@ -134,7 +134,7 @@ use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
 use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
-use crate::mco::{self, Output};
+use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -304,9 +304,14 @@ struct Layout {
     rtc_in_standby: bool,
     /// The family has the PLL.
     pll: bool,
-    /// The clock outputs drive low with no clock, and with one that is off,
-    /// which the other family's refuse.
-    outputs_low: bool,
+    /// What MCO and MCO2 do where the manuals leave it open. With a level
+    /// nobody knows for no clock, an output of a clock that is off is refused.
+    output_traits: Traits,
+    /// What LSCO does, as for [`Layout::output_traits`].
+    lsco_traits: Traits,
+    /// LSCO stays low after a change to the LSI until the LSI's second rising
+    /// edge.
+    lsco_waits_for_the_lsi: bool,
     /// The clock ready interrupts, in RCC_CIER's bits.
     ready_interrupts: u32,
 }
@@ -344,7 +349,10 @@ const C0: Layout = Layout {
     dbp: false,
     rtc_in_standby: false,
     pll: false,
-    outputs_low: false,
+    // RM0490 rev 6 section 6.4.3 warns of truncated cycles as MCO changes.
+    output_traits: Traits { idle: Drive::Unknown, at_once: true },
+    lsco_traits: Traits::UNMEASURED,
+    lsco_waits_for_the_lsi: false,
     // HSIUSB48RDYIE is on the C071 only.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF,
 };
@@ -421,8 +429,11 @@ const G0: Layout = Layout {
     dbp: true,
     rtc_in_standby: true,
     pll: true,
-    // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco.
-    outputs_low: true,
+    // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco
+    // and the lsco module.
+    output_traits: MEASURED,
+    lsco_traits: MEASURED,
+    lsco_waits_for_the_lsi: true,
     // HSI48RDYIE is on chips with the HSI48, the G0B1 and G0C1.
     ready_interrupts: LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF,
 };
@@ -524,6 +535,9 @@ pub struct Rcc {
     timer_clocks: Vec<Output>,
     /// LSCO, once RCC has been polled.
     lsco: Option<Output>,
+    /// When LSCOSEL last changed from the LSE to the LSI with LSCO on, while it
+    /// selects the LSI, for [`Layout::lsco_waits_for_the_lsi`].
+    lsco_to_lsi: Option<Time>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     /// The system clock, which SWS shows. It follows SW once the clock SW
@@ -645,16 +659,18 @@ fn add(
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
 
+/// The traits of the G071's outputs.
+const MEASURED: Traits = Traits { idle: Drive::Low, at_once: true };
+
 /// The clock outputs of `layout`, and the nets of
 /// [`outputs::TIMER_CLOCKS`], off.
 fn clock_outputs(layout: &Layout, cx: &mut Context) -> (Vec<Output>, Vec<Output>) {
     // RCC's other waits are 0 to 2.
     let mut waits = 3..;
     let mut output =
-        |&name: &&str, idle| Output::new(name, waits.next().expect("it goes on"), idle, cx);
-    let idle = if layout.outputs_low { Drive::Low } else { Drive::Unknown };
-    let outputs = layout.outputs.iter().map(|name| output(name, idle)).collect();
-    let timer_clocks = outputs::TIMER_CLOCKS.iter().map(|name| output(name, Drive::Unknown));
+        |&name: &&str, traits| Output::new(name, waits.next().expect("it goes on"), traits, cx);
+    let outputs = layout.outputs.iter().map(|name| output(name, layout.output_traits)).collect();
+    let timer_clocks = outputs::TIMER_CLOCKS.iter().map(|name| output(name, Traits::UNMEASURED));
     (outputs, timer_clocks.collect())
 }
 
@@ -746,6 +762,7 @@ impl Rcc {
             outputs: vec![],
             timer_clocks: vec![],
             lsco: None,
+            lsco_to_lsi: None,
             sw: SW_HSISYS,
             sws: SW_HSISYS,
             pllcfgr: pll::RESET,
@@ -1419,6 +1436,7 @@ impl Rcc {
         }
         let old = self.csr1;
         self.csr1 = value;
+        self.note_lsco_select(old, cx.time());
         let shared = cx.shared::<Shared>();
         // RTCCLK, and whether the LSE runs while it is RTCCLK.
         let clock = |domain: RtcDomain, csr1: u32| {
@@ -1849,6 +1867,7 @@ impl Peripheral for Rcc {
             give_lsco_pin(self.csr1 & LSCOEN != 0, cx);
         }
         self.lsco.iter_mut().for_each(Output::forget_wait);
+        self.lsco_to_lsi = None;
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         let outputs = self.outputs.iter_mut().chain(&mut self.timer_clocks);
         outputs.for_each(|output| output.reset(cx));

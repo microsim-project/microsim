@@ -8,10 +8,14 @@
 //! a divided clock is divided from there. An oscillator that starts has its
 //! first rising edge when it is ready, and the output is low until then.
 //!
-//! As the clock changes, the output ends the high half it is in, and goes on
-//! with the next rising edge of the new clock. The manuals warn of less: "This
-//! clock output may have some truncated cycles at startup or during MCO clock
-//! source switching" (RM0490 rev 6 section 6.4.3).
+//! How an output changes from one clock to another is one of its [`Traits`].
+//! The manuals warn: "This clock output may have some truncated cycles at
+//! startup or during MCO clock source switching" (RM0490 rev 6 section 6.4.3,
+//! RM0444 rev 6 section 5.4.3). The STM32's MCO changes at once: a revision B
+//! STM32G071 on a NUCLEO-G071RB cuts the half it is in short, and has the new
+//! clock at the level it is at, whether that is another oscillator, SYSCLK
+//! over another MCOPRE or no clock. Other outputs end the high half they are
+//! in, and go on with the next rising edge of the new clock.
 //!
 //! RCC puts other clocks on nets of their own in the same way, for the timers
 //! to capture: RTCCLK, the HSE over 32, the LSI and the LSE. A net whose clock
@@ -23,8 +27,7 @@
 //! low with MCOSEL at 0, and with any clock it selects off, and LSCO low while
 //! its clock is off, so the G0 drives them low. LSCO drives its pin itself,
 //! and lets go of it at once as it is switched off.
-// TODO: measure on hardware how the output starts, and how it passes from one
-// clock to another.
+// TODO: measure on hardware how the output starts.
 
 use std::task::Waker;
 
@@ -106,6 +109,27 @@ impl Source {
         Source { divider: self.divider * divider, ..self }
     }
 
+    /// This clock, low until its second rising edge after `time`, and from then
+    /// on as it was. SYSCLK is left as it is.
+    #[must_use]
+    pub fn from_second_rise_after(self, time: Time) -> Source {
+        let Edges::From(ready) = self.edges else { return self };
+        let square = Square::new(Frequency::from_hz(self.hz), ready);
+        let second = square.rises().nth_after(time, 2).expect("the clock goes on");
+        Source { edges: Edges::From(second), ..self }
+    }
+
+    /// The clock as it is at `now`, an edge of the chip's clock: an oscillator
+    /// with the phase it has had since it was ready, divided from there, and
+    /// SYSCLK from a rising edge at `now`.
+    fn drive_now(self, now: Time) -> Drive {
+        let start = match self.edges {
+            Edges::SysClk(_) => now,
+            Edges::From(ready) => ready,
+        };
+        Drive::Clock(Square::new(Frequency::from_hz(self.hz), start).divided_by(self.divider))
+    }
+
     /// The clock from its first rising edge at or after `now`, an edge of the
     /// chip's clock, on.
     fn drive_from(self, now: Time) -> Drive {
@@ -131,6 +155,23 @@ pub enum Carried {
     Clock(Source),
 }
 
+/// What an output does where the manuals leave it open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traits {
+    /// What it drives with no clock.
+    pub idle: Drive,
+    /// It changes from one clock to another at once. Otherwise it ends the
+    /// high half it is in, and goes on with the next rising edge of the new
+    /// clock.
+    pub at_once: bool,
+}
+
+impl Traits {
+    /// Those of an output that has not been measured: at a level nobody knows
+    /// with no clock, and no high half cut short.
+    pub const UNMEASURED: Traits = Traits { idle: Drive::Unknown, at_once: false };
+}
+
 /// A clock output, on its net.
 #[derive(Debug)]
 pub struct Output {
@@ -141,27 +182,25 @@ pub struct Output {
     /// It waits for the end of the high half it is in.
     waits: bool,
     carried: Carried,
-    /// What it drives with no clock.
-    idle: Drive,
+    traits: Traits,
 }
 
 impl Output {
     /// The output on the net of `signal`, such as `"RCC_MCO"`, with no clock,
-    /// which drives `idle` then. RCC keeps the number `wait` for its wait.
-    pub fn new(signal: &str, wait: u64, idle: Drive, cx: &mut Context) -> Output {
+    /// and `traits`. RCC keeps the number `wait` for its wait.
+    pub fn new(signal: &str, wait: u64, traits: Traits, cx: &mut Context) -> Output {
         let net = cx.signal(signal);
         // Nothing outside the chip loads the net.
         let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
-        cx.sim.nets_mut().drive(driver, idle, now);
-        Output { net, driver, wait, waits: false, carried: Carried::NoClock, idle }
+        cx.sim.nets_mut().drive(driver, traits.idle, now);
+        Output { net, driver, wait, waits: false, carried: Carried::NoClock, traits }
     }
 
-    /// An output that drives `net` with `driver` itself, and has left it
-    /// undriven so far. It drives `idle` with no clock. RCC keeps the number
-    /// `wait` for its wait.
-    pub fn on_net(net: NetId, driver: DriverId, wait: u64, idle: Drive) -> Output {
-        Output { net, driver, wait, waits: false, carried: Carried::Released, idle }
+    /// An output with `traits` that drives `net` with `driver` itself, and has
+    /// left it undriven so far. RCC keeps the number `wait` for its wait.
+    pub fn on_net(net: NetId, driver: DriverId, wait: u64, traits: Traits) -> Output {
+        Output { net, driver, wait, waits: false, carried: Carried::Released, traits }
     }
 
     /// Carry `source`, or no clock, as RCC is polled: see [`Output::carry`].
@@ -169,8 +208,9 @@ impl Output {
         self.carry(source.map_or(Carried::NoClock, Carried::Clock), waker, cx);
     }
 
-    /// Carry `what`, as RCC is polled. Until the output is low, have the chip
-    /// poll RCC again when it is, unless it is to let go of the net.
+    /// Carry `what`, as RCC is polled. Unless the output changes at once, have
+    /// the chip poll RCC again when it is low, if it is not, and it is not to
+    /// let go of the net.
     pub fn carry(&mut self, what: Carried, waker: Option<&Waker>, cx: &mut BusCx) {
         if std::mem::take(&mut self.waits) {
             cx.wait(WaitRequest::Cancel(self.wait, WaitFor::Net(self.net)));
@@ -178,7 +218,8 @@ impl Output {
         if what == self.carried {
             return;
         }
-        if what != Carried::Released
+        if !self.traits.at_once
+            && what != Carried::Released
             && cx.nets.level(self.net) == Level::High
             && let Some(waker) = waker
         {
@@ -189,7 +230,8 @@ impl Output {
         let now = cx.clock.time_of_edge(cx.cycle);
         let drive = match what {
             Carried::Released => Drive::HighZ,
-            Carried::NoClock => self.idle,
+            Carried::NoClock => self.traits.idle,
+            Carried::Clock(source) if self.traits.at_once => source.drive_now(now),
             Carried::Clock(source) => source.drive_from(now),
         };
         cx.pass_on(self.driver, drive);
@@ -206,7 +248,7 @@ impl Output {
     /// waits.
     pub fn reset(&mut self, cx: &mut BusCx) {
         (self.carried, self.waits) = (Carried::NoClock, false);
-        cx.pass_on(self.driver, self.idle);
+        cx.pass_on(self.driver, self.traits.idle);
     }
 }
 

@@ -334,11 +334,11 @@ fn the_g0s_lsco_of_a_clock_that_is_off_is_low() {
     assert_eq!(wave(&mcu), Wave::Steady(Level::Low));
 }
 
-/// A change of the clock lets the high half it falls into end, as the model has
-/// it for MCO. The low half after it has any length, as the two clocks have
-/// nothing to do with each other.
+/// On the C0, a change of the clock lets the high half it falls into end. The
+/// low half after it has any length, as the two clocks have nothing to do with
+/// each other.
 #[test]
-fn a_change_of_the_clock_cuts_no_high_pulse_short() {
+fn a_change_of_the_c0s_clock_cuts_no_high_pulse_short() {
     let mut mcu = with_both(stm32c031::device());
     set(&mut mcu, RCC_CSR1, LSCOEN);
     let from = mcu.now();
@@ -354,6 +354,35 @@ fn a_change_of_the_clock_cuts_no_high_pulse_short() {
     // Half a period of the LSE is 15.26 µs, and of the LSI 15.63 µs.
     let halves = Time::from_ns(15_258)..=Time::from_ns(15_626);
     assert!(lengths.iter().all(|length| halves.contains(length)), "{lengths:?}");
+}
+
+/// A revision B STM32G071 on a NUCLEO-G071RB changes LSCO to the LSE at once,
+/// in the middle of a high half of the LSI. To the LSI it holds PA2 low for one
+/// to two periods of the LSI: the model until its second rising edge.
+#[test]
+fn the_g0s_lsco_changes_to_the_lse_at_once_and_waits_for_the_lsi() {
+    let mut mcu = with_both(stm32g071::device());
+    let pin = mcu.pin("PA2").unwrap();
+    set(&mut mcu, RCC_CSR1, LSCOEN);
+    wait(&mut mcu, us(100));
+    while mcu.nets().level(pin) != Level::High {
+        wait(&mut mcu, us(1));
+    }
+    wait(&mut mcu, us(5));
+    set(&mut mcu, RCC_CSR1, LSCOSEL);
+    wait(&mut mcu, Time::from_ns(100));
+    assert_eq!(hz(&mcu), LSE);
+    wait(&mut mcu, us(200));
+    let from = mcu.now();
+    clear(&mut mcu, RCC_CSR1, LSCOSEL);
+    wait(&mut mcu, us(200));
+    assert_eq!(hz(&mcu), LSI);
+    let changes: Vec<_> = mcu.nets().changes_in(pin, from..mcu.now()).collect();
+    let first = changes.iter().position(|change| change.to == Level::High).unwrap();
+    assert!(changes[..first].iter().all(|change| change.to == Level::Low));
+    let period = Time::from_ns(31_250);
+    let wait = changes[first].time - from;
+    assert!((period..=period + period).contains(&wait), "{wait:?}");
 }
 
 /// RM0490 rev 6 section 6.2.13: "This function remains available in Stop

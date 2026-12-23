@@ -20,6 +20,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Drive;
 
 use super::{Rcc, RtcClock, SW_HSE, SW_LSE, SW_LSI, SW_PLLRCLK, Series, pll};
 use crate::Shared;
@@ -104,7 +105,7 @@ impl Rcc {
                 });
             }
         };
-        if ready.is_none() && self.layout.outputs_low {
+        if ready.is_none() && self.layout.output_traits.idle != Drive::Unknown {
             return Ok(None);
         }
         Ok(Some(Source::oscillator(rate, ready)?.divided_by(divider)))
