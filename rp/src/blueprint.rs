@@ -13,7 +13,7 @@ use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::Segment;
 
-use crate::rp2040::Config;
+use crate::rp2040::{Config, device};
 
 /// The part `part` of `chip`, `"RP2040"`, as it is shipped. `chip` is one
 /// of [`CHIPS`](crate::CHIPS).
@@ -24,7 +24,7 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, String> 
     let Some(rom) = chip.memories.iter().find(|memory| memory.name == "rom") else {
         return Err(format!("the {}'s description has no memory rom", chip.name));
     };
-    Ok(Box::new(Rp2040 { rom: rom.start, config: Config::new(&[]) }))
+    Ok(Box::new(Rp2040 { rom: rom.start, config: Config::new(device(), &[]) }))
 }
 
 struct Rp2040 {

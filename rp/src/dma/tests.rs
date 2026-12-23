@@ -11,7 +11,6 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::rp2040::{self};
 use crate::tests::{chip_running, code, config, in_u1, release, rom_with};
 
 const DMA: u32 = 0x5000_0000;
@@ -104,7 +103,7 @@ const START: u64 = 10;
 fn chip() -> Standalone {
     // wfi, and a branch back to it.
     let rom = rom_with(&[0x30, 0xBF, 0xFD, 0xE7]);
-    let mut chip = rp2040::standalone(config(&rom)).unwrap();
+    let mut chip = Standalone::new(config(&rom)).unwrap();
     release(&mut chip, "DMA");
     at(&mut chip, START);
     chip

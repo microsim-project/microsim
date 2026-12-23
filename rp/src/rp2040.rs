@@ -51,12 +51,16 @@
 //! from the watchdog (section 2.4.5.1.1).
 
 use std::ops::RangeInclusive;
+use std::sync::OnceLock;
 
-use microsim_arm::mcu::{Builder, Describe, Standalone};
+use microsim_arm::mcu::{Builder, Describe};
+pub use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring, oscillator};
-use microsim_core::param::{Param, Parameter, Params};
+pub use microsim_core::param::Param;
+use microsim_core::param::{Parameter, Params};
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
+pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self};
 use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, set_param};
@@ -139,7 +143,7 @@ const KINDS: &[(&str, &str)] = &[
 const CHIP: &str = include_str!("../chips/rp2040/rp2040.toml");
 
 /// The RP2040, as its description files give it.
-pub fn description() -> Result<Chip, Error> {
+pub(crate) fn description() -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, KINDS, CHIP)
 }
 
@@ -151,8 +155,24 @@ fn has_atomic_aliases(kind: &str) -> bool {
     kind != "sio"
 }
 
-/// The name of the RP2040's one part, in its one package.
+/// The part that [`device`] is: the RP2040 has one, in one package.
 pub const PART: &str = "RP2040";
+
+/// A part of the RP2040, which is `"RP2040"`.
+pub fn part(name: &str) -> Result<Chip, Error> {
+    let chip = description()?;
+    if chip.part(name).is_none() {
+        let message = format!("{} has no part {name}", chip.name);
+        return Err(Error { file: "the chip file".into(), message });
+    }
+    Ok(chip)
+}
+
+/// The RP2040 as [`PART`].
+pub fn device() -> &'static Chip {
+    static DEVICE: OnceLock<Chip> = OnceLock::new();
+    DEVICE.get_or_init(|| part(PART).unwrap_or_else(|error| panic!("{error}")))
+}
 
 /// The pins of the QSPI bank, by the names of the datasheet's section
 /// 2.19.1.
@@ -182,32 +202,27 @@ fn pins() -> impl Iterator<Item = &'static str> {
     PINS.into_iter().chain(GPIOS).chain([RUN]).chain(fixed).chain(USB).chain(CRYSTAL)
 }
 
-/// An RP2040 in a simulation of its own, out of reset.
-pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
-    Standalone::new(config)
-}
-
 /// The crystals that the crystal oscillator takes: "1 MHz to 15 MHz
 /// crystals" (datasheet section 2.16.1).
 pub const CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
 
-/// What an RP2040 is built from: the image of its boot ROM, and the values of
-/// its parameters.
+/// What an RP2040 is built from: its description, the image of its boot ROM,
+/// and the values of its parameters.
 ///
-/// The chip comes out of reset as it is built, with
-/// [`Mcu::builder`](microsim_arm::mcu::Mcu::builder) or
-/// [`standalone`]: its boot ROM is its first code.
+/// The chip comes out of reset as it is built, with [`Mcu::builder`] or
+/// [`Standalone::new`]: its boot ROM is its first code.
 #[derive(Clone)]
 pub struct Config {
+    pub device: &'static Chip,
     rom: Vec<u8>,
     params: Params,
 }
 
 impl Config {
-    /// An RP2040 with `rom` as its boot ROM, and its parameters as the
+    /// The part `device` with `rom` as its boot ROM, and its parameters as the
     /// simulation chooses them.
-    pub fn new(rom: &[u8]) -> Config {
-        Config { rom: rom.to_vec(), params: Params::default() }
+    pub fn new(device: &'static Chip, rom: &[u8]) -> Config {
+        Config { device, rom: rom.to_vec(), params: Params::default() }
     }
 
     /// The same chip with `rom` as its boot ROM.
@@ -243,7 +258,7 @@ impl Config {
         value: &dyn Parameter,
         force: bool,
     ) -> Result<Config, String> {
-        let chip = description().map_err(|error| error.to_string())?;
+        let chip = self.device;
         let params = &mut self.params;
         set_param(&chip.name, &chip.parameters, &pulled(), params, symbol, value, force)?;
         Ok(self)
@@ -551,10 +566,7 @@ fn model(kind: &str) -> Option<Model> {
 impl Describe for Config {
     /// The supply pins of the RP2040's package.
     fn supplies(&self) -> Vec<SupplyPin> {
-        let Ok(chip) = description() else {
-            // Building it fails on the description too, and says why.
-            return Vec::new();
-        };
+        let chip = self.device;
         chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part))
     }
 
@@ -566,7 +578,7 @@ impl Describe for Config {
         sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder, BuildError> {
-        let chip = description().or_else(|description| error(description.to_string()))?;
+        let chip = self.device;
         let Core::Arm(core) = &chip.core else {
             return error("its description does not have an Arm core");
         };
@@ -587,7 +599,7 @@ impl Describe for Config {
                 self.rom.len()
             ));
         }
-        let characteristics = characteristics(&chip, &self.params, sim).or_else(error)?;
+        let characteristics = characteristics(chip, &self.params, sim).or_else(error)?;
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             irq_count: core.interrupts,
@@ -599,7 +611,7 @@ impl Describe for Config {
             stop_on_hard_fault: false,
             deep_sleep: false,
         };
-        let rosc_hz = rosc_hz(&chip, &self.params, sim).or_else(error)?;
+        let rosc_hz = rosc_hz(chip, &self.params, sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
@@ -671,7 +683,7 @@ impl Describe for Config {
         let crystal = oscillator::Pins { input, output, ground: rails.gnd };
         if let Some(pin) = pins.into_keys().next() {
             let pins = self::pins().map(Into::into).collect();
-            return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
+            return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name.clone(), pin, pins }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
@@ -707,6 +719,17 @@ mod tests {
         peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect()
     }
 
+    /// RP2040-datasheet build 4c5ccacb2c2f section 5.1 has one package, a
+    /// QFN-56, and appendix C.2 nothing to choose but the size of the reel.
+    #[test]
+    fn the_rp2040_has_one_part() {
+        let names: Vec<&str> = device().parts.iter().map(|part| &part.name[..]).collect();
+        assert_eq!(names, [PART]);
+        assert!(part(PART).is_ok());
+        let error = part("RP2350").unwrap_err();
+        assert_eq!(error.message, "RP2040 has no part RP2350");
+    }
+
     /// The ROM is 16 kB at address 0, and the SRAM 264 kB at 0x2000_0000.
     ///
     /// RP2040-datasheet build 4c5ccacb2c2f sections 2.6.1 and 2.6.2: "A 16 kB
@@ -714,7 +737,7 @@ mod tests {
     /// SRAM", "mapped to system addresses starting at 0x20000000".
     #[test]
     fn the_rom_is_16_kb_at_zero_and_the_sram_264_kb_at_0x2000_0000() {
-        let chip = description().unwrap();
+        let chip = device();
         let memory = |name: &str| {
             let memory = chip.memories.iter().find(|memory| memory.name == name).unwrap();
             (memory.start, memory.size, memory.checked)
@@ -732,7 +755,7 @@ mod tests {
     /// (VTOR)".
     #[test]
     fn the_core_is_a_cortex_m0_plus_with_26_interrupts_and_a_fast_multiplier() {
-        let Core::Arm(core) = description().unwrap().core else { panic!("not an ARM core") };
+        let Core::Arm(core) = &device().core else { panic!("not an ARM core") };
         assert_eq!(core.cpuid, 0x41 << 24 | 0xC << 16 | 0xC60 << 4 | 1);
         assert_eq!(core.interrupts, 26);
         assert_eq!(core.multiply_cycles, 1);
@@ -745,7 +768,7 @@ mod tests {
     /// Section 2.2.2 lists the base address of each peripheral.
     #[test]
     fn the_peripherals_are_at_the_bases_of_the_address_map() {
-        let chip = description().unwrap();
+        let chip = device();
         let bases = [
             ("XIP_CTRL", 0x1400_0000),
             ("XIP_SSI", 0x1800_0000),
@@ -793,7 +816,7 @@ mod tests {
     /// Table 81 gives each of the 26 interrupts its source.
     #[test]
     fn each_interrupt_belongs_to_the_peripheral_of_the_interrupt_table() {
-        let chip = description().unwrap();
+        let chip = device();
         let sources = [
             ("TIMER", vec![0, 1, 2, 3]),
             ("PWM", vec![4]),
@@ -816,7 +839,7 @@ mod tests {
             ("RTC", vec![25]),
         ];
         for (name, numbers) in &sources {
-            assert_eq!(&interrupts(&chip, name), numbers, "{name}");
+            assert_eq!(&interrupts(chip, name), numbers, "{name}");
         }
         let connected: usize =
             chip.peripherals.iter().map(|peripheral| peripheral.interrupts.len()).sum();
@@ -839,7 +862,7 @@ mod tests {
     /// at VTOR, which is 0 after reset.
     #[test]
     fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
-        let chip = standalone(config(&rom())).unwrap();
+        let chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(chip.cpu.pc, 0x100);
     }
 
@@ -848,7 +871,9 @@ mod tests {
     /// The ROM is 16 kB (section 2.6.1), and so is its image.
     #[test]
     fn a_boot_rom_image_of_another_size_is_refused() {
-        let Err(error) = standalone(config(&[0; 0x3FFF])) else { panic!("the image is too short") };
+        let Err(error) = Standalone::new(config(&[0; 0x3FFF])) else {
+            panic!("the image is too short")
+        };
         assert_eq!(
             error.to_string(),
             "cannot build the RP2040: the boot ROM's image has 16383 bytes, and the ROM 16384"
@@ -861,7 +886,7 @@ mod tests {
     /// fault is generated)."
     #[test]
     fn a_write_to_the_rom_has_no_effect() {
-        let mut chip = standalone(config(&rom())).unwrap();
+        let mut chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(chip.write(0, Size::Word, 0), Ok(()));
         assert_eq!(chip.read(0, Size::Word), Ok(0x2004_2000));
     }
@@ -873,7 +898,7 @@ mod tests {
     /// as a bad address. What it does on the chip, the section does not say.
     #[test]
     fn the_sram_is_one_region_of_264_kb() {
-        let mut chip = standalone(config(&rom())).unwrap();
+        let mut chip = Standalone::new(config(&rom())).unwrap();
         for address in [0x2000_0000, 0x2004_0000, 0x2004_1FFC] {
             assert_eq!(chip.write(address, Size::Word, address), Ok(()));
             assert_eq!(chip.read(address, Size::Word), Ok(address));
@@ -890,7 +915,7 @@ mod tests {
     /// Hardware without a model never acts as a plain register file.
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
-        let mut chip = standalone(config(&rom())).unwrap();
+        let mut chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0050, Size::Word), Err(no_model("SIO", Some("FIFO_ST"), 0x50)));
         assert_eq!(
             chip.write(0x4000_C004, Size::Word, 0),
@@ -911,7 +936,7 @@ mod tests {
     /// through "a bus interposer".
     #[test]
     fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
-        let mut chip = standalone(config(&rom())).unwrap();
+        let mut chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
         for alias in [0x1000, 0x2000, 0x3000] {
             assert_eq!(
@@ -931,7 +956,7 @@ mod tests {
     /// level".
     #[test]
     fn the_sio_has_no_aliases_for_atomic_access() {
-        let mut chip = standalone(config(&rom())).unwrap();
+        let mut chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0FFC, Size::Word), Err(no_model("SIO", None, 0xFFC)));
         assert_eq!(
             chip.write(0xD000_1000, Size::Word, 1),
@@ -945,7 +970,7 @@ mod tests {
     /// and section 2.19.1 QSPI_SS.
     #[test]
     fn the_pads_are_on_the_pins_of_tables_636_to_641() {
-        let chip = description().unwrap();
+        let chip = device();
         let package = chip.packages.iter().find(|package| package.name == "QFN56").unwrap();
         let gpios = (2..=9).chain(11..=18).chain(27..=32).chain(34..=41);
         let mut expected: Vec<(String, String)> =
@@ -985,7 +1010,7 @@ mod tests {
     /// given for less than 2.5 V.
     #[test]
     fn the_input_thresholds_are_those_of_table_646() {
-        let chip = description().unwrap();
+        let chip = device();
         let near = |volts: f64, expected: f64| (volts - expected).abs() < 1e-9;
         for (vcc, vil, vih) in [(2.5, 0.7, 1.7), (2.9, 0.75, 1.85), (3.3, 0.8, 2.0)] {
             let given = chip.thresholds.iter().rfind(|given| given.vcc <= vcc).unwrap();
@@ -999,7 +1024,7 @@ mod tests {
     /// 655 has from 1.62 V on.
     #[test]
     fn the_thresholds_of_xin_are_those_of_table_649() {
-        let chip = description().unwrap();
+        let chip = device();
         let xin = chip.pads.iter().find(|pad| pad.name == "XIN").unwrap();
         let [given] = &xin.thresholds[..] else { panic!("one range of supplies") };
         assert_eq!(given.vcc, 1.62);
@@ -1011,7 +1036,7 @@ mod tests {
     /// voltages of IOVDD and VREG_VIN.
     #[test]
     fn the_supplies_are_in_the_ranges_of_table_655() {
-        let chip = description().unwrap();
+        let chip = device();
         let ranges: Vec<_> = chip
             .supplies
             .iter()
@@ -1070,7 +1095,7 @@ mod tests {
     /// The model has a pin for each pad of the description.
     #[test]
     fn the_models_pins_are_pads_of_the_description() {
-        let chip = description().unwrap();
+        let chip = device();
         let mut modelled: Vec<_> = pins().collect();
         let mut pads: Vec<_> = chip.pads.iter().map(|pad| &pad.name[..]).collect();
         modelled.sort_unstable();
@@ -1130,7 +1155,7 @@ mod tests {
     /// model.
     #[test]
     fn only_what_has_a_model_is_checked() {
-        let chip = description().unwrap();
+        let chip = device();
         for peripheral in &chip.peripherals {
             let checked: Vec<_> = peripheral
                 .registers

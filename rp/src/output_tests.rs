@@ -6,7 +6,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
-use crate::rp2040::{Config, standalone};
+use crate::rp2040::Config;
 use crate::tests::{config, release, rom, rom_with};
 
 // RP2040-datasheet build 4c5ccacb2c2f tables 344, 283, 287 and 17.
@@ -34,7 +34,7 @@ fn drive(chip: &mut Standalone, high: bool) {
 /// The resistance in ohms, rounded, that GPIO4 drives high, or low, through
 /// with each strength in turn, while it drives.
 fn measured(config: Config, volts: f64, high: bool) -> [f64; 4] {
-    let mut chip = standalone(config).unwrap();
+    let mut chip = Standalone::new(config).unwrap();
     drive(&mut chip, high);
     chip.set_volts(volts);
     let (net, rails) = (chip.pin("GPIO4").unwrap(), chip.rails);
@@ -74,7 +74,7 @@ fn a_test_sets_the_resistance_at_every_strength() {
 fn a_change_of_the_strength_leaves_the_pin_at_its_level() {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let mut chip = standalone(config(&rom)).unwrap();
+    let mut chip = Standalone::new(config(&rom)).unwrap();
     // Past the power-on reset, which resets the pads.
     chip.run_to(Time::from_us(10)).unwrap();
     drive(&mut chip, true);

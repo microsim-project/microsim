@@ -43,7 +43,7 @@ const IRQ_WRAP: u32 = 4;
 fn chip() -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let mut chip = crate::rp2040::standalone(config(&rom)).unwrap();
+    let mut chip = Standalone::new(config(&rom)).unwrap();
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);
     }

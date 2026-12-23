@@ -40,7 +40,7 @@ fn clock(hz: u64, from: Time) -> Drive {
 fn chip_and_u2(volts: f64) -> (Standalone, DriverId) {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let mut chip = crate::rp2040::standalone(config(&rom)).unwrap();
+    let mut chip = Standalone::new(config(&rom)).unwrap();
     let (net, gnd) = (chip.pin("XIN").unwrap(), chip.rails.gnd);
     let vcc = chip.sim.add_net("VX");
     chip.sim.add_source(vcc, gnd, volts);

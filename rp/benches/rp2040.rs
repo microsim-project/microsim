@@ -24,9 +24,9 @@
 use std::time::{Duration, Instant};
 
 use microsim_asm::thumb_asm;
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_rp::rp2040::{Config, standalone};
+use microsim_rp::rp2040::{Config, Standalone, Stop, device};
 
 const RUNS: usize = 5;
 
@@ -132,7 +132,7 @@ fn rom(elf: &[u8]) -> Vec<u8> {
 
 /// Run `rom` for [`TIME`]. The cycles it ran, and how often `pin` changed.
 fn run(rom: &[u8], pin: &str) -> (u64, usize) {
-    let mut chip = standalone(Config::new(rom)).unwrap();
+    let mut chip = Standalone::new(Config::new(device(), rom)).unwrap();
     assert_eq!(chip.run_until(TIME), Ok(Stop::Deadline));
     (chip.cycles(), chip.nets().history(chip.pin(pin).unwrap()).len())
 }

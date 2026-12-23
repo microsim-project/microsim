@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(bit("SIO"), None);
         // Each name but JTAG's, which has no registers, is a peripheral of
         // the chip's description.
-        let chip = rp2040::description().unwrap();
+        let chip = rp2040::device();
         for name in BITS {
             let described =
                 chip.peripherals.iter().any(|peripheral| bit(&peripheral.name) == bit(name));

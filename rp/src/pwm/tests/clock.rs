@@ -6,6 +6,7 @@ use microsim_core::sim::net::Square;
 use microsim_core::units::Frequency;
 
 use super::*;
+use crate::rp2040::{Config, device};
 
 const MHZ: u64 = 1_000_000;
 /// CLK_SYS_DIV, with INT from bit 8 on (table 217).
@@ -202,7 +203,7 @@ fn count_two(drives: [Drive; 2]) -> u32 {
     let mut bench = sim.build_component("bench", None).on(rails);
     let hosts = wires.map(|wire| bench.add_driver(wire, Electrical::PLACEHOLDER));
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", crate::rp2040::Config::new(&rom));
+    let chip = Mcu::builder("U1", Config::new(device(), &rom));
     let chip = chip.connect("GPIO3", wires[0]).connect("GPIO19", wires[1]).rails(rails);
     let id = chip.build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };

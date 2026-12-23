@@ -6,7 +6,6 @@ use microsim_core::sim::net::{Drive, Electrical, Square};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::rp2040::{self};
 use crate::tests::{config, in_u1, release, rom_with};
 
 const RTC: u32 = 0x4005_C000;
@@ -51,7 +50,7 @@ const SECOND: u64 = 10 * PERIOD;
 fn bare() -> Standalone {
     // wfi, and a branch back to it.
     let rom = rom_with(&[0x30, 0xBF, 0xFD, 0xE7]);
-    rp2040::standalone(config(&rom)).unwrap()
+    Standalone::new(config(&rom)).unwrap()
 }
 
 /// [`bare`], with `clk_rtc` from the ring oscillator, 6.5 MHz, divided by

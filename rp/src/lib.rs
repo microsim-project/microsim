@@ -255,7 +255,7 @@ mod tests {
     use microsim_core::units::{Capacitance, Frequency};
     use microsim_core::{Component, ComponentFault, Fault};
 
-    use crate::rp2040::Config;
+    use crate::rp2040::{Config, device};
 
     /// The fault `fault` in U1, the RP2040 under test.
     pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
@@ -266,12 +266,12 @@ mod tests {
     /// What an RP2040 with `rom` as its boot ROM is built from, with its ring
     /// oscillator at the nominal 6.5 MHz, so that tests know its times.
     pub(crate) fn config(rom: &[u8]) -> Config {
-        Config::new(rom).param("fROSC", Param::Typical).unwrap()
+        Config::new(device(), rom).param("fROSC", Param::Typical).unwrap()
     }
 
     /// An RP2040 with [`rom`] as its boot ROM.
     pub(crate) fn chip() -> Standalone {
-        crate::rp2040::standalone(config(&rom())).unwrap()
+        Standalone::new(config(&rom())).unwrap()
     }
 
     /// An RP2040 on a board with a 12 MHz crystal, as "the Hardware
@@ -280,7 +280,7 @@ mod tests {
     pub(crate) fn chip_with_crystal() -> Standalone {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let mut chip = crate::rp2040::standalone(config(&rom)).unwrap();
+        let mut chip = Standalone::new(config(&rom)).unwrap();
         add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
         chip
     }
@@ -367,7 +367,7 @@ mod tests {
     /// An RP2040 whose boot ROM is [`rom`] with `program` at the reset
     /// vector.
     pub(crate) fn chip_running(program: &[u8]) -> Standalone {
-        crate::rp2040::standalone(config(&rom_with(program))).unwrap()
+        Standalone::new(config(&rom_with(program))).unwrap()
     }
 
     /// The code of a program from `thumb_asm!`, to put where a test wants

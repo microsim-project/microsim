@@ -5,7 +5,6 @@
 //! a B2 chip, such as Raspberry Pi's `b2.bin`, and then run with
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
-use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_asm::thumb_asm;
 use microsim_core::chip::oscillator;
 use microsim_core::peripheral::Size;
@@ -16,7 +15,7 @@ use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFau
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
-use microsim_rp::rp2040::{self, Config};
+use microsim_rp::rp2040::{self, Config, Mcu, Standalone, device};
 
 /// The fault `fault` in U1, the RP2040 under test.
 fn in_u1(fault: ComponentFault) -> Fault {
@@ -99,7 +98,7 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
     }
-    let mut chip = Mcu::builder("U1", Config::new(&boot_rom()));
+    let mut chip = Mcu::builder("U1", Config::new(device(), &boot_rom()));
     let ends = rp2040::CRYSTAL.map(|name| sim.add_net(name));
     let mut y1 = sim.build_component("Y1", None);
     let on = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
@@ -178,7 +177,7 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
         .on(rails)
         .add_driver(chip_select, Electrical::PLACEHOLDER);
     sim.drive(button, Drive::Low);
-    let config = Config::new(&boot_rom());
+    let config = Config::new(device(), &boot_rom());
     let id = Mcu::builder("U1", config)
         .connect("QSPI_SS", chip_select)
         .rails(rails)

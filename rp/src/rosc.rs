@@ -191,7 +191,7 @@ mod tests {
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::rp2040::{Config, standalone};
+    use crate::rp2040::{Config, device};
     use crate::tests::{in_u1, rom};
 
     const ROSC: u32 = 0x4006_0000;
@@ -251,8 +251,8 @@ mod tests {
     #[test]
     fn the_oscillator_runs_at_18_to_12_mhz_after_reset() {
         let after_reset = |param| {
-            let config = Config::new(&rom()).param("fROSC", param).unwrap();
-            hz(&standalone(config).unwrap())
+            let config = Config::new(device(), &rom()).param("fROSC", param).unwrap();
+            hz(&Standalone::new(config).unwrap())
         };
         assert_eq!(after_reset(Param::Minimum), 1_800_000);
         assert_eq!(after_reset(Param::Typical), ROSC_HZ);
@@ -268,8 +268,8 @@ mod tests {
     #[test]
     fn a_fast_oscillator_exceeds_the_highest_clk_sys_where_a_nominal_one_does_not() {
         let undivided = |param| {
-            let config = Config::new(&rom()).param("fROSC", param).unwrap();
-            standalone(config).unwrap().write(DIV, Size::Word, 0xAA0 + 1)
+            let config = Config::new(device(), &rom()).param("fROSC", param).unwrap();
+            Standalone::new(config).unwrap().write(DIV, Size::Word, 0xAA0 + 1)
         };
         assert_eq!(undivided(Param::Typical), Ok(()));
         assert_eq!(undivided(Param::Maximum), unmodelled("a clk_sys of more than 133 MHz"));
