@@ -262,6 +262,8 @@ pub struct Wires {
     pub digital_inputs: Vec<Option<DigitalInput>>,
     /// What AIN0D and AIN1D of DIDR1 disable.
     pub ain_digital_inputs: [DigitalInput; 2],
+    /// The drivers through which Timer/Counter1 captures the comparator.
+    pub capture: Option<comparator::Capture>,
 }
 
 /// What a bit of DIDRx is wired to.
@@ -387,7 +389,7 @@ pub fn placed(
 ) -> Adc {
     let compared =
         comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
-    let aci = wires.aci;
+    let (aci, capture) = (wires.aci, wires.capture);
     let regs = Regs {
         kind,
         layout,
@@ -399,7 +401,8 @@ pub fn placed(
             references.bandgap,
             references.comparator_delay,
         )
-        .with_trigger(aci),
+        .with_trigger(aci)
+        .with_capture(capture),
         references,
         aden: false,
         adate: false,
@@ -901,7 +904,7 @@ impl MemoryMapped for Regs {
             }
             ACSR => {
                 let written = self.comparator.write(value, cx);
-                self.comparator.drive_trigger(cx);
+                self.comparator.drive(cx);
                 written
             }
             DIDR0 => self.write_didr(0, value, cx),
@@ -927,7 +930,7 @@ impl Registers for Regs {
             return true;
         }
         let ours = self.comparator.acknowledge(vector);
-        self.comparator.drive_trigger(cx);
+        self.comparator.drive(cx);
         ours
     }
 

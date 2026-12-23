@@ -1097,10 +1097,29 @@ pub fn edge_seeing(clock: &Clock, time: Time) -> u64 {
 /// The edges after `after`, up to `to`, at which the synchroniser of `input`
 /// can see a change, in order.
 pub fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
-    let [since, until] = [after, to].map(|edge| sample_time(cx.clock, edge));
-    let window = (Bound::Excluded(since), Bound::Included(until));
+    let window = sampled_between(cx, after, to);
     let changes = cx.nets.reading_changes_in(input, window);
-    let mut edges: Vec<u64> = changes.map(|change| edge_seeing(cx.clock, change.time)).collect();
+    edges_of(cx, changes.map(|change| change.time), after, to)
+}
+
+/// [`edges_seen`] of a net of the chip's own, which has a level rather than a
+/// reading.
+pub fn net_edges_seen(cx: &BusCx, net: NetId, after: u64, to: u64) -> Vec<u64> {
+    let changes = cx.nets.changes_in(net, sampled_between(cx, after, to));
+    edges_of(cx, changes.map(|change| change.time), after, to)
+}
+
+/// The times after the synchroniser's sample for the edge `after`, up to and
+/// with that for `to`.
+fn sampled_between(cx: &BusCx, after: u64, to: u64) -> (Bound<Time>, Bound<Time>) {
+    let [since, until] = [after, to].map(|edge| sample_time(cx.clock, edge));
+    (Bound::Excluded(since), Bound::Included(until))
+}
+
+/// The edges after `after`, up to `to`, that see the changes at `times`, in
+/// order.
+fn edges_of(cx: &BusCx, times: impl Iterator<Item = Time>, after: u64, to: u64) -> Vec<u64> {
+    let mut edges: Vec<u64> = times.map(|time| edge_seeing(cx.clock, time)).collect();
     edges.dedup();
     edges.retain(|&edge| edge > after && edge <= to);
     edges
@@ -1114,6 +1133,12 @@ pub fn edges_seen(cx: &BusCx, input: InputId, after: u64, to: u64) -> Vec<u64> {
 pub fn changed_since(cx: &BusCx, input: InputId, cycle: u64) -> bool {
     let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Included(cx.time()));
     cx.nets.reading_changes_in(input, after).next().is_some()
+}
+
+/// [`changed_since`] of a net of the chip's own.
+pub fn net_changed_since(cx: &BusCx, net: NetId, cycle: u64) -> bool {
+    let after = (Bound::Excluded(sample_time(cx.clock, cycle)), Bound::Included(cx.time()));
+    cx.nets.changes_in(net, after).next().is_some()
 }
 
 /// The OCnx bits `oc` after a count that did `events`, for unit `x` with

@@ -13,6 +13,16 @@
 //! flags, and the external clock on pin Tn. Not modelled, and a fault when
 //! selected: the input capture's noise canceler.
 //!
+//! With ACIC set, Timer/Counter1 captures the analog comparator's ACO in
+//! place of ICP1 (DS40002211A section 17.6.1, DS40002061B section 16.6.1),
+//! through nets of the chip's own that the comparator drives with ACO and
+//! ACIC. Both are "sampled using the same technique as for the Tn pin", so
+//! that the edge detector sees ACO as it sees the pin. A change of ACIC that
+//! changes the level it sees is an edge too, as "changing trigger source can
+//! trigger a capture".
+// TODO: measure on hardware whether the capture samples ACO, after the
+// comparator's synchroniser, or the comparison ahead of it.
+//!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx is not 0 and leaves alone
 //! otherwise. The port follows it as `gpio::Takeover::PortValue` says.
@@ -25,14 +35,17 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{DriverId, InputId, Level, NetId};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::adc::Trigger;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
-use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen};
+use crate::timer::{
+    CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen, net_changed_since,
+    net_edges_seen,
+};
 pub use crate::timer::{ICF, OCFA, OCFB, OCFC, TOV};
 
 // Data-space addresses, of Timer/Counter1 on the ATmega328P. OCR1C is where
@@ -113,6 +126,14 @@ impl Vectors {
 /// edge, that is two edges more.
 const CAPTURE_DELAY: u64 = 2;
 
+/// The nets through which Timer/Counter1's input capture follows the analog
+/// comparator: high while ACIC is set, and while ACO is.
+#[derive(Clone, Copy, Debug)]
+pub struct Comparator {
+    pub acic: NetId,
+    pub aco: NetId,
+}
+
 #[derive(Clone, Debug)]
 pub struct Timer16 {
     /// The counter, its clock, flags and outputs.
@@ -128,6 +149,9 @@ pub struct Timer16 {
     detected: u64,
     /// The edges at which captures are due.
     captures: Vec<u64>,
+    /// The analog comparator, which it captures in place of ICPn while ACIC
+    /// is set, where it can.
+    comparator: Option<Comparator>,
     layout: Layout,
     vectors: Vectors,
 }
@@ -156,9 +180,60 @@ impl Timer16 {
             icp_high: false,
             detected: 0,
             captures: Vec::new(),
+            comparator: None,
             layout,
             vectors,
         }
+    }
+
+    /// The timer, capturing `comparator` in place of ICPn while ACIC is set.
+    pub fn with_comparator(mut self, comparator: Option<Comparator>) -> Self {
+        self.comparator = comparator;
+        self
+    }
+
+    /// The timer, with its flags in `triggers` triggering the ADC through
+    /// their drivers.
+    pub fn with_triggers(mut self, triggers: Vec<(u8, Trigger)>) -> Self {
+        self.base = self.base.with_triggers(triggers);
+        self
+    }
+
+    /// The level that the edge detector sees at `time`, of ACO while ACIC is
+    /// set and of ICPn otherwise, and whether it is ICPn's.
+    fn source_at(&self, time: Time, cx: &BusCx) -> (Level, bool) {
+        let acic = |comparator: &Comparator| cx.nets.level_at(comparator.acic, time) == Level::High;
+        match self.comparator.filter(acic) {
+            Some(comparator) => (cx.nets.level_at(comparator.aco, time), false),
+            None => (cx.nets.reading_at(self.icp, time), true),
+        }
+    }
+
+    /// The edges after `after`, up to `to`, at which the edge detector can see
+    /// a change, in order.
+    fn edges_seen(&self, cx: &BusCx, after: u64, to: u64) -> Vec<u64> {
+        let mut edges = edges_seen(cx, self.icp, after, to);
+        if let Some(Comparator { acic, aco }) = self.comparator {
+            edges.extend(net_edges_seen(cx, acic, after, to));
+            edges.extend(net_edges_seen(cx, aco, after, to));
+            edges.sort_unstable();
+            edges.dedup();
+        }
+        edges
+    }
+
+    /// Whether what the edge detector looks at has changed after the
+    /// synchroniser's sample for `cycle`.
+    fn changed_since(&self, cx: &BusCx, cycle: u64) -> bool {
+        let nets = self.comparator.into_iter().flat_map(|c| [c.acic, c.aco]);
+        changed_since(cx, self.icp, cycle)
+            || nets.into_iter().any(|net| net_changed_since(cx, net, cycle))
+    }
+
+    /// The nets the edge detector looks at.
+    fn watched(&self, cx: &BusCx) -> Vec<NetId> {
+        let nets = self.comparator.into_iter().flat_map(|c| [c.acic, c.aco]);
+        iter::once(cx.nets.input_net(self.icp)).chain(nets).collect()
     }
 
     /// Whether ICPn's edges are captured: not where ICRn is TOP (section
@@ -173,7 +248,6 @@ impl Timer16 {
     /// The edge detector runs only while the chip does: it starts from the
     /// level ICPn has as the chip comes out of reset.
     fn detect(&mut self, to: u64, cx: &mut BusCx) {
-        let level_at = |edge| cx.nets.reading_at(self.icp, sample_time(cx.clock, edge));
         let running = cx.running_since().filter(|&running| running <= to);
         let Some(running) = running else {
             self.detected = self.detected.max(to);
@@ -183,15 +257,16 @@ impl Timer16 {
         // did to the pins, as ICPn's port letting it go.
         if running >= self.detected {
             self.detected = running + 1;
-            self.icp_high = level_at(self.detected) == Level::High;
+            let (level, _) = self.source_at(sample_time(cx.clock, self.detected), cx);
+            self.icp_high = level == Level::High;
         }
         if to <= self.detected {
             return;
         }
-        for edge in edges_seen(cx, self.icp, self.detected, to) {
+        for edge in self.edges_seen(cx, self.detected, to) {
             let time = sample_time(cx.clock, edge);
-            let level = cx.nets.reading_at(self.icp, time);
-            if self.base.timsk & ICF != 0 {
+            let (level, pin) = self.source_at(time, cx);
+            if self.base.timsk & ICF != 0 && pin {
                 let net = cx.nets.input_net(self.icp);
                 let matters = level != Level::Floating || cx.nets.is_shared(net);
                 if let Some(finding) = Finding::unclear_input(level, net, time, BY_ICP)
@@ -260,7 +335,7 @@ impl Timer16 {
         if self.base.timsk & ICF != 0 || trigger {
             let late = u64::from(!trigger);
             wakes.extend(self.captures.iter().map(|&at| at + late));
-            if changed_since(cx, self.icp, cycle) {
+            if self.changed_since(cx, cycle) {
                 wakes.push(cycle + 1);
             }
         }
@@ -407,23 +482,8 @@ impl Timer16 {
 /// What reports ICPn at an unclear level.
 const BY_ICP: &str = "an input capture";
 
-/// A 16-bit timer with `channels` compare units, placed where a device has it.
-///
-/// Its registers and vectors are where `layout` and `vectors` put them. It
-/// reads its input capture from `icp` and its external clock from `tn`, where
-/// it has one, and drives its compare outputs through `outputs`. Its flags in
-/// `triggers` trigger the ADC through their drivers.
-pub fn placed(
-    layout: Layout,
-    vectors: Vectors,
-    channels: usize,
-    icp: InputId,
-    tn: Option<InputId>,
-    outputs: [Option<DriverId>; 3],
-    triggers: Vec<(u8, Trigger)>,
-) -> Async<Timer16> {
-    let mut timer = Timer16::placed(layout, vectors, channels, icp, tn, outputs);
-    timer.base = timer.base.with_triggers(triggers);
+/// `timer` as a peripheral.
+pub fn placed(timer: Timer16) -> Async<Timer16> {
     Async::new(timer, behaviour)
 }
 
@@ -445,7 +505,7 @@ async fn behaviour(cx: Cx<Timer16>) {
                 bus.fault(fault);
             }
             let watched = timer.base.timsk & ICF != 0 || timer.base.awaits_trigger(ICF, bus);
-            let icp = watched.then(|| bus.nets.input_net(timer.icp));
+            let icp = if watched { timer.watched(bus) } else { Vec::new() };
             let tn = timer.base.tn_net(bus);
             let selects: Vec<NetId> = timer.base.trigger_selects().collect();
             (timer.next_wake(cycle, bus), icp, tn, selects)
@@ -453,7 +513,7 @@ async fn behaviour(cx: Cx<Timer16>) {
         let waits = iter::once(cx.written())
             .chain(selects.into_iter().map(|net| cx.changed(net)))
             .chain(wake.map(|cycle| cx.until(cycle)))
-            .chain(icp.map(|net| cx.changed(net)))
+            .chain(icp.into_iter().map(|net| cx.changed(net)))
             .chain(tn.into_iter().flat_map(|net| [cx.wave_changed(net), cx.clock_changed()]));
         first(waits).await;
     }

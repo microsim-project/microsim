@@ -16,6 +16,7 @@ use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 mod atmega48;
+mod capture;
 mod digital_inputs;
 mod triggers;
 
@@ -953,15 +954,6 @@ fn reading_aco_within_tbg_of_acbg_is_a_finding() {
     let mut mcu = mcu;
     step_to(&mut mcu, COMPARE, "compared");
     assert_eq!(kinds(&mcu), [FindingKind::SetupTime]);
-}
-
-/// Section 25.2.2: ACIC connects the comparator to Timer/Counter1's input
-/// capture, which has no model.
-#[test]
-fn acic_faults() {
-    let what = "the analog comparator as Timer/Counter1's input capture (ACIC)";
-    let mcu = comparing(board(), ACIC, Some(2.0), Some(1.0));
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 
 /// Table 25-2: ACIS 01 is reserved.

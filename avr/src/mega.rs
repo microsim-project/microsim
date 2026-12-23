@@ -1647,6 +1647,7 @@ fn adc_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
     digital_inputs: &DigitalInputs,
+    capture: Option<(comparator::Capture, timer16::Comparator)>,
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
@@ -1676,6 +1677,7 @@ fn adc_wires(
         |source: usize| adc::Trigger { driver: drivers[source], selected: selected[source] };
     let ain = ain.map(|pin| net(&pin));
     let wires = adc::Wires {
+        capture: capture.map(|(capture, _)| capture),
         inputs,
         ain,
         crossing,
@@ -1692,6 +1694,26 @@ fn adc_wires(
         tc1: [(timer::OCFB, wired(4)), (timer::TOV, wired(5)), (timer::ICF, wired(6))],
     };
     (wires, triggers)
+}
+
+/// The nets through which Timer/Counter1 captures the analog comparator, high
+/// while ACIC is set and while ACO is, with the comparator's drivers of them,
+/// where the chip has both (DS40002211A section 17.6.1).
+fn comparator_capture(
+    device: &Device,
+    sim: &mut Builder,
+) -> Option<(comparator::Capture, timer16::Comparator)> {
+    let models = || device.models.iter();
+    let tc1 = models()
+        .any(|planned| planned.name == "TC1" && matches!(planned.model, Model::Timer16 { .. }));
+    let comparator =
+        models().any(|planned| matches!(planned.model, Model::Adc { .. } | Model::Ac { .. }));
+    (tc1 && comparator).then(|| {
+        let [acic, aco] = ["ACIC", "ACO"].map(|name| sim.add_net(name));
+        let [acic_driver, aco_driver] = [acic, aco].map(|net| sim.add_driver(net, INTERNAL));
+        let capture = comparator::Capture { acic: acic_driver, aco: aco_driver };
+        (capture, timer16::Comparator { acic, aco })
+    })
 }
 
 /// What the bits of DIDR0 to DIDR2 are wired to, which the ports have to know
@@ -2100,6 +2122,8 @@ struct Wiring<'a> {
     /// The comparator's nets and its negative inputs, if it is not part of
     /// the ADC, and its bandgap reference and propagation delay.
     comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
+    /// See [`comparator_capture`].
+    capture: Option<(comparator::Capture, timer16::Comparator)>,
 }
 
 impl Wiring<'_> {
@@ -2345,9 +2369,12 @@ fn add_model(
             let outputs =
                 <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
             let triggers = Triggers::of_timer(wiring.triggers, name);
+            let comparator = wiring.capture.filter(|_| name == "TC1").map(|(_, nets)| nets);
             let timer =
-                timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs, triggers);
-            peripherals.push(name, timer)
+                timer16::Timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs)
+                    .with_triggers(triggers)
+                    .with_comparator(comparator);
+            peripherals.push(name, timer16::placed(timer))
         }
         Model::Timer10 { layout, vectors, .. } => {
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
@@ -2410,7 +2437,9 @@ fn add_model(
         Model::Ac { layout, vector, .. } => {
             let ((wires, negatives), parameters) =
                 wiring.comparator.expect("the comparator is wired");
-            let ac = comparator::placed(layout.clone(), *vector, wires, negatives, parameters);
+            let capture = wiring.capture.map(|(capture, _)| capture);
+            let ac =
+                comparator::placed(layout.clone(), *vector, wires, negatives, parameters, capture);
             peripherals.push(name, ac)
         }
         Model::Adc { layout, vector, kind, comparator, .. } => {
@@ -2517,6 +2546,7 @@ impl Core for Cpu {
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
         let digital_inputs = digital_inputs(device, sim, &mut pins);
+        let capture = comparator_capture(device, sim);
 
         let reset_input = reset_net.map(|(_, input)| input);
         let reset_on_port = reset_pin.and_then(SignalPin::on_port).zip(reset_input);
@@ -2532,7 +2562,7 @@ impl Core for Cpu {
         let clock_input = clock_pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]);
         let adc = adc_references.map(|references| {
             let digital_inputs = digital_inputs.as_ref().expect("a chip with an ADC has its DIDRx");
-            let (wires, triggers) = adc_wires(device, &names, digital_inputs, sim);
+            let (wires, triggers) = adc_wires(device, &names, digital_inputs, capture, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
@@ -2558,6 +2588,7 @@ impl Core for Cpu {
             pin_changes: digital_inputs.map(|inputs| inputs.pin_changes).unwrap_or_default(),
             comparator: comparator
                 .map(|parameters| (comparator_wires(device, &names, sim), parameters)),
+            capture,
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 

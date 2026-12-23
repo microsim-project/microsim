@@ -207,10 +207,18 @@ fn disabling_the_digital_inputs_faults() {
     assert_eq!(fault_of(0, 1 << 6, 0), in_ac(PeripheralFault::Unmodelled { what }));
 }
 
-/// Atmel-7799E section 22.2.1: ACIC connects the comparator to
-/// Timer/Counter1's input capture, which has no model.
+/// Atmel-7799E section 22.2.1: ACIC has Timer/Counter1's input capture
+/// follow the comparator, and section 16.6.1 has "changing trigger source"
+/// trigger a capture. With ICP1, on PC7, high and ACO low, setting ACIC makes
+/// the falling edge that ICES1 clear captures, and ICF1 is set.
 #[test]
-fn acic_faults() {
-    let what = "the analog comparator as Timer/Counter1's input capture (ACIC)";
-    assert_eq!(fault_of(0, 0, ACIC), in_ac(PeripheralFault::Unmodelled { what }));
+fn acic_has_timer_counter1_capture_the_comparator() {
+    let volts = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let (mut mcu, _) = comparing(board(0b100), 0, ACIC, volts);
+    let (pc7, gnd) = (mcu.pin("PC7").unwrap(), mcu.rails.gnd);
+    mcu.sim.add_source(pc7, gnd, 5.0);
+    settle(&mut mcu);
+    assert_eq!(mcu.cpu.r[24] & ACIC, ACIC, "ACIC reads as written");
+    let icf1 = 1 << 5;
+    assert_eq!(mcu.read(0x36, Size::Byte).unwrap() as u8 & icf1, icf1, "TIFR1");
 }

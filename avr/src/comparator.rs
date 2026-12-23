@@ -41,12 +41,16 @@
 //! the brown-out detector keeping it on, is a finding (section 12.3.1, and
 //! Atmel-7799E section 10.3.1).
 //!
-//! Not modelled, and a fault: the comparator as Timer/Counter1's input capture
-//! (ACIC), and disabling the digital inputs of the comparator's pins (DIDR1).
-//! What section 25.2.2 warns can raise an interrupt is a fault too: a change of
-//! ACD or ACIS while ACIE is set. A write that sets ACIE changes them before it
-//! is. The reserved ACIS 01 and the reserved bits and inputs of ACMUX fault as
-//! well.
+//! ACIC has Timer/Counter1 capture ACO in place of ICP1, through nets of the
+//! chip's own that the comparator drives with ACO and ACIC: see
+//! [`crate::timer16`].
+//!
+//! Not modelled, and a fault: disabling the digital inputs of the ATmega16U2's
+//! comparator's pins (DIDR1), and ACIC on a chip without a Timer/Counter1 to
+//! capture it. What section 25.2.2 warns can raise an interrupt is a fault too:
+//! a change of ACD or ACIS while ACIE is set. A write that sets ACIE changes
+//! them before it is. The reserved ACIS 01 and the reserved bits and inputs of
+//! ACMUX fault as well.
 //!
 //! The tests of what the ADC's comparator shares with [`Regs`] are with the
 //! ADC's.
@@ -136,6 +140,14 @@ impl Bandgap {
     }
 }
 
+/// The drivers of the nets through which Timer/Counter1's input capture
+/// follows the comparator: high while ACIC is set, and while ACO is.
+#[derive(Clone, Copy, Debug)]
+pub struct Capture {
+    pub acic: DriverId,
+    pub aco: DriverId,
+}
+
 /// The parameters of a comparator, as the chip's have them for the run.
 #[derive(Clone, Copy, Debug)]
 pub struct Parameters {
@@ -186,6 +198,11 @@ pub struct Comparator {
     /// ADC, and whether it drives it high.
     trigger: Option<DriverId>,
     triggering: bool,
+    acic: bool,
+    /// The drivers of the nets that Timer/Counter1 captures from, where it
+    /// can, and what they were last asked to do: ACIC, then ACO.
+    capture: Option<Capture>,
+    capturing: Option<(bool, bool)>,
 }
 
 impl Comparator {
@@ -211,7 +228,17 @@ impl Comparator {
             started: false,
             trigger: None,
             triggering: false,
+            acic: false,
+            capture: None,
+            capturing: None,
         }
+    }
+
+    /// The comparator with Timer/Counter1 capturing it through `capture`,
+    /// where it can.
+    pub(crate) fn with_capture(mut self, capture: Option<Capture>) -> Self {
+        self.capture = capture;
+        self
     }
 
     /// The comparator with ACI triggering the ADC through `trigger`.
@@ -220,12 +247,23 @@ impl Comparator {
         self
     }
 
-    /// Drive the ADC's trigger as ACI is.
-    pub(crate) fn drive_trigger(&mut self, cx: &mut BusCx) {
+    /// Drive the ADC's trigger as ACI is, and Timer/Counter1's nets as ACIC
+    /// and ACO are.
+    pub(crate) fn drive(&mut self, cx: &mut BusCx) {
+        let level = |high: bool| if high { Drive::High } else { Drive::Low };
         if let Some(driver) = self.trigger.filter(|_| self.aci != self.triggering) {
-            cx.drive(driver, if self.aci { Drive::High } else { Drive::Low });
+            cx.drive(driver, level(self.aci));
             self.triggering = self.aci;
         }
+        let Some(capture) = self.capture else { return };
+        let (acic, aco) = self.capturing.unzip();
+        if acic != Some(self.acic) {
+            cx.drive(capture.acic, level(self.acic));
+        }
+        if aco != Some(self.aco) {
+            cx.drive(capture.aco, level(self.aco));
+        }
+        self.capturing = Some((self.acic, self.aco));
     }
 
     pub(crate) fn interrupts(&self) -> u64 {
@@ -365,6 +403,7 @@ impl Comparator {
             | bit(self.aco, ACO)
             | bit(self.aci, ACI)
             | bit(self.acie, ACIE)
+            | bit(self.acic, ACIC)
             | self.acis
     }
 
@@ -374,7 +413,8 @@ impl Comparator {
         if acis == RESERVED {
             return undefined("the analog comparator's reserved ACIS 01");
         }
-        if value & ACIC != 0 {
+        let acic = value & ACIC != 0;
+        if acic && self.capture.is_none() {
             return unmodelled("the analog comparator as Timer/Counter1's input capture (ACIC)");
         }
         if self.acie && (acd != self.acd || acis != self.acis) {
@@ -391,6 +431,7 @@ impl Comparator {
             self.acbg_since = None;
         }
         (self.acd, self.acbg, self.acie, self.acis) = (acd, acbg, value & ACIE != 0, acis);
+        self.acic = acic;
         Ok(())
     }
 }
@@ -419,7 +460,7 @@ pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
             let negative = regs.negative();
             let comparator = regs.comparator();
             let wake = comparator.compare(negative, bus);
-            comparator.drive_trigger(bus);
+            comparator.drive(bus);
             (wake, comparator.aimed.map(|aim| aim.net))
         });
         let waits = [Some(cx.written()), net.map(|net| cx.changed(net)), wake.map(|c| cx.until(c))];
@@ -442,16 +483,18 @@ pub type Ac = Async<Regs>;
 /// The comparator with its registers where a device has them.
 ///
 /// Its interrupt is at `vector`, and it compares `wires` with one of
-/// `negatives`, AIN1 to AIN6, as `parameters` have it.
+/// `negatives`, AIN1 to AIN6, as `parameters` have it. Timer/Counter1
+/// captures it through `capture`, where it can.
 pub fn placed(
     layout: Layout,
     vector: u32,
     wires: Wires,
     negatives: [NetId; 6],
     parameters: Parameters,
+    capture: Option<Capture>,
 ) -> Ac {
     let Parameters { bandgap, delay } = parameters;
-    let comparator = Comparator::new(vector, wires, bandgap, delay);
+    let comparator = Comparator::new(vector, wires, bandgap, delay).with_capture(capture);
     let regs = Regs { layout, comparator, negatives, cmux: 0 };
     Async::new(regs, async |cx: Cx<Regs>| behaviour(&cx).await)
 }
@@ -501,7 +544,11 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
         match self.layout.model(addr as u16) {
-            ACSR => self.comparator.write(value, cx),
+            ACSR => {
+                let written = self.comparator.write(value, cx);
+                self.comparator.drive(cx);
+                written
+            }
             ACMUX => self.write_acmux(value),
             DIDR1 if value != 0 => {
                 unmodelled("disabling the digital inputs of AIN0 to AIN6 (DIDR1)")
