@@ -45,9 +45,9 @@
 // the HSE as SYSCLK (the model: no, as it names the HSE clock only).
 //!
 //! The peripheral clock enable registers switch the clock gates of the
-//! peripherals, from [`Description::gates`]. On the G071's revision B, TIM16's
-//! and TIM17's refuse to open with an AHB prescaler above 1: see
-//! [`crate::timer`].
+//! peripherals, from [`Description::gates`] (see [`crate::gate`]). On the
+//! G071's revision B, TIM16's and TIM17's refuse to open with an AHB prescaler
+//! above 1: see [`crate::timer`].
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
 //! reset, and which only a power reset clears (section 6.4.23). The resets
@@ -132,7 +132,7 @@ use microsim_core::sim::{Rate, Time};
 
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, LSE_HZ};
-use crate::gate::Gate;
+use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
 use crate::mco::{self, Output};
 use crate::oscillator::{Oscillator, Requester};
@@ -1640,17 +1640,8 @@ impl Rcc {
                 });
             }
         }
-        let gates = &mut cx.shared_mut::<Shared>().gates;
-        for &(bit, _, gate) in &enable.gates {
-            if new >> bit & 1 == 0 && gates.is_held(gate) {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "stopping the clock of a peripheral that is running",
-                });
-            }
-        }
-        for &(bit, _, gate) in &enable.gates {
-            gates.set(gate, new >> bit & 1 != 0);
-        }
+        let gates = enable.gates.iter().map(|&(bit, _, gate)| (gate, new >> bit & 1 != 0));
+        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
         enable.value = new;
         Ok(())
     }

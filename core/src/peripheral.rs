@@ -455,6 +455,16 @@ impl<'a> BusCx<'a> {
         self.domain
     }
 
+    /// The edge with which the peripheral's clock last started after a stop, 0
+    /// if it never stopped. For a clock on the chip's edges, not an
+    /// oscillator's.
+    ///
+    /// Whatever changed since the edge before it came while the clock stood
+    /// still, or right after it ran.
+    pub fn clock_started(&self) -> u64 {
+        self.domains.map_or(0, |domains| domains.started_with(self.domain))
+    }
+
     /// Whether the domain `id` has edges now.
     pub fn running(&self, id: DomainId) -> bool {
         id == DomainId::CHIP || self.domains.is_none_or(|domains| domains.running(id))

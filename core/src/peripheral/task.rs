@@ -826,6 +826,10 @@ impl<R: Registers> Async<R> {
     /// Run the function, if it was woken.
     fn run(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
+        // It starts at an edge.
+        if !self.started && cx.is_stopped() {
+            return;
+        }
         let started = std::mem::replace(&mut self.started, true);
         if started && cx.woken() == Some(false) {
             return;

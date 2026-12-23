@@ -155,7 +155,10 @@ fn a_reset_stops_a_running_peripheral() {
         let enables = offset + 0x10;
         let on = b.read(enables);
         let text = b.refused(enables, on & !(1 << bit));
-        assert!(text.contains("a peripheral that is running"), "{offset:#x} bit {bit}: {text}");
+        let kept = text.contains("a peripheral that is running");
+        // A timer stands still without its clock, which is a finding.
+        let timer = text.contains("a timer had its clock stopped while at work");
+        assert!(kept || timer, "{offset:#x} bit {bit}: {text}");
         b.pulse(offset, 1 << bit);
         b.put(RCC_CFGR, 0b100 << 12); // PPRE: by 2
         b.set(enables, on & !(1 << bit));

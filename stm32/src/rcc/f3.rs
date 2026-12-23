@@ -95,7 +95,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use super::{RTC_DOMAIN_RESET, RtcClock, RtcDomain, lanes};
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
-use crate::gate::Gate;
+use crate::gate::{self, Gate};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -1100,15 +1100,10 @@ impl Rcc {
         if value & !mask != 0 {
             return refused("setting a reserved bit in an RCC clock enable register");
         }
-        let gates = &mut cx.shared_mut::<Shared>().gates;
-        if enable.gates.iter().any(|&(bit, gate)| value & bit == 0 && gates.is_held(gate)) {
-            return refused("stopping the clock of a peripheral that is running");
-        }
         // TODO: check on hardware how many cycles pass before a newly clocked
         // peripheral can be accessed. The model allows it at once.
-        for &(bit, gate) in &enable.gates {
-            gates.set(gate, value & bit != 0);
-        }
+        let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
+        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
         enable.value = value;
         Ok(())
     }

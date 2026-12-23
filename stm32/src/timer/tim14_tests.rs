@@ -452,10 +452,10 @@ fn with_the_apb_prescaler_dividing_the_timer_clock_is_twice_pclk() {
     }
 }
 
-/// While the counter runs, the APB prescaler and TIM14's clock stay: the
-/// model works out its timing from them when CEN is set.
+/// While the counter runs, the APB prescaler stays: the model works out its
+/// timing from it when CEN is set.
 #[test]
-fn the_clock_stays_while_the_counter_runs() {
+fn the_apb_prescaler_stays_while_the_counter_runs() {
     let mut b = bench();
     b.set(reg::CR1, CEN);
     let refused_by_rcc = |what| {
@@ -467,10 +467,6 @@ fn the_clock_stays_while_the_counter_runs() {
     assert_eq!(
         b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12),
         refused_by_rcc("changing the APB prescaler while a peripheral counts PCLK cycles")
-    );
-    assert_eq!(
-        b.mcu.write(RCC_APBENR2, Size::Word, 0),
-        refused_by_rcc("stopping the clock of a peripheral that is running")
     );
     b.set(reg::CR1, 0);
     assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12), Ok(()));

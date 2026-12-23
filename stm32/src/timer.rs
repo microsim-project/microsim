@@ -312,6 +312,16 @@
 //! bits, and with a bidirectional break input, as no document says whether the
 //! timer holds its pin low without a clock.
 //!
+//! RCC's enable bit stops the timer's clock in the same way (section 5.3.1),
+//! which is a finding while CEN is set. RCC refuses it while a channel
+//! captures, in a slave mode with CEN set, with a filter on an enabled break or
+//! a bidirectional break input while MOE is set, while a DMA request waits, and
+//! while the counter runs with an APB prescaler above 2, whose phase would have
+//! to be kept. An input that changed meanwhile is seen at the first edge after,
+//! and only by the level that it has then.
+// TODO: measure on hardware whether a trigger input that changed without the
+// clock is an edge once the clock is back (the model: yes).
+//!
 //! With CCxS = 11 a channel captures from TRC, which is the internal trigger or
 //! TI1F_ED that TS selects, whatever the slave mode (figures 85 and 112). TRC
 //! joins after the polarity (figure 85), so that CCxP and CCxNP do not act on
@@ -358,7 +368,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::mco::{HSE_32, LSE, LSI, MCO, MCO2, RTCCLK};
 use crate::{
     Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared, dmamux,
@@ -1854,6 +1864,7 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.drive_breaks(bus);
             regs.drive_triggers(bus);
             regs.drive_requests(bus);
+            regs.tell_gate(bus);
             regs.check_captured_clocks(bus);
             let wake = regs.next_wake(now).into_iter().chain(regs.next_capture(bus)).min();
             (wake, regs.captures_a_clock(bus), regs.watched(bus))
@@ -2179,6 +2190,8 @@ pub struct Regs {
     /// Whether the clock tree keeps the timer's clock for it, as CEN was at the
     /// last [`Regs::hold_clock`].
     held: bool,
+    /// What the clock tree was last told: see [`Regs::tell_gate`].
+    told: Hold,
     /// The cycle of the counter's next tick while it runs.
     next_tick: Option<u64>,
     /// CK_PSC cycles the prescaler had counted when the counter stopped, or has
@@ -2314,6 +2327,7 @@ impl Regs {
             raised_at: [0; 18],
             ck_psc: 1,
             held: false,
+            told: Hold::Idle,
             next_tick: None,
             prescaled: 0,
             pulsing: false,
@@ -2845,6 +2859,7 @@ impl Regs {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut events = Vec::new();
         let nets = cx.nets;
+        let started = cx.clock_started();
         let (clock, unit) = (cx.clock, self.timer_clock(cx));
         let ti = [0, 1, 2, 3].map(|index| self.sampling_of(index, unit));
         for index in self.capturing().collect::<Vec<_>>() {
@@ -2856,7 +2871,7 @@ impl Regs {
             let channel = &mut self.channels[index];
             let changes = channel.line.changes(now, cx).into_iter();
             let changes = changes.map(|(time, level)| (clock.edge_at_or_after(time), level));
-            for (cycle, level) in channel.filter.follow(changes, cx.cycle, filter) {
+            for (cycle, level) in channel.filter.follow(changes, cx.cycle, filter, started) {
                 events.push((clock.time_of_edge(cycle), Event::Capture(index, level)));
             }
         }
@@ -2872,7 +2887,7 @@ impl Regs {
             let changes = nets.changes_since(brk.net, &mut brk.seen, now);
             let changes = changes.map(|change| (clock.edge_at_or_after(change.time), change.to));
             let sampling = brk.source.sampling(self.bdtr, self.cr1, unit);
-            for (cycle, level) in brk.filter.follow(changes, cx.cycle, sampling) {
+            for (cycle, level) in brk.filter.follow(changes, cx.cycle, sampling, started) {
                 events.push((clock.time_of_edge(cycle), Event::Break(which, level)));
             }
         }
@@ -3092,7 +3107,7 @@ impl Regs {
     /// Look at the breaks after a write of TIMx_AF1 or TIM1_AF2, which acts
     /// at once.
     fn look_at_breaks(&mut self, cx: &mut BusCx) {
-        let time = cx.clock.time_of_edge(cx.cycle);
+        let time = cx.time();
         for which in 0..self.breaks.len() {
             self.look_at_break(which, cx.cycle, time, Look::Setting, cx);
         }
@@ -3195,7 +3210,7 @@ impl Regs {
     fn start_capture(&mut self, index: usize, cx: &mut BusCx) {
         self.channels[index].events = 0;
         let Some(ti) = self.ti_of(index) else { return };
-        let now = cx.clock.time_of_edge(cx.cycle);
+        let now = cx.time();
         let mut line = self.line_of(ti);
         line.follow_from(now, cx);
         let level = line.level();
@@ -4545,6 +4560,7 @@ impl MemoryMapped for Regs {
             Err(fault) => Err(fault),
         };
         self.drive_requests(cx);
+        self.tell_gate(cx);
         value
     }
 
@@ -4568,6 +4584,7 @@ impl MemoryMapped for Regs {
             Err(fault) => Err(fault),
         };
         self.drive_requests(cx);
+        self.tell_gate(cx);
         written
     }
 }
@@ -4625,7 +4642,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.held {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         // The DMA's acknowledges until now were for the requests of before.
         self.follow_acknowledges(cx);
@@ -4648,6 +4669,8 @@ mod commutation_tests;
 mod filter_tests;
 #[cfg(test)]
 mod g0_tests;
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod hall_tests;
 #[cfg(test)]

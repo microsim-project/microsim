@@ -434,6 +434,14 @@ impl Domains {
         true
     }
 
+    /// The edge of a domain on the chip's edges with which it last started, 0
+    /// if it never stopped.
+    pub(crate) fn started_with(&self, id: DomainId) -> u64 {
+        let domain = &self.domains[id.0];
+        assert!(!domain.own_edges, "an oscillator has a start of its own");
+        domain.start.wrapping_sub(domain.lag)
+    }
+
     /// The chip's edge from which a domain on its edges last started.
     pub(super) fn start(&self, id: DomainId) -> u64 {
         self.domains[id.0].start

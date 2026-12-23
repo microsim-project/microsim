@@ -402,3 +402,23 @@ fn a_peripheral_sees_the_last_reset_in_the_cycles_of_its_domain() {
     let started = ticker(&chip, |ticks| ticks.started);
     assert_eq!(started, (Some((Reset::External, 25)), Some(25)));
 }
+
+/// A function that runs between edges starts at an edge like any other, here
+/// after a reset at the chip's cycle 40 that finds its clock stopped at 25. The
+/// clock says with which of its edges it started.
+#[test]
+fn a_function_between_edges_starts_again_once_its_clock_runs() {
+    async fn start(cx: Cx<Ticks>) {
+        let now = now(&cx);
+        cx.access(|regs, bus| regs.heard.extend([now, (bus.clock_started(), bus.time())]));
+    }
+    let between = |ticks| Async::new(ticks, start).between_edges();
+    let ops = [Op::Sleep(40)];
+    let starting = Ticker { irq_from: u64::MAX, heeds_clock: true, under: false };
+    let mut chip = chip_with(starting, between, &ops, &[(25, false)], None, true);
+    let _ = chip.run_until(us(40));
+    assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(0, us(0)), (0, us(0))]);
+    chip.reset(Reset::External).expect("the chip resets");
+    let _ = chip.run_until(us(65));
+    assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(26, us(41)), (26, us(41))]);
+}

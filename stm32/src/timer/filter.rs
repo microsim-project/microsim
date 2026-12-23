@@ -76,14 +76,24 @@ impl Filter {
 
     /// The changes of the output up to cycle `now`, by cycle, for the input's
     /// `changes` since the last call.
+    ///
+    /// `started` is the cycle with which the clock last started after a stop.
+    /// Of the changes that it finds over, a filter sees only the level they
+    /// left.
     pub(super) fn follow(
         &mut self,
         changes: impl Iterator<Item = (u64, Level)>,
         now: u64,
         sampling: Sampling,
+        started: u64,
     ) -> Vec<(u64, Level)> {
         let mut passed = Vec::new();
-        for (cycle, level) in changes {
+        let mut changes = changes.peekable();
+        while let Some((cycle, level)) = changes.next() {
+            let missed = |next: &(u64, Level)| next.0 == started;
+            if cycle == started && (changes.peek().is_some_and(missed) || level == self.input) {
+                continue;
+            }
             if sampling == Sampling::DIRECT {
                 passed.push((cycle, level));
                 *self = Filter::new(level);

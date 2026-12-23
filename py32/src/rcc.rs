@@ -112,7 +112,7 @@ use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
 use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::hsi::Hsi;
 use microsim_stm32::mco::{self, Output};
 use microsim_stm32::oscillator::{Oscillator, Requester};
@@ -1504,13 +1504,8 @@ impl Rcc {
         if value & !mask != 0 {
             return refused(RESERVED);
         }
-        let gates = &mut cx.shared_mut::<Shared>().gates;
-        if enable.gates.iter().any(|&(bit, gate)| value & bit == 0 && gates.is_held(gate)) {
-            return refused("stopping the clock of a peripheral that is running");
-        }
-        for &(bit, gate) in &enable.gates {
-            gates.set(gate, value & bit != 0);
-        }
+        let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
+        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
         enable.value = value;
         Ok(())
     }

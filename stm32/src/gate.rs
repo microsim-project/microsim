@@ -1,6 +1,15 @@
 //! Clock gates: the RCC enable bits, which RCC sets and the peripheral
 //! behind each one checks. The chip owns them, in [`crate::Shared`].
+//!
+//! The gate of a peripheral whose model can stand still is a clock domain,
+//! which RCC opens and closes with it: see [`has_domain`]. The peripheral holds
+//! where it was behind a closed gate, and says what that does to it with a
+//! [`Hold`]. Any other peripheral keeps its gate open while it runs.
+// TODO: give the other peripherals a domain too.
 
+use microsim_core::PeripheralFault;
+use microsim_core::chip::DomainId;
+use microsim_core::finding::Finding;
 use microsim_core::peripheral::BusCx;
 
 use crate::Shared;
@@ -19,43 +28,110 @@ impl Gate {
     }
 }
 
+/// Whether a peripheral of `kind` has a clock domain behind its gate.
+pub fn has_domain(kind: &str) -> bool {
+    kind.starts_with("tim")
+}
+
+/// What closing the gate of a peripheral does to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    /// It is idle, and waits for its clock.
+    #[default]
+    Idle,
+    /// It is at work, and stands still where it was until its clock runs again.
+    /// That is a finding, which names the peripheral as `"a timer"` does.
+    Working(&'static str),
+    /// The model does not cover what it does without its clock. Closing the
+    /// gate is this fault.
+    Unstoppable(&'static str),
+}
+
+/// The fault of closing the gate of a peripheral that goes on running.
+const RUNNING: &str = "stopping the clock of a peripheral that is running";
+
+/// The state of a gate.
+#[derive(Clone, Copy, Debug)]
+struct State {
+    on: bool,
+    hold: Hold,
+    domain: Option<DomainId>,
+}
+
 /// The state of every gate of a chip.
 #[derive(Clone, Debug, Default)]
-pub struct Gates {
-    on: Vec<bool>,
-    /// Whether the peripheral behind each gate is running.
-    held: Vec<bool>,
-}
+pub struct Gates(Vec<State>);
 
 impl Gates {
     /// A new gate, open or closed.
     pub fn add(&mut self, on: bool) -> Gate {
-        self.on.push(on);
-        self.held.push(false);
-        Gate(Some(self.on.len() - 1))
+        self.0.push(State { on, hold: Hold::Idle, domain: None });
+        Gate(Some(self.0.len() - 1))
     }
 
     pub fn is_on(&self, gate: Gate) -> bool {
-        gate.0.is_none_or(|index| self.on[index])
+        gate.0.is_none_or(|index| self.0[index].on)
     }
 
-    /// Open or close a gate. Panics for [`Gate::ALWAYS_ON`].
+    /// Open or close a gate, but not its clock domain: see [`switch`]. Panics
+    /// for [`Gate::ALWAYS_ON`].
     pub fn set(&mut self, gate: Gate, on: bool) {
-        let index = gate.0.expect("a gate that is always on has no switch");
-        self.on[index] = on;
+        self.0[Gates::index(gate)].on = on;
+    }
+
+    /// Have `gate` stop and start the clock of `domain`. Panics for
+    /// [`Gate::ALWAYS_ON`].
+    pub fn set_domain(&mut self, gate: Gate, domain: DomainId) {
+        self.0[Gates::index(gate)].domain = Some(domain);
+    }
+
+    fn index(gate: Gate) -> usize {
+        gate.0.expect("a gate that is always on has no switch")
     }
 
     /// The peripheral behind `gate` starts or stops running. While it runs,
     /// its gate stays open: RCC refuses to close it, as the model would go
     /// on running without its clock.
     pub fn hold(&mut self, gate: Gate, running: bool) {
+        self.set_hold(gate, if running { Hold::Unstoppable(RUNNING) } else { Hold::Idle });
+    }
+
+    /// Closing `gate` does `hold` to the peripheral behind it from now on.
+    pub fn set_hold(&mut self, gate: Gate, hold: Hold) {
         if let Some(index) = gate.0 {
-            self.held[index] = running;
+            self.0[index].hold = hold;
         }
     }
 
     /// Whether the peripheral behind `gate` is running.
     pub fn is_held(&self, gate: Gate) -> bool {
-        gate.0.is_some_and(|index| self.held[index])
+        gate.0.is_some_and(|index| self.0[index].hold != Hold::Idle)
     }
+}
+
+/// Open or close `gates` as RCC's enable bits say, from the next edge on for
+/// one with a clock domain. None of them changes if one cannot close.
+pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    let states = &cx.shared::<Shared>().gates.0;
+    let changed: Vec<_> = gates
+        .iter()
+        .map(|&(gate, on)| (Gates::index(gate), on))
+        .filter(|&(index, on)| states[index].on != on)
+        .map(|(index, on)| (index, on, states[index]))
+        .collect();
+    for (.., on, state) in &changed {
+        if let (false, Hold::Unstoppable(what)) = (on, state.hold) {
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+    }
+    for (index, on, state) in changed {
+        if let (false, Hold::Working(name)) = (on, state.hold) {
+            cx.report(Finding::clock_stopped(cx.time(), name));
+        }
+        cx.shared_mut::<Shared>().gates.0[index].on = on;
+        if let Some(domain) = state.domain {
+            cx.gate(domain, on);
+        }
+    }
+    Ok(())
 }

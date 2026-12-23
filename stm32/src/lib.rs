@@ -2124,11 +2124,7 @@ fn describe<K>(
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());
     cx.shared.lsco = cx.lsco_pin(chip);
     let pwr = chip.peripheral("PWR").map(|pwr| pwr.kind.as_str());
-    let stopped: Option<Vec<_>> = stops(chip.family, pwr).map(|stops| {
-        let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
-        let id = |name: &str| cx.builder.find(name).expect("every peripheral was added");
-        stopped.map(|peripheral| id(&peripheral.name)).collect()
-    });
+    let clocked = Clocked::new(chip, stops(chip.family, pwr), &cx);
     // NRST is a pin whether or not a model of its port takes it.
     let nrst = chip.nrst.as_ref().map(|pad| (cx.nrst(pad, &chip.inputs.nrst), nrst_electricals));
     if let Some(pin) = cx.board.keys().next() {
@@ -2139,21 +2135,62 @@ fn describe<K>(
         }));
     }
     let woken = cx.signal(reset::WOKEN);
-    let shared = cx.shared;
+    let mut shared = cx.shared;
     builder.shared_with(move |chip| {
-        let stopped = stopped.map(|peripherals| {
-            let domain = chip.add_domain(DomainId::CHIP, true);
-            for id in peripherals {
-                chip.place(id, domain);
-            }
-            domain
-        });
-        Shared { stopped, ..shared }
+        clocked.place(chip, &mut shared);
+        shared
     });
     let traits = chip.family.reset;
     let from = reset::Sources { nrst, woken };
     reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, reset_times);
     Ok(builder)
+}
+
+/// The peripherals of a chip whose clock stops while the chip's runs on.
+struct Clocked {
+    /// Those that Stop mode stops, on a chip whose PWR has a model.
+    stopped: Option<Vec<PeripheralId>>,
+    /// Those with a clock domain behind their gate, and whether that is open at
+    /// reset.
+    gated: Vec<(PeripheralId, Gate, bool)>,
+}
+
+impl Clocked {
+    /// Those of `chip`, whose peripherals `cx` has, with `stops` telling which
+    /// kinds Stop mode stops.
+    fn new(chip: &Description, stops: Option<fn(&str) -> bool>, cx: &Context) -> Self {
+        let id = |name: &str| cx.builder.find(name).expect("every peripheral was added");
+        let stopped = stops.map(|stops| {
+            let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
+            stopped.map(|peripheral| id(&peripheral.name)).collect()
+        });
+        let gated = chip.gates.iter().filter_map(|gate| {
+            let name = &gate.peripheral;
+            let has_domain = gate::has_domain(&chip.peripheral(name)?.kind);
+            has_domain.then(|| (id(name), cx.gate(name), gate.reset))
+        });
+        Clocked { stopped, gated: gated.collect() }
+    }
+
+    /// Give `chip` the domains, and put the peripherals in them. A gate's is
+    /// under Stop mode's if that stops the peripheral too.
+    fn place(self, chip: &mut microsim_core::chip::Chip, shared: &mut Shared) {
+        let stopped = self.stopped.map(|peripherals| {
+            let domain = chip.add_domain(DomainId::CHIP, true);
+            for &id in &peripherals {
+                chip.place(id, domain);
+            }
+            (domain, peripherals)
+        });
+        for (id, gate, open) in self.gated {
+            let stops = stopped.as_ref().filter(|(_, peripherals)| peripherals.contains(&id));
+            let parent = stops.map_or(DomainId::CHIP, |&(domain, _)| domain);
+            let domain = chip.add_domain(parent, open);
+            chip.place(id, domain);
+            shared.gates.set_domain(gate, domain);
+        }
+        shared.stopped = stopped.map(|(domain, _)| domain);
+    }
 }
 
 /// The addresses of `registers`, sorted by address, as runs without gaps:

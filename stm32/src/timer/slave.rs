@@ -167,7 +167,7 @@ impl Input {
         };
         let changes = self.line.changes(cx.clock.time_of_edge(now), cx).into_iter();
         let changes = changes.map(|(time, level)| (cx.clock.edge_at_or_after(time), level));
-        self.filter.follow(changes, now, sampling)
+        self.filter.follow(changes, now, sampling, cx.clock_started())
     }
 
     /// The finding for `level` at `time`, if it is unclear. An internal trigger
@@ -329,12 +329,53 @@ impl Regs {
         }
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        shared.gates.hold(self.gate, on);
         // ES0418 rev 6 section 2.8.6: the timer is "fully functional as long as
         // the SYSCLK-to-PCLK frequency ratio remains smaller than or equal to
         // four". SYSCLK is HCLK here.
         if on && self.caps.on_sysclk && shared.clocks.apb_divider() > 4 {
-            cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), TOO_SLOW_A_PCLK));
+            cx.report(Finding::erratum(cx.time(), TOO_SLOW_A_PCLK));
+        }
+    }
+
+    /// Tell the clock tree what stopping the timer's clock would do to it now,
+    /// if that changed.
+    ///
+    /// The inputs of a timer that captures or follows a trigger are sampled
+    /// with its clock (section 18.3.5).
+    pub(super) fn tell_gate(&mut self, cx: &mut BusCx) {
+        let hold = self.hold(cx);
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        }
+    }
+
+    fn hold(&self, cx: &BusCx) -> Hold {
+        let running = self.running();
+        let unit = self.timer_clock(cx);
+        let filtered = |brk: &Break| {
+            brk.source.sampling(self.bdtr, self.cr1, unit) != Sampling::DIRECT
+                && self.break_setting(brk.source, u64::MAX).0
+        };
+        let bidirectional = |which| self.is_bidirectional(which, u64::MAX);
+        let requests = |request: &Request| request.raised && self.dier & request.enables != 0;
+        if self.capturing().next().is_some() {
+            Hold::Unstoppable("stopping the clock of a timer with a channel that captures")
+        } else if running && self.slave.inputs.iter().any(|input| input.used) {
+            Hold::Unstoppable("stopping the clock of a running timer that follows a trigger")
+        } else if self.bdtr & MOE != 0 && self.breaks.iter().any(filtered) {
+            Hold::Unstoppable("stopping the clock of a timer with a filter on its break input")
+        } else if self.bdtr & MOE != 0 && (0..self.breaks.len()).any(bidirectional) {
+            Hold::Unstoppable("stopping the clock of a timer with a bidirectional break input")
+        } else if self.requests.iter().any(requests) {
+            Hold::Unstoppable("stopping the clock of a timer that requests a DMA transfer")
+        } else if running && unit > 1 {
+            // The prescaler runs on, so that PCLK's edges need not come where
+            // the timer's cycles go on.
+            Hold::Unstoppable("stopping the clock of a running timer with an APB prescaler above 2")
+        } else if running {
+            Hold::Working("a timer")
+        } else {
+            Hold::Idle
         }
     }
 
@@ -400,7 +441,7 @@ impl Regs {
     /// Follow the inputs that the settings use now, from `cx`'s cycle on, and
     /// no others. An unclear input is a finding, and reads as low.
     pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
-        let now = cx.clock.time_of_edge(cx.cycle);
+        let now = cx.time();
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
         let (capture, clear) = (self.capture_source(), self.clear_source());
         let ti1 = (!self.inputs.is_empty()).then(|| self.line_of(0));

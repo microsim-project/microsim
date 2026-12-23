@@ -614,6 +614,40 @@ fn a_break_between_two_edges_turns_the_outputs_off_at_once() {
     assert_eq!(b.at(106).levels(), (Level::Low, Level::High));
 }
 
+/// RM0490 rev 6 section 20.4.13: a break turns the outputs off "even if no
+/// clock is provided to the timer", as while RCC_APBENR2 stops it. The idle
+/// levels follow the dead-time of 4 and 2 cycles, which needs the clock.
+#[test]
+fn a_break_turns_the_outputs_off_without_the_timers_clock() {
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    let mut b = breaking_at_60(MOE | BKE | OSSI | 4);
+    b.at(70).mcu.write(RCC_APBENR2, Size::Word, 0).unwrap();
+    let time = b.mcu.time_of_cycle(100) - Time::from_ns(30);
+    b.drive_break_at(Drive::Low, time).run_to(time);
+    assert_eq!(b.levels(), (Level::Low, Level::Low), "both inactive");
+    assert_eq!(b.at(200).levels(), (Level::Low, Level::Low));
+    b.mcu.write(RCC_APBENR2, Size::Word, 1 << 17).unwrap();
+    assert_eq!(b.at(206).levels(), (Level::Low, Level::Low));
+    assert_eq!(b.at(207).levels(), (Level::Low, Level::High));
+    assert_eq!((b.read(reg::SR), b.read(reg::BDTR) & MOE), (BIF, 0));
+}
+
+/// The filter of a break input needs the clock, so that a break would not come
+/// through without it while the outputs are on.
+#[test]
+fn a_timer_with_a_filtered_break_keeps_its_clock_while_its_outputs_are_on() {
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    let mut b = breaking_at_60(MOE | BKE | OSSI | 1 << 16);
+    let what = "stopping the clock of a timer with a filter on its break input";
+    let refusal = in_u1(ComponentFault::Peripheral {
+        peripheral: "RCC".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    });
+    assert_eq!(b.at(70).mcu.write(RCC_APBENR2, Size::Word, 0), Err(refusal));
+    b.set(reg::BDTR, BKE | OSSI | 1 << 16);
+    assert_eq!(b.at(80).mcu.write(RCC_APBENR2, Size::Word, 0), Ok(()));
+}
+
 /// RM0444 rev 6 section 21.3.16: "An asynchronous (clockless) operation is only
 /// guaranteed when the programmable filter is disabled." BKF at 0001 needs two
 /// samples, at the edges 100 and 101 here.
