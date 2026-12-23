@@ -124,6 +124,26 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// The flags at `masks` in IFG2, receive and transmit, as a module's
+    /// engines have them: see [`crate::uart::flags`].
+    pub fn flags(&self, (rx, tx): (u8, u8)) -> u8 {
+        let ifg = self.sfr[IFG2];
+        u8::from(ifg & rx != 0) | u8::from(ifg & tx != 0) << 1
+    }
+
+    /// Set the flags at `masks` in IFG2 to `flags`, as [`Shared::flags`]
+    /// gives them.
+    pub fn set_flags(&mut self, (rx, tx): (u8, u8), flags: u8) {
+        let mut ifg = self.sfr[IFG2] & !(rx | tx);
+        if flags & 1 != 0 {
+            ifg |= rx;
+        }
+        if flags & 2 != 0 {
+            ifg |= tx;
+        }
+        self.sfr[IFG2] = ifg;
+    }
+
     /// The SFRs as the description's reset values give them, which are
     /// those after power-on, the clocks `clocks`, XIN and XOUT on the nets of
     /// `oscillator`, and RST/NMI on `rst`.

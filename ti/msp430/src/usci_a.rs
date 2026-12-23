@@ -66,8 +66,8 @@ use microsim_desc::{Chip, Peripheral as Description};
 use crate::bcs::{Counting, Line, Tick};
 use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
-use crate::spi::{self, Drivers, Registers as SpiRegisters, Signal, Signals, Spi};
-use crate::uart::{self, Generator, Registers as UartRegisters, Uart};
+use crate::spi::{self, Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi};
+use crate::uart::{Generator, Registers as UartRegisters, Uart};
 pub use crate::uart::{ctl0, ctl1, stat};
 
 /// UCAxMCTL's bits. SLAU144K section 15.4.5.
@@ -201,7 +201,7 @@ pub fn new(
         registers.push((register.address, which));
     }
     let rxd = Signal::of(device, name, "RXD", pins).pin;
-    let spi = Spi::new(Signals::of(device, name, pins), (RX, TX), true);
+    let spi = Spi::new(Signals::of(device, name, pins), true);
     let regs = Regs {
         name: name.clone(),
         registers,
@@ -275,29 +275,44 @@ impl Regs {
         self.smclk_off && self.line() == Some(Line::Smclk)
     }
 
-    /// `f` with the SPI and the registers it uses.
-    fn with_spi<T>(&mut self, f: impl FnOnce(&mut Spi, &mut SpiRegisters) -> T) -> T {
+    /// `f` with the SPI, the registers it uses, and `cx`, whose flags in
+    /// IFG2 are the SPI's.
+    fn with_spi<T>(
+        &mut self,
+        cx: &mut BusCx,
+        f: impl FnOnce(&mut Spi, &mut SpiRegisters, &mut BusCx) -> T,
+    ) -> T {
         let halted = self.halted();
+        let mut flags = cx.shared::<Shared>().flags((RX, TX));
+        let before = flags;
         let mut regs = SpiRegisters {
             ctl0: self.ctl0,
             br: self.br,
             stat: &mut self.stat,
             rxbuf: &mut self.rxbuf,
             txbuf: self.txbuf,
+            flags: &mut flags,
+            family: Family::Usci,
             halted,
         };
-        f(&mut self.spi, &mut regs)
+        let value = f(&mut self.spi, &mut regs, cx);
+        if flags != before {
+            cx.shared_mut::<Shared>().set_flags((RX, TX), flags);
+        }
+        value
     }
 
     /// `f` with the SPI and a copy of the registers it uses.
     fn spi_view<T>(&self, f: impl FnOnce(&Spi, &SpiRegisters) -> T) -> T {
-        let (mut stat, mut rxbuf) = (self.stat, self.rxbuf);
+        let (mut stat, mut rxbuf, mut flags) = (self.stat, self.rxbuf, 0);
         let regs = SpiRegisters {
             ctl0: self.ctl0,
             br: self.br,
             stat: &mut stat,
             rxbuf: &mut rxbuf,
             txbuf: self.txbuf,
+            flags: &mut flags,
+            family: Family::Usci,
             halted: self.halted(),
         };
         f(&self.spi, &regs)
@@ -310,14 +325,7 @@ impl Regs {
         cx: &mut BusCx,
         f: impl FnOnce(&mut Uart, &mut UartRegisters, &mut BusCx) -> T,
     ) -> T {
-        let ifg = cx.shared::<Shared>().sfr[IFG2];
-        let mut flags = 0;
-        if ifg & RX != 0 {
-            flags |= uart::flags::RX;
-        }
-        if ifg & TX != 0 {
-            flags |= uart::flags::TX;
-        }
+        let mut flags = cx.shared::<Shared>().flags((RX, TX));
         let before = flags;
         let halted = self.halted();
         let (brs, brf, os16) = self.modulation();
@@ -338,15 +346,7 @@ impl Regs {
         };
         let value = f(&mut self.uart, &mut regs, cx);
         if flags != before {
-            let mut ifg = 0;
-            if flags & uart::flags::RX != 0 {
-                ifg |= RX;
-            }
-            if flags & uart::flags::TX != 0 {
-                ifg |= TX;
-            }
-            let shared = cx.shared_mut::<Shared>();
-            shared.sfr[IFG2] = shared.sfr[IFG2] & !(RX | TX) | ifg;
+            cx.shared_mut::<Shared>().set_flags((RX, TX), flags);
         }
         value
     }
@@ -410,7 +410,7 @@ impl Regs {
     /// Work the module out up to `cx`'s time.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.spi_on() {
-            return self.with_spi(|spi, regs| spi.catch_up(regs, cx));
+            return self.with_spi(cx, Spi::catch_up::<Shared>);
         }
         self.with_uart(cx, Uart::catch_up::<Shared>)
     }
@@ -527,7 +527,7 @@ impl Regs {
         cx.shared_mut::<Shared>().clocks.count(&self.name, line);
         let clock = self.clock;
         if self.sync() {
-            self.with_spi(|spi, regs| spi.start(regs, clock, cx));
+            self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx));
         } else {
             self.uart.start(clock, cx.time());
         }
@@ -608,7 +608,7 @@ impl Regs {
         }
         if self.sync() {
             self.txbuf = if self.data_bits() == 7 { value & 0x7F } else { value };
-            self.with_spi(|spi, regs| spi.write_txbuf(regs, cx));
+            self.with_spi(cx, Spi::write_txbuf);
             return Ok(());
         }
         if self.ctl1 & ctl1::UCTXBRK != 0 && value != 0 {
@@ -627,7 +627,7 @@ impl Regs {
     /// Section 15.4.7.
     fn read_rxbuf(&mut self, cx: &mut BusCx) -> u8 {
         if self.spi_on() {
-            return self.with_spi(|spi, regs| spi.read_rxbuf(regs, cx));
+            return self.with_spi(cx, Spi::read_rxbuf);
         }
         self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs))
     }

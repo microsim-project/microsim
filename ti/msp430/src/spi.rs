@@ -5,6 +5,10 @@
 //! mode to: it shifts characters out and in, from the registers that its
 //! USCI keeps, see [`Registers`].
 //!
+//! eUSCI's SPI works as USCI's, SLAU445I chapter 23, but that a UCBRx of 0
+//! divides BRCLK by 1, and an odd UCBRx makes UCxCLK's high phase a BRCLK
+//! longer than its low phase, section 23.3.6.
+//!
 //! # Master
 //!
 //! With UCMST set, a write to UCxTXBUF clears UCxTXIFG, and the character
@@ -76,8 +80,8 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Pad};
 
 use crate::bcs::Tick;
-use crate::port::{Pin, Pins};
-use crate::sfr::{IFG2, Shared};
+use crate::port::{self, Pin, Pins};
+use crate::uart::flags;
 
 /// UCxCTL0's bits in SPI mode. SLAU144K section 16.4.1.
 pub mod ctl0 {
@@ -185,13 +189,25 @@ pub struct Outputs {
     pub somi: Drive,
 }
 
-/// The registers that the SPI's USCI keeps for it.
+/// Which module the SPI is part of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// USCI, SLAU144K chapter 16.
+    Usci,
+    /// eUSCI, SLAU445I chapter 23.
+    Eusci,
+}
+
+/// The registers that the SPI's module keeps for it.
 pub struct Registers<'a> {
     pub ctl0: u8,
     pub br: u16,
     pub stat: &'a mut u8,
     pub rxbuf: &'a mut u8,
     pub txbuf: u8,
+    /// UCRXIFG and UCTXIFG, as [`flags`] has them.
+    pub flags: &'a mut u8,
+    pub family: Family,
     /// BRCLK is stopped, as SCG1 stops SMCLK.
     pub halted: bool,
 }
@@ -217,6 +233,22 @@ impl Registers<'_> {
     /// that samples the input. Section 16.4.1.
     fn captures(&self, k: usize) -> bool {
         (k % 2 == 1) == (self.ctl0 & ctl0::UCCKPH != 0)
+    }
+
+    /// The half BRCLKs from the start of a character in master mode to its
+    /// clock edge `k`, counting from 1: half of UCBRx for each. eUSCI's
+    /// UCBRx of 0 divides by 1, and an odd one makes the high phase "one
+    /// BRCLK cycle longer than the low phase". SLAU144K section 16.3.6,
+    /// SLAU445I section 23.3.6.
+    fn edge_halves(&self, k: u64) -> u64 {
+        let br = u64::from(self.br.max(1));
+        if self.family == Family::Usci || br % 2 == 0 || br == 1 {
+            return k * br;
+        }
+        // The first phase of a cycle is at UCCKPL's inactive level.
+        let first = if self.ctl0 & ctl0::UCCKPL != 0 { br / 2 + 1 } else { br / 2 };
+        let cycle = (k - 1) / 2 * br;
+        2 * (cycle + if k % 2 == 1 { first } else { br })
     }
 
     /// Whether `level` of UCxSTE makes the module active. Table 16-1.
@@ -252,8 +284,6 @@ struct Shift {
 #[derive(Clone, Debug)]
 pub struct Spi {
     signals: Arc<Signals>,
-    /// The masks of UCxRXIFG and UCxTXIFG in IFG2.
-    flags: (u8, u8),
     /// When UCxTXBUF was written, while it holds a character that has not
     /// gone to the shift register.
     pending: Option<Time>,
@@ -280,12 +310,11 @@ pub struct Spi {
 }
 
 impl Spi {
-    /// An SPI on `signals`, whose flags in IFG2 are `flags`, receive and
-    /// transmit. `usci40` is whether SLAZ440K USCI40 applies to it.
-    pub fn new(signals: Signals, flags: (u8, u8), usci40: bool) -> Spi {
+    /// An SPI on `signals`. `usci40` is whether SLAZ440K USCI40 applies to
+    /// it.
+    pub fn new(signals: Signals, usci40: bool) -> Spi {
         Spi {
             signals: Arc::new(signals),
-            flags,
             pending: None,
             shift: None,
             unread: false,
@@ -305,7 +334,7 @@ impl Spi {
         if !regs.master() {
             return Ok(());
         }
-        if regs.br == 0 {
+        if regs.br == 0 && regs.family == Family::Usci {
             return Err(PeripheralFault::Undefined {
                 what: "a UCBRx of 0, which SLAU144K section 16.3.6 divides BRCLK by",
             });
@@ -390,7 +419,7 @@ impl Spi {
         let clock = self.clock.filter(|_| self.on && self.active && !regs.halted)?;
         match (&self.shift, self.pending) {
             (Some(shift), _) => {
-                let halves = (shift.edges as u64 + 1) * u64::from(regs.br);
+                let halves = regs.edge_halves(shift.edges as u64 + 1);
                 Some(clock.halves_after(shift.start, halves))
             }
             (None, Some(written)) => Some(clock.nth_after(written, 1)),
@@ -416,7 +445,7 @@ impl Spi {
     }
 
     /// Work the module out up to `cx`'s time, each step in turn.
-    pub fn catch_up(
+    pub fn catch_up<S: port::Shared>(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
@@ -426,23 +455,25 @@ impl Spi {
             let master = self.next_master(regs).filter(|&time| time <= to);
             let change = self.next_change(regs, cx).filter(|&(time, _, _)| time <= to);
             match (master, change) {
-                (Some(time), Some(change)) if change.0 < time => self.changed(change, regs, cx)?,
-                (Some(time), _) => self.step_master(time, regs, cx),
-                (None, Some(change)) => self.changed(change, regs, cx)?,
+                (Some(time), Some(change)) if change.0 < time => {
+                    self.changed::<S>(change, regs, cx)?;
+                }
+                (Some(time), _) => self.step_master::<S>(time, regs, cx),
+                (None, Some(change)) => self.changed::<S>(change, regs, cx)?,
                 (None, None) => return Ok(()),
             }
         }
     }
 
-    fn step_master(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
+    fn step_master<S: port::Shared>(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
         match self.shift {
-            Some(_) => self.edge(time, regs, cx),
+            Some(_) => self.edge::<S>(time, regs, cx),
             None => self.load(time, regs, cx),
         }
     }
 
     /// See to a change of UCxSTE or UCxCLK at a pin.
-    fn changed(
+    fn changed<S: port::Shared>(
         &mut self,
         (time, net, level): (Time, NetId, Level),
         regs: &mut Registers,
@@ -462,7 +493,7 @@ impl Spi {
         let names = &self.signals;
         let ste = names.ste.pin.map(|pin| pin.net);
         let name = if Some(net) == ste { &names.ste.name } else { &names.clk.name };
-        if !cx.shared::<Shared>().inputs.contains(name) {
+        if !cx.shared::<S>().inputs().contains(name) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change at an SPI's UCxCLK or UCxSTE pin while its port has not given \
                        it to USCI",
@@ -472,7 +503,7 @@ impl Spi {
             return self.ste_changed(regs.active(high), regs);
         }
         if self.active {
-            self.edge(time, regs, cx);
+            self.edge::<S>(time, regs, cx);
         }
         Ok(())
     }
@@ -501,13 +532,13 @@ impl Spi {
 
     /// Move the character in UCxTXBUF to the shift register at `time`,
     /// which sets UCxTXIFG, or start one with nothing to send.
-    fn load(&mut self, time: Time, regs: &Registers, cx: &mut BusCx) {
+    fn load(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
         let out = self.pending.take().map(|_| {
             let mut bits: Vec<bool> = (0..regs.bits()).map(|k| regs.txbuf >> k & 1 != 0).collect();
             if regs.ctl0 & ctl0::UCMSB != 0 {
                 bits.reverse();
             }
-            cx.shared_mut::<Shared>().sfr[IFG2] |= self.flags.1;
+            *regs.flags |= flags::TX;
             bits
         });
         let slave = !regs.master() && out.is_some();
@@ -536,7 +567,12 @@ impl Spi {
     }
 
     /// The level of the input at `time`, as the receiver samples it.
-    fn sample(&self, time: Time, regs: &Registers, cx: &BusCx) -> Result<bool, Unclear> {
+    fn sample<S: port::Shared>(
+        &self,
+        time: Time,
+        regs: &Registers,
+        cx: &BusCx,
+    ) -> Result<bool, Unclear> {
         if regs.listen() {
             return match self.data {
                 Drive::High => Ok(true),
@@ -545,7 +581,7 @@ impl Spi {
             };
         }
         let input = if regs.master() { &self.signals.somi } else { &self.signals.simo };
-        let given = cx.shared::<Shared>().inputs.contains(&input.name);
+        let given = cx.shared::<S>().inputs().contains(&input.name);
         let Some(Pin { net, input }) = input.pin.filter(|_| given) else {
             return Err(Unclear { net: None, time, level: Level::Floating });
         };
@@ -557,7 +593,7 @@ impl Spi {
     }
 
     /// See to a clock edge of the character at `time`.
-    fn edge(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
+    fn edge<S: port::Shared>(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
         if self.shift.is_none() {
             self.load(time, regs, cx);
         }
@@ -565,7 +601,7 @@ impl Spi {
         shift.edges += 1;
         let k = shift.edges;
         if regs.captures(k) {
-            let sample = self.sample(time, regs, cx);
+            let sample = self.sample::<S>(time, regs, cx);
             let shift = self.shift.as_mut().expect("a character is under way");
             match sample {
                 Ok(bit) => shift.received.push(bit),
@@ -597,7 +633,7 @@ impl Spi {
             *regs.stat |= stat::UCOE;
         }
         self.unread = true;
-        cx.shared_mut::<Shared>().sfr[IFG2] |= self.flags.0;
+        *regs.flags |= flags::RX;
         if self.pending.is_some() || !regs.master() {
             self.load(time, regs, cx);
             if !regs.master() && self.shift.as_ref().is_some_and(|s| s.out.is_none()) {
@@ -608,12 +644,12 @@ impl Spi {
 
     /// A write to UCxTXBUF, which clears UCxTXIFG. In slave mode the
     /// character moves to the shift register at once if it is empty.
-    pub fn write_txbuf(&mut self, regs: &Registers, cx: &mut BusCx) {
+    pub fn write_txbuf(&mut self, regs: &mut Registers, cx: &mut BusCx) {
         if self.pending.is_some() {
             cx.report(Finding::busy(cx.time(), "a USCI's SPI transmitter"));
         }
         self.pending = Some(cx.time());
-        cx.shared_mut::<Shared>().sfr[IFG2] &= !self.flags.1;
+        *regs.flags &= !flags::TX;
         if !regs.master() && self.shift.is_none() {
             self.load(cx.time(), regs, cx);
         }
@@ -636,7 +672,7 @@ impl Spi {
         }
         *regs.stat &= !stat::UCOE;
         self.unread = false;
-        cx.shared_mut::<Shared>().sfr[IFG2] &= !self.flags.0;
+        *regs.flags &= !flags::RX;
         *regs.rxbuf
     }
 }
