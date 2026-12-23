@@ -9,7 +9,9 @@
 //! stopped for. A stopped domain has no edges, so whatever counts it is
 //! frozen: its count, its waits for cycles and its interrupt requests hold
 //! until it runs again. Only a peripheral that does something with no clock is
-//! polled meanwhile: see [`Peripheral::runs_between_edges`].
+//! polled meanwhile: see [`Peripheral::runs_between_edges`]. A reset needs no
+//! clock either: every peripheral it resets is polled once at it, as at
+//! power-on, and sees its domain's last edge.
 //!
 //! [`Peripheral::runs_between_edges`]: crate::peripheral::Peripheral::runs_between_edges
 //!

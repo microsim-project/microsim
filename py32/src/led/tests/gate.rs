@@ -4,6 +4,7 @@
 //! and memories can be stopped at any time to reduce power consumption".
 
 use microsim_core::FindingKind;
+use microsim_core::sim::Time;
 
 use super::*;
 
@@ -47,4 +48,25 @@ fn a_scan_on_a_divided_pclk_keeps_its_clock() {
     assert!(text.contains("an LED controller that scans, with an APB prescaler"), "{text}");
     b.set(reg::CR, 0);
     assert_eq!(b.clocks(RCC_APBENR2, 0, 111), Ok(()));
+}
+
+/// A system reset puts the outputs back as at power-on, also if the clock was
+/// stopped while a digit was lit.
+#[test]
+fn a_reset_without_the_clock_puts_the_outputs_back() {
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    b.set(reg::TR, 5 << 8 | 20).set(reg::CR, 1 << 1 | LEDON);
+    assert_eq!(b.clocks(RCC_APBENR2, 0, 110), Ok(()));
+    assert_eq!(shown(b.at(200)), lit(0));
+    b.system_reset();
+    route(&mut b);
+    let later = b.mcu.now() + Time::from_us(1);
+    b.mcu.run_to(later).unwrap();
+    // Pins that float read as neither.
+    for (pins, level) in [(&COM_PINS[..], Level::High), (&SEGMENT_PINS[..], Level::Low)] {
+        for pin in pins {
+            assert_eq!(b.mcu.nets().level(b.mcu.pin(pin).unwrap()), level, "{pin}");
+        }
+    }
 }

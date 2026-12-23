@@ -84,8 +84,10 @@ pub struct Io {
     /// A peripheral's answer to a deferred access, from its poll, with
     /// its fault named.
     answer: Option<Result<u32, ComponentFault>>,
-    /// Every peripheral has been polled once.
-    started: bool,
+    /// The peripherals not polled since power-on or their last reset, a bit
+    /// for each. The next poll reaches them whatever their clock does, so that
+    /// they drive their outputs.
+    fresh: Vec<u64>,
     /// For each peripheral, its interrupt requests as of its last poll.
     requests: Vec<Requests>,
     /// For each peripheral, whether it reads which sources request each
@@ -235,6 +237,11 @@ fn mark(set: &mut [u64], id: PeripheralId) {
     set[id.index() / 64] |= 1 << (id.index() % 64);
 }
 
+/// Whether the peripheral `id` is marked in `set`.
+fn is_marked(set: &[u64], id: PeripheralId) -> bool {
+    set[id.index() / 64] >> (id.index() % 64) & 1 != 0
+}
+
 /// Mark every peripheral of `others` in `set`, a bit for each peripheral.
 fn mark_all(set: &mut [u64], others: &[u64]) {
     for (word, others) in set.iter_mut().zip(others) {
@@ -255,7 +262,8 @@ impl Io {
             let waker = PeripheralWaker { peripheral, wakes: wakes_through.clone() };
             peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
         }
-        let mut polled_for_shared = vec![0; words];
+        let (mut polled_for_shared, mut fresh) = (vec![0; words], vec![0; words]);
+        peripherals.ids().for_each(|id| mark(&mut fresh, id));
         for id in peripherals.ids() {
             if peripherals.get(id).polled_when_shared_changes() {
                 mark(&mut polled_for_shared, id);
@@ -270,7 +278,7 @@ impl Io {
             oscillator_starts: Vec::new(),
             watched: Vec::new(),
             unwatched: Vec::new(),
-            started: false,
+            fresh,
             requests: vec![Requests::default(); peripherals.len()],
             reads_sources: peripherals
                 .ids()
@@ -390,14 +398,13 @@ impl Io {
     ///
     /// [`Peripheral::poll`]: crate::peripheral::Peripheral::poll
     fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<Watch>, mem: &mut dyn Memory) {
-        let all = also == Also::All || !std::mem::replace(&mut self.started, true);
         let mut due = std::mem::take(&mut self.due);
-        due.fill(0);
+        due.copy_from_slice(&self.fresh);
         if let Also::One(id) = also {
             mark(&mut due, id);
         }
         self.wake_waits(cx);
-        if all {
+        if also == Also::All {
             for id in self.peripherals.ids() {
                 mark(&mut due, id);
             }
@@ -446,8 +453,9 @@ impl Io {
                     bits &= bits - 1;
                     let id = PeripheralId::from_index(64 * word + bit);
                     // Without a clock edge, nothing happens but what needs
-                    // none. The domain's start polls it.
+                    // none, and a reset. The domain's start polls it.
                     if !cx.ticks(self.domains[id.index()])
+                        && !is_marked(&self.fresh, id)
                         && !self.peripherals.get(id).runs_between_edges()
                     {
                         continue;
@@ -464,6 +472,7 @@ impl Io {
         }
         self.due = due;
         self.woken = woken;
+        self.fresh.fill(0);
 
         self.update_lines(cx);
     }
@@ -618,7 +627,9 @@ impl Io {
     fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
         let index = id.index();
         let domain = self.domains[index];
-        if cx.ticks(domain) {
+        // One that was just reset starts at its clock's last edge, if this is
+        // not one.
+        if cx.ticks(domain) || is_marked(&self.fresh, id) {
             cx.enter(domain);
         } else {
             cx.enter_stopped(domain);
@@ -1090,6 +1101,7 @@ impl Io {
             return;
         }
         self.held.push(id);
+        mark(&mut self.fresh, id);
         self.timers.retain(|timer| timer.wait.0 != id);
         self.answers.retain(|&((asker, _), _)| asker != id);
         for watched in &mut self.watched {
@@ -1127,6 +1139,7 @@ impl Io {
         self.timers_changed = true;
         self.requests_changed = true;
         for id in self.peripherals.ids() {
+            mark(&mut self.fresh, id);
             cx.enter(self.domains[id.index()]);
             let reset = self.peripherals.get_mut(id).reset(cause, cx);
             cx.enter(DomainId::CHIP);

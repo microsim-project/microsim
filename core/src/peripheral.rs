@@ -1256,7 +1256,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// Whether the chip polls the peripheral also while its clock is stopped,
     /// for what it does with no clock, with `cx.cycle` at the edge that the
     /// clock starts again with. The default is no: the peripheral hears of
-    /// everything at that edge.
+    /// everything but a reset at that edge.
     ///
     /// An interrupt that such a poll raises is requested once the clock runs.
     fn runs_between_edges(&self) -> bool {
@@ -1339,7 +1339,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// `cx.cycle`: registers, what goes on over time, and the pins it
     /// drives. Memory that a reset keeps, such as an EEPROM's, stays.
     ///
-    /// The chip forgets the peripheral's waits first, and polls it after.
+    /// The chip forgets the peripheral's waits first, and polls it after, also
+    /// while its clock is stopped.
     /// A peripheral that has not been taught to reset faults.
     fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "its reset" })
@@ -1350,7 +1351,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     ///
     /// As for [`Peripheral::reset`], but nobody puts back what the chip's
     /// peripherals share, so the peripheral takes back what it did there. One
-    /// that has not been taught to faults.
+    /// that has not been taught to faults. The chip polls it after, also while
+    /// its clock is stopped.
     fn reset_alone(&mut self, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a reset of it alone" })
     }

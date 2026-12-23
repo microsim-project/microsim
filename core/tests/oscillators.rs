@@ -667,8 +667,8 @@ fn the_next_edge_is_the_first_at_or_after_the_time() {
 /// An oscillator that follows the chip's clock from its start has the
 /// toggler toggle at the chip's edges 3, 6 and 9. Switched to 400 kHz at the
 /// chip's cycle 10, with its edge 11 at 10.5 µs, it has its edge 12 at 13
-/// µs. A reset at 20 µs has it follow the chip's clock again from the
-/// chip's next edge, at which the toggler starts again, as at power-on.
+/// µs. A reset at 20 µs starts the toggler again, as at power-on, and has the
+/// oscillator follow the chip's clock from the chip's next edge.
 #[test]
 fn an_oscillator_can_follow_the_chips_clock_from_its_start() {
     let own = OscillatorSource::Own { hz: HZ, first: ns(10_500) };
@@ -684,10 +684,8 @@ fn an_oscillator_can_follow_the_chips_clock_from_its_start() {
         (ns(6_000), Level::Low),
         (ns(9_000), Level::High),
         (ns(13_000), Level::Low),
-        (ns(20_000), Level::Floating),
-        (ns(21_000), Level::Low),
-        (ns(24_000), Level::High),
-        (ns(27_000), Level::Low),
+        (ns(23_000), Level::High),
+        (ns(26_000), Level::Low),
     ];
     assert_eq!(changes(&chip, pins.output), expected);
 }

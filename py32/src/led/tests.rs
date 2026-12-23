@@ -18,6 +18,7 @@ const IRQ: u32 = 30;
 const COM_PINS: [&str; 4] = ["PA15", "PB3", "PB4", "PB5"];
 const SEGMENT_PINS: [&str; 8] = ["PB8", "PA0", "PA1", "PA2", "PA3", "PA4", "PA5", "PA6"];
 const DIGITS: [u32; 4] = [0x3F, 0x86, 0x5B, 0xCF];
+const RCC_IOPENR: u32 = 0x4002_1034;
 /// The digit that is lit while none is.
 const NONE: (u32, u32) = (0b1111, 0);
 
@@ -26,7 +27,18 @@ mod gate;
 /// The bench from cycle 100, with the controller's pins set up and a digit in
 /// each LED_DRx.
 fn bench() -> Bench {
-    let mut b = Bench::new(LED).enable(RCC_APBENR2, 1 << 23).enable(0x4002_1034, 0b11);
+    let mut b = Bench::new(LED).enable(RCC_APBENR2, 1 << 23);
+    route(&mut b);
+    b.at(100);
+    for (offset, digit) in (reg::DR0..).step_by(4).zip(DIGITS) {
+        b.set(offset, digit);
+    }
+    b
+}
+
+/// Set up the controller's pins.
+fn route(b: &mut Bench) {
+    b.mcu.write(RCC_IOPENR, Size::Word, 0b11).unwrap();
     let (gpioa, gpiob) = (0x5000_0000, 0x5000_0400);
     // PA0 to PA6 and PA15 in alternate function mode, PA13 and PA14 as after
     // reset, and PB3, PB4, PB5 and PB8.
@@ -40,11 +52,6 @@ fn bench() -> Bench {
     ] {
         b.mcu.write(address, Size::Word, value).unwrap();
     }
-    b.at(100);
-    for (offset, digit) in (reg::DR0..).step_by(4).zip(DIGITS) {
-        b.set(offset, digit);
-    }
-    b
 }
 
 /// The levels of the COM pins and of the segments' pins, one bit each.

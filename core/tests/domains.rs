@@ -22,6 +22,9 @@ use toy::{Config, Done, Op, Toy};
 const TICKER: u32 = 0x4000_0000;
 const KEEPER: u32 = 0x4000_1000;
 
+/// The keeper's register that resets the ticker.
+const RESETS: u32 = KEEPER + 4;
+
 /// The ticker's id. It is not the chip's first peripheral, so that what the
 /// chip does for it by its index is seen to reach it.
 fn ticker_id() -> PeripheralId {
@@ -57,6 +60,11 @@ impl MemoryMapped for Ticks {
 impl Registers for Ticks {
     fn interrupts(&self, cycle: u64) -> u64 {
         u64::from(cycle >= self.irq_from)
+    }
+
+    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.clone_from(initial);
+        Ok(())
     }
 }
 
@@ -98,7 +106,8 @@ async fn tick(cx: Cx<Ticks>) {
 
 /// A peripheral on the chip's clock that opens and closes the gate of a
 /// domain at the cycles of its plan, and drives a net at a cycle. It does
-/// nothing after a reset. Its register reads as the domain's cycle.
+/// nothing after a reset. Its register reads as the domain's cycle, and
+/// reading the one at [`RESETS`] puts the ticker in reset.
 #[derive(Clone)]
 struct Keeper {
     domain: Arc<OnceLock<DomainId>>,
@@ -108,7 +117,10 @@ struct Keeper {
 
 impl MemoryMapped for Keeper {
     /// The cycle of the domain it gates.
-    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if addr == RESETS {
+            cx.reset_peripheral(TICKER, true);
+        }
         let domain = *self.domain.get().expect("the chip has the domain");
         Ok(cx.cycle_of(domain) as u32)
     }
@@ -375,9 +387,9 @@ fn a_peripheral_behind_a_gate_closed_at_power_on_starts_when_it_opens() {
     assert_eq!(ticker(&chip, |ticks| ticks.ticks.clone()), [(10, us(50)), (20, us(60))]);
 }
 
-/// A reset opens the gates that are open at power-on, and the peripherals
-/// in them start again from the chip's next edge. The core sleeps until
-/// cycle 40, where the reset finds it.
+/// A reset opens the gates that are open at power-on from the chip's next
+/// edge, and the peripherals in them start again at the reset. The core sleeps
+/// until cycle 40, where the reset finds it.
 #[test]
 fn a_reset_opens_the_gates_that_are_open_at_power_on() {
     let mut chip = chip(&[Op::Sleep(40)], &[(25, false)], None, true);
@@ -385,9 +397,61 @@ fn a_reset_opens_the_gates_that_are_open_at_power_on() {
     chip.reset(Reset::External).expect("the chip resets");
     let _ = chip.run_until(us(65));
     let ticks = ticker(&chip, |ticks| ticks.ticks.clone());
-    // The reset at the chip's cycle 40 finds the ticker at its 25, and it
-    // runs again from 26 at 41.
-    assert_eq!(ticks, [(36, us(51)), (46, us(61))]);
+    // The reset at the chip's cycle 40 finds the ticker at its 25, and its
+    // clock runs again from 26 at 41.
+    assert_eq!(ticks, [(35, us(50)), (45, us(60))]);
+}
+
+/// A function that notes when it starts, and with which of its edges its clock
+/// did.
+async fn start(cx: Cx<Ticks>) {
+    let now = now(&cx);
+    cx.access(|regs, bus| regs.heard.extend([now, (bus.clock_started(), bus.time())]));
+}
+
+/// A reset has a peripheral start again also behind a gate that is closed
+/// before it and after, as at power-on, so that it drives its outputs.
+#[test]
+fn a_reset_starts_a_peripheral_whose_clock_stays_stopped() {
+    let starting = Ticker { irq_from: u64::MAX, heeds_clock: false, under: false };
+    let make = |ticks| Async::new(ticks, start);
+    let mut chip = chip_with(starting, make, &[Op::Sleep(40)], &[], None, false);
+    let _ = chip.run_until(us(40));
+    assert_eq!(ticker(&chip, |ticks| ticks.heard[0]), (0, us(0)));
+    chip.reset(Reset::External).expect("the chip resets");
+    let _ = chip.run_until(us(65));
+    assert_eq!(ticker(&chip, |ticks| ticks.heard[0]), (0, us(40)));
+}
+
+/// So does a reset of the peripheral alone, as by a clock controller's reset
+/// bit.
+#[test]
+fn a_reset_of_a_peripheral_alone_starts_it_without_its_clock() {
+    let starting = Ticker { irq_from: u64::MAX, heeds_clock: false, under: false };
+    let make = |ticks| Async::new(ticks, start);
+    let ops = [Op::Run(40), Op::Read(RESETS)];
+    let mut chip = chip_with(starting, make, &ops, &[(25, false)], None, true);
+    let _ = chip.run_until(us(65));
+    assert_eq!(ticker(&chip, |ticks| ticks.heard[0]), (25, us(40)));
+}
+
+/// The ticker requests its interrupt from its cycle 5, and its clock stops at
+/// 15. A reset of the ticker alone at the chip's 40 takes the request back.
+#[test]
+fn a_reset_takes_back_the_request_of_a_peripheral_whose_clock_is_stopped() {
+    async fn request(cx: Cx<Ticks>) {
+        if cx.now() == 0 {
+            cx.regs(|regs| regs.irq_from = 5);
+            cx.until(5).await;
+        }
+    }
+    let requesting = Ticker { irq_from: u64::MAX, heeds_clock: false, under: false };
+    let make = |ticks| Async::new(ticks, request);
+    let ops = [Op::Sleep(30), Op::Spin(1), Op::Run(10), Op::Read(RESETS), Op::Spin(1)];
+    let mut chip = chip_with(requesting, make, &ops, &[(15, false)], None, true);
+    let _ = chip.run_until(us(100));
+    let done = [(30, Done::Woke), (30, Done::Spun(1)), (40, Done::Read(15))];
+    assert_eq!(chip.cpu.done, done);
 }
 
 /// A peripheral sees the chip's last reset and since when it runs in the
@@ -403,15 +467,11 @@ fn a_peripheral_sees_the_last_reset_in_the_cycles_of_its_domain() {
     assert_eq!(started, (Some((Reset::External, 25)), Some(25)));
 }
 
-/// A function that runs between edges starts at an edge like any other, here
-/// after a reset at the chip's cycle 40 that finds its clock stopped at 25. The
-/// clock says with which of its edges it started.
+/// A function that runs between edges starts at a reset like any other, here at
+/// the chip's cycle 40, which finds its clock stopped at 25. The clock starts
+/// again with the edge after.
 #[test]
-fn a_function_between_edges_starts_again_once_its_clock_runs() {
-    async fn start(cx: Cx<Ticks>) {
-        let now = now(&cx);
-        cx.access(|regs, bus| regs.heard.extend([now, (bus.clock_started(), bus.time())]));
-    }
+fn a_function_between_edges_starts_again_at_a_reset() {
     let between = |ticks| Async::new(ticks, start).between_edges();
     let ops = [Op::Sleep(40)];
     let starting = Ticker { irq_from: u64::MAX, heeds_clock: true, under: false };
@@ -420,5 +480,5 @@ fn a_function_between_edges_starts_again_once_its_clock_runs() {
     assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(0, us(0)), (0, us(0))]);
     chip.reset(Reset::External).expect("the chip resets");
     let _ = chip.run_until(us(65));
-    assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(26, us(41)), (26, us(41))]);
+    assert_eq!(ticker(&chip, |ticks| ticks.heard.clone()), [(25, us(40)), (26, us(40))]);
 }
