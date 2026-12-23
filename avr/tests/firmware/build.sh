@@ -60,3 +60,12 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o eeprom.elf eepr
 # comparator, the differential conversions and DIDR. A test to run on an
 # Arduino Mega 2560: see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o analog-edges.elf analog-edges.c
+
+# When the CPU reads the end of the ADC's first conversion in ADCSRA. A test
+# to run on an Arduino Mega 2560: see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o adif.elf adif.c
+
+# How long the first conversion since ADEN takes, single ended and
+# differential, at phases of CKADC2. A test to run on an Arduino Mega 2560:
+# see the source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o first-differential.elf first-differential.c

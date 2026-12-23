@@ -420,15 +420,20 @@ fn a_conversion_of_a_floating_pin_is_a_finding() {
 /// Section 26.4: "The first conversion after the ADC is switched on [...]
 /// takes 25 ADC clock cycles", from "the following rising edge of the ADC
 /// clock cycle" after ADSC. Where the edges fall the datasheet does not say.
-/// On an Arduino Mega 2560 (`tests/firmware/analog.c`) the first is half a
-/// division after ADEN, and the CPU sees ADIF 3 cycles after the last edge.
+/// On an ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog.c`)
+/// the first is half a division after ADEN, and the CPU reads ADIF as set 2
+/// cycles after the last edge (`tests/firmware/adif.c`).
 #[test]
 fn the_first_conversion_takes_25_cycles_of_the_adcs_clock() {
     for (adps, division) in [(BY_2, 2), (BY_4, 4), (BY_16, 16), (BY_128, 128)] {
         let mut mcu = chip(board(), RUN, ADEN | ADSC | adps, AVCC, 0);
         hold(&mut mcu, "PF0", 1.0);
         let adif = until_adif(&mut mcu);
-        assert_eq!(adif - enabled_at(&mcu), division / 2 + 25 * division + 3, "ADPS {adps}");
+        assert_eq!(
+            adif - enabled_at(&mcu),
+            division / 2 + 25 * division + SEEN_AFTER,
+            "ADPS {adps}"
+        );
     }
 }
 
@@ -464,7 +469,11 @@ fn a_conversion_starts_at_the_first_edge_at_or_after_adsc() {
         let written = step_to(&mut mcu, ADSC_AFTER, "written");
         let delay = written - enabled_at(&mcu);
         let wait = (8 - delay as i64).rem_euclid(16) as u64;
-        assert_eq!(until_adif(&mut mcu) - written, wait + 25 * 16 + 3, "ADSC {delay} after ADEN");
+        assert_eq!(
+            until_adif(&mut mcu) - written,
+            wait + 25 * 16 + SEEN_AFTER,
+            "ADSC {delay} after ADEN"
+        );
         delays.push(delay % 16);
     }
     delays.sort_unstable();
@@ -477,7 +486,7 @@ fn adps_0_divides_by_2() {
     let mut mcu = chip(board(), RUN, ADEN | ADSC, AVCC, 0);
     hold(&mut mcu, "PF0", 1.0);
     let adif = until_adif(&mut mcu);
-    assert_eq!(adif - enabled_at(&mcu), 1 + 25 * 2 + 3);
+    assert_eq!(adif - enabled_at(&mcu), 1 + 25 * 2 + SEEN_AFTER);
 }
 
 /// Table 26-1: the first conversion samples 13.5 cycles of the ADC's clock
@@ -506,7 +515,7 @@ fn adsc_reads_as_set_until_the_conversion_is_over() {
     let mut mcu = chip(board(), CONVERT, ADEN | ADSC | BY_2, AVCC, 0);
     hold(&mut mcu, "PF0", 1.0);
     let read = step_to(&mut mcu, CONVERT, "read");
-    let adif = adc(&mcu, |regs| regs.enabled_at.unwrap()) + 1 + 25 * 2 + 3;
+    let adif = adc(&mcu, |regs| regs.enabled_at.unwrap()) + 1 + 25 * 2 + SEEN_AFTER;
     // The loop reads ADCSRA every five cycles, and the reads of ADCL and
     // ADCH after it take six.
     assert!((adif..=adif + 5 + 6).contains(&read), "read at {read}, ADIF at {adif}");
@@ -530,6 +539,22 @@ fn free_running_mode_converts_on_and_on() {
 }
 
 // ---- the interrupt ----
+
+/// An ATmega2560 on an Elegoo Mega 2560 board reads ADIF as set, and ADSC as
+/// clear, 2 cycles after the last edge of a conversion
+/// (`tests/firmware/adif.c`), and enters the handler as a request from 3
+/// cycles after it would have it (`tests/firmware/analog.c`).
+#[test]
+fn the_interrupt_is_requested_a_cycle_after_adif_reads_as_set() {
+    let mut mcu = chip(board(), RUN, ADEN | ADSC | ADIE | BY_16, AVCC, 0);
+    hold(&mut mcu, "PF0", 1.0);
+    let adif = until_adif(&mut mcu);
+    let cycle = mcu.cycles();
+    assert_eq!(adc(&mcu, |regs| regs.read_adcsra(cycle) & (ADIF | ADSC)), ADIF);
+    let vector = adc(&mcu, |regs| 1 << regs.vector);
+    let requests = adc(&mcu, |regs| [adif, adif + 1].map(|cycle| regs.interrupts(cycle)));
+    assert_eq!(requests, [0, vector]);
+}
 
 /// Section 26.8.3: the interrupt is executed if ADIE and the I-bit are set,
 /// and "ADIF is cleared by hardware when executing the corresponding

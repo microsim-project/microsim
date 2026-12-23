@@ -140,8 +140,9 @@ fn the_rising_edge_of_the_flag_adts_selects_starts_a_conversion() {
 }
 
 /// Table 26-1: an auto triggered conversion samples its input 2 cycles of the
-/// ADC's clock after the trigger, and takes 13.5. The CPU sees it end 3 cycles
-/// later, as it does a conversion that ADSC starts.
+/// ADC's clock after the trigger, and takes 13.5. The CPU sees it end a cycle
+/// later than it does a conversion that ADSC starts, as in Microchip's
+/// simulator core for the ATmega168P.
 #[test]
 fn an_auto_triggered_conversion_ends_13_5_adc_clock_cycles_after_its_trigger() {
     for (adps, division) in [(BY_2, 2), (BY_16, 16), (BY_128, 128)] {
@@ -149,7 +150,11 @@ fn an_auto_triggered_conversion_ends_13_5_adc_clock_cycles_after_its_trigger() {
         set(&mut mcu, TCCR0B, 1);
         assert!(triggers_within(&mut mcu, 300));
         let trigger = prescaler_from(&mcu);
-        assert_eq!(until_adif(&mut mcu), trigger + 27 * division / 2 + SEEN_AFTER, "{division}");
+        assert_eq!(
+            until_adif(&mut mcu),
+            trigger + 27 * division / 2 + SEEN_AFTER + 1,
+            "{division}"
+        );
     }
 }
 
@@ -299,4 +304,19 @@ fn an_auto_triggered_differential_conversion_but_the_first_faults() {
     let what = "an auto triggered differential conversion of the ADC but the first since ADEN \
                 (ADATE)";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// The phase of CKADC2 after a trigger resets the prescaler is not known, so
+/// an auto triggered differential conversion faults even as the first since
+/// ADEN, which section 26.4.1 has valid.
+#[test]
+fn an_auto_triggered_first_differential_conversion_faults() {
+    let mut mcu = chip(board(), NOPS, 0, 0, 0);
+    set(&mut mcu, ADMUX, AVCC | 0b1_0000);
+    set(&mut mcu, ADCSRB, TC0_OVERFLOW);
+    set(&mut mcu, ADCSRA, ADEN | ADATE | BY_128);
+    set(&mut mcu, TCCR0B, 1);
+    let what = "an auto triggered differential conversion of the ADC, whose phase of CKADC2 after \
+                the trigger's reset of the prescaler is not known (ADATE)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }

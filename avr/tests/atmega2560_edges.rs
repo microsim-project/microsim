@@ -97,33 +97,7 @@ done
 ///   cycle in which ACSR first reads it changed on both
 const UNLIKE: [&str; 1] = ["AIN1 rises with ACIC:"];
 
-/// How the lines of the differential conversions start.
-const DIFFERENTIAL: &str = "differential, ADPS 7, ADSC ";
-
-/// The cycles after ADEN that a write of ADSC comes in the lines of the
-/// differential conversions in `text`, with those from ADEN to the handler
-/// of the conversion's end.
-fn differential_ends(text: &str) -> Vec<(u64, u64)> {
-    let lines = text.lines().filter_map(|line| line.strip_prefix(DIFFERENTIAL));
-    let numbers = lines.map(|line| {
-        let (after, took) = line.split_once(" cycles after ADEN: ").unwrap();
-        let after: u64 = after.parse().unwrap();
-        (after, after + took.parse::<u64>().unwrap())
-    });
-    numbers.collect()
-}
-
-/// The cycle after ADEN at which the handler of a differential conversion
-/// that ADSC starts `after` cycles after ADEN reads the timer, as the board
-/// has it: in two groups, either side of a rise of CKADC2. The board's writes
-/// of ADSC fall elsewhere than the model's, as its ADIF ends the first
-/// conversion's wait at another cycle.
-fn ends_as_on_the_board(after: u64) -> u64 {
-    if after <= 3840 { 5602 } else { 5858 }
-}
-
-/// The model writes what the board does, but for the lines of [`UNLIKE`], and
-/// ends each differential conversion where the board does for one started then.
+/// The model writes what the board does, but for the lines of [`UNLIKE`].
 #[test]
 fn the_captures_conversions_and_digital_inputs_are_as_on_the_board() {
     let (text, stop) = run();
@@ -132,18 +106,7 @@ fn the_captures_conversions_and_digital_inputs_are_as_on_the_board() {
     let model: Vec<&str> = text.lines().collect();
     assert_eq!(model.len(), board.len(), "the model writes:\n{text}");
     for (model, board) in model.iter().zip(&board) {
-        if board.starts_with(DIFFERENTIAL) {
-            continue;
-        }
         let unlike = UNLIKE.iter().any(|start| board.starts_with(start));
         assert_eq!(model != board, unlike, "the model writes {model:?}, the board {board:?}");
-    }
-    for (after, end) in differential_ends(BOARD) {
-        assert_eq!(end, ends_as_on_the_board(after), "the board, {after} cycles after ADEN");
-    }
-    let model = differential_ends(&text);
-    assert_eq!(model.len(), 16);
-    for (after, end) in model {
-        assert_eq!(end, ends_as_on_the_board(after), "{after} cycles after ADEN");
     }
 }

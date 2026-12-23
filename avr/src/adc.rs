@@ -30,9 +30,11 @@
 //! clock is the chip's divided by 2 to 128, as ADPS selects (section 26.4,
 //! figure 26-3). A conversion starts at a rising edge of it, takes 13 cycles of
 //! it, the first after ADEN 25, and samples its input 1.5 or 13.5 cycles after
-//! it starts (table 26-1). The CPU sees it end 3 cycles of its own clock after
+//! it starts (table 26-1). The CPU sees it end 2 cycles of its own clock after
 //! the last edge: the result is in ADC, ADIF is set and ADSC reads as clear.
-//! ADSC reads as set from its write to then.
+//! ADSC reads as set from its write to then. The interrupt is requested a cycle
+//! later, as an ATmega2560 on an Elegoo Mega 2560 board has it
+//! (`tests/firmware/adif.c` and `analog.c`).
 //!
 //! The datasheet does not say where the edges fall, nor how they meet the
 //! CPU's. An Arduino Mega 2560 (`tests/firmware/analog.c`) has them half a
@@ -80,9 +82,10 @@
 //! conversions. "Three additional CPU clock cycles are used for synchronization
 //! logic" before it samples (section 26.4). The CPU sees the conversion start 3
 //! cycles late too, in Microchip's simulator core for the ATmega168P: from then
-//! ADSC reads as set.
-// TODO: measure on hardware when a triggered conversion samples, and when ADSC
-// reads as set.
+//! ADSC reads as set. The CPU sees it end a cycle later than one that ADSC
+//! starts in that core, which sees the end of those as the board does.
+// TODO: measure on hardware when a triggered conversion samples, when ADSC
+// reads as set, and when it ends.
 //!
 //! Once ADCL is read, conversions do not change ADC until ADCH is read, and
 //! their results are lost. ADIF is set all the same (section 26.2). ADLAR
@@ -107,9 +110,10 @@
 //! from -512 to 511 in two's complement (section 26.7). The first since ADEN
 //! takes 25 cycles of the ADC's clock, as a single ended one does (table
 //! 26-1), and section 26.4.1 has such an "extended conversion" valid,
-//! however it starts. The others are synchronised to CKADC2, half the ADC's
-//! clock, and take 13 to 15 cycles of it from the next edge, as an ATmega2560
-//! on an Elegoo Mega 2560 board has them: see `Regs::differential_from`.
+//! however it starts. All are synchronised to CKADC2, half the ADC's clock: the
+//! first takes 25 to 27 cycles of it from the next edge, and the others 13 to
+//! 15, as an ATmega2560 on an Elegoo Mega 2560 board has them: see
+//! `Regs::differential_from`.
 //! Free running mode works with them, at 14 cycles a conversion after the
 //! first, as section 26.4.1 has it and the board does, though the note of
 //! table 26-6 has it that free running mode "cannot be used for differential
@@ -124,6 +128,8 @@
 //! Not modelled, and a fault:
 //!
 //! - the temperature sensor without a temperature for it to read
+//! - an auto triggered differential conversion, the first since ADEN, as the
+//!   phase of CKADC2 after the trigger resets the prescaler is not known
 //!
 //! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
 //! as clear, and a later write of ADEN starts no conversion.
@@ -194,9 +200,23 @@ const SAMPLE_HALVES: u64 = 3;
 const FIRST_SAMPLE_HALVES: u64 = 27;
 
 /// The cycles of the chip's clock from the last edge of a conversion to its
-/// end as the CPU sees it, as an Arduino Mega 2560 has them, and from the first
-/// edge of one that a trigger starts to ADSC reading as set.
-const SEEN_AFTER: u64 = 3;
+/// end as the CPU reads it in ADCSRA, and to its interrupt request, as an
+/// ATmega2560 on an Elegoo Mega 2560 board has them (`tests/firmware/adif.c`
+/// and `analog.c`).
+const SEEN_AFTER: u64 = 2;
+const REQUESTED_AFTER: u64 = 3;
+
+/// The cycles of the chip's clock that an auto triggered conversion ends later
+/// than one that ADSC starts, as the CPU reads ADCSRA, in Microchip's simulator
+/// core for the ATmega168P. That core reads the end of one that ADSC starts as
+/// the board does.
+// TODO: measure on hardware when an auto triggered conversion ends.
+const TRIGGERED_LATER: u64 = 1;
+
+/// The cycles of the chip's clock from the first edge of a conversion that a
+/// trigger starts to ADSC reading as set, as in Microchip's simulator core for
+/// the ATmega168P.
+const ADSC_SET_AFTER: u64 = 3;
 
 /// The cycles of the chip's clock that an auto triggered conversion samples
 /// later than its cycles of the ADC's have it (section 26.4).
@@ -378,6 +398,8 @@ pub struct Regs {
     aden: bool,
     adate: bool,
     adif: bool,
+    /// The edge from which a set ADIF requests the interrupt.
+    requested_from: u64,
     adie: bool,
     adps: u8,
     acme: bool,
@@ -446,6 +468,7 @@ pub fn placed(
         aden: false,
         adate: false,
         adif: false,
+        requested_from: 0,
         adie: false,
         adps: 0,
         acme: false,
@@ -504,12 +527,13 @@ async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), P
     let (mut at, mut triggered) = (request.at, request.triggered);
     loop {
         let mut start = cx.regs(|regs| regs.edge_from(at));
-        let synchronising = if triggered { SYNCHRONISING } else { 0 };
+        let (synchronising, later) =
+            if triggered { (SYNCHRONISING, TRIGGERED_LATER) } else { (0, 0) };
         if !reach(cx, start, disabled).await {
             return Ok(());
         }
         let latched = cx.access(|regs, bus| regs.begin(triggered, bus))?;
-        if latched.differential && !latched.first {
+        if latched.differential {
             start = cx.regs(|regs| regs.differential_from(at));
             if !reach(cx, start, disabled).await {
                 return Ok(());
@@ -526,10 +550,13 @@ async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), P
         }
         let code = cx.access(|regs, bus| regs.sample(latched, bus))?;
         let end = start + cycles * latched.division;
-        if !reach(cx, end + SEEN_AFTER, disabled).await {
+        if !reach(cx, end + SEEN_AFTER + later, disabled).await {
             return Ok(());
         }
-        if !cx.regs(|regs| regs.complete(code)) {
+        let requested = end + REQUESTED_AFTER + later;
+        let more = cx.regs(|regs| regs.complete(code, requested));
+        // Wake as the interrupt is requested.
+        if !reach(cx, requested, disabled).await || !more {
             return Ok(());
         }
         (at, triggered) = (end, false);
@@ -622,26 +649,36 @@ impl Regs {
         first + cycle.saturating_sub(first).div_ceil(division) * division
     }
 
-    /// The edge at which a differential conversion but the first since ADEN
-    /// starts, as asked for at the edge `cycle`: the first rising edge of the
-    /// ADC's clock after a rising edge of CKADC2 at or after `cycle`.
+    /// The edge at which a differential conversion starts, as asked for at the
+    /// edge `cycle`: the first rising edge of the ADC's clock after the first
+    /// rising edge of CKADC2 after `cycle`.
     ///
-    /// Section 26.4.1 has such conversions "synchronized to the internal
-    /// clock CKADC2 equal to half the ADC clock", taking 13 cycles of the
-    /// ADC's clock from the next if CKADC2 is low then, and 14 if it is high,
-    /// as all but the first in free running mode do. It does not say when
-    /// CKADC2 is high. An ATmega2560 on an Elegoo Mega 2560 board
-    /// (`tests/firmware/analog-edges.c`), with ADPS 7, ends those that ADSC
-    /// starts from 3627 to 3837 cycles after ADEN at the same cycle, and those
-    /// from 3857 to 3867 two cycles of the ADC's clock later. So CKADC2 rises
-    /// two cycles of the ADC's clock apart from the write of ADEN, half a cycle
-    /// before a rising edge of the ADC's clock, and a write of ADSC in that
-    /// half cycle takes 15 cycles from the next edge. The board does not place
-    /// the rise between 3837 and 3857 cycles, which the model puts at 3840.
+    /// Section 26.4.1 has differential conversions "synchronized to the
+    /// internal clock CKADC2 equal to half the ADC clock", taking 13 cycles of
+    /// the ADC's clock from the next if CKADC2 is low then, and 14 if it is
+    /// high, as all but the first in free running mode do. It does not say when
+    /// CKADC2 is high, nor what becomes of the first since ADEN. An ATmega2560
+    /// on an Elegoo Mega 2560 board, with ADPS 7, has CKADC2 rise two cycles of
+    /// the ADC's clock apart from the write of ADEN, half a cycle before a
+    /// rising edge of the ADC's clock, and first two cycles after ADEN:
+    ///
+    /// - The first conversion since ADEN
+    ///   (`tests/firmware/first-differential.c`) ends at the same cycle for a
+    ///   write of ADSC from 0, with ADEN, to 252 cycles after ADEN, and two
+    ///   cycles of the ADC's clock later for one from 268 to 316. It takes 25
+    ///   cycles from its start, as a single ended one does.
+    /// - Later ones (`tests/firmware/analog-edges.c`) end at the same cycle for
+    ///   a write from 3627 to 3837 cycles after ADEN, and two cycles later for
+    ///   one from 3857 to 3867.
+    ///
+    /// So a write of ADSC in the half cycle up to a rise takes 15 cycles from
+    /// the next edge. The board does not show what a write in the cycle of a
+    /// rise does but with ADEN, which waits for the next. The model has every
+    /// write do so.
     fn differential_from(&self, cycle: u64) -> u64 {
         let period = 2 * self.division();
         let from = self.prescaler_from.expect("a conversion is asked for with ADEN set");
-        let rise = from + cycle.saturating_sub(from).div_ceil(period) * period;
+        let rise = from + ((cycle.saturating_sub(from)) / period + 1) * period;
         rise + self.division() / 2
     }
 
@@ -692,6 +729,12 @@ impl Regs {
         }
         let first = !self.initialised;
         let differential = matches!(input, Input::Differential { .. });
+        if differential && first && triggered {
+            return unmodelled(
+                "an auto triggered differential conversion of the ADC, whose phase of CKADC2 \
+                 after the trigger's reset of the prescaler is not known (ADATE)",
+            );
+        }
         if differential && !first && triggered {
             // Section 26.4.1: "When Auto Triggering is used, the ADC prescaler
             // is reset before the conversion is started. Since the stage is
@@ -761,13 +804,15 @@ impl Regs {
         Ok(volts.map(|volts| code(volts, reference)))
     }
 
-    /// End a conversion with `code`. Returns whether another starts at once,
-    /// in free running mode.
-    fn complete(&mut self, code: Option<u16>) -> bool {
+    /// End a conversion with `code`, requesting the interrupt from the edge
+    /// `requested`. Returns whether another starts at once, in free running
+    /// mode.
+    fn complete(&mut self, code: Option<u16>, requested: u64) -> bool {
         if !self.locked {
             self.result = code;
         }
         self.adif = true;
+        self.requested_from = requested;
         self.converting = self.free_running();
         self.converting
     }
@@ -933,7 +978,7 @@ impl Regs {
         if edge && high && !was_high && self.aden && !self.busy() {
             let at = cx.cycle;
             self.prescaler_from = Some(at);
-            self.adsc_from = self.edge_from(at) + SEEN_AFTER;
+            self.adsc_from = self.edge_from(at) + ADSC_SET_AFTER;
             self.requested = Some(Request { at, triggered: true });
         }
     }
@@ -1019,8 +1064,9 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     /// The ADC's interrupt, while ADIF and ADIE are set, and the
     /// comparator's, while ACI and ACIE are.
-    fn interrupts(&self, _: u64) -> u64 {
-        u64::from(self.adif && self.adie) << self.vector | self.comparator.interrupts()
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requested = self.adif && self.adie && cycle >= self.requested_from;
+        u64::from(requested) << self.vector | self.comparator.interrupts()
     }
 
     /// Entering the handler clears ADIF, or ACI (section 25.2.2).

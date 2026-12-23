@@ -144,8 +144,8 @@ const ADC0_ADC1: u8 = 0b1_0000;
 /// ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
 /// has CKADC2 rise two cycles of the ADC's clock apart from the write of ADEN,
 /// and starts the conversion at the edge of the ADC's clock after the first
-/// rise at or after the write of ADSC. So it takes 15 cycles from the next
-/// edge for a write in the half cycle after a rise.
+/// rise after the write of ADSC. So it takes 15 cycles from the next edge for
+/// a write in the half cycle up to a rise.
 #[test]
 fn a_differential_conversion_starts_after_a_rise_of_ckadc2() {
     let mut phases = Vec::new();
@@ -157,15 +157,15 @@ fn a_differential_conversion_starts_after_a_rise_of_ckadc2() {
         hold(&mut mcu, "PF1", 1.0);
         // The write is at the edge that ends STS, the label's.
         let written = step_to(&mut mcu, AGAIN_AFTER, "written") - enabled_at(&mcu);
-        let rise = written.div_ceil(32) * 32;
+        let rise = (written / 32 + 1) * 32;
         let end = until_adif(&mut mcu) - SEEN_AFTER - enabled_at(&mcu);
         assert_eq!(end, rise + 8 + 13 * 16, "ADSC {written} after ADEN");
         let next = 8 + (written + 8).div_ceil(16) * 16 - 16;
         let cycles = (end - next) / 16;
         let expected = match written % 32 {
-            0 | 25..=31 => 13,
-            1..=8 => 15,
-            _ => 14,
+            0..=8 => 15,
+            9..=24 => 14,
+            _ => 13,
         };
         assert_eq!(cycles, expected, "ADSC {written} after ADEN, from the next edge");
         phases.push(written % 32);
@@ -173,6 +173,23 @@ fn a_differential_conversion_starts_after_a_rise_of_ckadc2() {
     phases.sort_unstable();
     phases.dedup();
     assert_eq!(phases.len(), 32, "each phase of CKADC2");
+}
+
+/// The first differential conversion since ADEN is synchronised to CKADC2 as
+/// well, on an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/first-differential.c`): with ADEN and ADSC written at
+/// once, CKADC2 first rises two cycles of the ADC's clock later, and the
+/// conversion takes 25 cycles from the edge after that, where a single ended
+/// one starts at the first edge.
+#[test]
+fn the_first_differential_conversion_starts_after_a_rise_of_ckadc2() {
+    for (admux, start) in [(AVCC | GND, 8), (AVCC | ADC0_ADC1, 32 + 8)] {
+        let mut mcu = chip(board(), RUN, ADEN | ADSC | BY_16, admux, 0);
+        hold(&mut mcu, "PF0", 2.0);
+        hold(&mut mcu, "PF1", 1.0);
+        let end = until_adif(&mut mcu) - SEEN_AFTER - enabled_at(&mcu);
+        assert_eq!(end, start + 25 * 16, "ADMUX {admux:#04x}");
+    }
 }
 
 /// Section 26.4.1: "all automatically started (that is, all but the first)
