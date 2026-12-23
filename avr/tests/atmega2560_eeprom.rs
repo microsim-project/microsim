@@ -53,10 +53,8 @@ fn run() -> (String, Result<(), Fault>) {
     (text, stop)
 }
 
-/// What the model writes. The board's output is not in yet: once it is, this
-/// becomes `BOARD`, and the lines where they differ are findings.
-// TODO: run `eeprom.c` on the board.
-const MODEL: &str = "\
+/// What an ATmega2560 on an Elegoo Mega 2560 board wrote on 2026-12-23.
+const BOARD: &str = "\
 ATmega2560 EEPROM writes and IVCE (cycles)
 EECR after EEMPE and 0 NOPs: 04
 EECR after EEMPE and 1 NOPs: 04
@@ -68,20 +66,42 @@ EECR after EEPE 1 NOPs after EEMPE: 12
 EECR after EEPE 2 NOPs after EEMPE: 12
 EECR after EEPE 3 NOPs after EEMPE: 10
 EECR after EEPE 4 NOPs after EEMPE: 10
-erase and write: 54477, then 5A
-erase only: 28878, then FF
-write only: 28877, then A5
+erase and write: 54054, then 5A
+erase only: 28127, then FF
+write only: 28131, then A5
 EECR after a write of EEPM during a write: 02, then 11
 after IVCE: 5
 after IVCE and IVSEL: 1
+a read during a write: EEDR 33, then 33
+a write of EEDR during a write: then 33
+a write started again 1000 cycles in: 54067, then 33
+0xF0 written only over 0x0F: 00
+after IVCE written again: 3
+done
 ";
 
-/// The model writes [`MODEL`], up to the read during a write, which faults
-/// until what the EEPROM does then is decided.
+/// The lines where the model is not yet as the board, by how they start:
+///
+/// - the board's writes are 0.8 % and 2.6 % shorter. The chip times them with
+///   its calibrated RC oscillator (DS40002211A section 8.3.1), which runs a
+///   little fast or slow on each chip. The model takes table 9-1's typical
+///   times.
+const UNLIKE: [&str; 3] = ["erase and write:", "erase only:", "write only:"];
+
+/// The model writes what the board does, but for the lines of [`UNLIKE`], up to
+/// the read during a write, which faults until what the EEPROM does then is
+/// decided.
 #[test]
-fn eeprom_writes_and_ivce_are_as_the_model_has_them() {
+fn eeprom_writes_and_ivce_are_as_on_the_board() {
     let (text, stop) = run();
-    assert_eq!(text, MODEL);
+    let board: Vec<&str> = BOARD.lines().collect();
+    let model: Vec<&str> = text.lines().collect();
+    let ends = board.iter().position(|line| line.starts_with("a read during a write"));
+    assert_eq!(model.len(), ends.unwrap(), "the model writes up to the read:\n{text}");
+    for (model, board) in model.iter().zip(&board) {
+        let unlike = UNLIKE.iter().any(|start| board.starts_with(start));
+        assert_eq!(model != board, unlike, "the model writes {model:?}, the board {board:?}");
+    }
     let what = "an EEPROM read during an EEPROM write";
     let component = Component { reference: "U1".into(), value: Some("ATmega2560".into()) };
     let fault = ComponentFault::Peripheral {
