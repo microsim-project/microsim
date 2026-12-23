@@ -11,6 +11,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - STM32G071: TAMP_IN1 on PC13 no longer sets its flag as it is enabled at its
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.
+- STM32G071: models the RTC's output TAMPALRM on RTC_OUT1 and RTC_OUT2.
 - AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
   differential conversion as an ATmega2560 does, also when a trigger starts
   it.

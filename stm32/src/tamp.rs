@@ -83,6 +83,9 @@
 //! and take no writes. The chip above takes writes with only the flag of an
 //! input with TAMPxNOER set.
 //!
+//! While a flag is set, TAMP drives [`rtc::output::TAMPER_FLAGS`] high, which
+//! RTC_CR's TAMPOE puts on the RTC's output TAMPALRM.
+//!
 //! The interrupt goes to the NVIC, on the RTC's vector, and to PWR's internal
 //! wake-up line, which wakes the chip from Standby and Shutdown. It wakes it
 //! from Stop mode if EXTI_IMR1 unmasks EXTI's line 21 (table 65), and sends the
@@ -91,13 +94,14 @@
 //! while it is requested, which aborts the entry.
 //!
 //! Not modelled, and a fault: a tamper input without a pin on the part's
-//! package, as TAMP_IN3 on the G071, filtering without RTCCLK or while the
-//! RTC's prescaler stands in initialisation mode, TAMPxMSK in edge detection,
-//! which does not have it, and a change of TAMP_FLTCR, or of TAMP_CR2 for an
-//! input with filtering, while an input is enabled, which section 31.6.1 has
-//! set up before. So are the timestamps of a masked input and of internal
-//! tamper 5, which the manual does not describe. The trigger to the LPTIMs is
-//! LPTIM's to refuse. So are
+//! package, as TAMP_IN3 on the G071, one on a pin that an output of the RTC
+//! drives, which RM0444 rev 6 table 153 orders, filtering without RTCCLK or
+//! while the RTC's prescaler stands in initialisation mode, TAMPxMSK in edge
+//! detection, which does not have it, and a change of TAMP_FLTCR, or of
+//! TAMP_CR2 for an input with filtering, while an input is enabled, which
+//! section 31.6.1 has set up before. So are the timestamps of a masked input
+//! and of internal tamper 5, which the manual does not describe. The trigger to
+//! the LPTIMs is LPTIM's to refuse. So are
 //! accesses narrower than a word, which section 31.6 rules out, accesses with
 //! RTCAPBEN clear or while BDRST holds the domain in reset, and writes with
 //! PWR_CR1's DBP clear, as section 31.3.3 does not say what comes of one.
@@ -232,6 +236,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     }
     let wakes = cx.signal(pwr::TAMP_WAKES);
     let event = cx.signal(rtc::TAMPER_EVENT);
+    let flags = cx.signal(rtc::output::TAMPER_FLAGS);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -250,6 +255,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         inputs,
         wakes: (cx.sim.add_driver(wakes, Electrical::PLACEHOLDER), false),
         event: (cx.sim.add_driver(event, Electrical::PLACEHOLDER), false),
+        flags: (cx.sim.add_driver(flags, Electrical::PLACEHOLDER), false),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -358,6 +364,9 @@ pub struct Regs {
     wakes: (DriverId, bool),
     /// The driver of [`rtc::TAMPER_EVENT`], and whether it drives it high.
     event: (DriverId, bool),
+    /// The driver of [`rtc::output::TAMPER_FLAGS`], and whether it drives it
+    /// high.
+    flags: (DriverId, bool),
     /// The tamper inputs by number, from 1, each if the package has its pin.
     inputs: [Option<Input>; 3],
 }
@@ -700,15 +709,32 @@ impl Regs {
         self.sr & self.ier
     }
 
-    /// Tell EXTI and PWR whether TAMP requests its interrupt.
+    /// Tell EXTI and PWR whether TAMP requests its interrupt, and the RTC
+    /// whether a flag is set.
     fn publish(&mut self, cx: &mut BusCx) {
         let requests = self.misr() != 0;
         self.line.follow(requests, cx);
-        let (driver, high) = &mut self.wakes;
-        if *high != requests {
-            *high = requests;
-            cx.drive(*driver, if requests { Drive::High } else { Drive::Low });
+        let flagged = self.sr != 0;
+        for ((driver, high), on) in [(&mut self.wakes, requests), (&mut self.flags, flagged)] {
+            if *high != on {
+                *high = on;
+                cx.drive(*driver, if on { Drive::High } else { Drive::Low });
+            }
         }
+    }
+
+    /// Refuse to enable a tamper input, by TAMP_CR1 `cr1`, on a pin that an
+    /// output of the RTC drives, which RM0444 rev 6 table 153 gives priority.
+    fn check_outputs(&self, cr1: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let driven = rtc::output::driven_nets(cx.shared::<Shared>());
+        let enabled = (0..3).filter(|&bit| (cr1 & !self.cr1) >> bit & 1 != 0);
+        let inputs = enabled.filter_map(|bit| self.inputs[bit]);
+        if inputs.into_iter().any(|input| driven.contains(&input.pin.net)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a tamper input on a pin that an output of the RTC drives (TAMP_CR1 TAMPxE)",
+            });
+        }
+        Ok(())
     }
 
     fn check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
@@ -824,6 +850,9 @@ impl MemoryMapped for Regs {
         self.follow(cx)?;
         let now = cx.time();
         let clocked = rtc::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
+        if addr - self.base == reg::CR1 {
+            self.check_outputs(value, cx)?;
+        }
         self.write_register(addr - self.base, value, clocked)?;
         self.detect(cx)?;
         self.follow(cx)
@@ -853,6 +882,7 @@ impl Registers for Regs {
         // The function starts again, and has let go of the lines.
         self.wakes = initial.wakes;
         self.event = initial.event;
+        self.flags = initial.flags;
     }
 
     /// Refuse the modes that the chip would not go into, or not leave.

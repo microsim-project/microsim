@@ -870,9 +870,9 @@ fn what_is_not_modelled_is_refused() {
         (REFCKON, "the RTC's reference clock detection (RTC_CR REFCKON)"),
         (ADD1H, "adding or subtracting an hour (RTC_CR ADD1H, SUB1H)"),
         (SUB1H, "adding or subtracting an hour (RTC_CR ADD1H, SUB1H)"),
-        (OSEL, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
-        (COE, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
-        (OUT2EN, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)"),
+        (OSEL, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
+        (COE, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
+        (OUT2EN, "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)"),
         (1 << 7, "a reserved bit of RTC_CR"),
     ] {
         assert_eq!(b.write(reg::CR, cr), refused(what), "{cr:#x}");

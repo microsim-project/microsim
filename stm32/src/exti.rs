@@ -429,7 +429,7 @@ impl Regs {
             let port = self.port_value(line);
             remapped |= watching[line].is_some_and(|was| was.0 == port && was.1 != net);
             self.watching[line] = Some((port, net));
-            if inputs.analog >> line & 1 != 0 {
+            if inputs.reads_nothing(line) {
                 continue;
             }
             let (changes, seen) =
@@ -504,7 +504,7 @@ impl Regs {
             if let Some(taken) = inputs.reserved[line] {
                 return Err(PeripheralFault::Unmodelled { what: taken.exti() });
             }
-            if was_active >> line & 1 == 0 && inputs.analog >> line & 1 == 0 {
+            if was_active >> line & 1 == 0 && !inputs.reads_nothing(line) {
                 let Pin { net, input } = inputs.pins[line];
                 let time = cx.clock.time_of_edge(cx.cycle);
                 findings.extend(Finding::unclear_input(cx.nets.reading(input), net, time, BY));

@@ -42,7 +42,10 @@
 //!
 //! While TAMP has a pad as a tamper input, or the RTC as its timestamp input,
 //! the port drives nothing on it, but IDR still reads it (see [`crate::tamp`]
-//! and [`crate::rtc`]).
+//! and [`crate::rtc`]). While the RTC drives a pad as an output, the port
+//! drives nothing on it either, and the pad's input buffer is off, as in
+//! analog mode: IDR reads 0 for it, and EXTI nothing (see
+//! [`crate::rtc::output`]).
 //!
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it.
@@ -177,15 +180,17 @@ struct Pins {
     pad_gpio: [Option<usize>; 16],
     /// The nets of SYSCFG's remaps, which change [`Pins::on`], that of
     /// [`mco::LSCO_PIN`], if the part has LSCO, and those of
-    /// [`tamp::TAKEN`] for the tamper inputs on the port, and that of
-    /// [`rtc::TS_TAKEN`] for the timestamp input.
+    /// [`tamp::TAKEN`] for the tamper inputs on the port, that of
+    /// [`rtc::TS_TAKEN`] for the timestamp input and those of
+    /// [`rtc::output::TAKEN`] for the RTC's outputs.
     remaps: Vec<NetId>,
     routes: Vec<PinRoute>,
 }
 
 /// The nets of the signals by which another peripheral takes a pin of port
 /// `letter`: [`mco::LSCO_PIN`], for LSCO's pad or a GPIO that the package bonds
-/// to it, and [`tamp::TAKEN`] and [`rtc::TS_TAKEN`] for their inputs' pads.
+/// to it, [`tamp::TAKEN`] and [`rtc::TS_TAKEN`] for their inputs' pads, and
+/// [`rtc::output::TAKEN`] for the pads of the RTC's outputs.
 fn taken(chip: &Description, letter: char, cx: &mut Context) -> Vec<NetId> {
     let on_port =
         |pad: &str| pad.strip_prefix('P').and_then(|pad| pad.chars().next()) == Some(letter);
@@ -194,7 +199,9 @@ fn taken(chip: &Description, letter: char, cx: &mut Context) -> Vec<NetId> {
         nets.push(cx.signal(crate::mco::LSCO_PIN));
     }
     let inputs = chip.tamper_inputs.iter().zip(tamp::TAKEN);
-    for (pad, signal) in inputs.chain([(&chip.timestamp_input, rtc::TS_TAKEN)]) {
+    let outputs = chip.rtc_outputs.iter().zip(rtc::output::TAKEN);
+    let timestamp = [(&chip.timestamp_input, rtc::TS_TAKEN)];
+    for (pad, signal) in inputs.chain(timestamp).chain(outputs) {
         if pad.as_deref().is_some_and(on_port) {
             nets.push(cx.signal(signal));
         }
@@ -299,6 +306,7 @@ fn parts(
         reserved,
         tamper: 0,
         timestamp: 0,
+        rtc_output: 0,
     };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
@@ -382,7 +390,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let inputs = regs.inputs(bus);
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
             let lsco = lsco.fold(0u16, |bits, pin| bits | 1 << pin);
-            (regs.setup, inputs.pins, lsco, inputs.tamper | inputs.timestamp)
+            (regs.setup, inputs.pins, lsco, inputs.tamper | inputs.timestamp | inputs.rtc_output)
         });
         pins.rewire(on);
         pins.drive(setup, lsco, taken, &cx);
@@ -524,7 +532,7 @@ impl Pins {
     /// changed to be driven anew, at the cycle being processed. A pad
     /// without a GPIO is left undriven, and so are the GPIOs of `lsco`, one bit
     /// each, which LSCO has, and the pads of `taken`, which TAMP or the RTC
-    /// has.
+    /// has, as an input or an output.
     fn drive(&mut self, setup: Setup, lsco: u16, taken: u16, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
             let drivers = self.selected(setup, nets);
@@ -614,8 +622,9 @@ impl Regs {
         }
     }
 
-    /// The input data register. Pins in analog mode read as 0, and so does the
-    /// one that LSCO is on, unless LSCO has it over the port. A floating pin
+    /// The input data register. Pins in analog mode read as 0, and so do the
+    /// one that LSCO is on, unless LSCO has it over the port, and those on a
+    /// pad that the RTC drives as an output. A floating pin
     /// reads as 0 too, but on hardware it would be noise: if something on the
     /// board is connected to it, that is a finding. A pin nothing is connected
     /// to is usually one the firmware does not look at, although it reads the
@@ -623,16 +632,21 @@ impl Regs {
     /// VIL and VIH, reads as 0 and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
-        let PortInputs { pins, reserved, .. } = *self.inputs(cx);
+        let inputs = *self.inputs(cx);
+        let PortInputs { pins, reserved, .. } = inputs;
         // RM0444 rev 6 section 5.2.15 on the G0's pin of LSCO: "its input
         // buffer is disabled by hardware". A revision B STM32G071 on a
         // NUCLEO-G071RB reads the clock on PA2 in input mode, so the G0 reads
         // the pin.
         // TODO: measure on a C0, whose RM0490 does not say.
         let over_port = cx.shared::<Shared>().lsco.as_ref().is_some_and(|lsco| lsco.over_port);
+        // A revision B STM32G071 on a NUCLEO-G071RB reads 0 for PC13 and PA4
+        // while the RTC drives them as RTC_OUT1 and RTC_OUT2, in input mode,
+        // whatever the pin's level.
         let is_on = |pin: &usize| {
             Setup::field(self.setup.moder, *pin) != ANALOG
                 && (over_port || reserved[*pin] != Some(Taken::Lsco))
+                && !inputs.reads_nothing(*pin)
         };
         let mut value = 0;
         for pin in (0..16).filter(is_on) {

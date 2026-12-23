@@ -383,6 +383,20 @@ pub struct PortInputs {
     /// The pad, as a bit, that the RTC has as its timestamp input RTC_TS, as
     /// [`PortInputs::tamper`]: see [`rtc`].
     pub timestamp: u16,
+    /// The pads, one bit each, that the RTC drives as RTC_OUT1 or RTC_OUT2.
+    /// The port does not drive them, and their input buffer is off: see
+    /// [`rtc::output`].
+    pub rtc_output: u16,
+}
+
+impl PortInputs {
+    /// Whether GPIO `gpio` reads nothing from its pin, as its input buffer is
+    /// off: in analog mode, or on a pad that the RTC drives.
+    pub fn reads_nothing(&self, gpio: usize) -> bool {
+        let driven =
+            |pad: usize| self.rtc_output >> pad & 1 != 0 && self.pads[pad] == self.pins[gpio];
+        self.analog >> gpio & 1 != 0 || (0..16).any(driven)
+    }
 }
 
 /// The pin of the clock output LSCO.
@@ -528,6 +542,9 @@ pub struct Description {
     /// The pad of the RTC's timestamp input RTC_TS, if the part's package has
     /// a pin for it.
     pub timestamp_input: Option<String>,
+    /// The pads of the RTC's outputs RTC_OUT1 and RTC_OUT2, each if the part's
+    /// package has a pin for it.
+    pub rtc_outputs: [Option<String>; 2],
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
@@ -1036,6 +1053,7 @@ impl Description {
             lsco: pad_with("LSCO", chip, &pins)?,
             tamper_inputs: tamper_inputs(chip, &pins)?,
             timestamp_input: pad_with("RTC_TS", chip, &pins)?,
+            rtc_outputs: [pad_with("RTC_OUT1", chip, &pins)?, pad_with("RTC_OUT2", chip, &pins)?],
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             nrst_pulse: time(chip, "VNF(NRST)")?,

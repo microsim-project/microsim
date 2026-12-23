@@ -135,8 +135,10 @@
 //! Not modelled, and a fault: the wakeup timer counting ck_spre while the
 //! calendar does not count, WUT 0 with RTCCLK divided by 2, which is forbidden,
 //! and clearing WUTF less than 1.5 RTCCLK periods before it rises again, which
-//! the manual rules out. So are the timestamp of the switch to VBAT (ITSE), and
-//! TAMPOE.
+//! the manual rules out. So is the timestamp of the switch to VBAT (ITSE).
+//!
+//! The outputs RTC_OUT1 and RTC_OUT2 carry TAMPALRM, the output of the alarms,
+//! the wakeup timer and the tamper flags: see [`output`].
 //!
 //! The timestamp input RTC_TS is on the pad that the chip's description gives
 //! it, PC13 on the G071 (DS12232 rev 5 table 12). While TSE is set, the RTC has
@@ -334,6 +336,8 @@ pub struct Layout {
     init_erratum: &'static str,
     /// It has a model of the timestamp, TSE.
     timestamp: bool,
+    /// It has a model of the outputs: see [`output`].
+    outputs: bool,
 }
 
 pub const C0: Layout = Layout {
@@ -346,6 +350,7 @@ pub const C0: Layout = Layout {
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev \
                    4 section 2.7.1)",
     timestamp: false,
+    outputs: false,
 };
 
 pub const G0: Layout = Layout {
@@ -358,6 +363,7 @@ pub const G0: Layout = Layout {
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev \
                    6 section 2.10.1)",
     timestamp: true,
+    outputs: true,
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -433,39 +439,52 @@ pub fn add(
     let gate = cx.gate(&description.name);
     let mut regs = Regs::new(layout, description, gate, irq, reset, signals);
     (regs.timestamp_input, regs.tamper_event) = (input, tamper_event);
+    if layout.outputs {
+        regs.outputs = output::outputs(&chip.rtc_outputs, cx);
+        regs.tamper_flags = Some(cx.signal(output::TAMPER_FLAGS));
+    }
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// The timestamp input on pad `pad`.
-fn timestamp_input(pad: &str, chip: &Description, cx: &mut Context) -> TimestampInput {
-    let mut name = pad.strip_prefix('P').expect("RTC_TS is on a GPIO's pad").chars();
+/// The pin of pad `pad`, a GPIO's, and the GPIO by its port's letter and its
+/// number.
+fn pad_pin(pad: &str, cx: &Context) -> (Pin, (char, usize)) {
+    let mut name = pad.strip_prefix('P').expect("the RTC's pins are GPIOs' pads").chars();
     let letter = name.next().expect("a pad has a port");
     let number: usize = name.as_str().parse().expect("a pad has a number");
     let Some(port) = cx.shared.inputs.get(&letter) else {
-        panic!("no port before the RTC has RTC_TS on {pad}")
+        panic!("no port before the RTC has its pin {pad}")
     };
-    let pin = port.pads[number];
+    (port.pads[number], (letter, number))
+}
+
+/// The timestamp input on pad `pad`.
+fn timestamp_input(pad: &str, chip: &Description, cx: &mut Context) -> TimestampInput {
+    let (pin, gpio) = pad_pin(pad, cx);
     let net = cx.signal(TS_TAKEN);
     let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
     let now = cx.sim.now();
     cx.sim.nets_mut().drive(taken, Drive::Low, now);
     let rtc_domain = chip.in_rtc_domain(pad);
-    let (gpio, has, seen, level) = ((letter, number), false, false, None);
+    let (has, seen, level) = (false, false, None);
     TimestampInput { pin, gpio, rtc_domain, taken, has, seen, level }
 }
 
 /// Catch up, and raise an alarm's flag when it matches. Wake for that, after a
 /// write, when RCC resets the RTC domain, when the chip's clock changes, which
 /// moves the cycle at which an RTCCLK edge falls, when RTC_TS changes while
-/// TSE is set, and at a tamper event that takes a timestamp.
+/// TSE is set, at a tamper event that takes a timestamp, and when a flag of
+/// TAMP rises or falls, for TAMPALRM.
 async fn behaviour(cx: Cx<Regs>) {
-    let (reset, tamper_event) = cx.regs(|regs| (regs.domain_reset, regs.tamper_event));
+    let (reset, tamper_event, tamper_flags) =
+        cx.regs(|regs| (regs.domain_reset, regs.tamper_event, regs.tamper_flags));
     loop {
         let (wake, pin) = cx.access(|regs, bus| {
             let synced = regs.sync(bus);
             if synced.is_ok() {
                 regs.follow_input(bus);
+                regs.follow_outputs(bus);
             }
             regs.publish(bus);
             if let Err(fault) = synced {
@@ -475,8 +494,8 @@ async fn behaviour(cx: Cx<Regs>) {
             (regs.next_wake(bus), regs.watched())
         });
         let waits = [cx.written(), cx.changed(reset), cx.clock_changed()].into_iter();
-        let waits =
-            waits.chain([pin, tamper_event].into_iter().flatten().map(|net| cx.changed(net)));
+        let nets = [pin, tamper_event, tamper_flags].into_iter().flatten();
+        let waits = waits.chain(nets.map(|net| cx.changed(net)));
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -868,6 +887,12 @@ pub struct Regs {
     tamper_event: Option<NetId>,
     /// TSOVF.
     tsovf: bool,
+    /// RTC_OUT1 and RTC_OUT2, each if the part's package has its pin and the
+    /// family a model of it.
+    outputs: [Option<output::Output>; 2],
+    /// The net of [`output::TAMPER_FLAGS`], if the family has a model of the
+    /// outputs.
+    tamper_flags: Option<NetId>,
 }
 
 impl Regs {
@@ -911,6 +936,8 @@ impl Regs {
             due: Vec::new(),
             tamper_event: None,
             tsovf: false,
+            outputs: [None; 2],
+            tamper_flags: None,
         }
     }
 
@@ -1661,6 +1688,7 @@ impl Regs {
         self.check(size, cx)?;
         self.sync(cx)?;
         self.follow_input(cx);
+        self.follow_outputs(cx);
         let offset = addr - self.base;
         Ok(match offset {
             reg::TR | reg::DR | reg::SSR => self.read_calendar(offset, cx)?,
@@ -1826,9 +1854,7 @@ impl Regs {
         if value & !self.layout.cr_bits != 0 {
             return refuse("a reserved bit of RTC_CR");
         }
-        if value & (OSEL | COE | OUT2EN | TAMPOE) != 0 {
-            return refuse("the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)");
-        }
+        self.check_outputs(value, cx)?;
         if !self.layout.timestamp && value & (TSE | ITSE | TAMPTS) != 0 {
             return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
         }
@@ -2029,6 +2055,7 @@ impl Regs {
         self.check(size, cx)?;
         self.sync(cx)?;
         self.follow_input(cx);
+        self.follow_outputs(cx);
         let offset = addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if self.layout.dbp && !cx.shared::<Shared>().dbp {
@@ -2073,6 +2100,7 @@ impl Regs {
             offset => return Err(self.names.no_model(offset)),
         }
         self.follow_input(cx);
+        self.follow_outputs(cx);
         Ok(())
     }
 }
@@ -2113,18 +2141,26 @@ impl Registers for Regs {
     /// keeps its supply (RM0444 rev 6 sections 5.1.1 and 30.4).
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         let off = matches!(cause, Reset::Standby | Reset::Shutdown);
-        if cause == Reset::PowerOn || off && !self.layout.in_standby || self.layout.lost_at_reset {
+        let lost = cause == Reset::PowerOn || off && !self.layout.in_standby;
+        let lost = lost || self.layout.lost_at_reset;
+        self.outputs.iter_mut().flatten().for_each(|output| output.reset(!lost));
+        if lost {
             let had = self.timestamp_input.is_some_and(|input| input.has);
+            let outputs = self.outputs;
             self.clone_from(initial);
-            // Give back the pin that the RTC had.
+            // Give back the pins that the RTC had.
             if let Some(input) = &mut self.timestamp_input {
                 input.has = had;
             }
+            self.outputs = outputs;
             self.follow_input(cx);
+            self.follow_outputs(cx);
             return;
         }
-        // The function starts again, and has let go of them.
+        // The function starts again, and has let go of them. The outputs, in
+        // the RTC domain, take their pins again.
         self.signals = initial.signals;
+        self.follow_outputs(cx);
         let in_init = self.init.take().is_some();
         self.shadow = (0, DR_RESET, 0);
         self.held = (0, DR_RESET);
@@ -2141,6 +2177,8 @@ impl Registers for Regs {
         Ok(false)
     }
 }
+
+pub mod output;
 
 #[cfg(test)]
 pub(crate) mod g0_tests;

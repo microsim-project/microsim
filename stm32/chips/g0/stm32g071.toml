@@ -12,7 +12,7 @@ name = "STM32G071"
 # reset pin, RM0444 section 5.1.2. OSC_IN and OSC_OUT are the HSE oscillator's
 # pins and OSC32_IN and OSC32_OUT the LSE's, DS12232 table 12. Table 12 gives
 # the additional functions WKUPx, LSCO, TAMP's TAMP_IN1 and TAMP_IN2, and the
-# RTC's RTC_TS.
+# RTC's RTC_TS, RTC_OUT1 and RTC_OUT2.
 signals = [
   "EVENTOUT",
   "IR_OUT",
@@ -33,6 +33,8 @@ signals = [
   "TAMP_IN1",
   "TAMP_IN2",
   "RTC_TS",
+  "RTC_OUT1",
+  "RTC_OUT2",
 ]
 
 # ES0418 rev 6 table 2, the REV_ID of DBG_IDCODE. Y is marked 1 or 2 too, and
@@ -158,7 +160,7 @@ af.4 = "TIM14.CH1"
 af.5 = "LPTIM2.OUT"
 af.6 = "UCPD2.FRSTX"
 af.7 = "EVENTOUT"
-functions = ["WKUP2"]
+functions = ["WKUP2", "RTC_OUT2"]
 checked = true
 
 [pad.PA5]
@@ -528,7 +530,7 @@ checked = true
 
 [pad.PC13]
 af.2 = "TIM1.BKIN"
-functions = ["WKUP2", "TAMP_IN1", "RTC_TS"]
+functions = ["WKUP2", "TAMP_IN1", "RTC_TS", "RTC_OUT1"]
 output = "power_switch"
 checked = true
 

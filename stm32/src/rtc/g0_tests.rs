@@ -60,8 +60,13 @@ pub(crate) fn bench() -> Bench {
 
 /// As [`bench`], but without RTCCLK.
 pub(crate) fn unclocked() -> Bench {
+    unclocked_part(device())
+}
+
+/// As [`unclocked`], on `part`.
+pub(crate) fn unclocked_part(part: &'static Description) -> Bench {
     let mut mcu =
-        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
+        Standalone::new(Config::new(part).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu, ready: READY, period: 500 };
     enable(&mut b);
@@ -587,11 +592,10 @@ fn wufi_is_set_while_the_rtc_requests_its_interrupt() {
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.unlock();
-    let outputs = "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)";
     for (cr, what) in [
         (ITSE, "the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)"),
         (TAMPTS, "the RTC's timestamp while the calendar does not count"),
-        (TAMPOE, outputs),
+        (COE, "the RTC's calibration output CALIB (RTC_CR COE)"),
         (1 << 7, "a reserved bit of RTC_CR"),
         (1 << 27, "a reserved bit of RTC_CR"),
     ] {
