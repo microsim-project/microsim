@@ -2,14 +2,15 @@
 
 #![cfg(feature = "full")]
 
-use microsim::chip::oscillator::{Pins, add_crystal};
-use microsim::chip::{BuildError, Die};
-use microsim::loader::{LoadError, Segment};
-use microsim::param::Param;
-use microsim::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
-use microsim::sim::{Sim, Stop, Time};
-use microsim::units::{Capacitance, Frequency};
-use microsim::{Part, PartBuilder, PartError, part};
+use microsim_builder::{PartBuilder, PartError, part};
+use microsim_core::Part;
+use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::{BuildError, Die};
+use microsim_core::param::Param;
+use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
+use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::units::{Capacitance, Frequency};
+use microsim_loader::{LoadError, Segment};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
 fn board() -> (Sim, Rails, NetId) {
@@ -702,7 +703,7 @@ fn an_avr_runs_from_the_crystal_on_its_pins() {
 #[test]
 fn a_memory_is_programmed_by_its_name() {
     let elf = firmware("avr/tests/firmware/blink-sleep.elf");
-    let segments = microsim::loader::parse_elf(&elf, microsim::loader::EM_AVR).unwrap();
+    let segments = microsim_loader::parse_elf(&elf, microsim_loader::EM_AVR).unwrap();
     let mut flash = Vec::new();
     for segment in &segments {
         let end = segment.addr as usize + segment.data.len();
@@ -748,7 +749,7 @@ fn an_stm8_built_by_name_runs_its_firmware() {
         sim.build_component("R1", None).on(rails).add_driver(led, Electrical::PLACEHOLDER);
     sim.drive(resistor, Drive::PullUp);
     let hex = String::from_utf8(firmware("stm8/tests/firmware/blink.ihx")).unwrap();
-    let segments = microsim::loader::parse_ihex(&hex).unwrap();
+    let segments = microsim_loader::parse_ihex(&hex).unwrap();
     let u1 = part("stm8s103f3p")
         .and_then(|part| part.pad("PB5", led))
         .and_then(|part| part.segments(&segments).rails(rails).build("U1", &mut sim))
@@ -858,7 +859,7 @@ fn a_parameter_set_by_name_is_the_parts() {
 /// a choice of the minimum for all takes its typical value.
 #[test]
 fn a_parameters_setting_wins_over_the_parts_and_the_parts_over_the_simulations() {
-    use microsim::param::Param;
+    use microsim_core::param::Param;
     let cases: [(Param, Setup, u64); 3] = [
         (Param::Minimum, Ok, 270),
         (Param::Minimum, |part| Ok(part.params(Param::Maximum)), 500),
@@ -899,7 +900,7 @@ fn the_same_seed_gives_a_part_the_same_values_in_whatever_order_parts_are_built(
 /// another quantity, and a value the datasheet does not give are refused.
 #[test]
 fn a_parameter_that_cannot_be_set_is_refused() {
-    use microsim::param::Param;
+    use microsim_core::param::Param;
     let stm32 = || part("STM32C031C6T").unwrap();
     let message = |error: PartError| error.to_string();
     let error = message(refused(stm32().param("tTEMP", Param::Maximum)));
@@ -980,7 +981,7 @@ fn a_logic_chip_is_refused_what_only_a_microcontroller_has() {
 /// its address. Its page 1: 2,048 bytes.
 #[test]
 fn an_eeprom_built_by_name_holds_its_contents_and_gives_its_handle() {
-    use microsim::parts::memory::{at28c16, at28c256};
+    use microsim_parts::memory::{at28c16, at28c256};
 
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
@@ -1041,7 +1042,7 @@ fn a_memory_whose_datasheet_does_not_say_what_a_new_one_holds_needs_contents() {
 /// can give (64-Bit Lasered ROM Code). Nor does one give what the EEPROM holds.
 #[test]
 fn a_thermometer_takes_its_serial_number_and_a_temperature() {
-    use microsim::parts::sensor::ds18b20::{Ds18b20, Memory, Setup};
+    use microsim_parts::sensor::ds18b20::{Ds18b20, Memory, Setup};
 
     let mut sim = Sim::new();
     let rails = sim.add_supply("VDD", "GND", 5.0);
@@ -1085,7 +1086,7 @@ fn a_part_with_a_second_supply_is_on_the_one_it_is_wired_to() {
 /// 19-5170 rev 10, table 1: the clock runs on VBAT, pin 14, while VCC is off.
 #[test]
 fn a_clock_with_a_battery_keeps_the_time_it_is_given() {
-    use microsim::parts::rtc::ds3231::{DateTime, Rtc};
+    use microsim_parts::rtc::ds3231::{DateTime, Rtc};
 
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");

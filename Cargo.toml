@@ -4,6 +4,7 @@ members = [
   "arm",
   "avr",
   "board",
+  "builder",
   "cli",
   "core",
   "desc",
@@ -52,6 +53,7 @@ microsim-asm = { path = "tools/asm" }
 microsim-atdf = { path = "tools/atdf" }
 microsim-avr = { path = "avr", version = "0.2.0" }
 microsim-board = { path = "board", version = "0.2.0" }
+microsim-builder = { path = "builder", version = "0.1.0" }
 microsim-core = { path = "core", version = "0.2.0" }
 microsim-desc = { path = "desc", version = "0.2.0" }
 microsim-devices = { path = "devices", version = "0.2.0" }

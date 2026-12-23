@@ -33,14 +33,6 @@
 //! are not, so a build compiles only the chips it needs. `full` turns
 //! everything on.
 
-pub use microsim_core::*;
-pub use microsim_desc as desc;
-pub use microsim_loader as loader;
-
-mod builder;
-pub mod registry;
-
-pub use builder::{PartBuilder, PartError, part};
 /// ARM Cortex-M0+ and Cortex-M4: the CPU cores and a bare machine with only
 /// flash and RAM. See [`microsim_arm`].
 #[cfg(feature = "arm")]
@@ -61,10 +53,14 @@ pub use microsim_avr as avr;
 /// [`microsim_board`].
 #[cfg(feature = "board")]
 pub use microsim_board as board;
+pub use microsim_builder::{PartBuilder, PartError, part, registry};
+pub use microsim_core::*;
+pub use microsim_desc as desc;
 /// Things that connect to a chip's pins from outside. See
 /// [`microsim_devices`].
 #[cfg(feature = "devices")]
 pub use microsim_devices as devices;
+pub use microsim_loader as loader;
 /// TI MSP430: the CPU core, a bare machine with only flash and RAM, and the
 /// MSP430G2553 and MSP430FR2433. See [`microsim_msp430`].
 #[cfg(feature = "msp430")]

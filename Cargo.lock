@@ -251,6 +251,7 @@ dependencies = [
  "microsim-arm",
  "microsim-avr",
  "microsim-board",
+ "microsim-builder",
  "microsim-core",
  "microsim-desc",
  "microsim-devices",
@@ -314,6 +315,22 @@ dependencies = [
  "microsim-core",
  "microsim-netlist",
  "microsim-parts",
+]
+
+[[package]]
+name = "microsim-builder"
+version = "0.1.0"
+dependencies = [
+ "microsim-avr",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-msp430",
+ "microsim-parts",
+ "microsim-py32",
+ "microsim-rp",
+ "microsim-stm32",
+ "microsim-stm8",
 ]
 
 [[package]]

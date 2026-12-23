@@ -37,26 +37,27 @@ full = [
   "proto",
   "board",
 ]
-avr = ["dep:microsim-avr"]
+avr = ["dep:microsim-avr", "microsim-builder/avr"]
 arm = ["dep:microsim-arm"]
 riscv = ["dep:microsim-riscv"]
-stm8 = ["dep:microsim-stm8"]
+stm8 = ["dep:microsim-stm8", "microsim-builder/stm8"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
-stm32 = ["arm", "dep:microsim-stm32"]
+stm32 = ["arm", "dep:microsim-stm32", "microsim-builder/stm32"]
 # PY32 chips are built from ARM cores and share models with the STM32, so this
 # brings `stm32` along.
-py32 = ["stm32", "dep:microsim-py32"]
-msp430 = ["dep:microsim-msp430"]
+py32 = ["stm32", "dep:microsim-py32", "microsim-builder/py32"]
+msp430 = ["dep:microsim-msp430", "microsim-builder/msp430"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
-rp = ["arm", "dep:microsim-rp"]
+rp = ["arm", "dep:microsim-rp", "microsim-builder/rp"]
 wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
-parts = ["dep:microsim-parts"]
+parts = ["dep:microsim-parts", "microsim-builder/parts"]
 proto = ["dep:microsim-proto"]
 # Boards built from their netlists. Brings `parts` along.
 board = ["parts", "dep:microsim-board"]
 
 [dependencies]
+microsim-builder.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-desc.workspace = true

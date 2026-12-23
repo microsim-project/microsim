@@ -10,21 +10,7 @@ use microsim_core::sim::net::{NetId, Rails};
 use microsim_desc::Package;
 use microsim_loader::{LoadError, Segment, parse_elf};
 
-#[cfg(feature = "avr")]
-use crate::avr;
-#[cfg(feature = "msp430")]
-use crate::msp430;
-#[cfg(feature = "parts")]
-use crate::parts;
-#[cfg(feature = "py32")]
-use crate::py32;
 use crate::registry::{self, Listing, NoSuchPart, Source};
-#[cfg(feature = "rp")]
-use crate::rp;
-#[cfg(feature = "stm8")]
-use crate::stm8;
-#[cfg(feature = "stm32")]
-use crate::stm32;
 
 /// Start building the part called `name`, in any case: its ordering code
 /// as the [`registry`] has it, such as `"ATmega328P-PU"` or `"SN74HC595N"`,
@@ -35,13 +21,13 @@ use crate::stm32;
 ///
 /// ```
 /// # #[cfg(feature = "avr")]
-/// # fn main() -> Result<(), microsim::PartError> {
-/// use microsim::sim::Sim;
+/// # fn main() -> Result<(), microsim_builder::PartError> {
+/// use microsim_core::sim::Sim;
 ///
 /// let mut sim = Sim::new();
 /// let rails = sim.add_supply("VCC", "GND", 5.0);
 /// let led = sim.add_net("LED");
-/// let u1 = microsim::part("ATmega328P-PU")?
+/// let u1 = microsim_builder::part("ATmega328P-PU")?
 ///     .pad("PB5", led)?
 ///     .rails(rails)
 ///     .fuse("CKDIV8", 1)?
@@ -66,29 +52,29 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         Source::Chip(chip) => chip,
         #[cfg(feature = "parts")]
         Source::Part(description) => {
-            return Ok(parts::blueprint::blueprint(description, listing.name()));
+            return Ok(microsim_parts::blueprint::blueprint(description, listing.name()));
         }
     };
     match listing.family {
         #[cfg(feature = "avr")]
-        registry::Family::Avr => avr::blueprint::blueprint(chip, listing.name())
+        registry::Family::Avr => microsim_avr::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm32")]
-        registry::Family::Stm32 => stm32::blueprint::blueprint(chip, listing.name())
+        registry::Family::Stm32 => microsim_stm32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "py32")]
-        registry::Family::Py32 => py32::blueprint::blueprint(chip, listing.name())
+        registry::Family::Py32 => microsim_py32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm8")]
-        registry::Family::Stm8 => stm8::blueprint::blueprint(chip, listing.name())
+        registry::Family::Stm8 => microsim_stm8::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "msp430")]
         registry::Family::Msp430 => {
-            msp430::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
+            microsim_msp430::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
         }
         #[cfg(feature = "rp")]
         registry::Family::Rp => {
-            rp::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
+            microsim_rp::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
         }
         registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
@@ -219,12 +205,12 @@ impl PartBuilder {
     /// Set the parameter `symbol` of the part's datasheet, such as
     /// `"tRSTTEMPO"`, to `value`: one of the datasheet's values, such as
     /// [`Param::Maximum`], or a value of its own, such as `"312 us"` or
-    /// [`Time::from_us(312)`](crate::sim::Time::from_us), as measured
+    /// [`Time::from_us(312)`](microsim_core::sim::Time::from_us), as measured
     /// on hardware. A value of its own has to be within the datasheet's
     /// limits, and of the parameter's quantity.
     ///
     /// Without it, the parameter takes the value that [`PartBuilder::params`]
-    /// chooses, or else the simulation: see [`crate::param`].
+    /// chooses, or else the simulation: see [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, PartError> {
         self.set_param(symbol, &value, false)
     }
@@ -273,7 +259,7 @@ impl PartBuilder {
 
     /// Put `segments` into the part's memory, each at its address: firmware
     /// that is not an ELF file, such as Intel HEX that
-    /// [`parse_ihex`](crate::loader::parse_ihex) has read. Building the part
+    /// [`parse_ihex`](microsim_loader::parse_ihex) has read. Building the part
     /// fails if its memory does not take them.
     #[must_use]
     pub fn segments(mut self, segments: &[Segment]) -> Self {

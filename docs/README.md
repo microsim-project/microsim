@@ -44,7 +44,8 @@ An arrow points from a crate to a crate it depends on.
 ```mermaid
 flowchart TD
     cli["cli<br>the command line"] --> microsim["microsim<br>the façade"]
-    microsim --> chips & cores & board
+    microsim --> builder & chips & cores & board
+    builder["builder<br>parts by name"] --> chips & parts
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303"]
@@ -92,6 +93,10 @@ dependency, without having to worry about picking the right versions for the
 crates. Each chip family and architecture is behind a feature, and `full` turns
 on all of them. The CLI and any other frontend use it, and add no simulation
 logic of their own.
+
+The `microsim-builder` crate builds a chip or a part by its ordering code,
+whatever its family. It has the registry of the parts that the enabled families
+describe. The façade re-exports both.
 
 ### Parts and devices
 

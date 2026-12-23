@@ -13,27 +13,26 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use microsim_desc::{Chip, Package};
-
 #[cfg(feature = "parts")]
-use crate::parts::description::{Description, UNCONNECTED};
+use microsim_parts::description::{Description, UNCONNECTED};
 
 /// A family of chips, which one crate models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Family {
-    /// Microchip's AVR, in [`avr`](crate::avr).
+    /// Microchip's AVR, in [`microsim_avr`].
     Avr,
-    /// ST's STM32, in [`stm32`](crate::stm32).
+    /// ST's STM32, in [`microsim_stm32`].
     Stm32,
-    /// Puya's PY32, in [`py32`](crate::py32).
+    /// Puya's PY32, in [`microsim_py32`].
     Py32,
-    /// ST's STM8, in [`stm8`](crate::stm8).
+    /// ST's STM8, in [`microsim_stm8`].
     Stm8,
-    /// TI's MSP430, in [`msp430`](crate::msp430).
+    /// TI's MSP430, in [`microsim_msp430`].
     Msp430,
-    /// Raspberry Pi's RP2040, in [`rp`](crate::rp).
+    /// Raspberry Pi's RP2040, in [`microsim_rp`].
     Rp,
-    /// The parts around the chips, such as logic, in [`parts`](crate::parts).
+    /// The parts around the chips, such as logic, in [`microsim_parts`].
     Parts,
 }
 
@@ -112,7 +111,7 @@ fn list<E: fmt::Display>(
 /// List the parts around the chips.
 #[cfg(feature = "parts")]
 fn list_parts(parts: &mut Vec<Listing>) {
-    for &description in crate::parts::DESCRIBED {
+    for &description in microsim_parts::DESCRIBED {
         for &(name, package) in description.names {
             // The registry lasts as long as the program.
             let pinout = &*Box::leak(Box::new(pinout(description, package)));
@@ -170,17 +169,17 @@ pub fn parts() -> &'static [Listing] {
         )]
         let mut parts = Vec::new();
         #[cfg(feature = "avr")]
-        list(&mut parts, Family::Avr, crate::avr::CHIPS);
+        list(&mut parts, Family::Avr, microsim_avr::CHIPS);
         #[cfg(feature = "stm32")]
-        list(&mut parts, Family::Stm32, crate::stm32::CHIPS);
+        list(&mut parts, Family::Stm32, microsim_stm32::CHIPS);
         #[cfg(feature = "py32")]
-        list(&mut parts, Family::Py32, crate::py32::CHIPS);
+        list(&mut parts, Family::Py32, microsim_py32::CHIPS);
         #[cfg(feature = "stm8")]
-        list(&mut parts, Family::Stm8, crate::stm8::CHIPS);
+        list(&mut parts, Family::Stm8, microsim_stm8::CHIPS);
         #[cfg(feature = "msp430")]
-        list(&mut parts, Family::Msp430, crate::msp430::CHIPS);
+        list(&mut parts, Family::Msp430, microsim_msp430::CHIPS);
         #[cfg(feature = "rp")]
-        list(&mut parts, Family::Rp, crate::rp::CHIPS);
+        list(&mut parts, Family::Rp, microsim_rp::CHIPS);
         #[cfg(feature = "parts")]
         list_parts(&mut parts);
         parts

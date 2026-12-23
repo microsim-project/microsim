@@ -1,0 +1,14 @@
+//! Builds a chip or a part by its ordering code, whatever its family.
+//!
+//! [`part`] looks a name such as `"ATmega328P-PU"` up in the [`registry`],
+//! which lists the parts that the enabled families describe, and gives a
+//! [`PartBuilder`] to wire it, program it and place it in a simulation.
+//!
+//! Each chip family is behind a feature of its name, and so are the parts
+//! around the chips, with `parts`. None is on by default. `full` turns
+//! everything on.
+
+mod builder;
+pub mod registry;
+
+pub use builder::{PartBuilder, PartError, part};

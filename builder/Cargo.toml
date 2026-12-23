@@ -1,0 +1,40 @@
+[package]
+name = "microsim-builder"
+description = "Builds the chips and parts of Microsim by their ordering codes"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["simulator", "microcontroller", "firmware", "microsim"]
+categories = ["embedded", "simulation"]
+exclude.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# Every chip family and the parts around them.
+full = ["avr", "stm8", "stm32", "py32", "msp430", "rp", "parts"]
+avr = ["dep:microsim-avr"]
+stm8 = ["dep:microsim-stm8"]
+stm32 = ["dep:microsim-stm32"]
+py32 = ["dep:microsim-py32"]
+msp430 = ["dep:microsim-msp430"]
+rp = ["dep:microsim-rp"]
+parts = ["dep:microsim-parts"]
+
+[dependencies]
+microsim-core.workspace = true
+microsim-desc.workspace = true
+microsim-loader.workspace = true
+microsim-avr = { workspace = true, optional = true }
+microsim-msp430 = { workspace = true, optional = true }
+microsim-parts = { workspace = true, optional = true }
+microsim-py32 = { workspace = true, optional = true }
+microsim-rp = { workspace = true, optional = true }
+microsim-stm32 = { workspace = true, optional = true }
+microsim-stm8 = { workspace = true, optional = true }
+
+[lints]
+workspace = true
