@@ -140,8 +140,6 @@ pub const F040_FAMILY: Family = Family {
     flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000, 72_000_000]]),
     modelled_options: &["IWDG_STOP", "BOR_EN", "BOR_LEV", "RDP"],
     strengths: &[],
-    stops: None,
-    freezes: |_| false,
     factory: &F040_FACTORY,
     calibration: |_, _| Vec::new(),
     // PY32F040 Reference Manual V0.2 section 4.2.1 has it in the 256 bytes from
@@ -263,6 +261,7 @@ fn model(kind: &str) -> Option<Model> {
         "lptim_f002b" => (lptim::add_f002b, lptim::REGISTERS, &[]),
         "lptim_f002b_c" => (lptim::add_f002b_c, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
+        "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "pwr_f002a" => (f002a::add_pwr, f002a::PWR_REGISTERS, &[]),
         "pwr_f002b" => (f002b::add_pwr, pwr::F002B_REGISTERS, &[]),
         "pwr_f002b_c" => (f002b_c::add_pwr, pwr::F002B_C_REGISTERS, &[]),

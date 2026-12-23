@@ -31,6 +31,8 @@
 //! The PY32F002B's PWR has no MRRDY_TIME, VOS and DBP, and no voltage detector
 //! (PY32F002B Reference Manual V1.0 section 6.6). The PY32F002B-C's lacks
 //! BIAS_CR and BIAS_CR_SEL too (PY32F002B-C Reference Manual V1.0 section 6.6).
+//! The PY32F040's lacks BIAS_CR, MRRDY_TIME and SRAM_RETV, and has two bits of
+//! VOS (PY32F040 Reference Manual V0.2 section 6.6).
 //!
 //! A peripheral that Stop mode would leave in a state the model does not have
 //! refuses it, by its own name. Table 6-5 has the chip ignore Stop mode
@@ -114,6 +116,11 @@ struct Traits {
     overlap: Time,
     /// The values of SRAM_RETV below this one are reserved.
     least_retention: u32,
+    /// VOS, which the chip clears as it wakes.
+    vos: u32,
+    /// The microseconds that the flash takes to wake, by FLS_SLPTIME. The last
+    /// is for code that leaves the flash alone.
+    flash: [u64; 4],
 }
 
 /// Section 6.6.1.
@@ -124,7 +131,33 @@ const F030: Traits = Traits {
     wake_up: |_| Time::ZERO,
     overlap: Time::ZERO,
     least_retention: 0b011,
+    vos: VOS,
+    flash: [5, 2, 3, 0],
 };
+
+/// Section 6.6.1 of the PY32F040 Reference Manual, Chinese V0.4. The older
+/// English V0.2 differs in one thing: it has 5 us for FLS_SLPTIME at 00, as the
+/// PY32F030's manual does. The Chinese one has 1 us, and only that fits the
+/// datasheet, whose shortest wake-up is 3 us with the 2 us of the HSI (table
+/// 5-15).
+///
+/// PY32F040 Datasheet V1.1 table 5-11 has the chip wake in 3 us with the HSI at
+/// 24 MHz and in 4.5 us at 8 MHz, and with the low-power regulator in 6 us and
+/// 7 us. The model takes the difference of 1.5 us for a number of the HSI's
+/// cycles, which is 18, and the times with the low-power regulator for rounded:
+/// 2.75 us more gives 5.75 us and 7.25 us.
+// TODO: measure on hardware the times with the HSI at other frequencies.
+const F040: Traits = Traits {
+    bits: DBP | F040_VOS | FLS_SLPTIME | LPR | HSION_CTRL,
+    reset: 0,
+    regulator: |_| Time::from_ns(2_750),
+    wake_up: |hsi| Time::from_ps(18_000_000_000_000 / hsi),
+    overlap: Time::from_ns(750),
+    least_retention: 0,
+    vos: F040_VOS,
+    flash: [1, 2, 3, 0],
+};
+const F040_VOS: u32 = 0b11 << 9;
 
 /// PY32F002B Reference Manual V1.0 section 6.6.1: DBP, VOS and MRRDY_TIME are
 /// reserved, and SRAM_RETV is bit 17 alone. LPR has bit 15 too, which is 1 for
@@ -141,6 +174,7 @@ const F002B: Traits = Traits {
     wake_up: |_| Time::from_ns(400),
     overlap: Time::ZERO,
     least_retention: 0b011,
+    ..F030
 };
 const F002B_CR1_RESET: u32 = 0x0007_0000;
 
@@ -177,6 +211,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
+/// The registers of PWR on the PY32F040.
+pub const F040_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F040.reset) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(CR2_RESET) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+];
+
 /// The registers of PWR on the PY32F002B.
 pub const F002B_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F002B_CR1_RESET) }];
@@ -206,7 +247,7 @@ pub fn freezes(kind: &str) -> bool {
 
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
-    let suffixes = ["_f002a", "_f002b", "_f002b_c"];
+    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f040"];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 
@@ -227,6 +268,11 @@ pub struct Pwr {
 /// Add PWR.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(F030, description, cx);
+}
+
+/// Add the PY32F040's PWR.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F040, description, cx);
 }
 
 /// Add the PY32F002B's PWR, with the registers that [`crate::f002b`] takes
@@ -332,7 +378,7 @@ impl Pwr {
             0 => Time::ZERO,
             _ => (self.traits.regulator)(self.cr1),
         };
-        let flash = [5, 2, 3, 0][((self.cr1 & FLS_SLPTIME) >> 12) as usize];
+        let flash = self.traits.flash[((self.cr1 & FLS_SLPTIME) >> 12) as usize];
         let hsi = match self.cr1 & HSION_CTRL {
             0 => regulator + self.hsi_start_up,
             _ => regulator.max(self.hsi_start_up),
@@ -365,7 +411,7 @@ impl Pwr {
         cx.halt_core(cycles);
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
-        self.cr1 &= !VOS;
+        self.cr1 &= !self.traits.vos;
     }
 
     /// HCLK starts again once the chip has woken. The cycle of that, if it is
@@ -529,5 +575,21 @@ mod tests {
         }
         let text = Bench::new(PWR).unreadable(reg::CR1);
         assert!(text.contains("PWR with its clock disabled"), "{text}");
+    }
+
+    /// PY32F040 Reference Manual V0.2 sections 6.6.1 to 6.6.3: the reset
+    /// values, and the bits that PWR_CR1 has: HSION_CTRL, LPR, FLS_SLPTIME, VOS
+    /// and DBP.
+    #[test]
+    fn the_py32f040_has_no_bias_mrrdy_time_and_sram_retv() {
+        let config = crate::py32f040::Config::new(crate::py32f040::device());
+        let mut b = Bench::with(config, PWR).enable(RCC_APBENR1, 1 << 28);
+        let values = [reg::CR1, reg::CR2, reg::SR].map(|offset| b.read(offset));
+        assert_eq!(values, [0, 0x0000_0500, 0]);
+        let bits = 1 << 19 | 1 << 14 | 0b11 << 12 | 0b11 << 9 | 1 << 8;
+        assert_eq!(b.set(reg::CR1, bits).read(reg::CR1), bits);
+        for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+            assert!(b.refused(reg::CR1, 1 << bit).contains("a reserved bit of PWR_CR1"), "{bit}");
+        }
     }
 }

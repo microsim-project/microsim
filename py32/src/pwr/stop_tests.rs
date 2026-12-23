@@ -17,6 +17,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::timer::{BIF, BKE, CC1E, MOE, OSSI, oc1m};
 
+use super::pvd::PVDE;
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
 use crate::testing::{HSE_PADS, LSE_PADS, add_crystal};
@@ -146,6 +147,19 @@ fn bench() -> Bench {
 }
 
 fn on(config: Config) -> Bench {
+    with_cr1(config, CR1_RESET)
+}
+
+/// A PY32F040, whose peripherals here are where the PY32F030's are, with
+/// `options` other than as shipped.
+fn f040(options: &[(&str, u32)]) -> Bench {
+    let config = Config::new(crate::py32f040::device());
+    let config = options.iter().fold(config, |config, &(name, value)| config.option(name, value));
+    with_cr1(config, F040.reset)
+}
+
+/// The same for a chip whose PWR_CR1 has `cr1` after reset.
+fn with_cr1(config: Config, cr1: u32) -> Bench {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
@@ -162,7 +176,7 @@ fn on(config: Config) -> Bench {
     // PA0 an input, PA5 an output, and PA2 and PA3 USART1's (AF1).
     b.modify(GPIOA, 0b11 | 0b11 << 10 | 0xF << 4, 0b01 << 10 | 0b1010 << 4);
     b.set(GPIOA + 0x20, 0x1100);
-    b.modify(EXTI_IMR, 0, 1).set(EXTI, 1).set(PWR_CR1, CR1_RESET | DBP);
+    b.modify(EXTI_IMR, 0, 1).set(EXTI, 1).set(PWR_CR1, cr1 | DBP);
     // The firmware copies its loop meanwhile.
     b.after(Time::from_us(50));
     b
@@ -320,6 +334,67 @@ fn a_pin_wakes_the_chip_from_stop_in_the_time_that_pwr_cr1_sets() {
         let expected = Time::from_us(us);
         assert!((expected..=expected + REACTION).contains(&took), "{took:?} with {cr1:#x}");
     }
+}
+
+/// PY32F040 Datasheet V1.1 table 5-11: with the main regulator, the chip wakes
+/// in 3 us with the HSI at 24 MHz and in 4.5 us at 8 MHz, and with the
+/// low-power one in 6 us and 7 us. For these two the model has 5.75 us and 7.25
+/// us.
+///
+/// FLS_SLPTIME is 1, 2 or 3 us in section 6.6.1 of the Chinese V0.4 of its
+/// reference manual, and 5, 2 or 3 us in that of the English V0.2, which does
+/// not fit the 3 us.
+#[test]
+fn the_py32f040_wakes_from_stop_in_the_datasheets_time() {
+    // RCC_ICSCR's HSI_FS and HSI_TRIM, from the factory's word: section 4.4.1.
+    let trims = [(8, 0x1FFF_3208), (24, 0x1FFF_3220)];
+    for (mhz, word, cr1, ns) in [
+        (24, trims[1].1, 0, 3_000),
+        (8, trims[0].1, 0, 4_500),
+        (8, trims[0].1, 1 << 12, 5_500),
+        (8, trims[0].1, 2 << 12, 6_500),
+        (24, trims[1].1, LPR, 5_750),
+        (8, trims[0].1, LPR, 7_250),
+        (8, trims[0].1, LPR | HSION_CTRL, 5_250),
+    ] {
+        let mut b = f040(&[]);
+        let trim = b.read(word);
+        b.modify(RCC_ICSCR, 0xFFFF, trim).set(PWR_CR1, cr1).stop().after(Time::from_ms(5));
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let expected = Time::from_ns(ns);
+        assert!((expected..=expected + REACTION).contains(&took), "{took}, {cr1:#x}, {mhz} MHz");
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 section 6.6.1: VOS is two bits. Section 5.3
+/// has the chip clear it as it leaves Stop mode.
+#[test]
+fn waking_from_stop_clears_both_bits_of_the_py32f040s_vos() {
+    let mut b = f040(&[]);
+    b.set(PWR_CR1, LPR | DBP | F040_VOS).stop().press();
+    b.after(Time::from_us(20));
+    assert_eq!(b.read(PWR_CR1), LPR | DBP);
+}
+
+/// PY32F040 Reference Manual V0.2 table 6-2: the voltage detector works in Stop
+/// mode and wakes the chip. Section 6.6.2: PVDT 110 is about 3.0 V.
+#[test]
+fn the_voltage_detector_wakes_the_py32f040_from_stop() {
+    let mut b = f040(&[]);
+    b.mcu.set_volts(3.3);
+    b.set(PWR_CR2, 0b110 << 4 | PVDE).after(Time::from_us(10));
+    b.modify(EXTI, 0, 1 << 16).modify(EXTI_IMR, 0, 1 << 16);
+    b.stop().after(Time::from_ms(1));
+    assert!(b.stopped());
+    b.mcu.set_volts(2.95);
+    b.after(Time::from_us(20));
+    assert!(b.stopped(), "above the threshold of a falling VCC, 2.9 V");
+    b.mcu.set_volts(2.85);
+    b.after(Time::from_us(20));
+    assert!(!b.stopped());
+    assert_eq!((b.read(PWR_CR2 + 0x10), b.read(EXTI_PR)), (PVDO, 1 << 16));
 }
 
 /// The chip clears VOS as it wakes, and keeps the rest of PWR_CR1.
