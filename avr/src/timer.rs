@@ -456,6 +456,11 @@ pub struct Timer {
     pub cs: u8,
     /// What each value of CSn2:0 selects.
     clocks: &'static [ClockSelect; 8],
+    /// Whether the prescaler is the timer's own, which stands while the timer
+    /// is stopped, rather than one that runs freely from reset.
+    own_prescaler: bool,
+    /// The cycle from which the prescaler counts.
+    prescaler_from: u64,
     pub timsk: u8,
     pub tifr: u8,
     /// The flags there are, which are TIMSKn's bits too.
@@ -518,6 +523,8 @@ impl Timer {
             tccra: 0,
             cs: 0,
             clocks,
+            own_prescaler: false,
+            prescaler_from: 0,
             timsk: 0,
             tifr: 0,
             flags: TOV | if capture { ICF } else { 0 } | compare_flags,
@@ -533,6 +540,22 @@ impl Timer {
             tn_detected: 0,
             tn_counts: VecDeque::new(),
         }
+    }
+
+    /// The timer with a prescaler of its own, Timer/Counter2's (DS40002211A
+    /// section 20.9), which stands while the timer is stopped and starts as
+    /// a clock is selected.
+    ///
+    /// Section 20.9 does not say that it runs freely, as section 18.2 does of
+    /// the prescaler of the other timers. On an ATmega2560 on an Elegoo Mega
+    /// 2560 board (`tests/firmware/timing.c`) the first count at clk/1024
+    /// comes 1024 cycles after the clock is selected, however long the timer
+    /// was stopped before. Whether the prescaler starts again as one divided
+    /// clock is changed for another is not measured, so that faults.
+    // TODO: measure on hardware a change from one divided clock to another.
+    pub fn with_own_prescaler(mut self) -> Self {
+        self.own_prescaler = true;
+        self
     }
 
     /// What CSn2:0 selects.
@@ -601,8 +624,9 @@ impl Timer {
     pub fn count(&mut self, cycle: u64, clock: &Clock) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
         if let Some(division) = self.division() {
-            let first = self.synced / division;
-            self.advance(cycle / division - first, |n| (first + n) * division);
+            let from = self.prescaler_from;
+            let first = (self.synced - from) / division;
+            self.advance((cycle - from) / division - first, |n| from + (first + n) * division);
         }
         while let Some(counts) = self.tn_counts.pop_front() {
             let due = counts.due(cycle, clock);
@@ -738,9 +762,22 @@ impl Timer {
     /// datasheet does not say whether a count already on its way from Tn
     /// still comes after the switch, so that is a fault.
     pub fn select_clock(&mut self, cs: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let to_tn = matches!(self.clocks[usize::from(cs & CS)], ClockSelect::Tn { .. });
+        let to = self.clocks[usize::from(cs & CS)];
+        let to_tn = matches!(to, ClockSelect::Tn { .. });
         if to_tn != self.external() {
             self.switch_tn(to_tn, cx)?;
+        }
+        if self.own_prescaler {
+            match (self.clock(), to) {
+                (ClockSelect::Stopped, _) => self.prescaler_from = cx.cycle,
+                (from, to) if from == to || to == ClockSelect::Stopped => {}
+                _ => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a change of Timer/Counter2's clock from one division to another \
+                               (TCCR2B CS2)",
+                    });
+                }
+            }
         }
         self.cs = cs;
         Ok(())
@@ -912,7 +949,8 @@ impl Timer {
     /// The cycle of the `n`-th count from now, counting from 1, if it is known.
     fn cycle_of(&self, mut n: u64, cx: &BusCx) -> Option<u64> {
         if let Some(division) = self.division() {
-            return Some((self.synced / division + n) * division);
+            let from = self.prescaler_from;
+            return Some(from + ((self.synced - from) / division + n) * division);
         }
         for counts in &self.tn_counts {
             if n <= counts.count() {

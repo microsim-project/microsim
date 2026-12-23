@@ -534,9 +534,7 @@ fn a_pulse_on_t0_shorter_than_a_cycle_is_a_finding() {
 }
 
 /// Table 18-9: Timer/Counter2's clock select divides by 1, 8, 32, 64, 128,
-/// 256 and 1024, from its own prescaler, with no external clock. Section
-/// 18.10: "Setting the PSRASY bit in GTCCR resets the prescaler", which
-/// otherwise runs from reset, as Timer/Counter0's does (section 17.2).
+/// 256 and 1024, from its own prescaler, with no external clock.
 #[test]
 fn timer2_divides_by_its_own_prescaler() {
     for (cs, division) in [(1, 1), (2, 8), (3, 32), (4, 64), (5, 128), (6, 256), (7, 1024)] {
@@ -545,6 +543,39 @@ fn timer2_divides_by_its_own_prescaler() {
         assert_eq!(bench.read(TCNT0, 10 * division - 1), 9, "CS2 = {cs}");
         assert_eq!(bench.read(TCNT0, 10 * division), 10, "CS2 = {cs}");
     }
+}
+
+/// Section 18.10 does not say that Timer/Counter2's prescaler runs freely, as
+/// section 17.2 says of Timer/Counter0's. On an ATmega2560 on an Elegoo Mega
+/// 2560 board (`tests/firmware/timing.c`) it starts as the clock is
+/// selected, however long the timer was stopped: the first count at clk/1024
+/// comes 1024 cycles after.
+#[test]
+fn timer2s_prescaler_starts_as_its_clock_is_selected() {
+    let mut bench = tc2();
+    bench.write(TCCR0B, 7, 300).unwrap();
+    assert_eq!(bench.read(TCNT0, 300 + 1023), 0);
+    assert_eq!(bench.read(TCNT0, 300 + 1024), 1);
+    bench.write(TCCR0B, 0, 2000).unwrap();
+    bench.write(TCCR0B, 7, 2500).unwrap();
+    assert_eq!(bench.read(TCNT0, 2500 + 1023), 1);
+    assert_eq!(bench.read(TCNT0, 2500 + 1024), 2);
+}
+
+/// Whether Timer/Counter2's prescaler starts again as one divided clock is
+/// selected for another, no measurement says. Writing the same one again
+/// changes nothing, and a change through the stopped timer is as above.
+#[test]
+fn changing_timer2s_division_while_it_runs_is_undefined() {
+    let mut bench = tc2();
+    bench.write(TCCR0B, 7, 0).unwrap();
+    assert_eq!(bench.write(TCCR0B, 7, 100), Ok(()));
+    let what = "a change of Timer/Counter2's clock from one division to another (TCCR2B CS2)";
+    assert_eq!(bench.write(TCCR0B, 4, 200), Err(PeripheralFault::Undefined { what }));
+    let mut bench = tc2();
+    bench.write(TCCR0B, 7, 0).unwrap();
+    bench.write(TCCR0B, 0, 100).unwrap();
+    assert_eq!(bench.write(TCCR0B, 4, 200), Ok(()));
 }
 
 /// Section 18.11.8: ASSR's update busy flags are set by writes "when

@@ -85,26 +85,26 @@ OSCCAL: 83
 done
 ";
 
-/// The lines where the model is not yet as the board, by how they start:
-///
-/// - the board's boot loader has BOOTRST programmed, so its high fuse byte
-///   reads D8 where the model's reads D9.
-/// - Timer/Counter2's prescaler starts on the board as its clock is selected.
-///   The model runs it from reset.
-const UNLIKE: [&str; 10] = [
+/// The lines where the model is not as the board, by how they start: the
+/// board's boot loader has BOOTRST programmed, so its high fuse byte reads D8
+/// where the model's reads D9.
+const UNLIKE: [&str; 6] = [
     "LPM at Z = 3 after BLBSET and 0 NOPs:",
     "LPM at Z = 3 after BLBSET and 1 NOPs:",
     "LPM at Z = 3 after BLBSET and 2 NOPs:",
     "LPM at Z = 3 after BLBSET and 3 NOPs:",
     "LPM at Z = 3 after BLBSET and 4 NOPs:",
     "fuses and lock bits at Z = 0 to 3:",
-    "Timer/Counter2's first count after 0 cycles stopped:",
-    "Timer/Counter2's first count after 256 cycles stopped:",
-    "Timer/Counter2's first count after 512 cycles stopped:",
-    "Timer/Counter2's first count after 768 cycles stopped:",
 ];
 
-/// The model writes what the board does, but for the lines of [`UNLIKE`].
+/// The start of the lines of Timer/Counter2's first count, which the board
+/// has 1020 to 1035 cycles after the clock is selected, however long the
+/// timer was stopped. [`timer2_counts_first_as_on_the_board`] checks them.
+// TODO: measure on hardware what spreads the board's counts by 15 cycles.
+const TIMER2: &str = "Timer/Counter2's first count after";
+
+/// The model writes what the board does, but for the lines of [`UNLIKE`] and
+/// [`TIMER2`].
 #[test]
 fn the_open_timings_are_as_on_the_board() {
     let (text, stop) = run();
@@ -113,7 +113,30 @@ fn the_open_timings_are_as_on_the_board() {
     let model: Vec<&str> = text.lines().collect();
     assert_eq!(model.len(), board.len(), "the model writes:\n{text}");
     for (model, board) in model.iter().zip(&board) {
+        if board.starts_with(TIMER2) {
+            continue;
+        }
         let unlike = UNLIKE.iter().any(|start| board.starts_with(start));
         assert_eq!(model != board, unlike, "the model writes {model:?}, the board {board:?}");
+    }
+}
+
+/// The cycles to Timer/Counter2's first count in `text`.
+fn timer2_counts(text: &str) -> Vec<u64> {
+    let lines = text.lines().filter(|line| line.starts_with(TIMER2));
+    lines.map(|line| line.rsplit(' ').next().unwrap().parse().unwrap()).collect()
+}
+
+/// Timer/Counter2 counts first within the cycles that the board takes, after
+/// each time stopped: its prescaler starts as the clock is selected.
+#[test]
+fn timer2_counts_first_as_on_the_board() {
+    let (text, _) = run();
+    let board = timer2_counts(BOARD);
+    let (least, most) = (board.iter().min().unwrap(), board.iter().max().unwrap());
+    let model = timer2_counts(&text);
+    assert_eq!(model.len(), board.len());
+    for cycles in model {
+        assert!((least..=most).contains(&&cycles), "{cycles}, the board {board:?}");
     }
 }

@@ -118,6 +118,7 @@ impl Timer8 {
         let [a, b] = outputs;
         let clocks = if asynchronous { &TIMER2_CLOCKS } else { &SYNCHRONOUS_CLOCKS };
         let base = Timer::new(0xFF, clocks, 2, false, tn, [a, b, None]);
+        let base = if asynchronous { base.with_own_prescaler() } else { base };
         Timer8 { base, tccrb: 0, asynchronous, layout, vectors }
     }
 
