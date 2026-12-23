@@ -85,10 +85,11 @@ use microsim_core::chip::{
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::DriverId;
+use microsim_core::sim::net::{DriverId, NetId};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
-    Chip as Description, PadDrivers, Peripheral as PeripheralDescription, Revision, set_param,
+    Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
+    set_param,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -880,6 +881,21 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
     }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "adc") {
+        let name = &peripheral.name;
+        for pad in &device.pads {
+            let of_adc = |f: &&Function| f.peripheral.as_ref() == Some(name);
+            let signals: Vec<&str> =
+                pad.functions.iter().filter(of_adc).map(|f| &f.signal[..]).collect();
+            let Some(input) = signals.iter().find(|signal| signal.starts_with('A')) else {
+                continue;
+            };
+            let net = sim.add_net(format!("{name}.{input}.AE"));
+            for signal in signals {
+                functions.analog.insert(format!("{name}.{signal}"), net);
+            }
+        }
+    }
     for peripheral in device.peripherals.iter().filter(|p| p.kind.starts_with("eusci")) {
         let name = &peripheral.name;
         let (mut outputs, mut inputs) = (vec!["SIMO", "SOMI", "CLK"], vec!["SIMO", "SOMI", "CLK"]);
@@ -897,6 +913,19 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
     functions
+}
+
+/// The drivers of the analog enables of `device`'s ADC in `functions`, each
+/// with the bit of ADCPCTLx in SYSCFG2 of its input: that of Ax is bit x.
+fn adc_enables(
+    device: &Description,
+    functions: &Functions,
+    sim: &mut Builder,
+) -> Vec<(u16, DriverId)> {
+    let Some(adc) = device.peripherals.iter().find(|p| p.kind == "adc") else { return Vec::new() };
+    let input = |x: u16| functions.analog.get(&format!("{}.A{x}", adc.name)).map(|&net| (x, net));
+    let inputs: Vec<(u16, NetId)> = (0..16).filter_map(input).collect();
+    inputs.into_iter().map(|(x, net)| (1 << x, sim.add_driver(net, INTERNAL))).collect()
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
@@ -972,18 +1001,19 @@ fn rst(
 }
 
 /// Add the peripheral `peripheral` of `device` to `peripherals`, one that
-/// needs no more than what the peripherals share at first and the driver of
-/// PMM.LOCKLPM5, or one without a model.
+/// needs no more than what the peripherals share at first, the driver of
+/// PMM.LOCKLPM5 and the analog enables in `functions`, or one without a model.
 fn push_plain(
     peripheral: &PeripheralDescription,
-    (device, shared, lock_driver): (&Description, &Shared, DriverId),
+    (device, shared, lock_driver, functions): (&Description, &Shared, DriverId, &Functions),
     peripherals: &mut Peripherals,
+    sim: &mut Builder,
 ) -> Result<PeripheralId, String> {
     let (name, base) = (&peripheral.name, peripheral.base.unwrap_or(0));
     Ok(match &peripheral.kind[..] {
         "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
         "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
-        "sys" => peripherals.push(name, Sys::new(peripheral)?),
+        "sys" => peripherals.push(name, Sys::new(peripheral, adc_enables(device, functions, sim))?),
         "pmm" => peripherals.push(name, Pmm::new(base, lock_driver)),
         "bakmem" => peripherals.push(name, Bakmem::new(peripheral)?),
         "frctl" => peripherals.push(name, Frctl::new(base)),
@@ -1172,8 +1202,8 @@ impl Core for Processor {
                     None => return Err(refuse("it has more than one clock system".to_owned())),
                 },
                 _ => {
-                    let new = (device, &shared, lock_driver);
-                    push_plain(peripheral, new, &mut peripherals).map_err(refuse)?
+                    let new = (device, &shared, lock_driver, &functions);
+                    push_plain(peripheral, new, &mut peripherals, sim).map_err(refuse)?
                 }
             };
             // SFRRPCR is the reset logic's.

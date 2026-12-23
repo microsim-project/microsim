@@ -44,13 +44,22 @@
 //! figure 1-23 has them read-only and table 1-15 "RW". One that sets
 //! JMBIN0FG or JMBIN1FG faults, as only a debugger's message sets them.
 //!
-//! The boot loader's SYSBSLC, and SYSCFG1 and SYSCFG2, which belong to the
-//! infrared modulation and the ADC, have no model.
+//! SYSCFG2's ADCPCTLx makes the pin of the ADC's input Ax analog, SLASE59F
+//! table 6-17 and SLAU445I section 21.3.14, whose layout of SYSCFG2 the
+//! datasheet's ADCPCTLx follow rather than that of section 1.16.4. SYS drives
+//! a net of its own for each, named like `ADC.A3.AE`, which the pin's port
+//! reads to disable the pin's buffers (see [`crate::port`]). ADCPCTLx of a
+//! channel that no pin carries, such as A8, and LCDPCTL, of an LCD the chip
+//! does not have, are undefined. SYSCFG2 is `-0`, reset by a PUC.
+//!
+//! The boot loader's SYSBSLC, and SYSCFG1, which belongs to the infrared
+//! modulation, have no model.
 
 use std::collections::BTreeSet;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use super::cs::Clocks;
@@ -241,6 +250,13 @@ const SYSUNIV: u32 = 0x1A;
 const SYSSNIV: u32 = 0x1C;
 const SYSRSTIV: u32 = 0x1E;
 const SYSCFG0: u32 = 0x20;
+const SYSCFG2: u32 = 0x24;
+
+/// The bits of SYSCFG2. SLAU445I section 21.3.14, table 21-16.
+pub mod syscfg2 {
+    pub const LCDPCTL: u16 = 0x1000;
+    pub const ADCPCTL: u16 = 0x03FF;
+}
 
 /// The system control module.
 #[derive(Clone, Debug)]
@@ -257,10 +273,16 @@ pub struct Sys {
     /// The flags of the causes of resets, as the module last saw them: a
     /// reset other than a brownout keeps them.
     resets: u32,
+    syscfg2: u16,
+    /// The drivers of the nets that make the pins of the ADC's inputs
+    /// analog, with the bit of ADCPCTLx of each.
+    enables: Vec<(u16, DriverId)>,
 }
 
 impl Sys {
-    pub fn new(description: &Description) -> Result<Sys, String> {
+    /// SYS `description`, which drives the analog enables of the ADC's
+    /// inputs with `enables`, each with its bit of ADCPCTLx.
+    pub fn new(description: &Description, enables: Vec<(u16, DriverId)>) -> Result<Sys, String> {
         let Some(base) = description.base else { return Err("its SYS has no base".to_owned()) };
         let registers = description.registers.iter();
         let registers = registers.map(|r| (r.address, r.size / 8, r.name.clone())).collect();
@@ -275,7 +297,33 @@ impl Sys {
             sysjmbc_reset: sysjmbc,
             sysjmbo: [0; 2],
             resets: flag(source::BOR),
+            syscfg2: 0,
+            enables,
         })
+    }
+
+    /// Drive the analog enables as ADCPCTLx says.
+    fn drive_enables(&self, cx: &mut BusCx) {
+        for &(bit, driver) in &self.enables {
+            cx.drive(driver, if self.syscfg2 & bit != 0 { Drive::High } else { Drive::Low });
+        }
+    }
+
+    fn write_syscfg2(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & syscfg2::LCDPCTL != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "LCDPCTL in SYSCFG2, of an LCD that the chip does not have",
+            });
+        }
+        let carried = self.enables.iter().fold(0, |bits, &(bit, _)| bits | bit);
+        if value & syscfg2::ADCPCTL & !carried != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "ADCPCTLx in SYSCFG2 of an ADC input that no pin of the chip carries",
+            });
+        }
+        self.syscfg2 = value & syscfg2::ADCPCTL;
+        self.drive_enables(cx);
+        Ok(())
     }
 
     /// The fault for an access at `addr` to a register without a model.
@@ -323,6 +371,7 @@ impl MemoryMapped for Sys {
                 let value = syscfg0::READ_PASSWORD | cx.shared::<Shared>().write_protect;
                 Ok(read_lane(value, offset, size))
             }
+            SYSCFG2 => Ok(read_lane(self.syscfg2, offset, size)),
             _ => Err(self.no_model(addr)),
         }
     }
@@ -398,6 +447,7 @@ impl MemoryMapped for Sys {
                 cx.shared_mut::<Shared>().write_protect = value & (syscfg0::DFWP | syscfg0::PFWP);
                 Ok(())
             }
+            SYSCFG2 => self.write_syscfg2(write_lane(self.syscfg2, offset, size, value), cx),
             _ => Err(self.no_model(addr)),
         }
     }
@@ -457,6 +507,8 @@ impl Peripheral for Sys {
         if depth >= Depth::Bor {
             self.sysctl = 0;
         }
+        self.syscfg2 = 0;
+        self.drive_enables(cx);
         // SYSJMBC's JMBMODE is `-0`, its other bits `-(0)` and `-(1)`, and
         // SYSJMBO0 and SYSJMBO1 are `-0`, SLAU445I figures 1-23 to 1-27.
         self.sysjmbo = [0; 2];

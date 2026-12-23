@@ -563,3 +563,69 @@ fn a_function_selected_while_locklpm5_holds_the_pins_takes_them_as_it_is_cleared
     run_to(&mut mcu, 1000);
     assert_eq!(level(&mcu, "P1.1"), Level::High);
 }
+
+// ---- analog inputs ----
+
+/// "Setting the ADCPCTLx bit in SYSCFG2 register disables both the output
+/// driver and input Schmitt trigger", SLASE59F table 6-17, note 2: P1.0 is A0,
+/// ADCPCTL0, and P1.7 is A7. SYSCFG2 is at 0164h, SLASE59F table 6-27, and
+/// keeps what is written to ADCPCTLx. R5 has it.
+#[test]
+fn adcpctlx_makes_its_pin_analog() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0x81, &0x0202
+         mov.b #0x81, &0x0204
+         bic #1, &0x0130
+         mov #100, r4
+     wait:
+         dec r4
+         jnz wait
+         mov #0x0081, &0x0164
+         mov &0x0164, r5
+         jmp ."
+    ));
+    run_to(&mut mcu, 200);
+    assert_eq!([level(&mcu, "P1.0"), level(&mcu, "P1.7")], [Level::High; 2]);
+    finish(&mut mcu);
+    assert_eq!([level(&mcu, "P1.0"), level(&mcu, "P1.7")], [Level::Floating; 2]);
+    assert_eq!(r(&mcu, 5), 0x0081);
+}
+
+/// SYSCFG2's bits are `-0`, SLAU445I figure 21-34: a PUC clears ADCPCTLx, and
+/// the pin is a digital output again. The PUC comes from a write of WDTCTL
+/// without its password, SYSRSTIV 18h.
+#[test]
+fn a_puc_clears_adcpctlx() {
+    let mcu = run(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov &0x015e, r5
+         cmp #0x18, r5
+         jeq after
+         mov #0x0001, &0x0164
+         mov #0, &0x01cc
+     after:
+         mov &0x0164, r6
+         mov.b #0x01, &0x0202
+         mov.b #0x01, &0x0204
+         bic #1, &0x0130
+         jmp ."
+    ));
+    assert_eq!([r(&mcu, 5), r(&mcu, 6)], [0x18, 0]);
+    assert_eq!(level(&mcu, "P1.0"), Level::High);
+}
+
+/// The FR2433 has no pins for A8 and A9, SLASE59F table 6-15, and no LCD.
+#[test]
+fn adcpctlx_without_a_pin_and_lcdpctl_are_undefined() {
+    let a8 = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x0100, &0x0164\n jmp .");
+    let what = "ADCPCTLx in SYSCFG2 of an ADC input that no pin of the chip carries";
+    assert_eq!(port_fault(a8), PeripheralFault::Undefined { what });
+    let lcd = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov #0x1000, &0x0164\n jmp .");
+    let what = "LCDPCTL in SYSCFG2, of an LCD that the chip does not have";
+    assert_eq!(port_fault(lcd), PeripheralFault::Undefined { what });
+}
