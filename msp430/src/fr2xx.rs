@@ -23,6 +23,7 @@ pub mod reset;
 pub mod rtc;
 pub mod sfr;
 pub mod sys;
+pub mod tlv;
 pub mod vacant;
 pub mod wdt;
 
@@ -47,6 +48,7 @@ const KINDS: &[(&str, &str)] = &[
     ("sys", include_str!("../chips/fr2xx/sys.toml")),
     ("timer_a2", include_str!("../chips/fr2xx/timer_a2.toml")),
     ("timer_a3", include_str!("../chips/fr2xx/timer_a3.toml")),
+    ("tlv", include_str!("../chips/fr2xx/tlv.toml")),
     ("wdt_a", include_str!("../chips/fr2xx/wdt_a.toml")),
 ];
 
@@ -101,5 +103,7 @@ mod spi_tests;
 mod tests;
 #[cfg(test)]
 mod timer_tests;
+#[cfg(test)]
+mod tlv_tests;
 #[cfg(test)]
 mod uart_tests;

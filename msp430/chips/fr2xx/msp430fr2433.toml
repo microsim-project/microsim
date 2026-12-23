@@ -73,6 +73,13 @@ base = 0x01A0
 interrupts = { bit_error = 62 }
 checked = true
 
+# SLASE59F tables 6-21 and 6-22.
+[peripheral.TLV]
+kind = "tlv"
+base = 0x1A00
+reset = { DEVICE_ID = 0x8240 }
+checked = true
+
 [peripheral.CRC]
 kind = "crc"
 base = 0x01C0

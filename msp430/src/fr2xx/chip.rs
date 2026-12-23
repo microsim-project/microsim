@@ -24,11 +24,11 @@
 //!
 //! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
 //! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
-//! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, and the
-//! device descriptors (TLV), 1A00h to 1AFFh, table 6-22, have no model, and
-//! an access to them faults. What is neither is vacant memory, which reads
-//! 3FFFh, and a fetch from which is taken as JMP $: see
-//! [`crate::fr2xx::vacant`].
+//! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, has no model,
+//! and an access to it faults. The device descriptors (TLV) at 1A00h, table
+//! 6-22, are read as a peripheral is, see [`crate::fr2xx::tlv`], and a fetch
+//! from them faults. What is neither is vacant memory, which reads 3FFFh, and
+//! a fetch from which is taken as JMP $: see [`crate::fr2xx::vacant`].
 //!
 //! "A device that is unprogrammed or blank is defined as having its reset
 //! vector value, at memory address FFFEh, equal to FFFFh. Upon system reset
@@ -85,6 +85,7 @@ use microsim_core::chip::{
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
+use microsim_core::sim::net::DriverId;
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
     Chip as Description, PadDrivers, Peripheral as PeripheralDescription, Revision, set_param,
@@ -100,6 +101,7 @@ use super::pmm::Pmm;
 use super::reset::Rst;
 use super::sfr::{RPCR, Sfr};
 use super::sys::{Shared, Sys, syscfg0};
+use super::tlv::{Descriptors, Tlv};
 use super::vacant::{self, Vacant};
 use crate::cpux::{Cpux, Step};
 use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
@@ -126,13 +128,9 @@ const PUC: &str = "a PUC by an instruction fetch from the peripherals' addresses
 const RESET_VECTOR: u32 = crate::cpux::RESET_VECTOR;
 
 /// The memories without a model, which an access faults on: the boot
-/// loader's, SLASE59F table 6-23, and the device descriptors at 1A00h, table
-/// 6-22, 2^6 32-bit words for an Info length of 6, SLAU445I equation 1.
-const LEFT_OUT: [(Range<u32>, ComponentFault); 3] = [
-    (0x1000..0x1800, BOOT_LOADER_ACCESS),
-    (0xF_FC00..0x10_0000, BOOT_LOADER_ACCESS),
-    (0x1A00..0x1B00, DESCRIPTOR_ACCESS),
-];
+/// loader's, SLASE59F table 6-23.
+const LEFT_OUT: [(Range<u32>, ComponentFault); 2] =
+    [(0x1000..0x1800, BOOT_LOADER_ACCESS), (0xF_FC00..0x10_0000, BOOT_LOADER_ACCESS)];
 
 /// The end of the peripherals' addresses. SLAU445I section 1.9.1.
 const PERIPHERALS_END: u32 = 0x1000;
@@ -141,9 +139,9 @@ const PERIPHERALS_END: u32 = 0x1000;
 const BOOT_LOADER_ACCESS: ComponentFault =
     ComponentFault::Unmodelled { what: "the boot loader's memory, which is left out" };
 
-/// What an access to the device descriptors faults with.
-const DESCRIPTOR_ACCESS: ComponentFault = ComponentFault::Unmodelled {
-    what: "the device descriptors (TLV), whose values differ from unit to unit and are left out",
+/// What a fetch from the device descriptors faults with.
+const DESCRIPTOR_FETCH: ComponentFault = ComponentFault::Unmodelled {
+    what: "a fetch from the device descriptors (TLV), which hold data",
 };
 
 /// What a read of FRAM faults with before firmware is loaded there.
@@ -196,6 +194,8 @@ pub struct Config {
     part: Option<String>,
     params: Params,
     skip_start_up: bool,
+    /// The device descriptors' values that differ from unit to unit.
+    descriptors: Descriptors,
 }
 
 impl Config {
@@ -204,7 +204,14 @@ impl Config {
     /// part.
     pub fn new(device: &'static Description) -> Config {
         let revision = device.revisions.last().cloned();
-        Config { device, revision, part: None, params: Params::default(), skip_start_up: false }
+        Config {
+            device,
+            revision,
+            part: None,
+            params: Params::default(),
+            skip_start_up: false,
+            descriptors: Descriptors::default(),
+        }
     }
 
     /// Build the chip as its silicon revision `name`, as the chip is marked,
@@ -235,6 +242,14 @@ impl Config {
     /// description has no such part.
     pub fn part(mut self, part: &str) -> Config {
         self.part = Some(part.to_owned());
+        self
+    }
+
+    /// The values of the device descriptors that differ from unit to unit,
+    /// SLASE59F table 6-22: see [`crate::fr2xx::tlv`]. Without them, those
+    /// values hold nothing known, and a read of one faults.
+    pub fn descriptors(mut self, descriptors: Descriptors) -> Config {
+        self.descriptors = descriptors;
         self
     }
 
@@ -555,12 +570,14 @@ struct Region {
 #[derive(Clone, Debug)]
 pub struct Memory {
     regions: Vec<Region>,
+    /// The device descriptors' addresses, which the peripherals answer.
+    descriptors: Range<u32>,
 }
 
 impl Memory {
     /// The memories of `device`: RAM that nothing has written, and FRAM as
-    /// shipped.
-    fn new(device: &Description) -> Result<Memory, String> {
+    /// shipped, with the device descriptors at `descriptors`.
+    fn new(device: &Description, descriptors: Range<u32>) -> Result<Memory, String> {
         let mut regions = Vec::new();
         for memory in &device.memories {
             let (kind, protect) = match &memory.name[..] {
@@ -576,7 +593,7 @@ impl Memory {
             let (bytes, known) = (vec![0; size], vec![false; size]);
             regions.push(Region { kind, protect, start: memory.start, bytes, known });
         }
-        Ok(Memory { regions })
+        Ok(Memory { regions, descriptors })
     }
 
     /// The memory that has `addr`, and the offset in it.
@@ -636,7 +653,8 @@ impl Memory {
     /// The ranges of the memories, and of those without a model.
     fn taken(&self) -> Vec<Range<u32>> {
         let memories = self.regions.iter().map(|r| r.start..r.start + r.bytes.len() as u32);
-        memories.chain(LEFT_OUT.iter().map(|(range, _)| range.clone())).collect()
+        let left_out = LEFT_OUT.iter().map(|(range, _)| range.clone());
+        memories.chain(left_out).chain([self.descriptors.clone()]).collect()
     }
 }
 
@@ -755,6 +773,9 @@ impl Bus for ChipBus<'_> {
             }
             if let Some(fault) = Memory::left_out(addr) {
                 return Err(fault);
+            }
+            if self.mem.descriptors.contains(&addr) {
+                return Err(DESCRIPTOR_FETCH);
             }
             self.vacant = Some(addr);
             return Ok(Some(vacant::WORD));
@@ -950,6 +971,35 @@ fn rst(
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
 }
 
+/// Add the peripheral `peripheral` of `device` to `peripherals`, one that
+/// needs no more than what the peripherals share at first and the driver of
+/// PMM.LOCKLPM5, or one without a model.
+fn push_plain(
+    peripheral: &PeripheralDescription,
+    (device, shared, lock_driver): (&Description, &Shared, DriverId),
+    peripherals: &mut Peripherals,
+) -> Result<PeripheralId, String> {
+    let (name, base) = (&peripheral.name, peripheral.base.unwrap_or(0));
+    Ok(match &peripheral.kind[..] {
+        "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
+        "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
+        "sys" => peripherals.push(name, Sys::new(peripheral)?),
+        "pmm" => peripherals.push(name, Pmm::new(base, lock_driver)),
+        "bakmem" => peripherals.push(name, Bakmem::new(peripheral)?),
+        "frctl" => peripherals.push(name, Frctl::new(base)),
+        "crc" => peripherals.push(name, Crc::new(base)),
+        "mpy32" => peripherals.push(name, Mpy32::new(base)),
+        "rtc" => peripherals.push(name, fr2xx::rtc::new(peripheral)?),
+        _ => peripherals.push(name, Unmodelled::new(peripheral)),
+    })
+}
+
+/// Have the peripheral `id` answer every address of `range`, and give it.
+fn claim_all(id: PeripheralId, range: Range<u32>, map: &mut AddressMap) -> Range<u32> {
+    map.claim(range.start, range.end - 1, id);
+    range
+}
+
 /// Put the peripherals of `device` that count in clock domains of their own
 /// in `chip`: the watchdog, the timers, the RTC and eUSCI, whose domains follow
 /// MCLK until they count a clock, see [`crate::bcs::Counting`]. The chip has a
@@ -1068,7 +1118,8 @@ impl Core for Processor {
 
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let blank_sleeps = blank_sleeps(&config);
-        let Config { device, part, params, skip_start_up, .. } = config;
+        let revision = config.revision.as_ref().map(|revision| revision.number);
+        let Config { device, part, params, skip_start_up, descriptors: unit, .. } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
@@ -1087,14 +1138,15 @@ impl Core for Processor {
         let mclk = cs.reset_hz();
         let mut cs = Some(cs);
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
+        let mut descriptors = 0..0;
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
-            let base = peripheral.base.unwrap_or(0);
+            if peripheral.kind == "tlv" {
+                let tlv = Tlv::new(peripheral, revision, &unit).map_err(refuse)?;
+                descriptors = claim_all(peripherals.push(name, tlv.clone()), tlv.range(), &mut map);
+                continue;
+            }
             let id = match &peripheral.kind[..] {
-                "sfr" => peripherals.push(name, Sfr::new(device, base, &shared).map_err(refuse)?),
-                "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
-                "sys" => peripherals.push(name, Sys::new(peripheral).map_err(refuse)?),
-                "pmm" => peripherals.push(name, Pmm::new(base, lock_driver)),
                 "port" | "port_no_interrupt" => {
                     let wired = (&pins, Some(lock));
                     let new = port::new::<Shared>(
@@ -1119,12 +1171,10 @@ impl Core for Processor {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
                 },
-                "bakmem" => peripherals.push(name, Bakmem::new(peripheral).map_err(refuse)?),
-                "frctl" => peripherals.push(name, Frctl::new(base)),
-                "crc" => peripherals.push(name, Crc::new(base)),
-                "mpy32" => peripherals.push(name, Mpy32::new(base)),
-                "rtc" => peripherals.push(name, fr2xx::rtc::new(peripheral).map_err(refuse)?),
-                _ => peripherals.push(name, Unmodelled::new(peripheral)),
+                _ => {
+                    let new = (device, &shared, lock_driver);
+                    push_plain(peripheral, new, &mut peripherals).map_err(refuse)?
+                }
             };
             // SFRRPCR is the reset logic's.
             let claimed = peripheral.registers.iter().filter(|r| r.address != rst.sfrrpcr);
@@ -1138,7 +1188,7 @@ impl Core for Processor {
         let logic = fr2xx::reset::new((delay, !skip_start_up), rst, shortest, pulled);
         let id = peripherals.push("RESET", logic);
         map.claim(rst.sfrrpcr, rst.sfrrpcr + 1, id);
-        let memory = Memory::new(device).map_err(refuse)?;
+        let memory = Memory::new(device, descriptors).map_err(refuse)?;
         let id = peripherals.push("VACANT", Vacant);
         for range in vacant::ranges(PERIPHERALS_END, memory.taken()) {
             map.claim(range.start, range.end - 1, id);

@@ -100,18 +100,6 @@ fn an_access_to_the_boot_loader_s_memory_faults() {
     assert_eq!(fault(elf), super::BOOT_LOADER_ACCESS);
 }
 
-/// The device descriptors, 1A00h to 1AFFh, hold values that differ from
-/// unit to unit, SLASE59F table 6-22, and are left out: a read of the first
-/// byte faults, as does a fetch from the last word, rather than being vacant
-/// memory.
-#[test]
-fn an_access_to_the_device_descriptors_faults() {
-    let read = msp430_asm!(cpu = "msp430x", base = "0xc400", "mov.b &0x1a00, r5\n jmp .");
-    assert_eq!(fault(read), super::DESCRIPTOR_ACCESS);
-    let fetched = msp430_asm!(cpu = "msp430x", base = "0xc400", "br #0x1afe");
-    assert_eq!(fault(fetched), super::DESCRIPTOR_ACCESS);
-}
-
 /// "A device that is unprogrammed or blank is defined as having its reset
 /// vector value, at memory address FFFEh, equal to FFFFh. Upon system reset of
 /// a blank device, the device automatically enters operating mode LPM4",
