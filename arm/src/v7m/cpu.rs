@@ -64,12 +64,12 @@ const FP_ENTRY_CYCLES: Cycles = 29;
 /// The return that unstacks the floating-point state as well (section
 /// 3.9.2).
 const FP_RETURN_CYCLES: Cycles = 27;
-/// The lazy save of the floating-point state: a cycle a word, as stacking
-/// it takes on entry.
-//
-// TODO: measure on hardware. 100166 0001-04 does not give the cycles of
-// the lazy save.
-const PRESERVE_CYCLES: Cycles = 17;
+/// The lazy save of the floating-point state, before the instruction that
+/// needs it runs.
+///
+/// 100166 0001-04 does not give its cycles. A revision Y STM32F303RET6
+/// takes 19, 2 more than the 17 words it saves.
+const PRESERVE_CYCLES: Cycles = 19;
 
 /// P, the cycles of a pipeline refill after B, BL and B<cond>. See above.
 const REFILL: Cycles = 1;

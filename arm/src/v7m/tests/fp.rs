@@ -539,11 +539,12 @@ fn an_fp_context_stacks_the_extended_frame() {
 /// set makes room for the floating-point state in 12 cycles, and leaves it
 /// to a lazy save: FPCAR points at the room for S0, and FPCCR.LSPACT is
 /// set. The handler's first floating-point instruction saves the state
-/// first, and runs once that is done. The return unstacks it.
+/// first, in 19 cycles, and runs once that is done. The return unstacks it.
 ///
 /// DDI 0403E.e B1.5.6, UpdateFPCCR(), B1.5.7, "Lazy context save of FP
 /// state", B1.6.3, ExecuteFPCheck() and PreserveFPState(), and B3.2.22.
-/// 100166 0001-04 table 7-4 for FPCCR's reset value.
+/// 100166 0001-04 table 7-4 for FPCCR's reset value. It gives no cycles
+/// for the save: 19 are those of a revision Y STM32F303RET6.
 #[test]
 fn lazy_stacking_saves_the_fp_state_on_first_use() {
     let mut m = fp_context_machine(|_| {});
@@ -557,7 +558,7 @@ fn lazy_stacking_saves_the_fp_state_on_first_use() {
     assert_eq!(words::<17>(&m, FP_FRAME + 0x20), [0; 17]);
     m.step().unwrap();
     let handler = m.cpu.pc;
-    assert_eq!(m.step().unwrap(), 17);
+    assert_eq!(m.step().unwrap(), 19);
     assert_eq!((m.cpu.pc, m.cpu.s[0]), (handler, 0x1111));
     assert_eq!(peek_scs(&mut m, FPCCR) & LSPACT, 0);
     assert_eq!(
