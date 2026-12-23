@@ -1224,11 +1224,12 @@ gate = { register = "RCC.AHBENR", bit = 12 }
 checked = true
 
 # Table 61: TIM6/DAC/LPTIM1.
+# Section 8.1.20: bit 1 of SYSCFG_ITLINE17, after TIM6.
 [peripheral.DAC]
 kind = "dac"
 base = 0x4000_7400
 size = 0x400
-interrupts = { global = 17 }
+interrupts = { global = { number = 17, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 29 }
 checked = true
 
@@ -1246,11 +1247,13 @@ checked = true
 
 # Table 1: the G071 has no DMA2, so vector 11 is DMA1's channels 4 to 7 and
 # the DMAMUX's.
+# Section 8.1.14: channels 4 to 7 are bits 1 to 4 of SYSCFG_ITLINE11, after
+# the DMAMUX.
 [peripheral.DMA1]
 kind = "dma"
 base = 0x4002_0000
 size = 0x400
-interrupts = { Channel1 = 9, Channel2_3 = 10, Channel4_5_6_7 = 11 }
+interrupts = { Channel1 = 9, Channel2_3 = 10, Channel4_5_6_7 = { number = 11, source = 1 } }
 gate = { register = "RCC.AHBENR", bit = 0 }
 checked = true
 
@@ -1266,19 +1269,22 @@ checked = true
 # Table 61: PVD/PVM is EXTI line 16, a configurable line (table 65), and the
 # G071 has no VDDIO2 to monitor (table 1). ADC/COMP takes the comparators
 # through lines 17 and 18.
+# Section 8.1.15: COMP1 and COMP2 are bits 1 and 2 of SYSCFG_ITLINE12, after
+# the ADC.
 [peripheral.EXTI]
 kind = "exti"
 base = 0x4002_1800
 size = 0x400
-interrupts = { PVD = 1, EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7, COMP = 12 }
+interrupts = { PVD = 1, EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7, COMP = { number = 12, source = 1 } }
 checked = true
 
 # Section 5.4.14: AHBENR resets to 0x0000_0100, FLASHEN set.
+# Section 8.1.6: FLASH_ITF is bit 1 of SYSCFG_ITLINE3, after FLASH_ECC.
 [peripheral.FLASH]
 kind = "flash"
 base = 0x4002_2000
 size = 0x400
-interrupts = { global = 3 }
+interrupts = { global = { number = 3, source = 1 } }
 gate = { register = "RCC.AHBENR", bit = 8, reset = true }
 checked = true
 
@@ -1343,31 +1349,34 @@ size = 0x400
 checked = true
 
 # Table 61: TIM6/DAC/LPTIM1. Table 135: LPTIM1 has the encoder.
+# Section 8.1.20: bit 2 of SYSCFG_ITLINE17.
 [peripheral.LPTIM1]
 kind = "lptim"
 variant = "full"
 base = 0x4000_7C00
 size = 0x400
-interrupts = { global = 17 }
+interrupts = { global = { number = 17, source = 2 } }
 gate = { register = "RCC.APBENR1", bit = 31 }
 checked = true
 
 # Table 61: TIM7/LPTIM2. Table 135: LPTIM2 has no encoder.
+# Section 8.1.21: bit 1 of SYSCFG_ITLINE18, after TIM7.
 [peripheral.LPTIM2]
 kind = "lptim"
 variant = "reduced"
 base = 0x4000_9400
 size = 0x400
-interrupts = { global = 18 }
+interrupts = { global = { number = 18, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 30 }
 checked = true
 
 # Table 61: USART3/USART4/USART5/USART6/LPUART1.
+# Section 8.1.32: bit 2 of SYSCFG_ITLINE29.
 [peripheral.LPUART1]
 kind = "lpuart"
 base = 0x4000_8000
 size = 0x400
-interrupts = { global = 29 }
+interrupts = { global = { number = 29, source = 2 } }
 gate = { register = "RCC.APBENR1", bit = 20 }
 checked = true
 
@@ -1390,11 +1399,12 @@ reset = { APBSMENR1 = 0xFF7E_4C33 }
 checked = true
 
 # Table 61: RTC/TAMP. Section 5.4.15: RTCAPBEN clocks the RTC's registers.
+# Section 8.1.5: bit 1 of SYSCFG_ITLINE2, after TAMP.
 [peripheral.RTC]
 kind = "rtc"
 base = 0x4000_2800
 size = 0x400
-interrupts = { global = 2 }
+interrupts = { global = { number = 2, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 10 }
 checked = true
 
@@ -1521,11 +1531,12 @@ interrupts = { global = 8 }
 gate = { register = "RCC.APBENR1", bit = 25 }
 checked = true
 
+# Section 8.1.11: bit 1 of SYSCFG_ITLINE8, after UCPD1.
 [peripheral.UCPD2]
 kind = "ucpd"
 base = 0x4000_A400
 size = 0x400
-interrupts = { global = 8 }
+interrupts = { global = { number = 8, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 26 }
 checked = true
 
@@ -1560,12 +1571,13 @@ gate = { register = "RCC.APBENR1", bit = 18 }
 checked = true
 
 # Table 1: basic.
+# Section 8.1.32: bit 1 of SYSCFG_ITLINE29, after USART3.
 [peripheral.USART4]
 kind = "usart"
 variant = "basic"
 base = 0x4000_4C00
 size = 0x400
-interrupts = { global = 29 }
+interrupts = { global = { number = 29, source = 1 } }
 gate = { register = "RCC.APBENR1", bit = 19 }
 checked = true
 
@@ -1672,6 +1684,25 @@ checked = true
 [[output.FT_f.levels]]
 vcc = 2.7
 low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 52: an FT_f I/O in Fm+ mode, which SYSCFG_CFGR1 selects. The table has
+# no VOH for it, as an I2C only drives low, so that is FT_f's.
+[output.FM_plus]
+max_sink = "20 mA"
+max_source = "15 mA"
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 1.7
+low = { volts = 0.4, current = "9 mA" }
+high = { of_vcc = 1, volts = -0.45, current = "3 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "20 mA" }
 high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 

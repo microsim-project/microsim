@@ -29,6 +29,9 @@ What changes for users of `microsim-stm32`.
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven
   for example. `dma::SEVEN_CHANNELS` lists the registers of these.
+- STM32G071: models SYSCFG, with SYSCFG_CFGR1, SYSCFG_CFGR2, the interrupt
+  line status registers, Fast-mode Plus and the IRTIM, whose IR_MOD 10 selects
+  USART4. Firmware that touched SYSCFG faulted before.
 - SYSCFG_ITLINEx shows each source at the bit that its peripheral's interrupt
   in the chip's description gives, and the registers of the lines that the
   description has.
@@ -36,7 +39,9 @@ What changes for users of `microsim-stm32`.
   a block HTIF rises.
 - Breaking: `PeripheralDescription` has a new field, `interrupt_sources`.
   `syscfg::REGISTERS` no longer holds SYSCFG_ITLINEx, which `syscfg::ITLINES`
-  does, and `syscfg::MODEL` is SYSCFG's model on the STM32C0.
+  does, and `syscfg::MODEL` is SYSCFG's model on the STM32C0. `syscfg::add`
+  takes a `syscfg::Layout`, and `syscfg::FMP` no longer has I2C_PC14_FMP,
+  which `syscfg::I2C_PC14_FMP` is.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

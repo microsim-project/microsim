@@ -833,8 +833,7 @@ impl Family {
         nrst_mode: reset::NrstMode::from_option,
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
-        // Its SYSCFG, which has Fast-mode Plus, has no model.
-        strengths: &[],
+        strengths: syscfg::G0_FAST_MODE_PLUS,
         stops: Some(pwr::stops),
         freezes: gate::freezes,
         // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.

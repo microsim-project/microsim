@@ -1,5 +1,6 @@
-//! The system configuration controller, SYSCFG, as on the STM32C0: RM0490
-//! rev 6 chapter 9.
+//! The system configuration controller, SYSCFG, as on the STM32C0 and the
+//! STM32G0: RM0490 rev 6 chapter 9 and RM0444 rev 6 chapter 8. The sections
+//! below are RM0490's, unless they name RM0444.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function drives a net per pin remap, so
@@ -54,12 +55,22 @@
 //! MEM_MODE reads as the boot mode after reset, main flash (00) in the
 //! model, which boots from nothing else (see [`crate::Config`]).
 //!
+//! The STM32G0's SYSCFG (see [`G0`]) has I2C3_FMP where the C0 has
+//! I2C_PC14_FMP, and IR_MOD's 10 selects USART4 on a part with USART4 (RM0444
+//! rev 6 section 8.1.1). BOOSTEN is kept: the model's analog switches work
+//! whatever VDD. SYSCFG_CFGR2 has more locks, which are set by software and
+//! cleared by a system reset (section 8.1.2). There are no parity or ECC
+//! errors in the model, so SRAM_PARITY_LOCK and ECC_LOCK are kept, and
+//! SRAM_PEF reads 0. It has no SYSCFG_CFGR3.
+//!
 //! Not modelled, and a fault: accesses narrower than a word, which the APB
 //! bridge would widen (RM0490 section 2.1, "AHB-to-APB bridge"), system
 //! flash or SRAM at address 0 (MEM_MODE 01 and 11), the reserved IR_MOD
-//! value 11, reserved bits, among them I2C2_FMP on a chip without I2C2 and
-//! all of SYSCFG_CFGR3 on the STM32C031, and writes to the interrupt line
-//! status registers, which are read-only.
+//! value 11, reserved bits, among them I2C2_FMP and I2C3_FMP on a chip
+//! without the I2C and all of SYSCFG_CFGR3 on the STM32C031, and writes to
+//! the interrupt line status registers, which are read-only. On the G0, so
+//! are the strobes of UCPD's pull-downs, as UCPD has no model, and PVD_LOCK,
+//! as the PVD has none.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -93,17 +104,83 @@ pub const PA11_RMP: u32 = 1 << 3;
 pub const PA12_RMP: u32 = 1 << 4;
 pub const IR_POL: u32 = 1 << 5;
 pub const IR_MOD: u32 = 0b11 << 6;
-/// I2C_PB6_FMP to I2C_PB9_FMP, I2C1_FMP, and I2C_PA9_FMP, I2C_PA10_FMP and
-/// I2C_PC14_FMP.
-pub const FMP: u32 = 0b1_1101_1111 << 16;
+/// I2C_PB6_FMP to I2C_PB9_FMP, I2C1_FMP, and I2C_PA9_FMP and I2C_PA10_FMP.
+pub const FMP: u32 = 0b1101_1111 << 16;
 pub const I2C2_FMP: u32 = 1 << 21;
+/// I2C_PC14_FMP on the STM32C0.
+pub const I2C_PC14_FMP: u32 = 1 << 24;
+// The STM32G0's SYSCFG_CFGR1, RM0444 rev 6 section 8.1.1.
+pub const BOOSTEN: u32 = 1 << 8;
+pub const UCPD1_STROBE: u32 = 1 << 9;
+pub const UCPD2_STROBE: u32 = 1 << 10;
+pub const I2C3_FMP: u32 = 1 << 24;
 
 // SYSCFG_CFGR2, section 9.1.2.
 pub const LOCKUP_LOCK: u32 = 1 << 0;
+// The STM32G0's SYSCFG_CFGR2, RM0444 rev 6 section 8.1.2.
+pub const SRAM_PARITY_LOCK: u32 = 1 << 1;
+pub const PVD_LOCK: u32 = 1 << 2;
+pub const ECC_LOCK: u32 = 1 << 3;
+pub const SRAM_PEF: u32 = 1 << 8;
+
+/// What sets the SYSCFG of a family apart.
+#[derive(Debug)]
+pub struct Layout {
+    /// The bits of SYSCFG_CFGR1 that every part of the family has.
+    cfgr1: u32,
+    /// The bits of SYSCFG_CFGR1 that a part has with a peripheral, by its name.
+    cfgr1_with: &'static [(&'static str, u32)],
+    /// The lock bits of SYSCFG_CFGR2, which software sets and a reset clears.
+    locks: u32,
+    /// SYSCFG_CFGR2 has SRAM_PEF.
+    sram_pef: bool,
+    /// The family has SYSCFG_CFGR3.
+    cfgr3: bool,
+}
+
+/// The STM32C0's: RM0490 rev 6 sections 9.1.1 and 9.1.2.
+pub const C0: Layout = Layout {
+    cfgr1: MEM_MODE | PA11_RMP | PA12_RMP | IR_POL | IR_MOD | FMP | I2C_PC14_FMP,
+    cfgr1_with: &[("I2C2", I2C2_FMP)],
+    locks: LOCKUP_LOCK,
+    sram_pef: false,
+    cfgr3: true,
+};
+
+/// The STM32G0's: RM0444 rev 6 sections 8.1.1 and 8.1.2. The bits of the
+/// clamping diodes, SYSCFG_CFGR2's PxY_CDEN, are on no part that the model
+/// has, table 1.
+pub const G0: Layout = Layout {
+    cfgr1: MEM_MODE
+        | PA11_RMP
+        | PA12_RMP
+        | IR_POL
+        | IR_MOD
+        | BOOSTEN
+        | UCPD1_STROBE
+        | UCPD2_STROBE
+        | FMP,
+    cfgr1_with: &[("I2C2", I2C2_FMP), ("I2C3", I2C3_FMP)],
+    locks: LOCKUP_LOCK | SRAM_PARITY_LOCK | PVD_LOCK | ECC_LOCK,
+    sram_pef: true,
+    cfgr3: false,
+};
 
 /// The model of the STM32C0's SYSCFG.
 pub const MODEL: Model =
-    Model { add, registers: REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+    Model { add: add_c0, registers: REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+
+/// The model of the STM32G0's SYSCFG, which has no SYSCFG_CFGR3.
+pub const G0_MODEL: Model =
+    Model { add: add_g0, registers: G0_REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+
+fn add_c0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(&C0, description, chip, cx);
+}
+
+fn add_g0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(&G0, description, chip, cx);
+}
 
 /// The registers of SYSCFG that the model implements, with the reset values
 /// of section 9.1. MEM_MODE's is the boot mode's, and the model boots from
@@ -112,6 +189,12 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
     ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+];
+
+/// The STM32G0's, with the reset values of RM0444 rev 6 section 8.1.
+pub const G0_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
 ];
 
 /// SYSCFG_ITLINE0 to SYSCFG_ITLINE31, of which the model implements those
@@ -213,6 +296,20 @@ pub const FAST_MODE_PLUS: &[Strength] = &[
     fast_mode_plus("SYSCFG_I2C_PC14_FMP", Pads::Named("PC14")),
 ];
 
+/// What the Fm+ bits of the STM32G0's SYSCFG_CFGR1 make stronger, RM0444 rev 6
+/// section 8.1.1: as on the STM32C0, but I2C3_FMP at bit 24.
+pub const G0_FAST_MODE_PLUS: &[Strength] = &[
+    fast_mode_plus("SYSCFG_I2C_PB6_FMP", Pads::Named("PB6")),
+    fast_mode_plus("SYSCFG_I2C_PB7_FMP", Pads::Named("PB7")),
+    fast_mode_plus("SYSCFG_I2C_PB8_FMP", Pads::Named("PB8")),
+    fast_mode_plus("SYSCFG_I2C_PB9_FMP", Pads::Named("PB9")),
+    fast_mode_plus("SYSCFG_I2C1_FMP", Pads::Carrying(&["I2C1_SCL", "I2C1_SDA"])),
+    fast_mode_plus("SYSCFG_I2C2_FMP", Pads::Carrying(&["I2C2_SCL", "I2C2_SDA"])),
+    fast_mode_plus("SYSCFG_I2C_PA9_FMP", Pads::Named("PA9")),
+    fast_mode_plus("SYSCFG_I2C_PA10_FMP", Pads::Named("PA10")),
+    fast_mode_plus("SYSCFG_I2C3_FMP", Pads::Carrying(&["I2C3_SCL", "I2C3_SDA"])),
+];
+
 const fn fast_mode_plus(signal: &'static str, pads: Pads) -> Strength {
     Strength { signal, pads, kinds: FM_PLUS }
 }
@@ -231,8 +328,14 @@ pub fn remaps(chip: &Description) -> &'static [Remap] {
 pub const IR_OUT: &str = "IR_OUT";
 /// The IRTIM's carrier, chapter 21.
 const CARRIER: &str = "TIM17_CH1";
-/// The IRTIM's envelopes, in the order of IR_MOD's values, section 9.1.1.
-const ENVELOPES: [&str; 3] = ["TIM16_CH1", "USART1_TX", "USART2_TX"];
+/// The IRTIM's envelopes, in the order of IR_MOD's values, on a part with
+/// USART4 and on one without (RM0490 rev 6 section 9.1.1). RM0444 rev 6
+/// section 8.1.1 has USART4 for IR_MOD 10 on the STM32G071, G081, G0B1 and
+/// G0C1, which table 1 gives USART4, and USART2 on the others.
+fn envelopes(chip: &Description) -> [&'static str; 3] {
+    let usart = if chip.peripheral("USART4").is_some() { "USART4_TX" } else { "USART2_TX" };
+    ["TIM16_CH1", "USART1_TX", usart]
+}
 
 /// The nets of the IRTIM.
 #[derive(Clone, Copy)]
@@ -259,7 +362,12 @@ pub type Syscfg = Async<Regs>;
 
 /// Add SYSCFG, with a net for each remap, and the IRTIM if a pin can carry
 /// IR_OUT.
-pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn add(
+    layout: &'static Layout,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let remaps = REMAPS
         .iter()
         .map(|remap| {
@@ -270,7 +378,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             (*remap, driver)
         })
         .collect();
-    let fast = FAST_MODE_PLUS.iter().map(|strength| {
+    // The family's strengths are what its Fm+ bits make stronger, from bit 16
+    // on.
+    let fast = chip.family.strengths.iter().map(|strength| {
         let net = cx.signal(strength.signal);
         cx.sim.add_driver(net, INTERNAL)
     });
@@ -279,16 +389,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         let output = cx.signal(IR_OUT);
         let output = cx.sim.add_driver(output, INTERNAL);
         let carrier = cx.signal(CARRIER);
-        let envelopes = ENVELOPES.map(|signal| cx.signal(signal));
+        let envelopes = envelopes(chip).map(|signal| cx.signal(signal));
         Some(Irtim { output, carrier, envelopes })
     } else {
         None
     };
-    let mut cfgr1_bits = MEM_MODE | PA11_RMP | PA12_RMP | IR_POL | IR_MOD | FMP;
-    if chip.peripheral("I2C2").is_some() {
-        cfgr1_bits |= I2C2_FMP;
-    }
+    let with = layout.cfgr1_with.iter().filter(|(name, _)| chip.peripheral(name).is_some());
+    let cfgr1_bits = with.fold(layout.cfgr1, |bits, (_, bit)| bits | bit);
     let regs = Regs {
+        layout,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -300,8 +409,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cfgr1: 0,
         cfgr2: 0,
     };
-    let last = description.base + description.size - 1;
-    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+    // Each run of its registers, as on the STM32G0, where it shares its block
+    // with VREFBUF and COMP.
+    cx.add(description, Async::new(regs, behaviour));
 }
 
 /// Drive the nets of the remaps and of Fm+ as SYSCFG_CFGR1 says, and IR_OUT as
@@ -333,6 +443,7 @@ async fn behaviour(cx: Cx<Regs>) {
 /// The registers.
 #[derive(Clone)]
 pub struct Regs {
+    layout: &'static Layout,
     base: u32,
     names: Names,
     gate: Gate,
@@ -340,7 +451,7 @@ pub struct Regs {
     cfgr1_bits: u32,
     /// Each remap, with the driver of its net.
     remaps: Vec<(Remap, DriverId)>,
-    /// The drivers of the signals of [`FAST_MODE_PLUS`].
+    /// The drivers of the signals of the layout's Fm+ bits.
     fast: Vec<DriverId>,
     /// The IRTIM, if a pin can carry IR_OUT.
     irtim: Option<Irtim>,
@@ -383,7 +494,7 @@ impl Regs {
         Ok(match offset {
             reg::CFGR1 => self.cfgr1,
             reg::CFGR2 => self.cfgr2,
-            reg::CFGR3 => 0,
+            reg::CFGR3 if self.layout.cfgr3 => 0,
             offset => match self.itline(offset) {
                 Some(line) => cx.interrupt_sources(line).expect("SYSCFG reads the sources"),
                 None => return Err(self.names.no_model(offset)),
@@ -402,17 +513,8 @@ impl Regs {
         let offset = addr - self.base;
         match offset {
             reg::CFGR1 => self.write_cfgr1(value, cx)?,
-            reg::CFGR2 => {
-                if value & !LOCKUP_LOCK != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved bit of SYSCFG_CFGR2",
-                    });
-                }
-                // Section 9.1.2: LOCKUP_LOCK "is set by software and cleared
-                // by system reset".
-                self.cfgr2 |= value;
-            }
-            reg::CFGR3 => {
+            reg::CFGR2 => self.write_cfgr2(value)?,
+            reg::CFGR3 if self.layout.cfgr3 => {
                 // Section 9.1.3: for products not listed in a bitfield's
                 // conditions, "consider the bitfield as reserved and keep it
                 // at its reset value". None lists the STM32C031.
@@ -432,9 +534,32 @@ impl Regs {
         Ok(())
     }
 
+    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let pef = if self.layout.sram_pef { SRAM_PEF } else { 0 };
+        if value & !(self.layout.locks | pef) != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR2" });
+        }
+        if value & PVD_LOCK != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "locking the PVD, which has no model (SYSCFG_CFGR2 PVD_LOCK)",
+            });
+        }
+        // RM0490 rev 6 section 9.1.2: LOCKUP_LOCK "is set by software and
+        // cleared by system reset", as RM0444 rev 6 section 8.1.2 has each
+        // lock. SRAM_PEF is never set, and writing 1 clears it.
+        self.cfgr2 |= value & self.layout.locks;
+        Ok(())
+    }
+
     fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.cfgr1_bits != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
+        }
+        if value & (UCPD1_STROBE | UCPD2_STROBE) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the strobe of UCPD's pull-downs (SYSCFG_CFGR1 UCPDx_STROBE), as UCPD has \
+                       no model",
+            });
         }
         if value & IR_MOD == IR_MOD {
             return Err(PeripheralFault::Unmodelled {
@@ -503,3 +628,6 @@ mod irtim_tests;
 
 #[cfg(test)]
 mod itline_tests;
+
+#[cfg(test)]
+mod g0_tests;

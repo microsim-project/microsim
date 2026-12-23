@@ -137,10 +137,17 @@ fn a_peripheral_without_a_model_names_the_register() {
 /// RM0444 rev 6 table 6: SYSCFG, VREFBUF and COMP share a block, SYSCFG's
 /// ITLINE registers from 0x4001_0080 and COMP from 0x4001_0200. Section
 /// 8.1.35: ITLINE0 at offset 0x80. Sections 17.3.1 and 18.6.1: VREFBUF_CSR
-/// and COMP1_CSR at offset 0.
+/// and COMP1_CSR at offset 0. SYSCFG's model has its registers, and wants
+/// its clock.
 #[test]
 fn peripherals_that_share_a_block_each_name_their_registers() {
-    assert_eq!(load_from(0x4001_0080), no_model("SYSCFG", "ITLINE0", 0x80));
+    let what = "SYSCFG with its clock disabled in RCC_APBENR2";
+    let fault = ComponentFault::Peripheral {
+        peripheral: "SYSCFG".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    assert_eq!(load_from(0x4001_0080), Err(Fault::Component { component, fault }));
     assert_eq!(load_from(0x4001_0030), no_model("VREFBUF", "CSR", 0));
     assert_eq!(load_from(0x4001_0200), no_model("COMP", "COMP1_CSR", 0));
 }

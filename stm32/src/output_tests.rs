@@ -128,14 +128,20 @@ fn a_pin_that_carries_more_than_its_rating_is_an_overcurrent() {
 }
 
 /// The addresses of RCC_APBENR2 and SYSCFG_CFGR1 of the STM32C031: RM0490 rev 6
-/// sections 6.4.16 and 9.1.1, and table 5.
+/// sections 6.4.16 and 9.1.1, and table 5. The STM32G071 has them at the same
+/// addresses: RM0444 rev 6 sections 5.4.16 and 8.1.1, and table 6.
 const APBENR2: u32 = 0x4002_1040;
 const CFGR1: u32 = 0x4001_0000;
 
 /// The resistance in ohms, rounded, that `pin` of an STM32C031 at `volts`
 /// drives low through as an output with `cfgr1` in SYSCFG_CFGR1.
 fn fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
-    let mut mcu = loaded(Config::new(stm32c031::device()), volts, pin, false, 1_000);
+    fast_mode_plus_of(stm32c031::device(), volts, pin, cfgr1)
+}
+
+/// As [`fast_mode_plus`], for a pin of `device`.
+fn fast_mode_plus_of(device: &'static Description, volts: f64, pin: &str, cfgr1: u32) -> f64 {
+    let mut mcu = loaded(Config::new(device), volts, pin, false, 1_000);
     mcu.write(APBENR2, Size::Word, 1).unwrap(); // SYSCFG
     mcu.write(CFGR1, Size::Word, cfgr1).unwrap();
     let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
@@ -155,6 +161,22 @@ fn a_pin_in_fast_mode_plus_has_a_stronger_output() {
         assert_eq!(fast_mode_plus(2.5, pin, 1 << bit), 40.0, "{pin}");
     }
     assert_eq!(fast_mode_plus(3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
+}
+
+/// DS12232 rev 5 table 52: on the STM32G071, VOLFM+ is 0.4 V with 20 mA from
+/// 2.7 V, and with 9 mA from VDD(min), where an FT_f output has 0.4 V with 8
+/// mA. RM0444 rev 6 section 8.1.1: the bits of the pins are 16 to 19, 22 and
+/// 23.
+#[test]
+fn a_pin_of_the_g071_in_fast_mode_plus_has_a_stronger_output() {
+    let device = stm32g071::device();
+    let pins = [("PB6", 16), ("PB7", 17), ("PB8", 18), ("PB9", 19), ("PA9", 22), ("PA10", 23)];
+    for (pin, bit) in pins {
+        assert_eq!(fast_mode_plus_of(device, 3.3, pin, 0), 50.0, "{pin}");
+        assert_eq!(fast_mode_plus_of(device, 3.3, pin, 1 << bit), 20.0, "{pin}");
+        assert_eq!(fast_mode_plus_of(device, 2.5, pin, 1 << bit), 44.0, "{pin}");
+    }
+    assert_eq!(fast_mode_plus_of(device, 3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
 }
 
 /// RM0490 rev 6 section 9.1.1: I2C1_FMP, bit 20, "enables I2C Fm+ driving

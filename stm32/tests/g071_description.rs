@@ -235,6 +235,10 @@ const DIFFERENCES: &[&str] = &[
     "SPI2: SVD has IPIDR at 0x3F8",
     "SPI2: SVD has SIDR at 0x3FC",
     "SYSCFG: size None, SVD Some(100)",
+    // RM0444 rev 6 section 8.1.1: MEM_MODE resets to the boot mode.
+    "SYSCFG.CFGR1: reset 0x00000000/0xFFFFFFF0, SVD 0x00000000/0xFFFFFFFF",
+    // Section 8.1.4: ITLINE1 at offset 0x84, which the SVD leaves out.
+    "SYSCFG.ITLINE1: not in the SVD",
     "TAMP: interrupts [2], SVD []",
     // RM0444 rev 6 section 31.6 has no TAMP registers past BKP4R.
     "TAMP: SVD has HWCFGR2 at 0x3EC",

@@ -340,7 +340,8 @@
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system, the option bytes as shipped leave the SRAM parity check off, and on
 //! the G0 the PVD and the flash memory's ECC errors break only through
-//! SYSCFG_CFGR2, which has no model, RM0444 rev 6 section 8.1.2), COMG without
+//! SYSCFG_CFGR2, which refuses PVD_LOCK, RM0444 rev 6 section 8.1.2, and the
+//! model has no ECC errors), COMG without
 //! CCPC and a change of CCxS with it, TIM15's inputs other than the pins, an
 //! idle level OISx or OISxN other than the inactive level after
 //! software cleared MOE with AOE set, for which section 17.3.16 has the
