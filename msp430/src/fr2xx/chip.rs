@@ -88,6 +88,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{DriverId, NetId, Rails};
 use microsim_core::sim::{Builder, Measured, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
     Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
@@ -98,7 +99,7 @@ use microsim_loader::{LoadError, Segment};
 use super::adc;
 use super::bakmem::Bakmem;
 use super::crc::Crc;
-use super::cs::Cs;
+use super::cs::{Cs, Curves, Taps};
 use super::frctl::{Frctl, gcctl0};
 use super::mpy32::Mpy32;
 use super::pmm::Pmm;
@@ -202,6 +203,8 @@ pub struct Config {
     descriptors: Descriptors,
     /// The temperature that the ADC's temperature sensor reads, in °C.
     temperature: Option<Measured<f64>>,
+    /// The DCO's frequencies that the test gives, by DCORSEL and DCOFTRIM.
+    dco: Vec<(usize, usize, Taps)>,
 }
 
 impl Config {
@@ -218,6 +221,7 @@ impl Config {
             skip_start_up: false,
             descriptors: Descriptors::default(),
             temperature: None,
+            dco: Vec::new(),
         }
     }
 
@@ -266,6 +270,29 @@ impl Config {
     pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
         self.temperature = Some(celsius.into());
         self
+    }
+
+    /// The DCO's frequencies at its lowest and highest taps, DCO = 0 and
+    /// DCO = 511, with DCORSEL `dcorsel` and the software trim at DCOFTRIM
+    /// `dcoftrim`, as measured on a unit: see [`crate::fr2xx::cs`].
+    /// SLASE59F table 5-6 gives them only at DCOFTRIM 0 and 7, as
+    /// parameters of the description, and the software trim faults at
+    /// another DCOFTRIM without them.
+    pub fn dco_trim(
+        mut self,
+        (dcorsel, dcoftrim): (u8, u8),
+        lowest: Frequency,
+        highest: Frequency,
+    ) -> Result<Config, String> {
+        if dcorsel > 5 || dcoftrim > 7 {
+            return Err(format!("no DCORSEL {dcorsel} with DCOFTRIM {dcoftrim}"));
+        }
+        if lowest.as_hz() == 0 || lowest >= highest {
+            return Err("the DCO's lowest tap is above 0 Hz and below its highest".to_owned());
+        }
+        let taps = Taps { lowest: lowest.as_hz(), highest: highest.as_hz() };
+        self.dco.push((usize::from(dcorsel), usize::from(dcoftrim), taps));
+        Ok(self)
     }
 
     /// Run the first instruction at power-on, without the wait of
@@ -876,9 +903,19 @@ fn bytes(width: Width) -> u32 {
     }
 }
 
-/// The clock system of `device`, with its oscillators' frequencies and the
-/// FLL's lock time as `params` choose them.
-fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<Cs, String> {
+/// The DCORSELs' nominal frequencies in MHz, as the parameters of the DCO's
+/// frequencies name them.
+const DCO_MHZ: [u32; 6] = [1, 2, 4, 8, 12, 16];
+
+/// The clock system of `device`, with its oscillators' frequencies, the
+/// FLL's lock time and the DCO's frequencies as `params` choose them, those
+/// in `dco` replacing them.
+fn clock_system(
+    device: &Description,
+    params: &Params,
+    dco: &[(usize, usize, Taps)],
+    sim: &Builder,
+) -> Result<Cs, String> {
     let Some(description) = device.peripherals.iter().find(|p| p.kind == "cs") else {
         return Err("it has no clock system".to_owned());
     };
@@ -887,11 +924,22 @@ fn clock_system(device: &Description, params: &Params, sim: &Builder) -> Result<
         let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
         parameter.ok_or(format!("its description needs a checked parameter {symbol}"))
     };
-    let hz =
-        |symbol| Ok::<_, String>(parameter(symbol)?.frequency_in(params, sim, component)?.as_hz());
+    let hz = |symbol: &str| {
+        Ok::<_, String>(parameter(symbol)?.frequency_in(params, sim, component)?.as_hz())
+    };
     let oscillators = (hz("fREFO")?, hz("fVLO")?, hz("fMODOSC")?);
     let lock = parameter("tFLL,lock")?.time_in(params, sim, component)?;
-    Cs::new(description, oscillators, lock)
+    let mut curves: Curves = [[None; 8]; 6];
+    for (range, mhz) in DCO_MHZ.iter().enumerate() {
+        for trim in [0, 7] {
+            let tap = |tap| hz(&format!("fDCO,{mhz}MHz(DCOFTRIM={trim},DCO={tap})"));
+            curves[range][trim] = Some(Taps { lowest: tap(0)?, highest: tap(511)? });
+        }
+    }
+    for &(range, trim, taps) in dco {
+        curves[range][trim] = Some(taps);
+    }
+    Cs::new(description, oscillators, lock, curves)
 }
 
 /// The functions of the pins that models have: each timer's outputs, on a
@@ -1272,8 +1320,9 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let blank_sleeps = blank_sleeps(&config);
         let revision = config.revision.as_ref().map(|revision| revision.number);
-        let Config { device, part, params, skip_start_up, descriptors: unit, temperature, .. } =
-            config;
+        let Config {
+            device, part, params, skip_start_up, descriptors: unit, temperature, dco, ..
+        } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
@@ -1286,7 +1335,7 @@ impl Core for Processor {
         let lock = sim.add_net("PMM.LOCKLPM5");
         let lock_driver = sim.add_driver(lock, INTERNAL);
         let wake = sim.add_net("PMM.WAKE");
-        let cs = clock_system(device, &params, sim).map_err(refuse)?;
+        let cs = clock_system(device, &params, &dco, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
         let mclk = cs.reset_hz();
         let mut cs = Some(cs);

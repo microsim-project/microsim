@@ -17,9 +17,15 @@ What changes for users of `microsim-msp430`.
   tSETTLE(REF), VREF(1.5V) and tSENSOR(sample) are parameters of the chip's
   description. `fr2xx::chip::Config::temperature` sets the temperature the
   sensor reads.
+- MSP430FR2433: the DCO's frequencies at DCOFTRIM 0 and 7 are parameters of
+  the chip's description, and `fr2xx::chip::Config::dco_trim` gives a unit's
+  at any DCOFTRIM. With them the software trim runs, and CSCTL0 reads and
+  writes the DCO's tap. The FLL that starts above its target reads too fast,
+  sets FLLULIFG and locks after tFLL,lock, where it faulted before. FLLWARNEN
+  can be set while the FLL stays locked.
 - Breaking: `adc10::Params` has new fields.
-- Breaking: `fr2xx::adc::new` and `fr2xx::pmm::Pmm::new` take another
-  parameter.
+- Breaking: `fr2xx::adc::new`, `fr2xx::pmm::Pmm::new` and `fr2xx::cs::Cs::new`
+  take another parameter.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
 - Breaking: uses `microsim-core` 0.2.0.

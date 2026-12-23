@@ -24,14 +24,25 @@
 //! # The DCO and its FLL
 //!
 //! The FLL locks DCOCLK to 2^FLLD × (FLLN + 1) times its reference, section
-//! 3.2.6. DCOCLKDIV is DCOCLK divided by 2^FLLD. The DCO's taps, CSCTL0, and
-//! their frequencies differ from chip to chip: SLASE59F table 5-6 gives them
-//! as typical only. So the model has no taps. Reading CSCTL0 faults, as does
-//! writing it anything but 0, and so does the software trim, DCOFTRIMEN, which
-//! table 5-6 gives frequencies for only at DCOFTRIM 0 and 7.
+//! 3.2.6. DCOCLKDIV is DCOCLK divided by 2^FLLD.
 //!
-//! SLAU445I section 3.2.11.1 recommends the factory trim "when the DCO range is
-//! selected on maximum valid values" and the software trim "For other target
+//! The DCO's taps, CSCTL0, and their frequencies differ from chip to chip.
+//! SLASE59F table 5-6 gives them, as typical only, at the lowest and highest
+//! taps with the software trim, DCOFTRIMEN, at DCOFTRIM 0 and 7: these are
+//! parameters of the chip's description. `Config::dco_trim` gives a unit's
+//! at any DCOFTRIM. Between the two ends each tap is the same factor above
+//! the last, "approximately 0.1%", section 3.2.6, and MOD mixes a tap with the
+//! next as "t = (32 – MOD) × tDCO + MOD × tDCO+1", section 3.2.7. With those
+//! frequencies known, CSCTL0 reads the tap and MOD that the FLL locks the
+//! target at, and the FLL starts from a tap written to it. A target at the
+//! lowest tap or the highest faults, as the tap then stays at its end and
+//! sets DCOFFG, section 3.2.11.2. So does the software trim at a DCOFTRIM
+//! whose frequencies are not known.
+//!
+//! At the factory trim, DCOFTRIMEN clear, the frequencies are not known, so
+//! reading CSCTL0 faults, as does writing it anything but 0. SLAU445I section
+//! 3.2.11.1 recommends the factory trim "when the DCO range is selected on
+//! maximum valid values" and the software trim "For other target
 //! frequencies". The model locks a target within 5 % of the nominal frequency
 //! of DCORSEL, 1, 2, 4, 8, 12 or 16 MHz, reckoned with the REFO at its nominal
 //! 32768 Hz, and faults for any other: the DCO may not reach it, which sets
@@ -39,17 +50,23 @@
 //!
 //! The FLL locks tFLL,lock, the parameter of that name, after it starts:
 //! after a reset, after a change of FLLN, FLLD, DCORSEL, DISMOD or the trim,
-//! after CSCTL0 is cleared, and as SCG0 and SCG1 clear and enable it, section
-//! 3.2.8, if it had not locked. Until it locks the DCO runs at its target in
-//! the model, which SLASE59F does not say it does, so a peripheral whose
-//! timing depends on the DCO's frequency reports a finding: see
-//! [`Clocks::dco_known_at`]. FLLUNLOCK reads 01b, "too slow", while it locks,
-//! as the DCO starts from below its target: from its lowest tap after a reset
-//! or once CSCTL0 is cleared, "to avoid a frequency above specification",
-//! section 3.2.11.1, or from a lower target. FLLUNLOCKHIS logs 01b as the FLL
-//! locks, figure 3-4. One that would start from above its target faults, as
-//! the documents do not say how long it takes then. Disabled, the FLL keeps
-//! the DCO at its tap: one that had locked stays at its frequency.
+//! after CSCTL0 is written, and as SCG0 and SCG1 clear and enable it, section
+//! 3.2.8, if it had not locked. SLASE59F table 5-5 does not say where the DCO
+//! starts from, so the time is the same from below the target and from above
+//! it. Until it locks the DCO runs at its target in the model, which SLASE59F
+//! does not say it does, so a peripheral whose timing depends on the DCO's
+//! frequency reports a finding: see [`Clocks::dco_known_at`]. A DCO that
+//! starts above fSYSTEM is a finding too.
+//!
+//! FLLUNLOCK reads 01b, "too slow", while the FLL locks from below its target,
+//! and 10b, "too fast", from above, which sets FLLULIFG, table 3-11. The DCO
+//! starts from its lowest tap after a reset or once CSCTL0 is cleared, "to
+//! avoid a frequency above specification", section 3.2.11.1, from a tap
+//! written to CSCTL0, or from where it was. A change of DCORSEL or the trim
+//! keeps the tap and so moves its frequency, which at the factory trim is not
+//! known: the FLL that starts from there faults. FLLUNLOCKHIS logs 01b or 10b
+//! as the FLL locks, figure 3-4. Disabled, the FLL keeps the DCO at its tap:
+//! one that had locked stays at its frequency.
 //!
 //! # The clocks
 //!
@@ -63,8 +80,13 @@
 //!
 //! # Not modelled
 //!
-//! A fault: FLLWARNEN, which sets OFIFG once as the FLL locks again, and
-//! MODOSCREQEN, whose conditional requests no peripheral with a model makes.
+//! A fault: FLLWARNEN as the FLL unlocks, which sets OFIFG as it locks again
+//! by figure 3-4 and as FLLUNLOCKHIS is set by table 3-11, and FLLWARNEN set
+//! while FLLUNLOCKHIS is not 00b, which sets OFIFG at once by the table only.
+//! FLLULPUC as the FLL starts too fast, which would reset the chip. A tap
+//! written to CSCTL0 while the FLL is disabled, as the DCO would run at it
+//! rather than at the target. MODOSCREQEN, whose conditional requests no
+//! peripheral with a model makes.
 //! Changing SMCLK while a peripheral counts it faults too, and so does
 //! changing SMCLKOFF or CSCTL8's request enables while a peripheral counts a
 //! clock.
@@ -80,6 +102,12 @@ use super::sfr::{IFG1, ifg1};
 use super::sys::{Depth, Shared, depth};
 use super::{read_lane, write_lane};
 use crate::bcs::Tick;
+
+/// The bits of CSCTL0. SLAU445I section 3.3.1.
+pub mod csctl0 {
+    pub const MOD: u16 = 0x3E00;
+    pub const DCO: u16 = 0x01FF;
+}
 
 /// The bits of CSCTL1. SLAU445I section 3.3.2.
 pub mod csctl1 {
@@ -128,9 +156,13 @@ pub mod csctl7 {
     pub const FLLUNLOCKHIS: u16 = 0x0C00;
     /// FLLUNLOCKHIS = 01b, the DCO has been too slow.
     pub const HIS_SLOW: u16 = 0x0400;
+    /// FLLUNLOCKHIS = 10b, the DCO has been too fast.
+    pub const HIS_FAST: u16 = 0x0800;
     pub const FLLUNLOCK: u16 = 0x0300;
     /// FLLUNLOCK = 01b, the DCO is too slow.
     pub const SLOW: u16 = 0x0100;
+    /// FLLUNLOCK = 10b, the DCO is too fast.
+    pub const FAST: u16 = 0x0200;
     pub const ENSTFCNT1: u16 = 0x0040;
     pub const FLLULIFG: u16 = 0x0010;
     pub const XT1OFFG: u16 = 0x0002;
@@ -296,16 +328,79 @@ impl Clocks {
     }
 }
 
+/// The DCO's frequencies at its lowest tap and its highest, DCO = 0 and
+/// DCO = 511, at one DCORSEL and DCOFTRIM, in Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taps {
+    pub lowest: u64,
+    pub highest: u64,
+}
+
+/// The [`Taps`] of a chip, by DCORSEL and DCOFTRIM, where they are known.
+pub type Curves = [[Option<Taps>; 8]; 6];
+
+impl Taps {
+    /// The frequency at the tap `tap`, each tap the same factor above the
+    /// last: "512 taps are implemented for the DCO, and each is approximately
+    /// 0.1% higher than the previous", SLAU445I section 3.2.6.
+    fn at(self, tap: u16) -> f64 {
+        let (lowest, highest) = (self.lowest as f64, self.highest as f64);
+        lowest * (highest / lowest).powf(f64::from(tap) / 511.0)
+    }
+
+    /// The frequency at `fine`, see [`Start::Tap`]: "t = (32 – MOD) × tDCO +
+    /// MOD × tDCO+1" over 32 cycles, SLAU445I section 3.2.7. A MOD above 0 at
+    /// DCO = 511 is refused where CSCTL0 is written.
+    fn hz(self, fine: u16) -> f64 {
+        let (tap, modulation) = (fine >> 5, f64::from(fine & 31));
+        if modulation == 0.0 {
+            return self.at(tap);
+        }
+        let period = (32.0 - modulation) / self.at(tap) + modulation / self.at(tap + 1);
+        32.0 / period
+    }
+
+    /// Where the FLL locks `target` Hz, see [`Start::Tap`], or nothing if
+    /// that is at the lowest or the highest tap, where DCOFFG is set.
+    fn position(self, target: u64) -> Option<u16> {
+        let target = target as f64;
+        let (lowest, highest) = (self.lowest as f64, self.highest as f64);
+        let place = 511.0 * (target / lowest).ln() / (highest / lowest).ln();
+        if !(1.0..511.0).contains(&place) {
+            return None;
+        }
+        let tap = place.floor() as u16;
+        let (here, next) = (1.0 / self.at(tap), 1.0 / self.at(tap + 1));
+        let modulation = (32.0 * (here - 1.0 / target) / (here - next)).round() as u16;
+        let fine = tap * 32 + modulation;
+        (fine >> 5 < 511).then_some(fine)
+    }
+}
+
+/// Where the DCO is, as the FLL starts from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// At a tap and modulation, DCO × 32 + MOD, as CSCTL0 has them.
+    Tap(u16),
+    /// At this frequency of DCOCLK, at a tap that is not known: the factory
+    /// trim's.
+    Hz(u64),
+    /// At a frequency that is not known: the factory trim's tap after a
+    /// change of DCORSEL or the trim.
+    Unknown,
+}
+
 /// The FLL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fll {
-    /// Locked, with DCOCLK at this frequency.
-    Locked(u64),
-    /// Enabled, locking at `at` from a DCO at `from` Hz, or from its lowest
-    /// tap.
-    Locking { at: Time, from: Option<u64> },
-    /// Disabled before it locked.
-    Off { from: Option<u64> },
+    /// Locked, with the DCO there.
+    Locked(Start),
+    /// Enabled, locking at `at` from `from`, which is above the target if
+    /// `fast`.
+    Locking { at: Time, from: Start, fast: bool },
+    /// Disabled before it locked, with the DCO at `from` if `stopped`, or
+    /// on its way from there if it had been locking.
+    Off { from: Start, stopped: bool },
 }
 
 /// What MCLK runs from.
@@ -346,9 +441,13 @@ pub struct Cs {
     modclk: u64,
     /// tFLL,lock.
     lock_time: Time,
+    /// The DCO's frequencies, where they are known.
+    curves: Curves,
     /// The low-power mode, see [`mode`].
     mode: u32,
     fll: Fll,
+    /// The DCO started above fSYSTEM, a finding to report.
+    overshoot: bool,
     /// MCLK as the chip last heard of it.
     mclk: Source,
     /// SMCLK's source as the peripherals last heard of it.
@@ -357,12 +456,13 @@ pub struct Cs {
 
 impl Cs {
     /// The CS of the description, as at power-on, with the REFO at `refo`
-    /// Hz, the VLO at `vlo` Hz, MODOSC at `modclk` Hz and the FLL locking in
-    /// `lock_time`.
+    /// Hz, the VLO at `vlo` Hz, MODOSC at `modclk` Hz, the FLL locking in
+    /// `lock_time` and the DCO's frequencies `curves`.
     pub fn new(
         description: &Description,
         (refo, vlo, modclk): (u64, u64, u64),
         lock_time: Time,
+        curves: Curves,
     ) -> Result<Cs, String> {
         let Some(base) = description.base else { return Err("its CS has no base".to_owned()) };
         let mut reset = [0; 9];
@@ -379,8 +479,10 @@ impl Cs {
             vlo,
             modclk,
             lock_time,
+            curves,
             mode: 0,
-            fll: Fll::Locking { at: lock_time, from: None },
+            fll: Fll::Locking { at: lock_time, from: Start::Tap(0), fast: false },
+            overshoot: false,
             mclk: Source::Dco(0),
             smclk: None,
         };
@@ -420,83 +522,168 @@ impl Cs {
         (n * self.refo) << d
     }
 
-    /// The settings that a change of moves the DCO.
+    /// The settings that a change of moves the DCO: CSCTL1 and CSCTL2, but
+    /// DCOFTRIM, which is "bypassed" without DCOFTRIMEN, SLAU445I table 3-5.
     fn settings(&self) -> (u16, u16) {
-        (self.ctl[1], self.ctl[2])
+        let csctl1 = self.ctl[1];
+        let trim = if csctl1 & csctl1::DCOFTRIMEN != 0 { csctl1::DCOFTRIM } else { 0 };
+        (csctl1 & !csctl1::DCOFTRIM | csctl1 & trim, self.ctl[2])
     }
 
     fn fll_enabled(&self) -> bool {
         self.mode & (mode::SCG0 | mode::SCG1) == 0
     }
 
-    /// Why the FLL cannot lock the DCO to its target from `from`, if it
-    /// cannot.
-    fn lockable(&self, from: Option<u64>) -> Result<(), PeripheralFault> {
+    /// The DCO's frequencies at its DCORSEL and DCOFTRIM, if the software
+    /// trim selects DCOFTRIM and they are known.
+    fn curve(&self) -> Option<Taps> {
+        let csctl1 = self.ctl[1];
+        let range = usize::from((csctl1 & csctl1::DCORSEL) >> 1);
+        let trim = usize::from((csctl1 & csctl1::DCOFTRIM) >> 4);
+        self.curves[range][trim].filter(|_| csctl1 & csctl1::DCOFTRIMEN != 0)
+    }
+
+    /// Whether the FLL starts from above its target from `from`, or why it
+    /// cannot lock the DCO to its target, if it cannot.
+    fn lockable(&self, from: Start) -> Result<bool, PeripheralFault> {
+        let target = self.dcoclk();
         if self.ctl[1] & csctl1::DCOFTRIMEN != 0 {
+            let Some(curve) = self.curve() else {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the DCO's software trim at a DCOFTRIM whose frequencies SLASE59F table \
+                           5-6 does not give, 1 to 6, without Config::dco_trim to give them",
+                });
+            };
+            if curve.position(target).is_none() {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an FLL target at the lowest or highest of the DCO's taps at its \
+                           DCOFTRIM, which sets DCOFFG (SLAU445I section 3.2.11.2)",
+                });
+            }
+        } else {
+            let nominal = NOMINAL[usize::from((self.ctl[1] & csctl1::DCORSEL) >> 1)];
+            let (n, d) = self.multiplier();
+            let target = (n * REFO_NOMINAL) << d;
+            if target.abs_diff(nominal) * 20 > nominal {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an FLL target more than 5 % from the nominal frequency of DCORSEL, which \
+                           the DCO may not reach with its factory trim (SLAU445I section 3.2.11.1)",
+                });
+            }
+        }
+        match (from, self.curve()) {
+            (Start::Tap(fine), Some(curve)) => Ok(curve.hz(fine) > target as f64),
+            // The lowest tap, "to avoid a frequency above specification",
+            // SLAU445I section 3.2.11.1.
+            (Start::Tap(0), None) => Ok(false),
+            (Start::Hz(hz), _) => Ok(hz > target),
+            (Start::Tap(_), None) | (Start::Unknown, _) => Err(PeripheralFault::Unmodelled {
+                what: "the FLL locking from a DCO whose frequency the factory trim does not give, \
+                       after a change of DCORSEL or the trim, or at a tap written to CSCTL0: \
+                       clear CSCTL0 first, as SLAU445I section 3.2.11.1 says",
+            }),
+        }
+    }
+
+    /// The frequency of DCOCLK at `from`, if it is known.
+    fn start_hz(&self, from: Start) -> Option<u64> {
+        match (from, self.curve()) {
+            (Start::Tap(fine), Some(curve)) => Some(curve.hz(fine) as u64),
+            (Start::Hz(hz), _) => Some(hz),
+            _ => None,
+        }
+    }
+
+    /// Start the FLL locking at `now`, from `from`. From above its target it
+    /// reads too fast, which sets FLLULIFG, SLAU445I table 3-11.
+    fn start_locking(&mut self, now: Time, from: Start) -> Result<(), PeripheralFault> {
+        let fast = self.lockable(from)?;
+        if self.ctl[7] & csctl7::FLLWARNEN != 0 {
             return Err(PeripheralFault::Unmodelled {
-                what: "the DCO's software trim, DCOFTRIMEN, whose frequencies SLASE59F table 5-6 \
-                       gives only for DCOFTRIM 0 and 7",
+                what: "FLLWARNEN as the FLL unlocks, which sets OFIFG as it locks again by \
+                       SLAU445I figure 3-4, and as FLLUNLOCKHIS is set by table 3-11",
             });
         }
-        let nominal = NOMINAL[usize::from((self.ctl[1] & csctl1::DCORSEL) >> 1)];
-        let (n, d) = self.multiplier();
-        let target = (n * REFO_NOMINAL) << d;
-        if target.abs_diff(nominal) * 20 > nominal {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an FLL target more than 5 % from the nominal frequency of DCORSEL, which \
-                       the DCO may not reach with its factory trim (SLAU445I section 3.2.11.1)",
-            });
+        if fast {
+            if self.ctl[7] & csctl7::FLLULPUC != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "FLLULPUC as the FLL starts from above its target, which sets FLLULIFG",
+                });
+            }
+            self.ctl[7] |= csctl7::FLLULIFG;
         }
-        if from.is_some_and(|from| from >= self.dcoclk()) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the FLL locking from a DCO at or above its target, which the documents do \
-                       not give the time of: clear CSCTL0 first, as SLAU445I section 3.2.11.1 \
-                       says",
-            });
-        }
+        let divm = 1 << (self.ctl[5] & csctl5::DIVM);
+        let d = self.multiplier().1;
+        let mclk = self.start_hz(from).filter(|_| self.ctl[4] & csctl4::SELMS == 0);
+        self.overshoot |= mclk.is_some_and(|hz| (hz >> d) / divm > SYSTEM_HZ);
+        self.fll = Fll::Locking { at: now + self.lock_time, from, fast };
         Ok(())
     }
 
-    /// Start the FLL locking at `now`, from `from`.
-    fn start_locking(&mut self, now: Time, from: Option<u64>) -> Result<(), PeripheralFault> {
-        self.lockable(from)?;
-        self.fll = Fll::Locking { at: now + self.lock_time, from };
-        Ok(())
-    }
-
-    /// The FLL as it is at `now`: one that locks by then has.
+    /// The FLL as it is at `now`: one that locks by then has, and logs in
+    /// FLLUNLOCKHIS how it was unlocked, SLAU445I figure 3-4.
     fn settle(&mut self, now: Time) {
-        if let Fll::Locking { at, .. } = self.fll
+        if let Fll::Locking { at, fast, .. } = self.fll
             && at <= now
         {
-            self.fll = Fll::Locked(self.dcoclk());
-            self.ctl[7] |= csctl7::HIS_SLOW;
+            let target = self.dcoclk();
+            let at = self.curve().and_then(|curve| curve.position(target));
+            self.fll = Fll::Locked(at.map_or(Start::Hz(target), Start::Tap));
+            self.ctl[7] |= if fast { csctl7::HIS_FAST } else { csctl7::HIS_SLOW };
         }
     }
 
-    /// The DCO's settings changed at `now`, and its tap was cleared if
-    /// `cleared`: the FLL locks again.
-    fn moved(&mut self, now: Time, cleared: bool) -> Result<(), PeripheralFault> {
+    /// The DCO's settings changed at `now` from CSCTL1's being `csctl1`, as
+    /// [`Cs::settings`] gives it, or
+    /// CSCTL0 was written with `tap`: the FLL locks again, from where the
+    /// DCO is. A change of DCORSEL or the trim keeps the tap but moves its
+    /// frequency.
+    fn moved(&mut self, now: Time, csctl1: u16, tap: Option<u16>) -> Result<(), PeripheralFault> {
         let from = match self.fll {
-            Fll::Locked(hz) => Some(hz),
-            Fll::Locking { from, .. } | Fll::Off { from } => from,
+            Fll::Locked(from) | Fll::Locking { from, .. } | Fll::Off { from, .. } => from,
         };
-        let from = from.filter(|_| !cleared);
+        let trimmed = (csctl1 ^ self.settings().0) & !csctl1::DISMOD != 0;
+        let from = match (tap, from) {
+            (Some(tap), _) => Start::Tap(tap),
+            (None, Start::Hz(_)) if trimmed => Start::Unknown,
+            (None, from) => from,
+        };
         match self.fll_enabled() {
             true => self.start_locking(now, from),
             false => {
-                self.fll = Fll::Off { from };
+                self.fll = Fll::Off { from, stopped: true };
                 Ok(())
             }
         }
     }
 
-    /// FLLUNLOCK: 00b once locked, else 01b, see the module's documentation.
+    /// FLLUNLOCK: 00b once locked, else too slow or too fast, see the
+    /// module's documentation.
     fn unlock(&self) -> Result<u16, PeripheralFault> {
+        let reading = |fast| if fast { csctl7::FAST } else { csctl7::SLOW };
         match self.fll {
             Fll::Locked(_) => Ok(0),
-            Fll::Locking { .. } => Ok(csctl7::SLOW),
-            Fll::Off { from } => self.lockable(from).map(|()| csctl7::SLOW),
+            Fll::Locking { fast, .. } => Ok(reading(fast)),
+            Fll::Off { from, .. } => self.lockable(from).map(reading),
+        }
+    }
+
+    /// CSCTL0: where the DCO is, if that is known.
+    fn csctl0(&self) -> Result<u16, PeripheralFault> {
+        match self.fll {
+            Fll::Locked(Start::Tap(fine)) | Fll::Off { from: Start::Tap(fine), stopped: true } => {
+                Ok((fine & 31) << 9 | fine >> 5)
+            }
+            Fll::Locking { .. } | Fll::Off { stopped: false, .. } => {
+                Err(PeripheralFault::Unmodelled {
+                    what: "the DCO's tap in CSCTL0 while the FLL locks, whose way to its target \
+                           the documents do not give",
+                })
+            }
+            _ => Err(PeripheralFault::Unmodelled {
+                what: "the DCO's tap and modulation in CSCTL0 at the factory trim, which differ \
+                       from chip to chip",
+            }),
         }
     }
 
@@ -546,6 +733,10 @@ impl Cs {
         let divm = 1u64 << (self.ctl[5] & csctl5::DIVM);
         let divs = 1u64 << ((self.ctl[5] & csctl5::DIVS) >> 4);
         let mclk = source.divided(divm);
+        if std::mem::take(&mut self.overshoot) {
+            let kind = FindingKind::SpeedGrade;
+            cx.report(Finding { kind, net: None, time: now, by: BY, component: () });
+        }
         if mclk != self.mclk {
             self.mclk = mclk;
             match mclk {
@@ -648,7 +839,7 @@ impl Cs {
         self.ctl[index] = value;
         match self.settings() == before {
             true => Ok(()),
-            false => self.moved(now, false),
+            false => self.moved(now, before.0, None),
         }
     }
 
@@ -661,9 +852,11 @@ impl Cs {
                 what: "setting a flag of CSCTL7 that the clock system sets",
             });
         }
-        if value & csctl7::FLLWARNEN != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "FLLWARNEN, which sets OFIFG as the FLL locks again",
+        let history = (self.ctl[7] & !value) | value;
+        if value & csctl7::FLLWARNEN != 0 && history & csctl7::FLLUNLOCKHIS != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "FLLWARNEN with FLLUNLOCKHIS other than 00b, which sets OFIFG by SLAU445I \
+                       table 3-11, and not until the FLL unlocks again by figure 3-4",
             });
         }
         self.ctl[7] = value & BITS[7];
@@ -676,11 +869,7 @@ impl MemoryMapped for Cs {
         let index = self.register(addr)?;
         self.settle(cx.time());
         let value = match index {
-            0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the DCO's tap and modulation in CSCTL0, which differ from chip to chip",
-                });
-            }
+            0 => self.csctl0()?,
             7 => self.ctl[7] | self.unlock()?,
             _ => self.ctl[index],
         };
@@ -698,12 +887,29 @@ impl MemoryMapped for Cs {
         let now = cx.time();
         self.settle(now);
         match index {
-            0 if size == Size::Byte || value & 0xFFFF != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "writing the DCO's tap or modulation in CSCTL0 other than clearing it",
-                });
+            0 => {
+                let old = self.csctl0().unwrap_or(0);
+                let value = write_lane(old, addr - self.base, size, value) & BITS[0];
+                if size == Size::Byte && self.csctl0().is_err() {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a byte of CSCTL0 written while the other is not known",
+                    });
+                }
+                let (tap, modulation) = (value & csctl0::DCO, (value & csctl0::MOD) >> 9);
+                if value != 0 && !self.fll_enabled() {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a tap written to CSCTL0 while the FLL is disabled, at which the DCO \
+                               runs without it",
+                    });
+                }
+                if tap == 511 && modulation != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a MOD above 0 at the DCO's highest tap, which has no tap above it \
+                               to mix with",
+                    });
+                }
+                self.moved(now, self.settings().0, Some(tap * 32 + modulation))?;
             }
-            0 => self.moved(now, true)?,
             7 => {
                 let old = self.ctl[7] | self.unlock()?;
                 self.write_csctl7(write_lane(old, addr - self.base, size, value))?;
@@ -732,8 +938,10 @@ impl Peripheral for Cs {
         let was = self.fll_enabled();
         self.mode = mode.unwrap_or(0);
         match (was, self.fll_enabled(), self.fll) {
-            (false, true, Fll::Off { from }) => self.start_locking(now, from)?,
-            (true, false, Fll::Locking { from, .. }) => self.fll = Fll::Off { from },
+            (false, true, Fll::Off { from, .. }) => self.start_locking(now, from)?,
+            (true, false, Fll::Locking { from, .. }) => {
+                self.fll = Fll::Off { from, stopped: false };
+            }
             _ => {}
         }
         self.update(cx, false)
@@ -754,7 +962,7 @@ impl Peripheral for Cs {
         self.mode = 0;
         self.mclk = Source::Dco(self.dcoclkdiv());
         self.smclk = None;
-        self.start_locking(cx.time(), None)?;
+        self.start_locking(cx.time(), Start::Tap(0))?;
         self.update(cx, true)
     }
 }

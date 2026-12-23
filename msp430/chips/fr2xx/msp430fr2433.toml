@@ -356,6 +356,153 @@ typical = "280 ms"
 conditions = "VCC = 3 V"
 checked = true
 
+# SLASE59F table 5-6: the DCO's frequencies at its lowest and highest taps,
+# DCO = 0 and 511, with the software trim at DCOFTRIM 0 and 7, for each
+# DCORSEL. The table gives them as typical only, and no others.
+[parameter."fDCO,16MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "7.46 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,16MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "12.26 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,16MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "17.93 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,16MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "29.1 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,12MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "5.75 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,12MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "9.5 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,12MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "13.85 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,12MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "22.5 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,8MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "3.91 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,8MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "6.49 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,8MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "9.5 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,8MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "15.6 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,4MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "2.026 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,4MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "3.407 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,4MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "4.95 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,4MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "8.26 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,2MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "1.0225 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,2MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "1.729 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,2MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "2.525 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,2MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "4.25 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,1MHz(DCOFTRIM=0,DCO=0)"]
+type = "frequency"
+typical = "531.9 kHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,1MHz(DCOFTRIM=0,DCO=511)"]
+type = "frequency"
+typical = "902.9 kHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,1MHz(DCOFTRIM=7,DCO=0)"]
+type = "frequency"
+typical = "1.307 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
+[parameter."fDCO,1MHz(DCOFTRIM=7,DCO=511)"]
+type = "frequency"
+typical = "2.21 MHz"
+conditions = "VCC = 3 V, DISMOD = 1"
+checked = true
+
 # The pins. SLASE59F table 4-1. The RGE package's thermal pad has no number,
 # and "Connection to VSS is recommended", table 4-2: it is left out.
 [package.RGE]
