@@ -149,9 +149,7 @@ Every published crate has a `CHANGELOG.md`.
 - If users of `microsim` notice it too, such as a new chip or a breaking change,
   it also gets an entry in `microsim/CHANGELOG.md`.
 - Refactoring, tests and documentation get none.
-- Entries go under the next version, at the top, marked "(unreleased)". Until
-  0.1.0 is released, keep what its entry says of the crate up to date instead of
-  adding entries.
+- Entries go under the next version, at the top, marked "(unreleased)".
 
 ## Commits
 

@@ -2,6 +2,6 @@
 
 What changes for users of `microsim-desc`.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first release, with the format that FORMAT.md describes.

@@ -2,6 +2,6 @@
 
 What changes for users of `microsim-riscv`.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first release, with the Hazard3 core of the RP2350.

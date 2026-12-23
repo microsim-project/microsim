@@ -3,7 +3,7 @@
 What changes for users of `microsim`, whichever crate it comes from. The crates
 that it re-exports have changelogs of their own, with the changes to their APIs.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first release.
 
