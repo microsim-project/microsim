@@ -10,7 +10,7 @@ What changes for users of `microsim-py32`.
 - Breaking: `Family` and `Description` are those of `microsim-stm32` 0.2.0.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
-- Breaking: uses `microsim-core` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - The comparators start, and follow their inputs, after this chip's tSTART,
   tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the
   chip's description. They took the datasheet's typical tD and longest start-up

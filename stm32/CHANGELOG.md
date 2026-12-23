@@ -31,7 +31,7 @@ What changes for users of `microsim-stm32`.
   for example. `dma::SEVEN_CHANNELS` lists the registers of these.
 - Breaking: `dma::Traits` has `half` for `half_of_one`: after how many items of
   a block HTIF rises.
-- Breaking: uses `microsim-core` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0
 

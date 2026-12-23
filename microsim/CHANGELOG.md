@@ -35,7 +35,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `Standalone::new(Config::new(device(), &rom))`. `rp2040::standalone` and
   `rp2040::description` are gone.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
-  `microsim-loader` and `microsim-netlist`.
+  `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
@@ -49,6 +49,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   30 MHz, whose period is no whole number of picoseconds.
 - A chip that is held in reset, or asleep with its clock stopped, no longer
   reports a speed grade finding for a clock of 0 Hz.
+- Breaking: the enums of faults, findings and errors, such as `Fault`,
+  `FindingKind` and `PartError`, are `#[non_exhaustive]`, so a `match` on them
+  needs an arm for the rest.
 
 ## 0.1.0
 

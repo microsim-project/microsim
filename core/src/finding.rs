@@ -18,6 +18,7 @@ use crate::sim::net::{Level, NetId};
 
 /// The kinds of finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum FindingKind {
     /// An input that matters was read while its net was floating: nothing
     /// drove it and no pull held it. On hardware it reads as noise.

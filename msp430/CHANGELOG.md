@@ -36,7 +36,7 @@ What changes for users of `microsim-msp430`.
   parameter, and `fr2xx::sys::Shared` has new fields.
 - Breaking: `wdt::new` and `fr2xx::wdt::new` take the address of WDTCTL, and
   `timer_a::Shared` has a new method, `follow`.
-- Breaking: uses `microsim-core` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0
 

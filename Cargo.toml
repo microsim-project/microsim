@@ -55,7 +55,7 @@ microsim-board = { path = "board", version = "0.2.0" }
 microsim-core = { path = "core", version = "0.2.0" }
 microsim-desc = { path = "desc", version = "0.2.0" }
 microsim-devices = { path = "devices", version = "0.2.0" }
-microsim-loader = { path = "loader", version = "0.1.0" }
+microsim-loader = { path = "loader", version = "0.2.0" }
 microsim-msp430 = { path = "msp430", version = "0.2.0" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.2.0" }

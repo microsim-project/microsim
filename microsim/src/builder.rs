@@ -320,6 +320,7 @@ impl PartBuilder {
 
 /// Why a part cannot be built by its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PartError {
     /// The registry has no part of the name.
     NoSuchPart(NoSuchPart),

@@ -1148,6 +1148,7 @@ const MASTER: &str = "a bus master's access to memory";
 
 /// Why a chip cannot be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BuildError {
     /// The board puts a pin the chip does not have on one of its nets.
     NoSuchPin(NoSuchPin),

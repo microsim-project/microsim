@@ -30,6 +30,10 @@ What changes for users of `microsim-core`.
   if its period is no whole number of picoseconds.
 - A chip that is held in reset, or asleep with its clock stopped, no longer
   reports a speed grade finding for a clock of 0 Hz.
+- Breaking: `Fault`, `ComponentFault`, `PeripheralFault`, `FindingKind`,
+  `BuildError` and `SetError` are `#[non_exhaustive]`, so a `match` on them needs
+  an arm for the rest.
+- Breaking: uses `microsim-loader` 0.2.0.
 
 ## 0.1.0
 

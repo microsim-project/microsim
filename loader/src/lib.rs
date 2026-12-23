@@ -16,6 +16,7 @@ pub struct Segment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoadError {
     /// Malformed Intel HEX, with the 1-based line number.
     Hex { line: usize, reason: &'static str },

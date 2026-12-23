@@ -690,6 +690,7 @@ impl Params {
 
 /// Why a parameter cannot be set as asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SetError {
     /// The datasheet does not give the value asked for.
     NotGiven(NotGiven),

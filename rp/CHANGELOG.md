@@ -11,7 +11,7 @@ What changes for users of `microsim-rp`.
   `Config::new(device(), &rom)`. `Standalone::new(config)` replaces
   `rp2040::standalone(config)`, and `rp2040::device()` or `CHIPS` replaces
   `rp2040::description()`.
-- Breaking: uses `microsim-core` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0
 

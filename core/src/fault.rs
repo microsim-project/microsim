@@ -11,6 +11,7 @@ use crate::{Component, ComponentId, FindingKind};
 
 /// What stops a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fault {
     /// The model of `component` stopped the run with `fault`.
     Component { component: Component, fault: ComponentFault },
@@ -63,6 +64,7 @@ impl std::error::Error for Fault {}
 /// What stops a run in one component, such as a chip or a part. The
 /// simulation names the component: see [`Fault::Component`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ComponentFault {
     /// The word at `pc` is not an instruction of this CPU.
     ///
@@ -174,6 +176,7 @@ impl std::error::Error for ComponentFault {}
 /// What stops a run in one of a chip's peripherals. The chip names the
 /// peripheral: see [`ComponentFault::Peripheral`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PeripheralFault {
     /// Firmware asked the peripheral for something the emulator does not
     /// model yet, such as a setting of one of its registers.

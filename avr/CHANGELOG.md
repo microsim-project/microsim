@@ -14,7 +14,7 @@ What changes for users of `microsim-avr`.
 - ADC: an auto triggered first differential conversion follows CKADC2, which
   the trigger does not reset, as on an ATmega2560. It was timed as one that
   ADSC starts before.
-- Breaking: uses `microsim-core` 0.2.0.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0
 

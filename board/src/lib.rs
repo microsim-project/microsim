@@ -677,6 +677,7 @@ impl Board {
 
 /// Why a board could not be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// The catalogue has no part of the component's value, and it is neither
     /// placed nor left out.
