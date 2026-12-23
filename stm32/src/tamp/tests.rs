@@ -441,6 +441,30 @@ fn an_input_enabled_at_high_sets_its_flag_and_one_enabled_at_low_does_not() {
     }
 }
 
+/// An input on a pad in the RTC domain, such as PC13, sees its pin while it is
+/// disabled too, so that enabling it at its active level sets nothing. The next
+/// edge sets the flag.
+///
+/// RM0444 rev 6 section 4.1.2 has PC13 in the RTC domain. A revision B
+/// STM32G071 on a NUCLEO-G071RB, whose button B1 pulls PC13 up, never sets
+/// TAMP1F as TAMP1E is set with TAMP1TRG 0, but does as TAMP1TRG then goes
+/// from 1 to 0, or as the pin rises.
+#[test]
+fn an_input_in_the_rtc_domain_enabled_at_its_active_level_sets_no_flag() {
+    for trg in [0, TRG1] {
+        let level = if trg == 0 { Drive::High } else { Drive::Low };
+        let mut p = pins(level, Drive::Low);
+        p.set(reg::CR2, trg).set(reg::CR1, IN1);
+        assert_eq!(p.sr(), 0, "{trg:#x}");
+    }
+    let mut p = pins(Drive::High, Drive::Low);
+    p.set(reg::CR2, TRG1).set(reg::CR1, IN1).set(reg::CR2, 0);
+    assert_eq!(p.sr(), 1);
+    let mut p = pins(Drive::High, Drive::Low);
+    p.set(reg::CR1, IN1).drive(0, Drive::Low).drive(0, Drive::High);
+    assert_eq!(p.sr(), 1);
+}
+
 /// A change of TAMPxTRG while the input is on sets the flag if the pin is at
 /// the level it makes active.
 ///

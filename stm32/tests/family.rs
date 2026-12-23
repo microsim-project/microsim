@@ -35,6 +35,7 @@ const OTHER: Family = Family {
     stops: None,
     freezes: |_| false,
     lsco_over_port: false,
+    rtc_domain_output: None,
     factory: &[],
     calibration: |_, _| Vec::new(),
     unique_id: None,

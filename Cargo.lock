@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-py32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-stm32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",

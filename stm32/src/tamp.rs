@@ -29,19 +29,21 @@
 //! configuration". Where the package bonds another pad to the same pin, that
 //! pad's port drives it as before.
 //!
-//! The pin is seen as low while TAMPxE is clear, and TAMPxTRG inverts it:
-//! TAMPxF is set when a change of the pin, of TAMPxE or of TAMPxTRG makes
-//! that level rise while TAMPxE is set. That is the rising edge, or with
-//! TAMPxTRG the falling one, of section 31.3.4, and its caution that a pin
-//! already high as TAMPxE is set with TAMPxTRG 0 sets the flag. The chip
-//! above has it so, without RTCCLK too: enabling at high with TAMPxTRG 0
-//! sets the flag, enabling at low with TAMPxTRG 1 does not, changing
-//! TAMPxTRG while TAMPxE is set sets it if the pin goes to the active level,
-//! clearing TAMPxE never does, and clearing the flag while the pin stays at
-//! its active level does not set it again. The flag is set at once: the chip
-//! has it by the second read of TAMP_SR after the write that enables the
-//! input. A floating pin, or one at a level nobody knows, is seen as low and
-//! is a finding.
+//! The detection sees the pin's level, inverted by TAMPxTRG: TAMPxF is set
+//! when a change of the pin, of TAMPxE or of TAMPxTRG makes that level rise
+//! while TAMPxE is set. That is the rising edge, or with TAMPxTRG the falling
+//! one, of section 31.3.4. While TAMPxE is clear, it sees the pin as low,
+//! unless the pad is in the RTC domain (section 4.1.2), so that a pin already
+//! high as TAMPxE is set with TAMPxTRG 0 sets the flag, as the caution there
+//! has it, but only on a pad outside that domain. The chip above has it so,
+//! without RTCCLK too: on PA0, enabling at high with TAMPxTRG 0 sets the flag
+//! and enabling at low with TAMPxTRG 1 does not, while on PC13 enabling at
+//! high sets nothing. On both, changing TAMPxTRG while TAMPxE is set sets it
+//! if the pin goes to the active level, clearing TAMPxE never does, and
+//! clearing the flag while the pin stays at its active level does not set it
+//! again. The flag is set at once: the chip has it by the second read of
+//! TAMP_SR after the write that enables the input. A floating pin, or one at a
+//! level nobody knows, is seen as low and is a finding while TAMPxE is set.
 // TODO: measure on hardware a falling edge of the pin itself with TAMPxTRG 1,
 // which needs something outside the chip to drive the pin (the model: as the
 // rising one).
@@ -203,8 +205,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cx.sim.nets_mut().drive(taken, Drive::Low, now);
         let gpio = (letter, number);
         let pull = cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad));
+        let rtc_domain = chip.in_rtc_domain(pad);
         let (has, seen, level, sampler, pulling) = (false, false, None, None, false);
-        inputs[bit] = Some(Input { pin, gpio, taken, has, seen, level, pull, sampler, pulling });
+        inputs[bit] =
+            Some(Input { pin, gpio, rtc_domain, taken, has, seen, level, pull, sampler, pulling });
     }
     let wakes = cx.signal(pwr::TAMP_WAKES);
     let regs = Regs {
@@ -291,12 +295,15 @@ struct Input {
     pin: Pin,
     /// Its pad's GPIO, by its port's letter and its number.
     gpio: (char, usize),
+    /// Its pad is in the RTC domain, and the detection sees the pin while
+    /// TAMPxE is clear too.
+    rtc_domain: bool,
     /// The driver of its signal in [`TAKEN`].
     taken: DriverId,
     /// TAMP has the pin.
     has: bool,
-    /// The level last seen, the pin's while TAMPxE is set and low while it is
-    /// clear, inverted by TAMPxTRG.
+    /// The level last seen, the pin's while TAMPxE is set or the pad is in the
+    /// RTC domain and otherwise low, inverted by TAMPxTRG.
     seen: bool,
     /// The pin's level last read while TAMPxE is set, for the findings.
     level: Option<Level>,
@@ -380,9 +387,9 @@ impl Regs {
         for bit in 0..3 {
             let Some(input) = &mut self.inputs[bit] else { continue };
             let on = self.cr1 >> bit & 1 != 0;
-            let high = on && {
+            let high = (on || input.rtc_domain) && {
                 let level = cx.nets.reading_at(input.pin.input, now);
-                if input.level != Some(level) {
+                if on && input.level != Some(level) {
                     input.level = Some(level);
                     if let Some(finding) = Finding::unclear_input(level, input.pin.net, now, BY) {
                         cx.report(finding);

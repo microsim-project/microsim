@@ -60,10 +60,10 @@ microsim-msp430 = { path = "msp430", version = "0.2.0" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.1.0" }
 microsim-proto = { path = "proto", version = "0.1.0" }
-microsim-py32 = { path = "py32", version = "0.1.0" }
+microsim-py32 = { path = "py32", version = "0.2.0" }
 microsim-riscv = { path = "riscv", version = "0.1.0" }
 microsim-rp = { path = "rp", version = "0.1.0" }
-microsim-stm32 = { path = "stm32", version = "0.1.0" }
+microsim-stm32 = { path = "stm32", version = "0.2.0" }
 microsim-stm8 = { path = "stm8", version = "0.1.0" }
 microsim-svd = { path = "tools/svd" }
 microsim-wdc = { path = "wdc", version = "0.1.0" }

@@ -44,6 +44,17 @@ fn the_temporization_is_250_us_typical_and_400_us_at_most() {
     assert_eq!(tempo, Limits { minimum: None, typical, maximum });
 }
 
+/// RM0444 rev 6 section 4.1.2: PC13, PC14 and PC15 are in the RTC domain,
+/// which the power switch supplies.
+#[test]
+fn pc13_to_pc15_are_in_the_rtc_domain() {
+    let chip = device();
+    let mut pads: Vec<&str> =
+        chip.pins.iter().map(String::as_str).filter(|pad| chip.in_rtc_domain(pad)).collect();
+    pads.sort_unstable();
+    assert_eq!(pads, ["PC13", "PC14", "PC15"]);
+}
+
 /// DS12232 rev 5 table 41: fHSI16 is 15.88 to 16.08 MHz at 3 V and 30 °C, and
 /// drifts by -2 to 1.5 % over temperature and by -0.1 to 0.05 % over VDD.
 /// tsu(HSI16) is 0.8 µs typical and 1.2 µs at most.

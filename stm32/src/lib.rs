@@ -561,6 +561,13 @@ impl Description {
         let others = group.into_iter().flatten().map(String::as_str);
         std::iter::once(pad).chain(others.filter(move |&other| other != pad))
     }
+
+    /// Whether `pad` is in the RTC domain, as [`Family::rtc_domain_output`]
+    /// gives it.
+    pub fn in_rtc_domain(&self, pad: &str) -> bool {
+        let kind = self.outputs.pads.get(pad).map(String::as_str);
+        kind.is_some_and(|kind| self.family.rtc_domain_output == Some(kind))
+    }
 }
 
 /// A chip's core, which decides the type of the chip that is built: an
@@ -713,6 +720,10 @@ pub struct Family {
     /// data register reads the pin. Without it, a setup that drives or pulls
     /// the pin is refused, and the pin reads as 0.
     pub lsco_over_port: bool,
+    /// The kind of output, in the chip's description, of the pads in the RTC
+    /// domain, which the power switch supplies, if the family's models tell
+    /// them from the others: see [`Description::in_rtc_domain`].
+    pub rtc_domain_output: Option<&'static str>,
     /// The words that production programs into each chip, by address, as on a
     /// typical chip: see [`factory`].
     pub factory: &'static [(u32, u32)],
@@ -759,6 +770,7 @@ impl Family {
         stops: Some(pwr::stops),
         freezes: gate::freezes,
         lsco_over_port: false,
+        rtc_domain_output: None,
         factory: &[],
         calibration: signature::c0,
         unique_id: Some(signature::C0),
@@ -788,6 +800,9 @@ impl Family {
         freezes: gate::freezes,
         // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.
         lsco_over_port: true,
+        // RM0444 rev 6 section 4.1.2 and DS12232 rev 5 table 52 note 2: PC13,
+        // PC14 and PC15.
+        rtc_domain_output: Some("power_switch"),
         factory: &[],
         calibration: signature::g0,
         unique_id: Some(signature::G0),
@@ -818,6 +833,7 @@ impl Family {
         stops: None,
         freezes: gate::freezes,
         lsco_over_port: false,
+        rtc_domain_output: None,
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),

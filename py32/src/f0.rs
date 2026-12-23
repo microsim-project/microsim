@@ -49,6 +49,7 @@ pub const FAMILY: Family = Family {
     stops: Some(pwr::stops),
     freezes: pwr::freezes,
     lsco_over_port: false,
+    rtc_domain_output: None,
     factory: &FACTORY,
     calibration: adc::calibration,
     unique_id: Some(UNIQUE_ID),
