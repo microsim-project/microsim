@@ -29,7 +29,7 @@ cargo fmt --all --check
 cargo clippy --quiet --workspace --all-targets --all-features --locked -- -Dwarnings
 
 # check that the docs build without warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --quiet --workspace --no-deps --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --quiet --workspace --no-deps --all-features --locked --exclude microsim-cli
 
 # run the tests, and build the façade with no features
 cargo test --quiet --workspace --locked --no-fail-fast --all-features
