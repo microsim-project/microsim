@@ -22,9 +22,6 @@
 //!
 //! PUD in MCUCR disables the pull-ups of all ports, through another net of the
 //! chip's own: see [`Pins::disable_pull_ups_by`].
-//!
-//! A peripheral can also disable a pin's digital input, as DIDRx do: its bit
-//! of PINx then reads 0. See [`Takeover::DigitalInputOff`].
 
 use std::iter;
 
@@ -32,7 +29,9 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electricals, InputId, Level, NetId, Thresholds};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
+};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
@@ -60,34 +59,19 @@ pub enum Takeover {
     /// override of AD7:0 by the external memory interface, DDOE, PVOE and
     /// PUOE all set, in DS40002211A table 13-4.
     Bus { enabled: NetId, value: NetId },
-    /// While this net is high, the pin's digital input is disabled and its
-    /// bit of PINx reads 0, as DIDR0 to DIDR2 have it (DS40002211A sections
-    /// 25.2.3, 26.8.6 and 26.8.7). The pin is otherwise the port's, and the
-    /// port needs not follow the net, as it only changes what PINx reads.
-    DigitalInputOff(NetId),
 }
 
 impl Takeover {
-    /// The nets the port follows for the takeover.
+    /// The nets the takeover follows.
     fn nets(self) -> impl Iterator<Item = NetId> {
         let (first, second) = match self {
             Takeover::Output(net)
             | Takeover::Input(net)
             | Takeover::PortValue(net)
-            | Takeover::Jtag { enabled: net, .. } => (Some(net), None),
-            Takeover::Bus { enabled, value } => (Some(enabled), Some(value)),
-            Takeover::DigitalInputOff(_) => (None, None),
+            | Takeover::Jtag { enabled: net, .. } => (net, None),
+            Takeover::Bus { enabled, value } => (enabled, Some(value)),
         };
-        first.into_iter().chain(second)
-    }
-
-    /// The net that is high while the takeover disables the pin's digital
-    /// input, if it does.
-    fn digital_input_off(self) -> Option<NetId> {
-        match self {
-            Takeover::Jtag { enabled: net, .. } | Takeover::DigitalInputOff(net) => Some(net),
-            _ => None,
-        }
+        iter::once(first).chain(second)
     }
 }
 
@@ -103,9 +87,9 @@ pub struct Regs {
     nets: [NetId; 8],
     /// Each pin's input, which reads its net against the chip's rails.
     inputs: [Option<InputId>; 8],
-    /// For each pin, the nets that are high while a takeover disables its
-    /// digital input, as the JTAG interface and DIDRx do.
-    inputs_off: [Vec<NetId>; 8],
+    /// For each pin the JTAG interface can take, the net that is high while
+    /// it does.
+    jtag: [Option<NetId>; 8],
 }
 
 /// A port's side of its pins.
@@ -134,11 +118,14 @@ pub type Port = Async<Regs>;
 
 /// A port with its registers at `base`, driving `pins`.
 pub fn port(pins: Pins, base: u16) -> Port {
-    let inputs_off = pins.takeovers.each_ref().map(|takeovers| {
-        takeovers.iter().filter_map(|&takeover| takeover.digital_input_off()).collect()
+    let jtag = pins.takeovers.each_ref().map(|takeovers| {
+        takeovers.iter().find_map(|&takeover| match takeover {
+            Takeover::Jtag { enabled, .. } => Some(enabled),
+            _ => None,
+        })
     });
-    let (mask, nets, inputs) = (pins.mask, pins.nets, pins.inputs);
-    let regs = Regs { base, mask, ddr: 0, port: 0, nets, inputs, inputs_off };
+    let regs =
+        Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets, inputs: pins.inputs, jtag };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
@@ -169,7 +156,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
 impl Pins {
     /// The pins of a port on `nets`, with a driver on each, and an input
     /// with `thresholds` that reads it against the chip's rails. The driver of
-    /// each is as `electricals` have it.
+    /// each is as `electricals` have it. The inputs of the bits in `gated` can
+    /// be disabled, as DIDRn does (see [`crate::didr`]).
     ///
     /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
@@ -181,6 +169,7 @@ impl Pins {
         sim: &mut Builder,
         nets: [NetId; 8],
         mask: u8,
+        gated: u8,
         thresholds: &[(f64, Thresholds)],
         electricals: [impl Into<Electricals>; 8],
     ) -> Pins {
@@ -191,8 +180,9 @@ impl Pins {
         let now = sim.now();
         let inputs = std::array::from_fn(|bit| {
             let net = nets[bit];
+            let add = if gated & 1 << bit != 0 { Nets::add_gated_input } else { Nets::add_input };
             (mask & 1 << bit != 0)
-                .then(|| sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now))
+                .then(|| add(sim.nets_mut(), net, rails, thresholds.to_vec(), now))
         });
         Pins {
             mask,
@@ -342,8 +332,9 @@ impl Regs {
                 let sample = sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
                 for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
-                    let off = |&net: &NetId| cx.nets.level_at(net, sample) == Level::High;
-                    if self.inputs_off[bit].iter().any(off) {
+                    let jtag = self.jtag[bit];
+                    if jtag.is_some_and(|enabled| cx.nets.level_at(enabled, sample) == Level::High)
+                    {
                         continue;
                     }
                     let net = self.nets[bit];
@@ -423,7 +414,7 @@ impl Registers for Regs {}
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{MemoryMapped, Peripheral, Waits};
-    use microsim_core::sim::net::{Electrical, Nets, Threshold};
+    use microsim_core::sim::net::{Electrical, Threshold};
     use microsim_core::sim::{Effect, Sim};
 
     use super::*;
@@ -440,7 +431,8 @@ mod tests {
         sim.set_rails(u1, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let txd = sim.nets_mut().add("TXD");
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS, [Electrical::PLACEHOLDER; 8]);
+        let mut pins =
+            Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(1, Takeover::Output(txd));
         let drivers = pins.drivers;
         (sim, port(pins, 0x29), drivers, txd)
@@ -509,7 +501,8 @@ mod tests {
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let value = sim.nets_mut().add("OC0A");
         let timer = sim.build(bench).add_driver(value, Electrical::PLACEHOLDER);
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS, [Electrical::PLACEHOLDER; 8]);
+        let mut pins =
+            Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(6, Takeover::PortValue(value));
         let pd6 = pins.drivers[6];
         let mut port = port(pins, 0x29);
@@ -553,7 +546,8 @@ mod tests {
         let (sre, ad0) = (sim.nets_mut().add("SRE"), sim.nets_mut().add("AD0"));
         let enable = sim.build(bench).add_driver(sre, Electrical::PLACEHOLDER);
         let value = sim.build(bench).add_driver(ad0, Electrical::PLACEHOLDER);
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS, [Electrical::PLACEHOLDER; 8]);
+        let mut pins =
+            Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(0, Takeover::Bus { enabled: sre, value: ad0 });
         let pa0 = pins.drivers[0];
         let mut port = port(pins, 0x20);
@@ -583,41 +577,5 @@ mod tests {
         sim.nets_mut().drive(enable, Drive::Low, Time::ZERO);
         step(sim.nets(), 1, 0); // SRE clear again: PORTA0
         assert_eq!(drives, [Drive::High, Drive::Low, Drive::PullUp, Drive::HighZ, Drive::Low]);
-    }
-
-    /// DS40002211A section 26.8.6: "The corresponding PIN Register bit will
-    /// always read as zero when this bit is set." The pin still drives as
-    /// PORTxn says, and the port does not follow the net.
-    #[test]
-    fn a_pin_whose_digital_input_is_off_reads_0_in_pinx() {
-        let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let u1 = sim.add_component("U1", None);
-        sim.set_rails(u1, rails);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
-        let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PF{bit}")));
-        let adc0d = sim.nets_mut().add("ADC0D");
-        let didr = sim.build(bench).add_driver(adc0d, Electrical::PLACEHOLDER);
-        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF, &CMOS, [Electrical::PLACEHOLDER; 8]);
-        pins.take_over(0, Takeover::DigitalInputOff(adc0d));
-        let mut port = port(pins, 0x2F);
-        let clock = Clock::new(16_000_000);
-        let mut effects = Vec::new();
-        let mut cx = BusCx::new(0, sim.nets(), &clock, &mut effects);
-        port.write(0x30, Size::Byte, 0b11, &mut cx).unwrap(); // DDRF: PF1:0 outputs
-        port.write(0x31, Size::Byte, 0b11, &mut cx).unwrap(); // PORTF: high
-        let mut waits = Waits::default();
-        waits.poll(&mut port, &mut cx);
-        assert!(!waits.nets().contains(&adc0d), "the port does not follow ADC0D");
-        for effect in effects {
-            if let Effect::Drive { driver, drive, time } = effect {
-                sim.nets_mut().drive(driver, drive, time);
-            }
-        }
-        sim.nets_mut().drive(didr, Drive::High, Time::ZERO);
-        let mut effects = Vec::new();
-        let mut cx = BusCx::new(10, sim.nets(), &clock, &mut effects);
-        assert_eq!(port.read(0x2F, Size::Byte, &mut cx), Ok(0b10));
     }
 }

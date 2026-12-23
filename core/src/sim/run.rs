@@ -256,6 +256,7 @@ impl Sim {
     fn apply(&mut self, effects: &mut Vec<Effect>, found: &mut Vec<Finding>) {
         let mut drives = Vec::with_capacity(effects.len());
         let mut moves = Vec::new();
+        let mut enables = Vec::new();
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
@@ -264,6 +265,9 @@ impl Sim {
                 }
                 Effect::AimCrossing { crossing, net, against, volts, time } => {
                     moves.push((crossing, Some((net, against)), volts, time));
+                }
+                Effect::EnableInput { input, enabled, time } => {
+                    enables.push((input, enabled, time));
                 }
                 Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
@@ -281,6 +285,9 @@ impl Sim {
                     self.nets.aim_crossing(crossing, net, against, volts, time);
                 }
             }
+        }
+        for (input, enabled, time) in enables {
+            self.nets.enable_input(input, enabled, time);
         }
     }
 

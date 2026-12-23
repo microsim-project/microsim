@@ -13,6 +13,7 @@ use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::*;
+use crate::Shared;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{build, label, load_elf, part_on, step_to};
 
@@ -715,11 +716,12 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut int = [None; INTS];
     (int[0], int[1]) = (Some(pd2.1), Some(pd3.1));
     let (pd3, pb0, pb1) = (pd3.0, pb0.0, pb1.0);
-    let pins = Pins { int, pcint, clock: None, digital_inputs: [[None; 8]; GROUPS] };
+    let pins = Pins { int, pcint, clock: None };
     let mut exint = placed(pins, Layout::as_on_the_atmega328p(), Vectors::default(), 0, None);
     let clock = Clock::new(16_000_000);
     let mut effects = Vec::new();
-    let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+    let mut shared = Shared::default();
+    let mut cx = BusCx::new(0, &nets, &clock, &mut effects).with_shared(&mut shared);
     let mut waits = Waits::default();
     let mut watched = |addr: u16, value: u8| {
         exint.write(u32::from(addr), Size::Byte, u32::from(value), &mut cx).unwrap();
@@ -773,8 +775,7 @@ fn a_clock_on_int0_wakes_the_logic_only_for_its_edges() {
     nets.drive(driver, Drive::Clock(square), Time::ZERO);
     let mut int = [None; INTS];
     int[0] = Some(input);
-    let pins =
-        Pins { int, pcint: [[None; 8]; GROUPS], clock: None, digital_inputs: [[None; 8]; GROUPS] };
+    let pins = Pins { int, pcint: [[None; 8]; GROUPS], clock: None };
     let mut vectors = Vectors { int: [None; INTS], pcint: [None; GROUPS] };
     vectors.int[0] = Some(1);
     let mut exint = Exint::placed(pins, Layout::as_on_the_atmega328p(), vectors);

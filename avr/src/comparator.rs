@@ -45,8 +45,10 @@
 //! chip's own that the comparator drives with ACO and ACIC: see
 //! [`crate::timer16`].
 //!
-//! Not modelled, and a fault: disabling the digital inputs of the ATmega16U2's
-//! comparator's pins (DIDR1), and ACIC on a chip without a Timer/Counter1 to
+//! DIDR1 disables the digital inputs of the comparator's pins (see
+//! [`crate::didr`]).
+//!
+//! Not modelled, and a fault: ACIC on a chip without a Timer/Counter1 to
 //! capture it. What section 25.2.2 warns can raise an interrupt is a fault too:
 //! a change of ACD or ACIS while ACIE is set. A write that sets ACIE changes
 //! them before it is. The reserved ACIS 01 and the reserved bits and inputs of
@@ -62,6 +64,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
+use crate::didr::{self, Didr};
 use crate::layout::{Layout, ModelledRegister};
 
 pub const ACSR: u16 = 0x50;
@@ -476,6 +479,7 @@ pub struct Regs {
     /// The nets of AIN1 to AIN6.
     negatives: [NetId; 6],
     cmux: u8,
+    didr1: Didr,
 }
 
 pub type Ac = Async<Regs>;
@@ -484,19 +488,23 @@ pub type Ac = Async<Regs>;
 ///
 /// Its interrupt is at `vector`, and it compares `wires` with one of
 /// `negatives`, AIN1 to AIN6, as `parameters` have it. Timer/Counter1
-/// captures it through `capture`, where it can.
+/// captures it through `capture`, where it can. DIDR1 disables `didr1`.
 pub fn placed(
     layout: Layout,
     vector: u32,
     wires: Wires,
     negatives: [NetId; 6],
+    didr1: didr::Bits,
     parameters: Parameters,
     capture: Option<Capture>,
 ) -> Ac {
     let Parameters { bandgap, delay } = parameters;
     let comparator = Comparator::new(vector, wires, bandgap, delay).with_capture(capture);
-    let regs = Regs { layout, comparator, negatives, cmux: 0 };
-    Async::new(regs, async |cx: Cx<Regs>| behaviour(&cx).await)
+    let regs = Regs { layout, comparator, negatives, cmux: 0, didr1: Didr::new(didr1) };
+    Async::new(regs, async |cx: Cx<Regs>| {
+        cx.access(|regs, bus| regs.didr1.start(bus));
+        behaviour(&cx).await;
+    })
 }
 
 impl Compares for Regs {
@@ -529,7 +537,7 @@ impl MemoryMapped for Regs {
         Ok(u32::from(match self.layout.model(addr as u16) {
             ACSR => self.comparator.read(self.comparator.acbg_since, cx),
             ACMUX => self.cmux,
-            DIDR1 => 0,
+            DIDR1 => self.didr1.read(),
             addr => unreachable!("not a comparator register: {addr:#x}"),
         }))
     }
@@ -550,10 +558,7 @@ impl MemoryMapped for Regs {
                 written
             }
             ACMUX => self.write_acmux(value),
-            DIDR1 if value != 0 => {
-                unmodelled("disabling the digital inputs of AIN0 to AIN6 (DIDR1)")
-            }
-            DIDR1 => Ok(()),
+            DIDR1 => self.didr1.write(value, cx),
             addr => unreachable!("not a comparator register: {addr:#x}"),
         }
     }

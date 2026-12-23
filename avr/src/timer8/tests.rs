@@ -65,8 +65,10 @@ impl Bench {
                     self.sim.nets_mut().drive(driver, drive, time);
                 }
                 Effect::Finding(finding) => self.findings.push(finding),
-                Effect::MoveCrossing { .. } | Effect::AimCrossing { .. } => {
-                    unreachable!("a timer has no comparator")
+                Effect::MoveCrossing { .. }
+                | Effect::AimCrossing { .. }
+                | Effect::EnableInput { .. } => {
+                    unreachable!("a timer has no comparator and no gated input")
                 }
             }
         }

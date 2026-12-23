@@ -39,6 +39,7 @@ pub mod clock_switch;
 pub mod comparator;
 pub mod cpu;
 pub mod device;
+pub mod didr;
 pub mod eeprom;
 pub mod exint;
 pub mod fuses;
@@ -119,6 +120,8 @@ pub struct Shared {
     pub flash_busy: bool,
     /// Where interrupts find their vectors, and when they are held.
     pub vectors: Vectors,
+    /// The pins whose digital inputs are disabled, and those of interrupts.
+    pub inputs: didr::Inputs,
 }
 
 /// What the interrupt vector bits of MCUCR, IVSEL and IVCE, say to the CPU.

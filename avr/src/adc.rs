@@ -107,13 +107,8 @@
 //! An ADC clock faster than the 1000 kHz of table 31-9 is a finding, and so is
 //! one outside 50 to 200 kHz for a differential conversion (table 31-10).
 //!
-//! A bit of DIDR0, DIDR1 or DIDR2 disables the digital input of its pin,
-//! whose bit of PINx then reads 0 (sections 25.2.3, 26.8.6 and 26.8.7). Bits
-//! without a port pin behind them, such as ADC7D:ADC6D of the ATmega48
-//! family, read 0. DS40002061B tables 14-7 and 14-8 have a pin change
-//! interrupt that PCMSKx and PCICR enable keep the input on, which the text
-//! of DIDR0 contradicts, so a pin with both its bit of DIDRx and of PCMSKx
-//! set is a fault.
+//! DIDR0, DIDR1 and DIDR2 disable the digital inputs of the pins (see
+//! [`crate::didr`]).
 //!
 //! Not modelled, and a fault:
 //!
@@ -139,6 +134,7 @@ use microsim_core::sim::{Measured, Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1};
+use crate::didr::{self, Didr};
 use crate::layout::{Layout, ModelledRegister};
 use crate::power;
 use crate::sleep::Mode;
@@ -278,24 +274,10 @@ pub struct Wires {
     /// The drivers of the nets that are high while the ADC follows each
     /// source, but for the comparator, which is part of the ADC.
     pub selects: [Option<DriverId>; 7],
-    /// For each channel of `inputs`, what DIDR0's and then DIDR2's bit
-    /// disables, where the channel is a port pin.
-    pub digital_inputs: Vec<Option<DigitalInput>>,
-    /// What AIN0D and AIN1D of DIDR1 disable.
-    pub ain_digital_inputs: [DigitalInput; 2],
+    /// What DIDR0, DIDR1 and DIDR2 disable.
+    pub didr: [didr::Bits; 3],
     /// The drivers through which Timer/Counter1 captures the comparator.
     pub capture: Option<comparator::Capture>,
-}
-
-/// What a bit of DIDRx is wired to.
-#[derive(Clone, Copy, Debug)]
-pub struct DigitalInput {
-    /// The driver of the net that is high while the bit is set, which
-    /// disables the pin's digital input.
-    pub off: DriverId,
-    /// The net that is high while PCMSKx enables a pin change interrupt on
-    /// the pin, if it has one.
-    pub pin_change: Option<NetId>,
 }
 
 /// What a source of auto triggers is wired to.
@@ -375,8 +357,6 @@ pub struct Regs {
     mux5: bool,
     adts: u8,
     admux: u8,
-    /// DIDR0, DIDR1 and DIDR2.
-    didr: [u8; 3],
     /// The last result, if it has a defined value.
     result: Option<u16>,
     /// Whether ADCL was read and ADCH not since.
@@ -398,6 +378,8 @@ pub struct Regs {
     requested: Option<u64>,
     /// Whether a conversion is under way.
     converting: bool,
+    /// DIDR0, DIDR1 and DIDR2.
+    didr: [Didr; 3],
     /// How often ADEN has been cleared, which ends a conversion.
     disabled: u64,
 }
@@ -418,6 +400,7 @@ pub fn placed(
     let compared =
         comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
     let (aci, capture) = (wires.aci, wires.capture);
+    let didr = wires.didr.map(Didr::new);
     let regs = Regs {
         kind,
         layout,
@@ -441,7 +424,6 @@ pub fn placed(
         mux5: false,
         adts: 0,
         admux: 0,
-        didr: [0; 3],
         result: Some(0),
         locked: false,
         enabled_at: None,
@@ -451,6 +433,7 @@ pub fn placed(
         initialised: false,
         requested: None,
         converting: false,
+        didr,
         disabled: 0,
     };
     Async::new(regs, behaviour)
@@ -458,6 +441,7 @@ pub fn placed(
 
 /// Convert, and compare.
 async fn behaviour(cx: Cx<Regs>) {
+    cx.access(|regs, bus| regs.didr.iter().for_each(|didr| didr.start(bus)));
     join(converter(&cx), comparator::behaviour(&cx)).await;
 }
 
@@ -903,51 +887,6 @@ impl Compares for Regs {
     }
 }
 
-impl Regs {
-    /// What the bits of DIDR0, DIDR1 or DIDR2 disable, by `register`, 0 to 2,
-    /// where they have a port pin behind them.
-    fn digital_inputs(&self, register: usize) -> [Option<DigitalInput>; 8] {
-        let wires = &self.wires;
-        std::array::from_fn(|bit| match register {
-            0 => wires.digital_inputs.get(bit).copied().flatten(),
-            1 => wires.ain_digital_inputs.get(bit).copied(),
-            _ => wires.digital_inputs.get(8 + bit).copied().flatten(),
-        })
-    }
-
-    /// Write DIDR0, DIDR1 or DIDR2, by `register`, 0 to 2, and drive the nets
-    /// of the bits that change. A bit without a pin stays 0.
-    fn write_didr(
-        &mut self,
-        register: usize,
-        value: u8,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        let inputs = self.digital_inputs(register);
-        let writable =
-            (0..8).filter(|&bit| inputs[bit].is_some()).fold(0, |mask, bit| mask | 1 << bit);
-        let value = value & writable;
-        let time = cx.time();
-        for (bit, input) in inputs.iter().enumerate() {
-            let Some(input) = input.filter(|_| value & 1 << bit != 0) else { continue };
-            if input.pin_change.is_some_and(|net| cx.nets.level_at(net, time) == Level::High) {
-                return undefined(PIN_CHANGE_OFF);
-            }
-        }
-        let changed = std::mem::replace(&mut self.didr[register], value) ^ value;
-        for (bit, input) in inputs.iter().enumerate() {
-            let Some(input) = input.filter(|_| changed & 1 << bit != 0) else { continue };
-            cx.drive(input.off, if value & 1 << bit != 0 { Drive::High } else { Drive::Low });
-        }
-        Ok(())
-    }
-}
-
-/// The fault of a pin whose digital input is disabled while PCMSKx enables
-/// its pin change interrupt, which the datasheets leave open.
-pub const PIN_CHANGE_OFF: &str =
-    "a pin change interrupt on a pin whose digital input is disabled (PCMSKx, DIDRx)";
-
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
@@ -967,9 +906,9 @@ impl MemoryMapped for Regs {
             }
             ADMUX => self.admux,
             ACSR => self.comparator.read(self.bandgap_since(cx), cx),
-            DIDR0 => self.didr[0],
-            DIDR1 => self.didr[1],
-            DIDR2 => self.didr[2],
+            DIDR0 => self.didr[0].read(),
+            DIDR1 => self.didr[1].read(),
+            DIDR2 => self.didr[2].read(),
             addr => unreachable!("not an ADC register: {addr:#x}"),
         }))
     }
@@ -999,9 +938,9 @@ impl MemoryMapped for Regs {
                 self.comparator.drive(cx);
                 written
             }
-            DIDR0 => self.write_didr(0, value, cx),
-            DIDR1 => self.write_didr(1, value, cx),
-            DIDR2 => self.write_didr(2, value, cx),
+            DIDR0 => self.didr[0].write(value, cx),
+            DIDR1 => self.didr[1].write(value, cx),
+            DIDR2 => self.didr[2].write(value, cx),
             ADCL | ADCH => Ok(()),
             addr => unreachable!("not an ADC register: {addr:#x}"),
         }

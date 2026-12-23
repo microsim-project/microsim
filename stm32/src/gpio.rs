@@ -900,8 +900,10 @@ mod tests {
             let drives = effects.into_iter().map(|effect| match effect {
                 Effect::Drive { driver, drive, time } => (driver, drive, time),
                 Effect::Finding(finding) => panic!("the port reported {finding:?}"),
-                Effect::MoveCrossing { .. } | Effect::AimCrossing { .. } => {
-                    unreachable!("a port has no comparator")
+                Effect::MoveCrossing { .. }
+                | Effect::AimCrossing { .. }
+                | Effect::EnableInput { .. } => {
+                    unreachable!("a port has no comparator and no gated input")
                 }
             });
             let drives: Vec<_> = drives.collect();

@@ -913,6 +913,16 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::AimCrossing { crossing, net, against, volts, time });
     }
 
+    /// Have an input that [`Nets::add_gated_input`] registered be enabled or
+    /// disabled from the time being processed on, as a peripheral does whose
+    /// register disables the input buffer of a pin. It reads so once the poll
+    /// or the access is over. If that changes its reading, it counts as a
+    /// change of its net.
+    pub fn enable_input(&mut self, input: InputId, enabled: bool) {
+        let time = self.moment();
+        self.effects.push(Effect::EnableInput { input, enabled, time });
+    }
+
     /// Whether the peripheral being polled is polled because its waker was
     /// woken. `None` when no chip polls it: a peripheral polled by hand,
     /// as in a test of it alone.
@@ -1481,6 +1491,7 @@ impl AddressMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::net::Rails;
 
     #[test]
     fn a_wrapped_peripheral_keeps_its_name_and_its_id() {
@@ -1709,5 +1720,15 @@ mod tests {
         BusCx::new(5, &nets, &clock, &mut effects).aim_crossing(crossing, net, against, volts);
         let time = Time::from_us(5);
         assert_eq!(effects, [Effect::AimCrossing { crossing, net, against, volts, time }]);
+    }
+
+    #[test]
+    fn an_input_disabled_on_the_bus_is_disabled_at_the_time_being_processed() {
+        let (mut nets, clock, mut effects) = bench();
+        let [vcc, gnd, net] = ["VCC", "GND", "PIN"].map(|name| nets.add(name));
+        let input = nets.add_gated_input(net, Rails { vcc, gnd }, Vec::new(), Time::ZERO);
+        BusCx::new(5, &nets, &clock, &mut effects).enable_input(input, false);
+        let time = Time::from_us(5);
+        assert_eq!(effects, [Effect::EnableInput { input, enabled: false, time }]);
     }
 }

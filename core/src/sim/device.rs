@@ -79,6 +79,13 @@ pub enum Effect {
         volts: Voltage,
         time: Time,
     },
+    /// Have an input that [`Nets::add_gated_input`] registered be enabled or
+    /// disabled from `time` on.
+    EnableInput {
+        input: InputId,
+        enabled: bool,
+        time: Time,
+    },
     /// Something probably wrong was noticed. See [`crate::finding`]. The
     /// simulation names the component of whoever asked.
     Finding(Finding<()>),

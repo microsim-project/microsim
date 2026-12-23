@@ -59,6 +59,9 @@
 //! Mega 2560 board (`tests/firmware/sleep.c`) sets no PCIFx for a high pin in
 //! PCMSKx whose group PCICR does not enable, so the pin change logic holds the
 //! level that a clamped pin had. No other model sees its pins in those modes.
+//!
+//! An interrupt enabled on a pin whose digital input DIDRn disables is a fault:
+//! see [`crate::didr`].
 // TODO: confirm the timing and the records of INTn on hardware, and measure
 // whether a pin that changes while clamped sets PCIFx.
 
@@ -68,10 +71,11 @@ use std::ops::Bound;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::net::{Drive, InputId, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::adc::{self, Trigger};
+use crate::adc::Trigger;
+use crate::didr;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::{self, Mode};
@@ -145,20 +149,6 @@ pub struct Pins {
     /// The input of XTAL1, where that is a port pin too and carries the clock
     /// that the chip runs from.
     pub clock: Option<InputId>,
-    /// For each pin of PCINT0 to PCINT23 whose digital input DIDRx can
-    /// disable, the nets it shares with the ADC.
-    pub digital_inputs: [[Option<DigitalInput>; 8]; GROUPS],
-}
-
-/// The nets of a pin change interrupt's pin whose digital input DIDRx can
-/// disable, which the datasheets leave open with the interrupt on: see
-/// [`adc::PIN_CHANGE_OFF`].
-#[derive(Clone, Copy, Debug)]
-pub struct DigitalInput {
-    /// The driver of the net that is high while PCMSKx has the pin's bit set.
-    pub masked: DriverId,
-    /// The net that is high while DIDRx disables the pin's digital input.
-    pub off: NetId,
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -238,9 +228,6 @@ pub struct Exint {
     /// its net high.
     trigger: Option<Trigger>,
     triggering: bool,
-    /// What the drivers of [`DigitalInput::masked`] were last asked to do,
-    /// by group.
-    masked: [u8; GROUPS],
 }
 
 /// The records a sense mode selects: none for low level (0), both for any
@@ -309,7 +296,6 @@ impl Exint {
             clamping: false,
             trigger: None,
             triggering: false,
-            masked: [0; GROUPS],
         };
         exint.follow_pins();
         exint
@@ -542,7 +528,6 @@ impl Exint {
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
         self.drive_trigger(cx.cycle, cx);
-        self.drive_masked(cx);
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
@@ -555,25 +540,6 @@ impl Exint {
             if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
                 let net = cx.nets.input_net(input);
                 cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
-            }
-        }
-    }
-
-    /// Tell the ADC which pins of DIDRx PCMSKx has set, and fault if one has
-    /// its digital input disabled.
-    fn drive_masked(&mut self, cx: &mut BusCx) {
-        let time = cx.time();
-        for group in 0..GROUPS {
-            let before = std::mem::replace(&mut self.masked[group], self.pcmsk[group]);
-            for (bit, input) in self.pins.digital_inputs[group].iter().enumerate() {
-                let Some(input) = input else { continue };
-                let set = self.pcmsk[group] & 1 << bit != 0;
-                if set && cx.nets.level_at(input.off, time) == Level::High {
-                    cx.fault(PeripheralFault::Undefined { what: adc::PIN_CHANGE_OFF });
-                }
-                if (before ^ self.pcmsk[group]) & 1 << bit != 0 {
-                    cx.drive(input.masked, if set { Drive::High } else { Drive::Low });
-                }
             }
         }
     }
@@ -776,7 +742,7 @@ impl MemoryMapped for Exint {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Exint::write(self, addr as u16, value as u8, cx);
-        Ok(())
+        didr::interrupts_enabled(self.enabled().collect(), cx)
     }
 
     fn write_bit(
@@ -787,7 +753,7 @@ impl MemoryMapped for Exint {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         Exint::write_bit(self, addr as u16, bit, value, cx);
-        Ok(())
+        didr::interrupts_enabled(self.enabled().collect(), cx)
     }
 }
 

@@ -200,11 +200,17 @@ fn the_reserved_bits_of_acmux_fault() {
     assert_eq!(fault_of(1 << 3, 0, 0), in_ac(PeripheralFault::Undefined { what }));
 }
 
-/// Atmel-7799E section 22.2.3: disabling the digital inputs has no model.
+/// Atmel-7799E section 22.2.3 disables "the digital input buffer" alone: the
+/// comparator goes on comparing the pins.
 #[test]
-fn disabling_the_digital_inputs_faults() {
-    let what = "disabling the digital inputs of AIN0 to AIN6 (DIDR1)";
-    assert_eq!(fault_of(0, 1 << 6, 0), in_ac(PeripheralFault::Unmodelled { what }));
+fn pins_with_their_digital_inputs_disabled_are_still_compared() {
+    for (ain0, set) in [(2.0, true), (1.0, false)] {
+        let volts = [ain0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let (mut mcu, _) = comparing(board(0b100), 0, 0, volts);
+        mcu.cpu.r[18] = 0b11;
+        mcu.run(1000).unwrap();
+        assert_eq!(mcu.cpu.r[24] & ACO != 0, set, "AIN0 at {ain0} V");
+    }
 }
 
 /// Atmel-7799E section 22.2.1: ACIC has Timer/Counter1's input capture

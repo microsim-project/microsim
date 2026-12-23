@@ -92,6 +92,8 @@ pub(super) struct Input {
 enum Compare {
     /// A digital input's thresholds, against its rails: see [`Nets::read`].
     Thresholds { rails: Rails, thresholds: Vec<(f64, Thresholds)> },
+    /// The same, for an input that its one owner disables and enables.
+    Gated { rails: Rails, thresholds: Vec<(f64, Thresholds)>, enabled: bool },
     /// A voltage above another net: see [`Nets::crossing`].
     Crossing { against: NetId, volts: f64 },
     /// As a crossing, against a voltage that its one owner moves.
@@ -200,6 +202,42 @@ impl Nets {
         self.register(net, Compare::Thresholds { rails, thresholds }, time)
     }
 
+    /// Register an input as [`Nets::add_input`] does, that
+    /// [`Nets::enable_input`] can disable. It is a new one each time, as
+    /// disabling one must not disable another's.
+    ///
+    /// It is enabled at first.
+    pub fn add_gated_input(
+        &mut self,
+        net: NetId,
+        rails: Rails,
+        thresholds: Vec<(f64, Thresholds)>,
+        time: Time,
+    ) -> InputId {
+        self.register(net, Compare::Gated { rails, thresholds, enabled: true }, time)
+    }
+
+    /// Enable or disable `input`, which [`Nets::add_gated_input`] registered,
+    /// from `time` on.
+    ///
+    /// While disabled it reads [`Level::Low`] whatever its net does, as an
+    /// input buffer that is clamped to ground. If that changes its reading, it
+    /// counts as a change of its net.
+    pub fn enable_input(&mut self, input: InputId, enabled: bool, time: Time) {
+        let Compare::Gated { enabled: before, .. } = &mut self.inputs[input.0 as usize].compare
+        else {
+            panic!("only an input that was registered as gated can be enabled and disabled");
+        };
+        *before = enabled;
+        self.reread_these(&[input.0 as usize], time);
+    }
+
+    /// Whether `input` is enabled, as all are but those that
+    /// [`Nets::enable_input`] has disabled.
+    pub fn is_input_enabled(&self, input: InputId) -> bool {
+        !matches!(self.inputs[input.0 as usize].compare, Compare::Gated { enabled: false, .. })
+    }
+
     /// What a comparator reads `net` as against `volts` above `against`.
     ///
     /// At or above `volts` it is [`Level::High`], and below it
@@ -305,11 +343,12 @@ impl Nets {
     }
 
     /// Register an input on `net` that reads as `compare` says, or find the
-    /// one that does already unless it is movable. It reads again when `net`
-    /// changes, and so does a comparator when the net it compares against does.
+    /// one that does already unless it is movable or gated. It reads again when
+    /// `net` changes, and so does a comparator when the net it compares against
+    /// does.
     fn register(&mut self, net: NetId, compare: Compare, time: Time) -> InputId {
-        let movable = matches!(compare, Compare::Movable { .. });
-        let others = if movable { &[][..] } else { &self.nets[net.0 as usize].inputs };
+        let owned = matches!(compare, Compare::Movable { .. } | Compare::Gated { .. });
+        let others = if owned { &[][..] } else { &self.nets[net.0 as usize].inputs };
         let same = others.iter().find(|&&index| {
             let input = &self.inputs[index as usize];
             input.net == net && input.compare == compare
@@ -349,7 +388,10 @@ impl Nets {
     fn compare(&self, net: NetId, compare: &Compare) -> Wave {
         let clock_of = |net: NetId| self.nets[net.index()].clock();
         let clocks = match *compare {
-            Compare::Thresholds { rails, .. } => [net, rails.vcc, rails.gnd].map(clock_of),
+            Compare::Gated { enabled: false, .. } => return Wave::Steady(Level::Low),
+            Compare::Thresholds { rails, .. } | Compare::Gated { rails, .. } => {
+                [net, rails.vcc, rails.gnd].map(clock_of)
+            }
             Compare::Crossing { against, .. } | Compare::Movable { against, .. } => {
                 [clock_of(net), clock_of(against), None]
             }
@@ -364,7 +406,9 @@ impl Nets {
     /// What it reads in `half` of the period of the clock that decides it.
     fn compare_in(&self, net: NetId, compare: &Compare, half: Half) -> Level {
         match *compare {
-            Compare::Thresholds { rails, ref thresholds } => {
+            Compare::Gated { enabled: false, .. } => Level::Low,
+            Compare::Thresholds { rails, ref thresholds }
+            | Compare::Gated { rails, ref thresholds, .. } => {
                 self.read_when(net, rails, thresholds, When::In(half))
             }
             Compare::Crossing { against, volts } | Compare::Movable { against, volts } => {
@@ -2067,6 +2111,71 @@ mod tests {
         drive_through(nets, net, board, ohms(10_000.0), Drive::PullUp);
         drive_through(nets, net, board, ohms(10_000.0), Drive::PullDown);
         (board, net)
+    }
+
+    /// A disabled input reads low whatever its net does, and what the net has
+    /// become once it is enabled again. Both are changes of the net, but not
+    /// where the reading stays.
+    #[test]
+    fn a_gated_input_reads_low_while_it_is_disabled() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let output = driven_through(&mut nets, net, board, Drive::High);
+        let ns = Time::from_ns;
+        let input = nets.add_gated_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let plain = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        let changes = nets.changes(net);
+        nets.enable_input(input, false, ns(10));
+        assert_eq!((nets.is_input_enabled(input), nets.is_input_enabled(plain)), (false, true));
+        assert_eq!([input, plain].map(|input| nets.reading(input)), [Level::Low, Level::High]);
+        assert_eq!(nets.changes(net), changes + 1);
+        nets.drive(output, Drive::Low, ns(20));
+        let changes = nets.changes(net);
+        nets.enable_input(input, true, ns(30));
+        nets.enable_input(input, false, ns(40));
+        assert_eq!(nets.changes(net), changes, "low either way");
+        nets.drive(output, Drive::High, ns(50));
+        nets.enable_input(input, true, ns(60));
+        let expected = [(ns(0), Level::High), (ns(10), Level::Low), (ns(60), Level::High)];
+        assert_eq!(nets.readings(input), expected);
+    }
+
+    /// Each gated input has an owner of its own, even on one net.
+    #[test]
+    fn disabling_a_gated_input_leaves_another_like_it_enabled() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        driven_through(&mut nets, net, board, Drive::High);
+        let [one, other] =
+            std::array::from_fn(|_| nets.add_gated_input(net, board, CMOS.to_vec(), Time::ZERO));
+        nets.enable_input(one, false, Time::from_ns(10));
+        assert_eq!([one, other].map(|input| nets.reading(input)), [Level::Low, Level::High]);
+    }
+
+    /// A disabled input on a net that carries a clock has no edges.
+    #[test]
+    fn a_disabled_input_does_not_read_a_clock() {
+        use super::super::{Square, Wave};
+        use crate::units::Frequency;
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let square = Square::new(Frequency::from_hz(1_000_000), Time::ZERO);
+        driven_through(&mut nets, net, board, Drive::Clock(square));
+        let input = nets.add_gated_input(net, board, CMOS.to_vec(), Time::ZERO);
+        assert!(nets.reading_wave(input).clock().is_some());
+        nets.enable_input(input, false, Time::from_us(10));
+        assert_eq!(nets.reading_wave(input), Wave::Steady(Level::Low));
+        nets.enable_input(input, true, Time::from_us(20));
+        assert!(nets.reading_wave(input).clock().is_some());
+    }
+
+    #[test]
+    #[should_panic(expected = "only an input that was registered as gated")]
+    fn an_input_that_others_may_share_cannot_be_disabled() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let input = nets.add_input(net, board, CMOS.to_vec(), Time::ZERO);
+        nets.enable_input(input, false, Time::ZERO);
     }
 
     /// A comparator that a multiplexer moves away leaves the other inputs on

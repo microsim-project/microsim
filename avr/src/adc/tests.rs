@@ -18,7 +18,6 @@ use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 mod atmega48;
 mod capture;
 mod differential;
-mod digital_inputs;
 mod triggers;
 
 const VCC: f64 = 5.0;
@@ -972,4 +971,35 @@ fn changing_acis_with_acie_set_faults() {
     mcu.set_volts(VCC);
     let what = "a change of the analog comparator's ACD or ACIS with ACIE set";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
+}
+
+/// Section 26.8.6 disables "the digital input buffer" alone: a conversion of
+/// the pin goes on as before.
+#[test]
+fn a_pin_with_its_digital_input_disabled_still_converts() {
+    let mut mcu = load_elf_for(
+        board(),
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+            ldi r16, 1
+            sts DIDR0, r16
+            ldi r16, 1 << REFS0
+            sts ADMUX, r16
+            ldi r16, (1 << ADEN) | (1 << ADSC) | 7
+            sts ADCSRA, r16
+        1:  lds r16, ADCSRA
+            sbrc r16, ADSC
+            rjmp 1b
+            lds r24, ADCL
+            lds r25, ADCH
+        halt:
+            rjmp halt
+            "
+        ),
+    );
+    mcu.set_volts(VCC);
+    hold(&mut mcu, "PF0", 2.5);
+    mcu.run(100_000).unwrap();
+    assert_eq!(read(&mcu), 512);
 }
