@@ -392,12 +392,12 @@ impl Clock {
     pub fn longest_cycle(&self, from: u64, to: u64) -> Time {
         let mut longest = Time::ZERO;
         let mut end = u64::MAX;
-        for (index, segment) in self.segments.iter().enumerate().rev() {
+        for segment in self.segments.iter().rev() {
             let base = segment.base_edge;
             if base <= to && end > from {
                 // A period, as its edges are rounded.
                 longest = longest.max(Time(PS_PER_SECOND.div_ceil(u128::from(segment.hz)) as u64));
-                if index > 0 && base > from {
+                if base > from {
                     longest = longest.max(segment.base_time - self.time_of_edge(base - 1));
                 }
             }

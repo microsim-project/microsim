@@ -1097,10 +1097,11 @@ impl Nets {
     fn hold(&mut self, net: NetId, side: Side) {
         let state = &mut self.nets[net.0 as usize];
         let was_unsolved = state.is_unsolved();
-        let before = (state.joined > 0, state.side);
+        let before = state.side;
         state.joined += 1;
         state.side = state.side.and(side);
-        let regroup = state.resistors > 0 && before != (true, state.side);
+        // The first hold changes the side too, as a leaf is on neither.
+        let regroup = state.resistors > 0 && before != state.side;
         let clocked = !state.clocks().is_empty();
         if clocked {
             self.reclock(net);

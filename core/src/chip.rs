@@ -582,16 +582,16 @@ impl Chip {
         while !clocks.is_empty() {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
-            let started = self.change_clocks(clocks.frequency, &clocks.gates, cycle);
+            self.change_clocks(clocks.frequency, &clocks.gates, cycle);
             self.oscillate(&clocks.oscillators);
 
             // The peripherals were polled with the clocks as they were.
             // Poll those that wait for a clock to change, so that one that
             // counts another clock sees at which cycles that clock's edges
-            // now fall, and every one if a domain started, for those that
-            // were woken while it was stopped.
-            let also = if started { Also::All } else { Also::Nothing };
-            let (again, asked) = self.perform_once(cx, mem, cycle, polled, |_, _| ((), also));
+            // now fall. Those in a domain that starts are polled at its
+            // first edge.
+            let nothing = |_: &mut Io, _: &mut BusCx| ((), Also::Nothing);
+            let (again, asked) = self.perform_once(cx, mem, cycle, polled, nothing);
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
             event |= again.event;
@@ -724,24 +724,20 @@ impl Chip {
     }
 
     /// Change the chip's clock as `frequency` says, then open and close
-    /// `gates` in order, from the edge after `cycle`. Returns whether a
-    /// domain started.
+    /// `gates` in order, from the edge after `cycle`.
     fn change_clocks(
         &mut self,
         frequency: Option<ClockChange>,
         gates: &[(DomainId, bool)],
         cycle: u64,
-    ) -> bool {
+    ) {
         if let Some(change) = frequency {
             self.domains.change_chip(change);
         }
-        let mut started = false;
         for &(domain, open) in gates {
             let changed = self.domains.set(domain, open, cycle);
-            started |= changed.iter().any(|&(_, runs)| runs);
             self.io.domains_changed(&changed, cycle);
         }
-        started
     }
 
     /// Start and stop oscillators as `oscillators` says, in order.
