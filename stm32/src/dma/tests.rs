@@ -17,21 +17,21 @@ use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
 const DMA: u32 = 0x4002_0000;
-const RCC_AHBENR: u32 = 0x4002_1038;
+pub(super) const RCC_AHBENR: u32 = 0x4002_1038;
 /// RCC_AHBENR's DMA1EN, which clocks DMA1 and the DMAMUX, and FLASHEN, on
 /// after reset. RM0490 rev 6 section 6.4.13.
-const DMA1EN: u32 = 1 << 0;
-const FLASHEN: u32 = 1 << 8;
+pub(super) const DMA1EN: u32 = 1 << 0;
+pub(super) const FLASHEN: u32 = 1 << 8;
 /// RM0490 rev 6 table 56: DMA1_Channel1 and DMA1_Channel2_3.
 const IRQ_CHANNEL1: u32 = 9;
 const IRQ_CHANNEL2_3: u32 = 10;
 
 /// Where the tests' blocks are, in SRAM.
-const SOURCE: u32 = 0x2000_0100;
-const DESTINATION: u32 = 0x2000_0200;
+pub(super) const SOURCE: u32 = 0x2000_0100;
+pub(super) const DESTINATION: u32 = 0x2000_0200;
 
 /// The cycle at which most tests enable their channel.
-const E: u64 = 100;
+pub(super) const E: u64 = 100;
 
 /// DMA1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
@@ -67,13 +67,18 @@ const SLEEP: &[u8] = thumb_asm!(
     "
 );
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
 }
 
 /// A C031 sleeping in a WFI loop, with DMA1 clocked.
-fn bench() -> Bench {
-    let config = Config::new(device()).skip_start_up();
+pub(super) fn bench() -> Bench {
+    bench_on(device())
+}
+
+/// [`bench`] with the chip `device`.
+pub(super) fn bench_on(device: &'static Description) -> Bench {
+    let config = Config::new(device).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
@@ -82,7 +87,7 @@ fn bench() -> Bench {
 
 impl Bench {
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
@@ -93,7 +98,7 @@ impl Bench {
         self.mcu.write(DMA + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
@@ -102,12 +107,12 @@ impl Bench {
         self.mcu.read(DMA + offset, Size::Word).unwrap()
     }
 
-    fn ndt(&mut self, x: u32) -> u32 {
+    pub(super) fn ndt(&mut self, x: u32) -> u32 {
         self.read(at_channel(x, reg::CNDTR))
     }
 
     /// Fill memory from `addr` with `bytes`.
-    fn fill(&mut self, addr: u32, bytes: &[u8]) -> &mut Self {
+    pub(super) fn fill(&mut self, addr: u32, bytes: &[u8]) -> &mut Self {
         for (i, &byte) in (0..).zip(bytes) {
             self.mcu.write(addr + i, Size::Byte, byte.into()).unwrap();
         }
@@ -115,7 +120,7 @@ impl Bench {
     }
 
     /// The `count` bytes of memory from `addr`.
-    fn bytes(&mut self, addr: u32, count: u32) -> Vec<u8> {
+    pub(super) fn bytes(&mut self, addr: u32, count: u32) -> Vec<u8> {
         (0..count).map(|i| self.mcu.read(addr + i, Size::Byte).unwrap() as u8).collect()
     }
 
@@ -130,7 +135,7 @@ impl Bench {
     /// Set channel `x` up as [`Bench::point`] does, and enable it in
     /// memory-to-memory mode with the bits `ccr` at the cycle the bench is
     /// at.
-    fn copy(&mut self, x: u32, from: u32, to: u32, count: u32, ccr: u32) -> &mut Self {
+    pub(super) fn copy(&mut self, x: u32, from: u32, to: u32, count: u32, ccr: u32) -> &mut Self {
         self.point(x, from, to, count).set(at_channel(x, reg::CCR), MEM2MEM | ccr | EN)
     }
 
@@ -140,7 +145,7 @@ impl Bench {
 }
 
 /// Words from SRAM to SRAM.
-const WORDS: u32 = MINC | PINC | msize(32) | psize(32);
+pub(super) const WORDS: u32 = MINC | PINC | msize(32) | psize(32);
 
 /// A memory-to-memory transfer copies the block, and the channel stays
 /// enabled with DMA_CNDTRx at 0.
@@ -720,7 +725,7 @@ fn a_transfer_to_flash_is_refused() {
 }
 
 /// Byte and halfword accesses are faults, and so are accesses with the clock
-/// off. While a channel is enabled, RCC keeps the clock on.
+/// off.
 ///
 /// RM0490 rev 6 section 11.6: "The DMA registers have to be accessed by words
 /// (32-bit)."
@@ -730,15 +735,6 @@ fn accesses_are_words_with_the_clock_on() {
     let refusal = "a byte or halfword access to a DMA register";
     assert_eq!(b.mcu.read(DMA, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(DMA + reg::CCR, Size::Half, 0), refused(refusal));
-    b.set(reg::CCR, EN);
-    let rcc = Err(in_u1(ComponentFault::Peripheral {
-        peripheral: "RCC".into(),
-        fault: PeripheralFault::Unmodelled {
-            what: "stopping the clock of a peripheral that is running",
-        },
-    }));
-    assert_eq!(b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN), rcc);
-    b.set(reg::CCR, 0);
     b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN).unwrap();
     assert_eq!(b.mcu.read(DMA, Size::Word), refused("a DMA with its clock disabled in RCC"));
 }

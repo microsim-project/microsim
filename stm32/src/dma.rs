@@ -58,6 +58,10 @@
 // read, as the model has it, and the cycle at which a peripheral's request
 // reaches the arbiter.
 //!
+//! RCC may stop the DMA's clock. With items left in an enabled channel the DMA
+//! stands still until the clock is back, which is a finding, and then goes on
+//! where it was. A request that comes meanwhile waits for it.
+//!
 //! Not modelled, and a fault: a transfer to or from the registers of a
 //! peripheral off the APB, a channel disabled while it transfers, or enabled
 //! again without a new DMA_CNDTRx after it was stopped (section 11.4.5 rules
@@ -79,7 +83,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
 use crate::dmamux::Serving;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
 };
@@ -267,6 +271,7 @@ async fn behaviour(cx: Cx<Regs>) {
         cx.access(|regs, bus| {
             regs.transferred(x, bus.cycle, done);
             regs.drive_ready(bus);
+            regs.tell_gate(bus);
             bus.shared_mut::<Shared>().dma.serving = None;
         });
         cx.until(done).await;
@@ -588,6 +593,7 @@ impl Regs {
     fn fail(&mut self, x: usize, cx: &mut BusCx) {
         self.transfer_error(x, cx.cycle);
         cx.shared_mut::<Shared>().dma.serving = None;
+        self.tell_gate(cx);
     }
 
     /// Channel `x` has written its item at `cycle`, and is done with it at
@@ -795,14 +801,20 @@ impl Regs {
         }
     }
 
+    /// Tell the gate whether closing it would stop a transfer.
+    fn tell_gate(&self, cx: &mut BusCx) {
+        let working = self.channels.iter().any(|channel| channel.enabled() && channel.ndt != 0);
+        let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+    }
+
     /// Tell RCC and the DMAMUX which channels are enabled.
     fn publish_enabled(&self, cx: &mut BusCx) {
         let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
         let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
-        let shared = cx.shared_mut::<Shared>();
-        shared.gates.hold(self.gate, enabled != 0);
         // The DMAMUX keeps a channel's request line while it is enabled.
-        shared.dma.enabled = enabled;
+        cx.shared_mut::<Shared>().dma.enabled = enabled;
+        self.tell_gate(cx);
     }
 
     /// Acknowledge the request that channel `x` serves, as the DMA grants
@@ -910,8 +922,6 @@ impl MemoryMapped for Regs {
         self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
     }
 
-    /// While a channel is enabled, RCC keeps the clock on. A transfer error
-    /// that disables the last one lets it go at the next write.
     fn write(
         &mut self,
         addr: u32,
@@ -951,6 +961,8 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod spi_tests;
 #[cfg(test)]

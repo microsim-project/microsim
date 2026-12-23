@@ -13,7 +13,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::{ComponentFault, Fault};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -570,4 +570,24 @@ fn firmware_sends_a_string_with_the_dma() {
         }
     }
     assert_eq!(text, b"Hi!");
+}
+
+/// A request that comes without the DMA's clock waits, and is served once the
+/// clock is back.
+///
+/// RM0490 rev 6 section 11.4.3: "The peripheral releases its request as soon as
+/// it gets the acknowledge from the DMA controller."
+#[test]
+fn a_request_waits_for_the_dmas_clock() {
+    const RCC_AHBENR: u32 = 0x4002_1038;
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    b.at(100).usart(usart::RE, usart::DMAR);
+    b.channel(2, USART2_RX, usart::reg::RDR, DESTINATION, 1, RECEIVE);
+    b.set(RCC_AHBENR, 1 << 8);
+    b.send(1000, 0xA3, true);
+    b.at(1300);
+    assert_eq!((b.usart_isr() & usart::RXNE, b.byte(DESTINATION)), (usart::RXNE, 0));
+    b.set(RCC_AHBENR, 1 | 1 << 8).at(1320);
+    assert_eq!((b.usart_isr() & usart::RXNE, b.byte(DESTINATION)), (0, 0xA3));
 }

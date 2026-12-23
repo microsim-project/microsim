@@ -32,7 +32,7 @@ impl Gate {
 /// Whether the model of a `kind` of peripheral of the STM32 stands still
 /// without its clock.
 pub fn freezes(kind: &str) -> bool {
-    kind.starts_with("tim") || matches!(kind, "usart" | "lpuart" | "spi")
+    kind.starts_with("tim") || matches!(kind, "usart" | "lpuart" | "spi" | "i2c" | "lptim" | "dma")
 }
 
 /// What closing the gate of a peripheral does to it.
@@ -140,8 +140,13 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         .map(|(index, on)| (index, on, states[index]))
         .collect();
     for (.., on, state) in &changed {
-        if let (false, Hold::Unstoppable(what)) = (on, state.hold) {
-            return Err(PeripheralFault::Unmodelled { what });
+        match (on, state.hold) {
+            (false, Hold::Unstoppable(what)) => return Err(PeripheralFault::Unmodelled { what }),
+            // Nothing would stop it.
+            (false, Hold::Working(_)) if state.domain.is_none() => {
+                return Err(PeripheralFault::Unmodelled { what: RUNNING });
+            }
+            _ => {}
         }
     }
     for (index, on, state) in changed {

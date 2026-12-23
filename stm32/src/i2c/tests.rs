@@ -907,3 +907,86 @@ fn smbus_timeouts_are_a_fault() {
     let mut b = bench();
     assert_eq!(b.write(reg::TIMEOUTR, 1 << 15), refused("SMBus timeouts (TIMOUTEN, TEXTEN)"));
 }
+
+// ---- without the clock ----
+
+const RCC_CFGR: u32 = 0x4002_1008;
+
+/// Stop or start I2C1's clock after the edge of `cycle`.
+fn gate(b: &mut Bench, on: bool, cycle: u64) -> Result<(), Fault> {
+    b.at(cycle).mcu.write(RCC_APBENR1, Size::Word, if on { 1 << 21 } else { 0 })
+}
+
+/// A transfer stands still without the clock, wherever that stops, and goes on
+/// where it was. The target gets its byte. That is a finding.
+///
+/// RM0490 rev 6 section 5.3.1: "The HCLK and PCLK to individual peripherals and
+/// memories can be stopped (clock gating) at any time to reduce the power
+/// consumption".
+#[test]
+fn a_transfer_stands_still_without_the_clock() {
+    let whole = {
+        let mut b = bench();
+        let start = b.now();
+        b.set(reg::TXDR, 0x5A).set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
+        b.until(STOPF) - start
+    };
+    // A prime step, so that the stops are at every phase of SCL.
+    for after in (1..whole).step_by(19) {
+        let mut b = bench();
+        b.mcu.sim.allow(FindingKind::ClockStopped);
+        let start = b.now();
+        b.set(reg::TXDR, 0x5A).set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
+        gate(&mut b, false, start + after).unwrap();
+        let levels = |b: &Bench| (b.mcu.nets().level(b.scl), b.mcu.nets().level(b.sda));
+        // The target may still answer an edge that came before.
+        b.at(start + after + 100);
+        let held = levels(&b);
+        b.at(start + after + 499);
+        assert_eq!(levels(&b), held, "{after}");
+        gate(&mut b, true, start + after + 500).unwrap();
+        // The detection of SCL starts late if it rose without the clock.
+        let took = b.until(STOPF) - start;
+        assert!((whole + 490..=whole + 500).contains(&took), "{after}: {took}, not {whole}");
+        assert_eq!((b.port(), b.read(reg::ISR) & NACKF), (0x5A, 0), "{after}");
+        let findings: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.by)).collect();
+        assert_eq!(findings, [(FindingKind::ClockStopped, "an I2C controller")], "{after}");
+    }
+}
+
+/// The I2C may lose its clock between transfers with PE set, and works once it
+/// is back.
+#[test]
+fn an_idle_i2c_may_lose_its_clock() {
+    let mut b = bench();
+    b.write_byte(0x12);
+    let now = b.now();
+    gate(&mut b, false, now).unwrap();
+    gate(&mut b, true, now + 100).unwrap();
+    b.write_byte(0x34);
+    assert_eq!(b.port(), 0x34);
+    assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+}
+
+/// The gate is after the APB prescaler (RM0490 rev 6 figure 9), whose phase a
+/// busy I2C would have to keep. A reset of the I2C alone lets go of the clocks.
+#[test]
+fn a_busy_i2c_on_a_divided_clock_keeps_it() {
+    let mut b = board(SLEEP, true);
+    b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.set(reg::TIMINGR, TIMING).set(reg::CR1, PE);
+    b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
+    let now = b.now();
+    let refusal = Err(in_u1(ComponentFault::Peripheral {
+        peripheral: "RCC".into(),
+        fault: PeripheralFault::Unmodelled {
+            what: "stopping the clock of a busy I2C with an APB prescaler above 1",
+        },
+    }));
+    assert_eq!(gate(&mut b, false, now + 200), refusal);
+    for value in [1 << 21, 0] {
+        b.mcu.write(0x4002_102C, Size::Word, value).unwrap(); // RCC_APBRSTR1
+    }
+    assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0), Ok(()));
+    assert_eq!(gate(&mut b, false, now + 210), Ok(()));
+}

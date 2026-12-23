@@ -9,7 +9,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::{Component, ComponentFault, Fault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -462,4 +462,64 @@ fn what_the_model_lacks_is_refused() {
     assert_eq!(b.write(reg::CFGR, ENC), refused("LPTIM2", "a reserved bit of LPTIM_CFGR"));
     assert_eq!(b.write(reg::IER, 1 << 5), refused("LPTIM2", "a reserved bit of LPTIM_IER"));
     assert_eq!(b.write(reg::CFGR2, 1 << 4), refused("LPTIM2", "a reserved bit of LPTIM_CFGR2"));
+}
+
+// ---- without the clock ----
+
+const RCC_CFGR: u32 = 0x4002_1008;
+
+/// Stop or start the clocks of LPTIM1 and LPTIM2 after the edge of `cycle`.
+fn gate(b: &mut Bench, on: bool, cycle: u64) -> Result<(), Fault> {
+    b.at(cycle).mcu.write(0x4002_103C, Size::Word, if on { 0b11 << 30 } else { 0 })
+}
+
+/// The counter and the output stand still without the clock, and go on where
+/// they were. That is a finding.
+///
+/// RM0444 rev 6 section 4.3, "Peripheral clock gating": "the HCLK and PCLK for
+/// individual peripherals and memories can be stopped at any time to reduce the
+/// power consumption". With ARR 9 and CMP 4 from 133, CNT is 5 at 138.
+#[test]
+fn a_running_lptim_stands_still_without_its_clock() {
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::ClockStopped);
+    b.run(0, 9, 4, CNTSTRT);
+    gate(&mut b, false, 138).unwrap();
+    gate(&mut b, true, 500).unwrap();
+    b.at(503);
+    assert_eq!((b.read(reg::CNT), b.read(reg::ISR) & ARRM), (8, 0));
+    b.at(504);
+    assert_eq!((b.read(reg::CNT), b.read(reg::ISR) & ARRM), (9, ARRM));
+    b.at(506);
+    assert_eq!(b.out_history(), [(138, Level::High), (505, Level::Low)]);
+    let findings: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.by)).collect();
+    assert_eq!(findings, [(FindingKind::ClockStopped, "an LPTIM")]);
+}
+
+/// An LPTIM that is enabled but does not count may lose its clock.
+#[test]
+fn an_idle_lptim_may_lose_its_clock() {
+    let mut b = bench();
+    b.run(0, 9, 4, SNGSTRT);
+    gate(&mut b, false, 200).unwrap();
+    gate(&mut b, true, 300).unwrap();
+    assert_eq!(b.at(302).read(reg::ARR), 9);
+    assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+}
+
+/// The gate is after the APB prescaler (RM0444 rev 6 figure 10), whose phase a
+/// running LPTIM would have to keep. A reset of the LPTIM alone lets go of the
+/// clocks.
+#[test]
+fn a_running_lptim_on_a_divided_clock_keeps_it() {
+    let mut b = bench();
+    b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.run(0, 99, 4, CNTSTRT);
+    let what = "stopping the clock of a running LPTIM with an APB prescaler above 1";
+    assert_eq!(gate(&mut b, false, 150), refused("RCC", what));
+    for value in [1 << 31, 0] {
+        b.mcu.write(0x4002_102C, Size::Word, value).unwrap(); // RCC_APBRSTR1
+    }
+    assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0), Ok(()));
+    assert_eq!(gate(&mut b, false, 160), Ok(()));
 }

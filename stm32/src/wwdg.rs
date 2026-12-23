@@ -40,6 +40,10 @@
 //! While the watchdog runs, the step to 0x40 sets EWIF in WWDG_SR, and EWIF
 //! with EWI in WWDG_CFR requests the WWDG interrupt (section 23.4). Firmware
 //! clears EWIF by writing 0.
+// TODO: check on hardware whether firmware can stop the WWDG's clock. RM0490
+// rev 6 section 6.4.14 and RM0444 rev 6 section 5.4.15 have WWDGEN "Set by
+// software" and "Cleared by hardware system reset", but mark the bit as "rw",
+// which writing 0 would clear. The model refuses it.
 // TODO: measure on hardware: whether the prescaler and the counter start as the
 // WWDG's clock is enabled; where the prescaler stands after a change of WDGTB;
 // whether the write that sets WDGA resets the chip if the counter is above the

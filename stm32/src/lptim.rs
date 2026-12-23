@@ -71,6 +71,11 @@
 //! set with its interrupt enabled keeps the chip from entering it (tables 31
 //! and 32), which the model refuses.
 //!
+//! RCC may stop the LPTIM's clock. While it counts, or something is on its way
+//! to the kernel, the LPTIM stands still until the clock is back, which is a
+//! finding, and then goes on where it was. With an APB prescaler above 1 that
+//! is a fault, as PCLK need not have an edge where the LPTIM goes on.
+//!
 //! ES0418 rev 6 section 2.9 has two errata in which the interrupt sticks and
 //! keeps the chip out of Stop mode, and neither is modelled: 2.9.1, clearing
 //! ENABLE "within a small time window around one LPTIM interrupt occurrence",
@@ -84,7 +89,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::apb::Word;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's driver on the output
@@ -176,6 +181,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus.cycle);
             regs.drive_output(bus);
+            regs.tell_gate(bus);
             regs.next_wake(bus.cycle)
         });
         first([cx.written()].into_iter().chain(wake.map(|cycle| cx.until(cycle)))).await;
@@ -223,6 +229,8 @@ pub struct Regs {
     /// LPTIM1's encoder, which LPTIM2 lacks.
     encoder: bool,
     gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
     irq: u32,
     out: DriverId,
     /// What the output driver last drove: None before the first time.
@@ -276,6 +284,7 @@ impl Regs {
             names: Names::new(description),
             encoder,
             gate,
+            told: Hold::Idle,
             irq,
             out,
             driven: None,
@@ -455,6 +464,21 @@ impl Regs {
         }
     }
 
+    /// Tell the gate what closing it would do to the LPTIM now, if that
+    /// changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let hold = if self.next_event().is_none() {
+            Hold::Idle
+        } else if self.kernel > 1 {
+            Hold::Unstoppable("stopping the clock of a running LPTIM with an APB prescaler above 1")
+        } else {
+            Hold::Working("an LPTIM")
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        }
+    }
+
     /// When to wake next: at the next event, at the next change of the
     /// output, and at the cycle after a flag rose, when it requests the
     /// interrupt.
@@ -549,7 +573,6 @@ impl Regs {
     fn enable(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        shared.gates.hold(self.gate, on);
         self.kernel = shared.clocks.apb_divider();
         self.enabled_at = on.then_some(cx.cycle);
         self.cr = u32::from(on);
@@ -784,6 +807,7 @@ impl MemoryMapped for Regs {
         let reserved = if word.addr - self.base == reg::ICR { !self.flag_bits() } else { 0 };
         self.write_register(word.addr, word.written_but(value, reserved), cx)?;
         self.drive_output(cx);
+        self.tell_gate(cx);
         Ok(())
     }
 }
@@ -794,7 +818,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.enabled_at.is_some() {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }

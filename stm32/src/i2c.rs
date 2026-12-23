@@ -62,6 +62,11 @@
 //! The registers take words (section 25.9), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
 //!
+//! RCC may stop the I2C's clock. During a transfer the controller stands still
+//! until the clock is back, which is a finding, and then goes on where it was.
+//! A line that it holds low stays low. With an APB prescaler above 1 that is a
+//! fault, as PCLK need not have an edge where the controller goes on.
+//!
 //! Not modelled, and a fault: target mode (own addresses, general call,
 //! byte control, NOSTRETCH, NACK), 10-bit addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
@@ -82,7 +87,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::dmamux::Requests;
-use crate::gate::Gate;
+use crate::gate::{Gate, Hold};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
@@ -430,7 +435,8 @@ impl<'a> Controller<'a> {
         let late = self.cx.nets(|nets, clock| {
             let now = self.cx.now();
             let at = clock.time_of_edge(now);
-            let period = at - clock.time_of_edge(now - self.i2cclk);
+            // Not from edge to edge, between which the clock may have stopped.
+            let period = (at - clock.cycle_start(now)) * self.i2cclk;
             let rose = nets.stretch_at(self.scl.input, at).0;
             let changed = nets.stretch_at(self.sda.input, at).0;
             (changed + period > rose).then_some(rose)
@@ -634,6 +640,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
     irq: u32,
     scl: Line,
     sda: Line,
@@ -684,6 +692,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             gate,
+            told: Hold::Idle,
             irq,
             scl,
             sda,
@@ -755,12 +764,27 @@ impl Regs {
     }
 
     /// Drive the DMA requests that changed: TXIS with TXDMAEN, and RXNE with
-    /// RXDMAEN (section 25.7).
+    /// RXDMAEN (section 25.7). Tell the gate, too.
     fn drive_requests(&mut self, cx: &mut BusCx) {
         let on = |bit: u32| self.cr1 & bit != 0;
         let levels = [self.txis() && on(TXDMAEN), self.rxne && on(RXDMAEN)];
         for (driver, drive) in self.requests.changes(levels) {
             cx.drive(driver, drive);
+        }
+        self.tell_gate(cx);
+    }
+
+    /// Tell the gate what closing it would do to the I2C now, if that changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let hold = if self.cr1 & PE == 0 || (self.cr2 & START == 0 && !self.busy) {
+            Hold::Idle
+        } else if self.i2cclk > 1 {
+            Hold::Unstoppable("stopping the clock of a busy I2C with an APB prescaler above 1")
+        } else {
+            Hold::Working("an I2C controller")
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
         }
     }
 
@@ -871,7 +895,6 @@ impl Regs {
             let on = value & PE != 0;
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(on);
-            shared.gates.hold(self.gate, on);
             self.i2cclk = shared.clocks.apb_divider();
             if !on {
                 self.disable(cx);
@@ -1065,7 +1088,11 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().release(self.gate);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.cr1 & PE != 0 {
+            shared.clocks.hold_pclk(false);
+        }
         self.clone_from(initial);
         Ok(())
     }
