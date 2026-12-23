@@ -75,6 +75,22 @@
 //!   SR. Unpredictable operation can result", SLAU445I section 4.3.3.
 //! - A word or address-word access at an odd address. SLAU445I does not say
 //!   what one does.
+//!
+//! # Errata
+//!
+//! SLAZ664S gives the MSP430FR2433's CPU four advisories, which the core
+//! models for every revision, as the erratum sheet has them on all:
+//!
+//! - CPU21, POPM of SR into a low-power mode while an interrupt is requested,
+//!   which "may hang up" the device: the core faults.
+//! - CPU22, an indirect source through the PC, @PC, after which the next
+//!   instruction is not executed: the core faults, as where the PC goes is not
+//!   given.
+//! - CPU40, a jump followed by a word 0X40h or 0X50h, after which the PC is 2
+//!   too far: the core faults, where the [`Bus`] can [`peek`](Bus::peek) at the
+//!   word.
+//! - CPU46, the read that POPM makes after its last increment of SP: the core
+//!   makes it as a [`Bus::stray_read`], which sets VMAIFG in vacant memory.
 
 // TODO: measure on an MSP430FR2433 in which cycle of an instruction its reads
 // and writes happen, and whether an interrupt is taken within a repeat.

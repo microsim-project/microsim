@@ -79,7 +79,10 @@ impl Cpux {
             Instr::Base(Base::Two { op, width, operand }) => {
                 self.format_two(bus, op, Size::from(width), operand, None)
             }
-            Instr::Base(Base::Jump { cond, offset }) => self.jump(cond, offset),
+            Instr::Base(Base::Jump { cond, offset }) => {
+                self.cpu40(bus)?;
+                self.jump(cond, offset)
+            }
             Instr::Extended { ext: Ext::Register { repeat, zc }, size, instr } => {
                 self.repeat(bus, instr, size, repeat, zc)
             }
@@ -127,6 +130,7 @@ impl Cpux {
             (reg, 0) => operand(Loc::Reg(reg), Mode::Register),
             (SR, _) => operand(Loc::Mem(self.indexed(bus, SR, high)?), Mode::Absolute),
             (reg, 1) => operand(Loc::Mem(self.indexed(bus, reg, high)?), Mode::Indexed(reg)),
+            (PC, 2) => return Err(self.cpu22()),
             (reg, 2) => operand(Loc::Mem(self.st.r[usize::from(reg)]), Mode::Indirect),
             (PC, _) => operand(Loc::Const(self.immediate(bus, high)?), Mode::Immediate),
             (reg, _) => {
@@ -516,6 +520,7 @@ impl Cpux {
     /// section 4.6.4.8.
     fn address_of<B: Bus>(&mut self, bus: &mut B, operand: Operand) -> Result<u32, Stop> {
         Ok(match operand {
+            Operand::Indirect(PC) => return Err(self.cpu22()),
             Operand::Indirect(reg) | Operand::Autoincrement(reg) => {
                 self.base_register(reg)?;
                 self.st.r[usize::from(reg)]
@@ -668,6 +673,47 @@ impl Cpux {
         for r in reg..=last {
             let value = self.pop(bus, size)?;
             self.set_reg(r, size, value)?;
+        }
+        // SLAZ664S CPU21: "When an active interrupt service request is
+        // pending and the POPM instruction is used to set the Status Register
+        // (SR) and initiate entry into a low power mode, the device may hang
+        // up."
+        let requested = self.requests.maskable | self.requests.nonmaskable != 0;
+        // CPUOFF is set after the instruction only if POPM set it in SR.
+        if self.has(flag::CPUOFF) && requested {
+            return Err(self.unpredictable(
+                "POPM of SR into a low-power mode while an interrupt is requested, which may hang \
+                 the device (SLAZ664S CPU21)",
+            ));
+        }
+        // SLAZ664S CPU46: "the last Stack Pointer increment is followed by an
+        // unintended read access to the memory".
+        bus.stray_read(self.st.r[usize::from(SP)])?;
+        Ok(())
+    }
+
+    /// SLAZ664S CPU22: "When using the indirect addressing mode in an
+    /// instruction with the Program Counter (PC) as the source operand, the
+    /// instruction that follows immediately does not get executed." Where the
+    /// PC goes instead it does not say.
+    fn cpu22(&self) -> Stop {
+        self.unpredictable(
+            "@PC as a source, after which the next instruction is not executed (SLAZ664S CPU22)",
+        )
+    }
+
+    /// SLAZ664S CPU40: "If the value at the memory location immediately
+    /// following a jump/conditional jump instruction is 0X40h or 0X50h (where
+    /// X = don't care) ... then the PC value is auto-incremented by 2 after the
+    /// jump instruction is executed". Its example is 0140h, so X is bits 11
+    /// to 8, those of RRCM, RRAM, RLAM and RRUM with the PC as destination.
+    fn cpu40<B: Bus>(&self, bus: &B) -> Result<(), Stop> {
+        let next = bus.peek(self.pc());
+        if next.is_some_and(|word| matches!(word & 0xF0FF, 0x0040 | 0x0050)) {
+            return Err(self.unpredictable(
+                "a jump followed by a word 0X40h or 0X50h, after which the PC is corrupted \
+                 (SLAZ664S CPU40)",
+            ));
         }
         Ok(())
     }

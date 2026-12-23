@@ -40,7 +40,7 @@ pub(crate) fn of_u1(fault: Fault) -> ComponentFault {
 }
 
 /// The fault that the program `elf` stops with.
-fn fault(elf: &[u8]) -> ComponentFault {
+pub(crate) fn fault(elf: &[u8]) -> ComponentFault {
     of_u1(load(config(), elf).run(MAX_CYCLES).unwrap_err())
 }
 
@@ -50,7 +50,7 @@ pub(crate) fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault 
 }
 
 /// The chip after it ran `elf` to its end, the `jmp .` it loops on.
-fn run(elf: &[u8]) -> Standalone {
+pub(crate) fn run(elf: &[u8]) -> Standalone {
     let mut mcu = load(config(), elf);
     let stop = mcu.run(MAX_CYCLES);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");

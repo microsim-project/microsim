@@ -406,10 +406,11 @@ impl Processor {
         Ok(waits)
     }
 
-    /// A fetch from vacant memory at `addr` is an access to it too, which
-    /// the peripherals hear of after the step, as a read.
-    fn fetched_vacant(&mut self, addr: Option<u32>) {
-        if let Some(addr) = addr {
+    /// A fetch from vacant memory, and a stray read outside the memories, at
+    /// the addresses `reads` are accesses too, which the peripherals hear of
+    /// after the step, as reads.
+    fn told_reads(&mut self, reads: [Option<u32>; 2]) {
+        for addr in reads.into_iter().flatten() {
             self.tell.push_back(Request::Access(IoAccess::Read(addr, Size::Half)));
         }
     }
@@ -691,11 +692,14 @@ struct ChipBus<'a> {
     fram: u32,
     /// The address in vacant memory that a fetch was from, if one was.
     vacant: Option<u32>,
+    /// The address of a stray read outside the memories, if there was one.
+    stray: Option<u32>,
 }
 
 impl<'a> ChipBus<'a> {
     fn new(mem: &'a mut Memory, chip: &Chip) -> ChipBus<'a> {
-        ChipBus { mem, protect: chip.shared::<Shared>().write_protect, fram: 0, vacant: None }
+        let protect = chip.shared::<Shared>().write_protect;
+        ChipBus { mem, protect, fram: 0, vacant: None, stray: None }
     }
 
     /// Count an access to `region` if it is FRAM.
@@ -738,6 +742,26 @@ impl Bus for ChipBus<'_> {
             None if kind == Kind::Ram => Ok(Answer::Io),
             None => Err(UNKNOWN_FRAM),
         }
+    }
+
+    fn peek(&self, addr: u32) -> Option<u16> {
+        self.mem.value(addr..addr + 2).map(|word| word as u16)
+    }
+
+    /// A stray read of memory costs what a read does, whatever the memory
+    /// holds, as its value goes nowhere. One of anything else is a read that
+    /// the peripherals, or vacant memory, hear of after the step.
+    fn stray_read(&mut self, addr: u32) -> Result<(), ComponentFault> {
+        if let Some((region, _)) = self.mem.find(addr) {
+            let kind = region.kind;
+            self.count(kind);
+            return Ok(());
+        }
+        if let Some(fault) = Memory::left_out(addr) {
+            return Err(fault);
+        }
+        self.stray = Some(addr);
+        Ok(())
     }
 
     fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault> {
@@ -1053,7 +1077,7 @@ impl Core for Processor {
         let step = self.cpu.step(&mut bus)?;
         self.one_instruction = false;
         let waits = self.wait_states(step, bus.fram, chip)?;
-        self.fetched_vacant(bus.vacant);
+        self.told_reads([bus.vacant, bus.stray]);
         self.stepped(step, Some(before), waits, mem)
     }
 
@@ -1074,7 +1098,7 @@ impl Core for Processor {
         let mut bus = ChipBus::new(mem, chip);
         let step = self.cpu.resume(&mut bus, answer)?;
         let waits = self.wait_states(step, bus.fram, chip)?;
-        self.fetched_vacant(bus.vacant);
+        self.told_reads([bus.vacant, bus.stray]);
         self.stepped(step, None, waits, mem)
     }
 

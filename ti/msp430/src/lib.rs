@@ -73,6 +73,19 @@ pub trait Bus {
 
     /// Write a byte or a word of data to `addr`.
     fn write(&mut self, addr: u32, width: Width, value: u16) -> Result<Answer<()>, ComponentFault>;
+
+    /// The word at `addr` as memory holds it, without an access, where the
+    /// bus can tell: for a core that checks what follows an instruction.
+    fn peek(&self, _addr: u32) -> Option<u16> {
+        None
+    }
+
+    /// A read of a word at `addr` that the core makes without using what it
+    /// reads, as an erratum's: it has the effects of a read, as setting a
+    /// flag, where the bus models them, and none where it does not.
+    fn stray_read(&mut self, _addr: u32) -> Result<(), ComponentFault> {
+        Ok(())
+    }
 }
 
 /// How a [`Bus`] answers a data access.

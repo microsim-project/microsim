@@ -77,6 +77,8 @@ pub(crate) fn write_lane(old: u16, offset: u32, size: Size, value: u32) -> u16 {
 }
 
 #[cfg(test)]
+mod errata_tests;
+#[cfg(test)]
 mod i2c_tests;
 #[cfg(test)]
 mod port_tests;
