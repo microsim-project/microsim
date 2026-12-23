@@ -53,23 +53,46 @@
 //! mode, as then "the device does not enter LPMx.5", section 1.4.3.1, without
 //! saying what it does instead (see [`crate::fr2xx::wdt`]).
 //!
+//! # The shared reference and the temperature sensor
+//!
+//! PMMCTL2's INTREFEN switches on the internal 1.5-V reference, which the ADC
+//! converts against and as its channel 13, and TSENSOREN the temperature
+//! sensor, its channel 12 (section 2.2.8 and 2.2.9, SLASE59F section 6.10.1):
+//! see [`crate::fr2xx::adc`]. The reference settles within 30 µs, SLAU445I
+//! section 21.2.3.1, the parameter tSETTLE(REF) of the chip's description, of
+//! which the chip has a value of its own. REFGENACT and REFBGACT are set while
+//! INTREFEN is, and REFGENRDY and REFBGRDY once the reference has settled.
+//! BGMODE reads as 0, the static mode, as the CPU reads it only in active
+//! mode. The bits are `-(0)`, reset by a POR, but for REFGEN and REFBGEN,
+//! figure 2-6.
+// TODO: measure on an MSP430FR2433 what PMMCTL2's status bits read. Table 2-4
+// note 1 says that REFGENRDY and REFBGRDY "might change to logic 1 shortly
+// after reset", and that PMMCTL2 "often reads as 0x3200", without INTREFEN.
+// The model has them 0 until INTREFEN is set and the reference has settled,
+// which firmware that waits for them works with either way, and has the
+// bandgap's bits follow the generator's.
+//!
 //! # Not modelled
 //!
-//! PMMCTL2, the shared reference and the temperature sensor, has no model.
-//! Nor has the LPM3.5 switch's manual mode, LPM5SM in PM5CTL0. The supply
-//! voltage supervisor is not modelled either: the chip's supply does not drop
-//! below its level.
+//! A fault: EXTREFEN, the 1.2-V reference on A4, REFGEN and REFBGEN, the
+//! triggers that table 2-4 does not say the effect of, and a REFVSEL other
+//! than 00b, 1.5 V, which only "enhanced shared reference systems" have, or
+//! which is reserved. The LPM3.5 switch's manual mode, LPM5SM in PM5CTL0, has
+//! no model either. The supply voltage supervisor is not modelled: the chip's
+//! supply does not drop below its level.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId};
 
-use super::sys::{Depth, Lpmx5, Shared, depth, flag, source};
+use super::sys::{Depth, Lpmx5, Reference, Shared, depth, flag, source};
 use super::{read_lane, rtc, write_lane};
 
 /// The offsets of the registers.
 const PMMCTL0: u32 = 0x00;
 const PMMCTL1: u32 = 0x02;
+const PMMCTL2: u32 = 0x04;
 const PMMIFG: u32 = 0x0A;
 const PM5CTL0: u32 = 0x10;
 
@@ -85,6 +108,20 @@ mod pmmctl0 {
     pub const READ_PASSWORD: u16 = 0x9600;
     /// "Write with 0A5h to unlock the PMM registers."
     pub const PASSWORD: u8 = 0xA5;
+}
+
+/// The bits of PMMCTL2. SLAU445I section 2.3.3, table 2-4.
+pub mod pmmctl2 {
+    pub const REFBGRDY: u16 = 0x2000;
+    pub const REFGENRDY: u16 = 0x1000;
+    pub const REFBGACT: u16 = 0x0200;
+    pub const REFGENACT: u16 = 0x0100;
+    pub const REFBGEN: u16 = 0x0080;
+    pub const REFGEN: u16 = 0x0040;
+    pub const REFVSEL: u16 = 0x0030;
+    pub const TSENSOREN: u16 = 0x0008;
+    pub const EXTREFEN: u16 = 0x0002;
+    pub const INTREFEN: u16 = 0x0001;
 }
 
 /// PMMCTL1, which "Always reads as 9600h". SLAU445I section 2.3.2.
@@ -131,11 +168,16 @@ pub struct Pmm {
     lock: DriverId,
     /// LPM3.5 or LPM4.5, which the chip enters as it resets.
     entering: Option<Lpmx5>,
+    /// What PMMCTL2 enables.
+    reference: Reference,
+    /// This chip's tSETTLE(REF).
+    settle: Time,
 }
 
 impl Pmm {
-    /// The PMM at `base`, which drives LOCKLPM5's net with `lock`.
-    pub fn new(base: u32, lock: DriverId) -> Pmm {
+    /// The PMM at `base`, which drives LOCKLPM5's net with `lock`, of a chip
+    /// whose reference settles in `settle`.
+    pub fn new(base: u32, lock: DriverId, settle: Time) -> Pmm {
         Pmm {
             base,
             unlocked: false,
@@ -144,7 +186,47 @@ impl Pmm {
             requested: None,
             lock,
             entering: None,
+            reference: Reference::default(),
+            settle,
         }
+    }
+
+    /// PMMCTL2, with its status bits at `now`.
+    fn pmmctl2(&self, now: Time) -> u16 {
+        let Reference { since, sensor } = self.reference;
+        let mut value = if sensor { pmmctl2::TSENSOREN } else { 0 };
+        if let Some(since) = since {
+            value |= pmmctl2::INTREFEN | pmmctl2::REFGENACT | pmmctl2::REFBGACT;
+            if now >= since + self.settle {
+                value |= pmmctl2::REFGENRDY | pmmctl2::REFBGRDY;
+            }
+        }
+        value
+    }
+
+    /// Write `value` to PMMCTL2's low byte, with the password.
+    fn write_reference(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & pmmctl2::EXTREFEN != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "PMMCTL2's EXTREFEN, the 1.2-V reference on A4",
+            });
+        }
+        if value & (pmmctl2::REFGEN | pmmctl2::REFBGEN) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "PMMCTL2's REFGEN and REFBGEN, whose effect SLAU445I table 2-4 does not say",
+            });
+        }
+        if value & pmmctl2::REFVSEL != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a REFVSEL other than 00b, which the MSP430FR2433's basic shared reference \
+                       does not have",
+            });
+        }
+        let on = value & pmmctl2::INTREFEN != 0;
+        let since = self.reference.since.filter(|_| on).or(on.then(|| cx.time()));
+        self.reference = Reference { since, sensor: value & pmmctl2::TSENSOREN != 0 };
+        cx.shared_mut::<Shared>().reference = self.reference;
+        Ok(())
     }
 
     /// Drive LOCKLPM5's net as PM5CTL0 has it.
@@ -198,7 +280,7 @@ impl MemoryMapped for Pmm {
         let value = match offset & !1 {
             PMMCTL0 => pmmctl0::READ_PASSWORD | self.pmmctl0,
             PMMCTL1 => PMMCTL1_VALUE,
-            // PMMCTL2 has no model.
+            PMMCTL2 => self.pmmctl2(cx.time()),
             PMMIFG => {
                 let resets = cx.shared::<Shared>().resets;
                 let set = PMMIFG_FLAGS.iter().filter(|&&(_, source)| resets & flag(source) != 0);
@@ -265,6 +347,9 @@ impl MemoryMapped for Pmm {
                 Err(PeripheralFault::Undefined { what: "a byte written to PMMCTL1" })
             }
             PMMCTL1 => Ok(()),
+            // The upper byte is read-only.
+            PMMCTL2 if size == Size::Byte && offset & 1 == 1 => Ok(()),
+            PMMCTL2 => self.write_reference(value as u16 & 0xFF, cx),
             PMMIFG => {
                 let resets = cx.shared::<Shared>().resets;
                 let old = PMMIFG_FLAGS.iter().filter(|&&(_, source)| resets & flag(source) != 0);
@@ -308,13 +393,18 @@ impl Peripheral for Pmm {
     /// PMMCTL0's SVSHE and PMMREGOFF, and PM5CTL0's bits, are `-[0]` or `-[1]`:
     /// a BOR resets them. SLAU445I figures 2-4 and 2-9.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let initial = Pmm::new(self.base, self.lock);
-        if depth(cause)? >= Depth::Bor {
+        let initial = Pmm::new(self.base, self.lock, self.settle);
+        let depth = depth(cause)?;
+        if depth >= Depth::Bor {
             (self.pmmctl0, self.pm5ctl0) = (initial.pmmctl0, initial.pm5ctl0);
+        }
+        if depth >= Depth::Por {
+            self.reference = initial.reference;
         }
         self.unlocked = false;
         let shared = cx.shared_mut::<Shared>();
         shared.regulator_off = self.pmmctl0 & pmmctl0::PMMREGOFF != 0;
+        shared.reference = self.reference;
         let entering = self.entering.take();
         if matches!(cause, Reset::Standby | Reset::Shutdown) {
             shared.lpmx5 = entering;

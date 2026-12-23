@@ -48,6 +48,29 @@
 //! with 8 bits. ADCSREFx selects VR+ as AVCC or the pin of VEREF+, and VR− as
 //! AVSS or the pin of VEREF-.
 //!
+//! ADCSREFx = x01b selects the internal 1.5-V reference as VR+, and channel 13
+//! converts it, both of which PMMCTL2's INTREFEN has to have on for the longest
+//! tSETTLE(REF) of the chip's description, 30 µs by SLAU445I section 21.2.3.1
+//! (see [`crate::fr2xx::pmm`]). SLAU445I does not say whether ADCSREFx turns
+//! the reference on by itself: without INTREFEN, either faults. The
+//! reference's voltage is the parameter VREF(1.5V).
+//!
+//! Channel 12 is the temperature sensor, which PMMCTL2's TSENSOREN turns on.
+//! It reads the temperature that
+//! [`Config::temperature`](crate::fr2xx::chip::Config::temperature) gives, its
+//! errors included, so that the sensor's voltage is the typical one at it:
+//! 913 mV at 0 °C and 3.35 mV/°C more for each degree above, SLASE59F table
+//! 5-22, which gives only typical values. The test sets the temperature that
+//! the sensor reads, not that of the die. The sensor is read as sampling ends,
+//! which has to last tSENSOR(sample), 30 µs, or less faults. The calibration
+//! in the device descriptors is what
+//! [`Config::descriptors`](crate::fr2xx::chip::Config::descriptors) gives. A
+//! conversion of the sensor without TSENSOREN faults, and so does one without
+//! INTREFEN, which SLAU445I does not say the sensor needs or not, and TI's
+//! examples set with TSENSOREN. Sampling it while the chip is in LPM3 faults
+//! too: SLAZ664S ADC50 has the results "erroneous" on ACLK, the one clock that
+//! the model converts on in LPM3, and tSENSOR(sample) is 100 µs there.
+//!
 //! The sampling time that the source's resistance needs, SLASE59F table 5-21's
 //! tSample, is not checked, and neither is tADCON, which the 4 cycles of ADCCLK
 //! that sampling takes at least are longer than.
@@ -73,9 +96,7 @@
 //!
 //! # Not modelled, or not settled
 //!
-//! A fault, as not modelled: the internal 1.5-V reference, ADCSREFx = x01b, and
-//! channel 13, which PMMCTL2 enables and which has no model, the temperature
-//! sensor, channel 12, which PMMCTL2's TSENSOREN enables, the buffered VEREF+,
+//! A fault, as not modelled: the buffered VEREF+,
 //! whose buffer's settling time SLASE59F does not give, the RTC's event and
 //! TA1.1B as SHI (SLASE59F table 6-16), ADCISSH, and a conversion going on
 //! through a PUC.
@@ -119,13 +140,13 @@
 // cycle", whether a result equal to a threshold sets ADCINIFG, which code a
 // voltage between two gives, and what ADCSHTx is after a POR.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::Peripheral as Description;
 
@@ -245,6 +266,34 @@ const BY: &str = "an ADC input";
 mod mode {
     pub const OSCOFF: u32 = 0b0010;
     pub const SCG1: u32 = 0b1000;
+    /// LPM3's: CPUOFF, SCG0 and SCG1.
+    pub const LPM3: u32 = 0b1101;
+}
+
+/// The temperature sensor's voltage at 0 °C, VSENSOR, and its slope,
+/// TCSENSOR, both typical. SLASE59F table 5-22.
+const VSENSOR: f64 = 0.913;
+const TCSENSOR: f64 = 0.003_35;
+
+/// The temperature sensor's voltage at `celsius`, as SLASE59F table 5-22 note
+/// 2 computes it: `VSENSE = TCSENSOR × (Temperature, °C) + VSENSOR`.
+fn sensor_volts(celsius: f64) -> f64 {
+    TCSENSOR * celsius + VSENSOR
+}
+
+/// The parameters that the chip's description gives the ADC, and the
+/// temperature that the test gives its sensor.
+#[derive(Clone, Debug)]
+pub struct Params {
+    /// The internal 1.5-V reference, in volts.
+    pub vref: f64,
+    /// The longest tSETTLE(REF), which a conversion against the reference has
+    /// to wait for after INTREFEN.
+    pub settle: Time,
+    /// tSENSOR(sample)'s minimum in active mode and the LPMs above LPM3.
+    pub sensor_sample: Time,
+    /// The temperature that the temperature sensor reads, in °C, if given.
+    pub temperature: Option<Measured<f64>>,
 }
 
 /// A pin that the ADC reads, and the net of its analog enable.
@@ -284,11 +333,12 @@ enum State {
         channel: u16,
         busy: bool,
     },
-    /// Converting `channel`: sampling until `sampled`, and done at `done`.
-    /// `code` is what was sampled, once it has been, and None if the input
-    /// had no voltage the ADC knows.
+    /// Converting `channel`: sampling from `start` until `sampled`, and done
+    /// at `done`. `code` is what was sampled, once it has been, and None if
+    /// the input had no voltage the ADC knows.
     Converting {
         channel: u16,
+        start: Time,
         sampled: Time,
         done: Time,
         code: Option<Option<u16>>,
@@ -333,12 +383,18 @@ pub struct Regs {
     through_reset: bool,
     /// The ADC's clock domain.
     counting: Counting,
+    params: Arc<Params>,
+    /// The low-power mode that the chip is in, SR's bits from CPUOFF.
+    mode: u32,
+    /// The temperature sensor is being sampled, and the chip has been in LPM3
+    /// while it was.
+    sensor_in_lpm3: bool,
 }
 
 pub type Adc = Async<Regs>;
 
 /// The ADC `description`, connected as `wiring` says.
-pub fn new(description: &Description, wiring: Wiring) -> Result<Adc, String> {
+pub fn new(description: &Description, wiring: Wiring, params: Params) -> Result<Adc, String> {
     let interrupt = description.interrupts.iter().find(|i| i.name == "global");
     let Some(vector) = interrupt.map(|i| i.number) else {
         return Err(format!("{} has no interrupt global", description.name));
@@ -364,6 +420,9 @@ pub fn new(description: &Description, wiring: Wiring) -> Result<Adc, String> {
         state: State::Idle,
         through_reset: false,
         counting: Counting::default(),
+        params: Arc::new(params),
+        mode: 0,
+        sensor_in_lpm3: false,
     };
     Ok(Async::new(regs, behaviour))
 }
@@ -507,7 +566,8 @@ impl Regs {
         let sampled = tick.nth_after(start, cycles * divider);
         let convert = if self.bits() == 10 { 12 } else { 10 };
         let done = tick.nth_after(sampled, convert * divider);
-        self.state = State::Converting { channel, sampled, done, code: None };
+        self.state = State::Converting { channel, start, sampled, done, code: None };
+        self.sensor_in_lpm3 = channel == 12 && self.mode & mode::LPM3 == mode::LPM3;
     }
 
     /// ADCCLK's source as ADCSSELx selects it, with the dividers of ADCPDIVx
@@ -535,13 +595,13 @@ impl Regs {
     /// The next step of the conversion, due at `time`: the end of sampling, or
     /// of the conversion.
     fn step(&mut self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let State::Converting { channel, sampled, done, code } = self.state else {
+        let State::Converting { channel, start, sampled, done, code } = self.state else {
             unreachable!("only a conversion has steps");
         };
         match code {
             None => {
-                let code = Some(self.convert(channel, cx)?);
-                self.state = State::Converting { channel, sampled, done, code };
+                let code = Some(self.convert(channel, start..sampled, cx)?);
+                self.state = State::Converting { channel, start, sampled, done, code };
                 Ok(())
             }
             Some(code) => self.done(channel, code, time, cx),
@@ -586,16 +646,21 @@ impl Regs {
         Ok(self.volts(input.pin, cx))
     }
 
-    /// The voltage of `channel`. SLASE59F table 6-15.
-    fn input(&self, channel: u16, cx: &mut BusCx) -> Result<Option<f64>, PeripheralFault> {
+    /// The voltage of `channel`, sampled over `sample`. SLASE59F table 6-15.
+    fn input(
+        &self,
+        channel: u16,
+        sample: Range<Time>,
+        cx: &mut BusCx,
+    ) -> Result<Option<f64>, PeripheralFault> {
         match channel {
             0..=9 => self.pin(self.wiring.channels[usize::from(channel)], cx),
-            12 => Err(PeripheralFault::Unmodelled {
-                what: "the ADC's temperature sensor, which PMMCTL2's TSENSOREN enables",
-            }),
-            13 => Err(PeripheralFault::Unmodelled {
-                what: "the ADC's channel 13, the 1.5-V reference, which PMMCTL2 enables",
-            }),
+            12 => self.sensor(sample, cx),
+            13 => Ok(Some(self.internal(
+                "the ADC's channel 13 without PMMCTL2's INTREFEN, which SLAU445I section 2.2.8 \
+                 has make the reference available to it",
+                cx,
+            )?)),
             14 => Ok(Some(0.0)),
             15 => Ok(Some(self.vcc(cx)?)),
             _ => Err(PeripheralFault::Undefined {
@@ -604,16 +669,70 @@ impl Regs {
         }
     }
 
+    /// The internal 1.5-V reference, which PMMCTL2's INTREFEN has to have on
+    /// for the longest tSETTLE(REF). Without INTREFEN, the fault is
+    /// `without`.
+    fn internal(&self, without: &'static str, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        let Some(since) = cx.shared::<Shared>().reference.since else {
+            return Err(PeripheralFault::Undefined { what: without });
+        };
+        if cx.time() < since + self.params.settle {
+            return Err(PeripheralFault::Undefined {
+                what: "the ADC's internal 1.5-V reference within the longest tSETTLE(REF) of \
+                       PMMCTL2's INTREFEN, 30 µs by SLAU445I section 21.2.3.1",
+            });
+        }
+        Ok(self.params.vref)
+    }
+
+    /// The temperature sensor's voltage, sampled over `sample`: the typical
+    /// one at the temperature that the test gives. SLASE59F table 5-22, and
+    /// SLAU445I section 21.2.7.8.
+    fn sensor(&self, sample: Range<Time>, cx: &BusCx) -> Result<Option<f64>, PeripheralFault> {
+        let reference = cx.shared::<Shared>().reference;
+        if !reference.sensor {
+            return Err(PeripheralFault::Undefined {
+                what: "the ADC's temperature sensor with PMMCTL2's TSENSOREN clear, which \
+                       SLAU445I section 2.2.9 says \"must be set to turn on the sensor\"",
+            });
+        }
+        if reference.since.is_none() {
+            return Err(PeripheralFault::Undefined {
+                what: "the ADC's temperature sensor without PMMCTL2's INTREFEN, which SLAU445I \
+                       does not say the sensor needs or not",
+            });
+        }
+        if self.sensor_in_lpm3 {
+            return Err(PeripheralFault::Undefined {
+                what: "the ADC's temperature sensor sampled in LPM3 on ACLK, which SLAZ664S \
+                       ADC50 says may give erroneous results",
+            });
+        }
+        if sample.end - sample.start < self.params.sensor_sample {
+            return Err(PeripheralFault::Undefined {
+                what: "the ADC's temperature sensor sampled for less than its tSENSOR(sample)",
+            });
+        }
+        let temperature = self.params.temperature.as_ref();
+        let Some(celsius) = temperature.and_then(|given| cx.measure(given, sample.end)) else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the ADC's temperature sensor without a temperature for it to read, \
+                       which Config::temperature gives",
+            });
+        };
+        Ok(Some(sensor_volts(celsius)))
+    }
+
     /// VR+ and VR−, as ADCSREFx selects them. Table 21-8.
     fn references(&self, cx: &mut BusCx) -> Result<[Option<f64>; 2], PeripheralFault> {
         let sref = (self.mctl0 & mctl0::ADCSREF) >> 4;
         let plus = match sref & 0b11 {
             0 => Some(self.vcc(cx)?),
-            1 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the ADC's internal 1.5-V reference, which PMMCTL2 enables",
-                });
-            }
+            1 => Some(self.internal(
+                "the ADC's ADCSREFx = x01b without PMMCTL2's INTREFEN, which SLAU445I does not \
+                 say turns the reference on",
+                cx,
+            )?),
             2 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the ADC's buffered VEREF+, whose buffer's settling time SLASE59F does \
@@ -631,8 +750,13 @@ impl Regs {
 
     /// The code that `channel` converts to, if its voltage and the
     /// references' are known. Section 21.2.1.
-    fn convert(&self, channel: u16, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
-        let vin = self.input(channel, cx)?;
+    fn convert(
+        &self,
+        channel: u16,
+        sample: Range<Time>,
+        cx: &mut BusCx,
+    ) -> Result<Option<u16>, PeripheralFault> {
+        let vin = self.input(channel, sample, cx)?;
         let [Some(plus), Some(minus)] = self.references(cx)? else { return Ok(None) };
         let Some(vin) = vin else { return Ok(None) };
         if plus <= minus {
@@ -1084,6 +1208,10 @@ impl Registers for Regs {
         self.catch_up(cx)?;
         let mode = mode.unwrap_or(0);
         self.runs_in(mode)?;
+        self.mode = mode;
+        if let State::Converting { channel: 12, code: None, .. } = self.state {
+            self.sensor_in_lpm3 |= mode & mode::LPM3 == mode::LPM3;
+        }
         Ok(false)
     }
 
@@ -1094,6 +1222,7 @@ impl Registers for Regs {
             return;
         }
         self.through_reset = self.busy();
+        self.mode = 0;
         // The reset has the domain follow MCLK again.
         self.counting = Counting::default();
     }

@@ -12,7 +12,14 @@ What changes for users of `microsim-msp430`.
 - MSP430G2553: tREFON, tSensor(sample) and tVMID(sample) are parameters of the
   chip's description. The reference on VREF+ settles after this chip's tREFON,
   and a conversion against it faults within the longest.
+- MSP430FR2433: models PMMCTL2's internal 1.5-V reference and the temperature
+  sensor, on the ADC's channels 13 and 12 and as VR+ with ADCSREFx = 001b.
+  tSETTLE(REF), VREF(1.5V) and tSENSOR(sample) are parameters of the chip's
+  description. `fr2xx::chip::Config::temperature` sets the temperature the
+  sensor reads.
 - Breaking: `adc10::Params` has new fields.
+- Breaking: `fr2xx::adc::new` and `fr2xx::pmm::Pmm::new` take another
+  parameter.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
 - Breaking: uses `microsim-core` 0.2.0.

@@ -97,6 +97,8 @@ mod mpy32_tests;
 #[cfg(test)]
 mod port_tests;
 #[cfg(test)]
+mod reference_tests;
+#[cfg(test)]
 mod rst_tests;
 #[cfg(test)]
 mod rtc_tests;

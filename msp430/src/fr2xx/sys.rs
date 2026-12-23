@@ -164,6 +164,18 @@ pub struct Shared {
     pub regulator_off: bool,
     /// LPM3.5 or LPM4.5, while the chip is in it.
     pub lpmx5: Option<Lpmx5>,
+    /// What PMMCTL2 enables for the ADC: see [`crate::fr2xx::pmm`].
+    pub reference: Reference,
+}
+
+/// The internal reference and the temperature sensor, as PMMCTL2 enables
+/// them. See [`crate::fr2xx::pmm`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reference {
+    /// When INTREFEN was set, while it is.
+    pub since: Option<Time>,
+    /// TSENSOREN.
+    pub sensor: bool,
 }
 
 /// LPM3.5 or LPM4.5, which the chip is in. See [`crate::fr2xx::pmm`].
@@ -224,6 +236,7 @@ impl Shared {
             inputs: BTreeSet::new(),
             regulator_off: false,
             lpmx5: None,
+            reference: Reference::default(),
         })
     }
 }

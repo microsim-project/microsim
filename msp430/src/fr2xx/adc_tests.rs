@@ -817,24 +817,6 @@ fn extended_sample_mode_with_adcsc_is_undefined() {
     assert!(undefined(mcu, "extended sample mode with ADCSC"));
 }
 
-/// The internal 1.5-V reference, ADCSREFx = 001b, needs PMMCTL2, which has no
-/// model.
-#[test]
-fn the_internal_reference_is_not_modelled() {
-    let mcu = on_a1(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov #0x0002, &0x0164
-         mov #0x0210, &0x0700
-         mov #0x0200, &0x0702
-         mov #0x0011, &0x070a
-         bis #0x0003, &0x0700
-         jmp ."
-    ));
-    assert!(unmodelled(mcu, "internal 1.5-V reference"));
-}
-
 /// ADCSC with ADCON clear is undefined: section 21.2.1 has the core enabled
 /// with ADCON.
 #[test]

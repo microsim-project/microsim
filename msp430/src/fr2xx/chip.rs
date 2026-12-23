@@ -86,8 +86,8 @@ use microsim_core::chip::{
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
-use microsim_core::sim::Builder;
 use microsim_core::sim::net::{DriverId, NetId, Rails};
+use microsim_core::sim::{Builder, Measured, Time};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
     Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
@@ -200,6 +200,8 @@ pub struct Config {
     skip_start_up: bool,
     /// The device descriptors' values that differ from unit to unit.
     descriptors: Descriptors,
+    /// The temperature that the ADC's temperature sensor reads, in °C.
+    temperature: Option<Measured<f64>>,
 }
 
 impl Config {
@@ -215,6 +217,7 @@ impl Config {
             params: Params::default(),
             skip_start_up: false,
             descriptors: Descriptors::default(),
+            temperature: None,
         }
     }
 
@@ -254,6 +257,14 @@ impl Config {
     /// values hold nothing known, and a read of one faults.
     pub fn descriptors(mut self, descriptors: Descriptors) -> Config {
         self.descriptors = descriptors;
+        self
+    }
+
+    /// The temperature that the ADC's temperature sensor reads, in °C, its
+    /// errors included: see [`crate::fr2xx::adc`]. It is one value for the
+    /// whole run, or one that changes over time, as a [`Measured`] gives it.
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
         self
     }
 
@@ -1054,6 +1065,8 @@ struct Parts<'a> {
     /// LPM3.5 and LPM4.5.
     wake: NetId,
     rails: Rails,
+    /// This chip's tSETTLE(REF), and what the ADC needs of the description.
+    analog: (Time, &'a adc::Params),
 }
 
 /// Add the peripheral `peripheral` of `parts.device` to `peripherals`, one
@@ -1077,7 +1090,7 @@ fn push_peripheral(
         "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
         "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
         "sys" => peripherals.push(name, Sys::new(peripheral, adc_enables(device, functions, sim))?),
-        "pmm" => peripherals.push(name, Pmm::new(base, lock_driver)),
+        "pmm" => peripherals.push(name, Pmm::new(base, lock_driver, parts.analog.0)),
         "bakmem" => peripherals.push(name, Bakmem::new(peripheral)?),
         "frctl" => peripherals.push(name, Frctl::new(base)),
         "crc" => peripherals.push(name, Crc::new(base)),
@@ -1104,7 +1117,34 @@ fn adc(peripheral: &PeripheralDescription, parts: &Parts) -> Result<adc::Adc, St
     };
     let channels = std::array::from_fn(|x| input(&format!("A{x}")));
     let (veref_plus, veref_minus) = (input("VEREF+"), input("VEREF-"));
-    adc::new(peripheral, adc::Wiring { channels, veref_plus, veref_minus, rails: parts.rails })
+    let wiring = adc::Wiring { channels, veref_plus, veref_minus, rails: parts.rails };
+    adc::new(peripheral, wiring, parts.analog.1.clone())
+}
+
+/// This chip's tSETTLE(REF), and what the ADC needs: the parameters of
+/// `device` as `params` choose them, and the temperature that its sensor
+/// reads.
+fn analog(
+    device: &Description,
+    params: &Params,
+    temperature: Option<Measured<f64>>,
+    sim: &Builder,
+) -> Result<(Time, adc::Params), String> {
+    let component = sim.component();
+    let parameter = |symbol: &str| {
+        let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+        parameter.ok_or(format!("its description needs a checked parameter {symbol}"))
+    };
+    let limits = |symbol: &str| {
+        let limits = parameter(symbol)?.time();
+        limits.ok_or(format!("its parameter {symbol} needs to be a time"))
+    };
+    let settle = parameter("tSETTLE(REF)")?.time_in(params, sim, component)?;
+    let longest = limits("tSETTLE(REF)")?.maximum.ok_or("tSETTLE(REF) needs a maximum")?;
+    let least = limits("tSENSOR(sample)")?.minimum.ok_or("tSENSOR(sample) needs a minimum")?;
+    let vref = parameter("VREF(1.5V)")?.voltage_in(params, sim, component)?.as_volts();
+    let adc = adc::Params { vref, settle: longest, sensor_sample: least, temperature };
+    Ok((settle, adc))
 }
 
 /// Have the peripheral `id` answer every address of `range`, and give it.
@@ -1232,7 +1272,8 @@ impl Core for Processor {
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let blank_sleeps = blank_sleeps(&config);
         let revision = config.revision.as_ref().map(|revision| revision.number);
-        let Config { device, part, params, skip_start_up, descriptors: unit, .. } = config;
+        let Config { device, part, params, skip_start_up, descriptors: unit, temperature, .. } =
+            config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
@@ -1252,6 +1293,7 @@ impl Core for Processor {
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         let mut descriptors = 0..0;
         let lock = (lock, lock_driver);
+        let (settle, adc) = analog(device, &params, temperature, sim).map_err(refuse)?;
         let parts = Parts {
             device,
             shared: &shared,
@@ -1261,6 +1303,7 @@ impl Core for Processor {
             lock,
             wake,
             rails,
+            analog: (settle, &adc),
         };
         for peripheral in &device.peripherals {
             let name = &peripheral.name;

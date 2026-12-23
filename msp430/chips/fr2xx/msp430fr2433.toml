@@ -446,6 +446,33 @@ low = { volts = 0.6, current = "5 mA" }
 high = { of_vcc = 1, volts = -0.6, current = "5 mA" }
 checked = true
 
+# SLAU445I section 21.2.3.1: the internal reference's "settling time is <=30
+# us" after PMMCTL2's INTREFEN, which SLASE59F does not give. SLAU445I gives it
+# no symbol.
+[parameter."tSETTLE(REF)"]
+type = "time"
+maximum = "30 us"
+checked = true
+
+# SLASE59F table 5-22 gives the internal 1.5-V reference no limits of its own:
+# those here are its gain error with it, +-3.0 % in 10-bit mode.
+[parameter."VREF(1.5V)"]
+type = "voltage"
+minimum = "1.455 V"
+typical = "1.5 V"
+maximum = "1.545 V"
+conditions = "VCC = 2.4 V to 3.6 V"
+checked = true
+
+# SLASE59F table 5-22: the "Sample time required if channel 12 is selected",
+# the temperature sensor, in active mode and the LPMs above LPM3. It is 100 us
+# in LPM3, in which SLAZ664S ADC50 has the sensor's results on ACLK erroneous.
+[parameter."tSENSOR(sample)"]
+type = "time"
+minimum = "30 us"
+conditions = "ADCON = 1, INCH = 0Ch, error of conversion result <= 1 LSB, VCC = 3 V"
+checked = true
+
 # SLASE59F table 5-10: the pull-up and the pull-down of a pad.
 [parameter.RPull]
 type = "resistance"
