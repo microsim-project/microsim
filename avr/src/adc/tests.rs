@@ -16,6 +16,7 @@ use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
 mod atmega48;
+mod triggers;
 
 const VCC: f64 = 5.0;
 
@@ -672,14 +673,6 @@ fn a_reserved_channel_faults() {
 fn aref_as_the_reference_faults() {
     let mcu = chip(board(), RUN, ADEN | ADSC | BY_128, AREF, 0);
     let what = "AREF as the ADC's reference (REFS)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
-}
-
-/// Table 26-6: auto triggering from anything but ADIF has no model.
-#[test]
-fn auto_triggering_from_a_timer_faults() {
-    let mcu = chip(board(), RUN, ADEN | ADATE | BY_128, AVCC, 0b100);
-    let what = "auto triggering the ADC from Timer/Counter0's overflow (ADTS)";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
 }
 

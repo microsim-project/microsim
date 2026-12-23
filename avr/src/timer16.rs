@@ -26,9 +26,10 @@ use std::iter;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{DriverId, InputId, Level};
+use microsim_core::sim::net::{DriverId, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::adc::Trigger;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen};
@@ -237,6 +238,7 @@ impl Timer16 {
         self.captures = captures;
         self.base.count(cycle, cx.clock);
         self.base.drive_outputs(cx);
+        self.base.drive_triggers(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -253,8 +255,11 @@ impl Timer16 {
     /// `cycle`.
     fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
         let mut wakes = self.base.wakes(cycle, cx);
-        if self.base.timsk & ICF != 0 {
-            wakes.extend(self.captures.iter().map(|&at| at + 1));
+        // A capture that triggers the ADC does so as ICFn is raised.
+        let trigger = self.base.awaits_trigger(ICF, cx);
+        if self.base.timsk & ICF != 0 || trigger {
+            let late = u64::from(!trigger);
+            wakes.extend(self.captures.iter().map(|&at| at + late));
             if changed_since(cx, self.icp, cycle) {
                 wakes.push(cycle + 1);
             }
@@ -348,6 +353,7 @@ impl Timer16 {
             _ => unreachable!("not a 16-bit timer register: {addr:#x}"),
         }
         self.base.drive_outputs(cx);
+        self.base.drive_triggers(cx);
         Ok(())
     }
 
@@ -405,7 +411,8 @@ const BY_ICP: &str = "an input capture";
 ///
 /// Its registers and vectors are where `layout` and `vectors` put them. It
 /// reads its input capture from `icp` and its external clock from `tn`, where
-/// it has one, and drives its compare outputs through `outputs`.
+/// it has one, and drives its compare outputs through `outputs`. Its flags in
+/// `triggers` trigger the ADC through their drivers.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
@@ -413,8 +420,11 @@ pub fn placed(
     icp: InputId,
     tn: Option<InputId>,
     outputs: [Option<DriverId>; 3],
+    triggers: Vec<(u8, Trigger)>,
 ) -> Async<Timer16> {
-    Async::new(Timer16::placed(layout, vectors, channels, icp, tn, outputs), behaviour)
+    let mut timer = Timer16::placed(layout, vectors, channels, icp, tn, outputs);
+    timer.base = timer.base.with_triggers(triggers);
+    Async::new(timer, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
@@ -429,16 +439,19 @@ pub fn placed(
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer16>) {
     loop {
-        let (wake, icp, tn) = cx.access(|timer, bus| {
+        let (wake, icp, tn, selects) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.base.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            let icp = (timer.base.timsk & ICF != 0).then(|| bus.nets.input_net(timer.icp));
+            let watched = timer.base.timsk & ICF != 0 || timer.base.awaits_trigger(ICF, bus);
+            let icp = watched.then(|| bus.nets.input_net(timer.icp));
             let tn = timer.base.tn_net(bus);
-            (timer.next_wake(cycle, bus), icp, tn)
+            let selects: Vec<NetId> = timer.base.trigger_selects().collect();
+            (timer.next_wake(cycle, bus), icp, tn, selects)
         });
         let waits = iter::once(cx.written())
+            .chain(selects.into_iter().map(|net| cx.changed(net)))
             .chain(wake.map(|cycle| cx.until(cycle)))
             .chain(icp.map(|net| cx.changed(net)))
             .chain(tn.into_iter().flat_map(|net| [cx.wave_changed(net), cx.clock_changed()]));
@@ -485,6 +498,7 @@ impl Registers for Timer16 {
         }
         let before = self.base.tifr;
         Timer16::acknowledge(self, vector);
+        self.base.drive_triggers(cx);
         self.base.tifr != before
     }
 

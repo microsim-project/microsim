@@ -24,8 +24,9 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{DriverId, InputId};
+use microsim_core::sim::net::{DriverId, InputId, NetId};
 
+use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep;
 use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
@@ -131,6 +132,7 @@ impl Timer8 {
         self.base.detect_tn(cycle, cx);
         self.base.count(cycle, cx.clock);
         self.base.drive_outputs(cx);
+        self.base.drive_triggers(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -214,6 +216,7 @@ impl Timer8 {
             _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
         }
         self.base.drive_outputs(cx);
+        self.base.drive_triggers(cx);
         Ok(())
     }
 
@@ -245,15 +248,19 @@ impl Timer8 {
     }
 }
 
-/// An 8-bit timer placed where a device has it, as [`Timer8::placed`] says.
+/// An 8-bit timer placed where a device has it, as [`Timer8::placed`] says,
+/// whose flags in `triggers` trigger the ADC through their drivers.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
     asynchronous: bool,
     tn: Option<InputId>,
     outputs: [Option<DriverId>; 2],
+    triggers: Vec<(u8, Trigger)>,
 ) -> Async<Timer8> {
-    Async::new(Timer8::placed(layout, vectors, asynchronous, tn, outputs), behaviour)
+    let mut timer = Timer8::placed(layout, vectors, asynchronous, tn, outputs);
+    timer.base = timer.base.with_triggers(triggers);
+    Async::new(timer, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
@@ -267,14 +274,16 @@ pub fn placed(
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer8>) {
     loop {
-        let (wake, tn) = cx.access(|timer, bus| {
+        let (wake, tn, selects) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.base.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            (timer.next_wake(cycle, bus), timer.base.tn_net(bus))
+            let selects: Vec<NetId> = timer.base.trigger_selects().collect();
+            (timer.next_wake(cycle, bus), timer.base.tn_net(bus), selects)
         });
         let waits = iter::once(cx.written())
+            .chain(selects.into_iter().map(|net| cx.changed(net)))
             .chain(wake.map(|cycle| cx.until(cycle)))
             .chain(tn.into_iter().flat_map(|net| [cx.wave_changed(net), cx.clock_changed()]));
         first(waits).await;
@@ -320,6 +329,7 @@ impl Registers for Timer8 {
         }
         let before = self.base.tifr;
         Timer8::acknowledge(self, vector);
+        self.base.drive_triggers(cx);
         self.base.tifr != before
     }
 

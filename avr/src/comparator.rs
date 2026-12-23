@@ -53,7 +53,7 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{InputId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
@@ -182,6 +182,10 @@ pub struct Comparator {
     aco: bool,
     /// Whether ACO has taken the comparison since the reset.
     started: bool,
+    /// The driver of the net that is high while ACI is set, which triggers the
+    /// ADC, and whether it drives it high.
+    trigger: Option<DriverId>,
+    triggering: bool,
 }
 
 impl Comparator {
@@ -205,6 +209,22 @@ impl Comparator {
             flagging: None,
             aco: false,
             started: false,
+            trigger: None,
+            triggering: false,
+        }
+    }
+
+    /// The comparator with ACI triggering the ADC through `trigger`.
+    pub(crate) fn with_trigger(mut self, trigger: DriverId) -> Self {
+        self.trigger = Some(trigger);
+        self
+    }
+
+    /// Drive the ADC's trigger as ACI is.
+    pub(crate) fn drive_trigger(&mut self, cx: &mut BusCx) {
+        if let Some(driver) = self.trigger.filter(|_| self.aci != self.triggering) {
+            cx.drive(driver, if self.aci { Drive::High } else { Drive::Low });
+            self.triggering = self.aci;
         }
     }
 
@@ -398,7 +418,9 @@ pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
         let (wake, net) = cx.access(|regs, bus| {
             let negative = regs.negative();
             let comparator = regs.comparator();
-            (comparator.compare(negative, bus), comparator.aimed.map(|aim| aim.net))
+            let wake = comparator.compare(negative, bus);
+            comparator.drive_trigger(bus);
+            (wake, comparator.aimed.map(|aim| aim.net))
         });
         let waits = [Some(cx.written()), net.map(|net| cx.changed(net)), wake.map(|c| cx.until(c))];
         first(waits.into_iter().flatten()).await;

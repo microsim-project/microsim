@@ -1,0 +1,224 @@
+//! Auto triggering, from DS40002211A section 26.3, table 26-6 and ADTS in
+//! section 26.8.5.
+//!
+//! The chip runs NOPs, and the tests write the registers between them.
+
+use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, Electrical};
+
+use super::*;
+
+/// NOPs, a cycle each, so that a test can stop at any cycle.
+const NOPS: &[u8] = avr_asm!(
+    mcu = "atmega2560",
+    "
+        .rept 30000
+        nop
+        .endr
+    halt:
+        rjmp halt
+    "
+);
+
+// The registers of the sources, as the ATmega2560 has them (DS40002211A
+// chapter 33).
+const TIFR0: u16 = 0x35;
+const TCCR0B: u16 = 0x45;
+const OCR0A: u16 = 0x47;
+const TCCR1B: u16 = 0x81;
+const TCNT1L: u16 = 0x84;
+const TCNT1H: u16 = 0x85;
+const OCR1BL: u16 = 0x8A;
+const OCR1BH: u16 = 0x8B;
+const EICRA: u16 = 0x69;
+
+/// ADTS for each source of table 26-6.
+const COMPARATOR: u8 = 1;
+const INT0: u8 = 2;
+const TC0_COMPARE_A: u8 = 3;
+const TC0_OVERFLOW: u8 = 4;
+const TC1_COMPARE_B: u8 = 5;
+const TC1_OVERFLOW: u8 = 6;
+const TC1_CAPTURE: u8 = 7;
+
+fn set(mcu: &mut Standalone, addr: u16, value: u8) {
+    mcu.write(u32::from(addr), Size::Byte, u32::from(value)).unwrap();
+}
+
+/// A chip whose ADC has done its first conversion and is auto triggered from
+/// the source of `adts`, at clk / `adps`.
+fn following(adts: u8, adps: u8) -> Standalone {
+    let mut mcu = chip(board(), NOPS, 0, 0, 0);
+    set(&mut mcu, ADMUX, AVCC | GND);
+    set(&mut mcu, ADCSRA, ADEN | ADSC | adps);
+    until_adif(&mut mcu);
+    set(&mut mcu, ADCSRB, adts);
+    set(&mut mcu, ADCSRA, ADEN | ADATE | ADIF | adps);
+    mcu
+}
+
+/// The edge from which the prescaler counts.
+fn prescaler_from(mcu: &Standalone) -> u64 {
+    adc(mcu, |regs| regs.prescaler_from.unwrap())
+}
+
+/// Step for `cycles` cycles, and return whether a trigger reset the prescaler
+/// meanwhile.
+fn triggers_within(mcu: &mut Standalone, cycles: u64) -> bool {
+    let (before, end) = (prescaler_from(mcu), mcu.cycles() + cycles);
+    while mcu.cycles() < end {
+        mcu.step().unwrap();
+        if prescaler_from(mcu) != before {
+            return true;
+        }
+    }
+    false
+}
+
+/// A driver on `pin`, low.
+fn driven_low(mcu: &mut Standalone, pin: &str) -> DriverId {
+    let net = mcu.pin(pin).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    driver
+}
+
+/// Section 26.3: "When a positive edge occurs on the selected trigger signal,
+/// the ADC prescaler is reset and a conversion is started." Section 26.8.5: "A
+/// conversion will be triggered by the rising edge of the selected Interrupt
+/// Flag", one of table 26-6, whether its interrupt is enabled or not.
+#[test]
+fn the_rising_edge_of_the_flag_adts_selects_starts_a_conversion() {
+    type Raise = fn(&mut Standalone);
+    let sources: [(u8, Raise); 7] = [
+        (COMPARATOR, |mcu| {
+            // ACO stays low, as at reset, then rises, which sets ACI as ACIS
+            // has it at reset.
+            hold(mcu, "PE2", 1.0);
+            let ain1 = hold(mcu, "PE3", 2.0);
+            triggers_within(mcu, 100);
+            mcu.sim.set_source(ain1, 0.5);
+        }),
+        (INT0, |mcu| {
+            set(mcu, EICRA, 0b11);
+            let int0 = driven_low(mcu, "PD0");
+            triggers_within(mcu, 100);
+            mcu.drive(int0, Drive::High);
+        }),
+        (TC0_COMPARE_A, |mcu| {
+            set(mcu, OCR0A, 0x10);
+            set(mcu, TCCR0B, 1);
+        }),
+        (TC0_OVERFLOW, |mcu| set(mcu, TCCR0B, 1)),
+        (TC1_COMPARE_B, |mcu| {
+            set(mcu, OCR1BH, 0);
+            set(mcu, OCR1BL, 0x10);
+            set(mcu, TCCR1B, 1);
+        }),
+        (TC1_OVERFLOW, |mcu| {
+            set(mcu, TCNT1H, 0xFF);
+            set(mcu, TCNT1L, 0);
+            set(mcu, TCCR1B, 1);
+        }),
+        (TC1_CAPTURE, |mcu| {
+            let icp1 = driven_low(mcu, "PD4");
+            // ICES1, a rising edge.
+            set(mcu, TCCR1B, 1 << 6 | 1);
+            triggers_within(mcu, 100);
+            mcu.drive(icp1, Drive::High);
+        }),
+    ];
+    for (adts, raise) in sources {
+        let mut mcu = following(adts, BY_16);
+        assert!(!triggers_within(&mut mcu, 1000), "ADTS {adts}: before its flag rises");
+        raise(&mut mcu);
+        assert!(triggers_within(&mut mcu, 1000), "ADTS {adts}");
+        until_adif(&mut mcu);
+    }
+}
+
+/// Table 26-1: an auto triggered conversion samples its input 2 cycles of the
+/// ADC's clock after the trigger, and takes 13.5. The CPU sees it end 3 cycles
+/// later, as it does a conversion that ADSC starts.
+#[test]
+fn an_auto_triggered_conversion_ends_13_5_adc_clock_cycles_after_its_trigger() {
+    for (adps, division) in [(BY_2, 2), (BY_16, 16), (BY_128, 128)] {
+        let mut mcu = following(TC0_OVERFLOW, adps);
+        set(&mut mcu, TCCR0B, 1);
+        assert!(triggers_within(&mut mcu, 300));
+        let trigger = prescaler_from(&mcu);
+        assert_eq!(until_adif(&mut mcu), trigger + 27 * division / 2 + SEEN_AFTER, "{division}");
+    }
+}
+
+/// Section 26.3: "If the trigger signal still is set when the conversion
+/// completes, a new conversion will not be started."
+#[test]
+fn a_flag_still_set_as_its_conversion_ends_starts_no_other() {
+    let mut mcu = following(TC0_OVERFLOW, BY_16);
+    set(&mut mcu, TCCR0B, 1);
+    until_adif(&mut mcu);
+    set(&mut mcu, ADCSRA, ADEN | ADATE | ADIF | BY_16);
+    assert!(!triggers_within(&mut mcu, 2000));
+}
+
+/// Section 26.3: "If another positive edge occurs on the trigger signal during
+/// conversion, the edge will be ignored." The next edge after it starts one.
+#[test]
+fn an_edge_during_a_conversion_is_ignored() {
+    let mut mcu = following(TC0_OVERFLOW, BY_128);
+    set(&mut mcu, TCCR0B, 1);
+    assert!(triggers_within(&mut mcu, 300));
+    let first = prescaler_from(&mcu);
+    // TOV0 rises again 256 cycles later, during the conversion of 1728.
+    set(&mut mcu, TIFR0, 1);
+    until_adif(&mut mcu);
+    assert_eq!(prescaler_from(&mcu), first);
+    set(&mut mcu, TIFR0, 1);
+    assert!(triggers_within(&mut mcu, 300));
+    assert_eq!(prescaler_from(&mcu), first + 7 * 256);
+}
+
+/// Section 26.8.5: "switching from a trigger source that is cleared to a
+/// trigger source that is set, will generate a positive edge on the trigger
+/// signal. If ADEN in ADCSRA is set, this will start a conversion." The ADC
+/// looks at the new source a cycle after the write.
+#[test]
+fn switching_from_a_clear_source_to_a_set_one_starts_a_conversion() {
+    let mut mcu = following(TC1_COMPARE_B, BY_16);
+    set(&mut mcu, TCCR0B, 1);
+    assert!(!triggers_within(&mut mcu, 300), "TOV0 is not selected");
+    let written = mcu.cycles();
+    set(&mut mcu, ADCSRB, TC0_OVERFLOW);
+    assert!(triggers_within(&mut mcu, 10));
+    assert_eq!(prescaler_from(&mcu), written + 1);
+}
+
+/// Figure 26-2 has the edge detector in front of ADATE, so setting ADATE while
+/// the selected flag is set is no edge.
+#[test]
+fn setting_adate_while_the_selected_flag_is_set_starts_nothing() {
+    let mut mcu = following(TC0_OVERFLOW, BY_16);
+    set(&mut mcu, ADCSRA, ADEN | ADIF | BY_16);
+    set(&mut mcu, TCCR0B, 1);
+    assert!(!triggers_within(&mut mcu, 300));
+    set(&mut mcu, ADCSRA, ADEN | ADATE | BY_16);
+    assert!(!triggers_within(&mut mcu, 200));
+}
+
+/// Section 26.8.5: "Switching to Free Running mode (ADTS[2:0]=0) will not cause
+/// a trigger event, even if the ADC Interrupt Flag is set."
+#[test]
+fn switching_to_free_running_mode_starts_nothing_even_with_adif_set() {
+    let mut mcu = chip(board(), NOPS, 0, 0, 0);
+    set(&mut mcu, ADMUX, AVCC | GND);
+    set(&mut mcu, ADCSRA, ADEN | ADSC | BY_16);
+    until_adif(&mut mcu);
+    set(&mut mcu, ADCSRB, TC0_OVERFLOW);
+    set(&mut mcu, ADCSRA, ADEN | ADATE | BY_16);
+    set(&mut mcu, ADCSRB, 0);
+    assert!(!triggers_within(&mut mcu, 2000));
+    assert!(!adc(&mcu, Regs::busy));
+}

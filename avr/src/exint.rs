@@ -68,9 +68,10 @@ use std::ops::Bound;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{InputId, Level};
+use microsim_core::sim::net::{Drive, InputId, Level};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::adc::Trigger;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::{self, Mode};
@@ -219,6 +220,10 @@ pub struct Exint {
     io_stopped: bool,
     /// Whether a sleep mode clamps the inputs that no interrupt needs.
     clamping: bool,
+    /// What INTF0 is wired to as a trigger of the ADC, and whether it drives
+    /// its net high.
+    trigger: Option<Trigger>,
+    triggering: bool,
 }
 
 /// The records a sense mode selects: none for low level (0), both for any
@@ -285,6 +290,8 @@ impl Exint {
             synchronous: 0,
             io_stopped: false,
             clamping: false,
+            trigger: None,
+            triggering: false,
         };
         exint.follow_pins();
         exint
@@ -373,6 +380,24 @@ impl Exint {
             self.done = to;
         }
         self.raise(to);
+        self.drive_trigger(to, cx);
+    }
+
+    /// Drive the ADC's trigger as INTF0 is at `cycle`.
+    fn drive_trigger(&mut self, cycle: u64, cx: &mut BusCx) {
+        let Some(trigger) = self.trigger else { return };
+        let set = self.intf(0, cycle);
+        if set != self.triggering {
+            cx.drive(trigger.driver, if set { Drive::High } else { Drive::Low });
+            self.triggering = set;
+        }
+    }
+
+    /// Whether the ADC follows INTF0 and it can rise at INT0's next change: it
+    /// is clear, and INT0 senses an edge.
+    fn awaits_trigger(&self, cycle: u64, cx: &BusCx) -> bool {
+        let followed = self.trigger.is_some_and(|t| cx.nets.level(t.selected) == Level::High);
+        followed && self.mode(0, cycle, 2) != 0 && !self.intf(0, cycle)
     }
 
     /// The logic at one edge.
@@ -498,6 +523,7 @@ impl Exint {
             PCMSK2 => self.write_pcmsk(2, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
+        self.drive_trigger(cx.cycle, cx);
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
@@ -585,6 +611,7 @@ impl Exint {
         for group in (0..GROUPS).filter(|&group| self.vectors.pcint[group] == Some(vector)) {
             clear(&mut self.pcifr, group, &mut self.pcint_raised[group]);
         }
+        self.drive_trigger(cycle, cx);
     }
 
     /// The pins that can change an interrupt request as the registers are:
@@ -621,14 +648,24 @@ impl Exint {
 /// The external interrupts with their registers and vectors where a device
 /// has them, those of the INTn in `synchronous`, a bit each, detecting edges
 /// only while clkI/O runs.
-pub fn placed(pins: Pins, layout: Layout, vectors: Vectors, synchronous: u8) -> Async<Exint> {
-    Async::new(Exint { synchronous, ..Exint::placed(pins, layout, vectors) }, behaviour)
+///
+/// INTF0 triggers the ADC through `trigger`, where the chip has one.
+pub fn placed(
+    pins: Pins,
+    layout: Layout,
+    vectors: Vectors,
+    synchronous: u8,
+    trigger: Option<Trigger>,
+) -> Async<Exint> {
+    let exint = Exint { synchronous, trigger, ..Exint::placed(pins, layout, vectors) };
+    Async::new(exint, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request can change: when a
 /// flag on its way is raised, when the synchroniser has a change still to
 /// take in, after a write, and when a pin whose interrupt is enabled
-/// changes.
+/// changes. While the ADC follows INTF0 and it can rise, a change of INT0 too,
+/// and a change of whether it follows it.
 ///
 /// The logic itself is in [`Exint::catch_up`], which the registers also run
 /// before each access, as an access comes before this runs. So the other
@@ -647,17 +684,39 @@ async fn behaviour(cx: Cx<Exint>) {
             cx.nets(|nets, _| enabled.iter().map(|&input| nets.input_net(input)).collect());
         let mut written = cx.written();
         let mut pins: Vec<_> = enabled.iter().map(|&net| cx.changed(net)).collect();
+        let (int0, selected) = cx.regs(|exint| {
+            let trigger = exint.trigger;
+            (exint.pins.int[0].filter(|_| trigger.is_some()), trigger.map(|t| t.selected))
+        });
+        let int0 = int0.map(|input| cx.nets(|nets, _| nets.input_net(input)));
+        let mut select = selected.map(|net| cx.changed(net));
+        let mut trigger = None;
         loop {
-            let wake = cx.access(|exint, bus| {
+            let (wake, awaits) = cx.access(|exint, bus| {
                 let cycle = bus.cycle.max(exint.done);
                 exint.catch_up(cycle, bus);
-                exint.next_wake(cycle, bus)
+                (exint.next_wake(cycle, bus), exint.awaits_trigger(cycle, bus))
             });
+            if !awaits {
+                trigger = None;
+            } else if trigger.is_none() {
+                trigger = int0.map(|net| cx.changed(net));
+            }
+            let reselected = enabled.len() + usize::from(select.is_some());
+            let triggered = reselected + usize::from(trigger.is_some());
             let mut edge = wake.map(|cycle| cx.until(cycle));
-            let waits = iter::once(&mut written).chain(&mut pins).chain(&mut edge);
+            let waits = iter::once(&mut written)
+                .chain(&mut pins)
+                .chain(&mut select)
+                .chain(&mut trigger)
+                .chain(&mut edge);
             match first(waits).await.0 {
                 0 => break,
                 pin if pin <= enabled.len() => pins[pin - 1] = cx.changed(enabled[pin - 1]),
+                pin if pin == reselected && select.is_some() => {
+                    select = selected.map(|net| cx.changed(net));
+                }
+                pin if pin == triggered && trigger.is_some() => trigger = None,
                 _ => {}
             }
         }

@@ -58,6 +58,26 @@
 //! Free running mode, ADATE with ADTS clear, starts a conversion as the one
 //! before it ends, while ADSC stays set (section 26.4). ADSC starts the first.
 //!
+//! With ADATE set and ADTS another source of table 26-6, the rising edge of
+//! that source's interrupt flag resets the prescaler and starts a conversion,
+//! with ADEN set and no conversion under way (section 26.3). An edge during a
+//! conversion is ignored, and a flag still set as one ends starts no other.
+//! Switching ADTS from a source whose flag is clear to one whose flag is set is
+//! an edge too. The edge detector follows its source whatever ADATE is, so
+//! that setting ADATE while the flag is set starts nothing.
+//!
+//! Each source drives a net of the chip that is high while its flag is set,
+//! which the ADC follows. The ADC drives another to the source that ADTS
+//! selects while ADATE is set, so that the others need not tell it of every
+//! change of their flags. Once the selection changes, the ADC looks at the
+//! source it selects a cycle later, which gives that source the time to say
+//! what its flag is. The datasheet does not say how quickly it does.
+//!
+//! Reset, the prescaler's edges fall half a division later, as after
+//! ADEN, so that the conversion samples its input 2 cycles of the ADC's clock
+//! after the trigger and ends 13.5 after it, as table 26-1 has auto triggered
+//! conversions.
+//!
 //! Once ADCL is read, conversions do not change ADC until ADCH is read, and
 //! their results are lost. ADIF is set all the same (section 26.2). ADLAR
 //! changes how ADCL and ADCH present the result at once.
@@ -77,7 +97,6 @@
 //!
 //! - the differential channels, with or without gain (section 26.4.1)
 //! - AREF as the reference
-//! - auto triggering from anything but ADIF (ADTS)
 //! - the temperature sensor without a temperature for it to read
 //! - disabling the pins' digital inputs (DIDR0, DIDR2)
 //!
@@ -92,7 +111,7 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
-use microsim_core::sim::net::{InputId, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
@@ -223,6 +242,23 @@ pub struct Wires {
     pub crossing: InputId,
     /// The chip's rails, VCC and GND.
     pub rails: Rails,
+    /// The nets of the auto trigger sources of ADTS 1 to 7 (table 26-6), each
+    /// high while its source's flag is set.
+    pub triggers: [NetId; 7],
+    /// The driver of the analog comparator's, the first.
+    pub aci: DriverId,
+    /// The drivers of the nets that are high while the ADC follows each
+    /// source, but for the comparator, which is part of the ADC.
+    pub selects: [Option<DriverId>; 7],
+}
+
+/// What a source of auto triggers is wired to.
+#[derive(Clone, Copy, Debug)]
+pub struct Trigger {
+    /// The driver of the net that is high while its flag is set.
+    pub driver: DriverId,
+    /// The net that is high while the ADC follows it.
+    pub selected: NetId,
 }
 
 /// The internal references, and the comparator's propagation delay, as the
@@ -290,9 +326,16 @@ pub struct Regs {
     result: Option<u16>,
     /// Whether ADCL was read and ADCH not since.
     locked: bool,
-    /// The edge of the write that set ADEN, from which the prescaler counts,
-    /// while ADEN is set.
+    /// The edge of the write that set ADEN, while it is set.
     enabled_at: Option<u64>,
+    /// The edge from which the prescaler counts, while ADEN is set: that of
+    /// the write of ADEN, or of the last trigger since.
+    prescaler_from: Option<u64>,
+    /// Whether the auto trigger source was high when last looked at.
+    trigger_high: bool,
+    /// The edge at which to look at a newly selected source, and whether the
+    /// switch to it can be an edge, as from another source with ADATE set.
+    settling: Option<(u64, bool)>,
     /// Whether a conversion has initialised the analog circuitry since then.
     initialised: bool,
     /// The edge of a write of ADSC, or of the CPU halting for the noise
@@ -319,6 +362,7 @@ pub fn placed(
 ) -> Adc {
     let compared =
         comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
+    let aci = wires.aci;
     let regs = Regs {
         kind,
         layout,
@@ -329,7 +373,8 @@ pub fn placed(
             compared,
             references.bandgap,
             references.comparator_delay,
-        ),
+        )
+        .with_trigger(aci),
         references,
         aden: false,
         adate: false,
@@ -343,6 +388,9 @@ pub fn placed(
         result: Some(0),
         locked: false,
         enabled_at: None,
+        prescaler_from: None,
+        trigger_high: false,
+        settling: None,
         initialised: false,
         requested: None,
         converting: false,
@@ -356,12 +404,22 @@ async fn behaviour(cx: Cx<Regs>) {
     join(converter(&cx), comparator::behaviour(&cx)).await;
 }
 
-/// Wait for a conversion to be asked for, and convert.
+/// Wait for a conversion to be asked for, by a write or a trigger, and
+/// convert.
 async fn converter(cx: &Cx<Regs>) {
     loop {
-        let request = cx.regs(|regs| regs.requested.map(|at| (at, regs.disabled)));
+        let (request, trigger, settling) = cx.access(|regs, bus| {
+            regs.follow_trigger(bus);
+            let request = regs.requested.map(|at| (at, regs.disabled));
+            (request, regs.trigger(), regs.settling.map(|(at, _)| at))
+        });
         let Some((at, disabled)) = request else {
-            cx.written().await;
+            let waits = [
+                Some(cx.written()),
+                trigger.map(|net| cx.changed(net)),
+                settling.map(|at| cx.until(at)),
+            ];
+            first(waits.into_iter().flatten()).await;
             continue;
         };
         if let Err(fault) = convert(cx, at, disabled).await {
@@ -452,11 +510,11 @@ impl Regs {
     }
 
     /// The first rising edge of the ADC's clock at or after the edge `cycle`.
-    /// They fall half a division after the write of ADEN, a division apart.
+    /// They fall half a division after the prescaler starts, a division apart.
     fn edge_from(&self, cycle: u64) -> u64 {
         let division = self.division();
         let first =
-            self.enabled_at.expect("a conversion is asked for with ADEN set") + division / 2;
+            self.prescaler_from.expect("a conversion is asked for with ADEN set") + division / 2;
         first + cycle.saturating_sub(first).div_ceil(division) * division
     }
 
@@ -611,7 +669,8 @@ impl Regs {
             | self.adps
     }
 
-    fn write_adcsra(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn write_adcsra(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let (cycle, before) = (cx.cycle, (self.adate, self.selection()));
         let aden = value & ADEN != 0;
         if aden && self.busy() && value & ADPS != self.adps {
             return undefined("a change of ADPS during an ADC conversion");
@@ -620,13 +679,13 @@ impl Regs {
             self.adif = false;
         }
         if aden && !self.aden {
-            self.enabled_at = Some(cycle);
+            (self.enabled_at, self.prescaler_from) = (Some(cycle), Some(cycle));
             self.initialised = false;
         }
         if !aden && self.aden {
             // Section 26.8.3: "Turning the ADC off while a conversion is in
             // progress, will terminate this conversion."
-            self.enabled_at = None;
+            (self.enabled_at, self.prescaler_from) = (None, None);
             self.requested = None;
             self.converting = false;
             self.disabled += 1;
@@ -638,31 +697,70 @@ impl Regs {
         if value & ADSC != 0 && aden && !self.busy() {
             self.requested = Some(cycle);
         }
-        self.check_trigger()
+        self.reselect(before, cx);
+        Ok(())
     }
 
-    fn write_adcsrb(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn write_adcsrb(&mut self, value: u8, cx: &mut BusCx) {
+        let before = (self.adate, self.selection());
         let value = value & self.kind.adcsrb();
         self.acme = value & ACME != 0;
         self.mux5 = value & MUX5 != 0;
         self.adts = value & ADTS;
-        self.check_trigger()
+        self.reselect(before, cx);
     }
 
-    /// Refuse auto triggering from anything but ADIF (table 26-6).
-    fn check_trigger(&self) -> Result<(), PeripheralFault> {
-        if !self.adate {
-            return Ok(());
+    /// The source of auto triggers that the ADC follows: ADTS, with ADATE
+    /// set, but for free running mode.
+    fn selection(&self) -> Option<u8> {
+        (self.adate && self.adts != 0).then_some(self.adts)
+    }
+
+    /// The net of the source that the ADC follows.
+    fn trigger(&self) -> Option<NetId> {
+        self.selection().map(|source| self.wires.triggers[usize::from(source - 1)])
+    }
+
+    /// Tell the sources which the ADC follows, now that it follows another
+    /// than `before`, as ADATE and the selection were, and look at the new one
+    /// a cycle later.
+    fn reselect(&mut self, (adate, before): (bool, Option<u8>), cx: &mut BusCx) {
+        let selection = self.selection();
+        if selection == before {
+            return;
         }
-        match self.adts {
-            0 => Ok(()),
-            1 => unmodelled("auto triggering the ADC from the analog comparator (ADTS)"),
-            2 => unmodelled("auto triggering the ADC from INT0 (ADTS)"),
-            3 => unmodelled("auto triggering the ADC from Timer/Counter0's compare match A (ADTS)"),
-            4 => unmodelled("auto triggering the ADC from Timer/Counter0's overflow (ADTS)"),
-            5 => unmodelled("auto triggering the ADC from Timer/Counter1's compare match B (ADTS)"),
-            6 => unmodelled("auto triggering the ADC from Timer/Counter1's overflow (ADTS)"),
-            _ => unmodelled("auto triggering the ADC from Timer/Counter1's capture (ADTS)"),
+        for (source, drive) in [(before, Drive::Low), (selection, Drive::High)] {
+            let select = source.and_then(|source| self.wires.selects[usize::from(source - 1)]);
+            if let Some(driver) = select {
+                cx.drive(driver, drive);
+            }
+        }
+        // A switch with ADATE set before and after, in free running mode from
+        // ADIF, which `trigger_high` has.
+        self.settling = selection.map(|_| (cx.cycle + 1, adate && self.adate));
+        if selection.is_none() {
+            self.trigger_high = self.adif;
+        }
+    }
+
+    /// Follow the source of auto triggers, and start a conversion at its
+    /// rising edge (section 26.3).
+    fn follow_trigger(&mut self, cx: &BusCx) {
+        let Some(net) = self.trigger() else {
+            self.trigger_high = self.adif;
+            return;
+        };
+        let high = cx.nets.level(net) == Level::High;
+        let edge = match self.settling {
+            Some((at, _)) if cx.cycle < at => return,
+            // A switch that came during a conversion is no edge after it.
+            Some((at, from_another)) => from_another && cx.cycle == at,
+            None => true,
+        };
+        self.settling = None;
+        let was_high = std::mem::replace(&mut self.trigger_high, high);
+        if edge && high && !was_high && self.aden && !self.busy() {
+            (self.prescaler_from, self.requested) = (Some(cx.cycle), Some(cx.cycle));
         }
     }
 }
@@ -719,13 +817,20 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
         match self.layout.model(addr as u16) {
-            ADCSRA => self.write_adcsra(value, cx.cycle),
-            ADCSRB => self.write_adcsrb(value),
+            ADCSRA => self.write_adcsra(value, cx),
+            ADCSRB => {
+                self.write_adcsrb(value, cx);
+                Ok(())
+            }
             ADMUX => {
                 self.admux = value & self.kind.admux();
                 Ok(())
             }
-            ACSR => self.comparator.write(value, cx),
+            ACSR => {
+                let written = self.comparator.write(value, cx);
+                self.comparator.drive_trigger(cx);
+                written
+            }
             DIDR0 if value != 0 => {
                 unmodelled("disabling the digital inputs of the ADC's pins (DIDR0)")
             }
@@ -749,12 +854,14 @@ impl Registers for Regs {
     }
 
     /// Entering the handler clears ADIF, or ACI (section 25.2.2).
-    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> bool {
         if vector == self.vector {
             self.adif = false;
             return true;
         }
-        self.comparator.acknowledge(vector)
+        let ours = self.comparator.acknowledge(vector);
+        self.comparator.drive_trigger(cx);
+        ours
     }
 
     /// The noise canceler starts a conversion in ADC noise reduction and

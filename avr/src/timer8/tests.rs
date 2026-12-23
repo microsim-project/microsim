@@ -291,7 +291,8 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
     use microsim_core::sim::net::Nets;
 
     let vectors = Vectors::as_on_the_atmega328p();
-    let mut timer = placed(Layout::as_on_the_atmega328p(), vectors, false, None, [None; 2]);
+    let mut timer =
+        placed(Layout::as_on_the_atmega328p(), vectors, false, None, [None; 2], Vec::new());
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
     let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
     let mut waits = Waits::default();

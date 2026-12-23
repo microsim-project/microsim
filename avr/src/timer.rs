@@ -42,6 +42,7 @@ use microsim_core::sim::net::{Change, Drive, DriverId, Edges, InputId, Level, Ne
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::adc::Trigger;
 use crate::gpio::sample_time;
 use crate::{Shared, power};
 
@@ -495,6 +496,10 @@ pub struct Timer {
     tn_detected: u64,
     /// The counts from Tn that are due, in order.
     tn_counts: VecDeque<Counts>,
+    /// The flags that trigger the ADC, each with what it is wired to.
+    triggers: Vec<(u8, Trigger)>,
+    /// The flags whose trigger is driven high.
+    triggering: u8,
 }
 
 impl Timer {
@@ -544,6 +549,40 @@ impl Timer {
             tn_high: false,
             tn_detected: 0,
             tn_counts: VecDeque::new(),
+            triggers: Vec::new(),
+            triggering: 0,
+        }
+    }
+
+    /// The timer with `triggers`, flags that trigger the ADC, each with what
+    /// it is wired to.
+    pub fn with_triggers(mut self, triggers: Vec<(u8, Trigger)>) -> Self {
+        self.triggers = triggers;
+        self
+    }
+
+    /// Whether the ADC follows `flag` and it is clear, so that its rise
+    /// matters at the cycle it comes.
+    pub fn awaits_trigger(&self, flag: u8, cx: &BusCx) -> bool {
+        let followed = |trigger: &Trigger| cx.nets.level(trigger.selected) == Level::High;
+        let mut triggers = self.triggers.iter();
+        triggers.any(|(trigger, wired)| *trigger == flag && followed(wired))
+            && self.tifr & flag == 0
+    }
+
+    /// The nets that say whether the ADC follows each of the timer's triggers.
+    pub fn trigger_selects(&self) -> impl Iterator<Item = NetId> + '_ {
+        self.triggers.iter().map(|(_, wired)| wired.selected)
+    }
+
+    /// Drive the nets of the ADC's triggers as their flags are now.
+    pub fn drive_triggers(&mut self, cx: &mut BusCx) {
+        for &(flag, wired) in &self.triggers {
+            let set = self.tifr & flag != 0;
+            if set != (self.triggering & flag != 0) {
+                cx.drive(wired.driver, if set { Drive::High } else { Drive::Low });
+                self.triggering ^= flag;
+            }
         }
     }
 
@@ -1030,9 +1069,14 @@ impl Timer {
             .map(|bit| self.raised_at[bit] + 1);
         let upcoming =
             self.next_raise(u16::from(enabled & !self.tifr), cx).map(|raised| raised + 1);
-        // A match changes a connected output at the count itself.
+        // A match changes a connected output at the count itself, and a flag
+        // that triggers the ADC does so as it is raised.
         let output = self.next_raise(self.watched(), cx);
-        let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).collect();
+        let triggers = self.triggers.iter().map(|&(flag, _)| flag);
+        let awaited =
+            triggers.filter(|&flag| self.awaits_trigger(flag, cx)).fold(0, |all, f| all | f);
+        let trigger = self.next_raise(u16::from(awaited), cx);
+        let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).chain(trigger).collect();
         // The edge detector has to see each change of Tn, unless it is one of a
         // clock whose edges it can count.
         if self.tn_clock(cx).is_none() {
