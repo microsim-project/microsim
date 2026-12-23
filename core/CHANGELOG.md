@@ -20,6 +20,9 @@ What changes for users of `microsim-core`.
   `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
   whose own methods do the same, the latter in cycles.
+- A run that ends as `Stop::Halted` leaves every CPU at the time it ended.
+  Before, each stayed where it had stopped, and could run in the past in the
+  next run.
 
 ## 0.1.0
 

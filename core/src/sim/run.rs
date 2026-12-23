@@ -354,11 +354,11 @@ impl Sim {
                         self.take_up_unblocked(&mut ready);
                     }
                     None if cpus => {
-                        // Nothing is pending, so this only moves the clock.
-                        let end = (0..self.devices.len())
-                            .filter_map(|index| self.local_time(index))
-                            .max();
-                        self.settle(end.unwrap_or(self.now))?;
+                        // Nothing is pending, so this only moves the clock,
+                        // and the CPUs that stopped earlier with it.
+                        let times = (0..self.devices.len()).filter_map(|i| self.local_time(i));
+                        let end = times.fold(self.now, Time::max);
+                        self.stop_at(end)?;
                         return Ok(Stop::Halted);
                     }
                     _ => {

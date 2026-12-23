@@ -40,6 +40,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   start-up times and propagation delays, between the datasheet's limits.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
   ports, EXTI, the DMA, the CRC, the watchdogs and the RTC have models.
+- A run that ends as `Stop::Halted` leaves every chip at the time it ended.
+  Before, each stayed where it had stopped, and could run in the past in the
+  next run.
 
 ## 0.1.0
 

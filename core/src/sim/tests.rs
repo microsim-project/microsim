@@ -997,6 +997,43 @@ fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
     assert_eq!(sim.get(b).time, Time::from_us(20));
 }
 
+/// A run that ends because nothing is left to do ends at one time for every
+/// CPU, so that none of them runs in the past when the next one starts.
+#[test]
+fn a_halted_run_leaves_every_cpu_at_the_time_it_ended() {
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let log = Log::default();
+    let sleeper = |name, time| Sleeper { name, time, log: log.clone() };
+    let a = sim.build(bench).add_cpu(sleeper('A', Time::ZERO));
+    let b = sim.build(bench).add_cpu(sleeper('B', Time::from_us(100)));
+
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    let end = Time::from_us(101);
+    assert_eq!((sim.now(), sim.get(a).time, sim.get(b).time), (end, end, end));
+    log.lock().unwrap().clear();
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!(*log.lock().unwrap(), [('A', end), ('B', end)]);
+}
+
+/// An event after the last CPU stopped is part of the run, and the CPU sleeps
+/// until it.
+#[test]
+fn a_cpu_sleeps_through_the_last_event_of_a_halted_run() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
+    let net = sim.add_net("IN");
+    let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+    sim.schedule_drive(driver, Drive::High, Time::from_us(7));
+    let sleeper = Sleeper { name: 'A', time: Time::ZERO, log: Log::default() };
+    let a = sim.build(bench).add_cpu(sleeper);
+
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!((sim.now(), sim.get(a).time), (Time::from_us(7), Time::from_us(7)));
+}
+
 /// Stepping a CPU runs one instruction. One that leaves it blocked lets it
 /// sleep until the next event.
 #[test]
