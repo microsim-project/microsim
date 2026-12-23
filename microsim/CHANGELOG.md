@@ -10,6 +10,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - STM32G071: TAMP_IN1 on PC13 no longer sets its flag as it is enabled at its
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.
+- AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
+  differential conversion as an ATmega2560 does. An auto triggered first
+  differential conversion faults.
 - Breaking: `msp430` is `microsim-msp430` 0.2.0.
 - Breaking: `stm32` is `microsim-stm32` 0.2.0, and `py32` is `microsim-py32`
   0.2.0.
