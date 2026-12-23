@@ -17,21 +17,21 @@ core, memories, parts, pads, packages and fuses.
 
 The files are with the crates that model each family:
 
-| Directory                        | Chips                             |
-| -------------------------------- | --------------------------------- |
-| `stm32/chips/c0`                 | STM32C031                         |
-| `stm32/chips/g0`                 | STM32G071                         |
-| `stm32/chips/f3`                 | STM32F303xE                       |
-| `py32/chips/f0`                  | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C |
-| `stm8/chips/stm8s`               | STM8S103, STM8S003, STM8S105      |
-| `microchip/avr/chips/atmega48`   | ATmega328P, ATmega168P            |
-| `microchip/avr/chips/atmega16u4` | ATmega32U4                        |
-| `microchip/avr/chips/atmega640`  | ATmega2560                        |
-| `microchip/avr/chips/atmega8u2`  | ATmega16U2                        |
-| `rp/chips/rp2040`                | RP2040                            |
-| `msp430/chips/x2xx`              | MSP430G2553                       |
-| `msp430/chips/fr2xx`             | MSP430FR2433                      |
-| `wdc/boards/sbc`                 | the W65C02S single-board computer |
+| Directory              | Chips                             |
+| ---------------------- | --------------------------------- |
+| `stm32/chips/c0`       | STM32C031                         |
+| `stm32/chips/g0`       | STM32G071                         |
+| `stm32/chips/f3`       | STM32F303xE                       |
+| `py32/chips/f0`        | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C |
+| `stm8/chips/stm8s`     | STM8S103, STM8S003, STM8S105      |
+| `avr/chips/atmega48`   | ATmega328P, ATmega168P            |
+| `avr/chips/atmega16u4` | ATmega32U4                        |
+| `avr/chips/atmega640`  | ATmega2560                        |
+| `avr/chips/atmega8u2`  | ATmega16U2                        |
+| `rp/chips/rp2040`      | RP2040                            |
+| `msp430/chips/x2xx`    | MSP430G2553                       |
+| `msp430/chips/fr2xx`   | MSP430FR2433                      |
+| `wdc/boards/sbc`       | the W65C02S single-board computer |
 
 A board is described the same way as a chip: the W65C02S board's file is its
 schematic, with each chip where the board decodes it.
@@ -126,8 +126,8 @@ Tests hold a description to its sources:
 - **The vendor's file is a witness.** A test compares the description with the
   SVD or ATDF, and lists every difference with the section of the manual that
   decides it. `stm32/tests/c031_description.rs` does this for the
-  STM32C031, and `microchip/avr/tests/atmega48_description.rs` for the
-  ATmega328P and 168P.
+  STM32C031, and `avr/tests/atmega48_description.rs` for the ATmega328P and
+  168P.
 - **What is unchecked is known.** A test pins the list that `Chip::unchecked`
   gives, with the reason for each entry. The STM32's lists the registers of
   peripherals that have a model, so a model that uses an unchecked register
@@ -153,4 +153,4 @@ their direction. Adding one is:
 
 The STM8 crate does the same in `stm8/src/description.rs`. The AVR
 crate's models claim registers by their names in the description, in
-`microchip/avr/src/device.rs`.
+`avr/src/device.rs`.

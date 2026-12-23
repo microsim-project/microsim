@@ -50,7 +50,7 @@ flowchart TD
         stm32["stm32<br>STM32C031"]
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C"]
         rp["rp<br>RP2040"]
-        avr["microchip/avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
+        avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
     end
 
@@ -159,8 +159,8 @@ The chips that are currently implemented are:
 
 ### CPU cores
 
-Each CPU core is in its own crate. A core that more than one vendor's chips use
-is in `cores`, and the others stay with their vendor.
+A core that more than one chip family uses has a crate of its own. The others
+are in the crate of their family.
 
 - `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
@@ -174,8 +174,7 @@ is in `cores`, and the others stay with their vendor.
   its chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare
   machine, and its chips.
-- `microsim-avr` (`microchip/avr`) has the [AVR][avr] core, together with its
-  chips.
+- `microsim-avr` (`avr`) has the [AVR][avr] core, together with its chips.
 - `microsim-wdc` (`wdc`) has the [W65C02S][w65c02s], together with its board.
 
 ### Core
@@ -200,11 +199,10 @@ firmware.
 The tools are what the tests and chip descriptions are made with. Microsim does
 not depend on them.
 
-- `microchip/mchp`, `tools/simavr-trace`, `tools/unicorn-trace`,
-  `tools/hazard3-trace`, `tools/ucsim-trace` and `tools/msp430-trace` run other
-  simulators for the differential tests: Microchip's own, [simavr][simavr],
-  [Unicorn][unicorn], Hazard3's RTL, SDCC's ucsim_stm8 and GDB's MSP430
-  simulator.
+- `mchp`, `tools/simavr-trace`, `tools/unicorn-trace`, `tools/hazard3-trace`,
+  `tools/ucsim-trace` and `tools/msp430-trace` run other simulators for the
+  differential tests: Microchip's own, [simavr][simavr], [Unicorn][unicorn],
+  Hazard3's RTL, SDCC's ucsim_stm8 and GDB's MSP430 simulator.
 - `tools/asm` assembles the small programs of the tests with the platform's own
   toolchain.
 - `tools/svd`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read the vendors'

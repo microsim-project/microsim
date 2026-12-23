@@ -78,7 +78,7 @@ A counter, such as the AVR's Timer/Counter0, is not counted cycle by cycle.
 It records up to which cycle it has counted, and catches up by arithmetic when
 its registers are accessed. It can say at which cycle it will next raise a
 flag, and its `async` function waits for that cycle. The AVR timers, in
-`microchip/avr/src/timer.rs`, are the example.
+`avr/src/timer.rs`, are the example.
 
 ## Interrupts
 

@@ -33,7 +33,7 @@ hardware has shown it wrong.
 
 All three are compared after every instruction.
 - **Microchip's simulator cores** for the ATmega168P and the ATmega2560, in
-  `microchip/mchp`. Each is compiled from Microchip's hardware description of
+  `mchp`. Each is compiled from Microchip's hardware description of
   the chip, so it witnesses the peripherals too, where the datasheet says
   nothing.
 
