@@ -52,7 +52,7 @@ microsim-asm = { path = "tools/asm" }
 microsim-atdf = { path = "tools/atdf" }
 microsim-avr = { path = "avr", version = "0.1.1" }
 microsim-board = { path = "board", version = "0.1.0" }
-microsim-core = { path = "core", version = "0.1.0" }
+microsim-core = { path = "core", version = "0.1.1" }
 microsim-desc = { path = "desc", version = "0.1.0" }
 microsim-devices = { path = "devices", version = "0.1.0" }
 microsim-loader = { path = "loader", version = "0.1.0" }

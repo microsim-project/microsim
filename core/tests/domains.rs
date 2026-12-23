@@ -375,6 +375,72 @@ fn a_peripheral_polled_as_its_clock_stops_requests_nothing_new_until_it_runs() {
     assert_eq!(chip.cpu.done, [(51, Done::Spun(1))]);
 }
 
+/// A peripheral on the chip's clock that notes each change of it, beside a
+/// domain under the chip's.
+#[derive(Clone)]
+struct Listener {
+    domain: Arc<OnceLock<DomainId>>,
+    heard: Vec<u64>,
+}
+
+impl MemoryMapped for Listener {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Registers for Listener {}
+
+/// The gate of the other domain closes at cycle 20 and opens at 50, which is no
+/// change of the chip's clock. The change at 70 is.
+#[test]
+fn a_peripheral_hears_its_clock_change_after_that_of_another_domain() {
+    async fn listen(cx: Cx<Listener>) {
+        let changes = async {
+            let domain = *cx.regs(|regs| regs.domain.clone()).get().expect("the chip has it");
+            for (at, open) in [(20, false), (50, true)] {
+                cx.until(at).await;
+                cx.access(|_, bus| bus.gate(domain, open));
+            }
+            cx.until(70).await;
+            cx.access(|_, bus| bus.set_frequency(bus.cycle + 1, 2_000_000));
+        };
+        let heard = async {
+            loop {
+                cx.clock_changed().await;
+                let now = cx.now();
+                cx.regs(|regs| regs.heard.push(now));
+            }
+        };
+        join(changes, heard).await;
+    }
+    let domain = Arc::new(OnceLock::new());
+    let listener = Listener { domain: domain.clone(), heard: Vec::new() };
+    let config = Config {
+        rate: 1_000_000.into(),
+        ops: Vec::new(),
+        peripherals: Box::new(move |_| {
+            let mut peripherals = Peripherals::new();
+            peripherals.push("LISTENER", Async::new(listener, listen));
+            (peripherals, AddressMap::new())
+        }),
+        shared: SharedState::default(),
+        pins: BTreeMap::new(),
+        supplies: Vec::new(),
+        setup: Box::new(move |chip| {
+            domain.set(chip.add_domain(DomainId::CHIP, true)).expect("set once");
+        }),
+    };
+    let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
+    let _ = chip.run_until(us(100));
+    let listener = chip.chip.io.peripherals.typed::<Async<Listener>>(PeripheralId::from_index(0));
+    assert_eq!(listener.regs(|regs| regs.heard.clone()), [70]);
+}
+
 /// A peripheral that waits for its clock to change hears that it stopped,
 /// at the edge it stopped at, and that it started, at its first edge.
 #[test]

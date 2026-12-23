@@ -520,6 +520,11 @@ impl<'a> BusCx<'a> {
         self.domains.map_or_else(|| self.clock.changes(), Domains::changes)
     }
 
+    /// How often the clock of the domain `id` has changed or stopped.
+    pub(crate) fn changes_of(&self, id: DomainId) -> usize {
+        self.domains.map_or_else(|| self.clock.changes(), |domains| domains.clock(id).changes())
+    }
+
     /// Open or close the gate of the domain `id`, from the chip's next edge,
     /// as a clock controller does when a register write sets an enable
     /// bit. The chip does it once the access or poll is over, and polls

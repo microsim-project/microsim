@@ -71,11 +71,11 @@ pub struct Io {
     /// The nets to watch no longer, which the chip takes after a poll and
     /// before what it is to watch.
     pub(super) unwatched: Vec<NetId>,
-    /// The waits for a change of the clock, each with the waker it left.
-    pub(super) clock_waits: Vec<(WaitKey, Waker)>,
+    /// The waits for a change of a domain's clock.
+    pub(super) clock_waits: Vec<ClockWait>,
     /// The waits for the chip to leave reset, each with the waker it left.
     pub(super) running_waits: Vec<(WaitKey, Waker)>,
-    /// The clocks' change count at the last poll.
+    /// The change count of all clocks at the last poll.
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.
     fault: Option<ComponentFault>,
@@ -144,6 +144,15 @@ pub(super) struct Watched {
     seen: u64,
     /// The waits for its next change, each with the waker it left.
     pub(super) waits: Vec<(WaitKey, Waker)>,
+}
+
+/// A wait for a change of its domain's clock, with the waker it left.
+pub(super) struct ClockWait {
+    pub(super) wait: WaitKey,
+    domain: DomainId,
+    /// The change count of that clock when the wait came.
+    seen: usize,
+    waker: Waker,
 }
 
 /// Which wait of which peripheral.
@@ -529,11 +538,13 @@ impl Io {
                 }
             }
         }
-        // The waits for the clock, if one has changed since the last poll.
+        // The waits for a clock which has changed. None has, if nothing has
+        // since the last poll.
         let changes = cx.clock_changes();
         if std::mem::replace(&mut self.clock_seen, changes) != changes {
-            for (_, waker) in self.clock_waits.drain(..) {
-                waker.wake();
+            let changed = |wait: &mut ClockWait| cx.changes_of(wait.domain) != wait.seen;
+            for wait in self.clock_waits.extract_if(.., changed) {
+                wait.waker.wake();
             }
         }
         // The waits for the chip to leave reset, if it runs.
@@ -739,7 +750,10 @@ impl Io {
             WaitFor::Wave(net) => {
                 self.watched(Watch::Wave(net), cx, watch).waits.push((key, waker));
             }
-            WaitFor::Clock => self.clock_waits.push((key, waker)),
+            WaitFor::Clock => {
+                let (domain, seen) = (cx.domain(), cx.clock.changes());
+                self.clock_waits.push(ClockWait { wait: key, domain, seen, waker });
+            }
             WaitFor::Running => self.running_waits.push((key, waker)),
         }
     }
@@ -752,7 +766,7 @@ impl Io {
                 self.timers.retain(|timer| timer.wait != key);
                 return;
             }
-            WaitFor::Clock => return self.clock_waits.retain(|&(left, _)| left != key),
+            WaitFor::Clock => return self.clock_waits.retain(|left| left.wait != key),
             WaitFor::Running => return self.running_waits.retain(|&(left, _)| left != key),
             WaitFor::Net(net) => Watch::Changes(net),
             WaitFor::Wave(net) => Watch::Wave(net),
@@ -1107,7 +1121,7 @@ impl Io {
         for watched in &mut self.watched {
             watched.waits.retain(|&((waiting, _), _)| waiting != id);
         }
-        self.clock_waits.retain(|&((waiting, _), _)| waiting != id);
+        self.clock_waits.retain(|waiting| waiting.wait.0 != id);
         self.running_waits.retain(|&((waiting, _), _)| waiting != id);
         self.timers_changed = true;
         cx.enter(self.domains[id.index()]);

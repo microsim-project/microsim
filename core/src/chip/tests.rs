@@ -1181,7 +1181,8 @@ fn renewing_a_wait_that_is_not_over_leaves_it_with_the_chip() {
     let mut bench = Bench::with_function(keep_waiting);
     let left = |bench: &Bench| -> Vec<_> {
         let nets = bench.io.watched.iter().flat_map(|watched| &watched.waits);
-        nets.chain(&bench.io.clock_waits).map(|&(wait, _)| wait).collect()
+        let clocks = bench.io.clock_waits.iter().map(|waiting| waiting.wait);
+        nets.map(|&(wait, _)| wait).chain(clocks).collect()
     };
     let before = left(&bench);
     assert_eq!(before.len(), 2, "one for the net and one for the clock");
