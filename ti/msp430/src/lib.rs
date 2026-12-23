@@ -29,6 +29,7 @@ pub mod sfr;
 pub mod spi;
 pub mod timer_a;
 pub mod tlv;
+pub mod uart;
 mod unmodelled;
 pub mod usci_a;
 pub mod usci_b;

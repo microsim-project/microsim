@@ -7,43 +7,13 @@
 //! they last looked, at each access and when the function wakes for the
 //! next thing that happens.
 //!
-//! # Clock
-//!
-//! UCSSELx selects BRCLK, ACLK or SMCLK as the basic clock module gives them
-//! (see [`crate::bcs`]). The baud rate generator divides it by UCBRx with
-//! the modulation that UCBRSx selects in low-frequency mode, UCOS16 = 0,
-//! and by 16 times UCBRx with that of UCBRFx and UCBRSx in oversampling
-//! mode, UCOS16 = 1, where a UCBRx of 0 or 1 leaves the first stage out:
-//! tables 15-2 and 15-3, sections 15.3.9 to 15.3.11.
-//!
-//! # Transmitter
-//!
-//! A write to UCAxTXBUF clears UCAxTXIFG. The character moves to the shift
-//! register at the next edge of BRCLK, or at the end of the last
-//! character's stop bit, which sets UCAxTXIFG again (section 15.3.8). The
-//! frame is a start bit, seven or eight data bits, LSB or MSB first, a parity
-//! bit if UCPEN is set, and one or two stop bits (section 15.3.2). With
-//! UCTXBRK set, the character, which must be 0, goes out as a break, all
-//! bits low, and clears UCTXBRK (section 15.3.3.4). TXD is driven on a net
-//! of its own, named like `USCI_A0.TXD`, which the port of its pin drives the
-//! pin from (see [`crate::port`]). It is high while the transmitter is
-//! idle.
-//!
-//! # Receiver
-//!
-//! RXD is the pin that the port gives USCI, or TXD with UCLISTEN set. A low
-//! pulse shorter than the deglitch time is ignored, and one longer starts a
-//! character at the next edge of BRCLK. A majority vote of three samples
-//! decides each bit, the start bit too, which must be low or the receiver
-//! waits for the next falling edge (sections 15.3.6, 15.3.7 and 15.3.12).
-//! After the last stop bit's samples the character is complete: a low stop
-//! bit sets UCFE, a parity bit that does not match UCPE, and a character
-//! whose bits are all low UCBRK, with UCRXERR for UCFE and UCPE. The
-//! character goes to UCAxRXBUF and sets UCAxRXIFG unless it has an error
-//! and UCRXEIE is clear, or it is a break and UCBRKIE is set, which loads
-//! 0. Loading a character that has not been read sets UCOE and UCRXERR. A
-//! read of UCAxRXBUF clears UCAxRXIFG and the error flags (table 15-1,
-//! sections 15.3.15.2 and 15.4.7).
+//! The UART mode is [`crate::uart`]'s, which this hands the registers
+//! that it uses. UCSSELx selects BRCLK, ACLK or SMCLK as the basic clock
+//! module gives them (see [`crate::bcs`]). UCBRSx selects the modulation of
+//! SLAU144K table 15-2. TXD is driven on a net of its own, named like
+//! `USCI_A0.TXD`, which the port of its pin drives the pin from (see
+//! [`crate::port`]). The receiver's deglitch time is 50 to 600 ns, SLAS735J's
+//! "USCI (UART Mode)".
 //!
 //! # Reset and interrupts
 //!
@@ -76,12 +46,6 @@
 //! below 3 in low-frequency mode, which may give at most a third of BRCLK,
 //! and a BITCLK above SLAS735J's 2 MHz. So does clearing UCSWRST after the
 //! interrupt enables or flags were written while it held them reset.
-//!
-//! A write to UCAxTXBUF while it still holds a character is a finding, as
-//! the datasheet says to wait for UCAxTXIFG, and so is a pulse on RXD
-//! within SLAS735J's deglitch time of 50 to 600 ns, which may or may not
-//! start a character. A sample of RXD that has no level the receiver knows
-//! is a finding, as is a change of RXD to one.
 
 // TODO: measure on an MSP430G2553 how many cycles of BRCLK after a write to
 // UCAxTXBUF the start bit begins, when UCAxRXIFG is set after the stop bit,
@@ -92,56 +56,19 @@
 // sample, the start edge at the next edge of BRCLK, TXD unknown in reset,
 // the flags set, and a break of all the frame's bits.
 
-use std::ops::{Bound, RangeBounds};
-
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Changes, Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
-use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::{Counting, Line, Tick};
-use crate::port::{Pin, Pins};
+use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{self, Drivers, Registers as SpiRegisters, Signal, Signals, Spi};
-
-/// UCAxCTL0's bits. SLAU144K section 15.4.1.
-pub mod ctl0 {
-    pub const UCPEN: u8 = 0x80;
-    pub const UCPAR: u8 = 0x40;
-    pub const UCMSB: u8 = 0x20;
-    pub const UC7BIT: u8 = 0x10;
-    pub const UCSPB: u8 = 0x08;
-    pub const UCMODE: u8 = 0x06;
-    pub const UCSYNC: u8 = 0x01;
-}
-
-/// UCAxCTL1's bits. SLAU144K section 15.4.2.
-pub mod ctl1 {
-    pub const UCSSEL: u8 = 0xC0;
-    pub const UCSSEL_ACLK: u8 = 0x40;
-    pub const UCRXEIE: u8 = 0x20;
-    pub const UCBRKIE: u8 = 0x10;
-    pub const UCDORM: u8 = 0x08;
-    pub const UCTXADDR: u8 = 0x04;
-    pub const UCTXBRK: u8 = 0x02;
-    pub const UCSWRST: u8 = 0x01;
-}
-
-/// UCAxSTAT's bits. SLAU144K section 15.4.6.
-pub mod stat {
-    pub const UCLISTEN: u8 = 0x80;
-    pub const UCFE: u8 = 0x40;
-    pub const UCOE: u8 = 0x20;
-    pub const UCPE: u8 = 0x10;
-    pub const UCBRK: u8 = 0x08;
-    pub const UCRXERR: u8 = 0x04;
-    pub const UCADDR: u8 = 0x02;
-    pub const UCBUSY: u8 = 0x01;
-    /// The flags that a read of UCAxRXBUF clears.
-    pub const CLEARED_BY_READ: u8 = UCFE | UCOE | UCPE | UCBRK | UCRXERR | UCADDR;
-}
+use crate::uart::{self, Generator, Registers as UartRegisters, Uart};
+pub use crate::uart::{ctl0, ctl1, stat};
 
 /// UCAxMCTL's bits. SLAU144K section 15.4.5.
 pub mod mctl {
@@ -169,13 +96,6 @@ const TX: u8 = 0x02;
 /// SLAU144K table 15-2.
 const UCBRS: [u8; 8] = [0x00, 0x02, 0x22, 0x2A, 0xAA, 0xAE, 0xEE, 0xFE];
 
-/// For each UCBRFx, the BITCLK16 periods of a bit that are a BRCLK longer:
-/// bit n for the nth after the bit starts. SLAU144K table 15-3.
-const UCBRF: [u16; 16] = [
-    0x0000, 0x0002, 0x8002, 0x8006, 0xC006, 0xC00E, 0xE00E, 0xE01E, 0xF01E, 0xF03E, 0xF83E, 0xF87E,
-    0xFC7E, 0xFCFE, 0xFEFE, 0xFFFE,
-];
-
 /// tτ, the UART receive deglitch time: a shorter low pulse on RXD may or
 /// may not start a character, and one shorter than the minimum does not.
 /// SLAS735J "USCI (UART Mode)".
@@ -183,9 +103,6 @@ const DEGLITCH: (Time, Time) = (Time::from_ns(50), Time::from_ns(600));
 
 /// fmax,BITCLK, the most BITCLK may run at. SLAS735J "USCI (UART Mode)".
 const BITCLK_MAX: u64 = 2_000_000;
-
-/// What findings name as having noticed them.
-const BY: &str = "a USCI's UART receiver";
 
 /// What a change of the configuration while UCSWRST is clear faults with.
 const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
@@ -230,26 +147,6 @@ impl Register {
     }
 }
 
-/// The character in the transmit shift register.
-#[derive(Clone, Debug)]
-struct Sending {
-    /// The levels of the frame's bits, from the start bit.
-    bits: Vec<bool>,
-    /// The bit that is going out.
-    bit: usize,
-    /// When it started.
-    since: Time,
-}
-
-/// A character that the receiver is taking in.
-#[derive(Clone, Copy, Debug)]
-struct Receiving {
-    /// The edge of BRCLK that the start edge was synchronised to.
-    start: Time,
-    /// The start bit's vote has found it low.
-    started: bool,
-}
-
 #[derive(Clone, Debug)]
 pub struct Regs {
     /// The module's name, like USCI_A0, as it uses a clock and its pins.
@@ -268,25 +165,14 @@ pub struct Regs {
     abctl: u8,
     irtctl: u8,
     irrctl: u8,
-    /// When UCAxTXBUF was written, while it holds a character that has not
-    /// gone to the shift register.
-    pending: Option<Time>,
-    sending: Option<Sending>,
-    receiving: Option<Receiving>,
-    /// The time up to which the receiver has looked at RXD.
-    seen: Time,
-    /// UCAxRXBUF holds a character that has not been read.
-    unread: bool,
     /// BRCLK, while UCSWRST is clear, unless it has no oscillator.
     clock: Option<Tick>,
     /// SCG1 is set: SMCLK is off.
     smclk_off: bool,
     /// The module's clock domain.
     counting: Counting,
-    /// The pin that carries RXD, if the package bonds one.
-    rxd: Option<Pin>,
-    /// The net that TXD is driven on.
-    txd: NetId,
+    /// UART mode, UCSYNC clear.
+    uart: Uart,
     /// SPI mode, UCSYNC set.
     spi: Spi,
 }
@@ -329,16 +215,10 @@ pub fn new(
         abctl: 0,
         irtctl: 0,
         irrctl: 0,
-        pending: None,
-        sending: None,
-        receiving: None,
-        seen: Time::ZERO,
-        unread: false,
         clock: None,
         smclk_off: false,
         counting: Counting::default(),
-        rxd,
-        txd,
+        uart: Uart::new(name, rxd, txd),
         spi,
     };
     Ok(Async::new(regs, move |cx| behaviour(cx, driver, drivers)))
@@ -357,8 +237,9 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
             let clock = regs.clock.filter(|_| regs.enabled());
             regs.counting.follow(clock, bus);
             let spi = regs.spi_view(|spi, spi_regs| spi.next(spi_regs, bus));
-            let next = [regs.next_tx(), regs.next_rx(bus), spi].into_iter().flatten().min();
-            let mut inputs: Vec<NetId> = regs.rx_net().into_iter().collect();
+            let uart = regs.uart_view(|uart, uart_regs| uart.next(uart_regs, bus));
+            let next = [uart, spi].into_iter().flatten().min();
+            let mut inputs: Vec<NetId> = regs.uart_view(Uart::rx_net).into_iter().collect();
             inputs.extend(regs.spi_view(Spi::watched));
             let outputs = regs.spi_view(Spi::outputs);
             (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), outputs, inputs)
@@ -371,40 +252,6 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
         first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
-    }
-}
-
-/// What the receiver takes RXD from.
-#[derive(Clone, Copy)]
-enum Rx {
-    /// The pin, read by its thresholds.
-    Pin(Pin),
-    /// TXD inside the chip, with UCLISTEN set.
-    Txd(NetId),
-}
-
-impl Rx {
-    fn net(self) -> NetId {
-        match self {
-            Rx::Pin(pin) => pin.net,
-            Rx::Txd(net) => net,
-        }
-    }
-
-    /// RXD's level at `time`.
-    fn level_at(self, nets: &Nets, time: Time) -> Level {
-        match self {
-            Rx::Pin(pin) => nets.reading_at(pin.input, time),
-            Rx::Txd(net) => nets.level_at(net, time),
-        }
-    }
-
-    /// RXD's changes at times in `range`.
-    fn changes_in(self, nets: &Nets, range: impl RangeBounds<Time>) -> Changes<'_> {
-        match self {
-            Rx::Pin(pin) => nets.reading_changes_in(pin.input, range),
-            Rx::Txd(net) => nets.changes_in(net, range),
-        }
     }
 }
 
@@ -456,6 +303,82 @@ impl Regs {
         f(&self.spi, &regs)
     }
 
+    /// `f` with the UART, the registers it uses, and `cx`, whose UCA0RXIFG
+    /// and UCA0TXIFG in IFG2 are the UART's flags.
+    fn with_uart<T>(
+        &mut self,
+        cx: &mut BusCx,
+        f: impl FnOnce(&mut Uart, &mut UartRegisters, &mut BusCx) -> T,
+    ) -> T {
+        let ifg = cx.shared::<Shared>().sfr[IFG2];
+        let mut flags = 0;
+        if ifg & RX != 0 {
+            flags |= uart::flags::RX;
+        }
+        if ifg & TX != 0 {
+            flags |= uart::flags::TX;
+        }
+        let before = flags;
+        let halted = self.halted();
+        let (brs, brf, os16) = self.modulation();
+        let mut regs = UartRegisters {
+            ctl0: self.ctl0,
+            ctl1: &mut self.ctl1,
+            br: self.br,
+            brs,
+            brf,
+            os16,
+            generator: Generator::Usci,
+            stat: &mut self.stat,
+            rxbuf: &mut self.rxbuf,
+            txbuf: self.txbuf,
+            flags: &mut flags,
+            deglitch: DEGLITCH,
+            halted,
+        };
+        let value = f(&mut self.uart, &mut regs, cx);
+        if flags != before {
+            let mut ifg = 0;
+            if flags & uart::flags::RX != 0 {
+                ifg |= RX;
+            }
+            if flags & uart::flags::TX != 0 {
+                ifg |= TX;
+            }
+            let shared = cx.shared_mut::<Shared>();
+            shared.sfr[IFG2] = shared.sfr[IFG2] & !(RX | TX) | ifg;
+        }
+        value
+    }
+
+    /// `f` with the UART and a copy of the registers it uses.
+    fn uart_view<T>(&self, f: impl FnOnce(&Uart, &UartRegisters) -> T) -> T {
+        let (mut ctl1, mut stat, mut rxbuf, mut flags) = (self.ctl1, self.stat, self.rxbuf, 0);
+        let (brs, brf, os16) = self.modulation();
+        let regs = UartRegisters {
+            ctl0: self.ctl0,
+            ctl1: &mut ctl1,
+            br: self.br,
+            brs,
+            brf,
+            os16,
+            generator: Generator::Usci,
+            stat: &mut stat,
+            rxbuf: &mut rxbuf,
+            txbuf: self.txbuf,
+            flags: &mut flags,
+            deglitch: DEGLITCH,
+            halted: self.halted(),
+        };
+        f(&self.uart, &regs)
+    }
+
+    /// The bits that UCBRSx makes longer, UCBRFx and UCOS16.
+    fn modulation(&self) -> (u8, u8, bool) {
+        let brs = UCBRS[usize::from((self.mctl & mctl::UCBRS) >> 1)];
+        (brs, (self.mctl & mctl::UCBRF) >> 4, self.mctl & mctl::UCOS16 != 0)
+    }
+
     /// The line that UCSSELx selects, if it is ACLK or SMCLK.
     fn line(&self) -> Option<Line> {
         match self.ctl1 & ctl1::UCSSEL {
@@ -465,14 +388,8 @@ impl Regs {
         }
     }
 
-    /// BRCLK while the UART runs.
-    fn running(&self) -> Option<Tick> {
-        self.clock.filter(|_| self.enabled() && !self.sync() && !self.halted())
-    }
-
     fn busy(&self) -> bool {
-        let uart = self.pending.is_some() || self.sending.is_some() || self.receiving.is_some();
-        uart || self.spi.busy()
+        self.uart.busy() || self.spi.busy()
     }
 
     /// The number of data bits.
@@ -480,327 +397,30 @@ impl Regs {
         if self.ctl0 & ctl0::UC7BIT != 0 { 7 } else { 8 }
     }
 
-    /// The number of bits of a frame, from the start bit to the last stop
-    /// bit.
-    fn frame_bits(&self) -> usize {
-        let parity = usize::from(self.ctl0 & ctl0::UCPEN != 0);
-        let stops = if self.ctl0 & ctl0::UCSPB != 0 { 2 } else { 1 };
-        1 + self.data_bits() + parity + stops
-    }
-
-    /// UCBRSx's modulation of bit `i` of a frame, which "wraps around after
-    /// 8 bits but restarts with each new start bit". Section 15.3.9.1.
-    fn m_brs(&self, i: usize) -> u64 {
-        let brs = usize::from((self.mctl & mctl::UCBRS) >> 1);
-        u64::from(UCBRS[brs] >> (i % 8) & 1)
-    }
-
-    /// UCBRFx's modulation of the `j`th BITCLK16 period of a bit, of which
-    /// table 15-3 has 16.
-    fn m_brf(&self, j: u64) -> u64 {
-        let brf = usize::from((self.mctl & mctl::UCBRF) >> 4);
-        if j < 16 { u64::from(UCBRF[brf] >> j & 1) } else { 0 }
-    }
-
-    /// Whether the oversampling mode is on, and the BRCLKs of a BITCLK16
-    /// period before its modulation: UCBRx, or 1 where it bypasses the first
-    /// stage. Section 15.3.9.2.
-    fn oversampling(&self) -> Option<u64> {
-        (self.mctl & mctl::UCOS16 != 0).then_some(u64::from(self.br.max(1)))
-    }
-
-    /// The BRCLKs from the start of a bit to the end of its `n`th BITCLK16
-    /// period, in oversampling mode with `prescale`. Section 15.3.11.2.
-    fn bitclk16s(&self, prescale: u64, n: u64) -> u64 {
-        let modulated = self.br > 1;
-        (0..n).map(|j| prescale + if modulated { self.m_brf(j) } else { 0 }).sum()
-    }
-
-    /// The BRCLKs that bit `i` of a frame lasts. Section 15.3.11.
-    fn brclks(&self, i: usize) -> u64 {
-        let m = self.m_brs(i);
-        match self.oversampling() {
-            None => u64::from(self.br) + m,
-            Some(prescale) => self.bitclk16s(prescale, 16 + m),
-        }
-    }
-
-    /// When the majority vote samples bit `i` of a frame, in half BRCLKs
-    /// from its start: at N/2 and half a BRCLK either side in low-frequency
-    /// mode, and a BITCLK16 apart in oversampling mode. Sections 15.3.9 and
-    /// 15.3.12.
-    fn samples(&self, i: usize) -> [u64; 3] {
-        let m = self.m_brs(i);
-        match self.oversampling() {
-            None => {
-                let middle = 2 * (u64::from(self.br) / 2 + m);
-                [middle - 1, middle, middle + 1]
-            }
-            Some(prescale) => [7, 8, 9].map(|n| 2 * self.bitclk16s(prescale, n + m)),
-        }
-    }
-
-    /// When each bit of a frame that starts at `start` starts.
-    fn bit_starts(&self, clock: Tick, start: Time) -> Vec<Time> {
-        let mut starts = vec![start];
-        for i in 0..self.frame_bits() - 1 {
-            let last = starts[i];
-            starts.push(clock.nth_after(last, self.brclks(i)));
-        }
-        starts
-    }
-
-    /// The level that TXD is driven with: unknown in reset, the bit that
-    /// goes out, high while the transmitter is idle, and none in SPI mode.
+    /// The level that TXD is driven with: unknown in reset, none in SPI mode,
+    /// and the UART's otherwise.
     fn drive(&self) -> Drive {
-        match &self.sending {
+        match () {
             _ if !self.enabled() => Drive::Unknown,
             _ if self.sync() => Drive::HighZ,
-            Some(sending) if !sending.bits[sending.bit] => Drive::Low,
-            _ => Drive::High,
+            _ => self.uart.drive(),
         }
     }
 
-    /// What the receiver takes RXD from, while it may receive.
-    fn rx(&self) -> Option<Rx> {
-        match self.stat & stat::UCLISTEN {
-            _ if !self.enabled() || self.sync() => None,
-            0 => self.rxd.map(Rx::Pin),
-            _ => Some(Rx::Txd(self.txd)),
-        }
-    }
-
-    /// The net that the receiver takes RXD from, while it may receive.
-    fn rx_net(&self) -> Option<NetId> {
-        self.rx().map(Rx::net)
-    }
-
-    // ---- transmitter ----
-
-    /// The time of the transmitter's next step: the next bit, or the
-    /// character in UCAxTXBUF going to the shift register.
-    fn next_tx(&self) -> Option<Time> {
-        let clock = self.running()?;
-        match (&self.sending, self.pending) {
-            (Some(sending), _) => Some(clock.nth_after(sending.since, self.brclks(sending.bit))),
-            (None, Some(written)) => Some(clock.nth_after(written, 1)),
-            (None, None) => None,
-        }
-    }
-
-    /// Take the transmitter's next step, at `time`.
-    fn step_tx(&mut self, time: Time, cx: &mut BusCx) {
-        if let Some(sending) = &mut self.sending {
-            sending.bit += 1;
-            sending.since = time;
-            if sending.bit < sending.bits.len() {
-                return;
-            }
-            self.sending = None;
-        }
-        if self.pending.is_some() {
-            self.load(time, cx);
-        }
-    }
-
-    /// Move the character in UCAxTXBUF to the shift register at `time`,
-    /// which sets UCAxTXIFG. Sections 15.3.2, 15.3.3.4 and 15.3.8.
-    fn load(&mut self, time: Time, cx: &mut BusCx) {
-        let data = self.data_bits();
-        let data = (0..data).map(|k| self.txbuf >> k & 1 != 0);
-        let mut data: Vec<bool> = data.collect();
-        if self.ctl0 & ctl0::UCMSB != 0 {
-            data.reverse();
-        }
-        let mut bits = vec![false];
-        bits.extend(&data);
-        if self.ctl0 & ctl0::UCPEN != 0 {
-            let odd = data.iter().filter(|&&bit| bit).count() % 2 == 1;
-            let even = self.ctl0 & ctl0::UCPAR != 0;
-            bits.push(odd == even);
-        }
-        bits.resize(self.frame_bits(), true);
-        if self.ctl1 & ctl1::UCTXBRK != 0 {
-            bits.fill(false);
-            self.ctl1 &= !ctl1::UCTXBRK;
-        }
-        self.sending = Some(Sending { bits, bit: 0, since: time });
-        self.pending = None;
-        cx.shared_mut::<Shared>().sfr[IFG2] |= TX;
-    }
-
-    // ---- receiver ----
-
-    /// The first change of RXD after the receiver last looked that matters
-    /// to it while idle: a falling edge, or a change to a level it does not
-    /// know. With the level before and after.
-    fn next_change(&self, cx: &BusCx) -> Option<(Time, Level, Level)> {
-        let after = (Bound::Excluded(self.seen), Bound::Unbounded);
-        let mut changes = self.rx()?.changes_in(cx.nets, after);
-        let change = changes.find(|change| {
-            matches!((change.from, change.to), (Level::High, Level::Low))
-                || matches!(change.to, Level::Floating | Level::Unknown | Level::Conflict)
-        })?;
-        Some((change.time, change.from, change.to))
-    }
-
-    /// The time of the receiver's next step: the start bit's vote, the end
-    /// of the character, or the end of the deglitch time after a falling
-    /// edge.
-    fn next_rx(&self, cx: &BusCx) -> Option<Time> {
-        let clock = self.clock.filter(|_| self.enabled() && !self.sync())?;
-        if let Some(receiving) = self.receiving {
-            let starts = self.bit_starts(clock, receiving.start);
-            let i = if receiving.started { starts.len() - 1 } else { 0 };
-            return Some(clock.halves_after(starts[i], self.samples(i)[2]));
-        }
-        match self.next_change(cx)? {
-            (time, _, Level::Low) => Some(time + DEGLITCH.1),
-            (time, _, _) => Some(time),
-        }
-    }
-
-    /// Take the receiver's next step, at `time`.
-    fn step_rx(&mut self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let clock = self.clock.expect("the receiver runs");
-        let rx = self.rx().expect("the receiver runs");
-        let net = rx.net();
-        let Some(receiving) = self.receiving else {
-            let Some((at, _, level)) = self.next_change(cx) else { return Ok(()) };
-            self.seen = at;
-            if self.stat & stat::UCLISTEN == 0
-                && !cx.shared::<Shared>().inputs.contains(&format!("{}.RXD", self.name))
-            {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a change at USCI's RXD pin while its port has not given it to USCI",
-                });
-            }
-            if level != Level::Low {
-                if let Some(finding) = Finding::unclear_input(level, net, at, BY) {
-                    cx.report(finding);
-                }
-                return Ok(());
-            }
-            if self.smclk_off && self.line() == Some(Line::Smclk) {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "USCI turning on SMCLK, which SCG1 stops, to receive",
-                });
-            }
-            let next = rx.changes_in(cx.nets, (Bound::Excluded(at), Bound::Unbounded)).next();
-            match next.map(|change| change.time) {
-                Some(rise) if rise < at + DEGLITCH.0 => self.seen = rise,
-                Some(rise) if rise < at + DEGLITCH.1 => {
-                    cx.report(Finding::pulse_duration(net, at, BY));
-                    self.seen = rise;
-                }
-                _ => {
-                    let start = clock.at_or_after(at);
-                    self.receiving = Some(Receiving { start, started: false });
-                }
-            }
-            return Ok(());
-        };
-        let starts = self.bit_starts(clock, receiving.start);
-        if !receiving.started {
-            if self.vote(clock, starts[0], 0, cx) {
-                self.receiving = None;
-                self.seen = time;
-            } else {
-                self.receiving = Some(Receiving { started: true, ..receiving });
-            }
-            return Ok(());
-        }
-        let bits: Vec<bool> =
-            starts.iter().enumerate().map(|(i, &start)| self.vote(clock, start, i, cx)).collect();
-        self.receiving = None;
-        self.seen = time;
-        self.received(&bits, cx);
-        Ok(())
-    }
-
-    /// The majority vote of the samples of bit `i` of a frame, which starts
-    /// at `start`. A sample that has no level the receiver knows is a
-    /// finding, and counts as low.
-    fn vote(&self, clock: Tick, start: Time, i: usize, cx: &mut BusCx) -> bool {
-        let rx = self.rx().expect("the receiver runs");
-        let net = rx.net();
-        let highs = self.samples(i).into_iter().filter(|&halves| {
-            let time = clock.halves_after(start, halves);
-            let level = rx.level_at(cx.nets, time);
-            if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
-                cx.report(finding);
-            }
-            level == Level::High
-        });
-        highs.count() >= 2
-    }
-
-    /// See to a complete character whose bits, from the start bit, are
-    /// `bits`. Sections 15.3.6 and 15.3.15.2.
-    fn received(&mut self, bits: &[bool], cx: &mut BusCx) {
-        let data_bits = self.data_bits();
-        let mut data = bits[1..=data_bits].to_vec();
-        if self.ctl0 & ctl0::UCMSB != 0 {
-            data.reverse();
-        }
-        let byte = data.iter().rev().fold(0, |byte, &bit| byte << 1 | u8::from(bit));
-        let parity = self.ctl0 & ctl0::UCPEN != 0;
-        let stops = &bits[1 + data_bits + usize::from(parity)..];
-        let framing = stops.contains(&false);
-        let parity = parity && {
-            let ones = bits[1..=data_bits + 1].iter().filter(|&&bit| bit).count();
-            (ones % 2 == 1) == (self.ctl0 & ctl0::UCPAR != 0)
-        };
-        let brk = !bits[1..].contains(&true);
-        if framing {
-            self.stat |= stat::UCFE | stat::UCRXERR;
-        }
-        if parity {
-            self.stat |= stat::UCPE | stat::UCRXERR;
-        }
-        if brk {
-            self.stat |= stat::UCBRK;
-        }
-        let kept = match brk && self.ctl1 & ctl1::UCBRKIE != 0 {
-            true => true,
-            false => !(framing || parity) || self.ctl1 & ctl1::UCRXEIE != 0,
-        };
-        if !kept {
-            return;
-        }
-        if self.unread {
-            self.stat |= stat::UCOE | stat::UCRXERR;
-        }
-        self.rxbuf = byte;
-        self.unread = true;
-        cx.shared_mut::<Shared>().sfr[IFG2] |= RX;
-    }
-
-    /// Work the transmitter and the receiver out up to `cx`'s time, each
-    /// step in turn.
+    /// Work the module out up to `cx`'s time.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.spi_on() {
             return self.with_spi(|spi, regs| spi.catch_up(regs, cx));
         }
-        let to = cx.time();
-        loop {
-            let tx = self.next_tx().filter(|&time| time <= to);
-            let rx = self.next_rx(cx).filter(|&time| time <= to);
-            match (tx, rx) {
-                (Some(tx), Some(rx)) if rx < tx => self.step_rx(rx, cx)?,
-                (Some(tx), _) => self.step_tx(tx, cx),
-                (None, Some(rx)) => self.step_rx(rx, cx)?,
-                (None, None) => return Ok(()),
-            }
-        }
+        self.with_uart(cx, Uart::catch_up::<Shared>)
     }
 
     // ---- configuration ----
 
     /// Hold the module in reset, as setting UCSWRST does. Section 15.3.1.
     fn hold(&mut self, cx: &mut BusCx) {
-        (self.pending, self.sending, self.receiving) = (None, None, None);
-        (self.unread, self.clock) = (false, None);
+        self.clock = None;
+        self.uart.stop();
         self.spi.stop();
         self.stat &= !(stat::UCRXERR | stat::UCBRK | stat::UCPE | stat::UCOE | stat::UCFE);
         self.abctl &= !TIMEOUTS;
@@ -808,6 +428,13 @@ impl Regs {
         shared.sfr[IE2] &= !(RX | TX);
         shared.sfr[IFG2] = shared.sfr[IFG2] & !RX | TX;
         shared.clocks.count(&self.name, None);
+    }
+
+    /// Whether the oversampling mode is on, and the BRCLKs of a BITCLK16
+    /// period before its modulation: UCBRx, or 1 where it bypasses the first
+    /// stage. Section 15.3.9.2.
+    fn oversampling(&self) -> Option<u64> {
+        (self.mctl & mctl::UCOS16 != 0).then_some(u64::from(self.br.max(1)))
     }
 
     /// Check what the registers set up, as UCSWRST is cleared.
@@ -897,11 +524,12 @@ impl Regs {
     fn release(&mut self, cx: &mut BusCx) {
         let line = if self.sync() { self.spi_line() } else { self.line() };
         self.clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
-        self.seen = cx.time();
         cx.shared_mut::<Shared>().clocks.count(&self.name, line);
+        let clock = self.clock;
         if self.sync() {
-            let clock = self.clock;
             self.with_spi(|spi, regs| spi.start(regs, clock, cx));
+        } else {
+            self.uart.start(clock, cx.time());
         }
     }
 
@@ -989,13 +617,9 @@ impl Regs {
                        must be written",
             });
         }
-        if self.pending.is_some() {
-            cx.report(Finding::busy(cx.time(), "a USCI's UART transmitter"));
-        }
         // "The MSB of UCAxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.data_bits() == 7 { value & 0x7F } else { value };
-        self.pending = Some(cx.time());
-        cx.shared_mut::<Shared>().sfr[IFG2] &= !TX;
+        self.with_uart(cx, Uart::write_txbuf);
         Ok(())
     }
 
@@ -1005,10 +629,7 @@ impl Regs {
         if self.spi_on() {
             return self.with_spi(|spi, regs| spi.read_rxbuf(regs, cx));
         }
-        self.stat &= !stat::CLEARED_BY_READ;
-        self.unread = false;
-        cx.shared_mut::<Shared>().sfr[IFG2] &= !RX;
-        self.rxbuf
+        self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs))
     }
 }
 
