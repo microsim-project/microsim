@@ -287,6 +287,32 @@ fn a_watched_net_is_told_when_its_comparator_is_aimed_at_a_clock() {
     assert_eq!(nets.next_edge(net), Some(NS(5)));
 }
 
+/// The clock is the same on both nets, so what the comparator reads goes on.
+/// Its edges on a net are those since it was aimed at it.
+#[test]
+fn a_comparator_aimed_from_a_clock_at_the_same_one_leaves_its_edges_behind() {
+    let (mut nets, rails, first) = bench();
+    let second = nets.add("SECOND");
+    for net in [first, second] {
+        let osc = nets.add_driver(net, OSC, PLACEHOLDER);
+        nets.drive(osc, Drive::Clock(square(0)), Time::ZERO);
+    }
+    let crossing = nets.add_movable_crossing(first, rails.gnd, 2.5, Time::ZERO);
+    nets.advance(NS(12));
+    let changes = |nets: &Nets| [first, second].map(|net| nets.changes(net));
+    let [on_first, on_second] = changes(&nets);
+
+    nets.aim_crossing(crossing, second, rails.gnd, 2.5, NS(12));
+    assert_eq!(changes(&nets), [on_first + 1, on_second + 1], "it stops and starts to read");
+    nets.advance(NS(17));
+    assert_eq!(changes(&nets), [on_first + 2, on_second + 3], "both see the edge at 15 ns");
+
+    nets.aim_crossing(crossing, first, rails.gnd, 2.5, NS(17));
+    assert_eq!(changes(&nets), [on_first + 3, on_second + 4]);
+    nets.drive(DriverId(0), Drive::Low, NS(22));
+    assert_eq!(nets.changes(first), on_first + 7, "the edge at 20 ns and the stop, twice each");
+}
+
 #[test]
 fn a_clock_is_low_until_its_first_rising_edge() {
     let (mut nets, _, net) = bench();

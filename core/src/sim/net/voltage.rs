@@ -83,8 +83,18 @@ pub struct InputId(u32);
 /// registered.
 pub(super) struct Input {
     pub(super) net: NetId,
+    /// Since when it has read `net`, which counts its edges from then on.
+    aimed: Time,
     compare: Compare,
-    pub(super) track: Track,
+    track: Track,
+}
+
+impl Input {
+    /// What it reads now, and since when it has read that on its net.
+    pub(super) fn last(&self) -> (Time, Wave) {
+        let (since, wave) = self.track.last();
+        (since.max(self.aimed), wave)
+    }
 }
 
 /// What a registered input compares its net with.
@@ -325,8 +335,9 @@ impl Nets {
             self.nets[net.0 as usize].inputs.retain(|&index| index != crossing.0);
         }
         // What it read last goes on until it reads again below, on its new net.
-        let last = input.track.last();
+        let last = input.last();
         let from = std::mem::replace(&mut input.net, net);
+        input.aimed = self.now;
         if last.1.clock().is_some() {
             let none = Wave::Steady(Level::Floating);
             self.count_change(from, last, none);
@@ -364,7 +375,8 @@ impl Nets {
         {
             self.nets[against.0 as usize].inputs.push(index);
         }
-        self.inputs.push(Input { net, compare, track: Track::new(time, reading) });
+        let track = Track::new(time, reading);
+        self.inputs.push(Input { net, aimed: self.now, compare, track });
         self.nets[net.0 as usize].inputs.push(index);
         if reading.clock().is_some() {
             self.starts_to_read_a_clock(net);
@@ -542,10 +554,11 @@ impl Nets {
             } else {
                 self.compare(input.net, &input.compare)
             };
-            let before @ (since, wave) = input.track.last();
+            let (since, wave) = input.track.last();
             if reading == wave {
                 continue;
             }
+            let before = input.last();
             // Batches come in time order on each net, and on those that
             // resistors connect to it, but not across all nets: a CPU that
             // runs ahead drives its pins before another

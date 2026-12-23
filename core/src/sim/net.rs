@@ -1575,11 +1575,7 @@ impl Nets {
     /// How many edges the clocks on `net` have had that are not over.
     #[cold]
     fn running_edges(&self, net: NetId) -> u64 {
-        let edges = self.ticking(net).map(|track| {
-            let (since, wave) = track.last();
-            wave.edges_between(since, self.now)
-        });
-        edges.sum()
+        self.ticking(net).map(|(since, wave)| wave.edges_between(since, self.now)).sum()
     }
 
     /// How often what the net carries, or what an input on it reads, has
@@ -1588,16 +1584,16 @@ impl Nets {
         self.nets[net.index()].waves
     }
 
-    /// The tracks of `net` and of the inputs that read it that run with a clock
-    /// now.
-    fn ticking(&self, net: NetId) -> impl Iterator<Item = &Track> {
+    /// The clocks that `net` carries and that the inputs that read it read on
+    /// it now, and since when.
+    fn ticking(&self, net: NetId) -> impl Iterator<Item = (Time, Wave)> {
         let state = &self.nets[net.index()];
         let inputs = state.inputs.iter().map(|&input| &self.inputs[input as usize]);
-        let inputs = inputs.filter(move |input| input.net == net).map(|input| &input.track);
+        let inputs = inputs.filter(move |input| input.net == net).map(Input::last);
         // A supply may have thousands of inputs, and no clock on any.
         let ticks = state.clocking.as_ref().is_some_and(|clocking| clocking.ticking > 0);
-        let tracks = ticks.then(|| std::iter::once(&state.track).chain(inputs));
-        tracks.into_iter().flatten().filter(|track| track.last().1.clock().is_some())
+        let waves = ticks.then(|| std::iter::once(state.track.last()).chain(inputs));
+        waves.into_iter().flatten().filter(|(_, wave)| wave.clock().is_some())
     }
 
     /// Whether `net` carries a clock now, or an input on it reads one, so that
@@ -1609,7 +1605,7 @@ impl Nets {
     /// The next edge after now of a clock on `net`, or of what an input on it
     /// reads.
     pub(super) fn next_edge(&self, net: NetId) -> Option<Time> {
-        let clocks = self.ticking(net).filter_map(|track| track.last().1.clock());
+        let clocks = self.ticking(net).filter_map(|(_, wave)| wave.clock());
         clocks.filter_map(|clock| clock.edge_after(self.now)).min()
     }
 

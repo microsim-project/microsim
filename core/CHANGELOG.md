@@ -11,6 +11,8 @@ What changes for users of `microsim-core`.
   replaces a change from the edge after, which was a panic.
 - A chip's reset just before a change of its clock no longer panics. The change
   does not come.
+- A comparator that is aimed at another net with the same clock no longer counts
+  the edges from before as changes of that net.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
   whose own methods do the same, the latter in cycles.
 
