@@ -24,6 +24,7 @@ const NOPS: &[u8] = avr_asm!(
 // chapter 33).
 const TIFR0: u16 = 0x35;
 const TCCR0B: u16 = 0x45;
+const TCNT0: u16 = 0x46;
 const OCR0A: u16 = 0x47;
 const TCCR1B: u16 = 0x81;
 const TCNT1L: u16 = 0x84;
@@ -306,17 +307,33 @@ fn an_auto_triggered_differential_conversion_but_the_first_faults() {
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
 }
 
-/// The phase of CKADC2 after a trigger resets the prescaler is not known, so
-/// an auto triggered differential conversion faults even as the first since
-/// ADEN, which section 26.4.1 has valid.
+/// Section 26.4.1 has differential conversions "synchronized to the internal
+/// clock CKADC2 equal to half the ADC clock", and the first since ADEN valid
+/// when a trigger starts it. An ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/triggered.c`) has the trigger's reset of the prescaler
+/// leave CKADC2 counting from ADEN, but toggle it if the ADC's clock is high.
+/// The conversion starts at the first rising edge of the ADC's clock after a
+/// rise of CKADC2 at or after the reset, takes 25 cycles of the ADC's clock,
+/// and ends without the cycle that a single ended one takes more.
 #[test]
-fn an_auto_triggered_first_differential_conversion_faults() {
-    let mut mcu = chip(board(), NOPS, 0, 0, 0);
-    set(&mut mcu, ADMUX, AVCC | 0b1_0000);
-    set(&mut mcu, ADCSRB, TC0_OVERFLOW);
-    set(&mut mcu, ADCSRA, ADEN | ADATE | BY_128);
-    set(&mut mcu, TCCR0B, 1);
-    let what = "an auto triggered differential conversion of the ADC, whose phase of CKADC2 after \
-                the trigger's reset of the prescaler is not known (ADATE)";
-    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Unmodelled { what }));
+fn an_auto_triggered_first_differential_conversion_follows_ckadc2_from_aden() {
+    // The quarters of CKADC2's period from ADEN, and the rise after the
+    // trigger in cycles of the ADC's clock.
+    for (since, rise) in [(32, 2), (96, 1), (160, 1), (224, 0)] {
+        let mut mcu = chip(board(), NOPS, 0, 0, 0);
+        set(&mut mcu, ADMUX, AVCC | 0b1_0000);
+        set(&mut mcu, ADCSRB, TC0_OVERFLOW);
+        set(&mut mcu, ADCSRA, ADEN | ADATE | BY_128);
+        let enabled = adc(&mcu, |regs| regs.enabled_at.unwrap());
+        while mcu.cycles() < enabled + since {
+            mcu.step().unwrap();
+        }
+        set(&mut mcu, TCNT0, 0xFF);
+        set(&mut mcu, TCCR0B, 1);
+        assert!(triggers_within(&mut mcu, 10));
+        let trigger = prescaler_from(&mcu);
+        assert!((trigger - enabled).abs_diff(since) < 8, "{since}");
+        let end = trigger + rise * 128 + 64 + 25 * 128;
+        assert_eq!(until_adif(&mut mcu), end + SEEN_AFTER, "{since} cycles after ADEN");
+    }
 }

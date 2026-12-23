@@ -69,3 +69,8 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o adif.elf adif.c
 # differential, at phases of CKADC2. A test to run on an Arduino Mega 2560:
 # see the source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o first-differential.elf first-differential.c
+
+# When the ADC's auto triggered conversions start, sample and end, and whether
+# clearing ACD sets ACI. A test to run on an Arduino Mega 2560: see the
+# source.
+avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o triggered.elf triggered.c

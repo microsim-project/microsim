@@ -12,8 +12,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.
 - AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
-  differential conversion as an ATmega2560 does. An auto triggered first
-  differential conversion faults.
+  differential conversion as an ATmega2560 does, also when a trigger starts
+  it.
 - Peripherals that wait for their clock to change, such as timers and flash
   controllers, no longer miss it after firmware switches another peripheral's
   clock on or off.

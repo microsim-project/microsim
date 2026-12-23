@@ -6,12 +6,14 @@ What changes for users of `microsim-avr`.
 
 - ADC: ADIF and ADSC show the end of a conversion that ADSC starts 2 cycles
   after its last edge of the ADC's clock, as on an ATmega2560, and no longer 3.
-  The interrupt is still requested at 3. The end of an auto triggered one still
-  shows at 3, and its interrupt is requested at 4, as in Microchip's core.
+  The interrupt is still requested at 3. The end of a single ended auto
+  triggered one still shows at 3, and its interrupt is requested at 4, as in
+  Microchip's core and on an ATmega2560.
 - ADC: the first differential conversion after ADEN starts after a rise of
   CKADC2, as the later ones do, and so ends later than before.
-- ADC: an auto triggered first differential conversion faults, as when it
-  starts is not known. It was timed as one that ADSC starts before.
+- ADC: an auto triggered first differential conversion follows CKADC2, which
+  the trigger does not reset, as on an ATmega2560. It was timed as one that
+  ADSC starts before.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

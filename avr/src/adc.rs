@@ -81,11 +81,19 @@
 //! after the trigger and ends 13.5 after it, as table 26-1 has auto triggered
 //! conversions. "Three additional CPU clock cycles are used for synchronization
 //! logic" before it samples (section 26.4). The CPU sees the conversion start 3
-//! cycles late too, in Microchip's simulator core for the ATmega168P: from then
-//! ADSC reads as set. The CPU sees it end a cycle later than one that ADSC
-//! starts in that core, which sees the end of those as the board does.
-// TODO: measure on hardware when a triggered conversion samples, when ADSC
-// reads as set, and when it ends.
+//! cycles late too: from then ADSC reads as set. It sees it end a cycle later
+//! than one that ADSC starts. Microchip's simulator core for the ATmega168P has
+//! both, and so does an ATmega2560 on an Elegoo Mega 2560 board
+//! (`tests/firmware/triggered.c`), which also has the trigger reset the
+//! prescaler. A differential conversion that a trigger starts follows CKADC2,
+//! which the reset does not reset: see `Regs::reset_prescaler`.
+//!
+//! On the board a rise of ADC0 reaches the conversion 9 cycles later than the
+//! model has it sampled. The rise charges the sample and hold capacitor
+//! through the multiplexer, which the model of the nets does not have, and
+//! which can take that long: so the board does not say when it samples.
+// TODO: measure on hardware when a triggered conversion samples, against one
+// that ADSC starts.
 //!
 //! Once ADCL is read, conversions do not change ADC until ADCH is read, and
 //! their results are lost. ADIF is set all the same (section 26.2). ADLAR
@@ -125,11 +133,8 @@
 //! DIDR0, DIDR1 and DIDR2 disable the digital inputs of the pins (see
 //! [`crate::didr`]).
 //!
-//! Not modelled, and a fault:
-//!
-//! - the temperature sensor without a temperature for it to read
-//! - an auto triggered differential conversion, the first since ADEN, as the
-//!   phase of CKADC2 after the trigger resets the prescaler is not known
+//! Not modelled, and a fault: the temperature sensor without a temperature for
+//! it to read.
 //!
 //! ADSC written with ADEN clear does nothing, as on the Arduino Mega: it reads
 //! as clear, and a later write of ADEN starts no conversion.
@@ -206,16 +211,16 @@ const FIRST_SAMPLE_HALVES: u64 = 27;
 const SEEN_AFTER: u64 = 2;
 const REQUESTED_AFTER: u64 = 3;
 
-/// The cycles of the chip's clock that an auto triggered conversion ends later
-/// than one that ADSC starts, as the CPU reads ADCSRA, in Microchip's simulator
-/// core for the ATmega168P. That core reads the end of one that ADSC starts as
-/// the board does.
-// TODO: measure on hardware when an auto triggered conversion ends.
+/// The cycles of the chip's clock that a single ended auto triggered conversion
+/// ends later than one that ADSC starts, as the CPU reads ADCSRA, as in
+/// Microchip's simulator core for the ATmega168P and on an ATmega2560 on an
+/// Elegoo Mega 2560 board (`tests/firmware/triggered.c`). A differential one,
+/// which CKADC2 synchronises, does not on the board.
 const TRIGGERED_LATER: u64 = 1;
 
 /// The cycles of the chip's clock from the first edge of a conversion that a
 /// trigger starts to ADSC reading as set, as in Microchip's simulator core for
-/// the ATmega168P.
+/// the ATmega168P and on the board.
 const ADSC_SET_AFTER: u64 = 3;
 
 /// The cycles of the chip's clock that an auto triggered conversion samples
@@ -415,6 +420,10 @@ pub struct Regs {
     /// The edge from which the prescaler counts, while ADEN is set: that of
     /// the write of ADEN, or of the last trigger since.
     prescaler_from: Option<u64>,
+    /// Whether CKADC2 is high from `prescaler_from`, and whether it rose
+    /// there, at a trigger's reset of the prescaler.
+    ckadc2_high: bool,
+    ckadc2_rose: bool,
     /// Whether the auto trigger source was high when last looked at.
     trigger_high: bool,
     /// The edge at which to look at a newly selected source, and whether the
@@ -479,6 +488,8 @@ pub fn placed(
         locked: false,
         enabled_at: None,
         prescaler_from: None,
+        ckadc2_high: false,
+        ckadc2_rose: false,
         trigger_high: false,
         settling: None,
         initialised: false,
@@ -527,14 +538,14 @@ async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), P
     let (mut at, mut triggered) = (request.at, request.triggered);
     loop {
         let mut start = cx.regs(|regs| regs.edge_from(at));
-        let (synchronising, later) =
-            if triggered { (SYNCHRONISING, TRIGGERED_LATER) } else { (0, 0) };
         if !reach(cx, start, disabled).await {
             return Ok(());
         }
         let latched = cx.access(|regs, bus| regs.begin(triggered, bus))?;
+        let synchronising = if triggered { SYNCHRONISING } else { 0 };
+        let later = if triggered && !latched.differential { TRIGGERED_LATER } else { 0 };
         if latched.differential {
-            start = cx.regs(|regs| regs.differential_from(at));
+            start = cx.regs(|regs| regs.differential_from(at, triggered));
             if !reach(cx, start, disabled).await {
                 return Ok(());
             }
@@ -650,8 +661,9 @@ impl Regs {
     }
 
     /// The edge at which a differential conversion starts, as asked for at the
-    /// edge `cycle`: the first rising edge of the ADC's clock after the first
-    /// rising edge of CKADC2 after `cycle`.
+    /// edge `cycle`, by a trigger if `triggered`: the first rising edge of the
+    /// ADC's clock after the first rising edge of CKADC2 after `cycle`, or at
+    /// it for a rise at the trigger's reset of the prescaler.
     ///
     /// Section 26.4.1 has differential conversions "synchronized to the
     /// internal clock CKADC2 equal to half the ADC clock", taking 13 cycles of
@@ -675,11 +687,50 @@ impl Regs {
     /// the next edge. The board does not show what a write in the cycle of a
     /// rise does but with ADEN, which waits for the next. The model has every
     /// write do so.
-    fn differential_from(&self, cycle: u64) -> u64 {
-        let period = 2 * self.division();
+    ///
+    /// CKADC2 toggles at each falling edge of the ADC's clock, which the
+    /// rises above have half a cycle after a rising one. A trigger's reset of
+    /// the prescaler does not reset it, but drops the ADC's clock, and so
+    /// toggles CKADC2 if the clock is high: see `Regs::reset_prescaler`.
+    fn differential_from(&self, cycle: u64, triggered: bool) -> u64 {
+        let division = self.division();
         let from = self.prescaler_from.expect("a conversion is asked for with ADEN set");
-        let rise = from + ((cycle.saturating_sub(from)) / period + 1) * period;
-        rise + self.division() / 2
+        if triggered && self.ckadc2_rose && cycle == from {
+            return from + division / 2;
+        }
+        // CKADC2 is high after the kth fall since `from` if it is from then
+        // and k is even, or it is not and k is odd.
+        let mut falls = cycle.saturating_sub(from) / division + 1;
+        if self.ckadc2_high == (falls % 2 == 1) {
+            falls += 1;
+        }
+        from + falls * division + division / 2
+    }
+
+    /// Reset the prescaler at the edge `cycle`, as a trigger does (section
+    /// 26.4), and follow CKADC2 through it.
+    ///
+    /// The first differential conversion since ADEN that Timer/Counter1's
+    /// compare match B triggers, on an ATmega2560 on an Elegoo Mega 2560 board
+    /// with ADPS 7 (`tests/firmware/triggered.c`), ends at one of three cycles,
+    /// a cycle of the ADC's clock apart, after the trigger. Which one depends
+    /// on the trigger's phase in a period of CKADC2 from ADEN: the latest in
+    /// one quarter, the earliest in the next but one, and the one between in
+    /// the other half. So CKADC2 runs on from ADEN through the reset, which
+    /// toggles it with the ADC's clock high, and a rise there starts the
+    /// conversion at the first rising edge of the clock after the reset.
+    fn reset_prescaler(&mut self, cycle: u64) {
+        let division = self.division();
+        let from = self.prescaler_from.expect("a trigger is followed with ADEN set");
+        let since = cycle - from;
+        let mut high = self.ckadc2_high ^ (since / division % 2 == 1);
+        let clock_high = since % division >= division / 2;
+        if clock_high {
+            high = !high;
+        }
+        let toggled = clock_high || since > 0 && since.is_multiple_of(division);
+        (self.prescaler_from, self.ckadc2_high) = (Some(cycle), high);
+        self.ckadc2_rose = toggled && high;
     }
 
     /// The input that the multiplexer selects for a conversion.
@@ -729,12 +780,6 @@ impl Regs {
         }
         let first = !self.initialised;
         let differential = matches!(input, Input::Differential { .. });
-        if differential && first && triggered {
-            return unmodelled(
-                "an auto triggered differential conversion of the ADC, whose phase of CKADC2 \
-                 after the trigger's reset of the prescaler is not known (ADATE)",
-            );
-        }
         if differential && !first && triggered {
             // Section 26.4.1: "When Auto Triggering is used, the ADC prescaler
             // is reset before the conversion is started. Since the stage is
@@ -890,6 +935,7 @@ impl Regs {
         }
         if aden && !self.aden {
             (self.enabled_at, self.prescaler_from) = (Some(cycle), Some(cycle));
+            (self.ckadc2_high, self.ckadc2_rose) = (true, false);
             self.initialised = false;
         }
         if !aden && self.aden {
@@ -977,7 +1023,7 @@ impl Regs {
         let was_high = std::mem::replace(&mut self.trigger_high, high);
         if edge && high && !was_high && self.aden && !self.busy() {
             let at = cx.cycle;
-            self.prescaler_from = Some(at);
+            self.reset_prescaler(at);
             self.adsc_from = self.edge_from(at) + ADSC_SET_AFTER;
             self.requested = Some(Request { at, triggered: true });
         }
