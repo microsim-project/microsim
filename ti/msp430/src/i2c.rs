@@ -122,10 +122,10 @@
 //!
 //! # What faults
 //!
-//! Two changes of SCL or of SDA less than SLAS735J's 600 ns apart, which the
-//! input filter may take as a spike, are a finding, as is a level of SCL or
-//! SDA that is neither high nor low. So is a write to UCBxTXBUF while it
-//! still holds a character.
+//! Two changes of SCL, or of SDA while SCL is high, less than SLAS735J's
+//! 600 ns apart, which the input filter may take as a spike, are a finding,
+//! as is a level of SCL or SDA that is neither high nor low. So is a write to
+//! UCBxTXBUF while it still holds a character.
 //!
 //! Section 17.3.1 says that setting UCSWRST in I2C mode clears UCBxTXIFG,
 //! and section 17.3.7.1 that it sets it: after that UCBxTXIFG holds no
@@ -172,7 +172,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::bcs::Tick;
 use crate::port::Shared;
-use crate::spi::Signal;
+use crate::spi::{Family, Signal};
 
 /// UCBxCTL0's bits in I2C mode. SLAU144K section 17.4.1.
 pub mod ctl0 {
@@ -184,12 +184,30 @@ pub mod ctl0 {
 
 /// UCBxCTL1's bits in I2C mode. SLAU144K section 17.4.2.
 pub mod ctl1 {
+    /// eUSCI_B's UCTXACK. SLAU445I section 24.4.1.
+    pub const UCTXACK: u8 = 0x20;
     pub const UCTR: u8 = 0x10;
     pub const UCTXNACK: u8 = 0x08;
     pub const UCTXSTP: u8 = 0x04;
     pub const UCTXSTT: u8 = 0x02;
     /// The bits that the CPU changes while UCSWRST is clear.
     pub const OPERATING: u8 = UCTR | UCTXNACK | UCTXSTP | UCTXSTT;
+}
+
+/// eUSCI_B's UCBxCTLW1. SLAU445I section 24.4.2.
+pub mod ctlw1 {
+    pub const UCETXINT: u16 = 0x0100;
+    pub const UCCLTO: u16 = 0x00C0;
+    pub const UCSTPNACK: u16 = 0x0020;
+    pub const UCSWACK: u16 = 0x0010;
+    pub const UCASTP: u16 = 0x000C;
+    /// UCASTPx = 01b: UCBCNTIFG at the threshold.
+    pub const UCASTP_COUNT: u16 = 0x0004;
+    /// UCASTPx = 10b: UCBCNTIFG and a STOP at the threshold.
+    pub const UCASTP_STOP: u16 = 0x0008;
+    pub const UCGLIT: u16 = 0x0003;
+    /// The bits that the register has.
+    pub const BITS: u16 = 0x01FF;
 }
 
 /// UCBxSTAT's bits in I2C mode. SLAU144K section 17.4.5.
@@ -216,8 +234,27 @@ pub mod flags {
     pub const STP: u16 = 0x0008;
     pub const AL: u16 = 0x0010;
     pub const NACK: u16 = 0x0020;
+    pub const BCNT: u16 = 0x0040;
+    pub const CLTO: u16 = 0x0080;
+    pub const BIT9: u16 = 0x4000;
+    /// UCRXIFG0 to UCRXIFG3, and UCTXIFG0 to UCTXIFG3.
+    pub const RX: u16 = 0x1501;
+    pub const TX: u16 = 0x2A02;
     /// The flags that SLAZ440K USCI29 is about.
     pub const USCI29: u16 = NACK | STP | STT;
+
+    /// UCRXIFGx of own address `x`, UCBxI2COAx.
+    pub const fn rx(x: usize) -> u16 {
+        match x {
+            0 => RX0,
+            _ => 0x0100 << (2 * (x - 1)),
+        }
+    }
+
+    /// UCTXIFGx of own address `x`.
+    pub const fn tx(x: usize) -> u16 {
+        rx(x) << 1
+    }
 }
 
 /// UCBxI2CIE's UCSTTIE. SLAU144K section 17.4.10.
@@ -226,9 +263,13 @@ pub const UCSTTIE: u8 = 0x02;
 /// UCBxI2COA's UCGCEN. SLAU144K section 17.4.8.
 const UCGCEN: u16 = 0x8000;
 
-/// The shortest time between changes of SCL or SDA that the input filter
-/// is sure to pass: SLAS735J's tSP, 50 to 600 ns.
-const SPIKE: Time = Time::from_ns(600);
+/// eUSCI_B's UCOAEN in UCBxI2COAx, which enables the own address. SLAU445I
+/// section 24.4.8. USCI's one address is always enabled.
+pub const UCOAEN: u16 = 0x0400;
+
+/// The shortest time between changes of SCL or SDA that USCI's input
+/// filter is sure to pass: SLAS735J's tSP, 50 to 600 ns.
+pub const SPIKE: Time = Time::from_ns(600);
 
 /// How long after it changes SDA a slave that held SCL low for the CPU
 /// lets it go: SLAS735J's tSU,DAT.
@@ -238,7 +279,12 @@ const SETUP: Time = Time::from_ns(250);
 const SCL_MAX_HZ: u64 = 400_000;
 
 /// What findings name as having noticed them.
-const BY: &str = "a USCI's I2C module";
+fn by(family: Family) -> &'static str {
+    match family {
+        Family::Usci => "a USCI's I2C module",
+        Family::Eusci => "an eUSCI's I2C module",
+    }
+}
 
 /// The slowest SCL above which SLAZ440K USCI35 says a repeated START's
 /// setup and hold times can be violated, and the fastest of standard mode,
@@ -294,8 +340,19 @@ pub struct Registers<'a> {
     pub entered: [Option<Time>; 2],
     pub rxbuf: &'a mut u8,
     pub txbuf: u8,
-    pub i2coa: u16,
+    /// The own addresses, UCBxI2COA0 to UCBxI2COA3, with UCOAEN, the mask of
+    /// the first, UCBxADDMASK, and the last address that came, UCBxADDRX.
+    pub own: [u16; 4],
+    pub mask: u16,
+    pub addrx: &'a mut u16,
     pub i2csa: u16,
+    /// eUSCI_B's UCBxCTLW1 and UCBxTBCNT, 0 for USCI.
+    pub ctlw1: u16,
+    pub tbcnt: u8,
+    /// The shortest time between changes of SCL or SDA that the input
+    /// filter is sure to pass.
+    pub spike: Time,
+    pub family: Family,
     /// BRCLK is stopped, as SCG1 stops SMCLK.
     pub halted: bool,
 }
@@ -317,6 +374,43 @@ impl Registers<'_> {
     fn half(&self) -> u64 {
         u64::from(self.br / 2)
     }
+
+    fn eusci(&self) -> bool {
+        self.family == Family::Eusci
+    }
+
+    /// The setting of UCASTPx.
+    fn astp(&self) -> u16 {
+        self.ctlw1 & ctlw1::UCASTP
+    }
+
+    /// The text of `usci` or `eusci`, as the family is.
+    fn cite(&self, usci: &'static str, eusci: &'static str) -> &'static str {
+        match self.family {
+            Family::Usci => usci,
+            Family::Eusci => eusci,
+        }
+    }
+
+    /// The own addresses that `received` matches at the bits of `width`, one
+    /// bit each by number: UCBxI2COA0 compares under UCBxADDMASK. SLAU445I
+    /// section 24.3.9.
+    fn owned(&self, received: u16, width: u16) -> u8 {
+        let mut owned = 0;
+        for (x, &own) in self.own.iter().enumerate() {
+            let mask = if x == 0 { self.mask } else { 0x3FF };
+            if own & UCOAEN != 0 && (received ^ own) & mask & width == 0 {
+                owned |= 1 << x;
+            }
+        }
+        owned
+    }
+}
+
+/// The own address first in priority of those in `owned`, as
+/// [`Registers::owned`] gives them: UCBxI2COA3 has the highest.
+fn first_owned(owned: u8) -> Option<usize> {
+    (owned != 0).then(|| 7 - owned.leading_zeros() as usize)
 }
 
 /// When a master's step comes, after the last.
@@ -423,6 +517,8 @@ struct Master {
     bits: u8,
     /// The byte was acknowledged, or is to be.
     ack: bool,
+    /// A receiver's STOP or repeated START comes after the byte.
+    ending: bool,
     transmitter: bool,
     /// What remains of the address after this byte.
     plan: VecDeque<Planned>,
@@ -447,6 +543,7 @@ impl Master {
             byte: 0,
             bits: 0,
             ack: false,
+            ending: false,
             transmitter: false,
             plan: VecDeque::new(),
             nacked_10_bit: false,
@@ -507,8 +604,20 @@ pub struct I2c {
     rose: bool,
     master: Option<Master>,
     slave: Slave,
-    /// The slave's full 10-bit address came since the last STOP.
-    tenbit: bool,
+    /// The own addresses whose first byte of a 10-bit address came, one bit
+    /// each by number, and the one whose full 10-bit address came since the
+    /// last STOP.
+    candidates: u8,
+    tenbit: Option<usize>,
+    /// The own address that the slave answers to, UCBxI2COAx, 0 for a
+    /// master.
+    own: usize,
+    /// The bytes since the last START, the first of them, and the byte
+    /// counter, UCBCNTx, which leaves out the address. SLAU445I section
+    /// 24.3.8.
+    bytes: u8,
+    lead: Option<u8>,
+    count_of_bytes: u8,
     /// The slave acknowledged its address as a transmitter, so that the
     /// next character is its first.
     first: bool,
@@ -547,7 +656,12 @@ impl I2c {
             rose: false,
             master: None,
             slave: Slave::Idle,
-            tenbit: false,
+            candidates: 0,
+            tenbit: None,
+            own: 0,
+            bytes: 0,
+            lead: None,
+            count_of_bytes: 0,
             first: false,
             nacked: false,
             stall: None,
@@ -586,6 +700,9 @@ impl I2c {
         time: Time,
         regs: &Registers,
     ) -> Result<(), PeripheralFault> {
+        if regs.eusci() {
+            return Ok(());
+        }
         let taken =
             |entered: Option<Time>, set: Time| entered.is_some_and(|at| at >= set && time >= at);
         let requesting = *regs.flags & regs.ie & bits & flags::USCI29;
@@ -616,36 +733,55 @@ impl I2c {
             let least = if regs.multi() { 8 } else { 4 };
             if regs.br < least {
                 return Err(PeripheralFault::Undefined {
-                    what: "a UCBRx below 4, or below 8 with UCMM set, which SLAU144K section \
-                           17.3.5 gives as the fastest bit clock",
+                    what: regs.cite(
+                        "a UCBRx below 4, or below 8 with UCMM set, which SLAU144K section \
+                         17.3.5 gives as the fastest bit clock",
+                        "a UCBRx below 4, or below 8 with UCMM set, which SLAU445I section \
+                         24.3.7 gives as the fastest bit clock",
+                    ),
                 });
             }
             if regs.br % 2 == 1 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "an odd UCBRx in I2C mode, which SLAU144K section 17.3.5 does not say \
-                           how it shares between SCL's halves",
+                    what: regs.cite(
+                        "an odd UCBRx in I2C mode, which SLAU144K section 17.3.5 does not say \
+                         how it shares between SCL's halves",
+                        "an odd UCBRx in I2C mode, which SLAU445I section 24.3.7 does not say \
+                         which of SCL's halves is the longer",
+                    ),
                 });
             }
             if clock.is_some_and(|clock| clock.hz > SCL_MAX_HZ * u64::from(regs.br)) {
                 return Err(PeripheralFault::Undefined {
-                    what: "an SCL above SLAS735J's fSCL of 400 kHz",
+                    what: regs.cite(
+                        "an SCL above SLAS735J's fSCL of 400 kHz",
+                        "an SCL above SLASE59F's fSCL of 400 kHz",
+                    ),
                 });
             }
         } else if regs.ctl1(ctl1::UCTR) {
             return Err(PeripheralFault::Undefined {
-                what: "an I2C slave with UCTR set, which SLAU144K section 17.3.4.1 says must be \
-                       cleared",
+                what: regs.cite(
+                    "an I2C slave with UCTR set, which SLAU144K section 17.3.4.1 says must be \
+                     cleared",
+                    "an I2C slave with UCTR set, which SLAU445I section 24.3.5.1 says must be \
+                     cleared",
+                ),
             });
         }
         if regs.ctl1(ctl1::UCTXNACK | ctl1::UCTXSTP | ctl1::UCTXSTT) {
             return Err(PeripheralFault::Undefined {
-                what: "UCTXNACK, UCTXSTP or UCTXSTT set while UCSWRST held USCI in reset",
+                what: "UCTXNACK, UCTXSTP or UCTXSTT set while UCSWRST held the I2C module in \
+                       reset",
             });
+        }
+        if regs.eusci() {
+            check_eusci(regs)?;
         }
         let given = |signal: &Signal| cx.shared::<S>().inputs().contains(&signal.name);
         if !self.signals.iter().all(|signal| signal.pin.is_some() && given(signal)) {
             return Err(PeripheralFault::Unmodelled {
-                what: "clearing UCSWRST in I2C mode before the port gives USCI SCL and SDA",
+                what: "clearing UCSWRST in I2C mode before the port gives the module SCL and SDA",
             });
         }
         let high = |signal: &Signal| {
@@ -804,14 +940,17 @@ impl I2c {
             Level::High => true,
             Level::Low => false,
             _ => {
-                if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
+                if let Some(finding) = Finding::unclear_input(level, net, time, by(regs.family)) {
                     cx.report(finding);
                 }
                 return Ok(());
             }
         };
-        if changed_before && time - seen < SPIKE {
-            cx.report(Finding::pulse_duration(net, time, BY));
+        // A pulse of SDA while SCL is low is neither a START nor a STOP, nor
+        // sampled, so that the filter takes it or not changes nothing.
+        let matters = line == Line::Scl || self.bus[Line::Scl as usize];
+        if changed_before && time - seen < regs.spike && matters {
+            cx.report(Finding::pulse_duration(net, time, by(regs.family)));
         }
         if high == self.bus[line as usize] {
             return Ok(());
@@ -851,18 +990,27 @@ impl I2c {
             .is_none_or(|master| matches!(master.symbol, Symbol::Start | Symbol::Restart));
         if !expected {
             return Err(PeripheralFault::Unmodelled {
-                what: "a START of another device in the middle of the master's transfer, which \
-                       SLAU144K section 17.3.4.2.4 does not allow",
+                what: regs.cite(
+                    "a START of another device in the middle of the master's transfer, which \
+                     SLAU144K section 17.3.4.2.4 does not allow",
+                    "a START of another device in the middle of the master's transfer, which \
+                     SLAU445I section 24.3.5.3 leaves undefined",
+                ),
             });
         }
         if self.master.as_ref().is_some_and(|m| m.symbol == Symbol::Start && m.step == 0) {
-            return Err(usci26());
+            return Err(usci26(regs));
         }
         self.busy = true;
         self.usci29(flags::STP | flags::NACK, false, time, regs)?;
         *regs.stat &= !stat::UCGC;
-        clear(flags::STP | flags::NACK, regs);
+        // eUSCI_B's flags "are not cleared automatically", SLAU445I section
+        // 24.3.11, but UCGC is.
+        if !regs.eusci() {
+            clear(flags::STP | flags::NACK, regs);
+        }
         (self.byte, self.count, self.rose) = (0, 0, false);
+        (self.own, self.bytes, self.lead, self.count_of_bytes) = (0, 0, None, 0);
         self.slave = Slave::Address(1);
         self.release_slave();
         Ok(())
@@ -872,17 +1020,25 @@ impl I2c {
     fn stopped(&mut self, time: Time, regs: &mut Registers) -> Result<(), PeripheralFault> {
         if self.master.is_some() {
             return Err(PeripheralFault::Unmodelled {
-                what: "a STOP of another device in the middle of the master's transfer, which \
-                       SLAU144K section 17.3.4.2.4 does not allow",
+                what: regs.cite(
+                    "a STOP of another device in the middle of the master's transfer, which \
+                     SLAU144K section 17.3.4.2.4 does not allow",
+                    "a STOP of another device in the middle of the master's transfer, which \
+                     SLAU445I section 24.3.5.3 leaves undefined",
+                ),
             });
         }
         (self.busy, self.stopped) = (false, Some(time));
         self.usci29(flags::STT, false, time, regs)?;
-        clear(flags::STT, regs);
-        if !regs.master() {
+        // eUSCI_B sets UCSTPIFG "in slave and master mode", SLAU445I table
+        // 24-2, and leaves UCSTTIFG.
+        if !regs.eusci() {
+            clear(flags::STT, regs);
+        }
+        if !regs.master() || regs.eusci() {
             self.set_flags(flags::STP, time, regs);
         }
-        (self.slave, self.tenbit) = (Slave::Idle, false);
+        (self.slave, self.tenbit) = (Slave::Idle, None);
         self.release_slave();
         Ok(())
     }
@@ -897,6 +1053,9 @@ impl I2c {
         }
         self.count = (self.count + 1).min(9);
         self.rose = true;
+        if self.count == 2 && !self.address_byte() {
+            self.counted(time, regs);
+        }
         if self.master.as_ref().is_some_and(|master| master.rising) {
             return self.master_rose(time, regs);
         }
@@ -916,6 +1075,9 @@ impl I2c {
         if !std::mem::take(&mut self.rose) {
             return Ok(());
         }
+        if self.count == 8 {
+            self.byte_seen(time, regs);
+        }
         if self.master.is_some() {
             if self.count == 8 && matches!(self.slave, Slave::Address(_)) {
                 self.slave = Slave::Idle;
@@ -931,6 +1093,47 @@ impl I2c {
             (self.byte, self.count) = (0, 0);
         }
         Ok(())
+    }
+
+    /// Whether the byte on the bus is part of the address: the first after a
+    /// START, and the second after a first of a 10-bit address with R/W
+    /// clear, 11110xx0b. SLAU445I section 24.3.3.
+    fn address_byte(&self) -> bool {
+        self.bytes == 0 || self.bytes == 1 && self.lead.is_some_and(|lead| lead & 0xF9 == 0xF0)
+    }
+
+    /// The second bit of a byte that is not part of the address came at
+    /// `time`, which counts it: UCBCNTIFG is set as the count reaches
+    /// UCBxTBCNT, with UCASTPx 01b or 10b. SLAU445I sections 24.3.8 and
+    /// 24.3.8.1.
+    fn counted(&mut self, time: Time, regs: &mut Registers) {
+        self.count_of_bytes = self.count_of_bytes.wrapping_add(1);
+        let counting = matches!(regs.astp(), ctlw1::UCASTP_COUNT | ctlw1::UCASTP_STOP);
+        if counting && regs.tbcnt != 0 && self.count_of_bytes == regs.tbcnt {
+            self.set_flags(flags::BCNT, time, regs);
+        }
+    }
+
+    /// SCL fell after the eighth bit of a byte at `time`. Of a character
+    /// that eUSCI_B sends or takes, that sets UCBIT9IFG, which SLAU445I table
+    /// 24-2 sets "each time the eUSCI_B is transferring the nineth clock
+    /// cycle of a byte of data": the model sets it as that clock starts.
+    fn byte_seen(&mut self, time: Time, regs: &mut Registers) {
+        let data = !self.address_byte();
+        if self.bytes == 0 {
+            self.lead = Some(self.byte);
+        }
+        self.bytes = self.bytes.saturating_add(1);
+        let party =
+            self.master.is_some() || matches!(self.slave, Slave::Receiving | Slave::Transmitting);
+        if data && party && regs.eusci() {
+            self.set_flags(flags::BIT9, time, regs);
+        }
+    }
+
+    /// UCBCNTx, the byte counter.
+    pub fn byte_count(&self) -> u8 {
+        self.count_of_bytes
     }
 
     // ---- slave ----
@@ -994,13 +1197,17 @@ impl I2c {
         match self.slave {
             Slave::Idle => {}
             Slave::Address(1) => self.address(byte, time, regs, cx)?,
-            Slave::Address(_) => match byte == regs.i2coa as u8 {
-                true => {
-                    self.tenbit = true;
-                    self.matched(false, time, regs, cx)?;
+            Slave::Address(_) => {
+                *regs.addrx |= u16::from(byte);
+                let owned = regs.owned(u16::from(byte), 0xFF) & self.candidates;
+                match first_owned(owned) {
+                    Some(own) => {
+                        self.tenbit = Some(own);
+                        self.matched(false, own, time, regs, cx)?;
+                    }
+                    None => self.slave = Slave::Idle,
                 }
-                false => self.slave = Slave::Idle,
-            },
+            }
             Slave::Receiving if self.unread => self.slave_stall(time, Stall::RxFull, cx),
             Slave::Receiving => {
                 self.deliver(byte, regs, cx);
@@ -1013,7 +1220,8 @@ impl I2c {
         Ok(())
     }
 
-    /// The first byte of an address, `byte`, at `time`.
+    /// The first byte of an address, `byte`, at `time`, which UCBxADDRX
+    /// keeps.
     fn address(
         &mut self,
         byte: u8,
@@ -1022,43 +1230,59 @@ impl I2c {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let read = byte & 1 != 0;
-        let general = byte == 0 && regs.i2coa & UCGCEN != 0;
+        let general = byte == 0 && regs.own[0] & UCGCEN != 0;
+        let high = u16::from(byte >> 1 & 3) << 8;
         let own = if *regs.ctl0 & ctl0::UCA10 == 0 {
-            u16::from(byte >> 1) == regs.i2coa & 0x7F
-        } else if byte & 0xF8 == 0xF0 && u16::from(byte >> 1 & 3) == regs.i2coa >> 8 & 3 {
+            *regs.addrx = u16::from(byte >> 1);
+            first_owned(regs.owned(u16::from(byte >> 1), 0x7F))
+        } else if byte & 0xF8 == 0xF0 && regs.owned(high, 0x300) != 0 {
             if !read {
+                (*regs.addrx, self.candidates) = (high, regs.owned(high, 0x300));
                 self.slave = Slave::Address(2);
                 self.slave_sda(time, true, cx);
                 return Ok(());
             }
-            self.tenbit
+            self.tenbit.filter(|&own| regs.owned(high, 0x300) & 1 << own != 0)
         } else {
-            false
+            None
         };
-        if own {
-            return self.matched(read, time, regs, cx);
+        if let Some(own) = own {
+            return self.matched(read, own, time, regs, cx);
         }
         if general {
             *regs.stat |= stat::UCGC;
-            return self.matched(false, time, regs, cx);
+            return self.matched(false, 0, time, regs, cx);
         }
         self.slave = Slave::Idle;
         Ok(())
     }
 
-    /// The slave's address came at `time`, for it to transmit or to
-    /// receive.
+    /// The slave's own address `own` came at `time`, for it to transmit or
+    /// to receive.
     fn matched(
         &mut self,
         transmit: bool,
+        own: usize,
         time: Time,
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        // SLAU445I figures 24-10 and 24-11 clear UCSTPIFG here, and section
+        // 24.3.11 says that flags "are not cleared automatically".
+        if regs.eusci() && *regs.flags & flags::STP != 0 {
+            if regs.ie & flags::STP != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "UCSTPIE with UCSTPIFG set as an I2C slave's address comes, which \
+                           SLAU445I figure 24-10 clears there and section 24.3.11 does not",
+                });
+            }
+            *regs.undefined |= flags::STP;
+        }
+        self.own = own;
         self.set_flags(flags::STT, time, regs);
         if transmit {
             *regs.ctl1 |= ctl1::UCTR;
-            self.set_flags(flags::TX0, cx.time(), regs);
+            self.set_flags(flags::tx(own), cx.time(), regs);
             self.pending = false;
             self.slave = Slave::Transmitting;
             self.slave_stall(time, Stall::Addressed, cx);
@@ -1103,14 +1327,14 @@ impl I2c {
     /// which sets UCBxTXIFG.
     fn load(&mut self, regs: &mut Registers, cx: &BusCx) {
         (self.out, self.pending) = (regs.txbuf, false);
-        self.set_flags(flags::TX0, cx.time(), regs);
+        self.set_flags(flags::tx(self.own), cx.time(), regs);
     }
 
     /// Put a character in UCBxRXBUF, which sets UCBxRXIFG.
     fn deliver(&mut self, byte: u8, regs: &mut Registers, cx: &mut BusCx) {
         *regs.rxbuf = byte;
         self.unread = true;
-        self.set_flags(flags::RX0, cx.time(), regs);
+        self.set_flags(flags::rx(self.own), cx.time(), regs);
     }
 
     // ---- master ----
@@ -1253,6 +1477,9 @@ impl I2c {
         let (Some(clock), Some(pin)) = (self.clock, self.signals[Line::Scl as usize].pin) else {
             return;
         };
+        if regs.eusci() {
+            return;
+        }
         let hz = clock.hz / u64::from(regs.br.max(1));
         if hz > USCI35_HZ.0 && hz <= USCI35_HZ.1 {
             let by = "a USCI's repeated START, with SCL above 50 kHz (SLAZ440K USCI35)";
@@ -1299,12 +1526,15 @@ impl I2c {
     /// read.
     fn receive_decision(&mut self, time: Time, regs: &Registers) -> Result<(), PeripheralFault> {
         let unread = self.unread;
+        let ending = regs.ctl1(ctl1::UCTXSTP | ctl1::UCTXSTT) || self.auto_stop(regs);
         let master = self.master.as_mut().expect("a master is receiving");
         if unread {
             master.stall = Some(Stall::RxFull);
             return Ok(());
         }
-        master.ack = !regs.ctl1(ctl1::UCTXSTP | ctl1::UCTXSTT);
+        // UCSTPNACK acknowledges the last character too. SLAU445I table 24-5.
+        master.ending = ending;
+        master.ack = !ending || regs.ctlw1 & ctlw1::UCSTPNACK != 0;
         let symbol = master.bit();
         master.next(symbol, time);
         Ok(())
@@ -1323,11 +1553,11 @@ impl I2c {
             Kind::Address => self.next_planned(time, regs, cx),
             Kind::Transmit => self.transmit_next(time, regs, cx),
             Kind::Receive => {
-                let (byte, ack) = (master.byte, master.ack);
+                let (byte, ending) = (master.byte, master.ending);
                 self.deliver(byte, regs, cx);
-                match ack {
-                    true => self.begin(Kind::Receive, 0, time),
-                    false => self.end(time, regs),
+                match ending {
+                    false => self.begin(Kind::Receive, 0, time),
+                    true => self.end(time, regs)?,
                 }
                 Ok(())
             }
@@ -1337,6 +1567,9 @@ impl I2c {
     /// The slave answered with a NACK: UCNACKIFG, and SCL held low until
     /// UCTXSTP or UCTXSTT.
     fn nack(&mut self, time: Time, regs: &mut Registers) -> Result<(), PeripheralFault> {
+        if regs.eusci() {
+            return self.eusci_nack(time, regs);
+        }
         let restart = regs.ctl1(ctl1::UCTXSTT) && !regs.ctl1(ctl1::UCTXSTP);
         let master = self.master.as_mut().expect("a master was answered");
         let address = master.kind == Kind::Address;
@@ -1369,21 +1602,64 @@ impl I2c {
         master.stall = Some(Stall::Nacked);
         master.reference = time;
         if regs.ctl1(ctl1::UCTXSTP) {
-            self.end(time, regs);
+            self.end(time, regs)?;
         }
         Ok(())
     }
 
-    /// A STOP if UCTXSTP is set, or else a repeated START.
-    fn end(&mut self, time: Time, regs: &Registers) {
+    /// eUSCI_B's slave answered with a NACK at `time`: UCNACKIFG, UCBxTXBUF
+    /// discarded, and SCL held low until UCTXSTP or UCTXSTT. The NACK of a
+    /// character discards UCTXSTT and UCTXSTP too, SLAU445I section
+    /// 24.3.5.2.1, but UCTXSTP set during the address makes the STOP, there
+    /// and in figure 24-12. UCTXIFG0 stays as it is, as section 24.3.5.2.1
+    /// does not change it.
+    fn eusci_nack(&mut self, time: Time, regs: &mut Registers) -> Result<(), PeripheralFault> {
+        if self.auto_stop(regs) {
+            return Err(PeripheralFault::Undefined {
+                what: "a NACK of the character at which the byte counter makes an automatic \
+                       STOP, which SLAU445I does not say still comes",
+            });
+        }
+        let master = self.master.as_mut().expect("a master was answered");
+        let address = master.kind == Kind::Address;
+        (master.stall, master.reference) = (Some(Stall::Nacked), time);
+        self.set_flags(flags::NACK, time, regs);
+        self.pending = false;
+        *regs.ctl1 &= !ctl1::UCTXSTT;
+        if !address {
+            *regs.ctl1 &= !ctl1::UCTXSTP;
+        }
+        if regs.ctl1(ctl1::UCTXSTP) {
+            self.end(time, regs)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the byte counter has reached UCBxTBCNT with UCASTPx = 10b,
+    /// which makes a STOP. SLAU445I section 24.3.8.2.
+    fn auto_stop(&self, regs: &Registers) -> bool {
+        regs.astp() == ctlw1::UCASTP_STOP && self.count_of_bytes == regs.tbcnt
+    }
+
+    /// A STOP if UCTXSTP is set or the byte counter makes one, or else a
+    /// repeated START.
+    fn end(&mut self, time: Time, regs: &Registers) -> Result<(), PeripheralFault> {
+        let auto = self.auto_stop(regs);
+        if auto && regs.ctl1(ctl1::UCTXSTT) && !regs.ctl1(ctl1::UCTXSTP) {
+            return Err(PeripheralFault::Undefined {
+                what: "UCTXSTT set as the byte counter makes an automatic STOP, which SLAU445I \
+                       does not say which of them comes",
+            });
+        }
         let master = self.master.as_mut().expect("a master ends");
-        match regs.ctl1(ctl1::UCTXSTP) {
+        match regs.ctl1(ctl1::UCTXSTP) || auto {
             true => master.next(Symbol::Stop, time),
             false => {
                 master.plan.clear();
                 master.next(Symbol::Restart, time);
             }
         }
+        Ok(())
     }
 
     /// After an acknowledge, the transmitter's next: a STOP, a repeated
@@ -1394,16 +1670,23 @@ impl I2c {
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if regs.ctl1(ctl1::UCTXSTP | ctl1::UCTXSTT) {
-            self.end(time, regs);
+        if regs.ctl1(ctl1::UCTXSTP | ctl1::UCTXSTT) || self.auto_stop(regs) {
+            self.end(time, regs)?;
         } else if self.pending {
             self.pending = false;
-            self.set_flags(flags::TX0, cx.time(), regs);
+            // UCTXIFG0 "is set as many times as defined in UCBxTBCNT", SLAU445I
+            // section 24.3.11.1, the first at the START: not as the last
+            // character moves to the shift register.
+            let last = regs.astp() == ctlw1::UCASTP_STOP
+                && self.count_of_bytes.wrapping_add(1) == regs.tbcnt;
+            if !last {
+                self.set_flags(flags::TX0, cx.time(), regs);
+            }
             self.begin(Kind::Transmit, regs.txbuf, time);
         } else {
             let master = self.master.as_mut().expect("a master transmits");
             (master.stall, master.reference) = (Some(Stall::TxEmpty), time);
-            if master.ack_late {
+            if master.ack_late && !regs.eusci() {
                 return Err(PeripheralFault::Undefined {
                     what: "a multi-master transmitter waiting for UCBxTXBUF after its slave held \
                            SCL low through the acknowledge and turned its NACK into an ACK, \
@@ -1432,10 +1715,7 @@ impl I2c {
                            without sending it",
                 })
             }
-            Some(Stall::Nacked) if ending => {
-                self.end(now, regs);
-                Ok(())
-            }
+            Some(Stall::Nacked) if ending => self.end(now, regs),
             Some(Stall::RxFull) if ending => Err(PeripheralFault::Unmodelled {
                 what: "UCTXSTP or UCTXSTT set while an I2C master receiver waits for UCBxRXBUF \
                        to be read",
@@ -1463,6 +1743,9 @@ impl I2c {
             });
         }
         let set = new & !old;
+        if regs.eusci() {
+            self.check_ctl1_eusci(set, regs)?;
+        }
         if !regs.master() {
             if (old ^ new) & ctl1::UCTR != 0 {
                 return Err(PeripheralFault::Undefined {
@@ -1479,12 +1762,16 @@ impl I2c {
         }
         if set & ctl1::UCTXSTT != 0 && old & ctl1::UCTXSTP != 0 {
             return Err(PeripheralFault::Undefined {
-                what: "UCTXSTT set before the last UCTXSTP was made, which SLAU144K section \
-                       17.3.4.2.2 says might affect that transfer",
+                what: regs.cite(
+                    "UCTXSTT set before the last UCTXSTP was made, which SLAU144K section \
+                     17.3.4.2.2 says might affect that transfer",
+                    "UCTXSTT set before the last UCTXSTP was made, which SLAU445I section \
+                     24.3.5.2.2 says might affect that transfer",
+                ),
             });
         }
         if set & ctl1::UCTXSTT != 0 && self.master.is_none() && self.busy {
-            return Err(usci26());
+            return Err(usci26(regs));
         }
         if set & ctl1::UCTXSTT != 0 && self.master.is_none() {
             self.master = Some(Master::new(Symbol::Start, cx.time()));
@@ -1498,6 +1785,34 @@ impl I2c {
         self.resume_master(regs, cx)
     }
 
+    /// Check the bits `set` of a write of eUSCI_B's UCBxCTL1.
+    fn check_ctl1_eusci(&self, set: u8, regs: &Registers) -> Result<(), PeripheralFault> {
+        if set & ctl1::UCTXACK != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "UCTXACK, the address acknowledge by software",
+            });
+        }
+        // SLAU445I table 24-4 calls UCTXSTP "a don't care, if automatic
+        // UCASTPx is different from 01 or 10", where table 24-5 has UCASTPx =
+        // 00b make the STOP after it.
+        if set & ctl1::UCTXSTP != 0 && regs.astp() == ctlw1::UCASTP_STOP {
+            return Err(PeripheralFault::Undefined {
+                what: "UCTXSTP set with UCASTPx = 10b, which SLAU445I tables 24-4 and 24-5 do \
+                       not settle",
+            });
+        }
+        let ten = *regs.ctl0 & ctl0::UCSLA10 != 0;
+        let width = if ten { 0x3FF } else { 0x7F };
+        let same = (*regs.ctl0 & ctl0::UCA10 != 0) == ten;
+        if set & ctl1::UCTXSTT != 0 && regs.master() && same && regs.owned(regs.i2csa, width) != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "an I2C master that addresses one of its own enabled addresses, which \
+                       SLAU445I section 24.3.5.2 says is unpredictable",
+            });
+        }
+        Ok(())
+    }
+
     /// A write to UCBxTXBUF, which clears UCBxTXIFG, or moves the character
     /// to the shift register of a slave that waits for it.
     pub fn write_txbuf(
@@ -1509,12 +1824,12 @@ impl I2c {
             cx.report(Finding::busy(cx.time(), "a USCI's I2C transmitter"));
         }
         self.pending = true;
-        clear(flags::TX0, regs);
+        clear(flags::TX, regs);
         match self.stall {
             Some(Stall::Addressed) => {
                 self.load(regs, cx);
                 self.first = true;
-                if *regs.flags & flags::STT != 0 {
+                if !regs.eusci() && *regs.flags & flags::STT != 0 {
                     if regs.ie & flags::STT != 0 {
                         return Err(unsettled_stt());
                     }
@@ -1545,7 +1860,7 @@ impl I2c {
             None => self.slave == Slave::Receiving,
         };
         let seventh = self.count == 6 && !self.rose || self.count == 7 && self.rose;
-        if self.unread && receiving && seventh {
+        if self.unread && receiving && seventh && !regs.eusci() {
             return Err(PeripheralFault::Undefined {
                 what: "a read of UCBxRXBUF during the 7th bit of the next character, which \
                        SLAZ440K USCI30 says can upset the bus",
@@ -1553,7 +1868,7 @@ impl I2c {
         }
         let value = *regs.rxbuf;
         self.unread = false;
-        clear(flags::RX0, regs);
+        clear(flags::RX, regs);
         if self.stall == Some(Stall::RxFull) {
             let byte = self.byte;
             self.deliver(byte, regs, cx);
@@ -1574,12 +1889,42 @@ fn clear(bits: u16, regs: &mut Registers) {
     *regs.undefined &= !bits;
 }
 
+/// Check what eUSCI_B's UCBxCTLW1 and UCBxTBCNT set up, as UCSWRST is
+/// cleared. SLAU445I section 24.4.2.
+fn check_eusci(regs: &Registers) -> Result<(), PeripheralFault> {
+    let unmodelled = [
+        (ctlw1::UCSWACK, "UCSWACK, the address acknowledge by software"),
+        (ctlw1::UCETXINT, "UCETXINT, the early UCTXIFG0 of a slave"),
+        (ctlw1::UCCLTO, "UCCLTOx, the clock low time-out, which counts MODCLK"),
+    ];
+    if let Some(&(_, what)) = unmodelled.iter().find(|&&(bits, _)| regs.ctlw1 & bits != 0) {
+        return Err(PeripheralFault::Unmodelled { what });
+    }
+    let what = match regs.astp() {
+        ctlw1::UCASTP => "UCASTPx = 11b, which SLAU445I table 24-5 reserves",
+        ctlw1::UCASTP_STOP if !regs.master() => {
+            "an I2C slave with UCASTPx = 10b, which SLAU445I table 24-5 makes a master's"
+        }
+        ctlw1::UCASTP_STOP if regs.tbcnt == 0 => {
+            "an automatic STOP after 0 bytes, which SLAU445I section 24.3.8.2 rules out"
+        }
+        _ => return Ok(()),
+    };
+    Err(PeripheralFault::Undefined { what })
+}
+
 /// The fault of UCTXSTT while another device has the bus. SLAZ440K USCI26
 /// and USCI34.
-fn usci26() -> PeripheralFault {
-    PeripheralFault::Undefined {
-        what: "a START that waits for another device to free the bus, which SLAZ440K USCI26 \
-               says may come sooner after its STOP than tBUF, and USCI34 may lose UCBxTXBUF in",
+fn usci26(regs: &Registers) -> PeripheralFault {
+    match regs.family {
+        Family::Usci => PeripheralFault::Undefined {
+            what: "a START that waits for another device to free the bus, which SLAZ440K USCI26 \
+                   says may come sooner after its STOP than tBUF, and USCI34 may lose UCBxTXBUF \
+                   in",
+        },
+        Family::Eusci => PeripheralFault::Unmodelled {
+            what: "an I2C master's START that waits for another device to free the bus",
+        },
     }
 }
 
@@ -1609,4 +1954,4 @@ fn plan(regs: &Registers) -> VecDeque<Planned> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -10,6 +10,7 @@
 //! high.
 
 use microsim_asm::msp430_asm;
+use microsim_core::chip::{Core, Standalone as Chip};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
@@ -34,10 +35,19 @@ fn board(elf: &[u8]) -> Standalone {
     mcu
 }
 
+/// SCL and SDA: the pins that USCI_B0 has them on.
+const LINES: (&str, &str) = ("P1.6", "P1.7");
+
 /// A PCF8574 at address 20h on the bus, with INT pulled up. The nets of P0
 /// to P7.
 fn with_pcf8574(mcu: &mut Standalone) -> [NetId; 8] {
-    let (scl, sda) = (mcu.pin("P1.6").unwrap(), mcu.pin("P1.7").unwrap());
+    with_pcf8574_on(mcu, LINES)
+}
+
+/// A PCF8574 at address 20h on the bus on the pins `lines`, SCL and SDA,
+/// with INT pulled up. The nets of P0 to P7.
+pub(crate) fn with_pcf8574_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) -> [NetId; 8] {
+    let (scl, sda) = (mcu.pin(lines.0).unwrap(), mcu.pin(lines.1).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
@@ -73,7 +83,13 @@ const LABELS: Labels = Labels {
 
 /// A target on the bus that acknowledges every byte, whatever the address.
 fn with_acknowledger(mcu: &mut Standalone) {
-    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    with_acknowledger_on(mcu, LINES);
+}
+
+/// A target on the bus on the pins `lines` that acknowledges every byte,
+/// whatever the address.
+pub(crate) fn with_acknowledger_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) {
+    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("acknowledger", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
@@ -88,7 +104,12 @@ fn with_acknowledger(mcu: &mut Standalone) {
 /// What went over the bus: `S` and `P` for a START and a STOP, and each byte
 /// in hex with `+` if it was acknowledged and `-` if not.
 fn decoded(mcu: &Standalone) -> Vec<String> {
-    let (scl, sda) = (mcu.pin("P1.6").unwrap(), mcu.pin("P1.7").unwrap());
+    decoded_on(mcu, LINES)
+}
+
+/// What went over the bus on the pins `lines`, as [`decoded`] gives it.
+pub(crate) fn decoded_on<C: Core>(mcu: &Chip<C>, lines: (&str, &str)) -> Vec<String> {
+    let (scl, sda) = (mcu.pin(lines.0).unwrap(), mcu.pin(lines.1).unwrap());
     let history = |net, line| mcu.nets().history(net).iter().map(move |&(t, l)| (t, line, l));
     let mut events: Vec<_> = history(scl, 0).chain(history(sda, 1)).collect();
     events.sort_by_key(|&(time, line, _)| (time, line));
@@ -125,12 +146,25 @@ fn controlled<T: Send + 'static, F>(mcu: &mut Standalone, script: impl FnOnce(Co
 where
     F: Future<Output = T> + Send + 'static,
 {
-    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    controlled_on(mcu, (LINES, Time::from_us(200)), script)
+}
+
+/// Run `script` on a bench controller of the bus on the pins `lines`, from
+/// `from`, and return what it returns.
+pub(crate) fn controlled_on<C: Core, T: Send + 'static, F>(
+    mcu: &mut Chip<C>,
+    (lines, from): ((&str, &str), Time),
+    script: impl FnOnce(Controller) -> F,
+) -> T
+where
+    F: Future<Output = T> + Send + 'static,
+{
+    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     let future = script(controller);
-    let task = bench.spawn(|cx| async move {
-        cx.delay(Time::from_us(200)).await;
+    let task = bench.spawn(move |cx| async move {
+        cx.delay(from).await;
         let result = future.await;
         cx.stop();
         result
@@ -805,7 +839,17 @@ fn clearing_ucswrst_before_the_port_gives_the_pins_faults() {
 
 /// A target on the bus that answers the bytes after a START with `acks`.
 fn with_target(mcu: &mut Standalone, acks: &'static [bool]) {
-    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    with_target_on(mcu, LINES, acks);
+}
+
+/// A target on the bus on the pins `lines` that answers the bytes after a
+/// START with `acks`.
+pub(crate) fn with_target_on<C: Core>(
+    mcu: &mut Chip<C>,
+    lines: (&str, &str),
+    acks: &'static [bool],
+) {
+    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("target", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
@@ -824,11 +868,23 @@ fn with_controller<F>(mcu: &mut Standalone, script: impl FnOnce(Controller) -> F
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    with_controller_on(mcu, (LINES, Time::from_us(200)), script);
+}
+
+/// A bench controller of the bus on the pins `lines` that runs `script`
+/// from `from`.
+pub(crate) fn with_controller_on<C: Core, F>(
+    mcu: &mut Chip<C>,
+    (lines, from): ((&str, &str), Time),
+    script: impl FnOnce(Controller) -> F,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let future = script(Controller::on(&mut bench, pins));
-    bench.spawn(|cx| async move {
-        cx.delay(Time::from_us(200)).await;
+    bench.spawn(move |cx| async move {
+        cx.delay(from).await;
         future.await;
     });
 }

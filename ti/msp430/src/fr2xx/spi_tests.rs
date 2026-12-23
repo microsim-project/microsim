@@ -362,10 +362,9 @@ fn a_write_to_txbuf_of_a_held_master_faults() {
     assert!(matches!(fault, PeripheralFault::Undefined { what } if what.contains("USCI50")));
 }
 
-/// UCSTEM, the slave enable that a 4-pin master drives, has no model, nor
-/// has I2C mode, UCMODEx = 11b.
+/// UCSTEM, the slave enable that a 4-pin master drives, has no model.
 #[test]
-fn ucstem_and_i2c_mode_fault() {
+fn ucstem_faults() {
     assert!(unmodelled(
         msp430_asm!(
             cpu = "msp430x",
@@ -374,16 +373,6 @@ fn ucstem_and_i2c_mode_fault() {
              mov #0xabc3, &0x0540
              mov #2, &0x0546
              bic #1, &0x0540
-             jmp ."
-        ),
-        "eUSCI_B0"
-    ));
-    assert!(unmodelled(
-        msp430_asm!(
-            cpu = "msp430x",
-            base = "0xc400",
-            "mov #0x5a80, &0x01cc
-             mov #0x0fc1, &0x0540
              jmp ."
         ),
         "eUSCI_B0"

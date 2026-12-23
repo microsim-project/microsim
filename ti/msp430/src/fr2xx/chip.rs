@@ -91,7 +91,7 @@ use crate::cpux::{Cpux, Step};
 use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
 use crate::port::{self, Functions, Pins};
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, spi, timer_a};
+use crate::{Access, Answer, Bus, Requests, Width, flag, fr2xx, i2c, spi, timer_a};
 
 /// An MSP430FR2xx chip in a simulation.
 pub type Mcu = Machine<Processor>;
@@ -749,6 +749,9 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         if peripheral.kind == "eusci_a" {
             outputs.push("TXD");
             inputs.push("RXD");
+        } else {
+            outputs.extend(["SCL", "SDA"]);
+            inputs.extend(["SCL", "SDA"]);
         }
         for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
             functions.outputs.insert(output.clone(), sim.add_net(output));
@@ -788,7 +791,10 @@ fn push_eusci(
     let name = &peripheral.name;
     let drivers = spi_drivers(name, functions, sim);
     if peripheral.kind == "eusci_b" {
-        let new = fr2xx::eusci_b::new(device, peripheral, pins, drivers)?;
+        let net = |signal| functions.outputs[&format!("{name}.{signal}")];
+        let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+        let i2c = i2c::Drivers { scl, sda };
+        let new = fr2xx::eusci_b::new(device, peripheral, pins, drivers, i2c)?;
         return Ok(peripherals.push(name, new));
     }
     let txd = functions.outputs[&format!("{name}.TXD")];

@@ -292,8 +292,14 @@ impl Regs {
             entered,
             rxbuf: &mut self.rxbuf,
             txbuf: self.txbuf,
-            i2coa: self.i2coa,
+            own: [self.i2coa | i2c::UCOAEN, 0, 0, 0],
+            mask: 0x3FF,
+            addrx: &mut 0,
             i2csa: self.i2csa,
+            ctlw1: 0,
+            tbcnt: 0,
+            spike: i2c::SPIKE,
+            family: Family::Usci,
             halted,
         };
         let value = f(&mut self.i2c, &mut regs, cx);
@@ -322,8 +328,14 @@ impl Regs {
             entered,
             rxbuf: &mut rxbuf,
             txbuf: self.txbuf,
-            i2coa: self.i2coa,
+            own: [self.i2coa | i2c::UCOAEN, 0, 0, 0],
+            mask: 0x3FF,
+            addrx: &mut 0,
             i2csa: self.i2csa,
+            ctlw1: 0,
+            tbcnt: 0,
+            spike: i2c::SPIKE,
+            family: Family::Usci,
             halted: self.halted(),
         };
         f(&self.i2c, &regs)

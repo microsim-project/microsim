@@ -108,7 +108,10 @@ pub(crate) fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 }
 
 /// The times at which the chip's pin `name` went from high to low or back.
-pub(crate) fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
+pub(crate) fn transitions<C: microsim_core::chip::Core>(
+    mcu: &microsim_core::chip::Standalone<C>,
+    name: &str,
+) -> Vec<Time> {
     let history = mcu.nets().history(mcu.pin(name).unwrap());
     let changes = history.iter().zip(&history[1..]);
     let edge = |(&(_, before), &(time, level)): (&(Time, Level), &(Time, Level))| {
