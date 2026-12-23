@@ -407,6 +407,7 @@ name = "microsim-proto"
 version = "0.2.0"
 dependencies = [
  "microsim-core",
+ "microsim-loader",
 ]
 
 [[package]]

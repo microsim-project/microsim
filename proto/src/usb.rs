@@ -67,17 +67,34 @@
 //! the host then takes over ([`Transceiver::send_resume`], section
 //! 7.1.7.7).
 //!
+//! # Inside a chip
+//!
+//! A [`Transceiver`] and a [`Function`](transaction::Function) run as a task,
+//! or inside a chip as part of an `async` peripheral, such as a USB
+//! controller: see [`Context`]. The chip makes a [`Connection`] as it is built,
+//! and the peripheral's function connects to the bus through it with
+//! [`Transceiver::connect`] or
+//! [`Function::connect`](transaction::Function::connect).
+//!
+//! The peripheral has to be in an oscillator of its own whose frequency is a
+//! multiple of the bit rate, such as the 48 MHz of a USB controller's clock. It
+//! sends each bit at an edge of that clock, and sees the bus change when it
+//! does. On the clock of the CPU, it would do both at the CPU's next edge,
+//! which is off by more than table 7-9 allows.
+//!
 //! Not modelled: rise and fall times and the crossover of D+ and D−, which
 //! change at once, the brief SE0 of a slow transition (TFST), and hubs.
 
 use std::iter;
 use std::ops::Bound;
+use std::pin::pin;
 
-use microsim_core::pin::{In, Out};
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::Finding;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
-use microsim_core::{ComponentFault, Finding};
 use packet::{Packet, PacketError, Symbol};
+
+use crate::Context;
 
 /// The electrical characteristics of a transceiver's drivers on D+ and D-.
 // TODO: the values from USB 2.0 section 7.1.1.1.
@@ -167,6 +184,36 @@ pub struct Pins {
     pub dm: NetId,
 }
 
+/// The drivers that connect a transceiver to the bus, for
+/// [`Transceiver::connect`].
+///
+/// A chip makes it as it is built, before its peripherals run.
+#[derive(Clone, Copy, Debug)]
+pub struct Connection {
+    pins: Pins,
+    by: &'static str,
+    dp: DriverId,
+    dm: DriverId,
+    /// Drivers for resume signalling, which may overlap: a host takes
+    /// over the resume signalling of a device while the device still
+    /// drives it (section 7.1.7.7).
+    dp_resume: DriverId,
+    dm_resume: DriverId,
+}
+
+impl Connection {
+    /// Add the drivers. `by` names the transceiver in findings, such as "a USB
+    /// host".
+    pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Connection {
+        let mut driver = |net| sim.add_driver(net, ELECTRICAL);
+        let (dp, dm) = (driver(pins.dp), driver(pins.dm));
+        let (dp_resume, dm_resume) = (driver(pins.dp), driver(pins.dm));
+        sim.push_pull(dp, by);
+        sim.push_pull(dm, by);
+        Connection { pins, by, dp, dm, dp_resume, dm_resume }
+    }
+}
+
 /// Which end of the bus a transceiver is at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -200,6 +247,18 @@ pub enum LineState {
     Se0,
     /// Both high: single-ended one, which no full-speed driver sends.
     Se1,
+}
+
+impl LineState {
+    /// What drives D+ and D− to the state.
+    fn drives(self) -> (Drive, Drive) {
+        match self {
+            LineState::J => (Drive::High, Drive::Low),
+            LineState::K => (Drive::Low, Drive::High),
+            LineState::Se0 => (Drive::Low, Drive::Low),
+            LineState::Se1 => (Drive::High, Drive::High),
+        }
+    }
 }
 
 impl From<Symbol> for LineState {
@@ -243,10 +302,12 @@ struct Transition {
 }
 
 /// A connection to the bus that sends and receives packets. Its methods
-/// are for use inside a task.
-pub struct Transceiver {
-    cx: TaskCx,
+/// are for use inside a task, or inside the peripheral that `C` is the context
+/// of.
+pub struct Transceiver<C = TaskCx> {
+    cx: C,
     pins: Pins,
+    connection: Connection,
     role: Role,
     /// When the last packet that this transceiver sent or received ended:
     /// when its EOP went from SE0 to J.
@@ -260,42 +321,78 @@ pub struct Transceiver {
     /// When the K of resume signalling started, if a device's transceiver
     /// has yet to see it end.
     resume: Option<Time>,
-    dp: In,
-    dm: In,
-    dp_out: Out,
-    dm_out: Out,
-    /// Drivers for resume signalling, which may overlap: a host takes
-    /// over the resume signalling of a device while the device still
-    /// drives it (section 7.1.7.7).
-    dp_resume: Out,
-    dm_resume: Out,
 }
 
 impl Transceiver {
     /// Connect to the bus at the end that `role` says. `by` names the
     /// transceiver in findings, such as "a USB host".
     pub fn new(sim: &mut Builder, pins: Pins, role: Role, by: &'static str) -> Transceiver {
+        let connection = Connection::new(sim, pins, by);
+        Transceiver::connect(sim.cx(), connection, role)
+    }
+}
+
+impl<C: Context> Transceiver<C> {
+    /// Connect to the bus at the end that `role` says, from the task or
+    /// peripheral that `cx` is the context of.
+    pub fn connect(cx: C, connection: Connection, role: Role) -> Transceiver<C> {
         Transceiver {
-            cx: sim.cx(),
-            pins,
+            cx,
+            pins: connection.pins,
+            connection,
             role,
             last_end: None,
             reset: None,
             suspended: false,
             resume: None,
-            dp: In::new(sim, pins.dp).named(by),
-            dm: In::new(sim, pins.dm).named(by),
-            dp_out: Out::new(sim, pins.dp, ELECTRICAL).push_pull(sim, by),
-            dm_out: Out::new(sim, pins.dm, ELECTRICAL).push_pull(sim, by),
-            dp_resume: Out::new(sim, pins.dp, ELECTRICAL),
-            dm_resume: Out::new(sim, pins.dm, ELECTRICAL),
         }
+    }
+
+    /// Drive D+ and D− to `state`.
+    fn drive(&self, state: LineState) {
+        let (dp, dm) = state.drives();
+        self.cx.drive(self.connection.dp, dp);
+        self.cx.drive(self.connection.dm, dm);
+    }
+
+    fn release(&self) {
+        self.cx.drive(self.connection.dp, Drive::HighZ);
+        self.cx.drive(self.connection.dm, Drive::HighZ);
+    }
+
+    /// Drive D+ and D− to `state` with the drivers for resume signalling.
+    fn drive_resume(&self, state: LineState) {
+        let (dp, dm) = state.drives();
+        self.cx.drive(self.connection.dp_resume, dp);
+        self.cx.drive(self.connection.dm_resume, dm);
+    }
+
+    fn release_resume(&self) {
+        self.cx.drive(self.connection.dp_resume, Drive::HighZ);
+        self.cx.drive(self.connection.dm_resume, Drive::HighZ);
+    }
+
+    /// Whether `net` is high now. One that floats, or whose level nobody
+    /// knows, reads as low and is a finding.
+    fn is_high(&self, net: NetId) -> bool {
+        let level = self.cx.level(net);
+        let by = self.connection.by;
+        if let Some(finding) = Finding::unclear_input(level, net, self.cx.now(), by) {
+            self.cx.report(finding);
+        }
+        level == Level::High
+    }
+
+    /// When the level of `net` last changed.
+    fn changed_at(&self, net: NetId) -> Time {
+        let now = self.cx.now();
+        self.cx.nets(|nets| nets.stretch_at(net, now).0)
     }
 
     /// The state of the bus now. A line that floats, or whose level nobody
     /// knows, reads as low and is a finding.
     pub fn line_state(&self) -> LineState {
-        match (self.dp.is_high(), self.dm.is_high()) {
+        match (self.is_high(self.pins.dp), self.is_high(self.pins.dm)) {
             (true, false) => LineState::J,
             (false, true) => LineState::K,
             (false, false) => LineState::Se0,
@@ -343,11 +440,9 @@ impl Transceiver {
     /// (section 7.1.7.5). Returns at its end, with the bus let go and no
     /// longer suspended.
     pub async fn send_reset(&mut self, span: Time) {
-        self.dp_out.set(false);
-        self.dm_out.set(false);
+        self.drive(LineState::Se0);
         self.cx.delay(span).await;
-        self.dp_out.release();
-        self.dm_out.release();
+        self.release();
         self.last_end = None;
         self.suspended = false;
     }
@@ -365,20 +460,18 @@ impl Transceiver {
             let by = "USB TDRSMUP, the duration of remote wakeup signalling";
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
-        self.dp_resume.set(false);
-        self.dm_resume.set(true);
+        self.drive_resume(LineState::K);
         self.cx.delay(span).await;
         if self.role == Role::Host {
             let clock = Clock::starting(LOW_SPEED_BIT_RATE, self.cx.now());
-            self.dm_resume.set(false);
+            self.drive_resume(LineState::Se0);
             self.cx.until(clock.time_of_edge(2)).await;
-            self.dp_resume.set(true);
+            self.drive_resume(LineState::J);
             self.cx.until(clock.time_of_edge(3)).await;
         } else {
             self.resume = Some(start);
         }
-        self.dp_resume.release();
-        self.dm_resume.release();
+        self.release_resume();
         self.suspended = false;
         self.last_end = None;
     }
@@ -396,19 +489,11 @@ impl Transceiver {
             if driven == Some(LineState::Se0) && state == LineState::J {
                 self.last_end = Some(self.cx.now());
             }
-            let (dp, dm) = match state {
-                LineState::J => (true, false),
-                LineState::K => (false, true),
-                LineState::Se0 => (false, false),
-                LineState::Se1 => (true, true),
-            };
-            self.dp_out.set(dp);
-            self.dm_out.set(dm);
+            self.drive(state);
             driven = Some(state);
         }
         self.cx.until(clock.time_of_edge(states.len() as u64)).await;
-        self.dp_out.release();
-        self.dm_out.release();
+        self.release();
     }
 
     /// Wait for the next packet, reset, suspend or resume.
@@ -521,7 +606,8 @@ impl Transceiver {
     /// last is a finding.
     async fn start_of_packet(&mut self) -> Start {
         let mut was = self.line_state();
-        let mut since = self.dp.changed_at().max(self.dm.changed_at());
+        let dm_since = self.changed_at(self.pins.dm);
+        let mut since = self.changed_at(self.pins.dp).max(dm_since);
         if was != LineState::Se0
             && let Some(start) = self.reset.take()
         {
@@ -532,7 +618,7 @@ impl Transceiver {
         {
             self.check_resume(start);
         }
-        let mut idle = (was == LineState::J).then(|| (since, self.dm.changed_at() < since));
+        let mut idle = (was == LineState::J).then(|| (since, dm_since < since));
         loop {
             let deadline = match was {
                 LineState::Se0 if self.reset.is_none() => Some(since + RESET_DETECT),
@@ -597,7 +683,7 @@ impl Transceiver {
         match state {
             LineState::Se0 => {
                 if self.role == Role::Host {
-                    self.cx.fault(ComponentFault::Unmodelled { what: "a USB disconnect" });
+                    self.cx.unmodelled("a USB disconnect");
                 }
                 self.reset = Some(since);
                 self.resume = None;
@@ -702,7 +788,9 @@ impl Transceiver {
 
     /// Wait for D+ or D− to change, and return when and the state after.
     async fn next_state(&mut self) -> (Time, LineState) {
-        first([self.dp.changed(), self.dm.changed()]).await;
+        let dp = pin!(self.cx.changed(self.pins.dp));
+        let dm = pin!(self.cx.changed(self.pins.dm));
+        first([dp, dm]).await;
         (self.cx.now(), self.line_state())
     }
 
@@ -739,7 +827,7 @@ impl Transceiver {
     /// and return it.
     fn reject(&self, error: PacketError) -> PacketError {
         match error {
-            PacketError::Unmodelled(what) => self.cx.fault(ComponentFault::Unmodelled { what }),
+            PacketError::Unmodelled(what) => self.cx.unmodelled(what),
             _ => self.cx.report(Finding::protocol(self.pins.dp, self.cx.now(), error.describe())),
         }
         error

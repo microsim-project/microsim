@@ -24,7 +24,8 @@ use microsim_core::Finding;
 use microsim_core::sim::{Builder, Clock, TaskCx, Time};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use super::{BIT_RATE, Event, INTER_PACKET, Pins, Role, Transceiver};
+use super::{BIT_RATE, Connection, Event, INTER_PACKET, Pins, Role, Transceiver};
+use crate::Context;
 
 #[cfg(test)]
 mod tests;
@@ -311,10 +312,11 @@ pub enum InReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reset;
 
-/// A function's end of the bus, which answers the host's transactions.
-pub struct Function {
-    cx: TaskCx,
-    transceiver: Transceiver,
+/// A function's end of the bus, which answers the host's transactions, from
+/// inside a task or the peripheral that `C` is the context of.
+pub struct Function<C = TaskCx> {
+    cx: C,
+    transceiver: Transceiver<C>,
     /// Whether the host has reset the function since it was powered, so
     /// that it answers transactions (section 9.1.1.3).
     reset: bool,
@@ -329,9 +331,18 @@ impl Function {
     /// default address, 0, with every toggle DATA0. `by` names it in
     /// findings.
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Function {
+        let connection = Connection::new(sim, pins, by);
+        Function::connect(sim.cx(), connection)
+    }
+}
+
+impl<C: Context> Function<C> {
+    /// Connect a function to the bus as [`Function::new`] does, from the task
+    /// or peripheral that `cx` is the context of.
+    pub fn connect(cx: C, connection: Connection) -> Function<C> {
         Function {
-            cx: sim.cx(),
-            transceiver: Transceiver::new(sim, pins, Role::Device, by),
+            cx,
+            transceiver: Transceiver::connect(cx, connection, Role::Device),
             reset: false,
             address: 0,
             toggles: [[DataPid::Data0; 16]; 2],
@@ -339,7 +350,7 @@ impl Function {
     }
 
     /// The function's transceiver, to send and receive packets of its own.
-    pub fn transceiver(&mut self) -> &mut Transceiver {
+    pub fn transceiver(&mut self) -> &mut Transceiver<C> {
         &mut self.transceiver
     }
 

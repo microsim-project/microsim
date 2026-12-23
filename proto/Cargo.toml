@@ -13,5 +13,8 @@ exclude.workspace = true
 [dependencies]
 microsim-core.workspace = true
 
+[dev-dependencies]
+microsim-loader.workspace = true
+
 [lints]
 workspace = true

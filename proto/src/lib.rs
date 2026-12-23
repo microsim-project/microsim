@@ -13,7 +13,10 @@
 //! W25Q16JV, are in `microsim-parts`, and the USB host is in
 //! `microsim-devices`.
 
+mod context;
 pub mod i2c;
 pub mod onewire;
 pub mod spi;
 pub mod usb;
+
+pub use context::Context;
