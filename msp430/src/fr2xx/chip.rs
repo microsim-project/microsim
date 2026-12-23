@@ -47,8 +47,8 @@
 //!
 //! SFR, SYS, PMM, the clock system, the watchdog, the FRAM controller, the
 //! CRC module, the multiplier, the backup memory, the ports, the timers, the
-//! RTC, eUSCI_A and eUSCI_B have models.
-//! Every other peripheral faults when firmware touches it, naming the
+//! RTC, eUSCI_A, eUSCI_B and the ADC have models. A peripheral of a
+//! description without a model faults when firmware touches it, naming the
 //! register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
@@ -85,7 +85,7 @@ use microsim_core::chip::{
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{DriverId, NetId};
+use microsim_core::sim::net::{DriverId, NetId, Rails};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::{
     Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
@@ -93,6 +93,7 @@ use microsim_desc::{
 };
 use microsim_loader::{LoadError, Segment};
 
+use super::adc;
 use super::bakmem::Bakmem;
 use super::crc::Crc;
 use super::cs::Cs;
@@ -1000,17 +1001,37 @@ fn rst(
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
 }
 
-/// Add the peripheral `peripheral` of `device` to `peripherals`, one that
-/// needs no more than what the peripherals share at first, the driver of
-/// PMM.LOCKLPM5 and the analog enables in `functions`, or one without a model.
-fn push_plain(
+/// What the peripherals of a chip are built with.
+struct Parts<'a> {
+    device: &'a Description,
+    /// What the peripherals share at first.
+    shared: &'a Shared,
+    pins: &'a Pins,
+    functions: &'a Functions,
+    pad_drivers: &'a PadDrivers,
+    /// PMM.LOCKLPM5's net, and the PMM's driver of it.
+    lock: (NetId, DriverId),
+    rails: Rails,
+}
+
+/// Add the peripheral `peripheral` of `parts.device` to `peripherals`, one
+/// that needs no more than `parts`, or one without a model.
+fn push_peripheral(
     peripheral: &PeripheralDescription,
-    (device, shared, lock_driver, functions): (&Description, &Shared, DriverId, &Functions),
+    parts: &Parts,
     peripherals: &mut Peripherals,
     sim: &mut Builder,
 ) -> Result<PeripheralId, String> {
+    let Parts { device, shared, pins, functions, lock: (lock, lock_driver), .. } = *parts;
     let (name, base) = (&peripheral.name, peripheral.base.unwrap_or(0));
     Ok(match &peripheral.kind[..] {
+        "port" | "port_no_interrupt" => {
+            let wired = (pins, Some(lock));
+            let new =
+                port::new::<Shared>(device, peripheral, wired, functions, parts.pad_drivers, sim);
+            peripherals.push(name, new?)
+        }
+        "adc" => peripherals.push(name, adc(peripheral, parts)?),
         "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
         "wdt_a" => peripherals.push(name, fr2xx::wdt::new()),
         "sys" => peripherals.push(name, Sys::new(peripheral, adc_enables(device, functions, sim))?),
@@ -1024,6 +1045,23 @@ fn push_plain(
     })
 }
 
+/// The ADC `peripheral` of `parts.device`, which reads the pins of its
+/// channels and references in `parts.pins` against `parts.rails`, with the
+/// nets of their analog enables in `parts.functions`.
+fn adc(peripheral: &PeripheralDescription, parts: &Parts) -> Result<adc::Adc, String> {
+    let name = &peripheral.name;
+    let input = |signal: &str| {
+        let carries = |f: &Function| f.peripheral.as_deref() == Some(name) && f.signal == signal;
+        let pad = parts.device.pads.iter().find(|pad| pad.functions.iter().any(carries))?;
+        let pin = parts.pins.get(&pad.name)?;
+        let enable = *parts.functions.analog.get(&format!("{name}.{signal}"))?;
+        Some(adc::Input { pin: pin.net, enable })
+    };
+    let channels = std::array::from_fn(|x| input(&format!("A{x}")));
+    let (veref_plus, veref_minus) = (input("VEREF+"), input("VEREF-"));
+    adc::new(peripheral, adc::Wiring { channels, veref_plus, veref_minus, rails: parts.rails })
+}
+
 /// Have the peripheral `id` answer every address of `range`, and give it.
 fn claim_all(id: PeripheralId, range: Range<u32>, map: &mut AddressMap) -> Range<u32> {
     map.claim(range.start, range.end - 1, id);
@@ -1031,14 +1069,14 @@ fn claim_all(id: PeripheralId, range: Range<u32>, map: &mut AddressMap) -> Range
 }
 
 /// Put the peripherals of `device` that count in clock domains of their own
-/// in `chip`: the watchdog, the timers, the RTC and eUSCI, whose domains follow
-/// MCLK until they count a clock, see [`crate::bcs::Counting`]. The chip has a
-/// peripheral for each of the description's, in its order.
+/// in `chip`: the watchdog, the timers, the RTC, the ADC and eUSCI, whose
+/// domains follow MCLK until they count a clock, see [`crate::bcs::Counting`].
+/// The chip has a peripheral for each of the description's, in its order.
 fn place_counters(device: &Description, chip: &mut Chip) {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
         if matches!(
             &peripheral.kind[..],
-            "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b" | "rtc"
+            "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b" | "rtc" | "adc"
         ) {
             let domain = chip.add_following_oscillator();
             chip.place(PeripheralId::from_index(index), domain);
@@ -1169,6 +1207,16 @@ impl Core for Processor {
         let mut cs = Some(cs);
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         let mut descriptors = 0..0;
+        let lock = (lock, lock_driver);
+        let parts = Parts {
+            device,
+            shared: &shared,
+            pins: &pins,
+            functions: &functions,
+            pad_drivers: &pad_drivers,
+            lock,
+            rails,
+        };
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
             if peripheral.kind == "tlv" {
@@ -1177,18 +1225,6 @@ impl Core for Processor {
                 continue;
             }
             let id = match &peripheral.kind[..] {
-                "port" | "port_no_interrupt" => {
-                    let wired = (&pins, Some(lock));
-                    let new = port::new::<Shared>(
-                        device,
-                        peripheral,
-                        wired,
-                        &functions,
-                        &pad_drivers,
-                        sim,
-                    );
-                    peripherals.push(name, new.map_err(refuse)?)
-                }
                 "timer_a3" | "timer_a2" => {
                     let new = timer(device, peripheral, (&pins, &functions), sim);
                     peripherals.push(name, new.map_err(refuse)?)
@@ -1201,10 +1237,7 @@ impl Core for Processor {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
                 },
-                _ => {
-                    let new = (device, &shared, lock_driver, &functions);
-                    push_plain(peripheral, new, &mut peripherals, sim).map_err(refuse)?
-                }
+                _ => push_peripheral(peripheral, &parts, &mut peripherals, sim).map_err(refuse)?,
             };
             // SFRRPCR is the reset logic's.
             let claimed = peripheral.registers.iter().filter(|r| r.address != rst.sfrrpcr);

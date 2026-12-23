@@ -10,6 +10,7 @@
 use microsim_core::peripheral::Size;
 use microsim_desc::{Chip, Error};
 
+pub mod adc;
 pub mod bakmem;
 pub mod chip;
 pub mod crc;
@@ -81,6 +82,8 @@ pub(crate) fn write_lane(old: u16, offset: u32, size: Size, value: u32) -> u16 {
     }
 }
 
+#[cfg(test)]
+mod adc_tests;
 #[cfg(test)]
 mod crc_tests;
 #[cfg(test)]

@@ -1,5 +1,7 @@
 # The 10-bit analog-to-digital converter. SLAU445I chapter 21, table 21-2.
-# ADCMEM0 is undefined after a reset.
+# ADCMEM0 is undefined after a reset. ADCCTL0's bit 8, ADCSHTx's lowest, is 1
+# after a POR in table 21-2 and figure 21-21, and 0 for a 10-bit ADC in the
+# note of table 21-3.
 #
 # The analog inputs, and the external reference, Veref+ and Veref-. SLASE59F
 # table 6-15.
@@ -19,7 +21,7 @@ A7 = "in"
 "VEREF-" = "in"
 
 [register]
-ADCCTL0 = { offset = 0x00, reset = 0x0100, checked = true }
+ADCCTL0 = { offset = 0x00, reset = "0b0000_000X_0000_0000", checked = true }
 ADCCTL1 = { offset = 0x02, reset = 0x0000, checked = true }
 ADCCTL2 = { offset = 0x04, reset = 0x0010, checked = true }
 ADCLO = { offset = 0x06, reset = 0x0000, checked = true }

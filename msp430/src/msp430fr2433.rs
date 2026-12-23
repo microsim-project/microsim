@@ -9,8 +9,10 @@
 //! revisions A, B and C. [`Config::revision`] builds the chip as one. The
 //! models take them in as follows.
 //!
-//! - ADC50 and ADC63, of the ADC: do not apply yet, as the ADC has no model and
-//!   faults.
+//! - ADC50, of the temperature sensor in LPM3: does not apply, as the
+//!   temperature sensor faults, see [`crate::fr2xx::adc`].
+//! - ADC63, ADCHI and ADCLO reset by a byte write to ADCCTL2's upper byte: such
+//!   a write is undefined, see [`crate::fr2xx::adc`].
 //! - BSL18, a blank chip that does not invoke the boot loader: see
 //!   [`crate::fr2xx::chip`].
 //! - CPU21, CPU22, CPU40 and CPU46: see [`crate::cpux`].
