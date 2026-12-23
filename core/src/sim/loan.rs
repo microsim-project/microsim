@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::ptr;
 use std::thread::LocalKey;
 
-pub struct Loan<T: 'static> {
+pub(crate) struct Loan<T: 'static> {
     /// What is lent for the duration of [`Loan::lend`]; null otherwise.
     lent: Cell<*const T>,
 }

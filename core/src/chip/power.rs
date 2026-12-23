@@ -24,8 +24,9 @@ pub struct SupplyPin {
     /// datasheet limits it by that.
     pub speed: Option<SpeedGrade>,
     /// The name of the supply pin that the chip itself drives with this
-    /// supply, if it can, such as `"VREG_VOUT"` for DVDD. See
-    /// [`wire_own_supplies`].
+    /// supply, if it can, such as `"VREG_VOUT"` for DVDD. With
+    /// [rails](super::MachineBuilder::rails), the board wires the supply to
+    /// that pin, unless the supply is on a net already.
     pub from: Option<String>,
 }
 
@@ -210,7 +211,7 @@ pub(super) fn nominal(supplies: &[SupplyPin]) -> Option<Voltage> {
 /// for it. It is so where `wiring` has rails and puts none of the supply's
 /// pins on a net. If the pin that is driven is on no net, it gets one from
 /// `add_net`, which is given its name.
-pub fn wire_own_supplies(
+pub(super) fn wire_own_supplies(
     supplies: &[SupplyPin],
     wiring: &mut Wiring,
     mut add_net: impl FnMut(&str) -> NetId,

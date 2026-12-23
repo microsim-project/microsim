@@ -65,12 +65,13 @@ pub use builder::Builder;
 pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
 use device::{DeviceSlot, DeviceWaker, Held, WatchRequest};
-pub use loan::{Loan, LoanMut, Taken};
+#[doc(hidden)]
+pub use loan::{LoanMut, Taken};
 pub use quantity::{Measured, Quantity};
 use run::Batch;
-pub use scheduler::{EventId, Scheduler};
-pub(crate) use task::States;
-pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
+pub(crate) use scheduler::{EventId, Scheduler};
+pub use task::{Signal, State, Task, TaskCx, TaskId, first, join};
+pub(crate) use task::{States, Woken};
 pub use time::{Clock, ClockChange, ParseTimeError, Rate, Time};
 
 use self::net::{

@@ -58,9 +58,7 @@ use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
 use outage::{Drives, PowerSwitch, Supplying, keep_drives};
-pub use power::{
-    Power, Supplied, Supply, SupplyPin, power, watch_backed_up, watch_supplies, wire_own_supplies,
-};
+pub use power::{Power, Supplied, Supply, SupplyPin, power, watch_backed_up, watch_supplies};
 use speed::SpeedCheck;
 pub use speed::SpeedGrade;
 pub use standalone::Standalone;

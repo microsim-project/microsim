@@ -87,7 +87,7 @@ impl SimId {
 ///
 /// Wakers hold it, and a waker may be used from any thread, so it is
 /// shared and locked.
-pub struct Woken<I> {
+pub(crate) struct Woken<I> {
     woken: Mutex<Vec<I>>,
     /// Whether there are any. Whoever runs them asks far more often than
     /// anything is woken, and this answers without taking the lock.

@@ -668,6 +668,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// Whether what the peripherals share was borrowed to change it.
+    #[doc(hidden)]
     pub fn take_shared_changed(&mut self) -> bool {
         std::mem::take(&mut self.shared_changed)
     }
@@ -692,6 +693,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// The change of the chip's clock that was asked for.
+    #[doc(hidden)]
     pub fn take_frequency(&mut self) -> Option<ClockChange> {
         self.frequency.take()
     }
@@ -746,6 +748,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// The cycles for which a register access asked to halt the core.
+    #[doc(hidden)]
     pub fn take_halt(&mut self) -> u64 {
         std::mem::take(&mut self.halt)
     }
@@ -762,6 +765,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// Whether a peripheral sent the core an event.
+    #[doc(hidden)]
     pub fn take_event(&mut self) -> bool {
         std::mem::take(&mut self.event)
     }
@@ -789,6 +793,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// Whether a register access was deferred, once.
+    #[doc(hidden)]
     pub fn take_deferred(&mut self) -> bool {
         std::mem::take(&mut self.deferred)
     }
@@ -801,6 +806,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// The answer a peripheral gave to a deferred access.
+    #[doc(hidden)]
     pub fn take_answer(&mut self) -> Option<Result<u32, PeripheralFault>> {
         self.answer.take()
     }
@@ -838,6 +844,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// What a peripheral asked of the chip's reset, the latest if several.
+    #[doc(hidden)]
     pub fn take_reset(&mut self) -> Option<ResetRequest> {
         self.reset.take()
     }
@@ -851,6 +858,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// The fault a peripheral stopped the machine with, if any.
+    #[doc(hidden)]
     pub fn take_fault(&mut self) -> Option<PeripheralFault> {
         self.fault.take()
     }
@@ -936,6 +944,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// For the chip: say whether the peripheral it polls next was woken.
+    #[doc(hidden)]
     pub fn set_woken(&mut self, woken: bool) {
         self.woken = Some(woken);
     }
@@ -948,6 +957,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// Whether a register access asked to wake its peripheral's function.
+    #[doc(hidden)]
     pub fn take_wake(&mut self) -> bool {
         std::mem::take(&mut self.wake)
     }
@@ -962,6 +972,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// What the waits of the peripheral that was just polled asked for.
+    #[doc(hidden)]
     pub fn take_waits(&mut self) -> Vec<WaitRequest> {
         std::mem::take(&mut self.waits)
     }

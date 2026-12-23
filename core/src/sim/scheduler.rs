@@ -8,7 +8,7 @@ use super::Time;
 /// Handle to a scheduled event, for cancelling it: where it is in the
 /// queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EventId(Key);
+pub(crate) struct EventId(Key);
 
 /// Events come out in time order, and at one time in the order they were
 /// scheduled.
@@ -18,7 +18,7 @@ type Key = (Time, u64);
 ///
 /// Events come out in time order. Events at the same time come out in the
 /// order they were scheduled, so a run is deterministic.
-pub struct Scheduler<E> {
+pub(crate) struct Scheduler<E> {
     queue: BTreeMap<Key, E>,
     next_id: u64,
 }

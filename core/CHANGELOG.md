@@ -34,6 +34,9 @@ What changes for users of `microsim-core`.
   `BuildError` and `SetError` are `#[non_exhaustive]`, so a `match` on them needs
   an arm for the rest.
 - Breaking: uses `microsim-loader` 0.2.0.
+- Breaking: `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
+  `chip::wire_own_supplies` are no longer public. Nothing outside the crate used
+  them.
 
 ## 0.1.0
 
