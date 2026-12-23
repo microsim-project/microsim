@@ -917,3 +917,38 @@ fn a_dma_read_from_pwr_takes_its_extra_apb_cycles() {
         assert_eq!(b.ndt(1), 0, "{register:#x}");
     }
 }
+
+/// A C031 whose DMA has the seven channels and the three interrupts of the
+/// STM32G071's: RM0444 rev 6 table 61. The third is this chip's DMAMUX's.
+fn seven_channels() -> &'static Description {
+    let mut device = device().clone();
+    let dma = device.peripherals.iter_mut().find(|peripheral| peripheral.name == "DMA1").unwrap();
+    let third: Vec<_> = dma.registers.iter().filter(|r| r.name.ends_with('3')).cloned().collect();
+    for x in 4..=7 {
+        dma.registers.extend(third.iter().cloned().map(|mut register| {
+            register.name = register.name.replace('3', &x.to_string());
+            register.address += (x - 3) * reg::STRIDE;
+            register
+        }));
+    }
+    dma.interrupts.push(11);
+    dma.interrupt_names.push("Channel4_5_6_7".to_string());
+    Box::leak(Box::new(device))
+}
+
+/// Each channel of a DMA with seven copies, and requests the interrupt that
+/// the description names for it.
+#[test]
+fn a_dma_with_seven_channels_requests_the_interrupt_of_each() {
+    for (x, irq) in (1..).zip([9, 10, 10, 11, 11, 11, 11]) {
+        let mut b = bench_on(seven_channels());
+        b.fill(SOURCE, &[1, 2, 3, 4])
+            .at(E)
+            .copy(x, SOURCE, DESTINATION, 1, WORDS | TCIE)
+            .at(E + 20);
+        assert_eq!(b.bytes(DESTINATION, 4), [1, 2, 3, 4], "channel {x}");
+        assert_eq!(b.read(reg::ISR), (GIF | TCIF | HTIF) << (4 * (x - 1)), "channel {x}");
+        let requested: Vec<_> = (9..=11).filter(|&irq| b.requested(irq, E + 20)).collect();
+        assert_eq!(requested, [irq], "channel {x}");
+    }
+}

@@ -27,6 +27,10 @@ What changes for users of `microsim-stm32`.
   `rtc_outputs`.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
+- The model of the DMA has the channels and interrupts of its description, seven
+  for example. `dma::SEVEN_CHANNELS` lists the registers of these.
+- Breaking: `dma::Traits` has `half` for `half_of_one`: after how many items of
+  a block HTIF rises.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

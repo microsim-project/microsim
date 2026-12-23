@@ -1,6 +1,6 @@
 //! The DMA controller, as on the STM32C0: RM0490 rev 6 chapter 11. A bus
-//! master with three channels, each of which moves a block of data, one item
-//! at a time, between two addresses.
+//! master with channels, three on the STM32C0, each of which moves a block of
+//! data, one item at a time, between two addresses.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function serves the channels in turn.
@@ -16,11 +16,11 @@
 //! (section 11.4.5).
 //!
 //! The half-transfer, transfer-complete and transfer-error flags in DMA_ISR
-//! request the channel's interrupt where DMA_CCRx enables them. Channel 1 has
-//! an interrupt of its own, and channels 2 and 3 share one. A read or write
-//! that nothing answers is a transfer error, which disables the channel
-//! (section 11.4.7). After the last item a channel stays enabled and serves
-//! nothing more, as DMA_CNDTRx is 0. In circular mode DMA_CNDTRx and the
+//! request the channel's interrupt where DMA_CCRx enables them. On the STM32C0
+//! channel 1 has an interrupt of its own, and channels 2 and 3 share one. A
+//! read or write that nothing answers is a transfer error, which disables the
+//! channel (section 11.4.7). After the last item a channel stays enabled and
+//! serves nothing more, as DMA_CNDTRx is 0. In circular mode DMA_CNDTRx and the
 //! addresses start again.
 //!
 //! The timing is that of AN2548 rev 9 section 5.1: two cycles of arbitration,
@@ -75,6 +75,8 @@
 //!
 //! Another family's DMA with these registers can use the model through
 //! [`add_with`], with what differs in [`Traits`].
+
+use std::ops::Range;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -144,7 +146,10 @@ const ACKNOWLEDGE: u64 = 1;
 
 /// The registers of the DMA of a C011 or C031, with the reset values of
 /// section 11.6.
-pub const REGISTERS: &[ModelledRegister] = &[
+pub const REGISTERS: &[ModelledRegister] = SEVEN_CHANNELS.split_at(2 + 4 * 3).0;
+
+/// The registers of a DMA with seven channels.
+pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
     ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0) },
     ModelledRegister { name: "IFCR", offset: reg::IFCR, reset: Some(0) },
     ModelledRegister { name: "CCR1", offset: reg::CCR, reset: Some(0) },
@@ -159,6 +164,22 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CNDTR3", offset: reg::CNDTR + 2 * reg::STRIDE, reset: Some(0) },
     ModelledRegister { name: "CPAR3", offset: reg::CPAR + 2 * reg::STRIDE, reset: Some(0) },
     ModelledRegister { name: "CMAR3", offset: reg::CMAR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR4", offset: reg::CNDTR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR4", offset: reg::CPAR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR4", offset: reg::CMAR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR5", offset: reg::CCR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR5", offset: reg::CNDTR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR5", offset: reg::CPAR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR5", offset: reg::CMAR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR6", offset: reg::CCR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR6", offset: reg::CNDTR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR6", offset: reg::CPAR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR6", offset: reg::CMAR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR7", offset: reg::CCR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR7", offset: reg::CNDTR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR7", offset: reg::CPAR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR7", offset: reg::CMAR + 6 * reg::STRIDE, reset: Some(0) },
 ];
 
 pub type Dma = Async<Regs>;
@@ -166,8 +187,9 @@ pub type Dma = Async<Regs>;
 /// What differs between the DMAs that share this model.
 #[derive(Clone, Copy, Debug)]
 pub struct Traits {
-    /// Whether HTIF rises with the only item of a block of one.
-    pub half_of_one: bool,
+    /// After how many items of a block HTIF rises, for the items of the block.
+    /// It does not rise for 0.
+    pub half: fn(u32) -> u32,
     /// Whether another channel that requests is served after an item of a
     /// memory-to-memory transfer, whatever its priority.
     pub alternates: bool,
@@ -181,7 +203,8 @@ pub struct Traits {
 impl Traits {
     /// Those of the STM32C0.
     pub const STM32C0: Traits = Traits {
-        half_of_one: true,
+        // The model's choice for an odd number: see the module's documentation.
+        half: |items| items.div_ceil(2),
         // Section 11.4.4.
         alternates: true,
         // Section 11.4.7.
@@ -198,8 +221,13 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// Add a DMA that serves `lines`: the number of each, which
 /// [`dmamux::Routes`] picks for a channel, and its request's signal.
 ///
-/// Its description has to give it three channels and two interrupts, the first
-/// channel 1's and the second that of channels 2 and 3.
+/// The description gives it its channels, by their DMA_CCRx, and its
+/// interrupts. The name of an interrupt ends in the numbers of its channels, as
+/// in `Channel2_3`.
+///
+/// # Panics
+///
+/// If the interrupts are not those of all channels, in order.
 pub fn add_with(
     description: &PeripheralDescription,
     chip: &Description,
@@ -207,10 +235,6 @@ pub fn add_with(
     lines: impl Iterator<Item = (u32, String)>,
     traits: Traits,
 ) {
-    let channels = (1..).take_while(|x| description.register(&format!("CCR{x}")).is_some());
-    let (3, &[one, two_three]) = (channels.count(), description.interrupts.as_slice()) else {
-        panic!("a DMA has a model with three channels and two interrupts only")
-    };
     let lines = lines.map(|(id, signal)| {
         let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
         let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
@@ -220,9 +244,28 @@ pub fn add_with(
     });
     let lines = lines.collect();
     let gate = cx.gate(&description.name);
-    let regs = Regs::new(description, chip, gate, [one, two_three], lines, traits);
+    let regs = Regs::new(description, chip, gate, lines, traits);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// The interrupts of a DMA, each with its channels, 0 for channel 1.
+fn interrupts_of(description: &PeripheralDescription) -> Vec<(u32, Range<usize>)> {
+    let mut next = 0;
+    let named = description.interrupts.iter().zip(&description.interrupt_names);
+    let interrupts = named.map(|(&irq, name)| {
+        let first = next;
+        let numbers = name.rsplit(|c: char| c.is_ascii_alphabetic()).next().unwrap_or_default();
+        for number in numbers.split('_') {
+            next += 1;
+            assert_eq!(number, next.to_string(), "the channels of a DMA's interrupt {name}");
+        }
+        (irq, first..next)
+    });
+    let interrupts = interrupts.collect();
+    let channels = (1..).take_while(|x| description.register(&format!("CCR{x}")).is_some());
+    assert_eq!(channels.count(), next, "the interrupts of a DMA are those of its channels");
+    interrupts
 }
 
 /// Serve the channels, one item at a time, and wait while none requests.
@@ -474,8 +517,8 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     traits: Traits,
-    /// The interrupts of channel 1, and of channels 2 and 3.
-    irqs: [u32; 2],
+    /// The interrupts, each with its channels.
+    irqs: Vec<(u32, Range<usize>)>,
     channels: Vec<Channel>,
     /// The channel whose item was the last, if it is a memory-to-memory
     /// transfer.
@@ -512,7 +555,6 @@ impl Regs {
         description: &PeripheralDescription,
         chip: &Description,
         gate: Gate,
-        irqs: [u32; 2],
         lines: Vec<Line>,
         traits: Traits,
     ) -> Self {
@@ -522,13 +564,15 @@ impl Regs {
             apb: on_apb(chip, p),
             extra: if p.kind == "pwr" { traits.extra_pwr_cycles } else { |_, _| 0 },
         });
+        let irqs = interrupts_of(description);
+        let channels = irqs.last().map_or(0, |(_, channels)| channels.end);
         Regs {
             base: description.base,
             names: Names::new(description),
             gate,
             traits,
             irqs,
-            channels: vec![Channel::default(); 3],
+            channels: vec![Channel::default(); channels],
             after_memory: None,
             serving: None,
             peripherals: peripherals.collect(),
@@ -611,11 +655,7 @@ impl Regs {
             channel.ma = channel.ma.wrapping_add(msize.bytes());
         }
         channel.ndt -= 1;
-        let done = channel.programmed - channel.ndt;
-        // The model's choice for an odd number: see the module's
-        // documentation.
-        let half = done * 2 >= channel.programmed && (done - 1) * 2 < channel.programmed;
-        if half && (channel.programmed != 1 || self.traits.half_of_one) {
+        if channel.programmed - channel.ndt == (self.traits.half)(channel.programmed) {
             channel.raise(HTIF, cycle);
         }
         if channel.ndt == 0 {
@@ -896,20 +936,19 @@ impl Regs {
     // ---- interrupts ----
 
     pub fn interrupts(&self, cycle: u64) -> u64 {
-        let [one, two_three] = self.irqs;
-        let line = |channels: &[Channel], irq: u32| {
-            if channels.iter().any(|channel| channel.interrupt(cycle)) { 1 << irq } else { 0 }
+        let requested = |(_, channels): &&(u32, Range<usize>)| {
+            self.channels[channels.clone()].iter().any(|channel| channel.interrupt(cycle))
         };
-        line(&self.channels[..1], one) | line(&self.channels[1..], two_three)
+        self.irqs.iter().filter(requested).fold(0, |lines, (irq, _)| lines | 1 << irq)
     }
 
     /// The channels that request interrupt `line` at `cycle`, one bit each
-    /// from the line's first: channel 1 on its own line, and channels 2 and
-    /// 3, which SYSCFG_ITLINE10 shows as DMA1_CH2 and DMA1_CH3 at bits 0 and
-    /// 1 (RM0490 rev 6 section 9.1.14).
+    /// from the line's first. SYSCFG_ITLINE10 shows channels 2 and 3 so, as
+    /// DMA1_CH2 and DMA1_CH3 at bits 0 and 1 (RM0490 rev 6 section 9.1.14).
     pub fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
-        let channels = if line == self.irqs[0] { &self.channels[..1] } else { &self.channels[1..] };
-        channels
+        let of_line = self.irqs.iter().find(|&&(irq, _)| irq == line);
+        let channels = of_line.map_or(0..0, |(_, channels)| channels.clone());
+        self.channels[channels]
             .iter()
             .enumerate()
             .filter(|(_, channel)| channel.interrupt(cycle))
