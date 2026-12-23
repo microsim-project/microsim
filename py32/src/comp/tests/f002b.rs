@@ -4,8 +4,8 @@
 //! The chip is on 3.2 V. PCLK runs at 24 MHz, so a microsecond is 24 cycles.
 
 use super::*;
-use crate::py32f002b;
 use crate::testing::RCC_CFGR;
+use crate::{Param, py32f002b};
 
 /// Cycles in a microsecond.
 const US: u64 = 24;
@@ -20,7 +20,11 @@ const VREFBUF: u32 = 1 << 5;
 
 /// The bench with the clocks of the comparators and the ADC on.
 fn chip() -> Bench {
-    let config = Config::new(py32f002b::device());
+    chip_with(Config::new(py32f002b::device()))
+}
+
+/// The same with `config`.
+fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b111 << 20);
     chip.mcu.set_volts(VCC);
     chip.at(100);
@@ -33,6 +37,12 @@ fn pair(extra: u32) -> Bench {
     b.volts("PB1", 1.0).volts("PB0", 2.0);
     b.put(COMP1, extra | EN).wait(COMPARATOR_START + 10);
     b
+}
+
+/// The bench with VREFCMP and VREFBUF at their longest start-up times.
+fn slow_references() -> Bench {
+    let config = Config::new(py32f002b::device()).param("tstart_VREFCMP", Param::Maximum).unwrap();
+    chip_with(config.param("tstart_VREFBUF", Param::Maximum).unwrap())
 }
 
 /// The text of the fault that stops the chip within a microsecond.
@@ -151,7 +161,7 @@ fn the_output_rises_after_200_ns_and_falls_after_150_ns() {
 }
 
 /// DS tables 5-25, 5-28 and 5-29: a comparator starts in up to 5 µs, and
-/// VREFBUF and VREFCMP in up to 15 µs.
+/// VREFBUF and VREFCMP in up to 15 µs, which the chip here takes.
 #[test]
 fn a_comparator_is_low_until_it_and_its_reference_have_started() {
     let mut b = chip();
@@ -166,7 +176,7 @@ fn a_comparator_is_low_until_it_and_its_reference_have_started() {
         ((ADC_CR, VREFBUF), (COMP1, VCDIV_EN | VCDIV)),
         ((COMP1, VCDIV_EN | VCDIV), (ADC_CR, VREFBUF)),
     ] {
-        let mut b = chip();
+        let mut b = slow_references();
         b.mcu.sim.allow(FindingKind::Busy);
         b.volts("PA4", 1.0).put(first.0, first.1).wait(100);
         b.put(second.0, second.1).put(COMP2, F002B_INPSEL | EN).wait(REFERENCE_START - 1);
@@ -175,6 +185,21 @@ fn a_comparator_is_low_until_it_and_its_reference_have_started() {
         b.wait(1 + 5);
         assert!(b.out(COMP2));
     }
+}
+
+/// DS tables 5-28 and 5-29: VREFBUF and VREFCMP start in 10 µs typical, as
+/// the bench has them. Reading COMP_OUT before 15 µs is a finding still.
+#[test]
+fn a_reference_starts_at_the_chips_own_start_up_time() {
+    let mut b = chip();
+    b.mcu.sim.allow(FindingKind::Busy);
+    b.volts("PA4", 1.0).put(ADC_CR, VREFBUF).put(COMP1, VCDIV_EN | VCDIV);
+    b.put(COMP2, F002B_INPSEL | EN).wait(10 * US + 5);
+    assert!(b.out(COMP2));
+    assert_eq!(b.kinds(), [FindingKind::Busy]);
+    b.wait(5 * US);
+    assert!(b.out(COMP2));
+    assert_eq!(b.kinds().len(), 1);
 }
 
 /// RM section 14.3.6: "the filtering response time is (FLTCNT+1)T". RM section

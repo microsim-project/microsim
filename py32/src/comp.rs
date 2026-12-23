@@ -1,7 +1,9 @@
 //! The comparators, COMP1 and COMP2: the PY32F030 Reference Manual V1.6 ("RM")
 //! chapter 15.
 //!
-//! The PY32F030 Datasheet V1.8 ("DS") has their delays, in table 5-26.
+//! The PY32F030 Datasheet V1.8 ("DS") has their delays, in table 5-26. They
+//! are parameters of the chip's description, and so are those of the PY32F003
+//! and the PY32F002A, from their own datasheets.
 //!
 //! An async peripheral for each (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function wakes when the comparison, the
@@ -20,7 +22,8 @@
 // TODO: measure on hardware: where the 20 mV lie. No document says.
 //!
 //! The output follows a change of the comparison after the propagation delay,
-//! 40 ns in high speed mode and 0.9 µs in medium speed mode. A comparison that
+//! tD: 40 to 70 ns in high speed mode and 0.9 to 2.3 µs in medium speed mode,
+//! for a step of 200 mV with an overdrive of 100 mV. A comparison that
 //! changes back within it changes nothing. A latch then takes the level at the
 //! next edge of the comparator's clock, and the filter, with FLTEN, passes it
 //! on once it has held for FLTCNT + 1 periods (figure 15-3). RCC_CCIPR selects
@@ -35,9 +38,11 @@
 // TODO: measure on hardware: what COMP_OUT reads with the comparator off and
 // POLARITY set.
 //!
-//! A comparator is low until it has started: 5 µs after EN, or 15 µs in medium
-//! speed mode, and for a part of VREFINT 200 µs after SCALER_EN, the longest
-//! that DS gives. Reading COMP_OUT before is a finding.
+//! A comparator is low until it has started: tSTART after EN, up to 5 µs, or up
+//! to 15 µs in medium speed mode, and for a part of VREFINT tSTART_SCALER after
+//! SCALER_EN, 100 to 200 µs. A chip starts at its own values of these
+//! parameters. Reading COMP_OUT before the longest that DS gives is a finding,
+//! as another chip may not have started yet.
 //!
 //! LOCK makes COMPx_CSR read-only but for PWRMODE, until the chip is reset
 //! (section 15.3.4).
@@ -80,9 +85,12 @@
 //!
 //! - They have other inputs, one speed, and no hysteresis and no lock. Only
 //!   COMP1 has WINMODE.
+//! - Their propagation delay, tD, is 200 ns for a rising output and 150 ns for
+//!   a falling one, typical, and they start within tSTART, 5 µs.
 //! - The positive input of COMP2 can be VREFCMP: 1 to 16 sixteenths, by
 //!   COMP1_CSR's COMP_VCDIV, of VREFBUF or, with COMP_VCSEL, of VCC. It takes
-//!   up to 15 µs to start after COMP_VCDIV_EN.
+//!   tstart_VREFCMP to start after COMP_VCDIV_EN, 10 to 15 µs, and VREFBUF
+//!   tstart_VREFBUF after it is on, as long.
 //! - VREFBUF is the ADC's (see [`crate::adc`]), at the voltage that ADC_CR's
 //!   `Vrefbuff_sel` selects. VREFCMP from it while ADC_CR has it off is a
 //!   fault, and so is VREFCMP from VCC while it is on, as "VREFBUF is not
@@ -120,8 +128,8 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
-use crate::adc::VREFBUF_START;
 use crate::kernel::Kernel;
+use crate::limits::{StartUp, Started};
 use crate::rcc::COMPSEL;
 
 pub mod reg {
@@ -173,17 +181,8 @@ pub const SIGNALS: &[(&str, Direction)] = &[("OUT", Direction::Out)];
 const PLUS: [&[(char, usize)]; 2] =
     [&[('B', 8), ('B', 2), ('A', 1)], &[('B', 4), ('B', 6), ('A', 3), ('F', 3)]];
 
-/// tD, typical, of DS table 5-26, in high speed and medium speed mode.
-const DELAY: [Time; 2] = [Time::from_ns(40), Time::from_ns(900)];
-/// tSTART, at most, in high speed and medium speed mode. DS table 5-26.
-const START: [Time; 2] = [Time::from_us(5), Time::from_us(15)];
-/// tSTART_SCALER, at most. DS table 5-26.
-const SCALER_START: Time = Time::from_us(200);
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
-
-/// tstart_VREFCMP, at most. PY32F002B Datasheet V1.8 table 5-29.
-const VREFCMP_START: Time = Time::from_us(15);
 
 /// What the comparators of the chips differ in.
 struct Traits {
@@ -196,9 +195,15 @@ struct Traits {
     reference: u32,
     /// The inputs that the registers select.
     inputs: fn(&Regs, &BusCx) -> Result<Inputs, PeripheralFault>,
-    /// The propagation delay of a rising and of a falling comparison, in high
-    /// speed and in medium speed mode.
-    delay: [[Time; 2]; 2],
+    /// The parameters with the propagation delay of a rising and of a falling
+    /// comparison, in high speed and in medium speed mode.
+    delay: [[&'static str; 2]; 2],
+    /// The parameters with the start-up time in high speed and in medium speed
+    /// mode.
+    start: [&'static str; 2],
+    /// The parameter with the start-up time of the reference, the scaler or
+    /// VREFCMP, that COMP1_CSR's bit [`Traits::reference`] switches on.
+    reference_start: &'static str,
     /// High speed mode does not work on the low-power regulator.
     needs_main_regulator: bool,
     /// The parameters with the voltages of VREFBUF, by `Vrefbuff_sel`.
@@ -214,28 +219,30 @@ const F030: Traits = Traits {
     wired: &[1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN],
     reference: SCALER_EN,
     inputs: Regs::inputs,
-    delay: [[DELAY[0]; 2], [DELAY[1]; 2]],
+    delay: [["tD(HS)"; 2], ["tD(MS)"; 2]],
+    start: ["tSTART(HS)", "tSTART(MS)"],
+    reference_start: "tSTART_SCALER",
     needs_main_regulator: true,
     vrefbuf: &[],
     needs_vrefen: false,
     reads_before_polarity: false,
 };
 
-/// PY32F002B Datasheet V1.8 table 5-25 has the delays, 200 ns "from low to
-/// high" and 150 ns "from high to low", typical.
+/// The PY32F002B has no medium speed mode.
 const F002B: Traits = Traits {
     bits: [F002B_BOTH_HAVE | WINMODE | VCDIV | VCDIV_EN | VCSEL, F002B_BOTH_HAVE | F002B_INPSEL],
     wired: &[F002B_INPSEL, 1 << 22, 1 << 23, 1 << 24, 1 << 25, VCDIV_EN, VCSEL],
     reference: VCDIV_EN,
     inputs: Regs::f002b_inputs,
-    delay: [[Time::from_ns(200), Time::from_ns(150)]; 2],
+    delay: [["tD(rise)", "tD(fall)"]; 2],
+    start: ["tSTART(COMP)"; 2],
+    reference_start: "tstart_VREFCMP",
     needs_main_regulator: false,
     vrefbuf: &["VREF15", "VREF20", "VREF25"],
     needs_vrefen: false,
     reads_before_polarity: false,
 };
 
-/// PY32F002B-C Datasheet V1.1 table 5-26 has the same delays.
 const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -246,29 +253,34 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 const BY: &str = "a comparator's input";
 
 /// Add a comparator, with its output `<name>_OUT`.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F030, description, cx);
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F030, description, chip, cx);
 }
 
 /// Add a comparator of the PY32F002B, with its output `<name>_OUT`. The signal
 /// `ADC_VREFBUF` says that VREFBUF is on.
-pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F002B, description, cx);
+pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F002B, description, chip, cx);
 }
 
 /// Add a comparator of the PY32F002B-C, with its output `<name>_OUT`. The
 /// signals of [`crate::adc`] say how VREFBUF is.
-pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F002B_C, description, cx);
+pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F002B_C, description, chip, cx);
 }
 
-fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
+fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let which = match description.name.as_str() {
         "COMP1" => 0,
         "COMP2" => 1,
         name => panic!("{name} is neither COMP1 nor COMP2"),
     };
-    let wiring = Wiring::new(traits, which, cx);
+    let wiring = Wiring::new(traits, which, chip, cx);
     let regs = Regs {
         traits,
         base: description.base,
@@ -304,20 +316,24 @@ struct Vrefbuf {
     vrefen: Option<NetId>,
     /// Its voltages, in volts, by `Vrefbuff_sel`.
     volts: Vec<f64>,
+    /// tstart_VREFBUF.
+    start: StartUp,
 }
 
 impl Vrefbuf {
     /// VREFBUF of a chip that has it.
-    fn new(traits: &Traits, cx: &mut Context) -> Option<Self> {
+    fn new(traits: &Traits, chip: &Description, cx: &mut Context) -> Option<Self> {
         if traits.vrefbuf.is_empty() {
             return None;
         }
+        let start = StartUp::of(chip, "tstart_VREFBUF", cx);
         let volts = |symbol: &&str| cx.voltages.get(*symbol).expect("the chip has it").as_volts();
         Some(Vrefbuf {
             volts: traits.vrefbuf.iter().map(volts).collect(),
             on: cx.signal("ADC_VREFBUF"),
             select: ["ADC_VREFBUF_SEL0", "ADC_VREFBUF_SEL1"].map(|signal| cx.signal(signal)),
             vrefen: traits.needs_vrefen.then(|| cx.signal("ADC_VREFEN")),
+            start,
         })
     }
 
@@ -364,10 +380,16 @@ struct Wiring {
     vrefint: f64,
     /// VREFBUF, on a chip with it.
     vrefbuf: Option<Vrefbuf>,
+    /// This chip's propagation delays, by [`Traits::delay`].
+    delay: [[Time; 2]; 2],
+    /// The start-up times, by [`Traits::start`].
+    start: [StartUp; 2],
+    /// That of the reference, [`Traits::reference_start`].
+    reference_start: StartUp,
 }
 
 impl Wiring {
-    fn new(traits: &Traits, which: usize, cx: &mut Context) -> Self {
+    fn new(traits: &Traits, which: usize, chip: &Description, cx: &mut Context) -> Self {
         let mut wires = |which: usize| -> Vec<NetId> {
             let name = |bit: &u32| format!("COMP{}_CSR{}", which + 1, bit.trailing_zeros());
             traits.wired.iter().map(|bit| cx.signal(&name(bit))).collect()
@@ -375,7 +397,10 @@ impl Wiring {
         let (own, others) = (wires(which), wires(1 - which));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
-        let vrefbuf = Vrefbuf::new(traits, cx);
+        let vrefbuf = Vrefbuf::new(traits, chip, cx);
+        let delay = traits.delay.map(|delays| delays.map(|symbol| cx.time(symbol)));
+        let start = traits.start.map(|symbol| StartUp::of(chip, symbol, cx));
+        let reference_start = StartUp::of(chip, traits.reference_start, cx);
         let mut crossing = || {
             let (net, against, volts) = resting(rails);
             cx.sim.nets_mut().add_movable_crossing(net, against, volts.as_volts(), Time::ZERO)
@@ -387,6 +412,9 @@ impl Wiring {
             own: own.into_iter().map(|net| cx.sim.add_driver(net, INTERNAL)).collect(),
             others,
             vrefbuf,
+            delay,
+            start,
+            reference_start,
             rails,
             vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         }
@@ -445,7 +473,7 @@ struct Inputs {
     against: NetId,
     volts: f64,
     /// When the reference that is one of them has started.
-    started: Option<Time>,
+    started: Option<Started>,
     /// VCC, if that is what the reference is a part of.
     vcc: Option<Voltage>,
 }
@@ -554,18 +582,18 @@ impl Regs {
     }
 
     /// VREFCMP, in volts, when it has started, and VCC if it is a part of that.
-    fn vrefcmp(&self, cx: &BusCx) -> Result<(f64, Time, Option<Voltage>), PeripheralFault> {
+    fn vrefcmp(&self, cx: &BusCx) -> Result<(f64, Started, Option<Voltage>), PeripheralFault> {
         let csr = self.common(cx);
         if csr & VCDIV_EN == 0 {
             return undefined("a comparator on VREFCMP without COMP1_CSR's COMP_VCDIV_EN");
         }
         let part = f64::from(((csr & VCDIV) >> 22) + 1) / 16.0;
-        let started = self.reference_since(cx) + VREFCMP_START;
+        let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
         let vrefbuf = self.wiring.vrefbuf.as_ref().expect("the chip has a VREFBUF");
         match (csr & VCSEL != 0, vrefbuf.is_on(cx)) {
             (false, _) => {
                 let (volts, since) = vrefbuf.get(cx)?;
-                Ok((volts * part, started.max(since + VREFBUF_START), None))
+                Ok((volts * part, started.max(Started::after(since, vrefbuf.start)), None))
             }
             (true, true) => undefined("a comparator on a part of VCC with VREFBUF on"),
             (true, false) => {
@@ -602,7 +630,7 @@ impl Regs {
         &self,
         pads: impl Fn((char, usize)) -> NetId,
         cx: &BusCx,
-    ) -> Result<(NetId, f64, Option<Time>), PeripheralFault> {
+    ) -> Result<(NetId, f64, Option<Started>), PeripheralFault> {
         let rails = self.wiring.rails;
         let pin = |pad| Ok((pads(pad), 0.0, None));
         let quarters = match ((self.csr & INMSEL) >> 4, self.which) {
@@ -623,13 +651,13 @@ impl Regs {
         if self.common(cx) & SCALER_EN == 0 {
             return undefined("a comparator on a part of VREFINT without COMP1_CSR's SCALER_EN");
         }
-        let started = self.reference_since(cx) + SCALER_START;
+        let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
         Ok((rails.gnd, self.wiring.vrefint * quarters / 4.0, Some(started)))
     }
 
     /// When the comparator has started, and the reference that is its input.
-    fn ready(&self, enabled: Enabled, reference: Option<Time>) -> Time {
-        let ready = enabled.since + START[self.speed()];
+    fn ready(&self, enabled: Enabled, reference: Option<Started>) -> Started {
+        let ready = Started::after(enabled.since, self.wiring.start[self.speed()]);
         reference.map_or(ready, |started| ready.max(started))
     }
 
@@ -702,7 +730,7 @@ impl Regs {
         self.pass_on(kernel, cx);
         let inputs = (self.traits.inputs)(self, cx)?;
         self.watch_supply(inputs.vcc, cx);
-        let (now, ready) = (cx.time(), self.ready(enabled, inputs.started));
+        let (now, ready) = (cx.time(), self.ready(enabled, inputs.started).chip);
         let above = now >= ready && self.compare(&inputs, cx)?;
         if above != self.above {
             self.above = above;
@@ -712,7 +740,7 @@ impl Regs {
             self.latching = match self.latching {
                 Some(_) => None,
                 None => {
-                    let delay = self.traits.delay[self.speed()][usize::from(!above)];
+                    let delay = self.wiring.delay[self.speed()][usize::from(!above)];
                     Some(kernel.at_or_after(since + delay, cx))
                 }
             };
@@ -840,7 +868,7 @@ impl Regs {
     fn read_out(&self, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if let Some(enabled) = self.enabled {
             let ready = self.ready(enabled, (self.traits.inputs)(self, cx)?.started);
-            if cx.time() < ready {
+            if cx.time() < ready.latest {
                 cx.report(Finding::busy(cx.time(), "a comparator that has not started yet"));
             }
         }

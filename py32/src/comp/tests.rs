@@ -11,7 +11,8 @@ use microsim_core::sim::Stop;
 use microsim_core::sim::net::SourceId;
 
 use super::*;
-use crate::py32f030::Config;
+use crate::Param;
+use crate::py32f030::{Config, device};
 use crate::testing::{Bench as Chip, RCC_APBENR1, RCC_CCIPR, RCC_CSR, lsi_edge};
 
 mod f002b;
@@ -26,10 +27,12 @@ const EXTI: u32 = 0x4002_1800;
 /// The interrupt that the comparators share with the ADC. RM section 12.1.3.
 const IRQ: u32 = 12;
 /// The cycles until a comparator has started, by DS table 5-26: 5 µs in high
-/// speed mode, 15 µs in medium speed mode, and 200 µs for VREFINT's scaler.
+/// speed mode, 15 µs in medium speed mode, and 200 µs for VREFINT's scaler at
+/// most, 100 µs typical.
 const HIGH_SPEED_START: u64 = 40;
 const MEDIUM_SPEED_START: u64 = 120;
 const SCALER_START_CYCLES: u64 = 1600;
+const SCALER_TYPICAL_CYCLES: u64 = 800;
 
 /// INPSEL and INMSEL for PA1 and PB1 on COMP1, and for PB4 and PB3 on COMP2.
 const PA1: u32 = 0b10 << 8;
@@ -59,7 +62,12 @@ impl std::ops::DerefMut for Bench {
 /// The bench with the comparators' clocks on, from cycle 100, for register
 /// offsets from COMP1's base.
 fn bench() -> Bench {
-    let mut chip = Chip::new(COMP1).enable(RCC_APBENR2, 0b11 << 21);
+    bench_with(Config::new(device()))
+}
+
+/// The same with `config`.
+fn bench_with(config: Config) -> Bench {
+    let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b11 << 21);
     chip.mcu.set_volts(3.3);
     chip.at(100);
     Bench { chip, sources: BTreeMap::new() }
@@ -268,8 +276,8 @@ fn a_floating_input_is_a_finding() {
 // ---- timing ----
 
 /// DS table 5-26: the propagation delay is 40 ns in high speed mode and 0.9 µs
-/// in medium speed mode, typical. RM section 15.4.1, PWRMODE: 01 is medium
-/// speed, and the others high speed.
+/// in medium speed mode, typical, as the bench has them. RM section 15.4.1,
+/// PWRMODE: 01 is medium speed, and the others high speed.
 #[test]
 fn an_output_follows_after_the_propagation_delay_of_its_mode() {
     for (mode, cycles) in [(0b00, 1), (0b01, 8), (0b10, 1), (0b11, 1)] {
@@ -372,7 +380,8 @@ fn a_comparator_is_low_until_it_has_started() {
         (refs, SCALER_START_CYCLES),
         (refs | MEDIUM_SPEED, SCALER_START_CYCLES),
     ] {
-        let mut b = bench();
+        let config = Config::new(device()).param("tSTART_SCALER", Param::Maximum).unwrap();
+        let mut b = bench_with(config);
         b.mcu.sim.allow(FindingKind::Busy);
         b.volts("PA1", 3.0).volts("PB1", 1.0).put(COMP1, PA1 | csr | EN);
         b.wait(cycles - 1);
@@ -381,6 +390,37 @@ fn a_comparator_is_low_until_it_has_started() {
         b.wait(1 + 8);
         assert!(b.out(COMP1), "{csr:#x}");
         assert_eq!(b.kinds().len(), 1, "{csr:#x}");
+    }
+}
+
+/// DS table 5-26: tSTART_SCALER is 100 µs typical, which a chip of that value
+/// starts after. Reading COMP_OUT before the 200 µs at most is a finding still,
+/// as another chip may not have started.
+#[test]
+fn a_comparator_starts_at_the_chips_own_start_up_time() {
+    let mut b = bench();
+    b.mcu.sim.allow(FindingKind::Busy);
+    b.volts("PA1", 3.0).put(COMP1, PA1 | SCALER_EN | 3 << 4 | EN);
+    b.wait(SCALER_TYPICAL_CYCLES - 1);
+    assert!(!b.out(COMP1));
+    b.wait(1 + 8);
+    assert!(b.out(COMP1));
+    assert_eq!(b.kinds(), [FindingKind::Busy, FindingKind::Busy]);
+    b.wait(SCALER_START_CYCLES - SCALER_TYPICAL_CYCLES);
+    assert!(b.out(COMP1));
+    assert_eq!(b.kinds().len(), 2);
+}
+
+/// DS table 5-26: tD is up to 70 ns in high speed mode and 2.3 µs in medium
+/// speed mode, which a chip of those values follows after.
+#[test]
+fn an_output_follows_after_the_chips_own_propagation_delay() {
+    for (mode, cycles) in [(0b00, 1), (0b01, 19)] {
+        let config = Config::new(device()).param("tD(HS)", Param::Maximum).unwrap();
+        let config = config.param("tD(MS)", Param::Maximum).unwrap();
+        let mut b = bench_with(config);
+        b.pair(mode << 18).volts("PA1", 3.0);
+        assert_eq!(b.changes_after(30), Some(cycles), "PWRMODE {mode:#b}");
     }
 }
 

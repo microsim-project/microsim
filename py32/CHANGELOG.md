@@ -8,6 +8,13 @@ What changes for users of `microsim-py32`.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
 - Breaking: uses `microsim-core` 0.2.0.
+- The comparators start, and follow their inputs, after this chip's tSTART,
+  tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the
+  chip's description. They took the datasheet's typical tD and longest start-up
+  times before, and a random chip now has values between the datasheet's
+  limits. Reading COMP_OUT before the longest start-up time is a finding still.
+- The start-up and sampling times that the ADC checks firmware against are
+  parameters of the chip's description, with the same values.
 
 ## 0.1.0
 

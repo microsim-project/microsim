@@ -47,17 +47,19 @@
 // 0 up without ALIGN, as on the STM32F0 that they come from.
 //!
 //! Channel 12 is the internal reference: the parameter VREFINT of the chip's
-//! description. A conversion of it that ends its sampling within the 15 µs that
-//! the reference takes to start, tstart_vrefint of DS table 5-28, is a finding,
-//! as is one that takes less than the 20 µs that AN1065 section 4.3 asks for.
+//! description. A conversion of it that ends its sampling within the longest
+//! that the reference takes to start, tstart_VREFINT, 15 µs by DS table 5-28,
+//! is a finding, as is one that takes less than the 20 µs that AN1065 section
+//! 4.3 asks for.
 //!
 //! Channel 11 is the temperature sensor, which puts out V30 at 30 °C and
 //! Avg_Slope more for each degree above, parameters of the chip's description
 //! from DS table 5-27. The test gives the temperature, as
 //! [`Config::temperature`](crate::Config::temperature), and the sensor is read
 //! as its sampling ends. A conversion of it that samples for less than tS_temp,
-//! or ends its sampling within the 120 µs that the sensor takes to start,
-//! tSTART, is a finding. Puya's HAL waits only 10 µs after it sets TSEN.
+//! or ends its sampling within the longest that the sensor takes to start,
+//! tSTART(TS), 120 µs by DS table 5-27, is a finding. Puya's HAL waits only 10
+//! µs after it sets TSEN.
 //!
 //! Production measures the sensor at 30 °C and 85 °C with VCC at 3.3 V, and
 //! VREFINT, and programs the results into words that the chip's parameters give
@@ -147,13 +149,14 @@
 //! section 5.3.13:
 //!
 //! - The temperature sensor is channel 8 and VREFINT channel 9, and both are
-//!   sampled for at least 20 µs. The other channels are on other pins.
+//!   sampled for at least tS_setup and tsamp_int, 20 µs. The other channels are
+//!   on other pins.
 //! - VREFBUF, a reference of 1.5 V, 2.048 V or 2.5 V as `Vrefbuff_sel` selects,
 //!   takes VCC's place as what the full scale is while ADC_CR has it on. A
-//!   conversion that ends its sampling within the 15 µs that it takes to start
-//!   is a finding. VREFBUF starts again as its voltage changes. A VCC no higher
-//!   than it is a fault. The signal `<name>_VREFBUF` says that it is on, for
-//!   the comparators.
+//!   conversion that ends its sampling within the longest that it takes to
+//!   start, tstart_VREFBUF, 15 µs, is a finding. VREFBUF starts again as its
+//!   voltage changes. A VCC no higher than it is a fault. The signal
+//!   `<name>_VREFBUF` says that it is on, for the comparators.
 //! - ADDIS clears ADEN, before a conversion has.
 //! - A calibration sets OFFSUC and CALSUC if it succeeds.
 //! - AN1065 is not about this chip, so what that alone says fails works.
@@ -201,6 +204,7 @@ use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
 };
 
+use crate::limits;
 use crate::rcc::HSI;
 
 /// The electrical characteristics of the model's driver on a net inside the
@@ -332,22 +336,10 @@ const F002B_CALIBRATION: u64 = 238;
 /// set. Section 14.3.3.
 const AFTER_CALIBRATION: u64 = 8;
 
-/// tstart_vrefint, at most. DS table 5-28.
-const VREFINT_START: Time = Time::from_us(15);
-
 /// The least time that a conversion of VREFINT may take. AN1065 section 4.3.
+/// An application note's advice to firmware, which no datasheet gives as a
+/// parameter of the chip.
 const VREFINT_CONVERSION: Time = Time::from_us(20);
-
-/// tsamp_int, the least sampling time of an internal channel. PY32F002B
-/// Datasheet V1.8 table 5-22.
-const INTERNAL_SAMPLING: Time = Time::from_us(20);
-
-/// tstart_VREFBUF, at most. PY32F002B Datasheet V1.8 table 5-28.
-pub(crate) const VREFBUF_START: Time = Time::from_us(15);
-
-/// tSTART of the temperature sensor, at most. DS table 5-27, and PY32F002B
-/// Datasheet V1.8 table 5-26.
-const TEMPERATURE_START: Time = Time::from_us(120);
 
 /// TJ of the x7 parts. DS table 5-4. The x6 parts end at 90 °C.
 const JUNCTION: RangeInclusive<f64> = -40.0..=110.0;
@@ -628,8 +620,6 @@ fn add_with(
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
     let signal = format!("{name}_DMA");
-    let ts_temp = chip.parameters.iter().find(|parameter| parameter.symbol == traits.ts_temp);
-    let ts_temp = ts_temp.and_then(|parameter| parameter.time()?.minimum);
     let request = cx.signal(&signal);
     let watchdog = cx.signal(&format!("{name}_AWD_OUT"));
     let trigger = |timer| {
@@ -656,7 +646,15 @@ fn add_with(
         rails: cx.sim.rails(cx.sim.component()),
         vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         sensor: Sensor::new(&cx.voltages),
-        ts_temp: ts_temp.expect("the chip has a least sampling time"),
+        ts_temp: limits::least(chip, traits.ts_temp),
+        internal_sampling: (!traits.an1065).then(|| limits::least(chip, "tsamp_int")),
+        vrefint_start: limits::longest(chip, "tstart_VREFINT"),
+        sensor_start: limits::longest(chip, "tSTART(TS)"),
+        vrefbuf_start: if traits.has_vrefbuf() {
+            limits::longest(chip, "tstart_VREFBUF")
+        } else {
+            Time::ZERO
+        },
         temperature: cx.temperature.clone(),
     };
     let regs = Regs::new(traits, description, cx.gate(name), irq, wiring);
@@ -693,6 +691,15 @@ struct Wiring {
     sensor: Sensor,
     /// The least sampling time of the sensor.
     ts_temp: Time,
+    /// tsamp_int, the least sampling time of an internal channel, on a chip
+    /// that gives one.
+    internal_sampling: Option<Time>,
+    /// The longest start-up times, which a conversion has to wait for: of
+    /// VREFINT, tstart_VREFINT, of the temperature sensor, tSTART(TS), and of
+    /// VREFBUF, tstart_VREFBUF, on a chip with it.
+    vrefint_start: Time,
+    sensor_start: Time,
+    vrefbuf_start: Time,
     /// The temperature of the die, in °C, if the test gives it.
     temperature: Option<Measured<f64>>,
 }
@@ -1037,8 +1044,8 @@ impl Regs {
         if volts >= vcc {
             return undefined("an ADC conversion on VREFBUF with VCC no higher than it");
         }
-        if cx.time() < since + VREFBUF_START {
-            hasty("an ADC conversion within 15 us of VREFBUF's start", cx);
+        if cx.time() < since + self.wiring.vrefbuf_start {
+            hasty("an ADC conversion within tstart_VREFBUF of VREFBUF's start", cx);
         }
         Ok(volts)
     }
@@ -1147,19 +1154,19 @@ impl Regs {
             if self.lasting(sampling + converting, cx) < VREFINT_CONVERSION {
                 hasty("an ADC conversion of VREFINT in less than 20 us", cx);
             }
-        } else if self.lasting(sampling, cx) < INTERNAL_SAMPLING {
-            hasty("an ADC sample of VREFINT shorter than 20 us", cx);
+        } else if self.is_short(sampling, cx) {
+            hasty("an ADC sample of VREFINT shorter than tsamp_int", cx);
         }
-        if cx.time() < since + VREFINT_START {
-            hasty("an ADC conversion of VREFINT within 15 us of VREFEN", cx);
+        if cx.time() < since + self.wiring.vrefint_start {
+            hasty("an ADC conversion of VREFINT within tstart_VREFINT of VREFEN", cx);
         }
         Ok(self.wiring.vrefint)
     }
 
     /// A third of VCC, sampled for `halves` half cycles of the ADC's clock.
     fn supply(&self, vcc: f64, halves: u64, cx: &mut BusCx) -> f64 {
-        if self.lasting(halves, cx) < INTERNAL_SAMPLING {
-            hasty("an ADC sample of VCC / 3 shorter than 20 us", cx);
+        if self.is_short(halves, cx) {
+            hasty("an ADC sample of VCC / 3 shorter than tsamp_int", cx);
         }
         vcc / 3.0
     }
@@ -1183,10 +1190,16 @@ impl Regs {
         if self.lasting(halves, cx) < self.wiring.ts_temp {
             hasty("an ADC sample of the temperature sensor shorter than its least", cx);
         }
-        if cx.time() < since + TEMPERATURE_START {
-            hasty("an ADC conversion of the temperature sensor within 120 us of TSEN", cx);
+        if cx.time() < since + self.wiring.sensor_start {
+            hasty("an ADC conversion of the temperature sensor within tSTART(TS) of TSEN", cx);
         }
         Ok(self.wiring.sensor.volts(celsius))
+    }
+
+    /// Whether `halves` half cycles of the ADC's clock are shorter than
+    /// tsamp_int.
+    fn is_short(&self, halves: u64, cx: &BusCx) -> bool {
+        self.wiring.internal_sampling.is_some_and(|least| self.lasting(halves, cx) < least)
     }
 
     /// How long `halves` half cycles of the ADC's clock take.

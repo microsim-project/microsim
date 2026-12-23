@@ -1367,6 +1367,58 @@ type = "time"
 minimum = "9 us"
 checked = true
 
+# DS table 5-26: the comparators' start-up time, "to reach propagation
+# delay specification", in high speed and in medium speed mode, and that of
+# the scaler that divides VREFINT for them. Firmware has to wait for the
+# maxima.
+[parameter."tSTART(HS)"]
+type = "time"
+maximum = "5 us"
+checked = true
+
+[parameter."tSTART(MS)"]
+type = "time"
+maximum = "15 us"
+checked = true
+
+[parameter.tSTART_SCALER]
+type = "time"
+typical = "100 us"
+maximum = "200 us"
+checked = true
+
+# DS table 5-26: the comparators' propagation delay in high speed and in
+# medium speed mode, for a step of 200 mV with an overdrive of 100 mV. The
+# table gives steps above 200 mV a maximum alone, with units that do not fit.
+[parameter."tD(HS)"]
+type = "time"
+typical = "40 ns"
+maximum = "70 ns"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
+[parameter."tD(MS)"]
+type = "time"
+typical = "0.9 us"
+maximum = "2.3 us"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
+# DS table 5-27: tSTART, the temperature sensor's "Start-up time entering
+# in continuous mode", here tSTART(TS) apart from the comparators'.
+[parameter."tSTART(TS)"]
+type = "time"
+typical = "70 us"
+maximum = "120 us"
+checked = true
+
+# DS table 5-28: the start time of the internal reference, which DS writes tstart_vrefint.
+[parameter.tstart_VREFINT]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
 # DS section 5.3.3: the voltage detector's thresholds for a rising VCC. Those
 # for a falling one are 0.1 V lower.
 [parameter.VPVD0]

@@ -54,6 +54,7 @@ pub mod i2c;
 pub mod iwdg;
 mod kernel;
 pub mod led;
+mod limits;
 pub mod lptim;
 pub mod pwr;
 pub mod py32f002a;

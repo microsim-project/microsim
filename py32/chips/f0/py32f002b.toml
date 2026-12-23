@@ -716,6 +716,61 @@ type = "time"
 minimum = "20 us"
 checked = true
 
+# DS table 5-25: the comparators' start-up time, here tSTART(COMP) apart
+# from the temperature sensor's, and their propagation delay "from low to high"
+# and "from high to low", for a step of 200 mV with an overdrive of 100 mV.
+[parameter."tSTART(COMP)"]
+type = "time"
+maximum = "5 us"
+checked = true
+
+[parameter."tD(rise)"]
+type = "time"
+typical = "200 ns"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
+[parameter."tD(fall)"]
+type = "time"
+typical = "150 ns"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
+# DS table 5-26: tSTART, the temperature sensor's "Start-up time entering
+# in continuous mode", here tSTART(TS) apart from the comparators'.
+[parameter."tSTART(TS)"]
+type = "time"
+typical = "70 us"
+maximum = "120 us"
+checked = true
+
+# DS table 5-22: tsamp_int, the least "Sampling time for internal
+# channels", which firmware has to keep to.
+[parameter.tsamp_int]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS tables 5-27, 5-28 and 5-29: the start times of VREFINT, of
+# VREFBUF and of VREFCMP, the comparators' reference.
+[parameter.tstart_VREFINT]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
+[parameter.tstart_VREFBUF]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
+[parameter.tstart_VREFCMP]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
 # DS table 5-6: the brown-out reset's thresholds for a rising VCC. Those for a
 # falling one are 0.1 V lower.
 [parameter.VBOR1]

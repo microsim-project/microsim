@@ -6,7 +6,7 @@
 //! cycles.
 
 use super::*;
-use crate::py32f002b_c;
+use crate::{Param, py32f002b_c};
 
 /// Cycles in a microsecond.
 const US: u64 = 24;
@@ -23,7 +23,11 @@ const VREFEN: u32 = 1 << 22;
 
 /// The bench with the clocks of the comparators and the ADC on.
 fn chip() -> Bench {
-    let config = Config::new(py32f002b_c::device());
+    chip_with(Config::new(py32f002b_c::device()))
+}
+
+/// The same with `config`.
+fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b111 << 20);
     chip.mcu.set_volts(VCC);
     chip.at(100);
@@ -76,10 +80,11 @@ fn vrefcmp_is_a_number_of_sixteenths_of_the_selected_vrefbuf_or_vcc() {
 }
 
 /// DS table 5-29: VREFBUF takes up to 15 µs to start, which the model has a
-/// change of its voltage take too.
+/// change of its voltage take too, here on a chip that takes that long.
 #[test]
 fn a_new_voltage_of_vrefbuf_reaches_a_running_comparator_after_15_us() {
-    let mut b = chip();
+    let config = Config::new(py32f002b_c::device()).param("tstart_VREFBUF", Param::Maximum);
+    let mut b = chip_with(config.unwrap());
     b.mcu.sim.allow(FindingKind::Busy);
     b.volts("PA4", 1.0).put(ADC_CCR, VREFEN).put(ADC_CR, VREFBUF);
     b.put(COMP1, VCDIV_EN | 7 << 22).put(COMP2, F002B_INPSEL | EN).wait(REFERENCE_START + 10);
