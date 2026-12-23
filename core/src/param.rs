@@ -777,6 +777,13 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_typical_ratio_is_the_middle_of_its_bounds() {
+        let percent = |percent| Some(Ratio::from_percent(percent));
+        let bounds = Limits { minimum: percent(40), typical: None, maximum: percent(60) };
+        assert_eq!(bounds.nearest(Param::Typical, 0), Ok(Ratio::from_percent(50)));
+    }
+
+    #[test]
     fn a_random_value_is_anywhere_from_the_minimum_to_the_maximum() {
         assert_eq!(ALL.nearest(Param::Random, 0), Ok(Time::from_us(100)));
         assert_eq!(ALL.nearest(Param::Random, u64::MAX), Ok(Time::from_us(500)));

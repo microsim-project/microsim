@@ -842,8 +842,9 @@ mod tests {
     fn no_cycle_is_longer_than_the_longest() {
         let mut clock = Clock::new(3_000_000);
         clock.set_frequency(10, 7_000_000);
-        // The switch stretches the cycle before edge 20.
-        let phase = Some(Time::from_ps(12_345));
+        // The switch stretches the cycle before edge 20, to more than a period
+        // of either clock.
+        let phase = Some(Time::from_ns(120));
         clock.change(ClockChange { from_edge: 20, rate: 5_000_000.into(), phase });
         let cycle = |edge| clock.time_of_edge(edge) - clock.time_of_edge(edge - 1);
         for (from, to) in [(0, 9), (2, 15), (10, 12), (12, 25), (12, 20), (20, 30), (0, 30)] {

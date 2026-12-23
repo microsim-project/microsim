@@ -43,6 +43,8 @@ const HALT: u32 = 0x8;
 const OTHER: u32 = 0xC;
 /// A register of a [`Dev`] whose read has it send the core an event.
 const EVENT: u32 = 0x10;
+/// As [`EVENT`], but the read changes the frequency of the chip's clock too.
+const EVENT_AND_CLOCK: u32 = 0x14;
 
 const VALUE_READ: u32 = 0x1234;
 const OTHER_READ: u32 = 0x9ABC;
@@ -74,6 +76,11 @@ impl MemoryMapped for Dev {
             }
             EVENT => {
                 cx.send_event();
+                Ok(0)
+            }
+            EVENT_AND_CLOCK => {
+                cx.send_event();
+                cx.set_frequency(cx.cycle + 1, 2_000_000);
                 Ok(0)
             }
             offset => Err(PeripheralFault::NoModel { register: None, offset }),
@@ -268,6 +275,15 @@ fn an_event_reaches_the_core_once() {
     run_out(&mut chip);
     let done = [(0, Done::Read(0)), (1, Done::Event), (4, Done::Read(VALUE_READ))];
     assert_eq!(chip.cpu.done, done);
+}
+
+/// An event reaches the core also if the clock changes with it, which has the
+/// chip go through its peripherals again.
+#[test]
+fn an_event_reaches_the_core_through_a_change_of_the_clock() {
+    let mut chip = chip(&[Op::Read(DEV + EVENT_AND_CLOCK), Op::Run(3)], None);
+    run_out(&mut chip);
+    assert_eq!(chip.cpu.done, [(0, Done::Read(0)), (1, Done::Event)]);
 }
 
 /// A line is requested if any peripheral requests it.

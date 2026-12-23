@@ -30,3 +30,21 @@ impl Die {
         &self.temperature
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Time;
+
+    #[test]
+    fn a_die_has_the_temperature_that_a_test_sets() {
+        let mut sim = Sim::new();
+        let die = Die::new(&sim);
+        die.set_temperature(&mut sim, 30.0);
+        let temperature = die.temperature().clone();
+        let measure = async move |_| temperature.at(Time::ZERO);
+        let measured = sim.build_component("bench", None).spawn(measure);
+        sim.run_until(Time::ZERO).expect("no fault");
+        assert_eq!(sim.take_result(&measured), Some(Some(30.0)));
+    }
+}

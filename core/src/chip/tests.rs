@@ -1454,6 +1454,26 @@ fn a_function_between_edges_can_wait_for_the_edge() {
     assert_eq!(done(&bench)[2..], [("late", 7), ("edge", 7)]);
 }
 
+/// A wait for an edge that is first looked at after a later one is over.
+#[test]
+fn a_wait_for_an_edge_gone_by_is_over() {
+    let function = |cx: Cx<Notes>, net| async move {
+        cx.changed(net).await;
+        let edge = cx.edge();
+        cx.until(cx.now() + 2).await;
+        edge.await;
+        cx.regs(|notes| notes.done.push(("edge", cx.now())));
+    };
+    let mut bench = Bench::of(|net| {
+        let peripheral = Async::new(Notes::default(), move |cx| function(cx, net));
+        (peripheral.between_edges(), Probe::default())
+    });
+    // A cycle is a microsecond.
+    bench.change_at(5, Time::from_ns(4_300), Drive::High);
+    bench.poll_at(7, Time::from_us(7));
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("edge", 7)]);
+}
+
 /// A function that waits for the chip to run is woken once a poll
 /// finds it out of reset, and goes on at once if it runs.
 #[test]
@@ -2145,6 +2165,12 @@ fn a_memory_shows_no_other_memory_unless_it_says() {
 #[should_panic(expected = "the core cannot start from 0x100: it starts from its reset vector")]
 fn a_core_starts_only_from_its_reset_vector_unless_it_says() {
     Bare.start_from(0x100);
+}
+
+#[test]
+#[should_panic(expected = "a peripheral sent an event to a core that takes none")]
+fn a_core_takes_no_event_unless_it_says() {
+    Bare.receive_event();
 }
 
 /// A peripheral that wakes itself whenever it is polled.

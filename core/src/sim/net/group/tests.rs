@@ -4,7 +4,7 @@
 use super::super::{DriverId, Electrical, InputId, Rails, Threshold, Thresholds, When};
 use super::*;
 use crate::finding::ComponentId;
-use crate::units::{Capacitance, Resistance};
+use crate::units::{Capacitance, Resistance, Voltage};
 
 /// The component of every driver.
 const BENCH: ComponentId = ComponentId(0);
@@ -436,4 +436,51 @@ fn a_pull_resistor_on_a_net_of_a_group_is_counted_once() {
     b.resistor([pulled, output], 10_000);
     b.drive(output, Drive::Low);
     assert_near(b.volts(pulled), 5.0 * 10_025.0 / 20_025.0);
+}
+
+/// Rails of a second circuit, 3 V apart, whose output drives `net` low.
+fn second_circuit(b: &mut Bench, net: NetId) -> Rails {
+    let [vcc, gnd] = b.nets();
+    let rails = Rails { vcc, gnd };
+    b.nets.add_source(vcc, gnd, 3.0);
+    let driver = b.nets.add_driver_on(net, C, rails, Electrical::PLACEHOLDER);
+    b.nets.drive(driver, Drive::Low, Time::ZERO);
+    rails
+}
+
+/// A net that outputs of two circuits drive joins them only by itself: behind a
+/// resistor to another net, a current may flow, and how far apart the circuits
+/// are is not worked out.
+#[test]
+fn a_net_with_a_resistor_joins_no_circuits() {
+    let mut b = Bench::new();
+    let [net, far] = b.nets();
+    b.drive(net, Drive::High);
+    let other = second_circuit(&mut b, net);
+    assert_eq!(b.volts(other.gnd), Some(5.0));
+    b.resistor([net, far], 1_000);
+    b.drive(far, Drive::Low);
+    assert_eq!(b.volts(other.gnd), None);
+}
+
+/// Nor does one with a capacitor, whose voltage nobody knows.
+#[test]
+fn a_net_with_a_capacitor_joins_no_circuits() {
+    let mut b = Bench::new();
+    let [net] = b.nets();
+    b.drive(net, Drive::High);
+    let other = second_circuit(&mut b, net);
+    b.capacitor([net, b.rails.gnd]);
+    assert_eq!(b.volts(other.gnd), None);
+}
+
+/// An output low in one circuit puts its GND at the voltage that an analog
+/// output of another drives.
+#[test]
+fn an_analog_output_joins_two_circuits_at_its_voltage() {
+    let mut b = Bench::new();
+    let [net] = b.nets();
+    b.drive(net, Drive::Voltage(Voltage::from_volts(2)));
+    let other = second_circuit(&mut b, net);
+    assert_eq!(b.volts(other.gnd), Some(2.0));
 }

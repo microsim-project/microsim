@@ -7,12 +7,14 @@ mod toy;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
+use std::task::Waker;
 
 use microsim_core::chip::{DomainId, SharedState, Standalone};
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
-    AddressMap, BusCx, MemoryMapped, PeripheralId, Peripherals, Reset, Size,
+    AddressMap, BusCx, MemoryMapped, Peripheral, PeripheralId, Peripherals, Reset, Size, WaitFor,
+    WaitRequest,
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Builder, Time, join};
@@ -24,6 +26,12 @@ const KEEPER: u32 = 0x4000_1000;
 
 /// The keeper's register that resets the ticker.
 const RESETS: u32 = KEEPER + 4;
+
+/// The keeper's register that has it request interrupt 0.
+const REQUESTS: u32 = KEEPER + 8;
+
+/// The ticker's register that reads as the next edge of its clock.
+const NEXT_EDGE: u32 = TICKER + 4;
 
 /// The ticker's id. It is not the chip's first peripheral, so that what the
 /// chip does for it by its index is seen to reach it.
@@ -48,8 +56,8 @@ struct Ticks {
 }
 
 impl MemoryMapped for Ticks {
-    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(cx.cycle as u32)
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(if addr == NEXT_EDGE { cx.next_edge() } else { cx.cycle } as u32)
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -106,13 +114,15 @@ async fn tick(cx: Cx<Ticks>) {
 
 /// A peripheral on the chip's clock that opens and closes the gate of a
 /// domain at the cycles of its plan, and drives a net at a cycle. It does
-/// nothing after a reset. Its register reads as the domain's cycle, and
-/// reading the one at [`RESETS`] puts the ticker in reset.
+/// nothing after a reset. Its register reads as the domain's cycle. Reading
+/// the one at [`RESETS`] puts the ticker in reset, and the one at [`REQUESTS`]
+/// has the keeper request interrupt 0 from then on.
 #[derive(Clone)]
 struct Keeper {
     domain: Arc<OnceLock<DomainId>>,
     plan: Vec<(u64, bool)>,
     drive: Option<(u64, DriverId)>,
+    requests: bool,
 }
 
 impl MemoryMapped for Keeper {
@@ -121,6 +131,7 @@ impl MemoryMapped for Keeper {
         if addr == RESETS {
             cx.reset_peripheral(TICKER, true);
         }
+        self.requests |= addr == REQUESTS;
         let domain = *self.domain.get().expect("the chip has the domain");
         Ok(cx.cycle_of(domain) as u32)
     }
@@ -130,7 +141,11 @@ impl MemoryMapped for Keeper {
     }
 }
 
-impl Registers for Keeper {}
+impl Registers for Keeper {
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.requests)
+    }
+}
 
 async fn keep(cx: Cx<Keeper>) {
     if cx.last_reset().is_some() {
@@ -201,6 +216,24 @@ fn chip_with(
     open: bool,
 ) -> Standalone<Toy> {
     let Ticker { irq_from, heeds_clock, under } = ticker;
+    let make = move |net| {
+        let (ticks, heard, clocked) = (Vec::new(), Vec::new(), Vec::new());
+        let started = (None, None);
+        make(Ticks { heeds_clock, net, irq_from, ticks, heard, clocked, started })
+    };
+    chip_of(under, make, ops, plan, drive, open)
+}
+
+/// [`chip_with`], with any peripheral in the ticker's place, which `make` makes
+/// with the net that the keeper drives. `under` is as in [`Ticker`].
+fn chip_of<P: Peripheral>(
+    under: bool,
+    make: impl FnOnce(NetId) -> P + Send + 'static,
+    ops: &[Op],
+    plan: &[(u64, bool)],
+    drive: Option<u64>,
+    open: bool,
+) -> Standalone<Toy> {
     let domain = Arc::new(OnceLock::new());
     let plan = plan.to_vec();
     let keeper_domain = domain.clone();
@@ -208,12 +241,10 @@ fn chip_with(
         let net = b.add_net("NET");
         let driver = b.add_driver(net, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
-        let (ticks, heard, clocked) = (Vec::new(), Vec::new(), Vec::new());
-        let started = (None, None);
-        let ticks = Ticks { heeds_clock, net, irq_from, ticks, heard, clocked, started };
-        let keeper = Keeper { domain: keeper_domain, plan, drive: drive.map(|at| (at, driver)) };
+        let drive = drive.map(|at| (at, driver));
+        let keeper = Keeper { domain: keeper_domain, plan, drive, requests: false };
         let keeper = peripherals.push("KEEPER", Async::new(keeper, keep));
-        let ticker = peripherals.push("TICKER", make(ticks));
+        let ticker = peripherals.push("TICKER", make(net));
         let mut map = AddressMap::new();
         map.claim(TICKER, TICKER + 0xff, ticker);
         map.claim(KEEPER, KEEPER + 0xff, keeper);
@@ -304,6 +335,15 @@ fn a_register_read_sees_the_cycle_of_the_peripherals_clock() {
     assert_eq!(chip.cpu.done, [(40, Done::Read(25)), (70, Done::Read(40))]);
 }
 
+/// The next edge of a clock that stopped at 25 is 26, whenever that comes.
+#[test]
+fn the_next_edge_of_a_stopped_clock_is_the_one_it_starts_again_with() {
+    let ops = [Op::Run(40), Op::Read(NEXT_EDGE)];
+    let mut chip = chip(&ops, &[(25, false), (55, true)], None, true);
+    let _ = chip.run_until(us(100));
+    assert_eq!(chip.cpu.done, [(40, Done::Read(26))]);
+}
+
 /// A peripheral on the chip's clock reads the cycle of a domain that it
 /// gates: the one the domain stopped at while it is stopped, and the cycles
 /// since it opened after.
@@ -376,6 +416,61 @@ fn a_peripheral_whose_clock_stops_after_its_request_came_holds_it() {
     let mut chip = chip_with(unheeding, ticking, &ops, &[(15, false)], None, true);
     let _ = chip.run_until(us(100));
     assert_eq!(chip.cpu.done, [(20, Done::Woke), (20, Done::Spun(1))]);
+}
+
+/// The ticker and the keeper request one line, which stays requested as the
+/// ticker's clock starts again.
+#[test]
+fn a_line_that_two_peripherals_request_stays_as_the_clock_of_one_starts() {
+    let unheeding = Ticker { irq_from: 5, heeds_clock: false, under: false };
+    let ops = [Op::Run(20), Op::Read(REQUESTS), Op::Sleep(29), Op::Spin(1)];
+    let plan = [(15, false), (50, true)];
+    let mut chip = chip_with(unheeding, ticking, &ops, &plan, None, true);
+    let _ = chip.run_until(us(100));
+    let done = [(20, Done::Read(15)), (50, Done::Woke), (50, Done::Spun(1))];
+    assert_eq!(chip.cpu.done, done);
+}
+
+/// A peripheral that is no function, which waits for a net to change and notes
+/// when it is polled.
+struct Plain {
+    net: NetId,
+    waker: Option<Waker>,
+    polled: Vec<Time>,
+}
+
+impl MemoryMapped for Plain {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Plain {
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.polled.push(cx.time());
+        let waker = self.waker.clone().expect("the chip gave a waker");
+        cx.wait(WaitRequest::Cancel(0, WaitFor::Net(self.net)));
+        cx.wait(WaitRequest::Wait(0, WaitFor::Net(self.net), waker));
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+}
+
+/// The net changes at 40, while the clock is stopped, and the peripheral is
+/// polled for it at the clock's first edge after.
+#[test]
+fn a_peripheral_is_not_polled_while_its_clock_is_stopped_unless_it_says() {
+    let make = |net| Plain { net, waker: None, polled: Vec::new() };
+    let mut chip = chip_of(false, make, &[], &[(25, false), (55, true)], Some(40), true);
+    let _ = chip.run_until(us(75));
+    let plain = chip.chip.io.peripherals.typed::<Plain>(ticker_id());
+    assert_eq!(plain.polled, [us(0), us(56)]);
 }
 
 /// A domain whose gate is closed at power-on has only its first edge until

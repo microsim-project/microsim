@@ -25,15 +25,13 @@ exclude_re = [
   # drivers looked at one by one, only saves time: the check of each
   # driver decides. The count of drivers over their maximum only feeds it.
   ':\d+:(26|50|64): replace > with >= in Nets::settle',
-  ':\d+:(50|74): replace && with \|\| in Nets::settle',
   ':\d+:46: replace > with < in Nets::check_currents',
   ':\d+:50: replace \|\| with && in Nets::check_currents',
   ':\d+:27: replace -= with (\+=|/=) in Nets::check_currents',
   'replace Ties::loads -> bool with true',
   'replace Ties::any_over -> bool with true',
-  ':\d+:56: replace > with >= in Ties::any_over',
   # Several nets alike at one voltage average to it but for rounding.
-  'replace match guard one != to with true in Divider::add',
+  'replace match guard one != volts with true in Divider::add',
   # Sums that differ by exactly the tolerance are as good as equal.
   ':\d+:56: replace > with >= in join',
   # Which net a domain is kept against changes voltages only by rounding.
@@ -112,4 +110,15 @@ exclude_re = [
   # The pins are driven as built as the supply returns, so driving those
   # that drove so again after the power-on reset changes nothing.
   'replace PowerSwitch::built -> &Drives with Box::leak',
+  # At the edge itself, the moment is the edge with or without one set.
+  'replace < with <= in Chip::perform_once',
+  # The chip has taken the wait by the time the function runs and leaves or
+  # takes back another, so the number may be that of the one before.
+  ':\d+:35: replace \+= with \*= in Async<R>::run',
+  # Polled while its clock is stopped, a function only waits for the edge that
+  # the clock starts again with, where the chip polls it anyway.
+  'replace <impl Peripheral for Async<R>>::runs_between_edges -> bool with true',
+  # Working out the waves of a group once for each of its nets gives the same
+  # waves again.
+  'replace match guard self.groups\[group as usize\].nets\[0\] == net with true in Nets::regroup',
 ]

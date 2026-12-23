@@ -2078,6 +2078,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(read(&mut cursor, ns(25)), [20]);
+        assert_eq!(cursor.time(), ns(25));
         assert_eq!(read(&mut cursor, ns(25)), Vec::<u64>::new());
         assert_eq!(read(&mut cursor, ns(30)), [30]);
         assert_eq!(read(&mut cursor, ns(99)), Vec::<u64>::new());
