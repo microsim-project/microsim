@@ -327,6 +327,38 @@ fn the_lptims_end_wfe_through_their_direct_lines() {
     }
 }
 
+/// A rising edge of RTC_TS wakes the chip from Stop mode, through the RTC's
+/// interrupt with TSIE on EXTI's direct line 19, two ticks of ck_apre later.
+///
+/// RM0444 rev 6 sections 30.3.14 and 30.4, and table 156: RTC_TS is
+/// "Functional in all low-power modes".
+#[test]
+fn rtc_ts_wakes_the_chip() {
+    let mut b = bench();
+    let part = b.mcu.sim.add_component("bench", None);
+    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let net = b.mcu.pin("PC13").unwrap();
+    let pc13 = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(pc13, Drive::Low);
+    b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
+    b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2);
+    for key in [rtc::KEY1, rtc::KEY2] {
+        b.set(RTC + rtc::reg::WPR, key);
+    }
+    b.set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_us(200));
+    b.set(RTC + rtc::reg::PRER, 3).set(RTC + rtc::reg::ICSR, 0).after(Time::from_us(200));
+    b.set(RTC + rtc::reg::CR, rtc::TSE | rtc::TSIE);
+    b.stop().after(Time::from_us(100));
+    assert!(b.stopped());
+    b.mcu.drive(pc13, Drive::High);
+    // ck_apre ticks every 31.25 µs, at the LSI's edges.
+    b.after(Time::from_us(30));
+    assert!(b.stopped());
+    b.after(Time::from_us(50));
+    assert!(!b.stopped());
+    assert_eq!(b.read(RTC + rtc::reg::SR), rtc::TSF);
+}
+
 /// A tamper input wakes the chip from Stop mode, through TAMP's interrupt on
 /// EXTI's direct line 21, with PA0's own line masked.
 ///

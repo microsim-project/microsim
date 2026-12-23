@@ -79,7 +79,7 @@
 //! Not modelled, and a fault: accesses narrower than a word, which section
 //! 24.6 rules out, accesses with RTCAPBEN clear or while RTCRST holds the
 //! domain in reset, and PCLK below twice RTCCLK (section 24.3.4), or below
-//! seven times it for a shadow register (section 24.3.8). So are the
+//! seven times it for a shadow register (section 24.3.8). So are the C0's
 //! timestamp (TSE), smooth calibration (RTC_CALR), shifts (RTC_SHIFTR),
 //! reference clock detection (REFCKON), ADD1H and SUB1H, and the outputs
 //! (OSEL, COE, OUT2EN). So are a time or date that is not one, writing
@@ -137,10 +137,33 @@
 //! and clearing WUTF less than 1.5 RTCCLK periods before it rises again, which
 //! the manual rules out. So are the timestamp of an internal event or a tamper
 //! (ITSE and TAMPTS), and TAMPOE.
+//!
+//! The timestamp input RTC_TS is on the pad that the chip's description gives
+//! it, PC13 on the G071 (DS12232 rev 5 table 12). While TSE is set, the RTC has
+//! the pad as an input, as TAMP has a tamper input's (see [`crate::tamp`]): the
+//! port's output and pulls do not act on it, but IDR and EXTI still read it.
+//! The detection sees the pin's level, inverted by TSEDGE, and while TSE is
+//! clear sees it as low, unless the pad is in the RTC domain (RM0444 section
+//! 4.1.2). A rise of that level while TSE is set is an event. A revision B
+//! STM32G071 on a NUCLEO-G071RB lets go of PC13 as TSE is set, and stamps
+//! nothing as TSE is set with PC13 high.
+//!
+//! At the second tick of ck_apre after an event, the calendar is saved in
+//! RTC_TSTR, RTC_TSDR and RTC_TSSSR, and TSF rises: "TSF is set 2 ck_apre
+//! cycles after the timestamp event occurs" (section 30.3.14). An event while
+//! TSF is set or due sets TSOVF at once, and keeps the stamp. Clearing TSF
+//! clears the stamp (sections 30.6.11 to 30.6.13), and TSIE requests the
+//! interrupt. The chip above has all of this: TSF at the second tick at
+//! PREDIV_A 127 and 0, RTC_TSSSR two less than the SS read before the event,
+//! and TSOVF at once, with TSF still clear.
+//!
+//! Not modelled, and a fault: TSE while the calendar does not count, a change
+//! of TSEDGE while TSE is set, which section 30.6.7 rules out, and
+//! initialisation mode while TSE is set or a timestamp is due.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -148,7 +171,9 @@ use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, pwr,
+};
 
 pub mod reg {
     pub const TR: u32 = 0x00;
@@ -270,6 +295,9 @@ const ALRMASSR_BITS: u32 = MASKSS | 0x7FFF;
 
 // RTC_SR and RTC_SCR, sections 24.6.15 and 24.6.17.
 pub const ALRAF: u32 = 1 << 0;
+/// RTC_SR's TSF and TSOVF, which RTC_SCR's CTSF and CTSOVF clear.
+pub const TSF: u32 = 1 << 3;
+pub const TSOVF: u32 = 1 << 4;
 const SCR_BITS: u32 = ALRAF | 1 << 3 | 1 << 4;
 /// RM0444 rev 6 sections 30.6.18 and 30.6.20.
 pub const ALRBF: u32 = 1 << 1;
@@ -294,6 +322,8 @@ pub struct Layout {
     scr_bits: u32,
     /// What names the erratum of INIT set again too soon.
     init_erratum: &'static str,
+    /// It has a model of the timestamp, TSE.
+    timestamp: bool,
 }
 
 pub const C0: Layout = Layout {
@@ -305,6 +335,7 @@ pub const C0: Layout = Layout {
     scr_bits: SCR_BITS,
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev \
                    4 section 2.7.1)",
+    timestamp: false,
 };
 
 pub const G0: Layout = Layout {
@@ -316,6 +347,7 @@ pub const G0: Layout = Layout {
     scr_bits: G0_SCR_BITS,
     init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev \
                    6 section 2.10.1)",
+    timestamp: true,
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -373,7 +405,7 @@ pub type Rtc = Async<Regs>;
 pub fn add(
     layout: &'static Layout,
     description: &PeripheralDescription,
-    _chip: &Description,
+    chip: &Description,
     cx: &mut Context,
 ) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
@@ -385,27 +417,53 @@ pub fn add(
     let signals = layout
         .in_standby
         .then(|| Signals { wakes: signal(pwr::RTC_WAKES), overflows: signal(CALENDAR_OVERFLOW) });
-    let regs = Regs::new(layout, description, cx.gate(&description.name), irq, reset, signals);
+    let input = chip.timestamp_input.as_ref().filter(|_| layout.timestamp);
+    let input = input.map(|pad| timestamp_input(pad, chip, cx));
+    let gate = cx.gate(&description.name);
+    let regs = Regs::new(layout, description, gate, irq, reset, signals, input);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
+/// The timestamp input on pad `pad`.
+fn timestamp_input(pad: &str, chip: &Description, cx: &mut Context) -> TimestampInput {
+    let mut name = pad.strip_prefix('P').expect("RTC_TS is on a GPIO's pad").chars();
+    let letter = name.next().expect("a pad has a port");
+    let number: usize = name.as_str().parse().expect("a pad has a number");
+    let Some(port) = cx.shared.inputs.get(&letter) else {
+        panic!("no port before the RTC has RTC_TS on {pad}")
+    };
+    let pin = port.pads[number];
+    let net = cx.signal(TS_TAKEN);
+    let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+    let now = cx.sim.now();
+    cx.sim.nets_mut().drive(taken, Drive::Low, now);
+    let rtc_domain = chip.in_rtc_domain(pad);
+    let (gpio, has, seen, level) = ((letter, number), false, false, None);
+    TimestampInput { pin, gpio, rtc_domain, taken, has, seen, level }
+}
+
 /// Catch up, and raise an alarm's flag when it matches. Wake for that, after a
-/// write, when RCC resets the RTC domain, and when the chip's clock changes,
-/// which moves the cycle at which an RTCCLK edge falls.
+/// write, when RCC resets the RTC domain, when the chip's clock changes, which
+/// moves the cycle at which an RTCCLK edge falls, and when RTC_TS changes while
+/// TSE is set.
 async fn behaviour(cx: Cx<Regs>) {
     let reset = cx.regs(|regs| regs.domain_reset);
     loop {
-        let wake = cx.access(|regs, bus| {
+        let (wake, pin) = cx.access(|regs, bus| {
             let synced = regs.sync(bus);
+            if synced.is_ok() {
+                regs.follow_input(bus);
+            }
             regs.publish(bus);
             if let Err(fault) = synced {
                 bus.fault(fault);
-                return None;
+                return (None, None);
             }
-            regs.next_wake(bus)
+            (regs.next_wake(bus), regs.watched())
         });
         let waits = [cx.written(), cx.changed(reset), cx.clock_changed()].into_iter();
+        let waits = waits.chain(pin.map(|net| cx.changed(net)));
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -603,6 +661,43 @@ pub(crate) fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
 /// while [`Shared::calendar_overflowed`] says since when.
 pub const CALENDAR_OVERFLOW: &str = "RTC_CALOVF";
 
+/// The signal by which the RTC tells the port of RTC_TS that it has the pin,
+/// while it is high.
+pub const TS_TAKEN: &str = "RTC_TS_TAKEN";
+
+/// What findings of the timestamp input name.
+const BY: &str = "the RTC's timestamp input RTC_TS";
+
+/// The timestamp input RTC_TS, if a pin of the part's package carries it.
+#[derive(Clone, Copy, Debug)]
+struct TimestampInput {
+    pin: Pin,
+    /// Its pad's GPIO, by its port's letter and its number.
+    gpio: (char, usize),
+    /// Its pad is in the RTC domain, and the detection sees the pin while TSE
+    /// is clear too.
+    rtc_domain: bool,
+    /// The driver of [`TS_TAKEN`].
+    taken: DriverId,
+    /// The RTC has the pin.
+    has: bool,
+    /// The level last seen, the pin's while TSE is set or the pad is in the
+    /// RTC domain and otherwise low, inverted by TSEDGE.
+    seen: bool,
+    /// The pin's level last read while TSE is set, for the findings.
+    level: Option<Level>,
+}
+
+/// The calendar as a timestamp saved it: RTC_TSTR, RTC_TSDR and RTC_TSSSR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    tr: u32,
+    dr: u32,
+    ss: u32,
+    /// The cycle at which TSF rose with it.
+    at: u64,
+}
+
 /// A signal of the RTC to another peripheral.
 #[derive(Clone, Copy, Debug)]
 struct Signal {
@@ -727,6 +822,15 @@ pub struct Regs {
     signals: Option<Signals>,
     /// When the calendar reached its largest value, at which it stands.
     overflowed: Option<Time>,
+    /// RTC_TS, if the part's package has its pin and the family a model of it.
+    timestamp_input: Option<TimestampInput>,
+    /// The timestamp while TSF is set.
+    stamp: Option<Stamp>,
+    /// The RTCCLK edge at which a timestamp is saved and TSF rises, after an
+    /// event.
+    stamp_due: Option<u64>,
+    /// TSOVF.
+    tsovf: bool,
 }
 
 impl Regs {
@@ -737,6 +841,7 @@ impl Regs {
         irq: u32,
         domain_reset: NetId,
         signals: Option<Signals>,
+        timestamp_input: Option<TimestampInput>,
     ) -> Self {
         Regs {
             layout,
@@ -765,6 +870,10 @@ impl Regs {
             domain_reset,
             signals,
             overflowed: None,
+            timestamp_input,
+            stamp: None,
+            stamp_due: None,
+            tsovf: false,
         }
     }
 
@@ -1084,6 +1193,86 @@ impl Regs {
         Ok(())
     }
 
+    // ---- the timestamp ----
+
+    /// The RTCCLK edge of the `n`th tick of ck_apre after edge `edge`, while
+    /// the calendar counts.
+    fn tick_after(&self, edge: u64, n: u64) -> Option<u64> {
+        let from = self.counter?.from?;
+        let a = self.prediv_a();
+        let done = edge.checked_sub(from).map_or(0, |edges| edges / a);
+        Some(from + (done + n) * a)
+    }
+
+    /// Save the timestamp that is due by the cycle being processed, and raise
+    /// TSF.
+    fn take_stamp(&mut self, cx: &BusCx) {
+        let Some(edge) = self.stamp_due else { return };
+        let Some(time) = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)) else { return };
+        if time > Regs::now(cx) {
+            return;
+        }
+        self.stamp_due = None;
+        let (tr, dr, ss) = self.calendar_at(Some(edge));
+        // RM0444 rev 6 section 30.6.12: RTC_TSDR has no year.
+        let at = cx.clock.edge_at_or_after(time);
+        self.stamp = Some(Stamp { tr, dr: dr & 0xFF3F, ss, at });
+    }
+
+    /// Take a timestamp event at the cycle being processed: TSOVF at once
+    /// while TSF is set or due, and otherwise a timestamp at the second tick
+    /// of ck_apre.
+    fn timestamp_event(&mut self, cx: &BusCx) {
+        if self.stamp.is_some() || self.stamp_due.is_some() {
+            self.tsovf = true;
+            return;
+        }
+        let edge =
+            Regs::edge(cx).expect("the RTC refuses the timestamp without a counting calendar");
+        self.stamp_due = self.tick_after(edge, 2);
+    }
+
+    /// Give and take RTC_TS's pin, and take an event where its seen level
+    /// rises while TSE is set.
+    fn follow_input(&mut self, cx: &mut BusCx) {
+        let on = self.cr & TSE != 0;
+        let falling = self.cr & TSEDGE != 0;
+        let Some(input) = &mut self.timestamp_input else { return };
+        if input.has != on {
+            input.has = on;
+            let (letter, number) = input.gpio;
+            let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&letter);
+            let port = inputs.expect("the port of RTC_TS is in the shared state");
+            port.timestamp = port.timestamp & !(1 << number) | u16::from(on) << number;
+            cx.drive(input.taken, if on { Drive::High } else { Drive::Low });
+        }
+        let now = Regs::now(cx);
+        let high = (on || input.rtc_domain) && {
+            let level = cx.nets.reading_at(input.pin.input, now);
+            if on && input.level != Some(level) {
+                input.level = Some(level);
+                if let Some(finding) = Finding::unclear_input(level, input.pin.net, now, BY) {
+                    cx.report(finding);
+                }
+            }
+            level == Level::High
+        };
+        if !on {
+            input.level = None;
+        }
+        let seen = high != falling;
+        let event = on && seen && !input.seen;
+        input.seen = seen;
+        if event {
+            self.timestamp_event(cx);
+        }
+    }
+
+    /// The net of RTC_TS's pin, while TSE is set.
+    fn watched(&self) -> Option<NetId> {
+        self.timestamp_input.filter(|_| self.cr & TSE != 0).map(|input| input.pin.net)
+    }
+
     // ---- catching up ----
 
     /// Catch up with RCC, the resets, the clocks, the alarms and the wakeup
@@ -1136,6 +1325,7 @@ impl Regs {
                 }
             }
         }
+        self.take_stamp(cx);
         Ok(())
     }
 
@@ -1188,6 +1378,7 @@ impl Regs {
             || self.cr & WUTE != 0
             || matches!(self.init, Some(Init::Pending(_)))
             || self.write_flag_to_rise().is_some()
+            || self.stamp_due.is_some()
     }
 
     /// The next edge at which a write flag rises.
@@ -1199,18 +1390,21 @@ impl Regs {
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let standby = cx.shared::<Shared>().standby.is_some();
-        for i in 0..self.layout.events {
-            if self.cr & ALRAIE << i == 0 {
+        let cr = self.cr;
+        let events = (0..self.layout.events)
+            .map(|i| (cr & ALRAIE << i != 0, cr & ALRAE << i != 0, self.events[i].flag.is_some()));
+        let timestamp = (cr & TSIE != 0, cr & TSE != 0, self.stamp.is_some());
+        for (enabled, on, flagged) in events.chain([timestamp]) {
+            if !enabled {
                 continue;
             }
-            let on = self.cr & ALRAE << i != 0;
             if !standby && on && !self.line.wakes(cx) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
                            EXTI_IMR1 and EXTI_EMR1, so that it does not wake the chip",
                 });
             }
-            if self.events[i].flag.is_some() {
+            if flagged {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop, Standby or Shutdown mode with a flag of the RTC and its \
                            interrupt enable set, which aborts the entry",
@@ -1270,6 +1464,9 @@ impl Regs {
         regs.left_init = None;
         regs.overflowed = None;
         regs.reset = None;
+        regs.stamp = None;
+        regs.stamp_due = None;
+        regs.tsovf = false;
         regs
     }
 
@@ -1284,7 +1481,7 @@ impl Regs {
             _ => None,
         };
         let [a, b, wakeup] = self.events.map(|event| event.next);
-        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise()];
+        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise(), self.stamp_due];
         let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
         let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
         let time = event.into_iter().chain(overflow).min()?;
@@ -1295,17 +1492,24 @@ impl Regs {
         let raised = |i: usize| {
             self.cr & ALRAIE << i != 0 && self.events[i].flag.is_some_and(|at| at <= cycle)
         };
-        if (0..3).any(raised) { 1 << self.irq } else { 0 }
+        let stamped = self.cr & TSIE != 0 && self.stamp.is_some_and(|stamp| stamp.at <= cycle);
+        if (0..3).any(raised) || stamped { 1 << self.irq } else { 0 }
     }
 
     /// RTC_SR.
     fn sr(&self) -> u32 {
-        (0..3).filter(|&i| self.events[i].flag.is_some()).map(|i| ALRAF << i).sum()
+        let flags = (0..3).filter(|&i| self.events[i].flag.is_some()).map(|i| ALRAF << i);
+        let tsf = if self.stamp.is_some() { TSF } else { 0 };
+        let tsovf = if self.tsovf { TSOVF } else { 0 };
+        flags.sum::<u32>() | tsf | tsovf
     }
 
-    /// RTC_MISR: the flags whose interrupt is enabled.
+    /// RTC_MISR: the flags whose interrupt is enabled. TSIE enables TSF's, and
+    /// TSOVMF is set with TSMF: section 30.6.19.
     fn misr(&self) -> u32 {
-        self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF | WUTF)
+        let masked = self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF | WUTF | TSF);
+        let overflow = if masked & TSF != 0 && self.tsovf { TSOVF } else { 0 };
+        masked | overflow
     }
 
     // ---- registers ----
@@ -1397,6 +1601,7 @@ impl Regs {
     ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
+        self.follow_input(cx);
         let offset = addr - self.base;
         Ok(match offset {
             reg::TR | reg::DR | reg::SSR => self.read_calendar(offset, cx)?,
@@ -1410,8 +1615,12 @@ impl Regs {
             reg::WUTR if self.layout.events == 3 => self.wutr,
             reg::SR => self.sr(),
             reg::MISR => self.misr(),
-            // Write-only, or never set: no timestamp is taken.
-            reg::WPR | reg::CALR | reg::SHIFTR | reg::TSTR | reg::TSDR | reg::TSSSR | reg::SCR => 0,
+            // Cleared with TSF: sections 30.6.11 to 30.6.13.
+            reg::TSTR => self.stamp.map_or(0, |stamp| stamp.tr),
+            reg::TSDR => self.stamp.map_or(0, |stamp| stamp.dr),
+            reg::TSSSR => self.stamp.map_or(0, |stamp| stamp.ss),
+            // Write-only.
+            reg::WPR | reg::CALR | reg::SHIFTR | reg::SCR => 0,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1469,6 +1678,11 @@ impl Regs {
         if self.cr & WUTE != 0 && self.wakeup_counts_seconds() {
             return Err(PeripheralFault::Unmodelled {
                 what: "the RTC's initialisation mode while its wakeup timer counts ck_spre",
+            });
+        }
+        if self.cr & TSE != 0 || self.stamp_due.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's initialisation mode while its timestamp is enabled or due",
             });
         }
         let too_soon = self.too_soon(clock.hz(), cx);
@@ -1556,9 +1770,10 @@ impl Regs {
         if value & (OSEL | COE | OUT2EN | TAMPOE) != 0 {
             return refuse("the RTC's outputs (RTC_CR OSEL, COE, OUT2EN, TAMPOE)");
         }
-        if value & (TSE | ITSE | TAMPTS) != 0 {
+        if value & (ITSE | TAMPTS) != 0 || !self.layout.timestamp && value & TSE != 0 {
             return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
         }
+        self.check_timestamp(value, cx)?;
         if value & REFCKON != 0 {
             return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
         }
@@ -1595,6 +1810,28 @@ impl Regs {
                 self.cr = old;
                 return Err(fault);
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse a setup of the timestamp, TSE and TSEDGE in RTC_CR `value`, that
+    /// the model does not have.
+    fn check_timestamp(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        // Section 30.6.7: "TSE must be reset when TSEDGE is changed to avoid
+        // unwanted TSF setting."
+        if self.cr & TSE != 0 && (value ^ self.cr) & TSEDGE != 0 {
+            return refuse("a change of RTC_CR's TSEDGE while TSE is set");
+        }
+        if value & !self.cr & TSE == 0 {
+            return Ok(());
+        }
+        if self.timestamp_input.is_none() {
+            return refuse("the RTC's timestamp input RTC_TS without a pin on the part's package");
+        }
+        let counts = self.counter.is_some_and(|counter| counter.from.is_some());
+        if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
+            return refuse("the RTC's timestamp while the calendar does not count");
         }
         Ok(())
     }
@@ -1711,6 +1948,12 @@ impl Regs {
                 event.flag = None;
             }
         }
+        if value & TSF != 0 {
+            self.stamp = None;
+        }
+        if value & TSOVF != 0 {
+            self.tsovf = false;
+        }
         Ok(())
     }
 
@@ -1723,6 +1966,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
+        self.follow_input(cx);
         let offset = addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if self.layout.dbp && !cx.shared::<Shared>().dbp {
@@ -1766,6 +2010,7 @@ impl Regs {
             reg::SCR => self.write_scr(value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
+        self.follow_input(cx);
         Ok(())
     }
 }
@@ -1804,10 +2049,16 @@ impl Registers for Regs {
     /// INIT, INITF, and RSF bits which are cleared to 0"). Standby and Shutdown
     /// power down the C0's, as table 27 and section 24.4 have it. The G0's
     /// keeps its supply (RM0444 rev 6 sections 5.1.1 and 30.4).
-    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         let off = matches!(cause, Reset::Standby | Reset::Shutdown);
         if cause == Reset::PowerOn || off && !self.layout.in_standby || self.layout.lost_at_reset {
+            let had = self.timestamp_input.is_some_and(|input| input.has);
             self.clone_from(initial);
+            // Give back the pin that the RTC had.
+            if let Some(input) = &mut self.timestamp_input {
+                input.has = had;
+            }
+            self.follow_input(cx);
             return;
         }
         // The function starts again, and has let go of them.
@@ -1833,3 +2084,5 @@ impl Registers for Regs {
 pub(crate) mod g0_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod timestamp_tests;

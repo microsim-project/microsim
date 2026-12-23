@@ -372,6 +372,9 @@ pub struct PortInputs {
     /// The pads, one bit each, that TAMP has as tamper inputs, which the port
     /// does not drive: see [`tamp`]. The port still reads them.
     pub tamper: u16,
+    /// The pad, as a bit, that the RTC has as its timestamp input RTC_TS, as
+    /// [`PortInputs::tamper`]: see [`rtc`].
+    pub timestamp: u16,
 }
 
 /// The pin of the clock output LSCO.
@@ -514,6 +517,9 @@ pub struct Description {
     /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, each if the part's
     /// package has a pin for it.
     pub tamper_inputs: [Option<String>; 3],
+    /// The pad of the RTC's timestamp input RTC_TS, if the part's package has
+    /// a pin for it.
+    pub timestamp_input: Option<String>,
     /// The option bytes as the chip is shipped, each a word of fields.
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
@@ -1003,34 +1009,7 @@ impl Description {
                 None => error(format!("{} gives no size for its {name}", part.name)),
             }
         };
-        let mut peripherals = Vec::new();
-        for peripheral in &chip.peripherals {
-            let modelled = model(family, &peripheral.kind);
-            let Some(base) = peripheral.base else {
-                return error(format!("{} has no block of registers", peripheral.name));
-            };
-            let blocks = blocks(peripheral, base);
-            let Some(&(_, last)) = blocks.last() else {
-                return error(format!("{} has no registers", peripheral.name));
-            };
-            let description = PeripheralDescription {
-                name: peripheral.name.clone(),
-                kind: peripheral.kind.clone(),
-                variant: peripheral.variant.clone(),
-                base,
-                size: last - base + 1,
-                blocks,
-                interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
-                interrupt_names: peripheral.interrupts.iter().map(|irq| irq.name.clone()).collect(),
-                registers: peripheral.registers.clone(),
-            };
-            if let Some(model) = modelled {
-                check(&description, model.registers, false)?;
-                check(&description, model.optional, true)?;
-                check_interrupts(&description, &model)?;
-            }
-            peripherals.push(description);
-        }
+        let peripherals = peripherals(family, chip)?;
         let (pins, bonds) = pins(chip, &part.package)?;
         Ok(Description {
             name: part.name.clone(),
@@ -1048,6 +1027,7 @@ impl Description {
             hse_input: clock_pin(family.hse_signals, chip, &pins)?,
             lsco: pad_with("LSCO", chip, &pins)?,
             tamper_inputs: tamper_inputs(chip, &pins)?,
+            timestamp_input: pad_with("RTC_TS", chip, &pins)?,
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             nrst_pulse: time(chip, "VNF(NRST)")?,
@@ -1307,6 +1287,39 @@ fn pad_with(signal: &str, chip: &Chip, pins: &[String]) -> Result<Option<String>
         [pad] => Ok(Some(pad.name.clone())),
         _ => error(format!("several pins carry {signal}")),
     }
+}
+
+/// The descriptions of `chip`'s peripherals, checked against their models.
+fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>, Error> {
+    let mut peripherals = Vec::new();
+    for peripheral in &chip.peripherals {
+        let modelled = model(family, &peripheral.kind);
+        let Some(base) = peripheral.base else {
+            return error(format!("{} has no block of registers", peripheral.name));
+        };
+        let blocks = blocks(peripheral, base);
+        let Some(&(_, last)) = blocks.last() else {
+            return error(format!("{} has no registers", peripheral.name));
+        };
+        let description = PeripheralDescription {
+            name: peripheral.name.clone(),
+            kind: peripheral.kind.clone(),
+            variant: peripheral.variant.clone(),
+            base,
+            size: last - base + 1,
+            blocks,
+            interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
+            interrupt_names: peripheral.interrupts.iter().map(|irq| irq.name.clone()).collect(),
+            registers: peripheral.registers.clone(),
+        };
+        if let Some(model) = modelled {
+            check(&description, model.registers, false)?;
+            check(&description, model.optional, true)?;
+            check_interrupts(&description, &model)?;
+        }
+        peripherals.push(description);
+    }
+    Ok(peripherals)
 }
 
 /// The pads of TAMP_IN1 to TAMP_IN3: see [`Description::tamper_inputs`].

@@ -40,8 +40,9 @@
 //!
 //! PWR can pull the pads too, with drivers of its own (see [`crate::pwr`]).
 //!
-//! While TAMP has a pad as a tamper input, the port drives nothing on it, but
-//! IDR still reads it (see [`crate::tamp`]).
+//! While TAMP has a pad as a tamper input, or the RTC as its timestamp input,
+//! the port drives nothing on it, but IDR still reads it (see [`crate::tamp`]
+//! and [`crate::rtc`]).
 //!
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it.
@@ -68,7 +69,7 @@ use crate::gate::Gate;
 use crate::strength::{self, Strong};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
-    PortInputs, Route, Shared, Taken, input_signal, syscfg, tamp,
+    PortInputs, Route, Shared, Taken, input_signal, rtc, syscfg, tamp,
 };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -176,9 +177,29 @@ struct Pins {
     pad_gpio: [Option<usize>; 16],
     /// The nets of SYSCFG's remaps, which change [`Pins::on`], that of
     /// [`mco::LSCO_PIN`], if the part has LSCO, and those of
-    /// [`tamp::TAKEN`] for the tamper inputs on the port.
+    /// [`tamp::TAKEN`] for the tamper inputs on the port, and that of
+    /// [`rtc::TS_TAKEN`] for the timestamp input.
     remaps: Vec<NetId>,
     routes: Vec<PinRoute>,
+}
+
+/// The nets of the signals by which another peripheral takes a pin of port
+/// `letter`: [`mco::LSCO_PIN`], for LSCO's pad or a GPIO that the package bonds
+/// to it, and [`tamp::TAKEN`] and [`rtc::TS_TAKEN`] for their inputs' pads.
+fn taken(chip: &Description, letter: char, cx: &mut Context) -> Vec<NetId> {
+    let on_port =
+        |pad: &str| pad.strip_prefix('P').and_then(|pad| pad.chars().next()) == Some(letter);
+    let mut nets = Vec::new();
+    if chip.lsco.iter().flat_map(|pad| chip.bonded(pad)).any(on_port) {
+        nets.push(cx.signal(crate::mco::LSCO_PIN));
+    }
+    let inputs = chip.tamper_inputs.iter().zip(tamp::TAKEN);
+    for (pad, signal) in inputs.chain([(&chip.timestamp_input, rtc::TS_TAKEN)]) {
+        if pad.as_deref().is_some_and(on_port) {
+            nets.push(cx.signal(signal));
+        }
+    }
+    nets
 }
 
 /// The net of a GPIO that a remap leaves without a pin.
@@ -252,18 +273,7 @@ fn parts(
         loose_pins[loose.gpio] = Some(loose.pin);
     }
     let mut remaps: Vec<_> = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
-    // The port of LSCO's pad, or of a GPIO that the package bonds to it.
-    let mut lsco = chip.lsco.iter().flat_map(|pad| chip.bonded(pad));
-    if lsco.any(|pad| pad.strip_prefix('P').and_then(|pad| pad.chars().next()) == Some(letter)) {
-        remaps.push(cx.signal(crate::mco::LSCO_PIN));
-    }
-    for (pad, signal) in chip.tamper_inputs.iter().zip(tamp::TAKEN) {
-        if pad.as_ref().is_some_and(|pad| {
-            pad.strip_prefix('P').and_then(|pad| pad.chars().next()) == Some(letter)
-        }) {
-            remaps.push(cx.signal(signal));
-        }
-    }
+    remaps.extend(taken(chip, letter, cx));
     let routes = pin_routes(routes, letter, cx);
     let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2], ospeedr };
     let pad_gpio = std::array::from_fn(Some);
@@ -281,7 +291,15 @@ fn parts(
         }
     }
     let (analog, reserved) = (analog(moder), [None; 16]);
-    let inputs = PortInputs { pins: pads, pads, loose: loose_pins, analog, reserved, tamper: 0 };
+    let inputs = PortInputs {
+        pins: pads,
+        pads,
+        loose: loose_pins,
+        analog,
+        reserved,
+        tamper: 0,
+        timestamp: 0,
+    };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
         base: description.base,
@@ -360,14 +378,14 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         cx.running().await;
     }
     loop {
-        let (setup, on, lsco, tamper) = cx.access(|regs, bus| {
+        let (setup, on, lsco, taken) = cx.access(|regs, bus| {
             let inputs = regs.inputs(bus);
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
             let lsco = lsco.fold(0u16, |bits, pin| bits | 1 << pin);
-            (regs.setup, inputs.pins, lsco, inputs.tamper)
+            (regs.setup, inputs.pins, lsco, inputs.tamper | inputs.timestamp)
         });
         pins.rewire(on);
-        pins.drive(setup, lsco, tamper, &cx);
+        pins.drive(setup, lsco, taken, &cx);
         let remaps = pins.remaps.iter().map(|&net| (net, false));
         let followed = pins.followed(setup).chain(remaps);
         let followed =
@@ -505,13 +523,14 @@ impl Pins {
     /// Ask for every pad, loose net and input signal whose drive has
     /// changed to be driven anew, at the cycle being processed. A pad
     /// without a GPIO is left undriven, and so are the GPIOs of `lsco`, one bit
-    /// each, which LSCO has, and the pads of `tamper`, which TAMP has.
-    fn drive(&mut self, setup: Setup, lsco: u16, tamper: u16, cx: &Cx<Regs>) {
+    /// each, which LSCO has, and the pads of `taken`, which TAMP or the RTC
+    /// has.
+    fn drive(&mut self, setup: Setup, lsco: u16, taken: u16, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
             let drivers = self.selected(setup, nets);
             for pad in 0..16 {
                 let drive = match self.pad_gpio[pad] {
-                    Some(gpio) if lsco >> gpio & 1 == 0 && tamper >> pad & 1 == 0 => {
+                    Some(gpio) if lsco >> gpio & 1 == 0 && taken >> pad & 1 == 0 => {
                         self.drive_of(gpio, setup, nets)
                     }
                     _ => Drive::HighZ,
