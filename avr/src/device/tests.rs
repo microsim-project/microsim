@@ -121,6 +121,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::System { layout, .. } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
             }
+            // Section 17.4.1: TSM, PSRASY and PSRSYNC.
+            Model::Gtccr { bits, .. } => assert_eq!(*bits, 0b1000_0011),
             Model::Eeprom { layout, vector, size, eear_bits } => {
                 assert_eq!((layout, *vector, *size), (&Layout::default(), 22, 1024));
                 assert_eq!(*eear_bits, 0x03FF);
@@ -145,7 +147,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "EXINT", "EEPROM", "ADC", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM",
-        "GPIOR", "SPM",
+        "GPIOR", "SPM", "GTCCR",
     ];
     assert_eq!(names, expected);
 }
@@ -186,7 +188,7 @@ fn the_atmega168p_has_half_the_memory() {
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "EXINT", "EEPROM", "ADC", "TC0", "TC2", "TC1", "USART0", "SPI", "TWI", "WDT", "SYSTEM",
-        "GPIOR", "SPM",
+        "GPIOR", "SPM", "GTCCR",
     ];
     assert_eq!(names, expected);
 }
@@ -464,10 +466,12 @@ fn reads_as_described_after_reset(
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
     let core = CORE_REGISTERS.iter().flat_map(|register| register.bytes.iter().copied());
-    let registers: Vec<(&desc::Peripheral, &desc::Register)> = chip
+    let shared = chip.shared.iter().map(|shared| (&shared.register.name, &shared.register));
+    let registers: Vec<(&String, &desc::Register)> = chip
         .peripherals
         .iter()
-        .flat_map(|peripheral| peripheral.registers.iter().map(move |r| (peripheral, r)))
+        .flat_map(|peripheral| peripheral.registers.iter().map(move |r| (&peripheral.name, r)))
+        .chain(shared)
         .collect();
     let program = avr_asm!(
         "
@@ -487,7 +491,7 @@ fn reads_as_described_after_reset(
         let mut mcu = load_elf_for(rc(device), program);
         prepare(&mut mcu);
         [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
-        let name = format!("{}.{} at {address:#x}", peripheral.name, register.name);
+        let name = format!("{peripheral}.{} at {address:#x}", register.name);
         match mcu.run(100) {
             Ok(Stop::Halted) => assert_eq!(mcu.cpu.r[16] & defined, expected, "{name}"),
             // A model may refuse to read a value the datasheet leaves
@@ -499,7 +503,7 @@ fn reads_as_described_after_reset(
                         fault: PeripheralFault::Undefined { .. },
                     },
                 ..
-            }) if defined != 0xFF && by == peripheral.name => {}
+            }) if defined != 0xFF && by == **peripheral => {}
             other => panic!("{name}: {other:?}"),
         }
     }
@@ -525,14 +529,14 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it() {
 /// SPI a master with no byte sent yet, whose MOSI no document gives a level,
 /// and the pin change interrupt reads it. PUD turns the pull-ups off, so other
 /// pins float. The power reduction registers would stop the clocks of what it
-/// turned on.
+/// turned on, and GTCCR would halt the timers.
 fn change_every_register(mcu: &mut Standalone, device: &Device) {
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
-    let power = [power::PRR0, power::PRR1];
-    for address in ports.chain(models).filter(|address| !power.contains(address)) {
+    let stops = [power::PRR0, power::PRR1, 0x43];
+    for address in ports.chain(models).filter(|address| !stops.contains(address)) {
         for value in [0xFF, 0x0F, 0x01] {
             if mcu.write(u32::from(address), Size::Byte, value).is_ok() {
                 break;
@@ -1165,4 +1169,19 @@ fn a_clock_that_no_bit_of_prr_stops_is_unsupported() {
     assert_eq!(unsupported(&running, PART), why);
     let stopped = altered(gate, &gate.replace("reset = true", "reset = false"));
     assert_eq!(unsupported(&stopped, PART), why);
+}
+
+/// GTCCR's bits are the description's, as not every chip has PSRASY, and the
+/// timers it resets the prescalers of have to have a model.
+#[test]
+fn gtccr_needs_its_bits_and_its_timers() {
+    let without = altered("reset = 0x00, bits = 0x83, by", "reset = 0x00, by");
+    let message = unsupported(&without, PART);
+    assert!(message.contains("which bits GTCCR has"), "{message}");
+    let without = altered("bits = 0x83, by", "bits = 0x81, by");
+    let message = unsupported(&without, PART);
+    assert!(message.contains("GTCCR has no PSRASY"), "{message}");
+    let without = altered("  \"TC2\",\n], checked", "  \"WDT\",\n], checked");
+    let message = unsupported(&without, PART);
+    assert!(message.contains("GTCCR resets the prescaler of WDT"), "{message}");
 }

@@ -40,6 +40,7 @@ use super::eeprom::{self, Eeprom};
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
+use super::gtccr::Gtccr;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
@@ -2235,6 +2236,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Spm { .. }
         | Model::System { .. }
         | Model::Gpior { .. }
+        | Model::Gtccr { .. }
         | Model::Exint { .. }
         | Model::Eeprom { .. }
         | Model::Ac { .. }
@@ -2423,6 +2425,7 @@ fn add_model(
             peripherals.push(name, system)
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+        Model::Gtccr { bits, timers } => peripherals.push(name, Gtccr::new(*bits, timers.clone())),
         Model::Spm { layout, vector, flash } => {
             let duration = wiring.spm_time.expect("the chip has tSPM");
             peripherals.push(name, spm::placed(layout.clone(), *vector, *flash, duration))

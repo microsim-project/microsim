@@ -178,14 +178,14 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
                     (128, 0x2_0000, 0x1_F000)
                 );
             }
-            Model::System { .. } | Model::Gpior { .. } => {}
+            Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
             other => panic!("{other:?}"),
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
     let expected = [
         "XMEM", "EXINT", "EEPROM", "ADC", "TC0", "TC2", "TC1", "TC3", "TC4", "TC5", "USART0",
-        "USART1", "USART2", "USART3", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR", "SPM",
+        "USART1", "USART2", "USART3", "SPI", "TWI", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR",
     ];
     assert_eq!(names, expected);
 }
@@ -485,13 +485,13 @@ fn a_call_pushes_three_bytes() {
     assert_eq!(mcu.cpu.sp, RAM_END);
 }
 
-/// What the model does not have faults, naming the register: here GTCCR,
-/// the timers' prescaler resets (section 18.4.1).
+/// What the model does not have faults, naming the register: here OCDR, the
+/// on-chip debug register (section 27.9.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     let unmodelled = |what| Err(in_atmega2560(ComponentFault::Unmodelled { what }));
-    assert_eq!(mcu.read(0x43, Size::Byte), unmodelled("GTCCR"));
+    assert_eq!(mcu.read(0x51, Size::Byte), unmodelled("OCDR"));
 }
 
 /// Section 8.2: past the internal SRAM, at 0x2200, is the external memory

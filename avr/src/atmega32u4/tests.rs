@@ -142,7 +142,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Eeprom { vector, size, eear_bits, .. } => {
                 assert_eq!((*vector, *size, *eear_bits), (30, 1024, 0x0FFF));
             }
-            Model::System { .. } | Model::Gpior { .. } => {}
+            Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
             Model::Xmem { .. } => panic!("the ATmega32U4 has no external memory interface"),
             // Table 9-1: TWI is vector 37, counted from 1. Table 10-10: SCL
             // and SDA are PD0 and PD1.
@@ -181,6 +181,7 @@ fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
         "SYSTEM",
         "GPIOR",
         "SPM",
+        "GTCCR",
     ];
     assert_eq!(names, expected);
 }

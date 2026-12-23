@@ -22,7 +22,7 @@ use super::testing::{
     label, load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
 };
 use super::timer8::Timer8;
-use super::{ComponentFault, atmega16u2, atmega32u4, exint};
+use super::{ComponentFault, atmega16u2, atmega32u4, atmega2560, exint};
 
 // ---- the assembler itself ----
 
@@ -991,15 +991,21 @@ fn io_writes_take_effect_at_the_end_of_their_cycle() {
 /// memory that could make broken firmware look like it works.
 #[test]
 fn unmodelled_io_registers_are_faults() {
-    let mut mcu = load_elf(avr_asm!(
-        "
-            ldi r16, 0x87
-            sts GTCCR + 0x20, r16   ; halt the timers
-        done:
-            rjmp done
-        "
-    ));
-    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "GTCCR" })));
+    let mega2560 = || crystal_for(atmega2560::device(), 16_000_000).unprogram("JTAGEN");
+    let mut mcu = load_elf_for(
+        mega2560(),
+        avr_asm!(
+            mcu = "atmega2560",
+            "
+                ldi r16, 0x87
+                sts OCDR + 0x20, r16    ; the on-chip debug register
+            done:
+                rjmp done
+            "
+        ),
+    );
+    let fault = ComponentFault::Unmodelled { what: "OCDR" };
+    assert_eq!(mcu.run(100), Err(in_u1("ATmega2560", fault)));
     let through_io = avr_asm!(mcu = "atmega32u4", "in r16, ACSR ; through the I/O space");
     let mut mcu = load_elf_for(
         Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE").skip_start_up(),
@@ -1015,10 +1021,7 @@ fn unmodelled_io_registers_are_faults() {
     // plain memory.
     let mut mcu = load_elf(avr_asm!(
         "
-            ldi r16, 0x87
-            sts GTCCR + 0x20, r16
             sbi 0x00, 3
-            lds r17, GTCCR + 0x20
             in r18, 0x00
         done:
             rjmp done
@@ -1026,7 +1029,21 @@ fn unmodelled_io_registers_are_faults() {
     ));
     mcu.mem.unmodelled_io_as_memory();
     run_to_halt(&mut mcu);
-    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x87, 0x08));
+    assert_eq!(mcu.cpu.r[18], 0x08);
+    let stores = avr_asm!(
+        mcu = "atmega2560",
+        "
+            ldi r16, 0x87
+            sts OCDR + 0x20, r16
+            lds r17, OCDR + 0x20
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(mega2560(), stores);
+    mcu.mem.unmodelled_io_as_memory();
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[17], 0x87);
 }
 
 /// DS40002061B section 8.5.1: the general purpose I/O registers store
@@ -1064,8 +1081,8 @@ fn a_debugger_reads_and_writes_sram_and_registers() {
     mcu.write(0x003E, Size::Byte, 0xA5).unwrap(); // GPIOR0
     assert_eq!(mcu.read(0x003E, Size::Byte), Ok(0xA5));
 
-    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "GTCCR" });
-    assert_eq!(mcu.read(0x0043, Size::Byte), Err(fault));
+    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "a reserved I/O register" });
+    assert_eq!(mcu.read(0x0020, Size::Byte), Err(fault));
     let fault = in_atmega328p(ComponentFault::BadDataAddress { addr: 0x0900 });
     assert_eq!(mcu.read(0x0900, Size::Byte), Err(fault));
 }

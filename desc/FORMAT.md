@@ -249,9 +249,10 @@ gate = { register = "RCC.IOPENR", bit = 0 }
 reset = { MODER = 0xEBFF_FFFF }
 checked = true
 
-# Registers that several peripherals use, such as the AVR's GTCCR.
+# Registers that several peripherals use, such as the AVR's GTCCR. size, widths
+# and bits are optional, as for a kind's registers.
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = ["TC0", "TC1", "TC2"], checked = true }
 
 # What each pad carries besides its port: for an STM32, by alternate function
 # number, for an MSP430, by PxSEL2 and PxSEL as a number, 1 for PxSEL alone, or

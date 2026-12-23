@@ -44,6 +44,7 @@ pub mod exint;
 pub mod fuses;
 pub mod gpio;
 pub mod gpior;
+mod gtccr;
 pub mod jtag;
 pub mod layout;
 pub mod mega;

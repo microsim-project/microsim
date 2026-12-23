@@ -431,7 +431,7 @@ OSCCAL = 0x66
 # Section 18.4.1: GTCCR's TSM halts the timers, PSRSYNC resets the prescaler
 # that Timer/Counter0, 1, 3, 4 and 5 share, and PSRASY Timer/Counter2's.
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, by = [
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = [
   "TC0",
   "TC1",
   "TC3",

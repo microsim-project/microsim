@@ -29,8 +29,8 @@ use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::System;
 use crate::{
-    adc, comparator, cpu, exint, power, spi, spm, timer8, timer10, timer16, twi, usart, usb, wdt,
-    xmem,
+    adc, comparator, cpu, exint, gtccr, power, spi, spm, timer8, timer10, timer16, twi, usart, usb,
+    wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -355,6 +355,11 @@ pub(crate) enum Model {
     Gpior {
         layout: Layout,
     },
+    Gtccr {
+        /// The bits it has.
+        bits: u8,
+        timers: gtccr::Timers,
+    },
     Spm {
         layout: Layout,
         vector: u32,
@@ -464,6 +469,7 @@ impl Device {
                 plan(&mut planner, peripheral)?;
             }
         }
+        plan_gtccr(&mut planner)?;
         planner.finish()
     }
 
@@ -977,6 +983,45 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     if has("SPMCSR") {
         plan_spm(planner, peripheral)?;
     }
+    Ok(())
+}
+
+/// GTCCR, which the timers share whose prescalers it resets.
+fn plan_gtccr(planner: &mut Planner) -> Result<(), Error> {
+    let name = "GTCCR";
+    let Some(desc::Shared { register, by }) =
+        planner.chip.shared.iter().find(|shared| shared.register.name == name)
+    else {
+        return Ok(());
+    };
+    if !register.checked {
+        return unsupported("GTCCR is not checked");
+    }
+    let Some(bits) = register.bits else {
+        return unsupported("the description does not say which bits GTCCR has");
+    };
+    if register.size != 8 || register.reset != (desc::Reset { value: 0, defined: 0xFF }) {
+        return unsupported("GTCCR is not a byte that resets to 0");
+    }
+    let mut timers = gtccr::Timers::default();
+    for user in by {
+        let planned = planner.models.iter().find(|planned| planned.name == *user);
+        match planned.map(|planned| (&planned.model, planned.addresses[0])) {
+            Some((Model::Timer8 { asynchronous: true, .. }, address)) => {
+                timers.asynchronous.push(address);
+            }
+            Some((Model::Timer8 { .. } | Model::Timer16 { .. }, address)) => {
+                timers.synchronous.push(address);
+            }
+            _ => return unsupported(format!("GTCCR resets the prescaler of {user}")),
+        }
+    }
+    if !timers.asynchronous.is_empty() && bits as u8 & gtccr::PSRASY == 0 {
+        return unsupported("GTCCR has no PSRASY for the timer with a prescaler of its own");
+    }
+    let address = register.address as u16;
+    planner.take(address, name)?;
+    planner.add(name, vec![address], Model::Gtccr { bits: bits as u8, timers });
     Ok(())
 }
 

@@ -1736,7 +1736,7 @@ impl Loader<'_> {
                     address: entry.at,
                     size,
                     reset: reset(CHIP, name, &entry.reset, size)?,
-                    bits: None,
+                    bits: bits(CHIP, name, entry.bits, size)?,
                     widths,
                     byte_names: self.family.byte_names(CHIP, name, size)?,
                     checked: entry.checked,

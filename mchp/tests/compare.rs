@@ -1409,3 +1409,46 @@ fn stopped_timers_go_on_as_in_microchips_core() {
     pair.compare(u64::MAX);
     assert_eq!(pair.ours.cpu.r[4], 0xEF);
 }
+
+/// GTCCR halts Timer/Counter0 and 1 with TSM, also at clk/1, and starts their
+/// prescaler again (DS40002061B section 17.4.1). TSM alone halts neither.
+#[test]
+fn the_timers_are_halted_and_started_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+        .macro wait cycles
+            .rept \\cycles
+            nop
+            .endr
+        .endm
+            ldi r17, 0
+            ldi r18, 0x81           ; TSM and PSRSYNC
+            ldi r19, 0x01           ; PSRSYNC, and clk/1
+            ldi r20, 0x02           ; clk/8
+            ldi r21, 0x80           ; TSM
+            out GTCCR, r18
+            in r2, GTCCR
+            out TCCR0B, r20
+            sts TCCR1B, r19
+            wait 30
+            out GTCCR, r17          ; both start
+            wait 29
+            out GTCCR, r19          ; the prescaler starts again
+            in r3, GTCCR
+            wait 30
+            out GTCCR, r21          ; TSM alone
+            in r4, GTCCR
+            wait 30
+            out GTCCR, r18
+            wait 20
+            out GTCCR, r21          ; both start
+            wait 30
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("gtccr", elf);
+    pair.compare(u64::MAX);
+    assert_eq!([2, 3, 4].map(|r| pair.ours.cpu.r[r]), [0x81, 0, 0x80]);
+}

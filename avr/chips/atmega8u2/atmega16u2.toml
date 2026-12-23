@@ -257,7 +257,10 @@ CLKSTA = 0xD2
 # Section 14.5.1: GTCCR's TSM halts the two, and PSRSYNC resets the prescaler
 # that Timer/Counter0 and 1 share.
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1"], checked = true }
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x81, by = [
+  "TC0",
+  "TC1",
+], checked = true }
 
 # Tables 12-3, 12-6 and 12-9, and section 2.2 for the pins of no port. Figure
 # 1-1 also gives the analog comparator's inputs AIN0 to AIN6, which the tables

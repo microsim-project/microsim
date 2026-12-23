@@ -99,6 +99,13 @@ pub const TIMER2_CLOCKS: [ClockSelect; 8] = {
     ]
 };
 
+/// What GTCCR tells a timer whose prescaler is held in reset from
+/// [`BusCx::cycle`] on (TSM).
+pub(crate) const HOLD_PRESCALER: Signal = Signal { number: 2, data: [0; 2] };
+/// What it tells one whose prescaler starts again from 0 then: it was reset, or
+/// is held no longer.
+pub(crate) const RESET_PRESCALER: Signal = Signal { number: 3, data: [0; 2] };
+
 /// The edges from the one at which the synchroniser sees an edge on Tn to
 /// the count it makes.
 ///
@@ -109,6 +116,12 @@ pub const TIMER2_CLOCKS: [ClockSelect; 8] = {
 /// that is two edges more. DS40002211A section 18.3 says the same of the
 /// ATmega2560's Tn.
 const COUNT_DELAY: u64 = 2;
+
+/// A timer that counts Tn while GTCCR halts it.
+// TODO: measure on hardware whether it counts.
+const HALTED_TN: PeripheralFault = PeripheralFault::Undefined {
+    what: "a timer that counts Tn while GTCCR halts it (TSM, TCCRnB CSn)",
+};
 
 /// What reports Tn at an unclear level.
 const BY_TN: &str = "a timer's external clock";
@@ -461,8 +474,11 @@ pub struct Timer {
     /// Whether the prescaler is the timer's own, which stands while the timer
     /// is stopped, rather than one that runs freely from reset.
     own_prescaler: bool,
-    /// The cycle from which the prescaler counts.
+    /// The cycle from which the prescaler counts: of clkI/O where the timer
+    /// shares it, and of the timer's own clock where it does not.
     prescaler_from: u64,
+    /// Whether GTCCR holds the prescaler in reset, which halts the timer.
+    held: bool,
     /// How many cycles the prescaler has counted that the timer has not, whose
     /// clock a power reduction register stopped.
     prescaler_lead: u64,
@@ -534,6 +550,7 @@ impl Timer {
             clocks,
             own_prescaler: false,
             prescaler_from: 0,
+            held: false,
             prescaler_lead: 0,
             timsk: 0,
             tifr: 0,
@@ -654,11 +671,11 @@ impl Timer {
         wave.edges_to(level).filter(|_| settled && sampled)
     }
 
-    /// CPU cycles per count, or `None` while the timer is stopped or counts
-    /// Tn.
+    /// CPU cycles per count, or `None` while the timer is stopped, halted or
+    /// counts Tn.
     fn division(&self) -> Option<u64> {
         match self.clock() {
-            ClockSelect::Divided(division) => Some(division),
+            ClockSelect::Divided(division) if !self.held => Some(division),
             _ => None,
         }
     }
@@ -814,10 +831,14 @@ impl Timer {
     pub fn select_clock(&mut self, cs: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let to = self.clocks[usize::from(cs & CS)];
         let to_tn = matches!(to, ClockSelect::Tn { .. });
+        if to_tn && self.held {
+            return Err(HALTED_TN);
+        }
         if to_tn != self.external() {
             self.switch_tn(to_tn, cx)?;
         }
-        if self.own_prescaler {
+        // While the prescaler is held in reset, it stands at 0 for any clock.
+        if self.own_prescaler && !self.held {
             match (self.clock(), to) {
                 (ClockSelect::Stopped, _) => self.prescaler_from = cx.cycle,
                 (from, to) if from == to || to == ClockSelect::Stopped => {}
@@ -845,6 +866,16 @@ impl Timer {
         Ok(false)
     }
 
+    /// Take a signal at `cx.cycle`, up to which the timer has caught up.
+    ///
+    /// GTCCR resets the prescaler, or holds it in reset ([`HOLD_PRESCALER`],
+    /// [`RESET_PRESCALER`]). TSM with the prescaler's bit "ensures that the
+    /// corresponding Timer/Counters are halted" (DS40002061B section 17.4.1).
+    /// That is one at clk/1 too in Microchip's simulator core for the
+    /// ATmega168P, although figure 17-2 has clk/1 pass the prescaler. TSM alone
+    /// halts none there. The model does the same. Whether the edges of Tn are
+    /// counted meanwhile the datasheets do not say, so that faults.
+    ///
     /// A power reduction register stops the timer's clock from the next edge,
     /// or lets it run. "When the Timer/Counter1 is enabled, operation will
     /// continue like before the shutdown" (DS40002061B section 10.11.3). What
@@ -855,8 +886,30 @@ impl Timer {
                 what: "stopping the clock of a timer that counts Tn (PRR, TCCRnB CSn)",
             });
         }
+        if signal == HOLD_PRESCALER && self.external() {
+            return Err(HALTED_TN);
+        }
         self.follow_prescaler(cx);
+        if [HOLD_PRESCALER, RESET_PRESCALER].contains(&signal) {
+            self.held = signal == HOLD_PRESCALER;
+            self.prescaler_from = cx.cycle + self.prescaler_lead;
+        }
         Ok(())
+    }
+
+    /// The timer after a reset of the chip, where `initial` is the timer as it
+    /// was built.
+    ///
+    /// A prescaler that others share runs on, also where the timer's own clock
+    /// was stopped. One that GTCCR held in reset starts, as GTCCR is clear.
+    pub fn after_reset(&self, initial: &Timer, cx: &BusCx) -> Timer {
+        let mut timer = initial.clone();
+        timer.follow_prescaler(cx);
+        if !self.own_prescaler {
+            let now = cx.cycle + timer.prescaler_lead;
+            timer.prescaler_from = if self.held { now } else { self.prescaler_from };
+        }
+        timer
     }
 
     /// Count from the prescaler that the timer shares with others as it is
@@ -869,7 +922,7 @@ impl Timer {
     /// register stops one of them, and all of them. The datasheets do not say
     /// so. Microchip's simulator core for the ATmega168P does it with one.
     // TODO: measure on hardware whether the prescaler counts on.
-    pub fn follow_prescaler(&mut self, cx: &BusCx) {
+    fn follow_prescaler(&mut self, cx: &BusCx) {
         let io = cx.shared::<Shared>().io_clock.filter(|_| !self.own_prescaler);
         if let Some(io) = io {
             self.prescaler_lead = cx.cycle_of(io) - cx.cycle;
@@ -1010,7 +1063,7 @@ impl Timer {
     /// assuming that no register is written before then, and that Tn goes on as
     /// it is.
     fn next_raise(&self, wanted: u16, cx: &BusCx) -> Option<u64> {
-        if wanted == 0 || self.clock() == ClockSelect::Stopped {
+        if wanted == 0 || self.held || self.clock() == ClockSelect::Stopped {
             return None;
         }
         let mut counter = self.counter;

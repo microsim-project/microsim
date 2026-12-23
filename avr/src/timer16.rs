@@ -566,10 +566,9 @@ impl Registers for Timer16 {
         self.base.sleep(mode)
     }
 
-    /// The prescaler runs on, also where the timer's clock was stopped.
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
-        self.clone_from(initial);
-        self.base.follow_prescaler(cx);
+        let base = self.base.after_reset(&initial.base, cx);
+        *self = Timer16 { base, ..initial.clone() };
     }
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {

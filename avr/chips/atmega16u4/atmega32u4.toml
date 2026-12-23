@@ -364,7 +364,11 @@ CLKSTA = 0xC7
 # Section 12.4.1: GTCCR's TSM halts the three, and PSRSYNC resets the
 # prescaler that Timer/Counter0, 1 and 3 share.
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC3"], checked = true }
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = [
+  "TC0",
+  "TC1",
+  "TC3",
+], checked = true }
 
 # Tables 10-3, 10-6, 10-8, 10-11 and 10-13, and section 2.2 for the pins of
 # no port.

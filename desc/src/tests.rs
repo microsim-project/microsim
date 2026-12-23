@@ -234,7 +234,7 @@ base = 0x68
 checked = true
 
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC2"], checked = true }
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = ["TC0", "TC2"], checked = true }
 
 [pad]
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
@@ -680,6 +680,14 @@ fn a_shared_register_names_the_peripherals_that_use_it() {
     let [gtccr] = &chip.shared[..] else { panic!("not one shared register") };
     assert_eq!((gtccr.register.name.as_str(), gtccr.register.address), ("GTCCR", 0x43));
     assert_eq!(gtccr.by, ["TC0", "TC2"]);
+}
+
+#[test]
+fn a_shared_register_has_the_bits_the_chip_file_gives() {
+    let chip = avr();
+    assert_eq!(chip.shared[0].register.bits, Some(0x83));
+    let message = avr_error("bits = 0x83, by", "bits = 0x183, by");
+    assert!(message.contains("GTCCR's bits 0x183 are over 8 bits"), "{message}");
 }
 
 #[test]

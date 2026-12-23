@@ -429,6 +429,7 @@ pub struct Shared {
     pub at: u32,
     pub size: Option<u32>,
     pub reset: Reset,
+    pub bits: Option<u64>,
     pub widths: Option<Vec<u32>>,
     pub by: Vec<String>,
     #[serde(default)]

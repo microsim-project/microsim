@@ -406,7 +406,7 @@ fn registers_that_reset_to_other_than_zero() {
 fn gtccr_is_shared_by_every_timer() {
     let chip = atmega2560();
     let gtccr = chip.shared.iter().find(|s| s.register.name == "GTCCR").unwrap();
-    assert_eq!(gtccr.register.address, 0x43);
+    assert_eq!((gtccr.register.address, gtccr.register.bits), (0x43, Some(0b1000_0011)));
     let mut by = gtccr.by.clone();
     by.sort();
     assert_eq!(by, ["TC0", "TC1", "TC2", "TC3", "TC4", "TC5"]);
