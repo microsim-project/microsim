@@ -525,7 +525,8 @@ fn free_running_mode_converts_on_and_on() {
         mcu.step().unwrap();
     }
     assert_eq!(mcu.cycles() - first, 13 * 16);
-    assert_eq!(adc(&mcu, |regs| regs.read_adcsra() & ADSC), ADSC);
+    let cycle = mcu.cycles();
+    assert_eq!(adc(&mcu, |regs| regs.read_adcsra(cycle) & ADSC), ADSC);
 }
 
 // ---- the interrupt ----

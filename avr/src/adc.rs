@@ -77,7 +77,12 @@
 //! Reset, the prescaler's edges fall half a division later, as after
 //! ADEN, so that the conversion samples its input 2 cycles of the ADC's clock
 //! after the trigger and ends 13.5 after it, as table 26-1 has auto triggered
-//! conversions.
+//! conversions. "Three additional CPU clock cycles are used for synchronization
+//! logic" before it samples (section 26.4). The CPU sees the conversion start 3
+//! cycles late too, in Microchip's simulator core for the ATmega168P: from then
+//! ADSC reads as set.
+// TODO: measure on hardware when a triggered conversion samples, and when ADSC
+// reads as set.
 //!
 //! Once ADCL is read, conversions do not change ADC until ADCH is read, and
 //! their results are lost. ADIF is set all the same (section 26.2). ADLAR
@@ -125,7 +130,8 @@
 //! reference, free running mode with a differential channel, ADC noise
 //! reduction and
 //! idle mode with the ADC busy or auto triggered, and a sleep mode that stops
-//! the chip's clock during a conversion.
+//! the chip's clock during a conversion or while INT0, which wakes the chip,
+//! triggers one.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
@@ -185,8 +191,16 @@ const SAMPLE_HALVES: u64 = 3;
 const FIRST_SAMPLE_HALVES: u64 = 27;
 
 /// The cycles of the chip's clock from the last edge of a conversion to its
-/// end as the CPU sees it, as an Arduino Mega 2560 has them.
+/// end as the CPU sees it, as an Arduino Mega 2560 has them, and from the first
+/// edge of one that a trigger starts to ADSC reading as set.
 const SEEN_AFTER: u64 = 3;
+
+/// The cycles of the chip's clock that an auto triggered conversion samples
+/// later than its cycles of the ADC's have it (section 26.4).
+const SYNCHRONISING: u64 = 3;
+
+/// ADTS for INT0 (table 26-6).
+const BY_INT0: u8 = 2;
 
 /// The fastest clock of the ADC, table 31-9.
 const MAX_HZ: u64 = 1_000_000;
@@ -328,6 +342,15 @@ enum Input {
     Ground,
 }
 
+/// A conversion that is asked for.
+#[derive(Clone, Copy, Debug)]
+struct Request {
+    /// The edge of the write of ADSC, of the CPU halting for the noise canceler
+    /// or of the trigger.
+    at: u64,
+    triggered: bool,
+}
+
 /// What a conversion latches as it starts.
 #[derive(Clone, Copy, Debug)]
 struct Latched {
@@ -373,13 +396,14 @@ pub struct Regs {
     settling: Option<(u64, bool)>,
     /// Whether a conversion has initialised the analog circuitry since then.
     initialised: bool,
-    /// The edge of a write of ADSC, or of the CPU halting for the noise
-    /// canceler, whose conversion has not started yet.
-    requested: Option<u64>,
+    /// The conversion that is asked for and has not started yet.
+    requested: Option<Request>,
     /// Whether a conversion is under way.
     converting: bool,
     /// DIDR0, DIDR1 and DIDR2.
     didr: [Didr; 3],
+    /// The first cycle in which ADSC reads as set for a conversion.
+    adsc_from: u64,
     /// How often ADEN has been cleared, which ends a conversion.
     disabled: u64,
 }
@@ -433,6 +457,7 @@ pub fn placed(
         initialised: false,
         requested: None,
         converting: false,
+        adsc_from: 0,
         didr,
         disabled: 0,
     };
@@ -451,10 +476,10 @@ async fn converter(cx: &Cx<Regs>) {
     loop {
         let (request, trigger, settling) = cx.access(|regs, bus| {
             regs.follow_trigger(bus);
-            let request = regs.requested.map(|at| (at, regs.disabled));
+            let request = regs.requested.map(|request| (request, regs.disabled));
             (request, regs.trigger(), regs.settling.map(|(at, _)| at))
         });
-        let Some((at, disabled)) = request else {
+        let Some((request, disabled)) = request else {
             let waits = [
                 Some(cx.written()),
                 trigger.map(|net| cx.changed(net)),
@@ -463,16 +488,17 @@ async fn converter(cx: &Cx<Regs>) {
             first(waits.into_iter().flatten()).await;
             continue;
         };
-        if let Err(fault) = convert(cx, at, disabled).await {
+        if let Err(fault) = convert(cx, request, disabled).await {
             return cx.fault(fault);
         }
     }
 }
 
-/// Convert as asked at the edge `at`, and on in free running mode, until the
-/// ADC is disabled, which it has been `disabled` times before.
-async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), PeripheralFault> {
-    let mut start = cx.regs(|regs| regs.edge_from(at));
+/// Convert as `request` asks, and on in free running mode, until the ADC is
+/// disabled, which it has been `disabled` times before.
+async fn convert(cx: &Cx<Regs>, request: Request, disabled: u64) -> Result<(), PeripheralFault> {
+    let mut start = cx.regs(|regs| regs.edge_from(request.at));
+    let mut synchronising = if request.triggered { SYNCHRONISING } else { 0 };
     loop {
         if !reach(cx, start, disabled).await {
             return Ok(());
@@ -483,7 +509,8 @@ async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), Peripheral
         } else {
             (SAMPLE_HALVES, CYCLES)
         };
-        if !reach(cx, start + halves * latched.division / 2, disabled).await {
+        let sample = start + halves * latched.division / 2 + synchronising;
+        if !reach(cx, sample, disabled).await {
             return Ok(());
         }
         let code = cx.access(|regs, bus| regs.sample(latched, bus))?;
@@ -494,7 +521,7 @@ async fn convert(cx: &Cx<Regs>, at: u64, disabled: u64) -> Result<(), Peripheral
         if !cx.regs(|regs| regs.complete(code)) {
             return Ok(());
         }
-        start = end;
+        (start, synchronising) = (end, 0);
     }
 }
 
@@ -764,10 +791,10 @@ impl Regs {
         if self.admux & ADLAR != 0 { result << 6 } else { result }
     }
 
-    fn read_adcsra(&self) -> u8 {
+    fn read_adcsra(&self, cycle: u64) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         bit(self.aden, ADEN)
-            | bit(self.busy(), ADSC)
+            | bit(self.busy() && cycle >= self.adsc_from, ADSC)
             | bit(self.adate, ADATE)
             | bit(self.adif, ADIF)
             | bit(self.adie, ADIE)
@@ -800,7 +827,7 @@ impl Regs {
         self.adie = value & ADIE != 0;
         self.adps = value & ADPS;
         if value & ADSC != 0 && aden && !self.busy() {
-            self.requested = Some(cycle);
+            self.request(cycle);
         }
         self.reselect(before, cx);
         Ok(())
@@ -848,6 +875,12 @@ impl Regs {
         }
     }
 
+    /// Ask for a conversion at the edge `at`, by other than a trigger.
+    fn request(&mut self, at: u64) {
+        self.adsc_from = at;
+        self.requested = Some(Request { at, triggered: false });
+    }
+
     /// Follow the source of auto triggers, and start a conversion at its
     /// rising edge (section 26.3).
     fn follow_trigger(&mut self, cx: &BusCx) {
@@ -865,7 +898,10 @@ impl Regs {
         self.settling = None;
         let was_high = std::mem::replace(&mut self.trigger_high, high);
         if edge && high && !was_high && self.aden && !self.busy() {
-            (self.prescaler_from, self.requested) = (Some(cx.cycle), Some(cx.cycle));
+            let at = cx.cycle;
+            self.prescaler_from = Some(at);
+            self.adsc_from = self.edge_from(at) + SEEN_AFTER;
+            self.requested = Some(Request { at, triggered: true });
         }
     }
 }
@@ -899,7 +935,7 @@ impl MemoryMapped for Regs {
                 self.locked = false;
                 (self.data(cx) >> 8) as u8
             }
-            ADCSRA => self.read_adcsra(),
+            ADCSRA => self.read_adcsra(cx.cycle),
             ADCSRB => {
                 let bit = |set: bool, bit: u8| if set { bit } else { 0 };
                 bit(self.acme, ACME) | bit(self.mux5, MUX5) | self.adts
@@ -976,6 +1012,12 @@ impl Registers for Regs {
             if self.busy() {
                 return unmodelled("a sleep mode that stops the ADC's clock during a conversion");
             }
+            // INT0 is detected in those modes too.
+            if self.aden && self.selection() == Some(BY_INT0) {
+                return undefined(
+                    "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)",
+                );
+            }
             return Ok(false);
         }
         if !self.aden {
@@ -988,7 +1030,7 @@ impl Registers for Regs {
                 "ADC noise reduction mode with the ADC busy or auto triggered"
             });
         }
-        self.requested = Some(cx.cycle);
+        self.request(cx.cycle);
         Ok(true)
     }
 

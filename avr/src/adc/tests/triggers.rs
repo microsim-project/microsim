@@ -153,6 +153,48 @@ fn an_auto_triggered_conversion_ends_13_5_adc_clock_cycles_after_its_trigger() {
     }
 }
 
+/// Section 26.3: "The ADSC bit will be read as one during a conversion,
+/// independently of how the conversion was started." In Microchip's simulator
+/// core for the ATmega168P the CPU reads it so from 3 cycles after the start,
+/// which is half a cycle of the ADC's clock after the trigger.
+#[test]
+fn adsc_reads_as_set_3_cycles_after_an_auto_triggered_conversion_starts() {
+    let mut mcu = following(TC0_OVERFLOW, BY_16);
+    set(&mut mcu, TCCR0B, 1);
+    assert!(triggers_within(&mut mcu, 300));
+    let trigger = prescaler_from(&mcu);
+    let mut adsc = || {
+        mcu.step().unwrap();
+        mcu.read(ADCSRA.into(), Size::Byte).unwrap() & u32::from(ADSC) != 0
+    };
+    assert!(!adsc(), "the conversion is only asked for");
+    while !adsc() {}
+    assert_eq!(mcu.cycles(), trigger + 8 + 3);
+}
+
+/// Table 26-1: auto triggered conversions sample two cycles of the ADC's clock
+/// after the start. Section 26.4: "Three additional CPU clock cycles are used
+/// for synchronization logic."
+#[test]
+fn an_auto_triggered_conversion_samples_2_adc_clock_cycles_and_3_cycles_after_its_trigger() {
+    // ADC0 goes from 1 V to 2 V in the cycle before or after the sample.
+    for (at, volts) in [(2 * 16 + 3 - 1, 2.0), (2 * 16 + 3 + 1, 1.0)] {
+        let mut mcu = following(TC0_OVERFLOW, BY_16);
+        set(&mut mcu, ADMUX, AVCC);
+        let adc0 = hold(&mut mcu, "PF0", 1.0);
+        set(&mut mcu, TCCR0B, 1);
+        assert!(triggers_within(&mut mcu, 300));
+        let trigger = prescaler_from(&mcu);
+        while mcu.cycles() < trigger + at {
+            mcu.step().unwrap();
+        }
+        mcu.sim.set_source(adc0, 2.0);
+        until_adif(&mut mcu);
+        let expected = code(volts, VCC);
+        assert_eq!(adc(&mcu, |regs| regs.result), Some(expected), "{at} cycles after it");
+    }
+}
+
 /// Section 26.3: "If the trigger signal still is set when the conversion
 /// completes, a new conversion will not be started."
 #[test]
@@ -221,4 +263,26 @@ fn switching_to_free_running_mode_starts_nothing_even_with_adif_set() {
     set(&mut mcu, ADCSRB, 0);
     assert!(!triggers_within(&mut mcu, 2000));
     assert!(!adc(&mcu, Regs::busy));
+}
+
+/// INT0 is detected in power-down mode, where the ADC has no clock: the
+/// datasheet does not say what becomes of its trigger.
+#[test]
+fn a_sleep_that_stops_the_adc_with_int0_as_its_trigger_faults() {
+    let program = avr_asm!(
+        mcu = "atmega2560",
+        "
+            sts ADCSRB, r18
+            sts ADMUX, r17
+            sts ADCSRA, r16
+            ldi r22, 0x05           ; power-down, SE
+            out SMCR, r22
+            sleep
+        halt:
+            rjmp halt
+        "
+    );
+    let mcu = chip(board(), program, ADEN | ADATE | BY_128, AVCC | GND, INT0);
+    let what = "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)";
+    assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
 }

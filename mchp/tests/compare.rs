@@ -1452,3 +1452,49 @@ fn the_timers_are_halted_and_started_as_in_microchips_core() {
     pair.compare(u64::MAX);
     assert_eq!([2, 3, 4].map(|r| pair.ours.cpu.r[r]), [0x81, 0, 0x80]);
 }
+
+/// TOV0 triggers the ADC (DS40002061B sections 24.3 and 24.4) while it is
+/// enabled: ADSC and ADIF read the same in every cycle, from the overflow to
+/// the end of the conversion and as the next overflow follows, with TOV0 left
+/// set and then cleared. Where setting ADATE or changing ADTS meets a flag that
+/// is set, the model follows figure 24-2 and Microchip's core does not, so that
+/// is left out.
+#[test]
+fn a_timer_triggers_the_adc_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+        .macro look count
+            .rept \\count
+            lds r24, ADCSRA
+            .endr
+        .endm
+            ldi r16, 0x4F           ; AVCC, GND
+            sts ADMUX, r16
+            ldi r16, 0xC4           ; ADEN, ADSC, clk/16
+            sts ADCSRA, r16
+            look 250
+            ldi r16, 0x04           ; TOV0
+            sts ADCSRB, r16
+            ldi r16, 0xB4           ; ADEN, ADATE, ADIF, clk/16
+            sts ADCSRA, r16
+            ldi r17, 1
+            ldi r18, 0xF0
+            out TCNT0, r18
+            out TCCR0B, r17         ; clk/1
+            look 200                ; the overflow after the first triggers none
+            sts ADCSRA, r16         ; clears ADIF
+            out TIFR0, r17
+            look 200
+            sts ADCSRA, r16
+            out TIFR0, r17
+            nop                     ; in the other cycles
+            look 200
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("adc trigger", elf);
+    pair.compare(u64::MAX);
+    assert_eq!(pair.ours.cpu.r[24], 0xE4, "the last overflow triggered a conversion");
+}
