@@ -1,0 +1,22 @@
+# Changelog
+
+What changes for users of `microsim`, whichever crate it comes from. The crates
+that it re-exports have changelogs of their own, with the changes to their APIs.
+
+## 0.1.0 (unreleased)
+
+The first release.
+
+- Runs ELF firmware on simulated chips:
+  - STM32: STM32C031, STM32G071 and STM32F303
+  - PY32: PY32F030, PY32F003, PY32F002A, PY32F002B and PY32F002B-C
+  - Raspberry Pi: RP2040
+  - AVR: ATmega328P, ATmega168P, ATmega32U4, ATmega2560 and ATmega16U2
+  - STM8: STM8S003, STM8S103, STM8S105 and STM8S207
+  - MSP430: MSP430G2553 and MSP430FR2433
+- Has the W65C02S with a board around it, and the RP2350's Hazard3 core.
+- Models parts around the chip: logic, memories, I/O expanders, a real-time
+  clock and a thermometer among them.
+- Builds boards from the netlists that KiCad exports.
+- Talks to the firmware over a serial port or as a USB host.
+- Writes waveforms as VCD.
