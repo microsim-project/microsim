@@ -12,8 +12,8 @@ use std::ops::{Range, RangeBounds};
 use super::track::Track;
 use super::wave::Half;
 use super::{
-    Change, Changes, Connection, Cursor, Drive, Level, Net, NetId, Nets, Path, Rails, Reread,
-    Square, Target, Through, Time, Wave, When,
+    Change, Changes, Connection, Cursor, Disorder, Drive, Level, Net, NetId, Nets, Path, Rails,
+    Reread, Square, Target, Through, Time, Wave, When,
 };
 use crate::Voltage;
 
@@ -561,16 +561,13 @@ impl Nets {
                 continue;
             }
             let before = input.last();
-            // Batches come in time order on each net, and on those that
-            // resistors connect to it, but not across all nets: a CPU that
-            // runs ahead drives its pins before another
-            // component's earlier change arrives. A reading changes with
-            // its own net, or with what ties nets to its rails, which go
-            // in time order as such changes do.
-            assert!(
-                time >= since,
-                "an input's reading changed at {time}, before its last change at {since}"
-            );
+            // A reading changes with its own net, or with what ties nets to its
+            // rails, each of which may have changed later than the other does
+            // now.
+            if time < since {
+                self.disorder.get_or_insert(Disorder { net: input.net, time, last: since });
+                continue;
+            }
             // Back within the instant, the track has no change, but someone
             // may have seen the reading in between.
             input.track.note(reading, time);

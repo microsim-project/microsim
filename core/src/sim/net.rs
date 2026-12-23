@@ -334,6 +334,17 @@ pub struct Unpowered {
     pub component: ComponentId,
 }
 
+/// A change of a net, or of what an input on it reads, from before its last
+/// one: see [`Nets::take_disorder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disorder {
+    pub net: NetId,
+    /// When the change was to be.
+    pub time: Time,
+    /// When the last one before it was.
+    pub last: Time,
+}
+
 /// What one driver contributes to a net.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Drive {
@@ -863,6 +874,8 @@ pub struct Nets {
     /// Drivers that an instant ended carrying more than their maximum
     /// current, not collected yet.
     overcurrents: VecDeque<Overcurrent>,
+    /// The first change that came out of the order of time, not collected yet.
+    disorder: Option<Disorder>,
     /// When the first change since an instant last ended was that may have
     /// changed the currents on every net: one of a source, or a drive of a
     /// net that is not a leaf.
@@ -1230,7 +1243,8 @@ impl Nets {
 
     /// Change what a driver contributes, at the given time: a batch of one.
     ///
-    /// Times must not go backwards on any one net.
+    /// Times must not go backwards on any one net: see
+    /// [`Nets::take_disorder`].
     pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
         self.drive_together([(driver, drive, time)]);
     }
@@ -1297,30 +1311,36 @@ impl Nets {
     }
 
     /// Count `net` among those that the batch being applied at `time` may
-    /// change, with its wave before.
-    fn touch(&mut self, net: NetId, time: Time) {
+    /// change, with its wave before. Whether it can change then, as it has not
+    /// changed later.
+    fn touch(&mut self, net: NetId, time: Time) -> bool {
         let state = &mut self.nets[net.index()];
         let last @ (last_time, _) = state.track.last();
-        assert!(
-            time >= last_time,
-            "net {} driven at {time}, before its last change at {last_time}",
-            state.name
-        );
+        if time < last_time {
+            self.disorder.get_or_insert(Disorder { net, time, last: last_time });
+            return false;
+        }
         if !std::mem::replace(&mut state.touched, true) {
             self.touched.push((net, last, time));
         }
+        true
     }
 
     /// Have `net` carry `wave` from `time` on, outside a batch.
     fn change_wave(&mut self, net: NetId, wave: Wave, time: Time) {
         self.advance(time);
         let state = &mut self.nets[net.index()];
-        let before = state.track.last();
-        state.track.note(wave, time);
-        if wave != before.1 {
-            self.count_change(net, before, wave);
-            self.report(net);
+        let before @ (last, carried) = state.track.last();
+        if wave == carried {
+            return;
         }
+        if time < last {
+            self.disorder.get_or_insert(Disorder { net, time, last });
+            return;
+        }
+        state.track.note(wave, time);
+        self.count_change(net, before, wave);
+        self.report(net);
     }
 
     /// Count that a wave on `net`, its own or an input's, was `before.1` since
@@ -1377,7 +1397,9 @@ impl Nets {
     /// of 256 five times (`cargo bench -p microsim-life --bench board`).
     fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
         let (net_id, index) = self.drivers[driver.0 as usize];
-        self.touch(net_id, time);
+        if !self.touch(net_id, time) {
+            return;
+        }
         let net = &mut self.nets[net_id.0 as usize];
         let joins_before = net.joins();
         let before = std::mem::replace(&mut net.drivers[index].drive, drive);
@@ -1552,6 +1574,15 @@ impl Nets {
     /// oldest first: see [`Nets::settle`].
     pub fn take_short(&mut self) -> Option<(NetId, Time)> {
         self.shorts.pop_front()
+    }
+
+    /// The first change that was to be made before the last one of its net, or
+    /// of what an input on it reads, since this was last called.
+    ///
+    /// Such a change is not made, or not on every net that it has to do with,
+    /// so what the nets carry is not to be relied on from then on.
+    pub fn take_disorder(&mut self) -> Option<Disorder> {
+        self.disorder.take()
     }
 
     /// A driver without rails that began to drive, oldest first.
@@ -2308,12 +2339,33 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "before its last change")]
-    fn driving_a_net_in_its_past_is_an_error() {
+    fn a_net_driven_in_its_past_stays_as_it_is_and_says_so() {
         let mut nets = Nets::new();
         let net = nets.add("N");
         let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::from_ns(5));
-        nets.drive(driver, Drive::Low, Time::from_ns(4));
+        assert_eq!(nets.take_disorder(), None);
+        for ns in [4, 3] {
+            nets.drive(driver, Drive::Low, Time::from_ns(ns));
+        }
+        let (time, last) = (Time::from_ns(4), Time::from_ns(5));
+        assert_eq!(nets.take_disorder(), Some(Disorder { net, time, last }), "the first");
+        assert_eq!(nets.take_disorder(), None);
+        assert_eq!(nets.history(net).len(), 2);
+    }
+
+    /// An element with an earlier time than the last change of its net.
+    #[test]
+    fn an_element_added_in_the_past_of_its_net_is_not_put_into_its_history() {
+        let mut nets = Nets::new();
+        let [net, other] = ["N", "OTHER"].map(|name| nets.add(name));
+        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::High, Time::from_ns(5));
+        let capacitance = crate::units::Capacitance::from_nf(100);
+        let element = Element::Capacitor { ends: [net, other], capacitance };
+        nets.add_element(BENCH, element, Time::from_ns(4));
+        let (time, last) = (Time::from_ns(4), Time::from_ns(5));
+        assert_eq!(nets.take_disorder(), Some(Disorder { net, time, last }));
+        assert_eq!(nets.history(net).len(), 2);
     }
 }

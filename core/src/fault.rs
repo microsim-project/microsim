@@ -22,6 +22,14 @@ pub enum Fault {
     /// loop with no delay in it. `components` are those that woke in the
     /// last round.
     Oscillation { time: Time, components: Vec<Component> },
+    /// What `net` carries, or an input on it reads, changed at `time`, but had
+    /// changed at `last` already, which is later. The nets keep their changes
+    /// in the order of time, so they cannot take one from before.
+    ///
+    /// Chips that drive nets that have to do with each other get out of step
+    /// where one ends an instruction past the end of a run and another does
+    /// not get as far.
+    OutOfOrder { net: String, time: Time, last: Time },
 }
 
 impl fmt::Display for Fault {
@@ -40,6 +48,11 @@ impl fmt::Display for Fault {
                 f,
                 "the simulation did not settle at {time}: {} keep waking each other",
                 list(components)
+            ),
+            Fault::OutOfOrder { net, time, last } => write!(
+                f,
+                "{net} changed at {time}, but had changed at {last} already: chips on it are out \
+                 of step"
             ),
         }
     }
@@ -288,6 +301,11 @@ mod tests {
         assert_eq!(
             oscillation.to_string(),
             "the simulation did not settle at 3 µs: U1 (74HC74), bench keep waking each other"
+        );
+        let last = Time::from_us(4);
+        assert_eq!(
+            Fault::OutOfOrder { net: "D".into(), time, last }.to_string(),
+            "D changed at 3 µs, but had changed at 4 µs already: chips on it are out of step"
         );
     }
 

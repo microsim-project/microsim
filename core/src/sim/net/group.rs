@@ -247,8 +247,9 @@ impl Nets {
     pub(super) fn spread(&mut self, net: NetId, time: Time) {
         for group in self.groups_at(net) {
             for (net, wave) in self.group_waves(group) {
-                self.touch(net, time);
-                self.nets[net.index()].track.note(wave, time);
+                if self.touch(net, time) {
+                    self.nets[net.index()].track.note(wave, time);
+                }
             }
         }
     }

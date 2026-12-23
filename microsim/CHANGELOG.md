@@ -21,6 +21,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - A component that is added to nets which are driven already, such as a chip on a
   supply that is switched on, changes their voltages and what is read from them
   at once. Before, that could wait for the next change on the board.
+- Breaking: chips that drive connected nets out of step, as they may after a run
+  that ended within an instruction of one, stop the next with a new
+  `Fault::OutOfOrder`. It was a panic.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
   `microsim-loader` and `microsim-netlist`.
 

@@ -1100,12 +1100,14 @@ fn a_device_not_added_as_a_cpu_cannot_be_had_as_one() {
 }
 
 /// A CPU each of whose instructions reaches outside it, at the given
-/// times. It logs the level of `IN` that each access sees.
+/// times. It logs the level of `IN` that each access sees, and drives `output`
+/// high in the last.
 struct Accessor {
     name: char,
     time: Time,
     accesses: Vec<Time>,
     input: NetId,
+    output: Option<DriverId>,
     log: Log<(char, Time, Level)>,
 }
 
@@ -1138,6 +1140,9 @@ impl Cpu for Accessor {
         assert_eq!(cx.time, at, "an access is resumed at its time");
         self.log.lock().unwrap().push((self.name, at, cx.nets.level(self.input)));
         self.time = at;
+        if let Some(output) = self.output.filter(|_| self.accesses.is_empty()) {
+            cx.drive(output, Drive::High);
+        }
         Ok(Activity::Running)
     }
 
@@ -1166,6 +1171,7 @@ fn accesses_of_several_cpus_happen_in_time_order() {
             time: Time::ZERO,
             accesses,
             input,
+            output: None,
             log: log.clone(),
         });
     }
@@ -1199,11 +1205,69 @@ fn an_instruction_waiting_for_an_access_at_the_deadline_finishes() {
         time: Time::ZERO,
         accesses: vec![Time::from_us(12)],
         input,
+        output: None,
         log: log.clone(),
     });
 
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
     assert_eq!(*log.lock().unwrap(), [('A', Time::from_us(12), Level::Floating)]);
+}
+
+/// A finishes its instruction past the end of a run, where it drives FIRST at
+/// 12 µs. B is behind it then, and in the next run drives the net that
+/// `connect` gives, FIRST or SECOND, at 11 µs, before a change that has been
+/// made already.
+fn late_drive(connect: impl FnOnce(&mut Sim, [NetId; 2]) -> NetId) -> Result<Stop, Fault> {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
+    let nets = ["FIRST", "SECOND"].map(|name| sim.add_net(name));
+    let us = |times: &[u64]| times.iter().map(|&us| Time::from_us(us)).collect();
+    let second = connect(&mut sim, nets);
+    for (name, net, accesses) in [('A', nets[0], us(&[12])), ('B', second, us(&[10, 11]))] {
+        let mut builder = sim.build(bench);
+        let output = Some(builder.add_driver(net, Electrical::PLACEHOLDER));
+        let log = Log::default();
+        builder.add_cpu(Accessor { name, time: Time::ZERO, accesses, input: net, output, log });
+    }
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    sim.run_until(Time::from_us(20))
+}
+
+fn out_of_order(net: &str) -> Result<Stop, Fault> {
+    let (time, last) = (Time::from_us(11), Time::from_us(12));
+    Err(Fault::OutOfOrder { net: net.into(), time, last })
+}
+
+#[test]
+fn a_drive_before_the_last_change_of_its_net_stops_the_run() {
+    let link = |sim: &mut Sim, ends: [NetId; 2]| {
+        let resistance = Resistance::from_ohms(1_000);
+        let link = sim.add_component("R1", None);
+        sim.build(link).add_element(Element::Resistor { ends, resistance });
+        ends[1]
+    };
+    assert_eq!(late_drive(|_, [first, _]| first), out_of_order("FIRST"), "both drive one net");
+    assert_eq!(late_drive(link), out_of_order("SECOND"), "a resistor joins the two");
+    assert_eq!(late_drive(|_, [_, second]| second), Ok(Stop::Halted), "nothing joins them");
+}
+
+/// FIRST is read against a supply that SECOND is, which is off at first.
+#[test]
+fn a_drive_of_a_supply_before_the_last_change_of_what_is_read_against_it_stops_the_run() {
+    let supply = |sim: &mut Sim, [first, second]: [NetId; 2]| {
+        sim.add_crossing(first, second, 1.0);
+        let gnd = sim.nets().find("GND").expect("a net");
+        let pull = sim.build(ComponentId(0)).add_driver(second, Electrical::PLACEHOLDER);
+        sim.schedule_drive(pull, Drive::PullDown, Time::ZERO);
+        let switched = sim.add_component("U1", None);
+        sim.set_rails(switched, Rails { vcc: second, gnd });
+        let out = sim.add_net("OUT");
+        sim.build(switched).add_driver(out, Electrical::PLACEHOLDER);
+        second
+    };
+    assert_eq!(late_drive(supply), out_of_order("FIRST"));
 }
 
 #[test]

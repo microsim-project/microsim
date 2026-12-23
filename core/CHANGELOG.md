@@ -16,6 +16,8 @@ What changes for users of `microsim-core`.
 - A driven net that becomes a rail, or gets a source on it, is at its new voltage
   at once, and inputs read what is added from then on. Before, both could keep
   the old value until something else changed.
+- Breaking: a change of a net from before its last one stops the run with a new
+  `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
   whose own methods do the same, the latter in cycles.
 

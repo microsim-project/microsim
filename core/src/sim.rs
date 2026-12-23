@@ -74,7 +74,8 @@ pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 pub use time::{Clock, ClockChange, ParseTimeError, Rate, Time};
 
 use self::net::{
-    Contention, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId, Unpowered,
+    Contention, Disorder, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId,
+    Unpowered,
 };
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault, PeripheralFault};
@@ -302,6 +303,9 @@ impl Sim {
     /// Contentions and overcurrents that instants ended with are recorded as
     /// findings first.
     fn check(&mut self) -> Result<(), Fault> {
+        if let Some(Disorder { net, time, last }) = self.nets.take_disorder() {
+            return Err(Fault::OutOfOrder { net: self.nets.name(net).to_owned(), time, last });
+        }
         if let Some(Unpowered { net, time, component }) = self.nets.take_unpowered() {
             let net = self.nets.name(net).to_owned();
             return Err(self.in_component(component, ComponentFault::NoRails { net, time }));
