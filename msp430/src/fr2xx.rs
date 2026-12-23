@@ -17,6 +17,7 @@ pub mod cs;
 pub mod eusci_a;
 pub mod eusci_b;
 pub mod frctl;
+pub mod mpy32;
 pub mod pmm;
 pub mod reset;
 pub mod sfr;
@@ -83,6 +84,8 @@ mod crc_tests;
 mod errata_tests;
 #[cfg(test)]
 mod i2c_tests;
+#[cfg(test)]
+mod mpy32_tests;
 #[cfg(test)]
 mod port_tests;
 #[cfg(test)]
