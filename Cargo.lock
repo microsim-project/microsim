@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "atdf2chipdesc"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "microsim-atdf",
  "microsim-desc",
@@ -246,7 +246,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "microsim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-arm",
  "microsim-avr",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-asm"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "microsim-loader",
  "proc-macro2",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-atdf"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "roxmltree",
 ]
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "microsim",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-life"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim",
 ]
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-mchp"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "microsim-asm",
  "microsim-avr",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-msp430"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-svd"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "roxmltree",
 ]
@@ -674,7 +674,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "svd2chipdesc"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "microsim-desc",
  "microsim-svd",

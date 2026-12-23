@@ -45,6 +45,14 @@ msrv:
 deny:
   cargo deny check all
 
+# Check that the crates' versions fit the changes of their APIs since the published ones
+semver:
+  cargo semver-checks --workspace
+
+# Check that every crate can be published, without publishing
+publish-check *args:
+  cargo publish --workspace --dry-run --locked {{args}}
+
 # Assemble the inline test programs of one crate into its cache, such as `microsim-stm32`
 asm crate:
   MICROSIM_ASM=update cargo test -p {{crate}} --all-targets --all-features --no-run

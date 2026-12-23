@@ -170,6 +170,7 @@
               (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
               pkgs.taplo
               pkgs.cargo-deny
+              pkgs.cargo-semver-checks
 
               # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
               # with newlib, riscv32-none-elf-gcc with newlib, cc65 for the

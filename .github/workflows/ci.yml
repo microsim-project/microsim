@@ -1,7 +1,7 @@
 name: CI
 
-# What scripts/pre-commit.sh checks, and the build with the oldest supported
-# Rust.
+# What scripts/pre-commit.sh checks, the build with the oldest supported Rust,
+# and whether the crates can be published with the versions they have.
 
 on:
   push:
@@ -98,6 +98,29 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2.1.5
         with:
           command: check all
+
+  semver:
+    name: cargo-semver-checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: cargo-semver-checks@0.52.0
+      # Against the latest release of each crate on crates.io.
+      - run: cargo semver-checks --workspace
+
+  publish:
+    name: publish dry run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      # Packages every published crate and builds it from its package.
+      - run: cargo publish --workspace --dry-run --locked
 
   lockfile:
     name: actions lockfile

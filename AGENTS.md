@@ -39,8 +39,8 @@ Only what the names do not say:
 - `microsim` is the façade crate that users depend on. It re-exports the others
   behind features.
 - Each chip family has a crate, such as `stm32` or `avr`. A CPU core that more
-  than one family uses has a crate of its own, such as `arm`. Other cores are in
-  the crate of their family.
+  than one family uses has a crate of its own, such as `arm`. Other cores are
+  in the crate of their family.
 - Crates that are not part of the product, such as those in `tools`, have
   `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `resources` is a git submodule with the Microchip device packs. Some tests
@@ -50,68 +50,66 @@ Only what the names do not say:
   git submodule update --init resources
   ```
 
-- `vendor` has test suites by others as git submodules: those for the
-  W65C02S core's ignored tests, and riscv-arch-test, from which
-  `riscv/tests/arch/build.sh` builds the checked-in programs of the
-  RISC-V core's tests:
+- `vendor` has test suites by others as git submodules: those for the W65C02S
+  core's ignored tests, and riscv-arch-test, from which
+  `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
+  core's tests:
 
   ```sh
   git submodule update --init vendor
   ```
 
-- Test firmware is checked in as ELF files, next to its source and a
-  `build.sh` that rebuilds it. Change the source, rerun `build.sh` and commit
-  both.
+- Test firmware is checked in as ELF files, next to its source and a `build.sh`
+  that rebuilds it. Change the source, rerun `build.sh` and commit both.
 - Small test programs are written inline with `microsim_asm::avr_asm!` or
   `thumb_asm!`, which assemble them with the platform's toolchain. Each crate
   keeps the results in `tests/asm`, so that the tests build without it. After
   changing one, run `scripts/asm-cache.sh` and commit the cache.
-- `tools` has what the tests and descriptions are made with, which the
-  product does not depend on: `asm`, the readers `svd` and `atdf`, the reference
+- `tools` has what the tests and descriptions are made with, which the product
+  does not depend on: `asm`, the readers `svd` and `atdf`, the reference
   tracers for the differential tests, `mchp`, which loads Microchip's simulator
   from the `resources` submodule, and the tools that draft chip descriptions
   from SVD and ATDF.
 
 ## Datasheets
 
-Every modelled component, on the chip or off it, has its datasheet or manual
-in the private `../datasheets` repository: the PDF, a `pdftotext -layout`
-extract and an entry in `index.toml`. Add the document before or together with
-the model. Read what it says from the extract, never from memory.
+Every modelled component, on the chip or off it, has its datasheet or manual in
+the private `../datasheets` repository: the PDF, a `pdftotext -layout` extract
+and an entry in `index.toml`. Add the document before or together with the
+model. Read what it says from the extract, never from memory.
 
 ## Code
 
-- Prefer simple, clear code over clever code. Cleverness has to earn its
-  place: keep it only where a measurement shows it pays off in performance,
-  and say so in a comment.
+- Prefer simple, clear code over clever code. Cleverness has to earn its place:
+  keep it only where a measurement shows it pays off in performance, and say so
+  in a comment.
 
 ## Tests
 
 - Every behaviour has a unit test.
 - Every behaviour a datasheet describes, such as a cycle count, a register's
   bits or a timing limit, has a unit test of its own. A comment cites the
-  document's number and revision and the section or page, such as
-  `DS40002061B section 8.4`.
+  document's number and revision and the section or page, such as `DS40002061B
+  section 8.4`.
 - Test against what the datasheet says, not against what the code does.
 - Name tests as sentences that state the behaviour:
   `erased_eeprom_reads_as_all_ones`.
 - The differential tests against simavr, Unicorn, Hazard3's RTL, ucsim_stm8,
   GDB's MSP430 simulator and Microchip's simulator are `#[ignore]`d. `nix
-  develop` sets `SIMAVR_TRACE`, `UNICORN_TRACE`, `HAZARD3_TRACE`,
-  `UCSIM_TRACE` and `MSP430_TRACE` to tracers it builds, and then they run
-  with:
+  develop` sets `SIMAVR_TRACE`, `UNICORN_TRACE`, `HAZARD3_TRACE`, `UCSIM_TRACE`
+  and `MSP430_TRACE` to tracers it builds, and then they run with:
 
   ```sh
   cargo test --workspace --no-fail-fast -- --include-ignored
   ```
 - The tests that run the RP2040's boot ROM are `#[ignore]`d too. The ROM's
-  image is not in the repository, as parts of it may only be used on an
-  RP2040. They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
+  image is not in the repository, as parts of it may only be used on an RP2040.
+  They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
 - So are the tests of the PY32's descriptions against Puya's SVDs, which come
-  without a licence. They need `PY32F030_SVD`, `PY32F003_SVD`,
-  `PY32F002A_SVD` and `PY32F002B_SVD` to name `PY32F030xx.svd`,
-  `PY32F003xx.svd`, `PY32F002Axx.svd` and `PY32F002Bxx.svd` in `CMSIS/SVD` of
-  Puya's pack `Puya.PY32F0xx_DFP.1.2.8.pack`.
+  without a licence. They need `PY32F030_SVD`, `PY32F003_SVD`, `PY32F002A_SVD`
+  and `PY32F002B_SVD` to name `PY32F030xx.svd`, `PY32F003xx.svd`,
+  `PY32F002Axx.svd` and `PY32F002Bxx.svd` in `CMSIS/SVD` of Puya's pack
+  `Puya.PY32F0xx_DFP.1.2.8.pack`.
 
 ## Checks
 
@@ -122,45 +120,65 @@ run:
 scripts/pre-commit.sh
 ```
 
-It checks TOML and Rust formatting, clippy with warnings denied, the docs,
-the tests and the dependencies with cargo-deny. CI runs the same checks, and
-builds with the oldest supported Rust, which is `rust-version` in
-`Cargo.toml`.
+It checks TOML and Rust formatting, clippy with warnings denied, the docs, the
+tests and the dependencies with cargo-deny. CI runs the same checks, and builds
+with the oldest supported Rust, which is `rust-version` in `Cargo.toml`.
 
 ## Writing
 
 This covers documentation, comments, commit messages and issues.
 
-- British spelling: behaviour, modelled, initialise. Quotes from documents
-  keep their own spelling.
+- British spelling: behaviour, modelled, initialise. Quotes from documents keep
+  their own spelling.
 - Few semicolons. A full stop usually does it.
 - Terse and precise. Say what exists, not its history or plans.
 - Doc comments start with a one-sentence summary of what the item is or does.
   Detail follows after a blank line.
 - Wrap Rust at 100 columns and Markdown at 80.
 
-## Changelogs
+## Versions and changelogs
 
 Every published crate has a `CHANGELOG.md`.
 
 - A change that users of a crate notice gets an entry in the crate's changelog,
   in the same change. That includes a simulation that gives another result with
   the same API, as it can make a user's test fail.
-- If users of `microsim` notice it too, such as a new chip or a breaking change,
-  it also gets an entry in `microsim/CHANGELOG.md`.
+- If users of `microsim` notice it too, such as a new chip or a breaking
+  change, it also gets an entry in `microsim/CHANGELOG.md`.
 - Refactoring, tests and documentation get none.
 - Entries go under the next version, at the top, marked "(unreleased)".
 
+Each published crate has a version of its own, apart from `microsim` and
+`microsim-cli`, which share the one in the root `Cargo.toml`. An entry in
+`microsim/CHANGELOG.md` therefore gives both a new version.
+
+- If the changelog's top version is released, the first entry after it starts
+  the next version: a patch, such as 0.1.1, or a minor version, such as 0.2.0,
+  if the change is breaking. A breaking change turns an unreleased patch into a
+  minor version.
+- A crate that exposes the types of another is broken by a breaking change of
+  that one. `microsim` re-exports nearly every crate, so it is broken by them
+  too.
+- Set the version in the crate's `Cargo.toml`, and the same version for it in
+  the root `Cargo.toml`, in the same change.
+- `just semver` compares the APIs with the published crates and fails if a
+  version is too low for its changes. It does not see changes in behaviour, or
+  those that a crate only re-exports.
+
+To release, take the "(unreleased)" off, update the version in the READMEs'
+examples, publish the crates whose versions are new, and tag each as
+`microsim-core-v0.1.1`. `microsim` and `microsim-cli` share a tag, `v0.2.0`.
+
 ## Commits
 
-- Agents do not commit, stage or rebase. Commits are signed with a key only
-  the maintainer holds. End a change with a suggested commit message.
+- Agents do not commit, stage or rebase. Commits are signed with a key only the
+  maintainer holds. End a change with a suggested commit message.
 - Each change is one step that passes the checks on its own.
-- A commit message is a one-line summary in the imperative, after the short name
-  of the component it changes: "parts: Model the 74HC595". The short name is the
-  crate's without `microsim-`, such as `stm32` or `cli`, or `docs` for the
-  documentation. A body, if needed, is plain prose that says what changed and
-  why, without Markdown.
+- A commit message is a one-line summary in the imperative, after the short
+  name of the component it changes: "parts: Model the 74HC595". The short name
+  is the crate's without `microsim-`, such as `stm32` or `cli`, or `docs` for
+  the documentation. A body, if needed, is plain prose that says what changed
+  and why, without Markdown.
 
 ## Issues
 

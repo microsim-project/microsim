@@ -2,6 +2,16 @@
 
 What changes for users of `microsim-msp430`.
 
+## 0.2.0 (unreleased)
+
+- MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
+  hardware multiplier, the device descriptors, LPM3.5 and LPM4.5. Firmware that
+  used them faulted before.
+- `Config::descriptors` gives the MSP430FR2433 the values of its descriptors
+  that differ from unit to unit.
+- Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
+  parameter, and `fr2xx::sys::Shared` has new fields.
+
 ## 0.1.0
 
 The first release, with the MSP430 core, the MSP430G2553 and the MSP430FR2433.

@@ -3,6 +3,12 @@
 What changes for users of `microsim`, whichever crate it comes from. The crates
 that it re-exports have changelogs of their own, with the changes to their APIs.
 
+## 0.2.0 (unreleased)
+
+- MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
+  hardware multiplier, the device descriptors, LPM3.5 and LPM4.5.
+- Breaking: `msp430` is `microsim-msp430` 0.2.0.
+
 ## 0.1.0
 
 The first release.

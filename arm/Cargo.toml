@@ -1,7 +1,7 @@
 [package]
 name = "microsim-arm"
 description = "ARM Cortex-M0+ (ARMv6-M) and Cortex-M4 (ARMv7-M) CPU cores for Microsim"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -1,7 +1,6 @@
 [package]
 name = "atdf2chipdesc"
 description = "Drafting Microsim chip descriptions from Microchip's ATDF"
-version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false

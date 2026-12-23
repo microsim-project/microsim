@@ -30,7 +30,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# The version of microsim and microsim-cli, which are released together. Every
+# other published crate has its own.
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -41,9 +43,10 @@ repository = "https://github.com/microsim-project/microsim"
 exclude = ["/tests", "/atdf"]
 
 [workspace.dependencies]
-# The published crates need a version beside their path, kept in
-# step with the workspace's. The tools that only tests use need none.
-microsim = { path = "microsim", version = "0.1.0" }
+# The published crates need a version beside their path, kept the same as the
+# crate's own, so that a crate never claims to work with a release that lacks
+# what it uses. The tools that only tests use need none.
+microsim = { path = "microsim", version = "0.2.0" }
 microsim-arm = { path = "arm", version = "0.1.0" }
 microsim-asm = { path = "tools/asm" }
 microsim-atdf = { path = "tools/atdf" }
@@ -53,7 +56,7 @@ microsim-core = { path = "core", version = "0.1.0" }
 microsim-desc = { path = "desc", version = "0.1.0" }
 microsim-devices = { path = "devices", version = "0.1.0" }
 microsim-loader = { path = "loader", version = "0.1.0" }
-microsim-msp430 = { path = "msp430", version = "0.1.0" }
+microsim-msp430 = { path = "msp430", version = "0.2.0" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.1.0" }
 microsim-proto = { path = "proto", version = "0.1.0" }

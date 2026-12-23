@@ -1,7 +1,6 @@
 [package]
 name = "microsim-mchp"
 description = "Microchip's simulator cores for the ATmega168P and ATmega2560, as references for Microsim"
-version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false

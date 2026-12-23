@@ -1,7 +1,6 @@
 [package]
 name = "svd2chipdesc"
 description = "Drafting Microsim chip descriptions from a vendor's SVD"
-version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The checks of CI (.github/workflows/ci.yml), apart from the build with the
-# oldest supported Rust.
+# oldest supported Rust, `just semver` and `just publish-check`.
 set -euxo pipefail
 
 # assemble nothing: the tests must build from the cache, as in CI
