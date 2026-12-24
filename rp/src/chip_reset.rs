@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn the_regulator_supplies_the_core_with_1_1_volts() {
         let (mut chip, vout) = board(true);
-        chip.run_to(Time::from_us(10)).unwrap();
+        chip.advance_to(Time::from_us(10)).unwrap();
         assert_eq!(millivolts(&chip, vout), Some(1100.0));
     }
 
@@ -285,7 +285,7 @@ mod tests {
         let mut chip = crate::tests::chip();
         let [dvdd, other, vout] = ["23", "50", "45"].map(|pin| chip.supply(pin).unwrap());
         assert_eq!((dvdd, other), (vout, vout));
-        chip.run_to(Time::from_us(10)).unwrap();
+        chip.advance_to(Time::from_us(10)).unwrap();
         assert_eq!(millivolts(&chip, dvdd), Some(1100.0));
     }
 

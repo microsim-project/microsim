@@ -85,7 +85,7 @@ fn refusal(mcu: &mut Standalone, bits: u32) -> String {
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// Make the HSE the system clock, bypassed.
@@ -108,7 +108,7 @@ fn run_from_the_hse(mcu: &mut Standalone) {
 fn the_chip_runs_at_the_edges_of_the_clock_on_osc_in() {
     for device in [stm32g071::device(), stm32c031::device()] {
         let (mut mcu, driver) = on(device, "PF0");
-        mcu.sim.run_to(ns(1_000)).unwrap();
+        mcu.sim.advance_to(ns(1_000)).unwrap();
         mcu.sim.drive(driver, clock(12_500_000, ns(7)));
         run_from_the_hse(&mut mcu);
         assert_eq!(mcu.chip.clock().hz(), 12_500_000, "{}", device.name);
@@ -124,7 +124,7 @@ fn the_chip_runs_at_the_edges_of_the_clock_on_osc_in() {
 fn a_clock_of_hclks_frequency_brings_its_edges() {
     let (mut mcu, driver) = on(stm32g071::device(), "PF0");
     mcu.sim.drive(driver, clock(16 * MHZ, Time::ZERO));
-    mcu.sim.run_to(ns(1_000)).unwrap();
+    mcu.sim.advance_to(ns(1_000)).unwrap();
     mcu.sim.drive(driver, clock(16 * MHZ, ns(1_000) - Time::from_ps(9_000)));
     run_from_the_hse(&mut mcu);
     let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
@@ -157,9 +157,9 @@ fn hserdy_rises_with_the_clock_and_drops_six_cycles_after_hseon_clears() {
     modify(&mut mcu, RCC_CR, 0, HSEBYP | HSEON);
     // The clock rises at 1 µs. An instruction of the loop may end after the
     // time that a run is up to.
-    mcu.run_to(ns(700)).unwrap();
+    mcu.advance_to(ns(700)).unwrap();
     assert_eq!(read(&mut mcu, RCC_CR) & HSERDY, 0);
-    mcu.run_to(ns(1_000)).unwrap();
+    mcu.advance_to(ns(1_000)).unwrap();
     assert_eq!(read(&mut mcu, RCC_CR) & HSERDY, HSERDY);
     modify(&mut mcu, RCC_CR, HSEON, 0);
     wait(&mut mcu, ns(5_700));
@@ -313,7 +313,7 @@ fn a_clock_that_changes_while_hseon_is_set_is_a_fault() {
         wait(&mut mcu, Time::from_us(10));
         mcu.sim.drive(driver, drive);
         let until = mcu.now() + Time::from_us(1);
-        let fault = mcu.run_to(until).unwrap_err().to_string();
+        let fault = mcu.advance_to(until).unwrap_err().to_string();
         assert!(fault.contains(changed), "{drive:?}: {fault}");
     }
     let (mut mcu, driver) = g071(8 * MHZ);

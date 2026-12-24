@@ -516,7 +516,7 @@ impl Sim {
     /// Run until the given time, even if nothing happens on the way: CPUs
     /// with nothing to do sleep until then. Stops early only if a task asks
     /// to.
-    pub fn run_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
+    pub fn advance_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
         let stop = self.run_until(deadline)?;
         if stop != Stop::Halted {
             return Ok(stop);

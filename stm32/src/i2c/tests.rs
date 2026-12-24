@@ -133,7 +133,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -509,7 +509,7 @@ fn a_line_without_a_pull_up_is_a_finding() {
     // PB6 and PB7 are still analog: the input signals float.
     b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
     let at = b.now();
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(at + 100));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(at + 100));
     let fault = |net: &str| ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some(net.into()),
@@ -610,7 +610,7 @@ fn a_timing_that_breaks_the_clock_requirements_is_a_fault() {
     b.set(reg::CR1, PE);
     b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
     let at = b.now() + 10;
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(at));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(at));
     let what = "an SCL low time of four I2CCLK periods or less (RM0490 section 25.4.3)";
     assert_eq!(result, refused(what));
 }
@@ -686,7 +686,7 @@ const EXPANDER: &[u8] = thumb_asm!(
 #[test]
 fn firmware_writes_and_reads_the_expander() {
     let mut b = board(EXPANDER, false);
-    assert_eq!(b.mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
     assert_eq!(b.port(), 0xA5);
     let shown = (0..8).fold(0u8, |byte, bit| {
@@ -874,7 +874,7 @@ fn sda_set_up_for_less_than_one_i2cclk_period_is_a_finding() {
     let late = b.mcu.time_of_cycle(rise) - Time::from_ns(40);
     b.mcu.schedule_drive(driver, Drive::Low, late);
     b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(rise + SYNC + 1));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(rise + SYNC + 1));
     let finding = ComponentFault::Finding {
         kind: FindingKind::SetupTime,
         net: Some("I2C1_SDA_IN".into()),

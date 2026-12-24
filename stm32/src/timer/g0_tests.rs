@@ -161,7 +161,7 @@ fn tim3_drives_pwm_on_its_pin() {
     mcu.write(TIM3 + 0x34, Size::Half, 4).unwrap();
     mcu.write(TIM3, Size::Half, 1).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(3)), Ok(Stop::Deadline));
     let edges: Vec<_> =
         mcu.nets().history(pa6).iter().filter(|&&(t, _)| t > start).copied().collect();
     let rises: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::High).collect();
@@ -186,11 +186,11 @@ fn tim2_counts_compares_and_overflows_across_32_bits() {
     // At 16 MHz, 1 µs is 16 ticks: the counter matches CCR1 after 8 and
     // overflows to 0 after 16, which sets UIF (section 22.4.5), and matches
     // CCR2 to CCR4, which are 0.
-    assert_eq!(mcu.run_to(start + Time::from_ns(750)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_ns(750)), Ok(Stop::Deadline));
     let cnt = mcu.read(TIM2 + 0x24, Size::Word).unwrap();
     assert!((0xFFFF_FFF8..0xFFFF_FFFF).contains(&cnt), "{cnt:#x}");
     assert_eq!(mcu.read(TIM2 + 0x10, Size::Word), Ok(1 << 1));
-    assert_eq!(mcu.run_to(start + Time::from_ns(1250)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_ns(1250)), Ok(Stop::Deadline));
     let cnt = mcu.read(TIM2 + 0x24, Size::Word).unwrap();
     assert!(cnt < 0x10, "{cnt:#x}");
     assert_eq!(mcu.read(TIM2 + 0x10, Size::Word), Ok(0b1_1111));
@@ -217,7 +217,7 @@ fn tim2_captures_all_32_bits() {
     write(&mut mcu, TIM2, 1).unwrap();
     let start = mcu.now();
     mcu.schedule_drive(driver, Drive::High, start + Time::from_us(1));
-    assert_eq!(mcu.run_to(start + Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(TIM2 + 0x10, Size::Word).unwrap() & 1 << 1, 1 << 1);
     // 16 ticks in the microsecond before the edge, and a few more to pass
     // the GPIO port.
@@ -335,7 +335,7 @@ fn the_core_may_use_tim2_dmar() {
         "
     );
     let mut mcu = running(elf);
-    assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(TIM2 + reg::CCR1, Size::Word), Ok(0x55));
     assert_eq!(mcu.read(TIM2 + reg::CCR2, Size::Word), Ok(0x66));
     assert_eq!(mcu.read(0x2000_0800, Size::Word), Ok(0x55));
@@ -357,7 +357,7 @@ fn the_core_may_not_use_tim15_dmar() {
     let mut mcu = running(elf);
     let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
                 only";
-    assert_eq!(mcu.run_to(Time::from_us(10)).map(|_| ()), refused("TIM15", what));
+    assert_eq!(mcu.advance_to(Time::from_us(10)).map(|_| ()), refused("TIM15", what));
 }
 
 /// The core's access to TIMx_DMAR in the middle of a burst that the DMA
@@ -380,7 +380,7 @@ fn the_core_may_not_use_dmar_in_the_middle_of_a_dma_burst() {
     write(&mut mcu, TIM2 + reg::DCR, (1 << 8) | (reg::CCR1 / 4)).unwrap();
     write(&mut mcu, TIM2 + reg::DMAR, 0x11).unwrap();
     let what = "an access to TIMx_DMAR from the core in the middle of a DMA burst";
-    assert_eq!(mcu.run_to(Time::from_us(10)).map(|_| ()), refused("TIM2", what));
+    assert_eq!(mcu.advance_to(Time::from_us(10)).map(|_| ()), refused("TIM2", what));
 }
 
 /// TIM2 drives PWM with a period of more than 16 bits on its pin.
@@ -402,7 +402,7 @@ fn tim2_drives_pwm_with_a_32_bit_period() {
     mcu.write(TIM2 + 0x34, Size::Word, 70_000).unwrap();
     mcu.write(TIM2, Size::Half, 1).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_ms(13)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_ms(13)), Ok(Stop::Deadline));
     let edges: Vec<_> =
         mcu.nets().history(pa5).iter().filter(|&&(t, _)| t > start).copied().collect();
     let rises: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::High).collect();
@@ -431,11 +431,11 @@ fn the_basic_timers_count_and_request_their_interrupts() {
         write(&mut mcu, base + 0x0C, 1).unwrap();
         write(&mut mcu, base, 1).unwrap();
         let start = mcu.now();
-        assert_eq!(mcu.run_to(start + Time::from_ns(4500)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(start + Time::from_ns(4500)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(4), "{name}");
         assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(0), "{name}");
         assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 0, "{name}");
-        assert_eq!(mcu.run_to(start + Time::from_ns(10_500)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(start + Time::from_ns(10_500)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(0), "{name}");
         assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(1), "{name}");
         assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 1, "{name}");
@@ -454,7 +454,7 @@ fn the_basic_timers_request_the_dma_at_the_update() {
         write(&mut mcu, base, 1).unwrap();
         assert_eq!(mcu.nets().level(request), Level::Low, "{name}");
         let start = mcu.now();
-        assert_eq!(mcu.run_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
         assert_eq!(mcu.nets().level(request), Level::High, "{name}");
     }
 }
@@ -530,7 +530,7 @@ fn tim15_drives_pwm_on_both_channels_and_the_complementary_output() {
     write(&mut mcu, TIM15 + 0x38, 8).unwrap();
     write(&mut mcu, TIM15, 1).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(3)), Ok(Stop::Deadline));
     // 16 counts of 62.5 ns at 16 MHz: CH1 high for 4 of them, CH2 for 8.
     let (rises, falls) = edges(&mcu, ch1, start);
     assert_eq!(rises[1] - rises[0], Time::from_us(1));
@@ -575,7 +575,7 @@ fn tim15_requests_the_dma_at_a_compare_on_channel_2() {
     write(&mut mcu, TIM15, 1).unwrap(); // CR1: CEN
     assert_eq!(mcu.nets().level(request), Level::Low);
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_ns(1000)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().level(request), Level::High);
 }
 
@@ -602,7 +602,7 @@ fn tim15_follows_the_triggers_of_table_130_without_encoder_modes() {
         write(&mut mcu, TIM15 + 0x08, trigger << 4 | 0b110).unwrap(); // SMCR
         assert_eq!(mcu.read(TIM15, Size::Word), Ok(0));
         write(&mut mcu, name, 1).unwrap(); // CR1: CEN
-        mcu.run_to(Time::from_us(100)).unwrap();
+        mcu.advance_to(Time::from_us(100)).unwrap();
         assert_eq!(mcu.read(TIM15, Size::Word), Ok(1), "ITR{trigger} starts TIM15");
     }
     let mut mcu = chip();
@@ -655,7 +655,7 @@ fn counted(mcu: &mut Standalone, timer: u32) -> u32 {
     write(mcu, CFGR, PPRE_4).unwrap();
     write(mcu, timer, 1).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(10)), Ok(Stop::Deadline));
     mcu.read(timer + 0x24, Size::Word).unwrap()
 }
 
@@ -690,7 +690,7 @@ fn a_ratio_of_sysclk_to_pclk_above_4_is_a_finding_for_tim16_on_revision_b() {
         write(&mut mcu, CFGR, PPRE_8).unwrap();
         write(&mut mcu, TIM16, 1)?;
         let end = mcu.now() + Time::from_us(1);
-        mcu.run_to(end)
+        mcu.advance_to(end)
     };
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = start("B")
     else {
@@ -748,7 +748,7 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
         mcu.schedule_drive(driver, Drive::Low, Time::from_us(1));
         driver
     });
-    mcu.run_to(Time::from_us(2)).unwrap();
+    mcu.advance_to(Time::from_us(2)).unwrap();
     write(&mut mcu, TIM15 + reg::CR2, TI1S).unwrap();
     write(&mut mcu, TIM15 + reg::CCMR1, 0b01).unwrap();
     write(&mut mcu, TIM15 + reg::CCER, CC1E).unwrap();
@@ -757,7 +757,7 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
     mcu.schedule_drive(first, Drive::Low, Time::from_us(5));
     let mut edges = 0;
     for us in [3, 4, 5] {
-        mcu.run_to(Time::from_us(us) + Time::from_ns(500)).unwrap();
+        mcu.advance_to(Time::from_us(us) + Time::from_ns(500)).unwrap();
         if mcu.read(TIM15 + reg::SR, Size::Word).unwrap() & ccif(1) != 0 {
             edges |= 1 << us;
             write(&mut mcu, TIM15 + reg::SR, 0).unwrap();
@@ -796,7 +796,7 @@ fn wait_for(mcu: &mut Standalone, timer: u32, cnt: u32, down: bool) {
             return;
         }
         let now = mcu.now();
-        mcu.run_to(now + Time::from_ns(500)).unwrap();
+        mcu.advance_to(now + Time::from_ns(500)).unwrap();
     }
     panic!("CNT never read {cnt}");
 }

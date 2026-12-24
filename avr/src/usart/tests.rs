@@ -501,11 +501,11 @@ fn a_fourth_unread_byte_loses_the_third_and_sets_the_overrun_flag() {
     let read = |mcu: &mut Standalone, addr| mcu.read(addr, Size::Byte).unwrap() as u8;
     // The start bit is decided on sample 10 of 16.
     let decided = frame(3) + cycle(BIT_CYCLES * 10 / 16);
-    mcu.run_to(decided - cycle(4)).unwrap();
+    mcu.advance_to(decided - cycle(4)).unwrap();
     assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE);
-    mcu.run_to(decided + cycle(4)).unwrap();
+    mcu.advance_to(decided + cycle(4)).unwrap();
     assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE | DOR);
-    mcu.run_to(frame(5)).unwrap();
+    mcu.advance_to(frame(5)).unwrap();
     assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE | DOR);
     assert_eq!(read(&mut mcu, 0xC6), 0x11);
     assert_eq!(read(&mut mcu, 0xC0), RXC | UDRE);
@@ -522,7 +522,7 @@ fn disabling_the_receiver_loses_the_byte_in_the_shift_register() {
     for i in 0..3 {
         send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i), BIT, 0x55, true);
     }
-    mcu.run_to(START + cycle(10 * BIT_CYCLES * 3)).unwrap();
+    mcu.advance_to(START + cycle(10 * BIT_CYCLES * 3)).unwrap();
     for ucsr0b in [0, super::RXEN] {
         mcu.write(0xC1, Size::Byte, ucsr0b.into()).unwrap();
     }

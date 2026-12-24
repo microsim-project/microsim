@@ -196,7 +196,7 @@ fn vrefbuf_with_vcc_no_higher_than_it_is_a_fault() {
     b.set(reg::CFGR2, PCLK_32).set(reg::CR, SEL_2V5 | VREFBUF_EN | ADEN).wait(20 * US);
     b.set(reg::CR, SEL_2V5 | VREFBUF_EN | ADSTART);
     let later = b.mcu.now() + Time::from_us(20);
-    let text = b.mcu.run_to(later).unwrap_err().to_string();
+    let text = b.mcu.advance_to(later).unwrap_err().to_string();
     assert!(text.contains("VCC no higher than it"), "{text}");
 }
 

@@ -101,7 +101,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -175,7 +175,7 @@ impl Bench {
 
     /// Let the chip run up to `time`, which can be between two edges.
     fn run_to(&mut self, time: Time) {
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
     }
 
     /// ARR = 9 and the repetition count `rcr`, loaded by UG, with UIF
@@ -759,7 +759,7 @@ fn a_floating_break_input_is_a_finding() {
         time: b.mcu.time_of_cycle(52),
         by: "a timer break",
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(in_u1(finding)));
+    assert_eq!(b.mcu.advance_to(b.mcu.time_of_cycle(60)), Err(in_u1(finding)));
 }
 
 // ---- input capture ----
@@ -942,7 +942,7 @@ fn firmware_drives_pwm_and_takes_every_third_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_WITH_REPETITIONS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa5, pa6] = pins.map(|net| history(&mcu, net));
     // The pin goes high as MOE is set and falls first 50 cycles after the
     // counter starts.
@@ -1048,7 +1048,7 @@ fn firmware_takes_a_break_and_resumes_after_it() {
     mcu.schedule_drive(fault, Drive::Low, mcu.time_of_cycle(6_000));
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(7_000));
     let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let [pa5, pa6] = pins.map(|net| history(&mcu, net));
     // PA6 falls first 50 cycles after the counter starts, and the period is

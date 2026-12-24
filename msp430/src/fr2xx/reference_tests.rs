@@ -305,7 +305,7 @@ fn pmmctl2_reports_the_reference_ready_after_this_chips_settling_time() {
             ),
         );
         // INTREFEN is set as the third instruction ends, at about 14 µs.
-        mcu.run_to(Time::from_us(14 + 25)).unwrap();
+        mcu.advance_to(Time::from_us(14 + 25)).unwrap();
         let value = mcu.read(PMMCTL2, Size::Half).unwrap();
         assert_eq!(value, ready, "tSETTLE(REF) {settle}");
     }

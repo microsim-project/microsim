@@ -50,7 +50,7 @@ fn spans(times: &[Time]) -> Vec<u64> {
 /// `elf` run to `time`.
 fn run_to(elf: &[u8], time: Time) -> Standalone {
     let mut mcu = chip(elf);
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     mcu
 }
@@ -397,7 +397,7 @@ fn a_capture_measures_a_pulse() {
     mcu.drive(pulse, Drive::Low);
     mcu.schedule_drive(pulse, Drive::High, Time::from_ms(1));
     mcu.schedule_drive(pulse, Drive::Low, Time::from_us(1300));
-    let stop = mcu.run_to(Time::from_ms(2));
+    let stop = mcu.advance_to(Time::from_ms(2));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&mcu, 5) - r(&mcu, 4), 300);
     assert!((950..1000).contains(&r(&mcu, 4)), "{}", r(&mcu, 4));
@@ -420,10 +420,10 @@ fn a_second_capture_before_taccrx_is_read_sets_cov() {
     for (us, drive) in [(100, Drive::High), (200, Drive::Low), (300, Drive::High)] {
         mcu.schedule_drive(pulse, drive, Time::from_us(us));
     }
-    let stop = mcu.run_to(Time::from_us(250));
+    let stop = mcu.advance_to(Time::from_us(250));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(read(&mut mcu, 0x0184) & 0x0003, 0x0001);
-    let stop = mcu.run_to(Time::from_us(400));
+    let stop = mcu.advance_to(Time::from_us(400));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(read(&mut mcu, 0x0184) & 0x0003, 0x0003);
 }
@@ -478,7 +478,7 @@ fn an_edge_at_a_capture_input_that_its_port_keeps_faults() {
     let pulse = bench(&mut mcu, "P2.1");
     mcu.drive(pulse, Drive::Low);
     mcu.schedule_drive(pulse, Drive::High, Time::from_us(100));
-    let fault = of_u1(mcu.run_to(Time::from_us(200)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
     assert!(matches!(
         fault,
         ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. }
@@ -501,10 +501,10 @@ fn a_capture_input_between_the_thresholds_is_a_finding() {
     mcu.set_volts(3.0);
     let (net, gnd) = (mcu.pin("P2.1").unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, 0.0);
-    let stop = mcu.run_to(Time::from_us(100));
+    let stop = mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     mcu.sim.set_source(source, 1.5);
-    let fault = of_u1(mcu.run_to(Time::from_us(200)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
     let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
     assert_eq!((kind, by), (FindingKind::UnknownInput, "a Timer_A capture input"));
 }
@@ -625,12 +625,12 @@ fn the_timer_counts_on_across_a_change_of_smclk() {
          jmp ."
     ));
     let tar_at = |mcu: &mut Standalone, us| {
-        let stop = mcu.run_to(Time::from_us(us));
+        let stop = mcu.advance_to(Time::from_us(us));
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
         read(mcu, TA0R)
     };
     let before = [tar_at(&mut mcu, 1_000), tar_at(&mut mcu, 2_000)];
-    let stop = mcu.run_to(Time::from_us(2_500));
+    let stop = mcu.advance_to(Time::from_us(2_500));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     mcu.write(0x0058, Size::Byte, 0x02).unwrap();
     let tar = [before[0], before[1], tar_at(&mut mcu, 3_000), tar_at(&mut mcu, 4_000)];
@@ -918,7 +918,7 @@ fn on_crystal(config: Config, elf: &[u8]) -> Standalone {
 fn captures(mcu: &mut Standalone, from: Time, us: u64) -> Vec<(u32, bool)> {
     let mut seen: Vec<(u32, bool)> = Vec::new();
     for us in 0..us {
-        let stop = mcu.run_to(from + Time::from_us(us));
+        let stop = mcu.advance_to(from + Time::from_us(us));
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
         let (ccr, cci) = (read(mcu, TA0CCR0), read(mcu, TA0CCTL0) & 0x0008 != 0);
         if seen.last().is_none_or(|&(last, _)| last != ccr) {
@@ -1045,7 +1045,7 @@ fn capturing_the_falls_of_aclk_without_a_duty_cycle_faults() {
          jmp ."
     );
     let mut mcu = on_crystal(config(), divided);
-    let fault = of_u1(mcu.run_to(Time::from_ms(2)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_ms(2)).unwrap_err());
     assert!(matches!(
         fault,
         ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. }
@@ -1071,7 +1071,7 @@ fn switching_a_capture_to_aclk_from_the_vlo_faults() {
 #[test]
 fn a_change_of_aclk_while_capturing_it_faults() {
     let mut mcu = on_crystal(config(), capturing_rises());
-    let stop = mcu.run_to(Time::from_us(1_200));
+    let stop = mcu.advance_to(Time::from_us(1_200));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     let fault = of_u1(mcu.write(0x0053, Size::Byte, 0x20).unwrap_err());
     let what = "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts or \
@@ -1102,7 +1102,7 @@ fn each_capture_of_aclk_requests_an_interrupt() {
          "
     );
     let mut mcu = on_crystal(config(), elf);
-    let stop = mcu.run_to(Time::from_ms(2));
+    let stop = mcu.advance_to(Time::from_ms(2));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&mcu, 15), 33);
 }
@@ -1122,7 +1122,7 @@ fn a_puc_keeps_a_capture_of_aclk() {
          jmp ."
     );
     let mut mcu = on_crystal(config(), elf);
-    let stop = mcu.run_to(Time::from_us(1_100));
+    let stop = mcu.advance_to(Time::from_us(1_100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 1);
 }

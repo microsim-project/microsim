@@ -177,7 +177,7 @@ fn the_interrupt_wakes_the_chip_from_idle_mode_at_the_selected_edges() {
         let mut counted = Vec::new();
         for ain6 in [3.0, 1.0] {
             mcu.sim.set_source(sources[6], ain6);
-            mcu.run_to(mcu.sim.now() + Time::from_us(10)).unwrap();
+            mcu.advance_to(mcu.sim.now() + Time::from_us(10)).unwrap();
             counted.push(mcu.cpu.r[20]);
         }
         assert_eq!(counted, interrupts, "ACIS {acis:#b}");

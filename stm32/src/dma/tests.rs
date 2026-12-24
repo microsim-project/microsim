@@ -89,7 +89,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -704,7 +704,7 @@ fn a_transfer_with_a_peripheral_off_the_apb_is_refused() {
     b.at(E).copy(1, 0x4002_1038, DESTINATION, 1, WORDS);
     let time = b.mcu.time_of_cycle(E + 10);
     assert_eq!(
-        b.mcu.run_to(time),
+        b.mcu.advance_to(time),
         Err(in_u1(ComponentFault::Peripheral {
             peripheral: "DMA1".into(),
             fault: PeripheralFault::Unmodelled {
@@ -721,7 +721,7 @@ fn a_transfer_to_flash_is_refused() {
     b.at(E).copy(1, SOURCE, 0x0800_1000, 1, WORDS);
     let time = b.mcu.time_of_cycle(E + 10);
     let fault = ComponentFault::Unmodelled { what: "writing to flash" };
-    assert_eq!(b.mcu.run_to(time), Err(in_u1(fault)));
+    assert_eq!(b.mcu.advance_to(time), Err(in_u1(fault)));
 }
 
 /// Byte and halfword accesses are faults, and so are accesses with the clock
@@ -816,7 +816,7 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let shown = (0..8).fold(0u32, |byte, bit| {
         let pin = mcu.pin(&format!("PA{bit}")).unwrap();

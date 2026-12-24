@@ -1092,7 +1092,7 @@ fn handshake_changes(mut mcu: Board) -> (u64, Changes, Changes) {
 
 fn run_to(mcu: &mut Board, cycle: u64) {
     let time = mcu.time_of_cycle(cycle);
-    mcu.run_to(time).unwrap();
+    mcu.advance_to(time).unwrap();
 }
 
 /// In read handshake mode, PCR bits 1 to 3 at 100, CA2 falls at the end of a
@@ -1918,7 +1918,7 @@ fn loaded(mcu: &mut Board, pin: &str, to_gnd: bool) -> f64 {
     let mut r1 = mcu.sim.build_component("R1", None);
     r1.add_element(Element::Resistor { ends, resistance });
     let end = mcu.time_of_cycle(100);
-    mcu.run_to(end).unwrap();
+    mcu.advance_to(end).unwrap();
     mcu.sim.voltage(net, rails.gnd).unwrap()
 }
 

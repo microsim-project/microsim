@@ -124,7 +124,7 @@ fn a_port_takes_byte_writes_and_setting_a_bit_wins_over_resetting_it() {
         "
     );
     let mut mcu = chip(Config::new(device()).skip_start_up(), program);
-    mcu.run_to(us(20)).unwrap();
+    mcu.advance_to(us(20)).unwrap();
     let levels = ["PB0", "PB1", "PB2", "PB3", "PB4"].map(|pin| level(&mcu, pin));
     assert_eq!(levels, [Level::High, Level::High, Level::Low, Level::Low, Level::Floating]);
 }
@@ -137,7 +137,7 @@ fn a_high_level_on_boot0_at_power_on_is_a_fault() {
         let mut mcu = chip(config, IDLE);
         let boot0 = bench(&mut mcu, "PF4");
         mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-        let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+        let text = mcu.advance_to(Time::from_ms(10)).unwrap_err().to_string();
         assert!(text.contains("BOOT0 is high at reset"), "{text}");
     }
 }
@@ -151,7 +151,7 @@ fn boot0_counts_only_as_the_chip_leaves_reset() {
     mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
     mcu.schedule_drive(boot0, Drive::HighZ, TYPICAL - us(1));
     mcu.schedule_drive(boot0, Drive::High, TYPICAL + us(1));
-    mcu.run_to(Time::from_ms(5)).unwrap();
+    mcu.advance_to(Time::from_ms(5)).unwrap();
 }
 
 /// The boot pin counts at every reset: RM section 3.5 has the CPU boot "after
@@ -161,8 +161,8 @@ fn a_high_level_on_boot0_at_a_software_reset_is_a_fault() {
     let mut mcu = chip(Config::new(device()).skip_start_up(), PA5_ON_THEN_RESET);
     let boot0 = bench(&mut mcu, "PF4");
     mcu.schedule_drive(boot0, Drive::High, us(20));
-    mcu.run_to(us(100)).unwrap();
-    let text = mcu.run_to(Time::from_ms(2)).unwrap_err().to_string();
+    mcu.advance_to(us(100)).unwrap();
+    let text = mcu.advance_to(Time::from_ms(2)).unwrap_err().to_string();
     assert!(text.contains("BOOT0 is high at reset"), "{text}");
 }
 
@@ -171,7 +171,7 @@ fn a_high_level_on_boot0_at_a_software_reset_is_a_fault() {
 #[test]
 fn nrst_shows_neither_the_power_on_reset_nor_a_software_reset() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical), PA5_ON_THEN_RESET);
-    mcu.run_to(Time::from_ms(6)).unwrap();
+    mcu.advance_to(Time::from_ms(6)).unwrap();
     let starts = starts(&mcu);
     assert_eq!(starts.len(), 2, "{starts:?}");
     assert!(starts[0] > TYPICAL && starts[0] < TYPICAL + us(10), "{starts:?}");
@@ -189,7 +189,7 @@ fn a_reset_pulse_needs_20_us() {
         mcu.schedule_drive(nrst, Drive::Low, us(50));
         mcu.schedule_drive(nrst, Drive::HighZ, us(50) + length);
         mcu.sim.allow(FindingKind::PulseDuration);
-        mcu.run_to(us(200)).unwrap();
+        mcu.advance_to(us(200)).unwrap();
         assert_eq!(mcu.sim.findings().is_empty(), enough, "{length}");
         assert_eq!(starts(&mcu).len(), 2, "{length}");
     }
@@ -204,7 +204,7 @@ fn as_a_gpio_pf2_does_not_reset_the_chip() {
     let pf2 = bench(&mut mcu, "PF2");
     assert_eq!(level(&mcu, "PF2"), Level::Floating);
     mcu.nets_mut().drive(pf2, Drive::Low, Time::ZERO);
-    mcu.run_to(TYPICAL + us(1)).unwrap();
+    mcu.advance_to(TYPICAL + us(1)).unwrap();
     assert!(!mcu.chip.held_in_reset());
 }
 
@@ -240,16 +240,16 @@ fn a_pin_reads_low_up_to_vil_and_high_from_vih() {
 #[test]
 fn nrst_has_a_lower_vil_than_the_other_pins() {
     let (mut mcu, source) = held("PF2", 3.0);
-    mcu.run_to(us(10)).unwrap();
+    mcu.advance_to(us(10)).unwrap();
     assert!(!mcu.chip.held_in_reset());
     mcu.sim.set_source(source, 0.6);
-    mcu.run_to(us(50)).unwrap();
+    mcu.advance_to(us(50)).unwrap();
     assert!(mcu.chip.held_in_reset());
     mcu.sim.set_source(source, 2.1);
-    mcu.run_to(us(60)).unwrap();
+    mcu.advance_to(us(60)).unwrap();
     assert!(!mcu.chip.held_in_reset());
     mcu.sim.set_source(source, 0.7);
-    let text = mcu.run_to(us(70)).unwrap_err().to_string();
+    let text = mcu.advance_to(us(70)).unwrap_err().to_string();
     assert!(text.contains("PF2"), "{text}");
 }
 
@@ -259,7 +259,7 @@ fn nrst_has_a_lower_vil_than_the_other_pins() {
 fn boot0_is_read_by_its_voltage() {
     for (volts, expected) in [(0.9, None), (1.5, Some("PF4")), (2.1, Some("BOOT0 is high"))] {
         let (mut mcu, _) = held("PF4", volts);
-        let text = mcu.run_to(us(10)).err().map(|fault| fault.to_string());
+        let text = mcu.advance_to(us(10)).err().map(|fault| fault.to_string());
         match (text, expected) {
             (None, None) => {}
             (Some(text), Some(expected)) if text.contains(expected) => {}
@@ -315,7 +315,7 @@ fn boot0_high_with_nboot1_at_0_boots_from_the_sram() {
         load_into_sram(&mut mcu);
         let boot0 = bench(&mut mcu, "PF4");
         mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-        mcu.run_to(Time::from_ms(10)).unwrap();
+        mcu.advance_to(Time::from_ms(10)).unwrap();
         assert!(!mcu.chip.held_in_reset());
         assert_eq!((mcu.cpu.pc, mcu.cpu.sp()), (SRAM + 8, 0x2000_0C00));
         assert_eq!(mcu.read(0, Size::Word), Ok(0x2000_0C00));
@@ -336,7 +336,7 @@ fn each_reset_picks_the_boot_memory_anew() {
         let now = mcu.now();
         mcu.nets_mut().drive(boot0, level, now);
         mcu.reset(Reset::Software).unwrap();
-        mcu.run_to(now + Time::from_ms(10)).unwrap();
+        mcu.advance_to(now + Time::from_ms(10)).unwrap();
         assert_eq!(mem_mode(&mut mcu), mode, "{level:?}");
         let sp = mcu.read(code, Size::Word).unwrap();
         assert_eq!(mcu.read(0, Size::Word), Ok(sp), "{level:?}");
@@ -352,7 +352,7 @@ fn booting_from_the_sram_with_the_read_protection_on_is_refused() {
     let mut mcu = chip(config.skip_start_up(), IDLE);
     let boot0 = bench(&mut mcu, "PF4");
     mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-    let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+    let text = mcu.advance_to(Time::from_ms(10)).unwrap_err().to_string();
     assert!(text.contains("with the read protection on"), "{text}");
 }
 
@@ -384,12 +384,12 @@ fn the_py32f040_boots_by_pf8() {
     load_into_sram(&mut mcu);
     let boot0 = bench(&mut mcu, "PF8");
     mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-    mcu.run_to(Time::from_ms(10)).unwrap();
+    mcu.advance_to(Time::from_ms(10)).unwrap();
     assert_eq!((mcu.cpu.pc, mcu.cpu.sp()), (SRAM + 8, 0x2000_0C00));
     let mut mcu = chip(config(), IDLE);
     let boot0 = bench(&mut mcu, "PF8");
     mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-    let text = mcu.run_to(Time::from_ms(10)).unwrap_err().to_string();
+    let text = mcu.advance_to(Time::from_ms(10)).unwrap_err().to_string();
     assert!(text.contains("BOOT0 is high at reset"), "{text}");
 }
 

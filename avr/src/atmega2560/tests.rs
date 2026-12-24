@@ -297,7 +297,7 @@ const BLINK: &[u8] = avr_asm!(
 fn a_program_blinks_pb7() {
     let mut mcu = load_elf_for(board(), BLINK);
     let pb7 = mcu.pin("PB7").unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
     let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
     assert!(toggles.len() > 4, "{history:?}");

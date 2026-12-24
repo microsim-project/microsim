@@ -440,10 +440,10 @@ fn a_board_whose_supply_returns_starts_as_at_power_on() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x0200), Some(7));
     mcu.set_volts(0.0);
-    mcu.run_to(Time::from_us(500)).unwrap();
+    mcu.advance_to(Time::from_us(500)).unwrap();
     assert_eq!(mcu.mem.peek(0x0200), Some(7), "until the supply returns");
     mcu.set_volts(5.0);
-    mcu.run_to(Time::from_us(501)).unwrap();
+    mcu.advance_to(Time::from_us(501)).unwrap();
     assert_eq!(mcu.mem.peek(0x0200), Some(0));
     assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x0200), Some(7));

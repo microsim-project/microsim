@@ -164,7 +164,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -575,7 +575,7 @@ fn a_slave_deselected_in_the_middle_of_a_byte_faults() {
     let (rise, deselect) = (at(now + 2), at(now + 6));
     b.mcu.schedule_drive(sck, Drive::High, rise);
     b.mcu.schedule_drive(nss, Drive::High, deselect);
-    let fault = b.mcu.run_to(b.mcu.time_of_cycle(now + 10));
+    let fault = b.mcu.advance_to(b.mcu.time_of_cycle(now + 10));
     assert_eq!(
         fault,
         Err(in_chip(
@@ -808,7 +808,7 @@ fn firmware_reads_the_flash_jedec_id() {
     let u2 = sim.add_component("U2", Some("W25Q16JV"));
     sim.set_rails(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
-    assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let port = |port: char| {
         (0..8).filter(|&bit| !(port == 'D' && bit == 1)).fold(0u8, |byte, bit| {

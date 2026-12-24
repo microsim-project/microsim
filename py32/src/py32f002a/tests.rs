@@ -179,7 +179,7 @@ fn hclk_ends_at_24_mhz() {
         mcu.write(0x4002_2000, Size::Word, 1).unwrap(); // FLASH_ACR: LATENCY
         mcu.write(RCC + 0x10, Size::Word, 0x0001_000C).unwrap();
         mcu.write(CR, Size::Word, 1 << 16 | 1 << 8).unwrap();
-        mcu.run_to(Time::from_ms(20)).unwrap();
+        mcu.advance_to(Time::from_ms(20)).unwrap();
         assert_eq!(mcu.write(CFGR, Size::Word, 1).is_ok(), runs, "{hse} Hz");
     }
 }
@@ -249,9 +249,9 @@ fn tim16_is_a_basic_timer() {
     mcu.write(TIM16 + 0x10, Size::Word, 0).unwrap();
     mcu.write(TIM16, Size::Word, 1).unwrap(); // CR1: CEN
     let start = mcu.now();
-    mcu.run_to(start + Time::from_us(95)).unwrap();
+    mcu.advance_to(start + Time::from_us(95)).unwrap();
     assert_eq!(mcu.read(TIM16 + 0x10, Size::Word), Ok(0));
-    mcu.run_to(start + Time::from_us(105)).unwrap();
+    mcu.advance_to(start + Time::from_us(105)).unwrap();
     assert_eq!(mcu.read(TIM16 + 0x10, Size::Word), Ok(1));
 }
 
@@ -319,10 +319,10 @@ fn an_exti_line_wakes_the_chip_from_stop_mode() {
     mcu.drive(pa0, Drive::Low);
     mcu.write(EXTI, Size::Word, 1).unwrap(); // RTSR
     mcu.write(EXTI + 0x80, Size::Word, 1 << 29 | 1).unwrap(); // IMR
-    mcu.run_to(Time::from_ms(1)).unwrap();
+    mcu.advance_to(Time::from_ms(1)).unwrap();
     assert_eq!(mcu.cpu.r[7], 0);
     mcu.drive(pa0, Drive::High);
-    mcu.run_to(Time::from_ms(2)).unwrap();
+    mcu.advance_to(Time::from_ms(2)).unwrap();
     assert_eq!(mcu.cpu.r[7], 1);
     // It counts at 8 MHz, for some of the first and all of the second
     // millisecond.

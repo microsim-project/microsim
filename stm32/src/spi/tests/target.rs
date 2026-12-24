@@ -72,7 +72,7 @@ impl Pair {
     #[track_caller]
     fn stops(&mut self, cycle: u64) -> String {
         let time = self.b.mcu.time_of_cycle(cycle + 1);
-        self.b.mcu.run_to(time).unwrap_err().to_string()
+        self.b.mcu.advance_to(time).unwrap_err().to_string()
     }
 
     pub(super) fn clean(&self) {
@@ -330,7 +330,7 @@ fn an_sck_above_half_of_pclk_is_a_finding() {
             let time = p.b.mcu.time_of_cycle(from + at / 4) + quarter * (at % 4);
             p.b.mcu.schedule_drive(p.sck, high, time);
         }
-        let result = p.b.mcu.run_to(p.b.mcu.time_of_cycle(from + 20));
+        let result = p.b.mcu.advance_to(p.b.mcu.time_of_cycle(from + 20));
         if fine {
             assert_eq!(result, Ok(Stop::Deadline), "from {start}");
             assert_eq!(p.b.receive(), 0);

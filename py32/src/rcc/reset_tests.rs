@@ -248,7 +248,7 @@ fn a_reset_of_syscfg_under_an_enabled_dma_channel_is_refused() {
     b.put(0x4002_000C, 1).put(0x4002_0010, 0x4000_0434).put(0x4002_0008, EN);
     b.set(APBRSTR2, 1);
     let later = b.mcu.now() + Time::from_us(1);
-    let text = b.mcu.run_to(later).unwrap_err().to_string();
+    let text = b.mcu.advance_to(later).unwrap_err().to_string();
     assert!(text.contains("SYSCFG_CFGR3 while it is enabled"), "{text}");
 }
 

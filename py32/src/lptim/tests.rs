@@ -178,7 +178,7 @@ fn an_arr_that_the_counter_has_passed_stops_the_run() {
     b.at(110).set(reg::ARR, 8);
     assert_eq!(b.at(112).read(reg::CNT), 7);
     let time = b.mcu.time_of_cycle(114);
-    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    let fault = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(fault.contains("LPTIM_CNT has passed"), "{fault}");
 }
 
@@ -487,7 +487,7 @@ fn preload_holds_arr_until_the_period_ends() {
     let mut b = f002b_c(0, 3);
     b.set(reg::CR, ENABLE | CNTSTRT).at(111).set(reg::ARR, 5);
     let time = b.mcu.chip.clock().time_of_edge(120);
-    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    let fault = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(fault.contains("LPTIM_CNT is at the last"), "{fault}");
 }
 

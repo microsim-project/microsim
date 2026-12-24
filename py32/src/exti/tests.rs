@@ -69,7 +69,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -339,7 +339,7 @@ fn every_line_of_the_py32f040_selects_among_four_ports() {
         }
         let mut pending_after = |raised: &[DriverId]| {
             raised.iter().for_each(|&driver| mcu.drive(driver, Drive::High));
-            mcu.run_to(mcu.now() + Time::from_us(1)).unwrap();
+            mcu.advance_to(mcu.now() + Time::from_us(1)).unwrap();
             mcu.read(EXTI + reg::PR, Size::Word).unwrap()
         };
         let others: Vec<_> = drivers.into_iter().filter(|&other| other != drivers[pin]).collect();

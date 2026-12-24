@@ -2073,7 +2073,7 @@ fn a_chip_added_later_starts_then() {
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     sim.schedule_drive(other, Drive::High, Time::from_us(1));
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
-    sim.run_to(Time::from_us(3)).unwrap();
+    sim.advance_to(Time::from_us(3)).unwrap();
 
     let id = Mcu::builder("U1", crystal(16_000_000).config)
         .connect("PD5", wire)

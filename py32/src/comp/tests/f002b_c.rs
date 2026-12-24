@@ -37,7 +37,7 @@ fn chip_with(config: Config) -> Bench {
 /// The text of the fault that stops the chip within a microsecond.
 fn fault(b: &mut Bench) -> String {
     let later = b.mcu.now() + Time::from_us(1);
-    b.mcu.run_to(later).unwrap_err().to_string()
+    b.mcu.advance_to(later).unwrap_err().to_string()
 }
 
 /// RM section 14.4.1, INNSEL: PB0 and PB1, and figure 14-1: PB1 is the positive

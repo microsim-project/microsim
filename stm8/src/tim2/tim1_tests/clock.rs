@@ -141,7 +141,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
     let mut seen = Vec::new();
     for part in 1..=9 {
         let time = begin + Time::from_ps(END.as_ps() / 9 * part);
-        assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
         let (count, flags) = (read16(&mut mcu, CNTRH), read(&mut mcu, SR1));
         let cr1 = read(&mut mcu, CR1);
         seen.push(format!("CNT {count}, SR1 {flags:#x}, CR1 {cr1:#x} in part {part}"));
@@ -339,8 +339,8 @@ fn a_rise_too_soon_after_a_clocks_is_a_finding_when_it_comes() {
     let clock = Square::new(Frequency::from_hz(100_000), begin + us(11));
     mcu.schedule_drive(drivers[0], Drive::High, begin + us(10));
     mcu.schedule_drive(drivers[0], Drive::Clock(clock), begin + Time::from_ns(10_300));
-    assert_eq!(mcu.run_to(begin + Time::from_ns(10_900)), Ok(Stop::Deadline));
-    assert!(mcu.run_to(begin + us(12)).is_err());
+    assert_eq!(mcu.advance_to(begin + Time::from_ns(10_900)), Ok(Stop::Deadline));
+    assert!(mcu.advance_to(begin + us(12)).is_err());
 }
 
 /// TI1 is sampled at each cycle of fMASTER, so a clock whose half period is
@@ -382,7 +382,7 @@ fn a_capture_at_a_pulse_of_a_clock_on_ti1_leaves_the_count() {
         let clock = Drive::Clock(Square::new(Frequency::from_hz(hz), first));
         mcu.schedule_drive(driver, clock, begin + Time::from_ns(500));
     }
-    assert_eq!(mcu.run_to(begin + Time::from_us(1_006)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(begin + Time::from_us(1_006)), Ok(Stop::Deadline));
     assert_eq!(read16(&mut mcu, CNTRH), 100 + 101);
     assert_eq!(read16(&mut mcu, CCR2H), 100 + 100);
 }

@@ -56,7 +56,7 @@ fn with_all_clocks() -> Bench {
 #[track_caller]
 fn wait(b: &mut Bench, time: Time) {
     let until = b.mcu.now() + time;
-    b.mcu.run_to(until).unwrap();
+    b.mcu.advance_to(until).unwrap();
 }
 
 /// The clock on PA1, if it carries one, as its frequency over its divider.
@@ -245,7 +245,7 @@ fn stop_mode_with_mco_on_is_refused() {
         b.mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
         b.set(CFGR, value);
         let until = b.mcu.now() + us(50);
-        let result = b.mcu.run_to(until).map_err(|fault| fault.to_string());
+        let result = b.mcu.advance_to(until).map_err(|fault| fault.to_string());
         let stop = "Stop mode with a clock output on (RCC_CFGR MCOSEL)";
         assert_eq!(result.is_err_and(|fault| fault.contains(stop)), refused, "{value:#x}");
     }

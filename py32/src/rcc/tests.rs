@@ -221,7 +221,7 @@ fn a_slow_pll_locks_after_40_us() {
     write(CR, HSION | PLLON);
     let start = mcu.sim.now();
     for (time, locked) in [(39, 0), (41, PLLRDY)] {
-        mcu.run_to(start + Time::from_us(time)).unwrap();
+        mcu.advance_to(start + Time::from_us(time)).unwrap();
         assert_eq!(mcu.read(0x4002_1000 + CR, Size::Word).unwrap() & PLLRDY, locked);
     }
 }
@@ -564,9 +564,9 @@ fn firmware_calibrates_the_hsi_and_runs_at_48_mhz() {
         .unwrap();
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
-    mcu.run_to(Time::from_us(100)).unwrap();
+    mcu.advance_to(Time::from_us(100)).unwrap();
     let cycles = mcu.cycles();
-    mcu.run_to(Time::from_us(1_100)).unwrap();
+    mcu.advance_to(Time::from_us(1_100)).unwrap();
     assert!((mcu.cycles() - cycles).abs_diff(48_000) < 5, "{}", mcu.cycles() - cycles);
 }
 

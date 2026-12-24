@@ -219,11 +219,11 @@ mod tests {
         const SRAM: u32 = 0x2000_0100;
         let (mut chip, run, _) = board(Drive::HighZ);
         chip.sim.allow(FindingKind::Unpowered);
-        chip.run_to(Time::from_us(100)).unwrap();
+        chip.advance_to(Time::from_us(100)).unwrap();
         chip.write(SRAM, Size::Word, 5).unwrap();
         assert_eq!(gpio25(&chip), Level::High);
         chip.set_volts(0.0);
-        chip.run_to(Time::from_us(200)).unwrap();
+        chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::Floating; 2]);
         assert!(!chip.sim.findings().is_empty());
         for finding in chip.sim.findings() {
@@ -232,9 +232,9 @@ mod tests {
         }
         let before = chip.sim.findings().len();
         chip.set_volts(3.3);
-        chip.run_to(Time::from_us(201)).unwrap();
+        chip.advance_to(Time::from_us(201)).unwrap();
         assert_eq!(gpio25(&chip), Level::Low, "it has a pull-down in reset");
-        chip.run_to(Time::from_us(300)).unwrap();
+        chip.advance_to(Time::from_us(300)).unwrap();
         assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::High; 2]);
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
         assert_ne!(chip.mem.peek(SRAM, Size::Word), Some(5));
@@ -254,16 +254,16 @@ mod tests {
         chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
         chip.schedule_drive(bench, Drive::High, Time::from_us(300));
 
-        chip.run_to(Time::from_us(99)).unwrap();
+        chip.advance_to(Time::from_us(99)).unwrap();
         assert_eq!(gpio25(&chip), Level::High);
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
-        chip.run_to(Time::from_us(101)).unwrap();
+        chip.advance_to(Time::from_us(101)).unwrap();
         assert!(chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::Low);
-        chip.run_to(Time::from_us(299)).unwrap();
+        chip.advance_to(Time::from_us(299)).unwrap();
         assert!(chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::Low);
-        chip.run_to(Time::from_us(400)).unwrap();
+        chip.advance_to(Time::from_us(400)).unwrap();
         assert!(!chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::High);
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 16));
@@ -279,10 +279,10 @@ mod tests {
     fn a_run_low_from_power_on_extends_the_power_on_reset() {
         let (mut chip, _, bench) = board(Drive::Low);
         chip.schedule_drive(bench, Drive::High, Time::from_us(200));
-        chip.run_to(Time::from_us(199)).unwrap();
+        chip.advance_to(Time::from_us(199)).unwrap();
         assert!(chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::Low);
-        chip.run_to(Time::from_us(300)).unwrap();
+        chip.advance_to(Time::from_us(300)).unwrap();
         assert_eq!(gpio25(&chip), Level::High);
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
     }
@@ -296,7 +296,7 @@ mod tests {
         let fell = Time::from_us(100) + Time::from_ns(10);
         chip.schedule_drive(bench, Drive::Low, fell);
         chip.schedule_drive(bench, Drive::High, fell + Time::from_ns(20));
-        chip.run_to(Time::from_us(200)).unwrap();
+        chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 16));
         assert_eq!(gpio25(&chip), Level::High);
     }
@@ -307,7 +307,7 @@ mod tests {
         let (mut chip, _, bench) = board(Drive::Low);
         let edge = chip.time_of_cycle(1000);
         chip.schedule_drive(bench, Drive::High, edge);
-        chip.run_to(edge + Time::from_us(100)).unwrap();
+        chip.advance_to(edge + Time::from_us(100)).unwrap();
         assert!(!chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::High);
     }
@@ -326,7 +326,7 @@ mod tests {
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 3 << 5).unwrap();
         chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
         chip.schedule_drive(bench, Drive::High, Time::from_us(101));
-        chip.run_to(Time::from_us(200)).unwrap();
+        chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!(chip.read(CLK_PERI_CTRL, Size::Word), Ok(0));
         release(&mut chip, "UART0");
         // UARTIBRD, UARTLCR_H and then UARTCR.
@@ -346,9 +346,9 @@ mod tests {
         chip.write(SCRATCH0, Size::Word, 0xB007_C0D3).unwrap();
         chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
         chip.schedule_drive(bench, Drive::High, Time::from_us(101));
-        chip.run_to(Time::from_us(99)).unwrap();
+        chip.advance_to(Time::from_us(99)).unwrap();
         assert_eq!(chip.read(SCRATCH0, Size::Word), Ok(0xB007_C0D3));
-        chip.run_to(Time::from_us(200)).unwrap();
+        chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!(chip.read(SCRATCH0, Size::Word), Ok(0));
     }
 
@@ -358,7 +358,7 @@ mod tests {
         let (mut chip, _, bench) = board(Drive::High);
         chip.schedule_drive(bench, Drive::Unknown, Time::from_us(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
-            chip.run_to(Time::from_us(200))
+            chip.advance_to(Time::from_us(200))
         else {
             panic!("the run goes on")
         };

@@ -109,7 +109,7 @@ fn an_output_blinks_a_led() {
     ));
     let mut seen = Vec::new();
     for ms in [1, 4, 7, 10] {
-        let stop = mcu.run_to(Time::from_us(ms * 1000 + 500));
+        let stop = mcu.advance_to(Time::from_us(ms * 1000 + 500));
         assert_eq!(stop, Ok(Stop::Deadline));
         seen.push(level(&mcu, "P1.0"));
     }
@@ -182,10 +182,10 @@ fn a_button_interrupts_on_either_edge() {
     for (ms, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low)] {
         mcu.schedule_drive(button, drive, Time::from_ms(ms));
     }
-    let stop = mcu.run_to(Time::from_us(1500));
+    let stop = mcu.advance_to(Time::from_us(1500));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&mcu, 15), 1);
-    let stop = mcu.run_to(Time::from_ms(4));
+    let stop = mcu.advance_to(Time::from_ms(4));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&mcu, 15), 3);
 }
@@ -580,7 +580,7 @@ fn a_voltage_rising_past_vit_plus_sets_pxifg() {
     );
     let (mut mcu, source) = held(elf, 3.0, 0.5);
     let at = |mcu: &mut Standalone, us| {
-        let stop = mcu.run_to(Time::from_us(us));
+        let stop = mcu.advance_to(Time::from_us(us));
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     };
     at(&mut mcu, 100);

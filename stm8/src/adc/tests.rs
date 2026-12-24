@@ -97,7 +97,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -539,7 +539,7 @@ fn a_pin_above_vref_plus_faults() {
     b.start();
     let later = b.mcu.time_of_cycle(b.now() + CONVERSION);
     let what = "an ADC conversion of a pin outside VREF- to VREF+";
-    assert_eq!(of_u1(b.mcu.run_to(later).unwrap_err()), unmodelled_in("ADC1", what));
+    assert_eq!(of_u1(b.mcu.advance_to(later).unwrap_err()), unmodelled_in("ADC1", what));
 }
 
 /// DS6120 rev 15 table 6: AIN0 and AIN1 are on no pin of the STM8S103F3.
@@ -625,7 +625,7 @@ fn the_stm8s207_faults_with_vref_plus_below_2_75_v_or_on_no_net() {
         let ready = b.now() + T_STAB;
         b.at(ready).set(ADC2_CR1, ADON);
         let later = b.mcu.time_of_cycle(b.now() + CONVERSION);
-        assert_eq!(of_u1(b.mcu.run_to(later).unwrap_err()), unmodelled_in("ADC2", what));
+        assert_eq!(of_u1(b.mcu.advance_to(later).unwrap_err()), unmodelled_in("ADC2", what));
     }
 }
 

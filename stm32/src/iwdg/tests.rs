@@ -75,7 +75,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert!(!self.mcu.chip.held_in_reset(), "running at {cycle}");
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
@@ -102,7 +102,7 @@ impl Bench {
     /// Whether the chip is held in reset at `cycle`, running up to it.
     fn reset_at(&mut self, cycle: u64) -> bool {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self.mcu.chip.held_in_reset()
     }
 
@@ -131,7 +131,10 @@ fn the_watchdog_resets_the_chip_after_512_ms() {
         Time::from_ms(512)
     );
     b.resets_at(timeout);
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(timeout) + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(
+        b.mcu.advance_to(b.mcu.time_of_cycle(timeout) + Time::from_us(100)),
+        Ok(Stop::Deadline)
+    );
     let csr2 = b.mcu.read(RCC_CSR2, Size::Word).unwrap();
     assert_eq!(csr2 & (IWDGRSTF | PINRSTF), IWDGRSTF | PINRSTF);
 }
@@ -413,9 +416,9 @@ fn the_timeout_follows_the_lsi() {
     b.start();
     // 16384 periods of 33.3 µs: 546.13 ms.
     let timeout = b.mcu.time_of_cycle(START) + Time::from_us(80) + Time::from_ps(546_133_333_333);
-    assert_eq!(b.mcu.run_to(timeout - Time::from_ns(100)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(timeout - Time::from_ns(100)), Ok(Stop::Deadline));
     assert!(!b.mcu.chip.held_in_reset());
-    assert_eq!(b.mcu.run_to(timeout), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(timeout), Ok(Stop::Deadline));
     assert!(b.mcu.chip.held_in_reset());
 }
 
@@ -475,7 +478,7 @@ const STARVED: &[u8] = thumb_asm!(
 fn firmware_that_starves_the_watchdog_is_reset() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(STARVED, EM_ARM).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let shown = (0..7).fold(0, |flags, n| {
         let pin = mcu.pin(&format!("PA{n}")).unwrap();
         match mcu.nets().level(pin) {
@@ -506,8 +509,8 @@ fn the_lsi_is_as_the_simulation_chooses() {
     b.start();
     let timeout = Time::from_ps(4096 * 4 * 1_000_000_000_000 / hz);
     let reset = b.mcu.time_of_cycle(START) + start_up + timeout;
-    assert_eq!(b.mcu.run_to(reset - Time::from_ns(100)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(reset - Time::from_ns(100)), Ok(Stop::Deadline));
     assert!(!b.mcu.chip.held_in_reset());
-    assert_eq!(b.mcu.run_to(reset + Time::from_ns(200)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(reset + Time::from_ns(200)), Ok(Stop::Deadline));
     assert!(b.mcu.chip.held_in_reset());
 }

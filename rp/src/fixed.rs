@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn the_open_pins_have_their_pulls() {
         let mut chip = board(|_, _| Vec::new());
-        chip.run_to(Time::from_us(10)).unwrap();
+        chip.advance_to(Time::from_us(10)).unwrap();
         let level = |pin| chip.sim.nets().level(chip.pin(pin).unwrap());
         assert_eq!(level("TESTEN"), Level::Low);
         assert_eq!(level("SWCLK"), Level::High);
@@ -173,7 +173,7 @@ mod tests {
             pins.extend(["SWCLK", "SWD", "USB_DP", "USB_DM"].map(|pin| (pin, sim.add_net(pin))));
             pins
         });
-        chip.run_to(Time::from_us(10)).unwrap();
+        chip.advance_to(Time::from_us(10)).unwrap();
         assert!(!chip.chip.held_in_reset());
     }
 
@@ -185,8 +185,8 @@ mod tests {
         let mut chip = board(|_, _| Vec::new());
         let bench = bench(&mut chip, "TESTEN");
         chip.schedule_drive(bench, Drive::High, Time::from_us(5));
-        chip.run_to(Time::from_us(4)).unwrap();
-        assert_eq!(chip.run_to(Time::from_us(10)).err(), Some(fault));
+        chip.advance_to(Time::from_us(4)).unwrap();
+        assert_eq!(chip.advance_to(Time::from_us(10)).err(), Some(fault));
     }
 
     /// A pin tied to the rail of the other level is a fault as well, and a
@@ -200,11 +200,11 @@ mod tests {
         {
             let mut chip =
                 board(|_, rails| vec![(pin, if on_vcc { rails.vcc } else { rails.gnd })]);
-            let fault = chip.run_to(Time::from_us(10)).err();
+            let fault = chip.advance_to(Time::from_us(10)).err();
             assert_eq!(fault, Some(unmodelled(pin, what)), "{pin}");
         }
         let mut chip = board(|_, rails| vec![(RUN, rails.gnd)]);
-        chip.run_to(Time::from_us(10)).unwrap();
+        chip.advance_to(Time::from_us(10)).unwrap();
         assert!(chip.chip.held_in_reset());
     }
 
@@ -222,9 +222,9 @@ mod tests {
             chip.schedule_drive(bench, Drive::High, Time::from_us(1));
             chip.schedule_drive(bench, Drive::Low, start);
             chip.schedule_drive(bench, Drive::High, start + Time::from_ns(20));
-            chip.run_to(Time::from_us(4)).unwrap();
+            chip.advance_to(Time::from_us(4)).unwrap();
             let fault = unmodelled(pin, "the debug port, which a low level reaches");
-            assert_eq!(chip.run_to(Time::from_us(10)).err(), Some(fault), "{pin}");
+            assert_eq!(chip.advance_to(Time::from_us(10)).err(), Some(fault), "{pin}");
         }
     }
 }

@@ -196,7 +196,7 @@ fn read(chip: &mut Standalone, address: u32) -> u32 {
 /// Run the chip until the edge `cycle`.
 fn run_to(chip: &mut Standalone, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
-    chip.run_to(time).unwrap();
+    chip.advance_to(time).unwrap();
 }
 
 /// Run the chip until the raw interrupt status has STOP_DET or TX_ABRT,
@@ -987,7 +987,7 @@ fn a_transfer_to_a_reserved_address_faults() {
         let at = send(&mut chip, &[STOP]);
         let time = chip.time_of_cycle(at + 10);
         let what = "a reserved target address (IC_TAR)";
-        assert_eq!(chip.run_to(time), Err(unmodelled(what)), "{tar:#x}");
+        assert_eq!(chip.advance_to(time), Err(unmodelled(what)), "{tar:#x}");
     }
 }
 
@@ -1003,7 +1003,7 @@ fn a_transfer_without_pins_faults() {
     let at = send(&mut chip, &[STOP]);
     let time = chip.time_of_cycle(at + 10);
     let what = "an I2C transfer with no pin as its SCL or SDA";
-    assert_eq!(chip.run_to(time), Err(unmodelled(what)));
+    assert_eq!(chip.advance_to(time), Err(unmodelled(what)));
 }
 
 /// A START with SCL or SDA held low by another device faults.
@@ -1018,7 +1018,7 @@ fn a_start_with_the_bus_held_low_faults() {
     let at = send(&mut chip, &[STOP]);
     let time = chip.time_of_cycle(at + 10);
     let what = "another device holding SCL or SDA low at a START";
-    assert_eq!(chip.run_to(time), Err(unmodelled(what)));
+    assert_eq!(chip.advance_to(time), Err(unmodelled(what)));
 }
 
 /// Disabling the I2C during a byte faults.
@@ -1193,6 +1193,6 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     dma(&mut chip, 0, (FROM, I2C0 + DATA_CMD), 4, INCR_READ | DREQ_I2C0_TX << 15);
     write(&mut chip, SRAM, I2C0 + DATA_CMD);
     let at = chip.cycles();
-    let stopped = chip.run_to(chip.time_of_cycle(at + 20));
+    let stopped = chip.advance_to(chip.time_of_cycle(at + 20));
     assert_eq!(stopped, Err(unmodelled("a core's access to an I2C FIFO that the DMA serves")));
 }

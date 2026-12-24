@@ -50,7 +50,7 @@ fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
 
 /// Run `mcu` until `us` microseconds after power-on.
 fn run_to(mcu: &mut Standalone, us: u64) {
-    let stop = mcu.run_to(Time::from_us(us));
+    let stop = mcu.advance_to(Time::from_us(us));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
@@ -62,7 +62,7 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 /// The finding that the run to `us` microseconds stops with: its kind, net
 /// and what noticed it.
 fn finding(mcu: &mut Standalone, us: u64) -> (FindingKind, Option<String>, &'static str) {
-    let Err(fault) = mcu.run_to(Time::from_us(us)) else { panic!("no finding") };
+    let Err(fault) = mcu.advance_to(Time::from_us(us)) else { panic!("no finding") };
     let ComponentFault::Finding { kind, net, by, .. } = of_u1(fault) else {
         panic!("not a finding")
     };

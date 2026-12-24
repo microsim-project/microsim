@@ -23,7 +23,7 @@ fn clock(from: Time) -> Wave {
 #[test]
 fn an_oscillator_drives_its_frequency() {
     let (mut sim, out, _) = bench();
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     assert_eq!(sim.nets().wave(out), clock(Time::ZERO));
     let edges: Vec<_> = sim.nets().changes_in(out, Time::from_ns(1)..=Time::from_ns(200)).collect();
     let edges: Vec<_> = edges.iter().map(|edge| (edge.time, edge.to)).collect();
@@ -34,12 +34,12 @@ fn an_oscillator_drives_its_frequency() {
 #[test]
 fn an_oscillator_without_power_stops_and_starts_again_with_a_rising_edge() {
     let (mut sim, out, source) = bench();
-    sim.run_to(Time::from_ns(330)).unwrap();
+    sim.advance_to(Time::from_ns(330)).unwrap();
     sim.set_source(source, 0.0);
-    sim.run_to(Time::from_ns(420)).unwrap();
+    sim.advance_to(Time::from_ns(420)).unwrap();
     assert_eq!(sim.nets().wave(out), Wave::Steady(Level::Floating));
     sim.set_source(source, 5.0);
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     assert_eq!(sim.nets().wave(out), clock(Time::from_ns(420)));
 }
 

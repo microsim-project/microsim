@@ -87,7 +87,7 @@ fn plain(mcu: &mut Standalone, pads: [&str; 2], hz: u64) {
 /// Let `time` pass.
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// The two pins of an oscillator, without a chip, with a crystal of `hz`.

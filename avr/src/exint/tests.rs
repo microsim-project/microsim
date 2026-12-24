@@ -601,7 +601,7 @@ fn a_falling_supply_of_what_drives_int0_is_a_finding_at_once() {
     mcu.drive(button, Drive::High);
     mcu.start().unwrap();
     let fell = mcu.time_of_cycle(100);
-    assert_eq!(mcu.run_to(fell), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(fell), Ok(Stop::Deadline));
     mcu.sim.set_source(supply, 2.5);
     let (found, at) = finding(mcu.run(1000));
     let expected = (FindingKind::UnknownInput, Some("PD2".into()), "an external interrupt");

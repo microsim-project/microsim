@@ -706,7 +706,7 @@ fn the_precharge_pulls_the_pin_up_before_each_sample() {
     p.set(reg::FLTCR, without_precharge(7, 1)).set(reg::CR2, TRG2).set(reg::CR1, IN2);
     let cycle = p.b.edge(1000);
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, .. }, .. }) =
-        p.b.mcu.run_to(p.b.mcu.time_of_cycle(cycle))
+        p.b.mcu.advance_to(p.b.mcu.time_of_cycle(cycle))
     else {
         panic!("no finding")
     };
@@ -755,7 +755,7 @@ fn what_filtering_does_not_have_is_refused() {
                 stands, in initialisation mode";
     let cycle = p.b.edge(1000);
     assert_eq!(
-        p.b.mcu.run_to(p.b.mcu.time_of_cycle(cycle)),
+        p.b.mcu.advance_to(p.b.mcu.time_of_cycle(cycle)),
         refused(what).map(|()| Stop::Deadline)
     );
 }
@@ -886,7 +886,7 @@ fn what_tampts_does_not_have_is_refused() {
     let cycle = b.edge(overflow) + 1;
     let time = b.mcu.time_of_cycle(cycle);
     let what = "the timestamp of internal tamper 5, the calendar's overflow, with RTC_CR's TAMPTS";
-    assert_eq!(b.mcu.run_to(time), refused(what));
+    assert_eq!(b.mcu.advance_to(time), refused(what));
 }
 
 /// TAMP and the RTC share line 2, which SYSCFG_ITLINE2 shows at bit 0 for TAMP

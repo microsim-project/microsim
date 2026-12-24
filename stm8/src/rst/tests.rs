@@ -79,7 +79,7 @@ fn a_reset_on_nrst_keeps_the_flags() {
     mcu.schedule_drive(driver, Drive::Low, pressed);
     mcu.schedule_drive(driver, Drive::HighZ, pressed + Time::from_us(1));
     mcu.write(0x0000, Size::Byte, 0).unwrap();
-    assert_eq!(mcu.run_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(ILLOPF), "the program ran again");
     assert_eq!(rst_sr(&mut mcu), Ok(ILLOPF.into()));
 }

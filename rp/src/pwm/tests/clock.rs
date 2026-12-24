@@ -79,11 +79,11 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
     for &(time, drive) in drives {
         chip.schedule_drive(host, drive, time);
     }
-    chip.run_to(Time::from_us(5)).unwrap();
+    chip.advance_to(Time::from_us(5)).unwrap();
     write(&mut chip, slice(1, CSR), setup.divmode << 4 | CSR_EN);
     let mut seen = Vec::new();
     for part in 1..=9 {
-        chip.run_to(Time::from_ps(END.as_ps() / 9 * part)).unwrap();
+        chip.advance_to(Time::from_ps(END.as_ps() / 9 * part)).unwrap();
         for address in [slice(1, CTR), PWM + INTR] {
             let value = read(&mut chip, address);
             seen.push(format!("{address:#x} is {value} in part {part}"));
@@ -219,7 +219,7 @@ fn count_two(drives: [Drive; 2]) -> u32 {
     }
     count_b(&mut chip, 2, 1);
     let end = chip.now() + Time::from_ms(1);
-    chip.run_to(end).unwrap();
+    chip.advance_to(end).unwrap();
     read(&mut chip, slice(1, CTR))
 }
 

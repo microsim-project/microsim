@@ -74,7 +74,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -984,7 +984,7 @@ fn firmware_measures_a_period_by_input_capture() {
         mcu.schedule_drive(wave, Drive::High, mcu.time_of_cycle(rise));
         mcu.schedule_drive(wave, Drive::Low, mcu.time_of_cycle(rise + 100));
     }
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(8000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(8000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let shown = (0..16).fold(0u32, |word, bit| {
         let pin = mcu.pin(&format!("PB{bit}")).unwrap();

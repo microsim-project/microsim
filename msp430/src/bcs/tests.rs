@@ -235,7 +235,7 @@ fn handled_at(elf: &[u8]) -> Time {
         mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::High, Time::from_us(100));
-    mcu.run_to(Time::from_us(200)).unwrap();
+    mcu.advance_to(Time::from_us(200)).unwrap();
     let history = mcu.nets().history(mcu.pin("P1.0").unwrap());
     let rose = history.iter().find(|&&(_, level)| level == Level::High);
     rose.expect("the handler ran").0
@@ -301,10 +301,10 @@ fn too_fast_around_sleep(elf: &[u8]) -> Vec<u64> {
         mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::High, Time::from_ms(2));
-    mcu.run_to(Time::from_ms(1)).unwrap();
+    mcu.advance_to(Time::from_ms(1)).unwrap();
     assert!(mcu.cpu.cpu.sleeping());
     mcu.set_volts(2.0);
-    mcu.run_to(Time::from_ms(3)).unwrap();
+    mcu.advance_to(Time::from_ms(3)).unwrap();
     assert_eq!(r(&mcu, 15), 1, "woken once");
     mcu.sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000_000).collect()
 }
@@ -518,7 +518,7 @@ fn the_fault_flag_stays_clear_once_the_crystal_has_started() {
              jmp ."
         ),
     );
-    assert_eq!(mcu.run_to(Time::from_ms(4)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(4)), Ok(Stop::Deadline));
     assert!(ofifg(&mcu), "OFIFG while the crystal starts");
     finish(&mut mcu);
     assert!(!ofifg(&mcu));
@@ -539,9 +539,9 @@ fn mclk_runs_from_the_crystal_only_without_a_fault() {
          jmp ."
     );
     let mut mcu = on_crystal(Time::from_ms(1), program);
-    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert_eq!(mclk(&mcu), 1_000_000);
-    let stop = mcu.run_to(Time::from_ms(3));
+    let stop = mcu.advance_to(Time::from_ms(3));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(mclk(&mcu), 32_768);
 }
@@ -605,9 +605,9 @@ fn the_watchdog_counts_aclk_from_the_vlo() {
     let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
     for (vlo, before, after) in [("12 kHz", 5_300, 5_400), ("20 kHz", 3_150, 3_250)] {
         let mut mcu = built(config().param("fVLO", vlo).unwrap(), program);
-        assert_eq!(mcu.run_to(Time::from_us(before)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(before)), Ok(Stop::Deadline));
         assert!(!flag(&mcu), "{vlo}");
-        assert_eq!(mcu.run_to(Time::from_us(after)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(after)), Ok(Stop::Deadline));
         assert!(flag(&mcu), "{vlo}");
     }
 }
@@ -627,9 +627,9 @@ fn divs_divides_smclk() {
     );
     let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
     let at = |mcu: &Standalone, cycle| mcu.time_of_cycle(cycle);
-    assert_eq!(mcu.run_to(at(&mcu, 100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(at(&mcu, 100)), Ok(Stop::Deadline));
     assert!(!flag(&mcu));
-    assert_eq!(mcu.run_to(at(&mcu, 200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(at(&mcu, 200)), Ok(Stop::Deadline));
     assert!(flag(&mcu));
 }
 
@@ -651,9 +651,9 @@ fn the_watchdog_counts_on_across_a_change_of_smclk() {
     );
     let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
     let at = |mcu: &Standalone, cycle| mcu.time_of_cycle(cycle);
-    assert_eq!(mcu.run_to(at(&mcu, 460)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(at(&mcu, 460)), Ok(Stop::Deadline));
     assert!(!flag(&mcu));
-    assert_eq!(mcu.run_to(at(&mcu, 500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(at(&mcu, 500)), Ok(Stop::Deadline));
     assert!(flag(&mcu));
 }
 
@@ -673,9 +673,9 @@ fn the_watchdog_counts_on_across_a_change_of_aclk() {
         ),
     );
     let flag = |mcu: &Standalone| mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0;
-    assert_eq!(mcu.run_to(Time::from_us(10_500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(10_500)), Ok(Stop::Deadline));
     assert!(!flag(&mcu));
-    assert_eq!(mcu.run_to(Time::from_us(10_800)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(10_800)), Ok(Stop::Deadline));
     assert!(flag(&mcu));
 }
 

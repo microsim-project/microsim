@@ -86,7 +86,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -237,7 +237,7 @@ fn packed_reads_with_rxne_at_a_byte_are_a_finding() {
     let mut b = bench();
     b.fill(SOURCE, &[0x11, 0x22]);
     b.at(100).exchange(BYTES, 1, HALVES);
-    let text = b.mcu.run_to(b.mcu.time_of_cycle(1000)).unwrap_err().to_string();
+    let text = b.mcu.advance_to(b.mcu.time_of_cycle(1000)).unwrap_err().to_string();
     assert!(text.contains("SPIx_DR with too little in RXFIFO"), "{text}");
 }
 

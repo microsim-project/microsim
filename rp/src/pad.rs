@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn below_2v5_the_default_thresholds_are_not_valid() {
         let (mut chip, _) = held(1.8, RUN, 1.8);
-        assert_unknown(chip.run_to(Time::from_us(10)), "RUN at 1.8 V");
+        assert_unknown(chip.advance_to(Time::from_us(10)), "RUN at 1.8 V");
     }
 
     /// A pin without a pull that only another supply holds has that supply's
@@ -684,12 +684,12 @@ mod tests {
         let (mut chip, source) = held(3.3, "GPIO0", 0.8);
         release(&mut chip, "IO_BANK0");
         let time = chip.sim.now() + Time::from_us(1);
-        chip.run_to(time).unwrap();
+        chip.advance_to(time).unwrap();
         assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b0001));
         // The read took the chip a few cycles past `time`.
-        chip.run_to(time + Time::from_us(1)).unwrap();
+        chip.advance_to(time + Time::from_us(1)).unwrap();
         chip.sim.set_source(source, 2.0);
-        chip.run_to(time + Time::from_us(2)).unwrap();
+        chip.advance_to(time + Time::from_us(2)).unwrap();
         assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b1010));
     }
 
@@ -701,11 +701,11 @@ mod tests {
         for (supply, vil, vih) in TABLE_646 {
             for (volts, in_reset) in [(vil, true), (vih, false)] {
                 let (mut chip, _) = held(supply, RUN, volts);
-                chip.run_to(Time::from_us(10)).unwrap();
+                chip.advance_to(Time::from_us(10)).unwrap();
                 assert_eq!(chip.chip.held_in_reset(), in_reset, "{volts} V of {supply} V");
             }
             let (mut chip, _) = held(supply, RUN, vih - 0.01);
-            assert_unknown(chip.run_to(Time::from_us(10)), "RUN");
+            assert_unknown(chip.advance_to(Time::from_us(10)), "RUN");
         }
     }
 
@@ -716,7 +716,7 @@ mod tests {
         for (supply, vil, vih) in TABLE_646 {
             for (pin, idle, other) in [("TESTEN", vil, vih), ("SWCLK", vih, vil), ("SWD", vih, vil)]
             {
-                let run = |volts| held(supply, pin, volts).0.run_to(Time::from_us(10));
+                let run = |volts| held(supply, pin, volts).0.advance_to(Time::from_us(10));
                 assert!(run(idle).is_ok(), "{pin} at {idle} V of {supply} V");
                 let fault = run(other).err();
                 let Some(Fault::Component {

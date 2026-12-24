@@ -285,7 +285,7 @@ const BLINK: &[u8] = avr_asm!(
 fn a_program_blinks_pc7() {
     let mut mcu = load_elf_for(board(), BLINK);
     let pc7 = mcu.pin("PC7").unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pc7);
     let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
     assert!(toggles.len() > 4, "{history:?}");
@@ -315,7 +315,7 @@ fn a_low_level_on_the_reset_pin_resets_the_chip() {
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(reset, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
-    assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     let mcusr = mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8;
     assert_eq!(mcusr, MCUSR_PORF | MCUSR_EXTRF);
@@ -829,11 +829,11 @@ fn us(us: u64) -> Time {
 /// Run the chip to 5 µs and clear r20, then reset it with RESET low from 10
 /// to 20 µs, and run it to 40 µs: r20 then says where it started.
 fn reset_pulse(mcu: &mut Standalone, reset: DriverId) -> Result<Stop, Fault> {
-    mcu.run_to(us(5))?;
+    mcu.advance_to(us(5))?;
     mcu.cpu.r[20] = 0;
     mcu.schedule_drive(reset, Drive::Low, us(10));
     mcu.schedule_drive(reset, Drive::HighZ, us(20));
-    mcu.run_to(us(40))
+    mcu.advance_to(us(40))
 }
 
 /// Section 27.5.3: "When ALE/HWB pin is ‘0’ during reset rising edge, the
@@ -956,7 +956,7 @@ fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
         let (mut mcu, reset, _) = with_part_on(hwbe(), "RESET", low, high);
         mcu.schedule_drive(reset, Drive::Low, us(10));
         mcu.schedule_drive(reset, Drive::High, us(20));
-        let run = mcu.run_to(us(40));
+        let run = mcu.advance_to(us(40));
         (run, mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8 & MCUSR_EXTRF)
     };
     assert_eq!(pulse(0.49, 4.5), (Ok(Stop::Deadline), MCUSR_EXTRF));
@@ -993,13 +993,13 @@ fn a_low_hwb_as_a_reset_without_reset_low_ends_is_not_modelled() {
     let fault = in_atmega32u4(in_peripheral("RESET", PeripheralFault::Unmodelled { what }));
     let (mut mcu, _, hwb) = with_buttons(powered_hwbe());
     mcu.drive(hwb, Drive::Low);
-    assert_eq!(mcu.run_to(us(10)), Err(fault.clone()));
+    assert_eq!(mcu.advance_to(us(10)), Err(fault.clone()));
 
     let (mut mcu, _, hwb) = with_buttons(hwbe());
     mcu.drive(hwb, Drive::Low);
-    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-    assert_eq!(mcu.run_to(us(20)), Err(fault));
+    assert_eq!(mcu.advance_to(us(20)), Err(fault));
 }
 
 /// [`board`] with the JTAG interface enabled, as the chip is shipped
@@ -1169,10 +1169,10 @@ fn a_reset_clears_jtd_and_the_jtag_pull_ups_are_on_during_it() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let reset = mcu.nets_mut().add_driver(reset, bench, Electrical::PLACEHOLDER);
-    assert_eq!(mcu.run_to(us(5)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(5)), Ok(Stop::Deadline));
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
     mcu.schedule_drive(reset, Drive::Low, us(10));
-    assert_eq!(mcu.run_to(us(15)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(15)), Ok(Stop::Deadline));
     let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
     assert_eq!([tck, tms, tdo, tdi], [Level::High, Level::High, Level::Floating, Level::High]);
 }
@@ -1191,7 +1191,7 @@ fn tck_with_tms_high_keeps_the_tap_controller_in_test_logic_reset() {
         let drive = if edge % 2 == 0 { Drive::Low } else { Drive::High };
         mcu.schedule_drive(tck, drive, us(1 + edge));
     }
-    assert_eq!(mcu.run_to(us(15)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(15)), Ok(Stop::Deadline));
 }
 
 /// Figure 25-2: TMS low at a rising edge of TCK leaves Test-Logic-Reset,
@@ -1211,7 +1211,7 @@ fn tck_rising_with_tms_low_faults() {
     mcu.schedule_drive(tck, Drive::High, us(2));
     let what = "the JTAG TAP controller leaving Test-Logic-Reset";
     let fault = in_atmega32u4(in_peripheral("JTAG", PeripheralFault::Unmodelled { what }));
-    assert_eq!(mcu.run_to(us(5)), Err(fault));
+    assert_eq!(mcu.advance_to(us(5)), Err(fault));
 }
 
 /// Section 26.5.1: with JTD set the JTAG interface is disabled, and TCK and
@@ -1239,7 +1239,7 @@ fn with_jtd_set_tck_and_tms_are_port_pins() {
     mcu.drive(tck, Drive::Low);
     mcu.drive(tms, Drive::Low);
     mcu.schedule_drive(tck, Drive::High, us(2));
-    assert_eq!(mcu.run_to(us(5)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(5)), Ok(Stop::Deadline));
 }
 
 /// Section 26.5.1: JTD is there with JTAGEN unprogrammed too, and changes

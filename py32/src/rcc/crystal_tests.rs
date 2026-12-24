@@ -108,9 +108,9 @@ fn the_py32f002as_hse_starts_in_3_ms_at_24_mhz() {
     mcu.write(BASE + ECSCR, Size::Word, ECSCR_RESET | 0b11 << 2).unwrap();
     mcu.write(BASE + CR, Size::Word, HSION | HSEON).unwrap();
     let on = mcu.now();
-    mcu.run_to(on + Time::from_us(2_999)).unwrap();
+    mcu.advance_to(on + Time::from_us(2_999)).unwrap();
     assert_eq!(mcu.read(BASE + CR, Size::Word).unwrap() & HSERDY, 0);
-    mcu.run_to(on + Time::from_us(3_001)).unwrap();
+    mcu.advance_to(on + Time::from_us(3_001)).unwrap();
     assert_eq!(mcu.read(BASE + CR, Size::Word).unwrap() & HSERDY, HSERDY);
 }
 

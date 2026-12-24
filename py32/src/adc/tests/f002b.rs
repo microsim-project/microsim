@@ -243,7 +243,7 @@ fn a_clock_outside_the_datasheets_range_is_a_finding() {
             b.mcu.drive(driver, Drive::Clock(clock));
             b.or(0x4002_1000, 1 << 18).or(0x4002_1008, 0b001);
             let later = b.mcu.now() + Time::from_us(10);
-            b.mcu.run_to(later).unwrap();
+            b.mcu.advance_to(later).unwrap();
         }
         b.mcu.set_volts(vcc);
         b.set(reg::CFGR2, ckmode).start();

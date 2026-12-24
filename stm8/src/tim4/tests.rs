@@ -59,7 +59,7 @@ fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 /// Run until `cycles` cycles after `from`.
 fn run_to(mcu: &mut Standalone, from: u64, cycles: u64) {
     let deadline = mcu.time_of_cycle(from + cycles);
-    assert_eq!(mcu.run_to(deadline), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(deadline), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), from + cycles);
 }
 

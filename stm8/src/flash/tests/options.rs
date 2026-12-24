@@ -150,7 +150,7 @@ fn option_bytes_written_other_than_as_documented_fault() {
         ),
     ] {
         let mut mcu = chip_of(stm8s103::device(), program);
-        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
+        assert_eq!(mcu.advance_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -256,7 +256,7 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         ),
     ] {
         let mut mcu = chip_with_options(device, program, &options);
-        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
+        assert_eq!(mcu.advance_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -298,7 +298,7 @@ fn opt3_with_a_reserved_bit_or_not_complementary_faults() {
         (stm8s103::device(), [(OPT3, 0x04), (NOPT3, 0xFF)], complement),
     ] {
         let mut mcu = chip_with_options(device, program, &options);
-        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
+        assert_eq!(mcu.advance_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -364,5 +364,5 @@ fn an_option_byte_cannot_be_read_while_one_is_programmed() {
     );
     let what = "a read of the data EEPROM or the option bytes while a memory is being programmed";
     let fault = ComponentFault::Unmodelled { what };
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Err(in_chip(stm8s105::PART, fault)));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Err(in_chip(stm8s105::PART, fault)));
 }

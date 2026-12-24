@@ -132,7 +132,7 @@ impl Bench {
     #[track_caller]
     pub fn reset_at(&mut self, cycle: u64) -> bool {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self.mcu.chip.held_in_reset()
     }
 
@@ -143,7 +143,7 @@ impl Bench {
         assert!(!self.reset_at(cycle - 1), "running at {}", cycle - 1);
         assert!(self.reset_at(cycle), "reset at {cycle}");
         let later = self.mcu.now() + Time::from_ms(10);
-        assert_eq!(self.mcu.run_to(later), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(later), Ok(Stop::Deadline));
         self.mcu.read(RCC_CSR, Size::Word).unwrap() & 0x7600_0000
     }
 
@@ -152,7 +152,7 @@ impl Bench {
     pub fn system_reset(&mut self) {
         self.mcu.reset(Reset::Software).unwrap();
         let later = self.mcu.now() + Time::from_ms(10);
-        assert_eq!(self.mcu.run_to(later), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(later), Ok(Stop::Deadline));
         let sftrstf = 1 << 28;
         assert_ne!(self.mcu.read(RCC_CSR, Size::Word).unwrap() & sftrstf, 0);
     }

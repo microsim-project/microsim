@@ -128,7 +128,8 @@ impl<C: Core> Standalone<C> {
     /// Running the chip starts it too. Only a chip whose clock comes from the
     /// board has to be started first, to ask for its clock before it runs. It
     /// faults if the board has no clock for it yet, also if the chip waits for
-    /// one: [`Standalone::run_until`] and [`Standalone::run_to`] let it wait.
+    /// one: [`Standalone::run_until`] and [`Standalone::advance_to`] let it
+    /// wait.
     pub fn start(&mut self) -> Result<(), Fault> {
         let time = self.local_time();
         self.sim.settle(time)?;
@@ -151,8 +152,8 @@ impl<C: Core> Standalone<C> {
 
     /// Run until the given time, even if the chip has nothing to do on the
     /// way: then it sleeps until that time.
-    pub fn run_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
-        self.sim.run_to(deadline)
+    pub fn advance_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
+        self.sim.advance_to(deadline)
     }
 
     /// Read from the bus at the core's current cycle, as a debugger's

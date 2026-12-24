@@ -274,9 +274,9 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
         // 47 * 256 / 12 MHz is 1,002,666 ns.
         let start = chip.now();
-        chip.run_to(start + Time::from_ns(1_002_500)).unwrap();
+        chip.advance_to(start + Time::from_ns(1_002_500)).unwrap();
         assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
-        chip.run_to(start + Time::from_ns(1_003_000)).unwrap();
+        chip.advance_to(start + Time::from_ns(1_003_000)).unwrap();
         assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
     }
 
@@ -291,9 +291,9 @@ mod tests {
         assert_eq!(chip.read(STARTUP, Size::Word), Ok(1 << 20 | 47));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         let start = chip.now();
-        chip.run_to(start + Time::from_ns(4_010_000)).unwrap();
+        chip.advance_to(start + Time::from_ns(4_010_000)).unwrap();
         assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
-        chip.run_to(start + Time::from_ns(4_011_000)).unwrap();
+        chip.advance_to(start + Time::from_ns(4_011_000)).unwrap();
         assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
     }
 
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         let start = chip.now();
-        chip.run_to(start + Time::from_ms(2)).unwrap();
+        chip.advance_to(start + Time::from_ms(2)).unwrap();
         assert_eq!(chip.write(CTRL, Size::Word, DISABLE), Ok(()));
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));

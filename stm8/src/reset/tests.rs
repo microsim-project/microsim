@@ -98,7 +98,7 @@ fn nrst_held_at(volts: f64) -> (Standalone, Result<Stop, microsim_core::Fault>) 
     mcu.set_volts(5.0);
     let (nrst, gnd) = (mcu.pin("NRST").unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(nrst, gnd, volts);
-    let stop = mcu.run_to(Time::from_us(100));
+    let stop = mcu.advance_to(Time::from_us(100));
     (mcu, stop)
 }
 
@@ -134,9 +134,9 @@ fn nrst_between_its_thresholds_is_a_finding() {
 #[test]
 fn the_chip_holds_nrst_low_for_t_temp_after_power_on() {
     let mut mcu = chip_with(typical_hsi(), COUNTS);
-    assert_eq!(mcu.run_to(MAXIMUM - Time::from_ns(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(MAXIMUM - Time::from_ns(500)), Ok(Stop::Deadline));
     assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
-    assert_eq!(mcu.run_to(MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
     assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(MAXIMUM, Level::High)]);
     assert_eq!(count(&mcu), Some(1));
 }
@@ -155,7 +155,7 @@ fn t_temp_is_the_datasheets_maximum_unless_given_a_value_of_its_own() {
         (config().param_force("tTEMP", "2 ms").unwrap(), Time::from_ms(2)),
     ] {
         let mut mcu = chip_with(config, COUNTS);
-        assert_eq!(mcu.run_to(released + Time::from_us(50)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(released + Time::from_us(50)), Ok(Stop::Deadline));
         assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(released, Level::High)]);
     }
     let error = config().param("tTEMP", "2 ms").unwrap_err();
@@ -174,14 +174,14 @@ fn a_low_pulse_on_nrst_resets_the_chip_until_it_rises() {
     let driver = button(&mut mcu);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     press(&mut mcu, driver, pressed, Time::from_us(10));
-    assert_eq!(mcu.run_to(pressed + Time::from_us(9)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(pressed + Time::from_us(9)), Ok(Stop::Deadline));
     let ddr = mcu.read(PD_DDR, Size::Byte);
     assert_eq!((level(&mcu), count(&mcu), ddr), (Level::Low, Some(1), Ok(0x00)));
     // The first instruction, which takes a cycle to fetch and run, starts
     // at the edge where NRST rises.
-    assert_eq!(mcu.run_to(pressed + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(pressed + Time::from_us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc, 0x8000);
-    assert_eq!(mcu.run_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
     let ddr = mcu.read(PD_DDR, Size::Byte);
     assert_eq!((count(&mcu), ddr), (Some(2), Ok(0x20)));
 }
@@ -197,7 +197,7 @@ fn a_pulse_shorter_than_t_infp_is_a_finding() {
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     press(&mut mcu, driver, pressed, Time::from_ns(499));
     let Err(ComponentFault::Finding { kind, by, .. }) =
-        mcu.run_to(pressed + Time::from_us(30)).map_err(of_u1)
+        mcu.advance_to(pressed + Time::from_us(30)).map_err(of_u1)
     else {
         panic!("no finding");
     };
@@ -208,7 +208,7 @@ fn a_pulse_shorter_than_t_infp_is_a_finding() {
     let driver = button(&mut mcu);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     press(&mut mcu, driver, pressed, Time::from_ns(500));
-    assert_eq!(mcu.run_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
     assert_eq!(count(&mcu), Some(2));
 }
 
@@ -252,9 +252,9 @@ fn a_board_holding_nrst_low_holds_the_chip_past_t_temp() {
     let mut mcu = chip_with(typical_hsi(), COUNTS);
     let driver = button(&mut mcu);
     press(&mut mcu, driver, Time::ZERO, Time::from_ms(3));
-    assert_eq!(mcu.run_to(Time::from_ms(3) - Time::from_ns(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(3) - Time::from_ns(500)), Ok(Stop::Deadline));
     assert_eq!(count(&mcu), Some(0));
-    assert_eq!(mcu.run_to(Time::from_ms(3) + Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(3) + Time::from_us(50)), Ok(Stop::Deadline));
     assert_eq!(count(&mcu), Some(1));
 }
 
@@ -268,7 +268,7 @@ fn an_unknown_level_on_nrst_is_a_finding() {
     let at = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(driver, Drive::Unknown, at);
     let Err(ComponentFault::Finding { kind, by, .. }) =
-        mcu.run_to(at + Time::from_us(10)).map_err(of_u1)
+        mcu.advance_to(at + Time::from_us(10)).map_err(of_u1)
     else {
         panic!("no finding");
     };
@@ -284,18 +284,18 @@ fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     let before = mcu.mem.peek(EEPROM);
     mcu.set_volts(5.0);
     mcu.sim.allow(FindingKind::Unpowered);
-    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(3)), Ok(Stop::Deadline));
     assert_eq!(count(&mcu), Some(1));
     mcu.set_volts(0.0);
     let back = Time::from_ms(5);
-    assert_eq!(mcu.run_to(back), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(back), Ok(Stop::Deadline));
     assert_eq!(level(&mcu), Level::Floating);
     mcu.set_volts(5.0);
-    assert_eq!(mcu.run_to(back + MAXIMUM - Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(back + MAXIMUM - Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
     assert_eq!(mcu.mem.peek(EEPROM), before);
     mcu.sim.allow(FindingKind::UnwrittenMemory);
-    assert_eq!(mcu.run_to(back + MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(back + MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
     let last = mcu.sim.findings().last().unwrap();
     assert_eq!(last.kind, FindingKind::UnwrittenMemory, "the firmware reads its count");
     let changes = nrst_changes(&mcu, back + Time::from_us(1));

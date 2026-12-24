@@ -78,7 +78,7 @@ fn read(chip: &mut Standalone, address: u32) -> u32 {
 #[track_caller]
 fn wait(chip: &mut Standalone, time: Time) {
     let until = chip.now() + time;
-    chip.run_to(until).unwrap();
+    chip.advance_to(until).unwrap();
 }
 
 /// A chip with its crystal oscillator at 12 MHz, the system PLL at 125 MHz and

@@ -80,7 +80,7 @@ fn refusal(address: u32, bits: u32) -> String {
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// The board's driver on `pin`.

@@ -370,7 +370,7 @@ mod pin_tests {
     fn drive(chip: &mut Standalone, driver: DriverId, drive: Drive) {
         let now = chip.sim.now();
         chip.schedule_drive(driver, drive, now + Time::from_us(1));
-        chip.sim.run_to(now + Time::from_us(2)).unwrap();
+        chip.sim.advance_to(now + Time::from_us(2)).unwrap();
     }
 
     /// With nothing connected, GPIO_HI_IN reads only the chip select high.

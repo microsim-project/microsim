@@ -98,7 +98,7 @@ fn frame(byte: u8, parity: Option<bool>, stop: bool) -> Vec<bool> {
 
 /// `mcu` run to `time`.
 pub(crate) fn run_to(mcu: &mut Standalone, time: Time) {
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
@@ -145,7 +145,7 @@ fn undefined(elf: &[u8]) -> bool {
 
 /// The finding that `mcu` stops with by `time`.
 pub(crate) fn finding(mcu: &mut Standalone, time: Time) -> FindingKind {
-    let Err(fault) = mcu.run_to(time) else { panic!("no finding") };
+    let Err(fault) = mcu.advance_to(time) else { panic!("no finding") };
     let ComponentFault::Finding { kind, .. } = of_u1(fault) else { panic!("not a finding") };
     kind
 }
@@ -679,7 +679,7 @@ fn an_edge_at_rxd_s_pin_before_the_port_gives_it_faults() {
     ));
     let line = bench(&mut mcu, "P1.1");
     mcu.schedule_drive(line, Drive::Low, Time::from_ms(1));
-    let Err(fault) = mcu.run_to(Time::from_ms(2)) else { panic!("no fault") };
+    let Err(fault) = mcu.advance_to(Time::from_ms(2)) else { panic!("no fault") };
     let ComponentFault::Peripheral { peripheral, fault } = of_u1(fault) else {
         panic!("not a peripheral's")
     };
@@ -886,7 +886,7 @@ fn sends_two_as_a_slave(ckph: bool) -> Result<Stop, Fault> {
         mcu.schedule_drive(clk, Drive::High, start + Time::from_us(10 * i + 5));
         mcu.schedule_drive(clk, Drive::Low, start + Time::from_us(10 * i + 10));
     }
-    mcu.run_to(Time::from_ms(2))
+    mcu.advance_to(Time::from_ms(2))
 }
 
 /// "In SPI slave mode with clock phase select set to 1 [...], after the

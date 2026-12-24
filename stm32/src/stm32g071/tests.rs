@@ -330,10 +330,10 @@ fn a_battery_on_vbat_while_vdd_is_off_is_not_modelled() {
         }
         chip.build(&mut sim).expect("the chip builds");
         sim.allow(FindingKind::Unpowered);
-        sim.run_to(Time::from_us(100)).unwrap();
+        sim.advance_to(Time::from_us(100)).unwrap();
         let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
         sim.set_source(source, 0.0);
-        sim.run_to(Time::from_us(200)).map(drop).map_err(|fault| fault.to_string())
+        sim.advance_to(Time::from_us(200)).map(drop).map_err(|fault| fault.to_string())
     };
     assert_eq!(run(false), Ok(()));
     let fault = run(true).unwrap_err();
@@ -500,7 +500,7 @@ fn the_pll_multiplies_an_hsi16_that_is_fast() {
     let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
-    mcu.run_to(Time::from_us(50)).unwrap();
+    mcu.advance_to(Time::from_us(50)).unwrap();
     mcu.write(RCC + 0x08, Size::Word, 0b010).unwrap();
     assert_eq!(mcu.chip.clock().hz(), 65_316_000);
     assert_eq!(mcu.chip.clock().nominal_hz(), 64_000_000);
@@ -542,7 +542,7 @@ fn crc_computes_the_crc_32_of_a_word() {
     let mut mcu = sleeping();
     mcu.write(0x4002_1038, Size::Word, 1 << 12 | 1 << 8).unwrap();
     mcu.write(0x4002_3000, Size::Word, 0x1234_5678).unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(0x4002_3000, Size::Word), Ok(0xDF8A_8A2B));
 }
 
@@ -554,9 +554,9 @@ fn crc_computes_the_crc_32_of_a_word() {
 fn the_independent_watchdog_resets_the_chip() {
     let mut mcu = sleeping();
     mcu.write(0x4000_3000, Size::Word, 0xCCCC).unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(500)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & IWDGRSTF, 0);
-    assert_eq!(mcu.run_to(Time::from_ms(520)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(520)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & IWDGRSTF, IWDGRSTF);
 }
 
@@ -569,9 +569,9 @@ fn the_window_watchdog_resets_the_chip() {
     let mut mcu = sleeping();
     mcu.write(0x4002_103C, Size::Word, 1 << 11).unwrap();
     mcu.write(0x4000_2C00, Size::Word, 0xC0).unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(250)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(250)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & WWDGRSTF, 0);
-    assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & WWDGRSTF, WWDGRSTF);
 }
 
@@ -599,7 +599,7 @@ fn tim14_drives_pwm_on_its_pin() {
     mcu.write(TIM14 + 0x34, Size::Half, 4).unwrap();
     mcu.write(TIM14, Size::Half, 1).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(3)), Ok(Stop::Deadline));
     let edges: Vec<_> =
         mcu.nets().history(pa4).iter().filter(|&&(t, _)| t > start).copied().collect();
     let rises: Vec<_> = edges.iter().filter(|&&(_, level)| level == Level::High).collect();
@@ -633,7 +633,7 @@ fn spi1_sends_a_byte_on_its_pins() {
     assert_eq!(mcu.nets().level(sck), Level::High);
     mcu.write(SPI1 + 0x0C, Size::Byte, 0xA5).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(2)), Ok(Stop::Deadline));
     let mut bits = 0u8;
     // CPHA = 0: the data is valid on the first, falling, edge of each bit.
     let history = mcu.nets().history(sck).to_vec();
@@ -666,7 +666,7 @@ fn i2c1_sees_a_nack_when_no_target_answers() {
     mcu.write(I2C1, Size::Word, 1).unwrap();
     // AUTOEND, START, and the address 0x50 to write.
     mcu.write(I2C1 + 0x04, Size::Word, 1 << 25 | 1 << 13 | 0x50 << 1).unwrap();
-    assert_eq!(mcu.run_to(mcu.now() + Time::from_us(200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.now() + Time::from_us(200)), Ok(Stop::Deadline));
     let isr = mcu.read(I2C1 + 0x18, Size::Word).unwrap();
     // NACKF and STOPF.
     assert_eq!(isr & (1 << 4 | 1 << 5), 1 << 4 | 1 << 5);
@@ -773,9 +773,9 @@ fn switches_after(lock: u64, config: Config) {
     mcu.write(RCC_CR, Size::Word, 0x0100_0500).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010), "SWS is still HSISYS");
-    assert_eq!(mcu.run_to(start + Time::from_us(lock - 1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(lock - 1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_010));
-    assert_eq!(mcu.run_to(start + Time::from_us(lock + 1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(lock + 1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
     assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 24 & 0b11, 0b11, "PLLON, PLLRDY");
     let now = mcu.now();
@@ -828,9 +828,9 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
     let start = mcu.now();
     mcu.write(RCC_CR, Size::Word, 0x0001_0500).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b001).unwrap();
-    assert_eq!(mcu.run_to(start + Time::from_us(999)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(999)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b000_001), "SWS is still HSISYS");
-    assert_eq!(mcu.run_to(start + Time::from_us(1_001)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(1_001)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b001_001));
     assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() >> 16 & 0b11, 0b11, "HSEON, HSERDY");
     let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
@@ -841,7 +841,7 @@ fn the_system_clock_switches_to_the_hse_once_it_is_ready() {
     let start = mcu.now();
     mcu.write(RCC_CR, Size::Word, 0x0101_0500).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
-    assert_eq!(mcu.run_to(start + Time::from_us(41)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(41)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b010_010));
     let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
     let period = mcu.time_of_cycle(cycle + 64) - mcu.time_of_cycle(cycle);
@@ -859,7 +859,7 @@ fn the_chip_runs_from_the_lsi() {
     mcu.write(RCC_CSR, Size::Word, 1).unwrap();
     mcu.write(RCC_CFGR, Size::Word, 0b011).unwrap();
     let start = mcu.now();
-    assert_eq!(mcu.run_to(start + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b011_011));
     let cycle = mcu.chip.clock().edge_at_or_after(mcu.now());
     let period = mcu.time_of_cycle(cycle + 32) - mcu.time_of_cycle(cycle);
@@ -882,9 +882,9 @@ fn rcc_requests_its_interrupt_as_a_clock_becomes_ready() {
     mcu.write(RCC_CSR, Size::Word, 1).unwrap();
     let start = mcu.now();
     let requests = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()) >> 4 & 1 != 0;
-    assert_eq!(mcu.run_to(start + Time::from_us(79)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(79)), Ok(Stop::Deadline));
     assert!(!requests(&mcu));
-    assert_eq!(mcu.run_to(start + Time::from_us(81)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(start + Time::from_us(81)), Ok(Stop::Deadline));
     assert!(requests(&mcu));
     mcu.write(RCC_CICR, Size::Word, 1).unwrap();
     assert!(!requests(&mcu));

@@ -146,9 +146,9 @@ fn the_pll_locks_after_the_chips_own_lock_time() {
         mcu.write(CR + 4, Size::Word, 0b0010 << 18).unwrap();
         let on = mcu.now();
         mcu.write(CR, Size::Word, 0x83 | 1 << 24).unwrap();
-        assert_eq!(mcu.run_to(on + Time::from_us(us - 1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(on + Time::from_us(us - 1)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(0), "{lock}");
-        assert_eq!(mcu.run_to(on + Time::from_us(us + 1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(on + Time::from_us(us + 1)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(PLLRDY), "{lock}");
     }
     let error = chosen("201 us").unwrap_err();
@@ -399,13 +399,13 @@ fn the_iwdg_reset_sets_iwdgrstf_and_stops_the_watchdog() {
         mcu.write(IWDG, Size::Word, key).unwrap();
     }
     mcu.write(IWDG + 0x08, Size::Word, 0x10).unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     // 17 steps of 4 periods of the typical 40 kHz LSI: 1.7 ms.
     mcu.write(IWDG, Size::Word, 0xAAAA).unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(3)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(CSR, Size::Word), Ok(0x2400_0000));
     mcu.write(CSR, Size::Word, RMVF).unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(500)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(CSR, Size::Word), Ok(0));
 }
 
@@ -422,7 +422,7 @@ fn the_iwdg_updates_take_6_lsi_periods() {
         mcu.write(IWDG, Size::Word, key).unwrap();
     }
     // Past the LSI's start-up.
-    assert_eq!(mcu.run_to(Time::from_us(200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(200)), Ok(Stop::Deadline));
     // 25 µs a period at the typical 40 kHz.
     let period = Time::from_us(25);
     for (offset, value, flag) in [(0x04, 2, 1), (0x08, 0x10, 2)] {
@@ -431,7 +431,7 @@ fn the_iwdg_updates_take_6_lsi_periods() {
         let mut now = written;
         while mcu.read(IWDG + 0x0C, Size::Word).unwrap() & flag != 0 {
             now += Time::from_us(1);
-            assert_eq!(mcu.run_to(now), Ok(Stop::Deadline));
+            assert_eq!(mcu.advance_to(now), Ok(Stop::Deadline));
         }
         let took = now - written;
         assert!(took > period * 5 && took <= period * 6 + Time::from_us(1), "{took:?}");

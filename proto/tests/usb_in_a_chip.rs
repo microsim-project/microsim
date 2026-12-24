@@ -157,7 +157,7 @@ fn host(chip: &mut Standalone<Toy>, pins: Pins) -> Task<Seen> {
 fn a_function_in_a_chip_answers_a_host_from_its_own_clock() {
     let (mut chip, pins, taken) = chip(Some(USB_HZ));
     let host = host(&mut chip, pins);
-    assert_eq!(chip.run_to(END), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(END), Ok(Stop::Deadline));
     let seen = chip.sim.take_result(&host).expect("the host is done");
     assert_eq!(seen, (Ok(()), Ok(()), Ok(data()), Err(Failure::Nak)));
     let expected = [
@@ -178,7 +178,7 @@ fn a_function_on_the_cpus_clock_is_a_finding() {
     let (mut chip, pins, _) = chip(None);
     host(&mut chip, pins);
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
-        chip.run_to(END)
+        chip.advance_to(END)
     else {
         panic!("no finding");
     };

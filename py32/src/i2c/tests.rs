@@ -199,7 +199,7 @@ impl Board {
     #[track_caller]
     fn stopped_within(&mut self, cycles: u64) -> String {
         let time = self.b.mcu.time_of_cycle(self.now() + cycles);
-        self.b.mcu.run_to(time).unwrap_err().to_string()
+        self.b.mcu.advance_to(time).unwrap_err().to_string()
     }
 
     #[track_caller]

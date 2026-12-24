@@ -48,7 +48,7 @@ fn slow_references() -> Bench {
 /// The text of the fault that stops the chip within a microsecond.
 fn fault(b: &mut Bench) -> String {
     let later = b.mcu.now() + Time::from_us(1);
-    b.mcu.run_to(later).unwrap_err().to_string()
+    b.mcu.advance_to(later).unwrap_err().to_string()
 }
 
 // ---- the inputs ----

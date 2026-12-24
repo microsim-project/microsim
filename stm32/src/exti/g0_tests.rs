@@ -57,7 +57,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.0.time_of_cycle(cycle);
-        assert_eq!(self.0.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.0.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.0.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }

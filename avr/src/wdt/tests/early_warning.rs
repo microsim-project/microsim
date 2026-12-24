@@ -212,7 +212,7 @@ fn the_warnings_handler_in_the_interrupt_and_system_reset_mode_is_not_modelled()
     run_to(&mut mcu, MS_16 - MARGIN);
     let what = "the early warning's handler with WDE and WDIE set (WDTCKD WDEWIE)";
     let fault = in_u1("ATmega16U2", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
-    assert_eq!(mcu.run_to(MS_16 + CYCLE * 20), Err(fault));
+    assert_eq!(mcu.advance_to(MS_16 + CYCLE * 20), Err(fault));
 }
 
 /// Section 10.5.3: with WDEWIFCM set, WDEWIF "is not cleared by hardware when

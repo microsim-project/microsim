@@ -277,7 +277,7 @@ fn the_chip_starts_td_bor_after_power_on() {
     let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
     let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(1999)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(1999)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
     finish(&mut mcu);
     assert_eq!(r(&mcu, 5), 0x1234);
@@ -318,9 +318,9 @@ fn td_bor_can_be_given_a_value_of_its_own() {
 fn starts_after(config: Config, delay: Time) {
     let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(delay - Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(delay - Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
-    assert_eq!(mcu.run_to(delay + Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(delay + Time::from_us(20)), Ok(Stop::Deadline));
     assert_eq!(r(&mcu, 5), 0x1234);
 }
 
@@ -360,10 +360,10 @@ fn a_chip_needs_its_parameters_checked() {
 #[test]
 fn a_chip_with_erased_flash_sleeps_in_lpm4_until_the_watchdog_resets_it() {
     let mut mcu = standalone(config()).unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(32767)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(32767)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers(), Default::default());
     assert_eq!(mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG, 0);
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(32769)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(32769)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG, ifg1::WDTIFG);
 }
 
@@ -395,7 +395,7 @@ fn the_dco_after_reset_is_within_the_datasheet_s_range() {
     for (text, cycles) in [("800 kHz", 800), ("1.5 MHz", 1500)] {
         let mut mcu = standalone(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
         mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
-        assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
         assert_eq!(mcu.cycles(), cycles, "{text}");
     }
 }
@@ -426,7 +426,7 @@ fn the_core_runs_at_the_dco_s_frequency() {
     let mut mcu = standalone(config().param(FDCO, "1.5 MHz").unwrap()).unwrap();
     assert_eq!(mcu.time_of_cycle(3), Time::from_us(2));
     mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), 1500);
 }
 

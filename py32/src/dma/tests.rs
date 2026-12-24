@@ -69,7 +69,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -273,7 +273,7 @@ fn each_of_the_py32f040s_seven_channels_copies_and_interrupts() {
         let mut mcu = f040();
         mcu.write(SOURCE, Size::Word, 0x1234_5678).unwrap();
         copy(&mut mcu, x, SOURCE, 1, TCIE);
-        mcu.run_to(Time::from_us(10)).unwrap();
+        mcu.advance_to(Time::from_us(10)).unwrap();
         assert_eq!(mcu.read(DESTINATION, Size::Word), Ok(0x1234_5678), "channel {x}");
         let interrupts = mcu.chip.io.interrupts(mcu.cycles()) >> 9 & 0b111;
         assert_eq!(interrupts, 1 << (irq - 9), "channel {x}");
@@ -291,7 +291,7 @@ fn the_py32f040s_htif_rises_after_half_of_the_items_rounded_down() {
         let start = mcu.cycles();
         let mut risen = None;
         for cycle in start..start + 100 {
-            mcu.run_to(mcu.time_of_cycle(cycle)).unwrap();
+            mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
             let isr = mcu.read(DMA + reg::ISR, Size::Word).unwrap() >> 24;
             if risen.is_none() && isr & HTIF != 0 {
                 risen = Some(mcu.read(DMA + reg::STRIDE * 6 + reg::CNDTR, Size::Word).unwrap());
@@ -310,7 +310,7 @@ fn a_transfer_error_locks_the_py32f040s_channel_until_teif_is_cleared() {
     let mut mcu = f040();
     let ccr = DMA + reg::STRIDE * 3 + reg::CCR;
     copy(&mut mcu, 4, 0x3000_0000, 1, 0);
-    mcu.run_to(Time::from_us(10)).unwrap();
+    mcu.advance_to(Time::from_us(10)).unwrap();
     assert_eq!(mcu.read(DMA + reg::ISR, Size::Word).unwrap() >> 12 & TEIF, TEIF);
     copy(&mut mcu, 4, SOURCE, 1, 0);
     assert_eq!(mcu.read(ccr, Size::Word).unwrap() & EN, 0);

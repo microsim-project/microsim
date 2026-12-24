@@ -86,7 +86,7 @@ fn start(chip: &mut Standalone, index: u32, top: u32, a: u32, b: u32, csr: u32) 
 /// Run the chip until the edge `cycle`.
 fn run_to(chip: &mut Standalone, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
-    chip.run_to(time).unwrap();
+    chip.advance_to(time).unwrap();
 }
 
 /// GPIO `pin` at each edge of `cycles` from `from` on: H or L.
@@ -602,7 +602,7 @@ fn the_b_input_is_the_or_of_its_pins() {
 fn a_b_input_without_a_pin_is_not_modelled() {
     let mut chip = chip();
     write(&mut chip, slice(2, CSR), 1 << 4 | CSR_EN);
-    let stopped = chip.run_to(chip.time_of_cycle(chip.cycles() + 2));
+    let stopped = chip.advance_to(chip.time_of_cycle(chip.cycles() + 2));
     let what = "a B input that no pin with its input enabled drives";
     assert_eq!(stopped, Err(unmodelled(what)));
 }

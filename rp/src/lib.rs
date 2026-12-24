@@ -301,7 +301,7 @@ mod tests {
         chip.write(0x4002_400C, Size::Word, 1).unwrap();
         chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
         let start = chip.now();
-        chip.run_to(start + microsim_core::sim::Time::from_us(22)).unwrap();
+        chip.advance_to(start + microsim_core::sim::Time::from_us(22)).unwrap();
         release(&mut chip, "PLL_SYS");
         release(&mut chip, "PLL_USB");
         chip

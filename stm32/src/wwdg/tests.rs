@@ -76,7 +76,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert!(!self.mcu.chip.held_in_reset(), "running at {cycle}");
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
@@ -103,7 +103,7 @@ impl Bench {
     /// Whether the chip is held in reset at `cycle`, running up to it.
     fn reset_at(&mut self, cycle: u64) -> bool {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self.mcu.chip.held_in_reset()
     }
 
@@ -116,7 +116,7 @@ impl Bench {
     /// RCC_CSR2's WWDGRSTF and PINRSTF, once the chip is out of reset.
     fn reset_flags(&mut self) -> u32 {
         let later = self.mcu.now() + Time::from_us(100);
-        assert_eq!(self.mcu.run_to(later), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(later), Ok(Stop::Deadline));
         self.mcu.read(RCC_CSR2, Size::Word).unwrap() & (WWDGRSTF | PINRSTF)
     }
 }
@@ -329,7 +329,7 @@ fn wdga_and_ewi_are_cleared_only_by_a_reset() {
     b.set(reg::CR, 0x3F);
     assert!(b.reset_at(START + 1));
     let later = b.mcu.now() + Time::from_us(100);
-    assert_eq!(b.mcu.run_to(later), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(later), Ok(Stop::Deadline));
     let enabled = b.mcu.read(RCC_APBENR1, Size::Word).unwrap() | WWDGEN;
     b.mcu.write(RCC_APBENR1, Size::Word, enabled).unwrap();
     assert_eq!(b.read(reg::CFR), COUNTER);
@@ -392,7 +392,7 @@ fn an_ewi_handler_can_keep_the_chip_running() {
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(REFRESHED, EM_ARM).unwrap()).unwrap();
     // 20 ms is 240,000 cycles: about 11 rounds of 5 steps.
-    assert_eq!(mcu.run_to(Time::from_ms(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(20)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     assert_eq!(mcu.read(RCC_CSR2, Size::Word).unwrap() & WWDGRSTF, 0);
     let handled = mcu.read(HANDLED, Size::Word).unwrap();
@@ -410,7 +410,7 @@ fn without_ewi_there_is_no_interrupt() {
     mcu.load(&parse_elf(UNREFRESHED, EM_ARM).unwrap()).unwrap();
     // 0x45 reaches 0x40 after 5 steps, 20,480 cycles, and resets the chip
     // after 6, 24,576. 2 ms is 24,000 cycles.
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(WWDG + reg::SR, Size::Word), Ok(EWIF));
     assert_eq!(mcu.read(HANDLED, Size::Word), Ok(0));
 }

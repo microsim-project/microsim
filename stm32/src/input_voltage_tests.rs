@@ -118,7 +118,7 @@ fn an_exti_line_sees_an_edge_as_the_voltage_passes_vih() {
     mcu.sim.allow(FindingKind::UnknownInput);
     let mut pending = |volts, us| {
         mcu.sim.set_source(source, volts);
-        assert_eq!(mcu.run_to(Time::from_us(us)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
         (mcu.read(EXTI + 0x0C, Size::Word).unwrap(), mcu.sim.findings().len())
     };
     assert_eq!(pending(1.5, 10), (0, 1));
@@ -133,7 +133,7 @@ fn nrst_resets_the_chip_up_to_vil_and_not_from_vih() {
     let (mut mcu, source) = chip(stm32c031::device(), 3.0, "PF2");
     let mut held = |volts, us| {
         mcu.sim.set_source(source, volts);
-        assert_eq!(mcu.run_to(Time::from_us(us)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
         mcu.chip.held_in_reset()
     };
     assert!(!held(3.0, 10));
@@ -141,7 +141,7 @@ fn nrst_resets_the_chip_up_to_vil_and_not_from_vih() {
     assert!(!held(2.1, 30));
     let stop = {
         mcu.sim.set_source(source, 1.5);
-        mcu.run_to(Time::from_us(40))
+        mcu.advance_to(Time::from_us(40))
     };
     let text = stop.unwrap_err().to_string();
     assert!(text.contains("PF2"), "{text}");

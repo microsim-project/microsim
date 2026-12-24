@@ -89,7 +89,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -601,7 +601,7 @@ fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pin(pin).unwrap());
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa5, pa6, pa8] = pins.map(|net| history(&mcu, net));
     // PA8 goes high as MOE is set, and falls first 50 steps after the counter
     // starts. A period is 398 steps.
@@ -678,7 +678,7 @@ fn firmware_drives_complementary_pwm_with_a_dead_time() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
     let pins = ["PA8", "PA7"].map(|pin| mcu.pin(pin).unwrap());
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa8, pa7] = pins.map(|net| history(&mcu, net));
     // OC1REF falls at CNT = 30 and rises at the overflow, 100 steps apart.
     let falls: Vec<u64> =

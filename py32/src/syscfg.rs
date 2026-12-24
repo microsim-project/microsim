@@ -560,7 +560,7 @@ mod tests {
         mcu.write(SYSCFG, Size::Word, 0b11).unwrap();
         mcu.reset(Reset::Software).unwrap();
         while mcu.chip.held_in_reset() {
-            _ = mcu.run_to(mcu.now() + Time::from_us(10));
+            _ = mcu.advance_to(mcu.now() + Time::from_us(10));
         }
         assert_eq!(mcu.read(0, Size::Word), Ok(0x0403_0201));
     }
@@ -581,7 +581,7 @@ mod tests {
         mcu.cpu.pc = CODE;
         // ICSR's PENDSVSET.
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2]) = (0xE000_ED04, 1 << 28, SRAM + 0x1000);
-        mcu.run_to(mcu.now() + Time::from_us(20)).unwrap();
+        mcu.advance_to(mcu.now() + Time::from_us(20)).unwrap();
         assert_eq!(mcu.cpu.pc, CODE + 0x10);
     }
 
@@ -625,7 +625,7 @@ mod tests {
             assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(0b011 << 4 | pvde));
             mcu.reset(Reset::Software).unwrap();
             while mcu.chip.held_in_reset() {
-                _ = mcu.run_to(mcu.now() + Time::from_us(10));
+                _ = mcu.advance_to(mcu.now() + Time::from_us(10));
             }
             clock_pwr(&mut mcu).unwrap();
             mcu.write(PWR_CR2, Size::Word, 1 - pvde).unwrap();
@@ -640,7 +640,7 @@ mod tests {
         mcu.write(SYSCFG + reg::CFGR2, Size::Word, PVD_LOCK).unwrap();
         mcu.write(0x4002_1030, Size::Word, 1).unwrap();
         let later = mcu.now() + Time::from_us(1);
-        let text = mcu.run_to(later).unwrap_err().to_string();
+        let text = mcu.advance_to(later).unwrap_err().to_string();
         assert!(text.contains("SYSCFG with PVD_LOCK set"), "{text}");
     }
 

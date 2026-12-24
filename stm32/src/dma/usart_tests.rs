@@ -107,7 +107,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -547,7 +547,7 @@ fn firmware_sends_a_string_with_the_dma() {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let tx = mcu.pin("PA2").unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     // Decode the frames on PA2, from each falling edge after the line went
     // high: the bits are sampled in their middles.

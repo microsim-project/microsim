@@ -96,7 +96,7 @@ fn read(chip: &mut Standalone, address: u32) -> u32 {
 /// Run the chip until the edge `cycle`.
 fn run_to(chip: &mut Standalone, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
-    chip.run_to(time).unwrap();
+    chip.advance_to(time).unwrap();
 }
 
 /// RTC_1 and RTC_0, read in the order section 4.8.5.3 asks for.
@@ -519,9 +519,9 @@ fn the_rtc_counts_the_pulses_of_a_gps_on_gpin0() {
     write(&mut chip, CLK_RTC_CTRL, 1 << 11 | 4 << 5);
     start(&mut chip, date(2026, 12, 23), time(3, 11, 59, 58), 0);
     // The writes arrive at 1.25 s.
-    chip.run_to(ms(1_249)).unwrap();
+    chip.advance_to(ms(1_249)).unwrap();
     assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE);
-    chip.run_to(ms(1_251)).unwrap();
+    chip.advance_to(ms(1_251)).unwrap();
     assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE | RTC_ACTIVE);
     for (at, expected) in [
         (2_249, time(3, 11, 59, 58)),
@@ -529,7 +529,7 @@ fn the_rtc_counts_the_pulses_of_a_gps_on_gpin0() {
         (3_249, time(3, 11, 59, 59)),
         (3_251, time(3, 12, 0, 0)),
     ] {
-        chip.run_to(ms(at)).unwrap();
+        chip.advance_to(ms(at)).unwrap();
         assert_eq!(read(&mut chip, RTC + RTC_0), expected, "{at} ms");
     }
 }

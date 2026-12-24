@@ -210,7 +210,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -713,7 +713,7 @@ fn a_start_checks_the_clock_settings() {
     let next = b.now() + 2;
     let time = b.mcu.time_of_cycle(next);
     assert_eq!(
-        b.mcu.run_to(time),
+        b.mcu.advance_to(time),
         Err(in_u1(ComponentFault::Peripheral {
             peripheral: "I2C".into(),
             fault: PeripheralFault::Unmodelled { what: "FREQR other than fMASTER in MHz" },
@@ -725,7 +725,7 @@ fn a_start_checks_the_clock_settings() {
     let next = b.now() + 2;
     let time = b.mcu.time_of_cycle(next);
     let Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { what }, .. }) =
-        b.mcu.run_to(time).map_err(of_u1)
+        b.mcu.advance_to(time).map_err(of_u1)
     else {
         panic!()
     };
@@ -767,7 +767,7 @@ fn what_the_model_leaves_out_faults() {
     let next = b.now() + 2;
     let time = b.mcu.time_of_cycle(next);
     assert_eq!(
-        b.mcu.run_to(time),
+        b.mcu.advance_to(time),
         Err(in_u1(ComponentFault::Peripheral {
             peripheral: "I2C".into(),
             fault: PeripheralFault::Unmodelled {
@@ -1240,7 +1240,7 @@ fn scl_between_the_thresholds_is_a_finding() {
     b.mcu.sim.allow(FindingKind::UnknownInput);
     b.set(CR2, START);
     let later = b.mcu.time_of_cycle(b.now() + 5 * CCR);
-    let fault = of_u1(b.mcu.run_to(later).unwrap_err());
+    let fault = of_u1(b.mcu.advance_to(later).unwrap_err());
     assert_eq!(Err(fault), refused("a START while another device holds the I2C bus"));
     let findings = b.mcu.sim.findings();
     assert!(findings.iter().any(|finding| finding.by == "an I2C master"), "{findings:?}");

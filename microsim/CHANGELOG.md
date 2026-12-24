@@ -61,6 +61,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Breaking: the enums of faults, findings and errors, such as `Fault`,
   `FindingKind` and `PartError`, are `#[non_exhaustive]`, so a `match` on them
   needs an arm for the rest.
+- Breaking: `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as
+  they always get to the given time, while `run_until` stops once nothing more
+  can happen.
 
 ## 0.1.0
 

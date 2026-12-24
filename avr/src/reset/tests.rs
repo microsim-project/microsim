@@ -49,7 +49,7 @@ fn chip(config: Board) -> (Standalone, NetId, DriverId, Start) {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
-    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb5);
     assert_eq!(history.len(), 3);
     let start = Start([history[1], history[2]]);
@@ -111,7 +111,7 @@ fn reset_between(low: f64, high: f64) -> (Result<Stop, Fault>, u8) {
     let button = part_between(&mut mcu, 5.0, low, high, "PC6");
     mcu.schedule_drive(button, Drive::Low, us(20));
     mcu.schedule_drive(button, Drive::High, us(40));
-    let run = mcu.run_to(us(100));
+    let run = mcu.advance_to(us(100));
     (run, mcusr(&mut mcu))
 }
 
@@ -153,7 +153,7 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(since(&mcu, pb5, us(10)), []);
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
 }
@@ -167,7 +167,7 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
 fn a_low_level_on_reset_resets_the_chip_at_once_and_holds_it() {
     let (mut mcu, pb5, button, _) = chip(quick());
     mcu.schedule_drive(button, Drive::Low, us(20));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating)]);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.cpu.pc, 0);
@@ -183,7 +183,7 @@ fn a_low_level_on_reset_resets_the_chip_at_once_and_holds_it() {
 fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
     let (mut mcu, pb5, button, start) = chip(quick());
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     let [low, high] = start.at(us(40) + Time::from_ns(875));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
@@ -198,9 +198,9 @@ fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
 fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
     let (mut mcu, pb5, button, start) = chip(Board::new(atmega328p::device()).skip_start_up());
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(40 + 64_001)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(40 + 64_001)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(us(40 + 65_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(40 + 65_000)), Ok(Stop::Deadline));
     let [low, high] = start.at(us(40 + 64_002));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
 }
@@ -218,7 +218,7 @@ fn reset_low_again_during_the_start_up_time_starts_it_over() {
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
     press(&mut mcu, button, us(1_000), us(1_010));
-    assert_eq!(mcu.run_to(us(10_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10_000)), Ok(Stop::Deadline));
     // 1.75 µs and 4 ms after 1010 µs, at the next cycle.
     let [low, high] = start.at(us(1_010 + 4_002));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
@@ -238,16 +238,16 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
         time: finding.time,
         by: BY,
     };
-    assert_eq!(mcu.run_to(us(100)), Err(in_atmega328p(fault)));
+    assert_eq!(mcu.advance_to(us(100)), Err(in_atmega328p(fault)));
 
     let (mut mcu, _, button, _) = chip(quick());
     press(&mut mcu, button, us(20), us(20) + Time::from_ns(2_500));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
 
     // A chip that was measured to need no more than 1 µs.
     let (mut mcu, _, button, _) = chip(quick().param("tRST", "1 us").unwrap());
     press(&mut mcu, button, us(20), us(21));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
 }
 
 /// tRST is 2.5 µs at most by DS40002061B table 29-11, DS40002065A table 29-3
@@ -283,7 +283,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     let pc6 = mcu.pin("PC6").unwrap();
     let component = mcu.sim.component_of(mcu.id.device());
     let finding = Finding::pulse_duration(pc6, Time::from_ns(20_300), BY);
@@ -301,9 +301,9 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
 fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
     let (mut mcu, _, button, _) = chip(quick());
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::PowerOn), Ok(()));
-    assert_eq!(mcu.run_to(us(200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(200)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
 }
@@ -320,9 +320,9 @@ fn the_start_up_time_follows_a_reset_by_the_watchdog() {
     for config in [quick(), quick().program("RSTDISBL")] {
         let mut mcu = load_elf_for(config, PB5_ON);
         let pb5 = mcu.pin("PB5").unwrap();
-        assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
         assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-        assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
         let changes = since(&mcu, pb5, us(10));
         assert_eq!(changes[0], (us(20), Level::Floating));
         // SBI takes two cycles.
@@ -337,11 +337,11 @@ fn the_start_up_time_follows_a_reset_by_the_watchdog() {
 fn the_watchdogs_reset_pulse_counts_the_undivided_clock() {
     let config = Board::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let mut mcu = load_elf_for(config, PB5_ON);
-    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-    assert_eq!(mcu.run_to(us(21)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(21)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(us(23)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(23)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), Some(22));
 }
 
@@ -351,12 +351,12 @@ fn the_watchdogs_reset_pulse_counts_the_undivided_clock() {
 #[test]
 fn reset_low_after_a_reset_by_the_watchdog_holds_the_chip() {
     let (mut mcu, _, button, _) = chip(quick());
-    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
     press(&mut mcu, button, us(20) + Time::from_ns(500), us(40));
-    assert_eq!(mcu.run_to(us(40)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(40)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), Some(40 * 16 + 14));
 }
 
@@ -384,7 +384,7 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
         time: us(20),
         by: BY,
     };
-    assert_eq!(mcu.run_to(us(100)), Err(in_atmega328p(fault)));
+    assert_eq!(mcu.advance_to(us(100)), Err(in_atmega328p(fault)));
 }
 
 /// A pulse between two slow cycles of the chip still resets it for a cycle.
@@ -410,10 +410,10 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 62_500);
     press(&mut mcu, button, us(501), us(504));
-    assert_eq!(mcu.run_to(us(1_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(1_000)), Ok(Stop::Deadline));
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
     assert_eq!(mcu.chip.clock().hz(), 62_500, "the program ran again after the reset");
 }
@@ -423,7 +423,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
 fn pb5_starts(config: Board) -> Option<Time> {
     let mut mcu = load_elf_for(config, PB5_ON);
     let pb5 = mcu.pin("PB5").unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(100)), Ok(Stop::Deadline));
     mcu.nets().history(pb5).get(1).map(|&(time, _)| time)
 }
 
@@ -461,7 +461,7 @@ fn ns(ns: u64) -> Time {
 fn a_shipped_chip_runs_64_ms_after_power_on() {
     let mut mcu = load_elf_for(Board::new(atmega328p::device()), PB5_ON);
     let pb5 = mcu.pin("PB5").unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(64)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(64)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(pb5), [(Time::ZERO, Level::Floating)]);
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
@@ -603,9 +603,9 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));
-    assert_eq!(mcu.run_to(Time::from_ms(14)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(14)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(Time::from_ms(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(20)), Ok(Stop::Deadline));
     let started = mcu.nets().history(pb5)[1].0;
     assert_eq!(started - at_once, Time::from_ms(10) + ns(4_000_875));
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
@@ -639,9 +639,9 @@ const COUNTS: &[u8] = avr_asm!(
 fn power_cycle(mcu: &mut Standalone) {
     mcu.set_volts(5.0);
     mcu.sim.allow(FindingKind::Unpowered);
-    assert_eq!(mcu.run_to(Time::from_ms(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(10)), Ok(Stop::Deadline));
     mcu.set_volts(0.0);
-    assert_eq!(mcu.run_to(Time::from_ms(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(50)), Ok(Stop::Deadline));
     mcu.set_volts(5.0);
 }
 
@@ -656,9 +656,9 @@ fn a_chip_whose_supply_returns_starts_after_the_start_up_time_again() {
     let first = start_up(undivided().fuse("SUT", 0b01));
     power_cycle(&mut mcu);
     assert_eq!(mcu.nets().level(pb5), Level::Floating);
-    assert_eq!(mcu.run_to(Time::from_ms(53)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(53)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(Time::from_ms(60)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(60)), Ok(Stop::Deadline));
     let changes = since(&mcu, pb5, Time::from_ms(10));
     let at_once = pb5_starts(undivided().skip_start_up()).unwrap();
     assert_eq!(changes[0], (Time::from_ms(50) + first + at_once, Level::Low));
@@ -672,13 +672,13 @@ fn a_chip_whose_supply_returns_starts_after_the_start_up_time_again() {
 fn a_chip_that_loses_its_supply_keeps_only_flash_and_eeprom() {
     let mut mcu = load_elf_for(undivided().crystal(16_000_000).skip_start_up(), COUNTS);
     mcu.eeprom_mut().contents_mut()[7] = 0x42;
-    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     mcu.reset(Reset::External).unwrap();
-    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!((mcu.mem.peek(0x0100), mcu.cpu.r[17]), (Some(2), 2), "a reset keeps both");
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
     power_cycle(&mut mcu);
-    assert_eq!(mcu.run_to(Time::from_ms(51)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(51)), Ok(Stop::Deadline));
     assert_eq!((mcu.mem.peek(0x0100), mcu.cpu.r[17]), (Some(1), 1));
     assert_eq!(mcu.eeprom_mut().contents_mut()[7], 0x42);
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
@@ -703,7 +703,7 @@ fn a_reset_may_fall_in_any_part_of_an_instruction() {
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
         press(&mut mcu, button, us(10) + ns(offset), us(15));
-        assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline), "at 10 µs and {offset} ns");
+        assert_eq!(mcu.advance_to(us(30)), Ok(Stop::Deadline), "at 10 µs and {offset} ns");
         assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
     }
 }

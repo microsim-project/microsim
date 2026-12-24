@@ -68,7 +68,7 @@ fn the_chip_runs_at_the_edges_of_the_clock_on_oscin() {
 #[test]
 fn a_clock_of_the_hsis_frequency_brings_its_edges() {
     let (mut mcu, driver) = driven_at(stm8s103::device(), 5.0, AUTOMATIC);
-    mcu.sim.run_to(Time::from_ns(100)).unwrap();
+    mcu.sim.advance_to(Time::from_ns(100)).unwrap();
     mcu.sim.drive(driver, clock(2 * MHZ, Time::from_ns(100)));
     run(&mut mcu, Time::from_ms(1));
     assert_eq!(read(&mut mcu, CMSR_ADDR), 0xB4);

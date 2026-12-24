@@ -104,7 +104,7 @@ impl Bench {
     /// Let the chip run for a few cycles, for the ports to drive the pins.
     fn settle(&mut self) -> &mut Self {
         let time = self.mcu.time_of_cycle(self.mcu.cycles() + 10);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -341,6 +341,6 @@ fn a_remap_under_an_armed_exti_line_is_refused() {
         },
     };
     let time = b.mcu.time_of_cycle(b.mcu.cycles() + 10);
-    let result = b.write(reg::CFGR1, PA11_RMP).and_then(|()| b.mcu.run_to(time).map(|_| ()));
+    let result = b.write(reg::CFGR1, PA11_RMP).and_then(|()| b.mcu.advance_to(time).map(|_| ()));
     assert_eq!(result, Err(in_u1(fault)));
 }

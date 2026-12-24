@@ -40,7 +40,7 @@ fn held(mcu: &mut Standalone, volts: f64, us: u64) -> bool {
     mcu.set_volts(volts);
     let deadline = mcu.now() + Time::from_us(us);
     loop {
-        match mcu.run_to(deadline) {
+        match mcu.advance_to(deadline) {
             Ok(stop) => {
                 assert_eq!(stop, Stop::Deadline);
                 break;
@@ -135,7 +135,7 @@ fn a_short_dip_of_vcc_resets_the_chip() {
     b.at(200);
     let start = b.mcu.now();
     for (ns, volts) in [(10, 2.0), (30, 3.3)] {
-        assert_eq!(b.mcu.run_to(start + Time::from_ns(ns)), Ok(Stop::Deadline));
+        assert_eq!(b.mcu.advance_to(start + Time::from_ns(ns)), Ok(Stop::Deadline));
         b.mcu.set_volts(volts);
     }
     assert!(!held(&mut b.mcu, 3.3, 10));

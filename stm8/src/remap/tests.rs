@@ -120,10 +120,10 @@ const CH3_LOW: &str = stm8_asm!(
 #[test]
 fn afr1_moves_tim2s_channel_3_from_pa3_to_pd2() {
     let mut shipped = chip_with_afr(stm8s103::device(), CH3_LOW, 0);
-    shipped.run_to(Time::from_us(100)).unwrap();
+    shipped.advance_to(Time::from_us(100)).unwrap();
     assert_eq!((level(&shipped, "PA3"), level(&shipped, "PD2")), (Level::Low, Level::Floating));
     let mut remapped = chip_with_afr(stm8s103::device(), CH3_LOW, 1 << 1);
-    remapped.run_to(Time::from_us(100)).unwrap();
+    remapped.advance_to(Time::from_us(100)).unwrap();
     assert_eq!((level(&remapped, "PA3"), level(&remapped, "PD2")), (Level::Floating, Level::Low));
 }
 
@@ -140,13 +140,13 @@ fn enabling_a_peripheral_that_afr_bits_leave_on_no_pin_faults() {
                 of OPT2 have it";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "SPI".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(Time::from_us(100)), Err(in_u1(fault)));
     let i2c = stm8_asm!("mov 0x5212, #2\n mov 0x5210, #0x01\n jra .");
     let mut mcu = chip_with_afr(stm8s103::device(), i2c, 1 << 4);
     let what = "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of OPT2 have it";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "I2C".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(Time::from_us(100)), Err(in_u1(fault)));
 }
 
 /// Sets up the I2C in standard mode at 2 MHz, sets PE, and sends a START.
@@ -175,7 +175,7 @@ fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
         let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         mcu.sim.drive(driver, Drive::PullUp);
     }
-    mcu.run_to(Time::from_us(100)).unwrap();
+    mcu.advance_to(Time::from_us(100)).unwrap();
     assert_eq!(level(&mcu, "PB5"), Level::Low, "START");
     assert_eq!(level(&mcu, "PE2"), Level::High);
 }
@@ -190,7 +190,7 @@ fn afr_bits_that_cannot_be_loaded_fault_at_reset() {
     let mut mcu = chip_with_afr(stm8s103::device(), program, 1 << 1 | 1 << 0);
     let forbidden = "option bits that the datasheet forbids setting together";
     assert_eq!(
-        mcu.run_to(Time::from_us(100)),
+        mcu.advance_to(Time::from_us(100)),
         Err(in_u1(named("FLASH", PeripheralFault::Undefined { what: forbidden })))
     );
     let mut mcu = chip_with_afr(stm8s103::device(), program, 1 << 1);
@@ -199,7 +199,7 @@ fn afr_bits_that_cannot_be_loaded_fault_at_reset() {
                 8.3.6 says causes an EMC reset";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "FLASH".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(Time::from_us(100)), Err(in_u1(fault)));
 }
 
 /// DS6120 rev 15 table 14: AFR4 makes PB5 TIM1_BKIN, which the STM8S103F3
@@ -212,7 +212,7 @@ fn afr4_gives_tim1s_break_input_pb5() {
     let mut shipped = chip_with_afr(stm8s103::device(), program, 0);
     let what = "TIM1's break input without a pin";
     assert_eq!(
-        shipped.run_to(Time::from_us(100)),
+        shipped.advance_to(Time::from_us(100)),
         Err(in_u1(named("TIM1", PeripheralFault::Unmodelled { what })))
     );
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
@@ -223,5 +223,5 @@ fn afr4_gives_tim1s_break_input_pb5() {
         .on(remapped.rails)
         .add_driver(net, Electrical::PLACEHOLDER);
     remapped.sim.drive(driver, Drive::PullUp);
-    assert_eq!(remapped.run_to(Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(remapped.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
 }

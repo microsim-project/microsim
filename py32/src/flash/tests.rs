@@ -237,7 +237,7 @@ impl Rig {
     fn wait_us(&mut self, us: u64) -> Result<(), String> {
         let later = self.mcu.now() + Time::from_us(us);
         self.mcu
-            .run_to(later)
+            .advance_to(later)
             .map(|stop| assert_eq!(stop, Stop::Deadline))
             .map_err(|e| e.to_string())
     }

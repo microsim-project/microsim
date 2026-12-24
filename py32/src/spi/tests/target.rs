@@ -71,7 +71,7 @@ impl Pair {
     #[track_caller]
     fn stops(&mut self, cycle: u64) -> String {
         let time = self.b.mcu.time_of_cycle(cycle + 1);
-        self.b.mcu.run_to(time).unwrap_err().to_string()
+        self.b.mcu.advance_to(time).unwrap_err().to_string()
     }
 
     fn clean(&self) {

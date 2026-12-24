@@ -124,7 +124,7 @@ impl Bench {
 
     pub fn run(&mut self, time: Time) -> Result<Stop, Fault> {
         let end = self.mcu.sim.now() + time;
-        self.mcu.run_to(end)
+        self.mcu.advance_to(end)
     }
 
     pub fn after(&mut self, time: Time) -> &mut Self {
@@ -535,7 +535,7 @@ fn the_watchdog_runs_on_after_the_wake_up() {
     }
     // 4096 steps of 8 LSI cycles, but for the few of 4 before the update.
     let end = started + Time::from_ms(1023);
-    b.mcu.run_to(end).unwrap();
+    b.mcu.advance_to(end).unwrap();
     assert_eq!(b.read(RCC_CSR2) & IWDGRSTF, 0);
     b.after(Time::from_ms(2));
     assert_eq!(b.read(RCC_CSR2) & IWDGRSTF, IWDGRSTF);

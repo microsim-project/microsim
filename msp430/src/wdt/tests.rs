@@ -23,7 +23,7 @@ fn counting(elf: &[u8]) -> Standalone {
 /// Run to `cycle`.
 fn run_to(mcu: &mut Standalone, cycle: u64) {
     let time = mcu.time_of_cycle(cycle);
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 /// The times the program started.

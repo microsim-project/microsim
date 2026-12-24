@@ -92,7 +92,7 @@ impl Bench {
     /// Run on for `us` microseconds.
     fn run_us(&mut self, us: u64) -> &mut Self {
         let to = self.mcu.now() + Time::from_us(us);
-        let stop = self.mcu.run_to(to);
+        let stop = self.mcu.advance_to(to);
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
         self
     }
@@ -266,7 +266,7 @@ fn caout_on_p1_7(caf: u8) -> Time {
     b.put(P1DIR, 0x80).put(P1SEL, 0x80);
     b.volts("P1.0", 0.5).put(CACTL2, ctl2::P2CA0 | caf);
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON);
-    let stop = b.mcu.run_to(Time::from_us(100));
+    let stop = b.mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     b.volts("P1.0", 1.0).run_us(10);
     assert_eq!(b.mcu.nets().level(b.mcu.pin("P1.7").unwrap()), Level::High);
@@ -510,13 +510,13 @@ fn timer0_a3_captures_caout_as_cci1b() {
     let mut b = bench();
     b.volts("P1.0", 0.5).put(CACTL2, ctl2::P2CA0);
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON);
-    let stop = b.mcu.run_to(Time::from_us(100));
+    let stop = b.mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     // TACCTL1: CM = rising, CCIS = CCI1B, CAP. TACTL: SMCLK, continuous,
     // TACLR.
     b.mcu.write(0x0164, Size::Half, 0x5100).unwrap();
     b.mcu.write(0x0160, Size::Half, 0x0224).unwrap();
-    let stop = b.mcu.run_to(Time::from_us(300));
+    let stop = b.mcu.advance_to(Time::from_us(300));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     let tar = b.mcu.read(0x0170, Size::Half).unwrap();
     assert!(tar > 150, "the timer counts: {tar}");

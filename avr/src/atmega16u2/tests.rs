@@ -240,7 +240,7 @@ const BLINK: &[u8] = avr_asm!(
 fn a_program_toggles_pb7() {
     let mut mcu = load_elf_for(board(), BLINK);
     let pb7 = mcu.pin("PB7").unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
     let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
     assert!(toggles.len() > 4, "{history:?}");
@@ -310,7 +310,7 @@ fn firmware_enables_the_pll_for_a_16_mhz_crystal_and_waits_for_the_lock() {
         "
     );
     let mut mcu = load_elf_for(board(), program);
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let turns = u16::from_le_bytes([mcu.cpu.r[20], mcu.cpu.r[21]]);
     assert!((2_667..=2_668).contains(&turns), "{turns}");
 }

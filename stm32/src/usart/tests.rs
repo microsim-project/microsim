@@ -84,7 +84,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -351,7 +351,7 @@ fn a_line_released_mid_frame_is_a_finding() {
     let (low, released) = (b.mcu.time_of_cycle(1000), b.mcu.time_of_cycle(1000 + 2 * BIT));
     b.mcu.schedule_drive(b.sender, Drive::Low, low);
     b.mcu.schedule_drive(b.sender, Drive::HighZ, released);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(1200));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(1200));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
     else {
         panic!("no finding")

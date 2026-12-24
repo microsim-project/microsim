@@ -99,7 +99,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -346,7 +346,7 @@ fn an_event_ends_wfe_and_leaves_no_pending_bit() {
             b.drive(pc13, Drive::Low, 1000);
         }
         let time = b.mcu.time_of_cycle(1100);
-        assert_eq!(b.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(b.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(b.mcu.cpu.sleeping(), !unmasked, "software: {software}");
         assert_eq!(b.read(reg::PR1), 0);
     }
@@ -408,7 +408,7 @@ fn a_program_takes_exti15_10_when_pc13_falls() {
     b.drive(pc13, Drive::Low, 1000);
     let mut run_to = |cycle| {
         let time = b.mcu.time_of_cycle(cycle);
-        assert_eq!(b.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(b.mcu.advance_to(time), Ok(Stop::Deadline));
         b.mcu.cpu.r[5]
     };
     assert_eq!(run_to(500), 0);

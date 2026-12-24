@@ -34,7 +34,7 @@ fn chip(elf: &[u8]) -> Standalone {
 
 /// `mcu` run to `time`.
 fn run_to(mcu: &mut Standalone, time: Time) {
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
@@ -87,7 +87,7 @@ fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
 
 /// eUSCI_A0's fault that `elf` stops with within 10 ms.
 fn usci_fault(elf: &[u8]) -> PeripheralFault {
-    let fault = of_u1(chip(elf).run_to(Time::from_ms(10)).unwrap_err());
+    let fault = of_u1(chip(elf).advance_to(Time::from_ms(10)).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else {
         panic!("not a peripheral's: {fault:?}")
     };
@@ -105,7 +105,7 @@ fn undefined(elf: &[u8]) -> bool {
 
 /// The finding that `mcu` stops with by `time`.
 fn finding(mcu: &mut Standalone, time: Time) -> FindingKind {
-    let Err(fault) = mcu.run_to(time) else { panic!("no finding") };
+    let Err(fault) = mcu.advance_to(time) else { panic!("no finding") };
     let ComponentFault::Finding { kind, .. } = of_u1(fault) else { panic!("not a finding") };
     kind
 }

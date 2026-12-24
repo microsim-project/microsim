@@ -275,7 +275,7 @@ fn adc_noise_reduction_mode_starts_a_conversion_that_wakes_the_chip() {
         let mut mcu = chip(on(device), INTERRUPTS, ADEN | ADIE | BY_128, AVCC, 0);
         mcu.cpu.r[21] = NOISE_REDUCTION;
         hold(&mut mcu, "PC0", 2.5);
-        mcu.run_to(Time::from_us(300)).unwrap();
+        mcu.advance_to(Time::from_us(300)).unwrap();
         assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512), "{}", device.name);
     }
 }
@@ -290,10 +290,10 @@ fn the_comparators_interrupt_wakes_the_chip_from_idle_mode() {
         (mcu.cpu.r[19], mcu.cpu.r[21]) = (ACIE | RISING, IDLE);
         let ain0 = hold(&mut mcu, "PD6", 1.0);
         hold(&mut mcu, "PD7", 2.0);
-        mcu.run_to(Time::from_us(20)).unwrap();
+        mcu.advance_to(Time::from_us(20)).unwrap();
         assert!(mcu.cpu.sleeping);
         mcu.sim.set_source(ain0, 3.0);
-        mcu.run_to(Time::from_us(40)).unwrap();
+        mcu.advance_to(Time::from_us(40)).unwrap();
         assert_eq!(mcu.cpu.r[22], 1, "{}", device.name);
         assert_eq!(acsr(&mcu) & ACO, ACO, "{}", device.name);
     }
@@ -310,7 +310,7 @@ fn acme_has_the_adcs_multiplexer_select_the_negative_input() {
         for (other, pin) in PINS.iter().enumerate() {
             hold(&mut mcu, pin, if other == channel { 1.0 } else { 3.0 });
         }
-        mcu.run_to(Time::from_us(20)).unwrap();
+        mcu.advance_to(Time::from_us(20)).unwrap();
         acsr(&mcu) & ACO != 0
     };
     for channel in 0..8 {

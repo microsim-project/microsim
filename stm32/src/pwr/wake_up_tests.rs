@@ -95,7 +95,7 @@ impl Bench {
     #[track_caller]
     fn run(&mut self) {
         let end = self.mcu.now() + Time::from_us(1);
-        self.mcu.run_to(end).unwrap();
+        self.mcu.advance_to(end).unwrap();
     }
 
     #[track_caller]

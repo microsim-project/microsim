@@ -203,7 +203,7 @@ impl Bench {
     #[track_caller]
     fn after(&mut self, time: Time) -> &mut Self {
         let end = self.mcu.sim.now() + time;
-        assert_eq!(self.mcu.run_to(end), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(end), Ok(Stop::Deadline));
         self
     }
 
@@ -231,7 +231,7 @@ impl Bench {
     fn refused(&mut self, time: Time) -> String {
         self.set(GO, 1);
         let end = self.mcu.sim.now() + time;
-        self.mcu.run_to(end).unwrap_err().to_string()
+        self.mcu.advance_to(end).unwrap_err().to_string()
     }
 
     /// Raise PA0, and return when it rose.
@@ -920,7 +920,7 @@ fn a_receiver_stays_on_in_stop_while_rx_is_quiet() {
             b.after(Time::from_ms(1)).press();
         }
         let end = b.mcu.sim.now() + Time::from_ms(1);
-        let text = b.mcu.run_to(end).unwrap_err().to_string();
+        let text = b.mcu.advance_to(end).unwrap_err().to_string();
         assert!(text.contains("USART1") && text.contains("a change of RX in Stop mode"), "{text}");
     }
 
@@ -942,7 +942,7 @@ fn a_change_of_cts_in_stop_mode_is_refused() {
     b.set(USART1 + 0x08, 16).set(USART1 + 0x14, 1 << 9).set(USART1 + 0x0C, 1 << 13);
     b.stop().after(Time::from_ms(1)).press();
     let end = b.mcu.sim.now() + Time::from_ms(1);
-    let text = b.mcu.run_to(end).unwrap_err().to_string();
+    let text = b.mcu.advance_to(end).unwrap_err().to_string();
     assert!(text.contains("USART1") && text.contains("a change of CTS in Stop mode"), "{text}");
 }
 
@@ -1028,7 +1028,7 @@ fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
     }
     b.press();
     let end = b.mcu.sim.now() + Time::from_us(30);
-    let text = b.mcu.run_to(end).unwrap_err().to_string();
+    let text = b.mcu.advance_to(end).unwrap_err().to_string();
     assert!(text.contains("SPI1") && text.contains("an SCK that runs in Stop mode"), "{text}");
 }
 

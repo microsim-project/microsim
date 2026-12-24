@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(0));
         mcu.reset(Reset::Software).unwrap();
         while mcu.chip.held_in_reset() {
-            _ = mcu.run_to(mcu.now() + Time::from_us(10));
+            _ = mcu.advance_to(mcu.now() + Time::from_us(10));
         }
         clock(&mut mcu);
         mcu.write(PWR_CR2, Size::Word, 1).unwrap();

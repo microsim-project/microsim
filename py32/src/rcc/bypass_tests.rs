@@ -48,7 +48,7 @@ fn the_chip_runs_at_the_edges_of_the_clock_on_pf0() {
     let (mut b, _) = bench(12_500_000);
     b.set(CR, HSION | HSEBYP | HSEON).set(CFGR, HSE);
     let until = b.mcu.now() + Time::from_us(10);
-    b.mcu.run_to(until).unwrap();
+    b.mcu.advance_to(until).unwrap();
     assert_eq!(b.read(CR), HSION | HSIRDY | HSEBYP | HSEON | HSERDY);
     assert_eq!((b.read(CFGR), b.mcu.chip.clock().hz()), (HSE << 3 | HSE, 12_500_000));
     let cycle = b.mcu.chip.clock().edge_at_or_after(b.mcu.now());
@@ -128,7 +128,7 @@ fn a_clock_that_stops_while_hseon_is_set_is_a_fault() {
     b.set(CR, HSION | HSEBYP | HSEON);
     b.mcu.sim.drive(driver, Drive::Low);
     let until = b.mcu.now() + Time::from_us(1);
-    let fault = b.mcu.run_to(until).unwrap_err().to_string();
+    let fault = b.mcu.advance_to(until).unwrap_err().to_string();
     assert!(fault.contains("a change of the clock on the HSE's pin"), "{fault}");
 }
 
@@ -153,7 +153,7 @@ fn hserdy_follows_the_clocks_that_hse_startup_counts_on_the_py32f040() {
         let start = b.mcu.now();
         while b.read(CR) & HSERDY == 0 {
             let next = b.mcu.now() + Time::from_ns(125);
-            b.mcu.run_to(next).unwrap();
+            b.mcu.advance_to(next).unwrap();
         }
         let took = b.mcu.now() - start;
         // From the first of the edges to the last.

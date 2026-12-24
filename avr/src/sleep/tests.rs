@@ -73,7 +73,7 @@ fn wake_by_int0(
     });
     let pin = held_high(&mut mcu, "PD2");
     mcu.start().unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
     assert!(mcu.cpu.sleeping);
     mcu.drive(pin, Drive::Low);
     let entered = step_to(&mut mcu, HANDLER);
@@ -182,7 +182,7 @@ fn a_level_that_goes_away_in_the_start_up_time_wakes_the_chip_without_an_interru
     let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| int0(a, 0));
     let pin = held_high(&mut mcu, "PD2");
     mcu.start().unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     mcu.drive(pin, Drive::Low);
     mcu.schedule_drive(pin, Drive::High, mcu.time_of_cycle(2000));
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -266,7 +266,7 @@ fn a_usart_goes_on_with_its_frame_after_the_sleep() {
         let pin = held_high(&mut mcu, "PD2");
         let txd = mcu.pin("PD1").unwrap();
         mcu.start().unwrap();
-        assert_eq!(mcu.run_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(u32::from(usart::UCSR0A), Size::Byte), Ok(0x20), "TXC0 is clear");
         assert_eq!(mcu.nets().level(txd), Level::Low, "TXD holds");
         mcu.drive(pin, Drive::Low);
@@ -307,7 +307,7 @@ fn an_edge_wakes_the_chip_only_where_it_is_detected_asynchronously() {
                 });
                 let driver = held_high(&mut mcu, pin);
                 mcu.start().unwrap();
-                assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+                assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
                 mcu.drive(driver, Drive::Low);
                 assert!(mcu.run(40_000).is_ok());
                 assert_eq!(mcu.cpu.sleeping, !wakes, "{pin}, ISC{n} = {sense}, {mode:?}");
@@ -327,9 +327,9 @@ fn an_edge_that_needs_clkio_is_seen_as_the_chip_wakes() {
     });
     let (int0, pb0) = (held_high(&mut mcu, "PD2"), held_high(&mut mcu, "PB0"));
     mcu.start().unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     mcu.drive(int0, Drive::Low);
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(u32::from(exint::EIFR), Size::Byte), Ok(0));
     mcu.drive(pb0, Drive::Low);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -355,7 +355,7 @@ fn flags_after_sleep(
     }
     let pb0 = held_high(&mut mcu, "PB0");
     mcu.start().unwrap();
-    assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     assert!(mcu.cpu.sleeping);
     mcu.drive(pb0, Drive::Low);
     assert!(mcu.run(100_000).is_ok());
@@ -491,12 +491,12 @@ fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
         mcu.sim.allow(FindingKind::SpeedGrade);
         let pin = held_high(&mut mcu, "PD2");
         mcu.start().unwrap();
-        assert_eq!(mcu.run_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
         let found = |mcu: &Standalone| {
             mcu.sim.findings().iter().any(|finding| finding.kind == FindingKind::SpeedGrade)
         };
         mcu.set_volts(2.0);
-        assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
         assert_eq!(found(&mcu), !mode.stops_main_clock(), "{mode:?}, asleep");
         mcu.drive(pin, Drive::Low);
         step_to(&mut mcu, HANDLER);
@@ -744,7 +744,7 @@ fn the_start_up_time_is_that_of_the_clock_source_selected() {
             a.ldi(16, 0).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
         });
         let pin = held_high(&mut mcu, "PD0");
-        assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
         assert!(mcu.cpu.sleeping);
         assert_eq!(mcu.chip.clock().hz(), 8_000_000);
         mcu.drive(pin, Drive::Low);

@@ -65,7 +65,7 @@ fn refusal(chip: &mut Standalone, address: u32, value: u32) -> String {
 
 fn wait(chip: &mut Standalone, time: Time) -> Result<(), String> {
     let until = chip.now() + time;
-    chip.run_to(until).map(|_| ()).map_err(|fault| fault.to_string())
+    chip.advance_to(until).map(|_| ()).map_err(|fault| fault.to_string())
 }
 
 /// A chip with its crystal oscillator at 12 MHz, whose clk_sys runs from the

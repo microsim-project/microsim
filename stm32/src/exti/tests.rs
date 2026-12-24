@@ -71,7 +71,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -307,7 +307,7 @@ fn a_floating_line_is_a_finding() {
     let mut b = bench();
     let pa0 = b.pa0;
     b.line0(1, 0).drive(pa0, Drive::HighZ, 100);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(150));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(150));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
     else {
         panic!("no finding")

@@ -60,7 +60,7 @@ fn chip(board: Board) -> Standalone {
 fn held_at(mcu: &mut Standalone, volts: f64, time: Time) -> bool {
     mcu.set_volts(volts);
     let end = mcu.sim.now() + time;
-    assert_eq!(mcu.run_to(end), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
     mcu.chip.held_in_reset()
 }
 
@@ -201,7 +201,7 @@ fn a_chip_on_an_unknown_voltage_runs() {
     let chip = Mcu::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     sim.get_mut(chip).load(&[Segment { addr: 0, data: vec![0; 64] }]).unwrap();
     sim.allow(FindingKind::UnknownVoltage);
-    sim.run_to(us(10)).unwrap();
+    sim.advance_to(us(10)).unwrap();
     assert!(!sim.get(chip).chip.held_in_reset());
 }
 

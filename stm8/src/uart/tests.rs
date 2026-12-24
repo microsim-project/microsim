@@ -107,7 +107,7 @@ fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 /// Run until `cycles` cycles after `from`.
 fn run_to(mcu: &mut Standalone, from: u64, cycles: u64) {
     let deadline = mcu.time_of_cycle(from + cycles);
-    assert_eq!(mcu.run_to(deadline), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(deadline), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), from + cycles);
 }
 
@@ -1435,7 +1435,7 @@ fn a_data_bit_between_the_thresholds_is_a_finding() {
     after(&mut mcu, DIV);
     mcu.sim.set_source(source, 2.5);
     let end = mcu.time_of_cycle(mcu.cycles() + 10 * DIV);
-    let fault = of_u1(mcu.run_to(end).unwrap_err());
+    let fault = of_u1(mcu.advance_to(end).unwrap_err());
     let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };
     let expected = (FindingKind::UnknownInput, Some("PD6".into()), "a UART's receiver");
     assert_eq!((kind, net, by), expected);

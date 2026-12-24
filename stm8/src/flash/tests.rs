@@ -56,7 +56,7 @@ fn chip_of(device: &'static Description, hex: &str) -> Standalone {
 
 /// Run `mcu` to `time`.
 fn run(mcu: &mut Standalone, time: Time) {
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 fn read(mcu: &mut Standalone, addr: u32) -> u32 {
@@ -391,7 +391,7 @@ fn reading_the_eeprom_while_it_is_programmed_faults() {
         ),
     );
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         Err(in_chip(
             stm8s105::PART,
             ComponentFault::Unmodelled {
@@ -453,7 +453,7 @@ fn what_is_not_modelled_faults() {
         ),
     ] {
         let mut mcu = chip_of(stm8s103::device(), hex);
-        assert_eq!(mcu.run_to(Time::from_ms(1)), unmodelled(stm8s103::PART, what));
+        assert_eq!(mcu.advance_to(Time::from_ms(1)), unmodelled(stm8s103::PART, what));
     }
     let mut mcu = chip_of(
         stm8s105::device(),
@@ -462,7 +462,7 @@ fn what_is_not_modelled_faults() {
         ),
     );
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         unmodelled(
             stm8s105::PART,
             "a write to the flash or data EEPROM while one is being programmed"
@@ -616,7 +616,7 @@ fn fast_block_programming_takes_half_tprog_and_needs_an_erased_block() {
     let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, fast);
     mcu.load(&[microsim_loader::Segment { addr: 0x4050, data: vec![1] }]).unwrap();
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         Err(in_u1(named(
             "FLASH",
             PeripheralFault::Undefined {
@@ -678,7 +678,7 @@ fn loading_a_block_from_flash_faults() {
         ),
     );
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         Err(in_chip(
             stm8s105::PART,
             ComponentFault::Undefined {
@@ -714,7 +714,7 @@ fn reading_the_flash_while_a_block_is_programmed_without_rww_faults() {
     );
     let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, read_flash);
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         Err(in_u1(ComponentFault::Unmodelled {
             what: "a read of the program memory while it cannot be read for programming"
         }))
@@ -831,7 +831,7 @@ fn more_than_one_mode_faults() {
     );
     let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, both);
     assert_eq!(
-        mcu.run_to(Time::from_ms(1)),
+        mcu.advance_to(Time::from_ms(1)),
         Err(in_u1(named(
             "FLASH",
             PeripheralFault::Unmodelled {

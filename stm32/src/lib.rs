@@ -2901,7 +2901,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         sim.schedule_drive(other, Drive::High, Time::from_us(1));
         sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
-        sim.run_to(Time::from_us(3)).unwrap();
+        sim.advance_to(Time::from_us(3)).unwrap();
 
         let config = Config::new(stm32c031::device());
         Mcu::builder("U1", config).connect("PA14", wire).rails(rails).build(&mut sim).unwrap();

@@ -60,9 +60,9 @@ fn mcusr(mcu: &mut Standalone) -> u8 {
 }
 
 fn run_to(mcu: &mut Standalone, time: Time) {
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 /// Run `mcu` until it spins, and return the cycles then. The run never halts

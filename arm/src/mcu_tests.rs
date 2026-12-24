@@ -1173,9 +1173,9 @@ fn a_register_write_can_switch_the_chip_clock() {
     // is 4 µs + 98 quarter microseconds.
     // B . goes round in two cycles from edge 6, so the core stops on even
     // edges.
-    assert_eq!(mcu.run_to(Time::from_ns(27_750)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ns(27_750)), Ok(Stop::Deadline));
     assert_eq!((mcu.cycles(), mcu.read(TIMER, Size::Word)), (100, Ok(0)));
-    assert_eq!(mcu.run_to(Time::from_ns(28_500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ns(28_500)), Ok(Stop::Deadline));
     assert_eq!((mcu.cycles(), mcu.read(TIMER, Size::Word)), (102, Ok(1)));
 }
 
@@ -1445,17 +1445,17 @@ fn chip_with_reset_pin(
 #[test]
 fn a_chip_held_in_reset_runs_once_it_is_let_go() {
     let (mut mcu, led, nrst) = chip_with_reset_pin(|_, _| {});
-    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().level(led), Level::High);
 
     mcu.schedule_drive(nrst, Drive::Low, us(30));
-    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(50)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(30), Level::Floating)));
     assert_eq!(mcu.cpu.pc, label(LED_ON, "main"));
 
     mcu.schedule_drive(nrst, Drive::High, us(60));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     let history = mcu.nets().history(led);
     assert!(matches!(history.last(), Some(&(at, Level::High)) if at > us(60)), "{history:?}");
@@ -1469,11 +1469,11 @@ fn a_chip_runs_from_the_cycle_it_was_let_go() {
     assert_eq!(mcu.chip.running_since(), Some(0));
 
     mcu.schedule_drive(nrst, Drive::Low, us(30));
-    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(50)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), None);
 
     mcu.schedule_drive(nrst, Drive::High, us(60));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), Some(60));
 
     let cycle = mcu.cycles();
@@ -1588,7 +1588,7 @@ fn a_reset_does_not_hide_a_fault() {
     resets.lock().unwrap().clear();
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (CLOCK, REFUSED);
     let fault = PeripheralFault::Unmodelled { what: "this Standby" };
-    assert_eq!(mcu.run_to(us(10)), Err(in_u1(in_peripheral("REGULATOR", fault))));
+    assert_eq!(mcu.advance_to(us(10)), Err(in_u1(in_peripheral("REGULATOR", fault))));
     assert_eq!(*resets.lock().unwrap(), [Reset::Standby]);
 }
 
@@ -1633,13 +1633,13 @@ fn storing(address: u32, reset: Option<Async<ResetLogic>>) -> Standalone {
 fn a_reset_ends_an_instruction_before_its_access() {
     const NOTHING: u32 = 0x6000_0000;
     let mut mcu = storing(CLOCK, None);
-    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 2_000_000);
-    assert!(storing(NOTHING, None).run_to(us(10)).is_err());
+    assert!(storing(NOTHING, None).advance_to(us(10)).is_err());
 
     for address in [CLOCK, NOTHING] {
         let mut mcu = storing(address, Some(Async::new(ResetLogic, reset_in_cycle_1::<0>)));
-        assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
         assert!(mcu.chip.held_in_reset());
         assert_eq!(mcu.chip.clock().hz(), 1_000_000);
     }
@@ -1650,12 +1650,12 @@ fn a_reset_ends_an_instruction_before_its_access() {
 fn the_core_starts_again_after_a_reset_during_an_access() {
     let reset = Async::new(ResetLogic, reset_in_cycle_1::<5>);
     let mut mcu = storing(CLOCK, Some(reset));
-    mcu.run_to(us(4)).unwrap();
+    mcu.advance_to(us(4)).unwrap();
     assert!(mcu.chip.held_in_reset());
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (CLOCK, 2_000_000);
-    mcu.run_to(us(5)).unwrap();
+    mcu.advance_to(us(5)).unwrap();
     assert_eq!((mcu.cycles(), mcu.cpu.pc), (5, label(STORE, "main")));
-    mcu.run_to(us(20)).unwrap();
+    mcu.advance_to(us(20)).unwrap();
     assert_eq!(mcu.chip.clock().hz(), 2_000_000, "it stored this time");
 }
 
@@ -1666,7 +1666,7 @@ fn the_core_does_not_start_again_before_a_reset_during_an_access() {
     let reset = Async::new(ResetLogic, reset_in_cycle_1::<1>);
     let mut mcu = storing(CLOCK, Some(reset));
     // The reset clears r0, so the core stores at address 0, in flash.
-    assert!(mcu.run_to(us(10)).is_err());
+    assert!(mcu.advance_to(us(10)).is_err());
     assert_eq!(mcu.cycles(), 2);
 }
 
@@ -1684,7 +1684,7 @@ fn a_memory_loses_what_it_holds_with_its_supply() {
     }
     mcu.write(CLOCK, Size::Word, FLASH_OFF).unwrap();
     let fault = ComponentFault::BadDataAddress { addr: FLASH };
-    assert_eq!(mcu.run_to(us(1)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(us(1)), Err(in_u1(fault)));
 }
 
 /// A reset that a peripheral asks for fails, as any reset does, if another
@@ -1698,7 +1698,7 @@ fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
     });
     mcu.schedule_drive(nrst, Drive::Low, us(30));
     assert_eq!(
-        mcu.run_to(us(50)),
+        mcu.advance_to(us(50)),
         Err(in_u1(in_peripheral("I2C", PeripheralFault::Unmodelled { what: "its reset" })))
     );
 }
@@ -1726,7 +1726,7 @@ const COPIES_A_WORD: &[u8] = thumb_asm!(
 fn a_bus_master_reaches_memory_and_the_other_peripherals() {
     let (mut mcu, led) = chip(COPIES_A_WORD);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, LED);
-    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(30)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(16), Level::High)));
 }
 
@@ -1737,7 +1737,7 @@ fn a_fault_in_a_bus_masters_access_stops_the_run() {
     let (mut mcu, _) = chip(COPIES_A_WORD);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, CLOCK);
     let what = "a bus master's write that changes the clock";
-    assert_eq!(mcu.run_to(us(30)), Err(in_u1(ComponentFault::Unmodelled { what })));
+    assert_eq!(mcu.advance_to(us(30)), Err(in_u1(ComponentFault::Unmodelled { what })));
 }
 
 /// A chip with an ARMv7-M core, with the LED, the timer and the slow

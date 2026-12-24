@@ -178,7 +178,7 @@ fn enable(chip: &mut Standalone, mask: u32) -> u64 {
 /// Run the chip until the edge `cycle`.
 fn run_to(chip: &mut Standalone, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
-    chip.run_to(time).unwrap();
+    chip.advance_to(time).unwrap();
 }
 
 /// Run the chip for `cycles` cycles.

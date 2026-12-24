@@ -40,7 +40,7 @@ fn board(hex: &str, ram: &[u8]) -> Board {
 /// Run until `cycle`, whatever the core does.
 fn run_to(mcu: &mut Board, cycle: u64) -> Result<(), ComponentFault> {
     let time = mcu.time_of_cycle(cycle);
-    mcu.run_to(time).map(drop).map_err(of_u1)
+    mcu.advance_to(time).map(drop).map_err(of_u1)
 }
 
 fn level(mcu: &Board, pin: &str) -> Level {

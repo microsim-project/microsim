@@ -215,7 +215,7 @@ fn the_hse_runs_from_a_crystal_with_its_load_capacitors() {
             let capacitance = Capacitance::from_pf(20);
             place(&mut mcu, reference, Element::Capacitor { ends, capacitance });
         }
-        mcu.run_to(Time::from_ms(2)).map_err(|fault| fault.to_string())?;
+        mcu.advance_to(Time::from_ms(2)).map_err(|fault| fault.to_string())?;
         Ok::<_, String>(read(&mut mcu, ECKR_ADDR))
     };
     assert_eq!(started(&[("C1", "PA1"), ("C2", "PA2")]), Ok(0x03));

@@ -909,7 +909,7 @@ mod interrupt_tests {
     fn drive(chip: &mut Standalone, host: DriverId, drive: Drive) {
         let now = chip.now();
         chip.schedule_drive(host, drive, now + Time::from_us(1));
-        chip.run_to(now + Time::from_us(2)).unwrap();
+        chip.advance_to(now + Time::from_us(2)).unwrap();
     }
 
     fn read(chip: &mut Standalone, register: u32) -> u32 {
@@ -968,7 +968,7 @@ mod interrupt_tests {
     #[test]
     fn an_edge_at_the_time_of_a_read_is_held() {
         let (mut chip, host) = chip();
-        chip.run_to(Time::from_us(1)).unwrap();
+        chip.advance_to(Time::from_us(1)).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
         chip.sim.drive(host, Drive::Low);
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);

@@ -84,7 +84,7 @@ fn or(mcu: &mut Standalone, address: u32, bits: u32) {
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// Have the timer at `base` count freely and capture the source `select` of
@@ -226,7 +226,7 @@ fn captured(settings: [u32; 3], times: &[Time], as_clock: bool) -> Vec<[u32; 3]>
     }
     let mut seen = Vec::new();
     for (index, &time) in times.iter().enumerate() {
-        mcu.run_to(start + time).unwrap();
+        mcu.advance_to(start + time).unwrap();
         let requested = mcu.chip.io.interrupts(mcu.cycles()) >> 19 & 1;
         let sr = read(&mut mcu, TIM14 + reg::SR);
         // Each second look clears the flags.
@@ -286,7 +286,7 @@ fn a_clock_too_fast_for_the_timer_is_a_fault() {
         or(&mut mcu, RCC_CFGR, prescaler << 28 | SYSCLK << 24);
         capture(&mut mcu, TIM14, 0b0011, 0);
         let until = mcu.now() + Time::from_us(10);
-        let fault = mcu.run_to(until).err().map(|fault| fault.to_string());
+        let fault = mcu.advance_to(until).err().map(|fault| fault.to_string());
         let why = "a clock whose half period is shorter than a cycle of the timer's clock";
         assert_eq!(fault.is_some_and(|fault| fault.contains(why)), too_fast, "{prescaler}");
     }
@@ -306,11 +306,11 @@ fn a_capture_of_a_clock_requests_the_interrupt_as_hclk_changes() {
         read(&mut mcu, TIM16 + reg::CCR1);
         let next = edges.nth_after(mcu.now(), 1).unwrap();
         write(&mut mcu, RCC_CFGR, hpre << 8);
-        mcu.run_to(next - Time::from_ns(1)).unwrap();
+        mcu.advance_to(next - Time::from_ns(1)).unwrap();
         let requested = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()) >> 21 & 1;
         assert_eq!(requested(&mcu), 0, "HPRE {hpre:#06b}");
         // Two cycles of the slowest HCLK.
-        mcu.run_to(next + Time::from_us(1)).unwrap();
+        mcu.advance_to(next + Time::from_us(1)).unwrap();
         assert_eq!(requested(&mcu), 1, "HPRE {hpre:#06b}");
     }
 }
@@ -377,7 +377,7 @@ fn a_second_capture_leaves_the_interrupt_requested() {
     let second = edges.nth_after(mcu.now(), 2).unwrap();
     let second = mcu.chip.clock().edge_at_or_after(second);
     for cycle in second - 1..second + 3 {
-        mcu.run_to(mcu.time_of_cycle(cycle)).unwrap();
+        mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
         let overcaptured = read(&mut mcu, TIM16 + reg::SR) & ccof(1) != 0;
         assert_eq!(overcaptured, cycle >= second);
         assert_eq!(mcu.chip.io.interrupts(cycle) >> 21 & 1, 1, "{cycle} of {second}");

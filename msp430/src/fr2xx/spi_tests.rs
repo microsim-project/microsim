@@ -28,7 +28,7 @@ fn chip(elf: &[u8]) -> Standalone {
 
 /// `mcu` run to `time`.
 fn run_to(mcu: &mut Standalone, time: Time) {
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
@@ -62,7 +62,7 @@ fn half_brclks(mcu: &Standalone, name: &str) -> Vec<u64> {
 
 /// The fault of `peripheral` that `elf` stops with within 10 ms.
 fn fault(elf: &[u8], peripheral: &str) -> PeripheralFault {
-    let fault = of_u1(chip(elf).run_to(Time::from_ms(10)).unwrap_err());
+    let fault = of_u1(chip(elf).advance_to(Time::from_ms(10)).unwrap_err());
     let ComponentFault::Peripheral { peripheral: by, fault } = fault else {
         panic!("not a peripheral's: {fault:?}")
     };
@@ -328,7 +328,7 @@ fn releasing_a_slave_with_its_clock_not_idle_faults() {
     );
     let mut mcu = chip(elf);
     bench(&mut mcu, "P1.1");
-    let fault = of_u1(mcu.run_to(Time::from_ms(1)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
     assert_eq!(peripheral, "eUSCI_B0");
     assert!(matches!(fault, PeripheralFault::Undefined { what } if what.contains("USCI47")));
@@ -356,7 +356,7 @@ fn a_write_to_txbuf_of_a_held_master_faults() {
     );
     let mut mcu = chip(elf);
     bench(&mut mcu, "P1.0");
-    let fault = of_u1(mcu.run_to(Time::from_ms(3)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_ms(3)).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
     assert_eq!(peripheral, "eUSCI_B0");
     assert!(matches!(fault, PeripheralFault::Undefined { what } if what.contains("USCI50")));

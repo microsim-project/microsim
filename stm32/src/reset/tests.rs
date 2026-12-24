@@ -164,7 +164,7 @@ fn chip(config: Config) -> Standalone {
 
 /// When PA5 first went high, running `mcu` for a millisecond.
 fn pa5_high(mut mcu: Standalone) -> Time {
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     let pa5 = mcu.pin("PA5").unwrap();
     let history = mcu.nets().history(pa5);
     let high = history.iter().find(|&&(_, level)| level == Level::High);
@@ -180,7 +180,7 @@ fn to_pa5() -> Time {
 /// cycles from the start.
 fn pa5_start() -> [(u64, Level); 2] {
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
-    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     let clock = mcu.chip.clock();
     let pa5 = mcu.pin("PA5").unwrap();
     let history = mcu.nets().history(pa5);
@@ -208,11 +208,11 @@ fn loaded(mcu: &Standalone, temporization: Time) -> Time {
 /// The chip is held in reset until `release`, and not after.
 fn held_until(mut mcu: Standalone, release: Time) {
     let before = release - Time::from_ns(10);
-    assert_eq!(mcu.run_to(before), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(before), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset(), "held at {before}");
     let pa5 = mcu.pin("PA5").unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::Floating, "PA5 in its reset state");
-    assert_eq!(mcu.run_to(release), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(release), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset(), "let go at {release}");
 }
 
@@ -340,11 +340,11 @@ fn a_reset_after_power_on_does_not_wait_again() {
     let at_once = to_pa5();
     let mut mcu = chip(Config::new(device()).params(Param::Typical));
     let reset = Time::from_ms(1);
-    assert_eq!(mcu.run_to(reset), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(reset), Ok(Stop::Deadline));
     mcu.reset(Reset::External).unwrap();
     let pa5 = mcu.pin("PA5").unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::Floating);
-    assert_eq!(mcu.run_to(reset + us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(reset + us(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().history(pa5).last(), Some(&(reset + at_once, Level::High)));
 }
 
@@ -360,7 +360,7 @@ fn a_reset_after_power_on_does_not_wait_again() {
 fn nrst_is_driven_low_after_power_on_and_pulled_up_after() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical));
     let release = loaded(&mcu, TYPICAL);
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     let nrst = mcu.pin("PF2").unwrap();
     assert_eq!(mcu.nets().history(nrst), [(Time::ZERO, Level::Low), (release, Level::High)]);
 }
@@ -375,9 +375,9 @@ fn a_low_level_on_nrst_resets_the_chip_and_holds_it() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(30)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     let [low, high] = pa5_from(&mcu, cycle(&mcu, us(40)));
     assert_eq!(pa5_since(&mcu, us(10)), [(us(20), Level::Floating), low, high]);
@@ -395,7 +395,7 @@ fn nrst_held_low_at_power_on_keeps_the_chip_in_reset_until_it_rises() {
     let (_, button) = nrst_button(&mut mcu);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
     assert_eq!(pa5_since(&mcu, Time::ZERO), started);
 }
@@ -410,7 +410,7 @@ fn in_gpio_mode_nrst_held_low_at_power_on_keeps_the_chip_in_reset() {
     let (_, button) = nrst_button(&mut mcu);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
     assert_eq!(pa5_since(&mcu, Time::ZERO), started);
 }
@@ -426,7 +426,7 @@ fn in_reset_input_mode_a_low_level_on_nrst_resets_the_chip() {
     );
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(30)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
 }
 
@@ -439,7 +439,7 @@ fn in_gpio_mode_a_low_level_on_pf2_resets_nothing() {
     let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b10));
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, Time::from_ms(1), Time::from_ms(2));
-    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(3)), Ok(Stop::Deadline));
     assert_eq!(pa5_since(&mcu, Time::from_ms(1)), []);
 }
 
@@ -455,12 +455,12 @@ fn in_gpio_mode_pf2_is_a_gpio_pin() {
     let mut mcu =
         with(Config::new(device()).option("NRST_MODE", 0b10).params(Param::Typical), PA5_ON);
     let release = loaded(&mcu, TYPICAL);
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     let pf2 = mcu.pin("PF2").unwrap();
     assert_eq!(mcu.nets().history(pf2), [(Time::ZERO, Level::Low), (release, Level::Floating)]);
 
     let mut mcu = with(Config::new(device()).option("NRST_MODE", 0b10), PF2_ON);
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().level(pf2), Level::High);
 }
 
@@ -474,7 +474,7 @@ fn as_the_reset_pin_pf2_is_no_gpio_pin() {
     for mode in [0b01, 0b11] {
         let mut mcu = with(Config::new(device()).option("NRST_MODE", mode), PF2_ON);
         assert_eq!(
-            mcu.run_to(Time::from_ms(1)),
+            mcu.advance_to(Time::from_ms(1)),
             Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "GPIOF".into(),
                 fault: PeripheralFault::Unmodelled { what },
@@ -502,12 +502,12 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
         time: rose,
         by: BY,
     };
-    assert_eq!(mcu.run_to(us(100)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(us(100)), Err(in_u1(fault)));
 
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
     press(&mut mcu, button, us(20), us(20) + Time::from_ns(350));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
 }
 
 /// A pulse that comes and goes between two cycles of the chip resets it
@@ -520,7 +520,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     // Cycles of 83.3 ns, at 20 µs and 20.083 µs.
     let rose = us(20) + Time::from_ns(50);
     press(&mut mcu, button, us(20) + Time::from_ns(10), rose);
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     let component = mcu.sim.component_of(mcu.id.device());
     assert_eq!(mcu.sim.findings(), [Finding::pulse_duration(nrst, rose, BY).of(component)]);
     let seen = cycle(&mcu, rose);
@@ -542,7 +542,7 @@ fn nrst_at_a_level_nobody_knows_is_a_finding() {
         time: us(20),
         by: BY,
     };
-    assert_eq!(mcu.run_to(us(100)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(us(100)), Err(in_u1(fault)));
 }
 
 /// The options are as the chip is shipped: NRST_MODE bidirectional.
@@ -588,7 +588,7 @@ fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
 /// firmware drove it high.
 fn reset_by_firmware(config: Config) -> (Standalone, Time) {
     let mut mcu = with(config.params(Param::Typical).skip_start_up(), PA5_ON_THEN_RESET);
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     let pa5 = mcu.pin("PA5").unwrap();
     let history = mcu.nets().history(pa5);
     let [_, _, _, (reset, Level::Floating), ..] = history[..] else {
@@ -669,7 +669,7 @@ fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
         let (_, board) = nrst_button(&mut mcu);
         mcu.drive(board, Drive::Unknown);
         mcu.schedule_drive(board, Drive::HighZ, let_go);
-        assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
         let pa5 = mcu.pin("PA5").unwrap();
         let history = mcu.nets().history(pa5);
         let [_, _, _, (reset, Level::Floating), (low, _), _] = history[..] else {
@@ -693,12 +693,12 @@ fn firmware_reads_the_cause_of_each_reset_in_rcc_csr2() {
     let mut mcu =
         with(Config::new(device()).params(Param::Typical).skip_start_up(), RESET_FLAGS_ON_PA);
     let (_, button) = nrst_button(&mut mcu);
-    assert_eq!(mcu.run_to(us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(2)), Ok(Stop::Deadline));
     assert_eq!(flags_on_pa(&mcu), PWRRSTF | PINRSTF, "after power-on");
-    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(50)), Ok(Stop::Deadline));
     assert_eq!(flags_on_pa(&mcu), SFTRSTF | PINRSTF, "after the software reset");
     press(&mut mcu, button, us(60), us(70));
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(flags_on_pa(&mcu), PINRSTF, "after a reset on NRST");
 }
 
@@ -710,22 +710,22 @@ fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     let mut mcu = with(Config::new(device()).params(Param::Typical), PA5_ON);
     let pa5 = mcu.pin("PA5").unwrap();
     mcu.sim.allow(FindingKind::Unpowered);
-    assert_eq!(mcu.run_to(us(1_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(1_000)), Ok(Stop::Deadline));
     mcu.write(STARTS, Size::Word, 5).unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::High);
     mcu.set_volts(0.0);
-    assert_eq!(mcu.run_to(us(2_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(2_000)), Ok(Stop::Deadline));
     let nrst = mcu.pin("PF2").unwrap();
     assert_eq!([pa5, nrst].map(|net| mcu.nets().level(net)), [Level::Floating; 2]);
     mcu.set_volts(3.3);
     let release = loaded(&mcu, us(2_000) + TYPICAL);
-    assert_eq!(mcu.run_to(release - Time::from_ns(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(release - Time::from_ns(10)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().level(nrst), Level::Low);
-    assert_eq!(mcu.run_to(release), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(release), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().level(nrst), Level::High);
-    assert_eq!(mcu.run_to(us(3_000)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(3_000)), Ok(Stop::Deadline));
     let start = cycle(&mcu, release);
     assert_eq!(pa5_since(&mcu, us(2_000)), pa5_from(&mcu, start));
     assert_ne!(mcu.mem.peek(STARTS, Size::Word), Some(5));

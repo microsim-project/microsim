@@ -681,7 +681,7 @@ fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
     sim.allow(FindingKind::UnknownVoltage);
     sim.allow(FindingKind::SupplyRange);
     hold(&mut sim, rails, core);
-    sim.run_to(Time::from_us(5)).unwrap();
+    sim.advance_to(Time::from_us(5)).unwrap();
     let findings = sim.findings().iter();
     findings
         .map(|f| {
@@ -766,17 +766,17 @@ fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
     let toy = Machine::<Toy>::builder("U1", config).rails(rails);
     toy.build(&mut sim).expect("the chip builds");
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     sim.set_source(source, 1.7);
-    let error = sim.run_to(Time::from_us(2)).unwrap_err().to_string();
+    let error = sim.advance_to(Time::from_us(2)).unwrap_err().to_string();
     let finding = "U1 (toy): VCC (from 1.8 V) was outside its operating range on VCC at 1 µs";
     assert!(error.starts_with(finding), "{error}");
     sim.allow(FindingKind::SupplyRange);
     for (us, volts) in [(3, 1.6), (4, 2.0), (5, 1.5)] {
-        sim.run_to(Time::from_us(us)).unwrap();
+        sim.advance_to(Time::from_us(us)).unwrap();
         sim.set_source(source, volts);
     }
-    sim.run_to(Time::from_us(6)).unwrap();
+    sim.advance_to(Time::from_us(6)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(1), Time::from_us(5)], "not again while it stays outside");
 }
@@ -813,7 +813,7 @@ fn graded_with(ops: &[Op], rate: impl Into<Rate>, volts: f64) -> (Sim, SourceId,
 /// has it, and no faster.
 #[test]
 fn a_clock_faster_than_the_supply_allows_is_a_finding() {
-    let run = |hz, volts| graded(hz, volts).0.run_to(Time::from_us(5));
+    let run = |hz, volts| graded(hz, volts).0.advance_to(Time::from_us(5));
     for (hz, volts) in [(1_000, 2.0), (1_000_000, 2.0), (3_000_000, 4.0), (4_000_000, 9.0)] {
         assert_eq!(run(hz, volts), Ok(Stop::Deadline), "{hz} Hz at {volts} V");
     }
@@ -837,7 +837,7 @@ fn a_clock_faster_than_the_supply_allows_is_a_finding() {
 /// nominal frequency the supply allows.
 #[test]
 fn the_supply_allows_a_clock_by_its_nominal_frequency() {
-    let run = |hz, nominal_hz| graded(Rate { hz, nominal_hz }, 4.0).0.run_to(Time::from_us(5));
+    let run = |hz, nominal_hz| graded(Rate { hz, nominal_hz }, 4.0).0.advance_to(Time::from_us(5));
     assert_eq!(run(3_100_000, 3_000_000), Ok(Stop::Deadline));
     let error = run(3_000_000, 3_100_000).unwrap_err().to_string();
     assert!(error.contains("the clock (3.1 MHz, which needs VCC at"), "{error}");
@@ -850,10 +850,10 @@ fn a_supply_outside_its_operating_range_is_no_finding_of_the_clock_too() {
     sim.allow(FindingKind::SupplyRange);
     sim.allow(FindingKind::SpeedGrade);
     let kinds = |sim: &Sim| sim.findings().iter().map(|finding| finding.kind).collect::<Vec<_>>();
-    sim.run_to(Time::from_us(5)).unwrap();
+    sim.advance_to(Time::from_us(5)).unwrap();
     assert_eq!(kinds(&sim), [FindingKind::SupplyRange]);
     sim.set_source(source, 2.1);
-    sim.run_to(Time::from_us(6)).unwrap();
+    sim.advance_to(Time::from_us(6)).unwrap();
     assert_eq!(kinds(&sim), [FindingKind::SupplyRange, FindingKind::SpeedGrade]);
 }
 
@@ -862,10 +862,10 @@ fn a_supply_that_becomes_too_low_for_the_clock_is_a_finding_each_time() {
     let (mut sim, source) = graded(3_000_000, 5.0);
     sim.allow(FindingKind::SpeedGrade);
     for (us, volts) in [(1, 3.9), (2, 3.0), (3, 4.0), (4, 3.9)] {
-        sim.run_to(Time::from_us(us)).unwrap();
+        sim.advance_to(Time::from_us(us)).unwrap();
         sim.set_source(source, volts);
     }
-    sim.run_to(Time::from_us(5)).unwrap();
+    sim.advance_to(Time::from_us(5)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(1), Time::from_us(4)], "not again while it stays too low");
 }
@@ -877,9 +877,9 @@ fn too_fast_around_sleep(mode: u32) -> Vec<u64> {
     let asleep = [Op::Run(2), Op::Mode(Some(mode)), Op::Sleep(17), Op::Mode(None), Op::Run(1)];
     let (mut sim, source, _) = graded_with(&asleep, 2_000_000, 3.0);
     sim.allow(FindingKind::SpeedGrade);
-    sim.run_to(Time::from_us(5)).unwrap();
+    sim.advance_to(Time::from_us(5)).unwrap();
     sim.set_source(source, 2.5);
-    sim.run_to(Time::from_us(20)).unwrap();
+    sim.advance_to(Time::from_us(20)).unwrap();
     sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000).collect()
 }
 
@@ -912,10 +912,10 @@ fn a_supply_is_never_too_low_for_a_clock_that_is_stopped() {
     ];
     Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    sim.run_to(Time::from_us(3)).unwrap();
+    sim.advance_to(Time::from_us(3)).unwrap();
     sim.set_source(source, 1.9);
-    assert_eq!(sim.run_to(Time::from_us(8)), Ok(Stop::Deadline));
-    let error = sim.run_to(Time::from_us(20)).unwrap_err().to_string();
+    assert_eq!(sim.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
+    let error = sim.advance_to(Time::from_us(20)).unwrap_err().to_string();
     let finding = "U1 (toy): the clock (1 MHz, which needs VCC at 2 V) was faster than the supply \
                    allows on VCC at 10 µs";
     assert!(error.starts_with(finding), "{error}");
@@ -927,12 +927,12 @@ fn a_reset_starts_a_stopped_clock_again() {
     let ops = [Op::Run(2), Op::Mode(Some(toy::CLOCK_STOPPED))];
     let (mut sim, source, id) = graded_with(&ops, 2_000_000, 3.0);
     sim.allow(FindingKind::SpeedGrade);
-    sim.run_to(Time::from_us(5)).unwrap();
+    sim.advance_to(Time::from_us(5)).unwrap();
     sim.set_source(source, 2.5);
-    sim.run_to(Time::from_us(8)).unwrap();
+    sim.advance_to(Time::from_us(8)).unwrap();
     assert!(sim.findings().is_empty());
     Machine::reset_in(&mut sim, id, Reset::External).unwrap();
-    sim.run_to(Time::from_us(20)).unwrap();
+    sim.advance_to(Time::from_us(20)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
     assert_eq!(times, [Time::from_us(8)]);
 }
@@ -946,13 +946,13 @@ fn a_reset_of_the_core_starts_a_stopped_clock_again() {
     let (mut sim, source, id) = graded_with(&ops, 2_000_000, 3.0);
     sim.allow(FindingKind::SpeedGrade);
     sim.allow(FindingKind::SupplyRange);
-    sim.run_to(Time::from_us(15)).unwrap();
+    sim.advance_to(Time::from_us(15)).unwrap();
     sim.get_mut(id).reset_core();
     for (us, volts) in [(16, 1.9), (17, 2.5)] {
-        sim.run_to(Time::from_us(us)).unwrap();
+        sim.advance_to(Time::from_us(us)).unwrap();
         sim.set_source(source, volts);
     }
-    sim.run_to(Time::from_us(20)).unwrap();
+    sim.advance_to(Time::from_us(20)).unwrap();
     let found: Vec<_> = sim.findings().iter().map(|found| (found.kind, found.time)).collect();
     let expected = [(FindingKind::SupplyRange, 16), (FindingKind::SpeedGrade, 17)];
     assert_eq!(found, expected.map(|(kind, us)| (kind, Time::from_us(us))));

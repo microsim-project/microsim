@@ -76,12 +76,12 @@ fn a_change_of_the_strength_leaves_the_pin_at_its_level() {
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let mut chip = Standalone::new(config(&rom)).unwrap();
     // Past the power-on reset, which resets the pads.
-    chip.run_to(Time::from_us(10)).unwrap();
+    chip.advance_to(Time::from_us(10)).unwrap();
     drive(&mut chip, true);
     chip.write(INTR0, Size::Word, 0b1100 << 16).unwrap();
     for strength in [3, 0, 2, 1] {
         chip.write(PAD_GPIO4, Size::Word, control(strength)).unwrap();
-        chip.run_to(chip.now() + Time::from_us(1)).unwrap();
+        chip.advance_to(chip.now() + Time::from_us(1)).unwrap();
         assert_eq!(chip.read(INTR0, Size::Word).unwrap() >> 16 & 0xF, 0b0010, "{strength}");
     }
 }

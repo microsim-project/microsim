@@ -111,7 +111,7 @@ fn chip() -> Standalone {
 
 /// Run to `cycle`. A register read then reads what it was at that cycle.
 fn at(chip: &mut Standalone, cycle: u64) {
-    chip.run_to(chip.time_of_cycle(cycle)).unwrap();
+    chip.advance_to(chip.time_of_cycle(cycle)).unwrap();
     assert_eq!(chip.cycles(), cycle, "the core sleeps");
 }
 
@@ -814,7 +814,7 @@ fn a_chained_channel_that_is_paced_by_another_peripheral_stops_the_run() {
     write_ch(&mut chip, 1, AL1_CTRL, EN | treq(DREQ_UART0_TX) | COPY);
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
     write_ch(&mut chip, 0, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(1));
-    let stopped = chip.run_to(chip.time_of_cycle(START + 4));
+    let stopped = chip.advance_to(chip.time_of_cycle(START + 4));
     assert_eq!(stopped, Err(unmodelled("a DMA channel paced by DREQ_UART0_TX")));
 }
 
@@ -835,7 +835,7 @@ fn data_size_3_is_not_modelled() {
 fn an_unaligned_transfer_is_not_modelled() {
     let mut chip = chip();
     start(&mut chip, 0, FROM + 2, TO, 1, COPY);
-    let stopped = chip.run_to(chip.time_of_cycle(START + 2));
+    let stopped = chip.advance_to(chip.time_of_cycle(START + 2));
     assert_eq!(stopped, Err(unmodelled("a DMA transfer at an unaligned address")));
 }
 
@@ -1215,7 +1215,7 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(DREQ_PIO0_TX0) | SIZE_WORD);
     chip.write(SRAM, Size::Word, PIO0 + TXF0).unwrap();
     let cycle = chip.cycles();
-    let stopped = chip.run_to(chip.time_of_cycle(cycle + 20));
+    let stopped = chip.advance_to(chip.time_of_cycle(cycle + 20));
     let what = "a core's access to a PIO FIFO that the DMA serves";
     assert_eq!(
         stopped,

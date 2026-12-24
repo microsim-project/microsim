@@ -59,7 +59,7 @@ fn running(board: Board) -> Standalone {
     let mut mcu = load_elf_for(board, COUNTS);
     mcu.set_volts(5.0);
     allow_low_supply(&mut mcu);
-    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     mcu
 }
@@ -73,7 +73,7 @@ fn atmega328p(bodlevel: u8) -> Standalone {
 fn held_at(mcu: &mut Standalone, volts: f64, time: Time) -> bool {
     mcu.set_volts(volts);
     let end = mcu.sim.now() + time;
-    assert_eq!(mcu.run_to(end), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
     mcu.chip.held_in_reset()
 }
 
@@ -183,7 +183,7 @@ fn a_drop_shorter_than_tbod_does_not_reset_the_chip() {
         (us(150) + Time::from_ns(10), us(2) + Time::from_ns(20), true),
     ] {
         let mut mcu = atmega328p(AT_2V7);
-        assert_eq!(mcu.run_to(from), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(from), Ok(Stop::Deadline));
         held_at(&mut mcu, 2.0, length);
         assert!(!held_at(&mut mcu, 5.0, us(100)));
         let flags = MCUSR_PORF | if resets { MCUSR_BORF } else { 0 };
@@ -347,7 +347,7 @@ fn a_vcc_without_a_known_voltage_is_unmodelled_with_the_detector_on() {
     sim.allow(FindingKind::UnknownVoltage);
     let what = "the brown-out detector with no voltage known for VCC";
     let fault = in_peripheral("RESET", PeripheralFault::Unmodelled { what });
-    assert_eq!(sim.run_to(us(10)).map(|_| ()), Err(in_atmega328p(fault)));
+    assert_eq!(sim.advance_to(us(10)).map(|_| ()), Err(in_atmega328p(fault)));
 }
 
 /// A chip on `board` that goes to sleep with `smcr` in SMCR, `nops` cycles

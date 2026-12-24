@@ -115,7 +115,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)], end: Time) -> Vec<String> {
     }
     let mut seen = Vec::new();
     for part in 1..=7 {
-        let stop = mcu.run_to(Time::from_ps(end.as_ps() / 7 * part));
+        let stop = mcu.advance_to(Time::from_ps(end.as_ps() / 7 * part));
         assert_eq!(stop, Ok(Stop::Deadline));
         for addr in [TCNT1L, TCNT1H, TIFR1] {
             let value = mcu.read(u32::from(addr), Size::Byte).unwrap();
@@ -366,7 +366,7 @@ fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
             }
             mcu.schedule_drive(t1, drive, second);
         }
-        assert_eq!(mcu.run_to(mcu.time_of_cycle(2400)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(mcu.time_of_cycle(2400)), Ok(Stop::Deadline));
         let count = mcu.read(u32::from(TCNT1L), Size::Byte).unwrap();
         let outputs = ["PB1", "PB2"].map(|pin| {
             let net = mcu.pin(pin).unwrap();

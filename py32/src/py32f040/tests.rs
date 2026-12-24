@@ -102,7 +102,7 @@ fn the_crc_is_of_the_ethernet_polynomial() {
     mcu.write(0x4002_1038, Size::Word, clocked | 1 << 12).unwrap();
     mcu.write(0x4002_3000, Size::Word, 0).unwrap();
     mcu.load(&[Segment { addr: 0x0800_0000, data: SPIN.to_vec() }]).unwrap();
-    mcu.run_to(Time::from_us(10)).unwrap();
+    mcu.advance_to(Time::from_us(10)).unwrap();
     // The CRC of four bytes of 0 in the manner of the unit, most significant
     // bit first and without a final inversion.
     assert_eq!(mcu.read(0x4002_3000, Size::Word), Ok(0xC704_DD7B));
@@ -117,9 +117,9 @@ fn the_window_watchdog_resets_the_chip() {
     mcu.load(&[Segment { addr: 0x0800_0000, data: SPIN.to_vec() }]).unwrap();
     mcu.write(0x4002_103C, Size::Word, 1 << 11).unwrap();
     mcu.write(0x4000_2C00, Size::Word, 1 << 7 | 0x42).unwrap();
-    mcu.run_to(Time::from_us(1_535)).unwrap();
+    mcu.advance_to(Time::from_us(1_535)).unwrap();
     assert!(!mcu.chip.held_in_reset());
-    mcu.run_to(Time::from_ms(10)).unwrap();
+    mcu.advance_to(Time::from_ms(10)).unwrap();
     assert_eq!(mcu.read(0x4002_1060, Size::Word).unwrap() >> 30 & 1, 1);
 }
 

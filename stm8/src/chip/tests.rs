@@ -759,7 +759,7 @@ fn a_falling_edge_requests_its_interrupt_within_a_cycle_of_fmaster() {
     let at = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(pd3, Drive::Low, at + Time::from_ns(10));
     mcu.schedule_drive(pd3, Drive::High, at + Time::from_ns(20));
-    assert_eq!(mcu.run_to(at + Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(at + Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(1));
 }
 
@@ -1048,9 +1048,9 @@ fn the_hsi_differs_from_seed_to_seed() {
 fn the_first_instruction_runs_after_t_temp() {
     let mut mcu = Standalone::new(stm8s103::device()).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("mov 0x0000, #0x42\n jra .")).unwrap()).unwrap();
-    assert_eq!(mcu.run_to(Time::from_us(1699)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(1699)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc, 0x8000);
-    assert_eq!(mcu.run_to(Time::from_us(1710)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(1710)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(0x42));
 }
 
@@ -1570,11 +1570,11 @@ fn halt_mode_stops_fmaster_until_the_chip_wakes() {
     let pin = mcu.pin("PD3").unwrap();
     let pd3 = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(1));
-    assert_eq!(mcu.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert!(!mcu.chip.domains().running(master));
     assert!(!mcu.chip.domains().running(uart1));
     assert_eq!(domain_of(&mcu, "EXTI"), DomainId::CHIP);
-    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(1), "the chip woke");
     assert!(mcu.chip.domains().running(master));
     assert!(mcu.chip.domains().running(uart1));

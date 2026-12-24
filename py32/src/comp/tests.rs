@@ -298,7 +298,7 @@ fn the_delay_counts_from_the_crossing() {
         b.pair(0);
         let cycle = b.now() + 10;
         let crossing = b.mcu.time_of_cycle(cycle) - Time::from_ns(before);
-        assert_eq!(b.mcu.run_to(crossing), Ok(Stop::Deadline));
+        assert_eq!(b.mcu.advance_to(crossing), Ok(Stop::Deadline));
         let source = b.sources["PA1"];
         b.mcu.nets_mut().set_source(source, 3.0, crossing);
         b.at(cycle);
@@ -542,7 +542,7 @@ fn a_reset_by_rcc_switches_a_comparator_off_but_not_if_locked() {
     let mut b = bench();
     b.put(COMP1, LOCK).put(RCC_APBRSTR2, 1 << 21);
     let later = b.mcu.now() + Time::from_us(1);
-    let text = b.mcu.run_to(later).unwrap_err().to_string();
+    let text = b.mcu.advance_to(later).unwrap_err().to_string();
     assert!(text.contains("a comparator that is locked"), "{text}");
 }
 
@@ -596,7 +596,7 @@ fn inputs_that_the_manual_rules_out_are_refused_once_the_comparator_is_on() {
         b.put(COMP2, second).put(COMP1, first).wait(10);
         b.put(COMP1, first | EN);
         let later = b.mcu.now() + Time::from_us(1);
-        let text = b.mcu.run_to(later).unwrap_err().to_string();
+        let text = b.mcu.advance_to(later).unwrap_err().to_string();
         assert!(text.contains(what), "{what}: {text}");
     }
 }
@@ -608,7 +608,7 @@ fn comp2_on_vrefint_needs_comp1s_scaler() {
     let mut b = bench();
     b.volts("PB4", 1.0).put(COMP2, EN);
     let later = b.mcu.now() + Time::from_us(1);
-    assert!(b.mcu.run_to(later).is_err());
+    assert!(b.mcu.advance_to(later).is_err());
 
     let mut b = bench();
     b.volts("PB4", 1.0).put(COMP1, SCALER_EN).put(COMP2, EN).wait(SCALER_START_CYCLES + 2);

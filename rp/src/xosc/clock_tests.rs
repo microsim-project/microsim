@@ -70,7 +70,7 @@ fn refusal(chip: &mut Standalone, address: u32, value: u32) -> String {
 
 fn wait(chip: &mut Standalone, time: Time) -> Result<(), String> {
     let until = chip.now() + time;
-    chip.run_to(until).map(|_| ()).map_err(|fault| fault.to_string())
+    chip.advance_to(until).map(|_| ()).map_err(|fault| fault.to_string())
 }
 
 /// Start the system PLL at 1500 MHz from 12 MHz, with post dividers of 6 and 2
@@ -139,9 +139,9 @@ fn an_enabled_oscillator_is_stable_once_the_clock_on_xin_has_made_its_periods() 
     assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
     let unstable = refusal(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);
     assert!(unstable.contains("a crystal oscillator that is not stable"), "{unstable}");
-    chip.run_to(start + ns(2_002_300)).unwrap();
+    chip.advance_to(start + ns(2_002_300)).unwrap();
     assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
-    chip.run_to(start + ns(2_002_900)).unwrap();
+    chip.advance_to(start + ns(2_002_900)).unwrap();
     assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
     start_pll(&mut chip);
     write(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);

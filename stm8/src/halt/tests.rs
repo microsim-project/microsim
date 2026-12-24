@@ -47,7 +47,7 @@ fn chip(hex: &str) -> Standalone {
 
 /// Run `mcu` to `time`.
 pub(crate) fn run(mcu: &mut Standalone, time: Time) {
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 /// Drive PD3 low at [`EDGE`], with the driver that it gives.
@@ -71,7 +71,7 @@ pub(crate) fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 /// The fault that `mcu` stops with by `time`, which must be one of U1, the
 /// chip under test.
 pub(crate) fn fault_by(mcu: &mut Standalone, time: Time) -> ComponentFault {
-    of_u1(mcu.run_to(time).unwrap_err())
+    of_u1(mcu.advance_to(time).unwrap_err())
 }
 
 /// The fault of U1, the chip under test, that `fault` is.

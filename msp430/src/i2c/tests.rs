@@ -891,7 +891,7 @@ pub(crate) fn with_controller_on<C: Core, F>(
 
 /// USCI_B0's fault that `mcu` stops with by `time`.
 fn usci_fault_by(mcu: &mut Standalone, time: Time) -> PeripheralFault {
-    let fault = of_u1(mcu.run_to(time).unwrap_err());
+    let fault = of_u1(mcu.advance_to(time).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
     assert_eq!(peripheral, "USCI_B0", "{fault:?}");
     fault

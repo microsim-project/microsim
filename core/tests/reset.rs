@@ -256,7 +256,7 @@ fn a_chip_held_in_reset_has_no_clock_that_is_too_fast() {
     chip.set_volts(3.0);
     chip.sim.allow(FindingKind::SpeedGrade);
     drive_nrst(&mut chip, &[(1, Drive::Low), (10, Drive::High)]);
-    chip.run_to(Time::from_us(5)).unwrap();
+    chip.advance_to(Time::from_us(5)).unwrap();
     chip.set_volts(2.0);
     run_out(&mut chip);
     assert_eq!(too_fast(&chip), [10]);
@@ -320,9 +320,9 @@ fn a_chip_held_in_reset_does_not_run_until_let_go() {
     let mut chip = chip_with_pin(&[Op::Read(COUNT), Op::Read(LAST)], plain);
     drive_nrst(&mut chip, &[(1, Drive::High), (3, Drive::Low), (10, Drive::High)]);
 
-    assert_eq!(chip.run_to(Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(Time::from_us(2)), Ok(Stop::Deadline));
     assert_eq!(chip.chip.running_since(), Some(0), "not held: the release changes nothing");
-    assert_eq!(chip.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
     assert!(chip.chip.held_in_reset());
     assert_eq!(chip.chip.running_since(), None);
     run_out(&mut chip);
@@ -342,7 +342,7 @@ fn a_reset_that_outranks_the_one_that_holds_the_chip_resets_it_again() {
     let rst = |nrst| Rst { outranks: true, ..plain(nrst) };
     let mut chip = chip_with_pin(&[Op::Read(COUNT), Op::Read(LAST)], rst);
     drive_nrst(&mut chip, &[(1, Drive::High), (3, Drive::Low), (10, Drive::High)]);
-    assert_eq!(chip.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
     assert!(chip.chip.held_in_reset());
     assert_eq!(chip.chip.last_reset(), Some((Reset::PowerOn, 3)));
     run_out(&mut chip);
@@ -357,7 +357,7 @@ fn a_chip_held_in_standby_is_reset_again_by_another_cause() {
     let rst = |nrst| Rst { standby: true, ..plain(nrst) };
     let mut chip = chip_with_pin(&[Op::Read(COUNT), Op::Read(LAST)], rst);
     drive_nrst(&mut chip, &[(1, Drive::High), (3, Drive::Low), (10, Drive::High)]);
-    assert_eq!(chip.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
     assert!(chip.chip.held_in_reset());
     assert_eq!(chip.chip.last_reset(), Some((Reset::Standby, 3)));
     run_out(&mut chip);

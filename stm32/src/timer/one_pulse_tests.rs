@@ -158,7 +158,7 @@ fn a_trigger_at_the_end_of_a_pulse_with_msm_is_a_finding() {
         b.set(reg::SMCR, smcr(sms::RESET_TRIGGER, ts::TI2FP2) | msm);
         b.drive(2, Drive::High, 100).drive(2, Drive::Low, 104).drive(2, Drive::High, at);
         let time = b.mcu.time_of_cycle(120);
-        let result = b.mcu.run_to(time);
+        let result = b.mcu.advance_to(time);
         let found = matches!(
             result,
             Err(Fault::Component {

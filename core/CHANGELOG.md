@@ -40,6 +40,9 @@ What changes for users of `microsim-core`.
 - Breaking: `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
   `chip::wire_own_supplies` are no longer public. Nothing outside the crate used
   them.
+- Breaking: `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as
+  they always get to the given time, while `run_until` stops once nothing more
+  can happen.
 
 ## 0.1.0
 

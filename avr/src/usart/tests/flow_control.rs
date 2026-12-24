@@ -76,7 +76,7 @@ impl Bench {
 
     /// Run to the cycle `n`.
     fn run_to(&mut self, n: u64) {
-        while !matches!(self.mcu.run_to(cycle(n)), Ok(Stop::Deadline)) {
+        while !matches!(self.mcu.advance_to(cycle(n)), Ok(Stop::Deadline)) {
             assert!(self.mcu.sim.now() <= cycle(n));
         }
     }

@@ -62,7 +62,7 @@ fn a_reset_without_the_clock_puts_the_outputs_back() {
     b.system_reset();
     route(&mut b);
     let later = b.mcu.now() + Time::from_us(1);
-    b.mcu.run_to(later).unwrap();
+    b.mcu.advance_to(later).unwrap();
     // Pins that float read as neither.
     for (pins, level) in [(&COM_PINS[..], Level::High), (&SEGMENT_PINS[..], Level::Low)] {
         for pin in pins {

@@ -75,7 +75,7 @@ fn the_chip_runs_at_the_edges_of_the_clock() {
     let (mut mcu, driver) = looping(board());
     mcu.sim.allow(FindingKind::NoClock);
     mcu.schedule_drive(driver, clock(8 * MHZ, ns(970)), ns(1_000));
-    mcu.run_to(ns(10_000)).unwrap();
+    mcu.advance_to(ns(10_000)).unwrap();
     // The first rising edge after the clock is on the net.
     assert_eq!(mcu.time_of_cycle(0), ns(1_095));
     assert_eq!(mcu.time_of_cycle(8), ns(2_095));
@@ -129,12 +129,12 @@ fn a_chip_waits_for_its_clock() {
     });
     mcu.sim.allow(FindingKind::NoClock);
     let led = mcu.pin("PB5").unwrap();
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     assert!(!mcu.chip.started());
     assert_eq!(mcu.sim.findings().len(), 1, "reported once");
 
     mcu.drive(driver, clock(MHZ, Time::from_ms(1)));
-    mcu.run_to(Time::from_ms(2)).unwrap();
+    mcu.advance_to(Time::from_ms(2)).unwrap();
     assert_eq!(mcu.time_of_cycle(0), Time::from_ms(1));
     // 14 CK, and two cycles for each SBI.
     let rise = mcu.nets().changes_in(led, ..).next_back().unwrap();
@@ -267,7 +267,7 @@ fn the_clock_switch_runs_the_cpu_at_the_edges_of_the_clock() {
         p.nop().rjmp(top);
     });
     // 125 ns, 30 ns after the RC oscillator's.
-    mcu.sim.run_to(ns(30)).unwrap();
+    mcu.sim.advance_to(ns(30)).unwrap();
     mcu.drive(driver, clock(8 * MHZ, ns(30)));
     mcu.run_until(ns(20_000)).unwrap();
     let edge = mcu.time_of_cycle(mcu.cycles());

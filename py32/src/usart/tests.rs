@@ -61,7 +61,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -652,7 +652,7 @@ fn a_cts_that_floats_is_a_finding() {
     b.enable(100, TE);
     b.set(reg::DR, 0x41);
     let time = b.mcu.time_of_cycle(400);
-    assert!(b.mcu.run_to(time).unwrap_err().to_string().contains("a USART's CTS"));
+    assert!(b.mcu.advance_to(time).unwrap_err().to_string().contains("a USART's CTS"));
 }
 
 /// RM section 26.3.11.1: "nRTS becomes active (connected low) as soon as the
@@ -872,7 +872,7 @@ fn a_half_duplex_line_without_a_pull_up_is_a_finding() {
     b.enable(100, RE);
     b.mcu.drive(line, Drive::Low);
     let time = b.mcu.time_of_cycle(400);
-    let text = b.mcu.run_to(time).unwrap_err().to_string();
+    let text = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(text.contains("a USART receiver"), "{text}");
 }
 

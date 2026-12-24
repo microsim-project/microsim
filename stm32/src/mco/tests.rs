@@ -124,7 +124,7 @@ fn refusal(mcu: &mut Standalone, address: u32, clear: u32, set: u32) -> String {
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// The clock on `pad`, if it carries one, as its frequency over its divider.
@@ -489,7 +489,7 @@ fn a_clock_on_an_open_drain_pin_is_a_fault() {
     wait(&mut mcu, us(1));
     let result = try_modify(&mut mcu, GPIOA_OTYPER, 0, 1 << 8);
     let until = mcu.now() + us(1);
-    let fault = result.and_then(|()| mcu.run_to(until)).unwrap_err().to_string();
+    let fault = result.and_then(|()| mcu.advance_to(until)).unwrap_err().to_string();
     assert!(fault.contains("a clock output on an open-drain pin (GPIO OTYPER)"), "{fault}");
 }
 
@@ -515,7 +515,7 @@ fn the_g0s_output_of_the_lsi_goes_on_in_stop_mode() {
     let mut mcu = running(stm32g071::device(), &code);
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0));
     let until = mcu.now() + us(10);
-    let fault = mcu.run_to(until).unwrap_err().to_string();
+    let fault = mcu.advance_to(until).unwrap_err().to_string();
     assert!(fault.contains("Stop mode with a clock output on (RCC_CFGR MCOSEL)"), "{fault}");
 }
 
@@ -530,7 +530,7 @@ fn stop_mode_with_an_output_on_is_refused() {
         let mut mcu = running(stm32c031::device(), &code);
         modify(&mut mcu, RCC_CFGR, 0, value);
         let until = mcu.now() + us(10);
-        let result = mcu.run_to(until).map_err(|fault| fault.to_string());
+        let result = mcu.advance_to(until).map_err(|fault| fault.to_string());
         let stop = "Stop mode with a clock output on (RCC_CFGR MCOSEL)";
         assert_eq!(result.is_err_and(|fault| fault.contains(stop)), refused, "{value:#x}");
     }

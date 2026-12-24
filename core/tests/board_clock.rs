@@ -232,7 +232,7 @@ fn a_chip_added_later_starts_its_clock_then() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let xtal = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
-    sim.run_to(Time::from_us(3)).unwrap();
+    sim.advance_to(Time::from_us(3)).unwrap();
     let config = config(Crystals::Chip, xtal, rails.gnd, &[Op::Run(8)]);
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     place(&mut sim, xtal, 4);
@@ -324,7 +324,7 @@ fn driven_from(time: Time, on: Crystals, ops: &[Op]) -> (Standalone<Toy>, Driver
     let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
     if time > Time::ZERO {
         sim.drive(driver, square(4, Time::ZERO));
-        sim.run_to(time).unwrap();
+        sim.advance_to(time).unwrap();
     }
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
     let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), time);
@@ -385,7 +385,7 @@ fn a_chip_that_may_wait_starts_with_its_clock() {
     let ns = Time::from_ns;
     let (mut chip, driver) = driven_chip(&[Op::Run(8)]);
     chip.sim.allow(FindingKind::NoClock);
-    assert_eq!(chip.run_to(ns(1_000)), Ok(Stop::Deadline));
+    assert_eq!(chip.advance_to(ns(1_000)), Ok(Stop::Deadline));
     assert!(!chip.chip.started());
     chip.sim.schedule_drive(driver, square(4, ns(1_900)), ns(2_000));
     assert_eq!(chip.run_until(ns(100_000)), Ok(Stop::Halted));
@@ -502,11 +502,11 @@ fn supply_returns(chip: &mut Standalone<Toy>, driver: DriverId, drive: Drive) {
     let source = chip.sim.nets().source_between(chip.rails.vcc, chip.rails.gnd).unwrap();
     chip.sim.allow(FindingKind::Unpowered);
     chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
-    chip.run_to(Time::from_us(10)).unwrap();
+    chip.advance_to(Time::from_us(10)).unwrap();
     chip.sim.set_source(source, 0.0);
-    chip.run_to(Time::from_us(20)).unwrap();
+    chip.advance_to(Time::from_us(20)).unwrap();
     chip.sim.drive(driver, drive);
-    chip.run_to(Time::from_us(30)).unwrap();
+    chip.advance_to(Time::from_us(30)).unwrap();
     chip.sim.set_source(source, 5.0);
 }
 

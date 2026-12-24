@@ -108,7 +108,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
@@ -642,7 +642,7 @@ fn a_floating_miso_is_a_finding() {
     let written = b.now();
     b.send(0);
     let capture = written + 1 + HALF;
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(capture + HALF + 1));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(capture + HALF + 1));
     let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some("SPI1_MISO_IN".into()),
@@ -1041,7 +1041,7 @@ const JEDEC_ID: &[u8] = thumb_asm!(
 #[test]
 fn firmware_reads_the_flash_jedec_id() {
     let mut b = flash_board(JEDEC_ID);
-    assert_eq!(b.mcu.run_to(Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
     let shown = (0..16).fold(0u16, |word, bit| {
         let pin = b.mcu.pin(&format!("PB{bit}")).unwrap();

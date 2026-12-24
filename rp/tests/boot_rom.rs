@@ -264,7 +264,7 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
 fn firmware_written_with_embassy_blinks_the_picos_led() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/blink.elf")));
     let led = chip.pin("GPIO25").unwrap();
-    chip.sim.run_to(Time::from_ms(700)).unwrap();
+    chip.sim.advance_to(Time::from_ms(700)).unwrap();
     // Nothing but the reads of floating pins that the board allows.
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
@@ -311,7 +311,7 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
         adapter.send(b"Hello, Pico! 123").await;
         adapter.receive_bytes(16).await
     });
-    chip.sim.run_to(Time::from_ms(160)).unwrap();
+    chip.sim.advance_to(Time::from_ms(160)).unwrap();
     assert_eq!(chip.sim.take_result(&session).as_deref(), Some(&b"HELLO, PICO! 123"[..]));
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
@@ -346,7 +346,7 @@ fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button
         chip.schedule_drive(button, Drive::Low, press);
         chip.schedule_drive(button, Drive::HighZ, press + Time::from_ms(5));
     }
-    chip.sim.run_to(Time::from_ms(180)).unwrap();
+    chip.sim.advance_to(Time::from_ms(180)).unwrap();
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
     // The pad pulls the pin down until the firmware takes the pull away, and

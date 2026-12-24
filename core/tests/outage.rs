@@ -206,7 +206,7 @@ fn allowed(ops: &[Op]) -> Board {
 impl Board {
     /// Run to `us`, and set the supply to `volts` then.
     fn supply_at(&mut self, us: u64, volts: f64) {
-        assert_eq!(self.chip.run_to(Time::from_us(us)), Ok(Stop::Deadline));
+        assert_eq!(self.chip.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
         self.chip.sim.set_source(self.source, volts);
     }
 
@@ -240,7 +240,7 @@ fn read(cycle: u64, read: u32) -> (u64, Done) {
 fn a_chip_whose_supply_goes_off_is_a_finding() {
     let (mut board, _) = board(&[Op::Run(1); 100], 5.0, None);
     board.supply_at(20, 0.0);
-    let error = board.chip.run_to(Time::from_us(30)).unwrap_err().to_string();
+    let error = board.chip.advance_to(Time::from_us(30)).unwrap_err().to_string();
     assert!(error.starts_with("U1 (toy): VCC was at 0 V on VCC at 20 µs"), "{error}");
 }
 
@@ -249,7 +249,7 @@ fn a_chip_whose_supply_goes_off_is_a_finding() {
 fn a_chip_whose_supply_is_off_runs_no_code_and_drives_no_pin() {
     let mut board = allowed(&then_run(&[Op::Run(5), Op::Read(COUNT)], 500));
     board.supply_at(20, 0.0);
-    assert_eq!(board.chip.run_to(Time::from_us(500)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert_eq!(board.chip.cpu.done, [read(5, 1)]);
     assert!(board.chip.chip.is_off());
     assert!(!board.chip.chip.started());
@@ -306,7 +306,7 @@ fn a_supply_that_only_flickers_does_not_start_the_chip() {
     board.supply_at(10, 0.0);
     board.supply_at(20, 5.0);
     board.chip.sim.set_source(board.source, 0.0);
-    assert_eq!(board.chip.run_to(Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(board.chip.cpu.done, [read(0, 1)]);
     assert_eq!(board.out(50), Level::Floating);
 }
@@ -330,7 +330,7 @@ fn a_supply_that_goes_off_again_as_it_returns_does_not_start_the_chip() {
         cx.changed(vcc).await;
         cx.drive(driver, Drive::Low);
     });
-    assert_eq!(board.chip.run_to(Time::from_us(100)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(board.chip.cpu.done, [read(0, 1)]);
     assert!(board.chip.chip.is_off());
     assert_eq!(board.out(50), Level::Floating);
@@ -365,7 +365,7 @@ fn a_chip_that_loses_its_supply_before_it_starts_again_drives_its_pins_as_it_did
     for (us, volts) in [(10, 0.0), (20, 5.0), (30, 0.0), (40, 5.0)] {
         board.supply_at(us, volts);
     }
-    assert_eq!(board.chip.run_to(Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.advance_to(Time::from_us(50)), Ok(Stop::Deadline));
     assert!(board.chip.chip.started());
     let levels = [5, 15, 25, 35, 45].map(|us| board.latch(us));
     let [high, floating, low] = [Level::High, Level::Floating, Level::Low];
@@ -396,7 +396,7 @@ fn an_access_that_the_core_is_about_to_make_as_the_supply_goes_off_is_not_made()
 fn an_access_that_waits_as_the_chip_is_reset_is_abandoned() {
     for ops in [[Op::Run(5), Op::Read(SLOW)], [Op::Run(100), Op::Read(SLOW)]] {
         let mut board = allowed(&ops);
-        assert_eq!(board.chip.run_to(Time::from_us(8)), Ok(Stop::Deadline));
+        assert_eq!(board.chip.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
         board.chip.reset(Reset::External).unwrap();
         board.run_out();
         let [(_, answer)] = board.chip.cpu.done[..] else { panic!("one read: {ops:?}") };
@@ -417,7 +417,7 @@ fn a_chip_that_sleeps_as_its_supply_goes_off_does_not_wake() {
 fn a_chip_whose_supply_is_off_cannot_be_reset() {
     let mut board = allowed(&then_run(&[], 500));
     board.supply_at(20, 0.0);
-    board.chip.run_to(Time::from_us(30)).unwrap();
+    board.chip.advance_to(Time::from_us(30)).unwrap();
     let error = board.chip.reset(Reset::External).unwrap_err().to_string();
     assert!(error.contains("a chip whose supply is off"), "{error}");
 }
@@ -429,7 +429,7 @@ fn a_chip_runs_on_while_only_a_separate_supply_is_off() {
     let (mut board, aux) =
         board(&[&[Op::Run(1); 100][..], &[Op::Read(COUNT)]].concat(), 5.0, Some(Supply::Separate));
     board.chip.sim.allow(FindingKind::Unpowered);
-    board.chip.run_to(Time::from_us(20)).unwrap();
+    board.chip.advance_to(Time::from_us(20)).unwrap();
     board.chip.sim.set_source(aux.unwrap(), 0.0);
     board.run_out();
     assert_eq!(board.chip.cpu.done, [read(100, 1)]);
@@ -442,7 +442,7 @@ fn a_backup_supply_that_is_on_while_the_chips_supply_is_off_is_a_fault() {
     let (mut board, _) = board(&then_run(&[], 500), 5.0, Some(Supply::Backup));
     board.chip.sim.allow(FindingKind::Unpowered);
     board.supply_at(20, 0.0);
-    let error = board.chip.run_to(Time::from_us(30)).unwrap_err().to_string();
+    let error = board.chip.advance_to(Time::from_us(30)).unwrap_err().to_string();
     let fault = "a backup supply that is on while the chip's supply is off";
     assert!(error.contains(fault), "{error}");
 }
@@ -466,8 +466,8 @@ fn a_backup_supply_that_goes_off_as_the_chips_supply_does_is_no_fault() {
     let mut board = build(sim, rails, source, &then_run(&[], 500), other, toy::as_built());
     board.chip.sim.allow(FindingKind::Unpowered);
     board.supply_at(20, 0.0);
-    assert_eq!(board.chip.run_to(Time::from_us(24)), Ok(Stop::Deadline));
-    let error = board.chip.run_to(Time::from_us(30)).unwrap_err().to_string();
+    assert_eq!(board.chip.advance_to(Time::from_us(24)), Ok(Stop::Deadline));
+    let error = board.chip.advance_to(Time::from_us(30)).unwrap_err().to_string();
     let fault = "a backup supply that is on while the chip's supply is off";
     assert!(error.contains(fault), "{error}");
 }
@@ -478,7 +478,7 @@ fn a_backup_supply_that_goes_off_with_the_chips_supply_is_no_fault() {
     board.chip.sim.allow(FindingKind::Unpowered);
     board.supply_at(20, 0.0);
     board.chip.sim.set_source(aux.unwrap(), 0.0);
-    assert_eq!(board.chip.run_to(Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(board.chip.advance_to(Time::from_us(30)), Ok(Stop::Deadline));
 }
 
 /// A chip finds the clock of its board anew, as it may be another.
@@ -506,9 +506,9 @@ fn a_chip_finds_the_clock_of_its_board_again_when_its_supply_returns() {
     };
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
-    chip.run_to(Time::from_us(10)).unwrap();
+    chip.advance_to(Time::from_us(10)).unwrap();
     chip.sim.set_source(source, 0.0);
-    chip.run_to(Time::from_us(30)).unwrap();
+    chip.advance_to(Time::from_us(30)).unwrap();
     chip.sim.set_source(source, 5.0);
     assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     assert_eq!(chip.chip.clock().hz(), 2_000_000);

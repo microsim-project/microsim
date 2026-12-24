@@ -987,7 +987,7 @@ fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
     let (b, _) = sleeper('B', &mut sim);
     sim.schedule_drive(wake_a, Drive::High, Time::from_us(10));
 
-    assert_eq!(sim.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+    assert_eq!(sim.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     assert_eq!(
         *log.lock().unwrap(),
         [('A', Time::ZERO), ('B', Time::ZERO), ('A', Time::from_us(10))]
@@ -1984,7 +1984,7 @@ fn a_task_that_waits_for_a_change_wakes_at_every_edge_of_a_clock() {
         }
     });
     sim.schedule_drive(driver, Drive::Low, Time::from_ns(26));
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     let edges = [(3, Level::High), (8, Level::Low), (13, Level::High), (18, Level::Low)];
     let stop = [(23, Level::High), (26, Level::Low)];
     assert_eq!(*seen.lock().unwrap(), [&edges[..], &stop].concat());
@@ -2000,7 +2000,7 @@ fn a_device_that_watches_a_net_is_polled_at_every_edge_of_a_clock() {
         log.lock().unwrap().push((cx.time.as_ps() / 1_000, cx.nets.level(net)));
     }));
     sim.schedule_drive(driver, Drive::HighZ, Time::from_ns(14));
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     let edges = [(3, Level::High), (8, Level::Low), (13, Level::High)];
     let ends = [(0, Level::Floating), (14, Level::Floating)];
     assert_eq!(*polls.lock().unwrap(), [&ends[..1], &edges, &ends[1..]].concat());
@@ -2023,7 +2023,7 @@ fn a_device_that_takes_its_watch_back_is_polled_no_more() {
         log.lock().unwrap().push((ns, cx.nets.level(net)));
     }));
     sim.schedule_drive(driver, Drive::HighZ, Time::from_ms(999));
-    sim.run_to(Time::from_secs(1)).unwrap();
+    sim.advance_to(Time::from_secs(1)).unwrap();
     let edges = [(0, Level::Floating), (3, Level::High), (8, Level::Low), (13, Level::High)];
     assert_eq!(*polls.lock().unwrap(), edges);
 }
@@ -2040,7 +2040,7 @@ fn a_device_cannot_take_back_a_watch_set_up_from_outside() {
     }));
     sim.watch(net, id.device());
     sim.schedule_drive(driver, Drive::HighZ, Time::from_ns(9));
-    sim.run_to(Time::from_us(1)).unwrap();
+    sim.advance_to(Time::from_us(1)).unwrap();
     let ends = [(0, Level::Floating), (9, Level::Floating)];
     let edges = [(3, Level::High), (8, Level::Low)];
     assert_eq!(*polls.lock().unwrap(), [&ends[..1], &edges, &ends[1..]].concat());
@@ -2061,7 +2061,7 @@ fn a_task_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
     });
     let second = Time::from_secs(1);
     sim.schedule_drive(driver, Drive::Low, second);
-    sim.run_to(second).unwrap();
+    sim.advance_to(second).unwrap();
     assert_eq!(*seen.lock().unwrap(), [(Time::from_ns(3), false), (second, true)]);
 }
 
@@ -2075,7 +2075,7 @@ fn a_wait_for_an_edge_that_is_given_up_leaves_nothing_behind() {
         let edge = cx.within(Time::from_ns(2), cx.changed(net)).await;
         (edge, cx.now())
     });
-    sim.run_to(Time::from_secs(1)).unwrap();
+    sim.advance_to(Time::from_secs(1)).unwrap();
     assert_eq!(sim.take_result(&task), Some((None, Time::from_ns(5))));
     assert_eq!(sim.edges.len(), 0, "no edge is awaited");
 }
@@ -2088,7 +2088,7 @@ fn a_task_waits_for_a_clock_to_cross_a_voltage() {
     let task = sim.build(ComponentId(0)).spawn(move |cx| async move {
         [cx.crossed(crossing).await, cx.crossed(crossing).await, cx.crossed(crossing).await]
     });
-    sim.run_to(Time::from_ns(14)).unwrap();
+    sim.advance_to(Time::from_ns(14)).unwrap();
     assert_eq!(sim.take_result(&task), Some([Level::High, Level::Low, Level::High]));
 }
 
@@ -2099,7 +2099,7 @@ fn a_clock_against_another_output_stops_the_run() {
     let mut other = sim.build_component("U2", None).on(rails);
     let driver = other.add_driver(net, Electrical::PLACEHOLDER);
     sim.drive(driver, Drive::High);
-    let fault = sim.run_to(Time::from_us(1)).unwrap_err();
+    let fault = sim.advance_to(Time::from_us(1)).unwrap_err();
     let u2 = Component { reference: "U2".into(), value: None };
     let components = vec![the_bench(), u2];
     assert_eq!(
@@ -2126,7 +2126,7 @@ fn a_run_stops_over_a_net_that_two_clocks_decide_and_names_them() {
         cx.delay(Time::from_ns(5)).await;
         cx.report(Finding::unknown_input(net, cx.now(), "a pin"));
     });
-    let fault = sim.run_to(Time::from_us(1)).unwrap_err();
+    let fault = sim.advance_to(Time::from_us(1)).unwrap_err();
     let Fault::Component { fault: ComponentFault::Unsolved { parts, .. }, .. } = fault else {
         panic!("{fault}");
     };
@@ -2156,7 +2156,7 @@ fn a_wait_given_up_leaves_the_others_on_the_net() {
         cx.now()
     });
     sim.schedule_drive(driver, Drive::High, Time::from_ns(10));
-    sim.run_to(Time::from_ns(20)).unwrap();
+    sim.advance_to(Time::from_ns(20)).unwrap();
     assert_eq!(sim.take_result(&change), Some(Time::from_ns(10)));
     assert_eq!(sim.take_result(&wave), Some(Time::from_ns(10)));
 }

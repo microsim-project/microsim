@@ -213,7 +213,7 @@ fn device() -> &'static Description {
 fn run(program: &[u8]) -> (Standalone, Result<Stop, Fault>) {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
-    let stop = mcu.run_to(Time::from_us(20));
+    let stop = mcu.advance_to(Time::from_us(20));
     (mcu, stop)
 }
 

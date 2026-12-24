@@ -55,7 +55,7 @@ fn reset_flags(mcu: &Standalone) -> u8 {
 /// The finding that the run to `time` stops with: its kind, net and what
 /// noticed it.
 fn finding(mcu: &mut Standalone, time: Time) -> (FindingKind, Option<String>, &'static str) {
-    let Err(fault) = mcu.run_to(time) else { panic!("no finding") };
+    let Err(fault) = mcu.advance_to(time) else { panic!("no finding") };
     let ComponentFault::Finding { kind, net, by, .. } = of_u1(fault) else {
         panic!("not a finding")
     };
@@ -63,7 +63,7 @@ fn finding(mcu: &mut Standalone, time: Time) -> (FindingKind, Option<String>, &'
 }
 
 fn run_to(mcu: &mut Standalone, us: u64) {
-    assert_eq!(mcu.run_to(Time::from_us(us)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
 }
 
 /// "If the RST/NMI pin is set to the reset function, the CPU is held in the

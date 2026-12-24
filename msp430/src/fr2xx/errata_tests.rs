@@ -288,7 +288,7 @@ fn pmm32_applies_only_while_smclk_is_not_running() {
              jmp ."
         ),
     );
-    let stop = running.run_to(Time::from_ms(2));
+    let stop = running.advance_to(Time::from_ms(2));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&running, 2) & 0x00f0, 0x00d0);
     let stop = load(
@@ -309,7 +309,7 @@ fn pmm32_applies_only_while_smclk_is_not_running() {
              jmp ."
         ),
     )
-    .run_to(Time::from_ms(2));
+    .advance_to(Time::from_ms(2));
     let ComponentFault::Finding { kind, by, .. } = of_u1(stop.unwrap_err()) else {
         panic!("no finding")
     };

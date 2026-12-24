@@ -372,10 +372,10 @@ mod tests {
     /// Run `sim` to each time, in microseconds, and set the source then.
     fn set(sim: &mut Sim, changes: &[(u64, SourceId, f64)]) {
         for &(us, source, volts) in changes {
-            sim.run_to(Time::from_us(us)).unwrap();
+            sim.advance_to(Time::from_us(us)).unwrap();
             sim.set_source(source, volts);
         }
-        sim.run_to(Time::from_us(10)).unwrap();
+        sim.advance_to(Time::from_us(10)).unwrap();
     }
 
     #[test]

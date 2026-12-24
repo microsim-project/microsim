@@ -184,7 +184,7 @@ fn a_floating_pin_is_a_finding() {
     let mut b = bench();
     b.set(reg::CHSELR, 1 << 1);
     let start = b.start();
-    let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
+    let text = b.mcu.advance_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
     assert!(text.contains("an ADC input") && text.contains("floating"), "{text}");
 
     let mut b = bench();
@@ -204,7 +204,7 @@ fn a_pin_above_the_supply_is_a_fault() {
         let mut b = with_inputs(&[("PA0", 1.0), (pin, VCC + 0.4)]);
         b.set(reg::CHSELR, 1 << converted);
         let start = b.start();
-        let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
+        let text = b.mcu.advance_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
         assert!(text.contains("VCC + 0.3 V"), "{pin}: {text}");
     }
     // A pin without a channel does not matter to the ADC.
@@ -266,7 +266,7 @@ fn a_change_of_hclk_during_a_conversion_on_the_hsi_is_a_fault() {
     b.set(reg::CFGR2, 0b1000 << 28).set(reg::SMPR, 7);
     let start = b.start();
     b.mcu.write(0x4002_1008, Size::Word, 0b1000 << 8).unwrap();
-    let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 1000)).unwrap_err().to_string();
+    let text = b.mcu.advance_to(b.mcu.time_of_cycle(start + 1000)).unwrap_err().to_string();
     assert!(text.contains("a change of HCLK or the HSI"), "{text}");
 }
 
@@ -956,7 +956,7 @@ fn an_internal_channel_that_is_off_or_has_nothing_to_measure_is_a_fault() {
         let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
         b.set(reg::CHSELR, 1 << channel).set(reg::CCR, ccr);
         let start = b.start();
-        let text = b.mcu.run_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
+        let text = b.mcu.advance_to(b.mcu.time_of_cycle(start + 20)).unwrap_err().to_string();
         assert!(text.contains(why), "{text}");
     }
 }

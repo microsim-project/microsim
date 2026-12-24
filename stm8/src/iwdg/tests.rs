@@ -78,7 +78,7 @@ fn key(mcu: &mut Standalone, key: u32) -> Time {
 
 /// Run until `time`.
 fn run_to(mcu: &mut Standalone, time: Time) {
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 /// When NRST first fell after `from`: when the chip was reset.

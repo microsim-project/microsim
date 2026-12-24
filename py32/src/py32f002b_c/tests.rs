@@ -65,7 +65,7 @@ fn refused(mcu: &mut Standalone, address: u32, value: u32) -> String {
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 /// Run the HSI at the frequency whose factory word is at `word`: RM section

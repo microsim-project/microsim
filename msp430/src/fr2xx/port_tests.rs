@@ -37,7 +37,7 @@ fn run(elf: &[u8]) -> Standalone {
 
 /// Run `mcu` until `us` microseconds after power-on.
 fn run_to(mcu: &mut Standalone, us: u64) {
-    let stop = mcu.run_to(Time::from_us(us));
+    let stop = mcu.advance_to(Time::from_us(us));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 

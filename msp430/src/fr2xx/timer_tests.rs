@@ -31,14 +31,14 @@ fn chip(elf: &[u8]) -> Standalone {
 /// `elf` run to `ms` milliseconds after power-on.
 fn run_to(elf: &[u8], ms: u64) -> Standalone {
     let mut mcu = chip(elf);
-    let stop = mcu.run_to(Time::from_ms(ms));
+    let stop = mcu.advance_to(Time::from_ms(ms));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     mcu
 }
 
 /// The fault that `elf` stops with within 10 ms.
 fn fault(elf: &[u8]) -> ComponentFault {
-    of_u1(chip(elf).run_to(Time::from_ms(10)).unwrap_err())
+    of_u1(chip(elf).advance_to(Time::from_ms(10)).unwrap_err())
 }
 
 /// Whether `elf` stops with an undefined setting of a timer.
@@ -281,7 +281,7 @@ fn tar_in_lpm3(csctl8: u16) -> (u32, u32) {
     let tar = |ms| {
         let mut mcu = chip(elf);
         mcu.mem.debug_write(0xC500, Size::Half, csctl8.into()).unwrap().unwrap();
-        let stop = mcu.run_to(Time::from_ms(ms));
+        let stop = mcu.advance_to(Time::from_ms(ms));
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
         mcu.read(0x0390, Size::Half).unwrap()
     };
@@ -311,7 +311,7 @@ fn a_count_of_smclk_before_the_fll_locks_is_a_finding() {
          jmp ."
     );
     let mut mcu = load(config(), elf);
-    let ComponentFault::Finding { kind, .. } = of_u1(mcu.run_to(Time::from_ms(1)).unwrap_err())
+    let ComponentFault::Finding { kind, .. } = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err())
     else {
         panic!("no finding");
     };
@@ -332,12 +332,12 @@ fn tar_across(change: impl FnOnce(&mut Standalone)) -> [u32; 4] {
          jmp ."
     ));
     let tar_at = |mcu: &mut Standalone, us| {
-        let stop = mcu.run_to(Time::from_us(us));
+        let stop = mcu.advance_to(Time::from_us(us));
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
         mcu.read(0x0390, Size::Half).unwrap()
     };
     let before = [tar_at(&mut mcu, 2_000), tar_at(&mut mcu, 3_000)];
-    let stop = mcu.run_to(Time::from_us(3_500));
+    let stop = mcu.advance_to(Time::from_us(3_500));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     change(&mut mcu);
     [before[0], before[1], tar_at(&mut mcu, 4_000), tar_at(&mut mcu, 5_000)]
@@ -419,7 +419,7 @@ fn a_capture_measures_a_pulse() {
     mcu.drive(pulse, Drive::Low);
     mcu.schedule_drive(pulse, Drive::High, Time::from_ms(2));
     mcu.schedule_drive(pulse, Drive::Low, Time::from_us(2300));
-    let stop = mcu.run_to(Time::from_ms(3));
+    let stop = mcu.advance_to(Time::from_ms(3));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert!((314..=315).contains(&(r(&mcu, 5) - r(&mcu, 4))), "{} {}", r(&mcu, 4), r(&mcu, 5));
     assert_eq!(r(&mcu, 6) & 0x0002, 0);

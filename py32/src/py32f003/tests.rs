@@ -137,7 +137,7 @@ fn the_hse_clocks_the_chip_at_32_mhz_with_a_wait_state() {
     let looping = [0x2000_1000_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = looping.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
-    mcu.run_to(Time::from_ms(20)).unwrap();
+    mcu.advance_to(Time::from_ms(20)).unwrap();
     assert!(mcu.write(CFGR, Size::Word, 1).is_err(), "no wait state");
     mcu.write(0x4002_2000, Size::Word, 1).unwrap(); // FLASH_ACR: LATENCY
     assert_eq!(mcu.write(CFGR, Size::Word, 1), Ok(()));

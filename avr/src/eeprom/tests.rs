@@ -577,7 +577,7 @@ fn a_write_goes_on_through_a_reset() {
     for cause in [Reset::External, Reset::BrownOut] {
         let mut mcu = load_elf(WRITE_ONCE);
         mcu.eeprom_mut().contents_mut()[0] = 0x3C;
-        mcu.run_to(Time::from_ms(1)).unwrap();
+        mcu.advance_to(Time::from_ms(1)).unwrap();
         mcu.reset(cause).unwrap();
         assert_eq!(mcu.eeprom().contents()[0], 0x3C);
         mcu.run(tenths(20)).unwrap();
@@ -594,13 +594,13 @@ fn a_loss_of_the_supply_during_a_write_faults() {
     let mut mcu = load_elf(WRITE_ONCE);
     mcu.set_volts(5.0);
     mcu.sim.allow(FindingKind::Unpowered);
-    mcu.run_to(Time::from_us(500)).unwrap();
+    mcu.advance_to(Time::from_us(500)).unwrap();
     mcu.set_volts(0.0);
     let what = "a loss of the supply during an EEPROM write";
     let fault = in_atmega328p(in_peripheral("EEPROM", PeripheralFault::Undefined { what }));
-    let ran = mcu.run_to(Time::from_ms(10)).and_then(|_| {
+    let ran = mcu.advance_to(Time::from_ms(10)).and_then(|_| {
         mcu.set_volts(5.0);
-        mcu.run_to(Time::from_ms(100))
+        mcu.advance_to(Time::from_ms(100))
     });
     assert_eq!(ran, Err(fault));
 }

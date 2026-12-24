@@ -320,7 +320,7 @@ mod tests {
     /// Run the chip for `us` microseconds.
     fn run(chip: &mut Standalone, us: u64) {
         let until = chip.now() + Time::from_us(us);
-        chip.run_to(until).unwrap();
+        chip.advance_to(until).unwrap();
     }
 
     /// The registers have their reset values once the timer is out of reset.

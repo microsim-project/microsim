@@ -106,7 +106,7 @@ impl Bench {
     /// Let the chip run for a few cycles.
     fn settle(&mut self) -> &mut Self {
         let time = self.mcu.time_of_cycle(self.mcu.cycles() + 10);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 

@@ -165,7 +165,7 @@ fn with_over8_a_start_bit_with_noise_in_it_is_a_fault() {
     assert_eq!(b.sr() & (RXNE | ERRORS), 0);
     b.low(400, 408);
     let time = b.mcu.time_of_cycle(500);
-    let text = b.mcu.run_to(time).unwrap_err().to_string();
+    let text = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(text.contains("OVER8"), "{text}");
 }
 
@@ -289,7 +289,7 @@ fn with_abrmod_1_an_edge_out_of_step_is_a_fault() {
     b.low(1000, 1110);
     b.low(1200, 1300);
     let time = b.mcu.time_of_cycle(1400);
-    let text = b.mcu.run_to(time).unwrap_err().to_string();
+    let text = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(text.contains("out of step"), "{text}");
 }
 

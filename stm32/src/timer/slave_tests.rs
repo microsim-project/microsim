@@ -468,7 +468,7 @@ fn both_inputs_of_an_encoder_changing_at_once_is_a_finding() {
     let mut b = encoder(0);
     b.drive(1, Drive::High, 110).drive(2, Drive::High, 110);
     let time = b.mcu.time_of_cycle(115);
-    let fault = b.mcu.run_to(time).unwrap_err().to_string();
+    let fault = b.mcu.advance_to(time).unwrap_err().to_string();
     assert!(fault.contains("TI1 and TI2 of a timer in encoder mode"), "{fault}");
 }
 
@@ -561,7 +561,7 @@ fn etps_divides_etr() {
 fn etr_faster_than_a_quarter_of_the_timer_clock_is_a_finding() {
     let until = |b: &mut Bench| {
         let time = b.mcu.time_of_cycle(200);
-        b.mcu.run_to(time).map(|_| ())
+        b.mcu.advance_to(time).map(|_| ())
     };
     let (mut b, etr) = external(ECE, true);
     pulses(&mut b, etr, 110, 4, 5);

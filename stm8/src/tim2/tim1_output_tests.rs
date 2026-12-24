@@ -102,7 +102,7 @@ fn write16(mcu: &mut Standalone, high: u32, value: u32) {
 /// Run until `cycles` cycles after `from`.
 fn run_to(mcu: &mut Standalone, from: u64, cycles: u64) {
     let deadline = mcu.time_of_cycle(from + cycles);
-    assert_eq!(mcu.run_to(deadline), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(deadline), Ok(Stop::Deadline));
 }
 
 /// The changes of `pin` after cycle `from`, by cycle after it.
@@ -451,7 +451,7 @@ fn firmware_drives_complementary_pwm_that_a_break_stops() {
     mcu.sim.set_rails(bench, mcu.rails);
     let bkin = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(bkin, Drive::Low, Time::from_us(200));
-    assert_eq!(mcu.run_to(Time::from_us(250)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(Time::from_us(250)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 
     // From 50 µs, once the PWM runs, to the break at 200 µs, 100 cycles

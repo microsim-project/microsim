@@ -118,7 +118,7 @@ fn refuses(mcu: &mut Standalone, address: u32, clear: u32, set: u32, what: &str)
 #[track_caller]
 fn wait(mcu: &mut Standalone, time: Time) {
     let until = mcu.now() + time;
-    mcu.run_to(until).unwrap();
+    mcu.advance_to(until).unwrap();
 }
 
 fn wave(mcu: &Standalone) -> Wave {
@@ -209,7 +209,7 @@ fn an_exti_line_on_the_pin_is_refused() {
     set(&mut mcu, RCC_CSR1, LSCOEN);
     let result = modify(&mut mcu, EXTI_RTSR1, 0, 1 << 2)
         .and_then(|()| modify(&mut mcu, EXTI_IMR1, 0, 1 << 2))
-        .and_then(|()| mcu.run_to(mcu.now() + us(100)).map(drop));
+        .and_then(|()| mcu.advance_to(mcu.now() + us(100)).map(drop));
     let fault = result.unwrap_err().to_string();
     assert!(fault.contains("an EXTI line on a pin that LSCO has while it is on"), "{fault}");
 }

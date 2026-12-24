@@ -72,7 +72,7 @@ fn write(mcu: &mut Standalone, addr: u32, value: u32) -> Time {
 
 /// Run until `time`.
 fn run_to(mcu: &mut Standalone, time: Time) {
-    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
 }
 
 /// When NRST first fell after `from`: when the chip was reset.
@@ -420,5 +420,5 @@ fn halt_mode_with_the_running_counter_at_0x40_faults() {
                    takes to 0x3F",
         },
     );
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Err(in_u1(fault)));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Err(in_u1(fault)));
 }

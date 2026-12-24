@@ -69,7 +69,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -300,7 +300,7 @@ fn an_event_before_the_grant_is_an_overrun() {
     b.set(TIM3 + timer::reg::ARR, 1).set(TIM3 + timer::reg::DIER, UDE);
     b.channel(1, TIM3_UP, TIM3 + timer::reg::CNT, DESTINATION, 10, MINC | HALVES);
     b.at(100).set(TIM3 + timer::reg::CR1, CEN);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(200));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(200));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
     else {
         panic!("{result:?}");
@@ -308,7 +308,7 @@ fn an_event_before_the_grant_is_an_overrun() {
     assert_eq!(kind, FindingKind::Overrun);
     assert_eq!((net.as_deref(), by), (Some("TIM3_UP_DMA"), "a timer's DMA request"));
     b.mcu.sim.allow(FindingKind::Overrun);
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Ok(Stop::Deadline));
+    assert_eq!(b.mcu.advance_to(b.mcu.time_of_cycle(300)), Ok(Stop::Deadline));
     assert_eq!(b.ndt(1), 0, "the channel goes on with the events it gets");
 }
 
@@ -409,7 +409,7 @@ fn a_burst_that_writes_a_value_to_a_reserved_offset_is_refused() {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::NoModel { register: None, offset: 0x30 },
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Err(in_u1(fault)));
+    assert_eq!(b.mcu.advance_to(b.mcu.time_of_cycle(300)), Err(in_u1(fault)));
 }
 
 /// An update event while a burst is under way is an overrun finding, as for a
@@ -428,7 +428,7 @@ fn an_event_during_a_burst_is_an_overrun() {
     b.at(100).set(TIM3 + timer::reg::CR1, CEN);
     let update = b.until(UIF);
     b.at(update + 2).set(TIM3 + timer::reg::EGR, UG);
-    let result = b.mcu.run_to(b.mcu.time_of_cycle(update + 50));
+    let result = b.mcu.advance_to(b.mcu.time_of_cycle(update + 50));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) = result
     else {
         panic!("{result:?}");
@@ -460,5 +460,5 @@ fn the_core_may_not_use_dmar() {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::Unmodelled { what },
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(100)), Err(in_u1(fault)));
+    assert_eq!(b.mcu.advance_to(b.mcu.time_of_cycle(100)), Err(in_u1(fault)));
 }

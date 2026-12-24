@@ -777,7 +777,7 @@ mod tests {
 
     fn run(chip: &mut Standalone, cycles: u64) {
         let to = chip.time_of_cycle(chip.cycles() + cycles);
-        chip.run_to(to).unwrap();
+        chip.advance_to(to).unwrap();
     }
 
     /// The levels a pin took from `cycle` on, with the cycles they began
@@ -801,7 +801,7 @@ mod tests {
         }
         chip.schedule_drive(host, Drive::High, chip.time_of_cycle(start + BIT * 10));
         let end = chip.time_of_cycle(start + BIT * 10 + 1);
-        chip.run_to(end).unwrap();
+        chip.advance_to(end).unwrap();
     }
 
     /// After reset the UART is disabled, with both FIFOs empty and no interrupt
@@ -1377,7 +1377,7 @@ mod tests {
         chip.write(0x4002_400C, Size::Word, 1).unwrap();
         chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
         let stable = chip.now() + Time::from_us(65);
-        chip.run_to(stable).unwrap();
+        chip.advance_to(stable).unwrap();
         // ENABLE, and AUXSRC 4, the crystal oscillator (table 227).
         chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 4 << 5).unwrap();
@@ -1416,7 +1416,7 @@ mod tests {
         let (mut chip, _) = enabled_on_the_crystal();
         let written = chip.time_of_cycle(chip.cycles());
         write(&mut chip, DR, 0x55);
-        chip.run_to(written + Time::from_us(200)).unwrap();
+        chip.advance_to(written + Time::from_us(200)).unwrap();
         let changes = changes(&chip, written);
         let start = changes[0].0;
         assert!(start - written <= Time::from_ns(250), "{start} after {written}");
@@ -1442,12 +1442,12 @@ mod tests {
         let written = chip.time_of_cycle(chip.cycles());
         write(&mut chip, DR, 0x55);
         send_at(&mut chip, host, written + Time::from_us(3), CRYSTAL_BIT);
-        chip.run_to(written + Time::from_us(50)).unwrap();
+        chip.advance_to(written + Time::from_us(50)).unwrap();
         // 3.25 MHz, and then 6.5 MHz again.
         chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
-        chip.run_to(written + Time::from_us(100)).unwrap();
+        chip.advance_to(written + Time::from_us(100)).unwrap();
         chip.write(CLK_SYS_DIV, Size::Word, 1 << 8).unwrap();
-        chip.run_to(written + Time::from_us(200)).unwrap();
+        chip.advance_to(written + Time::from_us(200)).unwrap();
         let changes = changes(&chip, written);
         assert_eq!(changes.len(), 10);
         let bits = changes.windows(2).map(|pair| pair[1].0 - pair[0].0);
@@ -1596,7 +1596,7 @@ mod tests {
         run(&mut chip, 10);
         let start = chip.now();
         send_at(&mut chip, host, start, CRYSTAL_BIT);
-        chip.run_to(start + Time::from_us(200)).unwrap();
+        chip.advance_to(start + Time::from_us(200)).unwrap();
         assert_eq!(findings(&chip), [(FindingKind::ClockStopped, "UART0")]);
         assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
         // The next one, in bits of 64 cycles of 6.5 MHz, comes in.
@@ -1604,7 +1604,7 @@ mod tests {
         run(&mut chip, 10);
         let start = chip.now();
         send_at(&mut chip, host, start, Time::from_ps(9_846_154));
-        chip.run_to(start + Time::from_us(120)).unwrap();
+        chip.advance_to(start + Time::from_us(120)).unwrap();
         assert_eq!(read(&mut chip, DR), 0x55);
         assert_eq!(findings(&chip).len(), 1);
     }

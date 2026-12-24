@@ -114,7 +114,7 @@ fn in_range_2(mut mcu: Standalone) -> Standalone {
     latency(&mut mcu, 1).unwrap();
     write(&mut mcu, reg::CR1, RANGE_2).unwrap();
     let settled = mcu.now() + Time::from_us(41);
-    mcu.run_to(settled).unwrap();
+    mcu.advance_to(settled).unwrap();
     assert!(!vosf(&mut mcu));
     mcu
 }
@@ -157,9 +157,9 @@ fn vosf_is_set_until_the_regulator_is_in_the_new_range() {
         let start = mcu.now();
         assert_eq!(read(&mut mcu, reg::CR1), Ok(cr1));
         assert!(vosf(&mut mcu));
-        mcu.run_to(start + TVOST - Time::from_ns(100)).unwrap();
+        mcu.advance_to(start + TVOST - Time::from_ns(100)).unwrap();
         assert!(vosf(&mut mcu), "{cr1:#x}");
-        mcu.run_to(start + TVOST + Time::from_ns(100)).unwrap();
+        mcu.advance_to(start + TVOST + Time::from_ns(100)).unwrap();
         assert!(!vosf(&mut mcu), "{cr1:#x}");
     }
 }
@@ -174,10 +174,10 @@ fn a_slow_regulator_takes_40_us() {
     let mut mcu = in_range_2(bench_of(config));
     let start = mcu.now();
     write(&mut mcu, reg::CR1, CR1_RESET).unwrap();
-    mcu.run_to(start + Time::from_us(39)).unwrap();
+    mcu.advance_to(start + Time::from_us(39)).unwrap();
     assert!(vosf(&mut mcu));
     assert_eq!(latency(&mut mcu, 0), refused_by("FLASH", TOO_FAST));
-    mcu.run_to(start + Time::from_us(41)).unwrap();
+    mcu.advance_to(start + Time::from_us(41)).unwrap();
     assert!(!vosf(&mut mcu));
 }
 
@@ -208,7 +208,7 @@ fn range_1_allows_its_clocks_once_vosf_clears() {
     let mut mcu = in_range_2(bench());
     write(&mut mcu, reg::CR1, CR1_RESET).unwrap();
     let start = mcu.now();
-    mcu.run_to(start + TVOST + Time::from_us(1)).unwrap();
+    mcu.advance_to(start + TVOST + Time::from_us(1)).unwrap();
     latency(&mut mcu, 0).unwrap();
 }
 
@@ -225,12 +225,12 @@ fn a_change_of_hclk_does_not_move_the_end_of_vosf() {
     latency(&mut mcu, 0).unwrap();
     // The clock changes again at a cycle of its own, as by a core's store.
     let later = mcu.now() + Time::from_us(1);
-    mcu.run_to(later).unwrap();
+    mcu.advance_to(later).unwrap();
     write(&mut mcu, reg::CR1, CR1_RESET).unwrap();
     let start = mcu.now();
     mcu.write(RCC_CR, Size::Word, 0x0000_3D00).unwrap();
     // The first edge of 125 kHz at or after 20 µs is at most 8 µs later.
-    mcu.run_to(start + TVOST + Time::from_us(9)).unwrap();
+    mcu.advance_to(start + TVOST + Time::from_us(9)).unwrap();
     // Range 2 would need a wait state at 16 MHz. Nothing before this write
     // has PWR look at the time.
     mcu.write(RCC_CR, Size::Word, 0x0000_0500).unwrap();
@@ -306,7 +306,7 @@ fn range_2_refuses_a_64_mhz_pll() {
     let mut mcu = in_range_2(bench());
     write(&mut mcu, reg::CR1, CR1_RESET).unwrap();
     let settled = mcu.now() + TVOST + Time::from_us(1);
-    mcu.run_to(settled).unwrap();
+    mcu.advance_to(settled).unwrap();
     latency(&mut mcu, 2).unwrap();
     mcu.write(RCC_PLLCFGR, Size::Word, 0b10 | 8 << 8 | 1 << 29 | 1 << 28).unwrap();
     mcu.write(RCC_CR, Size::Word, 0x0100_0500).unwrap();

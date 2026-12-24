@@ -146,11 +146,11 @@ mod tests {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
         let pa5 = mcu.pin("PA5").unwrap();
-        assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(mcu.nets().level(pa5), Level::High);
         mcu.reset(Reset::External).unwrap();
         assert_eq!(mcu.nets().level(pa5), Level::Floating);
-        assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+        assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
         assert_eq!(mcu.nets().level(pa5), Level::High);
     }
 }

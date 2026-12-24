@@ -46,7 +46,7 @@ fn board(elf: &[u8]) -> Standalone {
 
 /// `mcu` run to `time`.
 fn run_to(mcu: &mut Standalone, time: Time) {
-    let stop = mcu.run_to(time);
+    let stop = mcu.advance_to(time);
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
 }
 
@@ -57,7 +57,7 @@ fn decoded(mcu: &Standalone) -> Vec<String> {
 
 /// eUSCI_B0's fault that `mcu` stops with within 10 ms.
 fn fault_of(mut mcu: Standalone) -> PeripheralFault {
-    let fault = of_u1(mcu.run_to(Time::from_ms(10)).unwrap_err());
+    let fault = of_u1(mcu.advance_to(Time::from_ms(10)).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
     assert_eq!(peripheral, "eUSCI_B0", "{fault:?}");
     fault
@@ -615,7 +615,7 @@ fn after_a_second_address(elf: &[u8]) -> Result<Stop, Fault> {
         bus.cx.delay(Time::from_ms(9)).await;
         bus.stop().await;
     });
-    mcu.run_to(Time::from_ms(10))
+    mcu.advance_to(Time::from_ms(10))
 }
 
 /// SLAU445I figure 24-10 clears UCSTPIFG as a slave's address comes, and
@@ -712,7 +712,7 @@ fn ucglitx_sets_the_spike_that_the_filter_may_suppress() {
             bus.cx.delay(Time::from_ns(400)).await;
             bus.sda(true);
         });
-        mcu.run_to(Time::from_ms(1))
+        mcu.advance_to(Time::from_ms(1))
     };
     let Err(fault) = spike(msp430_asm!(
         cpu = "msp430x",
@@ -764,7 +764,7 @@ fn a_pulse_of_scl_shorter_than_tsp_is_a_finding() {
         bus.cx.delay(Time::from_ns(400)).await;
         bus.scl(true);
     });
-    let Err(fault) = mcu.run_to(Time::from_ms(1)) else { panic!("no finding") };
+    let Err(fault) = mcu.advance_to(Time::from_ms(1)) else { panic!("no finding") };
     let ComponentFault::Finding { kind, .. } = of_u1(fault) else { panic!("not a finding") };
     assert_eq!(kind, FindingKind::PulseDuration);
 }

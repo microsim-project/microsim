@@ -70,7 +70,7 @@ impl Bench {
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
@@ -414,7 +414,7 @@ fn captures(b: &mut Chip, hz: u64, source: u32, expected: f64) {
     b.set(reg::CR1, CEN).set(reg::CCER, CC1E);
     let mut wait = |time| {
         let until = b.mcu.now() + time;
-        b.mcu.run_to(until).unwrap();
+        b.mcu.advance_to(until).unwrap();
         b.read(reg::CCR1)
     };
     let [first, last] = [Time::from_us(200), Time::from_ms(2)].map(&mut wait);

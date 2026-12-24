@@ -121,7 +121,7 @@ fn four_nops_after_a_reset_are_enough_with_the_prescaler_at_2() {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.sim.allow(FindingKind::Erratum);
         mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
-        mcu.run_to(Time::from_us(20)).unwrap();
+        mcu.advance_to(Time::from_us(20)).unwrap();
         assert_eq!(errata(&mcu).len(), found);
     }
 }

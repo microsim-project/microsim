@@ -177,7 +177,7 @@ fn a_short_break_does_not_reach_the_pin_of_a_g071() {
         let mut mcu = g071(length);
         let end = mcu.time_of_cycle(120);
         let erratum = matches!(
-            mcu.run_to(end),
+            mcu.advance_to(end),
             Err(Fault::Component {
                 fault: ComponentFault::Finding { kind: FindingKind::Erratum, .. },
                 ..
@@ -186,7 +186,7 @@ fn a_short_break_does_not_reach_the_pin_of_a_g071() {
         assert_eq!(erratum, expected == Level::High, "{length} cycles");
         let mut mcu = g071(length);
         mcu.sim.allow(FindingKind::Erratum);
-        mcu.run_to(end).unwrap();
+        mcu.advance_to(end).unwrap();
         assert_eq!(mcu.nets().level(mcu.pin("PB5").unwrap()), expected, "{length} cycles");
         let sr = mcu.read(0x4001_4400 + reg::SR, Size::Word).unwrap();
         assert_eq!(sr & BIF, BIF);
@@ -201,10 +201,10 @@ fn a_software_break_does_not_reach_the_pin_of_a_g071() {
     let mut mcu = g071(5);
     mcu.sim.allow(FindingKind::Erratum);
     let time = mcu.time_of_cycle(50);
-    mcu.run_to(time).unwrap();
+    mcu.advance_to(time).unwrap();
     write(&mut mcu, 0x4001_4400 + reg::EGR, BG);
     let time = mcu.time_of_cycle(60);
-    mcu.run_to(time).unwrap();
+    mcu.advance_to(time).unwrap();
     assert_eq!(mcu.nets().level(mcu.pin("PB5").unwrap()), Level::High);
     assert_eq!(mcu.read(0x4001_4400 + reg::BDTR, Size::Word).unwrap() & MOE, 0);
 }

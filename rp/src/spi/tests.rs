@@ -138,7 +138,7 @@ fn read(chip: &mut Standalone, address: u32) -> u32 {
 /// Run the chip until the edge `cycle`.
 fn run_to(chip: &mut Standalone, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
-    chip.run_to(time).unwrap();
+    chip.advance_to(time).unwrap();
 }
 
 /// GPIO `pin` at each edge of `cycles` from `from` on: H or L.
@@ -364,7 +364,7 @@ fn rx_from_a_pad_with_its_input_disabled_is_not_modelled() {
     let at = send(&mut chip, 0);
     let time = chip.time_of_cycle(at + 40);
     let what = "an SPI's receive data from a pad with its input disabled";
-    assert_eq!(chip.run_to(time), Err(unmodelled(what)));
+    assert_eq!(chip.advance_to(time), Err(unmodelled(what)));
 }
 
 /// With SPH 1, the words of the transmit FIFO follow each other with CSn
@@ -703,7 +703,7 @@ fn on_the_crystal(chip: &mut Standalone) {
     write(chip, 0x4002_400C, 1);
     write(chip, 0x4002_4000, 0xFAB_AA0);
     let stable = chip.now() + Time::from_us(65);
-    chip.run_to(stable).unwrap();
+    chip.advance_to(stable).unwrap();
     // ENABLE, and AUXSRC 4, the crystal oscillator (table 227).
     write(chip, CLK_PERI_CTRL, 0);
     write(chip, CLK_PERI_CTRL, 1 << 11 | 4 << 5);
@@ -744,7 +744,7 @@ fn the_edges_on_the_pins_are_timed_by_clk_peri() {
     enable(&mut chip, BITS4);
     let written = chip.now();
     send(&mut chip, 0b1010);
-    chip.run_to(written + Time::from_us(10)).unwrap();
+    chip.advance_to(written + Time::from_us(10)).unwrap();
     let csn = changes(&chip, 1, written);
     let start = csn[0];
     assert!(start > written && start - written <= Time::from_ns(250), "{start} after {written}");
@@ -772,10 +772,10 @@ fn a_change_of_the_system_clock_does_not_touch_a_frame() {
     enable(&mut chip, BITS8);
     let written = chip.now();
     send(&mut chip, 0xA5);
-    chip.run_to(written + Time::from_us(4)).unwrap();
+    chip.advance_to(written + Time::from_us(4)).unwrap();
     // Back to the ring oscillator, of 6.5 MHz.
     write(&mut chip, 0x4000_8030, 0);
-    chip.run_to(written + Time::from_us(12)).unwrap();
+    chip.advance_to(written + Time::from_us(12)).unwrap();
     let sck = changes(&chip, 2, written);
     assert_eq!(sck.len(), 16);
     assert!(sck.windows(2).all(|pair| pair[1] - pair[0] == CRYSTAL_HALF), "{sck:?}");
@@ -1072,7 +1072,7 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     dma(&mut chip, 0, (FROM, SPI0 + DR), 4, INCR_READ | DREQ_SPI0_TX << 15);
     write(&mut chip, SRAM, SPI0 + DR);
     let at = chip.cycles();
-    let stopped = chip.run_to(chip.time_of_cycle(at + 20));
+    let stopped = chip.advance_to(chip.time_of_cycle(at + 20));
     assert_eq!(stopped, Err(unmodelled("a core's access to an SPI FIFO that the DMA serves")));
 }
 

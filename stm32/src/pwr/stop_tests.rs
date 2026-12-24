@@ -164,7 +164,7 @@ impl Bench {
 
     fn run(&mut self, time: Time) -> Result<Stop, Fault> {
         let end = self.mcu.sim.now() + time;
-        self.mcu.run_to(end)
+        self.mcu.advance_to(end)
     }
 
     fn after(&mut self, time: Time) -> &mut Self {

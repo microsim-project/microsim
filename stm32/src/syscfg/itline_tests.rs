@@ -92,7 +92,7 @@ impl Bench {
     /// Let the chip run for `cycles`.
     fn run(&mut self, cycles: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(self.mcu.cycles() + cycles);
-        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         self
     }
 
