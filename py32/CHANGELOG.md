@@ -16,6 +16,9 @@ What changes for users of `microsim-py32`.
   they were.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
+- The USARTs take TE being cleared while they send an idle frame, and send
+  another when it is set again. It was a fault before, which firmware that sends
+  by DMA with Puya's HAL ran into.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - The comparators start, and follow their inputs, after this chip's tSTART,
   tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the

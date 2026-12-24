@@ -166,6 +166,37 @@ fn enabling_the_transmitter_sends_an_idle_frame_first() {
     assert_eq!(b.tx_history(), expected);
 }
 
+/// RM section 26.3.2.5 has an idle frame for "Setting the TE bit". Puya's HAL
+/// for the PY32F040 clears and sets it before each transmission by DMA, also
+/// just after HAL_UART_Init.
+#[test]
+fn toggling_te_during_the_idle_frame_starts_another() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.sr();
+    b.at(200).set(reg::CR1, UE).at(210).set(reg::CR1, UE | TE);
+    b.set(reg::DR, 0x55).at(369);
+    assert_eq!(b.sr() & TXE, 0);
+    b.at(700);
+    let mut expected = vec![(100, Level::High), (200, Level::Floating), (210, Level::High)];
+    expected.extend(frame(370, 0x55, 8));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// With data waiting it "will corrupt the data on the TX pin" (RM section
+/// 26.3.2.1).
+#[test]
+fn te_stays_set_during_the_idle_frame_with_data_waiting() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.set(reg::DR, 0x55).at(200);
+    assert!(b.refused(reg::CR1, UE).contains("while it is sending"));
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(200).set(reg::CR1, UE).at(1000);
+    assert_eq!(b.tx_history(), [(100, Level::High), (200, Level::Floating)]);
+}
+
 /// RM section 26.3.2.3: "When no transmission is taking place, a write
 /// instruction to the USART_DR register places the data in the shift register,
 /// the data transmission starts, and the TXE bit is set." The next one "is

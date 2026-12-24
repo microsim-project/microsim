@@ -76,7 +76,9 @@
 //! frame or the idle frame is going out waits, with TXE clear, until that frame
 //! ends. Data written over data that waits replaces it. At the end of a data
 //! frame with nothing waiting, TC is set. Disabling the transmitter hands the
-//! pin back to the port (section 26.3).
+//! pin back to the port (section 26.3). It can be disabled during an idle
+//! frame, and sends a whole one when it is enabled again. Puya's HAL does so as
+//! it starts to send by DMA.
 //!
 //! Break (section 26.3.2.4): with SBK set, a frame of low, its stop bits too,
 //! and then stop bits follow the frame that is being sent. The hardware clears
@@ -196,14 +198,15 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: disabling the transmitter while it is sending,
+//! A fault when selected: disabling the transmitter while it is sending data,
 //! changing HDSEL while UE is set, a break with CTSE set, which may or may not
 //! wait for CTS, mute mode until an idle line before a first character, as the
 //! USART would not wake, synchronous mode with half-duplex mode, mute mode,
 //! IDLEIE or automatic baud rate detection, and that with mute mode or
 //! oversampling by 8.
 // TODO: measure on hardware: the phase of the transmitter's bit clock against
-// a write to USART_DR or TE being set, whether RXNE rises at sample 10 or at
+// a write to USART_DR or TE being set, whether clearing and setting TE during
+// an idle frame starts it anew, whether RXNE rises at sample 10 or at
 // the end of a single stop bit, the phase of the receiver's samples against the
 // falling edge, how long before a frame CTS has to be low, when RTS rises
 // against RXNE and what it is with RE clear, when IDLE rises, and whether it
@@ -471,10 +474,7 @@ async fn transmit(cx: &Cx<Regs>) {
         while cx.regs(|regs| !regs.idle_frame && !regs.break_due() && regs.tdr.is_none()) {
             cx.written().await;
         }
-        if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
-            let (frame, delay) = cx.regs(|regs| (regs.frame(), regs.traits.start_delay));
-            cx.clocks(delay * frame.bit() + frame.length()).await;
-        }
+        send_idle_frames(cx).await;
         loop {
             if cx.regs(|regs| regs.break_due()) {
                 send_break(cx, tx).await;
@@ -518,6 +518,23 @@ async fn transmit(cx: &Cx<Regs>) {
             regs.tell_gate(bus);
         });
     }
+}
+
+/// Send the idle frame that is due. Clearing TE ends it, and setting TE again
+/// starts another.
+async fn send_idle_frames(cx: &Cx<Regs>) {
+    while cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
+        let length = cx.regs(|regs| {
+            regs.idling = true;
+            let frame = regs.frame();
+            regs.traits.start_delay * frame.bit() + frame.length()
+        });
+        let end = cx.now() + length;
+        while cx.now() < end && cx.regs(|regs| regs.idling && !regs.idle_frame) {
+            first([cx.until(end), cx.written()]).await;
+        }
+    }
+    cx.regs(|regs| regs.idling = false);
 }
 
 /// Send one bit of a frame.
@@ -892,6 +909,8 @@ pub struct Regs {
     sending: bool,
     /// An idle frame is due: the transmitter was just enabled.
     idle_frame: bool,
+    /// An idle frame is going out.
+    idling: bool,
     /// The receiver is in a frame.
     receiving: bool,
     /// The receiver measures the baud rate.
@@ -999,6 +1018,7 @@ impl Regs {
             lost: false,
             sending: false,
             idle_frame: false,
+            idling: false,
             receiving: false,
             measuring: false,
             in_break: false,
@@ -1094,6 +1114,11 @@ impl Regs {
         if self.tdr.is_none() && !held {
             self.raise(TC, cycle);
         }
+    }
+
+    /// Whether all that the transmitter sends is an idle frame.
+    fn idle(&self) -> bool {
+        self.idle_frame || self.idling
     }
 
     /// Whether the transmitter has a break to send.
@@ -1396,7 +1421,9 @@ impl Regs {
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
         let refused = if (sending || receiving) && self.brr < 16 {
             Some("a USART with USARTDIV below 1")
-        } else if was_sending && !sending && (self.sending || self.tdr.is_some() || old & SBK != 0)
+        } else if was_sending
+            && !sending
+            && (self.sending && !self.idle() || self.tdr.is_some() || old & SBK != 0)
         {
             // Section 26.3.2.1: it "will corrupt the data on the TX pin".
             Some("disabling the USART transmitter while it is sending")
@@ -1411,6 +1438,9 @@ impl Regs {
         if let Some(what) = refused {
             self.cr1 = old;
             return Err(unmodelled(what));
+        }
+        if was_sending && !sending {
+            (self.idle_frame, self.idling, self.sending) = (false, false, false);
         }
         if was_sending != sending {
             cx.drive(self.pins.tx, self.tx_at_rest());
