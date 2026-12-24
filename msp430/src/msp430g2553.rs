@@ -5,19 +5,25 @@
 //! SLAZ440K lists the same advisories for revisions A, B and C. The models
 //! take them in as follows.
 //!
-//! - BCL12, DCO switches that can stop it: undefined, see [`crate::bcs`].
+//! - BCL12, DCO switches that can stop it: undefined, but for the sequence that
+//!   loads the calibration constants.
 //! - CPU4, PUSH of the constant generator's 4 and 8: the core faults, as what
 //!   it pushes is unpredictable.
 //! - EEM20, a debugger clearing flags: does not apply. A read by a test bench
 //!   is a real access, with the effects of one.
 //! - SYS15, LPM3 and LPM4 currents: does not apply, as supply current is not
 //!   modelled.
-//! - TA12, TA16, TA21 and TAB22: see [`crate::timer_a`].
-//! - USCI20, USCI22, USCI25, USCI26, USCI29, USCI30, USCI34 and USCI35: see
-//!   [`crate::i2c`].
+//! - TA12, a compare lost after a write of TAR + 1, and TAB22, TACTL and TAIV
+//!   after a watchdog PUC: undefined.
+//! - TA16 and TA21, the first count after TACLR: modelled.
+//! - USCI20, USCI22, USCI26, USCI29, USCI30 and USCI34, of I2C mode: undefined.
+//! - USCI25, UCBxTXIFG after a NACK during a repeated START: reading it is a
+//!   finding, and an enabled UCBxTXIE faults.
+//! - USCI35, a repeated START in standard mode with SCL above 50 kHz: a finding
+//!   of its setup time.
 //! - USCI23 and USCI24, automatic baud rate detection: do not apply, as UCABDEN
 //!   is not modelled and faults.
-//! - USCI40, a USCI_A SPI slave with UCCKPH set: see [`crate::spi`].
+//! - USCI40, a USCI_A SPI slave with UCCKPH set: undefined.
 //! - XOSC5, a failing crystal that LFXT1's fault detection misses: does not
 //!   apply, as the crystal of a board does not fail.
 

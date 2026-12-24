@@ -10,9 +10,9 @@
 //! models take them in as follows.
 //!
 //! - ADC50, of the temperature sensor in LPM3: does not apply, as the
-//!   temperature sensor faults, see [`crate::fr2xx::adc`].
+//!   temperature sensor faults.
 //! - ADC63, ADCHI and ADCLO reset by a byte write to ADCCTL2's upper byte: such
-//!   a write is undefined, see [`crate::fr2xx::adc`].
+//!   a write is undefined.
 //! - BSL18, a blank chip that does not invoke the boot loader: see
 //!   [`crate::fr2xx::chip`].
 //! - CPU21, CPU22, CPU40 and CPU46: see [`crate::cpux`].
@@ -21,12 +21,16 @@
 //!   the chip, see [`crate::fr2xx::chip`].
 //! - EEM23, wrong triggers of the debugger's EEM: does not apply, as the EEM is
 //!   not modelled.
-//! - PORT28, TEST's pulldown with SYSRSTRE cleared: see
-//!   [`crate::fr2xx::reset`].
+//! - PORT28, TEST's pulldown with SYSRSTRE cleared: TEST has no model, and
+//!   clearing SYSRSTRE faults.
 //! - RTC15, of the RTC counter switching from a stopped XT1CLK: does not apply,
-//!   as the RTC counting XT1CLK faults, see [`crate::fr2xx::rtc`].
-//! - USCI42, a UART's UCTXCPTIFG: see [`crate::uart`].
-//! - USCI45, USCI47 and USCI50: see [`crate::fr2xx::eusci_b`].
+//!   as the RTC counting XT1CLK faults.
+//! - USCI42, a UART's UCTXCPTIFG, set at the end of each frame: modelled.
+//! - USCI45, the clock stretching of an SPI master: does not apply, as BRCLK
+//!   from any clock but SMCLK faults.
+//! - USCI47, clearing UCSWRST of an SPI slave with UCCKPH set while its clock
+//!   is not idle, and USCI50, writing UCxTXBUF while UCxSTE holds a 4-pin
+//!   master inactive: undefined.
 
 use std::sync::OnceLock;
 
@@ -35,6 +39,7 @@ pub use microsim_core::sim::Stop;
 use microsim_desc::Chip;
 
 pub use crate::fr2xx::chip::{Config, Mcu, Standalone};
+pub use crate::fr2xx::tlv::{AdcCalibration, Descriptors, ReferenceCalibration};
 
 /// The chip, as its description gives it.
 pub fn device() -> &'static Chip {

@@ -9,9 +9,8 @@ use microsim_core::sim::net::{Level, Rails};
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_MSP430, parse_elf};
-use microsim_msp430::bcs::Calibrated;
 use microsim_msp430::chip::{Config, Standalone};
-use microsim_msp430::msp430g2553::device;
+use microsim_msp430::msp430g2553::{Calibrated, device};
 
 /// How long the tests run the firmware for.
 const RUN: Time = Time::from_ms(400);

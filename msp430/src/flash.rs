@@ -143,7 +143,6 @@ pub mod fctl1 {
 
 /// The fields of FCTL2. SLAU144K table 7-7.
 pub mod fctl2 {
-    pub const FSSEL: u8 = 0xC0;
     pub const FN: u8 = 0x3F;
 }
 

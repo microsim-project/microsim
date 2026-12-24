@@ -33,9 +33,6 @@ What changes for users of `microsim-msp430`.
 - `CHIPS` has the MSP430FR2433, and `blueprint::blueprint` builds it, so that
   it can be built by part name. Its part's handle is a `Die`, whose temperature
   the ADC's temperature sensor reads.
-- Breaking: `adc10::Params` has new fields.
-- Breaking: `fr2xx::adc::new`, `fr2xx::pmm::Pmm::new` and `fr2xx::cs::Cs::new`
-  take another parameter.
 - MSP430G2553 and MSP430FR2433: a switch of MCLK's or SMCLK's source keeps the
   old clock to its next edge, and then holds it through the new clock's next
   edge, as SLAU144K section 5.2.8 and SLAU445I section 3.2.14 have it. Before,
@@ -43,12 +40,11 @@ What changes for users of `microsim-msp430`.
   clock early, and a peripheral counted the old clock's last edge late.
 - MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
   MCLK resets the chip. Before, it went unnoticed.
-- Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
-  parameter, and `fr2xx::sys::Shared` has new fields.
-- Breaking: `wdt::new` and `fr2xx::wdt::new` take the address of WDTCTL, and
-  `timer_a::Shared` has a new method, `follow`.
-- Breaking: `bcs::Tick` has a new field, `switched`, for a synchronised switch,
-  and `Tick::new` makes one without.
+- Breaking: the models of the peripherals, such as `bcs` and `timer_a`, are no
+  longer public, nor are those in `fr2xx` but for `chip`. `Calibrated` and
+  `Adc10Calibration` are in `msp430g2553`, and `Descriptors` with what it holds
+  is in `msp430fr2433`. The chips, their `Config`, `Mcu` and `Standalone`, the
+  cores in `cpu` and `cpux` and the machine in `bare` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

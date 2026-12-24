@@ -169,8 +169,6 @@ pub trait Shared: port::Shared {
     }
     /// The clock that `who` counts, if any.
     fn counted_by(&self, who: &str) -> Option<Line>;
-    /// Have `who` count `line`, or nothing.
-    fn count(&mut self, who: &str, line: Option<Line>);
     /// Have `who` count `line`, or nothing, and follow a change of it, which
     /// the clock module signals at the register `addr`.
     fn follow(&mut self, who: &str, line: Option<Line>, addr: u32);
@@ -195,10 +193,6 @@ impl Shared for sfr::Shared {
 
     fn counted_by(&self, who: &str) -> Option<Line> {
         self.clocks.counted_by(who)
-    }
-
-    fn count(&mut self, who: &str, line: Option<Line>) {
-        self.clocks.count(who, line);
     }
 
     fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {
@@ -240,10 +234,6 @@ impl Shared for sys::Shared {
     fn counted_by(&self, who: &str) -> Option<Line> {
         let line = self.clocks.counted_by(who)?;
         Some(if line == cs::Line::Aclk { Line::Aclk } else { Line::Smclk })
-    }
-
-    fn count(&mut self, who: &str, line: Option<Line>) {
-        self.clocks.count(who, line.map(fr_line));
     }
 
     fn follow(&mut self, who: &str, line: Option<Line>, addr: u32) {

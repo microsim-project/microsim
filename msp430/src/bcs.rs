@@ -162,7 +162,6 @@ pub mod bcsctl1 {
 
 /// The bits of BCSCTL2. SLAU144K section 5.3.3.
 pub mod bcsctl2 {
-    pub const SELM: u8 = 0xC0;
     /// The bit of SELMx that selects LFXT1CLK or VLOCLK, on a chip
     /// without XT2.
     pub const SELM1: u8 = 0x80;
@@ -174,9 +173,7 @@ pub mod bcsctl2 {
 
 /// The bits of BCSCTL3. SLAU144K section 5.3.4.
 pub mod bcsctl3 {
-    pub const XT2S: u8 = 0xC0;
     pub const LFXT1S: u8 = 0x30;
-    pub const XCAP: u8 = 0x0C;
     pub const XT2OF: u8 = 0x02;
     pub const LFXT1OF: u8 = 0x01;
 }

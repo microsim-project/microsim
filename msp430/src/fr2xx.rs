@@ -10,23 +10,23 @@
 use microsim_core::peripheral::Size;
 use microsim_desc::{Chip, Error};
 
-pub mod adc;
-pub mod bakmem;
+pub(crate) mod adc;
+pub(crate) mod bakmem;
 pub mod chip;
-pub mod crc;
-pub mod cs;
-pub mod eusci_a;
-pub mod eusci_b;
-pub mod frctl;
-pub mod mpy32;
-pub mod pmm;
-pub mod reset;
-pub mod rtc;
-pub mod sfr;
-pub mod sys;
-pub mod tlv;
-pub mod vacant;
-pub mod wdt;
+pub(crate) mod crc;
+pub(crate) mod cs;
+pub(crate) mod eusci_a;
+pub(crate) mod eusci_b;
+pub(crate) mod frctl;
+pub(crate) mod mpy32;
+pub(crate) mod pmm;
+pub(crate) mod reset;
+pub(crate) mod rtc;
+pub(crate) mod sfr;
+pub(crate) mod sys;
+pub(crate) mod tlv;
+pub(crate) mod vacant;
+pub(crate) mod wdt;
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/fr2xx/family.toml");
@@ -56,7 +56,7 @@ const KINDS: &[(&str, &str)] = &[
 const MSP430FR2433_FILE: &str = include_str!("../chips/fr2xx/msp430fr2433.toml");
 
 /// The MSP430FR2433, as its description files give it.
-pub fn msp430fr2433() -> Result<Chip, Error> {
+pub(crate) fn msp430fr2433() -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, KINDS, MSP430FR2433_FILE)
 }
 

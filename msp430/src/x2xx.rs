@@ -26,7 +26,7 @@ const KINDS: &[(&str, &str)] = &[
 const MSP430G2553_FILE: &str = include_str!("../chips/x2xx/msp430g2553.toml");
 
 /// The MSP430G2553, as its description files give it.
-pub fn msp430g2553() -> Result<Chip, Error> {
+pub(crate) fn msp430g2553() -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, KINDS, MSP430G2553_FILE)
 }
 

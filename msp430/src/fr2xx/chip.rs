@@ -10,26 +10,25 @@
 //! "causes an invalid write operation", which is undefined.
 //!
 //! The FRAM controller has a cache, SLAU445I section 6.9. Which of the core's
-//! accesses hit it depends on where its lines are, which the documents do
-//! not give in full. So the model has no cache: each access to FRAM, a fetch
-//! of an instruction's word, a read or a write, costs NWAITS cycles, "required
-//! for an FRAM access (cache miss)", table 6-2. That is the slowest the core
-//! can run, and firmware on hardware runs faster wherever it hits the cache.
-//! The core waits them out once the instruction is over, so a peripheral
-//! hears of an access in it as without them. An access to FRAM with MCLK
-//! above 8 MHz and NWAITS = 0 is undefined, as SLASE59F section 5.3 allows
-//! it up to 8 MHz only, and "a PUC might be generated", SLAU445I section 6.5.
-//! RAM holds nothing known after power-on, and a read of it before a write is a
-//! finding, as on the MSP430G2xx (see [`crate::chip`]). It loses what it holds
-//! in LPM3.5 and LPM4.5 too, see [`crate::fr2xx::pmm`].
+//! accesses hit it depends on where its lines are, which the documents do not
+//! give in full. So the model has no cache: each access to FRAM, a fetch of an
+//! instruction's word, a read or a write, costs NWAITS cycles, "required for an
+//! FRAM access (cache miss)", table 6-2. That is the slowest the core can run,
+//! and firmware on hardware runs faster wherever it hits the cache. The core
+//! waits them out once the instruction is over, so a peripheral hears of an
+//! access in it as without them. An access to FRAM with MCLK above 8 MHz and
+//! NWAITS = 0 is undefined, as SLASE59F section 5.3 allows it up to 8 MHz only,
+//! and "a PUC might be generated", SLAU445I section 6.5. RAM holds nothing
+//! known after power-on, and a read of it before a write is a finding, as on
+//! the MSP430G2xx (see [`crate::chip`]). It loses what it holds in LPM3.5 and
+//! LPM4.5 too.
 //!
-//! An instruction fetched from the peripherals' addresses, 0h to 0FFFh,
-//! causes a PUC (see [`crate::fr2xx::reset`]). The boot loader's memory,
-//! 1000h to 17FFh and 0FFC00h to 0FFFFFh, SLASE59F table 6-23, has no model,
-//! and an access to it faults. The device descriptors (TLV) at 1A00h, table
-//! 6-22, are read as a peripheral is, see [`crate::fr2xx::tlv`], and a fetch
-//! from them faults. What is neither is vacant memory, which reads 3FFFh, and
-//! a fetch from which is taken as JMP $: see [`crate::fr2xx::vacant`].
+//! An instruction fetched from the peripherals' addresses, 0h to 0FFFh, causes
+//! a PUC. The boot loader's memory, 1000h to 17FFh and 0FFC00h to 0FFFFFh,
+//! SLASE59F table 6-23, has no model, and an access to it faults. The device
+//! descriptors (TLV) at 1A00h, table 6-22, are read as a peripheral is, and a
+//! fetch from them faults. What is neither is vacant memory, which reads 3FFFh,
+//! and a fetch from which is taken as JMP $.
 //!
 //! "A device that is unprogrammed or blank is defined as having its reset
 //! vector value, at memory address FFFEh, equal to FFFFh. Upon system reset
@@ -53,11 +52,10 @@
 //! register.
 //!
 //! The chip has a pin for each pad of a port that the package of its part
-//! bonds, and for RST/NMI, on the board's net or one of its own: see
-//! [`crate::port`] and [`crate::fr2xx::reset`].
+//! bonds, and for RST/NMI, on the board's net or one of its own.
 //!
-//! The clock system gives MCLK, the chip's clock, see [`crate::fr2xx::cs`],
-//! and the watchdog runs after a PUC, see [`crate::fr2xx::wdt`].
+//! The clock system gives MCLK, the chip's clock, and the watchdog runs after a
+//! PUC.
 //!
 //! The NMIs are SYS's vectors, the system NMI's and the user NMI's, which GIE
 //! does not mask. "When an NMI interrupt is accepted, other NMIs of that
@@ -257,27 +255,26 @@ impl Config {
     }
 
     /// The values of the device descriptors that differ from unit to unit,
-    /// SLASE59F table 6-22: see [`crate::fr2xx::tlv`]. Without them, those
-    /// values hold nothing known, and a read of one faults.
+    /// SLASE59F table 6-22. Without them, those values hold nothing known, and
+    /// a read of one faults.
     pub fn descriptors(mut self, descriptors: Descriptors) -> Config {
         self.descriptors = descriptors;
         self
     }
 
     /// The temperature that the ADC's temperature sensor reads, in °C, its
-    /// errors included: see [`crate::fr2xx::adc`]. It is one value for the
-    /// whole run, or one that changes over time, as a [`Measured`] gives it.
+    /// errors included. It is one value for the whole run, or one that changes
+    /// over time, as a [`Measured`] gives it.
     pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
         self.temperature = Some(celsius.into());
         self
     }
 
-    /// The DCO's frequencies at its lowest and highest taps, DCO = 0 and
-    /// DCO = 511, with DCORSEL `dcorsel` and the software trim at DCOFTRIM
-    /// `dcoftrim`, as measured on a unit: see [`crate::fr2xx::cs`].
-    /// SLASE59F table 5-6 gives them only at DCOFTRIM 0 and 7, as
-    /// parameters of the description, and the software trim faults at
-    /// another DCOFTRIM without them.
+    /// The DCO's frequencies at its lowest and highest taps, DCO = 0 and DCO =
+    /// 511, with DCORSEL `dcorsel` and the software trim at DCOFTRIM
+    /// `dcoftrim`, as measured on a unit. SLASE59F table 5-6 gives them only at
+    /// DCOFTRIM 0 and 7, as parameters of the description, and the software
+    /// trim faults at another DCOFTRIM without them.
     pub fn dco_trim(
         mut self,
         (dcorsel, dcoftrim): (u8, u8),
@@ -296,9 +293,8 @@ impl Config {
     }
 
     /// Run the first instruction at power-on, without the wait of
-    /// tWAKE-UP-RESET, as hardware never does: for tests that count cycles
-    /// from power-on, and for comparisons with simulators that start at
-    /// once. See [`crate::fr2xx::reset`].
+    /// tWAKE-UP-RESET, as hardware never does: for tests that count cycles from
+    /// power-on, and for comparisons with simulators that start at once.
     pub fn skip_start_up(mut self) -> Config {
         self.skip_start_up = true;
         self
@@ -728,8 +724,8 @@ impl CoreMemory for Memory {
         }
     }
 
-    /// The RAM loses its supply in LPM3.5 and LPM4.5, see
-    /// [`crate::fr2xx::pmm`]. Nothing else asks anything of the memories.
+    /// The RAM loses its supply in LPM3.5 and LPM4.5. Nothing else asks
+    /// anything of the memories.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         let MemoryRequest::PowerOff(addr) = request else {
             return Err(ComponentFault::Unmodelled { what: "a peripheral's request of memory" });

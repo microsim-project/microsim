@@ -154,15 +154,9 @@ pub mod csctl4 {
 
 /// The bits of CSCTL5. SLAU445I section 3.3.6.
 pub mod csctl5 {
-    pub const VLOAUTOOFF: u16 = 0x1000;
     pub const SMCLKOFF: u16 = 0x0100;
     pub const DIVS: u16 = 0x0030;
     pub const DIVM: u16 = 0x0007;
-}
-
-/// The bits of CSCTL6. SLAU445I section 3.3.7.
-pub mod csctl6 {
-    pub const XTS: u16 = 0x0020;
 }
 
 /// The bits of CSCTL7. SLAU445I section 3.3.8.
@@ -174,12 +168,10 @@ pub mod csctl7 {
     pub const HIS_SLOW: u16 = 0x0400;
     /// FLLUNLOCKHIS = 10b, the DCO has been too fast.
     pub const HIS_FAST: u16 = 0x0800;
-    pub const FLLUNLOCK: u16 = 0x0300;
     /// FLLUNLOCK = 01b, the DCO is too slow.
     pub const SLOW: u16 = 0x0100;
     /// FLLUNLOCK = 10b, the DCO is too fast.
     pub const FAST: u16 = 0x0200;
-    pub const ENSTFCNT1: u16 = 0x0040;
     pub const FLLULIFG: u16 = 0x0010;
     pub const XT1OFFG: u16 = 0x0002;
     pub const DCOFFG: u16 = 0x0001;

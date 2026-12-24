@@ -5,36 +5,36 @@
 //! The core follows the MSP430F2xx, MSP430G2xx family user's guide,
 //! SLAU144K. See [`cpu`] for what it does and what it leaves to the chip.
 
-pub mod adc10;
+mod adc10;
 mod alu;
 pub mod bare;
-pub mod bcs;
+mod bcs;
 pub mod blueprint;
 pub mod chip;
-pub mod comp_a;
+mod comp_a;
 pub mod cpu;
 pub mod cpux;
 mod decode;
 mod execute;
-pub mod flash;
+mod flash;
 pub mod fr2xx;
-pub mod i2c;
+mod i2c;
 mod journal;
 pub mod msp430fr2433;
 pub mod msp430g2553;
 mod pins;
-pub mod port;
-pub mod reset;
-pub mod sfr;
-pub mod spi;
-pub mod timer_a;
-pub mod tlv;
-pub mod uart;
+mod port;
+mod reset;
+mod sfr;
+mod spi;
+mod timer_a;
+mod tlv;
+mod uart;
 mod unmodelled;
-pub mod usci_a;
-pub mod usci_b;
-pub mod wdt;
-pub mod x2xx;
+mod usci_a;
+mod usci_b;
+mod wdt;
+mod x2xx;
 
 #[cfg(test)]
 mod pull_tests;

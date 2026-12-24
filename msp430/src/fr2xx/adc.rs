@@ -177,6 +177,7 @@ pub mod ctl1 {
     pub const ADCDIV: u16 = 0x00E0;
     pub const ADCSSEL: u16 = 0x0018;
     pub const ADCCONSEQ: u16 = 0x0006;
+    #[cfg(test)]
     pub const ADCBUSY: u16 = 0x0001;
     /// The bits that "can be modified only when ADCENC = 0", but for
     /// ADCCONSEQx, which may be set to 0.

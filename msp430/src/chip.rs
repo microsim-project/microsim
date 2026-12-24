@@ -3,21 +3,19 @@
 //!
 //! # Memories
 //!
-//! RAM, flash and the information memory are where the description puts
-//! them, and the core reaches them at once. SRAM holds no known value at
-//! power-on, so a read of RAM that nothing has written is a finding, and so
-//! is a fetch from it a fault. Main flash is erased, and erased flash reads
-//! as 0FFh, SLAU144K section 7.3.2. The information memory holds what each
-//! chip was shipped with: segment A its own calibration data, SLAS735J
-//! "Flash Memory", which the chip is built with, see [`crate::tlv`], and
-//! segments B to D what SLAS735J does not say. So a read of what it is not
-//! built with faults until firmware is loaded or written there. A firmware
-//! image goes into flash and the information memory, as a programmer puts
-//! it. The core's writes to either go to the flash controller, which
-//! writes and erases them, see [`crate::flash`]. The ADC10's data transfer
-//! controller writes RAM, see [`crate::adc10`]. While its BUSY is set, an
-//! instruction fetched from either is 3FFFh, JMP $, a read faults, and
-//! interrupts are held off, SLAU144K section 7.3.4.
+//! RAM, flash and the information memory are where the description puts them,
+//! and the core reaches them at once. SRAM holds no known value at power-on, so
+//! a read of RAM that nothing has written is a finding, and so is a fetch from
+//! it a fault. Main flash is erased, and erased flash reads as 0FFh, SLAU144K
+//! section 7.3.2. The information memory holds what each chip was shipped with:
+//! segment A its own calibration data, SLAS735J "Flash Memory", which the chip
+//! is built with, and segments B to D what SLAS735J does not say. So a read of
+//! what it is not built with faults until firmware is loaded or written there.
+//! A firmware image goes into flash and the information memory, as a programmer
+//! puts it. The core's writes to either go to the flash controller, which
+//! writes and erases them. The ADC10's data transfer controller writes RAM.
+//! While its BUSY is set, an instruction fetched from either is 3FFFh, JMP $, a
+//! read faults, and interrupts are held off, SLAU144K section 7.3.4.
 //!
 //! An instruction fetch from an address with nothing there causes a PUC, as
 //! one from the peripherals' addresses does, SLAS735J table 5, note 1.
@@ -25,22 +23,19 @@
 //! # Pins
 //!
 //! A chip is built as one of its parts, see [`Config::part`], whose package
-//! bonds some of the ports' pads to pins. Each such pad has a net, named
-//! like `P1.3`. See [`crate::port`].
+//! bonds some of the ports' pads to pins. Each such pad has a net, named like
+//! `P1.3`.
 //!
 //! # Peripherals
 //!
-//! Each register of the description is on the bus at its address. Those of
-//! a peripheral with a model work, and touching any other faults, naming
-//! the register. Touching an address of the peripherals with no register
-//! faults with the address. The SFRs are what the peripherals share, see
-//! [`crate::sfr`]. The ports, the basic clock module+, the WDT+, the flash
-//! controller, Timer_A, USCI_A0 in UART and SPI mode, USCI_B0 in SPI and
-//! I2C mode, the ADC10 and Comparator_A+ have models, see [`crate::port`],
-//! [`crate::bcs`], [`crate::wdt`], [`crate::flash`], [`crate::timer_a`],
-//! [`crate::usci_a`], [`crate::usci_b`], [`crate::spi`], [`crate::i2c`],
-//! [`crate::adc10`] and [`crate::comp_a`]. A pin that the analog enable of
-//! the ADC10 or Comparator_A+ takes is theirs, and its port leaves it.
+//! Each register of the description is on the bus at its address. Those of a
+//! peripheral with a model work, and touching any other faults, naming the
+//! register. Touching an address of the peripherals with no register faults
+//! with the address. The SFRs are what the peripherals share. The ports, the
+//! basic clock module+, the WDT+, the flash controller, Timer_A, USCI_A0 in
+//! UART and SPI mode, USCI_B0 in SPI and I2C mode, the ADC10 and Comparator_A+
+//! have models. A pin that the analog enable of the ADC10 or Comparator_A+
+//! takes is theirs, and its port leaves it.
 //!
 //! Each write of the ADC10's data transfer controller halts the CPU for a
 //! cycle of MCLK, if it is active, SLAU144K section 22.2.7: the core skips
@@ -59,22 +54,21 @@
 //! into LPM4, which has all four set, SLAS735J "Interrupt Vector
 //! Addresses".
 //!
-//! LPM3 and LPM4 turn the DCO off, as CPUOFF, SCG1 and SCG0 leave nothing
-//! that requests it. An interrupt that wakes the CPU then is taken once the
-//! CPU has woken, SLAS735J's tCPU,LPM3/4: a cycle of MCLK after the DCO's
-//! wake-up time, which the basic clock module gives (see [`crate::bcs`]), if
-//! MCLK runs from the DCO.
+//! LPM3 and LPM4 turn the DCO off, as CPUOFF, SCG1 and SCG0 leave nothing that
+//! requests it. An interrupt that wakes the CPU then is taken once the CPU has
+//! woken, SLAS735J's tCPU,LPM3/4: a cycle of MCLK after the DCO's wake-up time,
+//! which the basic clock module gives, if MCLK runs from the DCO.
 //!
 //! # Clock and reset
 //!
-//! The chip's clock is MCLK, see [`crate::bcs`]. It starts from the DCO at
-//! fDCO(7,3), which SLAS735J gives only as 0.80 to 1.50 MHz, with no typical
-//! value. It is the parameter fDCO(7,3) of the chip's description, so it
-//! lies anywhere in that range unless set, see [`Config::param`]. LFXT1 runs
-//! from the crystal on the nets of XIN and XOUT, if the board has one. The
-//! chip stays in reset for td(BOR) after power-on, and while RST/NMI is low
-//! in reset mode, see [`crate::reset`]. RST/NMI has no pull-up of its own,
-//! so a board leaves it open only at the cost of a finding.
+//! The chip's clock is MCLK. It starts from the DCO at fDCO(7,3), which
+//! SLAS735J gives only as 0.80 to 1.50 MHz, with no typical value. It is the
+//! parameter fDCO(7,3) of the chip's description, so it lies anywhere in that
+//! range unless set, see [`Config::param`]. LFXT1 runs from the crystal on the
+//! nets of XIN and XOUT, if the board has one. The chip stays in reset for
+//! td(BOR) after power-on, and while RST/NMI is low in reset mode. RST/NMI has
+//! no pull-up of its own, so a board leaves it open only at the cost of a
+//! finding.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -206,10 +200,9 @@ impl Config {
         self
     }
 
-    /// The DCO's frequency with RSELx = `rsel` and DCOCTL = `dcoctl`, in Hz,
-    /// in place of the one that the typical steps give, see [`crate::bcs`].
-    /// Building the chip fails if SLAS735J gives a range for the setting
-    /// that `hz` is outside.
+    /// The DCO's frequency with RSELx = `rsel` and DCOCTL = `dcoctl`, in Hz, in
+    /// place of the one that the typical steps give. Building the chip fails if
+    /// SLAS735J gives a range for the setting that `hz` is outside.
     pub fn dco_at(mut self, rsel: u8, dcoctl: u8, hz: u64) -> Config {
         self.settings.push((rsel, dcoctl, hz));
         self
@@ -232,19 +225,18 @@ impl Config {
         self
     }
 
-    /// The temperature that the ADC10's temperature sensor reads, in °C,
-    /// its errors included: see [`crate::adc10`]. It is one value for the
-    /// whole run, or a [`Quantity`](microsim_core::sim::Quantity) that changes.
-    /// Without it, converting the sensor faults.
+    /// The temperature that the ADC10's temperature sensor reads, in °C, its
+    /// errors included. It is one value for the whole run, or a
+    /// [`Quantity`](microsim_core::sim::Quantity) that changes. Without it,
+    /// converting the sensor faults.
     pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
         self.temperature = Some(celsius.into());
         self
     }
 
-    /// Run the first instruction at power-on, without the wait of td(BOR),
-    /// as hardware never does: for tests that count cycles from power-on,
-    /// and for comparisons with simulators that start at once. See
-    /// [`crate::reset`].
+    /// Run the first instruction at power-on, without the wait of td(BOR), as
+    /// hardware never does: for tests that count cycles from power-on, and for
+    /// comparisons with simulators that start at once.
     pub fn skip_start_up(mut self) -> Config {
         self.skip_start_up = true;
         self
@@ -1186,9 +1178,8 @@ impl Core for Processor {
     }
 
     /// The chip adds a net to `sim` for each pin of a port, and for RST/NMI,
-    /// that `wiring` does not put on a net of the board, named like `P1.3`
-    /// or `RST`. RST/NMI has no pull-up of its own, so the board needs one:
-    /// see [`crate::reset`].
+    /// that `wiring` does not put on a net of the board, named like `P1.3` or
+    /// `RST`. RST/NMI has no pull-up of its own, so the board needs one.
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
         let Config {
             device,

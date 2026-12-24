@@ -97,6 +97,7 @@ use crate::reset;
 
 /// CACTL1's bits. SLAU144K section 21.3.1, table 21-2.
 pub mod ctl1 {
+    #[cfg(test)]
     pub const CAEX: u8 = 0x80;
     pub const CARSEL: u8 = 0x40;
     pub const CAREF: u8 = 0x30;
