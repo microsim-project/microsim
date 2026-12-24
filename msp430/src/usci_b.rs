@@ -304,6 +304,8 @@ impl Regs {
             spike: i2c::SPIKE,
             family: Family::Usci,
             halted,
+            modclk: None,
+            modclk_stopped: false,
         };
         let value = f(&mut self.i2c, &mut regs, cx);
         self.stat = self.stat & !i2c::stat::FLAGS | narrow(flags, &STAT_FLAGS);
@@ -340,6 +342,8 @@ impl Regs {
             spike: i2c::SPIKE,
             family: Family::Usci,
             halted: self.halted(),
+            modclk: None,
+            modclk_stopped: false,
         };
         f(&self.i2c, &regs)
     }

@@ -355,6 +355,10 @@ pub struct Registers<'a> {
     pub family: Family,
     /// BRCLK is stopped, as SCG1 stops SMCLK.
     pub halted: bool,
+    /// eUSCI_B's MODCLK, which the clock low time-out counts, and whether
+    /// the low-power mode stops it. None for USCI.
+    pub modclk: Option<Tick>,
+    pub modclk_stopped: bool,
 }
 
 impl Registers<'_> {
@@ -382,6 +386,23 @@ impl Registers<'_> {
     /// The setting of UCASTPx.
     fn astp(&self) -> u16 {
         self.ctlw1 & ctlw1::UCASTP
+    }
+
+    /// eUSCI_B's UCBxCTLW1 has `bits` set.
+    fn ctlw1(&self, bits: u16) -> bool {
+        self.eusci() && self.ctlw1 & bits != 0
+    }
+
+    /// The MODCLK cycles of the clock low time-out that UCCLTOx selects, if
+    /// any. SLAU445I table 24-5.
+    fn time_out(&self) -> Option<u64> {
+        match self.ctlw1 & ctlw1::UCCLTO {
+            _ if !self.eusci() => None,
+            0x0040 => Some(135_000),
+            0x0080 => Some(150_000),
+            0x00C0 => Some(165_000),
+            _ => None,
+        }
     }
 
     /// The text of `usci` or `eusci`, as the family is.
@@ -491,6 +512,9 @@ enum Stall {
     Nacked,
     /// UCBxTXBUF to be written, to acknowledge the slave's address.
     Addressed,
+    /// A write of UCBxCTL1, whose UCTXACK acknowledges the slave's address
+    /// or not, with UCSWACK set.
+    SoftwareAck,
 }
 
 /// What comes after the first byte of the address.
@@ -636,6 +660,11 @@ pub struct I2c {
     unread: bool,
     /// When each flag, by its bit, was last set.
     set: [Time; 16],
+    /// When SCL last fell, while it is low, whether the clock low time-out
+    /// has come since, and whether MODCLK stopped since.
+    low_since: Option<Time>,
+    timed_out: bool,
+    modclk_lost: bool,
 }
 
 impl I2c {
@@ -670,6 +699,9 @@ impl I2c {
             pending: false,
             unread: false,
             set: [Time::ZERO; 16],
+            low_since: None,
+            timed_out: false,
+            modclk_lost: false,
         }
     }
 
@@ -877,6 +909,15 @@ impl I2c {
         })
     }
 
+    /// When the clock low time-out comes, if SCL stays low: UCCLTOx's MODCLK
+    /// cycles after it fell, once each time it falls. SLAU445I section
+    /// 24.3.7.3.
+    fn time_out_due(&self, regs: &Registers) -> Option<Time> {
+        let (cycles, modclk) = (regs.time_out()?, regs.modclk?);
+        let low_since = self.low_since.filter(|_| self.on && !self.timed_out)?;
+        Some(modclk.nth_after(low_since, cycles))
+    }
+
     /// The first change after the module last looked of a pin it watches,
     /// with the line and the level.
     fn next_change(&self, cx: &BusCx) -> Option<(Time, Line, Level)> {
@@ -895,11 +936,13 @@ impl I2c {
     pub fn next(&self, regs: &Registers, cx: &BusCx) -> Option<Time> {
         let change = self.next_change(cx).map(|(time, _, _)| time);
         let step = self.steps.iter().map(|&(time, _, _)| time).min();
-        [self.next_master(regs), change, step].into_iter().flatten().min()
+        let time_out = self.time_out_due(regs);
+        [self.next_master(regs), change, step, time_out].into_iter().flatten().min()
     }
 
     /// Work the module out up to `cx`'s time, each step in turn: changes of
-    /// the pins first, then the slave's steps, then the master's.
+    /// the pins first, then the slave's steps, then the master's, then the
+    /// clock low time-out.
     pub fn catch_up<S: Shared>(
         &mut self,
         regs: &mut Registers,
@@ -911,16 +954,18 @@ impl I2c {
             let step = self.steps.iter().copied().filter(|&(time, _, _)| time <= to);
             let step = step.min_by_key(|&(time, _, _)| time);
             let master = self.next_master(regs).filter(|&time| time <= to);
-            let earliest =
-                [change.map(|c| c.0), step.map(|s| s.0), master].into_iter().flatten().min();
-            let Some(time) = earliest else { return Ok(()) };
+            let time_out = self.time_out_due(regs).filter(|&time| time <= to);
+            let earliest = [change.map(|c| c.0), step.map(|s| s.0), master, time_out];
+            let Some(time) = earliest.into_iter().flatten().min() else { return Ok(()) };
             if let Some(change) = change.filter(|change| change.0 == time) {
                 self.changed::<S>(change, regs, cx)?;
             } else if let Some((time, line, pull)) = step.filter(|step| step.0 == time) {
                 self.steps.retain(|&step| step != (time, line, pull));
                 self.pull[line as usize] = pull;
-            } else {
+            } else if master == Some(time) {
                 self.step_master(time, regs, cx)?;
+            } else {
+                self.timed_out_at(time, regs)?;
             }
         }
     }
@@ -1021,6 +1066,12 @@ impl I2c {
         (self.own, self.bytes, self.lead, self.count_of_bytes) = (0, 0, None, 0);
         self.slave = Slave::Address(1);
         self.release_slave();
+        // "UCTXIFG0 is set for each START condition" with UCETXINT, SLAU445I
+        // table 24-5, "and the eUSCI_B is configured as slave", section
+        // 24.3.11.2.
+        if regs.ctlw1(ctlw1::UCETXINT) && !regs.master() {
+            self.set_flags(flags::TX0, time, regs);
+        }
         Ok(())
     }
 
@@ -1061,6 +1112,7 @@ impl I2c {
         }
         self.count = (self.count + 1).min(9);
         self.rose = true;
+        self.low_since = None;
         if self.count == 2 && !self.address_byte() {
             self.counted(time, regs);
         }
@@ -1077,6 +1129,8 @@ impl I2c {
         regs: &mut Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        (self.low_since, self.timed_out) = (Some(time), false);
+        self.modclk_lost = regs.modclk_stopped;
         if self.master.is_some() && !self.pull[Line::Scl as usize] {
             self.synchronise(time, regs, cx)?;
         }
@@ -1142,6 +1196,41 @@ impl I2c {
     /// UCBCNTx, the byte counter.
     pub fn byte_count(&self) -> u8 {
         self.count_of_bytes
+    }
+
+    /// SCL has been low for the clock low time-out at `time`: UCCLTOIFG is
+    /// set if the module "was actively receiving or transmitting", as master
+    /// or as an addressed slave. SLAU445I section 24.3.7.3.
+    fn timed_out_at(&mut self, time: Time, regs: &mut Registers) -> Result<(), PeripheralFault> {
+        self.timed_out = true;
+        let party =
+            self.master.is_some() || matches!(self.slave, Slave::Receiving | Slave::Transmitting);
+        if matches!(self.slave, Slave::Address(_)) && self.master.is_none() {
+            return Err(PeripheralFault::Undefined {
+                what: "a clock low time-out while an I2C slave takes an address, which SLAU445I \
+                       section 24.3.7.3 does not say counts as receiving",
+            });
+        }
+        if !party {
+            return Ok(());
+        }
+        if self.modclk_lost || regs.modclk_stopped {
+            return Err(PeripheralFault::Undefined {
+                what: "a clock low time-out that counts MODCLK through LPM3 or LPM4, which \
+                       SLASE59F table 6-1 has MODCLK off in, and SLAU445I does not say the \
+                       time-out requests it",
+            });
+        }
+        self.set_flags(flags::CLTO, time, regs);
+        Ok(())
+    }
+
+    /// The low-power mode stops MODCLK, which a clock low time-out that
+    /// counts now cannot do without.
+    pub fn modclk_stops(&mut self) {
+        if self.low_since.is_some() && !self.timed_out {
+            self.modclk_lost = true;
+        }
     }
 
     // ---- slave ----
@@ -1258,6 +1347,12 @@ impl I2c {
             return self.matched(read, own, time, regs, cx);
         }
         if general {
+            if regs.ctlw1(ctlw1::UCSWACK) {
+                return Err(PeripheralFault::Undefined {
+                    what: "the general call with UCSWACK set, which SLAU445I section 24.3.9.2 \
+                           does not say whether the software acknowledges",
+                });
+            }
             *regs.stat |= stat::UCGC;
             return self.matched(false, 0, time, regs, cx);
         }
@@ -1288,22 +1383,68 @@ impl I2c {
         }
         self.own = own;
         self.set_flags(flags::STT, time, regs);
+        let early = regs.ctlw1(ctlw1::UCETXINT);
+        // With UCSWACK, UCBxI2COA0's match waits for UCTXACK, and "TXIFG is
+        // set if the slave is addressed as a transmitter", SLAU445I section
+        // 24.3.9.2.
+        let software = regs.ctlw1(ctlw1::UCSWACK) && own == 0;
         if transmit {
             *regs.ctl1 |= ctl1::UCTR;
-            self.set_flags(flags::tx(own), cx.time(), regs);
-            self.pending = false;
             self.slave = Slave::Transmitting;
-            self.slave_stall(time, Stall::Addressed, cx);
+            // With UCETXINT, UCTXIFG0 came with the START, and what UCBxTXBUF
+            // got since goes out.
+            if !early {
+                self.set_flags(flags::tx(own), cx.time(), regs);
+                self.pending = false;
+            }
+            if software {
+                self.slave_stall(time, Stall::SoftwareAck, cx);
+            } else if self.pending {
+                self.load(regs, cx);
+                self.first = true;
+                self.slave_sda(time, true, cx);
+            } else {
+                self.slave_stall(time, Stall::Addressed, cx);
+            }
         } else {
             *regs.ctl1 &= !ctl1::UCTR;
             self.slave = Slave::Receiving;
-            self.slave_sda(time, true, cx);
+            match software {
+                true => self.slave_stall(time, Stall::SoftwareAck, cx),
+                false => self.slave_sda(time, true, cx),
+            }
         }
         Ok(())
     }
 
+    /// A write of UCBxCTL1 while the slave waits for it with UCSWACK set:
+    /// UCTXACK acknowledges the address, and the transfer goes on, and
+    /// otherwise the slave answers it with a NACK. "The clock is stretched
+    /// until the UCBxCTL1 register has been written", SLAU445I table 24-4.
+    fn software_ack(&mut self, regs: &mut Registers, cx: &mut BusCx) {
+        if !regs.ctl1(ctl1::UCTXACK) {
+            self.slave = Slave::Idle;
+            self.slave_resume(false, cx);
+            return;
+        }
+        match self.slave {
+            Slave::Transmitting if self.pending => {
+                self.load(regs, cx);
+                self.first = true;
+                self.slave_resume(true, cx);
+            }
+            Slave::Transmitting => self.stall = Some(Stall::Addressed),
+            _ => self.slave_resume(true, cx),
+        }
+    }
+
     /// The fall of SCL after the acknowledge.
     fn end_of_acknowledge(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
+        // UCTXACK "is cleared automatically after the ACK has been send",
+        // SLAU445I table 24-4.
+        if regs.eusci() {
+            *regs.ctl1 &= !ctl1::UCTXACK;
+        }
         match self.slave {
             Slave::Address(_) => self.slave_sda(time, false, cx),
             Slave::Receiving => {
@@ -1760,6 +1901,10 @@ impl I2c {
                     what: "a change of UCTR in I2C slave mode, which the module sets and clears",
                 });
             }
+            if self.stall == Some(Stall::SoftwareAck) {
+                self.software_ack(regs, cx);
+                return Ok(());
+            }
             if set & ctl1::UCTXNACK != 0 && self.stall == Some(Stall::RxFull) {
                 let byte = self.byte;
                 self.deliver(byte, regs, cx);
@@ -1795,9 +1940,10 @@ impl I2c {
 
     /// Check the bits `set` of a write of eUSCI_B's UCBxCTL1.
     fn check_ctl1_eusci(&self, set: u8, regs: &Registers) -> Result<(), PeripheralFault> {
-        if set & ctl1::UCTXACK != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "UCTXACK, the address acknowledge by software",
+        if set & ctl1::UCTXACK != 0 && self.stall != Some(Stall::SoftwareAck) {
+            return Err(PeripheralFault::Undefined {
+                what: "UCTXACK set while no address waits for it, which SLAU445I table 24-4 \
+                       has set after UCSTTIFG with UCSWACK",
             });
         }
         // SLAU445I table 24-4 calls UCTXSTP "a don't care, if automatic
@@ -1900,15 +2046,19 @@ fn clear(bits: u16, regs: &mut Registers) {
 /// Check what eUSCI_B's UCBxCTLW1 and UCBxTBCNT set up, as UCSWRST is
 /// cleared. SLAU445I section 24.4.2.
 fn check_eusci(regs: &Registers) -> Result<(), PeripheralFault> {
-    let unmodelled = [
-        (ctlw1::UCSWACK, "UCSWACK, the address acknowledge by software"),
-        (ctlw1::UCETXINT, "UCETXINT, the early UCTXIFG0 of a slave"),
-        (ctlw1::UCCLTO, "UCCLTOx, the clock low time-out, which counts MODCLK"),
-    ];
-    if let Some(&(_, what)) = unmodelled.iter().find(|&&(bits, _)| regs.ctlw1 & bits != 0) {
-        return Err(PeripheralFault::Unmodelled { what });
-    }
+    let others = regs.own[1..].iter().any(|&own| own & UCOAEN != 0);
     let what = match regs.astp() {
+        _ if regs.ctlw1(ctlw1::UCETXINT) && others => {
+            "UCETXINT with UCBxI2COA1 to UCBxI2COA3 enabled, which SLAU445I table 24-5 says \
+             must be disabled"
+        }
+        _ if regs.ctlw1(ctlw1::UCETXINT) && regs.master() => {
+            "UCETXINT in master mode, which SLAU445I table 24-5 gives \"Only in slave mode\""
+        }
+        _ if regs.ctlw1(ctlw1::UCSWACK) && *regs.ctl0 & ctl0::UCA10 != 0 => {
+            "UCSWACK with a 10-bit own address, which SLAU445I section 24.3.9.2 does not say \
+             which byte the software acknowledges"
+        }
         ctlw1::UCASTP => "UCASTPx = 11b, which SLAU445I table 24-5 reserves",
         ctlw1::UCASTP_STOP if !regs.master() => {
             "an I2C slave with UCASTPx = 10b, which SLAU445I table 24-5 makes a master's"

@@ -40,6 +40,10 @@ What changes for users of `microsim-msp430`.
   clock early, and a peripheral counted the old clock's last edge late.
 - MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
   MCLK resets the chip. Before, it went unnoticed.
+- MSP430FR2433: eUSCI_B's I2C mode models UCETXINT, the early UCTXIFG0 of a
+  slave, UCSWACK and UCTXACK, the address acknowledge by software, UCCLTOx,
+  the clock low time-out on MODCLK, and a master on MODCLK, UCSSELx 01b.
+  Firmware that used them faulted before.
 - Breaking: MSP430G2553: Comparator_A+'s V(Ref025) and V(Ref050) are ratios of
   VCC, 24 % and 48 %, where they were voltages at VCC = 3 V. `param` sets them
   as ratios.

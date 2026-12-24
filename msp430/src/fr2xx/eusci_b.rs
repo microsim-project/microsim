@@ -8,7 +8,8 @@
 //! USCI_B's are: UCBxCTLW0's high byte is UCBxCTL0 and its low byte UCBxCTL1.
 //!
 //! UCSSELx selects BRCLK for a master: 10b and 11b select SMCLK, SLASE59F
-//! table 6-7, which the module counts in a clock domain of its own. A
+//! table 6-7, which the module counts in a clock domain of its own, and in
+//! I2C mode 01b selects MODCLK, which runs at fMODOSC. A
 //! character that the master shifts on SMCLK from the DCO before the FLL has
 //! locked is a finding, as its time is not known: see [`crate::fr2xx::cs`].
 //! In a low-power mode the master requests its clock while it is busy,
@@ -22,6 +23,23 @@
 //! UCSWRST set in I2C mode, so that UCBxIFG's reset value, 2A02h in table
 //! 24-3, does not reach I2C mode, where table 24-19 and figure 24-32 give
 //! other values for UCTXIFG0 and UCTXIFG2.
+//!
+//! # I2C mode
+//!
+//! What eUSCI_B has that USCI_B's I2C mode has not:
+//!
+//! - UCETXINT sets UCTXIFG0 at each START of a slave, SLAU445I section
+//!   24.3.11.2, and not as its address comes. A slave transmitter whose
+//!   UCBxTXBUF was written by then acknowledges its address at once, and sends
+//!   the character.
+//! - UCSWACK holds SCL low after an address that matches UCBxI2COA0, with
+//!   UCSTTIFG set and, for a transmitter, UCTXIFG0, until UCBxCTL1 is written:
+//!   with UCTXACK set the slave acknowledges the address, and without it
+//!   answers it with a NACK and waits for the next START. UCTXACK clears itself
+//!   at the end of the acknowledge. Section 24.3.9.2 and table 24-4.
+//! - UCCLTOx sets UCCLTOIFG once SCL has been low for 135000, 150000 or 165000
+//!   cycles of MODCLK, once each time it falls, while the module is master or
+//!   an addressed slave. Section 24.3.7.3 and table 24-5.
 //!
 //! # Interrupts
 //!
@@ -45,24 +63,29 @@
 //! SLAZ664S USCI47: clearing UCSWRST of an SPI slave with UCCKPH set while
 //! UCxCLK is not at its idle level makes it send wrongly, and is undefined.
 //! USCI50: writing UCxTXBUF while UCxSTE holds a 4-pin master inactive is
-//! too. USCI45, the clock stretching of a master whose UCxCLK is asynchronous
-//! to MCLK, does not arise, as SMCLK is the only BRCLK with a model. The
-//! errata name none of I2C mode.
+//! too. USCI45, the clock stretching of an SPI master whose UCxCLK is
+//! asynchronous to MCLK, does not arise, as SMCLK is the only BRCLK of an SPI
+//! master with a model. The errata name none of I2C mode.
 //!
 //! # Not modelled
 //!
-//! A fault: BRCLK from UCLK or MODCLK, UCSSELx 00b and 01b, UCSTEM, the slave
-//! enable that a 4-pin SPI master drives, and what [`crate::i2c`] gives. What
-//! SLAU445I leaves unsettled faults too: a change of the configuration while
-//! UCSWRST is clear, which sections 23.3.1 and 24.3.1 say to make with it set,
-//! a write to UCBxTXBUF in reset, a write to UCBxSTATW in I2C mode, which
-//! table 24-3 makes read-only, and clearing UCSWRST after UCBxIE or UCBxIFG
-//! were written while it held them reset. A read of UCBxIFG while a flag holds
-//! no defined value, see [`crate::i2c`], is a finding, and enabling its
-//! interrupt faults. So does a change of SMCLK, or of whether it runs, while a
-//! master transfers, which SLAU445I does not cover. Between transfers the
-//! master goes on with the new SMCLK, which the clock system signals: see
-//! [`crate::bcs::CLOCK_CHANGED`].
+//! A fault: BRCLK from UCLK, UCSSELx 00b, an SPI master's from MODCLK, UCSTEM,
+//! the slave enable that a 4-pin SPI master drives, and what [`crate::i2c`]
+//! gives. What SLAU445I leaves unsettled faults too: UCETXINT in master mode or
+//! with UCBxI2COA1 to UCBxI2COA3 enabled, which table 24-5 rules out, UCSWACK
+//! with a 10-bit own address or for the general call, UCTXACK set while no
+//! address waits for it, a clock low time-out while a slave takes an address,
+//! or that counts MODCLK through LPM3 or LPM4, which SLASE59F table 6-1 has it
+//! off in, as does a master on MODCLK that is busy then, a change of the
+//! configuration while UCSWRST is clear, which sections 23.3.1 and 24.3.1 say
+//! to make with it set, a write to UCBxTXBUF in reset, a write to UCBxSTATW in
+//! I2C mode, which table 24-3 makes read-only, and clearing UCSWRST after
+//! UCBxIE or UCBxIFG were written while it held them reset. A read of UCBxIFG
+//! while a flag holds no defined value, see [`crate::i2c`], is a finding, and
+//! enabling its interrupt faults. So does a change of SMCLK, or of whether it
+//! runs, while a master transfers, which SLAU445I does not cover. Between
+//! transfers the master goes on with the new SMCLK, which the clock system
+//! signals: see [`crate::bcs::CLOCK_CHANGED`].
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
@@ -134,6 +157,10 @@ const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
 
 /// What a finding of the module names as having noticed it.
 const BY: &str = "eUSCI_B";
+
+/// SCG1 in the low-power mode, SR's bits 7:4 shifted down, which stops
+/// MODCLK in LPM3 and LPM4, SLASE59F table 6-1.
+const SCG1: u32 = 0b1000;
 
 /// A register of eUSCI_B.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +244,9 @@ pub struct Regs {
     undefined: u16,
     /// BRCLK, while UCSWRST is clear in master mode.
     clock: Option<Tick>,
+    /// MODCLK, which an I2C master may count and the clock low time-out
+    /// does, from when UCSWRST is first cleared.
+    modclk: Option<Tick>,
     /// The low-power mode, SR's bits 7:4 shifted down, while the core
     /// sleeps.
     mode: u32,
@@ -273,6 +303,7 @@ pub fn new(
         ifg: TX,
         undefined: 0,
         clock: None,
+        modclk: None,
         mode: 0,
         counting: Counting::default(),
         spi: Spi::new(Signals::of(device, name, pins), false),
@@ -328,6 +359,43 @@ impl Regs {
         cx.shared::<Shared>().stops(bcs::Line::Smclk, mode)
     }
 
+    /// Whether BRCLK is MODCLK: an I2C master with UCSSELx = 01b, SLASE59F
+    /// table 6-7.
+    fn on_modclk(&self) -> bool {
+        self.i2c_mode() && self.master() && self.ctl1 & ctl1::UCSSEL == ctl1::UCSSEL_ACLK
+    }
+
+    /// BRCLK is stopped by the low-power mode `mode`: SMCLK as the clock
+    /// system has it, or MODCLK in LPM3 and LPM4.
+    fn stopped(&self, cx: &BusCx, mode: u32) -> bool {
+        match self.on_modclk() {
+            true => mode & SCG1 != 0,
+            false => Regs::halted(cx, mode),
+        }
+    }
+
+    /// What a master that needs BRCLK while the low-power mode stops it
+    /// faults with.
+    fn stopped_fault(&self, what: &'static str) -> PeripheralFault {
+        match self.on_modclk() {
+            true => PeripheralFault::Undefined {
+                what: "an eUSCI_B master on MODCLK in LPM3 or LPM4, which SLASE59F table 6-1 has \
+                       MODCLK off in",
+            },
+            false => PeripheralFault::Unmodelled { what },
+        }
+    }
+
+    /// A master's BRCLK, and the line of the clock system it is on: MODCLK,
+    /// which is on none, or SMCLK.
+    fn brclk(&self, cx: &BusCx) -> (Tick, Option<Line>) {
+        let clocks = &cx.shared::<Shared>().clocks;
+        match self.on_modclk() {
+            true => (clocks.modclk, None),
+            false => (clocks.get(Line::Smclk), Some(Line::Smclk)),
+        }
+    }
+
     /// `f` with the SPI, the registers it uses, and `cx`.
     fn with_spi<T>(
         &mut self,
@@ -374,7 +442,7 @@ impl Regs {
         cx: &mut BusCx,
         f: impl FnOnce(&mut I2c, &mut I2cRegisters, &mut BusCx) -> T,
     ) -> T {
-        let halted = self.master() && Regs::halted(cx, self.mode);
+        let halted = self.master() && self.stopped(cx, self.mode);
         let mut regs = I2cRegisters {
             ctl0: &mut self.ctl0,
             ctl1: &mut self.ctl1,
@@ -395,6 +463,8 @@ impl Regs {
             spike: SPIKES[usize::from(self.ctlw1 & ctlw1::UCGLIT)],
             family: Family::Eusci,
             halted,
+            modclk: self.modclk,
+            modclk_stopped: self.mode & SCG1 != 0,
         };
         f(&mut self.i2c, &mut regs, cx)
     }
@@ -424,6 +494,8 @@ impl Regs {
             spike: SPIKES[usize::from(self.ctlw1 & ctlw1::UCGLIT)],
             family: Family::Eusci,
             halted: false,
+            modclk: self.modclk,
+            modclk_stopped: self.mode & SCG1 != 0,
         };
         f(&self.i2c, &regs)
     }
@@ -443,7 +515,9 @@ impl Regs {
             true => self.with_i2c(cx, I2c::catch_up::<Shared>)?,
             false => self.with_spi(cx, Spi::catch_up::<Shared>)?,
         }
-        if self.needs_clock() && !cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time()) {
+        let known =
+            self.on_modclk() || cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time());
+        if self.needs_clock() && !known {
             cx.report(Finding::unknown_frequency(cx.time(), BY));
         }
         Ok(())
@@ -558,22 +632,12 @@ impl Regs {
                        held them reset in I2C mode, which SLAU445I section 24.3.1 does not settle",
             });
         }
-        if self.master() {
-            match self.ctl1 & ctl1::UCSSEL {
-                0 => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "an I2C master counting UCLKI, UCSSELx 00b",
-                    });
-                }
-                ctl1::UCSSEL_ACLK => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "an I2C master counting MODCLK, UCSSELx 01b",
-                    });
-                }
-                _ => {}
-            }
+        if self.master() && self.ctl1 & ctl1::UCSSEL == 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C master counting UCLKI, UCSSELx 00b",
+            });
         }
-        let clock = self.master().then(|| cx.shared::<Shared>().clocks.get(Line::Smclk));
+        let clock = self.master().then(|| self.brclk(cx).0);
         self.i2c_view(|i2c, regs| i2c.check::<Shared>(regs, clock, cx))
     }
 
@@ -588,9 +652,11 @@ impl Regs {
     /// it.
     fn release(&mut self, cx: &mut BusCx) {
         let (master, base) = (self.master(), self.base());
+        let (brclk, line) = self.brclk(cx);
         let shared = cx.shared_mut::<Shared>();
-        self.clock = master.then(|| shared.clocks.get(Line::Smclk));
-        shared.clocks.follow(&self.name, master.then_some(Line::Smclk), base);
+        self.clock = master.then_some(brclk);
+        self.modclk = Some(shared.clocks.modclk);
+        shared.clocks.follow(&self.name, line.filter(|_| master), base);
         let clock = self.clock;
         match self.i2c_mode() {
             true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
@@ -664,10 +730,10 @@ impl Regs {
                        whose character SLAZ664S USCI50 says may not go out correctly",
             });
         }
-        if self.master() && Regs::halted(cx, self.mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_B turning on SMCLK, which a low-power mode stops, to transmit",
-            });
+        if self.master() && self.stopped(cx, self.mode) {
+            return Err(self.stopped_fault(
+                "eUSCI_B turning on SMCLK, which a low-power mode stops, to transmit",
+            ));
         }
         if self.i2c_mode() {
             self.txbuf = value;
@@ -838,7 +904,7 @@ impl Registers for Regs {
     /// out up to now, and go on with the new SMCLK, unless it transfers. In I2C
     /// mode the new SCL must not be above fSCL.
     fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if signal != CLOCK_CHANGED || !self.enabled() || !self.master() {
+        if signal != CLOCK_CHANGED || !self.enabled() || !self.master() || self.on_modclk() {
             return Ok(());
         }
         self.catch_up(cx)?;
@@ -871,11 +937,14 @@ impl Registers for Regs {
             return Ok(false);
         }
         self.catch_up(cx)?;
-        if self.needs_clock() && Regs::halted(cx, mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_B keeping SMCLK on, which a low-power mode stops with SMCLKREQEN \
-                       clear, while it is busy",
-            });
+        if self.needs_clock() && self.stopped(cx, mode) {
+            return Err(self.stopped_fault(
+                "eUSCI_B keeping SMCLK on, which a low-power mode stops with SMCLKREQEN clear, \
+                 while it is busy",
+            ));
+        }
+        if mode & SCG1 != 0 && self.mode & SCG1 == 0 {
+            self.i2c.modclk_stops();
         }
         self.mode = mode;
         Ok(true)

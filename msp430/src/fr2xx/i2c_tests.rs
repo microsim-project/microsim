@@ -57,7 +57,12 @@ fn decoded(mcu: &Standalone) -> Vec<String> {
 
 /// eUSCI_B0's fault that `mcu` stops with within 10 ms.
 fn fault_of(mut mcu: Standalone) -> PeripheralFault {
-    let fault = of_u1(mcu.advance_to(Time::from_ms(10)).unwrap_err());
+    fault_by(&mut mcu, Time::from_ms(10))
+}
+
+/// eUSCI_B0's fault that `mcu` stops with by `time`.
+fn fault_by(mcu: &mut Standalone, time: Time) -> PeripheralFault {
+    let fault = of_u1(mcu.advance_to(time).unwrap_err());
     let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
     assert_eq!(peripheral, "eUSCI_B0", "{fault:?}");
     fault
@@ -1051,51 +1056,9 @@ fn settings_that_slau445i_leaves_open_fault() {
     )));
 }
 
-/// No model: UCSWACK and UCTXACK, the address acknowledge by software,
-/// UCETXINT, the early UCTXIFG0, UCCLTOx, the clock low time-out on
-/// MODCLK, and a master's BRCLK from UCLKI or MODCLK, UCSSELx 00b and 01b.
-/// SLAU445I tables 24-4 and 24-5.
+/// No model: a master's BRCLK from UCLKI, UCSSELx 00b. SLAU445I table 24-4.
 #[test]
-fn what_has_no_model_faults() {
-    assert!(unmodelled(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov #0x07c1, &0x0540
-         mov #0x0010, &0x0542
-         bic #1, &0x0540
-         jmp ."
-    )));
-    assert!(unmodelled(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov #0x07c1, &0x0540
-         mov #0x0100, &0x0542
-         bic #1, &0x0540
-         jmp ."
-    )));
-    assert!(unmodelled(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov #0x07c1, &0x0540
-         mov #0x0040, &0x0542
-         bic #1, &0x0540
-         jmp ."
-    )));
-    assert!(unmodelled(msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         bis.b #0x0c, &0x020a
-         bic #1, &0x0130
-         mov #0x07c1, &0x0540
-         mov #0x0448, &0x0554
-         bic #1, &0x0540
-         bis #0x20, &0x0540
-         jmp ."
-    )));
+fn a_master_on_uclki_has_no_model() {
     assert!(unmodelled(msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
@@ -1105,13 +1068,57 @@ fn what_has_no_model_faults() {
          bic #1, &0x0540
          jmp ."
     )));
-    assert!(unmodelled(msp430_asm!(
+}
+
+/// UCETXINT is "Only in slave mode", and with it "the slave addresses defined
+/// in UCxI2COA1 to UCxI2COA3 must be disabled". SLAU445I section 24.3.9.2
+/// does not say which byte of a 10-bit own address UCSWACK leaves to the
+/// software. UCTXACK is set "After the UCSTTIFG has been set", with UCSWACK.
+/// All are undefined otherwise. SLAU445I tables 24-4 and 24-5.
+#[test]
+fn what_slau445i_rules_out_for_the_software_acknowledge_and_ucetxint_faults() {
+    assert!(undefined(msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
         "mov #0x5a80, &0x01cc
-         mov #0x0f41, &0x0540
+         mov #0x07c1, &0x0540
+         mov #0x0100, &0x0542
+         mov #0x0448, &0x0554
+         mov #0x0449, &0x0556
+         bic #1, &0x0540
+         jmp ."
+    )));
+    assert!(undefined(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0x0fc1, &0x0540
+         mov #0x0100, &0x0542
          mov #10, &0x0546
          bic #1, &0x0540
+         jmp ."
+    )));
+    assert!(undefined(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0x87c1, &0x0540
+         mov #0x0010, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+         jmp ."
+    )));
+    assert!(undefined(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0010, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+         bis #0x20, &0x0540
          jmp ."
     )));
 }
@@ -1133,6 +1140,420 @@ fn lpm3_without_smclkreqen_while_the_master_is_busy_faults() {
          jnz lock
          mov #0x0fc1, &0x0540
          mov #10, &0x0546
+         mov #0x20, &0x0560
+         bic #1, &0x0540
+         bis #0x12, &0x0540
+         bis #0xd0, sr
+         jmp ."
+    )));
+}
+
+// ---- the software acknowledge, the early UCTXIFG0 and the time-out ----
+
+/// With UCETXINT, "UCTXIFG0 is set for each START condition": the slave
+/// has UCTXIFG0 set before its address comes, and UCSTTIFG not yet. What
+/// UCB0TXBUF gets then goes out after the address. SLAU445I sections
+/// 24.3.11.1 and 24.3.11.2, table 24-5.
+#[test]
+fn ucetxint_sets_uctxifg0_at_the_start() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0100, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+     early:
+         bit #0x02, &0x056c
+         jz early
+         mov &0x056c, r4
+         mov #0xa5, &0x054e
+         jmp ."
+    ));
+    let byte = controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        assert!(bus.send(0x91).await, "the address acknowledged");
+        let byte = bus.receive(false).await;
+        bus.stop().await;
+        byte
+    });
+    assert_eq!(byte, 0xA5);
+    assert_eq!(r(&mcu, 4), 0x0002, "UCTXIFG0 without UCSTTIFG");
+}
+
+/// With UCSWACK, an address that matches UCB0I2COA0 under UCB0ADDMASK holds
+/// SCL low until UCB0CTL1 is written: with UCTXACK set the slave
+/// acknowledges it, and UCTXACK clears itself, and without it the slave
+/// answers with a NACK. The software reads the address from UCB0ADDRX.
+/// SLAU445I sections 24.3.7.2 and 24.3.9.2, tables 24-4 and 24-5.
+#[test]
+fn ucswack_leaves_the_address_acknowledge_to_uctxack() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0010, &0x0542
+         mov #0x0448, &0x0554
+         mov #0x03fe, &0x055e
+         bic #1, &0x0540
+     first:
+         bit #0x04, &0x056c
+         jz first
+         bic #0x04, &0x056c
+         mov &0x055c, r4
+         mov &0x0548, r9
+         bis #0x20, &0x0540
+     received:
+         bit #0x01, &0x056c
+         jz received
+         mov &0x054c, r5
+         mov &0x0540, r6
+     stop:
+         bit #0x08, &0x056c
+         jz stop
+         bic #0x08, &0x056c
+     second:
+         bit #0x04, &0x056c
+         jz second
+         mov &0x055c, r7
+         bic #0x20, &0x0540
+         jmp ."
+    ));
+    let acks = controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        let mut acks = vec![bus.send(0x48 << 1).await, bus.send(0x12).await];
+        bus.stop().await;
+        bus.cx.delay(Time::from_us(200)).await;
+        bus.start().await;
+        acks.push(bus.send(0x49 << 1).await);
+        bus.stop().await;
+        acks
+    });
+    assert_eq!(acks, [true, true, false]);
+    assert_eq!((r(&mcu, 4), r(&mcu, 5), r(&mcu, 7)), (0x48, 0x12, 0x49));
+    assert_eq!(r(&mcu, 9) & 0x40, 0x40, "UCSCLLOW while the address waits");
+    assert_eq!(r(&mcu, 6), 0x07C0, "UCTXACK cleared after the acknowledge");
+}
+
+/// "If the user selects manual acknowledge of slave addresses, TXIFG is set
+/// if the slave is addressed as a transmitter": UCTXIFG0 comes with
+/// UCSTTIFG, and after UCTXACK the slave holds SCL low until UCB0TXBUF is
+/// written: "Then the address is acknowledged", so that SCL is low from the
+/// address's eighth bit to its acknowledge. SLAU445I sections 24.3.5.1.1 and
+/// 24.3.9.2.
+#[test]
+fn ucswack_sets_uctxifg0_of_a_slave_transmitter() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0010, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+     addressed:
+         bit #0x04, &0x056c
+         jz addressed
+         mov &0x056c, r4
+         bis #0x20, &0x0540
+         mov #100, r8
+     delay:
+         dec r8
+         jnz delay
+         mov #0xa5, &0x054e
+         jmp ."
+    ));
+    let byte = controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        assert!(bus.send(0x91).await, "the address acknowledged");
+        let byte = bus.receive(false).await;
+        bus.stop().await;
+        byte
+    });
+    assert_eq!(byte, 0xA5);
+    assert_eq!(r(&mcu, 4), 0x0006, "UCSTTIFG and UCTXIFG0");
+    let spans = spans(&transitions(&mcu, LINES.0));
+    let longest = spans.iter().enumerate().max_by_key(|&(_, &us)| us).map(|(k, _)| k);
+    assert_eq!(longest, Some(16), "SCL held from the eighth bit's fall: {spans:?}");
+}
+
+/// "If the clock has been low longer than the time defined with the UCCLTO
+/// bits and the eUSCI_B was actively receiving or transmitting, the
+/// UCCLTOIFG is set", "only once, even if the clock is stretched a multiple
+/// of the time": with UCCLTOx = 01b, 135000 cycles of MODCLK at its 4.8 MHz,
+/// 28.125 ms after SCL fell, and not again in the 70 ms that it stays low.
+/// SLAU445I section 24.3.7.3, table 24-5, SLASE59F table 5-9.
+#[test]
+fn ucclto_flags_scl_held_low_once() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0, &0x0202
+         bis.b #0x01, &0x0204
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0040, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+     wait:
+         bit #0x80, &0x056c
+         jz wait
+         xor.b #0x01, &0x0202
+         inc r5
+         bic #0x80, &0x056c
+         jmp wait"
+    ));
+    controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        assert!(bus.send(0x90).await, "the address acknowledged");
+        bus.cx.delay(Time::from_ms(70)).await;
+        assert!(bus.send(0x12).await, "the character acknowledged");
+        bus.stop().await;
+    });
+    assert_eq!(r(&mcu, 5), 1);
+    let scl = transitions(&mcu, LINES.0);
+    let fell = scl.iter().copied().rfind(|&time| time < Time::from_ms(10)).unwrap();
+    let flagged = transitions(&mcu, "P1.0")[0] - fell;
+    let due = Time::from_ps(135_000 * 1_000_000_000_000 / 4_800_000);
+    assert!(flagged > due && flagged < due + Time::from_us(20), "{flagged:?}");
+}
+
+/// The time-out counts while SCL is low: SCL held high for 40 ms in the
+/// first bit of a character does not set UCCLTOIFG. SLAU445I section
+/// 24.3.7.3.
+#[test]
+fn ucclto_counts_only_while_scl_is_low() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0040, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+     copy:
+         mov &0x056c, r5
+         jmp copy"
+    ));
+    controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        assert!(bus.send(0x90).await, "the address acknowledged");
+        bus.sda(false);
+        bus.wait().await;
+        bus.release_scl().await;
+        bus.cx.delay(Time::from_ms(40)).await;
+        bus.scl(false);
+        bus.wait().await;
+        for bit in (0..7).rev() {
+            bus.clock(0x12 >> bit & 1 != 0).await;
+        }
+        assert_eq!(bus.clock(true).await, Level::Low, "the character acknowledged");
+        bus.stop().await;
+    });
+    assert_eq!(r(&mcu, 5) & 0x0080, 0, "UCCLTOIFG clear");
+}
+
+/// The time-out flags only a transfer that the eUSCI_B takes part in: not
+/// SCL held low after another slave's address. SLAU445I section 24.3.7.3.
+#[test]
+fn ucclto_leaves_a_transfer_to_another_slave_alone() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0040, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+     copy:
+         mov &0x056c, r5
+         jmp copy"
+    ));
+    with_acknowledger_on(&mut mcu, LINES);
+    controlled_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        bus.send(0x50 << 1).await;
+        bus.cx.delay(Time::from_ms(40)).await;
+        bus.stop().await;
+    });
+    assert_eq!(r(&mcu, 5) & 0x0080, 0, "UCCLTOIFG clear");
+}
+
+/// A slave with UCCLTOx = 01b that, once addressed, sleeps in LPM3 until the
+/// watchdog's interval, vector 51, wakes it after 64 cycles of the VLO.
+/// SLASE59F table 6-4.
+const WOKEN_BY_THE_WATCHDOG: &[u8] = msp430_asm!(
+    cpu = "msp430x",
+    base = "0xc400",
+    "mov #0x3000, sp
+     mov #0x5a80, &0x01cc
+     bis.b #0x0c, &0x020a
+     bic #1, &0x0130
+     mov #0x07c1, &0x0540
+     mov #0x0040, &0x0542
+     mov #0x0448, &0x0554
+     bic #1, &0x0540
+ addressed:
+     bit #0x04, &0x056c
+     jz addressed
+     mov #0x5ad7, &0x01cc
+     mov #0x5a5f, &0x01cc
+     bis #0x01, &0x0100
+     bis #0xd8, sr
+     mov #0x5ad7, &0x01cc
+     jmp .
+ isr:
+     bic #0x00f0, 0(sp)
+     reti
+     .section .vectors, \"a\"
+     .space 2 * 51
+     .word isr
+     "
+);
+
+/// SLAU445I section 24.3.7.3 does not say whether the time-out counts while
+/// a slave takes an address, and SLASE59F table 6-1 has MODCLK off in LPM3,
+/// which the section does not say the time-out requests: both are
+/// undefined, the second also where the chip wakes before the time-out:
+/// whether SCL falls before or after it sleeps.
+#[test]
+fn a_time_out_in_an_address_or_through_lpm3_is_undefined() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0040, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+         jmp ."
+    ));
+    with_controller_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        for _ in 0..4 {
+            bus.clock(true).await;
+        }
+        bus.scl(false);
+        bus.cx.delay(Time::from_ms(40)).await;
+    });
+    assert!(matches!(fault_by(&mut mcu, Time::from_ms(50)), PeripheralFault::Undefined { .. }));
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0040, &0x0542
+         mov #0x0448, &0x0554
+         bic #1, &0x0540
+         bis #0xd0, sr
+         jmp ."
+    ));
+    with_controller_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        bus.send(0x90).await;
+        bus.cx.delay(Time::from_ms(40)).await;
+    });
+    assert!(matches!(fault_by(&mut mcu, Time::from_ms(50)), PeripheralFault::Undefined { .. }));
+    for pause in [Time::ZERO, Time::from_ms(1)] {
+        let mut mcu = board(WOKEN_BY_THE_WATCHDOG);
+        with_controller_on(&mut mcu, (LINES, Time::from_us(200)), move |bus| async move {
+            bus.start().await;
+            bus.send(0x90).await;
+            if pause > Time::ZERO {
+                bus.release_scl().await;
+                bus.cx.delay(pause).await;
+                bus.scl(false);
+            }
+            bus.cx.delay(Time::from_ms(40)).await;
+        });
+        let fault = fault_by(&mut mcu, Time::from_ms(50));
+        assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{pause:?}");
+    }
+}
+
+/// The general call matches UCB0I2COA0's UCGCEN, and SLAU445I section
+/// 24.3.9.2 does not say whether UCSWACK leaves its acknowledge to the
+/// software: undefined.
+#[test]
+fn the_general_call_with_ucswack_is_undefined() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x07c1, &0x0540
+         mov #0x0010, &0x0542
+         mov #0x8448, &0x0554
+         bic #1, &0x0540
+         jmp ."
+    ));
+    with_controller_on(&mut mcu, (LINES, Time::from_us(200)), |bus| async move {
+        bus.start().await;
+        bus.send(0x00).await;
+        bus.stop().await;
+    });
+    assert!(matches!(fault_by(&mut mcu, Time::from_ms(5)), PeripheralFault::Undefined { .. }));
+}
+
+/// UCSSELx = 01b gives a master MODCLK as BRCLK, SLASE59F table 6-7, at
+/// fMODOSC, 4.8 MHz: with UCBRx = 48 each half of SCL is 24 cycles of it,
+/// 5 µs, whatever the FLL. SLAU445I section 24.3.7, SLASE59F table 5-9.
+#[test]
+fn a_master_on_modclk_times_scl_from_fmodosc() {
+    let mut mcu = board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x0f41, &0x0540
+         mov #48, &0x0546
+         mov #0x20, &0x0560
+         bic #1, &0x0540
+         bis #0x16, &0x0540
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
+    let scl = transitions(&mcu, LINES.0);
+    for pair in scl[..19].windows(2) {
+        assert!(((pair[1] - pair[0]).as_ps() as f64 - 5e6).abs() < 1e3, "{scl:?}");
+    }
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// SLASE59F table 6-1 has MODCLK off in LPM3, and SLAU445I section 24.3.10
+/// does not name it among the clocks that eUSCI_B turns on: a master on
+/// MODCLK that is busy in LPM3 is undefined.
+#[test]
+fn a_master_on_modclk_busy_in_lpm3_is_undefined() {
+    assert!(undefined(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x0f41, &0x0540
+         mov #48, &0x0546
          mov #0x20, &0x0560
          bic #1, &0x0540
          bis #0x12, &0x0540
