@@ -128,6 +128,11 @@ impl Bypass {
         }
     }
 
+    /// Whether the pin reads no clock any more.
+    pub fn has_stopped(&self, nets: &Nets) -> bool {
+        external_clock(nets, self.input).is_none()
+    }
+
     /// Have the chip poll RCC, as its wait `id`, when what the net carries
     /// changes.
     pub fn watch(&self, id: u64, waker: &Waker, cx: &mut BusCx) {

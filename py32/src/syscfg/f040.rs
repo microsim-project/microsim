@@ -37,6 +37,7 @@ use microsim_stm32::{
 
 use super::{LOCKUP_LOCK, MEM_MODE, Mapping, Output, PVD_LOCK, check_clock, refuse, route};
 use crate::dma;
+use crate::rcc::css::FAILURE;
 
 pub mod reg {
     pub const CFGR1: u32 = 0x00;
@@ -113,6 +114,8 @@ struct Syscfg {
     filters: [u32; 5],
     /// The outputs of the voltage detector and of COMP1 to COMP3.
     sources: [NetId; 4],
+    /// A clock failure, a break of each timer whatever SYSCFG_CFGR2 has.
+    failure: NetId,
     /// The internal breaks of [`BREAKS`].
     breaks: [Output; 4],
     /// The OCREF clears of [`CLEARS`].
@@ -178,6 +181,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         requests: REQUESTS,
         filters: [0; 5],
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal)),
+        failure: cx.signal(FAILURE),
         breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
         clears: CLEARS.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)),
         inputs: [
@@ -209,7 +213,7 @@ async fn behaviour(cx: Cx<Syscfg>) {
                 input.output.follow(source, bus);
                 source
             });
-            syscfg.sources.into_iter().chain(inputs)
+            syscfg.sources.into_iter().chain([syscfg.failure]).chain(inputs)
         });
         first(iter::once(cx.written()).chain(nets.map(|net| cx.changed(net)))).await;
     }
@@ -220,10 +224,12 @@ impl Syscfg {
     /// and the other bits a comparator to a break or an OCREF clear.
     fn drive_breaks(&mut self, cx: &mut BusCx) {
         let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
-        let breaks = iter::zip(BREAKS, &mut self.breaks);
-        for ((_, bits), output) in breaks.chain(iter::zip(CLEARS, &mut self.clears)) {
+        let failed = cx.nets.level(self.failure) == Level::High;
+        let breaks = iter::zip(BREAKS, &mut self.breaks).map(|output| (output, failed));
+        let clears = iter::zip(CLEARS, &mut self.clears).map(|output| (output, false));
+        for (((_, bits), output), failed) in breaks.chain(clears) {
             let any = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
-            output.set(if any { Drive::High } else { Drive::Low }, cx);
+            output.set(if any || failed { Drive::High } else { Drive::Low }, cx);
         }
     }
 

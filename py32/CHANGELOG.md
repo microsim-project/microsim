@@ -41,6 +41,11 @@ What changes for users of `microsim-py32`.
   parameters of the chip's description, with the same values.
 - Breaking: the methods of `Config` that set something of the chip, such as
   `param`, fail with `microsim_core::part::SetupError`, which was a `String`.
+- The clock security system of the HSE, RCC_CR's CSSON, which was a fault. As the
+  HSE's clock stops, the chip goes on with the HSI, CSSF requests the NMI, and
+  the timers break. A test stops a crystal by driving one of its pins.
+- A crystal of the HSE that something on the board stops while the chip runs is a
+  fault without CSSON. It went unnoticed before.
 
 ## 0.1.0
 

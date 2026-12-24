@@ -496,7 +496,6 @@ fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.shared.dbp = true;
     for (offset, value) in [
-        (CR, HSION | CSSON),
         (CR, HSION | 1 << 9),
         (CR, HSION | HSEON), // HSE_FREQ is 00.
         (CFGR, 0b010 << 24), // MCO of the HSI_10M.

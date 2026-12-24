@@ -13,6 +13,7 @@ exclude.workspace = true
 autotests = false
 
 [dependencies]
+microsim-arm.workspace = true
 microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-proto.workspace = true
@@ -22,7 +23,6 @@ microsim-proto.workspace = true
 microsim-stm32 = { path = "../stm32", version = "=0.2.0" }
 
 [dev-dependencies]
-microsim-arm.workspace = true
 microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-loader.workspace = true

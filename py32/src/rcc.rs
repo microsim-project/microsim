@@ -89,12 +89,13 @@
 // Check on hardware whether it matters with the PLL divided to 24 MHz.
 //!
 //! With RCC_CR's HSEBYP the HSE runs from a clock on OSC_IN in place of a
-//! crystal: see [`microsim_stm32::bypass`].
+//! crystal: see [`microsim_stm32::bypass`]. CSSON has the clock security system
+//! watch either: see [`css`].
 //!
 //! RCC_CFGR puts a clock out on the pin MCO: see [`outputs`].
 //!
-//! Not modelled, and a fault: the bypass of the LSE, the clock security
-//! systems, the clock output LSCO of the chips before the PY32F040, MCO of the
+//! Not modelled, and a fault: the bypass of the LSE, its clock security
+//! system, the clock output LSCO of the chips before the PY32F040, MCO of the
 //! HSI_10M, HSE/128 for the RTC, the LSI's trim and the start-up times of the
 //! LSI and the PY32F002B's LSE (RCC_ICSCR and RCC_ECSCR), the NRST filter's
 //! switch, the clock of the flash and the SRAM in sleep mode, an oscillator
@@ -134,7 +135,7 @@ use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
 use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use self::calibration::Calibration;
-use crate::Description;
+use crate::{Description, syscfg};
 
 const CR: u32 = 0x00;
 const ICSCR: u32 = 0x04;
@@ -225,7 +226,7 @@ const HSIRDYF: u32 = 1 << 3;
 const HSERDYF: u32 = 1 << 4;
 const PLLRDYF: u32 = 1 << 5;
 const READY_FLAGS: u32 = LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF;
-/// RCC_CICR's CSSC and LSECSSC, which clear flags that the model never sets.
+/// RCC_CIFR's CSSF and LSECSSF, and what clears them in RCC_CICR.
 const CSSC: u32 = 1 << 8;
 const LSECSSC: u32 = 1 << 9;
 
@@ -741,6 +742,8 @@ pub struct Rcc {
     adc_divider: Option<[DriverId; 2]>,
     /// What it has to do with the CTC, on a chip with one.
     calibration: Option<Calibration>,
+    /// What drives [`css::FAILURE`].
+    failure: syscfg::Output,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     pllcfgr: u32,
@@ -912,6 +915,7 @@ impl Rcc {
             ],
             adc_divider,
             calibration: Calibration::new(chip, cx),
+            failure: syscfg::Output::new(css::FAILURE, cx),
             sw: HSISYS,
             pllcfgr: 0,
             ecscr,
@@ -1188,6 +1192,18 @@ impl Rcc {
 
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // With the bypassed HSE as SYSCLK, HCLK has its edges.
+        self.switch_at(tree, self.hse_edges(tree), cx)
+    }
+
+    /// The same, with the edges of the new system clock at `phase` and whole
+    /// periods from it, if that is given.
+    fn switch_at(
+        &mut self,
+        tree: Tree,
+        phase: Option<Time>,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
@@ -1205,8 +1221,6 @@ impl Rcc {
             // The system clock runs whatever else asks for it.
             shared.lsi.request(Requester::SysClk, tree.sws == LSI, now);
         }
-        // With the bypassed HSE as SYSCLK, HCLK has its edges.
-        let phase = self.hse_edges(tree);
         match phase {
             Some(phase) if changed || tree.sws != self.tree.sws => {
                 cx.switch_clock(cx.cycle + 1, rate, phase);
@@ -1295,7 +1309,7 @@ impl Rcc {
         if self.traits.an1065 && self.tree.cr & PLLON != 0 {
             cx.report(Finding::erratum(cx.time(), "Stop mode with the PLL on (RCC_CR PLLON)"));
         }
-        let cr = HSION | self.tree.cr & ADC_DIV;
+        let cr = HSION | self.tree.cr & (ADC_DIV | CSSON);
         self.switch(Tree { cr, sws: HSISYS, ..self.tree }, cx)?;
         self.sw = HSISYS;
         if let Some(hse) = &mut self.hse {
@@ -1323,9 +1337,6 @@ impl Rcc {
         if value & !(CR_BITS | ADC_DIV) != 0 {
             return refused(RESERVED);
         }
-        if value & CSSON != 0 {
-            return refused("the clock security system (RCC_CR HSE_CSSON)");
-        }
         let (old, sws) = (self.tree.cr, self.tree.sws);
         let external = self.traits.hse_is_external;
         // HSEEN has HSEBYP's place.
@@ -1336,6 +1347,8 @@ impl Rcc {
             return refused("a change of RCC_CR's HSEBYP while HSEON is set");
         }
         let mut cr = value & (HSION | HSIDIV | HSEON | HSEBYP | ADC_DIV | PLLON);
+        // "This bit can only be set and cleared by reset."
+        cr |= (value | old) & CSSON;
         // HSION stays set while the HSI is used "directly or indirectly as
         // the system clock".
         if self.hsi_clocks_sysclk() {
@@ -1398,24 +1411,6 @@ impl Rcc {
         match self.bypass {
             Some(_) => shared.give_hse_input(to_oscillator),
             None => shared.give_hse_pins(to_oscillator),
-        }
-    }
-
-    /// Have the chip poll RCC when the clock of a bypassed HSE changes, while
-    /// HSEON is set.
-    fn watch_hse(&self, cx: &mut BusCx) {
-        if let (true, Some(bypass), Some(waker)) =
-            (self.tree.cr & HSEON != 0, self.bypass, &self.waker)
-        {
-            bypass.watch(2, waker, cx);
-        }
-    }
-
-    /// Refuse a change of the clock of a bypassed HSE while HSEON is set.
-    fn check_bypass(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        match self.bypass {
-            Some(bypass) if self.tree.cr & HSEON != 0 => bypass.check(cx.nets),
-            _ => Ok(()),
         }
     }
 
@@ -1932,7 +1927,7 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        let followed = self.check_bypass(cx).and_then(|()| self.follow_sw(cx));
+        let followed = self.check_hse(cx).and_then(|()| self.follow_sw(cx));
         let followed = followed.and_then(|()| self.follow_calibration(cx));
         if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
             cx.fault(fault);
@@ -1940,6 +1935,7 @@ impl Peripheral for Rcc {
         self.follow_timer_clocks(cx);
         self.watch_hse(cx);
         self.update_flags(cx);
+        self.signal_failure(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1950,9 +1946,9 @@ impl Peripheral for Rcc {
         Ok(())
     }
 
-    /// The clock ready interrupt, while a flag is set.
+    /// The clock ready interrupt and the NMI, while a flag is set.
     fn interrupts(&self, _cycle: u64) -> u64 {
-        if self.cifr != 0 { 1 << self.irq } else { 0 }
+        self.requests()
     }
 
     fn set_waker(&mut self, waker: Waker) {
@@ -2017,12 +2013,15 @@ impl Peripheral for Rcc {
 }
 
 pub(crate) mod calibration;
+pub(crate) mod css;
 pub mod outputs;
 
 #[cfg(test)]
 mod bypass_tests;
 #[cfg(test)]
 mod crystal_tests;
+#[cfg(test)]
+mod css_tests;
 #[cfg(test)]
 mod erratum_tests;
 #[cfg(test)]

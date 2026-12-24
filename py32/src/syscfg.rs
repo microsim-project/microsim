@@ -72,6 +72,7 @@ use microsim_stm32::{
 };
 
 use crate::dma;
+use crate::rcc::css::FAILURE;
 
 pub mod f040;
 
@@ -150,18 +151,18 @@ enum Pins {
 
 /// A net that SYSCFG drives, and what to so far.
 #[derive(Clone)]
-struct Output {
+pub(crate) struct Output {
     driver: DriverId,
     driven: Option<Drive>,
 }
 
 impl Output {
-    fn new(signal: &str, cx: &mut Context) -> Self {
+    pub(crate) fn new(signal: &str, cx: &mut Context) -> Self {
         let net = cx.signal(signal);
         Output { driver: cx.sim.add_driver(net, Electrical::PLACEHOLDER), driven: None }
     }
 
-    fn set(&mut self, drive: Drive, cx: &mut BusCx) {
+    pub(crate) fn set(&mut self, drive: Drive, cx: &mut BusCx) {
         if self.driven != Some(drive) {
             self.driven = Some(drive);
             cx.drive(self.driver, drive);
@@ -283,6 +284,8 @@ pub struct Syscfg {
     requests: u32,
     /// The outputs of the voltage detector, COMP1 and COMP2.
     sources: [NetId; 3],
+    /// A clock failure, a break of each timer whatever SYSCFG_CFGR2 has.
+    failure: NetId,
     /// The internal breaks of [`BREAKS`].
     breaks: [Output; 3],
     /// The sources of TIM1's ETR by ETR_SRC_TIM1: the pin, COMP1, COMP2 and the
@@ -327,6 +330,7 @@ fn add_with(pins: Pins, description: &PeripheralDescription, chip: &Description,
         gate: cx.gate(&description.name),
         requests: dma::requests(chip),
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal)),
+        failure: cx.signal(FAILURE),
         breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
         triggers: ["TIM1_ETR", "COMP1_OUT", "COMP2_OUT", "ADC_AWD_OUT"]
             .map(|signal| cx.signal(signal)),
@@ -354,7 +358,8 @@ async fn behaviour(cx: Cx<Syscfg>) {
                 to_tim1.drive(cfgr1, bus);
                 to_tim1.selected(cfgr1)
             });
-            (syscfg.sources, trigger, input)
+            let [detector, comp1, comp2] = syscfg.sources;
+            ([detector, comp1, comp2, syscfg.failure], trigger, input)
         });
         let changes = breaks.into_iter().chain([trigger]).chain(input).map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(changes)).await;
@@ -388,9 +393,10 @@ fn check_clock(gate: Gate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
 impl Syscfg {
     fn drive_breaks(&mut self, cx: &mut BusCx) {
         let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
+        let failed = cx.nets.level(self.failure) == Level::High;
         for ((_, bits), output) in iter::zip(BREAKS, &mut self.breaks) {
             let breaks = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
-            output.set(if breaks { Drive::High } else { Drive::Low }, cx);
+            output.set(if breaks || failed { Drive::High } else { Drive::Low }, cx);
         }
     }
 

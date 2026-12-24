@@ -120,8 +120,8 @@ fn hsebyp_does_not_change_while_hseon_is_set() {
     assert!(fault.contains("a change of RCC_CR's HSEBYP while HSEON is set"), "{fault}");
 }
 
-/// The manual does not say what becomes of the chip when the clock stops, but
-/// for the clock security system, which has no model.
+/// The manual does not say what becomes of the chip when the clock stops
+/// without the clock security system.
 #[test]
 fn a_clock_that_stops_while_hseon_is_set_is_a_fault() {
     let (mut b, driver) = bench(8 * MHZ);
