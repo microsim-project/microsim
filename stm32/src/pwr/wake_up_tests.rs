@@ -205,10 +205,12 @@ fn a_clear_bit_clears_its_own_flag_only() {
 ///
 /// ES0418 rev 6 section 2.2.2, of the STM32G071: "Upon configuring a wakeup
 /// pin (WKUPx), the corresponding wakeup flag (WUFx) might spuriously go high
-/// depending on the state and configuration of the wakeup pin". Not settled:
-/// ES0568 rev 4, of the STM32C031, has no such erratum. RM0490 rev 6 section
-/// 5.4.4 has WP1 at 0 as "High level or rising edge", which the model reads
-/// the same way.
+/// depending on the state and configuration of the wakeup pin". On a revision
+/// B STM32G071 on a NUCLEO-G071RB, enabling WKUP2 at its active level set WUF2
+/// in each of 32 trials, at either polarity, and so did selecting the
+/// polarity that PC13 was at. Not settled: ES0568 rev 4, of the STM32C031, has
+/// no such erratum. RM0490 rev 6 section 5.4.4 has WP1 at 0 as "High level or
+/// rising edge", which the model reads the same way.
 #[test]
 fn configuring_a_pin_at_its_active_level_sets_its_flag() {
     for (part, _) in both() {
@@ -230,7 +232,9 @@ fn configuring_a_pin_at_its_active_level_sets_its_flag() {
 /// clear until the next edge.
 ///
 /// ES0418 rev 6 section 2.2.2 has clearing WUFx after the configuration as
-/// the workaround for the flag that it set.
+/// the workaround for the flag that it set. On a revision B STM32G071 on a
+/// NUCLEO-G071RB, WUF2 stayed clear for the 0.5 ms it was read after CWUF2,
+/// with PC13 held high.
 #[test]
 fn a_flag_cleared_at_the_active_level_stays_clear_until_the_next_edge() {
     let (mut b, pa0) = with_pa0(Drive::High);

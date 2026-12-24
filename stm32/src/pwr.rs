@@ -24,10 +24,11 @@
 //! (WUFx) might spuriously go high depending on the state and configuration
 //! of the wakeup pin", and the second as its workaround, to clear the flag
 //! after the pin is configured.
-// TODO: measure on hardware: whether a pin enabled at its active level always
-// sets its flag, on the C0 too; whether the flag stays clear when it is
-// cleared at that level; and how long an edge takes to set it (the model: it
-// is set at once).
+//!
+//! A revision B STM32G071 on a NUCLEO-G071RB did all of this on WKUP2: its
+//! flag rose at every enable at the active level, stayed clear after CWUF2 at
+//! that level, and read 1 in the same poll as PC13's IDR saw an edge.
+// TODO: measure on hardware: the same on the C0.
 //!
 //! Deep sleep with LPMS at 0 is Stop mode, which "stops all the clocks in
 //! the VCORE domain" (section 6.3). HCLK and PCLK stop, and with them the
