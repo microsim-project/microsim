@@ -1082,7 +1082,9 @@ impl Family {
         // RM0383 rev 4 table 9: "WDG_SW Bit 5 0: Hardware watchdog 1: Software
         // watchdog".
         watchdog_option: "WDG_SW",
-        modelled_options: &[],
+        // Section 3.6.1. RCC refuses Stop and Standby, so what nRST_STDBY and
+        // nRST_STOP do as the chip enters them does not come up.
+        modelled_options: &["RDP", "nWRP", "nRST_STDBY", "nRST_STOP"],
         // DS10314 rev 8 table 39.
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI", start_up: "tsu(HSI)" },
         msi: None,

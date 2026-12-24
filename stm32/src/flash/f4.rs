@@ -45,6 +45,29 @@
 //! 3.7). A block whose lock byte is 0 is not programmed, and sets WRPERR. A
 //! lock byte other than 0x00 and 0xFF is a fault.
 //!
+//! # Option bytes
+//!
+//! They are at 0x1FFF_C000 and 0x1FFF_C008, where firmware can read them (table
+//! 8). Every reset loads them into FLASH_OPTCR. To change them, firmware
+//! unlocks that with two keys in FLASH_OPTKEYR, writes it and sets OPTSTRT,
+//! which programs what it holds (section 3.6.2). WDG_SW takes effect at the
+//! next reset: see [`crate::iwdg`].
+//!
+//! A sector whose nWRP in FLASH_OPTCR is 0 is neither programmed nor erased,
+//! and with any such sector the main flash is not erased. WRPERR is set instead
+//! (section 3.6.4).
+// TODO: measure on hardware whether an nWRP that is written but not programmed
+// protects its sector. Section 3.6.4 has the register's bit do so.
+//!
+//! RDP, the read protection, keeps out debuggers, and code when the chip boots
+//! from another memory than the flash (section 3.6.3). A test is not a
+//! debugger. It reads the flash as it is. Taking back level 1 erases the main
+//! flash first. No option can be programmed at level 2.
+//!
+//! The documents do not say how long the option bytes take. The model has them
+//! take an erase of 16 KB and the programming of two words.
+// TODO: measure it on hardware.
+//!
 //! # Not modelled
 //!
 //! A fault:
@@ -61,7 +84,10 @@
 //!   through its addresses from 0, or by a DMA
 //! - a reset during an operation, after which "the contents of the flash memory
 //!   are not guaranteed"
-//! - the option bytes, and with them the write protection
+//! - OPTSTRT in the same write as another change of FLASH_OPTCR
+//! - the brown-out reset (BOR_LEV) and PCROP (SPRMOD)
+//! - programming an option at level 2 of the read protection, and taking back
+//!   level 1 with a sector under write protection, or before a reset loaded it
 //!
 //! The caches do not hold anything, so firmware that reads a sector it has
 //! erased without a reset of the caches (section 3.5.4) reads what is in the
@@ -74,13 +100,18 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size}
 use microsim_core::sim::{Time, first};
 
 use crate::rcc::lanes;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, supply};
+use crate::{
+    Context, Description, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
+    supply,
+};
 
 pub mod reg {
     pub const ACR: u32 = 0x00;
     pub const KEYR: u32 = 0x04;
+    pub const OPTKEYR: u32 = 0x08;
     pub const SR: u32 = 0x0C;
     pub const CR: u32 = 0x10;
+    pub const OPTCR: u32 = 0x14;
 }
 
 // FLASH_ACR, section 3.8.1.
@@ -93,6 +124,9 @@ const DCRST: u32 = 1 << 12;
 
 // Section 3.8.2.
 pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
+
+// Section 3.8.3.
+pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
 
 // FLASH_SR, section 3.8.4.
 pub const EOP: u32 = 1 << 0;
@@ -117,6 +151,32 @@ pub const ERRIE: u32 = 1 << 25;
 pub const LOCK: u32 = 1 << 31;
 const CR_BITS: u32 = PG | SER | MER | SNB | PSIZE | STRT | EOPIE | ERRIE | LOCK;
 
+// FLASH_OPTCR, section 3.8.6.
+pub const OPTLOCK: u32 = 1 << 0;
+pub const OPTSTRT: u32 = 1 << 1;
+const BOR_LEV: u32 = 0b11 << 2;
+const WDG_SW: u32 = 1 << 5;
+const RDP: u32 = 0xFF << 8;
+const NWRP: u32 = 0xFF << 16;
+const SPRMOD: u32 = 1 << 31;
+/// The option bytes in FLASH_OPTCR.
+const OPTIONS: u32 = !(OPTLOCK | OPTSTRT);
+/// Bits 1:0 of the option bytes themselves, which are not used: table 9.
+const OPTIONS_UNUSED: u32 = 0b01;
+/// Its reserved bits, 30:24 and 4. The manual has them "kept cleared", and yet
+/// gives a reset value of 0x0FFF_AAED, with 27:24 set.
+// TODO: check on hardware what they read as.
+const OPTCR_RESERVED: u32 = 0x7F00_0010;
+const OPTCR_RESERVED_SET: u32 = 0x0F00_0000;
+
+/// The values of RDP for the levels 0 and 2, table 9. Others are level 1.
+const LEVEL_0: u32 = 0xAA << 8;
+const LEVEL_2: u32 = 0xCC << 8;
+
+/// The option bytes, table 8. The user options are the lower half-word of the
+/// first word, and the write protection that of the third.
+pub const OPTION_BYTES: u32 = 0x1FFF_C000;
+
 /// The lowest supply that the prefetch works at, in microvolts.
 const PREFETCH_MIN: i64 = 2_100_000;
 
@@ -133,17 +193,20 @@ const OTP_BLOCK: usize = 32;
 const OTP_LOCKS: usize = 16 * OTP_BLOCK;
 const OTP_SIZE: usize = OTP_LOCKS + 16;
 
-/// The registers that the model implements. The others, for the option bytes,
-/// are faults.
+/// The registers that the model implements.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ACR", offset: reg::ACR, reset: Some(0) },
     ModelledRegister { name: "KEYR", offset: reg::KEYR, reset: Some(0) },
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "OPTKEYR", offset: reg::OPTKEYR, reset: Some(0) },
     ModelledRegister { name: "CR", offset: reg::CR, reset: Some(LOCK) },
+    ModelledRegister { name: "OPTCR", offset: reg::OPTCR, reset: None },
 ];
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("FLASH has one interrupt") };
+    let &[user, protection] = cx.options.as_slice() else { panic!("the options are two words") };
+    let options = protection << 16 | user | OPTCR_RESERVED_SET;
     let by_psize = |symbol: &str| ["x8", "x16", "x32"].map(|x| cx.time(&format!("{symbol}({x})")));
     let regs = Regs {
         base: description.base,
@@ -156,21 +219,27 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             all: by_psize("tME"),
         },
         otp: [0xFF; OTP_SIZE],
+        options,
+        loaded: options,
+        optcr: options | OPTLOCK,
         acr: 0,
         cr: LOCK,
         sr: 0,
         raised_at: 0,
         first_key: false,
+        first_option_key: false,
         operation: None,
         busy: false,
         waiting: false,
         interrupted: false,
     };
+    cx.shared.loaded = regs.options_for_others(cx.shared.loaded);
     let last = description.base + description.size - 1;
     let peripheral = Async::new(regs, behaviour);
     let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
     cx.builder.programs(id, "flash");
     cx.builder.claim(id, OTP, OTP + (OTP_SIZE as u32 - 1));
+    cx.builder.claim(id, OPTION_BYTES, OPTION_BYTES + 15);
 }
 
 /// FLASH's behaviour: it runs the operations that the registers start.
@@ -245,6 +314,12 @@ enum Operation {
     },
     /// Erase the main flash.
     All,
+    /// Program the option bytes with these, after an erase of the main flash if
+    /// `erase`.
+    Options {
+        options: u32,
+        erase: bool,
+    },
 }
 
 /// How long the operations take: DS10314 rev 8 table 45.
@@ -268,6 +343,12 @@ pub struct Regs {
     times: Times,
     /// The OTP area, lock bytes included.
     otp: [u8; OTP_SIZE],
+    /// The option bytes, as FLASH_OPTCR has them, and those that the last reset
+    /// loaded.
+    options: u32,
+    loaded: u32,
+    /// FLASH_OPTCR.
+    optcr: u32,
     acr: u32,
     cr: u32,
     /// FLASH_SR without BSY.
@@ -276,6 +357,7 @@ pub struct Regs {
     raised_at: u64,
     /// The first key of the two was written.
     first_key: bool,
+    first_option_key: bool,
     /// The operation that was started, until the function takes it.
     operation: Option<Operation>,
     busy: bool,
@@ -307,6 +389,15 @@ fn sector(number: u32, flash_size: u32) -> Option<(u32, u32)> {
     (offset < flash_size).then_some((offset, size))
 }
 
+/// The number of the sector that has `offset`.
+fn sector_at(offset: u32) -> u32 {
+    match offset >> 14 {
+        number @ 0..4 => number,
+        4..8 => 4,
+        _ => 4 + (offset >> 17),
+    }
+}
+
 impl Regs {
     /// Whether `addr` is in the main flash, or where it shows at 0.
     fn is_flash(&self, addr: u32) -> bool {
@@ -327,6 +418,36 @@ impl Regs {
         Some(bytes.iter().rev().fold(0, |word, &byte| word << 8 | u32::from(byte)))
     }
 
+    /// What the option bytes have at `addr`, if that is there.
+    fn option_bytes(&self, addr: u32, size: Size) -> Option<Result<u32, PeripheralFault>> {
+        let offset = addr.checked_sub(OPTION_BYTES).filter(|offset| *offset < 16)?;
+        let (word, byte) = (offset / 8, offset % 8);
+        if byte + size.bytes() > 2 {
+            return Some(refused("reading a reserved part of the option bytes"));
+        }
+        let (mask, shift) = lanes(byte, size);
+        Some(Ok((self.options >> (16 * word) & mask) >> shift))
+    }
+
+    /// The loaded options that others go by, in place of those in `others`.
+    fn options_for_others(&self, others: LoadedOptions) -> LoadedOptions {
+        LoadedOptions {
+            hardware_watchdog: self.loaded & WDG_SW == 0,
+            read_protected: self.loaded & RDP != LEVEL_0,
+            ..others
+        }
+    }
+
+    /// Whether any of `sectors`, a bit each, is under write protection.
+    fn is_protected(&self, sectors: u32) -> bool {
+        !self.optcr & sectors << 16 & NWRP != 0
+    }
+
+    /// The sectors of the flash, a bit each.
+    fn sectors(&self) -> u32 {
+        (0..8).filter(|&number| sector(number, self.flash.1).is_some()).map(|n| 1 << n).sum()
+    }
+
     fn psize(&self) -> usize {
         ((self.cr & PSIZE) >> 8) as usize
     }
@@ -340,6 +461,11 @@ impl Regs {
             Operation::Sector { size: 0x1_0000, .. } => &self.times.sectors[1],
             Operation::Sector { .. } => &self.times.sectors[2],
             Operation::All => &self.times.all,
+            Operation::Options { erase, .. } => {
+                let first = if erase { self.times.all[self.psize()] } else { Time::ZERO };
+                let [program, erase] = [self.times.program, self.times.sectors[0][self.psize()]];
+                return first + erase + program + program;
+            }
         };
         by_size[self.psize()]
     }
@@ -380,10 +506,17 @@ impl Regs {
                 cx.memory(MemoryRequest::Erase { addr: first, len: size });
             }
             Operation::All => cx.memory(MemoryRequest::Erase { addr: start, len: size }),
+            Operation::Options { options, erase } => {
+                if erase {
+                    cx.memory(MemoryRequest::Erase { addr: start, len: size });
+                }
+                self.options = options;
+            }
         }
         cx.memory(MemoryRequest::Open(start));
         self.busy = false;
         self.cr &= !STRT;
+        self.optcr &= !OPTSTRT;
         if self.cr & EOPIE != 0 {
             self.raise(EOP, cx);
         }
@@ -441,6 +574,9 @@ impl Regs {
                     return undefined("an OTP block whose lock byte is neither 0x00 nor 0xFF");
                 }
             }
+        } else if self.is_protected(1 << sector_at(addr - self.flash.0)) {
+            self.fail(WRPERR, cx);
+            return Ok(());
         }
         self.start(Operation::Program { addr, size, value }, cx)
     }
@@ -449,15 +585,22 @@ impl Regs {
     fn erase(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let operation = match self.cr & (SER | MER) {
             0 => return undefined("FLASH_CR's STRT with neither SER nor MER set"),
-            SER => match sector((self.cr & SNB) >> 3, self.flash.1) {
-                Some((offset, size)) => Operation::Sector { first: self.flash.0 + offset, size },
-                None => {
-                    // Section 3.6.4: "the Sector Number SNB field is not
-                    // valid".
+            SER => {
+                let number = (self.cr & SNB) >> 3;
+                let found =
+                    sector(number, self.flash.1).filter(|_| !self.is_protected(1 << number));
+                let Some((offset, size)) = found else {
+                    // Section 3.6.4: also as "the Sector Number SNB field is
+                    // not valid".
                     self.fail(WRPERR, cx);
                     return Ok(());
-                }
-            },
+                };
+                Operation::Sector { first: self.flash.0 + offset, size }
+            }
+            MER if self.is_protected(self.sectors()) => {
+                self.fail(WRPERR, cx);
+                return Ok(());
+            }
             MER => Operation::All,
             _ => {
                 return refused(
@@ -494,20 +637,90 @@ impl Regs {
         Ok(())
     }
 
+    /// Take a key of `keys`, of which `first` says whether the first came.
+    /// Returns whether it was the second.
+    fn key(value: u32, keys: [u32; 2], first: &mut bool) -> Result<bool, PeripheralFault> {
+        let second = std::mem::replace(first, true);
+        if value != keys[usize::from(second)] {
+            return refused("a wrong key in FLASH_KEYR or FLASH_OPTKEYR, which is a bus error,");
+        }
+        *first = !second;
+        Ok(second)
+    }
+
     /// Take a key for FLASH_CR, section 3.5.1.
     fn write_key(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.busy || self.cr & LOCK == 0 {
             return refused("a key in FLASH_KEYR while FLASH_CR is not locked");
         }
-        let second = std::mem::replace(&mut self.first_key, true);
-        if value != KEYS[usize::from(second)] {
-            return refused("a wrong key in FLASH_KEYR, which is a bus error,");
-        }
-        if second {
-            self.first_key = false;
+        if Regs::key(value, KEYS, &mut self.first_key)? {
             self.cr &= !LOCK;
         }
         Ok(())
+    }
+
+    /// Take a key for FLASH_OPTCR, section 3.6.2.
+    fn write_option_key(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if self.busy || self.optcr & OPTLOCK == 0 {
+            return refused("a key in FLASH_OPTKEYR while FLASH_OPTCR is not locked");
+        }
+        if Regs::key(value, OPTION_KEYS, &mut self.first_option_key)? {
+            self.optcr &= !OPTLOCK;
+        }
+        Ok(())
+    }
+
+    /// Write FLASH_OPTCR, section 3.8.6. A write while it is locked does
+    /// nothing.
+    fn write_optcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.optcr & OPTLOCK != 0 {
+            return Ok(());
+        }
+        if (value ^ self.optcr) & OPTCR_RESERVED != 0 {
+            return refused("a change of a reserved bit of FLASH_OPTCR");
+        }
+        if value & SPRMOD != 0 {
+            return refused("the PCROP of the flash (FLASH_OPTCR SPRMOD)");
+        }
+        if value & OPTSTRT == 0 {
+            self.optcr = value;
+            return Ok(());
+        }
+        // TODO: measure on hardware what one write of all does.
+        if (value ^ self.optcr) & !OPTSTRT != 0 {
+            return refused("setting FLASH_OPTCR's OPTSTRT in the write that changes an option");
+        }
+        let options = value & OPTIONS | OPTIONS_UNUSED;
+        let erase = self.lifts_protection(options)?;
+        self.start(Operation::Options { options, erase }, cx)?;
+        self.optcr = value;
+        Ok(())
+    }
+
+    /// Whether programming the option bytes with `options` takes the read
+    /// protection from level 1 to level 0, so that the chip erases the main
+    /// flash first: section 3.6.3.
+    fn lifts_protection(&self, options: u32) -> Result<bool, PeripheralFault> {
+        if options & BOR_LEV != BOR_LEV {
+            return refused("the brown-out reset (FLASH_OPTCR BOR_LEV)");
+        }
+        let [new, programmed, loaded] = [options, self.options, self.loaded].map(|o| o & RDP);
+        if programmed == LEVEL_2 || loaded == LEVEL_2 {
+            return refused("programming the option bytes at level 2 of the read protection");
+        }
+        if new != LEVEL_0 || programmed == LEVEL_0 && loaded == LEVEL_0 {
+            return Ok(false);
+        }
+        if programmed == LEVEL_0 || loaded == LEVEL_0 {
+            return refused("a second change of the read protection's level without a reset");
+        }
+        if self.is_protected(self.sectors()) {
+            return refused(
+                "the erase that comes with taking back the read protection, with a sector under \
+                 write protection (FLASH_OPTCR nWRP)",
+            );
+        }
+        Ok(true)
     }
 
     /// Write FLASH_CR, section 3.8.5. A write while it is locked does nothing.
@@ -560,16 +773,20 @@ impl MemoryMapped for Regs {
         if let Some(word) = self.otp_word(addr, size) {
             return if self.busy { self.defer(cx) } else { Ok(word) };
         }
+        if let Some(bytes) = self.option_bytes(addr, size) {
+            return if self.busy { self.defer(cx) } else { bytes };
+        }
         let offset = addr - self.base;
         let value = match offset & !3 {
             reg::ACR => self.acr,
-            // The key register is write-only. Its reset value is 0.
-            reg::KEYR => 0,
+            // The key registers are write-only. Their reset value is 0.
+            reg::KEYR | reg::OPTKEYR => 0,
             reg::SR => self.sr | if self.busy { BSY } else { 0 },
-            // Section 3.8.5: "no wait state when no flash memory operation is
-            // ongoing".
-            reg::CR if self.busy => return self.defer(cx),
+            // Sections 3.8.5 and 3.8.6: "no wait state when no flash memory
+            // operation is ongoing".
+            reg::CR | reg::OPTCR if self.busy => return self.defer(cx),
             reg::CR => self.cr,
+            reg::OPTCR => self.optcr,
             _ => return Err(self.names.no_model(offset)),
         };
         let (mask, shift) = lanes(offset, size);
@@ -586,6 +803,9 @@ impl MemoryMapped for Regs {
         if self.is_flash(addr) || Regs::in_otp(addr).is_some() {
             return self.write_flash(addr, size, value, cx);
         }
+        if (OPTION_BYTES..OPTION_BYTES + 16).contains(&addr) {
+            return refused("a write to the option bytes other than through FLASH_OPTCR");
+        }
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let written = value << shift & mask;
@@ -599,8 +819,11 @@ impl MemoryMapped for Regs {
             }
             // Section 3.5.1: a write "with the BSY bit set causes the AHB bus
             // to stall until the BSY bit is cleared".
-            reg::CR if self.busy => self.defer(cx).map(|_| ()),
+            // Section 3.8.6 has wait states for FLASH_OPTCR too.
+            reg::CR | reg::OPTCR if self.busy => self.defer(cx).map(|_| ()),
             reg::CR => self.write_cr(self.cr & !mask | written, cx),
+            reg::OPTKEYR => self.write_option_key(value),
+            reg::OPTCR => self.write_optcr(self.optcr & !mask | written, cx),
             _ => Err(self.names.no_model(offset)),
         }
     }
@@ -621,10 +844,16 @@ impl Registers for Regs {
         Ok(false)
     }
 
-    /// The registers go back to their reset values, and the OTP area stays. The
-    /// flash latency is the clock tree's, which the chip puts back itself.
-    fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
-        *self = Regs { otp: self.otp, interrupted: self.busy, ..initial.clone() };
+    /// The registers go back to their reset values, and the OTP area and the
+    /// option bytes stay, which are loaded: section 3.8.6, "at reset release".
+    /// The flash latency is the clock tree's, which the chip puts back itself.
+    fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        let options = self.options;
+        let kept = Regs { otp: self.otp, options, loaded: options, ..initial.clone() };
+        *self = Regs { optcr: options | OPTLOCK, interrupted: self.busy, ..kept };
+        let shared = cx.shared_mut::<Shared>();
+        // The chip has put back those it was built with.
+        shared.load_options(self.options_for_others(shared.loaded));
     }
 }
 

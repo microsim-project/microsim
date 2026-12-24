@@ -53,6 +53,10 @@ fn sector_bits(number: u32) -> u32 {
 impl Bench {
     /// A chip out of reset.
     fn locked() -> Self {
+        Bench::of(Config::new(device()))
+    }
+
+    fn of(config: Config) -> Self {
         let elf = thumb_asm!(
             "
                 .word 0x20001000, main
@@ -61,7 +65,7 @@ impl Bench {
                 b .
             "
         );
-        let config = Config::new(device()).params(Param::Typical).skip_start_up();
+        let config = config.params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
         mcu.set_volts(3.3);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
@@ -87,6 +91,32 @@ impl Bench {
         for key in KEYS {
             self.set(reg::KEYR, key);
         }
+    }
+
+    /// Unlock FLASH_OPTCR and write `options` to it.
+    #[track_caller]
+    fn choose(&mut self, options: u32) -> &mut Self {
+        for key in OPTION_KEYS {
+            self.set(reg::OPTKEYR, key);
+        }
+        self.set(reg::OPTCR, options)
+    }
+
+    /// Program the option bytes with `options`. The time that takes.
+    #[track_caller]
+    fn program_options(&mut self, options: u32) -> Time {
+        let start = self.mcu.now();
+        self.choose(options).set(reg::OPTCR, options | OPTSTRT);
+        assert_eq!(self.sr() & BSY, BSY);
+        self.until_ready(start)
+    }
+
+    /// Reset the chip, and wait until it runs.
+    fn reset(&mut self) -> &mut Self {
+        self.mcu.reset(Reset::External).unwrap();
+        self.pass_us(100);
+        self.mcu.cpu.pc = IN_RAM + 2;
+        self
     }
 
     /// Write a register, and give it a few cycles.
@@ -461,6 +491,175 @@ fn a_start_that_the_manual_leaves_open_is_a_fault() {
     }
 }
 
+// ---- the option bytes ----
+
+/// FLASH_OPTCR as shipped, without OPTLOCK: RM section 3.8.6, whose reset value
+/// is 0x0FFF_AAED.
+const SHIPPED: u32 = 0x0FFF_AAEC;
+
+/// RM section 3.8.6: the reset value has the option bytes and OPTLOCK. RM
+/// tables 8 and 9: RDP and the user options are at 0x1FFF_C000, nWRP at
+/// 0x1FFF_C008.
+#[test]
+fn optcr_and_the_option_bytes_are_as_shipped() {
+    let mut b = Bench::locked();
+    assert_eq!(b.get(reg::OPTCR), SHIPPED | OPTLOCK);
+    let half = |b: &mut Bench, at| b.mcu.read(OPTION_BYTES + at, Size::Half).unwrap();
+    assert_eq!((half(&mut b, 0), half(&mut b, 8)), (0xAAED, 0x0FFF));
+    assert_eq!(b.mcu.read(OPTION_BYTES + 1, Size::Byte).unwrap(), 0xAA);
+    let text = b.mcu.read(OPTION_BYTES + 2, Size::Half).unwrap_err().to_string();
+    assert!(text.contains("a reserved part of the option bytes"), "{text}");
+}
+
+/// RM section 3.6.2: OPTKEY1 and OPTKEY2 unlock FLASH_OPTCR, and OPTLOCK locks
+/// it. A locked one takes no write.
+#[test]
+fn two_keys_unlock_optcr_and_optlock_locks_it() {
+    let mut b = Bench::locked();
+    let changed = SHIPPED & !(1 << 16);
+    b.set(reg::OPTCR, changed);
+    assert_eq!(b.get(reg::OPTCR), SHIPPED | OPTLOCK);
+    b.choose(changed);
+    assert_eq!(b.get(reg::OPTCR), changed);
+    b.set(reg::OPTCR, changed | OPTLOCK).set(reg::OPTCR, SHIPPED);
+    assert_eq!(b.get(reg::OPTCR), changed | OPTLOCK);
+    assert!(b.refusal(reg::OPTKEYR, OPTION_KEYS[1]).contains("a wrong key"));
+}
+
+/// RM section 3.6.2: OPTSTRT programs what FLASH_OPTCR holds, and a reset loads
+/// it (section 3.8.6). Without OPTSTRT, a reset loads the option bytes as they
+/// were.
+#[test]
+fn options_are_programmed_by_optstrt_and_loaded_by_a_reset() {
+    let mut b = Bench::locked();
+    let changed = SHIPPED & !(0b101 << 16);
+    b.choose(changed).reset();
+    assert_eq!(b.get(reg::OPTCR), SHIPPED | OPTLOCK);
+    b.program_options(changed);
+    assert_eq!(b.get(reg::OPTCR), changed, "OPTSTRT is cleared");
+    let half = |at| b.mcu.read(OPTION_BYTES + at, Size::Half).unwrap();
+    assert_eq!([0, 8].map(half), [0xAAED, 0x0FFA]);
+    assert_eq!(b.reset().get(reg::OPTCR), changed | OPTLOCK);
+}
+
+/// RM section 3.6.4: a sector whose nWRP bit is low "cannot be erased or
+/// programmed", and then "a mass erase cannot be performed". WRPERR is set.
+#[test]
+fn a_write_protected_sector_is_neither_programmed_nor_erased() {
+    let config = Config::new(device()).option("nWRP", 0xFF & !(1 << 2 | 1 << 5));
+    let mut b = Bench::of(config);
+    b.unlock();
+    // The last word of each sector around those protected, and the first.
+    for (offset, is_protected) in [
+        (0x7FFC, false),
+        (0x8000, true),
+        (0xBFFC, true),
+        (0xC000, false),
+        (0x1_FFFC, false),
+        (0x2_0000, true),
+        (0x3_FFFC, true),
+        (0x4_0000, false),
+    ] {
+        b.set(reg::CR, PG | X32).store(FLASH + offset, Size::Word, 0).pass_us(20);
+        let expected = if is_protected { (WRPERR, u32::MAX) } else { (0, 0) };
+        assert_eq!((b.sr(), b.word(FLASH + offset)), expected, "{offset:#x}");
+        b.set(reg::SR, WRPERR);
+    }
+    for cr in [sector_bits(2) | X32, sector_bits(5) | X32, MER | X32] {
+        b.set(reg::CR, cr).set(reg::CR, cr | STRT);
+        assert_eq!((b.sr(), b.get(reg::CR)), (WRPERR, cr));
+        b.set(reg::SR, WRPERR);
+    }
+    b.set(reg::CR, sector_bits(3) | X32).erase();
+    assert_eq!(b.word(FLASH + 0xC000), u32::MAX);
+}
+
+/// The same with a protection that firmware takes off: the sector can be
+/// programmed as FLASH_OPTCR's bit is high.
+#[test]
+fn a_sector_is_programmed_after_its_protection_is_taken_off() {
+    let mut b = Bench::of(Config::new(device()).option("nWRP", 0));
+    b.unlock();
+    b.program_options(SHIPPED);
+    b.set(reg::CR, PG | X32).store(TARGET, Size::Word, 0).pass_us(20);
+    assert_eq!((b.sr(), b.word(TARGET)), (0, 0));
+}
+
+/// RM section 3.8.6: "When changing the WDG mode from hardware to software or
+/// from software to hardware, a system reset is required to make the change
+/// effective." RM section 15.3.1: the hardware watchdog runs from the reset,
+/// and so resets the chip after 512 ms (table 60, with the LSI at 32 kHz).
+#[test]
+fn the_hardware_watchdog_starts_with_the_reset_after_wdg_sw_is_programmed() {
+    let mut b = Bench::locked();
+    b.program_options(SHIPPED & !WDG_SW);
+    let resets = |b: &Bench| b.mcu.chip.last_reset().map(|(cause, _)| cause);
+    b.pass_us(1_000_000);
+    assert_eq!(resets(&b), None);
+    b.reset().pass_us(400_000);
+    assert_eq!(resets(&b), Some(Reset::External));
+    b.pass_us(200_000);
+    assert_eq!(resets(&b), Some(Reset::Watchdog));
+}
+
+/// RM section 3.6.3: "When Level 1 is active, programming the protection option
+/// byte (RDP) to Level 0 causes the flash memory to be mass-erased", and "when
+/// the protection level is increased there is no mass erase".
+#[test]
+fn taking_back_the_read_protection_erases_the_main_flash() {
+    let level = |rdp: u32| SHIPPED & !RDP | rdp << 8;
+    let mut b = bench(PG | X32);
+    for address in [TARGET, OTP] {
+        b.store(address, Size::Word, 0x1234_5678).pass_us(20);
+    }
+    b.program_options(level(0x55));
+    b.reset().unlock();
+    b.set(reg::CR, X32);
+    b.program_options(level(0x33));
+    assert_eq!(b.word(TARGET), 0x1234_5678, "one level 1 for another");
+    b.set(reg::OPTCR, level(0x33) | OPTLOCK);
+    let took = b.program_options(level(0xAA));
+    // DS table 45: 4 s for the mass erase.
+    assert!(took >= Time::from_ms(4000), "{took}");
+    assert_eq!([TARGET, FLASH, OTP].map(|at| b.word(at)), [u32::MAX, u32::MAX, 0x1234_5678]);
+}
+
+/// Options that the model leaves out, and changes that the manual does not
+/// describe.
+#[test]
+fn other_changes_of_the_options_are_a_fault() {
+    let config = || Config::new(device());
+    for (config, options, what) in [
+        (config(), SHIPPED | SPRMOD, "PCROP"),
+        (config(), SHIPPED & !(1 << 24), "a reserved bit of FLASH_OPTCR"),
+        (config(), SHIPPED | 1 << 4, "a reserved bit of FLASH_OPTCR"),
+        (config(), SHIPPED & !(1 << 16) | OPTSTRT, "in the write that changes an option"),
+    ] {
+        let mut b = Bench::of(config);
+        let text = b.choose(SHIPPED).refusal(reg::OPTCR, options);
+        assert!(text.contains(what), "{text}");
+    }
+    for (config, options, what) in [
+        (config(), SHIPPED & !(1 << 2), "the brown-out reset"),
+        (config().option("RDP", 0xCC), 0x0FFF_CCEC, "at level 2 of the read protection"),
+        (config().option("RDP", 0).option("nWRP", 0xFE), 0x0FFE_AAEC, "under write protection"),
+    ] {
+        let mut b = Bench::of(config);
+        let text = b.choose(options).refusal(reg::OPTCR, options | OPTSTRT);
+        assert!(text.contains(what), "{text}");
+    }
+    let mut b = Bench::locked();
+    b.program_options(SHIPPED & !RDP);
+    let text = b.set(reg::OPTCR, SHIPPED).refusal(reg::OPTCR, SHIPPED | OPTSTRT);
+    assert!(text.contains("without a reset"), "{text}");
+    let text = b.mcu.write(OPTION_BYTES, Size::Half, 0).unwrap_err().to_string();
+    assert!(text.contains("other than through FLASH_OPTCR"), "{text}");
+    // The config refuses what the model leaves out too.
+    for (name, value) in [("BOR_LEV", 0), ("SPRMOD", 1)] {
+        assert!(Standalone::new(config().option(name, value)).is_err(), "{name}");
+    }
+}
+
 // ---- interrupts ----
 
 /// RM section 3.5.5 and 3.8.4: EOP is set at the end of an operation if EOPIE
@@ -598,8 +797,6 @@ fn other_writes_are_a_fault() {
         (reg::ACR, 1 << 13, "a reserved bit of FLASH_ACR"),
         (reg::SR, 1 << 9, "a reserved bit of FLASH_SR"),
         (reg::CR, 1 << 7, "a reserved bit of FLASH_CR"),
-        (0x08, 0x0819_2A3B, "OPTKEYR"),
-        (0x14, 0, "OPTCR"),
     ] {
         let text = b.refusal(register, value);
         assert!(text.contains(what), "{text}");
