@@ -1,0 +1,761 @@
+//! CAN 2.0: what the controllers of chips and the nodes of a test bench share
+//! to take part in the traffic of a bus.
+//!
+//! Written from Robert Bosch's CAN Specification 2.0 of September 1991, whose
+//! part B has frames in the Standard Format and the Extended Format. The
+//! sections cited are those of part B. CAN FD is not modelled.
+//!
+//! # The bus
+//!
+//! A bus is either dominant, a 0, or recessive, a 1. It is dominant if any node
+//! drives it so. Here it is one net that is low while dominant, and that a
+//! pull-up, which is the board's to add, holds high while recessive. CANH and
+//! CANL are not modelled.
+//!
+//! A controller has a push-pull TX and an RX, and is on the bus through a
+//! [`transceiver`]. A node that has none, such as one of a test bench, is on it
+//! with [`Connection::on_bus`].
+//!
+//! # A node
+//!
+//! [`Node`] sends and receives [`Frame`]s bit by bit. It arbitrates,
+//! acknowledges, signals errors and overload, counts errors, and goes bus off
+//! and recovers from it (sections 3, 7 and 8). Whose node it is, such as the
+//! registers of a controller, is its [`Host`]: it offers the frame to send next
+//! and hears of each [`Event`].
+//!
+//! A frame that lost arbitration or met an error is offered again as long as
+//! the host does so. The bus then has it as soon as it is idle.
+//!
+//! # Bit timing
+//!
+//! The node counts the time quanta of [`BitTiming`] on a clock of its own. It
+//! synchronises to the edges from recessive to dominant, hard while the bus is
+//! idle, else by no more than the jump width (section 10). Nodes whose clocks
+//! are too far apart, or whose bit rates differ, therefore get errors as on
+//! hardware. These are part of the protocol, and not findings.
+//!
+//! # Inside a chip
+//!
+//! A [`Node`] runs as a task, or inside a chip as part of an `async`
+//! peripheral: see [`Context`]. The peripheral has to be in an oscillator of
+//! its own, whose clock is the one that [`Node::new`] takes. A controller that
+//! is reset drops the node, and starts another with the counters that it keeps.
+// TODO: measure on hardware: how a controller's input lags the bus by its
+// synchroniser, and whether it takes three samples of a bit.
+
+use std::pin::{Pin, pin};
+
+use microsim_core::Finding;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Builder, Clock, Time, first};
+
+pub use self::frame::{Frame, Id};
+use crate::Context;
+
+mod frame;
+
+#[cfg(test)]
+mod tests;
+
+/// The electrical characteristics of the drivers.
+// TODO: those of a transceiver on CANH and CANL, once nets have two wires.
+const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+
+/// The bits of an error flag and an overload flag (sections 3.2.3 and 3.2.4).
+const FLAG: u32 = 6;
+
+/// The bits of an error delimiter and an overload delimiter (the same).
+const DELIMITER: u32 = 8;
+
+/// The bits of END OF FRAME (section 3.2.1).
+const END_OF_FRAME: u32 = 7;
+
+/// The bits of an intermission, and those that an error passive transmitter
+/// waits after one (section 3.2.5).
+const INTERMISSION: u32 = 3;
+const SUSPEND_TRANSMISSION: u32 = 8;
+
+/// The equal bits after which a stuff bit follows (section 6).
+const STUFFED_AFTER: u32 = 5;
+
+/// The recessive bits in a row that a node waits for before it takes part, and
+/// how often one that is bus off does (section 8, rule 12).
+const IDLE_BITS: u32 = 11;
+const RECOVERY: u8 = 128;
+
+/// The error count from which a node is error passive, and that from which it
+/// is bus off (section 8, rules 9 and 10).
+const PASSIVE: u16 = 128;
+const BUS_OFF: u16 = 256;
+
+/// The TX and RX of a controller.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    /// Low to have the bus dominant.
+    pub tx: NetId,
+    /// Low while the bus is dominant.
+    pub rx: NetId,
+}
+
+/// The driver and the net that connect a node, for [`Node::new`].
+///
+/// A chip makes it as it is built, before its peripherals run.
+#[derive(Clone, Copy, Debug)]
+pub struct Connection {
+    tx: DriverId,
+    /// What it drives for a recessive bit.
+    recessive: Drive,
+    rx: NetId,
+    by: &'static str,
+}
+
+impl Connection {
+    /// Connect through the TX and RX of a controller, of which it drives TX
+    /// push-pull, high from now on. `by` names the node in findings, such as "a
+    /// CAN controller".
+    pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Connection {
+        let tx = sim.add_driver(pins.tx, ELECTRICAL);
+        sim.push_pull(tx, by);
+        sim.drive(tx, Drive::High);
+        Connection { tx, recessive: Drive::High, rx: pins.rx, by }
+    }
+
+    /// Connect to the bus itself, as if through a transceiver without delays.
+    pub fn on_bus(sim: &mut Builder, bus: NetId, by: &'static str) -> Connection {
+        Connection { tx: sim.add_driver(bus, ELECTRICAL), recessive: Drive::HighZ, rx: bus, by }
+    }
+
+    /// Have the node send nothing, for when a [`Node`] was dropped while it
+    /// did.
+    pub fn release(&self, cx: &impl Context) {
+        cx.drive(self.tx, self.recessive);
+    }
+}
+
+/// Connect the controller on `pins` to `bus`, as a transceiver does. Each way
+/// takes half of `loop_delay`, the time from TX to RX.
+///
+/// A TX that nothing drives leaves the bus recessive, as the pull-up of a
+/// transceiver's TXD does.
+pub fn transceiver(sim: &mut Builder, pins: Pins, bus: NetId, loop_delay: Time) {
+    let delay = Time::from_ps(loop_delay.as_ps() / 2);
+    let to_bus = sim.add_driver(bus, ELECTRICAL);
+    let to_rx = sim.add_driver(pins.rx, ELECTRICAL);
+    sim.push_pull(to_rx, "a CAN transceiver");
+    sim.drive(to_rx, Drive::High);
+    let ways = [(pins.tx, to_bus, Drive::HighZ), (bus, to_rx, Drive::High)];
+    for (from, to, recessive) in ways {
+        sim.spawn(move |cx| async move {
+            // The level that is under way, and when it arrives.
+            let mut under_way = Vec::new();
+            let mut last = false;
+            loop {
+                let level = cx.level(from);
+                if matches!(level, Level::Unknown | Level::Conflict) {
+                    let by = "a CAN transceiver";
+                    cx.report(Finding::unknown_input(from, cx.now(), by));
+                }
+                let dominant = level == Level::Low;
+                if dominant != last {
+                    under_way.push((cx.now() + delay, dominant));
+                    last = dominant;
+                }
+                while let Some(&(at, dominant)) = under_way.first()
+                    && at <= cx.now()
+                {
+                    cx.drive(to, if dominant { Drive::Low } else { recessive });
+                    under_way.remove(0);
+                }
+                match under_way.first() {
+                    Some(&(at, _)) => _ = first([cx.changed(from), cx.until(at)]).await,
+                    None => cx.changed(from).await,
+                }
+            }
+        });
+    }
+}
+
+/// How a node divides its bits (section 10). A bit is a quantum that its edge
+/// is expected in, then `before_sample` quanta to the sample point, then
+/// `after_sample` quanta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BitTiming {
+    /// The cycles of the node's clock in a time quantum.
+    pub prescaler: u32,
+    /// The quanta of PROP_SEG and PHASE_SEG1.
+    pub before_sample: u32,
+    /// The quanta of PHASE_SEG2.
+    pub after_sample: u32,
+    /// The resynchronisation jump width, in quanta.
+    pub jump_width: u32,
+}
+
+impl BitTiming {
+    /// The time quanta of a bit.
+    pub fn quanta(&self) -> u32 {
+        1 + self.before_sample + self.after_sample
+    }
+}
+
+/// What a node does besides taking part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mode {
+    /// Hear itself alone, and send nothing.
+    pub internal: bool,
+    /// Acknowledge what it sends.
+    pub acknowledges_itself: bool,
+    /// Neither acknowledge frames nor signal errors or overload.
+    pub silent: bool,
+}
+
+/// TRANSMIT ERROR COUNT and RECEIVE ERROR COUNT (section 8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// A node with 256 or more is bus off.
+    pub transmit: u16,
+    /// 255 at most. In a node that is bus off, how often it has seen the 11
+    /// recessive bits that it has to see 128 times to recover.
+    pub receive: u8,
+}
+
+impl Counters {
+    /// Whether a node with these is error passive (section 8, rule 9), or bus
+    /// off.
+    pub fn is_passive(&self) -> bool {
+        self.transmit >= PASSIVE || u16::from(self.receive) >= PASSIVE
+    }
+
+    /// Whether a node with these is bus off (section 8, rule 10).
+    pub fn is_bus_off(&self) -> bool {
+        self.transmit >= BUS_OFF
+    }
+}
+
+/// The types of error of section 7.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The bus was not as the node drove it.
+    Bit,
+    /// A sixth equal bit where a stuff bit has to be.
+    Stuff,
+    /// The CRC sequence is not that of the frame.
+    Crc,
+    /// A dominant bit where the frame has a recessive one by its form.
+    Form,
+    /// No node acknowledged the frame.
+    Acknowledgement,
+}
+
+/// What a node tells its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A frame starts, which the node transmits, or which it receives.
+    Started { transmits: bool },
+    /// The node lost arbitration and now receives the frame. The first bit of
+    /// the identifier is at 0.
+    ArbitrationLost { position: u8 },
+    /// A frame is valid for its receivers (section 5), and has been
+    /// acknowledged.
+    Received(Frame),
+    /// The frame that the node sent is valid for its transmitter (section 5).
+    Transmitted,
+    /// The node found an error, and signals it next.
+    Error { kind: ErrorKind, transmits: bool },
+    /// The node has recovered from being bus off.
+    Recovered,
+}
+
+/// Whose node it is.
+pub trait Host: Send {
+    /// The frame to send, if there is one. The node asks for it whenever it may
+    /// start one, also when the last was not sent.
+    fn frame(&mut self) -> Option<Frame>;
+
+    /// Wait until [`Host::frame`] or [`Host::mode`] may answer otherwise.
+    fn changed(&mut self) -> impl Future<Output = ()> + Send;
+
+    /// What the node does besides taking part. It asks for each bit.
+    fn mode(&self) -> Mode {
+        Mode::default()
+    }
+
+    /// Hear of what has happened, as it does.
+    fn event(&mut self, event: Event);
+
+    /// The error counters have changed. With them the node may have become
+    /// error passive or bus off, or ended being so.
+    fn counted(&mut self, counters: Counters) {
+        let _ = counters;
+    }
+}
+
+/// What a node does after a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Interframe,
+    Overload,
+    /// Signal an error of which the host has heard, with whether the node was
+    /// error passive before it, and with a TRANSMIT ERROR COUNT that is to go
+    /// up only if another node signals one too.
+    Error {
+        passive: bool,
+        if_dominant: bool,
+    },
+}
+
+/// How a node goes on after the space between frames.
+enum Bus {
+    Idle,
+    /// A frame starts, whose SOF was the last bit.
+    Started(Option<Frame>),
+    Off,
+}
+
+const DOMINANT: bool = false;
+const RECESSIVE: bool = true;
+
+/// A node of the bus, as [the module](self) describes it.
+pub struct Node<C, H> {
+    cx: C,
+    host: H,
+    connection: Connection,
+    clock: Clock,
+    timing: BitTiming,
+    /// The edge of `clock` that the quanta count from.
+    origin: u64,
+    /// The quantum at which the next bit starts.
+    next: u64,
+    /// The last sample.
+    last: bool,
+    counters: Counters,
+    /// The node transmits the frame, or did the last.
+    transmits: bool,
+    driven: bool,
+}
+
+impl<C: Context, H: Host> Node<C, H> {
+    /// A node on `connection`, from the task or peripheral that `cx` is the
+    /// context of, with the bit timing that `timing` has on `clock`. `counters`
+    /// are 0 but for a controller that was reset and keeps them.
+    ///
+    /// The clock has to run, and to go on as it does. In a peripheral, it is
+    /// the one that the peripheral runs on.
+    ///
+    /// # Panics
+    ///
+    /// If `timing` has a prescaler or a segment of 0.
+    pub fn new(
+        cx: C,
+        connection: Connection,
+        clock: Clock,
+        timing: BitTiming,
+        counters: Counters,
+        host: H,
+    ) -> Node<C, H> {
+        let BitTiming { prescaler, before_sample, after_sample, .. } = timing;
+        assert!(prescaler > 0 && before_sample > 0 && after_sample > 0, "a segment of no length");
+        let origin = clock.edge_at_or_after(cx.now());
+        Node {
+            cx,
+            host,
+            connection,
+            clock,
+            timing,
+            origin,
+            next: 0,
+            last: RECESSIVE,
+            counters,
+            transmits: false,
+            driven: RECESSIVE,
+        }
+    }
+
+    /// Take part in the traffic: first wait for the bus to be recessive for 11
+    /// bits, or, for a node that is bus off, for as long as it takes to
+    /// recover.
+    pub async fn run(mut self) {
+        self.connection.release(&self.cx);
+        self.integrate().await;
+        loop {
+            let (mut sending, mut start) = self.idle().await;
+            loop {
+                let next = self.message(sending, start).await;
+                match self.after(next).await {
+                    Bus::Idle => break,
+                    Bus::Started(frame) => (sending, start) = (frame, DOMINANT),
+                    Bus::Off => {
+                        self.integrate().await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- bits ----
+
+    fn time_of(&self, quantum: u64) -> Time {
+        self.clock.time_of_edge(self.origin + quantum * u64::from(self.timing.prescaler))
+    }
+
+    /// The quantum that is under way.
+    fn quantum(&self) -> u64 {
+        let now = self.cx.now();
+        let edge = self.clock.edge_at_or_after(now);
+        let edge = if self.clock.time_of_edge(edge) > now { edge - 1 } else { edge };
+        (edge - self.origin) / u64::from(self.timing.prescaler)
+    }
+
+    fn drive(&mut self, bit: bool) {
+        if bit != self.driven {
+            self.driven = bit;
+            let drive = if bit == DOMINANT { Drive::Low } else { self.connection.recessive };
+            self.cx.drive(self.connection.tx, drive);
+        }
+    }
+
+    /// Wait for the start of `quantum`, or for the bus to go dominant before
+    /// it, and return the quantum of that.
+    async fn edge_before(&self, quantum: u64) -> Option<u64> {
+        let end = self.time_of(quantum);
+        loop {
+            let now = self.cx.now();
+            if now >= end {
+                return None;
+            }
+            self.cx.within(end - now, self.cx.changed(self.connection.rx)).await?;
+            if !self.host.mode().internal && self.cx.level(self.connection.rx) == Level::Low {
+                return Some(self.quantum());
+            }
+        }
+    }
+
+    /// Send a bit and return the sample of it, at the sample point.
+    ///
+    /// With `hard`, an edge starts the bit anew, however far off it is. The
+    /// node resynchronises once at most from one sample point to the next, and
+    /// only if it sampled the last bit as recessive (section 10). While it
+    /// sends a dominant bit, a late edge is its own, which it passes over.
+    async fn bit(&mut self, bit: bool, hard: bool) -> bool {
+        let limit = if hard { u64::MAX } else { self.timing.jump_width.into() };
+        let mut synchronises = self.last == RECESSIVE;
+        if synchronises && let Some(edge) = self.edge_before(self.next).await {
+            self.next -= (self.next - edge).min(limit);
+            synchronises = false;
+        }
+        self.cx.until(self.time_of(self.next)).await;
+        let mode = self.host.mode();
+        self.drive(if mode.internal { RECESSIVE } else { bit });
+        let to_sample = 1 + u64::from(self.timing.before_sample);
+        if synchronises
+            && bit == RECESSIVE
+            && let Some(edge) = self.edge_before(self.next + to_sample).await
+        {
+            self.next += edge.saturating_sub(self.next).min(limit);
+        }
+        self.cx.until(self.time_of(self.next + to_sample)).await;
+        self.next += u64::from(self.timing.quanta());
+        self.last = if mode.internal { bit } else { self.sample() };
+        self.last
+    }
+
+    /// The level of the bus. One that floats, or that nobody knows, reads as
+    /// dominant and is a finding.
+    fn sample(&self) -> bool {
+        let Connection { rx, by, .. } = self.connection;
+        let level = self.cx.level(rx);
+        if let Some(finding) = Finding::unclear_input(level, rx, self.cx.now(), by) {
+            self.cx.report(finding);
+        }
+        level == Level::High
+    }
+
+    // ---- between frames ----
+
+    /// Wait until the node may take part.
+    async fn integrate(&mut self) {
+        self.drive(RECESSIVE);
+        let recovers = self.counters.is_bus_off();
+        let mut times = if recovers { self.counters.receive } else { RECOVERY - 1 };
+        let mut recessive = 0;
+        while times < RECOVERY {
+            recessive =
+                if self.bit(RECESSIVE, true).await == RECESSIVE { recessive + 1 } else { 0 };
+            if recessive == IDLE_BITS {
+                recessive = 0;
+                times += 1;
+                if recovers {
+                    self.count(|counters| counters.receive = times);
+                }
+            }
+        }
+        if recovers {
+            self.count(|counters| *counters = Counters::default());
+            self.host.event(Event::Recovered);
+        }
+    }
+
+    /// Wait on the idle bus for a frame to start: with one to send, or with
+    /// that of another node. Returns the first, and the sample of SOF.
+    async fn idle(&mut self) -> (Option<Frame>, bool) {
+        loop {
+            // The bits go on while nothing happens.
+            let bit = u64::from(self.timing.quanta());
+            let started = (self.quantum() + 1).saturating_sub(self.next).div_ceil(bit);
+            self.next += started * bit;
+            if let Some(frame) = self.host.frame() {
+                return (Some(frame), self.bit(DOMINANT, true).await);
+            }
+            {
+                let edge = pin!(self.cx.changed(self.connection.rx));
+                let request = pin!(self.host.changed());
+                let either: [Pin<&mut (dyn Future<Output = ()> + Send)>; 2] = [edge, request];
+                if first(either).await.0 == 1 {
+                    continue;
+                }
+            }
+            if self.host.mode().internal || self.cx.level(self.connection.rx) == Level::High {
+                continue;
+            }
+            self.next = self.quantum();
+            if self.bit(RECESSIVE, true).await == DOMINANT {
+                return (None, DOMINANT);
+            }
+        }
+    }
+
+    /// Signal what `next` says, and wait for the bus to be free again.
+    async fn after(&mut self, mut next: Next) -> Bus {
+        loop {
+            while next != Next::Interframe {
+                next = self.flag(next).await;
+                if self.counters.is_bus_off() {
+                    return Bus::Off;
+                }
+            }
+            for bit in 1..=INTERMISSION {
+                if self.bit(RECESSIVE, false).await == RECESSIVE {
+                    continue;
+                }
+                if bit < INTERMISSION {
+                    next = Next::Overload;
+                    break;
+                }
+                // A SOF, after which a node with a frame to send goes on with
+                // its identifier (section 3.2.5).
+                return Bus::Started(self.host.frame());
+            }
+            if next == Next::Interframe {
+                break;
+            }
+        }
+        if self.transmits && self.counters.is_passive() {
+            for _ in 0..SUSPEND_TRANSMISSION {
+                if self.bit(RECESSIVE, true).await == DOMINANT {
+                    return Bus::Started(None);
+                }
+            }
+        }
+        Bus::Idle
+    }
+
+    // ---- errors ----
+
+    /// Change the counters, and tell the host if they did.
+    fn count(&mut self, change: impl FnOnce(&mut Counters)) {
+        let before = self.counters;
+        change(&mut self.counters);
+        if self.counters != before {
+            self.host.counted(self.counters);
+        }
+    }
+
+    /// Count `errors` more in the counter of what the node is.
+    fn add(&mut self, errors: u8) {
+        let transmits = self.transmits;
+        self.count(|counters| match transmits {
+            true => counters.transmit = counters.transmit.saturating_add(errors.into()),
+            false => counters.receive = counters.receive.saturating_add(errors),
+        });
+    }
+
+    /// Take note of an error, which costs a transmitter `transmitter` errors,
+    /// and a receiver `receiver`.
+    fn fail(&mut self, kind: ErrorKind, transmitter: u8, receiver: u8) -> Next {
+        let passive = self.counters.is_passive();
+        self.host.event(Event::Error { kind, transmits: self.transmits });
+        self.add(if self.transmits { transmitter } else { receiver });
+        Next::Error { passive, if_dominant: false }
+    }
+
+    /// Take note of an error within a frame (section 8, rules 1 and 3).
+    fn error(&mut self, kind: ErrorKind) -> Next {
+        self.fail(kind, 8, 1)
+    }
+
+    /// Send the flag and the delimiter of an error frame or overload frame
+    /// (sections 3.2.3 and 3.2.4), and return what follows.
+    async fn flag(&mut self, what: Next) -> Next {
+        let silent = self.host.mode().silent;
+        let (passive, mut if_dominant) = match what {
+            Next::Error { passive, if_dominant } => (passive || silent, if_dominant),
+            _ => (silent, false),
+        };
+        if self.counters.is_bus_off() {
+            return Next::Interframe;
+        }
+        if passive {
+            // "The PASSIVE ERROR FLAG is complete when these 6 equal bits have
+            // been detected."
+            let (mut equal, mut last) = (0, RECESSIVE);
+            while equal < FLAG {
+                let bit = self.bit(RECESSIVE, false).await;
+                equal = if bit == last { equal + 1 } else { 1 };
+                last = bit;
+                if bit == DOMINANT && std::mem::take(&mut if_dominant) {
+                    self.add(8);
+                }
+            }
+        } else {
+            for _ in 0..FLAG {
+                if self.bit(DOMINANT, false).await == RECESSIVE {
+                    // Section 8, rules 4 and 5.
+                    return self.fail(ErrorKind::Bit, 8, 8);
+                }
+            }
+        }
+        let mut dominant = 0;
+        while self.bit(RECESSIVE, false).await == DOMINANT {
+            dominant += 1;
+            // Section 8, rule 2.
+            if dominant == 1 && !self.transmits && what != Next::Overload {
+                self.add(8);
+            }
+            // Rule 6.
+            if dominant % 8 == 0 {
+                self.add(8);
+            }
+            if self.counters.is_bus_off() {
+                return Next::Interframe;
+            }
+        }
+        for bit in 2..=DELIMITER {
+            if self.bit(RECESSIVE, false).await == DOMINANT {
+                // "If a CAN node samples a dominant bit at the eighth bit"
+                // (section 3.2.4).
+                return if bit == DELIMITER { Next::Overload } else { self.error(ErrorKind::Form) };
+            }
+        }
+        Next::Interframe
+    }
+
+    // ---- frames ----
+
+    /// Take part in a frame, `sending` it, or receiving it with `None`. `start`
+    /// is the sample of its SOF.
+    async fn message(&mut self, mut sending: Option<Frame>, start: bool) -> Next {
+        self.transmits = sending.is_some();
+        self.host.event(Event::Started { transmits: self.transmits });
+        if start == RECESSIVE {
+            return self.error(ErrorKind::Bit);
+        }
+        let mut outgoing = sending.map(|frame| frame.bits()).unwrap_or_default();
+        let mut bits = vec![DOMINANT];
+        let (mut last, mut equal) = (DOMINANT, 1);
+        // The part with stuff bits: section 6.
+        loop {
+            let is_stuffed = equal == STUFFED_AFTER;
+            if !is_stuffed && bits.len() >= frame::length(&bits) {
+                break;
+            }
+            let arbitrates = frame::arbitrates(&bits);
+            let bit = match (self.transmits, is_stuffed) {
+                (false, _) => RECESSIVE,
+                (true, true) => !last,
+                (true, false) => outgoing[bits.len()],
+            };
+            let sample = self.bit(bit, false).await;
+            if self.transmits && sample != bit {
+                if !(arbitrates && bit == RECESSIVE) {
+                    return self.error(ErrorKind::Bit);
+                }
+                if is_stuffed {
+                    // Section 8, exception 2 of rule 3.
+                    return self.fail(ErrorKind::Stuff, 0, 0);
+                }
+                (self.transmits, sending) = (false, None);
+                outgoing.clear();
+                self.host.event(Event::ArbitrationLost { position: (bits.len() - 1) as u8 });
+            }
+            if is_stuffed && sample == last {
+                return self.error(ErrorKind::Stuff);
+            }
+            equal = if sample == last { equal + 1 } else { 1 };
+            last = sample;
+            if !is_stuffed {
+                bits.push(sample);
+            }
+        }
+        // A receiver's, unless the CRC sequence is wrong.
+        let received = sending.or_else(|| Frame::from_bits(&bits));
+        self.end_of_message(received).await
+    }
+
+    /// Take part in a frame from the CRC delimiter on. `frame` is what was sent
+    /// so far, or `None` in a receiver that found the CRC sequence wrong.
+    async fn end_of_message(&mut self, frame: Option<Frame>) -> Next {
+        let form = if self.transmits { ErrorKind::Bit } else { ErrorKind::Form };
+        if self.bit(RECESSIVE, false).await == DOMINANT {
+            return self.error(form);
+        }
+        let mode = self.host.mode();
+        let acknowledges = match self.transmits {
+            true => mode.acknowledges_itself || mode.internal,
+            false => frame.is_some() && !mode.silent,
+        };
+        let acknowledged = self.bit(!acknowledges, false).await == DOMINANT;
+        if !acknowledged && self.transmits {
+            // Section 8, exception 1 of rule 3.
+            if self.counters.is_passive() {
+                self.fail(ErrorKind::Acknowledgement, 0, 0);
+                return Next::Error { passive: true, if_dominant: true };
+            }
+            return self.error(ErrorKind::Acknowledgement);
+        }
+        if !acknowledged && acknowledges {
+            return self.error(ErrorKind::Bit);
+        }
+        if !self.transmits && frame.is_some() {
+            // Section 8, rule 8, which allows 119 to 127 after a count above
+            // that.
+            self.count(|counters| {
+                counters.receive = counters.receive.saturating_sub(1).min(PASSIVE as u8 - 1);
+            });
+        }
+        if self.bit(RECESSIVE, false).await == DOMINANT {
+            return self.error(form);
+        }
+        let Some(frame) = frame else {
+            // "Transmission of an ERROR FLAG starts at the bit following the
+            // ACK DELIMITER" (section 7.2).
+            return self.error(ErrorKind::Crc);
+        };
+        for bit in 1..=END_OF_FRAME {
+            let is_last = bit == END_OF_FRAME;
+            if self.bit(RECESSIVE, false).await == DOMINANT {
+                // The last bit is "don't care" to a receiver, which takes a
+                // dominant one as overload (sections 3.2.4 and 5).
+                return if is_last && !self.transmits { Next::Overload } else { self.error(form) };
+            }
+            if !self.transmits && bit == END_OF_FRAME - 1 {
+                self.host.event(Event::Received(frame));
+            }
+        }
+        if self.transmits {
+            self.count(|counters| counters.transmit = counters.transmit.saturating_sub(1));
+            self.host.event(Event::Transmitted);
+        }
+        Next::Interframe
+    }
+}

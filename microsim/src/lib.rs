@@ -27,7 +27,7 @@
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
-//! | `proto`   | `proto`     | the I²C, SPI, 1-Wire and USB protocols at the pins |
+//! | `proto`   | `proto`     | the I²C, SPI, 1-Wire, USB and CAN protocols at the pins |
 //! | `board`   | `board`     | boards built from board files or KiCad netlists (turns on `parts`) |
 //!
 //! `devices`, `parts`, `proto` and `board` are on by default. The architectures

@@ -64,7 +64,7 @@ flowchart TD
     end
 
     subgraph board [Off the chip]
-        parts["parts<br>real parts"] --> proto["proto<br>I²C, SPI, 1-Wire, USB"]
+        parts["parts<br>real parts"] --> proto["proto<br>I²C, SPI, 1-Wire, USB, CAN"]
         devices["devices<br>test equipment"] --> proto
         netlist["netlist<br>KiCad netlists"]
         boards["board<br>boards from files<br>and netlists"] --> parts & netlist
@@ -102,8 +102,9 @@ family. The façade re-exports both.
 ### Parts and devices
 
 The `microsim-proto` crate has the protocols that parts and chips on a bus
-share: [I²C][i2c], [SPI][spi], [1-Wire][1wire] and USB, at the level of the
-pins. All but USB come with a bench that stands in for the controller.
+share: [I²C][i2c], [SPI][spi], [1-Wire][1wire], USB and CAN, at the
+level of the pins. I²C, SPI and 1-Wire come with a bench that stands in for the
+controller.
 
 The `microsim-parts` crate has models of real parts, held to their datasheets,
 and the [gates][gate], [buffers][buffer] and [decoders][decoder] that they are

@@ -1,7 +1,7 @@
 # microsim-proto
 
 The protocols of the buses that Microsim's chips and parts share, at the level
-of their pins: I²C, SPI, 1-Wire and USB.
+of their pins: I²C, SPI, 1-Wire, USB and CAN.
 
 A part that speaks one of them is written on top of these, such as an I²C
 sensor on the I²C target. I²C, SPI and 1-Wire also have a test bench that

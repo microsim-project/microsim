@@ -3,6 +3,7 @@
 //!
 //! | Module      | Bus                                                    |
 //! |-------------|--------------------------------------------------------|
+//! | [`can`]     | CAN: frames, bit timing, and a node                    |
 //! | [`i2c`]     | I²C: a target, and the registers behind one            |
 //! | [`onewire`] | 1-Wire: a target                                       |
 //! | [`spi`]     | SPI: a target                                          |
@@ -13,6 +14,7 @@
 //! W25Q16JV, are in `microsim-parts`, and the USB host is in
 //! `microsim-devices`.
 
+pub mod can;
 mod context;
 pub mod i2c;
 pub mod onewire;

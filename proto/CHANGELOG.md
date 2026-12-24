@@ -4,6 +4,10 @@ What changes for users of `microsim-proto`.
 
 ## 0.2.0 (unreleased)
 
+- Adds `can`, CAN 2.0 with standard and extended frames: `can::Node` sends and
+  receives them bit by bit, arbitrates, acknowledges, resynchronises, and
+  signals and counts errors, as a task or inside a chip's peripheral.
+  `can::transceiver` connects a controller's TX and RX to a bus.
 - USB: a `Transceiver` and a `Function` also run inside a chip's peripheral that
   has a clock of its own, connected through a `Connection` with their `connect`.
   `Context` is what they need of the task or peripheral.

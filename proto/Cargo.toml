@@ -1,6 +1,6 @@
 [package]
 name = "microsim-proto"
-description = "Bus protocols for Microsim: I²C, SPI, 1-Wire and USB at the pins"
+description = "Bus protocols for Microsim: CAN, I²C, SPI, 1-Wire and USB at the pins"
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
