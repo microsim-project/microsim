@@ -747,8 +747,9 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     /// asked, as AIRCR.SYSRESETREQ does.
     fn take_reset_request(&mut self) -> bool;
     /// What tells an instruction that branches to itself from one that
-    /// changes something: the PC, the SP and IPSR.
-    fn place(&self) -> (u32, u32, u32);
+    /// changes something: the PC, the SP, IPSR, and whether a lazy save of
+    /// the floating-point state is to come, which keeps the others.
+    fn place(&self) -> (u32, u32, u32, bool);
     fn sleeping(&self) -> bool;
     /// Where the core stands in deep sleep, if it sleeps that way.
     fn deep_sleep(&mut self) -> &mut Option<DeepSleep>;
@@ -796,8 +797,8 @@ impl Cortex for Cpu {
         std::mem::take(&mut self.reset_requested)
     }
 
-    fn place(&self) -> (u32, u32, u32) {
-        (self.pc, self.sp(), self.ipsr)
+    fn place(&self) -> (u32, u32, u32, bool) {
+        (self.pc, self.sp(), self.ipsr, false)
     }
 
     fn sleeping(&self) -> bool {
@@ -858,8 +859,8 @@ impl Cortex for v7m::Cpu {
         std::mem::take(&mut self.reset_requested)
     }
 
-    fn place(&self) -> (u32, u32, u32) {
-        (self.pc, self.sp(), self.ipsr)
+    fn place(&self) -> (u32, u32, u32, bool) {
+        (self.pc, self.sp(), self.ipsr, self.scs.lspact())
     }
 
     fn sleeping(&self) -> bool {
@@ -933,8 +934,8 @@ impl Cortex for v8m::Cpu {
         std::mem::take(&mut self.reset_requested)
     }
 
-    fn place(&self) -> (u32, u32, u32) {
-        (self.pc, self.sp(), self.ipsr)
+    fn place(&self) -> (u32, u32, u32, bool) {
+        (self.pc, self.sp(), self.ipsr, self.scs.lspact())
     }
 
     fn sleeping(&self) -> bool {

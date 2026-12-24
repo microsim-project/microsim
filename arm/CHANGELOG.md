@@ -22,6 +22,9 @@ What changes for users of `microsim-arm`.
   cumulative flags. It stopped the run before. The cycles are those of the
   Cortex-M4 TRM's table 7-1, without the cycle an instruction waits for the
   result of the one before.
+- A chip with an ARMv7-M or ARMv8-M core runs on after a lazy save of the
+  floating-point state. It took the save for a branch to itself, and the core
+  stopped there.
 - `Layout::hears_fp_flags` has a peripheral hear FPSCR's cumulative exception
   flags, the Cortex-M4's FPIXC to FPIOC outputs, whenever they change, with a
   signal that `fp_flags` describes. A chip whose core has no FPU then does not

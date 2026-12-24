@@ -1863,6 +1863,47 @@ fn an_armv7m_core_in_a_chip_waits_for_a_peripheral_that_answers_later() {
     assert!(at > us(u64::from(mcu.cpu.reg(2))), "the store came after the answer");
 }
 
+/// The lazy save of the floating-point state keeps the PC, the SP and IPSR,
+/// but it is no branch to itself: the instruction that set it off runs once
+/// it is done, and the program carries on.
+///
+/// DDI 0403E.e B1.6.3, ExecuteFPCheck() and PreserveFPState().
+#[test]
+fn an_armv7m_core_in_a_chip_runs_on_after_a_lazy_save() {
+    let (mut mcu, _) = m4_chip(
+        thumb_asm!(
+            "
+                .syntax unified
+                .cpu cortex-m4
+                .fpu fpv4-sp-d16
+                .word 0x20001000, main
+                .org 4 * 11
+                .word svc
+                .org 0x100
+                .thumb_func
+            main:
+                ldr r0, =0xE000ED88
+                mov r1, #0xF00000
+                str r1, [r0]
+                dsb
+                isb
+                vmov s0, r0
+                svc #0
+                movs r3, #1
+                b .
+                .thumb_func
+            svc:
+                vmov s0, r1
+                movs r4, #1
+                bx lr
+            "
+        ),
+        false,
+    );
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.reg(4), mcu.cpu.reg(3), mcu.cpu.s[0]), (1, 1, 0xE000_ED88));
+}
+
 /// A peripheral's interrupt reaches a chip's ARMv7-M core, which runs
 /// its handler and returns.
 #[test]
