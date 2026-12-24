@@ -21,6 +21,15 @@ pub struct File {
     pub pins: BTreeMap<String, String>,
     #[serde(default)]
     pub component: BTreeMap<String, Component>,
+    #[serde(default)]
+    pub allow: Allow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Allow {
+    #[serde(default)]
+    pub floating_inputs: Vec<String>,
 }
 
 #[derive(Deserialize)]

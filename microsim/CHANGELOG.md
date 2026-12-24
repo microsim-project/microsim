@@ -6,8 +6,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 ## 0.2.0 (unreleased)
 
 - Builds boards from board files, with `load`.
-- Has the Arduino Uno R3 without its USB bridge, as the board file
-  `board::boards::ARDUINO_UNO_R3_SANS_USB`.
+- Has the Arduino Uno R3 without its USB bridge and the Raspberry Pi Pico, as
+  board files in `board::boards`.
 - MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
   hardware multiplier, the device descriptors, LPM3.5 and LPM4.5, the internal
   reference, the temperature sensor and the DCO's software trim.

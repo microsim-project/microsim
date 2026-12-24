@@ -1,0 +1,159 @@
+# The Raspberry Pi Pico, Rev3, powered over USB.
+#
+# Written from Raspberry Pi's schematic RPI-PICO Rev 3 of 2021-01-15. The
+# components have the references that it gives them.
+#
+# The RP2040 needs the image of its boot ROM, which is not part of Microsim:
+# give it to the loader as the memory "rom" of U1.
+
+name = "raspberry-pi-pico"
+
+# The RP2040 runs its firmware from the flash.
+[firmware]
+component = "U3"
+address = 0x1000_0000
+
+# From USB. VBUS is at 0 V if the board is powered at VSYS.
+[power.VBUS]
+voltage = "5 V"
+reference = "GND"
+
+# From the regulator U2.
+[power.3V3]
+voltage = "3.3 V"
+reference = "GND"
+
+# Pico datasheet build d9d02bdfeecd figure 2, and TP6 from section 2.1.
+[pins]
+GP0 = "U1.GPIO0"
+GP1 = "U1.GPIO1"
+GP2 = "U1.GPIO2"
+GP3 = "U1.GPIO3"
+GP4 = "U1.GPIO4"
+GP5 = "U1.GPIO5"
+GP6 = "U1.GPIO6"
+GP7 = "U1.GPIO7"
+GP8 = "U1.GPIO8"
+GP9 = "U1.GPIO9"
+GP10 = "U1.GPIO10"
+GP11 = "U1.GPIO11"
+GP12 = "U1.GPIO12"
+GP13 = "U1.GPIO13"
+GP14 = "U1.GPIO14"
+GP15 = "U1.GPIO15"
+GP16 = "U1.GPIO16"
+GP17 = "U1.GPIO17"
+GP18 = "U1.GPIO18"
+GP19 = "U1.GPIO19"
+GP20 = "U1.GPIO20"
+GP21 = "U1.GPIO21"
+GP22 = "U1.GPIO22"
+GP26 = "U1.GPIO26"
+GP27 = "U1.GPIO27"
+GP28 = "U1.GPIO28"
+RUN = "U1.RUN"
+ADC_VREF = "ADC_VREF"
+3V3 = "3V3"
+VBUS = "VBUS"
+GND = "GND"
+# The ground of the analog inputs, which is GND's.
+AGND = "GND"
+SWCLK = "U1.SWCLK"
+SWDIO = "U1.SWD"
+# Low as the chip starts, it keeps the boot ROM from the flash, as the button
+# BOOTSEL does.
+TP6 = "R11.1"
+
+[component.U1]
+part = "RP2040"
+
+[component.U1.pins]
+IOVDD = "3V3"
+USB_VDD = "3V3"
+VREG_VIN = "3V3"
+VREG_VOUT = "1V1"
+DVDD = "1V1"
+ADC_AVDD = "ADC_AVDD"
+GND = "GND"
+TESTEN = "GND"
+XIN = "XIN"
+XOUT = "XOUT"
+QSPI_SS = "QSPI_SS"
+GPIO23 = "GPIO23"
+GPIO24 = "GPIO24"
+
+[component.U3]
+part = "W25Q16JVUXIQ"
+
+[component.U3.pins]
+VCC = "3V3"
+GND = "GND"
+1 = "QSPI_SS"
+2 = "U1.QSPI_SD1"
+3 = "U1.QSPI_SD2"
+5 = "U1.QSPI_SD0"
+6 = "U1.QSPI_SCLK"
+7 = "U1.QSPI_SD3"
+
+[component.R11]
+resistor = "1 kohm"
+pins = { 2 = "QSPI_SS" }
+
+# The pins 1 and 2 of X1 are its pins 1 and 3 in the schematic. The others are
+# those of its case.
+[component.X1]
+crystal = "12 MHz"
+pins = { 1 = "XIN", 2 = "XR" }
+
+[component.C16]
+capacitor = "15 pF"
+pins = { 1 = "XIN", 2 = "GND" }
+
+[component.C17]
+capacitor = "15 pF"
+pins = { 1 = "XR", 2 = "GND" }
+
+[component.R14]
+resistor = "1 kohm"
+pins = { 1 = "XOUT", 2 = "XR" }
+
+# The supply and reference of the ADC.
+[component.R7]
+resistor = "200 ohm"
+pins = { 1 = "3V3", 2 = "ADC_VREF" }
+
+[component.R9]
+resistor = "1 ohm"
+pins = { 1 = "ADC_VREF", 2 = "ADC_AVDD" }
+
+# GPIO24 is high while VBUS has a voltage.
+[component.R10]
+resistor = "5.6 kohm"
+pins = { 1 = "VBUS", 2 = "GPIO24" }
+
+[component.R1]
+resistor = "10 kohm"
+pins = { 1 = "GPIO24", 2 = "GND" }
+
+[component.R8]
+resistor = "100 kohm"
+pins = { 1 = "GPIO23", 2 = "GND" }
+
+# The boot ROM reads the pins of the flash while nothing drives the data lines,
+# and ignores what it reads there. Their pads have no pull after reset: RP2040
+# datasheet build 4c5ccacb2c2f tables 352 to 355.
+[allow]
+floating-inputs = ["U1.QSPI_SD0", "U1.QSPI_SD1", "U1.QSPI_SD2", "U1.QSPI_SD3"]
+
+# Not simulated:
+#
+# - U2, the regulator, with L1, D1 and R2. The pins VSYS and 3V3_EN are left out
+#   with them.
+# - Q1, through which GPIO29 measures VSYS, with R5, R6 and C3. GPIO29 is open.
+# - J1, the USB connector, with R12 and R13, as the RP2040's USB controller is
+#   not modelled.
+# - D2, the LED on GPIO25, with R3.
+# - SW1, the button BOOTSEL.
+# - C1, C2, C4 to C15 and C18, the decoupling capacitors. The supplies are ideal,
+#   and nothing loads ADC_AVDD.
+# - R4 and R15, which are not fitted.

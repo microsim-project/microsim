@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use microsim_board::file::{Board, Error, Loader};
 use microsim_board::load;
+use microsim_core::FindingKind;
 use microsim_core::sim::net::{Crystal, Element, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
@@ -191,7 +192,7 @@ fn a_board_inside_another_runs_and_powers_what_is_around_it() {
     let files: &[(&str, &[u8])] = &[("mcu.toml", MCU.as_bytes()), ("on.hex", &hex(0, LED_ON))];
     // While the ATmega328P is in reset, the inverter's input floats.
     let (mut sim, board) = build(with_files(&text, files));
-    sim.allow(microsim_core::FindingKind::FloatingInput);
+    sim.allow(FindingKind::FloatingInput);
     assert_eq!(levels(&mut sim, &board, ["UNO.D13", "Y"]), [Level::High, Level::Low]);
     assert_eq!(board.net("U2.1A"), board.net("UNO.U1.PB5"));
     let u1 = board.part("UNO.U1").unwrap();
@@ -462,6 +463,45 @@ fn firmware_outside_the_memory_is_refused() {
 }
 
 #[test]
+fn a_memory_that_is_given_goes_in_place_of_the_files() {
+    let text = MCU.replace("fuses", "memory = { eeprom = \"a.bin\" }\nfuses");
+    let files: &[(&str, &[u8])] = &[("a.bin", &[0; 2000]), ("mcu.toml", text.as_bytes())];
+    // The EEPROM has 1 kB, so what the file names does not fit.
+    assert_eq!(refused(with_files(&text, files)).key, "component.U1");
+    build(with_files(&text, files).memory("U1", "eeprom", [0; 1024]));
+    build(with_files(&with_mcu(""), files).memory("UNO.U1", "eeprom", [0; 1024]));
+
+    for component in ["U2", "R1", "UNO.U1"] {
+        let error = refused(with_files(&text, files).memory(component, "eeprom", [0]));
+        assert_eq!(error.message, format!("the board has no part {component}"));
+    }
+    let error = refused(with_files(&text, files).memory("U1", "rom", [0]));
+    assert_eq!(error.key, "component.U1.memory.rom");
+}
+
+/// The program reads PINB while PB5 is on a resistor that leads nowhere:
+/// `in r16, 0x03` and `rjmp .`, by the AVR Instruction Set Manual DS40002198B.
+#[test]
+fn a_board_allows_the_inputs_that_float_by_design() {
+    const READ_PINB: &[u8] = &[0x03, 0xB1, 0xFF, 0xCF];
+    let text = format!("{MCU}[component.R1]\nresistor = \"1 kohm\"\npins = {{ 1 = \"LED\" }}\n");
+    let with = |on: &str| format!("{text}[allow]\nfloating-inputs = [{on:?}]");
+    let run = |text: &str| {
+        let (mut sim, _) = build(load(text).unwrap().firmware(hex(0, READ_PINB)));
+        let stop = sim.run_until(Time::from_ms(100));
+        let floats = sim.findings().iter().any(|found| found.kind == FindingKind::FloatingInput);
+        (stop.is_ok(), floats)
+    };
+    assert_eq!(run(&text), (false, true));
+    for on in ["LED", "R1.1", "U1.PB5"] {
+        assert_eq!(run(&with(on)), (true, true), "{on}");
+    }
+    assert_eq!(run(&with("U1.PD7")), (false, true));
+    let error = refused(load(&with("LEB")).unwrap());
+    assert_eq!(error.to_string(), "allow.floating-inputs: LEB is on nothing");
+}
+
+#[test]
 fn a_chip_has_no_address_for_its_firmware() {
     let text = MCU.replace("component = \"U1\"", "component = \"U1\"\naddress = 0");
     let error = refused(load(&text).unwrap().firmware(hex(0, LED_ON)));
@@ -550,6 +590,6 @@ fn a_board_by_a_name_that_microsim_does_not_have_is_refused() {
     let text = "name = \"b\"\n[component.A]\nboard = \"uno\"";
     assert_eq!(
         refused(load(text).unwrap()).message,
-        "Microsim has no board uno. It has arduino-uno-r3-sans-usb"
+        "Microsim has no board uno. It has arduino-uno-r3-sans-usb, raspberry-pi-pico"
     );
 }

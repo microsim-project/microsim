@@ -197,6 +197,14 @@ impl Tree {
         all
     }
 
+    /// The part `reference`, such as `"UNO.U1"`.
+    pub fn part_mut(&mut self, reference: &str) -> Option<&mut Placement> {
+        match reference.split_once('.') {
+            None => self.parts.get_mut(reference),
+            Some((board, inner)) => self.boards.get_mut(board)?.part_mut(inner),
+        }
+    }
+
     /// The points that a pin of this board is on, where `on` says it is.
     pub fn on(&self, on: &On) -> Result<Vec<Point>, String> {
         match on {

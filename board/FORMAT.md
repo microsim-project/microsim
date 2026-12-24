@@ -119,6 +119,10 @@ address = 0x1000_0000
 What the firmware does not write there is as in the component's `contents`, or
 erased.
 
+Whoever loads a board can also give what a memory of a chip holds, by the chip's
+reference and the memory's name, in place of what the file has in `memory`. The
+boot ROM of an RP2040 is given so, as its image does not come with Microsim.
+
 # Pins and nets
 
 A pin of a part is named by its number in the package, such as `7`, by its pad,
@@ -161,6 +165,21 @@ Whoever loads a board can disable its supplies, to power it in another way: all
 of them, with those of the boards inside it, or one by its name. That of a board
 inside is named through it, as `UNO.5V`. A name that no supply has is an error.
 The nets of a disabled supply are still there, and it does not hold them.
+
+# Allowed findings
+
+A run stops at a finding, such as an input that is read while nothing holds its
+level. `[allow]` has the findings that a board has by design, each with the nets
+or pins where it may be:
+
+```toml
+# The boot ROM reads the flash's data lines while nothing drives them.
+[allow]
+floating-inputs = ["U1.QSPI_SD0", "U1.QSPI_SD1"]
+```
+
+They are still recorded. `floating-inputs` is the only kind there is. A comment
+gives the reason.
 
 # Variants
 

@@ -71,6 +71,17 @@ pub struct File {
     pub pins: BTreeMap<String, On>,
     /// The components, by their references.
     pub components: BTreeMap<String, Component>,
+    /// The findings that the board has by design.
+    pub allowed: Allowed,
+}
+
+/// The findings that a board has by design, which stop no run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Allowed {
+    /// Where an input may be read while nothing holds its level, such as a data
+    /// line that floats while its bus is idle.
+    pub floating_inputs: Vec<On>,
 }
 
 /// Where the firmware goes that is given for a board.
@@ -240,7 +251,10 @@ impl File {
         let firmware = raw
             .firmware
             .map(|raw::Firmware { component, address }| Firmware { component, address });
-        let file = File { name: raw.name, firmware, supplies, pins, components };
+        let floating_inputs = raw.allow.floating_inputs.into_iter();
+        let floating_inputs = floating_inputs.map(|at| on("allow.floating-inputs", at));
+        let allowed = Allowed { floating_inputs: floating_inputs.collect::<Result<_, _>>()? };
+        let file = File { name: raw.name, firmware, supplies, pins, components, allowed };
         file.check()?;
         Ok(file)
     }
@@ -253,6 +267,9 @@ impl File {
         self.check_firmware()?;
         for (key, on) in self.wires() {
             self.check_on(&key, on)?;
+        }
+        for on in &self.allowed.floating_inputs {
+            self.check_on("allow.floating-inputs", on)?;
         }
         nets::check(self)
     }
@@ -332,19 +349,23 @@ fn check_name(key: &str, name: &str) -> Result<(), Error> {
 
 /// Read what each pin of `pins` is on.
 fn wiring(key: &str, pins: BTreeMap<String, String>) -> Result<BTreeMap<String, On>, Error> {
-    let on = |(pin, on): (String, String)| match on.split_once('.') {
-        _ if pin.is_empty() => invalid(key, "a pin's name is empty"),
-        None if on.is_empty() => invalid(format!("{key}.{pin}"), "the net's name is empty"),
-        None => Ok((pin, On::Net(on))),
-        Some((component, of)) if !component.is_empty() && !of.is_empty() => {
-            Ok((pin, On::Pin { component: component.into(), pin: of.into() }))
-        }
-        Some(_) => invalid(
-            format!("{key}.{pin}"),
-            format!("{on} is no pin of a component, such as U1.PB5"),
-        ),
+    let wire = |(pin, to): (String, String)| match &pin[..] {
+        "" => invalid(key, "a pin's name is empty"),
+        _ => on(&format!("{key}.{pin}"), to).map(|on| (pin, on)),
     };
-    pins.into_iter().map(on).collect()
+    pins.into_iter().map(wire).collect()
+}
+
+/// Read the name of a net or of a pin.
+fn on(key: &str, name: String) -> Result<On, Error> {
+    match name.split_once('.') {
+        None if name.is_empty() => invalid(key, "the net's name is empty"),
+        None => Ok(On::Net(name)),
+        Some((component, pin)) if !component.is_empty() && !pin.is_empty() => {
+            Ok(On::Pin { component: component.into(), pin: pin.into() })
+        }
+        Some(_) => invalid(key, format!("{name} is no pin of a component, such as U1.PB5")),
+    }
 }
 
 /// Read a quantity from a number and a unit.

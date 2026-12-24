@@ -373,3 +373,15 @@ fn firmware_goes_to_a_part_or_a_board_that_the_board_has() {
     assert_eq!(with("R1", "").unwrap_err().key, "firmware.component");
     assert_eq!(with("U2", "").unwrap_err().message, "the board has no component U2");
 }
+
+#[test]
+fn what_the_board_allows_is_on_nets_or_pins_that_it_has() {
+    let with = |on: &str| {
+        parse(&format!("[component.U1]\npart = \"X\"\n[allow]\nfloating-inputs = [{on:?}]"))
+    };
+    assert_eq!(with("U1.PB5").unwrap().allowed.floating_inputs, [pin("U1", "PB5")]);
+    for on in ["", "U1.", "U2.PB5"] {
+        assert_eq!(with(on).unwrap_err().key, "allow.floating-inputs", "{on:?}");
+    }
+    assert!(parse("[allow]\ncontention = [\"A\"]").is_err());
+}

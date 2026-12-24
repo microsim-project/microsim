@@ -10,7 +10,8 @@ What changes for users of `microsim-board`.
 - Reads board files, TOML files that describe a board, with `file::File`.
 - Builds boards from board files, TOML files that describe a board by its
   components and what connects them, with `load`. `FORMAT.md` defines them.
-- Has the board file of the Arduino Uno R3 without its USB bridge, in `boards`.
+- Has the board files of the Arduino Uno R3 without its USB bridge and of the
+  Raspberry Pi Pico, in `boards`.
 
 ## 0.1.0
 

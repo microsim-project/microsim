@@ -5,18 +5,18 @@ use std::fmt;
 
 use microsim_builder::registry::Source as Described;
 use microsim_builder::{PartBuilder, PartError};
-use microsim_core::Part as Placed;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::Parameters;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, NetId, Rails, SourceId};
+use microsim_core::{FindingKind, Part as Placed};
 use microsim_loader::{LoadError, Segment, parse_elf, parse_ihex};
 use microsim_parts::passive::resistor::Resistor;
 use microsim_parts::passive::{capacitor, crystal, resistor};
 
 use super::join::{Joined, Point};
 use super::tree::{Firmware, Placement, Read, Reader, Tree, in_scope, within};
-use super::{Component, Error, File, Kind, Part, Value, invalid};
+use super::{Component, Error, File, Kind, On, Part, Value, invalid};
 use crate::ELECTRICAL;
 
 /// Builds a board from its file. Made with [`load`](crate::load).
@@ -27,6 +27,8 @@ pub struct Loader<'a> {
     text: String,
     read: Option<Box<Read<'a>>>,
     firmware: Option<Vec<u8>>,
+    /// What memories hold, by the component and the memory's name.
+    memories: BTreeMap<(String, String), Vec<u8>>,
     /// The supplies that are disabled, by their names, or all.
     disabled: Disabled,
 }
@@ -79,6 +81,7 @@ pub fn load<'a>(text: &str) -> Result<Loader<'a>, Error> {
         text: text.to_owned(),
         read: None,
         firmware: None,
+        memories: BTreeMap::new(),
         disabled: Disabled::Some(Vec::new()),
     })
 }
@@ -109,6 +112,23 @@ impl<'a> Loader<'a> {
         self
     }
 
+    /// Have the memory `name` of the chip `component` hold `data` from its
+    /// start, in place of what the board file has for it: such as the memory
+    /// `"rom"` of `"U1"`, or of `"PICO.U1"`, which is on a board inside this
+    /// one.
+    ///
+    /// An RP2040 needs its boot ROM's image so, which is not part of Microsim.
+    #[must_use]
+    pub fn memory(
+        mut self,
+        component: impl Into<String>,
+        name: impl Into<String>,
+        data: impl Into<Vec<u8>>,
+    ) -> Self {
+        self.memories.insert((component.into(), name.into()), data.into());
+        self
+    }
+
     /// Leave out the supply `name`, such as `"5V"`, or `"UNO.5V"` for one of a
     /// board inside this one. Its nets stay, and something else has to hold
     /// them, such as a [source](Sim::add_source). An input that is tied to them
@@ -133,7 +153,14 @@ impl<'a> Loader<'a> {
     /// If that fails, `sim` may have a part of it.
     pub fn build(self, sim: &mut Sim) -> Result<Board, Error> {
         let reader = Reader { read: self.read.as_deref() };
-        let tree = reader.tree(self.file, &self.text, self.firmware)?;
+        let mut tree = reader.tree(self.file, &self.text, self.firmware)?;
+        for ((component, memory), data) in self.memories {
+            let Some(placement) = tree.part_mut(&component) else {
+                let key = format!("component.{component}.memory.{memory}");
+                return invalid(key, format!("the board has no part {component}"));
+            };
+            placement.memories.insert(memory, data);
+        }
         let joined = Joined::of(&tree)?;
         let supplies = supplies(&tree, &joined, &self.disabled)?;
         let mut build = Build { nets: BTreeMap::new(), joined, board: Board::default(), sim };
@@ -141,6 +168,7 @@ impl<'a> Loader<'a> {
         build.add_supplies(supplies);
         for board in tree.all() {
             build.components(board).map_err(|error| in_scope(&board.scope, error))?;
+            build.allow(board).map_err(|error| in_scope(&board.scope, error))?;
         }
         Ok(build.board)
     }
@@ -277,6 +305,21 @@ impl Build<'_> {
             }
             self.board.supplies.insert(name, source);
         }
+    }
+
+    /// Let the findings pass that the file of `board` allows.
+    fn allow(&mut self, board: &Tree) -> Result<(), Error> {
+        for on in &board.file.allowed.floating_inputs {
+            let refused = |message| Error { key: "allow.floating-inputs".into(), message };
+            for point in board.on(on).map_err(refused)? {
+                let Some(group) = self.joined.find(&point) else {
+                    let (On::Net(name) | On::Pin { pin: name, .. }) = on;
+                    return Err(refused(format!("{name} is on nothing")));
+                };
+                self.sim.allow_on(FindingKind::FloatingInput, self.nets[&group]);
+            }
+        }
+        Ok(())
     }
 
     /// Place the components of `board`, but not those of the boards inside it.
