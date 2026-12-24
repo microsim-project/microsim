@@ -28,6 +28,10 @@
 //! and HSEEXT stay as they are over every reset but a power-on reset (section
 //! 11.8.1). In voltage range 4 the HSE runs at up to 25 MHz (table 115).
 //!
+//! RCC_BDCR switches the LSE, from its crystal, and the LSI, once PWR_DBPR's
+//! DBP lets a write through. While DBP is clear, it ignores writes. It and its
+//! clocks stay as they are over a reset, but a power-on reset.
+//!
 //! PLL1 multiplies MSIS, the HSI16 or the HSE, and its output R may be the
 //! system clock. It locks after DS14216 rev 5 table 87's tLOCK. Its limits, by
 //! voltage range, are checked while it is on: see [`pll::Pll::check`]. PLL1 may
@@ -66,9 +70,9 @@
 //! MCO, SysTick on another clock, switching off the clock of a whole
 //! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
 //! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
-//! values, and setting reserved bits, and setting a bit of RCC_BDCR once
-//! PWR_DBPR's DBP lets a write through. While DBP is clear, RCC_BDCR ignores
-//! writes.
+//! values, setting reserved bits, and in RCC_BDCR the LSE's bypass, its
+//! security system and its glitch filter, the clock of the RTC and the TAMP,
+//! the clock output LSCO, dividing the LSI, and BDRST while the LSE runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -84,6 +88,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::{Rate, Time};
 
+use self::backup::Backup;
 use self::hse::Hse;
 use self::pll::{FROM_HSE, FROM_HSI16, FROM_MSIS, Pll};
 use super::lanes;
@@ -93,6 +98,7 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
+mod backup;
 mod hse;
 pub mod pll;
 
@@ -220,6 +226,7 @@ const CFGR3_DIS: u32 = 0b11 << 16;
 
 // RCC_CIER, RCC_CIFR and RCC_CICR, sections 11.8.18 to 11.8.20.
 pub const LSIRDYF: u32 = 1 << 0;
+pub const LSERDYF: u32 = 1 << 1;
 pub const MSISRDYF: u32 = 1 << 2;
 pub const HSIRDYF: u32 = 1 << 3;
 pub const HSERDYF: u32 = 1 << 4;
@@ -230,7 +237,7 @@ const READY_FLAGS: u32 = 0b1_1001_1111_1111;
 /// CSSC, which clears a flag that the model never sets.
 const CSSC: u32 = 1 << 10;
 /// The clock ready flags that the model sets.
-const FLAGS: [u32; 6] = [LSIRDYF, MSISRDYF, HSIRDYF, HSERDYF, PLL1RDYF, MSIKRDYF];
+const FLAGS: [u32; 7] = [LSIRDYF, LSERDYF, MSISRDYF, HSIRDYF, HSERDYF, PLL1RDYF, MSIKRDYF];
 
 /// A clock enable bit that is not a peripheral's gate.
 struct MemoryClock {
@@ -503,6 +510,7 @@ pub struct Rcc {
     hse: Hse,
     pll1: Oscillator,
     lock: Time,
+    backup: Backup,
     cier: u32,
     cifr: u32,
     /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
@@ -558,6 +566,7 @@ impl Rcc {
             hse: Hse::default(),
             pll1: pll1_off(cx.time("tLOCK")),
             lock: cx.time("tLOCK"),
+            backup: Backup::default(),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
@@ -692,6 +701,7 @@ impl Rcc {
     fn ready_at(&self, flag: u32, shared: &Shared) -> Option<Time> {
         match flag {
             LSIRDYF => shared.lsi.ready_at(),
+            LSERDYF => self.backup.lse_ready_at(),
             MSISRDYF => self.msis.ready_at(),
             HSIRDYF => self.hsi16.ready_at(),
             HSERDYF => self.hse.oscillator().and_then(Oscillator::ready_at),
@@ -728,9 +738,9 @@ impl Rcc {
             reg::CCIPR2 => self.ccipr[1],
             reg::CCIPR3 => self.ccipr[2],
             reg::CSR => self.csr,
-            // Write-only, the backup domain as after its reset, and RAZ without
-            // TrustZone.
-            reg::CICR | reg::BDCR | reg::SECCFGR => 0,
+            reg::BDCR => self.backup.read(cx.clock.time_of_edge(cx.cycle), cx.shared::<Shared>()),
+            // Write-only, and RAZ without TrustZone.
+            reg::CICR | reg::SECCFGR => 0,
             _ => {
                 let enable = self.enables.iter().find(|enable| enable.offset == offset);
                 let fixed = FIXED.iter().find(|register| register.0 == offset);
@@ -1105,12 +1115,10 @@ impl Rcc {
                 self.cifr &= !value;
                 return Ok(());
             }
-            reg::BDCR if value != 0 && cx.shared::<Shared>().dbp => {
-                return refused("the backup domain's clocks (RCC_BDCR)");
-            }
-            // Read-only, protected while PWR_DBPR's DBP is clear, and ignored
-            // without TrustZone.
-            reg::CIFR | reg::BDCR | reg::SECCFGR => return Ok(()),
+            // Read-only, and ignored without TrustZone.
+            reg::CIFR | reg::SECCFGR => return Ok(()),
+            // Protected.
+            reg::BDCR if !cx.shared::<Shared>().dbp => return Ok(()),
             _ => {}
         }
         // A narrow write keeps the other bytes as they read.
@@ -1129,6 +1137,7 @@ impl Rcc {
             reg::PLL1CFGR => self.write_pll1cfgr(new, cx),
             reg::PLL1DIVR => self.write_pll1divr(new, cx),
             reg::CIER => self.write_cier(new, cx),
+            reg::BDCR => self.backup.write(new, cx),
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
             }
@@ -1214,16 +1223,18 @@ impl Peripheral for Rcc {
 
     /// The registers go back to their reset values, but for the reset flags,
     /// and RCC_CR's HSEBYP and HSEEXT, which "are cleared upon power-on reset"
-    /// alone (section 11.8.1).
+    /// alone (section 11.8.1), and the backup domain.
     /// The clock tree and the gates are shared, and the chip puts those back
     /// itself.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if matches!(cause, Reset::Standby | Reset::Shutdown) {
             return refused("a reset out of Standby or Shutdown mode, which RCC does not model");
         }
         if cause == Reset::PowerOn {
             self.csr = 0;
+            self.backup = Backup::default();
         }
+        self.backup.resume(cx.shared_mut::<Shared>());
         self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
         let kept = if cause == Reset::PowerOn { 0 } else { self.tree.cr & CR_POWER_ON };
         self.tree = Tree { cr: CR_RESET | kept, ..Tree::RESET };
@@ -1243,6 +1254,8 @@ impl Peripheral for Rcc {
     }
 }
 
+#[cfg(test)]
+mod backup_tests;
 #[cfg(test)]
 mod hse_tests;
 #[cfg(test)]

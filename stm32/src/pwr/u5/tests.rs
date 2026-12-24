@@ -262,12 +262,13 @@ fn a_change_during_another_is_refused() {
 #[test]
 fn dbp_lets_writes_through_to_the_backup_domain() {
     let mut mcu = chip();
-    mcu.write(RCC_BDCR, Size::Word, 1).unwrap();
+    let lsion = 1 << 26;
+    mcu.write(RCC_BDCR, Size::Word, lsion).unwrap();
     assert_eq!(mcu.read(RCC_BDCR, Size::Word), Ok(0));
     write(&mut mcu, reg::DBPR, DBP).unwrap();
     assert_eq!(read(&mut mcu, reg::DBPR), DBP);
-    let clocks = "the backup domain's clocks (RCC_BDCR)";
-    assert_eq!(mcu.write(RCC_BDCR, Size::Word, 1), refusal("RCC", clocks));
+    mcu.write(RCC_BDCR, Size::Word, lsion).unwrap();
+    assert_eq!(mcu.read(RCC_BDCR, Size::Word), Ok(lsion));
 }
 
 /// RM0456 rev 7 sections 10.10.1, 10.10.3, 10.10.4 and 10.10.11. Section
