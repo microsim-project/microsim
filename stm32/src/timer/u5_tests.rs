@@ -371,3 +371,101 @@ fn an_offset_without_a_model_is_a_fault_that_names_it() {
         assert_eq!(found, ComponentFault::Peripheral { peripheral, fault });
     }
 }
+
+/// RCC_APB2ENR, section 11.8.35.
+const APB2ENR: u32 = 0xA4;
+const TIM15: Timer = timer("TIM15", 0x4001_4000, (APB2ENR, 16), 69);
+const TIM16: Timer = timer("TIM16", 0x4001_4400, (APB2ENR, 17), 70);
+const TIM17: Timer = timer("TIM17", 0x4001_4800, (APB2ENR, 18), 71);
+
+/// Check the two outputs of channel `n` of `timer` at 160 MHz with a dead-time
+/// of 16 cycles: `high` of `period` cycles of OCxREF lose it at each start.
+fn gives_complementary_pwm(timer: Timer, n: usize, main: (&str, u32), complement: (&str, u32)) {
+    let mut mcu = at_160_mhz();
+    timer.enable(&mut mcu);
+    let nets = [main, complement].map(|(pad, af)| alternate(&mut mcu, pad, af));
+    timer.set(&mut mcu, &[(reg::ARR, 159)]);
+    pwm(timer, &mut mcu, n, 40, CC1E | CC1NE);
+    timer.set(&mut mcu, &[(reg::BDTR, 16 | MOE), (reg::EGR, UG), (reg::CR1, ARPE | CEN)]);
+    pass(&mut mcu, Time::from_us(1));
+    assert_pwm(&mut mcu, nets[0], 40 - 16, 160);
+    assert_pwm(&mut mcu, nets[1], 120 - 16, 160);
+}
+
+/// RM0456 rev 7 sections 56.4.10 and 56.4.12, with the pins and alternate
+/// functions of DS14216 rev 5 table 29.
+#[test]
+fn tim15_to_tim17_of_the_u545_give_complementary_pwm_at_160_mhz() {
+    gives_complementary_pwm(TIM15, 1, ("PA2", 14), ("PA1", 14));
+    gives_complementary_pwm(TIM16, 1, ("PA6", 14), ("PB6", 14));
+    gives_complementary_pwm(TIM17, 1, ("PA7", 14), ("PB7", 14));
+}
+
+/// RM0456 rev 7 section 56.4.13 and table 186: a low BKIN clears MOE and
+/// interrupts.
+#[test]
+fn a_break_of_the_u545_releases_the_outputs() {
+    for (timer, pad, brk) in [(TIM15, "PA2", "PA9"), (TIM16, "PA6", "PB5"), (TIM17, "PA7", "PA10")]
+    {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        let net = alternate(&mut mcu, pad, 14);
+        let brk = alternate(&mut mcu, brk, 14);
+        let bench = mcu.sim.add_component("bench", None);
+        mcu.sim.set_rails(bench, mcu.rails);
+        let driver = mcu.nets_mut().add_driver(brk, bench, Electrical::PLACEHOLDER);
+        mcu.drive(driver, Drive::High);
+        pwm(timer, &mut mcu, 1, 1000, CC1E);
+        timer.set(&mut mcu, &[(reg::DIER, BIE), (reg::BDTR, BKE | MOE), (reg::EGR, UG)]);
+        timer.set(&mut mcu, &[(reg::CR1, CEN)]);
+        pass(&mut mcu, Time::from_us(5));
+        assert_eq!(mcu.nets().level(net), Level::High);
+        assert_eq!(interrupts(&mut mcu), Lines::NONE);
+        mcu.drive(driver, Drive::Low);
+        pass(&mut mcu, Time::from_us(5));
+        assert_eq!(mcu.nets().level(net), Level::Floating);
+        assert_eq!(interrupts(&mut mcu), Lines::line(timer.irq));
+        assert_eq!(timer.read(&mut mcu, reg::BDTR), BKE);
+    }
+}
+
+/// RM0456 rev 7 table 580: TIM16's OC1 is ITR7 of TIM15, whose TS is 01011.
+#[test]
+fn tim15_of_the_u545_counts_the_periods_of_tim16() {
+    let mut mcu = chip();
+    TIM15.enable(&mut mcu);
+    TIM16.enable(&mut mcu);
+    let ts = 0b011 << 4 | 1 << 20;
+    TIM15.set(&mut mcu, &[(reg::SMCR, ts), (reg::SMCR, ts | 0b111), (reg::CR1, CEN)]);
+    TIM16.set(&mut mcu, &[(reg::ARR, 9), (reg::BDTR, MOE)]);
+    pwm(TIM16, &mut mcu, 1, 5, CC1E);
+    TIM16.set(&mut mcu, &[(reg::EGR, UG), (reg::CR1, CEN)]);
+    pass(&mut mcu, Time::from_us(251));
+    assert!(TIM15.read(&mut mcu, reg::CNT).abs_diff(100) <= 1);
+}
+
+/// RM0456 rev 7 sections 56.7 and 56.8, by the offsets of tables 590 and 592.
+#[test]
+fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
+    let breaks = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+    for (timer, offset, value, what) in [
+        (TIM15, 0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
+        (TIM15, 0x08, 0b0011, "a reserved TIMx_SMCR SMS value"),
+        (TIM15, 0x08, 1 << 24, "the preload of a timer's slave mode (TIMx_SMCR SMSPE)"),
+        (TIM15, 0x0C, 1 << 10, "a reserved bit of TIMx_DIER"),
+        (TIM15, 0x38, 1 << 16, "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone"),
+        (TIM15, 0x54, 1 << 16, "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)"),
+        (TIM15, 0x5C, 2, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
+        (TIM15, 0x60, 1 << 1, breaks),
+        (TIM16, 0x5C, 6, "a clock as the timer's TI1 input (TIMx_TISEL TI1SEL)"),
+        (TIM16, 0x5C, 1, "a reserved TIMx_TISEL value"),
+        (TIM16, 0x60, 1 << 8, breaks),
+        (TIM17, 0x68, 1 << 1, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
+        (TIM17, 0x3DC, 1 << 16, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+    ] {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        timer.refuses(&mut mcu, offset, value, what);
+        timer.set(&mut mcu, &[(offset, 0)]);
+    }
+}

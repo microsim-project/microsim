@@ -19,6 +19,8 @@ pub const TIM6: Capabilities = Capabilities {
     ..g0::TIM6
 };
 
+const LONG_DEAD_TIME: &str = "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)";
+const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
 const BURST: &str = "a timer's DMA bursts, which DBSS starts (TIMx_DCR)";
 const ENCODER_SETTINGS: &str = "a timer's index input or pulse generator (TIMx_ECR)";
 const ENCODER_INTERRUPTS: &str =
@@ -176,5 +178,139 @@ pub const TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: 0x5C, reset: Some(0) },
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(0) },
     ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+];
+
+/// The bits of TIMx_AF1 that enable a break by a comparator or MDF1.
+const BREAK_SOURCES: u32 = 0xFF << 1;
+const BREAK_SOURCE: &str = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+/// The bits of TIMx_AF1 that set the polarity of the comparators.
+const BREAK_POLARITIES: u32 = 0xF << 10;
+
+/// TIM15 (section 56.7): the G0's, with the additions of the generation.
+pub const TIM15: Capabilities = Capabilities {
+    // Table 580.
+    triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM4_TRGO")],
+    further_triggers: &[
+        Some("TIM5_TRGO"),
+        Some("TIM8_TRGO"),
+        None,
+        Some("TIM16_CH1"),
+        Some("TIM17_CH1"),
+    ],
+    // Section 56.7.8.
+    ocref_clear: true,
+    clear_input: COMPARATOR,
+    // Section 56.7.4: there is no CC2DE.
+    dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
+    burst: false,
+    // Section 56.7.19.
+    af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
+    break_comparators: 0,
+    // Tables 578 and 579: the LSE and COMP1.
+    tisel: Tisel::Sources(&[&[(0b0001, CLOCK_TI1), (0b0010, COMP1_ANY)], &[]]),
+    misses_matches: false,
+    misses_breaks: false,
+    generation: Generation::Second,
+    // Sections 56.7.1, 56.7.3, 56.7.11 and 56.7.13 to 56.7.21.
+    unmodelled: &[
+        (reg::CR1, DITHEN, DITHERING),
+        (reg::SMCR, 1 << 24, SMS_PRELOAD),
+        (reg::ARR, DITHERED, DITHERED_ARR),
+        (reg::CCR1, DITHERED, DITHERED_CCR),
+        (reg::CCR2, DITHERED, DITHERED_CCR),
+        (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
+        (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
+        (reg::AF2, u32::MAX, CLEAR_SELECTION),
+        (reg::DCR, u32::MAX, BURST),
+    ],
+    ..g0::TIM15
+};
+
+/// TIM16 and TIM17 (section 56.8): the G0's TIM16, with the additions of the
+/// generation.
+pub const TIM16: Capabilities = Capabilities {
+    // Section 56.8.7.
+    ocref_clear: true,
+    clear_input: COMPARATOR,
+    burst: false,
+    // Section 56.8.17.
+    af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
+    break_comparators: 0,
+    // Table 578: MCO, the HSE/32, the RTC's wake-up, the LSE, the LSI, the
+    // MSIS/1024, the MSIS/4 and the HSI16/256.
+    tisel: Tisel::Sources(&[&[
+        (0b0010, CLOCK_TI1),
+        (0b0011, CLOCK_TI1),
+        (0b0100, WAKE_UP_TI1),
+        (0b0101, CLOCK_TI1),
+        (0b0110, CLOCK_TI1),
+        (0b0111, CLOCK_TI1),
+        (0b1000, CLOCK_TI1),
+        (0b1001, CLOCK_TI1),
+    ]]),
+    misses_matches: false,
+    misses_breaks: false,
+    generation: Generation::Second,
+    // Sections 56.8.1, 56.8.11, 56.8.13 and 56.8.15 to 56.8.20.
+    unmodelled: &[
+        (reg::CR1, DITHEN, DITHERING),
+        (reg::ARR, DITHERED, DITHERED_ARR),
+        (reg::CCR1, DITHERED, DITHERED_CCR),
+        (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
+        (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
+        (reg::AF2, u32::MAX, CLEAR_SELECTION),
+        (reg::OR1, u32::MAX, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
+        (reg::DCR, u32::MAX, BURST),
+    ],
+    ..g0::TIM16
+};
+
+/// The registers of TIM15, with the reset values of section 56.7. TIM15_DMAR
+/// has no model, as the bursts have none.
+pub const TIM15_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DTR2", offset: 0x54, reset: Some(0) },
+    ModelledRegister { name: "TISEL", offset: 0x5C, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
+    ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+];
+
+/// The registers of TIM16 and TIM17, with the reset values of section 56.8, as
+/// [`TIM15_REGISTERS`].
+pub const TIM16_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DTR2", offset: 0x54, reset: Some(0) },
+    ModelledRegister { name: "TISEL", offset: 0x5C, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
+    ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
+    ModelledRegister { name: "OR1", offset: 0x68, reset: Some(0) },
     ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
 ];
