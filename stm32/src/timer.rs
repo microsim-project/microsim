@@ -1,4 +1,5 @@
-//! The timers of the STM32C0, the STM32G0, the STM32F3 and the STM32F4.
+//! The timers of the STM32C0, the STM32G0, the STM32F3, the STM32F4 and the
+//! STM32U5.
 //!
 //! Another family's timers with these registers can use the model through
 //! [`add`], with a table of [`Capabilities`] of their own.
@@ -6,7 +7,8 @@
 //! The C0's TIM1, TIM3, TIM14, TIM16 and TIM17 follow RM0490 rev 6 chapters 17
 //! to 20, and the G0's, with TIM2, TIM6, TIM7 and TIM15, RM0444 rev 6 chapters
 //! 21 to 25 (see [`g0`]). The F3's follow RM0316 rev 10 (see [`f3`]), and the
-//! F4's RM0383 rev 4 (see [`f4`]). The sections cited are RM0490's.
+//! F4's RM0383 rev 4 (see [`f4`]). The U5's follow RM0456 rev 7 (see [`u5`]).
+//! The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -426,6 +428,10 @@ pub mod reg {
     /// The PY32F030's TIM14, in the place of TIMx_OR1.
     pub const OR: u32 = 0x50;
     pub const TISEL: u32 = 0x68;
+    /// Registers of the second generation only. They are past the last offset
+    /// of a timer, as [`Generation`](super::Generation) places them.
+    pub const DTR2: u32 = 0x400;
+    pub const ECR: u32 = 0x404;
 
     /// TIMx_CCRn, for channels 1 to 6.
     pub const fn ccr(n: usize) -> u32 {
@@ -452,6 +458,7 @@ pub const CMS: u32 = 0b11 << 5;
 pub const ARPE: u32 = 1 << 7;
 pub const CKD: u32 = 0b11 << 8;
 pub const UIFREMAP: u32 = 1 << 11;
+pub const DITHEN: u32 = 1 << 12;
 
 /// CMS values, section 18.4.1.
 pub mod cms {
@@ -654,7 +661,7 @@ pub const BK2DSRM: u32 = 1 << 27;
 pub const BKBID: u32 = 1 << 28;
 pub const BK2BID: u32 = 1 << 29;
 /// OISx and OISxN in TIMx_CR2.
-const IDLE_LEVELS: u32 = 0b0101_0111_1111 << 8;
+const IDLE_LEVELS: u32 = 0b0101_1111_1111 << 8;
 
 /// The bits of TIMx_BDTR whose writes take an APB clock cycle to act.
 const BREAK_BITS: u32 = BKE | BKP | BK2E | BK2P | BKBID | BK2BID | BKDSRM | BK2DSRM;
@@ -741,6 +748,50 @@ pub enum ClearInput {
     Unmodelled(&'static str),
 }
 
+/// Which design of ST's timers a timer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generation {
+    First,
+    /// The STM32U5's, which moves some of the registers and adds dithering,
+    /// encoder modes, an index input, a pulse on compare and more triggers.
+    Second,
+}
+
+impl Generation {
+    /// The offsets of the second generation's registers that are not those in
+    /// [`reg`], with the ones there: RM0456 rev 7 table 555.
+    const MOVED: [(u32, u32); 9] = [
+        (0x48, reg::CCR5),
+        (0x4C, reg::CCR6),
+        (0x50, reg::CCMR3),
+        (0x54, reg::DTR2),
+        (0x58, reg::ECR),
+        (0x5C, reg::TISEL),
+        (0x68, reg::OR1),
+        (0x3DC, reg::DCR),
+        (0x3E0, reg::DMAR),
+    ];
+
+    /// The offset in [`reg`] of the register at `offset` of a timer, if there
+    /// is one there.
+    fn register(self, offset: u32) -> Option<u32> {
+        if self == Generation::First {
+            return Some(offset);
+        }
+        let moved = Self::MOVED.iter().find(|&&(at, _)| at == offset);
+        match moved {
+            Some(&(_, register)) => Some(register),
+            None if Self::MOVED.iter().any(|&(_, register)| register == offset) => None,
+            None => Some(offset),
+        }
+    }
+}
+
+/// A field of a register, by the register's offset in [`reg`] and its bits,
+/// that a timer has and the model does not, with the fault that refuses a
+/// value but 0.
+pub type Field = (u32, u32, &'static str);
+
 /// How TIMx_TISEL selects the inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tisel {
@@ -789,6 +840,9 @@ pub struct Capabilities {
     /// The signals of the internal triggers ITR0 to ITR3, on a timer with the
     /// slave mode controller: `None` for one that is reserved.
     pub triggers: [Option<&'static str>; 4],
+    /// The signals of the internal triggers from ITR4 on, which TS selects
+    /// from 01000 on.
+    pub further_triggers: &'static [Option<&'static str>],
     /// Whether ETR is the signal `<TIMx>_ETR_SRC`, on which the chip's own
     /// model puts the source that it selects, rather than the pin's
     /// `<TIMx>_ETR` (see [`external_trigger_of`]).
@@ -879,6 +933,10 @@ pub struct Capabilities {
     pub interrupts: usize,
     /// Whether its registers take byte accesses.
     pub bytes: bool,
+    pub generation: Generation,
+    /// The fields that it has and the model does not. A register with all its
+    /// bits here reads as 0.
+    pub unmodelled: &'static [Field],
 }
 
 /// The STM32C0's timers, from RM0490 rev 6.
@@ -905,6 +963,7 @@ pub mod c0 {
         null_rcr: false,
         // Table 81. TIM15 and TIM2 are on larger chips than the STM32C031.
         triggers: [None, None, Some("TIM3_TRGO"), Some("TIM17_CH1")],
+        further_triggers: &[],
         external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
@@ -990,6 +1049,8 @@ pub mod c0 {
         core_dmar: false,
         interrupts: 2,
         bytes: false,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM3: four channels, counting up, down or centre-aligned, with the
@@ -1010,6 +1071,7 @@ pub mod c0 {
         null_rcr: false,
         // Table 85. TIM2 and TIM15 are on larger chips than the STM32C031.
         triggers: [Some("TIM1_TRGO"), None, None, Some("TIM14_CH1")],
+        further_triggers: &[],
         external_trigger: false,
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
@@ -1060,6 +1122,8 @@ pub mod c0 {
         core_dmar: false,
         interrupts: 1,
         bytes: false,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM14: one channel, counting up (chapter 19).
@@ -1076,6 +1140,7 @@ pub mod c0 {
         null_smcr: false,
         null_rcr: false,
         triggers: [None; 4],
+        further_triggers: &[],
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
@@ -1117,6 +1182,8 @@ pub mod c0 {
         core_dmar: false,
         interrupts: 1,
         bytes: true,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM16: one channel with a complementary output, counting up, with the
@@ -1134,6 +1201,7 @@ pub mod c0 {
         null_smcr: false,
         null_rcr: false,
         triggers: [None; 4],
+        further_triggers: &[],
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
@@ -1178,6 +1246,8 @@ pub mod c0 {
         core_dmar: false,
         interrupts: 1,
         bytes: false,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM17: TIM16 but for TI1's sources (section 20.6.20). HSIUSB48/256 is on
@@ -1292,6 +1362,7 @@ pub mod g0 {
         null_smcr: false,
         null_rcr: false,
         triggers: [None; 4],
+        further_triggers: &[],
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
@@ -1331,6 +1402,8 @@ pub mod g0 {
         // Section 23.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
         bytes: false,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM15 (chapter 25): two channels counting up, of which the first has
@@ -1352,6 +1425,7 @@ pub mod g0 {
         null_rcr: false,
         // Table 130.
         triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
+        further_triggers: &[],
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
         external_trigger: false,
         ocref_clear: false,
@@ -1405,6 +1479,8 @@ pub mod g0 {
         // Section 25.5: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
         bytes: false,
+        generation: Generation::First,
+        unmodelled: &[],
     };
 
     /// TIM16 (chapter 25): the C0's, with the comparators as break inputs
@@ -1715,6 +1791,18 @@ pub mod f4 {
     };
 }
 
+/// The x of the internal trigger ITRx that `ts`, a TS, selects: 00000 to 00011
+/// for ITR0 to ITR3 and, on some timers, 01000 on for ITR4 on.
+fn trigger_index(ts: u32) -> Option<usize> {
+    match ts {
+        0..4 => Some(ts as usize),
+        0b00100..=0b00111 => None,
+        _ => Some(ts as usize - 4),
+    }
+}
+
+pub mod u5;
+
 impl Capabilities {
     /// Whether it has the slave mode controller and TIMx_SMCR.
     fn slave(&self) -> bool {
@@ -1730,6 +1818,18 @@ impl Capabilities {
     /// enable and the output idle states.
     fn breaks(&self) -> bool {
         self.bdtr != 0
+    }
+
+    /// The signal of the internal trigger that `ts`, a TS, selects: `None` for
+    /// one that is reserved.
+    fn trigger(&self, ts: u32) -> Option<&'static str> {
+        let index = trigger_index(ts)?;
+        self.internal_triggers().nth(index).flatten()
+    }
+
+    /// The signals of the internal triggers, from ITR0 on.
+    fn internal_triggers(&self) -> impl Iterator<Item = Option<&'static str>> {
+        self.triggers.iter().chain(self.further_triggers).copied()
     }
 
     /// Whether channel `index`, from 0, has a complementary output.
@@ -2409,8 +2509,8 @@ fn slave_inputs(
     if !caps.slave() {
         return Vec::new();
     }
-    let internal = caps.triggers.iter().enumerate().filter_map(|(index, signal)| {
-        Some(slave::Input::new(slave::Source::Internal(index), cx.signal((*signal)?)))
+    let internal = caps.internal_triggers().enumerate().filter_map(|(index, signal)| {
+        Some(slave::Input::new(slave::Source::Internal(index), cx.signal(signal?)))
     });
     let channels = inputs.iter().take(2).enumerate();
     let channels =
@@ -4002,10 +4102,18 @@ impl Regs {
 
     // ---- registers ----
 
+    /// The offset in [`reg`] of the register at `offset`, a multiple of four.
+    fn place(&self, offset: u32) -> Result<u32, PeripheralFault> {
+        self.caps.generation.register(offset).ok_or_else(|| self.names.no_model(offset))
+    }
+
     /// The register at `offset`, a multiple of four, as a word.
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let caps = self.caps;
-        Ok(match offset {
+        let whole = |register| {
+            caps.unmodelled.iter().any(|&(other, bits, _)| other == register && bits == u32::MAX)
+        };
+        Ok(match self.place(offset)? {
             reg::CR1 => self.control(),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
             reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
@@ -4025,19 +4133,20 @@ impl Regs {
             reg::CNT => self.read_cnt(),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
-            offset if self.channel_of(offset).is_some() => {
-                let index = self.channel_of(offset).unwrap();
+            register if self.channel_of(register).is_some() => {
+                let index = self.channel_of(register).unwrap();
                 self.channels[index].ccr | if index == 4 { self.grouped } else { 0 }
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.tisel,
-            offset => return Err(self.names.no_model(offset)),
+            register if whole(register) => 0,
+            _ => return Err(self.names.no_model(offset)),
         })
     }
 
-    /// The index of the channel whose TIMx_CCRx is at `offset`, a multiple of
-    /// four.
-    fn channel_of(&self, offset: u32) -> Option<usize> {
-        (0..self.channels.len()).find(|&index| reg::ccr(index + 1) == offset)
+    /// The index of the channel whose TIMx_CCRx is `register`, an offset in
+    /// [`reg`].
+    fn channel_of(&self, register: u32) -> Option<usize> {
+        (0..self.channels.len()).find(|&index| reg::ccr(index + 1) == register)
     }
 
     /// The bits of a register in which channel n, of those on pins, has
@@ -4053,7 +4162,12 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let caps = self.caps;
-        match offset {
+        let register = self.place(offset)?;
+        let mut fields = caps.unmodelled.iter().filter(|(other, ..)| *other == register);
+        if let Some(&(.., what)) = fields.clone().find(|(_, bits, _)| value & bits != 0) {
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+        match register {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if caps.cr2 != 0 => self.write_cr2(value, cx)?,
             reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value, cx)?,
@@ -4087,8 +4201,8 @@ impl Regs {
                 }
                 self.arr = value;
             }
-            offset if self.channel_of(offset).is_some() => {
-                self.write_ccr(self.channel_of(offset).unwrap(), value, cx.cycle)?;
+            register if self.channel_of(register).is_some() => {
+                self.write_ccr(self.channel_of(register).unwrap(), value, cx.cycle)?;
             }
             reg::RCR if caps.rcr != 0 || caps.null_rcr => {
                 reserved(value, caps.rcr, "a reserved bit of TIMx_RCR")?;
@@ -4127,7 +4241,8 @@ impl Regs {
                 self.or1 = value;
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
-            offset => return Err(self.names.no_model(offset)),
+            _ if fields.any(|&(_, bits, _)| bits == u32::MAX) => {}
+            _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
@@ -4489,15 +4604,20 @@ impl Regs {
             // The text of LOCK has BKDSRM locked for TIM1, and the bit's own
             // description does not, but has firmware set it after a break. For
             // TIM16, the note above the bits alone names it.
-            if (value ^ self.bdtr) & (BKDSRM | BK2DSRM) != 0 {
+            // RM0456 rev 7 section 54.6.20 has it locked nowhere.
+            if self.caps.generation == Generation::First
+                && (value ^ self.bdtr) & (BKDSRM | BK2DSRM) != 0
+            {
                 return Err(PeripheralFault::Unmodelled {
                     what: "changing a break disarm bit (BKDSRM, BK2DSRM) under timer LOCK",
                 });
             }
             // On the timer with two breaks, level 1 has OSSI and OSSR locked
             // in the text of LOCK, and level 2 there too and in that of the
-            // bits.
-            let disputed = self.caps.break_inputs > 1 && level == 1;
+            // bits. RM0456 rev 7 section 54.6.20 has them at level 2 alone.
+            let disputed = self.caps.break_inputs > 1
+                && level == 1
+                && self.caps.generation == Generation::First;
             if disputed && (value ^ self.bdtr) & (OSSI | OSSR) != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "changing the off-state bits (OSSI, OSSR) under timer LOCK level 1",
@@ -4663,14 +4783,22 @@ impl Regs {
         self.compare();
     }
 
-    /// Refuse an output compare mode OCxM, `mode`, that is not modelled or
-    /// that the timer does not have.
-    fn check_mode(&self, mode: u32) -> Result<(), PeripheralFault> {
+    /// Refuse an output compare mode OCxM, `mode`, of channel `index`, from 0,
+    /// that is not modelled or that the timer does not have.
+    fn check_mode(&self, index: usize, mode: u32) -> Result<(), PeripheralFault> {
+        let second = self.caps.generation == Generation::Second;
         let what = match mode {
             0b0000..=0b0111 => return Ok(()),
             0b1000 | 0b1001 if self.caps.retriggerable => return Ok(()),
             0b1100 | 0b1101 if self.caps.combined => return Ok(()),
             0b1110 | 0b1111 if self.caps.asymmetric => return Ok(()),
+            // RM0456 rev 7 section 54.6.10.
+            0b1010 if second && matches!(index, 2 | 3) => {
+                "a timer's pulse on compare (TIMx_CCMR2 OCxM 1010)"
+            }
+            0b1011 if second && matches!(index, 2 | 3) => {
+                "a timer's direction output (TIMx_CCMR2 OCxM 1011)"
+            }
             _ => "a reserved TIMx_CCMRx OCxM value",
         };
         Err(PeripheralFault::Unmodelled { what })
@@ -4741,7 +4869,7 @@ impl Regs {
             if selection != 0 {
                 continue;
             }
-            self.check_mode(mode_of(preload, index))?;
+            self.check_mode(index, mode_of(preload, index))?;
         }
         self.ccmr_preload = preload;
         self.set_ccmr(ccmr, cx);
@@ -4786,8 +4914,12 @@ impl Regs {
                 mode::FORCE_INACTIVE => channel.ocref = false,
                 mode::FORCE_ACTIVE => channel.ocref = true,
                 // Section 18.4.8: OCxREF changes "when the output compare
-                // mode switches from “frozen” mode to “PWM” mode".
-                mode if old == mode::FROZEN => {
+                // mode switches from “frozen” mode to “PWM” mode". RM0456 rev 7
+                // section 54.6.8 adds "from “force active/inactive” mode".
+                mode if old == mode::FROZEN
+                    || self.caps.generation == Generation::Second
+                        && matches!(old, mode::FORCE_INACTIVE | mode::FORCE_ACTIVE) =>
+                {
                     if let Some(pwm2) = pwm2_of(mode) {
                         channel.ocref = channel.compare != pwm2;
                     }
@@ -5061,7 +5193,7 @@ impl Regs {
         let value = self.register(offset & !3)? >> shift & size_mask(size);
         // Section 18.4.5: CCxIF is cleared "by reading the TIMx_CCR1 register
         // (input capture mode only)".
-        if let Some(index) = self.channel_of(offset & !3)
+        if let Some(index) = self.channel_of(self.place(offset & !3)?)
             && self.is_input(index)
         {
             if self.sr & ccif(index + 1) != 0 {
@@ -5082,10 +5214,14 @@ impl Regs {
     fn plain_reserved(&self, register: u32) -> Option<u32> {
         let ccr =
             (0..self.caps.channels.min(4) as u32).any(|index| register == reg::CCR1 + 4 * index);
+        // Bits 19:16 of the second generation's are those of dithering, and
+        // what a copy does there is not known.
+        let dithers = self.caps.generation == Generation::Second && self.caps.counter == 0xFFFF;
         match register {
-            reg::CNT | reg::ARR => Some(!self.caps.counter),
-            _ if ccr => Some(!self.caps.counter),
-            reg::PSC => Some(!0xFFFF),
+            reg::CNT => Some(!self.caps.counter),
+            reg::ARR if !dithers => Some(!self.caps.counter),
+            _ if ccr && !dithers => Some(!self.caps.counter),
+            reg::CR1 | reg::EGR | reg::PSC => Some(!0xFFFF),
             reg::RCR if self.caps.rcr != 0 => Some(!self.caps.rcr),
             _ => None,
         }
@@ -5115,7 +5251,8 @@ impl Regs {
         let word = Word::of(addr, size);
         let register = word.addr - self.base;
         let described = self.reserved.iter().find(|(offset, _)| *offset == register);
-        let reserved = described.map(|&(_, bits)| bits.or(self.plain_reserved(register)));
+        let plain = self.plain_reserved(self.place(register)?);
+        let reserved = described.map(|&(_, bits)| bits.or(plain));
         if size == Size::Half && reserved == Some(None) {
             return Err(PeripheralFault::Unmodelled { what: HALF_OF_32_BITS });
         }
@@ -5133,6 +5270,7 @@ impl Regs {
     /// for another register.
     fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, PeripheralFault> {
         let offset = addr - self.base;
+        // The second generation's bursts are refused.
         if !self.caps.burst || offset & !3 != reg::DMAR {
             return Ok(None);
         }
@@ -5339,3 +5477,5 @@ mod tim16_tests;
 mod tim1_tests;
 #[cfg(test)]
 mod tim3_tests;
+#[cfg(test)]
+mod u5_tests;

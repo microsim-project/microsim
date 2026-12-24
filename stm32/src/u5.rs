@@ -8,9 +8,10 @@
 
 use microsim_desc::Chip;
 
+use crate::clocks::apb_of;
 use crate::{
-    Constructor, Direction, Error, Model, crc, dbg, exti, flash, gpio, icache, iwdg, pwr, ramcfg,
-    rcc, syscfg, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
+    exti, flash, gpio, icache, iwdg, pwr, ramcfg, rcc, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -122,6 +123,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
+        "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
     };
@@ -135,3 +137,17 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     };
     Some(Model { add, registers, optional, signals, unraised })
 }
+
+/// Add a timer with `caps`, on the APB whose enable register gates it.
+fn add_timer(
+    caps: &'static timer::Capabilities,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
+    timer::add_on(caps, description, apb, cx);
+}
+
+const TIM6: Constructor =
+    |description, chip, cx| add_timer(&timer::u5::TIM6, description, chip, cx);

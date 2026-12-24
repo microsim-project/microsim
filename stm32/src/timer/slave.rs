@@ -229,7 +229,7 @@ impl Regs {
             ts::TI1F_ED | ts::TI1FP1 => Some(Source::Channel(0)),
             ts::TI2FP2 => Some(Source::Channel(1)),
             ts::ETRF => Some(Source::External),
-            internal => Some(Source::Internal(internal as usize)),
+            internal => trigger_index(internal).map(Source::Internal),
         }
     }
 
@@ -242,7 +242,9 @@ impl Regs {
         }
         match ts_of(self.smcr) {
             ts::TI1F_ED => Some(Source::Channel(0)),
-            internal @ 0..4 => Some(Source::Internal(internal as usize)),
+            internal if trigger_index(internal).is_some() => {
+                trigger_index(internal).map(Source::Internal)
+            }
             _ => unreachable!("the model refuses TRC from the other triggers"),
         }
     }
@@ -787,13 +789,14 @@ impl Regs {
         }
         if captures_trc(ccmr, ccer) {
             match trigger {
-                0..4 if self.caps.triggers[trigger as usize].is_none() => {
+                0..4 if self.caps.trigger(trigger).is_none() => {
                     return refuse("capture from an internal trigger that the timer does not have");
                 }
                 // Section 18.4.7: TRC "is working only if an internal trigger
                 // input is selected through TS bit". Section 17.3.25 also has
                 // it with TI1F_ED.
                 0..=ts::TI1F_ED => {}
+                _ if self.caps.trigger(trigger).is_some() => {}
                 _ => return refuse("timer input capture from TRC (CCxS = 11) with TS above 00100"),
             }
             if trigger == ts::TI1F_ED {
@@ -806,6 +809,17 @@ impl Regs {
             return refuse(
                 "a timer's fast output (OCxFE) in gated, external clock or encoder mode",
             );
+        }
+        if self.caps.generation == Generation::Second {
+            // RM0456 rev 7 sections 54.6.3 and 55.5.3. Its encoder modes also
+            // set DIRF and TERRF.
+            match mode {
+                0b0001..=0b0011 | 0b1010..=0b1111 if self.caps.up_down => {
+                    return refuse("a timer's encoder modes (TIMx_SMCR SMS)");
+                }
+                0b1001 => return refuse("timer combined gated and reset mode (TIMx_SMCR SMS)"),
+                _ => {}
+            }
         }
         match mode {
             sms::DISABLED if !commutates(cr2) => return Ok(()),
@@ -824,7 +838,7 @@ impl Regs {
             _ => return refuse("a reserved TIMx_SMCR SMS value"),
         }
         match trigger {
-            0..4 if self.caps.triggers[trigger as usize].is_none() => {
+            0..4 if self.caps.trigger(trigger).is_none() => {
                 refuse("an internal trigger that the timer does not have (TIMx_SMCR TS)")
             }
             0..4 => Ok(()),
@@ -845,6 +859,7 @@ impl Regs {
                 Ok(())
             }
             ts::ETRF if self.caps.smcr & ECE != 0 => Ok(()),
+            _ if self.caps.trigger(trigger).is_some() => Ok(()),
             _ => refuse("a reserved TIMx_SMCR TS value"),
         }
     }

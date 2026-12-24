@@ -1271,6 +1271,6 @@ mod backup_tests;
 #[cfg(test)]
 mod hse_tests;
 #[cfg(test)]
-mod pll_tests;
+pub mod pll_tests;
 #[cfg(test)]
 pub mod tests;
