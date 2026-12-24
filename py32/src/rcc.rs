@@ -132,6 +132,7 @@ use microsim_stm32::peripheral_reset::{AHBRSTR, APBRSTR1, APBRSTR2, IOPRSTR, Per
 use microsim_stm32::rcc::{RtcClock, RtcDomain, lanes};
 use microsim_stm32::{Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared};
 
+use self::calibration::Calibration;
 use crate::Description;
 
 const CR: u32 = 0x00;
@@ -734,6 +735,8 @@ pub struct Rcc {
     timer_clocks: [Output; 2],
     /// What drives [`ADC_DIVIDER`], on a chip with ADC_DIV.
     adc_divider: Option<[DriverId; 2]>,
+    /// What it has to do with the CTC, on a chip with one.
+    calibration: Option<Calibration>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     pllcfgr: u32,
@@ -894,13 +897,14 @@ impl Rcc {
             names: Names::new(description),
             tree: Tree { cr: HSION, icscr: 0, cfgr: 0, sws: HSISYS },
             sysclk_changes: 0,
-            // RCC's other waits are 0 to 2.
+            // RCC's other waits are 0 to 2, and those for the CTC from 6 on.
             mco: Output::new(mco::MCO, 3, mco::Traits::UNMEASURED, cx),
             timer_clocks: [
                 Output::new(mco::RTCCLK, 4, mco::Traits::UNMEASURED, cx),
                 Output::new(mco::HSE_32, 5, mco::Traits::UNMEASURED, cx),
             ],
             adc_divider,
+            calibration: Calibration::new(chip, cx),
             sw: HSISYS,
             pllcfgr: 0,
             ecscr,
@@ -997,7 +1001,11 @@ impl Rcc {
         if change.abs() > MAX_TRIM {
             return refused("an HSI_TRIM more than 4 % from the factory's for HSI_FS (RCC_ICSCR)");
         }
-        Ok(self.hsi.rate.derived(HSI[index] / 1000 * 1000_u64.strict_add_signed(change)))
+        let trimmed =
+            |change| self.hsi.rate.derived(HSI[index] / 1000 * 1000_u64.strict_add_signed(change));
+        let rate = trimmed(change);
+        let Some(calibration) = &self.calibration else { return Ok(rate) };
+        Ok(Rate { hz: trimmed(change + calibration.change()).hz, ..rate })
     }
 
     /// The index in [`HSI`] of the HSI's frequency with the clocks as `tree`,
@@ -1016,6 +1024,12 @@ impl Rcc {
             (false, _) | (true, 0b11) => PllSource::Hse,
             _ => PllSource::None,
         }
+    }
+
+    /// Whether SYSCLK is the HSI, or the PLL that runs from it.
+    fn hsi_clocks_sysclk(&self) -> bool {
+        let sws = self.tree.sws;
+        sws == HSISYS || sws == PLL && self.pll_source() == PllSource::Hsi
     }
 
     /// What the PLL multiplies its input by.
@@ -1316,7 +1330,7 @@ impl Rcc {
         let mut cr = value & (HSION | HSIDIV | HSEON | HSEBYP | ADC_DIV | PLLON);
         // HSION stays set while the HSI is used "directly or indirectly as
         // the system clock".
-        if sws == HSISYS || sws == PLL && self.pll_source() == PllSource::Hsi {
+        if self.hsi_clocks_sysclk() {
             cr |= HSION;
         }
         let (starts, stops) = (cr & !old, old & !cr);
@@ -1906,6 +1920,7 @@ impl MemoryMapped for Rcc {
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
         let followed = self.check_bypass(cx).and_then(|()| self.follow_sw(cx));
+        let followed = followed.and_then(|()| self.follow_calibration(cx));
         if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
             cx.fault(fault);
         }
@@ -1970,6 +1985,9 @@ impl Peripheral for Rcc {
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.mco.reset(cx);
         self.timer_clocks.iter_mut().for_each(|clock| clock.reset(cx));
+        if let Some(calibration) = &mut self.calibration {
+            calibration.reset(cx);
+        }
         (self.hse, self.bypass) = (None, None);
         self.tree = Tree { cr: HSION, cfgr: 0, sws: HSISYS, ..self.tree };
         (self.sw, self.pllcfgr, self.ecscr) = (HSISYS, 0, self.traits.ecscr.1);
@@ -1985,6 +2003,7 @@ impl Peripheral for Rcc {
     }
 }
 
+pub(crate) mod calibration;
 pub mod outputs;
 
 #[cfg(test)]
