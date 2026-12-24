@@ -1,0 +1,19 @@
+# The data cache of the STM32U5 series. RM0456 rev 7 section 9.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+SR = { offset = 0x04, reset = 0x0000_0001 }
+IER = { offset = 0x08, reset = 0x0000_0000 }
+FCR = { offset = 0x0C, reset = 0x0000_0000 }
+RHMONR = { offset = 0x10, reset = 0x0000_0000 }
+RMMONR = { offset = 0x14, reset = 0x0000_0000 }
+WHMONR = { offset = 0x20, reset = 0x0000_0000 }
+WMMONR = { offset = 0x24, reset = 0x0000_0000 }
+CMDRSADDRR = { offset = 0x28, reset = 0x0000_0000 }
+CMDREADDRR = { offset = 0x2C, reset = 0x0000_0000 }

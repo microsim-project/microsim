@@ -1,0 +1,22 @@
+# The USART of the STM32U5 series. RM0456 rev 7 section 66.8.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+CR3 = { offset = 0x08, reset = 0x0000_0000 }
+BRR = { offset = 0x0C, reset = 0x0000_0000 }
+GTPR = { offset = 0x10, reset = 0x0000_0000 }
+RTOR = { offset = 0x14, reset = 0x0000_0000 }
+RQR = { offset = 0x18, reset = 0x0000_0000 }
+ISR = { offset = 0x1C, reset = "0x0XX0_00C0" }
+ICR = { offset = 0x20, reset = 0x0000_0000 }
+RDR = { offset = 0x24, reset = 0x0000_0000 }
+TDR = { offset = 0x28, reset = 0x0000_0000 }
+PRESC = { offset = 0x2C, reset = 0x0000_0000 }
+AUTOCR = { offset = 0x30, reset = 0x8000_0000 }

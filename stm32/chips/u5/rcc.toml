@@ -1,0 +1,78 @@
+# The RCC of the STM32U5 series. RM0456 rev 7 section 11.8.
+
+# Section 11.8: each register takes word, half-word and byte accesses, but
+# PLL1FRACR, PLL2FRACR and PLL3FRACR words and half-words only.
+widths = [8, 16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["global", "S"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0035, checked = true } # 11.8.1
+ICSCR1 = { offset = 0x08, reset = "0x440X_XXXX", checked = true } # 11.8.2
+ICSCR2 = { offset = 0x0C, reset = 0x0008_4210, checked = true } # 11.8.3
+ICSCR3 = { offset = 0x10, reset = "0x0010_0XXX", checked = true } # 11.8.4
+CRRCR = { offset = 0x14, reset = "0x0000_0XXX", checked = true } # 11.8.5
+CFGR1 = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 11.8.6
+CFGR2 = { offset = 0x20, reset = 0x0000_0000, checked = true } # 11.8.7
+CFGR3 = { offset = 0x24, reset = 0x0000_0000, checked = true } # 11.8.8
+PLL1CFGR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 11.8.9
+PLL2CFGR = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 11.8.10
+PLL3CFGR = { offset = 0x30, reset = 0x0000_0000, checked = true } # 11.8.11
+PLL1DIVR = { offset = 0x34, reset = 0x0101_0280, checked = true } # 11.8.12
+PLL1FRACR = { offset = 0x38, reset = 0x0000_0000, widths = [
+  16,
+  32,
+], checked = true } # 11.8.13
+PLL2DIVR = { offset = 0x3C, reset = 0x0101_0280, checked = true } # 11.8.14
+PLL2FRACR = { offset = 0x40, reset = 0x0000_0000, widths = [
+  16,
+  32,
+], checked = true } # 11.8.15
+PLL3DIVR = { offset = 0x44, reset = 0x0101_0280, checked = true } # 11.8.16
+PLL3FRACR = { offset = 0x48, reset = 0x0000_0000, widths = [
+  16,
+  32,
+], checked = true } # 11.8.17
+CIER = { offset = 0x50, reset = 0x0000_0000, checked = true } # 11.8.18
+CIFR = { offset = 0x54, reset = 0x0000_0000, checked = true } # 11.8.19
+CICR = { offset = 0x58, reset = 0x0000_0000, checked = true } # 11.8.20
+AHB1RSTR = { offset = 0x60, reset = 0x0000_0000, checked = true } # 11.8.21
+AHB2RSTR1 = { offset = 0x64, reset = 0x0000_0000, checked = true } # 11.8.22
+AHB2RSTR2 = { offset = 0x68, reset = 0x0000_0000, checked = true } # 11.8.23
+AHB3RSTR = { offset = 0x6C, reset = 0x0000_0000, checked = true } # 11.8.24
+APB1RSTR1 = { offset = 0x74, reset = 0x0000_0000, checked = true } # 11.8.25
+APB1RSTR2 = { offset = 0x78, reset = 0x0000_0000, checked = true } # 11.8.26
+APB2RSTR = { offset = 0x7C, reset = 0x0000_0000, checked = true } # 11.8.27
+APB3RSTR = { offset = 0x80, reset = 0x0000_0000, checked = true } # 11.8.28
+AHB1ENR = { offset = 0x88, reset = 0xD000_0100, checked = true } # 11.8.29
+AHB2ENR1 = { offset = 0x8C, reset = 0x4000_0000, checked = true } # 11.8.30
+AHB2ENR2 = { offset = 0x90, reset = 0x0000_0000, checked = true } # 11.8.31
+AHB3ENR = { offset = 0x94, reset = 0x8000_0000, checked = true } # 11.8.32
+APB1ENR1 = { offset = 0x9C, reset = 0x0000_0000, checked = true } # 11.8.33
+APB1ENR2 = { offset = 0xA0, reset = 0x0000_0000, checked = true } # 11.8.34
+APB2ENR = { offset = 0xA4, reset = 0x0000_0000, checked = true } # 11.8.35
+APB3ENR = { offset = 0xA8, reset = 0x0000_0000, checked = true } # 11.8.36
+AHB1SMENR = { offset = 0xB0, reset = 0xFFFF_FFFF, checked = true } # 11.8.37
+AHB2SMENR1 = { offset = 0xB4, reset = 0xFFFF_FFFF, checked = true } # 11.8.38
+AHB2SMENR2 = { offset = 0xB8, reset = 0xFFFF_FFFF, checked = true } # 11.8.39
+AHB3SMENR = { offset = 0xBC, reset = 0xFFFF_FFFF, checked = true } # 11.8.40
+APB1SMENR1 = { offset = 0xC4, reset = 0xFFFF_FFFF, checked = true } # 11.8.41
+APB1SMENR2 = { offset = 0xC8, reset = 0xFFFF_FFFF, checked = true } # 11.8.42
+APB2SMENR = { offset = 0xCC, reset = 0xFFFF_FFFF, checked = true } # 11.8.43
+APB3SMENR = { offset = 0xD0, reset = 0xFFFF_FFFF, checked = true } # 11.8.44
+SRDAMR = { offset = 0xD8, reset = 0x0000_0000, checked = true } # 11.8.45
+CCIPR1 = { offset = 0xE0, reset = 0x0000_0000, checked = true } # 11.8.46
+CCIPR2 = { offset = 0xE4, reset = 0x0000_0000, checked = true } # 11.8.47
+CCIPR3 = { offset = 0xE8, reset = 0x0000_0000, checked = true } # 11.8.48
+# 11.8.49: the backup domain reset value, "0x0000 X000 (for the other STM32U5
+# Series devices)".
+BDCR = { offset = 0xF0, reset = "0x0000_X000", checked = true }
+CSR = { offset = 0xF4, reset = 0x0C00_4400, checked = true }       # 11.8.50
+SECCFGR = { offset = 0x110, reset = 0x0000_0000, checked = true }  # 11.8.51
+PRIVCFGR = { offset = 0x114, reset = 0x0000_0000, checked = true } # 11.8.52
+
+# Section 11.3.2: the reset sources "act on the NRST pin", and the reset "is
+# output on the NRST pin".
+[signals]
+NRST = "inout"

@@ -1,0 +1,28 @@
+# The SAI of the STM32U5 series. RM0456 rev 7 section 69.6.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+GCR = { offset = 0x00, reset = 0x0000_0000 }
+ACR1 = { offset = 0x04, reset = 0x0000_0040 }
+ACR2 = { offset = 0x08, reset = 0x0000_0000 }
+AFRCR = { offset = 0x0C, reset = 0x0000_0007 }
+ASLOTR = { offset = 0x10, reset = 0x0000_0000 }
+AIM = { offset = 0x14, reset = 0x0000_0000 }
+ASR = { offset = 0x18, reset = 0x0000_0008 }
+ACLRFR = { offset = 0x1C, reset = 0x0000_0000 }
+ADR = { offset = 0x20, reset = 0x0000_0000 }
+BCR1 = { offset = 0x24, reset = 0x0000_0040 }
+BCR2 = { offset = 0x28, reset = 0x0000_0000 }
+BFRCR = { offset = 0x2C, reset = 0x0000_0007 }
+BSLOTR = { offset = 0x30, reset = 0x0000_0000 }
+BIM = { offset = 0x34, reset = 0x0000_0000 }
+BSR = { offset = 0x38, reset = 0x0000_0008 }
+BCLRFR = { offset = 0x3C, reset = 0x0000_0000 }
+BDR = { offset = 0x40, reset = 0x0000_0000 }
+PDMCR = { offset = 0x44, reset = 0x0000_0000 }
+PDMDLY = { offset = 0x48, reset = 0x0000_0000 }

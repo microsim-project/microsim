@@ -23,6 +23,7 @@ The files are with the crates that model each family:
 | `stm32/chips/g0`       | STM32G071                         |
 | `stm32/chips/f3`       | STM32F303xE                       |
 | `py32/chips/f0`        | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F040 |
+| `stm32/chips/u5`       | STM32U545                         |
 | `stm8/chips/stm8s`     | STM8S003, STM8S103, STM8S105, STM8S207 |
 | `avr/chips/atmega48`   | ATmega328P, ATmega168P            |
 | `avr/chips/atmega16u4` | ATmega32U4                        |

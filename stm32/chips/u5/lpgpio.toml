@@ -1,0 +1,14 @@
+# The low-power GPIO of the STM32U5 series. RM0456 rev 7 section 14.4.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 14.4: "written in word, half-word or byte mode".
+widths = [8, 16, 32]
+
+[register]
+MODER = { offset = 0x00, reset = 0x0000_0000 }
+IDR = { offset = 0x10, reset = 0x0000_0000 }
+ODR = { offset = 0x14, reset = 0x0000_0000 }
+BSRR = { offset = 0x18, reset = 0x0000_0000 }
+BRR = { offset = 0x28, reset = 0x0000_0000 }

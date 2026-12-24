@@ -1,0 +1,8 @@
+# The voltage reference buffer of the STM32U5 series. RM0456 rev 7 section 36.5.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0002 }
+CCR = { offset = 0x04, reset = "0x0000_00XX" }

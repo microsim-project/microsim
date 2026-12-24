@@ -1,0 +1,20 @@
+# The parallel synchronous slave interface of the STM32U5 series. RM0456 rev 7
+# section 42.5.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 42.5: an 8-bit or 16-bit write to any register but PSSI_DR is a bus
+# error.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x4000_0000 }
+SR = { offset = 0x04, reset = 0x0000_0000 }
+RIS = { offset = 0x08, reset = 0x0000_0000 }
+IER = { offset = 0x0C, reset = 0x0000_0000 }
+MIS = { offset = 0x10, reset = 0x0000_0000 }
+ICR = { offset = 0x14, reset = 0x0000_0000 }
+DR = { offset = 0x28, reset = 0x0000_0000, widths = [8, 16, 32] }

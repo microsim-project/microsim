@@ -1,0 +1,115 @@
+# The multi-function digital filter of the STM32U5 series. RM0456 rev 7 section
+# 39.8.
+#
+# The registers are those of the instance with the most filters. The STM32U535
+# and STM32U545 have filters 0 and 1 only (table 6 note 3).
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 39.8: "accessed either in word (32-bit) or half-word (16-bit)
+# formats".
+widths = [16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["FLT0", "FLT1"]
+
+[register]
+GCR = { offset = 0x00, reset = 0x0000_0000 }
+CKGCR = { offset = 0x04, reset = 0x0000_0000 }
+SITF0CR = { offset = 0x80, reset = 0x0000_1F00 }
+BSMX0CR = { offset = 0x84, reset = 0x0000_0000 }
+DFLT0CR = { offset = 0x88, reset = 0x0000_0000 }
+DFLT0CICR = { offset = 0x8C, reset = 0x0000_0000 }
+DFLT0RSFR = { offset = 0x90, reset = 0x0000_0000 }
+DFLT0INTR = { offset = 0x94, reset = 0x0000_0000 }
+OLD0CR = { offset = 0x98, reset = 0x0000_0000 }
+OLD0THLR = { offset = 0x9C, reset = 0x0000_0000 }
+OLD0THHR = { offset = 0xA0, reset = 0x0000_0000 }
+DLY0CR = { offset = 0xA4, reset = 0x0000_0000 }
+SCD0CR = { offset = 0xA8, reset = 0x0000_0000 }
+DFLT0IER = { offset = 0xAC, reset = 0x0000_0000 }
+DFLT0ISR = { offset = 0xB0, reset = 0x0000_0000 }
+OEC0CR = { offset = 0xB4, reset = 0x0000_0000 }
+SNPS0DR = { offset = 0xEC, reset = 0x0000_0000 }
+DFLT0DR = { offset = 0xF0, reset = 0x0000_0000 }
+SITF1CR = { offset = 0x100, reset = 0x0000_1F00 }
+BSMX1CR = { offset = 0x104, reset = 0x0000_0000 }
+DFLT1CR = { offset = 0x108, reset = 0x0000_0000 }
+DFLT1CICR = { offset = 0x10C, reset = 0x0000_0000 }
+DFLT1RSFR = { offset = 0x110, reset = 0x0000_0000 }
+DFLT1INTR = { offset = 0x114, reset = 0x0000_0000 }
+OLD1CR = { offset = 0x118, reset = 0x0000_0000 }
+OLD1THLR = { offset = 0x11C, reset = 0x0000_0000 }
+OLD1THHR = { offset = 0x120, reset = 0x0000_0000 }
+DLY1CR = { offset = 0x124, reset = 0x0000_0000 }
+SCD1CR = { offset = 0x128, reset = 0x0000_0000 }
+DFLT1IER = { offset = 0x12C, reset = 0x0000_0000 }
+DFLT1ISR = { offset = 0x130, reset = 0x0000_0000 }
+OEC1CR = { offset = 0x134, reset = 0x0000_0000 }
+SNPS1DR = { offset = 0x16C, reset = 0x0000_0000 }
+DFLT1DR = { offset = 0x170, reset = 0x0000_0000 }
+SITF2CR = { offset = 0x180, reset = 0x0000_1F00 }
+BSMX2CR = { offset = 0x184, reset = 0x0000_0000 }
+DFLT2CR = { offset = 0x188, reset = 0x0000_0000 }
+DFLT2CICR = { offset = 0x18C, reset = 0x0000_0000 }
+DFLT2RSFR = { offset = 0x190, reset = 0x0000_0000 }
+DFLT2INTR = { offset = 0x194, reset = 0x0000_0000 }
+OLD2CR = { offset = 0x198, reset = 0x0000_0000 }
+OLD2THLR = { offset = 0x19C, reset = 0x0000_0000 }
+OLD2THHR = { offset = 0x1A0, reset = 0x0000_0000 }
+DLY2CR = { offset = 0x1A4, reset = 0x0000_0000 }
+SCD2CR = { offset = 0x1A8, reset = 0x0000_0000 }
+DFLT2IER = { offset = 0x1AC, reset = 0x0000_0000 }
+DFLT2ISR = { offset = 0x1B0, reset = 0x0000_0000 }
+OEC2CR = { offset = 0x1B4, reset = 0x0000_0000 }
+SNPS2DR = { offset = 0x1EC, reset = 0x0000_0000 }
+DFLT2DR = { offset = 0x1F0, reset = 0x0000_0000 }
+SITF3CR = { offset = 0x200, reset = 0x0000_1F00 }
+BSMX3CR = { offset = 0x204, reset = 0x0000_0000 }
+DFLT3CR = { offset = 0x208, reset = 0x0000_0000 }
+DFLT3CICR = { offset = 0x20C, reset = 0x0000_0000 }
+DFLT3RSFR = { offset = 0x210, reset = 0x0000_0000 }
+DFLT3INTR = { offset = 0x214, reset = 0x0000_0000 }
+OLD3CR = { offset = 0x218, reset = 0x0000_0000 }
+OLD3THLR = { offset = 0x21C, reset = 0x0000_0000 }
+OLD3THHR = { offset = 0x220, reset = 0x0000_0000 }
+DLY3CR = { offset = 0x224, reset = 0x0000_0000 }
+SCD3CR = { offset = 0x228, reset = 0x0000_0000 }
+DFLT3IER = { offset = 0x22C, reset = 0x0000_0000 }
+DFLT3ISR = { offset = 0x230, reset = 0x0000_0000 }
+OEC3CR = { offset = 0x234, reset = 0x0000_0000 }
+SNPS3DR = { offset = 0x26C, reset = 0x0000_0000 }
+DFLT3DR = { offset = 0x270, reset = 0x0000_0000 }
+SITF4CR = { offset = 0x280, reset = 0x0000_1F00 }
+BSMX4CR = { offset = 0x284, reset = 0x0000_0000 }
+DFLT4CR = { offset = 0x288, reset = 0x0000_0000 }
+DFLT4CICR = { offset = 0x28C, reset = 0x0000_0000 }
+DFLT4RSFR = { offset = 0x290, reset = 0x0000_0000 }
+DFLT4INTR = { offset = 0x294, reset = 0x0000_0000 }
+OLD4CR = { offset = 0x298, reset = 0x0000_0000 }
+OLD4THLR = { offset = 0x29C, reset = 0x0000_0000 }
+OLD4THHR = { offset = 0x2A0, reset = 0x0000_0000 }
+DLY4CR = { offset = 0x2A4, reset = 0x0000_0000 }
+SCD4CR = { offset = 0x2A8, reset = 0x0000_0000 }
+DFLT4IER = { offset = 0x2AC, reset = 0x0000_0000 }
+DFLT4ISR = { offset = 0x2B0, reset = 0x0000_0000 }
+OEC4CR = { offset = 0x2B4, reset = 0x0000_0000 }
+SNPS4DR = { offset = 0x2EC, reset = 0x0000_0000 }
+DFLT4DR = { offset = 0x2F0, reset = 0x0000_0000 }
+SITF5CR = { offset = 0x300, reset = 0x0000_1F00 }
+BSMX5CR = { offset = 0x304, reset = 0x0000_0000 }
+DFLT5CR = { offset = 0x308, reset = 0x0000_0000 }
+DFLT5CICR = { offset = 0x30C, reset = 0x0000_0000 }
+DFLT5RSFR = { offset = 0x310, reset = 0x0000_0000 }
+DFLT5INTR = { offset = 0x314, reset = 0x0000_0000 }
+OLD5CR = { offset = 0x318, reset = 0x0000_0000 }
+OLD5THLR = { offset = 0x31C, reset = 0x0000_0000 }
+OLD5THHR = { offset = 0x320, reset = 0x0000_0000 }
+DLY5CR = { offset = 0x324, reset = 0x0000_0000 }
+SCD5CR = { offset = 0x328, reset = 0x0000_0000 }
+DFLT5IER = { offset = 0x32C, reset = 0x0000_0000 }
+DFLT5ISR = { offset = 0x330, reset = 0x0000_0000 }
+OEC5CR = { offset = 0x334, reset = 0x0000_0000 }
+SNPS5DR = { offset = 0x36C, reset = 0x0000_0000 }
+DFLT5DR = { offset = 0x370, reset = 0x0000_0000 }

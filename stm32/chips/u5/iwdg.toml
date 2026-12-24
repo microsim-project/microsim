@@ -1,0 +1,18 @@
+# The independent watchdog of the STM32U5 series. RM0456 rev 7 section 61.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 61.7: "accessed by half-words (16-bit) or words (32-bit)".
+widths = [16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+KR = { offset = 0x00, reset = 0x0000_0000 }
+PR = { offset = 0x04, reset = 0x0000_0000 }
+RLR = { offset = 0x08, reset = 0x0000_0FFF }
+SR = { offset = 0x0C, reset = 0x0000_0000 }
+WINR = { offset = 0x10, reset = 0x0000_0FFF }
+EWCR = { offset = 0x14, reset = 0x0000_0000 }

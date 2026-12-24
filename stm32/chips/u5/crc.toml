@@ -1,0 +1,13 @@
+# The CRC of the STM32U5 series. RM0456 rev 7 section 24.4.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 24.4: CRC_DR takes words, half-words and bytes, the others words only.
+
+[register]
+DR = { offset = 0x00, reset = 0xFFFF_FFFF, widths = [8, 16, 32] }
+IDR = { offset = 0x04, reset = 0x0000_0000 }
+CR = { offset = 0x08, reset = 0x0000_0000 }
+INIT = { offset = 0x10, reset = 0xFFFF_FFFF }
+POL = { offset = 0x14, reset = 0x04C1_1DB7 }

@@ -1,0 +1,91 @@
+//! The STM32U5 series, from its description files in `chips/u5`.
+//!
+//! The files cite their sources: the reference manual RM0456 and the
+//! datasheet of each chip, such as DS14216 for the STM32U545xx.
+//!
+//! The series has a Cortex-M33 core, which has no model yet. So a chip of it
+//! is a description only, and [`Mcu`](crate::Mcu) cannot be built from it.
+
+use microsim_desc::Chip;
+
+use crate::Error;
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/u5/family.toml");
+
+/// Every kind of peripheral in the series, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/u5/adc.toml")),
+    ("adc4", include_str!("../chips/u5/adc4.toml")),
+    ("adc_common", include_str!("../chips/u5/adc_common.toml")),
+    ("adf", include_str!("../chips/u5/adf.toml")),
+    ("aes", include_str!("../chips/u5/aes.toml")),
+    ("comp", include_str!("../chips/u5/comp.toml")),
+    ("cordic", include_str!("../chips/u5/cordic.toml")),
+    ("crc", include_str!("../chips/u5/crc.toml")),
+    ("crs", include_str!("../chips/u5/crs.toml")),
+    ("dac", include_str!("../chips/u5/dac.toml")),
+    ("dcache", include_str!("../chips/u5/dcache.toml")),
+    ("dcmi", include_str!("../chips/u5/dcmi.toml")),
+    ("dlyb", include_str!("../chips/u5/dlyb.toml")),
+    ("exti", include_str!("../chips/u5/exti.toml")),
+    ("fdcan", include_str!("../chips/u5/fdcan.toml")),
+    ("flash", include_str!("../chips/u5/flash.toml")),
+    ("fmac", include_str!("../chips/u5/fmac.toml")),
+    ("gpdma", include_str!("../chips/u5/gpdma.toml")),
+    ("gpio", include_str!("../chips/u5/gpio.toml")),
+    ("gtzc1_mpcbb", include_str!("../chips/u5/gtzc1_mpcbb.toml")),
+    ("gtzc1_tzic", include_str!("../chips/u5/gtzc1_tzic.toml")),
+    ("gtzc1_tzsc", include_str!("../chips/u5/gtzc1_tzsc.toml")),
+    ("gtzc2_mpcbb4", include_str!("../chips/u5/gtzc2_mpcbb4.toml")),
+    ("gtzc2_tzic", include_str!("../chips/u5/gtzc2_tzic.toml")),
+    ("gtzc2_tzsc", include_str!("../chips/u5/gtzc2_tzsc.toml")),
+    ("hash", include_str!("../chips/u5/hash.toml")),
+    ("i2c", include_str!("../chips/u5/i2c.toml")),
+    ("icache", include_str!("../chips/u5/icache.toml")),
+    ("iwdg", include_str!("../chips/u5/iwdg.toml")),
+    ("lpdma", include_str!("../chips/u5/lpdma.toml")),
+    ("lpgpio", include_str!("../chips/u5/lpgpio.toml")),
+    ("lptim", include_str!("../chips/u5/lptim.toml")),
+    ("lpuart", include_str!("../chips/u5/lpuart.toml")),
+    ("mdf", include_str!("../chips/u5/mdf.toml")),
+    ("octospi", include_str!("../chips/u5/octospi.toml")),
+    ("opamp", include_str!("../chips/u5/opamp.toml")),
+    ("otfdec", include_str!("../chips/u5/otfdec.toml")),
+    ("pka", include_str!("../chips/u5/pka.toml")),
+    ("pssi", include_str!("../chips/u5/pssi.toml")),
+    ("pwr", include_str!("../chips/u5/pwr.toml")),
+    ("ramcfg", include_str!("../chips/u5/ramcfg.toml")),
+    ("rcc", include_str!("../chips/u5/rcc.toml")),
+    ("rng", include_str!("../chips/u5/rng.toml")),
+    ("rtc", include_str!("../chips/u5/rtc.toml")),
+    ("saes", include_str!("../chips/u5/saes.toml")),
+    ("sai", include_str!("../chips/u5/sai.toml")),
+    ("sdmmc", include_str!("../chips/u5/sdmmc.toml")),
+    ("spi", include_str!("../chips/u5/spi.toml")),
+    ("syscfg", include_str!("../chips/u5/syscfg.toml")),
+    ("tamp", include_str!("../chips/u5/tamp.toml")),
+    ("tim1", include_str!("../chips/u5/tim1.toml")),
+    ("tim15", include_str!("../chips/u5/tim15.toml")),
+    ("tim16", include_str!("../chips/u5/tim16.toml")),
+    ("tim2", include_str!("../chips/u5/tim2.toml")),
+    ("tim6", include_str!("../chips/u5/tim6.toml")),
+    ("tsc", include_str!("../chips/u5/tsc.toml")),
+    ("usart", include_str!("../chips/u5/usart.toml")),
+    ("usb", include_str!("../chips/u5/usb.toml")),
+    ("vrefbuf", include_str!("../chips/u5/vrefbuf.toml")),
+    ("wwdg", include_str!("../chips/u5/wwdg.toml")),
+];
+
+const STM32U545_FILE: &str = include_str!("../chips/u5/stm32u545.toml");
+
+/// A chip of the series, from its chip file `chip` and the series' family
+/// and kind files.
+pub fn load(chip: &str) -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FAMILY, KINDS, chip)?)
+}
+
+/// The STM32U545xx, as its description files give it.
+pub fn stm32u545() -> Result<Chip, Error> {
+    load(STM32U545_FILE)
+}

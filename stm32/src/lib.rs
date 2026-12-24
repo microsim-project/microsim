@@ -8,9 +8,10 @@
 //!
 //! A description is built from a chip's description files, in the format of
 //! [`microsim_desc`]. [`c0`] has the STM32C0 series' files, [`g0`] the
-//! STM32G0 series' and [`f3`] the STM32F3 series'. The STM32F3 has an
-//! ARMv7-M core, so its chips are built as a [`v7m::Mcu`], the others as an
-//! [`Mcu`].
+//! STM32G0 series', [`f3`] the STM32F3 series' and [`u5`] the STM32U5 series'.
+//! The STM32F3 has an ARMv7-M core, so its chips are built as a [`v7m::Mcu`],
+//! those of the STM32C0 and STM32G0 as an [`Mcu`]. The STM32U5's core has no
+//! model yet, so its chips are only described.
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -23,9 +24,10 @@
 //! ```
 //!
 //! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
-//! RM0444 (STM32G0x1, revision 6) and RM0316 (STM32F303 and others, revision
-//! 10), and the datasheets DS13867 (STM32C031, revision 4), DS12232
-//! (STM32G071, revision 5) and DocID026415 (STM32F303xD/E, revision 5).
+//! RM0444 (STM32G0x1, revision 6), RM0316 (STM32F303 and others, revision
+//! 10) and RM0456 (STM32U5 series, revision 7), and the datasheets DS13867
+//! (STM32C031, revision 4), DS12232 (STM32G071, revision 5), DocID026415
+//! (STM32F303xD/E, revision 5) and DS14216 (STM32U545xx, revision 5).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -85,6 +87,7 @@ pub mod strength;
 pub mod syscfg;
 pub mod tamp;
 pub mod timer;
+pub mod u5;
 pub mod usart;
 pub mod wwdg;
 

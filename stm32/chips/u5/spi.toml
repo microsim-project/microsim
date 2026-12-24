@@ -1,0 +1,26 @@
+# The SPI of the STM32U5 series. RM0456 rev 7 section 68.8.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 68.4.12: the data registers are accessed "by 8-, 16-, or 32-bit read
+# and write CPU instructions".
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+CFG1 = { offset = 0x08, reset = 0x0007_0007 }
+CFG2 = { offset = 0x0C, reset = 0x0000_0000 }
+IER = { offset = 0x10, reset = 0x0000_0000 }
+SR = { offset = 0x14, reset = 0x0000_1002 }
+IFCR = { offset = 0x18, reset = 0x0000_0000 }
+AUTOCR = { offset = 0x1C, reset = 0x0000_0000 }
+TXDR = { offset = 0x20, reset = 0x0000_0000, widths = [8, 16, 32] }
+RXDR = { offset = 0x30, reset = 0x0000_0000, widths = [8, 16, 32] }
+CRCPOLY = { offset = 0x40, reset = 0x0000_0107 }
+TXCRC = { offset = 0x44, reset = 0x0000_0000 }
+RXCRC = { offset = 0x48, reset = 0x0000_0000 }
+UDRDR = { offset = 0x4C, reset = 0x0000_0000 }

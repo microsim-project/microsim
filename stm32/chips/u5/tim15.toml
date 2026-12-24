@@ -1,0 +1,34 @@
+# The general-purpose timer TIM15 of the STM32U5 series. RM0456 rev 7 section
+# 56.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 56.7: "accessed by half-words (16-bit) or words (32-bit)".
+widths = [16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+SMCR = { offset = 0x08, reset = 0x0000_0000 }
+DIER = { offset = 0x0C, reset = 0x0000_0000 }
+SR = { offset = 0x10, reset = 0x0000_0000 }
+EGR = { offset = 0x14, reset = 0x0000_0000 }
+CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
+CCER = { offset = 0x20, reset = 0x0000_0000 }
+CNT = { offset = 0x24, reset = 0x0000_0000 }
+PSC = { offset = 0x28, reset = 0x0000_0000 }
+ARR = { offset = 0x2C, reset = 0x0000_FFFF }
+RCR = { offset = 0x30, reset = 0x0000_0000 }
+CCR1 = { offset = 0x34, reset = 0x0000_0000 }
+CCR2 = { offset = 0x38, reset = 0x0000_0000 }
+BDTR = { offset = 0x44, reset = 0x0000_0000 }
+DTR2 = { offset = 0x54, reset = 0x0000_0000 }
+TISEL = { offset = 0x5C, reset = 0x0000_0000 }
+AF1 = { offset = 0x60, reset = 0x0000_0001 }
+AF2 = { offset = 0x64, reset = 0x0000_0000 }
+DCR = { offset = 0x3DC, reset = 0x0000_0000 }
+DMAR = { offset = 0x3E0, reset = 0x0000_0000 }

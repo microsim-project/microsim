@@ -1,0 +1,34 @@
+# The RTC of the STM32U5 series. RM0456 rev 7 section 63.6.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global", "S"]
+
+[register]
+TR = { offset = 0x00, reset = 0x0000_0000 }
+DR = { offset = 0x04, reset = 0x0000_2101 }
+SSR = { offset = 0x08, reset = 0x0000_0000 }
+ICSR = { offset = 0x0C, reset = 0x0000_0007 }
+PRER = { offset = 0x10, reset = 0x007F_00FF }
+WUTR = { offset = 0x14, reset = 0x0000_FFFF }
+CR = { offset = 0x18, reset = 0x0000_0000 }
+PRIVCFGR = { offset = 0x1C, reset = 0x0000_0000 }
+SECCFGR = { offset = 0x20, reset = 0x0000_0000 }
+WPR = { offset = 0x24, reset = 0x0000_0000 }
+CALR = { offset = 0x28, reset = 0x0000_0000 }
+SHIFTR = { offset = 0x2C, reset = 0x0000_0000 }
+TSTR = { offset = 0x30, reset = 0x0000_0000 }
+TSDR = { offset = 0x34, reset = 0x0000_0000 }
+TSSSR = { offset = 0x38, reset = 0x0000_0000 }
+ALRMAR = { offset = 0x40, reset = 0x0000_0000 }
+ALRMASSR = { offset = 0x44, reset = 0x0000_0000 }
+ALRMBR = { offset = 0x48, reset = 0x0000_0000 }
+ALRMBSSR = { offset = 0x4C, reset = 0x0000_0000 }
+SR = { offset = 0x50, reset = 0x0000_0000 }
+MISR = { offset = 0x54, reset = 0x0000_0000 }
+SMISR = { offset = 0x58, reset = 0x0000_0000 }
+SCR = { offset = 0x5C, reset = 0x0000_0000 }
+ALRABINR = { offset = 0x70, reset = 0x0000_0000 }
+ALRBBINR = { offset = 0x74, reset = 0x0000_0000 }

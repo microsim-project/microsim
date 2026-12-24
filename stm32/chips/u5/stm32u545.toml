@@ -1,0 +1,1160 @@
+# The STM32U545xx. DS14216 rev 5 and RM0456 rev 7.
+#
+# Every peripheral's base address and size are the non-secure ones of RM0456
+# table 6, its interrupts from table 186, and its gate from sections 11.8.29 to
+# 11.8.36. As shipped, TZEN is 0 and TrustZone is off. The secure aliases, each
+# 0x1000_0000 above, are left to ENG-1558.
+#
+# Not described: the FPU's vector, 95, which SYSCFG_FPUIMR masks, the RAMs of
+# the FDCAN1 at 0x4000_AC00 and of the USB at 0x4001_6400, which are for models
+# of those to add, and DBGMCU, which is on the core's private peripheral bus at
+# 0xE004_4000 (ENG-1215).
+
+name = "STM32U545"
+
+# Signals of no peripheral with registers. DS14216 rev 5 table 27: OSC_IN and
+# OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.
+# BOOT0 selects the boot address, DS14216 table 6.
+signals = ["OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT", "BOOT0"]
+
+# ES0587 rev 6 gives the core as a Cortex-M33 r0p4, whose CPUID is 0x410F_D214.
+# RM0456 section 22.1: "4 bits of interrupt priority used". DS14216 section
+# 3.19 counts 114 maskable interrupt channels. Those of table 186 whose
+# peripheral the chip has are as many, and the last is 125, LSECSS's. Table 186
+# goes on to 140 for other lines, and what the NVIC has there is not known.
+# PM0264 rev 8 table 17: 8 regions in each MPU and in the SAU. RM0456 section
+# 11.4: SysTick's external clock is HCLK "divided by eight", and section 22.2:
+# its calibration value is 0x3E8. Section 11.8.1: the core starts on the MSIS,
+# which section 11.8.2 resets to range 4, 4 MHz.
+[core.armv8m]
+cpuid = 0x410F_D214
+priority_bits = 4
+interrupts = 126
+dsp = true
+fpu = true
+mpu_regions = 8
+security = { sau_regions = 8, mpu_regions = 8 }
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 4_000_000
+checked = true
+
+# RM0456 table 45 and section 2.3.3: the flash from 0x0800_0000, and SRAM1 of
+# 192 Kbytes from 0x2000_0000 with SRAM2 of 64 Kbytes right after it. DS14216
+# table 2: 512 Kbytes of flash.
+#
+# Not described: SRAM4 at 0x2800_0000, the BKPSRAM at 0x4003_6400, the aliases
+# on the C-bus, the system memory at 0x0BF9_0000 and the OTP area at
+# 0x0BFA_0000, which ENG-1549 is to add.
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { start = 0x2000_0000, size = 0x4_0000, checked = true }
+
+# DS14216 table 2 and section 7: the RET6Q of the NUCLEO-U545RE-Q, E being 512
+# Kbytes and Q the pinout with the SMPS. A part name leaves out the temperature
+# range.
+[part]
+STM32U545RETQ = { package = "LQFP64_SMPS", memory = { flash = 0x8_0000 }, checked = true }
+
+# DS14216 table 27: what the pads carry besides their alternate functions: the
+# oscillators' pins, BOOT0, and NRST, a pin of its own and no port's. Nothing
+# models NRST and BOOT0 yet, so a board cannot wire them. The alternate
+# functions of tables 28 and 29 are not described yet: they are for a model of
+# the GPIO to add, with the signals of the kinds they name.
+[pad]
+PC13 = { functions = [], output = "power_switch", checked = true }
+PC14 = { functions = ["OSC32_IN"], output = "FT_o", checked = true }
+PC15 = { functions = ["OSC32_OUT"], output = "FT_o", checked = true }
+PH0 = { functions = ["OSC_IN"], checked = true }
+PH1 = { functions = ["OSC_OUT"], checked = true }
+PH3 = { functions = ["BOOT0"], checked = true }
+NRST = { functions = ["RCC.NRST"], port = false, checked = true }
+
+# The supplies. DS14216 table 33 and figure 2.
+#
+# The I/Os are on VDD, but for PA11 and PA12, which VDDUSB supplies. VDDA powers
+# the analog peripherals, and VBAT the backup domain when VDD is not present.
+# The chip is not modelled without VDD. Table 33 allows VDDA and VDDUSB from 0 V
+# while what they supply is not used, and asks VDDSMPS to be VDD.
+#
+# VDD11 takes the regulator's capacitors, and VLXSMPS its coil. VDDIO2, for
+# PG2 to PG15, is on the WLCSP72 only.
+[supply]
+VDD = { role = "positive", minimum = "1.71 V", maximum = "3.6 V", checked = true }
+VDDSMPS = { role = "positive", minimum = "1.71 V", maximum = "3.6 V", checked = true }
+VDDUSB = { role = "positive", minimum = "0 V", maximum = "3.6 V", checked = true }
+VDDA = { role = "analog", apart = true, minimum = "0 V", maximum = "3.6 V", checked = true }
+VBAT = { role = "backup", apart = true, minimum = "1.65 V", maximum = "3.6 V", checked = true }
+VSS = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+VSSSMPS = { role = "ground", checked = true }
+VDD11 = { role = "capacitor", checked = true }
+VLXSMPS = { role = "capacitor", checked = true }
+
+# DS14216 table 27 and figure 11: the LQFP64_SMPS's pins. VREF+ is on VDDA's and
+# VREF- on VSSA's (section 3.9.1).
+[package.LQFP64_SMPS]
+count = 64
+checked = true
+
+[package.LQFP64_SMPS.pins]
+1 = "VBAT"
+2 = "PC13"
+3 = "PC14"
+4 = "PC15"
+5 = "PH0"
+6 = "PH1"
+7 = "NRST"
+8 = "PC0"
+9 = "PC1"
+10 = "PC2"
+11 = "PC3"
+12 = "VSSA"
+13 = "VDDA"
+14 = "PA0"
+15 = "PA1"
+16 = "PA2"
+17 = "PA3"
+18 = "VSS"
+19 = "VDD"
+20 = "PA4"
+21 = "PA5"
+22 = "PA6"
+23 = "PA7"
+24 = "PB0"
+25 = "PB1"
+26 = "PB2"
+27 = "PB10"
+28 = "VLXSMPS"
+29 = "VDDSMPS"
+30 = "VSSSMPS"
+31 = "VDD11"
+32 = "VSS"
+33 = "VDD"
+34 = "PB13"
+35 = "PB14"
+36 = "PB15"
+37 = "PC6"
+38 = "PC7"
+39 = "PC8"
+40 = "PC9"
+41 = "PA8"
+42 = "PA9"
+43 = "PA10"
+44 = "PA11"
+45 = "PA12"
+46 = "PA13"
+47 = "VSS"
+48 = "VDDUSB"
+49 = "PA14"
+50 = "PA15"
+51 = "PC10"
+52 = "PC11"
+53 = "PC12"
+54 = "PD2"
+55 = "PB3"
+56 = "PB4"
+57 = "PB5"
+58 = "PB6"
+59 = "PB7"
+60 = "PH3"
+61 = "PB8"
+62 = "VDD11"
+63 = "VSS"
+64 = "VDD"
+
+# Sections 13.4.1, 13.4.3, 13.4.4 and 13.4.13 give the ports their own reset
+# values.
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x4202_0000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 0 }
+reset = { MODER = 0xABFF_FFFF, OSPEEDR = 0x0C00_0000, PUPDR = 0x6400_0000 }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio"
+base = 0x4202_0400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 1 }
+reset = { MODER = 0xFFFF_FEBF, OSPEEDR = 0x0000_00C0, PUPDR = 0x0000_0100 }
+checked = true
+
+[peripheral.GPIOC]
+kind = "gpio"
+base = 0x4202_0800
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 2 }
+checked = true
+
+[peripheral.GPIOD]
+kind = "gpio"
+base = 0x4202_0C00
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 3 }
+checked = true
+
+[peripheral.GPIOE]
+kind = "gpio"
+base = 0x4202_1000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 4 }
+checked = true
+
+[peripheral.GPIOG]
+kind = "gpio"
+base = 0x4202_1800
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 6 }
+reset = { MODER = 0xFFFF_FFF0, SECCFGR = 0x0000_FFFC }
+checked = true
+
+[peripheral.GPIOH]
+kind = "gpio"
+base = 0x4202_1C00
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 7 }
+reset = { MODER = 0x0000_00CF, SECCFGR = 0x0000_000B }
+checked = true
+
+[peripheral.TIM2]
+kind = "tim2"
+base = 0x4000_0000
+size = 0x400
+interrupts = { global = 45 }
+gate = { register = "RCC.APB1ENR1", bit = 0 }
+checked = true
+
+[peripheral.TIM3]
+kind = "tim2"
+base = 0x4000_0400
+size = 0x400
+interrupts = { global = 46 }
+gate = { register = "RCC.APB1ENR1", bit = 1 }
+checked = true
+
+[peripheral.TIM4]
+kind = "tim2"
+base = 0x4000_0800
+size = 0x400
+interrupts = { global = 47 }
+gate = { register = "RCC.APB1ENR1", bit = 2 }
+checked = true
+
+[peripheral.TIM5]
+kind = "tim2"
+base = 0x4000_0C00
+size = 0x400
+interrupts = { global = 48 }
+gate = { register = "RCC.APB1ENR1", bit = 3 }
+checked = true
+
+[peripheral.TIM6]
+kind = "tim6"
+base = 0x4000_1000
+size = 0x400
+interrupts = { global = 49 }
+gate = { register = "RCC.APB1ENR1", bit = 4 }
+checked = true
+
+[peripheral.TIM7]
+kind = "tim6"
+base = 0x4000_1400
+size = 0x400
+interrupts = { global = 50 }
+gate = { register = "RCC.APB1ENR1", bit = 5 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 0 }
+gate = { register = "RCC.APB1ENR1", bit = 11 }
+checked = true
+
+# It runs on the LSI, and has no gate.
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+interrupts = { global = 27 }
+checked = true
+
+[peripheral.SPI2]
+kind = "spi"
+base = 0x4000_3800
+size = 0x400
+interrupts = { global = 60 }
+gate = { register = "RCC.APB1ENR1", bit = 14 }
+checked = true
+
+[peripheral.USART3]
+kind = "usart"
+base = 0x4000_4800
+size = 0x400
+interrupts = { global = 63 }
+gate = { register = "RCC.APB1ENR1", bit = 18 }
+checked = true
+
+[peripheral.UART4]
+kind = "usart"
+base = 0x4000_4C00
+size = 0x400
+interrupts = { global = 64 }
+gate = { register = "RCC.APB1ENR1", bit = 19 }
+checked = true
+
+[peripheral.UART5]
+kind = "usart"
+base = 0x4000_5000
+size = 0x400
+interrupts = { global = 65 }
+gate = { register = "RCC.APB1ENR1", bit = 20 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4000_5400
+size = 0x400
+interrupts = { EV = 55, ER = 56 }
+gate = { register = "RCC.APB1ENR1", bit = 21 }
+checked = true
+
+[peripheral.I2C2]
+kind = "i2c"
+base = 0x4000_5800
+size = 0x400
+interrupts = { EV = 57, ER = 58 }
+gate = { register = "RCC.APB1ENR1", bit = 22 }
+checked = true
+
+[peripheral.CRS]
+kind = "crs"
+base = 0x4000_6000
+size = 0x400
+interrupts = { global = 74 }
+gate = { register = "RCC.APB1ENR1", bit = 24 }
+checked = true
+
+[peripheral.I2C4]
+kind = "i2c"
+base = 0x4000_8400
+size = 0x400
+interrupts = { EV = 101, ER = 100 }
+gate = { register = "RCC.APB1ENR2", bit = 1 }
+checked = true
+
+[peripheral.LPTIM2]
+kind = "lptim"
+base = 0x4000_9400
+size = 0x400
+interrupts = { global = 68 }
+gate = { register = "RCC.APB1ENR2", bit = 5 }
+checked = true
+
+[peripheral.FDCAN1]
+kind = "fdcan"
+base = 0x4000_A400
+size = 0x400
+interrupts = { IT0 = 39, IT1 = 40 }
+gate = { register = "RCC.APB1ENR2", bit = 9 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { TERR = 41, UP = 42, DIR = 43, CC = 44 }
+gate = { register = "RCC.APB2ENR", bit = 11 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 59 }
+gate = { register = "RCC.APB2ENR", bit = 12 }
+checked = true
+
+[peripheral.TIM8]
+kind = "tim1"
+base = 0x4001_3400
+size = 0x400
+interrupts = { TERR = 51, UP = 52, DIR = 53, CC = 54 }
+gate = { register = "RCC.APB2ENR", bit = 13 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 61 }
+gate = { register = "RCC.APB2ENR", bit = 14 }
+checked = true
+
+[peripheral.TIM15]
+kind = "tim15"
+base = 0x4001_4000
+size = 0x400
+interrupts = { global = 69 }
+gate = { register = "RCC.APB2ENR", bit = 16 }
+checked = true
+
+[peripheral.TIM16]
+kind = "tim16"
+base = 0x4001_4400
+size = 0x400
+interrupts = { global = 70 }
+gate = { register = "RCC.APB2ENR", bit = 17 }
+checked = true
+
+[peripheral.TIM17]
+kind = "tim16"
+base = 0x4001_4800
+size = 0x400
+interrupts = { global = 71 }
+gate = { register = "RCC.APB2ENR", bit = 18 }
+checked = true
+
+[peripheral.SAI1]
+kind = "sai"
+base = 0x4001_5400
+size = 0x400
+interrupts = { global = 90 }
+gate = { register = "RCC.APB2ENR", bit = 21 }
+checked = true
+
+[peripheral.USB]
+kind = "usb"
+base = 0x4001_6000
+size = 0x400
+interrupts = { global = 73 }
+gate = { register = "RCC.APB2ENR", bit = 24 }
+checked = true
+
+[peripheral.GPDMA1]
+kind = "gpdma"
+base = 0x4002_0000
+size = 0x1000
+interrupts = { CH0 = 29, CH1 = 30, CH2 = 31, CH3 = 32, CH4 = 33, CH5 = 34, CH6 = 35, CH7 = 36, CH8 = 80, CH9 = 81, CH10 = 82, CH11 = 83, CH12 = 84, CH13 = 85, CH14 = 86, CH15 = 87 }
+gate = { register = "RCC.AHB1ENR", bit = 0 }
+checked = true
+
+[peripheral.CORDIC]
+kind = "cordic"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 123 }
+gate = { register = "RCC.AHB1ENR", bit = 1 }
+checked = true
+
+[peripheral.FMAC]
+kind = "fmac"
+base = 0x4002_1400
+size = 0x400
+interrupts = { global = 124 }
+gate = { register = "RCC.AHB1ENR", bit = 2 }
+checked = true
+
+# Section 11.8.29: RCC_AHB1ENR resets with FLASHEN set.
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 6, S = 7 }
+gate = { register = "RCC.AHB1ENR", bit = 8, reset = true }
+checked = true
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x4002_3000
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 12 }
+checked = true
+
+[peripheral.TSC]
+kind = "tsc"
+base = 0x4002_4000
+size = 0x400
+interrupts = { global = 92 }
+gate = { register = "RCC.AHB1ENR", bit = 16 }
+checked = true
+
+[peripheral.MDF1]
+kind = "mdf"
+base = 0x4002_5000
+size = 0x1000
+interrupts = { FLT0 = 102, FLT1 = 103 }
+gate = { register = "RCC.AHB1ENR", bit = 3 }
+checked = true
+
+[peripheral.RAMCFG]
+kind = "ramcfg"
+base = 0x4002_6000
+size = 0x1000
+interrupts = { global = 5 }
+gate = { register = "RCC.AHB1ENR", bit = 17 }
+checked = true
+
+# Sections 11.8.29 to 11.8.32 give it no clock enable.
+[peripheral.ICACHE]
+kind = "icache"
+base = 0x4003_0400
+size = 0x400
+interrupts = { global = 107 }
+checked = true
+
+[peripheral.DCACHE1]
+kind = "dcache"
+base = 0x4003_1400
+size = 0x400
+interrupts = { global = 111 }
+gate = { register = "RCC.AHB1ENR", bit = 30, reset = true }
+checked = true
+
+[peripheral.GTZC1_TZSC]
+kind = "gtzc1_tzsc"
+base = 0x4003_2400
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+# Table 186: the two GTZCs share a vector.
+[peripheral.GTZC1_TZIC]
+kind = "gtzc1_tzic"
+base = 0x4003_2800
+size = 0x400
+interrupts = { GTZC = 8 }
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+[peripheral.GTZC1_MPCBB1]
+kind = "gtzc1_mpcbb"
+base = 0x4003_2C00
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+[peripheral.GTZC1_MPCBB2]
+kind = "gtzc1_mpcbb"
+base = 0x4003_3000
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+# Table 6 has one block for ADC12. ADC1 is at its start and the common registers
+# at 0x300 (section 33.7). The chip has no ADC2 (DS14216 table 2).
+[peripheral.ADC1]
+kind = "adc"
+base = 0x4202_8000
+size = 0x100
+interrupts = { global = 37 }
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
+[peripheral.ADC12]
+kind = "adc_common"
+base = 0x4202_8300
+size = 0x100
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
+# Section 11.8.30: DCMI and PSSI share a clock enable, and by table 186 a
+# vector.
+[peripheral.DCMI]
+kind = "dcmi"
+base = 0x4202_C000
+size = 0x400
+interrupts = { global = 119 }
+gate = { register = "RCC.AHB2ENR1", bit = 12 }
+checked = true
+
+[peripheral.PSSI]
+kind = "pssi"
+base = 0x4202_C400
+size = 0x400
+interrupts = { global = 119 }
+gate = { register = "RCC.AHB2ENR1", bit = 12 }
+checked = true
+
+[peripheral.AES]
+kind = "aes"
+base = 0x420C_0000
+size = 0x400
+interrupts = { global = 93 }
+gate = { register = "RCC.AHB2ENR1", bit = 16 }
+checked = true
+
+[peripheral.HASH]
+kind = "hash"
+base = 0x420C_0400
+size = 0x400
+interrupts = { global = 96 }
+gate = { register = "RCC.AHB2ENR1", bit = 17 }
+checked = true
+
+[peripheral.RNG]
+kind = "rng"
+base = 0x420C_0800
+size = 0x400
+interrupts = { global = 94 }
+gate = { register = "RCC.AHB2ENR1", bit = 18 }
+checked = true
+
+[peripheral.SAES]
+kind = "saes"
+base = 0x420C_0C00
+size = 0x400
+interrupts = { global = 28 }
+gate = { register = "RCC.AHB2ENR1", bit = 20 }
+checked = true
+
+# Its RAM is in the block, from 0x400 on, and is not described.
+[peripheral.PKA]
+kind = "pka"
+base = 0x420C_2000
+size = 0x2000
+interrupts = { global = 97 }
+gate = { register = "RCC.AHB2ENR1", bit = 19 }
+checked = true
+
+[peripheral.OTFDEC1]
+kind = "otfdec"
+base = 0x420C_5000
+size = 0x400
+interrupts = { global = 108 }
+gate = { register = "RCC.AHB2ENR1", bit = 23 }
+checked = true
+
+[peripheral.SDMMC1]
+kind = "sdmmc"
+base = 0x420C_8000
+size = 0x400
+interrupts = { global = 78 }
+gate = { register = "RCC.AHB2ENR1", bit = 27 }
+checked = true
+
+# The delay blocks work with SDMMC1 and OCTOSPI1, so they are taken to share
+# their gates, which section 11.8 does not say.
+[peripheral.DLYBSD1]
+kind = "dlyb"
+base = 0x420C_8400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 27 }
+checked = true
+
+[peripheral.DLYBOS1]
+kind = "dlyb"
+base = 0x420C_F000
+size = 0x400
+gate = { register = "RCC.AHB2ENR2", bit = 4 }
+checked = true
+
+[peripheral.OCTOSPI1]
+kind = "octospi"
+base = 0x420D_1400
+size = 0x400
+interrupts = { global = 76 }
+gate = { register = "RCC.AHB2ENR2", bit = 4 }
+checked = true
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4600_0400
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 1 }
+checked = true
+
+[peripheral.SPI3]
+kind = "spi"
+base = 0x4600_2000
+size = 0x400
+interrupts = { global = 99 }
+gate = { register = "RCC.APB3ENR", bit = 5 }
+checked = true
+
+[peripheral.LPUART1]
+kind = "lpuart"
+base = 0x4600_2400
+size = 0x400
+interrupts = { global = 66 }
+gate = { register = "RCC.APB3ENR", bit = 6 }
+checked = true
+
+[peripheral.I2C3]
+kind = "i2c"
+base = 0x4600_2800
+size = 0x400
+interrupts = { EV = 88, ER = 89 }
+gate = { register = "RCC.APB3ENR", bit = 7 }
+checked = true
+
+[peripheral.LPTIM1]
+kind = "lptim"
+base = 0x4600_4400
+size = 0x400
+interrupts = { global = 67 }
+gate = { register = "RCC.APB3ENR", bit = 11 }
+checked = true
+
+[peripheral.LPTIM3]
+kind = "lptim"
+base = 0x4600_4800
+size = 0x400
+interrupts = { global = 98 }
+gate = { register = "RCC.APB3ENR", bit = 12 }
+checked = true
+
+[peripheral.LPTIM4]
+kind = "lptim"
+base = 0x4600_4C00
+size = 0x400
+interrupts = { global = 110 }
+gate = { register = "RCC.APB3ENR", bit = 13 }
+checked = true
+
+[peripheral.OPAMP]
+kind = "opamp"
+base = 0x4600_5000
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 14 }
+checked = true
+
+[peripheral.COMP]
+kind = "comp"
+base = 0x4600_5400
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 15 }
+checked = true
+
+[peripheral.VREFBUF]
+kind = "vrefbuf"
+base = 0x4600_7400
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 20 }
+checked = true
+
+# Section 11.8.36: RTCAPBEN is the "RTC and TAMP APB clock enable".
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4600_7800
+size = 0x400
+interrupts = { global = 2, S = 3 }
+gate = { register = "RCC.APB3ENR", bit = 21 }
+checked = true
+
+[peripheral.TAMP]
+kind = "tamp"
+base = 0x4600_7C00
+size = 0x400
+interrupts = { global = 4 }
+gate = { register = "RCC.APB3ENR", bit = 21 }
+checked = true
+
+[peripheral.LPGPIO1]
+kind = "lpgpio"
+base = 0x4602_0000
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 0 }
+checked = true
+
+[peripheral.PWR]
+kind = "pwr"
+base = 0x4602_0800
+size = 0x400
+interrupts = { S3WU = 77 }
+gate = { register = "RCC.AHB3ENR", bit = 2 }
+checked = true
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4602_0C00
+size = 0x400
+interrupts = { global = 9, S = 10 }
+checked = true
+
+[peripheral.ADC4]
+kind = "adc4"
+base = 0x4602_1000
+size = 0x400
+interrupts = { global = 113 }
+gate = { register = "RCC.AHB3ENR", bit = 5 }
+checked = true
+
+[peripheral.DAC1]
+kind = "dac"
+base = 0x4602_1800
+size = 0x400
+interrupts = { global = 38 }
+gate = { register = "RCC.AHB3ENR", bit = 6 }
+checked = true
+
+# Table 189: the PVD and the voltage monitors are EXTI lines 16 and 19 to 22,
+# the comparator line 17, and MSI_PLL_UNLOCK and LSECSS lines 23 and 24.
+[peripheral.EXTI]
+kind = "exti"
+base = 0x4602_2000
+size = 0x400
+interrupts = { PVD_PVM = 1, EXTI0 = 11, EXTI1 = 12, EXTI2 = 13, EXTI3 = 14, EXTI4 = 15, EXTI5 = 16, EXTI6 = 17, EXTI7 = 18, EXTI8 = 19, EXTI9 = 20, EXTI10 = 21, EXTI11 = 22, EXTI12 = 23, EXTI13 = 24, EXTI14 = 25, EXTI15 = 26, COMP = 72, LSECSS = 125 }
+checked = true
+
+[peripheral.GTZC2_TZSC]
+kind = "gtzc2_tzsc"
+base = 0x4602_3000
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.GTZC2_TZIC]
+kind = "gtzc2_tzic"
+base = 0x4602_3400
+size = 0x400
+interrupts = { GTZC = 8 }
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.GTZC2_MPCBB4]
+kind = "gtzc2_mpcbb4"
+base = 0x4602_3800
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.ADF1]
+kind = "adf"
+base = 0x4602_4000
+size = 0x1000
+interrupts = { FLT0 = 112 }
+gate = { register = "RCC.AHB3ENR", bit = 10 }
+checked = true
+
+[peripheral.LPDMA1]
+kind = "lpdma"
+base = 0x4602_5000
+size = 0x1000
+interrupts = { CH0 = 114, CH1 = 115, CH2 = 116, CH3 = 117 }
+gate = { register = "RCC.AHB3ENR", bit = 9 }
+checked = true
+
+# The option bytes, "accessible through the flash memory registers" (RM0456
+# section 7.4.1), so each is at its register's offset from FLASH_OPTR. As
+# shipped, each is the "ST production value" of its section, 7.9.13 to 7.9.24.
+# The OEM keys, 7.9.25 to 7.9.28, have none and are not described.
+#
+# Fields have names of their own, so the manual's UNLOCK of each WRP register
+# has the area's before it. The chip has no SRAM3, and DUALBANK is for smaller
+# devices only.
+[fuse.OPTR]
+at = 0x00
+shipped = 0x1FEF_F8AA
+checked = true
+
+[fuse.OPTR.fields]
+TZEN = 31
+IO_VDDIO2_HSLV = 30
+IO_VDD_HSLV = 29
+PA15_PUPEN = 28
+NBOOT0 = 27
+NSWBOOT0 = 26
+SRAM2_RST = 25
+SRAM2_ECC = 24
+SRAM3_ECC = 23
+BKPRAM_ECC = 22
+DUALBANK = 21
+SWAP_BANK = 20
+WWDG_SW = 19
+IWDG_STDBY = 18
+IWDG_STOP = 17
+IWDG_SW = 16
+SRAM_RST = 15
+NRST_SHDW = 14
+NRST_STDBY = 13
+NRST_STOP = 12
+BOR_LEV = "10:8"
+RDP = "7:0"
+
+# Section 7.9.14: boot from the flash.
+[fuse.NSBOOTADD0R]
+at = 0x04
+shipped = 0x0800_007F
+checked = true
+
+[fuse.NSBOOTADD0R.fields]
+NSBOOTADD0 = "31:7"
+
+# Section 7.9.15: boot from the system memory.
+[fuse.NSBOOTADD1R]
+at = 0x08
+shipped = 0x0BF9_007F
+checked = true
+
+[fuse.NSBOOTADD1R.fields]
+NSBOOTADD1 = "31:7"
+
+# Section 7.9.16.
+[fuse.SECBOOTADD0R]
+at = 0x0C
+shipped = 0x0C00_007C
+checked = true
+
+[fuse.SECBOOTADD0R.fields]
+SECBOOTADD0 = "31:7"
+BOOT_LOCK = 0
+
+# Section 7.9.17.
+[fuse.SECWM1R1]
+at = 0x10
+shipped = 0xFFFF_FF80
+checked = true
+
+[fuse.SECWM1R1.fields]
+SECWM1_PEND = "23:16"
+SECWM1_PSTRT = "7:0"
+
+# Section 7.9.18.
+[fuse.SECWM1R2]
+at = 0x14
+shipped = 0x7FE0_7FE0
+checked = true
+
+[fuse.SECWM1R2.fields]
+HDP1EN = 31
+HDP1_PEND = "23:16"
+
+# Section 7.9.19.
+[fuse.WRP1AR]
+at = 0x18
+shipped = 0xFFE0_FFFF
+checked = true
+
+[fuse.WRP1AR.fields]
+WRP1A_UNLOCK = 31
+WRP1A_PEND = "23:16"
+WRP1A_PSTRT = "7:0"
+
+# Section 7.9.20.
+[fuse.WRP1BR]
+at = 0x1C
+shipped = 0xFFE0_FFFF
+checked = true
+
+[fuse.WRP1BR.fields]
+WRP1B_UNLOCK = 31
+WRP1B_PEND = "23:16"
+WRP1B_PSTRT = "7:0"
+
+# Section 7.9.21.
+[fuse.SECWM2R1]
+at = 0x20
+shipped = 0xFFFF_FF80
+checked = true
+
+[fuse.SECWM2R1.fields]
+SECWM2_PEND = "23:16"
+SECWM2_PSTRT = "7:0"
+
+# Section 7.9.22.
+[fuse.SECWM2R2]
+at = 0x24
+shipped = 0x7FE0_7FE0
+checked = true
+
+[fuse.SECWM2R2.fields]
+HDP2EN = 31
+HDP2_PEND = "23:16"
+
+# Section 7.9.23.
+[fuse.WRP2AR]
+at = 0x28
+shipped = 0xFFE0_FFFF
+checked = true
+
+[fuse.WRP2AR.fields]
+WRP2A_UNLOCK = 31
+WRP2A_PEND = "23:16"
+WRP2A_PSTRT = "7:0"
+
+# Section 7.9.24.
+[fuse.WRP2BR]
+at = 0x2C
+shipped = 0xFFE0_FFFF
+checked = true
+
+[fuse.WRP2BR.fields]
+WRP2B_UNLOCK = 31
+WRP2B_PEND = "23:16"
+WRP2B_PSTRT = "7:0"
+
+# DS14216 rev 5 table 35: the reset temporization, "specified by design".
+[parameter.tRSTTEMPO]
+type = "time"
+maximum = "900 us"
+conditions = "VDD rising"
+checked = true
+
+# DS14216 rev 5 table 102: the shortest pulse on NRST that is not filtered.
+[parameter."tNF(NRST)"]
+type = "time"
+minimum = "330 ns"
+conditions = "1.71 V <= VDD <= 3.6 V"
+checked = true
+
+# DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to.
+# The other ranges are for a model of the RCC to add.
+[parameter.fMSI]
+type = "frequency"
+minimum = "3.98 MHz"
+typical = "4 MHz"
+maximum = "4.06 MHz"
+conditions = "range 4, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+# DS14216 rev 5 table 82: the HSI16's frequency.
+[parameter.fHSI16]
+type = "frequency"
+minimum = "15.92 MHz"
+typical = "16 MHz"
+maximum = "16.08 MHz"
+conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS14216 rev 5 table 82: the HSI16's start-up time.
+[parameter."tsu(HSI16)"]
+type = "time"
+typical = "2.5 us"
+maximum = "3.6 us"
+checked = true
+
+# DS14216 rev 5 table 82: the HSI16's stabilisation time.
+[parameter."tstab(HSI16)"]
+type = "time"
+typical = "4 us"
+maximum = "6 us"
+conditions = "at 1% of target frequency"
+checked = true
+
+# DS14216 rev 5 table 86: the LSI's frequency.
+[parameter.fLSI]
+type = "frequency"
+minimum = "31.4 kHz"
+maximum = "32.6 kHz"
+conditions = "VDD = 3.0 V, TJ = 30 C, LSIPREDIV = 0"
+checked = true
+
+# DS14216 rev 5 table 86: the LSI's start-up time.
+[parameter."tSU(LSI)"]
+type = "time"
+typical = "230 us"
+maximum = "260 us"
+checked = true
+
+# DS14216 rev 5 table 86: the LSI's stabilisation time.
+[parameter."tSTAB(LSI)"]
+type = "time"
+typical = "230 us"
+maximum = "260 us"
+conditions = "5% of final frequency"
+checked = true
+
+# DS14216 rev 5 table 96: VOL and VOH of the I/Os at 0.4 V, by supply. The row
+# for 20 mA from 2.7 V, which allows 1.3 V, is left out. Table 31: 20 mA for any
+# I/O and control pin, which note 3 of table 96 applies to both directions. NRST
+# drives low as the I/Os do, as the table gives it nothing of its own.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "1 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 33: the I/Os on VSW, PC13 to PC15, source 3 mA in all.
+[output.power_switch]
+max_sink = "20 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "1 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# DS14216 rev 5 table 97: PC14 and PC15 are FT_o I/Os.
+[output.FT_o]
+max_sink = "20 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.FT_o.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "0.25 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "0.25 mA" }
+checked = true
+
+[[output.FT_o.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "0.5 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "0.5 mA" }
+checked = true
+
+# DS14216 rev 5 tables 95 and 102: VIL and VIH of the I/Os and NRST, for VDDIOx
+# from 1.08 V to 3.6 V.
+[[thresholds]]
+vcc = 1.08
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS14216 rev 5 table 95: the pull-up of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+checked = true
+
+# DS14216 rev 5 table 95: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+checked = true
+
+# DS14216 rev 5 table 102: the pull-up of NRST.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+conditions = "VIN = VSS"
+checked = true

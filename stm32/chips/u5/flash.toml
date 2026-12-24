@@ -1,0 +1,83 @@
+# The flash interface of the STM32U5 series. RM0456 rev 7 section 7.9.
+
+# Section 7.9: each register takes word, half-word and byte accesses, but the
+# key registers words only.
+widths = [8, 16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["global", "S"]
+
+[register]
+ACR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 7.9.1
+NSKEYR = { offset = 0x08, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 7.9.2
+SECKEYR = { offset = 0x0C, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 7.9.3
+OPTKEYR = { offset = 0x10, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 7.9.4
+PDKEY1R = { offset = 0x18, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 7.9.5
+PDKEY2R = { offset = 0x1C, reset = 0x0000_0000, widths = [
+  32,
+], checked = true } # 7.9.6
+NSSR = { offset = 0x20, reset = "0x000X_0000", checked = true } # 7.9.7
+SECSR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 7.9.8
+NSCR = { offset = 0x28, reset = 0xC000_0000, checked = true } # 7.9.9
+SECCR = { offset = 0x2C, reset = 0x8000_0000, checked = true } # 7.9.10
+ECCR = { offset = 0x30, reset = 0x0000_0000, checked = true } # 7.9.11
+OPSR = { offset = 0x34, reset = "0xX0XX_XXXX", checked = true } # 7.9.12
+# 7.9.13 to 7.9.24: loaded from the option bytes at a reset.
+OPTR = { offset = 0x40, reset = "0xXXXX_XXXX", checked = true }
+NSBOOTADD0R = { offset = 0x44, reset = "0xXXXX_XXXX", checked = true }  # 7.9.14
+NSBOOTADD1R = { offset = 0x48, reset = "0xXXXX_XXXX", checked = true }  # 7.9.15
+SECBOOTADD0R = { offset = 0x4C, reset = "0xXXXX_XXXX", checked = true } # 7.9.16
+SECWM1R1 = { offset = 0x50, reset = "0xXXXX_XXXX", checked = true }     # 7.9.17
+SECWM1R2 = { offset = 0x54, reset = "0xXXXX_XXXX", checked = true }     # 7.9.18
+WRP1AR = { offset = 0x58, reset = "0xXXXX_XXXX", checked = true }       # 7.9.19
+WRP1BR = { offset = 0x5C, reset = "0xXXXX_XXXX", checked = true }       # 7.9.20
+SECWM2R1 = { offset = 0x60, reset = "0xXXXX_XXXX", checked = true }     # 7.9.21
+SECWM2R2 = { offset = 0x64, reset = "0xXXXX_XXXX", checked = true }     # 7.9.22
+WRP2AR = { offset = 0x68, reset = "0xXXXX_XXXX", checked = true }       # 7.9.23
+WRP2BR = { offset = 0x6C, reset = "0xXXXX_XXXX", checked = true }       # 7.9.24
+OEM1KEYR1 = { offset = 0x70, reset = 0x0000_0000, checked = true }      # 7.9.25
+OEM1KEYR2 = { offset = 0x74, reset = 0x0000_0000, checked = true }      # 7.9.26
+OEM2KEYR1 = { offset = 0x78, reset = 0x0000_0000, checked = true }      # 7.9.27
+OEM2KEYR2 = { offset = 0x7C, reset = 0x0000_0000, checked = true }      # 7.9.28
+SECBB1R1 = { offset = 0x80, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R2 = { offset = 0x84, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R3 = { offset = 0x88, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R4 = { offset = 0x8C, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R5 = { offset = 0x90, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R6 = { offset = 0x94, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R7 = { offset = 0x98, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB1R8 = { offset = 0x9C, reset = 0x0000_0000, checked = true }       # 7.9.29
+SECBB2R1 = { offset = 0xA0, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R2 = { offset = 0xA4, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R3 = { offset = 0xA8, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R4 = { offset = 0xAC, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R5 = { offset = 0xB0, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R6 = { offset = 0xB4, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R7 = { offset = 0xB8, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECBB2R8 = { offset = 0xBC, reset = 0x0000_0000, checked = true }       # 7.9.30
+SECHDPCR = { offset = 0xC0, reset = 0x0000_0000, checked = true }       # 7.9.31
+PRIVCFGR = { offset = 0xC4, reset = 0x0000_0000, checked = true }       # 7.9.32
+PRIVBB1R1 = { offset = 0xD0, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R2 = { offset = 0xD4, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R3 = { offset = 0xD8, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R4 = { offset = 0xDC, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R5 = { offset = 0xE0, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R6 = { offset = 0xE4, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R7 = { offset = 0xE8, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB1R8 = { offset = 0xEC, reset = 0x0000_0000, checked = true }      # 7.9.33
+PRIVBB2R1 = { offset = 0xF0, reset = 0x0000_0000, checked = true }      # 7.9.34
+PRIVBB2R2 = { offset = 0xF4, reset = 0x0000_0000, checked = true }      # 7.9.34
+PRIVBB2R3 = { offset = 0xF8, reset = 0x0000_0000, checked = true }      # 7.9.34
+PRIVBB2R4 = { offset = 0xFC, reset = 0x0000_0000, checked = true }      # 7.9.34
+PRIVBB2R5 = { offset = 0x100, reset = 0x0000_0000, checked = true }     # 7.9.34
+PRIVBB2R6 = { offset = 0x104, reset = 0x0000_0000, checked = true }     # 7.9.34
+PRIVBB2R7 = { offset = 0x108, reset = 0x0000_0000, checked = true }     # 7.9.34
+PRIVBB2R8 = { offset = 0x10C, reset = 0x0000_0000, checked = true }     # 7.9.34

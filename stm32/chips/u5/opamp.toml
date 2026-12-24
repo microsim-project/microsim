@@ -1,0 +1,14 @@
+# The operational amplifiers of the STM32U5 series. RM0456 rev 7 section 38.5.
+#
+# The STM32U535 and STM32U545 have OPAMP1 only (DS14216 rev 5 table 2).
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+[register]
+OPAMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
+OPAMP1_OTR = { offset = 0x04, reset = "0x0000_XXXX" }
+OPAMP1_LPOTR = { offset = 0x08, reset = "0x0000_XXXX" }
+OPAMP2_CRS = { offset = 0x10, reset = 0x0000_0000 }
+OPAMP2_OTR = { offset = 0x14, reset = "0x0000_XXXX" }
+OPAMP2_LPOTR = { offset = 0x18, reset = "0x0000_XXXX" }

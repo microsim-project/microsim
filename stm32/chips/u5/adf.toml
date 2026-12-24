@@ -1,0 +1,28 @@
+# The audio digital filter of the STM32U5 series. RM0456 rev 7 section 40.8.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 40.8: "accessed either in word (32-bit) or half-word (16-bit)
+# formats".
+widths = [16, 32]
+
+# RM0456 rev 7 table 186.
+interrupts = ["FLT0"]
+
+[register]
+GCR = { offset = 0x00, reset = 0x0000_0000 }
+CKGCR = { offset = 0x04, reset = 0x0000_0000 }
+SITF0CR = { offset = 0x80, reset = 0x0000_1F00 }
+BSMX0CR = { offset = 0x84, reset = 0x0000_0000 }
+DFLT0CR = { offset = 0x88, reset = 0x0000_0000 }
+DFLT0CICR = { offset = 0x8C, reset = 0x0000_0000 }
+DFLT0RSFR = { offset = 0x90, reset = 0x0000_0000 }
+DLY0CR = { offset = 0xA4, reset = 0x0000_0000 }
+DFLT0IER = { offset = 0xAC, reset = 0x0000_0000 }
+DFLT0ISR = { offset = 0xB0, reset = 0x0000_0000 }
+SADCR = { offset = 0xB8, reset = 0x0000_0000 }
+SADCFGR = { offset = 0xBC, reset = 0x0000_0000 }
+SADSDLVR = { offset = 0xC0, reset = 0x0000_0000 }
+SADANLVR = { offset = 0xC4, reset = 0x0000_0000 }
+DFLT0DR = { offset = 0xF0, reset = 0x0000_0000 }

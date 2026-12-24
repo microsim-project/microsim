@@ -1,0 +1,17 @@
+# The STM32U5 series. RM0456 rev 7.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Where the manual says nothing of the accesses a peripheral's registers take,
+# words only: the narrowest choice. A kind that the manual says more of gives
+# its own widths.
+widths = [32]
+
+# Interrupts as the "Position" column of the vector table counts them,
+# table 186.
+interrupt_base = 0
+
+# GPIOx_* registers, x = A to J. Section 13.4.
+port = "GPIO{port}"

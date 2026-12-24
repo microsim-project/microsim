@@ -1,0 +1,17 @@
+# The FMAC of the STM32U5 series. RM0456 rev 7 section 26.4.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+X1BUFCFG = { offset = 0x00, reset = 0x0000_0000 }
+X2BUFCFG = { offset = 0x04, reset = 0x0000_0000 }
+YBUFCFG = { offset = 0x08, reset = 0x0000_0000 }
+PARAM = { offset = 0x0C, reset = 0x0000_0000 }
+CR = { offset = 0x10, reset = 0x0000_0000 }
+SR = { offset = 0x14, reset = 0x0000_0001 }
+WDATA = { offset = 0x18, reset = 0x0000_0000 }
+RDATA = { offset = 0x1C, reset = 0x0000_0000 }

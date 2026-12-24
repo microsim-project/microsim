@@ -1,0 +1,58 @@
+# The TAMP of the STM32U5 series. RM0456 rev 7 section 64.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+CR3 = { offset = 0x08, reset = 0x0000_0000 }
+FLTCR = { offset = 0x0C, reset = 0x0000_0000 }
+ATCR1 = { offset = 0x10, reset = 0x0007_0000 }
+ATSEEDR = { offset = 0x14, reset = 0x0000_0000 }
+ATOR = { offset = 0x18, reset = 0x0000_0000 }
+ATCR2 = { offset = 0x1C, reset = 0x0000_0000 }
+SECCFGR = { offset = 0x20, reset = 0x0000_0000 }
+PRIVCFGR = { offset = 0x24, reset = 0x0000_0000 }
+IER = { offset = 0x2C, reset = 0x0000_0000 }
+SR = { offset = 0x30, reset = 0x0000_0000 }
+MISR = { offset = 0x34, reset = 0x0000_0000 }
+SMISR = { offset = 0x38, reset = 0x0000_0000 }
+SCR = { offset = 0x3C, reset = 0x0000_0000 }
+COUNT1R = { offset = 0x40, reset = 0x0000_0000 }
+ERCFGR = { offset = 0x54, reset = 0x0000_0000 }
+BKP0R = { offset = 0x100, reset = 0x0000_0000 }
+BKP1R = { offset = 0x104, reset = 0x0000_0000 }
+BKP2R = { offset = 0x108, reset = 0x0000_0000 }
+BKP3R = { offset = 0x10C, reset = 0x0000_0000 }
+BKP4R = { offset = 0x110, reset = 0x0000_0000 }
+BKP5R = { offset = 0x114, reset = 0x0000_0000 }
+BKP6R = { offset = 0x118, reset = 0x0000_0000 }
+BKP7R = { offset = 0x11C, reset = 0x0000_0000 }
+BKP8R = { offset = 0x120, reset = 0x0000_0000 }
+BKP9R = { offset = 0x124, reset = 0x0000_0000 }
+BKP10R = { offset = 0x128, reset = 0x0000_0000 }
+BKP11R = { offset = 0x12C, reset = 0x0000_0000 }
+BKP12R = { offset = 0x130, reset = 0x0000_0000 }
+BKP13R = { offset = 0x134, reset = 0x0000_0000 }
+BKP14R = { offset = 0x138, reset = 0x0000_0000 }
+BKP15R = { offset = 0x13C, reset = 0x0000_0000 }
+BKP16R = { offset = 0x140, reset = 0x0000_0000 }
+BKP17R = { offset = 0x144, reset = 0x0000_0000 }
+BKP18R = { offset = 0x148, reset = 0x0000_0000 }
+BKP19R = { offset = 0x14C, reset = 0x0000_0000 }
+BKP20R = { offset = 0x150, reset = 0x0000_0000 }
+BKP21R = { offset = 0x154, reset = 0x0000_0000 }
+BKP22R = { offset = 0x158, reset = 0x0000_0000 }
+BKP23R = { offset = 0x15C, reset = 0x0000_0000 }
+BKP24R = { offset = 0x160, reset = 0x0000_0000 }
+BKP25R = { offset = 0x164, reset = 0x0000_0000 }
+BKP26R = { offset = 0x168, reset = 0x0000_0000 }
+BKP27R = { offset = 0x16C, reset = 0x0000_0000 }
+BKP28R = { offset = 0x170, reset = 0x0000_0000 }
+BKP29R = { offset = 0x174, reset = 0x0000_0000 }
+BKP30R = { offset = 0x178, reset = 0x0000_0000 }
+BKP31R = { offset = 0x17C, reset = 0x0000_0000 }

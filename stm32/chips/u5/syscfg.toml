@@ -1,0 +1,21 @@
+# The SYSCFG of the STM32U5 series. RM0456 rev 7 section 15.3.
+
+# Section 15.3 does not say which accesses the registers take.
+#
+# Not described: OTGHSPHYCR and OTGHSPHYTUNER2, for the OTG_HS that only the
+# STM32U59x and later lines have.
+
+[register]
+SECCFGR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 15.3.1
+CFGR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 15.3.2
+FPUIMR = { offset = 0x08, reset = 0x0000_001F, checked = true }  # 15.3.3
+CNSLCKR = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 15.3.4
+CSLCKR = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 15.3.5
+CFGR2 = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 15.3.6
+# 15.3.7: the system reset value, "0x0000 000X (bit 0 not affected by system
+# reset)".
+MESR = { offset = 0x18, reset = "0x0000_000X", checked = true }
+CCCSR = { offset = 0x1C, reset = 0x0000_000A, checked = true }   # 15.3.8
+CCVR = { offset = 0x20, reset = 0x0000_0000, checked = true }    # 15.3.9
+CCCR = { offset = 0x24, reset = 0x0000_7878, checked = true }    # 15.3.10
+RSSCMDR = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 15.3.11

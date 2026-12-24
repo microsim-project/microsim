@@ -1,0 +1,30 @@
+# The DAC of the STM32U5 series. RM0456 rev 7 section 35.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+SWTRGR = { offset = 0x04, reset = 0x0000_0000 }
+DHR12R1 = { offset = 0x08, reset = 0x0000_0000 }
+DHR12L1 = { offset = 0x0C, reset = 0x0000_0000 }
+DHR8R1 = { offset = 0x10, reset = 0x0000_0000 }
+DHR12R2 = { offset = 0x14, reset = 0x0000_0000 }
+DHR12L2 = { offset = 0x18, reset = 0x0000_0000 }
+DHR8R2 = { offset = 0x1C, reset = 0x0000_0000 }
+DHR12RD = { offset = 0x20, reset = 0x0000_0000 }
+DHR12LD = { offset = 0x24, reset = 0x0000_0000 }
+DHR8RD = { offset = 0x28, reset = 0x0000_0000 }
+DOR1 = { offset = 0x2C, reset = 0x0000_0000 }
+DOR2 = { offset = 0x30, reset = 0x0000_0000 }
+SR = { offset = 0x34, reset = 0x0000_0000 }
+CCR = { offset = 0x38, reset = "0x00XX_00XX" }
+MCR = { offset = 0x3C, reset = 0x0000_0000 }
+SHSR1 = { offset = 0x40, reset = 0x0000_0000 }
+SHSR2 = { offset = 0x44, reset = 0x0000_0000 }
+SHHR = { offset = 0x48, reset = 0x0001_0001 }
+SHRR = { offset = 0x4C, reset = 0x0001_0001 }
+AUTOCR = { offset = 0x54, reset = 0x0000_0000 }

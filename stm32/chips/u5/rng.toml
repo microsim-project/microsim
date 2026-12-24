@@ -1,0 +1,14 @@
+# The RNG of the STM32U5 series. RM0456 rev 7 section 48.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0080_0D00 }
+SR = { offset = 0x04, reset = 0x0000_0000 }
+DR = { offset = 0x08, reset = 0x0000_0000 }
+NSCR = { offset = 0x0C, reset = 0x0003_FFFF }
+HTCR = { offset = 0x10, reset = 0x0000_72AC }

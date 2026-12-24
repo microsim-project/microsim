@@ -1,0 +1,46 @@
+# The FDCAN of the STM32U5 series. RM0456 rev 7 section 70.4.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["IT0", "IT1"]
+
+[register]
+CREL = { offset = 0x00, reset = 0x3214_1218 }
+ENDN = { offset = 0x04, reset = 0x8765_4321 }
+DBTP = { offset = 0x0C, reset = 0x0000_0A33 }
+TEST = { offset = 0x10, reset = 0x0000_0000 }
+RWD = { offset = 0x14, reset = 0x0000_0000 }
+CCCR = { offset = 0x18, reset = 0x0000_0001 }
+NBTP = { offset = 0x1C, reset = 0x0600_0A03 }
+TSCC = { offset = 0x20, reset = 0x0000_0000 }
+TSCV = { offset = 0x24, reset = 0x0000_0000 }
+TOCC = { offset = 0x28, reset = 0xFFFF_0000 }
+TOCV = { offset = 0x2C, reset = 0x0000_FFFF }
+ECR = { offset = 0x40, reset = 0x0000_0000 }
+PSR = { offset = 0x44, reset = 0x0000_0707 }
+TDCR = { offset = 0x48, reset = 0x0000_0000 }
+IR = { offset = 0x50, reset = 0x0000_0000 }
+IE = { offset = 0x54, reset = 0x0000_0000 }
+ILS = { offset = 0x58, reset = 0x0000_0000 }
+ILE = { offset = 0x5C, reset = 0x0000_0000 }
+RXGFC = { offset = 0x80, reset = 0x0000_0000 }
+XIDAM = { offset = 0x84, reset = 0x1FFF_FFFF }
+HPMS = { offset = 0x88, reset = 0x0000_0000 }
+RXF0S = { offset = 0x90, reset = 0x0000_0000 }
+RXF0A = { offset = 0x94, reset = 0x0000_0000 }
+RXF1S = { offset = 0x98, reset = 0x0000_0000 }
+RXF1A = { offset = 0x9C, reset = 0x0000_0000 }
+TXBC = { offset = 0xC0, reset = 0x0000_0000 }
+TXFQS = { offset = 0xC4, reset = 0x0000_0003 }
+TXBRP = { offset = 0xC8, reset = 0x0000_0000 }
+TXBAR = { offset = 0xCC, reset = 0x0000_0000 }
+TXBCR = { offset = 0xD0, reset = 0x0000_0000 }
+TXBTO = { offset = 0xD4, reset = 0x0000_0000 }
+TXBCF = { offset = 0xD8, reset = 0x0000_0000 }
+TXBTIE = { offset = 0xDC, reset = 0x0000_0000 }
+TXBCIE = { offset = 0xE0, reset = 0x0000_0000 }
+TXEFS = { offset = 0xE4, reset = 0x0000_0000 }
+TXEFA = { offset = 0xE8, reset = 0x0000_0000 }
+CKDIV = { offset = 0x100, reset = 0x0000_0000 }

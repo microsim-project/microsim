@@ -1,0 +1,36 @@
+# The AES of the STM32U5 series. RM0456 rev 7 section 49.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+SR = { offset = 0x04, reset = 0x0000_0000 }
+DINR = { offset = 0x08, reset = 0x0000_0000 }
+DOUTR = { offset = 0x0C, reset = 0x0000_0000 }
+KEYR0 = { offset = 0x10, reset = 0x0000_0000 }
+KEYR1 = { offset = 0x14, reset = 0x0000_0000 }
+KEYR2 = { offset = 0x18, reset = 0x0000_0000 }
+KEYR3 = { offset = 0x1C, reset = 0x0000_0000 }
+IVR0 = { offset = 0x20, reset = 0x0000_0000 }
+IVR1 = { offset = 0x24, reset = 0x0000_0000 }
+IVR2 = { offset = 0x28, reset = 0x0000_0000 }
+IVR3 = { offset = 0x2C, reset = 0x0000_0000 }
+KEYR4 = { offset = 0x30, reset = 0x0000_0000 }
+KEYR5 = { offset = 0x34, reset = 0x0000_0000 }
+KEYR6 = { offset = 0x38, reset = 0x0000_0000 }
+KEYR7 = { offset = 0x3C, reset = 0x0000_0000 }
+SUSP0R = { offset = 0x40, reset = 0x0000_0000 }
+SUSP1R = { offset = 0x44, reset = 0x0000_0000 }
+SUSP2R = { offset = 0x48, reset = 0x0000_0000 }
+SUSP3R = { offset = 0x4C, reset = 0x0000_0000 }
+SUSP4R = { offset = 0x50, reset = 0x0000_0000 }
+SUSP5R = { offset = 0x54, reset = 0x0000_0000 }
+SUSP6R = { offset = 0x58, reset = 0x0000_0000 }
+SUSP7R = { offset = 0x5C, reset = 0x0000_0000 }
+IER = { offset = 0x300, reset = 0x0000_0000 }
+ISR = { offset = 0x304, reset = 0x0000_0000 }
+ICR = { offset = 0x308, reset = 0x0000_0000 }

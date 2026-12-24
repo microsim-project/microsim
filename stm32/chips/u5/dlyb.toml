@@ -1,0 +1,11 @@
+# The delay blocks of the STM32U5 series. RM0456 rev 7 section 32.5.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# Section 32.5: "accessed in word, half-word and byte access".
+widths = [8, 16, 32]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+CFGR = { offset = 0x04, reset = 0x0000_0000 }

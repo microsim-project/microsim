@@ -1,0 +1,22 @@
+# The GPIO ports of the STM32U5 series. RM0456 rev 7 section 13.4.
+#
+# The reset values are those of ports C to E. The other ports' own are in the
+# chip files.
+
+# Section 13.3: accessed "as 32-bit words, half-words, or bytes".
+widths = [8, 16, 32]
+
+[register]
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }   # 13.4.1
+OTYPER = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 13.4.2
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 13.4.3
+PUPDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 13.4.4
+IDR = { offset = 0x10, reset = "0x0000_XXXX", checked = true }   # 13.4.5
+ODR = { offset = 0x14, reset = 0x0000_0000, checked = true }     # 13.4.6
+BSRR = { offset = 0x18, reset = 0x0000_0000, checked = true }    # 13.4.7
+LCKR = { offset = 0x1C, reset = 0x0000_0000, checked = true }    # 13.4.8
+AFRL = { offset = 0x20, reset = 0x0000_0000, checked = true }    # 13.4.9
+AFRH = { offset = 0x24, reset = 0x0000_0000, checked = true }    # 13.4.10
+BRR = { offset = 0x28, reset = 0x0000_0000, checked = true }     # 13.4.11
+HSLVR = { offset = 0x2C, reset = 0x0000_0000, checked = true }   # 13.4.12
+SECCFGR = { offset = 0x30, reset = 0x0000_FFFF, checked = true } # 13.4.13

@@ -1,0 +1,51 @@
+# The on-the-fly decryption engine of the STM32U5 series. RM0456 rev 7 section
+# 52.6.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+PRIVCFGR = { offset = 0x10, reset = 0x0000_0000 }
+R1CFGR = { offset = 0x20, reset = 0x0000_0000 }
+R1STARTADDR = { offset = 0x24, reset = 0x0000_0000 }
+R1ENDADDR = { offset = 0x28, reset = 0x0000_0FFF }
+R1NONCER0 = { offset = 0x2C, reset = 0x0000_0000 }
+R1NONCER1 = { offset = 0x30, reset = 0x0000_0000 }
+R1KEYR0 = { offset = 0x34, reset = 0x0000_0000 }
+R1KEYR1 = { offset = 0x38, reset = 0x0000_0000 }
+R1KEYR2 = { offset = 0x3C, reset = 0x0000_0000 }
+R1KEYR3 = { offset = 0x40, reset = 0x0000_0000 }
+R2CFGR = { offset = 0x50, reset = 0x0000_0000 }
+R2STARTADDR = { offset = 0x54, reset = 0x0000_0000 }
+R2ENDADDR = { offset = 0x58, reset = 0x0000_0FFF }
+R2NONCER0 = { offset = 0x5C, reset = 0x0000_0000 }
+R2NONCER1 = { offset = 0x60, reset = 0x0000_0000 }
+R2KEYR0 = { offset = 0x64, reset = 0x0000_0000 }
+R2KEYR1 = { offset = 0x68, reset = 0x0000_0000 }
+R2KEYR2 = { offset = 0x6C, reset = 0x0000_0000 }
+R2KEYR3 = { offset = 0x70, reset = 0x0000_0000 }
+R3CFGR = { offset = 0x80, reset = 0x0000_0000 }
+R3STARTADDR = { offset = 0x84, reset = 0x0000_0000 }
+R3ENDADDR = { offset = 0x88, reset = 0x0000_0FFF }
+R3NONCER0 = { offset = 0x8C, reset = 0x0000_0000 }
+R3NONCER1 = { offset = 0x90, reset = 0x0000_0000 }
+R3KEYR0 = { offset = 0x94, reset = 0x0000_0000 }
+R3KEYR1 = { offset = 0x98, reset = 0x0000_0000 }
+R3KEYR2 = { offset = 0x9C, reset = 0x0000_0000 }
+R3KEYR3 = { offset = 0xA0, reset = 0x0000_0000 }
+R4CFGR = { offset = 0xB0, reset = 0x0000_0000 }
+R4STARTADDR = { offset = 0xB4, reset = 0x0000_0000 }
+R4ENDADDR = { offset = 0xB8, reset = 0x0000_0FFF }
+R4NONCER0 = { offset = 0xBC, reset = 0x0000_0000 }
+R4NONCER1 = { offset = 0xC0, reset = 0x0000_0000 }
+R4KEYR0 = { offset = 0xC4, reset = 0x0000_0000 }
+R4KEYR1 = { offset = 0xC8, reset = 0x0000_0000 }
+R4KEYR2 = { offset = 0xCC, reset = 0x0000_0000 }
+R4KEYR3 = { offset = 0xD0, reset = 0x0000_0000 }
+ISR = { offset = 0x300, reset = 0x0000_0000 }
+ICR = { offset = 0x304, reset = 0x0000_0000 }
+IER = { offset = 0x308, reset = 0x0000_0000 }

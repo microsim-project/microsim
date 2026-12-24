@@ -1,0 +1,81 @@
+# The HASH of the STM32U5 series. RM0456 rev 7 section 51.6.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+DIN = { offset = 0x04, reset = 0x0000_0000 }
+STR = { offset = 0x08, reset = 0x0000_0000 }
+HRA0 = { offset = 0x0C, reset = 0x0000_0000 }
+HRA1 = { offset = 0x10, reset = 0x0000_0000 }
+HRA2 = { offset = 0x14, reset = 0x0000_0000 }
+HRA3 = { offset = 0x18, reset = 0x0000_0000 }
+HRA4 = { offset = 0x1C, reset = 0x0000_0000 }
+IMR = { offset = 0x20, reset = 0x0000_0000 }
+SR = { offset = 0x24, reset = 0x0000_0001 }
+CSR0 = { offset = 0xF8, reset = 0x0000_0002 }
+CSR1 = { offset = 0xFC, reset = 0x0000_0000 }
+CSR2 = { offset = 0x100, reset = 0x0000_0000 }
+CSR3 = { offset = 0x104, reset = 0x0000_0000 }
+CSR4 = { offset = 0x108, reset = 0x0000_0000 }
+CSR5 = { offset = 0x10C, reset = 0x0000_0000 }
+CSR6 = { offset = 0x110, reset = 0x0000_0000 }
+CSR7 = { offset = 0x114, reset = 0x0000_0000 }
+CSR8 = { offset = 0x118, reset = 0x0000_0000 }
+CSR9 = { offset = 0x11C, reset = 0x0000_0000 }
+CSR10 = { offset = 0x120, reset = 0x0000_0000 }
+CSR11 = { offset = 0x124, reset = 0x0000_0000 }
+CSR12 = { offset = 0x128, reset = 0x0000_0000 }
+CSR13 = { offset = 0x12C, reset = 0x0000_0000 }
+CSR14 = { offset = 0x130, reset = 0x0000_0000 }
+CSR15 = { offset = 0x134, reset = 0x0000_0000 }
+CSR16 = { offset = 0x138, reset = 0x0000_0000 }
+CSR17 = { offset = 0x13C, reset = 0x0000_0000 }
+CSR18 = { offset = 0x140, reset = 0x0000_0000 }
+CSR19 = { offset = 0x144, reset = 0x0000_0000 }
+CSR20 = { offset = 0x148, reset = 0x0000_0000 }
+CSR21 = { offset = 0x14C, reset = 0x0000_0000 }
+CSR22 = { offset = 0x150, reset = 0x0000_0000 }
+CSR23 = { offset = 0x154, reset = 0x0000_0000 }
+CSR24 = { offset = 0x158, reset = 0x0000_0000 }
+CSR25 = { offset = 0x15C, reset = 0x0000_0000 }
+CSR26 = { offset = 0x160, reset = 0x0000_0000 }
+CSR27 = { offset = 0x164, reset = 0x0000_0000 }
+CSR28 = { offset = 0x168, reset = 0x0000_0000 }
+CSR29 = { offset = 0x16C, reset = 0x0000_0000 }
+CSR30 = { offset = 0x170, reset = 0x0000_0000 }
+CSR31 = { offset = 0x174, reset = 0x0000_0000 }
+CSR32 = { offset = 0x178, reset = 0x0000_0000 }
+CSR33 = { offset = 0x17C, reset = 0x0000_0000 }
+CSR34 = { offset = 0x180, reset = 0x0000_0000 }
+CSR35 = { offset = 0x184, reset = 0x0000_0000 }
+CSR36 = { offset = 0x188, reset = 0x0000_0000 }
+CSR37 = { offset = 0x18C, reset = 0x0000_0000 }
+CSR38 = { offset = 0x190, reset = 0x0000_0000 }
+CSR39 = { offset = 0x194, reset = 0x0000_0000 }
+CSR40 = { offset = 0x198, reset = 0x0000_0000 }
+CSR41 = { offset = 0x19C, reset = 0x0000_0000 }
+CSR42 = { offset = 0x1A0, reset = 0x0000_0000 }
+CSR43 = { offset = 0x1A4, reset = 0x0000_0000 }
+CSR44 = { offset = 0x1A8, reset = 0x0000_0000 }
+CSR45 = { offset = 0x1AC, reset = 0x0000_0000 }
+CSR46 = { offset = 0x1B0, reset = 0x0000_0000 }
+CSR47 = { offset = 0x1B4, reset = 0x0000_0000 }
+CSR48 = { offset = 0x1B8, reset = 0x0000_0000 }
+CSR49 = { offset = 0x1BC, reset = 0x0000_0000 }
+CSR50 = { offset = 0x1C0, reset = 0x0000_0000 }
+CSR51 = { offset = 0x1C4, reset = 0x0000_0000 }
+CSR52 = { offset = 0x1C8, reset = 0x0000_0000 }
+CSR53 = { offset = 0x1CC, reset = 0x0000_0000 }
+HR0 = { offset = 0x310, reset = 0x0000_0000 }
+HR1 = { offset = 0x314, reset = 0x0000_0000 }
+HR2 = { offset = 0x318, reset = 0x0000_0000 }
+HR3 = { offset = 0x31C, reset = 0x0000_0000 }
+HR4 = { offset = 0x320, reset = 0x0000_0000 }
+HR5 = { offset = 0x324, reset = 0x0000_0000 }
+HR6 = { offset = 0x328, reset = 0x0000_0000 }
+HR7 = { offset = 0x32C, reset = 0x0000_0000 }

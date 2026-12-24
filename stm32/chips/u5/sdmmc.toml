@@ -1,0 +1,47 @@
+# The SDMMC of the STM32U5 series. RM0456 rev 7 section 31.10.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual, and unchecked until a model uses them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+POWER = { offset = 0x00, reset = 0x0000_0000 }
+CLKCR = { offset = 0x04, reset = 0x0000_0000 }
+ARGR = { offset = 0x08, reset = 0x0000_0000 }
+CMDR = { offset = 0x0C, reset = 0x0000_0000 }
+RESPCMDR = { offset = 0x10, reset = 0x0000_0000 }
+RESP1R = { offset = 0x14, reset = 0x0000_0000 }
+RESP2R = { offset = 0x18, reset = 0x0000_0000 }
+RESP3R = { offset = 0x1C, reset = 0x0000_0000 }
+RESP4R = { offset = 0x20, reset = 0x0000_0000 }
+DTIMER = { offset = 0x24, reset = 0x0000_0000 }
+DLENR = { offset = 0x28, reset = 0x0000_0000 }
+DCTRL = { offset = 0x2C, reset = 0x0000_0000 }
+DCNTR = { offset = 0x30, reset = 0x0000_0000 }
+STAR = { offset = 0x34, reset = 0x0000_0000 }
+ICR = { offset = 0x38, reset = 0x0000_0000 }
+MASKR = { offset = 0x3C, reset = 0x0000_0000 }
+ACKTIMER = { offset = 0x40, reset = 0x0000_0000 }
+IDMACTRLR = { offset = 0x50, reset = 0x0000_0000 }
+IDMABSIZER = { offset = 0x54, reset = 0x0000_0000 }
+IDMABASER = { offset = 0x58, reset = 0x0000_0000 }
+IDMALAR = { offset = 0x64, reset = 0x0000_0000 }
+IDMABAR = { offset = 0x68, reset = 0x0000_0000 }
+FIFOR0 = { offset = 0x80, reset = 0x0000_0000 }
+FIFOR1 = { offset = 0x84, reset = 0x0000_0000 }
+FIFOR2 = { offset = 0x88, reset = 0x0000_0000 }
+FIFOR3 = { offset = 0x8C, reset = 0x0000_0000 }
+FIFOR4 = { offset = 0x90, reset = 0x0000_0000 }
+FIFOR5 = { offset = 0x94, reset = 0x0000_0000 }
+FIFOR6 = { offset = 0x98, reset = 0x0000_0000 }
+FIFOR7 = { offset = 0x9C, reset = 0x0000_0000 }
+FIFOR8 = { offset = 0xA0, reset = 0x0000_0000 }
+FIFOR9 = { offset = 0xA4, reset = 0x0000_0000 }
+FIFOR10 = { offset = 0xA8, reset = 0x0000_0000 }
+FIFOR11 = { offset = 0xAC, reset = 0x0000_0000 }
+FIFOR12 = { offset = 0xB0, reset = 0x0000_0000 }
+FIFOR13 = { offset = 0xB4, reset = 0x0000_0000 }
+FIFOR14 = { offset = 0xB8, reset = 0x0000_0000 }
+FIFOR15 = { offset = 0xBC, reset = 0x0000_0000 }
