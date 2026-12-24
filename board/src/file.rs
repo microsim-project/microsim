@@ -117,8 +117,14 @@ pub enum Kind {
         tolerance: Option<Ratio>,
     },
     Capacitor(Capacitance),
-    /// A crystal or a ceramic resonator.
+    /// A crystal, or a ceramic resonator without capacitors in it.
     Crystal(Frequency),
+    /// A ceramic resonator with its load capacitors in it.
+    Resonator {
+        frequency: Frequency,
+        /// What there is from either end of it to the pin 2.
+        capacitors: Capacitance,
+    },
 }
 
 /// A part, with what the file sets of it.
@@ -287,7 +293,8 @@ impl File {
         }
         match kind.pins() {
             Some(pins) if !pins.contains(&&pin[..]) => {
-                invalid(key, format!("{component} has no pin {pin}: its pins are 1 and 2"))
+                let pins = list(pins);
+                invalid(key, format!("{component} has no pin {pin}: its pins are {pins}"))
             }
             _ => Ok(()),
         }
@@ -299,9 +306,16 @@ impl Kind {
     fn pins(&self) -> Option<&'static [&'static str]> {
         match self {
             Kind::Resistor { .. } | Kind::Capacitor(_) | Kind::Crystal(_) => Some(&["1", "2"]),
+            Kind::Resonator { .. } => Some(&["1", "2", "3"]),
             Kind::Part(_) | Kind::Board { .. } => None,
         }
     }
+}
+
+/// `names`, of which there are several, as a sentence lists them.
+fn list(names: &[&str]) -> String {
+    let (last, others) = names.split_last().expect("there are names to list");
+    format!("{} and {last}", others.join(", "))
 }
 
 /// Refuse a name of a net, of a component or of a board's pin that a pin could

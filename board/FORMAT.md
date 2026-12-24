@@ -11,13 +11,13 @@ silently ignored.
 # A board
 
 ```toml
-# An excerpt of an Arduino Uno R3, not a whole board.
+# An excerpt of an Arduino Uno R3. The whole file is in boards.
 
 name = "arduino-uno-r3-sans-usb"
 
 # Optional: the component that takes the firmware given for the board.
 [firmware]
-component = "U1"
+component = "ZU4"
 
 # The supplies: each holds the net it is named after at a voltage above another.
 [power.5V]
@@ -33,17 +33,18 @@ reference = "GND"
 5V = "5V"
 3V3 = "3V3"
 GND = "GND"
-D7 = "U1.PD7"
-D13 = "SCK"
+D7 = "ZU4.PD7"
+RESET = "RESET"
 
-[component.U1]
+[component.ZU4]
 part = "ATmega328P-PU"
 fuses = { CKDIV8 = 1, CKSEL = 0b1111 }
-pins = { VCC = "5V", AVCC = "5V", GND = "GND", PB5 = "SCK", PB6 = "XTAL1", PB7 = "XTAL2" }
+pins = { VCC = "5V", AVCC = "5V", GND = "GND", PB6 = "XTAL1", PB7 = "XTAL2", PC6 = "RESET" }
 
-[component.Y1]
-crystal = "16 MHz"
-pins = { 1 = "XTAL1", 2 = "XTAL2" }
+[component.Y2]
+resonator = "16 MHz"
+capacitors = "15 pF"
+pins = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
 
 # Not simulated: U3, the ATmega16U2 that is the USB bridge.
 ```
@@ -74,12 +75,14 @@ Exactly one key says what it is:
 | `board`     | another board, by its name, or by its path if it ends in `.toml` |
 | `resistor`  | a resistor, by its resistance                                 |
 | `capacitor` | a capacitor, by its capacitance                               |
-| `crystal`   | a crystal or ceramic resonator, by its frequency              |
+| `crystal`   | a crystal, or a resonator without capacitors, by its frequency |
+| `resonator` | a ceramic resonator with its load capacitors in it, by its frequency |
 
-A resistor, a capacitor and a crystal have the pins `1` and `2`, and a value
-that is not zero.
+A resistor, a capacitor and a crystal have the pins `1` and `2`. A resonator has
+the pins `1` and `3` at its ends, and `2`, to which its capacitors go. A value is
+not zero.
 
-The other keys are optional:
+The other keys are optional, but for `capacitors`:
 
 | Key         | For               | What it gives                                   |
 | ----------- | ----------------- | ----------------------------------------------- |
@@ -91,10 +94,11 @@ The other keys are optional:
 | `revision`  | `part`            | the silicon revision                            |
 | `params`    | `part`            | parameters of the datasheet, by symbol          |
 | `tolerance` | `resistor`        | the tolerance, without which it is exact        |
+| `capacitors` | `resonator`      | the capacitance from either end to the pin 2    |
 
 A parameter is a value, such as `"70 ms"`, or `"minimum"`, `"typical"` or
 `"maximum"`. One that is not given follows from the simulation's seed and the
-component's reference, which is `UNO.U1` for a component inside the board UNO.
+component's reference, which is `UNO.ZU4` for a component inside the board UNO.
 So renaming a component changes a run.
 
 # Firmware
@@ -132,7 +136,7 @@ What a pin is on is a net or another pin:
   so `"U2.P1.3"` is pin P1.3 of U2.
 - `"UNO.D7"` is pin D7 of the board UNO, from its `[pins]`. A board's pins have
   no full stop in their names.
-- `"UNO.U1.PD7"` is a pin of a component inside the board UNO, as if a wire were
+- `"UNO.ZU4.PD7"` is a pin of a component inside the board UNO, as if a wire were
   soldered to it.
 
 Nets of two boards with the same name are not connected, not even `GND`. A
@@ -172,4 +176,5 @@ the reason.
 
 A path is relative to the file that has it. The library reads no files. It is
 given the board file's text, and asks its caller for each file that the text
-names. Boards that Microsim has are found by their names.
+names. Boards that Microsim has are found by their names. Their files are in
+[boards](boards), and name no other file.

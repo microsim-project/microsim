@@ -124,7 +124,8 @@ file or from its netlist.
 A board file is a TOML file that lists a board's components, by their ordering
 codes or their values, and what each of their pins is on. A board can be a
 component of another, so a test setup can use an Arduino as a part.
-`board/FORMAT.md` defines the format.
+`board/FORMAT.md` defines the format. `board/boards` has the boards that come
+with Microsim, which other board files use by their names.
 
 For a board from a netlist, a catalogue says which part of `microsim-parts` each
 component's value stands for, and the board's nets keep the netlist's names. A

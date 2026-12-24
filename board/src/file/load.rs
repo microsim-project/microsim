@@ -1,11 +1,12 @@
 //! Building a board from its file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use microsim_builder::registry::Source as Described;
 use microsim_builder::{PartBuilder, PartError};
 use microsim_core::Part as Placed;
+use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::Parameters;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, NetId, Rails, SourceId};
@@ -165,8 +166,8 @@ impl Board {
         self.nets.get(name).copied()
     }
 
-    /// The part that is the component `reference`. Resistors, capacitors and
-    /// crystals are none.
+    /// The part that is the component `reference`. Resistors, capacitors,
+    /// crystals and resonators are none.
     pub fn part(&self, reference: &str) -> Option<&Placed> {
         self.parts.get(reference)
     }
@@ -256,8 +257,10 @@ impl Build<'_> {
     /// Add a source for each supply. As a source gives its nets a voltage and
     /// no level, drivers hold them high and low too, for the inputs that are
     /// tied to them. A net that one supply holds and another is above is high.
+    /// One that several supplies are above has one driver.
     fn add_supplies(&mut self, supplies: Vec<Supply>) {
-        let held: Vec<NetId> = supplies.iter().map(|supply| self.nets[&supply.ends[0]]).collect();
+        let mut held: BTreeSet<NetId> =
+            supplies.iter().map(|supply| self.nets[&supply.ends[0]]).collect();
         for Supply { name, ends, volts } in supplies {
             let [vcc, gnd] = ends.map(|group| self.nets[&group]);
             let source = self.sim.add_source(vcc, gnd, volts);
@@ -266,7 +269,7 @@ impl Build<'_> {
             let mut sim = self.sim.build(component);
             for (net, drive, by) in [(vcc, Drive::High, "positive"), (gnd, Drive::Low, "negative")]
             {
-                if drive == Drive::High || !held.contains(&net) {
+                if drive == Drive::High || held.insert(net) {
                     let driver = sim.add_driver(net, ELECTRICAL);
                     sim.push_pull(driver, by);
                     sim.drive(driver, drive);
@@ -286,7 +289,7 @@ impl Build<'_> {
                     self.part(&format!("component.{reference}"), &name, part, placement)?;
                 }
                 Kind::Resistor { resistance, tolerance } => {
-                    let ends = self.ends(&name);
+                    let ends = self.ends(&name, ["1", "2"]);
                     let mut of = Resistor::new(*resistance);
                     if let Some(tolerance) = tolerance {
                         of = of.tolerance(tolerance.as_fraction() * 100.0);
@@ -298,16 +301,23 @@ impl Build<'_> {
                     resistor::add(&mut sim, ends, resistance);
                 }
                 Kind::Capacitor(capacitance) => {
-                    let ends = self.ends(&name);
+                    let ends = self.ends(&name, ["1", "2"]);
                     let value = capacitance.to_string();
                     let mut sim = self.sim.build_component(name, Some(&value));
                     capacitor::add(&mut sim, ends, *capacitance);
                 }
                 Kind::Crystal(frequency) => {
-                    let ends = self.ends(&name);
+                    let ends = self.ends(&name, ["1", "2"]);
                     let value = frequency.to_string();
                     let mut sim = self.sim.build_component(name, Some(&value));
                     crystal::add(&mut sim, ends, Crystal::new(*frequency));
+                }
+                Kind::Resonator { frequency, capacitors } => {
+                    let [input, ground, output] = self.ends(&name, ["1", "2", "3"]);
+                    let value = frequency.to_string();
+                    let mut sim = self.sim.build_component(name, Some(&value));
+                    let pins = Pins { input, output, ground };
+                    add_crystal(&mut sim, pins, Crystal::new(*frequency), *capacitors);
                 }
                 // Its components are placed as those of a board of their own.
                 Kind::Board { .. } => {}
@@ -316,10 +326,10 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// The nets of the pins 1 and 2 of the component `reference`. One that is
-    /// unconnected gets a net of its own.
-    fn ends(&mut self, reference: &str) -> [NetId; 2] {
-        ["1", "2"].map(|pin| {
+    /// The nets of `pins` of the component `reference`. One that is unconnected
+    /// gets a net of its own.
+    fn ends<const N: usize>(&mut self, reference: &str, pins: [&str; N]) -> [NetId; N] {
+        pins.map(|pin| {
             let name = within(reference, pin);
             let sim = &mut *self.sim;
             *self.board.nets.entry(name).or_insert_with_key(|name| sim.add_net(&name[..]))

@@ -1,0 +1,101 @@
+# The Arduino Uno R3, A000066, without its USB bridge.
+#
+# Written from Arduino's schematic UNO-TH_Rev3e of 2019-03-06. The components
+# have the references that it gives them. A resistor of an array has the array's
+# reference with a letter, as RN1D.
+
+name = "arduino-uno-r3-sans-usb"
+
+[firmware]
+component = "ZU4"
+
+# From USB, or from the regulator U1 behind VIN.
+[power.5V]
+voltage = "5 V"
+reference = "GND"
+
+# From the regulator U2.
+[power.3V3]
+voltage = "3.3 V"
+reference = "GND"
+
+# The headers IOL, IOH, AD and POWER. The pins of ICSP are on these too.
+[pins]
+D0 = "ZU4.PD0"
+D1 = "ZU4.PD1"
+D2 = "ZU4.PD2"
+D3 = "ZU4.PD3"
+D4 = "ZU4.PD4"
+D5 = "ZU4.PD5"
+D6 = "ZU4.PD6"
+D7 = "ZU4.PD7"
+D8 = "ZU4.PB0"
+D9 = "ZU4.PB1"
+D10 = "ZU4.PB2"
+D11 = "ZU4.PB3"
+D12 = "ZU4.PB4"
+D13 = "ZU4.PB5"
+AREF = "AREF"
+SDA = "ZU4.PC4"
+SCL = "ZU4.PC5"
+A0 = "ZU4.PC0"
+A1 = "ZU4.PC1"
+A2 = "ZU4.PC2"
+A3 = "ZU4.PC3"
+A4 = "ZU4.PC4"
+A5 = "ZU4.PC5"
+IOREF = "5V"
+RESET = "RESET"
+3V3 = "3V3"
+5V = "5V"
+GND = "GND"
+
+# The fuses are those that Arduino programs, 0xFF, 0xDE and 0xFD in boards.txt
+# of ArduinoCore-avr 1.8.6, but for BOOTRST. Arduino programs it, to start in the
+# boot loader. The firmware that is given for the board has none, so the chip
+# starts at address 0 here, as it does once the boot loader is done.
+[component.ZU4]
+part = "ATmega328P-PU"
+fuses = { CKDIV8 = 1, SUT = 0b11, CKSEL = 0b1111, BOOTSZ = 0b11, BODLEVEL = 0b101 }
+
+# AVCC is on 5V through the inductor L2, which is not simulated.
+[component.ZU4.pins]
+VCC = "5V"
+AVCC = "5V"
+GND = "GND"
+AREF = "AREF"
+PB6 = "XTAL1"
+PB7 = "XTAL2"
+PC6 = "RESET"
+
+# A CSTCE16M0V53-R0. Murata P17E-19 page 4: the 3 at the end of V53 stands for
+# load capacitors of 15 pF.
+[component.Y2]
+resonator = "16 MHz"
+capacitors = "15 pF"
+pins = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
+
+[component.R2]
+resistor = "1 Mohm"
+pins = { 1 = "XTAL1", 2 = "XTAL2" }
+
+[component.RN1D]
+resistor = "10 kohm"
+pins = { 1 = "RESET", 2 = "5V" }
+
+[component.C4]
+capacitor = "100 nF"
+pins = { 1 = "GND", 2 = "AREF" }
+
+# Not simulated:
+#
+# - U3, the ATmega16U2 that is the USB bridge, with everything that is only
+#   there for it. That includes RN4A and RN4B, which connect it to D0 and D1,
+#   and C5, through which it resets ZU4.
+# - U1, U2, U5A, T1, D1 and X1, which supply the board, with RN1A and RN1B. The
+#   pin VIN is left out with them.
+# - U5B, which lights the LED L from D13, and the LED ON, with their resistors.
+#   Both leave the header's pins as they are.
+# - D2, which keeps RESET from going above 5V, and the button RESET.
+# - C1, C2, C3, C6, C10, PC1 and PC2, the decoupling capacitors. The supplies
+#   are ideal.

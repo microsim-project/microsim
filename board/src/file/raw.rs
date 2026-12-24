@@ -5,10 +5,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use microsim_core::param::Param;
-use microsim_core::units::Ratio;
+use microsim_core::units::{Capacitance, Ratio};
 use serde::Deserialize;
 
-use super::{Error, Kind, Part, Source, Value, invalid, quantity, wiring};
+use super::{Error, Kind, Part, Source, Value, invalid, list, quantity, wiring};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +46,7 @@ pub struct Component {
     resistor: Option<String>,
     capacitor: Option<String>,
     crystal: Option<String>,
+    resonator: Option<String>,
 
     #[serde(default)]
     pins: BTreeMap<String, String>,
@@ -57,10 +58,11 @@ pub struct Component {
     revision: Option<String>,
     params: Option<BTreeMap<String, String>>,
     tolerance: Option<String>,
+    capacitors: Option<String>,
 }
 
 /// The keys that say what a component is.
-const KINDS: &str = "part, board, resistor, capacitor or crystal";
+const KINDS: &str = "part, board, resistor, capacitor, crystal or resonator";
 
 impl Component {
     /// The component at `key`, if it is of one kind and has only the keys that
@@ -72,7 +74,8 @@ impl Component {
         if let Some(names) = kind.pins()
             && let Some(pin) = pins.keys().find(|pin| !names.contains(&&pin[..]))
         {
-            return invalid(format!("{key}.pins.{pin}"), "there is no such pin: they are 1 and 2");
+            let why = format!("there is no such pin: they are {}", list(names));
+            return invalid(format!("{key}.pins.{pin}"), why);
         }
         Ok(super::Component { kind, pins })
     }
@@ -85,6 +88,7 @@ impl Component {
             ("resistor", self.resistor.take()),
             ("capacitor", self.capacitor.take()),
             ("crystal", self.crystal.take()),
+            ("resonator", self.resonator.take()),
         ];
         let mut given = kinds.into_iter().filter_map(|(kind, value)| Some((kind, value?)));
         let Some((kind, value)) = given.next() else {
@@ -105,7 +109,11 @@ impl Component {
                 tolerance: self.tolerance(key)?,
             },
             "capacitor" => Kind::Capacitor(nonzero(&at, &value)?),
-            _ => Kind::Crystal(nonzero(&at, &value)?),
+            "crystal" => Kind::Crystal(nonzero(&at, &value)?),
+            _ => Kind::Resonator {
+                frequency: nonzero(&at, &value)?,
+                capacitors: self.capacitors(key)?,
+            },
         })
     }
 
@@ -142,6 +150,14 @@ impl Component {
         Ok(contents)
     }
 
+    fn capacitors(&mut self, key: &str) -> Result<Capacitance, Error> {
+        let key = format!("{key}.capacitors");
+        match self.capacitors.take() {
+            Some(text) => nonzero(&key, &text),
+            None => invalid(key, "a resonator needs it. One without capacitors is a crystal"),
+        }
+    }
+
     fn tolerance(&mut self, key: &str) -> Result<Option<Ratio>, Error> {
         let Some(text) = self.tolerance.take() else { return Ok(None) };
         let key = format!("{key}.tolerance");
@@ -161,6 +177,7 @@ impl Component {
             ("revision", self.revision.is_some()),
             ("params", self.params.is_some()),
             ("tolerance", self.tolerance.is_some()),
+            ("capacitors", self.capacitors.is_some()),
         ];
         match left.into_iter().find(|&(_, left)| left) {
             Some((name, _)) => {

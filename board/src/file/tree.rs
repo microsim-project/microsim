@@ -8,6 +8,7 @@ use microsim_builder::registry::{self, Listing};
 
 use super::join::Point;
 use super::{Component, Error, File, Kind, On, Part, Source, invalid};
+use crate::boards;
 
 /// Reads the file at a path, for a board file that names it.
 pub type Read<'a> = dyn Fn(&str) -> Result<Vec<u8>, String> + 'a;
@@ -104,7 +105,10 @@ impl Reader<'_> {
                     let board = self.inside(reference, source, place, firmware)?;
                     boards.insert(reference.clone(), board);
                 }
-                Kind::Resistor { .. } | Kind::Capacitor(_) | Kind::Crystal(_) => {}
+                Kind::Resistor { .. }
+                | Kind::Capacitor(_)
+                | Kind::Crystal(_)
+                | Kind::Resonator { .. } => {}
             }
         }
         Ok(Tree { scope: place.scope.clone(), file, boards, parts })
@@ -120,23 +124,31 @@ impl Reader<'_> {
     ) -> Result<Tree, Error> {
         let key = format!("component.{reference}.board");
         let refused = |message: String| in_scope(&place.scope, Error { key: key.clone(), message });
-        let path = match source {
-            Source::Path(path) => path,
-            Source::Name(name) => {
-                return Err(refused(format!("Microsim has no board {name}")));
+        let (name, text) = match source {
+            Source::Path(path) => {
+                let text = self.file(&key, &place.folder, path);
+                let text = text.map_err(|error| in_scope(&place.scope, error))?;
+                let text = String::from_utf8(text);
+                (path, text.map_err(|_| refused(format!("{path} is no text")))?)
             }
+            Source::Name(name) => match boards::find(name) {
+                Some(text) => (name, text.to_owned()),
+                None => {
+                    let names: Vec<_> = boards::ALL.iter().map(|&(name, _)| name).collect();
+                    let names = names.join(", ");
+                    return Err(refused(format!("Microsim has no board {name}. It has {names}")));
+                }
+            },
         };
-        let text = self.file(&key, &place.folder, path);
-        let text = text.map_err(|error| in_scope(&place.scope, error))?;
-        let text = String::from_utf8(text).map_err(|_| refused(format!("{path} is no text")))?;
         // A chain of boards without an end repeats one, as there are only so
         // many files.
         if place.texts.contains(&&text[..]) {
-            return Err(refused(format!("the board {path} contains itself")));
+            return Err(refused(format!("the board {name} contains itself")));
         }
         let scope = within(&place.scope, reference);
         let file = File::parse(&text).map_err(|error| in_scope(&scope, error))?;
-        let folder = place.folder.join(path);
+        // A board of Microsim's names no files, so any folder does.
+        let folder = place.folder.join(name);
         let folder = folder.parent().map(Path::to_owned).unwrap_or_default();
         let texts = place.texts.iter().copied().chain([&text[..]]).collect();
         self.board(file, &Place { scope, folder, texts }, firmware)

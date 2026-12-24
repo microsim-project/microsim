@@ -3,7 +3,7 @@
 //!
 //! [`load`] reads a board file, a TOML file that describes a board by its
 //! components and what connects them: see [`mod@file`]. The rest of this page
-//! is about netlists.
+//! is about netlists. [`boards`] has the board files that come with Microsim.
 //!
 //! A [`Builder`] takes a board's [`Netlist`] and a [`Catalogue`], which says
 //! how to put a part of each value, such as `74LS00`, on a board: its
@@ -93,6 +93,7 @@ use microsim_netlist::Netlist;
 use microsim_parts::description::Description;
 use microsim_parts::passive::resistor::Resistor;
 
+pub mod boards;
 pub mod catalogue;
 pub mod file;
 

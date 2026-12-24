@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use microsim_board::file::{Board, Error, Loader};
 use microsim_board::load;
-use microsim_core::sim::net::{Element, Level};
+use microsim_core::sim::net::{Crystal, Element, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 
@@ -88,6 +88,18 @@ fn a_pin_that_carries_several_pads_is_connected_whole() {
         assert_eq!(board.net(name), board.net("A"), "{name}");
     }
     assert_eq!(board.net("U1.VDD"), board.net("3V3"));
+}
+
+/// Two drivers on one net would be contention.
+#[test]
+fn supplies_may_share_their_reference() {
+    let text = "name = \"two\"
+        [power.5V]\nvoltage = \"5 V\"\nreference = \"GND\"
+        [power.3V3]\nvoltage = \"3.3 V\"\nreference = \"GND\"
+        [pins]\n5V = \"5V\"\n3V3 = \"3V3\"\nGND = \"GND\"";
+    let (mut sim, board) = build(load(text).unwrap());
+    let nets = ["5V", "3V3", "GND"];
+    assert_eq!(levels(&mut sim, &board, nets), [Level::High, Level::High, Level::Low]);
 }
 
 /// The error of a board that must not build.
@@ -362,6 +374,22 @@ fn a_capacitor_and_a_crystal_are_on_their_nets() {
 }
 
 #[test]
+fn a_resonator_has_a_capacitor_from_either_end_to_its_pin_2() {
+    let text = "name = \"y\"\n[component.Y1]\nresonator = \"16 MHz\"\ncapacitors = \"15 pF\"";
+    let (sim, board) = build(load(text).unwrap());
+    let [one, two, three] = ["Y1.1", "Y1.2", "Y1.3"].map(|pin| board.net(pin).unwrap());
+    let elements: Vec<_> =
+        sim.nets().elements_on(one).chain(sim.nets().elements_on(three)).collect();
+    let elements: Vec<_> = elements.iter().map(|&element| sim.nets().element(element)).collect();
+    let capacitance = Capacitance::from_pf(15);
+    for end in [one, three] {
+        assert!(elements.contains(&Element::Capacitor { ends: [end, two], capacitance }));
+    }
+    let crystal = Crystal::new(Frequency::from_mhz(16));
+    assert!(elements.contains(&Element::Crystal { ends: [one, three], crystal }));
+}
+
+#[test]
 fn a_resistor_is_within_its_tolerance() {
     let text = DIVIDER.replacen("pins = {", "tolerance = \"10 %\"\npins = {", 1);
     let volts: Vec<f64> = (0..20)
@@ -517,9 +545,11 @@ fn a_pin_with_the_name_of_a_net_that_it_is_not_on_is_refused() {
     assert_eq!(error.key, "pins.OUT");
 }
 
-/// Microsim ships no boards yet.
 #[test]
 fn a_board_by_a_name_that_microsim_does_not_have_is_refused() {
     let text = "name = \"b\"\n[component.A]\nboard = \"uno\"";
-    assert_eq!(refused(load(text).unwrap()).message, "Microsim has no board uno");
+    assert_eq!(
+        refused(load(text).unwrap()).message,
+        "Microsim has no board uno. It has arduino-uno-r3-sans-usb"
+    );
 }

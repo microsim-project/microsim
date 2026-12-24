@@ -39,21 +39,27 @@ fn examples() -> Vec<File> {
 fn the_formats_example_of_a_board_reads_as_it_says() {
     let uno = &examples()[0];
     assert_eq!(uno.name, "arduino-uno-r3-sans-usb");
-    assert_eq!(uno.firmware, Some(Firmware { component: "U1".into(), address: None }));
+    assert_eq!(uno.firmware, Some(Firmware { component: "ZU4".into(), address: None }));
     let gnd = || "GND".to_owned();
     assert_eq!(uno.supplies["5V"], Supply { voltage: Voltage::from_mv(5000), reference: gnd() });
     assert_eq!(uno.supplies["3V3"], Supply { voltage: Voltage::from_mv(3300), reference: gnd() });
-    assert_eq!(uno.pins["D7"], pin("U1", "PD7"));
-    assert_eq!(uno.pins["D13"], net("SCK"));
-    let u1 = &uno.components["U1"];
-    let Kind::Part(part) = &u1.kind else { panic!("U1 is a part") };
+    assert_eq!(uno.pins["D7"], pin("ZU4", "PD7"));
+    assert_eq!(uno.pins["RESET"], net("RESET"));
+    let zu4 = &uno.components["ZU4"];
+    let Kind::Part(part) = &zu4.kind else { panic!("ZU4 is a part") };
     assert_eq!(part.name, "ATmega328P-PU");
     assert_eq!(
         part.fuses.iter().map(|(name, &value)| (&name[..], value)).collect::<Vec<_>>(),
         [("CKDIV8", 1), ("CKSEL", 0b1111)]
     );
-    assert_eq!(u1.pins["PB5"], net("SCK"));
-    assert_eq!(uno.components["Y1"].kind, Kind::Crystal(Frequency::from_mhz(16)));
+    assert_eq!(zu4.pins["PC6"], net("RESET"));
+    assert_eq!(
+        uno.components["Y2"].kind,
+        Kind::Resonator {
+            frequency: Frequency::from_mhz(16),
+            capacitors: Capacitance::from_pf(15),
+        }
+    );
 }
 
 #[test]
@@ -192,6 +198,7 @@ fn a_key_of_another_kind_is_refused() {
         ("resistor = \"1 kohm\"", "firmware = \"a.elf\""),
         ("capacitor = \"1 nF\"", "tolerance = \"5 %\""),
         ("crystal = \"8 MHz\"", "params = {}"),
+        ("crystal = \"8 MHz\"", "capacitors = \"15 pF\""),
     ];
     for (kind, key) in board.into_iter().chain(others) {
         let name = key.split(' ').next().unwrap();
@@ -210,6 +217,7 @@ fn a_value_that_is_no_quantity_or_is_zero_is_refused() {
         ("capacitor", "0 F"),
         ("crystal", "fast"),
         ("crystal", "0 Hz"),
+        ("resonator", "0 Hz"),
     ] {
         let (key, _) = refused(&format!("[component.X1]\n{kind} = {value:?}"));
         assert_eq!(key, format!("component.X1.{kind}"), "{value}");
@@ -287,6 +295,18 @@ fn a_resistor_has_the_pins_1_and_2_alone() {
     let (key, message) = refused(&format!("[pins]\nA = \"R1.3\"\n{r1}"));
     assert_eq!(key, "pins.A");
     assert_eq!(message, "R1 has no pin 3: its pins are 1 and 2");
+}
+
+#[test]
+fn a_resonator_has_three_pins_and_capacitors() {
+    let y1 = "[component.Y1]\nresonator = \"8 MHz\"\n";
+    let whole = format!("{y1}capacitors = \"15 pF\"\n");
+    assert!(parse(&format!("{whole}pins = {{ 1 = \"A\", 3 = \"A\" }}")).is_ok());
+    let (key, message) = refused(&format!("{whole}pins = {{ 4 = \"A\" }}"));
+    assert_eq!(key, "component.Y1.pins.4");
+    assert_eq!(message, "there is no such pin: they are 1, 2 and 3");
+    assert_eq!(refused(y1).0, "component.Y1.capacitors");
+    assert_eq!(refused(&format!("{y1}capacitors = \"0 F\"")).0, "component.Y1.capacitors");
 }
 
 #[test]
