@@ -5,6 +5,7 @@
 //! a buffer on the board. HCLK and PCLK run at 8 MHz.
 
 use microsim_asm::thumb_asm;
+use microsim_core::peripheral::Size;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};

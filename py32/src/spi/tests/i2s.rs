@@ -3,11 +3,11 @@
 //! PA7. SPI2 is a target with WS on PB12, CK on PB13 and SD on PB15. All are
 //! AF0 (PY32F040 Datasheet V1.1 tables 3-3 and 3-4). HCLK and PCLK have 8 MHz.
 
-use super::super::i2s::{
-    CHLEN, CHSIDE, CKPOL, CONTROLLER, I2SE, I2SMOD, MCKOE, ODD, PCMSYNC, RECEIVE, UDR,
-};
 use super::*;
 use crate::py32f040;
+use crate::spi::i2s::{
+    CHLEN, CHSIDE, CKPOL, CONTROLLER, I2SE, I2SMOD, MCKOE, ODD, PCMSYNC, RECEIVE, UDR,
+};
 use crate::testing::{Bench, RCC_APBENR1};
 
 const SPI2: u32 = 0x4000_3800;

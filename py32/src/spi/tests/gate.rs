@@ -35,7 +35,7 @@ fn a_controllers_frame_stands_still_without_the_clock() {
         assert_eq!(b.edges(b.sck, written), expected, "{cpha} {after}");
         assert_eq!(b.receive(), 0xA5, "{cpha} {after}");
         let findings: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.by)).collect();
-        assert_eq!(findings, [(FindingKind::ClockStopped, BY)]);
+        assert_eq!(findings, [(FindingKind::ClockStopped, "an SPI controller")]);
     }
 }
 

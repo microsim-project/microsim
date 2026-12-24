@@ -115,6 +115,7 @@
 //! byte access to SPIx_DR with frames over 8 bits or to another register
 //! (section 27.9).
 
+pub mod f4;
 mod target;
 mod ti;
 

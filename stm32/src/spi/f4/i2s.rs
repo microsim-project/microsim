@@ -67,9 +67,9 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::Shared;
 
 use super::{BSY, Disabled, ERRIE, OVR, Pins, RXNE, RXNEIE, Regs, SPE, TXE, TXEIE};
+use crate::Shared;
 
 // SPI_I2SCFGR, section 29.5.8.
 pub const CHLEN: u32 = 1 << 0;

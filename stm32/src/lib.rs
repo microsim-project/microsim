@@ -59,7 +59,6 @@ mod flash;
 mod lptim;
 mod pwr;
 mod rtc;
-mod spi;
 mod supply;
 mod tamp;
 
@@ -117,6 +116,8 @@ pub mod rcc;
 pub mod reset;
 #[doc(hidden)]
 pub mod signature;
+#[doc(hidden)]
+pub mod spi;
 #[doc(hidden)]
 pub mod strength;
 #[doc(hidden)]
