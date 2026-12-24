@@ -107,9 +107,9 @@ nix run .# -- run --chip ATmega328P-PU firmware.elf --uart 38400
 
 `nix develop` opens a shell with everything for working on Microsim: the
 Rust toolchain of `rust-toolchain.toml`, avr-gcc, arm-none-eabi-gcc and cc65
-for the test firmware, taplo and cargo-deny for `scripts/pre-commit.sh`, and
-the reference tracers of the differential tests. In it, this runs those
-tests too:
+for the test firmware, taplo, cargo-nextest and cargo-deny for
+`scripts/pre-commit.sh`, and the reference tracers of the differential tests.
+In it, this runs those tests too:
 
 ```sh
 cargo test --workspace --no-fail-fast -- --include-ignored
