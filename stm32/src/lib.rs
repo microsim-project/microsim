@@ -57,6 +57,7 @@ pub mod stm32u545;
 
 mod factory;
 mod flash;
+mod icache;
 mod lptim;
 mod pwr;
 mod rtc;

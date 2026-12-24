@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, dbg};
+use crate::{Constructor, Error, Model, dbg, flash, icache};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -95,6 +95,8 @@ pub fn stm32u545() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers): (Constructor, _) = match kind {
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
+        "flash" => (flash::u5::add, flash::u5::REGISTERS),
+        "icache" => (icache::add, icache::REGISTERS),
         _ => return None,
     };
     Some(Model { add, registers, optional: &[], signals: &[], unraised: &[] })

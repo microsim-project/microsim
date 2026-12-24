@@ -286,7 +286,8 @@ fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
 /// The registers of the kinds that have been compared with the manual one by
 /// one. The others' only name the register in a fault, until a model needs
 /// them.
-const CHECKED_KINDS: &[&str] = &["dbgmcu", "exti", "flash", "gpio", "pwr", "rcc", "syscfg"];
+const CHECKED_KINDS: &[&str] =
+    &["dbgmcu", "exti", "flash", "gpio", "icache", "pwr", "rcc", "syscfg"];
 
 #[test]
 fn only_registers_of_other_kinds_are_unchecked() {
