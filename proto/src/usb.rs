@@ -654,6 +654,11 @@ impl<C: Context> Transceiver<C> {
             let Some((now, state)) = change else {
                 return self.lasted(was, since);
             };
+            // In a chip's peripheral the wait holds while its clock is stopped,
+            // where the state goes on lasting.
+            if deadline.is_some_and(|deadline| now > deadline) {
+                return self.lasted(was, since);
+            }
             if state == was {
                 continue;
             }

@@ -2,12 +2,13 @@
 //! specification of 27 April 2000.
 
 use microsim_core::pin::Out;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Rails};
+use microsim_core::sim::{Clock, Sim, Stop, Task, TaskCx, Time};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, Finding, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
-use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
+use super::{BIT_RATE, Connection, Event, LineState, Pins, RESET, Role, Transceiver};
+use crate::Context;
 
 /// When the host starts to send, long after the bus has settled as idle.
 const START: Time = Time::from_us(1);
@@ -913,6 +914,71 @@ fn a_host_resumes_a_suspended_device_with_20_ms_of_k_and_a_low_speed_eop() {
     assert_eq!(events[0], (Time::from_ms(3), Event::Suspend));
     assert_eq!(events[1], (at + bit(8), Event::Resume), "K longer than a packet holds a state");
     assert_eq!(events[2].1, Event::Packet(Ok(setup())));
+}
+
+/// The context of a peripheral whose clock is stopped until `starts`, so that
+/// its waits for a time hold until then.
+#[derive(Clone, Copy)]
+struct Stopped {
+    cx: TaskCx,
+    starts: Time,
+}
+
+impl Context for Stopped {
+    fn now(&self) -> Time {
+        self.cx.now()
+    }
+
+    fn nets<T>(&self, read: impl FnOnce(&Nets) -> T) -> T {
+        self.cx.nets(read)
+    }
+
+    fn drive(&self, driver: DriverId, drive: Drive) {
+        self.cx.drive(driver, drive);
+    }
+
+    fn report(&self, finding: Finding<()>) {
+        self.cx.report(finding);
+    }
+
+    fn unmodelled(&self, what: &'static str) {
+        Context::unmodelled(&self.cx, what);
+    }
+
+    fn until(&self, time: Time) -> impl Future<Output = ()> + Send {
+        self.cx.until(time.max(self.starts))
+    }
+
+    fn changed(&self, net: NetId) -> impl Future<Output = ()> + Send {
+        self.cx.changed(net)
+    }
+}
+
+/// A device whose clock is stopped does not see the time pass, but the bus has
+/// been idle, or in K, for as long as the next change shows. So a resume is not
+/// taken for a packet: USB 2.0 sections 7.1.7.6 and 7.1.7.7.
+#[test]
+fn a_suspend_and_a_resume_are_told_from_a_packet_after_a_stopped_clock() {
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let (pins, bench) = bus(&mut sim, rails);
+    let (at, span) = (Time::from_ms(5), Time::from_ms(20));
+    resume_then_setup(&mut sim, bench, pins, at, span, rails);
+    let component = sim.add_component("U2", None);
+    sim.set_rails(component, rails);
+    let mut builder = sim.build(component);
+    let connection = Connection::new(&mut builder, pins, "a USB device");
+    let device = builder.spawn(move |cx| async move {
+        let cx = Stopped { cx, starts: at + span + Time::from_us(1) };
+        let mut device = Transceiver::connect(cx, connection, Role::Device);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.push(device.next_event().await);
+        }
+        events
+    });
+    let events = finish_at(&mut sim, &device, RESUME_END);
+    assert_eq!(events, [Event::Suspend, Event::Resume, Event::Packet(Ok(setup()))]);
 }
 
 // USB 2.0 section 7.1.7.7, table 7-13.

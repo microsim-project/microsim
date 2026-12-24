@@ -15,6 +15,9 @@ What changes for users of `microsim-proto`.
   while it sent something.
 - USB: `Transceiver::send_resume_until` drives resume signalling until a future
   is done, for a device whose firmware ends it.
+- USB: a `Transceiver` inside a peripheral whose clock was stopped tells a
+  suspend, a resume or a reset that passed meanwhile from a packet. It took the
+  resume for a packet with an error before.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0
