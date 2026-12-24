@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: LPUART1's transmitter ends its fractional bits as a revision B
+  chip does, ⌊(2n - 1) × LPUARTDIV / 512⌋ + ⌈⌊LPUARTDIV / 256⌋ / 2⌉ cycles
+  after a run of frames begins, where it ended them at ⌊n × LPUARTDIV / 256⌋.
 - STM32G071: leaving Standby keeps RCC_CSR's reset flags, as a revision B
   chip does. It cleared them before.
 - STM32G071: 13 cycles of the wake-up time from Stop 0 and Stop 1 are cycles

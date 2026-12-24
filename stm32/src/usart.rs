@@ -77,11 +77,14 @@
 //!
 //! A bit lasts LPUARTDIV × prescaler / 256 kernel cycles (RM0444 rev 6 section
 //! 34.4.7: baud = 256 × clock / LPUARTDIV), which is seldom a whole number.
-//! The transmitter ends each bit at the last kernel edge before its exact end,
-//! and carries the fraction left over into the next bit, through a run of
-//! frames sent back to back (ES0418 rev 6 erratum 2.13.1: "The LPUART
-//! transmitter bit length sequence is not reset between consecutive bytes").
-//! A frame sent after the line was idle starts afresh.
+//! The transmitter ends the n-th bit of a run of frames sent back to back
+//! ⌊(2n - 1) × LPUARTDIV / 512⌋ + ⌈⌊LPUARTDIV / 256⌋ / 2⌉ cycles of the
+//! prescaled clock after the run's first start bit begins, as a revision B
+//! STM32G071 on a NUCLEO-G071RB does: ⌈I / 2⌉ cycles after the bit's middle,
+//! rounded down, with I the whole cycles of a bit. ES0418 rev 6 erratum 2.13.1
+//! says as much: "The LPUART transmitter bit length sequence is not reset
+//! between consecutive bytes". A frame sent after the line was idle, however
+//! briefly, starts afresh.
 //!
 //! The receiver takes one sample per bit, "as close as possible to the middle
 //! of the bit-period" (section 34.4.6): bit n's is ⌊(2n + 1) × LPUARTDIV ×
@@ -103,12 +106,11 @@
 // edge, and which HCLK edges the PCLK edges are when the APB prescaler
 // divides; whether FE raises the interrupt with EIE outside DMA mode (the
 // register description says it does, table 133 says "in multibuffer
-// communication"). For the LPUART: which kernel edges end its bits and where
-// its samples fall, whether the fraction carries over idle time, and its
-// stop-bit sampling, where RM0444 rev 6 section 34.4.6 says both "sampling for
-// 1 stop bit is done on the 8th, 9th and 10th samples" and "only a single
-// sample is taken of each of the incoming bits". The model takes the single
-// sample.
+// communication"). For the LPUART: its bits with LPUART_BRR from 0x300 to
+// 0x400, where its samples fall, and its stop-bit sampling, where RM0444 rev 6
+// section 34.4.6 says both "sampling for 1 stop bit is done on the 8th, 9th
+// and 10th samples" and "only a single sample is taken of each of the incoming
+// bits". The model takes the single sample.
 //!
 //! Not modelled, and a fault when selected: the FIFOs, parity, 7- and
 //! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
@@ -375,12 +377,12 @@ async fn transmit(cx: &Cx<Regs>) {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
         }
-        // The fraction of a kernel cycle that the bits sent so far overran
-        // the kernel edges by, carried through a run of frames.
-        let mut phase = 0;
+        // The bits sent so far in a run of frames, which an LPUART's bit
+        // lengths follow.
+        let mut sent_bits = 0;
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
             let timing = cx.regs(|regs| regs.bit_timing());
-            cx.clocks(timing.advance(&mut phase, 9 + timing.stop_bits)).await;
+            cx.clocks(timing.advance(&mut sent_bits, 9 + timing.stop_bits)).await;
         }
         let mut sent = false;
         loop {
@@ -391,13 +393,13 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.access(Regs::drive_requests);
             sent = true;
             cx.drive(tx, Drive::Low);
-            cx.clocks(timing.advance(&mut phase, 1)).await;
+            cx.clocks(timing.advance(&mut sent_bits, 1)).await;
             for index in 0..8 {
                 cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                cx.clocks(timing.advance(&mut phase, 1)).await;
+                cx.clocks(timing.advance(&mut sent_bits, 1)).await;
             }
             cx.drive(tx, Drive::High);
-            cx.clocks(timing.advance(&mut phase, timing.stop_bits)).await;
+            cx.clocks(timing.advance(&mut sent_bits, timing.stop_bits)).await;
         }
         let now = cx.now();
         cx.access(|regs, bus| {
@@ -550,19 +552,31 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
 struct BitTiming {
     /// The length of a bit in 1/256 kernel cycles.
     bit: u64,
+    /// The prescaler's division factor.
+    prescaler: u64,
     /// HCLK cycles per kernel cycle.
     kernel: u64,
     stop_bits: u64,
 }
 
 impl BitTiming {
-    /// The HCLK cycles that `bits` more bits take, ending at the last
-    /// kernel edge before their exact end. `phase` is the fraction of a
-    /// kernel cycle, in 1/256, that the bits before overran their edge by.
-    fn advance(self, phase: &mut u64, bits: u64) -> u64 {
-        let total = *phase + bits * self.bit;
-        *phase = total % 256;
-        total / 256 * self.kernel
+    /// The HCLK cycles that `bits` more bits take, after the `sent` bits of
+    /// the run before them, which it counts on.
+    fn advance(self, sent: &mut u64, bits: u64) -> u64 {
+        let before = self.end(*sent);
+        *sent += bits;
+        (self.end(*sent) - before) * self.kernel
+    }
+
+    /// The kernel cycles from a run's first start bit to the end of its
+    /// `n`-th bit: ⌊(2n - 1) × DIV / 512⌋ + ⌈⌊DIV / 256⌋ / 2⌉ prescaled
+    /// cycles, with DIV the bit in 1/256 of them. Whole bits are n × DIV / 256.
+    fn end(self, n: u64) -> u64 {
+        if n == 0 {
+            return 0;
+        }
+        let div = self.bit / self.prescaler;
+        self.prescaler * ((2 * n - 1) * div / 512 + (div / 256).div_ceil(2))
     }
 }
 
@@ -697,7 +711,12 @@ impl Regs {
     }
 
     fn bit_timing(&self) -> BitTiming {
-        BitTiming { bit: self.bit_256ths(), kernel: self.apb_divider, stop_bits: self.stop_bits() }
+        BitTiming {
+            bit: self.bit_256ths(),
+            prescaler: self.prescaler(),
+            kernel: self.apb_divider,
+            stop_bits: self.stop_bits(),
+        }
     }
 
     // ---- what the transmitter and receiver do ----

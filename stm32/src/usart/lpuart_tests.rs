@@ -184,44 +184,85 @@ fn an_lpuart_bit_lasts_lpuartdiv_times_the_prescaler_over_256_cycles() {
     assert_eq!(b.tx_history(), expected);
 }
 
-/// With LPUART_BRR 0x480 a bit is 4.5 cycles: each ends at the last edge
-/// before its exact end, so the bits are 4 and 5 cycles long in turn.
-///
-/// RM0444 rev 6 section 34.4.7 gives the baud rate. Which edges end the bits is
-/// the model's choice: ⌊4.5 × n⌋.
-#[test]
-fn fractional_bits_end_at_the_last_edge_before_their_exact_end() {
+/// A bench that writes 0x55 to TDR at 1000, with LPUART_BRR `brr` and PRESC
+/// `presc`.
+fn sent(brr: u32, presc: u32) -> Bench {
     let mut b = bench();
-    b.enable(100, 0x480, TE);
-    b.at(300).set(reg::TDR, 0x55);
-    b.at(344);
-    assert_eq!(b.isr() & TC, 0);
-    b.at(345);
-    assert_eq!(b.isr() & TC, TC, "ten bits are 45 cycles");
-    let mut expected = vec![(100, Level::High)];
-    expected.extend(frame(300, 0x55, [4, 9, 13, 18, 22, 27, 31, 36, 40]));
-    assert_eq!(b.tx_history(), expected);
+    b.at(100).set(reg::PRESC, presc).set(reg::BRR, brr).set(reg::CR1, UE | TE);
+    b.at(1000).set(reg::TDR, 0x55);
+    b
 }
 
-/// The fraction left at the end of a frame carries into the next one sent
-/// back to back.
+/// Fractional bits end ⌊(2n - 1) × LPUARTDIV / 512⌋ + ⌈⌊LPUARTDIV / 256⌋ / 2⌉
+/// cycles after the start bit begins, for the end of the n-th bit.
 ///
-/// With LPUART_BRR 0x4C0 a bit is 4.75 cycles and a frame 47.5. The second
-/// frame starts at 347 half a cycle late, so its stop bit starts at 347 +
-/// ⌊0.5 + 9 × 4.75⌋ = 390, not 389. ES0418 rev 6 erratum 2.13.1: "The LPUART
-/// transmitter bit length sequence is not reset between consecutive bytes".
+/// RM0444 rev 6 section 34.4.7 gives only the baud rate. A revision B STM32G071
+/// on a NUCLEO-G071RB, sending 0x55 from SRAM at 16 MHz, ends the bits at
+/// these cycles with LPUART_BRR 0x2830 (40.1875 cycles a bit) and 0x2930
+/// (41.1875), where ⌊n × LPUARTDIV / 256⌋ gives 40, 80, 120, 160, 200, 241,
+/// 281, 321, 361 and 41, 82, 123, 164, 205, 247, 288, 329, 370 (ENG-1147,
+/// 2026-12-24).
 #[test]
-fn the_fraction_carries_into_a_frame_sent_back_to_back() {
-    let mut b = bench();
-    b.enable(100, 0x4C0, TE);
-    b.at(300).set(reg::TDR, 0).set(reg::TDR, 0);
-    b.at(394);
+fn fractional_bits_end_as_the_chip_ends_them() {
+    for (brr, ends) in [
+        (0x2830, [40, 80, 120, 160, 200, 241, 281, 321, 361]),
+        (0x2930, [41, 82, 123, 165, 206, 247, 288, 329, 371]),
+    ] {
+        let mut b = sent(brr, 0);
+        b.at(2000);
+        let mut expected = vec![(100, Level::High)];
+        expected.extend(frame(1000, 0x55, ends));
+        assert_eq!(b.tx_history(), expected, "{brr:#x}");
+    }
+}
+
+/// With the prescaler, the bits end as many kernel cycles later as it divides
+/// by, after the ends of the prescaled clock's bits.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB, with LPUART_BRR 0x14C0 (20.75
+/// cycles of the prescaled clock) and PRESC 0001 (divided by 2), and 0x0B70
+/// (11.4375) with PRESC 0010 (by 4), ends the bits at these cycles (ENG-1147,
+/// 2026-12-24).
+#[test]
+fn the_prescaler_stretches_fractional_bits() {
+    for (brr, presc, ends) in [
+        (0x14C0, 1, [40, 82, 122, 164, 206, 248, 288, 330, 372]),
+        (0x0B70, 2, [44, 92, 136, 184, 228, 272, 320, 364, 412]),
+    ] {
+        let mut b = sent(brr, presc);
+        b.at(2000);
+        let mut expected = vec![(100, Level::High)];
+        expected.extend(frame(1000, 0x55, ends));
+        assert_eq!(b.tx_history(), expected, "{brr:#x}");
+    }
+}
+
+/// The bit lengths run on into a frame sent back to back, and start again
+/// after the line was idle, however briefly.
+///
+/// ES0418 rev 6 erratum 2.13.1: "The LPUART transmitter bit length sequence is
+/// not reset between consecutive bytes". A revision B STM32G071 on a
+/// NUCLEO-G071RB, with LPUART_BRR 0x2830, ends the second frame's bits 401 +
+/// 40, 81, 121, 161, 201, 241, 282, 322 and 362 cycles after the first frame
+/// begins, as the first frame's formula has them for bits 11 to 19. Its frames
+/// after an idle line, written as TC rises or later, have the bits of the first
+/// (ENG-1147, 2026-12-24).
+#[test]
+fn the_bit_lengths_run_on_through_frames_sent_back_to_back() {
+    let mut b = sent(0x2830, 0);
+    b.set(reg::TDR, 0x55);
+    // The end of bit 20: ⌊39 × 0x2830 / 512⌋ + 20.
+    b.at(1000 + 802);
     assert_eq!(b.isr() & TC, 0);
-    b.at(395);
-    assert_eq!(b.isr() & TC, TC, "⌊0.5 + 47.5⌋ after 347");
-    let expected = [(100, Level::High), (300, Level::Low), (342, Level::High)];
-    let mut expected = expected.to_vec();
-    expected.extend([(347, Level::Low), (390, Level::High)]);
+    b.at(1000 + 803);
+    assert_eq!(b.isr() & TC, TC);
+    // A third frame, written as TC rises, starts afresh.
+    b.set(reg::TDR, 0x55);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(1000, 0x55, [40, 80, 120, 160, 200, 241, 281, 321, 361]));
+    expected.extend(frame(1401, 0x55, [40, 81, 121, 161, 201, 241, 282, 322, 362]));
+    expected.extend(frame(1803, 0x55, [40, 80, 120, 160, 200, 241, 281, 321, 361]));
+    b.at(3000);
     assert_eq!(b.tx_history(), expected);
 }
 
