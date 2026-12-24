@@ -19,12 +19,12 @@ const FLASH_ACR: u32 = 0x4002_2000;
 const SPIN: &[u8] = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
 
 /// The chip, with typical oscillators, spinning.
-fn chip() -> Standalone {
+pub fn chip() -> Standalone {
     with(Param::Typical)
 }
 
 /// The chip with the oscillators that `param` gives it, spinning.
-fn with(param: Param) -> Standalone {
+pub fn with(param: Param) -> Standalone {
     let config = Config::new(device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
@@ -32,23 +32,28 @@ fn with(param: Param) -> Standalone {
 }
 
 /// RCC refusing something it does not model.
-fn refusal<T>(what: &'static str) -> Result<T, Fault> {
+pub fn refusal<T>(what: &'static str) -> Result<T, Fault> {
+    refusal_of("RCC", what)
+}
+
+/// `peripheral` refusing something it does not model.
+pub fn refusal_of<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
     let fault = PeripheralFault::Unmodelled { what };
-    let fault = ComponentFault::Peripheral { peripheral: "RCC".into(), fault };
+    let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
     Err(Fault::Component { component, fault })
 }
 
-fn read(mcu: &mut Standalone, offset: u32) -> u32 {
+pub fn read(mcu: &mut Standalone, offset: u32) -> u32 {
     mcu.read(RCC + offset, Size::Word).unwrap()
 }
 
-fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
+pub fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
     mcu.write(RCC + offset, Size::Word, value)
 }
 
 /// Run the chip for `time`.
-fn pass(mcu: &mut Standalone, time: Time) {
+pub fn pass(mcu: &mut Standalone, time: Time) {
     let until = mcu.sim.now() + time;
     mcu.advance_to(until).unwrap();
 }
@@ -62,7 +67,7 @@ fn khz(mcu: &mut Standalone) -> u64 {
 
 /// Whether HCLK is `expected` kHz, to a cycle or two in a millisecond.
 #[track_caller]
-fn assert_khz(mcu: &mut Standalone, expected: u64) {
+pub fn assert_khz(mcu: &mut Standalone, expected: u64) {
     let khz = khz(mcu);
     assert!(khz.abs_diff(expected) <= 3, "{khz} kHz, not {expected}");
 }
@@ -459,7 +464,12 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::CR, 0x35 | 1 << 12, "the HSI48 or the SHSI (RCC_CR HSI48ON or SHSION)"),
         (reg::CR, 0x35 | 1 << 16, hse),
         (reg::CR, 0x35 | 1 << 20, hse),
-        (reg::CR, 0x35 | 1 << 24, "a PLL (RCC_CR PLL1ON, PLL2ON or PLL3ON)"),
+        (reg::CR, 0x35 | 1 << 26, "PLL2 or PLL3 (RCC_CR PLL2ON or PLL3ON)"),
+        (reg::PLL1FRACR, 8, "a fractional factor of PLL1 (RCC_PLL1FRACR)"),
+        (reg::PLL1CFGR, 1 << 5, RESERVED),
+        (reg::PLL1CFGR, 9 << 12, "a reserved value of RCC_PLL1CFGR's PLL1MBOOST"),
+        (reg::PLL1CFGR, 3, "the HSE as the source of PLL1 (RCC_PLL1CFGR PLL1SRC)"),
+        (reg::PLL1DIVR, 1 << 31, RESERVED),
         (reg::CR, 0x35 | 1 << 11, RESERVED),
         (reg::ICSCR1, 0x4440_0000, "the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)"),
         (reg::ICSCR2, 0, "trimming the MSI (RCC_ICSCR2)"),

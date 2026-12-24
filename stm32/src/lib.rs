@@ -253,6 +253,8 @@ pub struct Shared {
     /// scales, which it is in while the PLL is on. 2 after reset: see
     /// [`pwr::f4`].
     pub voltage_scale: u32,
+    /// What PWR and RCC tell each other of the booster, on a chip that has one.
+    pub booster: pwr::u5::Booster,
     /// When the PLL locks, or did, while it is on, on a chip whose regulator
     /// changes its scale with it.
     pub pll_ready_at: Option<Time>,
@@ -357,6 +359,7 @@ impl Shared {
             own_clocks: Vec::new(),
             standby: None,
             voltage_scale: 2,
+            booster: pwr::u5::Booster::default(),
             pll_ready_at: None,
             rails: None,
             woken_until: None,

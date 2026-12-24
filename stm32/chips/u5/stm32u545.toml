@@ -1213,6 +1213,14 @@ maximum = "260 us"
 conditions = "5% of final frequency"
 checked = true
 
+# DS14216 rev 5 table 87: how long a PLL takes to lock, until its ready flag.
+[parameter.tLOCK]
+type = "time"
+typical = "25 us"
+maximum = "50 us"
+conditions = "integer mode"
+checked = true
+
 # DS14216 rev 5 table 96: VOL and VOH of the I/Os at 0.4 V, by supply. The row
 # for 20 mA from 2.7 V, which allows 1.3 V, is left out. Table 31: 20 mA for any
 # I/O and control pin, which note 3 of table 96 applies to both directions. NRST

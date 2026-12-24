@@ -266,6 +266,12 @@ impl Clocks {
         Ok(())
     }
 
+    /// When the voltage is there, if it is still rising, as of the last
+    /// [`Clocks::settle`].
+    pub fn rises_until(&self) -> Option<Time> {
+        self.rising.map(|(_, at)| at)
+    }
+
     /// Whether the voltage is still rising, as of the last [`Clocks::settle`].
     pub fn is_rising(&self) -> bool {
         self.rising.is_some()

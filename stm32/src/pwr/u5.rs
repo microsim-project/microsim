@@ -18,6 +18,13 @@
 //! once the regulator has changed. The two differ in how fast the voltage
 //! rises.
 //!
+//! BOOSTEN switches the booster on, which has to be ready, as BOOSTRDY says,
+//! before SYSCLK runs above 55 MHz: see [`Booster`]. It works in ranges 1 and
+//! 2, on the source of PLL1 divided by PLL1MBOOST to 4 to 16 MHz.
+// TODO: measure on hardware how long the booster takes to start, which DS14216
+// rev 5 does not say. The model takes the time from range 2 to range 1, from
+// when the voltage is there.
+//!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
 //! PWR_CR1's LPMS, RRSB1, RRSB2 and ULPMEN say what deep sleep does, and are
 //! kept, but the chip's RCC refuses deep sleep. So PWR_SR's flags stay clear,
@@ -27,15 +34,17 @@
 //! ignore writes, which only a secure access may do (sections 10.10.13 and
 //! 10.10.14).
 //!
-//! Not modelled, and a fault: the booster (BOOSTEN), a new range or regulator
-//! while the last change goes on, the fast start of the regulators (FSTEN),
-//! switching off the power of an SRAM, privileged access only (NSPRIV),
-//! reserved bits, accesses with the clock disabled in RCC, byte and half-word
-//! accesses, of which section 10.10 says nothing, and the other registers, for
-//! the voltage monitors, the wake-up pins, the pulls of Standby mode and the
-//! backup domain's supply.
+//! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
+//! regulator while the last change goes on, the fast start of the regulators
+//! (FSTEN), switching off the power of an SRAM, privileged access only
+//! (NSPRIV), reserved bits, accesses with the clock disabled in RCC, byte and
+//! half-word accesses, of which section 10.10 says nothing, and the other
+//! registers, for the voltage monitors, the wake-up pins, the pulls of Standby
+//! mode and the backup domain's supply.
 // TODO: accesses to PWR_CR1 and PWR_CR3 take 14 AHB cycles more (sections
 // 10.10.1 and 10.10.3). The model has none of them.
+
+use std::cmp::Ordering;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -101,6 +110,45 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
     ModelledRegister { name: "SVMSR", offset: reg::SVMSR, reset: Some(ACTVOSRDY) },
 ];
+
+/// The booster of the core's supply, as PWR and RCC share it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Booster {
+    /// The nominal frequency of the clock that RCC gives it, and when that is,
+    /// or was, ready, if it has one.
+    pub clock: Option<(u64, Time)>,
+    /// SYSCLK's nominal frequency, once RCC has changed it.
+    pub sysclk_hz: u64,
+    /// When the booster is, or was, ready, while BOOSTEN is set.
+    ready_at: Option<Time>,
+}
+
+impl Booster {
+    /// Whether BOOSTEN is set.
+    pub fn is_on(&self) -> bool {
+        self.ready_at.is_some()
+    }
+
+    fn is_ready(&self, now: Time) -> bool {
+        self.ready_at.is_some_and(|at| now >= at)
+    }
+
+    /// Whether SYSCLK may run at `sysclk_hz` at `now`.
+    ///
+    /// Section 10.10.4: SYSCLK "can be switched higher than 55 MHz only after"
+    /// BOOSTRDY is set.
+    pub fn check(&self, sysclk_hz: u64, now: Time) -> Result<(), PeripheralFault> {
+        if sysclk_hz > BOOST_FROM_HZ && !self.is_ready(now) {
+            return refused(
+                "SYSCLK above 55 MHz without the booster ready (RM0456 rev 7 section 10.10.4)",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The highest SYSCLK that needs no booster.
+const BOOST_FROM_HZ: u64 = 55_000_000;
 
 /// How long a regulator, the LDO or the SMPS, takes to change something, from
 /// DS14216 rev 5 table 76.
@@ -184,6 +232,25 @@ fn range(vosr: u32) -> usize {
     4 - ((vosr & VOS) >> 16) as usize
 }
 
+/// Whether BOOSTEN may be set in voltage range `range`, at `now`.
+///
+/// Section 10.5.4: PLL1's source has to be on and selected, and divided to 4 to
+/// 16 MHz.
+fn check_booster(booster: &Booster, range: usize, now: Time) -> Result<(), PeripheralFault> {
+    if range > 2 {
+        return refused("the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)");
+    }
+    match booster.clock {
+        Some((_, at)) if now < at => refused("the booster on a source of PLL1 that is not ready"),
+        Some((4_000_000..=16_000_000, _)) => Ok(()),
+        Some(_) => refused(
+            "a booster clock outside 4 to 16 MHz (RCC_PLL1CFGR PLL1MBOOST, RM0456 rev 7 section \
+             10.5.4)",
+        ),
+        None => refused("the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)"),
+    }
+}
+
 impl Pwr {
     /// The offset of the register an access at `addr` reaches, if PWR takes
     /// it.
@@ -241,28 +308,35 @@ impl Pwr {
 
     /// Take a new PWR_VOSR, section 10.10.4, whose ready flags are read-only.
     fn write_vosr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & BOOSTEN != 0 {
-            return refused("the booster (PWR_VOSR BOOSTEN)");
-        }
-        if value & !(VOS | VOSRDY | BOOSTRDY) != 0 {
+        if value & !(VOS | VOSRDY | BOOSTRDY | BOOSTEN) != 0 {
             return refused("setting a reserved bit of PWR_VOSR");
         }
         let (old, new) = (range(self.vos), range(value));
-        if new == old {
-            return Ok(());
-        }
         let now = cx.clock.time_of_edge(cx.cycle);
-        let clocks = &mut cx.shared_mut::<Shared>().clocks;
-        if clocks.is_rising() || self.changes_regulator(now) {
+        let regulator = self.regulators[usize::from(self.smps)];
+        let changes_regulator = self.changes_regulator(now);
+        let Shared { clocks, booster, .. } = cx.shared_mut::<Shared>();
+        if new != old && (clocks.is_rising() || changes_regulator) {
             return refused(
                 "another voltage range while the voltage or the regulator still changes",
             );
         }
-        if new > old {
-            clocks.set_range(new)?;
-        } else {
-            clocks.raise_range(new, now + self.regulators[usize::from(self.smps)].rise(old, new));
+        let boosts = value & BOOSTEN != 0;
+        if boosts {
+            check_booster(booster, new, now)?;
+        } else if booster.sysclk_hz > BOOST_FROM_HZ {
+            return refused("clearing PWR_VOSR's BOOSTEN while SYSCLK is above 55 MHz");
         }
+        match new.cmp(&old) {
+            Ordering::Greater => clocks.set_range(new)?,
+            Ordering::Less => clocks.raise_range(new, now + regulator.rise(old, new)),
+            Ordering::Equal => {}
+        }
+        booster.ready_at = match booster.ready_at {
+            _ if !boosts => None,
+            Some(at) => Some(at),
+            None => Some(clocks.rises_until().unwrap_or(now) + regulator.step[0]),
+        };
         self.vos = value & VOS;
         Ok(())
     }
@@ -277,10 +351,15 @@ impl MemoryMapped for Pwr {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.settle(now)?;
         let ready = !shared.clocks.is_rising();
+        let booster = shared.booster;
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR3 => flag(REGSEL, self.smps),
-            reg::VOSR => self.vos | flag(VOSRDY, ready),
+            reg::VOSR => {
+                let booster =
+                    flag(BOOSTEN, booster.is_on()) | flag(BOOSTRDY, booster.is_ready(now));
+                self.vos | flag(VOSRDY, ready) | booster
+            }
             reg::DBPR => flag(DBP, shared.dbp),
             reg::SVMSR => {
                 let smps = self.smps != self.changes_regulator(now);
