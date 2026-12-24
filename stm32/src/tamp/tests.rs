@@ -888,3 +888,30 @@ fn what_tampts_does_not_have_is_refused() {
     let what = "the timestamp of internal tamper 5, the calendar's overflow, with RTC_CR's TAMPTS";
     assert_eq!(b.mcu.run_to(time), refused(what));
 }
+
+/// TAMP and the RTC share line 2, which SYSCFG_ITLINE2 shows at bit 0 for TAMP
+/// and bit 1 for the RTC: here TAMP2F with TAMP2IE, and alarm A with ALRAIE,
+/// matching at each second.
+///
+/// RM0444 rev 6 sections 8.1.5 and 30.6.7.
+#[test]
+fn itline2_shows_tamp_at_bit_0_and_the_rtc_at_bit_1() {
+    // SYSCFGEN in RCC_APBENR2 (RM0444 rev 6 section 5.4.16), and
+    // SYSCFG_ITLINE2.
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    const ITLINE2: u32 = 0x4001_0088;
+    let itline2 = |p: &mut Pins| p.b.mcu.read(ITLINE2, Size::Word).unwrap();
+    let mut p = sampled(Drive::Low, Drive::Low);
+    write_at(&mut p.b, RCC_APBENR2, 1);
+    assert_eq!(itline2(&mut p), 0);
+    p.set(reg::IER, 1 << 1).set(reg::CR1, IN2).drive(1, Drive::High);
+    assert_eq!(itline2(&mut p), 1);
+    let from = p.b.start(FAST, 0, 0, DR_RESET);
+    let each_second = rtc::MSK4 | rtc::MSK3 | rtc::MSK2 | rtc::MSK1;
+    p.b.set(rtc_reg::ALRMAR, each_second).set(rtc_reg::CR, rtc::ALRAE | rtc::ALRAIE);
+    let cycle = p.b.edge(from + 4) + 20;
+    p.b.at(cycle);
+    assert_eq!(itline2(&mut p), 0b11);
+    p.set(reg::SCR, 1 << 1);
+    assert_eq!(itline2(&mut p), 1 << 1);
+}

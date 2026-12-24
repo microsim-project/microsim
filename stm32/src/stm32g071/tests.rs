@@ -889,3 +889,38 @@ fn rcc_requests_its_interrupt_as_a_clock_becomes_ready() {
     mcu.write(RCC_CICR, Size::Word, 1).unwrap();
     assert!(!requests(&mcu));
 }
+
+/// Each interrupt that shares its line with another starts at the line's bit of
+/// its first source in SYSCFG_ITLINEx, and every other interrupt at bit 0.
+///
+/// RM0444 rev 6 sections 8.1.5, 8.1.6, 8.1.11, 8.1.14, 8.1.15, 8.1.20, 8.1.21
+/// and 8.1.32.
+#[test]
+fn shared_interrupts_start_at_the_bit_of_their_first_source() {
+    let shared = [
+        ("RTC", "global", 2, 1),
+        ("FLASH", "global", 3, 1),
+        ("UCPD2", "global", 8, 1),
+        ("DMA1", "Channel4_5_6_7", 11, 1),
+        ("EXTI", "COMP", 12, 1),
+        ("DAC", "global", 17, 1),
+        ("LPTIM1", "global", 17, 2),
+        ("LPTIM2", "global", 18, 1),
+        ("USART4", "global", 29, 1),
+        ("LPUART1", "global", 29, 2),
+    ];
+    let mut found = 0;
+    for peripheral in &device().peripherals {
+        let interrupts = peripheral.interrupt_names.iter().zip(&peripheral.interrupts);
+        for ((name, &line), &source) in interrupts.zip(&peripheral.interrupt_sources) {
+            let row = shared.iter().find(|row| (row.0, row.1) == (&*peripheral.name, &**name));
+            let expected = row.map_or(0, |row| {
+                found += 1;
+                assert_eq!(line, row.2, "{} {name}", peripheral.name);
+                row.3
+            });
+            assert_eq!(source, expected, "{} {name}", peripheral.name);
+        }
+    }
+    assert_eq!(found, shared.len());
+}
