@@ -14,7 +14,15 @@
 //! (section 1.1.9), and float on the others. The internal reference is of 1.1
 //! V. What the boards below show has been measured on the ATmega2560 alone.
 //!
-//! The temperature sensor reads the temperature that
+//! The ATmega32U4 has it too, by chapter 24 of Atmel-7766J, but for its
+//! channels and references: ADC0, ADC1 and ADC4 to ADC13, the differential
+//! pairs of its table 24-4, and an internal reference of 2.56 V. Timer/Counter4
+//! triggers conversions as well. ADHSM only lifts the limit of the ADC's clock.
+//! Its comparator has no AIN1, and so has the bandgap reference on the negative
+//! input in its place. The datasheet says nothing about its temperature
+//! sensor's voltage, so that a conversion of it is a fault.
+//!
+//! The temperature sensor of the ATmega48 family reads the temperature that
 //! [`Config::temperature`](crate::mega::Config::temperature) gives, its errors
 //! included, on straight lines through the typical voltages of DS40002061B
 //! table 24-2: "The voltage sensitivity is approximately 1 mV/°C and the
@@ -141,11 +149,11 @@
 //!
 //! What the datasheet leaves open is a fault too: a change of ADPS during a
 //! conversion, a conversion of the reserved channels or with a reserved
-//! reference, an auto triggered differential conversion but the first since
-//! ADEN, which section 26.4.1 has "not valid", ADC noise reduction and idle
-//! mode with the ADC busy or auto triggered, and a sleep mode that stops
-//! the chip's clock during a conversion or while INT0, which wakes the chip,
-//! triggers one.
+//! reference, a reserved auto trigger source, an auto triggered differential
+//! conversion but the first since ADEN, which section 26.4.1 has "not valid",
+//! ADC noise reduction and idle mode with the ADC busy or auto triggered, and a
+//! sleep mode that stops the chip's clock during a conversion or while INT0,
+//! which wakes the chip, triggers one.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
@@ -153,7 +161,7 @@ use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
-use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1};
+use crate::comparator::{self, ACSR, Bandgap, Comparator, Compares, DIDR1, Negative};
 use crate::didr::{self, Didr};
 use crate::layout::{Layout, ModelledRegister};
 use crate::power;
@@ -180,6 +188,14 @@ const ACME: u8 = 1 << 6;
 const MUX5: u8 = 1 << 3;
 const ADTS: u8 = 0b111;
 
+// ADCSRB of the ATmega32U4, Atmel-7766J section 24.9.4. Its table has MUX5 and
+// ADTS3 as read-only, but the text has firmware select with them, and section
+// 23.1.1 has MUX5 as R/W. They can be written, as the Arduino Leonardo's core
+// does for its inputs A6 to A11.
+const ADHSM_16U4: u8 = 1 << 7;
+const MUX5_16U4: u8 = 1 << 5;
+const ADTS_16U4: u8 = 0b1111;
+
 // ADMUX, section 26.8.1.
 const REFS_SHIFT: u8 = 6;
 const ADLAR: u8 = 1 << 5;
@@ -195,6 +211,10 @@ const MUX3_0: u8 = 0x0F;
 const TEMPERATURE_48: u8 = 0b1000;
 const BANDGAP_48: u8 = 0b1110;
 const GROUND_48: u8 = 0b1111;
+
+/// The channel of the ATmega32U4's MUX5:0 that is its temperature sensor
+/// (Atmel-7766J table 24-4).
+const TEMPERATURE_16U4: u8 = 0b10_0111;
 
 /// The cycles of the ADC's clock that a conversion takes, and the half cycles
 /// from its start to the sample and hold (table 26-1). The first after ADEN
@@ -230,10 +250,18 @@ const SYNCHRONISING: u64 = 3;
 /// ADTS for INT0 (table 26-6).
 const BY_INT0: u8 = 2;
 
-/// The fastest clock of the ADC, table 31-9.
+/// The fastest clock of the ADC, table 31-9. Atmel-7766J gives none for the
+/// ATmega32U4: section 24.4 has a clock "higher than 200kHz" lower the
+/// resolution, and ADHSM allow "an increased ADC clock frequency", without
+/// saying how far. The model has it as the ATmega2560's with ADHSM clear, and
+/// no limit with it set.
+// TODO: measure on an ATmega32U4 how fast a clock its ADC takes.
 const MAX_HZ: u64 = 1_000_000;
 
-/// The clock of the ADC for the differential channels, table 31-10.
+/// The clock of the ADC for the differential channels, table 31-10. The
+/// ATmega32U4's have it as well: "By default, the successive approximation
+/// circuitry requires an input clock frequency between 50kHz and 200kHz to get
+/// maximum resolution" (Atmel-7766J section 24.4).
 const DIFFERENTIAL_HZ: std::ops::RangeInclusive<u64> = 50_000..=200_000;
 
 /// What reads the pins and the result, in findings.
@@ -248,21 +276,39 @@ pub enum Kind {
     /// ADC0 to ADC7 and a temperature sensor, and a reference of 1.1 V
     /// (DS40002061B tables 24-3 and 24-4).
     Atmega48,
+    /// ADC0, ADC1, ADC4 to ADC13 and a temperature sensor, and a reference of
+    /// 2.56 V (Atmel-7766J tables 24-3 and 24-4).
+    Atmega16u4,
 }
 
 impl Kind {
-    /// How many channels are pins.
+    /// How many channels there are up to the last that is a pin.
     pub fn pins(self) -> usize {
         match self {
             Kind::Atmega640 => 16,
             Kind::Atmega48 => 8,
+            Kind::Atmega16u4 => 14,
+        }
+    }
+
+    /// Whether `channel` is a pin. The ATmega32U4 has no ADC2 and ADC3.
+    pub fn has_pin(self, channel: usize) -> bool {
+        channel < self.pins() && !(self == Kind::Atmega16u4 && matches!(channel, 2 | 3))
+    }
+
+    /// The flags that ADTS selects from 1 on (table 26-6, DS40002061B table
+    /// 24-6, Atmel-7766J table 24-6).
+    pub fn sources(self) -> &'static [&'static str] {
+        match self {
+            Kind::Atmega640 | Kind::Atmega48 => &SOURCES[..7],
+            Kind::Atmega16u4 => &SOURCES,
         }
     }
 
     /// The registers the model implements.
     pub fn registers(self) -> &'static [ModelledRegister] {
         match self {
-            Kind::Atmega640 => &REGISTERS,
+            Kind::Atmega640 | Kind::Atmega16u4 => &REGISTERS,
             // Without DIDR2, the last.
             Kind::Atmega48 => &REGISTERS[..5],
         }
@@ -271,7 +317,7 @@ impl Kind {
     /// The bits of ADMUX that can be written.
     fn admux(self) -> u8 {
         match self {
-            Kind::Atmega640 => 0xFF,
+            Kind::Atmega640 | Kind::Atmega16u4 => 0xFF,
             Kind::Atmega48 => 0b1110_1111,
         }
     }
@@ -281,9 +327,32 @@ impl Kind {
         match self {
             Kind::Atmega640 => ACME | MUX5 | ADTS,
             Kind::Atmega48 => ACME | ADTS,
+            Kind::Atmega16u4 => ADHSM_16U4 | ACME | MUX5_16U4 | ADTS_16U4,
+        }
+    }
+
+    /// The bit MUX5 of ADCSRB, if it has one.
+    fn mux5(self) -> u8 {
+        match self {
+            Kind::Atmega640 => MUX5,
+            Kind::Atmega48 => 0,
+            Kind::Atmega16u4 => MUX5_16U4,
+        }
+    }
+
+    /// The bits ADTS of ADCSRB.
+    fn adts(self) -> u8 {
+        match self {
+            Kind::Atmega640 | Kind::Atmega48 => ADTS,
+            Kind::Atmega16u4 => ADTS_16U4,
         }
     }
 }
+
+/// The auto trigger sources, from ADTS 1 on. Those from 8 on are the
+/// ATmega32U4's alone.
+const SOURCES: [&str; 11] =
+    ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1B", "TOV1", "ICF1", "TOV4", "OCF4A", "OCF4B", "OCF4D"];
 
 const REGISTERS: [ModelledRegister; 6] = [
     ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
@@ -297,10 +366,11 @@ const REGISTERS: [ModelledRegister; 6] = [
 /// The nets the ADC converts and the comparator compares.
 #[derive(Clone, Debug)]
 pub struct Wires {
-    /// The nets of ADC0 to ADC7, or to ADC15.
+    /// The nets of ADC0 to ADC7, to ADC13 or to ADC15.
     pub inputs: Vec<NetId>,
-    /// The nets of AIN0 and AIN1.
-    pub ain: [NetId; 2],
+    /// The nets of AIN0 and, where there is one, AIN1.
+    pub ain0: NetId,
+    pub ain1: Option<NetId>,
     /// The net of AREF, which is a net of its own where nothing is on the pin.
     pub aref: NetId,
     /// The comparator's crossing, which `Nets::add_movable_crossing`
@@ -308,14 +378,14 @@ pub struct Wires {
     pub crossing: InputId,
     /// The chip's rails, VCC and GND.
     pub rails: Rails,
-    /// The nets of the auto trigger sources of ADTS 1 to 7 (table 26-6), each
-    /// high while its source's flag is set.
-    pub triggers: [NetId; 7],
+    /// The nets of the auto trigger sources, [`Kind::sources`], each high while
+    /// its source's flag is set.
+    pub triggers: Vec<NetId>,
     /// The driver of the analog comparator's, the first.
     pub aci: DriverId,
     /// The drivers of the nets that are high while the ADC follows each
     /// source, but for the comparator, which is part of the ADC.
-    pub selects: [Option<DriverId>; 7],
+    pub selects: Vec<Option<DriverId>>,
     /// What DIDR0, DIDR1 and DIDR2 disable.
     pub didr: [didr::Bits; 3],
     /// The drivers through which Timer/Counter1 captures the comparator.
@@ -407,9 +477,7 @@ pub struct Regs {
     requested_from: u64,
     adie: bool,
     adps: u8,
-    acme: bool,
-    mux5: bool,
-    adts: u8,
+    adcsrb: u8,
     admux: u8,
     /// The last result, if it has a defined value.
     result: Option<u16>,
@@ -457,7 +525,7 @@ pub fn placed(
     references: References,
 ) -> Adc {
     let compared =
-        comparator::Wires { ain0: wires.ain[0], crossing: wires.crossing, gnd: wires.rails.gnd };
+        comparator::Wires { ain0: wires.ain0, crossing: wires.crossing, gnd: wires.rails.gnd };
     let (aci, capture) = (wires.aci, wires.capture);
     let didr = wires.didr.map(Didr::new);
     let regs = Regs {
@@ -480,9 +548,7 @@ pub fn placed(
         requested_from: 0,
         adie: false,
         adps: 0,
-        acme: false,
-        mux5: false,
-        adts: 0,
+        adcsrb: 0,
         admux: 0,
         result: Some(0),
         locked: false,
@@ -597,6 +663,12 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// The code of `volts` against `reference`, by section 26.7.
+///
+/// Atmel-7766J section 24.8 has VIN · 1023 / VREF for the ATmega32U4, but also
+/// that 0x3FF "represents the selected reference voltage minus one LSB", and
+/// section 24.7.4 that the ADC converts "in 2^n steps". Both of those take
+/// 1024, as the other chips' formula does, and so does the model.
+// TODO: measure on an ATmega32U4 where the ADC's codes change.
 fn code(volts: f64, reference: f64) -> u16 {
     (volts * 1024.0 / reference).floor().clamp(0.0, 1023.0) as u16
 }
@@ -640,9 +712,24 @@ impl Regs {
         self.requested.is_some() || self.converting
     }
 
+    /// ADCSRB's ACME.
+    fn acme(&self) -> bool {
+        self.adcsrb & ACME != 0
+    }
+
+    /// ADCSRB's ADTS.
+    fn adts(&self) -> u8 {
+        self.adcsrb & self.kind.adts()
+    }
+
+    /// ADCSRB's MUX5 with ADMUX's MUX4:0.
+    fn channel(&self) -> u8 {
+        u8::from(self.adcsrb & self.kind.mux5() != 0) << 5 | self.admux & MUX
+    }
+
     /// Whether the ADC is in free running mode (table 26-6).
     fn free_running(&self) -> bool {
-        self.aden && self.adate && self.adts == 0
+        self.aden && self.adate && self.adts() == 0
     }
 
     /// The cycles of the chip's clock in one of the ADC's, as ADPS selects
@@ -735,16 +822,22 @@ impl Regs {
 
     /// The input that the multiplexer selects for a conversion.
     fn input(&self) -> Result<Input, PeripheralFault> {
-        if self.kind == Kind::Atmega48 {
-            return match self.admux & MUX3_0 {
+        match self.kind {
+            Kind::Atmega640 => self.input_640(),
+            Kind::Atmega48 => match self.admux & MUX3_0 {
                 channel @ 0..=7 => Ok(Input::Pin(channel.into())),
                 TEMPERATURE_48 => Ok(Input::Temperature),
                 BANDGAP_48 => Ok(Input::Bandgap),
                 GROUND_48 => Ok(Input::Ground),
                 _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
-            };
+            },
+            Kind::Atmega16u4 => self.input_16u4(),
         }
-        let channel = u8::from(self.mux5) << 5 | self.admux & MUX;
+    }
+
+    /// The channels of table 26-4.
+    fn input_640(&self) -> Result<Input, PeripheralFault> {
+        let channel = self.channel();
         match channel {
             0..=7 => Ok(Input::Pin(channel.into())),
             0x20..=0x27 => Ok(Input::Pin(usize::from(channel) - 0x18)),
@@ -754,6 +847,38 @@ impl Regs {
             0x08..=0x1D => Ok(differential(channel, 0)),
             _ => Ok(differential(channel & MUX, 8)),
         }
+    }
+
+    /// The channels of Atmel-7766J table 24-4.
+    fn input_16u4(&self) -> Result<Input, PeripheralFault> {
+        let channel = self.channel();
+        // ADC4 to ADC7, which MUX1:0 select.
+        let high = 4 + usize::from(channel & 0b11);
+        let (positive, negative, gain) = match channel {
+            0 | 1 | 4..=7 => return Ok(Input::Pin(channel.into())),
+            0x20..=0x25 => return Ok(Input::Pin(usize::from(channel) - 0x18)),
+            BANDGAP => return Ok(Input::Bandgap),
+            GROUND => return Ok(Input::Ground),
+            TEMPERATURE_16U4 => {
+                return unmodelled(
+                    "the ATmega32U4's temperature sensor, whose voltage its datasheet does not \
+                     give (MUX5:0)",
+                );
+            }
+            0x09 => (1, 0, 10.0),
+            0x0B => (1, 0, 200.0),
+            0x10 => (0, 1, 1.0),
+            0x14..=0x17 => (high, 1, 1.0),
+            0x26 => (1, 0, 40.0),
+            0x28..=0x2B => (high, 0, 10.0),
+            0x2C..=0x2F => (high, 1, 10.0),
+            0x30..=0x33 => (high, 0, 40.0),
+            0x34..=0x37 => (high, 1, 40.0),
+            0x38..=0x3B => (high, 0, 200.0),
+            0x3C..=0x3F => (high, 1, 200.0),
+            _ => return undefined("an ADC conversion of a reserved channel (MUX5:0)"),
+        };
+        Ok(Input::Differential { positive, negative, gain })
     }
 
     /// Start a conversion: latch its channel and reference.
@@ -792,8 +917,9 @@ impl Regs {
         }
         let division = self.division();
         let hz = cx.clock.nominal_hz() / division;
+        let high_speed = self.kind == Kind::Atmega16u4 && self.adcsrb & ADHSM_16U4 != 0;
         let by = match () {
-            () if hz > MAX_HZ => Some("the ADC's clock, above 1000 kHz"),
+            () if hz > MAX_HZ && !high_speed => Some("the ADC's clock, above 1000 kHz"),
             () if differential && !DIFFERENTIAL_HZ.contains(&hz) => {
                 Some("the ADC's clock for a differential channel, outside 50 to 200 kHz")
             }
@@ -953,37 +1079,42 @@ impl Regs {
         if value & ADSC != 0 && aden && !self.busy() {
             self.request(cycle);
         }
-        self.reselect(before, cx);
-        Ok(())
+        self.reselect(before, cx)
     }
 
-    fn write_adcsrb(&mut self, value: u8, cx: &mut BusCx) {
+    fn write_adcsrb(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let before = (self.adate, self.selection());
-        let value = value & self.kind.adcsrb();
-        self.acme = value & ACME != 0;
-        self.mux5 = value & MUX5 != 0;
-        self.adts = value & ADTS;
-        self.reselect(before, cx);
+        self.adcsrb = value & self.kind.adcsrb();
+        self.reselect(before, cx)
     }
 
     /// The source of auto triggers that the ADC follows: ADTS, with ADATE
     /// set, but for free running mode.
     fn selection(&self) -> Option<u8> {
-        (self.adate && self.adts != 0).then_some(self.adts)
+        (self.adate && self.adts() != 0).then_some(self.adts())
     }
 
     /// The net of the source that the ADC follows.
     fn trigger(&self) -> Option<NetId> {
-        self.selection().map(|source| self.wires.triggers[usize::from(source - 1)])
+        let source = usize::from(self.selection()?);
+        self.wires.triggers.get(source - 1).copied()
     }
 
     /// Tell the sources which the ADC follows, now that it follows another
     /// than `before`, as ADATE and the selection were, and look at the new one
-    /// a cycle later.
-    fn reselect(&mut self, (adate, before): (bool, Option<u8>), cx: &mut BusCx) {
+    /// a cycle later. The ATmega32U4's table 24-6 leaves out ADTS 12 to 15,
+    /// which fault.
+    fn reselect(
+        &mut self,
+        (adate, before): (bool, Option<u8>),
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let selection = self.selection();
         if selection == before {
-            return;
+            return Ok(());
+        }
+        if selection.is_some_and(|source| usize::from(source) > self.wires.triggers.len()) {
+            return undefined("a reserved auto trigger source of the ADC (ADTS)");
         }
         for (source, drive) in [(before, Drive::Low), (selection, Drive::High)] {
             let select = source.and_then(|source| self.wires.selects[usize::from(source - 1)]);
@@ -997,6 +1128,7 @@ impl Regs {
         if selection.is_none() {
             self.trigger_high = self.adif;
         }
+        Ok(())
     }
 
     /// Ask for a conversion at the edge `at`, by other than a trigger.
@@ -1035,14 +1167,27 @@ impl Compares for Regs {
         &mut self.comparator
     }
 
-    /// AIN1, or with ACME set and ADEN clear a channel of the multiplexer
-    /// (table 25-1, DS40002061B table 23-1).
-    fn negative(&self) -> NetId {
-        if self.acme && !self.aden {
-            let pin = u8::from(self.mux5) << 3 | self.admux & 0b111;
-            self.wires.inputs[usize::from(pin)]
+    /// AIN1, or where there is none the bandgap reference, or with ACME set
+    /// and ADEN clear a channel of the multiplexer (table 25-1, DS40002061B
+    /// table 23-1, Atmel-7766J table 23-2).
+    ///
+    /// Atmel-7766J section 23.2 has "any of the ADC13..0 pins" for the
+    /// ATmega32U4, but its table and the text after it have MUX2:0 alone select
+    /// one, of ADC0 to ADC7. So with MUX5 set nobody knows which it is.
+    fn negative(&self) -> Negative {
+        if !self.acme() || self.aden {
+            return self.wires.ain1.map_or(Negative::Bandgap, Negative::Net);
+        }
+        let mux5 = self.adcsrb & self.kind.mux5() != 0;
+        let pin = usize::from(self.admux & 0b111);
+        let pin = match self.kind {
+            Kind::Atmega16u4 if mux5 => return Negative::Unknown,
+            _ => usize::from(mux5) << 3 | pin,
+        };
+        if self.kind.has_pin(pin) {
+            Negative::Net(self.wires.inputs[pin])
         } else {
-            self.wires.ain[1]
+            Negative::Unknown
         }
     }
 }
@@ -1060,12 +1205,9 @@ impl MemoryMapped for Regs {
                 (self.data(cx) >> 8) as u8
             }
             ADCSRA => self.read_adcsra(cx.cycle),
-            ADCSRB => {
-                let bit = |set: bool, bit: u8| if set { bit } else { 0 };
-                bit(self.acme, ACME) | bit(self.mux5, MUX5) | self.adts
-            }
+            ADCSRB => self.adcsrb,
             ADMUX => self.admux,
-            ACSR => self.comparator.read(self.bandgap_since(cx), cx),
+            ACSR => self.comparator.read(self.negative(), self.bandgap_since(cx), cx),
             DIDR0 => self.didr[0].read(),
             DIDR1 => self.didr[1].read(),
             DIDR2 => self.didr[2].read(),
@@ -1085,10 +1227,7 @@ impl MemoryMapped for Regs {
         let value = value as u8;
         match self.layout.model(addr as u16) {
             ADCSRA => self.write_adcsra(value, cx),
-            ADCSRB => {
-                self.write_adcsrb(value, cx);
-                Ok(())
-            }
+            ADCSRB => self.write_adcsrb(value, cx),
             ADMUX => {
                 self.admux = value & self.kind.admux();
                 Ok(())
@@ -1168,7 +1307,7 @@ impl Registers for Regs {
             Ok(())
         } else if self.aden {
             undefined("shutting the ADC down while it is enabled (PRADC, ADCSRA ADEN)")
-        } else if self.acme {
+        } else if self.acme() {
             undefined("shutting the ADC down with ACME set, which the comparator needs it for")
         } else {
             Ok(())

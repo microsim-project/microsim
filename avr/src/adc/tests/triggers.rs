@@ -42,14 +42,18 @@ const TC1_COMPARE_B: u8 = 5;
 const TC1_OVERFLOW: u8 = 6;
 const TC1_CAPTURE: u8 = 7;
 
-fn set(mcu: &mut Standalone, addr: u16, value: u8) {
+pub(super) fn set(mcu: &mut Standalone, addr: u16, value: u8) {
     mcu.write(u32::from(addr), Size::Byte, u32::from(value)).unwrap();
 }
 
 /// A chip whose ADC has done its first conversion and is auto triggered from
 /// the source of `adts`, at clk / `adps`.
 fn following(adts: u8, adps: u8) -> Standalone {
-    let mut mcu = chip(board(), NOPS, 0, 0, 0);
+    follow(chip(board(), NOPS, 0, 0, 0), adts, adps)
+}
+
+/// The chip `mcu`, as [`following`] has it.
+pub(super) fn follow(mut mcu: Standalone, adts: u8, adps: u8) -> Standalone {
     set(&mut mcu, ADMUX, AVCC | GND);
     set(&mut mcu, ADCSRA, ADEN | ADSC | adps);
     until_adif(&mut mcu);
@@ -59,13 +63,13 @@ fn following(adts: u8, adps: u8) -> Standalone {
 }
 
 /// The edge from which the prescaler counts.
-fn prescaler_from(mcu: &Standalone) -> u64 {
+pub(super) fn prescaler_from(mcu: &Standalone) -> u64 {
     adc(mcu, |regs| regs.prescaler_from.unwrap())
 }
 
 /// Step for `cycles` cycles, and return whether a trigger reset the prescaler
 /// meanwhile.
-fn triggers_within(mcu: &mut Standalone, cycles: u64) -> bool {
+pub(super) fn triggers_within(mcu: &mut Standalone, cycles: u64) -> bool {
     let (before, end) = (prescaler_from(mcu), mcu.cycles() + cycles);
     while mcu.cycles() < end {
         mcu.step().unwrap();

@@ -1,11 +1,13 @@
 # The analog comparator. Atmel-7766J chapter 23.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
 
 # Table 9-1.
 interrupts = ["ANALOG_COMP"]
 
-signals = { "AIN{i}" = "inout" }
+# Table 10-11: AIN0 is the comparator's positive input. The negative one has no
+# pin of its own.
+signals = { "AIN{i}" = "in" }
 
 [register]
-ACSR = { reset = "0xXX" }
-DIDR1 = { reset = "0xXX" }
+# 23.1.2: ACO, the comparator's output, is N/A after reset.
+ACSR = { reset = "0b00X0_0000", checked = true }
+DIDR1 = { reset = 0x00, checked = true }         # 23.2.1

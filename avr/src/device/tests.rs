@@ -50,14 +50,14 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             // Table 14-6: ADC0 to ADC5 are PC0 to PC5. Section 1.1.9: ADC6 and
             // ADC7 have pins of their own. Table 14-9: AIN0 on PD6 and AIN1
             // on PD7.
-            Model::Adc { layout, vector, kind, inputs, comparator, ain } => {
+            Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1 } => {
                 assert_eq!((layout, *kind), (&Layout::default(), adc::Kind::Atmega48));
                 let mut expected: Vec<_> =
                     (0..6).map(|bit| Some(SignalPin::Port(Pin { port: 'C', bit }))).collect();
                 expected.extend([Some(SignalPin::Dedicated); 2]);
                 assert_eq!((*vector, inputs), (21, &expected));
                 let pd = |bit| Pin { port: 'D', bit };
-                assert_eq!((*comparator, *ain), (23, [pd(6), pd(7)]));
+                assert_eq!((*comparator, *ain0, *ain1), (23, pd(6), Some(pd(7))));
             }
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
             Model::Timer8 { layout, vectors, asynchronous: false, t, outputs, tosc } => {

@@ -146,11 +146,11 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // 1. Tables 13-18 and 13-30: ADC0 to ADC7 on port F and ADC8 to
             // ADC15 on port K. Table 13-15: AIN0 on PE2 and AIN1 on PE3.
             Model::Ac { .. } => panic!("the ATmega2560's comparator is the ADC's"),
-            Model::Adc { vector, inputs, comparator, ain, .. } => {
+            Model::Adc { vector, inputs, comparator, ain0, ain1, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
                 let channel = |n| Some(SignalPin::Port(pin(port(n), n % 8)));
                 assert_eq!((*vector, inputs), (29, &(0..16).map(channel).collect()));
-                assert_eq!((*comparator, *ain), (28, [pin('E', 2), pin('E', 3)]));
+                assert_eq!((*comparator, *ain0, *ain1), (28, pin('E', 2), Some(pin('E', 3))));
             }
             // Tables 13-3, 13-9 and 13-21: AD0 to AD7 on port A, A8 to A15
             // on port C, and WR, RD and ALE on PG0 to PG2. Section 9.1:

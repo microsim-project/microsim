@@ -395,11 +395,13 @@ pub(crate) enum Model {
         vector: u32,
         kind: adc::Kind,
         /// The pins of its channels from ADC0 on, or `None` for one that the
-        /// part's package has no pin for.
+        /// chip or the part's package has no pin for.
         inputs: Vec<Option<SignalPin>>,
-        /// The comparator's vector, and the pins of AIN0 and AIN1.
+        /// The comparator's vector, and the pins of AIN0 and, where there is
+        /// one, AIN1.
         comparator: u32,
-        ain: [Pin; 2],
+        ain0: Pin,
+        ain1: Option<Pin>,
     },
     Xmem {
         layout: Layout,
@@ -670,23 +672,31 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
     Ok(())
 }
 
-/// The ADC of the ATmega640 family (DS40002211A chapter 26) or, without DIDR2,
-/// that of the ATmega48 family (DS40002061B chapter 24), and the analog
-/// comparator, the peripheral of kind `ac`, which shares its multiplexer
-/// (DS40002211A section 25.1, DS40002061B section 23.2).
-///
-/// The ATmega32U4's is not checked. It has no model, so its registers fault,
-/// and its comparator's too.
+/// The ADC of the ATmega640 family (DS40002211A chapter 26), that of the
+/// ATmega48 family (DS40002061B chapter 24), which has no DIDR2, or that of the
+/// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1. With
+/// it comes the analog comparator, the peripheral of kind `ac`, which shares
+/// its multiplexer (DS40002211A section 25.1, DS40002061B section 23.2,
+/// Atmel-7766J section 23.2).
 fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    if !peripheral.checked {
-        return Ok(());
-    }
-    let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
-    let kind = if has_didr2 { adc::Kind::Atmega640 } else { adc::Kind::Atmega48 };
     let chip = planner.chip;
+    let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
+        return unsupported(format!("{} has no analog comparator for {name}", chip.name));
+    };
+    let ain1 = planner.optional_pin(ac, "AIN1")?;
+    let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
+    let kind = match (has_didr2, ain1) {
+        (true, Some(_)) => adc::Kind::Atmega640,
+        (true, None) => adc::Kind::Atmega16u4,
+        (false, _) => adc::Kind::Atmega48,
+    };
     let mut inputs = Vec::new();
     for channel in 0..kind.pins() {
+        if !kind.has_pin(channel) {
+            inputs.push(None);
+            continue;
+        }
         let signal = format!("ADC{channel}");
         let carries =
             |f: &desc::Function| f.peripheral.as_ref() == Some(name) && f.signal == signal;
@@ -695,16 +705,13 @@ fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         }
         inputs.push(planner.signal_pin(Some(name), &signal)?);
     }
-    let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
-        return unsupported(format!("{} has no analog comparator for {name}", chip.name));
-    };
     let parts = [(peripheral, kind.registers()), (ac, &comparator::WITH_ADC[..])];
     let (layout, addresses) = planner.layout_of(name, &parts)?;
     let vector = planner.vector(peripheral, "ADC")?;
     let comparator = planner.vector(ac, "ANALOG_COMP")?;
-    let [ain0, ain1] = ["AIN0", "AIN1"].map(|signal| planner.signal(ac, signal));
-    let ain = [ain0?, ain1?];
-    planner.add(name, addresses, Model::Adc { layout, vector, kind, inputs, comparator, ain });
+    let ain0 = planner.signal(ac, "AIN0")?;
+    let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1 };
+    planner.add(name, addresses, model);
     Ok(())
 }
 

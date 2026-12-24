@@ -15,6 +15,7 @@ use crate::atmega2560::{Standalone, device};
 use crate::mega::Stop;
 use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
 
+mod atmega16u4;
 mod atmega48;
 mod capture;
 mod differential;

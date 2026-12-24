@@ -1,10 +1,12 @@
-//! The analog comparator of DS40002211A chapter 25, DS40002061B and DS40002065A
-//! chapter 23, and Atmel-7799E chapter 22.
+//! The analog comparator of DS40002211A chapter 25, DS40002061B, DS40002065A
+//! and Atmel-7766J chapter 23, and Atmel-7799E chapter 22.
 //!
 //! It compares AIN0, or the bandgap reference with ACBG, against a negative
-//! input. On the ATmega640 and ATmega48 families that is AIN1, or with ACME and
-//! ADEN clear a pin of the ADC's multiplexer (table 25-1), so that there the
-//! comparator is part of [the ADC's model](crate::adc). The ATmega16U2 has no ADC. Its
+//! input. On the ATmega640 and ATmega48 families that is AIN1, or with ACME set
+//! and ADEN clear a pin of the ADC's multiplexer (table 25-1), so that there
+//! the comparator is part of [the ADC's model](crate::adc). So it is on the
+//! ATmega32U4, which has the bandgap reference in place of AIN1 (Atmel-7766J
+//! table 23-2). The ATmega16U2 has no ADC. Its
 //! comparator is [`Regs`], a peripheral of its own, whose ACMUX selects AIN1 to
 //! AIN6 (Atmel-7799E table 22-2). The sections below are DS40002211A's, and
 //! Atmel-7799E's section 22.2.1 and DS40002061B's section 23.3.2 say the same
@@ -44,6 +46,11 @@
 //! ACIC has Timer/Counter1 capture ACO in place of ICP1, through nets of the
 //! chip's own that the comparator drives with ACO and ACIC: see
 //! [`crate::timer16`].
+//!
+//! Reading ACO is a finding where the datasheet does not say what it is: with
+//! the bandgap reference on both inputs, with a negative input that is not
+//! defined, or with the reference on the negative input and nothing to switch
+//! it on.
 //!
 //! DIDR1 disables the digital inputs of the comparator's pins (see
 //! [`crate::didr`]).
@@ -114,6 +121,17 @@ pub struct Wires {
     /// The crossing that `Nets::add_movable_crossing` registered for it.
     pub crossing: InputId,
     pub gnd: NetId,
+}
+
+/// The negative input of a comparator, as the registers select it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Negative {
+    Net(NetId),
+    /// The bandgap reference, as on the ATmega32U4, which has no AIN1
+    /// (Atmel-7766J table 23-2).
+    Bandgap,
+    /// One that the datasheet does not give.
+    Unknown,
 }
 
 /// The bandgap reference, as the chip's parameters have it for the run.
@@ -319,24 +337,31 @@ impl Comparator {
     }
 
     /// What the registers have the comparator compare with `negative`, or
-    /// `None` with ACD.
-    fn aim(&self, negative: NetId) -> Option<Aim> {
+    /// `None` with ACD, with the bandgap reference on both inputs or with a
+    /// negative input that nobody knows.
+    fn aim(&self, negative: Negative) -> Option<Aim> {
         if self.acd {
             return None;
         }
-        Some(if self.acbg {
-            let (against, volts) = (self.wires.gnd, self.bandgap.volts);
-            Aim { net: negative, against, volts, inverted: true }
-        } else {
-            Aim { net: self.wires.ain0, against: negative, volts: 0.0, inverted: false }
-        })
+        let Wires { ain0, gnd, .. } = self.wires;
+        let volts = self.bandgap.volts;
+        match (self.acbg, negative) {
+            (true, Negative::Net(net)) => Some(Aim { net, against: gnd, volts, inverted: true }),
+            (false, Negative::Net(against)) => {
+                Some(Aim { net: ain0, against, volts: 0.0, inverted: false })
+            }
+            (false, Negative::Bandgap) => {
+                Some(Aim { net: ain0, against: gnd, volts, inverted: false })
+            }
+            (true, Negative::Bandgap) | (_, Negative::Unknown) => None,
+        }
     }
 
     /// Catch up: take a due comparison to ACO, and a due ACI, aim the
     /// crossing as the registers say, and see whether the comparison has
     /// changed. Returns the edge at which ACO or ACI changes next, if one is
     /// still to come.
-    fn compare(&mut self, negative: NetId, cx: &mut BusCx) -> Option<u64> {
+    fn compare(&mut self, negative: Negative, cx: &mut BusCx) -> Option<u64> {
         if let Some((edge, level)) = self.syncing
             && edge <= cx.cycle
         {
@@ -404,13 +429,41 @@ impl Comparator {
         false
     }
 
-    /// Read ACSR, with the bandgap reference on since `bandgap_since`.
-    pub(crate) fn read(&self, bandgap_since: Option<Time>, cx: &mut BusCx) -> u8 {
-        if self.acbg && !self.acd {
+    /// Read ACSR, with `negative` selected and the bandgap reference on since
+    /// `bandgap_since`.
+    pub(crate) fn read(
+        &self,
+        negative: Negative,
+        bandgap_since: Option<Time>,
+        cx: &mut BusCx,
+    ) -> u8 {
+        if !self.acd {
+            self.check(negative, bandgap_since, cx);
+        }
+        self.bits()
+    }
+
+    /// Report an ACO that has no defined value for what the inputs are, or for
+    /// the bandgap reference not being up yet.
+    ///
+    /// The bandgap reference on the negative input does not switch it on by
+    /// Atmel-7766J section 8.8.1, which has only ACBG, the ADC and the
+    /// brown-out detector do so. The ATmega32U4 resets to it, so that reading
+    /// ACSR for its other bits is no finding while AIN0 floats, and ACO is
+    /// noise anyway.
+    fn check(&self, negative: Negative, bandgap_since: Option<Time>, cx: &mut BusCx) {
+        let undefined = |by| Finding::undefined_register(cx.time(), by);
+        let positive_only = !self.acbg && negative == Negative::Bandgap;
+        if self.aim(negative).is_none() {
+            cx.report(undefined("the analog comparator's ACO without two inputs it can compare"));
+        } else if positive_only && bandgap_since.is_none() && !self.bandgap.always_on {
+            if self.clear {
+                cx.report(undefined("the analog comparator's ACO with the bandgap reference off"));
+            }
+        } else if self.acbg || positive_only && self.clear {
             let by = "the analog comparator's ACO with the bandgap within tBG";
             self.bandgap.check(bandgap_since, by, cx);
         }
-        self.bits()
     }
 
     /// ACSR as it reads.
@@ -466,8 +519,8 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
 pub(crate) trait Compares: Registers {
     fn comparator(&mut self) -> &mut Comparator;
 
-    /// The net of the negative input that the registers select.
-    fn negative(&self) -> NetId;
+    /// The negative input that the registers select.
+    fn negative(&self) -> Negative;
 }
 
 /// Compare, and again when an input, the settings or ACO's synchroniser
@@ -527,8 +580,8 @@ impl Compares for Regs {
         &mut self.comparator
     }
 
-    fn negative(&self) -> NetId {
-        self.negatives[usize::from(self.cmux)]
+    fn negative(&self) -> Negative {
+        Negative::Net(self.negatives[usize::from(self.cmux)])
     }
 }
 
@@ -550,7 +603,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(match self.layout.model(addr as u16) {
-            ACSR => self.comparator.read(self.comparator.acbg_since, cx),
+            ACSR => self.comparator.read(self.negative(), self.comparator.acbg_since, cx),
             ACMUX => self.cmux,
             DIDR1 => self.didr1.read(),
             addr => unreachable!("not a comparator register: {addr:#x}"),

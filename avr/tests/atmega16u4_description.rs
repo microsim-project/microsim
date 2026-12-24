@@ -398,10 +398,8 @@ fn registers_that_reset_to_other_than_zero() {
     assert_eq!(register(&chip, "USART1", "UCSR1D").reset.value, 0x00);
 }
 
-/// Everything is checked but the peripherals that no model takes yet, which
-/// are drafted from the ATDF.
+/// Everything in the description is checked against the datasheet.
 #[test]
-fn only_the_peripherals_no_model_takes_are_unchecked() {
-    let expected = ["AC", "ADC"].map(|name| format!("peripheral {name}"));
-    assert_eq!(atmega32u4().unchecked(), expected);
+fn the_whole_description_is_checked() {
+    assert_eq!(atmega32u4().unchecked(), [""; 0]);
 }

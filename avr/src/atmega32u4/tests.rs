@@ -12,7 +12,7 @@ use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
     Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, pull_dm_down, read_pd2,
 };
-use crate::{exint, timer10, timer16, usb};
+use crate::{adc, exint, timer10, timer16, usb};
 
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
 /// and the hardware boot entry off, so that port F is the firmware's. Many
@@ -57,8 +57,33 @@ fn every_part_of_the_atmega32u4_is_built_from_its_description() {
 fn the_models_have_the_atmega32u4s_vectors_and_pins() {
     for planned in &device().models {
         match &planned.model {
-            Model::Ac { .. } => panic!("the ATmega32U4's comparator has no model"),
-            Model::Adc { .. } => panic!("the ATmega32U4's ADC has no model"),
+            // Table 9-1: ADC is vector 30 and ANALOG COMP 29, counted from 1.
+            // Tables 10-3, 10-8, 10-11 and 10-13 have the pins. There is no
+            // ADC2, ADC3 or AIN1.
+            Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
+            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, .. } => {
+                assert_eq!((*vector, *kind, *comparator), (29, adc::Kind::Atmega16u4, 28));
+                let pins = [
+                    (0, 'F', 0),
+                    (1, 'F', 1),
+                    (4, 'F', 4),
+                    (5, 'F', 5),
+                    (6, 'F', 6),
+                    (7, 'F', 7),
+                    (8, 'D', 4),
+                    (9, 'D', 6),
+                    (10, 'D', 7),
+                    (11, 'B', 4),
+                    (12, 'B', 5),
+                    (13, 'B', 6),
+                ];
+                let mut expected = vec![None; 14];
+                for (channel, port, bit) in pins {
+                    expected[channel] = Some(SignalPin::Port(pin(port, bit)));
+                }
+                assert_eq!(*inputs, expected);
+                assert_eq!((*ain0, *ain1), (pin('E', 6), None));
+            }
             Model::Exint { vectors, int, pcint, .. } => {
                 let mut expected = exint::Vectors { int: [None; 8], pcint: [None; 3] };
                 for (n, vector) in [(0, 1), (1, 2), (2, 3), (3, 4), (6, 7)] {
@@ -169,6 +194,7 @@ fn the_atmega32u4_has_a_model_for_each_peripheral_it_models() {
     let expected = [
         "EXINT",
         "EEPROM",
+        "ADC",
         "TC0",
         "TC1",
         "TC3",

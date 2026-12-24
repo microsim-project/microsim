@@ -158,7 +158,7 @@ The chips that are currently implemented are:
 - In the `microsim-avr` crate, the [ATmega328P][atmega328p] and
   [ATmega168P][atmega168p] without timer 2's asynchronous operation and the
   TWI's arbitration and bus errors. The [ATmega32U4][atmega32u4] without its
-  ADC, analog comparator, and the TWI's arbitration and bus errors. The
+  ADC's temperature sensor, and the TWI's arbitration and bus errors. The
   [ATmega2560][atmega2560] without timer 2's asynchronous operation and the
   TWI's arbitration and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
   input disable, its watchdog's clock dividers above 7, its unique serial

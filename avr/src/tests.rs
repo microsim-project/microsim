@@ -1006,12 +1006,12 @@ fn unmodelled_io_registers_are_faults() {
     );
     let fault = ComponentFault::Unmodelled { what: "OCDR" };
     assert_eq!(mcu.run(100), Err(in_u1("ATmega2560", fault)));
-    let through_io = avr_asm!(mcu = "atmega32u4", "in r16, ACSR ; through the I/O space");
-    let mut mcu = load_elf_for(
-        Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE").skip_start_up(),
-        through_io,
-    );
-    let fault = ComponentFault::Unmodelled { what: "ACSR" };
+    let mega32u4 = Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE");
+    // OCDR through the I/O space.
+    let mut mcu = build_for(mega32u4.skip_start_up(), |a| {
+        a.input(16, 0x31).halt();
+    });
+    let fault = ComponentFault::Unmodelled { what: "OCDR" };
     assert_eq!(mcu.run(100), Err(in_u1("ATmega32U4", fault)));
     let mut mcu = load_elf(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
     let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };

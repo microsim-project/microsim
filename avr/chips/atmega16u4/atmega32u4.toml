@@ -175,6 +175,7 @@ DT4 = 0xD4
 [peripheral.ADC]
 kind = "adc"
 gate = { register = "CPU.PRR0", bit = 0, off_when = 1, reset = true }
+checked = true
 
 [peripheral.ADC.interrupts]
 ADC = { number = 30, wakeup = ["adc"] }
@@ -191,6 +192,7 @@ DIDR0 = 0x7E
 kind = "ac"
 interrupts = { ANALOG_COMP = 29 }
 at = { ACSR = 0x50, DIDR1 = 0x7F }
+checked = true
 
 [peripheral.PORTB]
 kind = "port"
@@ -746,6 +748,41 @@ checked = true
 type = "time"
 minimum = "3.7 ms"
 maximum = "4.5 ms"
+checked = true
+
+# Table 8-3: the bandgap reference, which the ADC and the analog comparator call
+# 1.1V (VBG).
+[parameter.VBG]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Table 8-3: how long the bandgap reference takes to start.
+[parameter.tBG]
+type = "time"
+typical = "40 us"
+maximum = "70 us"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# Table 29-1: the analog comparator's propagation delay, typically 500 ns. The
+# datasheet gives no limits.
+[parameter.tACID]
+type = "time"
+typical = "500 ns"
+conditions = "VCC = 4.0 V"
+checked = true
+
+# Table 29-7: the ADC's internal reference. Section 24.5.2 has it made from the
+# bandgap reference through an amplifier.
+[parameter.VINT]
+type = "voltage"
+minimum = "2.4 V"
+typical = "2.56 V"
+maximum = "2.8 V"
 checked = true
 
 # Table 29-1: the pull-up of an I/O pin.

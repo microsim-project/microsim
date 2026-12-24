@@ -17,6 +17,9 @@
 //! Not modelled, and a fault when selected: the fault protection unit
 //! (TCCR4D), and the register update lock and enhanced mode (TCCR4E).
 //!
+//! TOV4, OCF4A, OCF4B and OCF4D trigger the ADC (section 24.9.4), as the flags
+//! of the other timers do: see [`crate::adc`].
+//!
 //! An output reaches its pin through a net of the chip's own, which the
 //! timer drives while it connects the output and leaves alone otherwise.
 //! The port follows it as `gpio::Takeover::PortValue` says.
@@ -53,10 +56,11 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, first};
 
 use super::Shared;
+use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::TimerClock;
 use crate::{power, sleep};
@@ -431,6 +435,10 @@ pub struct Timer10 {
     outputs: [Option<DriverId>; 6],
     /// What each output's driver was last asked to do.
     driven: [Drive; 6],
+    /// The flags that trigger the ADC, each with what it is wired to.
+    triggers: Vec<(u8, Trigger)>,
+    /// The flags whose trigger is driven high.
+    triggering: u8,
     layout: Layout,
     vectors: Vectors,
 }
@@ -467,6 +475,8 @@ impl Timer10 {
             settles_at: [None; 4],
             outputs,
             driven: [Drive::HighZ; 6],
+            triggers: Vec::new(),
+            triggering: 0,
             counter,
             tccra: 0,
             tccrb: 0,
@@ -484,6 +494,32 @@ impl Timer10 {
             undefined: None,
             layout,
             vectors,
+        }
+    }
+
+    /// The timer with `triggers`, flags that trigger the ADC, each with what
+    /// it is wired to (section 24.9.4).
+    pub fn with_triggers(mut self, triggers: Vec<(u8, Trigger)>) -> Self {
+        self.triggers = triggers;
+        self
+    }
+
+    /// The flags that are clear and that the ADC follows, so that their rise
+    /// matters at the cycle it comes.
+    fn awaited(&self, nets: &Nets) -> u8 {
+        let followed = |trigger: &Trigger| nets.level(trigger.selected) == Level::High;
+        let flags = self.triggers.iter().filter(|(_, wired)| followed(wired));
+        flags.fold(0, |all, (flag, _)| all | flag) & !self.tifr
+    }
+
+    /// Drive the nets of the ADC's triggers as their flags are now.
+    fn drive_triggers(&mut self, cx: &mut BusCx) {
+        for &(flag, wired) in &self.triggers {
+            let set = self.tifr & flag != 0;
+            if set != (self.triggering & flag != 0) {
+                cx.drive(wired.driver, if set { Drive::High } else { Drive::Low });
+                self.triggering ^= flag;
+            }
         }
     }
 
@@ -592,6 +628,7 @@ impl Timer10 {
             self.check_clock(cycle, cx.clock);
         }
         self.drive_outputs(cx);
+        self.drive_triggers(cx);
         self.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -735,10 +772,10 @@ impl Timer10 {
     }
 
     /// The next cycle after `cycle` at which [`Timer10::interrupts`] or an
-    /// output can change without a register access, or at which the counter
-    /// wraps past TOP, which faults. The timer must have caught up to
-    /// `cycle`.
-    fn next_wake(&self, cycle: u64, clock: &Clock) -> Option<u64> {
+    /// output can change without a register access, at which one of the flags
+    /// `awaited` triggers the ADC, or at which the counter wraps past TOP,
+    /// which faults. The timer must have caught up to `cycle`.
+    fn next_wake(&self, cycle: u64, awaited: u8, clock: &Clock) -> Option<u64> {
         debug_assert_eq!(self.synced, cycle);
         let enabled = self.timsk & FLAGS;
         // Flags already raised but not yet visible.
@@ -747,7 +784,7 @@ impl Timer10 {
             .map(|bit| self.raised_at[bit] + 1);
         let upcoming =
             self.next_raise(u32::from(enabled & !self.tifr), clock).map(|raised| raised + 1);
-        let wrap = self.next_raise(self.watched(), clock);
+        let wrap = self.next_raise(self.watched() | u32::from(awaited), clock);
         let edge = self.edges_by(cycle, clock);
         let settles = (0..4)
             .filter(|&x| self.inserts_dead_time(x))
@@ -891,6 +928,7 @@ impl Timer10 {
         // Section 15.4.3: "Changing the COM4x1:0 bits will take effect
         // immediately."
         self.drive_outputs(cx);
+        self.drive_triggers(cx);
         Ok(())
     }
 
@@ -1010,29 +1048,40 @@ impl Timer10 {
 }
 
 /// Timer/Counter4 with its registers and vectors where a device has them,
-/// and its outputs, in the order of [`PINS`], driven by `outputs`.
-pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 6]) -> Async<Timer10> {
-    Async::new(Timer10::placed(layout, vectors, outputs), behaviour)
+/// and its outputs, in the order of [`PINS`], driven by `outputs`. The flags
+/// in `triggers` trigger the ADC through what they are wired to.
+pub fn placed(
+    layout: Layout,
+    vectors: Vectors,
+    outputs: [Option<DriverId>; 6],
+    triggers: Vec<(u8, Trigger)>,
+) -> Async<Timer10> {
+    Async::new(Timer10::placed(layout, vectors, outputs).with_triggers(triggers), behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
 /// change, or the counter wraps past TOP: at the cycle a flag that is
 /// enabled becomes visible, at a count that changes a connected output, as
-/// a dead time ends, and after a write or a handler entry, which can move
-/// those cycles.
+/// a dead time ends, at a flag that triggers the ADC, and after a write, a
+/// handler entry or a choice of the ADC's trigger, which can move those
+/// cycles.
 ///
 /// The work itself is in [`Timer10::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer10>) {
     loop {
-        let wake = cx.access(|timer, bus| {
+        let (wake, selects) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            timer.next_wake(cycle, bus.clock)
+            let selects: Vec<NetId> =
+                timer.triggers.iter().map(|(_, wired)| wired.selected).collect();
+            (timer.next_wake(cycle, timer.awaited(bus.nets), bus.clock), selects)
         });
-        let waits = std::iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle)));
+        let waits = std::iter::once(cx.written())
+            .chain(selects.into_iter().map(|net| cx.changed(net)))
+            .chain(wake.map(|cycle| cx.until(cycle)));
         first(waits).await;
     }
 }
@@ -1076,6 +1125,7 @@ impl Registers for Timer10 {
         }
         let before = self.tifr;
         Timer10::acknowledge(self, vector);
+        self.drive_triggers(cx);
         self.tifr != before
     }
 

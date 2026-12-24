@@ -421,7 +421,7 @@ impl Config {
         let reference = |symbol| self.reference(symbol, sim).map(Some);
         let internal = match kind {
             adc::Kind::Atmega640 => [reference("VINT1")?, reference("VINT2")?],
-            adc::Kind::Atmega48 => [None, reference("VINT")?],
+            adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
         };
         Ok(Some(adc::References {
             internal,
@@ -1736,12 +1736,12 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     let mut pins = [[None; 8]; 3];
     for planned in &device.models {
         match &planned.model {
-            Model::Adc { inputs, ain, .. } => {
+            Model::Adc { inputs, ain0, ain1, .. } => {
                 for (channel, pin) in inputs.iter().enumerate() {
                     let register = if channel < 8 { 0 } else { 2 };
                     pins[register][channel % 8] = pin.and_then(SignalPin::on_port);
                 }
-                pins[1][..2].copy_from_slice(&ain.map(Some));
+                pins[1][..2].copy_from_slice(&[Some(*ain0), *ain1]);
             }
             Model::Ac { ain0, negatives, .. } => {
                 pins[1][0] = Some(*ain0);
@@ -1755,7 +1755,8 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
 
 /// The nets of the ADC's channels and of the comparator's AIN0 and AIN1, the
 /// comparator's crossing, the chip's rails, and what DIDRn disable. A channel
-/// that the part's package has no pin for is on a net that nothing else is on.
+/// that the chip or the part's package has no pin for is on a net that nothing
+/// else is on.
 ///
 /// With them, the nets of the auto trigger sources, and the drivers of those
 /// that the comparator does not drive.
@@ -1768,7 +1769,8 @@ fn adc_wires(
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
-    let Some(Model::Adc { inputs, ain, .. }) = planned.map(|planned| &planned.model) else {
+    let Some(Model::Adc { kind, inputs, ain0, ain1, .. }) = planned.map(|planned| &planned.model)
+    else {
         unreachable!("the chip has a model of the ADC");
     };
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
@@ -1783,34 +1785,42 @@ fn adc_wires(
         }
     });
     let inputs = channels.collect();
-    let sources = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1B", "TOV1", "ICF1"];
-    let triggers = sources.map(|flag| sim.add_net(format!("ADC TRIGGER {flag}")));
-    let drivers = triggers.map(|net| sim.add_driver(net, INTERNAL));
+    let sources = kind.sources();
+    let mut nets = |what: &str| -> Vec<(NetId, DriverId)> {
+        let nets = sources.iter().map(|flag| sim.add_net(format!("ADC {what} {flag}")));
+        let nets: Vec<NetId> = nets.collect();
+        nets.into_iter().map(|net| (net, sim.add_driver(net, INTERNAL))).collect()
+    };
+    let (triggers, drivers): (Vec<_>, Vec<_>) = nets("TRIGGER").into_iter().unzip();
+    let (selected, selects): (Vec<_>, Vec<_>) = nets("FOLLOWS").into_iter().unzip();
+    let mut selects: Vec<_> = selects.into_iter().map(Some).collect();
     // The comparator is part of the ADC, and needs not be told.
-    let selected = sources.map(|flag| sim.add_net(format!("ADC FOLLOWS {flag}")));
-    let mut selects = selected.map(|net| Some(sim.add_driver(net, INTERNAL)));
     selects[0] = None;
     let wired =
         |source: usize| adc::Trigger { driver: drivers[source], selected: selected[source] };
-    let ain = ain.map(|pin| net(&pin));
+    let (aci, ain0, ain1) = (drivers[0], net(ain0), ain1.as_ref().map(net));
+    let four = [timer10::TOV, timer10::OCFA, timer10::OCFB, timer10::OCFD];
+    let tc4 = |i: usize| (four[i], wired(7 + i));
+    let timers = Triggers {
+        int0: wired(1),
+        tc0: [(timer::OCFA, wired(2)), (timer::TOV, wired(3))],
+        tc1: [(timer::OCFB, wired(4)), (timer::TOV, wired(5)), (timer::ICF, wired(6))],
+        tc4: (sources.len() > 7).then(|| std::array::from_fn(tc4)),
+    };
     let wires = adc::Wires {
         capture: capture.map(|(capture, _)| capture),
         inputs,
-        ain,
+        ain0,
+        ain1,
         aref: aref.unwrap_or_else(|| sim.add_net("AREF")),
         crossing,
         rails,
         triggers,
-        aci: drivers[0],
+        aci,
         selects,
         didr,
     };
-    let triggers = Triggers {
-        int0: wired(1),
-        tc0: [(timer::OCFA, wired(2)), (timer::TOV, wired(3))],
-        tc1: [(timer::OCFB, wired(4)), (timer::TOV, wired(5)), (timer::ICF, wired(6))],
-    };
-    (wires, triggers)
+    (wires, timers)
 }
 
 /// The nets through which Timer/Counter1 captures the analog comparator, high
@@ -1835,7 +1845,8 @@ fn comparator_capture(
 
 /// What the ADC's auto trigger sources are wired to, which are Timer/Counter0,
 /// Timer/Counter1 and INT0 but for the comparator (DS40002211A table 26-6,
-/// DS40002061B table 24-6).
+/// DS40002061B table 24-6), and Timer/Counter4 on the ATmega32U4 (Atmel-7766J
+/// table 24-6).
 #[derive(Clone, Copy, Debug)]
 struct Triggers {
     int0: adc::Trigger,
@@ -1843,6 +1854,8 @@ struct Triggers {
     tc0: [(u8, adc::Trigger); 2],
     /// OCF1B, TOV1 and ICF1.
     tc1: [(u8, adc::Trigger); 3],
+    /// TOV4, OCF4A, OCF4B and OCF4D.
+    tc4: Option<[(u8, adc::Trigger); 4]>,
 }
 
 impl Triggers {
@@ -1852,6 +1865,7 @@ impl Triggers {
         match (triggers, name) {
             (Some(triggers), "TC0") => triggers.tc0.to_vec(),
             (Some(triggers), "TC1") => triggers.tc1.to_vec(),
+            (Some(triggers), "TC4") => triggers.tc4.into_iter().flatten().collect(),
             _ => Vec::new(),
         }
     }
@@ -2544,7 +2558,8 @@ fn add_model(
         }
         Model::Timer10 { layout, vectors, .. } => {
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
-            peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
+            let triggers = Triggers::of_timer(wiring.triggers, name);
+            peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs, triggers))
         }
         Model::Usb { kind, layout, vectors, .. } => {
             let (pads, _) = wiring.usb.expect("the USB controller is wired");

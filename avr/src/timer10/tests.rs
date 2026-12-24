@@ -94,7 +94,7 @@ impl Bench {
     fn run_to(&mut self, cycle: u64) -> Result<(), PeripheralFault> {
         loop {
             let synced = self.timer.synced;
-            match self.timer.next_wake(synced, &self.clock) {
+            match self.timer.next_wake(synced, 0, &self.clock) {
                 Some(wake) if wake <= cycle => {
                     self.at(wake, |timer, cx| timer.catch_up(wake, cx))?;
                 }
@@ -322,12 +322,16 @@ fn an_enabled_flag_requests_its_vector_until_the_handler_clears_it() {
     bench.write10(OCR4D, 0x80, 0).unwrap();
     bench.write(TIMSK4, OCFA | TOV, 0).unwrap();
     bench.start(1, 0);
-    assert_eq!(bench.timer.next_wake(0, &bench.clock), Some(4), "OCF4A, raised at 3, is seen at 4");
+    assert_eq!(
+        bench.timer.next_wake(0, 0, &bench.clock),
+        Some(4),
+        "OCF4A, raised at 3, is seen at 4"
+    );
     assert_eq!(bench.read(TIFR4, 3), OCFA);
     assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));
     bench.timer.acknowledge(38);
     assert_eq!((bench.read(TIFR4, 4), bench.timer.interrupts(5)), (0, 0));
-    assert_eq!(bench.timer.next_wake(4, &bench.clock), Some(257), "TOV4, raised at 256");
+    assert_eq!(bench.timer.next_wake(4, 0, &bench.clock), Some(257), "TOV4, raised at 256");
     assert_eq!(bench.read(TIFR4, 256), OCFB | OCFD | TOV);
     assert_eq!(bench.timer.interrupts(257), 1 << 41);
     bench.write(TIMSK4, OCFB | OCFD, 257).unwrap();
@@ -684,7 +688,7 @@ fn a_flag_raised_on_pck_is_seen_from_the_cpus_edge_after() {
     bench.write(TIMSK4, OCFA, 0).unwrap();
     bench.select(pck(40, Time::ZERO), 0).unwrap();
     bench.start(1, 0);
-    assert_eq!(bench.timer.next_wake(0, &bench.clock), Some(4));
+    assert_eq!(bench.timer.next_wake(0, 0, &bench.clock), Some(4));
     assert_eq!((bench.read10(TCNT4, 2), bench.read(TIFR4, 2)), (5, 0));
     assert_eq!(bench.read(TIFR4, 3), OCFA);
     assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));
