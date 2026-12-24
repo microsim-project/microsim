@@ -50,12 +50,13 @@
 //! above 1: see [`crate::timer`].
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
-//! reset, and which only a power reset clears (section 6.4.23). The resets
-//! the model has set PWRRSTF, PINRSTF, SFTRSTF, IWDGRSTF and WWDGRSTF,
-//! though the window watchdog itself is not modelled. The low-power mode
-//! security reset and the option byte loader reset are not modelled, so
-//! their flags stay clear. RCC_CSR2 also switches
-//! the LSI on and off, and tells when it is ready: see [`crate::lsi`].
+//! reset, and which only a power reset clears (section 6.4.23), on the G0 but
+//! for leaving Standby, as a revision B STM32G071 on a NUCLEO-G071RB keeps
+//! them. The resets the model has set PWRRSTF, PINRSTF, SFTRSTF, IWDGRSTF and
+//! WWDGRSTF, though the window watchdog itself is not modelled. The low-power
+//! mode security reset and the option byte loader reset are not modelled, so
+//! their flags stay clear. RCC_CSR2 also switches the LSI on and off, and tells
+//! when it is ready: see [`crate::lsi`].
 // TODO: on hardware, what RMVF reads after it is written, and the wait
 // states on successive accesses to RCC_CSR2 ("Up to three wait states are
 // inserted"). The model reads RMVF back as written, as the register map has
@@ -312,6 +313,8 @@ struct Layout {
     /// The RTC domain, with RCC_CSR1 and the LSE, keeps its supply in Standby
     /// and Shutdown.
     rtc_in_standby: bool,
+    /// The reset flags keep their supply in Standby.
+    flags_in_standby: bool,
     /// The family has the PLL.
     pll: bool,
     /// What MCO and MCO2 do where the manuals leave it open. With a level
@@ -358,6 +361,7 @@ const C0: Layout = Layout {
     lsedrv: LSEDRV,
     dbp: false,
     rtc_in_standby: false,
+    flags_in_standby: false,
     pll: false,
     // RM0490 rev 6 section 6.4.3 warns of truncated cycles as MCO changes.
     output_traits: Traits { idle: Drive::Unknown, at_once: true },
@@ -438,6 +442,8 @@ const G0: Layout = Layout {
     lsedrv: 0b11 << 3,
     dbp: true,
     rtc_in_standby: true,
+    // As a revision B STM32G071 on a NUCLEO-G071RB keeps them: see flags.
+    flags_in_standby: true,
     pll: true,
     // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco
     // and the lsco module.
@@ -728,7 +734,11 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
 /// system resets (sections 6.1.1 and 6.1.2), so it sets none. Leaving Shutdown
 /// generates "the brown-out reset" (section 6.1.1), and on the G0 a "power-on
 /// reset" (RM0444 rev 6 section 4.3.9).
-// TODO: measure on hardware which flags are set after Standby.
+///
+/// As a power reset, leaving Standby clears the C0's flags. The G0's keep
+/// theirs: a revision B STM32G071 on a NUCLEO-G071RB has SFTRSTF and PINRSTF
+/// after a wake from Standby by the RTC, as before it, and sets none.
+// TODO: measure on hardware: the reset flags after Standby on the C0.
 fn flags(cause: Reset) -> u32 {
     match cause {
         Reset::PowerOn | Reset::Shutdown => PWRRSTF | PINRSTF,
@@ -1957,7 +1967,8 @@ impl Peripheral for Rcc {
         if let Some(cycle) = self.flag_wait.take() {
             cx.wait(WaitRequest::Cancel(1, WaitFor::Cycle(cycle)));
         }
-        let kept = if unpowered { 0 } else { self.csr2 & RESET_FLAGS };
+        let keeps = !unpowered || cause == Reset::Standby && self.layout.flags_in_standby;
+        let kept = if keeps { self.csr2 & RESET_FLAGS } else { 0 };
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
             enable.value = enable.reset;

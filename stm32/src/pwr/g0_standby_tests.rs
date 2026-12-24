@@ -10,7 +10,7 @@ use super::standby_tests::{
     APB1, Bench, GO, IWDG, LAST, PWR, RCC_APBENR1, RCC_CR, RCC_CSR2, RTC, on,
 };
 use super::*;
-use crate::rcc::IWDGRSTF;
+use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
 use crate::stm32g071::{Config, device};
 use crate::testing::place_crystal;
 use crate::{rtc, tamp};
@@ -489,6 +489,20 @@ fn an_rtc_interrupt_as_the_chip_goes_into_standby_is_not_missed() {
         }
     }
     assert!(woken > 0 && refusals > 0, "{woken} woken, {refusals} refused");
+}
+
+/// Leaving Standby keeps RCC's reset flags and sets none.
+///
+/// Sources disagree. RM0444 rev 6 section 5.4.24: the flags "are only reset
+/// upon power reset", and section 5.1.1 that leaving Standby is one. A revision
+/// B STM32G071 on a NUCLEO-G071RB keeps SFTRSTF and PINRSTF through a wake by
+/// the RTC (ENG-1147, 2026-12-24).
+#[test]
+fn leaving_standby_keeps_the_reset_flags() {
+    let mut b = bench();
+    assert_eq!(b.read(RCC_CSR2) >> 25, (PWRRSTF | PINRSTF) >> 25);
+    b.standby().after(SHORTEST).wake();
+    assert_eq!(b.read(RCC_CSR2) >> 25, (PWRRSTF | PINRSTF) >> 25);
 }
 
 /// REGLPS reads 1 as the chip wakes from Standby.

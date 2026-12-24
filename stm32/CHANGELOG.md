@@ -4,6 +4,8 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: leaving Standby keeps RCC_CSR's reset flags, as a revision B
+  chip does. It cleared them before.
 - STM32G071: 13 cycles of the wake-up time from Stop 0 and Stop 1 are cycles
   of HCLK, so a chip woken at HCLK below 16 MHz takes longer, as a revision B
   chip does. The times stay those of DS12232 at 16 MHz.
