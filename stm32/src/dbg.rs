@@ -1,6 +1,7 @@
 //! The MCU debug component, DBG, of the STM32C0 and G0: RM0490 rev 6 section
 //! 30.10 and RM0444 rev 6 section 40.10. The sections cited are RM0490's. That
-//! of the STM32F3 and STM32F4, DBGMCU, is in the modules [`f3`] and [`f4`].
+//! of the STM32F3, STM32F4 and STM32U5, DBGMCU, is in the modules [`f3`],
+//! [`f4`] and [`u5`].
 //!
 //! DBG identifies the device and its revision, and sets what the chip does
 //! for a debugger in the low-power modes and while the core is halted.
@@ -31,6 +32,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 pub mod f3;
 pub mod f4;
+pub mod u5;
 
 pub mod reg {
     pub const IDCODE: u32 = 0x00;
@@ -259,6 +261,25 @@ impl MemoryMapped for Dbg {
     }
 }
 
+/// Refuse to enter a mode whose clocks DBG_CR, `cr`, keeps running.
+fn refuse_deep_sleep(cr: u32, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    if mode.is_some() && cx.shared::<Shared>().standby.is_some() {
+        if cr & DBG_STANDBY != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Standby or Shutdown mode with DBG_CR's DBG_STANDBY set, which keeps \
+                       HCLK running",
+            });
+        }
+        return Ok(());
+    }
+    if mode.is_some() && cr & DBG_STOP != 0 {
+        return Err(PeripheralFault::Unmodelled {
+            what: "Stop mode with DBG_CR's DBG_STOP set, which keeps HCLK running",
+        });
+    }
+    Ok(())
+}
+
 /// Nothing here changes over time.
 impl Peripheral for Dbg {
     fn poll(&mut self, _: &mut BusCx) {}
@@ -266,21 +287,7 @@ impl Peripheral for Dbg {
     /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode,
     /// and DBG_STANDBY keeps the supply on in Standby and Shutdown.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if mode.is_some() && cx.shared::<Shared>().standby.is_some() {
-            if self.cr & DBG_STANDBY != 0 {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Standby or Shutdown mode with DBG_CR's DBG_STANDBY set, which keeps \
-                           HCLK running",
-                });
-            }
-            return Ok(());
-        }
-        if mode.is_some() && self.cr & DBG_STOP != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with DBG_CR's DBG_STOP set, which keeps HCLK running",
-            });
-        }
-        Ok(())
+        refuse_deep_sleep(self.cr, mode, cx)
     }
 
     /// Of the resets, only a power-on reset clears the registers: sections

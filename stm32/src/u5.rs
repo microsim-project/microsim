@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Error, Model};
+use crate::{Constructor, Error, Model, dbg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -25,6 +25,7 @@ const KINDS: &[(&str, &str)] = &[
     ("crc", include_str!("../chips/u5/crc.toml")),
     ("crs", include_str!("../chips/u5/crs.toml")),
     ("dac", include_str!("../chips/u5/dac.toml")),
+    ("dbgmcu", include_str!("../chips/u5/dbgmcu.toml")),
     ("dcache", include_str!("../chips/u5/dcache.toml")),
     ("dcmi", include_str!("../chips/u5/dcmi.toml")),
     ("dlyb", include_str!("../chips/u5/dlyb.toml")),
@@ -90,8 +91,11 @@ pub fn stm32u545() -> Result<Chip, Error> {
     load(STM32U545_FILE)
 }
 
-/// The model for a kind of peripheral of the series, if there is one. None has
-/// one yet.
-pub(crate) fn model(_kind: &str) -> Option<Model> {
-    None
+/// The model for a kind of peripheral of the series, if there is one.
+pub(crate) fn model(kind: &str) -> Option<Model> {
+    let (add, registers): (Constructor, _) = match kind {
+        "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
+        _ => return None,
+    };
+    Some(Model { add, registers, optional: &[], signals: &[], unraised: &[] })
 }

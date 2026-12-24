@@ -1,11 +1,12 @@
 use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
-use crate::CoreConfig;
+use crate::dbg::u5::reg;
+use crate::{CoreConfig, PeripheralDescription};
 
 /// The fault `fault` in U1, the chip as [`PART`].
 fn in_u1(fault: ComponentFault) -> Fault {
@@ -185,8 +186,9 @@ const LOAD: &[u8] = thumb_asm!(
     "
 );
 
-/// Every register of every peripheral stops the run, on a read and on a write
-/// of its width, with a fault that names the peripheral and the register.
+/// Every register of every peripheral without a model stops the run, on a read
+/// and on a write of its width, with a fault that names the peripheral and the
+/// register.
 #[test]
 fn every_peripheral_register_faults_by_name() {
     let elf = thumb_asm!(
@@ -205,7 +207,9 @@ fn every_peripheral_register_faults_by_name() {
     let elf = parse_elf(elf, EM_ARM).unwrap();
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let mut registers = 0;
-    for peripheral in &device().peripherals {
+    let unmodelled =
+        |peripheral: &&PeripheralDescription| crate::u5::model(&peripheral.kind).is_none();
+    for peripheral in device().peripherals.iter().filter(unmodelled) {
         for register in &peripheral.registers {
             // Registers at one address are one in different modes. The first
             // gives the name.
@@ -233,4 +237,118 @@ fn every_peripheral_register_faults_by_name() {
         }
     }
     assert!(registers > 1_000, "{registers} registers");
+}
+
+/// RM0456 rev 7 section 75.12.4.
+const DBGMCU: u32 = 0xE004_4000;
+
+/// DBGMCU refusing something it does not model.
+fn dbgmcu_refuses<T>(what: &'static str) -> Result<T, Fault> {
+    let fault = PeripheralFault::Unmodelled { what };
+    Err(in_u1(ComponentFault::Peripheral { peripheral: "DBGMCU".into(), fault }))
+}
+
+/// ES0587 rev 6 table 2: REV_ID is 0x1001 for revision Z and 0x1003 for Y.
+/// RM0456 rev 7 section 75.12.4: DEV_ID is 0x455, and bits 15:12 read 6.
+///
+/// Not settled: RM0456 lists revision Z only, and ST's SVD has the REV_ID
+/// 0x1002, which neither lists.
+// TODO: read on hardware.
+#[test]
+fn idcode_gives_the_device_and_its_revision() {
+    let idcode = |config: Config| {
+        let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+        mcu.write(DBGMCU, Size::Word, 0).unwrap();
+        mcu.read(DBGMCU, Size::Word)
+    };
+    let config = || Config::new(device());
+    assert_eq!(idcode(config()), Ok(0x1003_6455), "revision Y unless a test chooses another");
+    assert_eq!(idcode(config().revision("Y").unwrap()), Ok(0x1003_6455));
+    assert_eq!(idcode(config().revision("Z").unwrap()), Ok(0x1001_6455));
+}
+
+/// RM0456 rev 7 section 75.12.4: DBGMCU's registers are accessible "to
+/// software, at base address 0xE004 4000".
+#[test]
+fn firmware_reaches_dbgmcu() {
+    let mut mcu = running(LOAD);
+    mcu.cpu.r[0] = DBGMCU;
+    mcu.step().unwrap();
+    assert_eq!(mcu.cpu.r[1], 0x1003_6455);
+}
+
+/// RM0456 rev 7 section 75.12.4: DBGMCU_CR and the freeze registers have these
+/// bits, but for the trace port's, and are "not reset by a system reset, only
+/// by a power-on reset".
+#[test]
+fn dbgmcu_keeps_its_settings_over_a_system_reset_only() {
+    let settings = [
+        (reg::CR, 0x0000_00C6),
+        (reg::APB1LFZR, 0x0060_183F),
+        (reg::APB1HFZR, 0x0000_0022),
+        (reg::APB2FZR, 0x0007_2800),
+        (reg::APB3FZR, 0x400E_0400),
+        (reg::AHB1FZR, 0x0000_FFFF),
+        (reg::AHB3FZR, 0x0000_000F),
+    ];
+    let mut mcu = running(LOAD);
+    for (offset, value) in settings {
+        assert_eq!(mcu.read(DBGMCU + offset, Size::Word), Ok(0), "{offset:#x}");
+        mcu.write(DBGMCU + offset, Size::Word, value).unwrap();
+    }
+    for (cause, kept) in [(Reset::Software, true), (Reset::PowerOn, false)] {
+        mcu.reset(cause).unwrap();
+        for (offset, value) in settings {
+            let value = if kept { value } else { 0 };
+            assert_eq!(mcu.read(DBGMCU + offset, Size::Word), Ok(value), "{offset:#x}");
+        }
+    }
+}
+
+/// RM0456 rev 7 section 75.12.4: the CoreSight identity registers.
+#[test]
+fn dbgmcu_has_the_identity_of_an_st_component() {
+    let mut mcu = running(LOAD);
+    let from = |mcu: &mut Standalone, first: u32| {
+        [0, 4, 8, 12].map(|offset| mcu.read(DBGMCU + first + offset, Size::Word).unwrap())
+    };
+    assert_eq!(mcu.read(DBGMCU + reg::PIDR4, Size::Word), Ok(0));
+    assert_eq!(from(&mut mcu, reg::PIDR0), [0, 0, 0x0A, 0]);
+    assert_eq!(from(&mut mcu, reg::CIDR0), [0x0D, 0xF0, 0x05, 0xB1]);
+}
+
+/// RM0456 rev 7 section 75.12.4. The manual does not say what an access
+/// narrower than a word does.
+#[test]
+fn what_dbgmcu_does_not_model_is_refused() {
+    let mut mcu = running(LOAD);
+    let trace = "the trace port, with DBGMCU_CR's TRACE_IOEN or TRACE_EN";
+    for (offset, bit, what) in [
+        (reg::CR, 0, "a reserved bit of DBGMCU_CR"),
+        (reg::CR, 3, "a reserved bit of DBGMCU_CR"),
+        (reg::CR, 4, trace),
+        (reg::CR, 5, trace),
+        (reg::APB1LFZR, 10, "a reserved bit of DBGMCU_APB1LFZR"),
+        (reg::APB1HFZR, 0, "a reserved bit of DBGMCU_APB1HFZR"),
+        (reg::APB2FZR, 12, "a reserved bit of DBGMCU_APB2FZR"),
+        (reg::APB3FZR, 31, "a reserved bit of DBGMCU_APB3FZR"),
+        (reg::AHB1FZR, 16, "a reserved bit of DBGMCU_AHB1FZR"),
+        (reg::AHB3FZR, 4, "a reserved bit of DBGMCU_AHB3FZR"),
+    ] {
+        assert_eq!(mcu.write(DBGMCU + offset, Size::Word, 1 << bit), dbgmcu_refuses(what));
+    }
+    let authentication = "the authentication for a regression of the readout protection";
+    assert_eq!(
+        mcu.write(DBGMCU + reg::DBG_AUTH_HOST, Size::Word, 1),
+        dbgmcu_refuses(authentication)
+    );
+    assert_eq!(mcu.read(DBGMCU + reg::DBG_AUTH_DEVICE, Size::Word), dbgmcu_refuses(authentication));
+    let ports = "reading which access ports are open, in DBGMCU_SR";
+    assert_eq!(mcu.read(DBGMCU + reg::SR, Size::Word), dbgmcu_refuses(ports));
+    let narrow = "an access to DBGMCU narrower than a word";
+    assert_eq!(mcu.read(DBGMCU, Size::Half), dbgmcu_refuses(narrow));
+    assert_eq!(mcu.write(DBGMCU + reg::CR, Size::Byte, 0), dbgmcu_refuses(narrow));
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x18 };
+    let nothing = ComponentFault::Peripheral { peripheral: "DBGMCU".into(), fault };
+    assert_eq!(mcu.read(DBGMCU + 0x18, Size::Word), Err(in_u1(nothing)));
 }

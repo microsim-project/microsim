@@ -122,9 +122,6 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 /// Where the description and the SVD differ, and why the description is
 /// right. The sections and tables are RM0456 rev 7's.
 const DIFFERENCES: &[&str] = &[
-    // Section 75.12: DBGMCU is on the core's private peripheral bus, which the
-    // chip file does not describe yet (ENG-1215).
-    "DBGMCU: only in the SVD",
     // Table 6: the FDCAN1's message RAM, which has no registers.
     "FDCAN1_RAM: only in the SVD",
     // The core's own debug control block.
@@ -141,6 +138,13 @@ const DIFFERENCES: &[&str] = &[
     "CORDIC.WDATA: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
     // Section 35.7.15: "0x00XX 00XX".
     "DAC1.CCR: reset 0x00000000/0xFF00FF00, SVD 0x00000000/0xFFFFFFFF",
+    // Section 75.12.4 and ES0587 rev 6 table 2: REV_ID is 0x1001 or 0x1003.
+    "DBGMCU.IDCODE: reset 0x10036455/0xFFFFFFFF, SVD 0x10026455/0xFFFFFFFF",
+    // "0xXXXX 0001".
+    "DBGMCU.SR: reset 0x00000001/0x0000FFFF, SVD 0x00000001/0xFFFFFFFF",
+    // "0xXXXX XXXX".
+    "DBGMCU.DBG_AUTH_HOST: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
+    "DBGMCU.DBG_AUTH_DEVICE: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
     // Table 189: the comparator is EXTI line 17. Table 186: vector 95 is the
     // FPU's, which the chip file does not describe, and 132 and 133 the
     // GPU2D's, which the chip does not have (table 6).
@@ -282,7 +286,7 @@ fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
 /// The registers of the kinds that have been compared with the manual one by
 /// one. The others' only name the register in a fault, until a model needs
 /// them.
-const CHECKED_KINDS: &[&str] = &["exti", "flash", "gpio", "pwr", "rcc", "syscfg"];
+const CHECKED_KINDS: &[&str] = &["dbgmcu", "exti", "flash", "gpio", "pwr", "rcc", "syscfg"];
 
 #[test]
 fn only_registers_of_other_kinds_are_unchecked() {

@@ -7,8 +7,7 @@
 #
 # Not described: the FPU's vector, 95, which SYSCFG_FPUIMR masks, the RAMs of
 # the FDCAN1 at 0x4000_AC00 and of the USB at 0x4001_6400, which are for models
-# of those to add, and DBGMCU, which is on the core's private peripheral bus at
-# 0xE004_4000 (ENG-1215).
+# of those to add.
 
 name = "STM32U545"
 
@@ -16,6 +15,14 @@ name = "STM32U545"
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.
 # BOOT0 selects the boot address, DS14216 table 6.
 signals = ["OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT", "BOOT0"]
+
+# ES0587 rev 6 table 2, the REV_ID of DBGMCU_IDCODE. RM0456 section 75.12.4
+# lists Z only.
+#
+# Table 3: 2.2.12 and 2.5.4 are on Z only, and need Stop 2 mode and the ADC1.
+[revisions]
+Z = 0x1001
+Y = 0x1003
 
 # ES0587 rev 6 gives the core as a Cortex-M33 r0p4, whose CPUID is 0x410F_D214.
 # RM0456 section 22.1: "4 bits of interrupt priority used". DS14216 section
@@ -164,6 +171,15 @@ checked = true
 
 # Sections 13.4.1, 13.4.3, 13.4.4 and 13.4.13 give the ports their own reset
 # values.
+# Section 75.12.4: on the core's private peripheral bus. DEV_ID is 0x455, and
+# REV_ID that of the latest revision, which the other replaces.
+[peripheral.DBGMCU]
+kind = "dbgmcu"
+base = 0xE004_4000
+size = 0x1000
+reset = { IDCODE = 0x1003_6455 }
+checked = true
+
 [peripheral.GPIOA]
 kind = "gpio"
 base = 0x4202_0000
