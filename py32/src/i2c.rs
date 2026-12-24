@@ -45,12 +45,14 @@ pub const F040_REGISTERS: &[ModelledRegister] = &[
 /// The PY32F030's.
 const F030: Traits = Traits {
     refused: &[
+        PACKET_ERROR_CHECKING,
         (reg::CR1, !CR1, "a reserved bit of I2C_CR1"),
         (reg::OAR1, !0xFE, "a reserved bit of I2C_OAR1"),
     ],
     check_oar1: |_| None,
     addresses: false,
     filter: false,
+    smbus: false,
     // "In order to NACK the 2nd byte, the ACK bit must be cleared after
     // clearing ADDR" (section 25.5.1, POS).
     early_ack: false,
@@ -62,20 +64,34 @@ const F030: Traits = Traits {
     misplaced_stop: None,
 };
 
-/// The PY32F040's.
+/// The PY32F040's I2C1.
 const F040: Traits = Traits {
     refused: &[
-        SMBUS_MODE,
-        (reg::CR1, !CR1, "a reserved bit of I2C_CR1"),
+        (reg::CR1, !(CR1 | ENPEC | PEC | SMBUS_MODE.1), "a reserved bit of I2C_CR1"),
         (reg::OAR1, !(ADDMODE | OAR1_RESET | ADD), "a reserved bit of I2C_OAR1"),
         (reg::OAR2, OA2MSK, "the I2C's address mask (OA2MSK)"),
         (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
     ],
     check_oar1: check_f040_oar1,
     addresses: true,
+    smbus: true,
     oar1: OAR1_RESET,
     request: |peripheral, request| Some(dma::f040_request_number(peripheral, request)),
     ..F030
+};
+
+/// The PY32F040's I2C2. F040 RM section 28.3.9: "The I2C1 module in this
+/// project supports SMbus/PMbus functionality."
+const F040_I2C2: Traits = Traits {
+    refused: &[
+        SMBUS_MODE,
+        (reg::CR1, !(CR1 | ENPEC | PEC), "a reserved bit of I2C_CR1"),
+        (reg::OAR1, !(ADDMODE | OAR1_RESET | ADD), "a reserved bit of I2C_OAR1"),
+        (reg::OAR2, OA2MSK, "the I2C's address mask (OA2MSK)"),
+        (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
+    ],
+    smbus: false,
+    ..F040
 };
 
 /// F040 RM section 28.5.3.
@@ -96,7 +112,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 /// Add one of the PY32F040's I2C interfaces.
 pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F040, description, cx);
+    let traits = if description.name == "I2C1" { &F040 } else { &F040_I2C2 };
+    add_with(traits, description, cx);
 }
 
 #[cfg(test)]

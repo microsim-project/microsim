@@ -5,7 +5,8 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BUSY, Line, Regs, START, STOP, SWRST, State};
+use super::{BUSY, Line, PE, Regs, SMBUS, START, STOP, SWRST, State, TIMEOUT};
+use crate::Shared;
 
 /// Why a transfer stopped short.
 pub(super) enum Stopped {
@@ -13,6 +14,8 @@ pub(super) enum Stopped {
     Disabled,
     /// Another controller won the bus.
     Lost,
+    /// SCL was low for too long, in SMBus mode.
+    TimedOut,
     /// Something the model does not cover, now a fault, or a finding.
     Faulted,
 }
@@ -43,7 +46,19 @@ pub(super) struct Bus<'a> {
     seen: (bool, bool),
     /// How often SCL rose since the last START, if the I2C has seen it.
     rises: Option<u32>,
+    /// When SCL fell, while it is low and has not timed out.
+    pub(super) low_since: Option<u64>,
+    /// How long the I2C may hold SCL low for software in SMBus mode, in
+    /// milliseconds, and for how many cycles it has.
+    allowance: u64,
+    pub(super) held: u64,
 }
+
+/// TTIMEOUT,MIN and TLOW:SEXT of the SMBus specification 2.0 table 1, in
+/// milliseconds: the PY32F040 Reference Manual V0.2 section 28.5.6 has both at
+/// 25 ms, and TLOW:MEXT at 10 ms.
+pub(super) const LOW: u64 = 25;
+pub(super) const MASTER_EXTENDS: u64 = 10;
 
 impl<'a> Bus<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
@@ -56,13 +71,18 @@ impl<'a> Bus<'a> {
             by: "an I2C interface",
             seen: (true, true),
             rises: None,
+            low_since: None,
+            allowance: LOW,
+            held: 0,
         };
         bus.resume();
         bus
     }
 
-    /// Begin a transfer, as `by`.
-    pub(super) fn begin(&mut self, by: &'static str) {
+    /// Begin a transfer, as `by`, which in SMBus mode may hold SCL low for
+    /// `allowance` milliseconds.
+    pub(super) fn begin(&mut self, by: &'static str, allowance: u64) {
+        (self.allowance, self.held) = (allowance, 0);
         self.enabled = self.cx.regs(|regs| regs.enabled);
         self.by = by;
     }
@@ -78,6 +98,34 @@ impl<'a> Bus<'a> {
     pub(super) fn resume(&mut self) {
         self.seen = self.lines();
         self.rises = None;
+        let now = self.cx.now();
+        self.low_since = (!self.seen.0).then(|| self.low_since.unwrap_or(now));
+    }
+
+    /// The cycles of `milliseconds` in SMBus mode, which has time limits.
+    pub(super) fn limit(&self, milliseconds: u64) -> Option<u64> {
+        self.cx.access(|regs, bus| {
+            let is_on = regs.state.cr1 & (PE | SMBUS) == PE | SMBUS;
+            is_on.then(|| bus.shared::<Shared>().clocks.hclk() / 1000 * milliseconds)
+        })
+    }
+
+    /// When SCL has been low for too long, if it is low.
+    pub(super) fn low_limit(&self) -> Option<u64> {
+        Some(self.low_since? + self.limit(LOW)?)
+    }
+
+    /// Set TIMEOUT if SCL has been low for too long outside a transfer.
+    pub(super) fn time_out_if_idle(&mut self) {
+        if self.low_limit().is_some_and(|limit| self.cx.now() >= limit) {
+            self.time_out();
+        }
+    }
+
+    /// Set TIMEOUT, once for this low period.
+    pub(super) fn time_out(&mut self) {
+        self.low_since = None;
+        self.change(|state| state.sr1 |= TIMEOUT);
     }
 
     /// What happened since the lines were last looked at. Only levels count, as
@@ -98,6 +146,11 @@ impl<'a> Bus<'a> {
             ((true, false), (true, true)) => Event::Stop,
             _ => Event::Other,
         };
+        match event {
+            Event::Fall => self.low_since = Some(self.cx.now()),
+            Event::Rise => self.low_since = None,
+            Event::Start | Event::Stop | Event::Other => {}
+        }
         // SCL rises nine times for each byte, and once more for the STOP.
         let misplaced = event == Event::Stop
             && self.rises.take().is_some_and(|rises| rises % 9 != 1 || rises == 1);
@@ -140,13 +193,18 @@ impl<'a> Bus<'a> {
     }
 
     /// What happens next, or happened since the lines were last looked at.
-    pub(super) async fn event(&mut self) -> Event {
+    pub(super) async fn event(&mut self) -> Result<Event, Stopped> {
         let event = self.look();
         if event != Event::Other {
-            return event;
+            return Ok(event);
         }
-        self.wait(None).await;
-        self.look()
+        let limit = self.low_limit();
+        self.wait(limit).await;
+        let event = self.look();
+        if event == Event::Other && limit.is_some_and(|limit| self.cx.now() >= limit) {
+            return Err(Stopped::TimedOut);
+        }
+        Ok(event)
     }
 
     /// Whether the I2C is still enabled, as when the transfer began.
@@ -175,13 +233,22 @@ impl<'a> Bus<'a> {
     }
 
     /// Wait until the registers say `done`, holding SCL low meanwhile.
-    pub(super) async fn stretch(&self, done: impl Fn(&State) -> bool) -> Result<(), Stopped> {
+    pub(super) async fn stretch(&mut self, done: impl Fn(&State) -> bool) -> Result<(), Stopped> {
+        let start = self.cx.now();
         loop {
             self.check()?;
+            let held = self.held + self.cx.now() - start;
             if self.cx.regs(|regs| done(&regs.state)) {
+                self.held = held;
                 return Ok(());
             }
-            self.cx.written().await;
+            let allowed = self.limit(self.allowance).map(|limit| start + limit - self.held);
+            let limit = allowed.into_iter().chain(self.low_limit()).min();
+            if limit.is_some_and(|limit| self.cx.now() >= limit) {
+                return Err(Stopped::TimedOut);
+            }
+            let limit = limit.map(|limit| self.cx.until(limit));
+            first([self.cx.written()].into_iter().chain(limit)).await;
         }
     }
 
@@ -205,14 +272,19 @@ impl<'a> Bus<'a> {
         }
     }
 
-    /// Change the registers at the cycle being processed, keeping the interrupt
-    /// request from before for it, and drive the DMA requests that the change
-    /// sets or clears.
-    pub(super) fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
-        self.cx.access(|regs, bus| {
-            let result = regs.noting(bus.cycle, |regs| change(&mut regs.state));
-            regs.drive_outputs(bus);
-            result
-        })
+    /// Change the registers as [`change`] does.
+    pub(super) fn change<T>(&self, how: impl FnOnce(&mut State) -> T) -> T {
+        change(self.cx, how)
     }
+}
+
+/// Change the registers at the cycle being processed, keeping the interrupt
+/// request from before for it, and drive the DMA requests that the change
+/// sets or clears.
+pub(super) fn change<T>(cx: &Cx<Regs>, change: impl FnOnce(&mut State) -> T) -> T {
+    cx.access(|regs, bus| {
+        let result = regs.noting(bus.cycle, |regs| change(&mut regs.state));
+        regs.drive_outputs(bus);
+        result
+    })
 }

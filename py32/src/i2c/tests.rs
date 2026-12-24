@@ -857,4 +857,5 @@ fn the_registers_need_the_clock() {
 mod f040;
 mod gate;
 mod shared_bus;
+mod smbus;
 mod target;

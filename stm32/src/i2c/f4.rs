@@ -33,7 +33,7 @@
 //!   START is never short (sections 2.9.4 and 2.9.6). With NOSTRETCH, a byte
 //!   that comes to I2C_DR while SCL is low goes out late without a finding
 //!   (section 2.9.5).
-//! - The SMBus alert SMBA is not modelled.
+//! - Packet error checking and SMBus mode are not modelled, and a fault.
 // TODO: measure on an STM32F411 what the checks below ask for, and what bit 14
 // of I2C_OAR1 does.
 //!
@@ -146,13 +146,52 @@
 //! and sets ADDR after the second byte and after the second header (figure
 //! 28-3). It does not answer 7-bit addresses then, I2C_OAR2's included.
 //!
-//! Not modelled, and a fault: packet error checking, SMBus mode, and OA2MSK in
-//! I2C_OAR2, which the manual names without saying what it does.
+//! Not modelled, and a fault: OA2MSK in I2C_OAR2, which the manual names
+//! without saying what it does.
 // TODO: check on hardware why Puya's application note AN1034E V1.7 section 8 has
 // a target clear PE after each STOP, and set it and ACK again. It does not say
 // what fails otherwise. The model works either way.
 // TODO: check on hardware whether ADDMODE has a say in a controller's ADD10. The
 // manual has it for the "slave mode" only.
+//!
+//! # Packet error checking
+//!
+//! The PY32F040's has it. With ENPEC the I2C computes a CRC-8 of all the bytes
+//! of a message, addresses included, from its first START over repeated ones to
+//! its STOP, with the polynomial x^8 + x^2 + x + 1 (System Management Bus
+//! Specification 2.0, "SMBus", section 5.4). I2C_SR2 has it.
+//!
+//! When to set PEC in I2C_CR1 is in RM0383 rev 4 section 18.3.9, as Puya's
+//! manual does not say. A sender sends the CRC once I2C_DR is empty. A receiver
+//! takes the byte under way, or with POS the next, for the other's CRC. If it
+//! is wrong it sets PECERR and answers with a NACK, whatever ACK says. The CRC
+//! goes to I2C_DR as other bytes do.
+//!
+//! With DMAEN it is a fault: RM0383 has the DMA's last item set PEC, and Puya's
+//! manual says nothing.
+// TODO: check on hardware when the calculation starts anew: at each START but a
+// repeated one in the model.
+//!
+//! # SMBus mode
+//!
+//! The PY32F040's I2C1 has it (F040 RM section 28.3.9). With ENARP the target
+//! also answers the default address of an SMBus device, 1100001, or with
+//! SMBTYPE that of the host, 0001000, and sets SMBDEFAULT or SMBHOST.
+//!
+//! ALERT pulls SMBA low, and has the target answer the alert response address
+//! 0001100, for which it sets SMBALERT. A host sets SMBALERT as SMBA falls.
+//!
+//! TIMEOUT is set, and the transfer given up, once SCL has been low for 25 ms,
+//! once the controller has held it low for software for 10 ms in a byte, or the
+//! target for 25 ms in a message (SMBus table 1 and its notes 2, 4 and 5). A
+//! controller counts any longer low time than its own as the target's. It then
+//! sends a STOP, as soon as SCL is let go. A target lets go of the bus.
+// TODO: check on hardware whether TIMEOUT and SMBALERT request the interrupt.
+// The model: no, as table 28-2 and ITERREN in section 28.5.2 list neither, where
+// RM0383 has both. Check also whether TIMEOUT changes ACK, which section 28.5.1
+// says in unclear words (the model: no), whether a host sets SMBALERT for an
+// SMBA that is low already (the model: no), and whether the target clears ALERT
+// once it has answered (the model: no).
 //!
 //! # Without the clock
 //!
@@ -170,10 +209,10 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: packet error checking, setting START and STOP
-//! together, STOP or a repeated START with a byte in I2C_DR that is still to go
-//! out, STOP as a target, clearing PE during a transfer that the I2C takes part
-//! in, and an I2C_CR2 whose FREQ is not PCLK's frequency.
+//! A fault when selected: packet error checking but on the PY32F040, setting
+//! START and STOP together, STOP or a repeated START with a byte in I2C_DR that
+//! is still to go out, STOP as a target, clearing PE during a transfer that the
+//! I2C takes part in, and an I2C_CR2 whose FREQ is not PCLK's frequency.
 //!
 //! So is another device that pulls SCL or SDA low as the controller sends a
 //! repeated START or a STOP.
@@ -190,7 +229,8 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::{Requests, request_of};
@@ -273,13 +313,21 @@ pub const BERR: u32 = 1 << 8;
 pub const ARLO: u32 = 1 << 9;
 pub const AF: u32 = 1 << 10;
 pub const OVR: u32 = 1 << 11;
+/// These are not on the PY32F030.
+pub const PECERR: u32 = 1 << 12;
+pub const TIMEOUT: u32 = 1 << 14;
+pub const SMBALERT: u32 = 1 << 15;
 
 // I2C_SR2, section 25.5.6.
 pub const MSL: u32 = 1 << 0;
 pub const BUSY: u32 = 1 << 1;
 pub const TRA: u32 = 1 << 2;
 pub const GENCALL: u32 = 1 << 4;
+pub const SMBDEFAULT: u32 = 1 << 5;
+pub const SMBHOST: u32 = 1 << 6;
 pub const DUALF: u32 = 1 << 7;
+/// The place of the packet error code.
+const PEC_CODE: u32 = 8;
 
 // I2C_CCR, section 25.5.7.
 pub const CCR: u32 = 0xFFF;
@@ -290,9 +338,12 @@ pub const FS: u32 = 1 << 15;
 pub const DNF: u32 = 0xF;
 pub const ANOFF: u32 = 1 << 4;
 
-/// The flags of I2C_SR1 that ITERREN lets request the interrupt, and that
-/// software clears by writing 0.
-const ERRORS: u32 = BERR | ARLO | AF | OVR;
+/// The flags of I2C_SR1 that ITERREN lets request the interrupt.
+const ERRORS: u32 = BERR | ARLO | AF | OVR | PECERR;
+
+/// The flags of I2C_SR1 that software clears by writing 0. The rest is
+/// read-only.
+const CLEARED: u32 = ERRORS | TIMEOUT | SMBALERT;
 
 /// The bits of I2C_CR1 that every series has a model of.
 pub const CR1: u32 = PE | ENGC | NOSTRETCH | START | STOP | ACK | POS | SWRST;
@@ -318,12 +369,15 @@ pub type Refused = &'static [(u32, u32, &'static str)];
 
 /// What every series refuses.
 const REFUSED: Refused = &[
-    (reg::CR1, ENPEC | PEC, "the I2C's packet error checking (ENPEC, PEC)"),
     (reg::CR2, !(FREQ | ITERREN | ITEVTEN | ITBUFEN | DMAEN | LAST), "a reserved bit of I2C_CR2"),
     (reg::DR, !0xFF, "a reserved bit of I2C_DR"),
     (reg::CCR, !(CCR | DUTY | FS), "a reserved bit of I2C_CCR"),
     (reg::TRISE, !0x3F, "a reserved bit of I2C_TRISE"),
 ];
+
+/// The bits of packet error checking in I2C_CR1.
+pub const PACKET_ERROR_CHECKING: (u32, u32, &str) =
+    (reg::CR1, ENPEC | PEC, "the I2C's packet error checking (ENPEC, PEC)");
 
 /// The bits of SMBus mode in I2C_CR1, on a series that has it.
 pub const SMBUS_MODE: (u32, u32, &str) = (
@@ -342,6 +396,9 @@ pub struct Traits {
     pub addresses: bool,
     /// It has I2C_FLTR.
     pub filter: bool,
+    /// It has SMBus mode, with the pin SMBA. What [`Traits::refused`] has of it
+    /// stays a fault.
+    pub smbus: bool,
     /// With POS, a controller takes ACK for its first byte as ADDR is set, and
     /// not as it is cleared.
     pub early_ack: bool,
@@ -362,6 +419,7 @@ pub struct Traits {
 /// The STM32F4's. RM0383 rev 4 chapter 18.
 const TRAITS: Traits = Traits {
     refused: &[
+        PACKET_ERROR_CHECKING,
         SMBUS_MODE,
         (reg::CR1, !CR1, "a reserved bit of I2C_CR1"),
         (reg::OAR1, !(ADDMODE | 1 << 14 | ADD), "a reserved bit of I2C_OAR1"),
@@ -372,6 +430,7 @@ const TRAITS: Traits = Traits {
     check_oar1: |_| None,
     addresses: true,
     filter: true,
+    smbus: false,
     early_ack: true,
     oar1: 0,
     trise: 2,
@@ -387,6 +446,10 @@ const TRAITS: Traits = Traits {
 
 /// The signals of the I2C.
 pub const SIGNALS: &[(&str, Direction)] = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
+
+/// The signals of an I2C with SMBus mode.
+pub const SMBUS_SIGNALS: &[(&str, Direction)] =
+    &[("SCL", Direction::Both), ("SDA", Direction::Both), ("SMBA", Direction::Both)];
 
 /// A line of the bus: the I2C's driver on its signal, and the signal
 /// that reads the pin back.
@@ -411,6 +474,7 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
         Line { driver, input: cx.signal(&input_signal(&signal)) }
     };
     let (scl, sda) = (line("SCL"), line("SDA"));
+    let smba = traits.smbus.then(|| line("SMBA"));
     let irqs = match *description.interrupts.as_slice() {
         [irq] => [irq, irq],
         [events, errors] => [events, errors],
@@ -424,6 +488,8 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
         irqs,
         scl,
         sda,
+        smba,
+        alert: Drive::HighZ,
         rx_request: (request_of(name, "RX"), (traits.request)(name, "RX")),
         requests: Requests::add(name, cx),
         state: State::new(traits),
@@ -437,12 +503,40 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
+async fn behaviour(cx: Cx<Regs>) {
+    match cx.regs(|regs| regs.smba) {
+        None => follow_bus(cx).await,
+        Some(smba) => {
+            type Endless = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+            let both: [Endless; 2] =
+                [Box::pin(follow_bus(cx)), Box::pin(follow_alert(cx, smba.input))];
+            first(both).await;
+        }
+    }
+}
+
+/// Set SMBALERT each time SMBA falls, as an SMBus host.
+async fn follow_alert(cx: Cx<Regs>, smba: NetId) {
+    const HOST: u32 = PE | SMBUS | SMBTYPE;
+    let mut was_low = false;
+    loop {
+        let is_low = cx.level(smba) == Level::Low;
+        if is_low && !was_low && cx.regs(|regs| regs.state.cr1 & HOST == HOST) {
+            bus::change(&cx, |state| state.sr1 |= SMBALERT);
+        }
+        was_low = is_low;
+        cx.changed(smba).await;
+    }
+}
+
 /// Follow the bus, and run the transfers of both roles: the controller's from
 /// START to STOP, and the target's from another controller's START.
-async fn behaviour(cx: Cx<Regs>) {
+async fn follow_bus(cx: Cx<Regs>) {
     let mut bus = Bus::new(&cx);
     loop {
-        let result = if bus.look() == Event::Start && cx.regs(|regs| regs.state.cr1 & PE != 0) {
+        let event = bus.look();
+        bus.time_out_if_idle();
+        let result = if event == Event::Start && cx.regs(|regs| regs.state.cr1 & PE != 0) {
             Target::new(&mut bus).run().await
         } else {
             match cx.regs(|regs| regs.may_start()) {
@@ -452,7 +546,7 @@ async fn behaviour(cx: Cx<Regs>) {
                     result
                 }
                 cycle => {
-                    bus.wait(cycle).await;
+                    bus.wait(cycle.into_iter().chain(bus.low_limit()).min()).await;
                     Ok(())
                 }
             }
@@ -477,6 +571,8 @@ struct State {
     /// I2C_SR1, but for TxE: see [`State::sr1`].
     sr1: u32,
     sr2: u32,
+    /// The packet error code.
+    pec: u8,
     /// The address byte written to I2C_DR for SB or ADD10.
     address: Option<u8>,
     /// The byte in I2C_DR that is to be sent.
@@ -531,6 +627,52 @@ impl State {
         if self.cr1 & POS != 0 { before } else { now }
     }
 
+    /// Whether there is a byte to send: one in I2C_DR, or the packet error
+    /// code.
+    fn has_byte(&self) -> bool {
+        self.tx.is_some() || self.sending && self.cr1 & PEC != 0
+    }
+
+    /// Take that byte.
+    fn next_byte(&mut self) -> Option<u8> {
+        if !self.has_byte() {
+            return None;
+        }
+        let byte = self.tx.take().unwrap_or_else(|| {
+            self.cr1 &= !PEC;
+            self.pec
+        });
+        self.count(byte);
+        Some(byte)
+    }
+
+    /// Take a byte of the message into the packet error code.
+    fn count(&mut self, byte: u8) {
+        if self.cr1 & ENPEC != 0 {
+            self.pec = (0..8).fold(self.pec ^ byte, |code, _| {
+                code << 1 ^ if code & 0x80 != 0 { 0b111 } else { 0 }
+            });
+        }
+    }
+
+    /// Take a received byte into the packet error code, and check it if PEC
+    /// says that it is the other's. With POS that is the byte after the one for
+    /// which PEC was set, which `before` tells. Returns whether it is right.
+    fn check(&mut self, byte: u8, before: &mut bool) -> bool {
+        let now = self.cr1 & PEC != 0;
+        let before = std::mem::replace(before, now);
+        let is_code = if self.cr1 & POS != 0 { before } else { now };
+        let is_right = !is_code || byte == self.pec;
+        if is_code {
+            self.cr1 &= !PEC;
+        }
+        if !is_right {
+            self.sr1 |= PECERR;
+        }
+        self.count(byte);
+        is_right
+    }
+
     /// Whether I2C_DR has a byte that was not read.
     fn is_full(&self) -> bool {
         self.sr1 & RXNE != 0
@@ -552,7 +694,8 @@ impl State {
     /// What a START or a STOP clears.
     fn end_transfer(&mut self) {
         self.sr1 &= !BTF;
-        self.sr2 &= !(TRA | GENCALL | DUALF);
+        self.sr2 &= !(TRA | GENCALL | DUALF | SMBHOST | SMBDEFAULT);
+        self.cr1 &= !PEC;
         self.sending = false;
         self.addressed = false;
         self.tx = None;
@@ -571,6 +714,9 @@ pub struct Regs {
     irqs: [u32; 2],
     scl: Line,
     sda: Line,
+    /// SMBA, in SMBus mode, and what the I2C last drove on it.
+    smba: Option<Line>,
+    alert: Drive,
     /// The RX request's signal, and its number at the DMA's router.
     rx_request: (String, Option<u32>),
     requests: Requests,
@@ -669,9 +815,19 @@ impl Regs {
             && progress().is_some_and(|progress| progress.left == 1)
     }
 
-    /// Drive the DMA requests that changed (section 25.3.8), and tell the gate
-    /// what closing it does from now on.
+    /// Drive the DMA requests that changed (section 25.3.8) and SMBA, and tell
+    /// the gate what closing it does from now on.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
+        if let Some(smba) = self.smba {
+            let alert = match self.state.cr1 & (SMBUS | ALERT) {
+                0 => Drive::HighZ,
+                SMBUS => Drive::High,
+                _ => Drive::Low,
+            };
+            if std::mem::replace(&mut self.alert, alert) != alert {
+                cx.drive(smba.driver, alert);
+            }
+        }
         let sr1 = if self.state.cr2 & DMAEN != 0 { self.state.sr1() } else { 0 };
         for (driver, drive) in self.requests.changes([sr1 & TXE != 0, sr1 & RXNE != 0]) {
             cx.drive(driver, drive);
@@ -760,7 +916,7 @@ impl Regs {
                     state.sr1 &= !ADDR;
                     state.seen_addr = false;
                 }
-                state.sr2
+                state.sr2 | u32::from(state.pec) << PEC_CODE
             }
             reg::CCR => state.ccr,
             reg::TRISE => state.trise,
@@ -789,6 +945,9 @@ impl Regs {
                 "setting STOP outside an I2C transfer"
             });
         }
+        if let Some(what) = wrong_mode(value, self.state.cr2) {
+            return refuse(what);
+        }
         if value & PE == 0 && self.state.transferring() {
             // Section 25.5.1, PE: "In master mode, this bit must never be
             // cleared until the communication has ended." A target is disabled
@@ -802,6 +961,9 @@ impl Regs {
             self.enable(value & PE != 0, cx);
         }
         self.state.cr1 = value;
+        if value & ENPEC == 0 {
+            self.state.pec = 0;
+        }
         if std::mem::take(&mut self.state.seen_stopf) {
             self.state.sr1 &= !STOPF;
         }
@@ -809,7 +971,7 @@ impl Regs {
             // Section 25.5.1 and the flags of section 25.5.5: "cleared by
             // hardware when PE = 0".
             let State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, .. } = self.state;
-            let cr1 = cr1 & !(START | STOP | ACK | POS);
+            let cr1 = cr1 & !(START | STOP | ACK | POS | PEC | ALERT);
             let sr2 = sr2 & BUSY;
             self.state = State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, ..State::default() };
         }
@@ -886,6 +1048,9 @@ impl Regs {
                 if enabled && (state.cr2 ^ value) & FREQ != 0 {
                     return refuse("changing I2C_CR2's FREQ while PE is set");
                 }
+                if let Some(what) = wrong_mode(state.cr1, value) {
+                    return refuse(what);
+                }
                 state.cr2 = value;
             }
             reg::OAR1 => state.oar1 = value,
@@ -893,7 +1058,7 @@ impl Regs {
             reg::DR => self.write_dr(value as u8, cx)?,
             // Section 25.5.5: the errors are cleared by writing 0, and the rest
             // is read-only.
-            reg::SR1 => state.sr1 &= value | !ERRORS,
+            reg::SR1 => state.sr1 &= value | !CLEARED,
             reg::SR2 => {}
             // Sections 25.5.7 and 25.5.8: only "when PE = 0".
             reg::CCR if enabled && state.ccr != value => {
@@ -949,6 +1114,22 @@ impl Regs {
             });
         }
         Ok(offset)
+    }
+}
+
+/// What the model does not have of packet error checking and SMBus mode with
+/// these registers, if anything.
+fn wrong_mode(cr1: u32, cr2: u32) -> Option<&'static str> {
+    if cr1 & SMBUS == 0 && cr1 & (SMBTYPE | ENARP | ALERT) != 0 {
+        Some("SMBTYPE, ENARP or ALERT of an I2C without SMBUS")
+    } else if cr1 & (SMBTYPE | ALERT) == SMBTYPE | ALERT {
+        Some("ALERT of an I2C that is an SMBus host (SMBTYPE)")
+    } else if cr1 & (ENPEC | PEC) == PEC {
+        Some("PEC of an I2C without ENPEC")
+    } else if cr1 & ENPEC != 0 && cr2 & DMAEN != 0 {
+        Some("an I2C's packet error checking with DMA")
+    } else {
+        None
     }
 }
 

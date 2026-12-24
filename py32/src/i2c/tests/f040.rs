@@ -9,7 +9,7 @@ use super::*;
 use crate::py32f040;
 
 /// The address bytes for a write in I2C_OAR1 and I2C_OAR2.
-const FIRST: u8 = 0x42;
+pub(super) const FIRST: u8 = 0x42;
 const SECOND: u8 = 0x94;
 
 /// I2C_OAR1 with [`FIRST`]. Bit 14 is 1 after reset.
@@ -17,19 +17,19 @@ const OAR1: u32 = 0x4000 | FIRST as u32;
 /// I2C_OAR2 with [`SECOND`].
 const OAR2: u32 = SECOND as u32 | ENDUAL;
 
-fn chip(base: u32) -> Bench {
+pub(super) fn chip(base: u32) -> Bench {
     Bench::with(Config::new(py32f040::device()), base)
 }
 
 /// The board of the PY32F030's tests with a PY32F040.
-fn board() -> Board {
+pub(super) fn board() -> Board {
     let mut board = board_on(chip(I2C), 1, true);
     board.standard();
     board
 }
 
 /// The board with the I2C listening to both addresses.
-fn target() -> Board {
+pub(super) fn target() -> Board {
     let mut board = board();
     board.b.set(reg::OAR1, OAR1).set(reg::OAR2, OAR2).set(reg::CR1, PE | ACK);
     board
@@ -403,9 +403,6 @@ fn i2c2_receives_with_the_dma() {
 fn unmodelled_settings_are_faults() {
     let mut board = board_on(chip(I2C), 1, true);
     for (offset, value, expected) in [
-        (reg::CR1, SMBUS, "SMBus mode"),
-        (reg::CR1, ALERT, "SMBus mode"),
-        (reg::CR1, ENPEC, "packet error checking"),
         (reg::CR1, 1 << 2, "a reserved bit of I2C_CR1"),
         (reg::CR1, 1 << 14, "a reserved bit of I2C_CR1"),
         (reg::CR2, 1 << 6, "a reserved bit of I2C_CR2"),

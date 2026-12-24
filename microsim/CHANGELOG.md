@@ -137,6 +137,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   descriptors of audio devices.
 - PY32F071 and PY32F072: the USB device has isochronous endpoints and DMA
   requests.
+- PY32F040 and PY32F07x: the I2Cs have packet error checking, and I2C1 the SMBus
+  mode.
 
 ## 0.1.0
 

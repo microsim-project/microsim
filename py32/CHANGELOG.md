@@ -54,6 +54,9 @@ What changes for users of `microsim-py32`.
   OSC32_IN.
 - PY32F071 and PY32F072: the USB device has isochronous endpoints, with ISO
   Update, UnderRun, OverRun and DataError, and the DMA requests of its endpoints.
+- PY32F040 and PY32F07x: the I2Cs have packet error checking, and I2C1 the SMBus
+  mode, with its time-outs, SMBA, and the default, host and alert response
+  addresses. They were faults before.
 
 ## 0.1.0
 

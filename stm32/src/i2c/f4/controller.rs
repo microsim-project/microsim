@@ -3,7 +3,7 @@
 
 use microsim_core::sim::first;
 
-use super::bus::{Bus, Stopped};
+use super::bus::{Bus, LOW, MASTER_EXTENDS, Stopped};
 use super::{ACK, ADD10, ADDR, AF, ARLO, BERR, BTF, BUSY, MSL, SB, START, STOP, TRA};
 
 const PREVENTED: &str = "a repeated START or a STOP that another device on the I2C bus prevents";
@@ -35,11 +35,15 @@ pub(super) struct Controller<'a, 'b> {
     hold: u64,
     /// When the controller last pulled SCL low.
     low_at: u64,
+    /// For how many cycles others have held SCL low since START.
+    waited: u64,
+    /// The transfer has timed out, and only a STOP is left.
+    timed_out: bool,
 }
 
 impl<'a, 'b> Controller<'a, 'b> {
     pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
-        bus.begin("an I2C controller");
+        bus.begin("an I2C controller", MASTER_EXTENDS);
         bus.cx.regs(|regs| {
             let (low, high) = regs.clock();
             Controller {
@@ -48,6 +52,8 @@ impl<'a, 'b> Controller<'a, 'b> {
                 rise: u64::from(regs.state.trise) * regs.pclk,
                 hold: regs.hold().min(low.saturating_sub(1)) * regs.pclk,
                 low_at: 0,
+                waited: 0,
+                timed_out: false,
                 bus,
             }
         })
@@ -56,12 +62,13 @@ impl<'a, 'b> Controller<'a, 'b> {
     fn scl_low(&mut self) {
         self.bus.drive(self.bus.scl, false);
         self.low_at = self.bus.cx.now();
+        self.bus.low_since = Some(self.low_at);
     }
 
     /// Release SCL at the end of the low time, with SDA changed now, and look
     /// at it TRISE later. If a target still holds it low, wait for it to rise.
     /// Returns when the high time ends.
-    async fn scl_high(&self) -> Result<u64, Stopped> {
+    async fn scl_high(&mut self) -> Result<u64, Stopped> {
         // After a wait for software SDA changes late, and has the same set-up
         // time as without one.
         let released = self.bus.cx.now() + self.low - self.hold;
@@ -69,13 +76,34 @@ impl<'a, 'b> Controller<'a, 'b> {
         self.bus.drive(self.bus.scl, true);
         self.bus.until(released + self.rise).await?;
         if self.bus.level(self.bus.scl)? {
+            self.bus.low_since = None;
             return Ok(released + self.high);
         }
+        // From here on it is another device that holds SCL low.
+        let start = self.bus.cx.now();
         while !self.bus.level(self.bus.scl)? {
-            first([self.bus.cx.changed(self.bus.scl.input), self.bus.cx.written()]).await;
+            let limit = self.waiting_limit(start);
+            if limit.is_some_and(|limit| self.bus.cx.now() >= limit) {
+                return Err(Stopped::TimedOut);
+            }
+            let changes = [self.bus.cx.changed(self.bus.scl.input), self.bus.cx.written()];
+            let limit = limit.map(|limit| self.bus.cx.until(limit));
+            first(changes.into_iter().chain(limit)).await;
             self.bus.check()?;
         }
+        self.waited += self.bus.cx.now() - start;
+        self.bus.low_since = None;
         Ok(self.bus.cx.now() + self.high - self.rise)
+    }
+
+    /// When a wait since `start` for another device to let go of SCL has been
+    /// too long.
+    fn waiting_limit(&self, start: u64) -> Option<u64> {
+        if self.timed_out {
+            return None;
+        }
+        let extended = self.bus.limit(LOW).map(|limit| start + limit - self.waited);
+        extended.into_iter().chain(self.bus.low_limit()).min()
     }
 
     /// Watch the lines until `until`, with SCL released and SDA at `sda` once a
@@ -104,7 +132,7 @@ impl<'a, 'b> Controller<'a, 'b> {
     /// The I²C specification has no arbitration between a START or STOP and
     /// other bits (UM10204 rev 7.0 section 3.1.8), and the manual does not say
     /// what the I2C does if another device is in its way.
-    async fn set_up(&self, sda: bool) -> Result<(), Stopped> {
+    async fn set_up(&mut self, sda: bool) -> Result<(), Stopped> {
         let end = self.scl_high().await?;
         let clear = self.bus.level(self.bus.sda)? == sda
             && matches!(self.hold_high(end, sda).await?, High::Whole);
@@ -159,6 +187,7 @@ impl<'a, 'b> Controller<'a, 'b> {
 
     /// Send a byte. Returns whether the target acknowledged it.
     async fn send(&mut self, byte: u8) -> Result<bool, Stopped> {
+        self.bus.held = 0;
         for index in (0..8).rev() {
             self.send_bit(byte >> index & 1 != 0).await?;
         }
@@ -167,6 +196,7 @@ impl<'a, 'b> Controller<'a, 'b> {
 
     /// Receive the eight bits of a byte.
     async fn receive(&mut self) -> Result<u8, Stopped> {
+        self.bus.held = 0;
         let mut byte = 0;
         for _ in 0..8 {
             byte = byte << 1 | u8::from(self.read_bit().await?);
@@ -179,9 +209,17 @@ impl<'a, 'b> Controller<'a, 'b> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.unusable(bus)) {
             return Err(self.bus.fault(what));
         }
-        let result = self.transfers().await;
-        if !matches!(result, Err(Stopped::Lost)) {
-            return result;
+        match self.transfers().await {
+            Err(Stopped::Lost) => {}
+            Err(Stopped::TimedOut) => {
+                // PY32F040 Reference Manual V0.2 section 28.5.6, TIMEOUT: "when
+                // this bit is set in master mode: hardware issues a stop
+                // condition".
+                self.timed_out = true;
+                self.bus.time_out();
+                return self.stop().await;
+            }
+            result => return result,
         }
         // Section 25.3.6.3. SCL and SDA are released. A START or STOP that
         // software has set waits for the bus to be idle.
@@ -207,6 +245,7 @@ impl<'a, 'b> Controller<'a, 'b> {
         // Neither is low, but one may float.
         self.bus.level(self.bus.scl)?;
         self.bus.level(self.bus.sda)?;
+        self.bus.cx.regs(|regs| regs.state.pec = 0);
         self.start_condition().await
     }
 
@@ -260,7 +299,11 @@ impl<'a, 'b> Controller<'a, 'b> {
     /// sets STOP instead.
     async fn address(&mut self) -> Result<Option<u8>, Stopped> {
         self.bus.stretch(|state| state.address.is_some() || state.cr1 & STOP != 0).await?;
-        Ok(self.bus.change(|state| state.address.take()))
+        Ok(self.bus.change(|state| {
+            let address = state.address.take()?;
+            state.count(address);
+            Some(address)
+        }))
     }
 
     /// The address that software writes for SB, and the bytes after it.
@@ -292,7 +335,7 @@ impl<'a, 'b> Controller<'a, 'b> {
 
     /// What START and STOP ask for after a byte, if either is set.
     fn next(&self) -> Result<Option<Next>, Stopped> {
-        let (cr1, waiting) = self.bus.cx.regs(|regs| (regs.state.cr1, regs.state.tx.is_some()));
+        let (cr1, waiting) = self.bus.cx.regs(|regs| (regs.state.cr1, regs.state.has_byte()));
         let next = if cr1 & STOP != 0 {
             Next::Stop
         } else if cr1 & START != 0 {
@@ -307,13 +350,13 @@ impl<'a, 'b> Controller<'a, 'b> {
     }
 
     /// Hold SCL low until START or STOP is set.
-    async fn ended(&self) -> Result<Next, Stopped> {
+    async fn ended(&mut self) -> Result<Next, Stopped> {
         self.bus.stretch(|state| state.cr1 & (START | STOP) != 0).await?;
         Ok(self.next()?.expect("START or STOP is set"))
     }
 
     /// A NACK received: AF, and what is in I2C_DR does not go out.
-    async fn nacked(&self) -> Result<Next, Stopped> {
+    async fn nacked(&mut self) -> Result<Next, Stopped> {
         self.bus.change(|state| {
             state.sr1 |= AF;
             state.sending = false;
@@ -325,19 +368,19 @@ impl<'a, 'b> Controller<'a, 'b> {
     async fn send_bytes(&mut self) -> Result<Next, Stopped> {
         self.bus.change(|state| state.sending = true);
         loop {
-            self.bus.stretch(|state| state.tx.is_some() || state.cr1 & (START | STOP) != 0).await?;
+            self.bus.stretch(|state| state.has_byte() || state.cr1 & (START | STOP) != 0).await?;
             if let Some(next) = self.next()? {
                 return Ok(next);
             }
             let byte = self.bus.change(|state| {
                 state.sr1 &= !BTF;
-                state.tx.take().expect("I2C_DR has a byte")
+                state.next_byte().expect("there is a byte to send")
             });
             if !self.send(byte).await? {
                 return self.nacked().await;
             }
             self.bus.change(|state| {
-                if state.tx.is_none() && state.cr1 & (START | STOP) == 0 {
+                if !state.has_byte() && state.cr1 & (START | STOP) == 0 {
                     state.sr1 |= BTF;
                 }
             });
@@ -347,12 +390,13 @@ impl<'a, 'b> Controller<'a, 'b> {
     /// With POS, `before` is ACK for the first byte, and then what ACK said
     /// when the byte before was answered.
     async fn receive_bytes(&mut self, mut before: bool) -> Result<Next, Stopped> {
+        let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let acknowledge = self
-                .bus
-                .cx
-                .access(|regs, bus| regs.state.acknowledges(&mut before) && !regs.last_by_dma(bus));
+            let right = self.bus.change(|state| state.check(byte, &mut code_next));
+            let acknowledge = self.bus.cx.access(|regs, bus| {
+                regs.state.acknowledges(&mut before) && right && !regs.last_by_dma(bus)
+            });
             self.send_bit(!acknowledge).await?;
             let full = self.bus.change(|state| state.store(byte));
             if full {

@@ -320,7 +320,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "flash_f040" => (flash::add_f040, flash::F040_REGISTERS, &[]),
         "div" => (div::add, div::REGISTERS, &[]),
         "gpio_f040" => (gpio::add_f040, microsim_stm32::gpio::REGISTERS, &[]),
-        "i2c_f040" => (i2c::add_f040, i2c::F040_REGISTERS, i2c::SIGNALS),
+        "i2c_f040" => (i2c::add_f040, i2c::F040_REGISTERS, i2c::SMBUS_SIGNALS),
         "lcd" => (lcd::add, lcd::REGISTERS, &[]),
         "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
         "opa" => (opa::add, opa::REGISTERS, &[]),

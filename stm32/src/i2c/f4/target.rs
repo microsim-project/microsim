@@ -38,10 +38,10 @@
 // of the first byte, whether a START and STOP without a clock between them set
 // BERR, and when SDA changes and SCL is let go.
 
-use super::bus::{Bus, Event, Stopped};
+use super::bus::{Bus, Event, LOW, Stopped};
 use super::{
-    ACK, ADD, ADDMODE, ADDR, AF, BERR, BTF, DUALF, ENDUAL, ENGC, GENCALL, NOSTRETCH, OVR, STOPF,
-    State, TRA,
+    ACK, ADD, ADDMODE, ADDR, AF, ALERT, BERR, BTF, DUALF, ENARP, ENDUAL, ENGC, GENCALL, NOSTRETCH,
+    OVR, SMBALERT, SMBDEFAULT, SMBHOST, SMBTYPE, SMBUS, STOPF, State, TRA,
 };
 
 /// Why a target stopped following a byte.
@@ -76,18 +76,29 @@ pub(super) struct Target<'a, 'b> {
 
 impl<'a, 'b> Target<'a, 'b> {
     pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
-        bus.begin("an I2C target");
+        bus.begin("an I2C target", LOW);
         let hold = bus.cx.regs(|regs| regs.hold() * regs.pclk);
         Target { bus, hold, low_at: 0, clocks: 0, addressing: true, selected: false }
     }
 
     /// Follow the bus from a START on.
     pub(super) async fn run(&mut self) -> Result<(), Stopped> {
+        self.bus.cx.regs(|regs| regs.state.pec = 0);
         loop {
             self.clocks = 0;
             self.addressing = true;
             let stop = match self.transfer().await {
                 Ok(()) => return Ok(()),
+                Err(End::Stopped(Stopped::TimedOut)) => {
+                    // PY32F040 Reference Manual V0.2 section 28.5.6, TIMEOUT:
+                    // "the slave device resets communication and the hardware
+                    // releases the bus".
+                    self.bus.drive(self.bus.sda, true);
+                    self.bus.drive(self.bus.scl, true);
+                    self.bus.time_out();
+                    self.bus.change(State::end_transfer);
+                    return Ok(());
+                }
                 Err(End::Stopped(stopped)) => return Err(stopped),
                 Err(End::Start) => false,
                 Err(End::Stop) => true,
@@ -112,9 +123,11 @@ impl<'a, 'b> Target<'a, 'b> {
     /// The address, up to the eighth clock of its last byte. Returns the flag
     /// in I2C_SR2 that tells which it is, and whether it is for a read, if the
     /// target answers it.
+    /// For an SMBus alert it is SMBALERT in I2C_SR1.
     async fn address(&mut self) -> Result<Option<(u32, bool)>, End> {
         let selected = std::mem::take(&mut self.selected);
         let first = self.receive().await?;
+        self.bus.cx.regs(|regs| regs.state.count(first));
         let read = first & 1 != 0;
         if !self.bus.cx.regs(|regs| regs.state.answers_header(first)) {
             let matched = self.bus.cx.regs(|regs| regs.state.answers(first));
@@ -124,6 +137,7 @@ impl<'a, 'b> Target<'a, 'b> {
             self.acknowledge().await?;
             self.set_sda(true).await?;
             let low = self.receive().await?;
+            self.bus.cx.regs(|regs| regs.state.count(low));
             self.selected = self
                 .bus
                 .cx
@@ -157,8 +171,9 @@ impl<'a, 'b> Target<'a, 'b> {
         }
         self.bus.change(|state| {
             state.addressed = true;
-            state.sr1 |= ADDR;
-            state.sr2 |= if read { TRA } else { 0 } | matched;
+            let alert = matched & SMBALERT;
+            state.sr1 |= ADDR | alert;
+            state.sr2 |= if read { TRA } else { 0 } | matched & !alert;
         });
         self.set_sda(true).await?;
         if held {
@@ -181,7 +196,7 @@ impl<'a, 'b> Target<'a, 'b> {
         self.bus.check()?;
         let event = self.bus.event().await;
         self.bus.check()?;
-        Ok(event)
+        Ok(event?)
     }
 
     /// Wait for SCL to rise, and return SDA.
@@ -239,9 +254,12 @@ impl<'a, 'b> Target<'a, 'b> {
     async fn receive_bytes(&mut self) -> Result<(), End> {
         // What ACK said when the byte before was answered, for POS.
         let mut before = self.bus.cx.regs(|regs| regs.state.cr1 & ACK != 0);
+        let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let acknowledge = self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before));
+            let right = self.bus.change(|state| state.check(byte, &mut code_next));
+            let acknowledge =
+                self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before)) && right;
             if acknowledge {
                 self.set_sda(false).await?;
             }
@@ -292,7 +310,7 @@ impl<'a, 'b> Target<'a, 'b> {
                 });
                 return self.ended().await;
             }
-            held = self.stretches() && self.bus.cx.regs(|regs| regs.state.tx.is_none());
+            held = self.stretches() && self.bus.cx.regs(|regs| !regs.state.has_byte());
             if held {
                 self.bus.drive(self.bus.scl, false);
                 self.bus.change(|state| state.sr1 |= BTF);
@@ -304,7 +322,7 @@ impl<'a, 'b> Target<'a, 'b> {
     /// of SCL.
     async fn first_bit(&mut self, held: bool) -> Result<u8, End> {
         if held {
-            self.bus.stretch(|state| state.tx.is_some()).await?;
+            self.bus.stretch(State::has_byte).await?;
         }
         let first = |byte: u8| byte >> 7 != 0;
         // Without a byte SDA already has the bit that goes out if none comes.
@@ -333,7 +351,7 @@ impl<'a, 'b> Target<'a, 'b> {
     /// The byte in I2C_DR, now in the shift register.
     fn take(&self) -> Option<u8> {
         self.bus.change(|state| {
-            let byte = state.tx.take()?;
+            let byte = state.next_byte()?;
             state.sr1 &= !BTF;
             state.sent = byte;
             Some(byte)
@@ -360,7 +378,13 @@ impl State {
     /// ADDMODE: "1: 10-bit slave address (not responding to a 7-bit address)".
     fn answers(&self, address: u8) -> Option<u32> {
         let own = |register: u32| u32::from(address & !1) == register & 0xFE;
+        let smbus = |bits: u32| self.cr1 & (bits | SMBUS | SMBTYPE) == bits | SMBUS;
         let matched = match address {
+            // The addresses of the SMBus specification 2.0 table 4: the default
+            // one of a device, the host's, and the alert response's.
+            0xC2 | 0xC3 if smbus(ENARP) => SMBDEFAULT,
+            0x10 | 0x11 if smbus(ENARP | SMBTYPE) => SMBHOST,
+            0x18 | 0x19 if smbus(ALERT) => SMBALERT,
             0 if self.cr1 & ENGC != 0 => GENCALL,
             0 | 1 => return None,
             _ if self.oar1 & ADDMODE != 0 => return None,
