@@ -118,10 +118,7 @@ const LINES: &[(u32, &str, &str)] = &[
 /// generator's lines and the reserved ones.
 pub fn request_signal(line: u32) -> Option<String> {
     let &(_, peripheral, request) = LINES.iter().find(|&&(known, ..)| known == line)?;
-    Some(match request {
-        "" => format!("{peripheral}_DMA"),
-        request => request_of(peripheral, request),
-    })
+    Some(request_of(peripheral, request))
 }
 
 /// The request line of table 49 that carries `request` of `peripheral`, such as
@@ -140,9 +137,13 @@ pub fn request_lines(chip: &Description) -> impl Iterator<Item = (u32, String)> 
 }
 
 /// The signal of a peripheral's DMA request, such as `"USART1_TX_DMA"` for
-/// `request_of("USART1", "TX")`.
+/// `request_of("USART1", "TX")`, or `"ADC_DMA"` for the only one of a
+/// peripheral, `request_of("ADC", "")`.
 pub fn request_of(peripheral: &str, request: &str) -> String {
-    format!("{peripheral}_{request}_DMA")
+    match request {
+        "" => format!("{peripheral}_DMA"),
+        request => format!("{peripheral}_{request}_DMA"),
+    }
 }
 
 /// The signal on which the DMA acknowledges the request on `signal`, such as

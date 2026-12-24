@@ -88,6 +88,8 @@
 //! DMAs tell the peripherals what the channels that serve them have done by
 //! request signal, in [`dmamux::Routes::fixed`]. A transfer to or from GPIO,
 //! which is on the AHB, is a fault as one to any peripheral off the APB.
+//!
+//! The STM32F4's DMA has streams instead, and a model of its own, [`f4`].
 // TODO: route the requests of the other peripherals of tables 76 and 78 when
 // they are modelled.
 
@@ -353,15 +355,7 @@ fn add_routed(
     traits: Traits,
     fixed: bool,
 ) {
-    let lines = lines.map(|(id, signal)| {
-        let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
-        let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
-        let ready = cx.signal(&dmamux::ready_of(&signal));
-        let ready = cx.sim.add_driver(ready, INTERNAL);
-        let request = cx.signal(&signal);
-        Line { id, signal, request, acknowledge, level: false, ready, waiting: None }
-    });
-    let lines = lines.collect();
+    let lines = lines.map(|(id, signal)| Line::new(id, signal, cx)).collect();
     let gate = cx.gate(&description.name);
     let mut regs = Regs::new(description, chip, gate, lines, traits);
     regs.fixed = fixed;
@@ -523,6 +517,24 @@ struct Target {
     extra: fn(u32, bool) -> u64,
 }
 
+impl Target {
+    /// The peripherals of `chip`, those of PWR with `extra` cycles.
+    fn all(chip: &Description, extra: fn(u32, bool) -> u64) -> Vec<Target> {
+        let targets = chip.peripherals.iter().map(|p| Target {
+            first: p.base,
+            last: p.base + (p.size - 1),
+            apb: apb_of(chip, &p.name),
+            extra: if p.kind == "pwr" { extra } else { |_, _| 0 },
+        });
+        targets.collect()
+    }
+
+    /// The one of `targets` at `addr`, if one is.
+    fn at(targets: &[Target], addr: u32) -> Option<&Target> {
+        targets.iter().find(|target| (target.first..=target.last).contains(&addr))
+    }
+}
+
 /// One channel's registers, and where its transfer is.
 #[derive(Clone, Debug, Default)]
 struct Channel {
@@ -682,6 +694,39 @@ struct Line {
     waiting: Option<bool>,
 }
 
+impl Line {
+    /// The line `id`, with its request on `signal`.
+    fn new(id: u32, signal: String, cx: &mut Context) -> Self {
+        let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
+        let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
+        let ready = cx.signal(&dmamux::ready_of(&signal));
+        let ready = cx.sim.add_driver(ready, INTERNAL);
+        let request = cx.signal(&signal);
+        Line { id, signal, request, acknowledge, level: false, ready, waiting: None }
+    }
+
+    /// Acknowledge the request.
+    fn acknowledge(&mut self, cx: &mut BusCx) {
+        self.level = !self.level;
+        cx.drive(self.acknowledge, if self.level { Drive::High } else { Drive::Low });
+    }
+
+    /// Drive the ready signal, if it changed.
+    fn drive_ready(&mut self, waiting: bool, cx: &mut BusCx) {
+        if self.waiting != Some(waiting) {
+            self.waiting = Some(waiting);
+            cx.drive(self.ready, if waiting { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Go on with the acknowledge at `level`, where it was before the DMA was
+    /// reset, as every change of it is one.
+    fn keep(&mut self, level: bool, cx: &mut BusCx) {
+        self.level = level;
+        cx.drive(self.acknowledge, if level { Drive::High } else { Drive::Low });
+    }
+}
+
 impl Regs {
     fn new(
         description: &PeripheralDescription,
@@ -690,12 +735,6 @@ impl Regs {
         lines: Vec<Line>,
         traits: Traits,
     ) -> Self {
-        let peripherals = chip.peripherals.iter().map(|p| Target {
-            first: p.base,
-            last: p.base + (p.size - 1),
-            apb: apb_of(chip, &p.name),
-            extra: if p.kind == "pwr" { traits.extra_pwr_cycles } else { |_, _| 0 },
-        });
         let irqs = interrupts_of(description);
         let channels = irqs.last().map_or(0, |(_, channels)| channels.end);
         Regs {
@@ -709,7 +748,7 @@ impl Regs {
             after_memory: None,
             serving: None,
             under_way: None,
-            peripherals: peripherals.collect(),
+            peripherals: Target::all(chip, traits.extra_pwr_cycles),
             lines,
         }
     }
@@ -735,9 +774,7 @@ impl Regs {
 
     /// The bus that `addr` is on. A peripheral elsewhere is refused.
     fn bus(&self, addr: u32, write: bool) -> Result<Bus, &'static str> {
-        let found =
-            self.peripherals.iter().find(|target| (target.first..=target.last).contains(&addr));
-        match found {
+        match Target::at(&self.peripherals, addr) {
             None => Ok(Bus::Memory),
             Some(&Target { apb: Some(apb), first, extra, .. }) => {
                 Ok(Bus::Apb(extra(addr - first, write), apb))
@@ -986,10 +1023,7 @@ impl Regs {
         for (index, line) in self.lines.iter_mut().enumerate() {
             let serves = |channel: &Channel| channel.lines.contains(&index);
             let waiting = self.channels.iter().any(|c| c.enabled() && c.ndt != 0 && serves(c));
-            if line.waiting != Some(waiting) {
-                line.waiting = Some(waiting);
-                cx.drive(line.ready, if waiting { Drive::High } else { Drive::Low });
-            }
+            line.drive_ready(waiting, cx);
         }
         self.publish_progress(cx);
     }
@@ -1048,9 +1082,7 @@ impl Regs {
             return Err("two DMA requests at once on one channel");
         }
         for line in requesting {
-            let line = &mut self.lines[line];
-            line.level = !line.level;
-            cx.drive(line.acknowledge, if line.level { Drive::High } else { Drive::Low });
+            self.lines[line].acknowledge(cx);
         }
         Ok(())
     }
@@ -1178,15 +1210,15 @@ impl Registers for Regs {
         let levels: Vec<bool> = self.lines.iter().map(|line| line.level).collect();
         self.clone_from(initial);
         for (line, level) in self.lines.iter_mut().zip(levels) {
-            // Every change of an acknowledge is one, so it stays where it is.
-            line.level = level;
-            cx.drive(line.acknowledge, if level { Drive::High } else { Drive::Low });
+            line.keep(level, cx);
         }
         self.drive_ready(cx);
         self.publish_enabled(cx);
         Ok(())
     }
 }
+
+pub mod f4;
 
 #[cfg(test)]
 mod gate_tests;
