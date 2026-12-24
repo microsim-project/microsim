@@ -23,12 +23,17 @@
 //! clock, it is not possible to stop it" (section 11.4.9). Ready flags drop six
 //! cycles after their clock is switched off (section 11.8.1).
 //!
-//! PLL1 multiplies MSIS or the HSI16, and its output R may be the system clock.
-//! It locks after DS14216 rev 5 table 87's tLOCK. Its limits, by voltage range,
-//! are checked while it is on: see [`pll::Pll::check`]. PLL1 may only start on
-//! a source that is ready, and neither its settings nor its source may change
-//! while it is on. Its source also clocks PWR's booster, which has to be ready
-//! before SYSCLK runs above 55 MHz: see `crate::pwr::u5`.
+//! The HSE runs from a crystal of 4 to 50 MHz between OSC_IN and OSC_OUT, or
+//! with HSEBYP from a clock on OSC_IN. Without one, HSEON is a fault. HSEBYP
+//! and HSEEXT stay as they are over every reset but a power-on reset (section
+//! 11.8.1). In voltage range 4 the HSE runs at up to 25 MHz (table 115).
+//!
+//! PLL1 multiplies MSIS, the HSI16 or the HSE, and its output R may be the
+//! system clock. It locks after DS14216 rev 5 table 87's tLOCK. Its limits, by
+//! voltage range, are checked while it is on: see [`pll::Pll::check`]. PLL1 may
+//! only start on a source that is ready, and neither its settings nor its
+//! source may change while it is on. Its source also clocks PWR's booster,
+//! which has to be ready before SYSCLK runs above 55 MHz: see `crate::pwr::u5`.
 //!
 //! RCC_CIER enables the clock ready interrupts, RCC_CIFR has their flags and
 //! RCC_CICR clears them. A flag rises when its clock becomes ready while its
@@ -55,10 +60,10 @@
 //! TrustZone is off, so RCC_SECCFGR reads as 0 and ignores writes (section
 //! 11.8.51), as SPRIV in RCC_PRIVCFGR does.
 //!
-//! Not modelled, and a fault: the HSE, PLL2 and PLL3, a fractional factor of
-//! PLL1, the HSI48, the SHSI, the MSI's
-//! PLL mode, its bias mode and its trimming, that of the HSI16, the clock
-//! output MCO, SysTick on another clock, switching off the clock of a whole
+//! Not modelled, and a fault: the clock security system, PLL2 and PLL3, a
+//! fractional factor of PLL1, the HSI48, the SHSI, the MSI's PLL mode, its bias
+//! mode and its trimming, that of the HSI16, the clock output
+//! MCO, SysTick on another clock, switching off the clock of a whole
 //! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
 //! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
 //! values, and setting reserved bits, and setting a bit of RCC_BDCR once
@@ -79,7 +84,8 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::{Rate, Time};
 
-use self::pll::{FROM_HSI16, FROM_MSIS, Pll};
+use self::hse::Hse;
+use self::pll::{FROM_HSE, FROM_HSI16, FROM_MSIS, Pll};
 use super::lanes;
 use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
@@ -87,6 +93,7 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
+mod hse;
 pub mod pll;
 
 pub mod reg {
@@ -145,19 +152,33 @@ pub const HSIKERON: u32 = 1 << 9;
 pub const HSIRDY: u32 = 1 << 10;
 /// HSI48ON and SHSION.
 const HSI48_SHSI: u32 = 1 << 12 | 1 << 14;
-/// HSEON, HSEBYP, CSSON and HSEEXT.
-const HSE_BITS: u32 = 1 << 16 | 0b111 << 18;
+pub const HSEON: u32 = 1 << 16;
+pub const HSERDY: u32 = 1 << 17;
+pub const HSEBYP: u32 = 1 << 18;
+pub const CSSON: u32 = 1 << 19;
+pub const HSEEXT: u32 = 1 << 20;
 pub const PLL1ON: u32 = 1 << 24;
 pub const PLL1RDY: u32 = 1 << 25;
 /// PLL2ON and PLL3ON.
 const PLL2_PLL3: u32 = 1 << 26 | 1 << 28;
 /// The ready flags, which are read-only.
 const CR_READY: u32 =
-    MSISRDY | MSIKRDY | HSIRDY | 1 << 13 | 1 << 15 | 1 << 17 | PLL1RDY | 1 << 27 | 1 << 29;
+    MSISRDY | MSIKRDY | HSIRDY | 1 << 13 | 1 << 15 | HSERDY | PLL1RDY | 1 << 27 | 1 << 29;
 /// The bits that the model keeps. HSIKERON and MSIKERON matter in Stop mode
 /// only, and MSIPLLSEL and MSIPLLFAST with MSIPLLEN only.
-const CR_KEPT: u32 =
-    MSISON | MSIKERON | MSIKON | MSIPLLSEL | MSIPLLFAST | HSION | HSIKERON | PLL1ON;
+const CR_KEPT: u32 = MSISON
+    | MSIKERON
+    | MSIKON
+    | MSIPLLSEL
+    | MSIPLLFAST
+    | HSION
+    | HSIKERON
+    | HSEON
+    | HSEBYP
+    | HSEEXT
+    | PLL1ON;
+/// The bits that only a power-on reset clears.
+const CR_POWER_ON: u32 = HSEBYP | HSEEXT;
 const CR_RESET: u32 = MSISON | MSIKON;
 
 // RCC_ICSCR1, section 11.8.2.
@@ -201,6 +222,7 @@ const CFGR3_DIS: u32 = 0b11 << 16;
 pub const LSIRDYF: u32 = 1 << 0;
 pub const MSISRDYF: u32 = 1 << 2;
 pub const HSIRDYF: u32 = 1 << 3;
+pub const HSERDYF: u32 = 1 << 4;
 pub const PLL1RDYF: u32 = 1 << 6;
 pub const MSIKRDYF: u32 = 1 << 11;
 /// Those of every clock, of which some have no model.
@@ -208,7 +230,7 @@ const READY_FLAGS: u32 = 0b1_1001_1111_1111;
 /// CSSC, which clears a flag that the model never sets.
 const CSSC: u32 = 1 << 10;
 /// The clock ready flags that the model sets.
-const FLAGS: [u32; 5] = [LSIRDYF, MSISRDYF, HSIRDYF, PLL1RDYF, MSIKRDYF];
+const FLAGS: [u32; 6] = [LSIRDYF, MSISRDYF, HSIRDYF, HSERDYF, PLL1RDYF, MSIKRDYF];
 
 /// A clock enable bit that is not a peripheral's gate.
 struct MemoryClock {
@@ -478,6 +500,7 @@ pub struct Rcc {
     msis: Oscillator,
     msik: Oscillator,
     hsi16: Oscillator,
+    hse: Hse,
     pll1: Oscillator,
     lock: Time,
     cier: u32,
@@ -532,6 +555,7 @@ impl Rcc {
             msis: msi.running(4, Time::ZERO),
             msik: msi.running(4, Time::ZERO),
             hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
+            hse: Hse::default(),
             pll1: pll1_off(cx.time("tLOCK")),
             lock: cx.time("tLOCK"),
             cier: 0,
@@ -564,6 +588,7 @@ impl Rcc {
         match tree.pll.cfgr & pll::SRC {
             FROM_MSIS => Some(self.msi.range(tree.msi_ranges()[0])),
             FROM_HSI16 => Some((self.hsi.rate, 1)),
+            FROM_HSE => self.hse.rate().map(|rate| (rate, 1)),
             _ => None,
         }
     }
@@ -573,15 +598,17 @@ impl Rcc {
         match tree.pll.cfgr & pll::SRC {
             FROM_MSIS => Some(&self.msis),
             FROM_HSI16 => Some(&self.hsi16),
+            FROM_HSE => self.hse.oscillator(),
             _ => None,
         }
     }
 
     /// SYSCLK's rate, divided by `prescaler`, to a hertz.
     fn sysclk(&self, tree: Tree, prescaler: u64) -> Rate {
-        let (rate, factor, divider) = match (tree.sws, self.pll_source(tree)) {
-            (PLL1, Some((rate, divider))) => (rate, tree.pll.n(), divider * tree.pll.r()),
-            (HSI16, _) => (self.hsi.rate, 1, 1),
+        let (rate, factor, divider) = match (tree.sws, self.pll_source(tree), self.hse.rate()) {
+            (PLL1, Some((rate, divider)), _) => (rate, tree.pll.n(), divider * tree.pll.r()),
+            (HSI16, ..) => (self.hsi.rate, 1, 1),
+            (HSE, _, Some(rate)) => (rate, 1, 1),
             _ => {
                 let (rate, divider) = self.msi.range(tree.msi_ranges()[0]);
                 (rate, 1, divider)
@@ -598,14 +625,21 @@ impl Rcc {
     /// Why the clocks that run rule out each voltage range, from range 1, if
     /// they do.
     ///
-    /// Section 11.4.10: in range 4, MSIS and MSIK are "up to 24 MHz range".
+    /// Section 11.4.10: in range 4, MSIS and MSIK are "up to 24 MHz range", and
+    /// the HSE runs at up to 25 MHz.
     fn ruled_out(&self, tree: Tree) -> [Option<PeripheralFault>; 4] {
         let [msis, msik] = tree.msi_ranges();
         let fast = tree.cr & MSISON != 0 && msis == 0 || tree.cr & MSIKON != 0 && msik == 0;
+        let fast_hse =
+            tree.cr & HSEON != 0 && self.hse.rate().is_some_and(|hse| hse.hz > hse::RANGE_4_HZ);
         [1, 2, 3, 4].map(|range| {
             if range == 4 && fast {
                 let what = "the MSI at 48 MHz in voltage range 4, which allows 24 MHz (RM0456 rev \
                             7 table 115)";
+                return Some(PeripheralFault::Unmodelled { what });
+            }
+            if range == 4 && fast_hse {
+                let what = "the HSE above 25 MHz in voltage range 4 (RM0456 rev 7 table 115)";
                 return Some(PeripheralFault::Unmodelled { what });
             }
             if tree.cr & PLL1ON == 0 {
@@ -642,12 +676,12 @@ impl Rcc {
         (booster.sysclk_hz, booster.clock) = (sysclk_hz, clock);
     }
 
-    /// The oscillator that `sw` asks for as the system clock, if it is one that
-    /// the model runs.
+    /// The oscillator that `sw` asks for as the system clock, if it is there.
     fn source(&self, sw: u32) -> Option<&Oscillator> {
         match sw {
             MSIS => Some(&self.msis),
             HSI16 => Some(&self.hsi16),
+            HSE => self.hse.oscillator(),
             PLL1 => Some(&self.pll1),
             _ => None,
         }
@@ -660,6 +694,7 @@ impl Rcc {
             LSIRDYF => shared.lsi.ready_at(),
             MSISRDYF => self.msis.ready_at(),
             HSIRDYF => self.hsi16.ready_at(),
+            HSERDYF => self.hse.oscillator().and_then(Oscillator::ready_at),
             PLL1RDYF => self.pll1.ready_at(),
             _ => self.msik.ready_at(),
         }
@@ -670,12 +705,14 @@ impl Rcc {
             reg::CR => {
                 let now = cx.clock.time_of_edge(cx.cycle);
                 let clocks = [
-                    (&self.msis, MSISRDY),
-                    (&self.msik, MSIKRDY),
-                    (&self.hsi16, HSIRDY),
-                    (&self.pll1, PLL1RDY),
+                    (Some(&self.msis), MSISRDY),
+                    (Some(&self.msik), MSIKRDY),
+                    (Some(&self.hsi16), HSIRDY),
+                    (self.hse.oscillator(), HSERDY),
+                    (Some(&self.pll1), PLL1RDY),
                 ];
-                let ready = clocks.iter().filter(|(clock, _)| clock.ready(now));
+                let ready =
+                    clocks.iter().filter(|(clock, _)| clock.is_some_and(|clock| clock.ready(now)));
                 self.tree.cr | ready.fold(0, |flags, (_, flag)| flags | flag)
             }
             reg::ICSCR1 => self.tree.icscr1,
@@ -736,8 +773,13 @@ impl Rcc {
         if new != old {
             cx.shared_mut::<Shared>().gates.pclk_changed();
         }
-        if changed {
-            cx.set_frequency(cx.cycle, rate);
+        // With the HSE from a clock on OSC_IN as SYSCLK, HCLK has its edges.
+        match self.hse.edges().filter(|_| tree.sws == HSE) {
+            Some(phase) if changed || tree.sws != self.tree.sws => {
+                cx.switch_clock(cx.cycle + 1, rate, phase);
+            }
+            None if changed => cx.set_frequency(cx.cycle, rate),
+            _ => {}
         }
         self.tree = tree;
         self.publish(cx);
@@ -797,7 +839,7 @@ impl Rcc {
         for (bits, what) in [
             (MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
             (HSI48_SHSI, "the HSI48 or the SHSI (RCC_CR HSI48ON or SHSION)"),
-            (HSE_BITS, "the HSE (RCC_CR HSEON, HSEBYP, HSEEXT or CSSON)"),
+            (CSSON, "the clock security system (RCC_CR CSSON)"),
             (PLL2_PLL3, "PLL2 or PLL3 (RCC_CR PLL2ON or PLL3ON)"),
             (!(CR_KEPT | CR_READY), RESERVED),
         ] {
@@ -805,11 +847,14 @@ impl Rcc {
                 return refused(what);
             }
         }
+        if self.tree.cr & HSEON != 0 && (value ^ self.tree.cr) & (HSEBYP | HSEEXT) != 0 {
+            return refused("a change of RCC_CR's HSEBYP or HSEEXT while HSEON is set");
+        }
         let now = cx.clock.time_of_edge(cx.cycle);
         let tree = Tree { cr: value & CR_KEPT, ..self.tree };
         let (starts, stops) = (tree.cr & !self.tree.cr, self.tree.cr & !tree.cr);
         let clocks_system = |sw| self.sw == sw || self.tree.sws == sw;
-        if [(MSISON, MSIS), (HSION, HSI16), (PLL1ON, PLL1)]
+        if [(MSISON, MSIS), (HSION, HSI16), (HSEON, HSE), (PLL1ON, PLL1)]
             .iter()
             .any(|&(on, sw)| stops & on != 0 && clocks_system(sw))
         {
@@ -817,6 +862,7 @@ impl Rcc {
         }
         if stops & MSISON != 0 && self.feeds(FROM_MSIS, cx)
             || stops & HSION != 0 && self.feeds(FROM_HSI16, cx)
+            || stops & HSEON != 0 && self.feeds(FROM_HSE, cx)
         {
             return refused("switching off the source of PLL1 or the booster while it runs");
         }
@@ -827,14 +873,26 @@ impl Rcc {
         {
             return refused("PLL1 on a source that is not ready (RM0456 rev 7 section 11.4.6)");
         }
-        let clocks = [(MSISON, &self.msis), (MSIKON, &self.msik), (HSION, &self.hsi16)];
-        if clocks.iter().any(|(on, clock)| starts & on != 0 && clock.ready(now)) {
+        let clocks = [
+            (MSISON, Some(&self.msis)),
+            (MSIKON, Some(&self.msik)),
+            (HSION, Some(&self.hsi16)),
+            (HSEON, self.hse.oscillator()),
+        ];
+        let is_ready = |clock: Option<&Oscillator>| clock.is_some_and(|clock| clock.ready(now));
+        if clocks.iter().any(|&(on, clock)| starts & on != 0 && is_ready(clock)) {
             // TODO: measure on hardware: whether an oscillator starts again
             // from the beginning when it is switched on before its ready flag
             // drops.
             return refused("switching a clock on again before its ready flag in RCC_CR drops");
         }
+        if starts & HSEON != 0 {
+            self.hse = Hse::find(value, cx)?;
+        }
         self.switch(tree, cx)?;
+        if (starts | stops) & HSEON != 0 {
+            self.hse.switch(starts & HSEON != 0, self.waker.as_ref(), cx);
+        }
         let [msis, msik] = tree.msi_ranges().map(|range| self.msi.oscillator(range));
         let (hsi16, pll1) = (self.hsi16_off(), pll1_off(self.lock));
         for (on, clock, off) in [
@@ -866,9 +924,6 @@ impl Rcc {
         let new = Pll { cfgr: value, ..self.tree.pll };
         if new.booster_divider().is_none() {
             return refused("a reserved value of RCC_PLL1CFGR's PLL1MBOOST");
-        }
-        if value & pll::SRC == pll::FROM_HSE {
-            return refused("the HSE as the source of PLL1 (RCC_PLL1CFGR PLL1SRC)");
         }
         let changed = value ^ self.tree.pll.cfgr;
         // PLL1FRACEN latches a fraction of 0, the only one there is.
@@ -1129,9 +1184,10 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.follow_sw(cx) {
+        if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.follow_sw(cx)) {
             cx.fault(fault);
         }
+        self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.update_flags(cx);
     }
 
@@ -1156,7 +1212,9 @@ impl Peripheral for Rcc {
         self.waker = Some(waker);
     }
 
-    /// The registers go back to their reset values, but for the reset flags.
+    /// The registers go back to their reset values, but for the reset flags,
+    /// and RCC_CR's HSEBYP and HSEEXT, which "are cleared upon power-on reset"
+    /// alone (section 11.8.1).
     /// The clock tree and the gates are shared, and the chip puts those back
     /// itself.
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1167,10 +1225,13 @@ impl Peripheral for Rcc {
             self.csr = 0;
         }
         self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
-        (self.tree, self.sw, self.stop_wake_up) = (Tree::RESET, MSIS, 0);
+        let kept = if cause == Reset::PowerOn { 0 } else { self.tree.cr & CR_POWER_ON };
+        self.tree = Tree { cr: CR_RESET | kept, ..Tree::RESET };
+        (self.sw, self.stop_wake_up) = (MSIS, 0);
         self.msis = self.msi.running(4, Time::ZERO);
         self.msik = self.msis.clone();
         self.hsi16 = self.hsi16_off();
+        self.hse = Hse::default();
         self.pll1 = pll1_off(self.lock);
         (self.cier, self.cifr) = (0, 0);
         // The chip has forgotten RCC's waits.
@@ -1182,6 +1243,8 @@ impl Peripheral for Rcc {
     }
 }
 
+#[cfg(test)]
+mod hse_tests;
 #[cfg(test)]
 mod pll_tests;
 #[cfg(test)]
