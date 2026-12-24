@@ -40,7 +40,8 @@
 
 use super::bus::{Bus, Event, Stopped};
 use super::{
-    ACK, ADDR, AF, BERR, BTF, DUALF, ENDUAL, ENGC, GENCALL, NOSTRETCH, OVR, STOPF, State, TRA,
+    ACK, ADD, ADDMODE, ADDR, AF, BERR, BTF, DUALF, ENDUAL, ENGC, GENCALL, NOSTRETCH, OVR, STOPF,
+    State, TRA,
 };
 
 /// Why a target stopped following a byte.
@@ -68,13 +69,16 @@ pub(super) struct Target<'a, 'b> {
     clocks: u32,
     /// The byte under way is the address.
     addressing: bool,
+    /// The last address was this target's of 10 bits: it answers the header for
+    /// a read next.
+    selected: bool,
 }
 
 impl<'a, 'b> Target<'a, 'b> {
     pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
         bus.begin("an I2C target");
         let hold = bus.cx.regs(|regs| regs.hold() * regs.pclk);
-        Target { bus, hold, low_at: 0, clocks: 0, addressing: true }
+        Target { bus, hold, low_at: 0, clocks: 0, addressing: true, selected: false }
     }
 
     /// Follow the bus from a START on.
@@ -105,22 +109,48 @@ impl<'a, 'b> Target<'a, 'b> {
         }
     }
 
-    /// The address, and the bytes after it if it is this target's.
-    async fn transfer(&mut self) -> Result<(), End> {
-        self.fall().await?;
-        let address = self.receive().await?;
-        let Some(matched) = self.bus.cx.regs(|regs| regs.state.answers(address)) else {
-            return Ok(());
-        };
+    /// The address, up to the eighth clock of its last byte. Returns the flag
+    /// in I2C_SR2 that tells which it is, and whether it is for a read, if the
+    /// target answers it.
+    async fn address(&mut self) -> Result<Option<(u32, bool)>, End> {
+        let selected = std::mem::take(&mut self.selected);
+        let first = self.receive().await?;
+        let read = first & 1 != 0;
+        if !self.bus.cx.regs(|regs| regs.state.answers_header(first)) {
+            let matched = self.bus.cx.regs(|regs| regs.state.answers(first));
+            return Ok(matched.map(|matched| (matched, read)));
+        }
+        if !read {
+            self.acknowledge().await?;
+            self.set_sda(true).await?;
+            let low = self.receive().await?;
+            self.selected = self
+                .bus
+                .cx
+                .regs(|regs| regs.state.cr1 & ACK != 0 && u32::from(low) == regs.state.oar1 & 0xFF);
+            return Ok(self.selected.then_some((0, false)));
+        }
+        self.selected = selected;
+        Ok(selected.then_some((0, true)))
+    }
+
+    /// Answer a byte of the address with an ACK, up to the end of its clock.
+    async fn acknowledge(&mut self) -> Result<(), End> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.wrong_frequency(bus)) {
             return Err(self.bus.fault(what).into());
         }
         self.set_sda(false).await?;
         self.rise().await?;
+        self.fall().await
+    }
+
+    /// The address, and the bytes after it if it is this target's.
+    async fn transfer(&mut self) -> Result<(), End> {
         self.fall().await?;
+        let Some((matched, read)) = self.address().await? else { return Ok(()) };
+        self.acknowledge().await?;
         self.clocks = 0;
         self.addressing = false;
-        let read = address & 1 != 0;
         let held = self.stretches();
         if held {
             self.bus.drive(self.bus.scl, false);
@@ -312,18 +342,28 @@ impl<'a, 'b> Target<'a, 'b> {
 }
 
 impl State {
+    /// Whether the target answers this first byte as the header of its 10-bit
+    /// address: 11110, ADD[9:8] and the direction. PY32F040 Reference Manual
+    /// V0.2 sections 28.3.5.3 and 28.5.3.
+    fn answers_header(&self, byte: u8) -> bool {
+        let header = 0b1111_0000 | (self.oar1 & ADD) >> 8 << 1;
+        self.cr1 & ACK != 0 && self.oar1 & ADDMODE != 0 && u32::from(byte & !1) == header
+    }
+
     /// The flag in I2C_SR2 that tells which address this address byte is, if
     /// the target answers it. I2C_OAR1's has none.
     ///
     /// Section 25.5.1, ENGC: "0: Disable general call. Respond to address 00h
     /// with NACK". PY32F040 Reference Manual V0.2 section 28.5.4, ENDUAL: "In
     /// 7-bit address mode, both OAR1 and OAR2 are recognised", and section
-    /// 28.5.7, DUALF: "1: Received address matches OAR2."
+    /// 28.5.7, DUALF: "1: Received address matches OAR2." Section 28.5.3,
+    /// ADDMODE: "1: 10-bit slave address (not responding to a 7-bit address)".
     fn answers(&self, address: u8) -> Option<u32> {
         let own = |register: u32| u32::from(address & !1) == register & 0xFE;
         let matched = match address {
             0 if self.cr1 & ENGC != 0 => GENCALL,
             0 | 1 => return None,
+            _ if self.oar1 & ADDMODE != 0 => return None,
             _ if own(self.oar1) => 0,
             _ if self.oar2 & ENDUAL != 0 && own(self.oar2) => DUALF,
             _ => return None,

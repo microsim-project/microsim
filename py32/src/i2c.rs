@@ -100,12 +100,22 @@
 //! in I2C_OAR2 the target answers the address there too, and sets DUALF for it
 //! (sections 28.5.4 and 28.5.7).
 //!
-//! Not modelled, and a fault: 10-bit addresses, packet error checking, SMBus
-//! mode, and OA2MSK in I2C_OAR2, which the manual names without saying what it
-//! does.
+//! A 10-bit address goes out as the header 11110xx0 with its two highest bits
+//! and then a byte with the rest (section 28.3.5.3). An ACK of the header that
+//! software writes for SB sets ADD10. A read of I2C_SR1 and then a write of the
+//! second byte to I2C_DR clears it, and an ACK of that byte sets ADDR. To read,
+//! software sends a repeated START and the header 11110xx1. A target with
+//! ADDMODE in I2C_OAR1 answers both bytes, and the second header after them,
+//! and sets ADDR after the second byte and after the second header (figure
+//! 28-3). It does not answer 7-bit addresses then, I2C_OAR2's included.
+//!
+//! Not modelled, and a fault: packet error checking, SMBus mode, and OA2MSK in
+//! I2C_OAR2, which the manual names without saying what it does.
 // TODO: check on hardware why Puya's application note AN1034E V1.7 section 8 has
 // a target clear PE after each STOP, and set it and ACK again. It does not say
 // what fails otherwise. The model works either way.
+// TODO: check on hardware whether ADDMODE has a say in a controller's ADD10. The
+// manual has it for the "slave mode" only.
 //!
 //! # Without the clock
 //!
@@ -207,6 +217,8 @@ pub const LAST: u32 = 1 << 12;
 
 // I2C_OAR1 and I2C_OAR2, F040 RM sections 28.5.3 and 28.5.4.
 pub const ADDMODE: u32 = 1 << 15;
+/// The address in I2C_OAR1 with ADDMODE.
+const ADD: u32 = 0x3FF;
 /// Bit 14 of I2C_OAR1, which is reserved and reads as 1 after reset.
 const OAR1_RESET: u32 = 1 << 14;
 pub const ENDUAL: u32 = 1 << 0;
@@ -216,6 +228,8 @@ pub const OA2MSK: u32 = 0b111 << 8;
 pub const SB: u32 = 1 << 0;
 pub const ADDR: u32 = 1 << 1;
 pub const BTF: u32 = 1 << 2;
+/// Only on the PY32F040.
+pub const ADD10: u32 = 1 << 3;
 pub const STOPF: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
@@ -384,7 +398,7 @@ struct State {
     /// I2C_SR1, but for TxE: see [`State::sr1`].
     sr1: u32,
     sr2: u32,
-    /// The address byte written to I2C_DR for SB.
+    /// The address byte written to I2C_DR for SB or ADD10.
     address: Option<u8>,
     /// The byte in I2C_DR that is to be sent.
     tx: Option<u8>,
@@ -401,7 +415,7 @@ struct State {
     /// The transfer under way is to this target, which has not had or sent a
     /// NACK.
     addressed: bool,
-    /// I2C_SR1 was read since SB was set: a write to I2C_DR clears SB.
+    /// I2C_SR1 was read since SB or ADD10 was set: a write to I2C_DR clears it.
     seen_sb: bool,
     /// I2C_SR1 was read with ADDR set: a read of I2C_SR2 clears ADDR.
     seen_addr: bool,
@@ -594,7 +608,7 @@ impl Regs {
     fn request(&self) -> bool {
         let (sr1, cr2) = (self.state.sr1(), self.state.cr2);
         let buffer = if cr2 & ITBUFEN != 0 { TXE | RXNE } else { 0 };
-        (cr2 & ITEVTEN != 0 && sr1 & (SB | ADDR | STOPF | BTF | buffer) != 0)
+        (cr2 & ITEVTEN != 0 && sr1 & (SB | ADDR | ADD10 | STOPF | BTF | buffer) != 0)
             || (cr2 & ITERREN != 0 && sr1 & ERRORS != 0)
     }
 
@@ -635,7 +649,7 @@ impl Regs {
             }
             reg::SR1 => {
                 state.seen_addr |= state.sr1 & ADDR != 0;
-                state.seen_sb |= state.sr1 & SB != 0;
+                state.seen_sb |= state.sr1 & (SB | ADD10) != 0;
                 state.seen_stopf |= state.sr1 & STOPF != 0;
                 state.sr1()
             }
@@ -729,13 +743,14 @@ impl Regs {
 
     fn write_dr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let state = &mut self.state;
-        if state.sr1 & SB != 0 {
-            if !state.seen_sb {
+        if state.sr1 & (SB | ADD10) != 0 {
+            if !std::mem::take(&mut state.seen_sb) {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "writing the address to I2C_DR without reading I2C_SR1 after SB was set",
+                    what: "writing the address to I2C_DR without reading I2C_SR1 after SB or \
+                           ADD10 was set",
                 });
             }
-            state.sr1 &= !SB;
+            state.sr1 &= !(SB | ADD10);
             state.address = Some(value);
         } else if state.sending {
             if state.tx.is_some() {
@@ -760,9 +775,14 @@ impl Regs {
             reg::OAR1 if value & OAR1_RESET == 0 => {
                 refuse("clearing bit 14 of I2C_OAR1, which is reserved and 1 after reset")
             }
-            reg::OAR1 if value & ADDMODE != 0 => refuse("the I2C's 10-bit addresses (ADDMODE)"),
-            // "7-bit address mode: This register is not relevant."
-            reg::OAR1 if value & !(OAR1_RESET | 0x3FE) != 0 => refuse("a reserved bit of I2C_OAR1"),
+            // The table of the bits has bit 0 as reserved, where the figure has
+            // ADD0, which only a 10-bit address needs. ADD[9:8] in "7-bit
+            // address mode": "This register is not relevant."
+            reg::OAR1
+                if value & !(ADDMODE | OAR1_RESET | ADD) != 0 || value & (ADDMODE | 1) == 1 =>
+            {
+                refuse("a reserved bit of I2C_OAR1")
+            }
             reg::OAR2 if value & OA2MSK != 0 => refuse("the I2C's address mask (OA2MSK)"),
             reg::OAR2 if value & !0xFF != 0 => refuse("a reserved bit of I2C_OAR2"),
             _ => WRITABLE

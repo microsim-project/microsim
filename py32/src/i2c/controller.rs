@@ -4,7 +4,7 @@
 use microsim_core::sim::first;
 
 use super::bus::{Bus, Stopped};
-use super::{ACK, ADDR, AF, ARLO, BERR, BTF, BUSY, MSL, SB, START, STOP, TRA};
+use super::{ACK, ADD10, ADDR, AF, ARLO, BERR, BTF, BUSY, MSL, SB, START, STOP, TRA};
 
 const PREVENTED: &str = "a repeated START or a STOP that another device on the I2C bus prevents";
 
@@ -245,7 +245,7 @@ impl<'a, 'b> Controller<'a, 'b> {
         self.bus.change(|state| {
             state.end_transfer();
             state.cr1 &= !STOP;
-            state.sr1 &= !SB;
+            state.sr1 &= !(SB | ADD10);
             state.sr2 &= !(MSL | BUSY);
             state.controlling = false;
         });
@@ -256,14 +256,27 @@ impl<'a, 'b> Controller<'a, 'b> {
         if self.bus.level(self.bus.sda)? { Ok(()) } else { Err(self.bus.fault(PREVENTED)) }
     }
 
+    /// An address byte that software writes for SB or ADD10, or `None` if it
+    /// sets STOP instead.
+    async fn address(&mut self) -> Result<Option<u8>, Stopped> {
+        self.bus.stretch(|state| state.address.is_some() || state.cr1 & STOP != 0).await?;
+        Ok(self.bus.change(|state| state.address.take()))
+    }
+
     /// The address that software writes for SB, and the bytes after it.
     async fn transfer(&mut self) -> Result<Next, Stopped> {
-        self.bus.stretch(|state| state.address.is_some() || state.cr1 & STOP != 0).await?;
-        let Some(address) = self.bus.change(|state| state.address.take()) else {
-            return Ok(Next::Stop);
-        };
+        let Some(address) = self.address().await? else { return Ok(Next::Stop) };
         if !self.send(address).await? {
             return self.nacked().await;
+        }
+        if self.bus.cx.regs(|regs| regs.traits.is_f040) && address & 0xF9 == 0xF0 {
+            // The header of a 10-bit address. PY32F040 Reference Manual V0.2
+            // section 28.3.5.3.
+            self.bus.change(|state| state.sr1 |= ADD10);
+            let Some(low) = self.address().await? else { return Ok(Next::Stop) };
+            if !self.send(low).await? {
+                return self.nacked().await;
+            }
         }
         let read = address & 1 != 0;
         self.bus.change(|state| {
