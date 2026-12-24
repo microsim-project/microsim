@@ -446,15 +446,3 @@ fn freezing_the_clock_in_the_middle_of_a_packet_faults() {
         assert_eq!(mcu.write(USBCON.into(), Size::Byte, frozen), expected, "{kind:?}");
     }
 }
-
-/// Receiving on the other kinds of endpoint is not modelled.
-#[test]
-fn an_out_to_a_bulk_endpoint_faults() {
-    for kind in KINDS {
-        let mut bus = Bus::at(kind, 0, vec![(1, Step::Out(Data0, vec![1]))]);
-        bus.activate(1, 0b10 << 6, 0, 1);
-        let what = "a USB OUT transaction with a bulk or interrupt endpoint";
-        let expected = fault(kind, "USB BUS", PeripheralFault::Unmodelled { what });
-        assert_eq!(bus.try_step().map(|_| ()), expected);
-    }
-}

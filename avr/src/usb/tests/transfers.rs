@@ -16,6 +16,7 @@ use crate::usb::endpoints::*;
 
 mod control;
 mod data_in;
+mod data_out;
 
 /// A transaction with an endpoint of the device.
 #[derive(Clone, Debug)]

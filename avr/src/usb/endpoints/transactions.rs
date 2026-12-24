@@ -8,8 +8,8 @@
 use microsim_proto::usb::packet::DataPid;
 
 use super::{
-    Endpoints, PeripheralFault, UECONX_STALLRQ, UEINTX_NAKINI, UEINTX_NAKOUTI, UEINTX_RXOUTI,
-    UEINTX_RXSTPI, UEINTX_STALLEDI, UEINTX_TXINI, UNSEEN,
+    Endpoints, PeripheralFault, UECONX_STALLRQ, UEINTX_NAKINI, UEINTX_NAKOUTI, UEINTX_RXSTPI,
+    UEINTX_STALLEDI, UEINTX_TXINI, UNSEEN,
 };
 
 /// Bit 7 of a request's bmRequestType: its data goes to the host (USB 2.0 table
@@ -127,6 +127,10 @@ impl Endpoints {
     /// packet." The register's description has OVERFI in isochronous endpoints
     /// only, where that section names all. No hardware test settles which.
     ///
+    /// Section 22.13.1: "Each time the current bank is full, the RXOUTI and the
+    /// FIFOCON bits are set." A packet in the other bank sets them once the CPU
+    /// gets to it. FIFOCON of a control endpoint is "always 0" (section 22.12).
+    ///
     /// Section 22.12.2: the status stage of a control read sets TXINI too.
     pub fn answered_out(&mut self, n: usize, answer: OutAnswer, mut data: Vec<u8>) {
         if !self.active(n) {
@@ -142,7 +146,9 @@ impl Endpoints {
                 endpoint.received_toggles[usize::from(bank)] = endpoint.out_toggle;
                 endpoint.out_toggle = !endpoint.out_toggle;
                 endpoint.received.push_back(data.into());
-                endpoint.raise(UEINTX_RXOUTI, UNSEEN);
+                if endpoint.received.len() == 1 {
+                    endpoint.present(UNSEEN);
+                }
                 if endpoint.status {
                     endpoint.filling = Some(Vec::new());
                     endpoint.raise(UEINTX_TXINI, UNSEEN);

@@ -40,9 +40,6 @@ const UNCLOCKED: PeripheralFault = PeripheralFault::Undefined {
            (PLLCSR PLLE, PLOCK)",
 };
 
-const TRANSFER: PeripheralFault =
-    PeripheralFault::Unmodelled { what: "a USB OUT transaction with a bulk or interrupt endpoint" };
-
 const CORRUPTED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a USB packet with an error (UDMFN FNCERR)" };
 
@@ -252,9 +249,8 @@ async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n:
     let (control, is_in) = endpoints(cx, |all| (all.is_control(n), all.is_in(n)));
     match pid {
         TokenPid::Setup if control => setup(cx, bus, n).await,
-        TokenPid::Out if control => out(cx, bus, n).await,
+        TokenPid::Out if !is_in => out(cx, bus, n).await,
         TokenPid::In if control || is_in => r#in(cx, bus, n).await,
-        TokenPid::Out if !is_in => cx.fault(TRANSFER),
         TokenPid::Setup | TokenPid::Out | TokenPid::In => {}
     }
 }

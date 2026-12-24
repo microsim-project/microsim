@@ -12,9 +12,10 @@
 //! the VBUS pad and its transition interrupt (section 21.11), the device's
 //! general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and UDMFN, and
 //! the endpoints at their registers, UENUM to UEINT, with the transfers of
-//! control and IN endpoints. [`endpoints`] has what of the endpoints is
-//! modelled. Clearing USBE resets the device (section 21.6.2), and while USBE
-//! is clear or FRZCLK set only the registers of section 21.7.3 can be accessed.
+//! control, bulk and interrupt endpoints. [`endpoints`] has what of the
+//! endpoints is modelled. Clearing USBE resets the device (section 21.6.2), and
+//! while USBE is clear or FRZCLK set only the registers of section 21.7.3 can
+//! be accessed.
 //!
 //! The device attaches to the bus with the pull-up on D+, which UDCON's
 //! DETACH switches, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2).
@@ -35,10 +36,9 @@
 //! the rest of the chip, so the controller has no clock until the firmware
 //! starts the PLL again. The datasheets do not say so.
 //!
-//! Not modelled, and a fault when used: bulk and interrupt OUT transactions,
-//! packets with an error, and so FNCERR, low speed (LSM), remote
-//! wake-up (RMWKUP), and on the ATmega16U2 direct drive of D+ and D- and
-//! reading them (UPOE).
+//! Not modelled, and a fault when used: isochronous endpoints, packets with an
+//! error, and so FNCERR, low speed (LSM), remote wake-up (RMWKUP), and on the
+//! ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It

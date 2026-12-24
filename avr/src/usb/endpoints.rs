@@ -3,8 +3,7 @@
 //!
 //! Modelled at the registers: selecting, enabling, configuring and resetting
 //! endpoints, the allocation of their memory, and the CPU's side of their
-//! banks. [`transactions`] has the host's side. Only a control endpoint
-//! receives packets: an OUT endpoint's banks stay empty.
+//! banks. [`transactions`] has the host's side.
 //!
 //! A control endpoint has one bank for both directions. The model keeps what
 //! was received apart from what is to be sent, as the firmware can hand over
@@ -280,6 +279,13 @@ impl Endpoint {
             let fifocon = if self.is_control() { 0 } else { UEINTX_FIFOCON };
             self.raise(UEINTX_TXINI | fifocon, cycle);
         }
+    }
+
+    /// Tell the CPU of the packet received in the bank it has, raising RXOUTI
+    /// and, but for a control endpoint, FIFOCON at `cycle`.
+    fn present(&mut self, cycle: u64) {
+        let fifocon = if self.is_control() { 0 } else { UEINTX_FIFOCON };
+        self.raise(UEINTX_RXOUTI | fifocon, cycle);
     }
 
     /// The endpoint's interrupt, EPINTx: a flag of UEINTX with its enable in
@@ -740,16 +746,26 @@ impl Endpoints {
     /// always be cleared before clearing FIFOCON": a write that clears
     /// FIFOCON while TXINI stays set faults, and one that clears both is
     /// taken as clearing TXINI first.
+    ///
+    /// Clearing FIFOCON of an OUT endpoint frees the bank. Section 22.13.1:
+    /// "RXOUTI shall always be cleared before clearing FIFOCON", which the
+    /// model treats the same way.
     fn write_ueint(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
         let flags = endpoint.flags & (value | UEINTX_FIFOCON);
+        let release = endpoint.flags & UEINTX_FIFOCON != 0 && value & UEINTX_FIFOCON == 0;
         if !endpoint.is_in() {
-            // An OUT endpoint's FIFOCON is set only as a bank is received,
-            // which does not happen in the model.
+            if release && flags & UEINTX_RXOUTI != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "clearing FIFOCON before RXOUTI (UEINTX)",
+                });
+            }
             endpoint.flags = flags;
+            if release {
+                endpoint.free(cycle);
+            }
             return Ok(());
         }
-        let release = endpoint.flags & UEINTX_FIFOCON != 0 && value & UEINTX_FIFOCON == 0;
         if release && flags & UEINTX_TXINI != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "clearing FIFOCON before TXINI (UEINTX)",
@@ -850,6 +866,21 @@ impl Endpoint {
             self.bank ^= 1;
         }
         self.offer(cycle);
+    }
+
+    /// Free the bank of an OUT endpoint that the CPU has, as clearing FIFOCON
+    /// does, and move on to the next bank at `cycle`. Section 22.13.1: "The
+    /// RXOUTI and FIFOCON bits are then updated by hardware in accordance with
+    /// the status of the new bank." What the CPU has not read is lost.
+    fn free(&mut self, cycle: u64) {
+        self.flags &= !UEINTX_FIFOCON;
+        self.received.pop_front();
+        if self.banks() == 2 {
+            self.bank ^= 1;
+        }
+        if !self.received.is_empty() {
+            self.present(cycle);
+        }
     }
 
     /// Kill the last bank handed over, as setting KILLBK does (section

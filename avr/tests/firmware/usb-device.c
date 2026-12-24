@@ -138,7 +138,6 @@ static void get_descriptor(const struct request *r) {
 
 /* CLEAR_FEATURE and SET_FEATURE of ENDPOINT_HALT. */
 static void halt(uint8_t n, uint8_t set) {
-    acknowledge();
     cli();
     UENUM = n;
     if (set) {
@@ -151,6 +150,7 @@ static void halt(uint8_t n, uint8_t set) {
     }
     UENUM = 0;
     sei();
+    acknowledge();
 }
 
 static void answer(const struct request *r) {
