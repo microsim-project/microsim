@@ -310,8 +310,7 @@ fn what_the_outputs_do_not_have_is_refused() {
     let mut p = pins();
     // As the board pulls PC13 up.
     p.drive("PC13", Drive::PullUp);
-    let on_input =
-        "an output of the RTC on a pin that a tamper input or RTC_TS has (RM0444 rev 6 table 153)";
+    let on_input = "an output of the RTC on a pin that a tamper input or RTC_TS has (RM0444 rev 6 table 153, RM0383 rev 4 table 25, RM0316 rev 10 table 136)";
     p.set(TAMP_CR1, TAMP_CR1_RESET | 1);
     assert_eq!(p.write(RTC + reg::CR, WAKES), refused(on_input));
     // On PA4 it may.
@@ -483,8 +482,7 @@ fn what_calib_does_not_have_is_refused() {
     let mut p = pins();
     let stopped = "the RTC's calibration output CALIB while the calendar does not count";
     assert_eq!(p.write(RTC + reg::CR, COE), refused(stopped));
-    let irregular =
-        "CALIB with prescalers that do not make it a square wave (RM0444 rev 6 section 30.3.15)";
+    let irregular = "CALIB with prescalers that do not make it a square wave (RM0444 rev 6 section 30.3.15, RM0383 rev 4 section 17.3.14, RM0316 rev 10 section 27.3.15)";
     for (prer, cosel) in [(0x005F_00FF, 0), (0x001F_00FF, 0), (FAST, COSEL), (0x007F_017F, COSEL)] {
         let mut p = pins();
         p.counting(prer);

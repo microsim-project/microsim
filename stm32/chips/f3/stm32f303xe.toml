@@ -20,6 +20,8 @@ name = "STM32F303xE"
 # gives the core's EVENTOUT, the IRTIM's IR-OUT, here IR_OUT, the debug port's
 # SWDIO-JTMS, SWCLK-JTCK, JTDI, JTDO-TRACESWO and JTRST, where each of two
 # names is a signal, and the trace port's TRACECK and TRACED0 to TRACED3.
+# Table 13 gives PC13, PA0 and PE6 the RTC's additional functions RTC_TAMP1 to
+# RTC_TAMP3, RTC_OUT and RTC_TS.
 signals = [
   "OSC_IN",
   "OSC_OUT",
@@ -41,6 +43,11 @@ signals = [
   "TRACED1",
   "TRACED2",
   "TRACED3",
+  "RTC_TAMP1",
+  "RTC_TAMP2",
+  "RTC_TAMP3",
+  "RTC_OUT",
+  "RTC_TS",
 ]
 
 # ES0261 rev 5 covers revision Y alone, whose REV_ID RM0316 rev 10 section
@@ -107,6 +114,7 @@ af.8 = "COMP.COMP1_OUT"
 af.9 = "TIM8.BKIN"
 af.10 = "TIM8.ETR"
 af.15 = "EVENTOUT"
+functions = ["RTC_TAMP2"]
 checked = true
 
 [pad.PA1]
@@ -520,6 +528,7 @@ checked = true
 [pad.PC13]
 af.1 = "EVENTOUT"
 af.4 = "TIM1.CH1N"
+functions = ["RTC_TAMP1", "RTC_TS", "RTC_OUT"]
 output = "power_switch"
 checked = true
 
@@ -707,6 +716,7 @@ af.1 = "EVENTOUT"
 af.5 = "SPI4.MOSI"
 af.6 = "TIM20.CH3N"
 af.12 = "FMC.A22"
+functions = ["RTC_TAMP3"]
 checked = true
 
 [pad.PE7]

@@ -233,10 +233,32 @@
 // TODO: measure on hardware: the F3's RTC timing, as on the G0: INITF, the
 // calendar's start, ALRxWF, WUTWF and the first WUTF.
 //!
-//! Not modelled, and a fault: the timestamp, the tampers and RTC_TAFCR but at
-//! 0, the outputs, HSE/32 as RTCCLK, which RCC refuses, a write to RTC_WUTR
-//! while WUTE is set, which section 27.3.7 rules out, and Stop and Standby
-//! mode, which RCC refuses too.
+//! The timestamp input RTC_TS, the tamper input RTC_TAMP1 and the output
+//! RTC_OUT are on PC13, RTC_TAMP2 on PA0 and RTC_TAMP3 on PE6 (DocID026415 rev
+//! 5 table 13). "TSF is set 2 ck_apre cycles after the time-stamp event
+//! occurs", and "There is no delay in the setting of TSOVF" (section 27.3.13).
+//! As on the G0, TSE set at the pin's active level takes no timestamp.
+// TODO: measure on hardware: whether it does on the F3.
+//!
+//! RTC_TAFCR sets the tamper inputs up, whose detection is that of the G0's
+//! TAMP (see [`crate::tamp`]) but for this: an input enabled at its active
+//! level is an event in edge detection too (section 27.3.14). TAMPxF rises at
+//! once in edge detection, and three ticks of ck_apre after the event with
+//! filtering, or with TAMPTS, together with TSF. An event clears the backup
+//! registers, which take no writes while a TAMPxF is set (section 27.6.19).
+//! TAMPIE requests the interrupt on the timestamp's line.
+// TODO: measure on hardware: the first sample after an input is enabled (the
+// model: 30 edges, as measured on the G0).
+//!
+//! The output carries RTC_ALARM, with OSEL, or RTC_CALIB, with COE: see
+//! [`output`].
+//!
+//! Not modelled, and a fault: RTC_TAFCR's control of PC13 to PC15, HSE/32 as
+//! RTCCLK, which RCC refuses, a write to RTC_WUTR while WUTE is set, which
+//! section 27.3.7 rules out, a change of a tamper input's TAMPxTRG or of the
+//! filter while it is enabled, which section 27.6.16 rules out, RTC_TS on the
+//! pin of a tamper input with filtering without TAMPTS, which section 27.3.13
+//! rules out, and Stop and Standby mode, which RCC refuses too.
 //!
 //! # The STM32F4
 //!
@@ -256,7 +278,15 @@
 //! TSE set at the pin's active level takes no timestamp.
 // TODO: measure on hardware: whether it does on the F4.
 //!
-//! Two errata of ES0287 rev 6 are findings: INIT set again too soon (section
+//! The tamper input and the output are the F3's, with RTC_TAMP1 and RTC_OUT on
+//! PC13 and no others (section 8.3.15). The manual gives no latency for TAMP1F,
+//! and the model has the F3's.
+// TODO: measure on hardware: the F4's latency of TAMP1F, with filtering and
+// with TAMPTS.
+//!
+//! Three errata of ES0287 rev 6 are findings. By section 2.8.1, disabling a
+//! tamper input in edge detection of a falling edge while its pin is high is a
+//! false tamper event. The others are INIT set again too soon (section
 //! 2.8.4), and section 2.8.2. By that, reading RTC_SSR or RTC_TR "one APB clock
 //! period before the shadow registers are updated" may not keep the higher
 //! registers. The model does not keep them then, and reports it if the copy
@@ -264,7 +294,7 @@
 //! 2.8.3) comes of EXTI's line seeing one edge.
 //!
 //! Not modelled, and a fault: the coarse calibration of RTC_CALIBR and DCE, and
-//! what the F3's does not have but the timestamp.
+//! what the F3's does not have.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -276,6 +306,8 @@ use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
+use crate::tamp::TAMPFLT;
+use crate::tamp::input::{Found, Inputs, Setup};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, pwr,
 };
@@ -448,6 +480,8 @@ pub struct Layout {
     timestamp: bool,
     /// It has a model of the outputs: see [`output`].
     outputs: bool,
+    /// It has the tamper inputs, which RTC_TAFCR sets up, and no TAMP.
+    tafcr: Option<Tafcr>,
     /// Its ALRxWF fall while their alarm is enabled or in initialisation
     /// mode, as the manuals have them. Otherwise they always read 1.
     alarm_write_flags: bool,
@@ -463,6 +497,50 @@ pub struct Layout {
     /// after the one that takes the clearing of INIT, where otherwise it
     /// counts from the fourth edge after the write.
     falling_ticks: bool,
+}
+
+/// What differs between RTC_TAFCR of the families that have it.
+#[derive(Clone, Copy, Debug)]
+struct Tafcr {
+    /// The bits that the manual gives it.
+    bits: u32,
+    /// What names the erratum of an input disabled in edge detection of a
+    /// falling edge, which is an event while its pin is high, if it has it.
+    disable_erratum: Option<&'static str>,
+    /// Its RTC_ALARM output in open-drain mode needs the GPIO in input mode.
+    alarm_needs_input: bool,
+}
+
+// RTC_TAFCR, RM0316 rev 10 section 27.6.16 and RM0383 rev 4 section 17.6.17.
+pub const TAMP1E: u32 = 1 << 0;
+pub const TAMP1TRG: u32 = 1 << 1;
+pub const TAMPIE: u32 = 1 << 2;
+/// RTC_TAFCR's TAMPTS, which the STM32G0's RTC_CR has.
+pub const TAFCR_TAMPTS: u32 = 1 << 7;
+/// TAMPFREQ, TAMPFLT, TAMPPRCH and TAMPPUDIS, in the order of TAMP_FLTCR.
+const TAFCR_FILTER: u32 = 0xFF << 8;
+/// ALARMOUTTYPE, or PC13VALUE of the STM32F3: RTC_ALARM is push-pull.
+pub const ALARMOUTTYPE: u32 = 1 << 18;
+/// The F4's TAMP1INSEL and TSINSEL, whose 1 is reserved.
+const INSEL: u32 = 0b11 << 16;
+/// The F3's TAMP2E, TAMP2TRG, TAMP3E and TAMP3TRG.
+const TAMP23: u32 = 0b1111 << 3;
+/// The F3's PC13MODE, PC14MODE and PC15MODE, with the last two's VALUE.
+const PC_MODES: u32 = 0b11_1110 << 18;
+const F4_TAFCR_BITS: u32 =
+    TAMP1E | TAMP1TRG | TAMPIE | TAFCR_TAMPTS | TAFCR_FILTER | INSEL | ALARMOUTTYPE;
+const F3_TAFCR_BITS: u32 = F4_TAFCR_BITS & !INSEL | TAMP23 | PC_MODES;
+
+/// The flag of tamper input 1 as RTC_SR would have it, 8 below RTC_ISR's
+/// TAMP1F. Those of inputs 2 and 3 follow.
+const TAMP1F: u32 = 1 << 5;
+const TAMPERS: u32 = 0b111 * TAMP1F;
+
+/// The bits of tamper inputs 1 to 3 in RTC_TAFCR `tafcr`, from input 1's bit
+/// `first`: TAMP1E, or TAMP1TRG. Those of inputs 2 and 3 are not next to them.
+fn tamper_bits(tafcr: u32, first: u32) -> u32 {
+    let at = first.trailing_zeros();
+    tafcr >> at & 1 | (tafcr >> (at + 3) & 1) << 1 | (tafcr >> (at + 5) & 1) << 2
 }
 
 /// What firmware has to give PCLK: twice RTCCLK, RM0490 rev 6 section 24.3.4
@@ -486,6 +564,7 @@ pub const C0: Layout = Layout {
     lock_erratum: None,
     timestamp: false,
     outputs: false,
+    tafcr: None,
     alarm_write_flags: true,
     wutr_ignores: false,
     write_cutoff: None,
@@ -509,6 +588,7 @@ pub const G0: Layout = Layout {
     lock_erratum: None,
     timestamp: true,
     outputs: true,
+    tafcr: None,
     alarm_write_flags: false,
     wutr_ignores: true,
     write_cutoff: Some(15),
@@ -552,8 +632,9 @@ pub const F3: Layout = Layout {
     scr_bits: 0,
     init_erratum: None,
     lock_erratum: None,
-    timestamp: false,
-    outputs: false,
+    timestamp: true,
+    outputs: true,
+    tafcr: Some(Tafcr { bits: F3_TAFCR_BITS, disable_erratum: None, alarm_needs_input: true }),
     alarm_write_flags: true,
     wutr_ignores: false,
     write_cutoff: None,
@@ -574,7 +655,14 @@ pub const F4: Layout = Layout {
         "RTC_SSR or RTC_TR read an APB cycle before a copy to the shadow registers, which does \
          not keep the higher ones (ES0287 rev 6 section 2.8.2)",
     ),
-    timestamp: true,
+    tafcr: Some(Tafcr {
+        bits: F4_TAFCR_BITS,
+        disable_erratum: Some(
+            "a tamper input disabled while its pin is high, with TAMPFLT 0 and TAMPxTRG 1, which \
+             gives a false tamper event (ES0287 rev 6 section 2.8.1)",
+        ),
+        alarm_needs_input: false,
+    }),
     ..F3
 };
 
@@ -815,13 +903,17 @@ pub fn add(
         .then(|| [ALARM_REQUEST, TAMP_STAMP_REQUEST, WKUP_REQUEST].map(&mut signal));
     let input = chip.timestamp_input.as_ref().filter(|_| layout.timestamp);
     let input = input.map(|pad| timestamp_input(pad, chip, cx));
-    let tamper_event = layout.timestamp.then(|| cx.signal(TAMPER_EVENT));
+    let tamper_event = layout.signals.then(|| cx.signal(TAMPER_EVENT));
+    let tampers = layout.tafcr.map(|_| Inputs::new(chip, cx)).unwrap_or_default();
     let gate = cx.gate(&description.name);
     let mut regs = Regs::new(layout, description, gate, irq, reset, signals);
     (regs.timestamp_input, regs.tamper_event) = (input, tamper_event);
     regs.requests = requests;
+    regs.tampers = tampers;
     if layout.outputs {
         regs.outputs = output::outputs(&chip.rtc_outputs, cx);
+    }
+    if layout.signals {
         regs.tamper_flags = Some(cx.signal(output::TAMPER_FLAGS));
     }
     let last = description.base + description.size - 1;
@@ -830,7 +922,7 @@ pub fn add(
 
 /// The pin of pad `pad`, a GPIO's, and the GPIO by its port's letter and its
 /// number.
-fn pad_pin(pad: &str, cx: &Context) -> (Pin, (char, usize)) {
+pub(crate) fn pad_pin(pad: &str, cx: &Context) -> (Pin, (char, usize)) {
     let mut name = pad.strip_prefix('P').expect("the RTC's pins are GPIOs' pads").chars();
     let letter = name.next().expect("a pad has a port");
     let number: usize = name.as_str().parse().expect("a pad has a number");
@@ -855,27 +947,23 @@ fn timestamp_input(pad: &str, chip: &Description, cx: &mut Context) -> Timestamp
 /// Catch up, and raise an alarm's flag when it matches. Wake for that, after a
 /// write, when RCC resets the RTC domain, when the chip's clock changes, which
 /// moves the cycle at which an RTCCLK edge falls, when RTC_TS changes while
-/// TSE is set, at a tamper event that takes a timestamp, and when a flag of
-/// TAMP rises or falls, for TAMPALRM.
+/// TSE is set, at a tamper event that takes a timestamp, when a flag of TAMP
+/// rises or falls, for TAMPALRM, and for the RTC's own tamper inputs.
 async fn behaviour(cx: Cx<Regs>) {
     let (reset, tamper_event, tamper_flags) =
         cx.regs(|regs| (regs.domain_reset, regs.tamper_event, regs.tamper_flags));
     loop {
-        let (wake, pin) = cx.access(|regs, bus| {
-            let synced = regs.sync(bus);
-            if synced.is_ok() {
-                regs.follow_input(bus);
-                regs.follow_outputs(bus);
-            }
+        let (wake, pins) = cx.access(|regs, bus| {
+            let synced = regs.sync(bus).and_then(|()| regs.follow_pins(bus));
             regs.publish(bus);
             if let Err(fault) = synced {
                 bus.fault(fault);
-                return (None, None);
+                return (None, Vec::new());
             }
             (regs.next_wake(bus), regs.watched())
         });
         let waits = [cx.written(), cx.changed(reset), cx.clock_changed()].into_iter();
-        let nets = [pin, tamper_event, tamper_flags].into_iter().flatten();
+        let nets = [tamper_event, tamper_flags].into_iter().flatten().chain(pins);
         let waits = waits.chain(nets.map(|net| cx.changed(net)));
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
@@ -1283,12 +1371,17 @@ pub struct Regs {
     /// RTC_OUT1 and RTC_OUT2, each if the part's package has its pin and the
     /// family a model of it.
     outputs: [Option<output::Output>; 2],
-    /// The net of [`output::TAMPER_FLAGS`], if the family has a model of the
-    /// outputs.
+    /// The net of [`output::TAMPER_FLAGS`], if the chip has a TAMP.
     tamper_flags: Option<NetId>,
     /// The RTCCLK edge at which CALIB takes its pin, its first rising edge
     /// after COE was set, while COE is set.
     calib: Option<u64>,
+    /// RTC_TAFCR.
+    tafcr: u32,
+    /// The flags TAMPxF, bit 0 for input 1.
+    tamped: u32,
+    /// Its own tamper inputs, by [`Layout::tafcr`].
+    tampers: Inputs,
 }
 
 impl Regs {
@@ -1348,6 +1441,9 @@ impl Regs {
             outputs: [None; 2],
             tamper_flags: None,
             calib: None,
+            tafcr: 0,
+            tamped: 0,
+            tampers: Inputs::default(),
         }
     }
 
@@ -1737,6 +1833,11 @@ impl Regs {
     /// after which the calendar does not count, are lost.
     fn take_tamper_events(&mut self, cx: &mut BusCx) {
         let events = std::mem::take(&mut cx.shared_mut::<Shared>().tamper_events);
+        self.stamp_tampers(events);
+    }
+
+    /// Have the tamper events at the RTCCLK edges `events` take timestamps.
+    fn stamp_tampers(&mut self, events: Vec<u64>) {
         for edge in events {
             let ticks = self.tick_after(edge, 2).zip(self.tick_after(edge, 3));
             if let Some((stamp_at, flags_at)) = ticks {
@@ -1817,9 +1918,150 @@ impl Regs {
         }
     }
 
-    /// The net of RTC_TS's pin, while TSE is set.
-    fn watched(&self) -> Option<NetId> {
-        self.timestamp_input.filter(|_| self.cr & TSE != 0).map(|input| input.pin.net)
+    /// The nets of RTC_TS's pin, while TSE is set, and of the pins of the
+    /// RTC's own tamper inputs in edge detection.
+    fn watched(&self) -> Vec<NetId> {
+        let timestamp = self.timestamp_input.filter(|_| self.cr & TSE != 0);
+        let mut nets = self.tampers.watched(&self.tamper_setup());
+        nets.extend(timestamp.map(|input| input.pin.net));
+        nets
+    }
+
+    /// Follow RTC_TS, the tamper inputs and the outputs.
+    fn follow_pins(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.follow_input(cx);
+        self.follow_tampers(cx)?;
+        self.follow_outputs(cx);
+        Ok(())
+    }
+
+    // ---- the RTC's own tamper inputs ----
+
+    /// What RTC_TAFCR sets the tamper inputs up as.
+    fn tamper_setup(&self) -> Setup {
+        Setup {
+            enabled: tamper_bits(self.tafcr, TAMP1E),
+            trg: tamper_bits(self.tafcr, TAMP1TRG),
+            masked: 0,
+            fltcr: self.tafcr >> 8 & 0xFF,
+            tampts: self.tafcr & TAFCR_TAMPTS != 0,
+            // RM0316 rev 10 section 27.3.14 and RM0383 rev 4 section 17.3.13:
+            // "a tamper event is detected as soon as TAMPERx is enabled".
+            at_enable: true,
+            prescaler: self.prescaler(),
+            by: "a tamper input of the RTC",
+        }
+    }
+
+    /// Take the events, samples and flags of the RTC's own tamper inputs.
+    fn follow_tampers(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.layout.tafcr.is_none() {
+            return Ok(());
+        }
+        let setup = self.tamper_setup();
+        let found = self.tampers.detect(&setup, self.tamped, cx)?;
+        self.take_tampers(found);
+        let found = self.tampers.follow(&setup, self.tamped, cx)?;
+        self.take_tampers(found);
+        self.take_stamps(cx);
+        Ok(())
+    }
+
+    /// Raise the flags found, which clear the backup registers, and have the
+    /// tamper events take their timestamps.
+    fn take_tampers(&mut self, found: Found) {
+        self.tamped |= found.flags;
+        if found.flags != 0 {
+            self.backup.fill(0);
+        }
+        self.stamp_tampers(found.stamps);
+    }
+
+    /// Write RTC_TAFCR.
+    fn write_tafcr(
+        &mut self,
+        layout: &Tafcr,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.check_tafcr(layout, value, cx)?;
+        let before = self.tamper_setup();
+        let disabled = before.enabled & !tamper_bits(value, TAMP1E);
+        if let Some(by) = layout.disable_erratum
+            && before.fltcr & TAMPFLT == 0
+        {
+            let events = self.tampers.high(disabled & before.trg, cx);
+            if events != 0 {
+                cx.report(Finding::erratum(cx.time(), by));
+                let mut found = Found::default();
+                self.tampers.edge_events(events, &before, self.tamped, &mut found, cx)?;
+                self.take_tampers(found);
+            }
+        }
+        self.tafcr = value;
+        Ok(())
+    }
+
+    /// Refuse a value of RTC_TAFCR that the model does not have.
+    fn check_tafcr(&self, layout: &Tafcr, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if value & !layout.bits != 0 {
+            return refuse("a reserved bit of RTC_TAFCR");
+        }
+        if value & layout.bits & INSEL != 0 {
+            return refuse("a reserved input of RTC_TAFCR's TAMP1INSEL or TSINSEL");
+        }
+        if value & layout.bits & PC_MODES != 0 {
+            return refuse("the RTC's control of PC13 to PC15 (RTC_TAFCR PC13MODE to PC15MODE)");
+        }
+        let (on, was_on) = (tamper_bits(value, TAMP1E), tamper_bits(self.tafcr, TAMP1E));
+        if on & !self.tampers.pinned() != 0 {
+            return refuse("a tamper input without a pin on the part's package (RTC_TAFCR TAMPxE)");
+        }
+        let filtering = value >> 8 & TAMPFLT != 0;
+        let changed = tamper_bits(value ^ self.tafcr, TAMP1TRG);
+        // "TAMPxE must be reset when TAMPxTRG is changed to avoid spuriously
+        // setting TAMPxF".
+        if on & was_on & changed != 0
+            || on & was_on != 0 && (value ^ self.tafcr) & TAFCR_FILTER != 0
+        {
+            return refuse(
+                "a change of RTC_TAFCR's TAMPxTRG or filter while a tamper input is enabled",
+            );
+        }
+        let now = cx.time();
+        let clocked = Regs::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
+        if on != 0 && filtering && !clocked {
+            return refuse("level detection with filtering of the tamper inputs without RTCCLK");
+        }
+        if value & !self.tafcr & TAFCR_TAMPTS != 0 {
+            self.check_counts(cx)?;
+        }
+        self.check_open_drain(self.cr, value, cx)?;
+        self.check_shared_pin(self.cr, value)?;
+        let driven = output::driven_nets(cx.shared::<Shared>());
+        if self.tampers.nets(on).any(|net| driven.contains(&net)) {
+            return refuse(
+                "a tamper input on a pin that an output of the RTC drives (RTC_TAFCR TAMPxE)",
+            );
+        }
+        Ok(())
+    }
+
+    /// Refuse RTC_TS on the pin of a tamper input with filtering without
+    /// TAMPTS, which RM0383 rev 4 section 17.3.12 and RM0316 rev 10 section
+    /// 27.3.13 rule out, with RTC_CR at `cr` and RTC_TAFCR at `tafcr`.
+    fn check_shared_pin(&self, cr: u32, tafcr: u32) -> Result<(), PeripheralFault> {
+        let Some(input) = self.timestamp_input.filter(|_| cr & TSE != 0) else { return Ok(()) };
+        let filtering = tafcr >> 8 & TAMPFLT != 0;
+        let mut tampers = self.tampers.nets(tamper_bits(tafcr, TAMP1E));
+        if filtering && tafcr & TAFCR_TAMPTS == 0 && tampers.any(|net| net == input.pin.net) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "RTC_TS on the pin of a tamper input with filtering without TAMPTS, which \
+                       the manual rules out",
+            });
+        }
+        Ok(())
     }
 
     // ---- catching up ----
@@ -1935,6 +2177,7 @@ impl Regs {
             || matches!(self.init, Some(Init::Pending(_)))
             || self.write_flag_to_rise().is_some()
             || !self.due.is_empty()
+            || self.tampers.needs_clock()
     }
 
     /// The next edge at which a write flag rises.
@@ -1987,7 +2230,7 @@ impl Regs {
         match &mut self.requests {
             Some([alarm, tamp_stamp, wkup]) => {
                 alarm.set(misr & (ALRAF | ALRBF) != 0, cx);
-                tamp_stamp.set(misr & TSF != 0, cx);
+                tamp_stamp.set(misr & (TSF | TAMPERS) != 0, cx);
                 wkup.set(misr & WUTF != 0, cx);
             }
             None => self.line.follow(requests, cx),
@@ -2038,6 +2281,8 @@ impl Regs {
         regs.due.clear();
         regs.tsovf = false;
         regs.calib = None;
+        (regs.tafcr, regs.tamped) = (0, 0);
+        regs.tampers.domain_reset();
         regs.backup.fill(0);
         regs
     }
@@ -2055,7 +2300,8 @@ impl Regs {
         let [a, b, wakeup] = self.events.map(|event| event.next);
         let due = self.due.first().map(|due| due.flags_at);
         let calib = self.calib.filter(|&at| Regs::edge(cx).is_none_or(|edge| edge < at));
-        let edges = [a, b, stop, initf, self.write_flag_to_rise(), due, calib];
+        let tamper = self.tampers.next_edge(&self.tamper_setup());
+        let edges = [a, b, stop, initf, self.write_flag_to_rise(), due, calib, tamper];
         let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
         let wakeup = wakeup.and_then(|edge| self.wakeup_at(edge, cx));
         let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
@@ -2077,7 +2323,7 @@ impl Regs {
         let flags = (0..3).filter(|&i| self.events[i].flag.is_some()).map(|i| ALRAF << i);
         let tsf = if self.stamp.is_some() { TSF } else { 0 };
         let tsovf = if self.tsovf { TSOVF } else { 0 };
-        flags.sum::<u32>() | tsf | tsovf
+        flags.sum::<u32>() | tsf | tsovf | (self.tamped * TAMP1F)
     }
 
     /// RTC_MISR: the flags whose interrupt is enabled. TSIE enables TSF's, and
@@ -2085,7 +2331,8 @@ impl Regs {
     fn misr(&self) -> u32 {
         let masked = self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF | WUTF | TSF);
         let overflow = if masked & TSF != 0 && self.tsovf { TSOVF } else { 0 };
-        masked | overflow
+        let tampers = if self.tafcr & TAMPIE != 0 { self.tamped * TAMP1F } else { 0 };
+        masked | overflow | tampers
     }
 
     // ---- registers ----
@@ -2206,8 +2453,7 @@ impl Regs {
     ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
-        self.follow_input(cx);
-        self.follow_outputs(cx);
+        self.follow_pins(cx)?;
         let offset = addr - self.base;
         let both = self.layout.events == 3;
         use Register::*;
@@ -2229,7 +2475,8 @@ impl Regs {
             Some(Tsdr) => self.stamp.map_or(0, |stamp| stamp.dr),
             Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
             // Write-only, or taking only 0.
-            Some(Wpr | Calr | Shiftr | Scr | Tafcr | Calibr) => 0,
+            Some(Wpr | Calr | Shiftr | Scr | Calibr) => 0,
+            Some(Tafcr) => self.tafcr,
             Some(Bkp(i)) => self.backup[i],
             _ => return Err(self.names.no_model(offset)),
         })
@@ -2285,7 +2532,7 @@ impl Regs {
     // does, and how long a flag takes to clear: "cleared 2 APB clock cycles
     // after programming them to 0" (the model: at once).
     fn write_isr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let flags = ALRAF | ALRBF | WUTF | TSF | TSOVF;
+        let flags = ALRAF | ALRBF | WUTF | TSF | TSOVF | TAMPERS;
         self.clear_flags(!value >> ISR_FLAGS & flags, cx)?;
         if self.protection == Protection::Unlocked {
             self.write_icsr(value & 0xFF, cx)?;
@@ -2418,6 +2665,7 @@ impl Regs {
             return refuse("the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
         }
         self.check_timestamp(value, cx)?;
+        self.check_shared_pin(value, self.tafcr)?;
         if value & DCE != 0 {
             return refuse("coarse calibration (RTC_CR DCE)");
         }
@@ -2488,6 +2736,12 @@ impl Regs {
         if value & !self.cr & TSE != 0 && self.timestamp_input.is_none() {
             return refuse("the RTC's timestamp input RTC_TS without a pin on the part's package");
         }
+        self.check_counts(cx)
+    }
+
+    /// Refuse the timestamp while the calendar does not count.
+    fn check_counts(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         let counts = self.counter.is_some_and(|counter| counter.from.is_some());
         if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
             return refuse("the RTC's timestamp while the calendar does not count");
@@ -2646,6 +2900,7 @@ impl Regs {
         if flags & TSOVF != 0 {
             self.tsovf = false;
         }
+        self.tamped &= !((flags & TAMPERS) / TAMP1F);
         Ok(())
     }
 
@@ -2658,8 +2913,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
-        self.follow_input(cx);
-        self.follow_outputs(cx);
+        self.follow_pins(cx)?;
         let offset = addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if let Some(what) = self.layout.dbp
@@ -2705,21 +2959,21 @@ impl Regs {
             Some(Alrmbr) if both => self.write_alarm(1, false, value, cx)?,
             Some(Alrmbssr) if both => self.write_alarm(1, true, value, cx)?,
             Some(Wutr) if both => self.write_wutr(value, cx)?,
-            Some(Tafcr) if value != 0 => {
-                return refuse(
-                    "the RTC's tamper detection and its control of PC13 to PC15 (RTC_TAFCR)",
-                );
+            Some(Tafcr) if let Some(layout) = &self.layout.tafcr => {
+                self.write_tafcr(layout, value, cx)?;
             }
-            // RTC_CALR, RTC_CALIBR and RTC_TAFCR at 0 change nothing, and the
-            // rest are read-only.
-            Some(Calr | Calibr | Tafcr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
+            // RTC_CALR and RTC_CALIBR at 0 change nothing, and the rest are
+            // read-only.
+            Some(Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
             Some(Scr) => self.write_scr(value, cx)?,
+            // RM0383 rev 4 section 17.6.20 and RM0316 rev 10 section 27.6.19:
+            // "This register is reset on a tamper detection event, as long as
+            // TAMPxF=1".
+            Some(Bkp(_)) if self.tamped != 0 => {}
             Some(Bkp(i)) => self.backup[i] = value,
             _ => return Err(self.names.no_model(offset)),
         }
-        self.follow_input(cx);
-        self.follow_outputs(cx);
-        Ok(())
+        self.follow_pins(cx)
     }
 }
 
@@ -2762,15 +3016,19 @@ impl Registers for Regs {
         let lost = cause == Reset::PowerOn || off && !self.layout.in_standby;
         let lost = lost || self.layout.lost_at_reset;
         self.outputs.iter_mut().flatten().for_each(|output| output.reset(!lost));
+        self.tampers.reset();
         if lost {
             let had = self.timestamp_input.is_some_and(|input| input.has);
-            let outputs = self.outputs;
+            let (outputs, tampers) = (self.outputs, self.tampers);
             self.clone_from(initial);
             // Give back the pins that the RTC had.
             if let Some(input) = &mut self.timestamp_input {
                 input.has = had;
             }
             self.outputs = outputs;
+            self.tampers = tampers;
+            self.tampers.domain_reset();
+            self.tampers.give_pins(0, cx);
             self.follow_input(cx);
             self.follow_outputs(cx);
             return;
@@ -2804,6 +3062,8 @@ mod f3_tests;
 mod f4_tests;
 #[cfg(test)]
 pub(crate) mod g0_tests;
+#[cfg(test)]
+mod tafcr_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

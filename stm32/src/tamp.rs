@@ -107,26 +107,32 @@
 //! PWR_CR1's DBP clear, as section 31.3.3 does not say what comes of one.
 // TODO: measure on hardware: whether DBP protects TAMP_SCR too, and whether a
 // write without it is ignored.
+//!
+//! The detection is in [`input`], which the RTC of the STM32F3 and the STM32F4
+//! shares for its own tamper inputs.
 // TODO: measure on hardware: whether PWR's pulls act on a pin that TAMP has, in
 // Standby and Shutdown (the model: they do).
 //!
 //! ES0418 rev 6 section 2.10.2, by which internal tamper 3 fails to raise its
 //! flag with RTC_CR's TAMPTS set, cannot come up: the model has neither.
 
+#[cfg(test)]
+pub use input::TAMPPUDIS;
+use input::{Found, Inputs, Setup};
+pub use input::{TAKEN, TAMPFLT};
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
-use microsim_core::{Finding, PeripheralFault};
 
 use crate::exti::DirectLine;
 use crate::gate::Gate;
-use crate::oscillator::Oscillator;
 use crate::rcc::RTC_DOMAIN_RESET;
-use crate::rtc::{self, CALENDAR_OVERFLOW, Prescaler};
-use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, pwr,
-};
+use crate::rtc::{self, CALENDAR_OVERFLOW};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
+
+pub mod input;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -154,27 +160,6 @@ pub const CR1_RESET: u32 = 0xFFFF_0000;
 const CR2_BITS: u32 = TAMP << 24 | TAMP << 16 | TAMP;
 /// Section 31.6.3.
 const FLTCR_BITS: u32 = 0xFF;
-/// TAMP_FLTCR's TAMPFLT, 0 for edge detection.
-pub const TAMPFLT: u32 = 0b11 << 3;
-/// Its TAMPPUDIS.
-pub const TAMPPUDIS: u32 = 1 << 7;
-
-/// The RTCCLK edges from the write that enables an input with filtering to its
-/// first sample. A revision B STM32G071 on a NUCLEO-G071RB has the flag 289
-/// edges after it with PREDIV_A 0, TAMPFREQ 7 and TAMPFLT 1: 30, 256 to the
-/// second sample, and 3 ck_apre.
-const FIRST_SAMPLE: u64 = 30;
-/// ck_apre's ticks from a sample to the flag. Section 31.3.4: "3 ck_apre
-/// cycles when TAMPFLT differs from 0x0".
-const LATENCY: u64 = 3;
-/// PREDIV_A + 1 after an RTC domain reset, which an RTC without a calendar
-/// still has. RM0444 rev 6 section 30.6.5.
-const PREDIV_A_RESET: u64 = 128;
-
-/// The signals by which TAMP tells the port of TAMP_IN1 to TAMP_IN3 that it
-/// has the pin, while they are high.
-pub const TAKEN: [&str; 3] = ["TAMP_IN1_TAKEN", "TAMP_IN2_TAKEN", "TAMP_IN3_TAKEN"];
-
 /// What findings of the tamper inputs name.
 const BY: &str = "a tamper input of TAMP";
 
@@ -200,38 +185,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// Add TAMP.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("TAMP has one interrupt") };
-    let mut inputs = [None; 3];
-    for (bit, pad) in chip.tamper_inputs.iter().enumerate() {
-        let Some(pad) = pad else { continue };
-        let mut name = pad.strip_prefix('P').expect("a tamper input is on a GPIO's pad").chars();
-        let letter = name.next().expect("a pad has a port");
-        let number: usize = name.as_str().parse().expect("a pad has a number");
-        let Some(port) = cx.shared.inputs.get(&letter) else {
-            panic!("no port before TAMP has the tamper input on {pad}")
-        };
-        let pin = port.pads[number];
-        let net = cx.signal(TAKEN[bit]);
-        let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
-        let now = cx.sim.now();
-        cx.sim.nets_mut().drive(taken, Drive::Low, now);
-        let gpio = (letter, number);
-        let pull = cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad));
-        let rtc_domain = chip.in_rtc_domain(pad);
-        let (has, seen, level, sampler, pulling, due) = (false, false, None, None, false, None);
-        inputs[bit] = Some(Input {
-            pin,
-            gpio,
-            rtc_domain,
-            taken,
-            has,
-            seen,
-            level,
-            pull,
-            sampler,
-            pulling,
-            due,
-        });
-    }
+    let inputs = Inputs::new(chip, cx);
     let wakes = cx.signal(pwr::TAMP_WAKES);
     let event = cx.signal(rtc::TAMPER_EVENT);
     let flags = cx.signal(rtc::output::TAMPER_FLAGS);
@@ -270,71 +224,12 @@ async fn behaviour(cx: Cx<Regs>) {
                 bus.fault(fault);
             }
             regs.publish(bus);
-            (regs.watched(), regs.next_wake(bus))
+            (regs.inputs.watched(&regs.setup(bus)), regs.next_wake(bus))
         });
         let changes = [reset, overflow].into_iter().chain(pins).map(|net| cx.changed(net));
         let waits = std::iter::once(cx.written()).chain(changes);
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
-}
-
-/// The sampling of a tamper input in level detection with filtering.
-#[derive(Clone, Copy, Debug)]
-struct Sampler {
-    /// The RTCCLK edge of the next sample.
-    next: u64,
-    /// The samples in a row at the active level up to it.
-    count: u32,
-    /// The RTCCLK edge at which the flag rises, after enough of them.
-    flags_at: Option<u64>,
-}
-
-/// The RTCCLK edge of the `n`th tick of ck_apre after edge `edge`: of the RTC's
-/// prescaler, or for an RTC without a calendar, of one that counts from the
-/// first edge at or after RTCEN with PREDIV_A at its reset value. The RTC
-/// refuses its timestamp while its prescaler stands.
-// TODO: measure on hardware where ck_apre ticks without a calendar (the model:
-// as above).
-fn ck_apre_tick_after(edge: u64, n: u64, cx: &BusCx) -> Result<u64, PeripheralFault> {
-    let shared = cx.shared::<Shared>();
-    let prescaler = shared.rtc_prescaler.unwrap_or_else(|| {
-        let clock = rtc::rtcclk(cx).expect("TAMP samples on RTCCLK");
-        let from = clock.edge_at_or_after(shared.rtc.enabled_at).unwrap_or(0);
-        Prescaler { from: Some(from), divider: PREDIV_A_RESET }
-    });
-    prescaler.tick_after(edge, n).ok_or(PeripheralFault::Unmodelled {
-        what: "level detection with filtering of a tamper input while the RTC's prescaler \
-               stands, in initialisation mode",
-    })
-}
-
-/// A tamper input that a pin of the part's package carries.
-#[derive(Clone, Copy)]
-struct Input {
-    pin: Pin,
-    /// Its pad's GPIO, by its port's letter and its number.
-    gpio: (char, usize),
-    /// Its pad is in the RTC domain, and the detection sees the pin while
-    /// TAMPxE is clear too.
-    rtc_domain: bool,
-    /// The driver of its signal in [`TAKEN`].
-    taken: DriverId,
-    /// TAMP has the pin.
-    has: bool,
-    /// The level last seen, the pin's while TAMPxE is set or the pad is in the
-    /// RTC domain and otherwise low, inverted by TAMPxTRG.
-    seen: bool,
-    /// The pin's level last read while TAMPxE is set, for the findings.
-    level: Option<Level>,
-    /// The driver of the precharge's pull-up.
-    pull: DriverId,
-    /// Its sampling, in level detection with filtering while TAMPxE is set.
-    sampler: Option<Sampler>,
-    /// The precharge pulls the pin up.
-    pulling: bool,
-    /// The RTCCLK edge at which the flag rises, after an event in edge
-    /// detection that takes a timestamp.
-    due: Option<u64>,
 }
 
 /// TAMP's registers.
@@ -365,8 +260,7 @@ pub struct Regs {
     /// The driver of [`rtc::output::TAMPER_FLAGS`], and whether it drives it
     /// high.
     flags: (DriverId, bool),
-    /// The tamper inputs by number, from 1, each if the package has its pin.
-    inputs: [Option<Input>; 3],
+    inputs: Inputs,
 }
 
 impl Regs {
@@ -386,6 +280,7 @@ impl Regs {
                 domain_reset_at: reset_at,
                 ..regs
             };
+            self.inputs.domain_reset();
         }
         // The RTC says so again after a system reset.
         let overflowed = shared.calendar_overflowed;
@@ -411,92 +306,42 @@ impl Regs {
         self.sr & !(self.cr2 & TAMP)
     }
 
-    /// Take the events of the tamper inputs whose seen level rises, as the
-    /// pins are now and the registers have them.
+    /// The setup of the tamper inputs.
+    fn setup(&self, cx: &BusCx) -> Setup {
+        let shared = cx.shared::<Shared>();
+        Setup {
+            enabled: self.cr1 & TAMP,
+            trg: self.cr2 >> 24 & TAMP,
+            masked: self.cr2 >> 16 & TAMP,
+            fltcr: self.fltcr,
+            tampts: shared.tampts,
+            // A revision B STM32G071 has none on PC13: see the module's
+            // documentation.
+            at_enable: false,
+            prescaler: shared.rtc_prescaler,
+            by: BY,
+        }
+    }
+
+    /// Take the events of the tamper inputs in edge detection.
     fn detect(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.filtering() {
-            return Ok(());
-        }
-        let mut events = Vec::new();
-        let now = cx.time();
-        for bit in 0..3 {
-            let Some(input) = &mut self.inputs[bit] else { continue };
-            let on = self.cr1 >> bit & 1 != 0;
-            let high = (on || input.rtc_domain) && {
-                let level = cx.nets.reading_at(input.pin.input, now);
-                if on && input.level != Some(level) {
-                    input.level = Some(level);
-                    if let Some(finding) = Finding::unclear_input(level, input.pin.net, now, BY) {
-                        cx.report(finding);
-                    }
-                }
-                level == Level::High
-            };
-            if !on {
-                input.level = None;
-            }
-            let seen = high != (self.cr2 >> (24 + bit) & 1 != 0);
-            if on && seen && !input.seen {
-                events.push(bit);
-            }
-            input.seen = seen;
-        }
-        for bit in events {
-            self.edge_event(bit, cx)?;
-        }
+        let found = self.inputs.detect(&self.setup(cx), self.sr & TAMP, cx)?;
+        self.take(found, cx);
+        Ok(())
+    }
+
+    /// Raise the flags found, erase the backup registers for them, and tell the
+    /// RTC of the tamper events that take a timestamp.
+    fn take(&mut self, found: Found, cx: &mut BusCx) {
+        self.sr |= found.flags;
         if self.erasing() != 0 {
             self.bkp = [0; 5];
         }
-        Ok(())
-    }
-
-    /// Take an event of input `bit` in edge detection: its flag at once, or
-    /// with RTC_CR's TAMPTS, a timestamp and the flag at the third tick of
-    /// ck_apre (section 31.3.4). Then, "A new tamper occurring on the same pin
-    /// during this period and as long as TAMPxF is set cannot be detected."
-    fn edge_event(&mut self, bit: usize, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if !cx.shared::<Shared>().tampts {
-            self.sr |= 1 << bit;
-            return Ok(());
-        }
-        let flagged = self.sr >> bit & 1 != 0;
-        let Some(input) = &mut self.inputs[bit] else { return Ok(()) };
-        if input.due.is_some() || flagged {
-            return Ok(());
-        }
-        let now = cx.time();
-        let clock = rtc::rtcclk(cx);
-        let edge = clock.and_then(|clock| clock.edge_at_or_before(now));
-        let edge = edge.expect("the RTC refuses TAMPTS without a counting calendar");
-        input.due = Some(ck_apre_tick_after(edge, LATENCY, cx)?);
-        self.stamp(edge, cx);
-        Ok(())
-    }
-
-    /// Tell the RTC of a tamper event at RTCCLK edge `edge`, which takes a
-    /// timestamp.
-    fn stamp(&mut self, edge: u64, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().tamper_events.push(edge);
-        let (driver, high) = &mut self.event;
-        *high = !*high;
-        cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
-    }
-
-    /// Take the pins of the enabled tamper inputs from their ports, and give
-    /// back the others.
-    fn give_pins(&mut self, cx: &mut BusCx) {
-        for bit in 0..3 {
-            let Some(input) = &mut self.inputs[bit] else { continue };
-            let on = self.cr1 >> bit & 1 != 0;
-            if input.has == on {
-                continue;
-            }
-            input.has = on;
-            let (letter, number) = input.gpio;
-            let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&letter);
-            let port = inputs.expect("the port of a tamper input is in the shared state");
-            port.tamper = port.tamper & !(1 << number) | u16::from(on) << number;
-            cx.drive(input.taken, if on { Drive::High } else { Drive::Low });
+        for edge in found.stamps {
+            cx.shared_mut::<Shared>().tamper_events.push(edge);
+            let (driver, high) = &mut self.event;
+            *high = !*high;
+            cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
         }
     }
 
@@ -505,162 +350,26 @@ impl Regs {
         self.fltcr & TAMPFLT != 0
     }
 
-    /// The RTCCLK edges from one sample to the next: section 31.6.3, TAMPFREQ.
-    fn period(&self) -> u64 {
-        32_768 >> (self.fltcr & 0b111)
-    }
-
-    /// The samples in a row at the active level that make a tamper event:
-    /// TAMPFLT.
-    fn samples(&self) -> u32 {
-        1 << (self.fltcr >> 3 & 0b11)
-    }
-
-    /// The RTCCLK edges for which the precharge pulls a pin up before each
-    /// sample, unless TAMPPUDIS disables it: TAMPPRCH.
-    fn precharge(&self) -> Option<u64> {
-        (self.fltcr & TAMPPUDIS == 0).then(|| 1 << (self.fltcr >> 5 & 0b11))
-    }
-
-    /// Give and take the pins, start and stop the sampling of the inputs, and
-    /// take the samples and raise the flags that are due.
+    /// Give and take the pins, and take the samples and raise the flags that
+    /// are due.
     fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.give_pins(cx);
-        let clock = rtc::rtcclk(cx).cloned();
-        let edge = clock.as_ref().and_then(|clock| clock.edge_at_or_before(cx.time()));
-        for bit in 0..3 {
-            let Some(input) = &mut self.inputs[bit] else { continue };
-            let on = self.cr1 >> bit & 1 != 0 && self.fltcr & TAMPFLT != 0;
-            if !on {
-                input.sampler = None;
-            } else if input.sampler.is_none() {
-                let edge = edge.expect("TAMP refuses filtering without RTCCLK");
-                input.sampler =
-                    Some(Sampler { next: edge + FIRST_SAMPLE, count: 0, flags_at: None });
-            }
-            if input.sampler.is_none() && input.pulling {
-                input.pulling = false;
-                cx.drive(input.pull, Drive::HighZ);
-            }
-        }
-        cx.shared_mut::<Shared>().tamp_needs_clock = self
-            .inputs
-            .iter()
-            .flatten()
-            .any(|input| input.sampler.is_some() || input.due.is_some());
-        let (Some(clock), Some(edge)) = (clock, edge) else { return Ok(()) };
-        for bit in 0..3 {
-            if let Some(input) = &mut self.inputs[bit]
-                && input.due.is_some_and(|due| due <= edge)
-            {
-                input.due = None;
-                self.sr |= 1 << bit;
-            }
-            self.run_sampler(bit, edge, &clock, cx)?;
-        }
-        if self.erasing() != 0 {
-            self.bkp = [0; 5];
-        }
-        Ok(())
-    }
-
-    /// Take the samples of input `bit` and raise its flag, up to RTCCLK edge
-    /// `edge`, and start the precharge before the next sample.
-    fn run_sampler(
-        &mut self,
-        bit: usize,
-        edge: u64,
-        clock: &Oscillator,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        let (period, samples, precharge) = (self.period(), self.samples(), self.precharge());
-        let trg = self.cr2 >> (24 + bit) & 1 != 0;
-        let masked = self.cr2 >> (16 + bit) & 1 != 0;
-        let tampts = cx.shared::<Shared>().tampts;
-        if tampts && masked && self.cr1 >> bit & 1 != 0 && self.filtering() {
+        let setup = self.setup(cx);
+        if setup.tampts && self.filtering() && setup.enabled & setup.masked != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "the timestamp, with RTC_CR's TAMPTS, of a tamper input with TAMPxMSK set",
             });
         }
-        let mut events = Vec::new();
-        let Some(input) = &mut self.inputs[bit] else { return Ok(()) };
-        let Some(sampler) = &mut input.sampler else { return Ok(()) };
-        loop {
-            if let Some(at) = sampler.flags_at
-                && at <= edge
-                && at <= sampler.next
-            {
-                sampler.flags_at = None;
-                if !masked {
-                    self.sr |= 1 << bit;
-                }
-                continue;
-            }
-            if sampler.next > edge {
-                break;
-            }
-            let at = sampler.next;
-            let time = clock.edge(at).expect("RTCCLK runs");
-            let level = cx.nets.reading_at(input.pin.input, time);
-            if let Some(finding) = Finding::unclear_input(level, input.pin.net, time, BY) {
-                cx.report(finding);
-            }
-            if input.pulling {
-                input.pulling = false;
-                cx.drive(input.pull, Drive::HighZ);
-            }
-            sampler.next += period;
-            // Section 31.3.4: "A new tamper occurring on the same pin during
-            // this period and as long as TAMPxF is set cannot be detected."
-            let flagged = !masked && self.sr >> bit & 1 != 0;
-            if sampler.flags_at.is_some() || flagged || (level == Level::High) != trg {
-                sampler.count = 0;
-                continue;
-            }
-            sampler.count += 1;
-            if sampler.count == samples {
-                sampler.count = 0;
-                sampler.flags_at = Some(ck_apre_tick_after(at, LATENCY, cx)?);
-                if tampts {
-                    events.push(at);
-                }
-            }
-        }
-        if let Some(edges) = precharge
-            && !input.pulling
-            && sampler.next - edges <= edge
-        {
-            input.pulling = true;
-            cx.drive(input.pull, Drive::PullUp);
-        }
-        for at in events {
-            self.stamp(at, cx);
-        }
+        let found = self.inputs.follow(&setup, self.sr & TAMP, cx)?;
+        cx.shared_mut::<Shared>().tamp_needs_clock = self.inputs.needs_clock();
+        self.take(found, cx);
         Ok(())
     }
 
     /// The cycle at which the next sample, precharge or flag of a tamper input
     /// is due.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
-        let clock = rtc::rtcclk(cx)?;
-        let precharge = self.precharge();
-        let edges = self.inputs.iter().flatten().filter_map(|input| {
-            let sampler = input.sampler?;
-            let pull = precharge.filter(|_| !input.pulling).map(|edges| sampler.next - edges);
-            [Some(sampler.next), sampler.flags_at, pull].into_iter().flatten().min()
-        });
-        let edges = edges.chain(self.inputs.iter().flatten().filter_map(|input| input.due));
-        let time = clock.edge(edges.min()?)?;
-        Some(cx.clock.edge_at_or_after(time))
-    }
-
-    /// The nets of the pins of the enabled tamper inputs in edge detection.
-    fn watched(&self) -> Vec<NetId> {
-        let on = |(bit, input): (usize, &Option<Input>)| {
-            let on = self.cr1 >> bit & 1 != 0 && !self.filtering();
-            input.filter(|_| on).map(|input| input.pin.net)
-        };
-        self.inputs.iter().enumerate().filter_map(on).collect()
+        let edge = self.inputs.next_edge(&self.setup(cx))?;
+        Some(cx.clock.edge_at_or_after(rtc::rtcclk(cx)?.edge(edge)?))
     }
 
     /// Refuse a setup of the tamper inputs that the model does not have.
@@ -675,8 +384,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         let on = cr1 & TAMP;
-        let pinned = (0..3).filter(|&bit| self.inputs[bit].is_some());
-        if on & !pinned.fold(0, |bits, bit| bits | 1 << bit) != 0 {
+        if on & !self.inputs.pinned() != 0 {
             return refuse("a tamper input without a pin on the part's package (TAMP_CR1 TAMPxE)");
         }
         let was_on = self.cr1 & TAMP;
@@ -725,9 +433,7 @@ impl Regs {
     /// output of the RTC drives, which RM0444 rev 6 table 153 gives priority.
     fn check_outputs(&self, cr1: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let driven = rtc::output::driven_nets(cx.shared::<Shared>());
-        let enabled = (0..3).filter(|&bit| (cr1 & !self.cr1) >> bit & 1 != 0);
-        let inputs = enabled.filter_map(|bit| self.inputs[bit]);
-        if inputs.into_iter().any(|input| driven.contains(&input.pin.net)) {
+        if self.inputs.nets(cr1 & !self.cr1 & TAMP).any(|net| driven.contains(&net)) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a tamper input on a pin that an output of the RTC drives (TAMP_CR1 TAMPxE)",
             });
@@ -867,17 +573,15 @@ impl Registers for Regs {
     /// affected". Standby and Shutdown leave its supply (section 5.1.1).
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         if cause == Reset::PowerOn {
+            // Give back the pins that TAMP had.
             let inputs = self.inputs;
             self.clone_from(initial);
-            // Give back the pins that TAMP had.
-            for (input, had) in self.inputs.iter_mut().zip(inputs) {
-                if let (Some(input), Some(had)) = (input, had) {
-                    input.has = had.has;
-                }
-            }
-            self.give_pins(cx);
+            self.inputs = inputs;
+            self.inputs.domain_reset();
+            self.inputs.give_pins(0, cx);
         }
         // The function starts again, and has let go of the lines.
+        self.inputs.reset();
         self.wakes = initial.wakes;
         self.event = initial.event;
         self.flags = initial.flags;

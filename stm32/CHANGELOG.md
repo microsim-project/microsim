@@ -27,8 +27,10 @@ What changes for users of `microsim-stm32`.
   and the 16 backup registers, behind PWR_CR's DBP. Its interrupts reach the
   core through EXTI lines 17, 19 and 20, which now have the vectors
   RTC_Alarm, TAMP_STAMP and RTC_WKUP, and take their edges and software
-  triggers, where those faulted. The timestamp, the tampers and the outputs
-  fault. Firmware that touched the RTC faulted before.
+  triggers, where those faulted. It has the timestamp on PC13, the tamper
+  inputs on PC13, PA0 and PE6, and RTC_ALARM and RTC_CALIB on PC13. The
+  calibrations, and RTC_TAFCR's control of PC13 to PC15, fault. Firmware that
+  touched the RTC faulted before.
 - STM32F303: has the 16 Kbytes of CCM SRAM at 0x1000_0000, which only the
   core reaches, and whose pages SYSCFG_RCR protects from writes. A write to a
   protected page faults. An access to the CCM SRAM faulted before.
@@ -126,11 +128,10 @@ What changes for users of `microsim-stm32`.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU, the
-  RTC with its timestamp and backup registers but no calibration, tamper input
-  or output, USART1, USART2, USART6, SPI1 to SPI5 without I2S and TI modes, I2C1 to
-  I2C3 without SMBus mode and packet error checking, and DMA1 and DMA2, with
-  their FIFOs, bursts and double-buffer mode, for the USARTs, the SPIs, the
-  I2Cs and the timers. Its other peripherals have no
+  RTC without its calibrations, USART1, USART2, USART6, SPI1 to SPI5 without
+  I2S and TI modes, I2C1 to I2C3 without SMBus mode and packet error checking,
+  and DMA1 and DMA2, with their FIFOs, bursts and double-buffer mode, for the
+  USARTs, the SPIs, the I2Cs and the timers. Its other peripherals have no
   models yet.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.

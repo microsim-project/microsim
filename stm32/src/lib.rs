@@ -479,6 +479,11 @@ pub struct PortInputs {
     /// The port does not drive them, and their input buffer is off: see
     /// [`rtc::output`].
     pub rtc_output: u16,
+    /// Those of them that have to stay in input mode, as the STM32F3's
+    /// RTC_ALARM output in open-drain mode asks for.
+    pub rtc_needs_input: u16,
+    /// The pins in input mode, one bit each.
+    pub input_mode: u16,
 }
 
 impl PortInputs {
@@ -656,16 +661,16 @@ pub struct Description {
     /// The pad of the clock output LSCO, if the part's package has it.
     #[doc(hidden)]
     pub lsco: Option<String>,
-    /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, each if the part's
-    /// package has a pin for it.
+    /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, or of the RTC's
+    /// RTC_TAMP1 to RTC_TAMP3, each if the part's package has a pin for it.
     #[doc(hidden)]
     pub tamper_inputs: [Option<String>; 3],
     /// The pad of the RTC's timestamp input RTC_TS, if the part's package has
     /// a pin for it.
     #[doc(hidden)]
     pub timestamp_input: Option<String>,
-    /// The pads of the RTC's outputs RTC_OUT1 and RTC_OUT2, each if the part's
-    /// package has a pin for it.
+    /// The pads of the RTC's outputs RTC_OUT1, or its one RTC_OUT, and
+    /// RTC_OUT2, each if the part's package has a pin for it.
     #[doc(hidden)]
     pub rtc_outputs: [Option<String>; 2],
     /// The option bytes as the chip is shipped, each a word of fields.
@@ -1055,7 +1060,7 @@ impl Family {
         stops: None,
         freezes: gate::freezes,
         lsco_over_port: false,
-        rtc_domain_output: None,
+        rtc_domain_output: Some("power_switch"),
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
@@ -1343,7 +1348,13 @@ impl Description {
             lsco: pad_with("LSCO", chip, &pins)?,
             tamper_inputs: tamper_inputs(chip, &pins)?,
             timestamp_input: pad_with("RTC_TS", chip, &pins)?,
-            rtc_outputs: [pad_with("RTC_OUT1", chip, &pins)?, pad_with("RTC_OUT2", chip, &pins)?],
+            rtc_outputs: [
+                match pad_with("RTC_OUT1", chip, &pins)? {
+                    Some(pad) => Some(pad),
+                    None => pad_with("RTC_OUT", chip, &pins)?,
+                },
+                pad_with("RTC_OUT2", chip, &pins)?,
+            ],
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
             nrst_pulse: time(chip, family.nrst_pulse)?,
@@ -1668,10 +1679,18 @@ fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>
     Ok(peripherals)
 }
 
-/// The pads of TAMP_IN1 to TAMP_IN3: see [`Description::tamper_inputs`].
+/// The pads of TAMP_IN1 to TAMP_IN3, or of an RTC with the tamper inputs,
+/// RTC_TAMP1 to RTC_TAMP3: see [`Description::tamper_inputs`].
 fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; 3], Error> {
-    let [one, two, three] = ["TAMP_IN1", "TAMP_IN2", "TAMP_IN3"];
-    Ok([pad_with(one, chip, pins)?, pad_with(two, chip, pins)?, pad_with(three, chip, pins)?])
+    let names = [["TAMP_IN1", "RTC_TAMP1"], ["TAMP_IN2", "RTC_TAMP2"], ["TAMP_IN3", "RTC_TAMP3"]];
+    let mut inputs = [None, None, None];
+    for (input, [tamp, rtc]) in inputs.iter_mut().zip(names) {
+        *input = match pad_with(tamp, chip, pins)? {
+            Some(pad) => Some(pad),
+            None => pad_with(rtc, chip, pins)?,
+        };
+    }
+    Ok(inputs)
 }
 
 /// The signals `chip`'s pads can carry that a model uses.

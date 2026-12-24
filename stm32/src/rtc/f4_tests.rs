@@ -30,36 +30,36 @@ const RCC_APB1ENR: u32 = 0x4002_3840;
 const PWREN: u32 = 1 << 28;
 /// RCC_BDCR with LSEON, RTCSEL for the LSE and RTCEN, and its BDRST. RM0383 rev
 /// 4 section 6.3.17.
-const RCC_BDCR: u32 = 0x4002_3870;
+pub const RCC_BDCR: u32 = 0x4002_3870;
 const FROM_LSE: u32 = 1 << 15 | 0b01 << 8 | 1;
-const BDRST: u32 = 1 << 16;
+pub const BDRST: u32 = 1 << 16;
 
 /// The flags of RTC_ISR. RM0383 rev 4 section 17.6.4.
-const ISR_ALRAF: u32 = 1 << 8;
+pub const ISR_ALRAF: u32 = 1 << 8;
 const ISR_ALRBF: u32 = 1 << 9;
 const ISR_WUTF: u32 = 1 << 10;
-const ISR_TSF: u32 = 1 << 11;
-const ISR_TSOVF: u32 = 1 << 12;
+pub const ISR_TSF: u32 = 1 << 11;
+pub const ISR_TSOVF: u32 = 1 << 12;
 
 /// EXTI's lines of the RTC and its registers. RM0383 rev 4 sections 10.2.5 and
 /// 10.3.
 const ALARM_LINE: u32 = 1 << 17;
-const TAMP_STAMP_LINE: u32 = 1 << 21;
+pub const TAMP_STAMP_LINE: u32 = 1 << 21;
 const WKUP_LINE: u32 = 1 << 22;
 const EXTI_IMR: u32 = 0x00;
 const EXTI_RTSR: u32 = 0x08;
 const EXTI_PR: u32 = 0x14;
 
 /// The vectors TAMP_STAMP, RTC_WKUP and RTC_Alarm. RM0383 rev 4 table 37.
-const TAMP_STAMP: u32 = 2;
+pub const TAMP_STAMP: u32 = 2;
 const RTC_WKUP: u32 = 3;
 const RTC_ALARM: u32 = 41;
 
 /// RTC_PRER as it resets: ck_spre at 1 Hz from the LSE. RM0383 rev 4 section
 /// 17.3.1.
-const ONE_HZ: u32 = PRER_RESET;
+pub const ONE_HZ: u32 = PRER_RESET;
 /// An alarm with every field masked, which matches at each second.
-const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
+pub const EACH_SECOND: u32 = MSK4 | MSK3 | MSK2 | MSK1;
 
 /// The LSE's start-up, in picoseconds.
 const LSE_READY: u64 = 1_000_000_000;
@@ -67,7 +67,7 @@ const LSE_READY: u64 = 1_000_000_000;
 const CYCLE: u64 = 62_500;
 
 /// The RTC refusing something it does not model.
-fn refused<T>(what: &'static str) -> Result<T, Fault> {
+pub fn refused<T>(what: &'static str) -> Result<T, Fault> {
     Err(Fault::Component {
         component: Component { reference: "U1".into(), value: Some(PART.into()) },
         fault: ComponentFault::Peripheral {
@@ -77,13 +77,13 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
     })
 }
 
-struct Bench {
-    mcu: Standalone,
+pub struct Bench {
+    pub mcu: Standalone,
 }
 
 /// An F411 sleeping in a WFI loop, with PWR's clock and DBP on, and the LSE as
 /// RTCCLK from cycle 0.
-fn bench() -> Bench {
+pub fn bench() -> Bench {
     let mut b = unclocked();
     place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_BDCR, Size::Word, FROM_LSE).unwrap();
@@ -91,7 +91,7 @@ fn bench() -> Bench {
 }
 
 /// As [`bench`], but without RTCCLK.
-fn unclocked() -> Bench {
+pub fn unclocked() -> Bench {
     let elf = microsim_asm::thumb_asm!(
         cpu = "cortex-m4",
         "
@@ -112,66 +112,66 @@ fn unclocked() -> Bench {
 
 impl Bench {
     /// Enable PWR's clock and set DBP, which a system reset undoes.
-    fn enable(&mut self) {
+    pub fn enable(&mut self) {
         self.mcu.write(RCC_APB1ENR, Size::Word, PWREN).unwrap();
         self.mcu.write(PWR_CR, Size::Word, PWR_DBP).unwrap();
     }
 
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn read(&mut self, offset: u32) -> Result<u32, Fault> {
+    pub fn read(&mut self, offset: u32) -> Result<u32, Fault> {
         self.mcu.read(RTC + offset, Size::Word)
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(RTC + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
     /// The flags of RTC_ISR that `mask` selects.
-    fn isr(&mut self, mask: u32) -> u32 {
+    pub fn isr(&mut self, mask: u32) -> u32 {
         self.read(reg::ISR).unwrap() & mask
     }
 
     /// RTC_TR and RTC_DR, read as firmware does: RTC_TR first, which keeps
     /// RTC_DR until it is read.
-    fn time(&mut self) -> (u32, u32) {
+    pub fn time(&mut self) -> (u32, u32) {
         (self.read(reg::TR).unwrap(), self.read(reg::DR).unwrap())
     }
 
-    fn unlock(&mut self) -> &mut Self {
+    pub fn unlock(&mut self) -> &mut Self {
         self.set(reg::WPR, KEY1).set(reg::WPR, KEY2)
     }
 
     /// The first cycle at or after the LSE's edge `k`.
-    fn edge(&self, k: u64) -> u64 {
+    pub fn edge(&self, k: u64) -> u64 {
         let ps = LSE_READY + k * 1_000_000_000_000 / LSE_HZ;
         ps.div_ceil(CYCLE)
     }
 
     /// Run to the LSE's edge `k`.
-    fn at_edge(&mut self, k: u64) -> &mut Self {
+    pub fn at_edge(&mut self, k: u64) -> &mut Self {
         self.at(self.edge(k))
     }
 
     /// The first LSE edge after the cycle the chip is at.
-    fn next_edge(&self) -> u64 {
+    pub fn next_edge(&self) -> u64 {
         (0..).find(|&k| self.edge(k) > self.mcu.cycles()).unwrap()
     }
 
     /// Unlock the registers, set INIT, and run to INITF, at the second RTCCLK
     /// edge after the write.
-    fn enter_init(&mut self) -> &mut Self {
+    pub fn enter_init(&mut self) -> &mut Self {
         self.unlock().set(reg::ISR, INIT);
         self.at_edge(self.next_edge() + 1)
     }
@@ -179,7 +179,7 @@ impl Bench {
     /// Set the calendar with RTC_PRER `prer` in initialisation mode, and leave
     /// it. The edge from which the calendar counts: the fourth after INIT is
     /// cleared (RM0383 rev 4 section 17.3.5).
-    fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
+    pub fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
         self.enter_init().set(reg::PRER, prer).set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
         self.set(reg::ISR, 0);
@@ -187,19 +187,19 @@ impl Bench {
     }
 
     /// Unmask EXTI's `line` and select its rising edge.
-    fn route(&mut self, line: u32) -> &mut Self {
+    pub fn route(&mut self, line: u32) -> &mut Self {
         self.mcu.write(EXTI + EXTI_IMR, Size::Word, line).unwrap();
         self.mcu.write(EXTI + EXTI_RTSR, Size::Word, line).unwrap();
         self
     }
 
     /// Whether the core sees interrupt `irq` requested.
-    fn requests(&self, irq: u32) -> bool {
+    pub fn requests(&self, irq: u32) -> bool {
         self.mcu.chip.io.interrupts(self.mcu.cycles()).low() >> irq & 1 != 0
     }
 
     /// A driver of a part outside the chip on PC13, at `drive`.
-    fn pc13(&mut self, drive: Drive) -> DriverId {
+    pub fn pc13(&mut self, drive: Drive) -> DriverId {
         let part = self.mcu.sim.add_component("bench", None);
         self.mcu.sim.set_rails(part, self.mcu.rails);
         let net = self.mcu.pad("PC13").unwrap();
@@ -209,7 +209,7 @@ impl Bench {
     }
 
     /// What the findings of errata say.
-    fn errata(&self) -> Vec<&'static str> {
+    pub fn errata(&self) -> Vec<&'static str> {
         self.mcu.sim.findings().iter().map(|finding| finding.by).collect()
     }
 }
@@ -474,10 +474,9 @@ fn only_a_backup_domain_reset_clears_the_backup_registers() {
     assert_eq!(b.read(reg::BKP0R), Ok(0));
 }
 
-/// The two calibrations, the shift, RTC_TAFCR but at 0 and RTC_CR's reserved
-/// bits are refused.
+/// The two calibrations, the shift and RTC_CR's reserved bits are refused.
 ///
-/// RM0383 rev 4 sections 17.6.3, 17.6.7, 17.6.12, 17.6.16 and 17.6.17.
+/// RM0383 rev 4 sections 17.6.3, 17.6.7, 17.6.12 and 17.6.16.
 #[test]
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();

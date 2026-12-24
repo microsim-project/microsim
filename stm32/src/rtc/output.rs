@@ -1,5 +1,5 @@
-//! The outputs of the STM32G0's RTC, RTC_OUT1 and RTC_OUT2: RM0444 rev 6
-//! sections 30.3.3 and 30.3.16, and tables 153 and 154.
+//! The outputs of the RTC. Those of the STM32G0 are RTC_OUT1 and RTC_OUT2:
+//! RM0444 rev 6 sections 30.3.3 and 30.3.16, and tables 153 and 154.
 //!
 //! TAMPALRM is the output of the alarms and the tamper flags. RTC_CR's OSEL
 //! selects alarm A's ALRAF, alarm B's ALRBF or the wakeup timer's WUTF for
@@ -32,6 +32,19 @@
 // model: nothing, as in analog mode), and how soon TAMPALRM follows a flag
 // (the model: at once).
 //!
+//! # The STM32F3 and the STM32F4
+//!
+//! Their one output, RTC_OUT on PC13, carries RTC_ALARM, which is TAMPALRM
+//! without the tamper flags, or RTC_CALIB while OSEL is clear. RTC_ALARM is
+//! open drain unless RTC_TAFCR's ALARMOUTTYPE is set, or PC13VALUE of the F3.
+//! The F3's needs PC13 in input mode then, and another mode is a fault (RM0316
+//! rev 10 section 27.3.2). Everything else is as measured on the G0.
+// TODO: measure on hardware: whether IDR reads PC13 while the RTC drives it on
+// these, as RM0383 rev 4 section 17.3.15 has RTC_OUT "automatically configured
+// in output alternate function", which IDR reads (the model: it reads 0).
+//!
+//! # What faults
+//!
 //! Not modelled, and a fault: an output without a pin on the part's package,
 //! two outputs on one pin of a package that bonds PA4 and PC13 together, and
 //! an output on a pin that TAMP has as a tamper input or the RTC as RTC_TS,
@@ -47,7 +60,9 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square};
 use microsim_core::units::Frequency;
 
-use super::{COE, COSEL, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE, TAMPOE, TSE};
+use super::{
+    ALARMOUTTYPE, COE, COSEL, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE, TAMPOE, TSE,
+};
 use crate::{Context, Pin, PortInputs, Shared};
 
 /// The signals by which the RTC tells the ports of RTC_OUT1 and RTC_OUT2 that
@@ -171,7 +186,12 @@ impl Regs {
     /// What TAMPALRM drives.
     fn tampalrm(&self, cx: &BusCx) -> Drive {
         let high = self.tampalrm_flagged(cx) != (self.cr & POL != 0);
-        match (high, self.cr & TAMPALRM_TYPE != 0, self.cr & TAMPALRM_PU != 0) {
+        let open_drain = match self.layout.tafcr {
+            // RM0316 rev 10 section 27.6.16 and RM0383 rev 4 section 17.6.17.
+            Some(_) => self.tafcr & ALARMOUTTYPE == 0,
+            None => self.cr & TAMPALRM_TYPE != 0,
+        };
+        match (high, open_drain, self.cr & TAMPALRM_PU != 0) {
             (false, ..) => Drive::Low,
             (true, false, _) => Drive::High,
             (true, true, true) => Drive::PullUp,
@@ -229,6 +249,12 @@ impl Regs {
             output.follow(drive, cx);
         }
         cx.shared_mut::<Shared>().rtc_outputs = nets;
+        if let Some(Output { gpio: (letter, number), .. }) = self.outputs[0] {
+            let needs = self.needs_input(self.cr, self.tafcr);
+            let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&letter);
+            let port = inputs.expect("the port of an output of the RTC is in the shared state");
+            port.rtc_needs_input = u16::from(needs) << number;
+        }
     }
 
     /// Refuse a setup of the outputs in RTC_CR `value` that the model does not
@@ -242,7 +268,8 @@ impl Regs {
             return refuse("the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)");
         }
         self.check_calib(value, cx)?;
-        let mut nets = Vec::new();
+        self.check_open_drain(value, self.tafcr, cx)?;
+        let mut pins = Vec::new();
         for (output, carried) in self.outputs.iter().zip(carried(value)) {
             match (output, carried) {
                 (_, None) => {}
@@ -252,23 +279,23 @@ impl Regs {
                          part's package",
                     );
                 }
-                (Some(output), Some(_)) => nets.push(output.pin.net),
+                (Some(output), Some(_)) => pins.push(output.pin.net),
             }
         }
-        if nets.len() == 2 && nets[0] == nets[1] {
+        if pins.len() == 2 && pins[0] == pins[1] {
             return refuse(
                 "two outputs of the RTC on one pin, which carries RTC_OUT1 and RTC_OUT2 \
                  (RTC_CR COE, OUT2EN)",
             );
         }
-        let mut inputs = nets_of_tamper_inputs(cx.shared::<Shared>());
+        let mut inputs = nets(cx.shared::<Shared>(), |port| port.tamper);
         if value & TSE != 0 {
             inputs.extend(self.timestamp_input.map(|input| input.pin.net));
         }
-        if nets.iter().any(|net| inputs.contains(net)) {
+        if pins.iter().any(|net| inputs.contains(net)) {
             return refuse(
                 "an output of the RTC on a pin that a tamper input or RTC_TS has (RM0444 rev 6 \
-                 table 153)",
+                 table 153, RM0383 rev 4 table 25, RM0316 rev 10 table 136)",
             );
         }
         Ok(())
@@ -276,6 +303,35 @@ impl Regs {
 }
 
 impl Regs {
+    /// Whether RTC_CR `cr` and RTC_TAFCR `tafcr` put RTC_ALARM out in
+    /// open-drain mode on a family where the GPIO then has to be in input mode.
+    fn needs_input(&self, cr: u32, tafcr: u32) -> bool {
+        let needs = self.layout.tafcr.is_some_and(|layout| layout.alarm_needs_input);
+        needs && cr & OSEL != 0 && tafcr & ALARMOUTTYPE == 0
+    }
+
+    /// Refuse the STM32F3's RTC_ALARM in open-drain mode on a pin whose GPIO is
+    /// not in input mode: "In this particular case, the GPIO must be configured
+    /// as input" (RM0316 rev 10 section 27.3.2).
+    pub(super) fn check_open_drain(
+        &self,
+        cr: u32,
+        tafcr: u32,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let Some(output) = self.outputs[0].filter(|_| self.needs_input(cr, tafcr)) else {
+            return Ok(());
+        };
+        let (letter, number) = output.gpio;
+        if cx.shared::<Shared>().inputs[&letter].input_mode >> number & 1 == 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC_ALARM output in open-drain mode on a pin whose GPIO is not in \
+                       input mode, which the manual rules out",
+            });
+        }
+        Ok(())
+    }
+
     /// Refuse a setup of CALIB in RTC_CR `value` that the model does not have.
     fn check_calib(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
@@ -307,25 +363,22 @@ impl Regs {
         // Section 30.3.15 gives the frequencies for PREDIV_A at 0x7F, and with
         // COSEL for PREDIV_S + 1 a multiple of 256. A revision B STM32G071 on
         // a NUCLEO-G071RB has the same square wave with PREDIV_A at 0x3F, an
-        // irregular one at 0x5F, and none at 0x1F.
+        // irregular one at 0x5F, and none at 0x1F. RM0316 rev 10 section
+        // 27.3.15 and RM0383 rev 4 section 17.3.14 give 0x7F alone too.
         let square = if value & COSEL == 0 {
-            self.prediv_a().is_multiple_of(64)
+            let measured = self.layout.tafcr.is_none();
+            self.prediv_a() == 128 || measured && self.prediv_a() == 64
         } else {
             (self.prediv_s() + 1).is_multiple_of(256)
         };
         if !square {
             return refuse(
                 "CALIB with prescalers that do not make it a square wave (RM0444 rev 6 section \
-                 30.3.15)",
+                 30.3.15, RM0383 rev 4 section 17.3.14, RM0316 rev 10 section 27.3.15)",
             );
         }
         Ok(())
     }
-}
-
-/// The nets of the pins that TAMP has as tamper inputs.
-fn nets_of_tamper_inputs(shared: &Shared) -> Vec<NetId> {
-    nets(shared, |port| port.tamper)
 }
 
 #[cfg(test)]

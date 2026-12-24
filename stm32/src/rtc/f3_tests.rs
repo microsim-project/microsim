@@ -40,6 +40,7 @@ const ISR_WUTF: u32 = 1 << 10;
 /// EXTI's lines of the RTC and its registers. RM0316 rev 10 sections 14.2.6
 /// and 14.3.
 const ALARM_LINE: u32 = 1 << 17;
+const TAMP_STAMP_LINE: u32 = 1 << 19;
 const WKUP_LINE: u32 = 1 << 20;
 const EXTI_IMR1: u32 = 0x00;
 const EXTI_RTSR1: u32 = 0x08;
@@ -47,9 +48,16 @@ const EXTI_PR1: u32 = 0x14;
 /// EXTI_IMR1's reset value. RM0316 rev 10 section 14.3.1.
 const IMR1_RESET: u32 = 0x1F80_0000;
 
-/// The vectors RTC_Alarm and RTC_WKUP. RM0316 rev 10 table 82.
+/// The vectors RTC_Alarm, TAMP_STAMP and RTC_WKUP. RM0316 rev 10 table 82.
 const RTC_ALARM: u32 = 41;
+const TAMP_STAMP: u32 = 2;
 const RTC_WKUP: u32 = 3;
+
+/// RCC_AHBENR, with its reset value and IOPCEN, and port C's MODER. RM0316 rev
+/// 10 sections 9.4.6 and 11.4.1.
+const RCC_AHBENR: u32 = 0x4002_1014;
+const IOPCEN: u32 = 0x14 | 1 << 19;
+const GPIOC_MODER: u32 = 0x4800_0800;
 
 /// RTC_PRER as it resets: ck_spre at 1 Hz from the LSE. RM0316 rev 10 section
 /// 27.3.3.
@@ -160,6 +168,16 @@ impl Bench {
             k += 1;
         }
         k
+    }
+
+    /// A driver of a part outside the chip on `pad`, at low.
+    fn outside(&mut self, pad: &str) -> DriverId {
+        let part = self.mcu.sim.add_component("bench", None);
+        self.mcu.sim.set_rails(part, self.mcu.rails);
+        let net = self.mcu.pad(pad).unwrap();
+        let driver = self.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+        self.mcu.drive(driver, Drive::Low);
+        driver
     }
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
@@ -388,30 +406,116 @@ fn a_system_reset_leaves_the_calendar_counting() {
     assert_eq!(b.time(), (tr(0x10, 0, 2), DR_RESET));
 }
 
-/// RTC_TAFCR takes 0, and the tampers and the control of PC13 to PC15 are not
-/// modelled.
+/// The tamper inputs 1 and 2 are on PC13 and PA0, and an edge sets TAMP1F or
+/// TAMP2F. RTC_TAMP3, on PE6, has no pin on an LQFP64. Through EXTI's line 19
+/// they request TAMP_STAMP.
+///
+/// RM0316 rev 10 sections 27.3.14, 27.5, 27.6.4 and 27.6.16, and DocID026415
+/// rev 5 table 13.
+#[test]
+fn tamper_inputs_1_and_2_are_on_pc13_and_pa0() {
+    for (pad, tafcr, flag) in [("PC13", 1, 1 << 13), ("PA0", 1 << 3, 1 << 14)] {
+        let mut b = unclocked();
+        let driver = b.outside(pad);
+        b.mcu.write(EXTI + EXTI_IMR1, Size::Word, TAMP_STAMP_LINE).unwrap();
+        b.mcu.write(EXTI + EXTI_RTSR1, Size::Word, TAMP_STAMP_LINE).unwrap();
+        b.at(100).set(reg::BKP0R, 1).set(reg::TAFCR, tafcr | TAMPIE);
+        assert_eq!(b.isr() & TAMPERS << ISR_FLAGS, 0, "{pad}");
+        b.mcu.drive(driver, Drive::High);
+        b.at(200);
+        assert_eq!(b.isr() & TAMPERS << ISR_FLAGS, flag, "{pad}");
+        assert_eq!(b.read(reg::BKP0R), Ok(0), "{pad}");
+        let requested = b.mcu.chip.io.interrupts(200).low() >> TAMP_STAMP & 1;
+        assert_eq!(requested, 1, "{pad}");
+    }
+    let mut b = unclocked();
+    let what = "a tamper input without a pin on the part's package (RTC_TAFCR TAMPxE)";
+    assert_eq!(b.write(reg::TAFCR, 1 << 5), refused(what));
+}
+
+/// TAMP2TRG selects input 2's falling edge.
 ///
 /// RM0316 rev 10 section 27.6.16.
 #[test]
-fn rtc_tafcr_takes_only_0() {
-    let mut b = bench();
-    b.set(reg::TAFCR, 0);
-    let refusal = refused("the RTC's tamper detection and its control of PC13 to PC15 (RTC_TAFCR)");
-    assert_eq!(b.write(reg::TAFCR, 1), refusal);
-    assert_eq!(b.write(reg::TAFCR, 1 << 19), refusal);
+fn tamp2trg_selects_the_falling_edge_of_pa0() {
+    let mut b = unclocked();
+    let driver = b.outside("PA0");
+    b.mcu.drive(driver, Drive::High);
+    b.at(100).set(reg::TAFCR, 0b11 << 3);
+    assert_eq!(b.isr() & 1 << 14, 0);
+    b.mcu.drive(driver, Drive::Low);
+    b.at(200);
+    assert_eq!(b.isr() & 1 << 14, 1 << 14);
 }
 
-/// RTC_CR's bits that the G0's has past COE are reserved, and the timestamp
-/// is not modelled.
+/// The control of PC13 to PC15 is not modelled.
+///
+/// RM0316 rev 10 section 27.6.16.
+#[test]
+fn the_control_of_pc13_to_pc15_is_refused() {
+    let mut b = bench();
+    let what = "the RTC's control of PC13 to PC15 (RTC_TAFCR PC13MODE to PC15MODE)";
+    for bit in 19..24 {
+        assert_eq!(b.write(reg::TAFCR, 1 << bit), refused(what));
+    }
+    assert_eq!(b.write(reg::TAFCR, 1 << 24), refused("a reserved bit of RTC_TAFCR"));
+}
+
+/// A rising edge of RTC_TS, PC13, takes a timestamp, and sets TSF at the second
+/// tick of ck_apre.
+///
+/// RM0316 rev 10 section 27.3.13: "TSF is set 2 ck_apre cycles after the
+/// time-stamp event occurs".
+#[test]
+fn rtc_ts_takes_a_timestamp() {
+    let mut b = bench();
+    let driver = b.outside("PC13");
+    let from = b.start(FAST, 0, tr(1, 2, 3), DR_RESET);
+    b.set(reg::CR, TSE);
+    b.at(b.edge(from) + 10);
+    b.mcu.drive(driver, Drive::High);
+    b.at(b.edge(from + 2) - 1);
+    assert_eq!(b.isr() & 1 << 11, 0);
+    b.at(b.edge(from + 2) + 1);
+    assert_eq!((b.isr() & 1 << 11, b.read(reg::TSTR)), (1 << 11, Ok(tr(1, 2, 3))));
+}
+
+/// RTC_ALARM on PC13 is push-pull with PC13VALUE set, and otherwise open drain,
+/// for which PC13 has to be in input mode.
+///
+/// RM0316 rev 10 section 27.3.2, "In this particular case, the GPIO must be
+/// configured as input", and table 136.
+#[test]
+fn rtc_alarm_in_open_drain_mode_needs_pc13_as_an_input() {
+    let (output, osel) = (1 << 26, 0b01 << 21);
+    let mut b = bench();
+    let pc13 = b.mcu.pad("PC13").unwrap();
+    b.unlock();
+    b.mcu.write(RCC_AHBENR, Size::Word, IOPCEN).unwrap();
+    b.mcu.write(GPIOC_MODER, Size::Word, output).unwrap();
+    let what = "the RTC_ALARM output in open-drain mode on a pin whose GPIO is not in input mode, \
+                which the manual rules out";
+    assert_eq!(b.write(reg::CR, osel), refused(what));
+    b.set(reg::TAFCR, ALARMOUTTYPE).set(reg::CR, osel | POL);
+    b.at(b.mcu.cycles() + 4);
+    assert_eq!(b.mcu.nets().level(pc13), Level::High, "push-pull, whatever the GPIO");
+    assert_eq!(b.write(reg::TAFCR, 0), refused(what));
+    b.mcu.write(GPIOC_MODER, Size::Word, 0).unwrap();
+    b.set(reg::TAFCR, 0);
+    b.at(b.mcu.cycles() + 4);
+    assert_eq!(b.mcu.nets().level(pc13), Level::Floating, "open drain");
+    assert!(b.mcu.write(GPIOC_MODER, Size::Word, output).is_err());
+}
+
+/// RTC_CR's bits that the G0's has past COE are reserved.
 ///
 /// RM0316 rev 10 section 27.6.3: "Bits 31:24 Reserved".
 #[test]
-fn rtc_cr_refuses_its_reserved_bits_and_the_timestamp() {
+fn rtc_cr_refuses_its_reserved_bits() {
     let mut b = bench();
     b.unlock();
     assert_eq!(b.write(reg::CR, 1 << 24), refused("a reserved bit of RTC_CR"));
     assert_eq!(b.write(reg::CR, 1 << 7), refused("a reserved bit of RTC_CR"));
-    assert_eq!(b.write(reg::CR, TSE), refused("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)"));
 }
 
 /// The RTC drives no line of the core's NVIC itself: EXTI has its vectors.

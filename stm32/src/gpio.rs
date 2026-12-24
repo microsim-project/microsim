@@ -328,6 +328,8 @@ fn parts(
         tamper: 0,
         timestamp: 0,
         rtc_output: 0,
+        rtc_needs_input: 0,
+        input_mode: input_mode(moder),
     };
     cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
@@ -423,6 +425,11 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             followed.map(|(net, wave)| if wave { cx.wave_changed(net) } else { cx.changed(net) });
         first(iter::once(cx.written()).chain(followed)).await;
     }
+}
+
+/// The pins that `moder` has in input mode, one bit each.
+fn input_mode(moder: u32) -> u16 {
+    (0..16).filter(|&pin| Setup::field(moder, pin) == 0).fold(0, |bits, pin| bits | 1 << pin)
 }
 
 /// Replace the bits of `old` under `mask` with those of `new`.
@@ -781,16 +788,25 @@ impl Regs {
             self.setup = setup;
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
+        if self.inputs(cx).rtc_needs_input & !input_mode(self.setup.moder) != 0 {
+            self.setup = setup;
+            return Err(PeripheralFault::Unmodelled {
+                what: "a mode other than input for the pin of the RTC_ALARM output in open-drain \
+                       mode, which the manual rules out",
+            });
+        }
         if self.setup.moder != setup.moder {
             self.publish_analog(cx);
         }
         Ok(())
     }
 
-    /// Tell the others which pins' inputs are off.
+    /// Tell the others which pins' inputs are off, and which are in input mode.
     fn publish_analog(&self, cx: &mut BusCx) {
         let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
-        inputs.expect("the port is in the shared state").analog = analog(self.setup.moder);
+        let inputs = inputs.expect("the port is in the shared state");
+        inputs.analog = analog(self.setup.moder);
+        inputs.input_mode = input_mode(self.setup.moder);
     }
 
     /// What takes the first pin of `reserved` that the registers set up
