@@ -9,7 +9,7 @@
 #define HSI_BITS 0xFFFF
 #define HSI_FS 0
 #define LSI_WORD 0x1FFF0144
-#elif defined(PY32F040xB)
+#elif defined(PY32F040xB) || defined(PY32F072xB)
 #define HSI_WORD 0x1FFF3208
 #define HSI_BITS 0x1FFF
 #define HSI_FS (1 << RCC_ICSCR_HSI_FS_Pos)

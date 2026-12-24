@@ -9,11 +9,14 @@ use microsim_core::sim::{Stop, Task, TaskCx, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::usb::Host;
+use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
-use microsim_proto::{i2c, spi};
+use microsim_proto::{i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
+    py32f072,
 };
 
 /// The other end of the console.
@@ -714,4 +717,52 @@ fn the_py32f002b_makes_its_tour() {
         width: 250.0,
     };
     tour(Board::new(py32f002b::device(), "py32f002b-tour"), &pins);
+}
+
+/// A serial port by CherryUSB, with Puya's driver for it. The chip is in Stop
+/// mode while the bus is suspended, which ends once the host resumes the bus
+/// and once as the chip wakes the host.
+#[test]
+fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
+    let mut b = Board::new(py32f072::device(), "py32f072-usb");
+    b.console = ["PA9", "PA10"];
+    let pins = usb::Pins { dp: b.pin("PA12"), dm: b.pin("PA11") };
+    // Of the host's pull-downs only that on D-, as the levels take no side
+    // between two pulls.
+    b.drive(pins.dm, Drive::PullDown);
+    let net = b.pin("PA0");
+    let button = b.drive(net, Drive::High);
+    let mut j1 = b.mcu.sim.build(b.bench);
+    let mut host = Host::new(&mut j1, pins, "a USB host");
+    let mut port = AcmPort::new(&mut j1, &host);
+    b.run(Time::from_ms(400), move |cx, mut console| async move {
+        console.expect("attached").await;
+        cx.delay(Time::from_ms(1)).await;
+        let device = host.enumerate(5).await.unwrap();
+        assert_eq!((device.device.vendor, device.device.product), (0x1209, 1));
+        let strings: Vec<_> = device.strings.values().map(String::as_str).collect();
+        assert_eq!(strings, ["Microsim", "Echo", "1"]);
+
+        let long: Vec<u8> = (0..150).collect();
+        for by_host in [true, false] {
+            port.open(&device, LineCoding::new(115_200)).await.unwrap();
+            for data in [&b"Hello"[..], &long] {
+                port.send(data).await;
+                assert_eq!(port.receive_bytes(data.len()).await, data);
+            }
+            port.close().await.unwrap();
+
+            host.suspend().await;
+            console.expect("suspended").await;
+            cx.delay(Time::from_ms(10)).await;
+            if by_host {
+                host.resume().await;
+                console.expect("woken").await;
+            } else {
+                cx.drive(button, Drive::Low);
+                host.resumed().await;
+                console.expect("woke the host").await;
+            }
+        }
+    });
 }

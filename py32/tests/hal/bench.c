@@ -88,8 +88,8 @@ static void fastest(void) {
         .PLL = {
             .PLLState = RCC_PLL_ON,
             .PLLSource = RCC_PLLSOURCE_HSI,
-#ifdef PY32F040xB
-            .PLLMUL = RCC_PLL_MUL3,
+#ifdef PLL_MULTIPLIER
+            .PLLMUL = PLL_MULTIPLIER,
 #endif
         },
 #endif

@@ -5,7 +5,14 @@ Copyright (c) 2023 Puya Semiconductor Co. All rights reserved.
 Copyright (c) 2016 STMicroelectronics. All rights reserved.
 Copyright (c) 2009 - 2015 ARM LIMITED. All rights reserved.
 
-All are under this licence:
+py32f072-usb.elf also contains parts of CherryUSB:
+
+Copyright (c) 2022, sakumisu
+Copyright (c) 2016 Intel Corporation
+Copyright (c) 2006 Bertrik Sikken (bertrik@sikken.nl)
+
+CherryUSB is under the Apache License 2.0, which LICENSE-APACHE in the root of
+this repository has. All others are under this licence:
 
 BSD 3-Clause License
 

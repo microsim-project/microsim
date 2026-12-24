@@ -27,12 +27,16 @@
 #define LPTIM1_IRQn TIM6_LPTIM1_IRQn
 #define LPTIM1_IRQHandler TIM6_LPTIM1_IRQHandler
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
+#define PLL_MULTIPLIER RCC_PLL_MUL3
+#elif defined(PY32F072xB)
+#define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
+#define PLL_MULTIPLIER RCC_PLL_MUL2
 #else
 #define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
 #endif
 
 // The console: USART1 at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
-// PY32F002B, PA9 and PA10 on the PY32F040).
+// PY32F002B, PA9 and PA10 on the PY32F040 and the PY32F072).
 extern UART_HandleTypeDef console;
 
 // HAL_Init, the fastest clock that the chip makes itself, and the console.
