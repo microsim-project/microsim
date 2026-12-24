@@ -130,6 +130,9 @@ pub fn depth(cause: Reset) -> Result<Depth, PeripheralFault> {
             what: "a reset by a window watchdog or for option bytes, which the chip does not have",
         }),
         Reset::BrownOut => Err(PeripheralFault::Unmodelled { what: "a reset by a low supply" }),
+        _ => Err(PeripheralFault::Unmodelled {
+            what: "a reset by a cause that the chip does not have",
+        }),
     }
 }
 

@@ -772,6 +772,11 @@ impl Peripheral for System {
                     what: "a software brownout or power-on reset, which an AVR cannot have",
                 });
             }
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset by a cause that the chip does not have",
+                });
+            }
         };
         self.set_pud(false, cx);
         self.follow_bods(None, cx);

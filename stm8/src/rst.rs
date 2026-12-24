@@ -130,6 +130,11 @@ impl Peripheral for Rst {
                     what: "a software brownout or power-on reset, which an STM8 cannot have",
                 });
             }
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset by a cause that an STM8 does not have",
+                });
+            }
         }
         Ok(())
     }

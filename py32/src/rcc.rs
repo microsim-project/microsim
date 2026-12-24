@@ -688,14 +688,10 @@ fn flag(cause: Reset) -> u32 {
         Reset::Watchdog => IWDGRSTF,
         Reset::WindowWatchdog => WWDGRSTF,
         Reset::OptionBytes => OBLRSTF,
-        // The chip has no such modes, and the reset is refused.
-        // Nor does any peripheral of the chip ask for a software brownout or
-        // power-on reset, and a brown-out is a power-on reset there.
-        Reset::Standby
-        | Reset::Shutdown
-        | Reset::BrownOut
-        | Reset::SoftwareBrownout
-        | Reset::SoftwarePowerOn => 0,
+        // The chip has no Standby or Shutdown, and the reset is refused. No
+        // peripheral of the chip asks for another, and a brown-out is a
+        // power-on reset there.
+        _ => 0,
     }
 }
 

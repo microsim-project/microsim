@@ -1192,6 +1192,7 @@ impl<'a> PeekCx<'a> {
 /// What reset a chip. A peripheral that records the cause, such as a reset
 /// status register, sets its flags from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Reset {
     /// The supply came up.
     PowerOn,
@@ -1231,6 +1232,10 @@ pub enum Reset {
     /// power-on reset, but for what has a supply of its own, such as an STM32's
     /// Shutdown.
     Shutdown,
+    /// A USB host reset the bus that the chip is a device on, and firmware had
+    /// that reset the chip too, as an AVR does with RSTCPU set. The chip's USB
+    /// controller may stay as it is, and attached.
+    Usb,
 }
 
 /// Something the core or another peripheral tells one peripheral other than by

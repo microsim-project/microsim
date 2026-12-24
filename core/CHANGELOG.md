@@ -36,6 +36,8 @@ What changes for users of `microsim-core`.
 - Breaking: `Fault`, `ComponentFault`, `PeripheralFault`, `FindingKind`,
   `BuildError` and `SetError` are `#[non_exhaustive]`, so a `match` on them needs
   an arm for the rest.
+- Breaking: `peripheral::Reset` is `#[non_exhaustive]` too, and has `Reset::Usb`
+  for a reset of the chip by the reset of its USB bus.
 - Breaking: uses `microsim-loader` 0.2.0.
 - Breaking: `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
   `chip::wire_own_supplies` are no longer public. Nothing outside the crate used

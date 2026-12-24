@@ -654,6 +654,11 @@ impl Peripheral for Sfr {
                     what: "a software brownout or power-on reset, which the chip cannot have",
                 });
             }
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset by a cause that the chip does not have",
+                });
+            }
         };
         if puc {
             let (kept, por_only) = (self.seen, self.por_only);
