@@ -20,6 +20,39 @@
     .word 0, 0
     handler PendSV_Handler
     handler SysTick_Handler
+#ifdef PY32F040xB
+    handler WWDG_IRQHandler                 @ 0
+    handler PVD_IRQHandler
+    handler RTC_IRQHandler
+    handler FLASH_IRQHandler
+    handler RCC_IRQHandler
+    handler EXTI0_1_IRQHandler
+    handler EXTI2_3_IRQHandler
+    handler EXTI4_15_IRQHandler
+    handler LCD_IRQHandler                  @ 8
+    handler DMA1_Channel1_IRQHandler
+    handler DMA1_Channel2_3_IRQHandler
+    handler DMA1_Channel4_5_6_7_IRQHandler
+    handler ADC_COMP_IRQHandler
+    handler TIM1_BRK_UP_TRG_COM_IRQHandler
+    handler TIM1_CC_IRQHandler
+    handler TIM2_IRQHandler
+    handler TIM3_IRQHandler                 @ 16
+    handler TIM6_LPTIM1_IRQHandler
+    handler TIM7_IRQHandler
+    handler TIM14_IRQHandler
+    handler TIM15_IRQHandler
+    handler TIM16_IRQHandler
+    handler TIM17_IRQHandler
+    handler I2C1_IRQHandler
+    handler I2C2_IRQHandler                 @ 24
+    handler SPI1_IRQHandler
+    handler SPI2_IRQHandler
+    handler USART1_IRQHandler
+    handler USART2_IRQHandler
+    handler USART3_4_IRQHandler
+    .word 0, 0
+#else
     handler WWDG_IRQHandler                 @ 0
     handler PVD_IRQHandler
     handler RTC_IRQHandler
@@ -52,6 +85,7 @@
     .word 0
     handler LED_IRQHandler
     .word 0
+#endif
 
     .text
     .thumb_func

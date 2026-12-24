@@ -34,6 +34,10 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
         __HAL_RCC_GPIOA_CLK_ENABLE();
     else if (port == GPIOB)
         __HAL_RCC_GPIOB_CLK_ENABLE();
+#ifdef GPIOC
+    else if (port == GPIOC)
+        __HAL_RCC_GPIOC_CLK_ENABLE();
+#endif
 #ifndef PY32F002Bx5
     else if (port == GPIOF)
         __HAL_RCC_GPIOF_CLK_ENABLE();
@@ -70,7 +74,8 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 #endif
 
-// 48 MHz from the PLL, or the HSI at 24 MHz without one.
+// 72 MHz from the PLL on the PY32F040, 48 MHz on others, or the HSI at 24 MHz
+// without a PLL.
 static void fastest(void) {
     RCC_OscInitTypeDef oscillator = {
         .OscillatorType = RCC_OSCILLATORTYPE_HSI,
@@ -80,7 +85,13 @@ static void fastest(void) {
 #endif
         .HSICalibrationValue = RCC_HSICALIBRATION_24MHz,
 #ifdef RCC_PLL_SUPPORT
-        .PLL = {.PLLState = RCC_PLL_ON, .PLLSource = RCC_PLLSOURCE_HSI},
+        .PLL = {
+            .PLLState = RCC_PLL_ON,
+            .PLLSource = RCC_PLLSOURCE_HSI,
+#ifdef PY32F040xB
+            .PLLMUL = RCC_PLL_MUL3,
+#endif
+        },
 #endif
     };
     TRY(HAL_RCC_OscConfig(&oscillator));
@@ -89,7 +100,13 @@ static void fastest(void) {
         .AHBCLKDivider = RCC_SYSCLK_DIV1,
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
-#ifdef RCC_PLL_SUPPORT
+#ifdef PY32F040xB
+    // PCLK at 36 MHz is the fastest that the I2C works at.
+    clock.APB1CLKDivider = RCC_HCLK_DIV2;
+    clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_2));
+    EXPECT(HAL_RCC_GetSysClockFreq() == 72000000);
+#elif defined(RCC_PLL_SUPPORT)
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
     TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_1));
     EXPECT(HAL_RCC_GetSysClockFreq() == 48000000);
@@ -103,7 +120,7 @@ static void fastest(void) {
 void start(void) {
     TRY(HAL_Init());
     fastest();
-    setup(GPIOA, GPIO_PIN_2 | GPIO_PIN_3, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
+    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
     __HAL_RCC_USART1_CLK_ENABLE();
     console.Instance = USART1;
     console.Init.BaudRate = 115200;

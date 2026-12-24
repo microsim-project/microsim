@@ -20,6 +20,8 @@ fetch() {
 # Releases 1.5.0 and 1.2.1.
 fetch PY32F0xx_Firmware ae83041d2ed88a0eace4fb4ab522a41c83882a92
 fetch PY32F002B_Firmware 394627d99085c5eae72142503b0405b84428bb20
+# Release 1.1.1.
+fetch PY32F040_Firmware 3a3e586720fcca21d59ecb04bc9cf3c95261cd6e
 
 # build CHIP DEFINE FLASH RAM REPOSITORY DRIVER PROGRAM...: each program as
 # CHIP-PROGRAM.elf.
@@ -29,7 +31,7 @@ build() {
     objects=$SOURCE/$chip
     CC="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffunction-sections -fdata-sections
         -D$define -DUSE_HAL_DRIVER -I. -isystem $drivers/$hal/Inc -isystem $drivers/CMSIS/Include
-        -isystem $drivers/CMSIS/Device/PY32F0xx/Include"
+        $(printf ' -isystem %s' "$drivers"/CMSIS/Device/*/Include)"
     rm -rf "$objects"
     mkdir -p "$objects"
     for source in "$drivers/$hal"/Src/*_hal*.c; do
@@ -50,6 +52,8 @@ build() {
 F0="PY32F0xx_Firmware PY32F0xx_HAL_Driver"
 build py32f030 PY32F030x8 64K 8K $F0 \
     gpio uart spi i2c target timers analog stop storage led
+build py32f040 PY32F040xB 128K 16K PY32F040_Firmware PY32F040_HAL_Driver \
+    gpio uart spi i2c target waves links sense stop storage lcd
 build py32f003 PY32F003x8 64K 8K $F0 tour
 build py32f002a PY32F002Ax5 20K 3K $F0 tour
 build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour

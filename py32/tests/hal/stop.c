@@ -30,7 +30,7 @@ static void stop(const char *reason) {
 int main(void) {
     // Not start(), as the PLL is off after Stop mode.
     TRY(HAL_Init());
-    setup(GPIOA, GPIO_PIN_2 | GPIO_PIN_3, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
+    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
     __HAL_RCC_USART1_CLK_ENABLE();
     console.Instance = USART1;
     console.Init.BaudRate = 115200;

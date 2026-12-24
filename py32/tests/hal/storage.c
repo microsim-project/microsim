@@ -2,7 +2,8 @@
 // bytes, which resets the chip, and sums a page with the CRC.
 #include "bench.h"
 
-#define SECTOR (FLASH_BASE + 0xF000)
+// Sector 15.
+#define SECTOR (FLASH_BASE + 15 * FLASH_SECTOR_SIZE)
 
 int main(void) {
     static uint32_t page[FLASH_PAGE_SIZE / 4];
@@ -17,7 +18,7 @@ int main(void) {
         say("protected\n");
         // The HAL clears WRPERR and returns HAL_OK whether the page is programmed
         // or not.
-        TRY(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR + 0x80, page));
+        TRY(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR + FLASH_PAGE_SIZE, page));
         EXPECT(((volatile uint32_t *)SECTOR)[FLASH_PAGE_SIZE / 4 + 1] == 0xFFFFFFFF);
         say("refused\n");
         for (;;)
@@ -33,7 +34,7 @@ int main(void) {
     TRY(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR, page));
     for (unsigned i = 0; i < FLASH_PAGE_SIZE / 4; i++)
         EXPECT(((volatile uint32_t *)SECTOR)[i] == page[i]);
-    EXPECT(*(volatile uint32_t *)(SECTOR + 0x80) == 0xFFFFFFFF);
+    EXPECT(*(volatile uint32_t *)(SECTOR + FLASH_PAGE_SIZE) == 0xFFFFFFFF);
     say("programmed\n");
 
     CRC_HandleTypeDef crc = {.Instance = CRC};

@@ -54,6 +54,9 @@ int main(void) {
     i2c.Init.OwnAddress1 = 0;
     i2c.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
     i2c.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+#ifdef I2C_ADDRESSINGMODE_7BIT
+    i2c.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+#endif
     TRY(HAL_I2C_Init(&i2c));
 
     // Nothing answers at 0x31.

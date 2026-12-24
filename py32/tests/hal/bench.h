@@ -12,8 +12,27 @@
             fail(__LINE__); \
     } while (0)
 
+// The PY32F040's HAL has other names for some of the same.
+#ifdef PY32F040xB
+#define DMA_CHANNEL_MAP_USART1_TX DMA_CHANNEL_MAP_USART1_WR
+#define DMA_CHANNEL_MAP_USART1_RX DMA_CHANNEL_MAP_USART1_RD
+#define DMA_CHANNEL_MAP_SPI1_TX DMA_CHANNEL_MAP_SPI1_WR
+#define DMA_CHANNEL_MAP_SPI1_RX DMA_CHANNEL_MAP_SPI1_RD
+#define DMA_CHANNEL_MAP_I2C_TX DMA_CHANNEL_MAP_I2C1_WR
+#define DMA_CHANNEL_MAP_I2C_RX DMA_CHANNEL_MAP_I2C1_RD
+#define GPIO_AF6_I2C GPIO_AF1_I2C1
+#define I2C I2C1
+#undef __HAL_RCC_I2C_CLK_ENABLE
+#define __HAL_RCC_I2C_CLK_ENABLE __HAL_RCC_I2C1_CLK_ENABLE
+#define LPTIM1_IRQn TIM6_LPTIM1_IRQn
+#define LPTIM1_IRQHandler TIM6_LPTIM1_IRQHandler
+#define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
+#else
+#define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
+#endif
+
 // The console: USART1 at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
-// PY32F002B).
+// PY32F002B, PA9 and PA10 on the PY32F040).
 extern UART_HandleTypeDef console;
 
 // HAL_Init, the fastest clock that the chip makes itself, and the console.

@@ -4,15 +4,16 @@
 //! the pins, with that console among them. Rebuild the programs with
 //! `tests/hal/build.sh`.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level, NetId};
 use microsim_core::sim::{Stop, Task, TaskCx, Time};
+use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::{i2c, spi};
 use microsim_py32::{
-    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030,
+    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
 };
 
 /// The other end of the console.
@@ -51,21 +52,48 @@ impl Console {
 struct Board {
     mcu: Standalone,
     bench: ComponentId,
+    /// The pins of the console, TX and RX.
+    console: [&'static str; 2],
 }
 
 impl Board {
     fn new(device: &'static Description, program: &str) -> Board {
+        Board::wired(device, program, &[])
+    }
+
+    /// The same with a wire between each two of the pins.
+    fn wired(device: &'static Description, program: &str, wires: &[[&str; 2]]) -> Board {
         let path = format!("{}/tests/hal/{program}.elf", env!("CARGO_MANIFEST_DIR"));
-        let mut mcu = Standalone::new(Config::new(device).params(Param::Typical)).unwrap();
+        let config = Config::new(device).params(Param::Typical);
+        let mut mcu = Standalone::wired(config, |sim, _, mut chip| {
+            for [from, to] in wires {
+                let net = sim.add_net(format!("{from}-{to}"));
+                chip = chip.pad(*from, net).pad(*to, net);
+            }
+            chip
+        })
+        .unwrap();
         mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
         mcu.set_volts(3.3);
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        Board { mcu, bench }
+        Board { mcu, bench, console: ["PA2", "PA3"] }
     }
 
     fn f030(program: &str) -> Board {
         Board::new(py32f030::device(), &format!("py32f030-{program}"))
+    }
+
+    fn f040(program: &str) -> Board {
+        Board::f040_wired(program, &[])
+    }
+
+    fn f040_wired(program: &str, wires: &[[&str; 2]]) -> Board {
+        let mut b = Board::wired(py32f040::device(), &format!("py32f040-{program}"), wires);
+        b.console = ["PA9", "PA10"];
+        let boot0 = b.pin("PF8");
+        b.drive(boot0, Drive::Low);
+        b
     }
 
     fn pin(&self, name: &str) -> NetId {
@@ -79,19 +107,19 @@ impl Board {
         driver
     }
 
-    fn console(&mut self, tx: &str, rx: &str) -> Console {
-        let (tx, rx) = (self.pin(tx), self.pin(rx));
+    fn console(&mut self) -> Console {
+        let [tx, rx] = self.console.map(|name| self.pin(name));
         Console(SerialPort::new(&mut self.mcu.sim.build(self.bench), rx, tx, 115_200))
     }
 
-    /// Run `session` with the console on PA2 and PA3 until it ends, which has
-    /// to be before `end`.
+    /// Run `session` with the console until it ends, which has to be before
+    /// `end`.
     #[track_caller]
     fn run<F>(&mut self, end: Time, session: impl FnOnce(TaskCx, Console) -> F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let console = self.console("PA2", "PA3");
+        let console = self.console();
         let task = self.mcu.sim.build(self.bench).spawn(|cx| session(cx, console));
         self.finish(end, &task);
     }
@@ -175,7 +203,16 @@ fn assert_near(value: f64, expected: f64, tolerance: f64) {
 /// call the callback at each edge of a pin.
 #[test]
 fn gpio_delays_and_external_interrupts() {
-    let mut b = Board::f030("gpio");
+    edges_and_delays(Board::f030("gpio"));
+}
+
+#[test]
+fn gpio_delays_and_external_interrupts_on_the_py32f040() {
+    edges_and_delays(Board::f040("gpio"));
+}
+
+#[track_caller]
+fn edges_and_delays(mut b: Board) {
     let pins = [b.pin("PB3"), b.pin("PA12")];
     let [pb3, pa12] = pins.map(|net| b.drive(net, Drive::High));
     b.run(Time::from_ms(50), move |cx, mut console| async move {
@@ -202,7 +239,17 @@ fn gpio_delays_and_external_interrupts() {
 
 #[test]
 fn the_usart_echoes_polled_by_interrupt_and_by_dma() {
-    Board::f030("uart").run(Time::from_ms(30), |cx, mut console| async move {
+    echo(Board::f030("uart"));
+}
+
+#[test]
+fn the_py32f040s_usart_echoes_polled_by_interrupt_and_by_dma() {
+    echo(Board::f040("uart"));
+}
+
+#[track_caller]
+fn echo(mut b: Board) {
+    b.run(Time::from_ms(30), |cx, mut console| async move {
         for (way, text) in
             [("polled", b"by hand!"), ("interrupt", b"by call!"), ("dma", b"by wire!")]
         {
@@ -216,7 +263,16 @@ fn the_usart_echoes_polled_by_interrupt_and_by_dma() {
 
 #[test]
 fn the_spi_works_a_flash_polled_by_interrupt_and_by_dma() {
-    let mut b = Board::f030("spi");
+    work_a_flash(Board::f030("spi"));
+}
+
+#[test]
+fn the_py32f040s_spi_works_a_flash() {
+    work_a_flash(Board::f040("spi"));
+}
+
+#[track_caller]
+fn work_a_flash(mut b: Board) {
     b.add_flash(["PA4", "PA5", "PA7", "PA6"]);
     b.run(Time::from_ms(20), |_, mut console| async move {
         // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
@@ -229,7 +285,16 @@ fn the_spi_works_a_flash_polled_by_interrupt_and_by_dma() {
 
 #[test]
 fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
-    let mut b = Board::f030("i2c");
+    work_an_eeprom(Board::f030("i2c"));
+}
+
+#[test]
+fn the_py32f040s_i2c_works_an_eeprom() {
+    work_an_eeprom(Board::f040("i2c"));
+}
+
+#[track_caller]
+fn work_an_eeprom(mut b: Board) {
     let eeprom = b.add_eeprom("PB6", "PB7");
     b.run(Time::from_ms(60), |_, mut console| async move {
         for line in ["polled", "interrupt", "dma"] {
@@ -245,7 +310,20 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
 /// SPI and I2C targets by interrupt. The bench is the controller.
 #[test]
 fn a_target_answers_on_both_buses() {
-    let mut b = Board::f030("target");
+    ask_a_target(Board::f030("target"));
+}
+
+#[test]
+fn the_py32f040_answers_on_both_buses() {
+    let mut b = Board::f040("target");
+    // AN1034E V1.7 section 12: a target that sends needs SPE toggled, which the
+    // HAL does not do.
+    b.mcu.sim.allow(FindingKind::Erratum);
+    ask_a_target(b);
+}
+
+#[track_caller]
+fn ask_a_target(mut b: Board) {
     let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| b.pin(name));
     let [scl, sda] = ["PB6", "PB7"].map(|name| b.pin(name));
     let mut bench = b.mcu.sim.build(b.bench);
@@ -352,7 +430,16 @@ fn the_adc_and_a_comparator_measure_voltages() {
 /// two of its periods of 3277 cycles.
 #[test]
 fn stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
-    let mut b = Board::f030("stop");
+    stop_and_wake(Board::f030("stop"));
+}
+
+#[test]
+fn the_py32f040s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
+    stop_and_wake(Board::f040("stop"));
+}
+
+#[track_caller]
+fn stop_and_wake(mut b: Board) {
     let net = b.pin("PA0");
     let pa0 = b.drive(net, Drive::High);
     let pa5 = b.pin("PA5");
@@ -378,21 +465,31 @@ fn stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
 /// The option bytes load by a reset, and the sector is protected from then on.
 #[test]
 fn the_flash_is_programmed_and_then_protected() {
-    let mut b = Board::f030("storage");
-    b.run(Time::from_ms(100), |_, mut console| async move {
+    program_and_protect(Board::f030("storage"), 32);
+}
+
+#[test]
+fn the_py32f040s_flash_is_programmed_and_then_protected() {
+    program_and_protect(Board::f040("storage"), 64);
+}
+
+/// The pages have `words`.
+#[track_caller]
+fn program_and_protect(mut b: Board, words: u32) {
+    b.run(Time::from_ms(100), move |_, mut console| async move {
         console.expect("programmed").await;
-        assert_eq!(console.number("crc").await, crc(0x0101_0101));
+        assert_eq!(console.number("crc").await, crc(0x0101_0101, words));
         for line in ["launch", "protected", "refused"] {
             console.expect(line).await;
         }
     });
 }
 
-/// The CRC of the 32 multiples of `step` from 0: PY32F030 Reference Manual V1.6
-/// chapter 13, with the polynomial 4C11DB7h from FFFF_FFFFh.
-fn crc(step: u32) -> u32 {
-    (0..32).fold(u32::MAX, |crc, index| {
-        (0..32).fold(crc ^ (step * index), |crc, _| {
+/// The CRC of the first `words` multiples of `step`, from 0: PY32F030 Reference
+/// Manual V1.6 chapter 13, with the polynomial 4C11DB7h from FFFF_FFFFh.
+fn crc(step: u32, words: u32) -> u32 {
+    (0..words).fold(u32::MAX, |crc, index| {
+        (0..32).fold(crc ^ step.wrapping_mul(index), |crc, _| {
             (crc << 1) ^ if crc >> 31 != 0 { 0x04C1_1DB7 } else { 0 }
         })
     })
@@ -423,6 +520,121 @@ fn the_led_controller_shows_digits() {
     assert_eq!(shown, [0b000_110, 0b000_111, 0b011_111, 0]);
 }
 
+/// TIM1 at 72 MHz counts 1500 cycles, 375 of them high, with a dead time of 72.
+/// TIM2 makes 1 kHz and starts TIM3, which makes 2 kHz and starts TIM15, which
+/// makes 4 kHz: a wave begins with each of TIM2's. TIM6 and TIM7 interrupt at 1
+/// kHz and 2 kHz.
+#[test]
+fn the_py32f040s_timers_make_waves_and_trigger_each_other() {
+    let mut b = Board::f040("waves");
+    b.run(Time::from_ms(25), |_, mut console| async move {
+        console.expect("ready").await;
+        assert!((9..=10).contains(&console.number("tim6").await));
+        assert!((18..=20).contains(&console.number("tim7").await));
+    });
+    let start = Time::from_ms(15);
+    let (period, width) = period_and_width(&b.changes("PA8", start));
+    assert_near(period, 1_000.0 / 48.0, 0.001);
+    // The dead time shortens it.
+    assert_near(width, 375.0 / 72.0 - 1.0, 0.001);
+    let (period, width) = period_and_width(&b.changes("PB13", start));
+    assert_near(period, 1_000.0 / 48.0, 0.001);
+    assert_near(width, 1125.0 / 72.0 - 1.0, 0.001);
+    let rise =
+        |wave: &[(Time, Level)]| wave.iter().find(|change| change.1 == Level::High).unwrap().0;
+    let first = rise(&b.changes("PA1", start));
+    for (pin, period, width) in
+        [("PA1", 1_000.0, 250.0), ("PB0", 500.0, 100.0), ("PB14", 250.0, 50.0)]
+    {
+        let wave = b.changes(pin, start);
+        let got = period_and_width(&wave);
+        assert_near(got.0, period, 0.1);
+        assert_near(got.1, width, 0.1);
+        let apart = (us(rise(&wave)) - us(first)).rem_euclid(period);
+        assert!(!(0.5..period - 0.5).contains(&apart), "{pin} is {apart} µs apart");
+    }
+}
+
+/// What one of the chip's peripherals sends another receives.
+#[test]
+fn the_py32f040s_i2s_and_i2c_work_with_each_other() {
+    let wires =
+        [["PA15", "PB12"], ["PB3", "PB13"], ["PB5", "PB15"], ["PB6", "PB10"], ["PB7", "PB11"]];
+    let mut b = Board::f040_wired("links", &wires);
+    for name in ["PB6", "PB7"] {
+        let net = b.pin(name);
+        b.drive(net, Drive::PullUp);
+    }
+    b.run(Time::from_ms(40), |_, mut console| async move {
+        for line in ["i2s", "written", "read", "done"] {
+            console.expect(line).await;
+        }
+    });
+}
+
+/// VREFINT is 1.2 V: PY32F040 Datasheet V1.1 table 5-10.
+#[test]
+fn the_py32f040s_analogue_parts_measure_and_amplify() {
+    let mut b = Board::f040("sense");
+    b.supply("PA0", 0.825);
+    b.supply("PA4", 1.25);
+    b.supply("PA7", 2.0);
+    let ends = [b.pin("PA5"), b.pin("PA6")];
+    let mut wire = b.mcu.sim.build(b.bench);
+    wire.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(100) });
+    let net = b.pin("PA3");
+    let pa3 = b.drive(net, Drive::Low);
+    b.run(Time::from_ms(60), move |cx, mut console| async move {
+        // Against VCC, 3.3 V, and against VREFBUF, 2.66 V (table 5-33).
+        for reference in [3.3, 2.66] {
+            for volts in [0.825, 1.25, 2.0, 0.825, 1.25, 2.0] {
+                let result = f64::from(console.number("adc").await);
+                assert_near(result, 4096.0 * volts / reference, 4.0);
+            }
+        }
+        console.expect("low").await;
+        cx.drive(pa3, Drive::High);
+        console.expect("high").await;
+        assert_eq!(console.number("quotient").await, 1_000_000 / 997);
+        assert_eq!(console.number("remainder").await, 1_000_000 % 997);
+    });
+}
+
+/// A dot of the display is lit while its COM and SEG are the whole voltage
+/// apart, both ways, and dark while a third of it: PY32F040 Reference Manual
+/// V0.2 figure 15-8.
+#[test]
+fn the_py32f040s_lcd_controller_lights_dots() {
+    let mut b = Board::f040("lcd");
+    let coms = ["PA9", "PA10", "PA11", "PA12"].map(|name| b.pin(name));
+    let segs = ["PA8", "PC9"].map(|name| b.pin(name));
+    // The greatest voltage either way in 20 ms, some ten frames.
+    let mut greatest = [[[0.0_f64; 2]; 4]; 2];
+    for step in 1..=400 {
+        b.mcu.run_until(Time::from_ms(40) + Time::from_us(50 * step)).unwrap();
+        for (seg, greatest) in segs.iter().zip(&mut greatest) {
+            for (com, [up, down]) in coms.iter().zip(greatest) {
+                let volts = b.mcu.nets().voltage(*com, *seg).unwrap();
+                *up = up.max(volts);
+                *down = down.min(volts);
+            }
+        }
+    }
+    let lit = greatest.map(|coms| {
+        coms.map(|[up, down]| {
+            assert_near(up, -down, 0.01);
+            if up > 2.0 {
+                assert_near(up, 3.3, 0.05);
+                true
+            } else {
+                assert_near(up, 1.1, 0.05);
+                false
+            }
+        })
+    });
+    assert_eq!(lit, [[true, false, true, false], [false, false, false, true]]);
+}
+
 /// The pins of a chip that its tour uses.
 struct Tour {
     console: [&'static str; 2],
@@ -439,7 +651,8 @@ fn tour(mut b: Board, tour: &Tour) {
     b.add_flash(tour.spi);
     let eeprom = b.add_eeprom(tour.i2c[0], tour.i2c[1]);
     b.supply(tour.analog, 1.65);
-    let mut console = b.console(tour.console[0], tour.console[1]);
+    b.console = tour.console;
+    let mut console = b.console();
     let task = b.mcu.sim.build(b.bench).spawn(|cx| async move {
         console.expect("maker 239").await;
         console.expect("eeprom").await;
