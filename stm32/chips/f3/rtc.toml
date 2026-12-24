@@ -1,50 +1,48 @@
 # The RTC of the STM32F3 series. RM0316 rev 10 chapter 27.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
 
-# Section 27.6.19: RTC_BKPxR from 0x50 to 0x8C, 16 registers. The SVD
-# gives 32.
-#
-# Table 82: the vectors are reached through EXTI lines 19, 20 and 17.
+# Section 27.3.7: "The RTC registers are 32-bit registers."
+widths = [32]
 
-# RM0316 rev 10 table 82.
-interrupts = ["TAMP_STAMP", "WKUP", "ALARM"]
+# Section 27.5 and table 82: the interrupts reach the core through EXTI lines
+# 17, 19 and 20, so EXTI has their vectors.
 
 # DocID026415 rev 5 table 14 names the signals that pads carry.
 signals = { REFIN = "in" }
 
+# Section 27.6. RTC_BKPxR from 0x50 to 0x8C, 16 registers (section 27.2). The
+# SVD gives 32.
 [register]
-TR = { offset = 0x00, reset = 0x0000_0000 }
-DR = { offset = 0x04, reset = 0x0000_2101 }
-CR = { offset = 0x08, reset = 0x0000_0000 }
-ISR = { offset = 0x0C, reset = 0x0000_0007 }
-PRER = { offset = 0x10, reset = 0x007F_00FF }
-WUTR = { offset = 0x14, reset = 0x0000_FFFF }
-ALRMAR = { offset = 0x1C, reset = 0x0000_0000 }
-ALRMBR = { offset = 0x20, reset = 0x0000_0000 }
-WPR = { offset = 0x24, reset = 0x0000_0000 }
-SSR = { offset = 0x28, reset = 0x0000_0000 }
-SHIFTR = { offset = 0x2C, reset = 0x0000_0000 }
-TSTR = { offset = 0x30, reset = 0x0000_0000 }
-TSDR = { offset = 0x34, reset = 0x0000_0000 }
-TSSSR = { offset = 0x38, reset = 0x0000_0000 }
-CALR = { offset = 0x3C, reset = 0x0000_0000 }
-TAFCR = { offset = 0x40, reset = 0x0000_0000 }
-ALRMASSR = { offset = 0x44, reset = 0x0000_0000 }
-ALRMBSSR = { offset = 0x48, reset = 0x0000_0000 }
-BKP0R = { offset = 0x50, reset = 0x0000_0000 }
-BKP1R = { offset = 0x54, reset = 0x0000_0000 }
-BKP2R = { offset = 0x58, reset = 0x0000_0000 }
-BKP3R = { offset = 0x5C, reset = 0x0000_0000 }
-BKP4R = { offset = 0x60, reset = 0x0000_0000 }
-BKP5R = { offset = 0x64, reset = 0x0000_0000 }
-BKP6R = { offset = 0x68, reset = 0x0000_0000 }
-BKP7R = { offset = 0x6C, reset = 0x0000_0000 }
-BKP8R = { offset = 0x70, reset = 0x0000_0000 }
-BKP9R = { offset = 0x74, reset = 0x0000_0000 }
-BKP10R = { offset = 0x78, reset = 0x0000_0000 }
-BKP11R = { offset = 0x7C, reset = 0x0000_0000 }
-BKP12R = { offset = 0x80, reset = 0x0000_0000 }
-BKP13R = { offset = 0x84, reset = 0x0000_0000 }
-BKP14R = { offset = 0x88, reset = 0x0000_0000 }
-BKP15R = { offset = 0x8C, reset = 0x0000_0000 }
+TR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+DR = { offset = 0x04, reset = 0x0000_2101, checked = true }
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+ISR = { offset = 0x0C, reset = 0x0000_0007, checked = true }
+PRER = { offset = 0x10, reset = 0x007F_00FF, checked = true }
+WUTR = { offset = 0x14, reset = 0x0000_FFFF, checked = true }
+ALRMAR = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+ALRMBR = { offset = 0x20, reset = 0x0000_0000, checked = true }
+WPR = { offset = 0x24, reset = 0x0000_0000, checked = true }
+SSR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+SHIFTR = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+TSTR = { offset = 0x30, reset = 0x0000_0000, checked = true }
+TSDR = { offset = 0x34, reset = 0x0000_0000, checked = true }
+TSSSR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+CALR = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+TAFCR = { offset = 0x40, reset = 0x0000_0000, checked = true }
+ALRMASSR = { offset = 0x44, reset = 0x0000_0000, checked = true }
+ALRMBSSR = { offset = 0x48, reset = 0x0000_0000, checked = true }
+BKP0R = { offset = 0x50, reset = 0x0000_0000, checked = true }
+BKP1R = { offset = 0x54, reset = 0x0000_0000, checked = true }
+BKP2R = { offset = 0x58, reset = 0x0000_0000, checked = true }
+BKP3R = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+BKP4R = { offset = 0x60, reset = 0x0000_0000, checked = true }
+BKP5R = { offset = 0x64, reset = 0x0000_0000, checked = true }
+BKP6R = { offset = 0x68, reset = 0x0000_0000, checked = true }
+BKP7R = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+BKP8R = { offset = 0x70, reset = 0x0000_0000, checked = true }
+BKP9R = { offset = 0x74, reset = 0x0000_0000, checked = true }
+BKP10R = { offset = 0x78, reset = 0x0000_0000, checked = true }
+BKP11R = { offset = 0x7C, reset = 0x0000_0000, checked = true }
+BKP12R = { offset = 0x80, reset = 0x0000_0000, checked = true }
+BKP13R = { offset = 0x84, reset = 0x0000_0000, checked = true }
+BKP14R = { offset = 0x88, reset = 0x0000_0000, checked = true }
+BKP15R = { offset = 0x8C, reset = 0x0000_0000, checked = true }

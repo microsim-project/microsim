@@ -31,11 +31,16 @@
 // line's bit of EXTI_SWIERx is still 1 (the model: no, as it sets no pending bit
 // then).
 //!
+//! Lines 17, 19 and 20 see the RTC's interrupt requests: of its alarms, of its
+//! tamper and timestamp, and of its wake-up timer. EXTI has their vectors
+//! (RM0316 rev 10 section 27.5 and table 82), and their edges set the pending
+//! bits as a pin's do.
+//!
 //! Not modelled, and a fault: accesses narrower than a word (section 14.3); the
-//! edges of lines 16 to 22 and 29 to 33, whose sources have no model; a
-//! software trigger of lines 17 to 20, whose vectors the RTC and USB have, or
-//! of the comparators' lines 21, 22 and 29 to 33, whose vectors are past those
-//! that the core reaches; and lines on a port the chip does not have, or on a
+//! edges of lines 16, 18, 21, 22 and 29 to 33, whose sources have no model; a
+//! software trigger of line 18, whose vector USB has, or of the comparators'
+//! lines 21, 22 and 29 to 33, whose vectors are past those that the core
+//! reaches; and lines on a port the chip does not have, or on a
 //! pin that a crystal oscillator has. The internal lines' interrupts and events
 //! "can be triggered only when the system is in STOP mode" (section 14.2.5),
 //! which RCC refuses, so their masks are kept.
@@ -55,6 +60,7 @@ use super::{BY, Seen, Source, each};
 use crate::syscfg::f3::{port, port_value};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, PortInputs, Shared,
+    rtc,
 };
 
 pub mod reg {
@@ -78,9 +84,13 @@ const GPIO_LINES: u64 = 0xFFFF;
 /// The line of the PVD's output. Section 14.2.6.
 const PVD_LINE: u64 = 1 << 16;
 
-/// The lines of the RTC's alarm, USB's wake-up and the RTC's tamper and
-/// wake-up timer, whose vectors those peripherals have. Section 14.2.6.
-const FOREIGN_LINES: u64 = 0b1111 << 17;
+/// The line of USB's wake-up, whose vector USB has. Section 14.2.6.
+const USB_LINE: u64 = 1 << 18;
+
+/// The lines of the RTC's alarms, its tamper and timestamp, and its wake-up
+/// timer, by their signals. Section 14.2.6 and RM0316 rev 10 section 27.5.
+const RTC_LINES: &[(usize, &str)] =
+    &[(17, rtc::ALARM_REQUEST), (19, rtc::TAMP_STAMP_REQUEST), (20, rtc::WKUP_REQUEST)];
 
 /// The lines of COMP1 to COMP7. Section 14.2.6.
 const COMP_LINES: u64 = 0b11 << 21 | 0b1_1111 << 29;
@@ -99,6 +109,8 @@ const IMR2_RESET: u32 = 0x0000_000C;
 /// Table 82.
 const GROUPS: &[(&str, u64)] = &[
     ("PVD", PVD_LINE),
+    ("TAMP_STAMP", 1 << 19),
+    ("RTC_WKUP", 1 << 20),
     ("EXTI0", 1 << 0),
     ("EXTI1", 1 << 1),
     ("EXTI2_TSC", 1 << 2),
@@ -106,6 +118,7 @@ const GROUPS: &[(&str, u64)] = &[
     ("EXTI4", 1 << 4),
     ("EXTI9_5", 0b1_1111 << 5),
     ("EXTI15_10", 0b11_1111 << 10),
+    ("RTC_ALARM", 1 << 17),
     ("COMP1_2_3", 0b11 << 21 | 1 << 29),
     ("COMP4_5_6", 0b111 << 30),
     ("COMP7", 1 << 33),
@@ -152,6 +165,9 @@ pub struct Traits {
     /// name.
     pub groups: &'static [(&'static str, u64)],
     pub without_model: &'static [WithoutModel],
+    /// The lines whose source is a signal inside the chip, by their numbers
+    /// and the signals' names.
+    pub signals: &'static [(usize, &'static str)],
     /// The port that a value of SYSCFG_EXTICRx selects for a line, if it is one
     /// of the line's.
     pub port: fn(u32, usize) -> Option<char>,
@@ -185,11 +201,9 @@ const TRAITS: Traits = Traits {
             trigger: None,
         },
         WithoutModel {
-            lines: FOREIGN_LINES,
-            edge: "an edge of the RTC's or USB's, on EXTI lines 17 to 20",
-            trigger: Some(
-                "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have",
-            ),
+            lines: USB_LINE,
+            edge: "an edge of USB's wake-up, on EXTI line 18",
+            trigger: Some("a software trigger of EXTI line 18, whose vector USB has"),
         },
         WithoutModel {
             lines: COMP_LINES,
@@ -197,6 +211,7 @@ const TRAITS: Traits = Traits {
             trigger: Some("a software trigger of a comparator's EXTI line, past EXTI's 64 vectors"),
         },
     ],
+    signals: RTC_LINES,
     port,
 };
 
@@ -211,7 +226,8 @@ pub(super) fn add_with(
     description: &PeripheralDescription,
     cx: &mut Context,
 ) {
-    let regs = Regs::new(traits, description);
+    let signals = traits.signals.iter().map(|&(line, name)| (line, cx.signal(name))).collect();
+    let regs = Regs::new(traits, description, signals);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -272,10 +288,17 @@ pub struct Regs {
     raised_at: [u64; 36],
     /// What each GPIO line has seen at `seen`.
     last: [Option<Seen>; 16],
+    /// The lines whose source is a signal, by their numbers, with the signal's
+    /// net and what the line has seen of it at `seen`.
+    signals: Vec<(usize, NetId, Option<Seen>)>,
 }
 
 impl Regs {
-    fn new(traits: &'static Traits, description: &PeripheralDescription) -> Self {
+    fn new(
+        traits: &'static Traits,
+        description: &PeripheralDescription,
+        signals: Vec<(usize, NetId)>,
+    ) -> Self {
         let [imr, emr, rtsr, alike @ ..] = traits.names;
         let lines = lines(description, rtsr);
         for names in alike {
@@ -320,6 +343,7 @@ impl Regs {
             arriving: Vec::new(),
             raised_at: [0; 36],
             last: [None; 16],
+            signals: signals.into_iter().map(|(line, net)| (line, net, None)).collect(),
         }
     }
 
@@ -329,16 +353,25 @@ impl Regs {
         (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES
     }
 
+    /// The lines whose source is a signal that can set their pending bits or
+    /// send an event, with their nets.
+    fn active_signals(&self) -> impl Iterator<Item = (usize, NetId)> + '_ {
+        let active = (self.rtsr | self.ftsr) & (self.imr | self.emr);
+        let signals = self.signals.iter().filter(move |&&(line, ..)| active >> line & 1 != 0);
+        signals.map(|&(line, net, _)| (line, net))
+    }
+
     /// The port of GPIO line `line`, and its inputs, if the chip has it.
     fn source<'a>(&self, line: usize, shared: &'a Shared) -> Option<&'a PortInputs> {
         let letter = (self.traits.port)(port_value(&shared.exticr, line), line)?;
         shared.inputs.get(&letter)
     }
 
-    /// The nets of the active lines' pins.
+    /// The nets of the active lines' pins and signals.
     fn watched(&self, shared: &Shared) -> Vec<NetId> {
         each(self.active() as u32)
             .filter_map(|line| self.source(line, shared).map(|inputs| inputs.pins[line].net))
+            .chain(self.active_signals().map(|(_, net)| net))
             .collect()
     }
 
@@ -365,6 +398,24 @@ impl Regs {
                 if high != was_high && selected >> line & 1 != 0 {
                     let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
                     self.arriving.push((at, line));
+                }
+            }
+        }
+        let active = (self.rtsr | self.ftsr) & (self.imr | self.emr);
+        for (line, net, last) in &mut self.signals {
+            if active >> *line & 1 == 0 {
+                *last = None;
+                continue;
+            }
+            let (changes, seen) =
+                Seen::changes(*last, cx.nets, Source::Signal(*net), self.seen, until);
+            *last = Some(seen);
+            for Change { time, from, to } in changes {
+                let [was_high, high] = [from, to].map(|level| level == Level::High);
+                let selected = if high { self.rtsr } else { self.ftsr };
+                if high != was_high && selected >> *line & 1 != 0 {
+                    let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
+                    self.arriving.push((at, *line));
                 }
             }
         }

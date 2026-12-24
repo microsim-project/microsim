@@ -1,5 +1,6 @@
-//! The real-time clock, RTC, of the STM32C0 and the STM32G0: RM0490 rev 6
-//! chapter 24 and RM0444 rev 6 chapter 30.
+//! The real-time clock, RTC, of the STM32C0, the STM32G0 and the STM32F3:
+//! RM0490 rev 6 chapter 24, RM0444 rev 6 chapter 30 and RM0316 rev 10 chapter
+//! 27.
 //!
 //! The sections cited are RM0490's, unless they say otherwise.
 //!
@@ -199,6 +200,43 @@
 //! Not modelled, and a fault: TSE or TAMPTS while the calendar does not count,
 //! a change of TSEDGE while TSE is set, which section 30.6.7 rules out, and
 //! initialisation mode while TSE or TAMPTS is set or a timestamp is due.
+//!
+//! # The STM32F3
+//!
+//! The F3's RTC has the calendar, alarm B and the wakeup timer of the G0's, in
+//! a register map of its own (RM0316 rev 10 section 27.6.20). RTC_ISR is
+//! RTC_ICSR with RTC_SR's flags from bit 8, and writing 0 to a flag clears it
+//! (section 27.6.4). The flags take writes without the keys in RTC_WPR, and
+//! INIT and RSF only with them (section 27.3.7). The backup registers
+//! RTC_BKPxR, as many as the description gives, take writes without the keys
+//! too. The RTC domain keeps them over a system reset, and an RTC domain reset
+//! clears them (section 27.6.19).
+//!
+//! Every write needs PWR_CR's DBP, and one without it is a fault (section
+//! 27.3.7). A system reset is as on the G0 (section 27.3.9). PCLK1 has to be at
+//! least RTCCLK, and seven times it to read a shadow register (section 27.3.8).
+//!
+//! The interrupt requests are not the core's lines but signals to EXTI:
+//! [`ALARM_REQUEST`] while ALRAF or ALRBF is set with its interrupt enable,
+//! on line 17, [`TAMP_STAMP_REQUEST`] on line 19 and [`WKUP_REQUEST`], WUTF
+//! with WUTIE, on line 20. EXTI has their vectors and sets their pending bits
+//! on the edges it selects (section 27.5 and table 82).
+//!
+//! Its timing is the manual's, as the C0's: INITF at the second RTCCLK edge
+//! after INIT is set, the calendar counting from the fourth after it is
+//! cleared, ALRxWF clear while their alarm is enabled or in initialisation
+//! mode. The wakeup timer's first WUTF comes (WUT + 1) ck_wut cycles and two
+//! RTCCLK edges after the edge that takes WUTE: "The first assertion of WUTF
+//! occurs (WUT+1) ck_wut cycles after WUTE is set" (section 27.6.6), and "Each
+//! change of the RTC_CR register is taken into account after around 2 RTCCLK
+//! clock cycles" (section 27.3.7).
+// TODO: measure on hardware: the F3's RTC timing, as on the G0: INITF, the
+// calendar's start, ALRxWF, WUTWF and the first WUTF.
+//!
+//! Not modelled, and a fault: the timestamp, the tampers and RTC_TAFCR but at
+//! 0, the outputs, HSE/32 as RTCCLK, which RCC refuses, a write to RTC_WUTR
+//! while WUTE is set, which section 27.3.7 rules out, and Stop and Standby
+//! mode, which RCC refuses too.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -352,16 +390,27 @@ pub const WUTR_RESET: u32 = 0xFFFF;
 pub struct Layout {
     /// How many events it has: alarm A, or alarms A and B and the wakeup timer.
     events: usize,
-    /// Its registers take writes only while [`Shared::dbp`] is set.
-    dbp: bool,
+    /// Its registers take writes only while [`Shared::dbp`] is set, and the
+    /// fault of a write while it is clear.
+    dbp: Option<&'static str>,
     /// Its domain keeps its supply in Standby and Shutdown.
     in_standby: bool,
+    /// It tells PWR of its interrupt request and TAMP of its prescaler and
+    /// overflow: see [`Signals`].
+    signals: bool,
+    /// Its interrupt requests are signals to lines of EXTI, which has their
+    /// vectors: see [`ALARM_REQUEST`]. Otherwise it has its interrupt, and
+    /// EXTI a direct line of it.
+    exti_requests: bool,
+    /// PCLK has to be at least this many times RTCCLK, and the fault of a
+    /// PCLK below it.
+    min_pclk: (u64, &'static str),
     /// A system reset resets it, by an erratum.
     lost_at_reset: bool,
     cr_bits: u32,
     scr_bits: u32,
-    /// What names the erratum of INIT set again too soon.
-    init_erratum: &'static str,
+    /// What names the erratum of INIT set again too soon, if it has it.
+    init_erratum: Option<&'static str>,
     /// It has a model of the timestamp, TSE.
     timestamp: bool,
     /// It has a model of the outputs: see [`output`].
@@ -369,6 +418,9 @@ pub struct Layout {
     /// Its ALRxWF fall while their alarm is enabled or in initialisation
     /// mode, as the manuals have them. Otherwise they always read 1.
     alarm_write_flags: bool,
+    /// RTC_WUTR ignores a write while WUTE is set and WUTWF clear, as on a
+    /// revision B STM32G071. Otherwise such a write is a fault.
+    wutr_ignores: bool,
     /// How many cycles of the bus clock before an RTCCLK edge a write of
     /// INIT, ALRxE or WUTE must come for that edge to take it. Otherwise the
     /// first edge after the write takes it, whenever it comes.
@@ -380,40 +432,138 @@ pub struct Layout {
     falling_ticks: bool,
 }
 
+/// What firmware has to give PCLK: twice RTCCLK, RM0490 rev 6 section 24.3.4
+/// and RM0444 rev 6 section 30.3.10.
+const TWICE_RTCCLK: (u64, &str) = (2, "PCLK below twice RTCCLK, which the manual rules out");
+
 pub const C0: Layout = Layout {
     events: 1,
-    dbp: false,
+    dbp: None,
     in_standby: false,
+    signals: false,
+    exti_requests: false,
+    min_pclk: TWICE_RTCCLK,
     lost_at_reset: true,
     cr_bits: CR_BITS,
     scr_bits: SCR_BITS,
-    init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev \
-                   4 section 2.7.1)",
+    init_erratum: Some(
+        "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev 4 section \
+         2.7.1)",
+    ),
     timestamp: false,
     outputs: false,
     alarm_write_flags: true,
+    wutr_ignores: false,
     write_cutoff: None,
     falling_ticks: false,
 };
 
 pub const G0: Layout = Layout {
     events: 3,
-    dbp: true,
+    dbp: Some("a write to the RTC while PWR_CR1's DBP is clear"),
     in_standby: true,
+    signals: true,
+    exti_requests: false,
+    min_pclk: TWICE_RTCCLK,
     lost_at_reset: false,
     cr_bits: G0_CR_BITS,
     scr_bits: G0_SCR_BITS,
-    init_erratum: "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev \
-                   6 section 2.10.1)",
+    init_erratum: Some(
+        "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev 6 section \
+         2.10.1)",
+    ),
     timestamp: true,
     outputs: true,
     alarm_write_flags: false,
+    wutr_ignores: true,
     write_cutoff: Some(15),
     falling_ticks: true,
 };
 
+/// The bits of the STM32F3's RTC_CR. RM0316 rev 10 section 27.6.3.
+const F3_CR_BITS: u32 = TSEDGE
+    | REFCKON
+    | BYPSHAD
+    | FMT
+    | ALRAE
+    | TSE
+    | ALRAIE
+    | TSIE
+    | ADD1H
+    | SUB1H
+    | BKP
+    | COSEL
+    | POL
+    | OSEL
+    | COE
+    | WUCKSEL
+    | ALRBE
+    | WUTE
+    | ALRBIE
+    | WUTIE;
+
+/// The STM32F3's, RM0316 rev 10 chapter 27.
+pub const F3: Layout = Layout {
+    events: 3,
+    dbp: Some("a write to the RTC while PWR_CR's DBP is clear"),
+    in_standby: true,
+    signals: false,
+    exti_requests: true,
+    // Section 27.3.8: "the APB1 clock frequency must never be lower than the
+    // RTC clock frequency".
+    min_pclk: (1, "PCLK1 below RTCCLK, which the manual rules out"),
+    lost_at_reset: false,
+    cr_bits: F3_CR_BITS,
+    scr_bits: 0,
+    init_erratum: None,
+    timestamp: false,
+    outputs: false,
+    alarm_write_flags: true,
+    wutr_ignores: false,
+    write_cutoff: None,
+    falling_ticks: false,
+};
+
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
 const EXTI_LINE: u32 = 19;
+
+/// The signal of the STM32F3's request of alarm A's or B's interrupt, which
+/// EXTI's line 17 sees. RM0316 rev 10 section 27.5 and table 82.
+pub const ALARM_REQUEST: &str = "RTC_ALARM";
+/// The signal of the STM32F3's request of the timestamp's or a tamper's
+/// interrupt, which EXTI's line 19 sees.
+pub const TAMP_STAMP_REQUEST: &str = "RTC_TAMP_STAMP";
+/// The signal of the STM32F3's request of the wakeup timer's interrupt, which
+/// EXTI's line 20 sees.
+pub const WKUP_REQUEST: &str = "RTC_WKUP";
+
+/// The registers of the STM32F3's RTC, RM0316 rev 10 section 27.6.20.
+pub mod f3_reg {
+    pub const TR: u32 = 0x00;
+    pub const DR: u32 = 0x04;
+    pub const CR: u32 = 0x08;
+    pub const ISR: u32 = 0x0C;
+    pub const PRER: u32 = 0x10;
+    pub const WUTR: u32 = 0x14;
+    pub const ALRMAR: u32 = 0x1C;
+    pub const ALRMBR: u32 = 0x20;
+    pub const WPR: u32 = 0x24;
+    pub const SSR: u32 = 0x28;
+    pub const SHIFTR: u32 = 0x2C;
+    pub const TSTR: u32 = 0x30;
+    pub const TSDR: u32 = 0x34;
+    pub const TSSSR: u32 = 0x38;
+    pub const CALR: u32 = 0x3C;
+    pub const TAFCR: u32 = 0x40;
+    pub const ALRMASSR: u32 = 0x44;
+    pub const ALRMBSSR: u32 = 0x48;
+    /// RTC_BKP0R, the first of the backup registers, a word apart.
+    pub const BKP0R: u32 = 0x50;
+}
+
+/// The flags of RTC_SR, where the STM32F3's RTC_ISR has them. RM0316 rev 10
+/// section 27.6.4.
+const ISR_FLAGS: u32 = 8;
 
 /// The registers of the STM32C0's RTC, with their power-on values.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -461,6 +611,107 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SCR", offset: reg::SCR, reset: Some(0) },
 ];
 
+/// The registers of the STM32F3's RTC, with their reset values after an RTC
+/// domain reset. RM0316 rev 10 section 27.6.
+pub const F3_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "TR", offset: f3_reg::TR, reset: Some(0) },
+    ModelledRegister { name: "DR", offset: f3_reg::DR, reset: Some(DR_RESET) },
+    ModelledRegister { name: "CR", offset: f3_reg::CR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: f3_reg::ISR, reset: Some(ICSR_RESET) },
+    ModelledRegister { name: "PRER", offset: f3_reg::PRER, reset: Some(PRER_RESET) },
+    ModelledRegister { name: "WUTR", offset: f3_reg::WUTR, reset: Some(WUTR_RESET) },
+    ModelledRegister { name: "ALRMAR", offset: f3_reg::ALRMAR, reset: Some(0) },
+    ModelledRegister { name: "ALRMBR", offset: f3_reg::ALRMBR, reset: Some(0) },
+    ModelledRegister { name: "WPR", offset: f3_reg::WPR, reset: Some(0) },
+    ModelledRegister { name: "SSR", offset: f3_reg::SSR, reset: Some(0) },
+    ModelledRegister { name: "SHIFTR", offset: f3_reg::SHIFTR, reset: Some(0) },
+    ModelledRegister { name: "TSTR", offset: f3_reg::TSTR, reset: Some(0) },
+    ModelledRegister { name: "TSDR", offset: f3_reg::TSDR, reset: Some(0) },
+    ModelledRegister { name: "TSSSR", offset: f3_reg::TSSSR, reset: Some(0) },
+    ModelledRegister { name: "CALR", offset: f3_reg::CALR, reset: Some(0) },
+    ModelledRegister { name: "TAFCR", offset: f3_reg::TAFCR, reset: Some(0) },
+    ModelledRegister { name: "ALRMASSR", offset: f3_reg::ALRMASSR, reset: Some(0) },
+    ModelledRegister { name: "ALRMBSSR", offset: f3_reg::ALRMBSSR, reset: Some(0) },
+];
+
+/// The backup registers of the STM32F3's RTC, of which a part has 16 or 5
+/// (RM0316 rev 10 section 27.3.1).
+pub const F3_BACKUP_REGISTERS: &[ModelledRegister] = &{
+    const NAMES: [&str; 16] = [
+        "BKP0R", "BKP1R", "BKP2R", "BKP3R", "BKP4R", "BKP5R", "BKP6R", "BKP7R", "BKP8R", "BKP9R",
+        "BKP10R", "BKP11R", "BKP12R", "BKP13R", "BKP14R", "BKP15R",
+    ];
+    let mut registers = [ModelledRegister { name: "", offset: 0, reset: Some(0) }; 16];
+    let mut i = 0;
+    while i < 16 {
+        registers[i].name = NAMES[i];
+        registers[i].offset = f3_reg::BKP0R + 4 * i as u32;
+        i += 1;
+    }
+    registers
+};
+
+/// A register of the RTC, by its name in the chip's description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Register {
+    Tr,
+    Dr,
+    Ssr,
+    Icsr,
+    /// The STM32F3's RTC_ISR, RTC_ICSR and RTC_SR in one.
+    Isr,
+    Prer,
+    Wutr,
+    Cr,
+    Wpr,
+    Calr,
+    Shiftr,
+    Tstr,
+    Tsdr,
+    Tsssr,
+    Alrmar,
+    Alrmassr,
+    Alrmbr,
+    Alrmbssr,
+    Sr,
+    Misr,
+    Scr,
+    Tafcr,
+    /// RTC_BKPxR, by its number.
+    Bkp(usize),
+}
+
+impl Register {
+    fn named(name: &str) -> Option<Register> {
+        use Register::*;
+        Some(match name {
+            "TR" => Tr,
+            "DR" => Dr,
+            "SSR" => Ssr,
+            "ICSR" => Icsr,
+            "ISR" => Isr,
+            "PRER" => Prer,
+            "WUTR" => Wutr,
+            "CR" => Cr,
+            "WPR" => Wpr,
+            "CALR" => Calr,
+            "SHIFTR" => Shiftr,
+            "TSTR" => Tstr,
+            "TSDR" => Tsdr,
+            "TSSSR" => Tsssr,
+            "ALRMAR" => Alrmar,
+            "ALRMASSR" => Alrmassr,
+            "ALRMBR" => Alrmbr,
+            "ALRMBSSR" => Alrmbssr,
+            "SR" => Sr,
+            "MISR" => Misr,
+            "SCR" => Scr,
+            "TAFCR" => Tafcr,
+            name => Bkp(name.strip_prefix("BKP")?.strip_suffix('R')?.parse().ok()?),
+        })
+    }
+}
+
 /// Add the RTC, as `layout` says that the family has it.
 pub fn add(
     layout: &'static Layout,
@@ -468,21 +719,32 @@ pub fn add(
     chip: &Description,
     cx: &mut Context,
 ) {
-    let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
+    let irq = match *description.interrupts.as_slice() {
+        [] if layout.exti_requests => None,
+        [irq] if !layout.exti_requests => Some(irq),
+        _ => panic!("the RTC has one interrupt, or EXTI has its vectors"),
+    };
     let reset = cx.signal(RTC_DOMAIN_RESET);
     let mut signal = |name| {
         let net = cx.signal(name);
-        Signal { driver: cx.sim.add_driver(net, Electrical::PLACEHOLDER), high: false }
+        let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let now = cx.sim.now();
+        cx.sim.nets_mut().drive(driver, Drive::Low, now);
+        Signal { driver, high: false }
     };
     let signals = layout
-        .in_standby
+        .signals
         .then(|| Signals { wakes: signal(pwr::RTC_WAKES), overflows: signal(CALENDAR_OVERFLOW) });
+    let requests = layout
+        .exti_requests
+        .then(|| [ALARM_REQUEST, TAMP_STAMP_REQUEST, WKUP_REQUEST].map(&mut signal));
     let input = chip.timestamp_input.as_ref().filter(|_| layout.timestamp);
     let input = input.map(|pad| timestamp_input(pad, chip, cx));
     let tamper_event = layout.timestamp.then(|| cx.signal(TAMPER_EVENT));
     let gate = cx.gate(&description.name);
     let mut regs = Regs::new(layout, description, gate, irq, reset, signals);
     (regs.timestamp_input, regs.tamper_event) = (input, tamper_event);
+    regs.requests = requests;
     if layout.outputs {
         regs.outputs = output::outputs(&chip.rtc_outputs, cx);
         regs.tamper_flags = Some(cx.signal(output::TAMPER_FLAGS));
@@ -879,9 +1141,18 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
-    irq: u32,
-    /// The line in EXTI that the interrupt request is on.
+    /// The registers that the description gives, by their offsets.
+    registers: Vec<(u32, Register)>,
+    /// Its interrupt, unless EXTI has its vectors.
+    irq: Option<u32>,
+    /// The line in EXTI that the interrupt request is on, unless EXTI has its
+    /// vectors.
     line: DirectLine,
+    /// The signals of the interrupt requests to EXTI, if EXTI has the vectors:
+    /// [`ALARM_REQUEST`], [`TAMP_STAMP_REQUEST`] and [`WKUP_REQUEST`].
+    requests: Option<[Signal; 3]>,
+    /// RTC_BKPxR, as many as the description gives.
+    backup: Vec<u32>,
     protection: Protection,
     /// The calendar, `None` until it is initialised after a reset of the RTC.
     counter: Option<Counter>,
@@ -950,17 +1221,30 @@ impl Regs {
         layout: &'static Layout,
         description: &PeripheralDescription,
         gate: Gate,
-        irq: u32,
+        irq: Option<u32>,
         domain_reset: NetId,
         signals: Option<Signals>,
     ) -> Self {
+        let registers: Vec<_> = description
+            .registers
+            .iter()
+            .filter_map(|register| {
+                let named = Register::named(&register.name)?;
+                Some((register.address - description.base, named))
+            })
+            .collect();
+        let backups = registers.iter().filter(|(_, register)| matches!(register, Register::Bkp(_)));
+        let backup = vec![0; backups.count()];
         Regs {
             layout,
             base: description.base,
             names: Names::new(description),
             gate,
+            registers,
             irq,
             line: DirectLine::new(EXTI_LINE),
+            requests: None,
+            backup,
             protection: Protection::Locked,
             counter: None,
             prer: PRER_RESET,
@@ -1494,12 +1778,11 @@ impl Regs {
             self.overflowed = Some(time);
         }
         self.settle(cx);
+        let (times, what) = self.layout.min_pclk;
         if let Some(clock) = Regs::rtcclk(cx)
-            && Regs::pclk(cx) < 2 * clock.hz()
+            && Regs::pclk(cx) < times * clock.hz()
         {
-            return Err(PeripheralFault::Unmodelled {
-                what: "PCLK below twice RTCCLK, which the manual rules out",
-            });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         for i in 0..self.layout.events {
             let at = |edge| match i {
@@ -1587,6 +1870,11 @@ impl Regs {
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.requests.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop and Standby mode with an RTC whose interrupts EXTI has",
+            });
+        }
         let standby = cx.shared::<Shared>().standby.is_some();
         let cr = self.cr;
         let events = (0..self.layout.events)
@@ -1619,8 +1907,16 @@ impl Regs {
     /// its interrupt, and TAMP whether the calendar has overflowed.
     fn publish(&mut self, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
-        let requests = self.misr() != 0;
-        self.line.follow(requests, cx);
+        let misr = self.misr();
+        let requests = misr != 0;
+        match &mut self.requests {
+            Some([alarm, tamp_stamp, wkup]) => {
+                alarm.set(misr & (ALRAF | ALRBF) != 0, cx);
+                tamp_stamp.set(misr & TSF != 0, cx);
+                wkup.set(misr & WUTF != 0, cx);
+            }
+            None => self.line.follow(requests, cx),
+        }
         let (overflowed, prescaler) = (self.overflowed, self.prescaler());
         if let Some(Signals { wakes, overflows }) = &mut self.signals {
             cx.shared_mut::<Shared>().rtc_prescaler = prescaler;
@@ -1667,6 +1963,7 @@ impl Regs {
         regs.due.clear();
         regs.tsovf = false;
         regs.calib = None;
+        regs.backup.fill(0);
         regs
     }
 
@@ -1692,11 +1989,12 @@ impl Regs {
     }
 
     pub fn interrupts(&self, cycle: u64) -> u64 {
+        let Some(irq) = self.irq else { return 0 };
         let raised = |i: usize| {
             self.cr & ALRAIE << i != 0 && self.events[i].flag.is_some_and(|at| at <= cycle)
         };
         let stamped = self.cr & TSIE != 0 && self.stamp.is_some_and(|stamp| stamp.at <= cycle);
-        if (0..3).any(raised) || stamped { 1 << self.irq } else { 0 }
+        if (0..3).any(raised) || stamped { 1 << irq } else { 0 }
     }
 
     /// RTC_SR.
@@ -1748,13 +2046,13 @@ impl Regs {
     }
 
     /// Read RTC_TR, RTC_DR or RTC_SSR.
-    fn read_calendar(&mut self, offset: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
+    fn read_calendar(&mut self, register: Register, cx: &BusCx) -> Result<u32, PeripheralFault> {
         self.check_placed(cx)?;
         if self.cr & BYPSHAD != 0 {
             let (tr, dr, ss) = self.calendar_at(self.calendar_edge(cx));
-            return Ok(match offset {
-                reg::TR => tr,
-                reg::DR => dr,
+            return Ok(match register {
+                Register::Tr => tr,
+                Register::Dr => dr,
                 _ => ss,
             });
         }
@@ -1767,12 +2065,12 @@ impl Regs {
             });
         }
         let (tr, dr, ss) = self.shadow(cx);
-        Ok(match offset {
-            reg::SSR => {
+        Ok(match register {
+            Register::Ssr => {
                 self.locked = Some((tr, dr));
                 ss
             }
-            reg::TR => {
+            Register::Tr => {
                 let (tr, dr) = self.locked.unwrap_or((tr, dr));
                 self.locked = Some((tr, dr));
                 tr
@@ -1807,26 +2105,35 @@ impl Regs {
         self.follow_input(cx);
         self.follow_outputs(cx);
         let offset = addr - self.base;
-        Ok(match offset {
-            reg::TR | reg::DR | reg::SSR => self.read_calendar(offset, cx)?,
-            reg::ICSR => self.icsr(cx),
-            reg::PRER => self.prer,
-            reg::CR => self.cr,
-            reg::ALRMAR => self.alarms[0].fields,
-            reg::ALRMASSR => self.alarms[0].ssr,
-            reg::ALRMBR if self.layout.events == 3 => self.alarms[1].fields,
-            reg::ALRMBSSR if self.layout.events == 3 => self.alarms[1].ssr,
-            reg::WUTR if self.layout.events == 3 => self.wutr,
-            reg::SR => self.sr(),
-            reg::MISR => self.misr(),
+        let both = self.layout.events == 3;
+        use Register::*;
+        Ok(match self.register(offset) {
+            Some(register @ (Tr | Dr | Ssr)) => self.read_calendar(register, cx)?,
+            Some(Icsr) => self.icsr(cx),
+            Some(Isr) => self.icsr(cx) | self.sr() << ISR_FLAGS,
+            Some(Prer) => self.prer,
+            Some(Cr) => self.cr,
+            Some(Alrmar) => self.alarms[0].fields,
+            Some(Alrmassr) => self.alarms[0].ssr,
+            Some(Alrmbr) if both => self.alarms[1].fields,
+            Some(Alrmbssr) if both => self.alarms[1].ssr,
+            Some(Wutr) if both => self.wutr,
+            Some(Sr) => self.sr(),
+            Some(Misr) => self.misr(),
             // Cleared with TSF: sections 30.6.11 to 30.6.13.
-            reg::TSTR => self.stamp.map_or(0, |stamp| stamp.tr),
-            reg::TSDR => self.stamp.map_or(0, |stamp| stamp.dr),
-            reg::TSSSR => self.stamp.map_or(0, |stamp| stamp.ss),
-            // Write-only.
-            reg::WPR | reg::CALR | reg::SHIFTR | reg::SCR => 0,
-            offset => return Err(self.names.no_model(offset)),
+            Some(Tstr) => self.stamp.map_or(0, |stamp| stamp.tr),
+            Some(Tsdr) => self.stamp.map_or(0, |stamp| stamp.dr),
+            Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
+            // Write-only, or taking only 0.
+            Some(Wpr | Calr | Shiftr | Scr | Tafcr) => 0,
+            Some(Bkp(i)) => self.backup[i],
+            _ => return Err(self.names.no_model(offset)),
         })
+    }
+
+    /// The register at `offset`, if the description gives one there.
+    fn register(&self, offset: u32) -> Option<Register> {
+        self.registers.iter().find(|&&(at, _)| at == offset).map(|&(_, register)| register)
     }
 
     fn write_wpr(&mut self, value: u32) -> Result<(), PeripheralFault> {
@@ -1863,6 +2170,25 @@ impl Regs {
         Ok(())
     }
 
+    /// Take a write of the STM32F3's RTC_ISR: writing 0 to a flag clears it,
+    /// and the low byte is RTC_ICSR's, which only INIT and RSF of take writes,
+    /// and only while the registers are unlocked. RM0316 rev 10 sections 27.3.7
+    /// and 27.6.4.
+    ///
+    /// The other bits are read-only or reserved, and the model ignores what is
+    /// written there, as section 27.6.4 does not say what comes of it.
+    // TODO: measure on hardware: what writing 1 to a reserved bit of RTC_ISR
+    // does, and how long a flag takes to clear: "cleared 2 APB clock cycles
+    // after programming them to 0" (the model: at once).
+    fn write_isr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let flags = ALRAF | ALRBF | WUTF | TSF | TSOVF;
+        self.clear_flags(!value >> ISR_FLAGS & flags, cx)?;
+        if self.protection == Protection::Unlocked {
+            self.write_icsr(value & 0xFF, cx)?;
+        }
+        Ok(())
+    }
+
     /// Whether firmware sets INIT now "between one and two RTCCLK cycles after
     /// being cleared", when INITF rises at once: ES0568 rev 4 section 2.7.1 and
     /// ES0418 rev 6 section 2.10.1.
@@ -1894,9 +2220,10 @@ impl Regs {
                 what: "the RTC's initialisation mode while CALIB is on (RTC_CR COE)",
             });
         }
-        let too_soon = self.too_soon(clock.hz(), cx);
-        if too_soon {
-            cx.report(Finding::erratum(Regs::now(cx), self.layout.init_erratum));
+        let erratum = self.layout.init_erratum.filter(|_| self.too_soon(clock.hz(), cx));
+        let too_soon = erratum.is_some();
+        if let Some(erratum) = erratum {
+            cx.report(Finding::erratum(Regs::now(cx), erratum));
         }
         let (tr, dr, ss) = self.shadow(cx);
         self.held = (tr, dr);
@@ -2084,18 +2411,18 @@ impl Regs {
     /// mode only.
     fn write_initialisation(
         &mut self,
-        offset: u32,
+        register: Register,
         value: u32,
         cx: &BusCx,
     ) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        let (bits, reserved, outside) = match offset {
-            reg::TR => (
+        let (bits, reserved, outside) = match register {
+            Register::Tr => (
                 TR_BITS,
                 "a reserved bit of RTC_TR",
                 "a write to RTC_TR or RTC_DR outside initialisation mode",
             ),
-            reg::DR => (
+            Register::Dr => (
                 DR_BITS,
                 "a reserved bit of RTC_DR",
                 "a write to RTC_TR or RTC_DR outside initialisation mode",
@@ -2112,9 +2439,9 @@ impl Regs {
         if !self.initf(cx) {
             return refuse(outside);
         }
-        match offset {
-            reg::TR => self.held.0 = value,
-            reg::DR => self.held.1 = value,
+        match register {
+            Register::Tr => self.held.0 = value,
+            Register::Dr => self.held.1 = value,
             _ => self.prer = value,
         }
         Ok(())
@@ -2171,7 +2498,7 @@ impl Regs {
         if value & !0xFFFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
         }
-        if self.cr & WUTE != 0 {
+        if self.cr & WUTE != 0 && self.layout.wutr_ignores {
             if self.writable(WAKEUP, cx) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write to RTC_WUTR after WUTE is set, while WUTWF still reads 1",
@@ -2179,7 +2506,7 @@ impl Regs {
             }
             return Ok(());
         }
-        if !self.wakeup_configurable(cx) {
+        if self.cr & WUTE != 0 || !self.wakeup_configurable(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a write to RTC_WUTR while WUTE is set or WUTWF clear",
             });
@@ -2193,18 +2520,23 @@ impl Regs {
         if value & !self.layout.scr_bits != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_SCR" });
         }
-        if value & WUTF != 0 {
+        self.clear_flags(value, cx)
+    }
+
+    /// Clear the flags `flags`, as RTC_SR has them.
+    fn clear_flags(&mut self, flags: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if flags & WUTF != 0 {
             self.check_wutf_clear(cx)?;
         }
         for (i, event) in self.events.iter_mut().enumerate() {
-            if value & ALRAF << i != 0 {
+            if flags & ALRAF << i != 0 {
                 event.flag = None;
             }
         }
-        if value & TSF != 0 {
+        if flags & TSF != 0 {
             self.stamp = None;
         }
-        if value & TSOVF != 0 {
+        if flags & TSOVF != 0 {
             self.tsovf = false;
         }
         Ok(())
@@ -2223,46 +2555,58 @@ impl Regs {
         self.follow_outputs(cx);
         let offset = addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        if self.layout.dbp && !cx.shared::<Shared>().dbp {
-            return refuse("a write to the RTC while PWR_CR1's DBP is clear");
+        if let Some(what) = self.layout.dbp
+            && !cx.shared::<Shared>().dbp
+        {
+            return refuse(what);
         }
+        use Register::*;
+        let register = self.register(offset);
         let protected = matches!(
-            offset,
-            reg::TR
-                | reg::DR
-                | reg::ICSR
-                | reg::PRER
-                | reg::WUTR
-                | reg::CR
-                | reg::CALR
-                | reg::SHIFTR
-                | reg::ALRMAR
-                | reg::ALRMASSR
-                | reg::ALRMBR
-                | reg::ALRMBSSR
+            register,
+            Some(
+                Tr | Dr
+                    | Icsr
+                    | Prer
+                    | Wutr
+                    | Cr
+                    | Calr
+                    | Shiftr
+                    | Alrmar
+                    | Alrmassr
+                    | Alrmbr
+                    | Alrmbssr
+            )
         );
         if protected && self.protection != Protection::Unlocked {
             // Section 24.3.7: the register is write-protected.
             return Ok(());
         }
-        match offset {
-            reg::TR | reg::DR | reg::PRER => self.write_initialisation(offset, value, cx)?,
-            reg::ICSR => self.write_icsr(value, cx)?,
-            reg::CR => self.write_cr(value, cx)?,
-            reg::WPR => self.write_wpr(value)?,
-            reg::CALR if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
-            reg::SHIFTR => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
-            reg::ALRMAR | reg::ALRMASSR => {
-                self.write_alarm(0, offset == reg::ALRMASSR, value, cx)?;
+        let both = self.layout.events == 3;
+        match register {
+            Some(register @ (Tr | Dr | Prer)) => self.write_initialisation(register, value, cx)?,
+            Some(Icsr) => self.write_icsr(value, cx)?,
+            Some(Isr) => self.write_isr(value, cx)?,
+            Some(Cr) => self.write_cr(value, cx)?,
+            Some(Wpr) => self.write_wpr(value)?,
+            Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
+            Some(Shiftr) => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
+            Some(Alrmar) => self.write_alarm(0, false, value, cx)?,
+            Some(Alrmassr) => self.write_alarm(0, true, value, cx)?,
+            Some(Alrmbr) if both => self.write_alarm(1, false, value, cx)?,
+            Some(Alrmbssr) if both => self.write_alarm(1, true, value, cx)?,
+            Some(Wutr) if both => self.write_wutr(value, cx)?,
+            Some(Tafcr) if value != 0 => {
+                return refuse(
+                    "the RTC's tamper detection and its control of PC13 to PC15 (RTC_TAFCR)",
+                );
             }
-            reg::ALRMBR | reg::ALRMBSSR if self.layout.events == 3 => {
-                self.write_alarm(1, offset == reg::ALRMBSSR, value, cx)?;
-            }
-            reg::WUTR if self.layout.events == 3 => self.write_wutr(value, cx)?,
-            // RTC_CALR at 0 changes nothing, and the rest are read-only.
-            reg::CALR | reg::SSR | reg::TSTR | reg::TSDR | reg::TSSSR | reg::SR | reg::MISR => {}
-            reg::SCR => self.write_scr(value, cx)?,
-            offset => return Err(self.names.no_model(offset)),
+            // RTC_CALR and RTC_TAFCR at 0 change nothing, and the rest are
+            // read-only.
+            Some(Calr | Tafcr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
+            Some(Scr) => self.write_scr(value, cx)?,
+            Some(Bkp(i)) => self.backup[i] = value,
+            _ => return Err(self.names.no_model(offset)),
         }
         self.follow_input(cx);
         self.follow_outputs(cx);
@@ -2345,6 +2689,8 @@ impl Registers for Regs {
 
 pub mod output;
 
+#[cfg(test)]
+mod f3_tests;
 #[cfg(test)]
 pub(crate) mod g0_tests;
 #[cfg(test)]

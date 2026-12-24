@@ -194,9 +194,11 @@ const DIFFERENCES: &[&str] = &[
     "DMA2: SVD has CPAR7 at 0x88",
     "DMA2: SVD has CMAR7 at 0x8C",
     // RM0316 rev 10 table 82: vector 1 is the PVD through EXTI line 16, which
-    // EXTI_PR flags, as PWR has no flag. Vectors 2 and 76 are RTC's tamper and
-    // timestamp and the USB's remapped wakeup, which RTC_ISR and USB_ISTR flag.
-    "EXTI: interrupts [1, 6, 7, 8, 9, 10, 23, 40, 64, 65, 66], SVD [2, 6, 7, 8, 9, 10, 23, 40, 76]",
+    // EXTI_PR flags, as PWR has no flag, and vectors 2, 3 and 41 are the RTC's
+    // through lines 19, 20 and 17 (section 27.5). Vector 76 is the USB's
+    // remapped wakeup, which USB_ISTR flags.
+    "EXTI: interrupts [1, 2, 3, 6, 7, 8, 9, 10, 23, 40, 41, 64, 65, 66], SVD [2, 6, 7, 8, 9, 10, 23, \
+     40, 76]",
     // RM0316 rev 10 sections 14.3.7 to 14.3.12 and table 84: EXTI_IMR2 to
     // EXTI_PR2 are at 0x20 to 0x34. The SVD has them at 0x18 to 0x2C, so
     // its RTSR2 is at the manual's IMR2. A revision Y STM32F303RET6 on a
@@ -247,8 +249,8 @@ const DIFFERENCES: &[&str] = &[
     // Section 9.4.10 and the SVD give 0x0C00_0000, but a revision Y
     // STM32F303RET6 on a NUCLEO-F303RE reads 0x0C80_0000 after power-on.
     "RCC.CSR: reset 0x0C800000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
-    // Table 82, as for DAC1.
-    "RTC: interrupts [2, 3, 41], SVD [3, 41]",
+    // Table 82, as for EXTI.
+    "RTC: interrupts [], SVD [3, 41]",
     // RM0316 rev 10 section 27.2: "16 backup registers".
     "RTC: SVD has BKP16R at 0x90",
     "RTC: SVD has BKP17R at 0x94",

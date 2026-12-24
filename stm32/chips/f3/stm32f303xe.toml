@@ -1265,13 +1265,14 @@ base = 0x4001_0038
 gate = { register = "RCC.APB2ENR", bit = 0 }
 checked = true
 
-# Table 82: the PVD is EXTI line 16, and the comparators lines 21, 22 and 29
-# to 33.
+# Table 82: the PVD is EXTI line 16, the RTC's alarms, tamper and timestamp,
+# and wake-up timer lines 17, 19 and 20, and the comparators lines 21, 22 and
+# 29 to 33.
 [peripheral.EXTI]
 kind = "exti"
 base = 0x4001_0400
 size = 0x400
-interrupts = { PVD = 1, EXTI0 = 6, EXTI1 = 7, EXTI2_TSC = 8, EXTI3 = 9, EXTI4 = 10, EXTI9_5 = 23, EXTI15_10 = 40, COMP1_2_3 = 64, COMP4_5_6 = 65, COMP7 = 66 }
+interrupts = { PVD = 1, TAMP_STAMP = 2, RTC_WKUP = 3, EXTI0 = 6, EXTI1 = 7, EXTI2_TSC = 8, EXTI3 = 9, EXTI4 = 10, EXTI9_5 = 23, EXTI15_10 = 40, RTC_ALARM = 41, COMP1_2_3 = 64, COMP4_5_6 = 65, COMP7 = 66 }
 checked = true
 
 [peripheral.TIM1]
@@ -1392,11 +1393,11 @@ gate = { register = "RCC.APB1ENR", bit = 5 }
 checked = true
 
 # Its clock is RTCCLK, which RCC_BDCR's RTCEN enables, not an enable register.
+# EXTI has its vectors.
 [peripheral.RTC]
 kind = "rtc"
 base = 0x4000_2800
 size = 0x400
-interrupts = { TAMP_STAMP = 2, WKUP = 3, ALARM = 41 }
 checked = true
 
 [peripheral.WWDG]

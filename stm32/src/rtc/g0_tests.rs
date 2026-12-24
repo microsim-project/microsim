@@ -337,7 +337,7 @@ fn init_set_again_too_soon_is_an_erratum() {
     b.at(b.mcu.cycles() + 750).set(reg::ICSR, INIT);
     assert_eq!(b.icsr() & INITF, INITF, "at once");
     let found: Vec<_> = b.mcu.sim.findings().iter().map(|finding| finding.by).collect();
-    assert_eq!(found, [G0.init_erratum]);
+    assert_eq!(found, [G0.init_erratum.unwrap()]);
 }
 
 /// RM0444 rev 6 section 30.3.8 has a write of RTC_CR take effect "after

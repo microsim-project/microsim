@@ -4,14 +4,16 @@
 # (32-bit)."
 widths = [32]
 
-# The PVD and the comparators reach the core through EXTI lines 16, 21, 22
-# and 29 to 33, so EXTI has their vectors. EXTI2_TSC is shared with the TSC.
-# Lines 17 to 20 are the RTC's and USB's, whose vectors those peripherals
-# have.
+# The PVD, the RTC and the comparators reach the core through EXTI lines 16,
+# 17, 19, 20, 21, 22 and 29 to 33, so EXTI has their vectors (RM0316 rev 10
+# section 27.5). EXTI2_TSC is shared with the TSC. Line 18 is USB's, whose
+# vector USB has.
 
 # RM0316 rev 10 table 82.
 interrupts = [
   "PVD",
+  "TAMP_STAMP",
+  "RTC_WKUP",
   "EXTI0",
   "EXTI1",
   "EXTI2_TSC",
@@ -19,6 +21,7 @@ interrupts = [
   "EXTI4",
   "EXTI9_5",
   "EXTI15_10",
+  "RTC_ALARM",
   "COMP1_2_3",
   "COMP4_5_6",
   "COMP7",

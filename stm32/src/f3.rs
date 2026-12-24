@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
+    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -90,6 +90,10 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "iwdg" => (iwdg::add_f3, iwdg::REGISTERS, &[]),
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
+        "rtc" => {
+            optional = rtc::F3_BACKUP_REGISTERS;
+            (RTC, rtc::F3_REGISTERS, &[])
+        }
         // The FPU's interrupt is not modelled.
         "spi" => {
             signals = spi::SIGNALS;
@@ -142,6 +146,9 @@ fn add_timer(
     let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
     timer::add_on(caps, description, apb, cx);
 }
+
+/// The RTC, of the STM32F3's layout.
+const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::F3, description, chip, cx);
 
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {

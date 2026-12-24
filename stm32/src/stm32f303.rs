@@ -1,9 +1,9 @@
 //! The STM32F303xD/E, built from its description in `chips/f3`.
 //!
 //! RCC, FLASH, PWR, the GPIO ports, SYSCFG, EXTI, the DMAs, the CRC, the
-//! watchdogs, DBGMCU, the U(S)ARTs, TIM1 to TIM4, TIM6 to TIM8, TIM15 to TIM17,
-//! SPI1 to SPI4 and I2C1 to I2C3 have models. A peripheral without a model
-//! stops the run when touched, naming the register.
+//! watchdogs, the RTC, DBGMCU, the U(S)ARTs, TIM1 to TIM4, TIM6 to TIM8, TIM15
+//! to TIM17, SPI1 to SPI4 and I2C1 to I2C3 have models. A peripheral without a
+//! model stops the run when touched, naming the register.
 //!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 

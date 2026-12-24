@@ -4,6 +4,12 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32F303: models the RTC: its calendar, alarms A and B, the wakeup timer
+  and the 16 backup registers, behind PWR_CR's DBP. Its interrupts reach the
+  core through EXTI lines 17, 19 and 20, which now have the vectors
+  RTC_Alarm, TAMP_STAMP and RTC_WKUP, and take their edges and software
+  triggers, where those faulted. The timestamp, the tampers and the outputs
+  fault. Firmware that touched the RTC faulted before.
 - STM32F303: has the 16 Kbytes of CCM SRAM at 0x1000_0000, which only the
   core reaches, and whose pages SYSCFG_RCR protects from writes. A write to a
   protected page faults. An access to the CCM SRAM faulted before.

@@ -270,33 +270,47 @@ fn a_software_trigger_of_line_16_requests_the_pvd_interrupt() {
     assert!(b.requests(PVD, 101));
 }
 
-/// RM0316 rev 10 section 14.2.6 and table 82: lines 17 to 20 are the RTC's
-/// and USB's, whose vectors are theirs, and the comparators' lines are in
-/// COMP1_2_3, COMP4_5_6 and COMP7, vectors 64 to 66, past the 64 lines from
-/// the PVD's, 1, that EXTI requests.
+/// RM0316 rev 10 section 27.5 and table 82: lines 17, 19 and 20 are the
+/// RTC's, whose vectors RTC_Alarm, TAMP_STAMP and RTC_WKUP are reached through
+/// EXTI. Software can trigger them, as section 14.2.5 has it for every line.
+#[test]
+fn a_software_trigger_of_an_rtc_line_requests_its_vector() {
+    let mut b = bench();
+    b.unmask(0b1101 << 17).at(100).set(reg::SWIER1, 1 << 17);
+    assert!(b.requests(41, 101));
+    b.set(reg::SWIER1, 1 << 19);
+    assert!(b.requests(2, 102));
+    b.set(reg::SWIER1, 1 << 20);
+    assert!(b.requests(3, 103));
+}
+
+/// RM0316 rev 10 section 14.2.6 and table 82: line 18 is USB's, whose vector
+/// is USB's, and the comparators' lines are in COMP1_2_3, COMP4_5_6 and
+/// COMP7, vectors 64 to 66, past the 64 lines from the PVD's, 1, that EXTI
+/// requests.
 #[test]
 fn a_software_trigger_of_a_line_whose_vector_is_not_modelled_is_refused() {
     let mut b = bench();
     b.set(reg::IMR1, u32::MAX).set(reg::IMR2, 0xF);
-    let foreign = "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have";
+    let foreign = "a software trigger of EXTI line 18, whose vector USB has";
     let comp = "a software trigger of a comparator's EXTI line, past EXTI's 64 vectors";
-    assert_eq!(b.write(reg::SWIER1, 1 << 17), refused(foreign));
+    assert_eq!(b.write(reg::SWIER1, 1 << 18), refused(foreign));
     assert_eq!(b.write(reg::SWIER1, 1 << 22), refused(comp));
     assert_eq!(b.write(reg::SWIER1, 1 << 29), refused(comp));
     assert_eq!(b.write(reg::SWIER2, 0b10), refused(comp));
     assert_eq!(b.read(reg::PR1) | b.read(reg::PR2), 0);
 }
 
-/// RM0316 rev 10 section 14.2.6: lines 16 to 22 and 29 to 33 are the PVD's,
-/// the RTC's, USB's and the comparators', none of which has a model.
+/// RM0316 rev 10 section 14.2.6: lines 16, 18, 21, 22 and 29 to 33 are the
+/// PVD's, USB's and the comparators', none of which has a model.
 #[test]
 fn an_edge_of_a_source_without_a_model_is_refused() {
     let mut b = bench();
     let pvd = "an edge of the PVD's output, on EXTI line 16";
-    let foreign = "an edge of the RTC's or USB's, on EXTI lines 17 to 20";
+    let foreign = "an edge of USB's wake-up, on EXTI line 18";
     let comp = "an edge of a comparator's output, on EXTI lines 21, 22 and 29 to 33";
     assert_eq!(b.write(reg::RTSR1, 1 << 16), refused(pvd));
-    assert_eq!(b.write(reg::FTSR1, 1 << 20), refused(foreign));
+    assert_eq!(b.write(reg::FTSR1, 1 << 18), refused(foreign));
     assert_eq!(b.write(reg::RTSR1, 1 << 31), refused(comp));
     assert_eq!(b.write(reg::FTSR2, 1), refused(comp));
 }

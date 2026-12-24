@@ -82,6 +82,7 @@ const TRAITS: Traits = Traits {
             ),
         },
     ],
+    signals: &[],
     port,
 };
 
