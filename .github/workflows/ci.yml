@@ -60,7 +60,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
-      - run: cargo doc --workspace --no-deps --all-features --locked
+      # The binary of microsim-cli has the name of the façade, so the docs of both
+      # would be written to the same folder at once.
+      - run: cargo doc --workspace --no-deps --all-features --locked --exclude microsim-cli
 
   test:
     name: test
