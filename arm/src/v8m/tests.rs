@@ -21,6 +21,7 @@ const CPACR: u32 = scs::BASE + scs::reg::CPACR;
 type M33 = Machine<Cpu>;
 
 mod exceptions;
+mod fp;
 
 /// A core that stops on a HardFault, for code without handlers.
 fn stopping() -> Config {
@@ -249,7 +250,7 @@ fn registers_without_a_model_fault_by_name() {
                 | 0xD34..=0xD3C
                 | 0xD88
                 | 0xF00
-                | 0xF40..=0xF48
+                | 0xF34..=0xF48
         )
     };
     for offset in (0..0x1000).step_by(4).filter(|&offset| !modelled(offset)) {
@@ -264,7 +265,6 @@ fn registers_without_a_model_fault_by_name() {
         (0xE000_EDFC, "the core's DEMCR"),
         (0xE000_ED94, "the core's MPU_CTRL"),
         (0xE000_EDD0, "the core's SAU_CTRL"),
-        (0xE000_EF34, "the core's FPCCR"),
         (0xE000_E000, "a reserved address in the System Control Space"),
     ];
     for (addr, what) in names {

@@ -18,13 +18,13 @@
 //! measured: see [`cycles`].
 //
 // TODO:
-// - The floating-point state of exceptions, and the floating-point data
-//   processing.
+// - The floating-point data processing.
 // - The Security Extension.
 
 use std::convert::Infallible;
 
 mod exceptions;
+mod fp;
 
 use super::scs::{self, Scs};
 use crate::deep_sleep::DeepSleep;
@@ -66,6 +66,14 @@ pub mod cycles {
     /// From an instruction that returns from an exception to the first
     /// instruction of the next handler, when the core goes straight there.
     pub const TAIL_CHAIN: Cycles = 6;
+    /// Exception entry that stacks the floating-point state too, with lazy
+    /// stacking off.
+    pub const FP_ENTRY: Cycles = 29;
+    /// The return that unstacks the floating-point state too.
+    pub const FP_RETURN: Cycles = 27;
+    /// The lazy save of the floating-point state, as the STM32F303RET6's
+    /// Cortex-M4 takes.
+    pub const PRESERVE: Cycles = 19;
 }
 
 /// Options a chip vendor chooses when it builds an ARMv8-M core, and how
@@ -172,6 +180,9 @@ pub(crate) enum Trap {
     Raise(Fault, &'static str),
     /// SVC: a supervisor call.
     Svc,
+    /// Run the instruction again, after the access it left, which takes
+    /// these cycles: the lazy save of the floating-point state.
+    Restart(Cycles),
 }
 
 impl From<ComponentFault> for Trap {
@@ -1114,19 +1125,7 @@ impl Cpu {
                 "an instruction for a coprocessor the core does not have",
             ));
         }
-        match self.scs.cp10() {
-            0b11 => {}
-            0b01 if self.privileged() => {}
-            0b10 => {
-                return Err(self.unpredictable("a floating-point instruction with CPACR reserved"));
-            }
-            _ => {
-                return Err(Trap::Raise(
-                    Fault::NoCoprocessor,
-                    "a floating-point instruction while CPACR denies access",
-                ));
-            }
-        }
+        self.check_fp_enabled()?;
         match op {
             0b10_0000..=0b10_1111 if op2 & 0x10 == 0 => {
                 Err(self.unsupported("floating-point data processing, which is not modelled yet"))
@@ -1207,17 +1206,8 @@ impl Thumb2 for Cpu {
         Trap::Raise(fault, why)
     }
 
-    /// The first floating-point instruction of a context sets CONTROL.FPCA,
-    /// and loads FPSCR from FPDSCR (DDI 0553B.z section E2.1.127,
-    /// ExecuteFPCheck()), all of it and not only FPDSCR's fields, as ARMv7-M
-    /// does. FPDSCR resets to zero, and FPCCR.ASPEN, which asks for this, to
-    /// 1. Neither register can be written, as they have no model.
     fn fp_begin(&mut self) -> Result<(), Trap> {
-        if !self.fpca {
-            self.fpscr = 0;
-            self.fpca = true;
-        }
-        Ok(())
+        self.begin_fp()
     }
 
     fn branch_to(&mut self, addr: u32) {
@@ -1283,6 +1273,6 @@ impl Thumb2 for Cpu {
     }
 
     fn preserved(&mut self) {
-        unreachable!("no exception leaves the floating-point state to be saved");
+        self.scs.set_lspact(false);
     }
 }

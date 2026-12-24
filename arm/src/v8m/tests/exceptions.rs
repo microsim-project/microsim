@@ -704,7 +704,7 @@ fn the_stack_limits_keep_their_high_bits_and_are_privileged() {
 /// memory. It may take SP to the limit.
 #[test]
 fn an_instruction_that_takes_sp_below_the_limit_raises_stkof() {
-    let cases: [&[u8]; 7] = [
+    let cases: [&[u8]; 8] = [
         thumb_asm!(cpu = "cortex-m33", "push {r0-r3}"),
         thumb_asm!(cpu = "cortex-m33", "sub sp, #16"),
         thumb_asm!(cpu = "cortex-m33", "subs.w sp, sp, #16"),
@@ -712,11 +712,14 @@ fn an_instruction_that_takes_sp_below_the_limit_raises_stkof() {
         thumb_asm!(cpu = "cortex-m33", "str r0, [sp, #-16]!"),
         thumb_asm!(cpu = "cortex-m33", "strd r0, r1, [sp, #-16]!"),
         thumb_asm!(cpu = "cortex-m33", "ldr r0, [sp], #-16"),
+        thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vpush {s0-s3}"),
     ];
     for elf in cases {
         let limited = |limit| {
             let mut m = machine_with_handlers(&code(elf), &[]);
             poke(&mut m, SHCSR, USGFAULTENA).unwrap();
+            permit_fpu(&mut m);
+            m.cpu.s[..4].fill(5);
             m.cpu.r[..5].copy_from_slice(&[1, 2, 3, 4, STACK_TOP - 0x100 - 16]);
             m.cpu.set_sp(STACK_TOP - 0x100);
             m.cpu.write_special_register(MSPLIM, limit);

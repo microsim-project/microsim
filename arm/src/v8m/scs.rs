@@ -4,9 +4,8 @@
 //!
 //! Without the Security Extension, the registers are those of the Non-secure
 //! state. Any without a model faults when touched, naming the register (DDI
-//! 0553B.z section D1.1): the MPU, the lazy saving of the floating-point
-//! state, debug, and the identification registers other than CPUID. So do the
-//! NVIC registers past the interrupts the chip has.
+//! 0553B.z section D1.1): the MPU, debug, and the identification registers
+//! other than CPUID. So do the NVIC registers past the interrupts the chip has.
 
 use microsim_core::ComponentFault;
 
@@ -41,6 +40,9 @@ pub mod reg {
     pub const AFSR: u32 = 0xD3C;
     pub const CPACR: u32 = 0xD88;
     pub const STIR: u32 = 0xF00;
+    pub const FPCCR: u32 = 0xF34;
+    pub const FPCAR: u32 = 0xF38;
+    pub const FPDSCR: u32 = 0xF3C;
     pub const MVFR0: u32 = 0xF40;
     pub const MVFR1: u32 = 0xF44;
     pub const MVFR2: u32 = 0xF48;
@@ -94,6 +96,30 @@ fn mask(size: Size) -> u32 {
 /// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14). Those of
 /// the other coprocessors, which the core does not have, are RAZ/WI.
 const CPACR_FPU: u32 = 0x00F0_0000;
+
+/// The bits of FPCCR (D1.2.100).
+const ASPEN: u32 = 1 << 31;
+const LSPEN: u32 = 1 << 30;
+const CLRONRET: u32 = 1 << 28;
+const UFRDY: u32 = 1 << 10;
+const SPLIMVIOL: u32 = 1 << 9;
+const MONRDY: u32 = 1 << 8;
+const BFRDY: u32 = 1 << 6;
+const MMRDY: u32 = 1 << 5;
+const HFRDY: u32 = 1 << 4;
+const THREAD: u32 = 1 << 3;
+const USER: u32 = 1 << 1;
+const LSPACT: u32 = 1 << 0;
+/// The bits that software controls, and those that exception entry sets.
+const FPCCR_CONTROL: u32 = ASPEN | LSPEN | CLRONRET;
+const FPCCR_STATE: u32 =
+    UFRDY | SPLIMVIOL | MONRDY | BFRDY | MMRDY | HFRDY | THREAD | USER | LSPACT;
+/// LSPENS, CLRONRETS, TS, SFRDY and S, which are RAZ/WI from the Non-secure
+/// state.
+const FPCCR_SECURE: u32 = 0x2C00_0084;
+/// FPDSCR's fields: AHP, DN, FZ and RMode (D1.2.102). FZ16 and LTPSIZE belong
+/// to extensions the core does not have.
+const FPDSCR_FIELDS: u32 = 0x07C0_0000;
 
 /// What MVFR0 to MVFR2 read as with the FPU (100230 0004-00 table B2-1).
 const MVFR0: u32 = 0x1011_0021;
@@ -205,7 +231,7 @@ fn is_modelled(offset: u32) -> bool {
             | faults::reg::MMFAR..=reg::AFSR
             | reg::CPACR
             | reg::STIR
-            | reg::MVFR0..=reg::MVFR2
+            | reg::FPCCR..=reg::MVFR2
     )
 }
 
@@ -234,6 +260,11 @@ pub struct Scs {
     /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
     /// firmware that forgets to permit it finds out.
     cpacr: u32,
+    fpccr: u32,
+    /// FPCAR and FPDSCR: where a lazy save goes, and what FPSCR starts from.
+    /// Both are zero at reset (100230 0004-00 table B5-1).
+    fpcar: u32,
+    fpdscr: u32,
     systick: SysTick,
 }
 
@@ -248,6 +279,9 @@ impl Scs {
             ccr: 0,
             faults: Faults::default(),
             cpacr: 0,
+            fpccr: ASPEN | LSPEN,
+            fpcar: 0,
+            fpdscr: 0,
             systick: SysTick::new(config.systick_divider, config.systick_calib),
         }
     }
@@ -255,6 +289,82 @@ impl Scs {
     /// CPACR.CP10, which decides who may use the FPU.
     pub fn cp10(&self) -> u32 {
         self.cpacr >> 20 & 3
+    }
+
+    /// FPCCR.ASPEN: a floating-point instruction sets CONTROL.FPCA.
+    pub(crate) fn aspen(&self) -> bool {
+        self.fpccr & ASPEN != 0
+    }
+
+    /// FPCCR.LSPEN: exception entry leaves the floating-point state to a
+    /// lazy save.
+    pub(crate) fn lspen(&self) -> bool {
+        self.fpccr & LSPEN != 0
+    }
+
+    /// FPCCR.CLRONRET: exception return clears the handler's floating-point
+    /// registers.
+    pub(crate) fn clronret(&self) -> bool {
+        self.fpccr & CLRONRET != 0
+    }
+
+    /// FPCCR.LSPACT: the lazy save is outstanding.
+    pub(crate) fn lspact(&self) -> bool {
+        self.fpccr & LSPACT != 0
+    }
+
+    pub(crate) fn set_lspact(&mut self, active: bool) {
+        self.fpccr = self.fpccr & !LSPACT | if active { LSPACT } else { 0 };
+    }
+
+    /// FPCCR.SPLIMVIOL: the lazy save would go below the stack limit.
+    pub(crate) fn splimviol(&self) -> bool {
+        self.fpccr & SPLIMVIOL != 0
+    }
+
+    /// FPCCR.USER: the lazy save is to be made as unprivileged code.
+    pub(crate) fn fpccr_user(&self) -> bool {
+        self.fpccr & USER != 0
+    }
+
+    /// FPCAR: where the lazy save stores S0.
+    pub(crate) fn fpcar(&self) -> u32 {
+        self.fpcar
+    }
+
+    pub(crate) fn fpdscr(&self) -> u32 {
+        self.fpdscr
+    }
+
+    /// UpdateFPCCR(): exception entry leaves the floating-point state to a
+    /// lazy save at `addr` (DDI 0553B.z section E2.1.418).
+    ///
+    /// FPCCR records whether that violates the stack limit, whether the code
+    /// was privileged and in Thread mode, and which faults could have been
+    /// taken at its execution priority. MONRDY stays clear, as DebugMonitor
+    /// is not modelled.
+    pub(crate) fn update_fpccr(
+        &mut self,
+        addr: u32,
+        violates: bool,
+        privileged: bool,
+        thread: bool,
+        priority: i32,
+    ) {
+        self.fpcar = addr & !7;
+        let ready = |number| self.faults.enabled(number) && priority > self.nvic.priority(number);
+        let bits = [
+            (true, LSPACT),
+            (violates, SPLIMVIOL),
+            (!privileged, USER),
+            (thread, THREAD),
+            (priority > -1, HFRDY),
+            (ready(BUS_FAULT), BFRDY),
+            (ready(MEM_MANAGE), MMRDY),
+            (ready(USAGE_FAULT), UFRDY),
+        ];
+        let state = bits.iter().filter(|&&(set, _)| set).fold(0, |state, &(_, bit)| state | bit);
+        self.fpccr = self.fpccr & FPCCR_CONTROL | state;
     }
 
     /// CCR.UNALIGN_TRP.
@@ -394,7 +504,10 @@ impl Scs {
             }
             reg::CPACR => self.cpacr,
             // Without the FPU, they read as zero.
-            reg::MVFR0..=reg::MVFR2 if !self.config.fpu => 0,
+            reg::FPCCR..=reg::MVFR2 if !self.config.fpu => 0,
+            reg::FPCCR => self.fpccr,
+            reg::FPCAR => self.fpcar,
+            reg::FPDSCR => self.fpdscr,
             reg::MVFR0 => MVFR0,
             reg::MVFR1 => MVFR1,
             reg::MVFR2 => MVFR2,
@@ -472,6 +585,17 @@ impl Scs {
                 });
             }
             reg::CPACR => self.cpacr = value & CPACR_FPU,
+            reg::FPCCR..=reg::FPDSCR if !self.config.fpu => {}
+            reg::FPCCR if value & !(FPCCR_CONTROL | FPCCR_STATE | FPCCR_SECURE) != 0 => {
+                return unmodelled("FPCCR's reserved bits");
+            }
+            reg::FPCCR => self.fpccr = value & !FPCCR_SECURE,
+            // Bits [2:0] are RES0 (D1.2.99).
+            reg::FPCAR => self.fpcar = value & !7,
+            reg::FPDSCR if value & !FPDSCR_FIELDS != 0 => {
+                return unmodelled("FPDSCR's reserved bits");
+            }
+            reg::FPDSCR => self.fpdscr = value,
             reg::STIR => requests.event = self.nvic.write_stir(value),
             _ => return unmodelled(name(offset)),
         }

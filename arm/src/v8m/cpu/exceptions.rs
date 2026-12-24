@@ -30,8 +30,23 @@ mod exc_return {
     pub const SPSEL: u32 = 1 << 2;
 }
 
-/// The bytes of a frame without the floating-point state.
+/// The bytes of a frame without the floating-point state, and with it.
 const FRAME_SIZE: u32 = 0x20;
+const EXTENDED_FRAME_SIZE: u32 = 0x68;
+
+/// What exception entry stacks at `addr`: the first `len` of `words`. That
+/// is the basic frame, and with CONTROL.FPCA set and lazy stacking off, S0 to
+/// S15 and FPSCR after it.
+struct Frame {
+    addr: u32,
+    words: [u32; 25],
+    len: usize,
+}
+
+/// ITSTATE of a stacked xPSR.
+fn itstate(xpsr: u32) -> u8 {
+    (xpsr >> 25 & 3 | (xpsr >> 10 & 0x3F) << 2) as u8
+}
 
 /// What an exception return does after it leaves the handler.
 enum Return {
@@ -79,10 +94,12 @@ impl<Io> Cx<Cpu, Io> {
     async fn complete(&self, result: Exec) -> Finished {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
-            (Ok(cycles), Some(access)) => match memory::perform(self, access).await {
-                Ok(()) => self.with(|cpu, _| cpu.check_loaded_sp()).map(|()| cycles),
-                Err(trap) => Err(trap),
-            },
+            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(access)) => {
+                match memory::perform(self, access).await {
+                    Ok(()) => self.with(|cpu, _| cpu.check_loaded_sp()).map(|()| cycles),
+                    Err(trap) => Err(trap),
+                }
+            }
             (result, _) => result,
         };
         match result {
@@ -101,6 +118,7 @@ impl<Io> Cx<Cpu, Io> {
                     self.with(|cpu, _| cpu.supervisor_call().map(|n| (n, cpu.pc)))?;
                 self.take_exception(number, pc).await
             }
+            Err(Trap::Restart(cycles)) => Ok(cycles),
         }
     }
 
@@ -108,18 +126,18 @@ impl<Io> Cx<Cpu, Io> {
     /// (DDI 0553B.z section E2.1.119, ExceptionEntry()). `return_address` is
     /// where the interrupted code carries on.
     async fn take_exception(&self, number: u32, return_address: u32) -> Finished {
-        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address))?;
-        let number = if self.with(|cpu, _| cpu.below_limit(frame)) {
-            self.with(|cpu, _| cpu.overflow_on_entry(number))?
+        let Frame { addr, words, len } = self.with(|cpu, _| cpu.exception_frame(return_address))?;
+        let number = if self.with(|cpu, _| cpu.below_limit(addr)) {
+            self.with(|cpu, _| cpu.overflow_on_entry(number, addr))?
         } else {
-            for (i, word) in (0..).zip(words) {
-                self.write(frame + 4 * i, Size::Word, word, 1 + i).await?;
+            for (i, &word) in (0..).zip(&words[..len]) {
+                self.write(addr + 4 * i, Size::Word, word, 1 + i).await?;
             }
-            self.with(|cpu, _| cpu.stacked(frame));
+            self.with(|cpu, _| cpu.stacked(addr, addr));
             number
         };
         self.enter_handler(number).await?;
-        Ok(cycles::ENTRY)
+        Ok(if len > 8 { cycles::FP_ENTRY } else { cycles::ENTRY })
     }
 
     /// Switch to Handler mode and branch to the vector (section E2.1.122,
@@ -152,8 +170,24 @@ impl<Io> Cx<Cpu, Io> {
                 for (i, word) in (0..).zip(&mut words) {
                     *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
                 }
-                match self.with(|cpu, _| cpu.unstacked(words, exc_return))? {
-                    None => return Ok(cycles::RETURN),
+                match self.with(|cpu, _| cpu.unstack_check(words, exc_return))? {
+                    None => {
+                        // S0 to S15 and FPSCR, unless their lazy save never
+                        // happened.
+                        let mut fp = None;
+                        if self.with(|cpu, _| cpu.fp_to_unstack(exc_return))? {
+                            let mut state = [0; 17];
+                            for (i, word) in (8..).zip(&mut state) {
+                                *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
+                            }
+                            fp = Some(state);
+                        }
+                        self.with(|cpu, _| cpu.unstacked(words, fp, exc_return))?;
+                        return Ok(match fp {
+                            Some(_) => cycles::FP_RETURN,
+                            None => cycles::RETURN,
+                        });
+                    }
                     Some(why) => why,
                 }
             }
@@ -177,34 +211,49 @@ impl Cpu {
 
     /// What exception entry stacks, and where (DDI 0553B.z section E2.1.335,
     /// PushStack()).
-    fn exception_frame(&self, return_address: u32) -> Result<(u32, [u32; 8]), ComponentFault> {
-        if self.fpca {
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "an exception entry with floating-point state to save, which is not \
-                       modelled yet",
-            });
-        }
+    fn exception_frame(&self, return_address: u32) -> Result<Frame, ComponentFault> {
         let sp = self.sp();
+        // With CONTROL.FPCA set, the frame has room for the floating-point
+        // state.
+        let size = if self.fpca { EXTENDED_FRAME_SIZE } else { FRAME_SIZE };
         // The frame is aligned to 8 bytes. SPREALIGN, bit 9 of the stacked
         // xPSR, says whether that took a word of padding.
         let padded = sp & 4 != 0;
         let [r0, r1, r2, r3, ..] = self.r;
         let xpsr = self.xpsr() | u32::from(padded) << 9;
-        let words = [r0, r1, r2, r3, self.r[12], self.lr, return_address, xpsr];
-        Ok((sp.wrapping_sub(FRAME_SIZE) & !4, words))
+        let mut words = [0; 25];
+        words[..8].copy_from_slice(&[r0, r1, r2, r3, self.r[12], self.lr, return_address, xpsr]);
+        let addr = sp.wrapping_sub(size) & !4;
+        // With lazy stacking, the state is saved later, if anything uses the
+        // FPU.
+        if !self.fpca || self.scs.lspen() {
+            return Ok(Frame { addr, words, len: 8 });
+        }
+        self.check_fp_context(self.privileged())?;
+        words[8..24].copy_from_slice(&self.s[..16]);
+        words[24] = self.fpscr;
+        Ok(Frame { addr, words, len: 25 })
     }
 
-    /// The registers are stacked at `frame`: point the stack at them, and
-    /// set LR to the EXC_RETURN value that returns to the interrupted code.
-    fn stacked(&mut self, frame: u32) {
-        self.set_sp(frame);
-        self.lr = exc_return::FIXED
+    /// The registers are stacked at `frame`: point the stack at `sp`, which
+    /// is where they are unless the stack limit forbade that, and set LR to
+    /// the EXC_RETURN value that returns to the interrupted code.
+    fn stacked(&mut self, frame: u32, sp: u32) {
+        if self.fpca && self.scs.lspen() {
+            let addr = frame.wrapping_add(FRAME_SIZE);
+            let priority = self.scs.nvic.execution_priority(self.masks());
+            let (privileged, thread) = (self.privileged(), self.ipsr == 0);
+            let violates = self.below_limit(addr);
+            self.scs.update_fpccr(addr, violates, privileged, thread, priority);
+        }
+        self.set_sp(sp);
+        let frame_type = if self.fpca { exc_return::STANDARD_FRAME } else { 0 };
+        self.lr = (exc_return::FIXED & !frame_type)
             | if self.ipsr == 0 { exc_return::THREAD } else { 0 }
             | if self.spsel { exc_return::SPSEL } else { 0 };
     }
 
-    /// The frame of an entry to the handler of exception `original` would go
+    /// `frame`, that of an entry to the handler of exception `original`, goes
     /// below the stack limit (section B3.21, R_ZLZG).
     ///
     /// SP goes to the limit, and nothing is stacked: the architecture leaves
@@ -212,10 +261,10 @@ impl Cpu {
     /// UsageFault. The more urgent of the two exceptions is taken now, and
     /// the other left pending (section E2.1.103, DerivedLateArrival()).
     /// Returns its number.
-    fn overflow_on_entry(&mut self, original: u32) -> Result<u32, ComponentFault> {
+    fn overflow_on_entry(&mut self, original: u32, frame: u32) -> Result<u32, ComponentFault> {
         // Whether it escalates depends on the priority before the entry.
         let derived = self.fault_handler(Fault::StackOverflow, BELOW_LIMIT)?;
-        self.stacked(if self.uses_psp() { self.psplim } else { self.msplim });
+        self.stacked(frame, if self.uses_psp() { self.psplim } else { self.msplim });
         let nvic = &mut self.scs.nvic;
         nvic.set_pending(original);
         nvic.set_pending(derived);
@@ -229,6 +278,7 @@ impl Cpu {
         self.exclusive = None;
         self.ipsr = number;
         self.spsel = false;
+        self.fpca = false;
         self.itstate = ItState::default();
         self.scs.nvic.activate(number);
         self.event = true;
@@ -250,23 +300,29 @@ impl Cpu {
                 "an EXC_RETURN with a bit of [23:7] or bit 5 clear, or bit 6, 1 or 0 set",
             ));
         }
-        if exc_return & exc_return::STANDARD_FRAME == 0 {
-            if !self.config.fpu {
-                return Err(
-                    self.unpredictable_fault("an EXC_RETURN with bit 4 clear without an FPU")
-                );
-            }
-            return Err(ComponentFault::Unsupported {
-                pc: self.at,
-                what: "an exception return with floating-point state to restore, which is not \
-                       modelled yet",
-            });
+        if exc_return & exc_return::STANDARD_FRAME == 0 && !self.config.fpu {
+            return Err(self.unpredictable_fault("an EXC_RETURN with bit 4 clear without an FPU"));
         }
         let inactive = !self.scs.nvic.is_active(self.ipsr);
         self.spsel = exc_return & exc_return::SPSEL != 0;
         self.deactivate();
         if inactive {
             return Ok(Return::Invalid("an exception return from an inactive handler"));
+        }
+        // "clear the scratch floating-point values left in the Floating-point
+        // context".
+        if self.scs.clronret() && self.fpca {
+            // Only software that writes CONTROL.FPCA gets here with the
+            // registers still holding another context's state.
+            if self.scs.lspact() {
+                return Err(ComponentFault::Unsupported {
+                    pc: self.at,
+                    what: "an exception return with FPCCR.CLRONRET, FPCCR.LSPACT and CONTROL.FPCA \
+                           set",
+                });
+            }
+            self.s[..16].fill(0);
+            self.fpscr = 0;
         }
         // A line still high makes its interrupt pending again as the
         // handler returns.
@@ -297,15 +353,15 @@ impl Cpu {
         }
     }
 
-    /// The last part of an exception return: carry on with the registers
-    /// unstacked, `words` (section E2.1.330, PopStack()). Returns why the
-    /// return raises an INVPC UsageFault, if it does.
-    fn unstacked(
-        &mut self,
+    /// Whether a return can carry on with the registers unstacked, `words`
+    /// (section E2.1.330, PopStack()): why it raises an INVPC UsageFault, if
+    /// it does.
+    fn unstack_check(
+        &self,
         words: [u32; 8],
         exc_return: u32,
     ) -> Result<Option<&'static str>, ComponentFault> {
-        let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
+        let xpsr = words[7];
         let ipsr = xpsr & 0x1FF;
         let thread = exc_return & exc_return::THREAD != 0;
         if thread != (ipsr == 0) {
@@ -318,7 +374,7 @@ impl Cpu {
                 "an exception return to the handler of an exception the core does not have",
             ));
         }
-        let itstate = (xpsr >> 25 & 3 | (xpsr >> 10 & 0x3F) << 2) as u8;
+        let itstate = itstate(xpsr);
         // ICI bits, as an interrupted LDM or STM leaves them, read as IT bits
         // with IT[3:0] clear and IT[7:4] not. The model never interrupts LDM or
         // STM, so only a frame that software made has them.
@@ -328,22 +384,56 @@ impl Cpu {
                 what: "an exception return to an interrupted LDM or STM",
             });
         }
+        Ok(None)
+    }
+
+    /// Whether an exception return is to unstack the floating-point state:
+    /// not if its lazy save never happened, as then it is still in the
+    /// registers.
+    fn fp_to_unstack(&self, exc_return: u32) -> Result<bool, ComponentFault> {
+        if exc_return & exc_return::STANDARD_FRAME != 0 || self.scs.lspact() {
+            return Ok(false);
+        }
+        self.check_fp_context(exc_return & exc_return::THREAD == 0 || !self.npriv)?;
+        Ok(true)
+    }
+
+    /// The last part of an exception return: carry on with the registers
+    /// unstacked, `words`, and the floating-point state if `fp`.
+    fn unstacked(
+        &mut self,
+        words: [u32; 8],
+        fp: Option<[u32; 17]>,
+        exc_return: u32,
+    ) -> Result<(), ComponentFault> {
+        let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
+        let extended = exc_return & exc_return::STANDARD_FRAME == 0;
+        match fp {
+            Some(state) => {
+                self.s[..16].copy_from_slice(&state[..16]);
+                self.fpscr = state[16];
+            }
+            None if extended => self.scs.set_lspact(false),
+            None => {}
+        }
+        self.fpca = extended;
         self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
         self.r[12] = r12;
         self.lr = lr;
         self.branch_to(pc);
         self.apsr = xpsr & if self.config.dsp { NZCVQ | dsp::GE } else { NZCVQ };
         self.thumb = xpsr >> 24 & 1 != 0;
-        self.itstate = ItState(itstate);
-        self.ipsr = ipsr;
+        self.itstate = ItState(itstate(xpsr));
+        self.ipsr = xpsr & 0x1FF;
         // SPREALIGN: take back the word of padding.
-        self.set_sp(self.sp().wrapping_add(FRAME_SIZE) | (xpsr >> 9 & 1) << 2);
+        let size = if extended { EXTENDED_FRAME_SIZE } else { FRAME_SIZE };
+        self.set_sp(self.sp().wrapping_add(size) | (xpsr >> 9 & 1) << 2);
         self.exclusive = None;
         self.event = true;
-        if thread && self.scs.sleep_on_exit && self.scs.nvic.active_count() == 0 {
+        if self.ipsr == 0 && self.scs.sleep_on_exit && self.scs.nvic.active_count() == 0 {
             self.go_to_sleep(Sleep::Interrupt)?;
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Whether `number` is Thread mode's or that of an exception the core
