@@ -1414,6 +1414,51 @@ pub mod f3 {
     /// TIM6 and TIM7, the basic timers (chapter 22): the G0's, whose
     /// registers section 22.4 gives the same bits.
     pub const TIM6: Capabilities = g0::TIM6;
+
+    /// TIM3 and TIM4 (chapter 21): the C0's TIM3 with a 3-bit TS.
+    ///
+    /// Section 21.4.3 has TS in bits 6:4, and there is no TIMx_AF1 nor
+    /// TIMx_TISEL. A revision Y STM32F303RET6 on a NUCLEO-F303RE resets their
+    /// ARR to 0xFFFF and keeps 16 bits of a write of TIMx_CCR1, where section
+    /// 21.4.15 has 0xFFFF_FFFF.
+    pub const TIM3: Capabilities = Capabilities {
+        // SMS, OCCS, TS, MSM and the ETR settings: bits 15:0, and SMS[3].
+        smcr: 0xFFFF | SMS_3,
+        // Table 125.
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM4_TRGO")],
+        // Section 21.4.3: with OCCS clear, OCREF_CLR_INT is the OCREF_CLR
+        // input, which the comparators drive (chapter 17).
+        clear_input: COMPARATOR_CLEAR_INPUT,
+        // RM0316 rev 10 table 76 serves TIM3_TRIG on DMA1's channel 6.
+        event_requests: &[("TRGI", TDE)],
+        af1: None,
+        tisel: Tisel::Absent,
+        // ES0261 rev 5 has no such erratum.
+        misses_matches: false,
+        ..c0::TIM3
+    };
+
+    /// TIM4: TIM3 with its own triggers (table 125). Table 76 gives no DMA
+    /// channel TIM4_TRIG, so TDE requests nothing.
+    pub const TIM4: Capabilities = Capabilities {
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM8_TRGO")],
+        event_requests: &[],
+        ..TIM3
+    };
+
+    /// TIM2: TIM3 with a 32-bit counter, ARR and CCRx (section 21.4.12), and
+    /// its own triggers (table 125). As for TIM4, TDE requests nothing.
+    pub const TIM2: Capabilities = Capabilities {
+        counter: 0xFFFF_FFFF,
+        reload: 0xFFFF_FFFF,
+        triggers: [Some("TIM1_TRGO"), Some("TIM8_TRGO"), Some("TIM3_TRGO"), Some("TIM4_TRGO")],
+        event_requests: &[],
+        ..TIM3
+    };
+
+    const COMPARATOR_CLEAR_INPUT: ClearInput = ClearInput::Unmodelled(
+        "a comparator as the source of the timer's OCREF clear (TIMx_SMCR OCCS clear)",
+    );
 }
 
 impl Capabilities {
@@ -1618,6 +1663,53 @@ pub const G0_TIM15_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(1) },
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
+/// The registers of the STM32F3's TIM3 and TIM4, with the reset values of
+/// RM0316 rev 10 section 21.4 but for ARR's, which is 0xFFFF on a revision Y
+/// STM32F303RET6.
+pub const F3_TIM3_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+];
+
+/// The registers of the STM32F3's TIM2, with the reset values of RM0316 rev
+/// 10 section 21.4.
+pub const F3_TIM2_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF_FFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
 ];
 
 /// The registers of the G0's TIM2: TIM3's, but for ARR's reset value

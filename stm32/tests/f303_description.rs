@@ -283,9 +283,14 @@ const DIFFERENCES: &[&str] = &[
     "TIM15: interrupts [24], SVD []",
     "TIM16: interrupts [25], SVD []",
     "TIM17: interrupts [26], SVD []",
+    // Section 21.4.15 gives 0xFFFF_FFFF, and a revision Y STM32F303RET6 on a
+    // NUCLEO-F303RE reads that in TIM2's ARR, and 0xFFFF in TIM3's and TIM4's.
+    "TIM2.ARR: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM20: interrupts [77, 78, 79, 80], SVD [27, 77, 78, 79, 80]",
     "TIM20.OR: not in the SVD",
     "TIM20: SVD has OR at 0x60",
+    "TIM3.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM4.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Section 22.4.8, and a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
     // 0xFFFF in both.
     "TIM6.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",

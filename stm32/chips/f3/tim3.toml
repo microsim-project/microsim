@@ -1,0 +1,34 @@
+# The general-purpose timers TIM3 and TIM4 of the STM32F3 series, with 16-bit
+# counters. RM0316 rev 10 chapter 21.
+
+# Section 21.4: "The peripheral registers can be accessed by half-words (16-bit)
+# or words (32-bit)."
+widths = [16, 32]
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout", CH4 = "inout", ETR = "in" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 21.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 21.4.2
+SMCR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 21.4.3
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 21.4.4
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 21.4.5
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 21.4.6
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 21.4.7
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 21.4.9
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 21.4.11
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 21.4.12
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 21.4.14
+# Section 21.4.15 gives 0xFFFF_FFFF. A revision Y STM32F303RET6 on a
+# NUCLEO-F303RE reads 0xFFFF in TIM3's and TIM4's.
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }  # 21.4.15
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true } # 21.4.16
+CCR2 = { offset = 0x38, reset = 0x0000_0000, checked = true } # 21.4.17
+CCR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true } # 21.4.18
+CCR4 = { offset = 0x40, reset = 0x0000_0000, checked = true } # 21.4.19
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true }  # 21.4.20
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true } # 21.4.21

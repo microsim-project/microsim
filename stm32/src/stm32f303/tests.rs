@@ -995,3 +995,174 @@ fn two_requests_at_once_on_a_dma_channel_are_refused() {
     let fault = unmodelled("DMA2", "two DMA requests at once on one channel");
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(10)), Err(fault));
 }
+
+/// TIM2, TIM3 and TIM4, RM0316 rev 10 table 3, with their enables in
+/// RCC_APB1ENR, section 9.4.8.
+const TIM2: u32 = 0x4000_0000;
+const TIM3: u32 = 0x4000_0400;
+const TIM4: u32 = 0x4000_0800;
+const TIM2EN: u32 = 1 << 0;
+const TIM3EN: u32 = 1 << 1;
+const TIM4EN: u32 = 1 << 2;
+const IOPBEN: u32 = 1 << 18;
+
+/// The offsets of more of a timer's registers, section 21.4.
+const TIM_SMCR: u32 = 0x08;
+const TIM_EGR: u32 = 0x14;
+const TIM_CCMR1: u32 = 0x18;
+const TIM_CCER: u32 = 0x20;
+const TIM_CNT: u32 = 0x24;
+const TIM_CCR1: u32 = 0x34;
+
+/// A sleeping chip with TIM2, TIM3 and TIM4 clocked.
+fn general_timers() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, TIM2EN | TIM3EN | TIM4EN).unwrap();
+    mcu
+}
+
+/// Put `pin`, such as "PA6", in alternate-function mode with `af`.
+fn alternate(mcu: &mut Standalone, pin: &str, af: u32) {
+    let port = 0x4800_0000 + 0x400 * u32::from(pin.as_bytes()[1] - b'A');
+    let index = pin[2..].parse::<u32>().unwrap();
+    let (afr, shift) = if index < 8 { (0x20, 4 * index) } else { (0x24, 4 * (index - 8)) };
+    let value = mcu.read(port + afr, Size::Word).unwrap();
+    mcu.write(port + afr, Size::Word, value & !(0xF << shift) | af << shift).unwrap();
+    let moder = mcu.read(port, Size::Word).unwrap();
+    mcu.write(port, Size::Word, moder & !(0b11 << (2 * index)) | 0b10 << (2 * index)).unwrap();
+}
+
+/// A sleeping chip on the PLL at 72 MHz, as [`run_at_72_mhz`] has it: two wait
+/// states, the HSI through PREDIV times 9, and APB1 at HCLK / 2.
+fn sleeping_at_72_mhz() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(0x4002_2000, Size::Word, 0x12).unwrap();
+    mcu.write(CFGR, Size::Word, 0x001C_8400).unwrap();
+    let cr = mcu.read(0x4002_1000, Size::Word).unwrap();
+    mcu.write(0x4002_1000, Size::Word, cr | 1 << 24).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(200)), Ok(Stop::Deadline));
+    assert_ne!(mcu.read(0x4002_1000, Size::Word).unwrap() & 1 << 25, 0, "PLLRDY");
+    mcu.write(CFGR, Size::Word, 0x001C_8402).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+    mcu
+}
+
+/// The changes on `pin` from `from`, in HCLK cycles.
+fn edges_in_cycles(mcu: &Standalone, pin: &str, from: Time) -> Vec<(u64, Level)> {
+    let net = mcu.pad(pin).unwrap();
+    let clock = mcu.chip.clock();
+    let history = mcu.nets().history(net).iter().filter(|&&(time, _)| time >= from);
+    history.map(|&(time, level)| (clock.edge_at_or_after(time), level)).collect()
+}
+
+/// TIM2, TIM3 and TIM4 make PWM on their first channel's pin at 72 MHz, with
+/// APB1 at HCLK / 2, so that the timers count twice PCLK1, 72 MHz.
+///
+/// RM0316 rev 10 section 21.3.10: PWM mode 1 holds OC1REF high while CNT is
+/// below CCR1, so ARR = 71 and CCR1 = 18 make it high for 18 of every 72
+/// cycles. DocID026415 rev 5 table 14: TIM2_CH1 is PA0's AF1, TIM3_CH1 PA6's
+/// AF2 and TIM4_CH1 PB6's AF2.
+#[test]
+fn general_timers_make_pwm_at_72_mhz_with_apb1_at_hclk_over_2() {
+    for (timer, enable, pin, af) in
+        [(TIM2, TIM2EN, "PA0", 1), (TIM3, TIM3EN, "PA6", 2), (TIM4, TIM4EN, "PB6", 2)]
+    {
+        let mut mcu = sleeping_at_72_mhz();
+        mcu.write(APB1ENR, Size::Word, enable).unwrap();
+        mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPBEN).unwrap();
+        alternate(&mut mcu, pin, af);
+        mcu.write(timer + TIM_ARR, Size::Word, 71).unwrap();
+        mcu.write(timer + TIM_CCR1, Size::Word, 18).unwrap();
+        // OC1M 110, PWM mode 1, with OC1PE (section 21.4.7), and CC1E
+        // (section 21.4.11).
+        mcu.write(timer + TIM_CCMR1, Size::Word, 0b110 << 4 | 1 << 3).unwrap();
+        mcu.write(timer + TIM_CCER, Size::Word, 1).unwrap();
+        mcu.write(timer + TIM_EGR, Size::Word, 1).unwrap();
+        mcu.write(timer + TIM_CR1, Size::Word, 1 << 7 | 1).unwrap();
+        let from = mcu.sim.now() + Time::from_us(2);
+        assert_eq!(mcu.advance_to(from + Time::from_us(3)), Ok(Stop::Deadline));
+        let edges = edges_in_cycles(&mcu, pin, from);
+        let rises: Vec<_> = edges.iter().filter(|(_, level)| *level == Level::High).collect();
+        let falls: Vec<_> = edges.iter().filter(|(_, level)| *level == Level::Low).collect();
+        assert!(rises.len() >= 2, "{pin}: {edges:?}");
+        assert_eq!(rises[1].0 - rises[0].0, 72, "{pin}: the period");
+        let fall = falls.iter().find(|(cycle, _)| *cycle > rises[0].0).unwrap();
+        assert_eq!(fall.0 - rises[0].0, 18, "{pin}: the time high");
+    }
+}
+
+/// TIM2's counter has 32 bits, and TIM3's and TIM4's 16: RM0316 rev 10 section
+/// 21.4.12. A revision Y STM32F303RET6 on a NUCLEO-F303RE resets TIM3's and
+/// TIM4's ARR to 0xFFFF and TIM2's to 0xFFFF_FFFF, and keeps 16 bits of a
+/// write of 0xFFFF_FFFF to TIM3_CCR1.
+#[test]
+fn tim2_counts_32_bits_and_tim3_and_tim4_16() {
+    let mut mcu = general_timers();
+    assert_eq!(mcu.read(TIM2 + TIM_ARR, Size::Word), Ok(0xFFFF_FFFF));
+    assert_eq!(mcu.read(TIM3 + TIM_ARR, Size::Word), Ok(0xFFFF));
+    assert_eq!(mcu.read(TIM4 + TIM_ARR, Size::Word), Ok(0xFFFF));
+    mcu.write(TIM2 + TIM_CNT, Size::Word, 0x1_2345).unwrap();
+    assert_eq!(mcu.read(TIM2 + TIM_CNT, Size::Word), Ok(0x1_2345));
+    // The chip drops the upper bits of a write of 0xFFFF_FFFF to TIM3_CCR1,
+    // which section 21.4.16 gives TIM2 only, and the model refuses them.
+    let fault = unmodelled("TIM3", "a reserved bit of TIMx_CCRx");
+    assert_eq!(mcu.write(TIM3 + TIM_CCR1, Size::Word, 0xFFFF_FFFF), Err(fault));
+    assert_eq!(mcu.write(TIM3 + TIM_CCR1, Size::Word, 0xFFFF), Ok(()));
+}
+
+/// TS is three bits of TIMx_SMCR, 6:4, on TIM2 to TIM4: RM0316 rev 10 section
+/// 21.4.3 has bits 31:17 reserved.
+#[test]
+fn general_timer_ts_has_three_bits() {
+    let mut mcu = general_timers();
+    assert_eq!(mcu.write(TIM3 + TIM_SMCR, Size::Word, 0b011 << 4 | 1 << 16), Ok(()));
+    let fault = unmodelled("TIM3", "a reserved bit of TIMx_SMCR");
+    assert_eq!(mcu.write(TIM3 + TIM_SMCR, Size::Word, 1 << 20), Err(fault));
+}
+
+/// TIM3's ITR1 is TIM2's TRGO: RM0316 rev 10 table 125. With MMS 010, TIM2's
+/// updates are TRGO (section 21.4.2), and external clock mode 1, SMS 0111,
+/// clocks TIM3 with them (section 21.4.3).
+#[test]
+fn tim3_counts_the_updates_of_tim2_on_itr1() {
+    let mut mcu = general_timers();
+    mcu.write(TIM2 + TIM_ARR, Size::Word, 9).unwrap();
+    mcu.write(TIM2 + 0x04, Size::Word, 0b010 << 4).unwrap();
+    mcu.write(TIM3 + TIM_SMCR, Size::Word, 0b001 << 4 | 0b111).unwrap();
+    mcu.write(TIM3 + TIM_CR1, Size::Word, 1).unwrap();
+    mcu.write(TIM2 + TIM_CR1, Size::Word, 1).unwrap();
+    // 10 cycles of TIM2 at 8 MHz an update: 1.25 µs.
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_ns(1250 * 8 + 500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM3 + TIM_CNT, Size::Word), Ok(8));
+}
+
+/// TIM3's trigger requests DMA1's channel 6: RM0316 rev 10 table 76. TG in
+/// TIMx_EGR makes a trigger event (section 21.4.6), and TDE, bit 14 of
+/// TIMx_DIER, enables its request (section 21.4.4).
+#[test]
+fn tim3_trigger_requests_dma1_channel_6() {
+    let mut mcu = general_timers();
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA1EN).unwrap();
+    mcu.write(SOURCE, Size::Word, 1234).unwrap();
+    dma_start(&mut mcu, DMA1, 6, TIM3 + TIM_ARR, SOURCE, 1, DIR | 0b10 << 8 | 0b10 << 10);
+    mcu.write(TIM3 + TIM_DIER, Size::Word, 1 << 14).unwrap();
+    mcu.write(TIM3 + TIM_EGR, Size::Word, 1 << 6).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM3 + TIM_ARR, Size::Word), Ok(1234));
+}
+
+/// OCREF clear with OCCS clear takes the OCREF_CLR input, which the
+/// comparators drive (RM0316 rev 10 section 21.4.3 and chapter 17). They have
+/// no model, so a channel with OC1CE then is refused.
+#[test]
+fn ocref_clear_from_a_comparator_is_refused() {
+    let mut mcu = general_timers();
+    // OC1M 110 with OC1CE, bit 7 of TIMx_CCMR1 (section 21.4.7).
+    let fault = unmodelled(
+        "TIM3",
+        "a comparator as the source of the timer's OCREF clear (TIMx_SMCR OCCS clear)",
+    );
+    let written = mcu.write(TIM3 + TIM_CCMR1, Size::Word, 1 << 7 | 0b110 << 4);
+    let enabled = written.and_then(|()| mcu.write(TIM3 + TIM_CR1, Size::Word, 1));
+    assert_eq!(enabled, Err(fault));
+}

@@ -45,6 +45,7 @@ const KINDS: &[(&str, &str)] = &[
     ("tim16", include_str!("../chips/f3/tim16.toml")),
     ("tim17", include_str!("../chips/f3/tim17.toml")),
     ("tim2", include_str!("../chips/f3/tim2.toml")),
+    ("tim3", include_str!("../chips/f3/tim3.toml")),
     ("tim6", include_str!("../chips/f3/tim6.toml")),
     ("tsc", include_str!("../chips/f3/tsc.toml")),
     ("usart", include_str!("../chips/f3/usart.toml")),
@@ -84,6 +85,14 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         // The FPU's interrupt is not modelled.
         "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &["FPU"]),
+        "tim2" => {
+            signals = timer::TIM3_SIGNALS;
+            (TIM2, timer::F3_TIM2_REGISTERS, &[])
+        }
+        "tim3" => {
+            signals = timer::TIM3_SIGNALS;
+            (TIM3, timer::F3_TIM3_REGISTERS, &[])
+        }
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS, &[]),
         "usart" => {
             signals = &[("TX", Direction::Out), ("RX", Direction::In)];
@@ -105,6 +114,15 @@ fn add_timer(
     let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
     timer::add_on(caps, description, apb, cx);
 }
+
+const TIM2: Constructor =
+    |description, chip, cx| add_timer(&timer::f3::TIM2, description, chip, cx);
+
+/// TIM3 and TIM4, which share their kind, but not their triggers.
+const TIM3: Constructor = |description, chip, cx| {
+    let caps = if description.name == "TIM4" { &timer::f3::TIM4 } else { &timer::f3::TIM3 };
+    add_timer(caps, description, chip, cx);
+};
 
 /// TIM6 and TIM7, which have no signals but their DMA request's.
 const TIM6: Constructor =

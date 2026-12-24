@@ -1342,7 +1342,7 @@ gate = { register = "RCC.APB1ENR", bit = 0 }
 checked = true
 
 [peripheral.TIM3]
-kind = "tim2"
+kind = "tim3"
 base = 0x4000_0400
 size = 0x400
 interrupts = { global = 29 }
@@ -1350,7 +1350,7 @@ gate = { register = "RCC.APB1ENR", bit = 1 }
 checked = true
 
 [peripheral.TIM4]
-kind = "tim2"
+kind = "tim3"
 base = 0x4000_0800
 size = 0x400
 interrupts = { global = 30 }
