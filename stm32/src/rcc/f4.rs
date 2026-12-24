@@ -18,8 +18,9 @@
 //! input at 1 to 2 MHz, and the datasheet decides. PLLQ divides the VCO's
 //! output for USB and SDIO, which have no models: only its "wrong
 //! configuration" is refused. RCC_PLLCFGR may change only while PLLON is clear.
-//! PLLRDY rises tLOCK after PLLON, or after the input is ready if that is
-//! later, and drops a few HSI cycles after PLLON clears.
+//! PLLRDY rises this chip's tLOCK after PLLON, or after the input is ready if
+//! that is later, whatever the VCO's frequency is, and drops a few HSI cycles
+//! after PLLON clears.
 //!
 //! HSION, HSEON and PLLON may not be cleared while their clock is the system
 //! clock or is asked for as one, directly or through the PLL (sections 6.2.6
@@ -228,11 +229,6 @@ const RESET_FLAGS: u32 = BORRSTF | PINRSTF | PORRSTF | SFTRSTF | IWDGRSTF | WWDG
 /// RCC_DCKCFGR's TIMPRE, section 6.3.21.
 const TIMPRE: u32 = 1 << 24;
 
-/// tLOCK, the PLL's lock time: DS10314 rev 8 table 41 has 75 to 200 µs with the
-/// VCO at 100 MHz and 100 to 300 µs at 432 MHz. The model takes the longest.
-// TODO: measure on hardware how long the PLL takes.
-const PLL_LOCK: Time = Time::from_us(300);
-
 /// The HSI cycles from clearing PLLON to PLLRDY going low, as on the STM32F3.
 /// RM0383 rev 4 does not say.
 // TODO: measure on hardware.
@@ -393,6 +389,8 @@ pub struct Rcc {
     hsi_ready_at: Option<Time>,
     /// Until when HSIRDY stays set after HSION was last cleared.
     hsi_ready_until: Time,
+    /// tLOCK, this chip's PLL lock time.
+    pll_lock: Time,
     /// Until when PLLRDY stays set after PLLON was last cleared.
     pll_ready_until: Time,
     /// The HSE, once HSEON was set, with the crystal or the clock found then.
@@ -472,6 +470,7 @@ impl Rcc {
             pll_since: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
+            pll_lock: cx.time("tLOCK"),
             pll_ready_until: Time::ZERO,
             hse: None,
             bypass: None,
@@ -551,7 +550,7 @@ impl Rcc {
             true => self.hsi_ready_at?,
             false => self.hse.as_ref()?.ready_at()?,
         };
-        Some(self.pll_since?.max(input) + PLL_LOCK)
+        Some(self.pll_since?.max(input) + self.pll_lock)
     }
 
     /// When the clock of RCC_CIR's flag `flag` is, or was, ready, while it

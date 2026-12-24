@@ -15,6 +15,7 @@ const IWDG: u32 = 0x4000_3000;
 const WWDG: u32 = 0x4000_2C00;
 const CRC: u32 = 0x4002_3000;
 /// The registers of RCC, RM0383 rev 4 sections 6.3.3, 6.3.9, 6.3.11 and 6.3.18.
+const RCC_CR: u32 = 0x4002_3800;
 const RCC_CFGR: u32 = 0x4002_3808;
 const RCC_AHB1ENR: u32 = 0x4002_3830;
 const RCC_APB1ENR: u32 = 0x4002_3840;
@@ -79,6 +80,30 @@ fn iwdg_started() -> Standalone {
     write(&mut mcu, IWDG, 0xCCCC);
     wait(&mut mcu, Time::from_us(100));
     mcu
+}
+
+/// DS10314 rev 8 table 41: tLOCK is 75 to 200 µs with the VCO at 100 MHz and
+/// 100 to 300 µs at 432 MHz. PLLRDY rises this chip's tLOCK after PLLON, with
+/// the PLL as RCC_PLLCFGR's reset value sets it, at 96 MHz from the HSI (RM0383
+/// rev 4 sections 6.3.1 and 6.3.2).
+#[test]
+fn the_pll_locks_after_the_chips_own_lock_time() {
+    const PLLRDY: u32 = 1 << 25;
+    let chosen = |lock: &str| Config::new(device()).param("tLOCK", lock);
+    for (lock, us) in [("75 us", 75), ("300 us", 300)] {
+        let mut mcu = sleeping(chosen(lock).unwrap());
+        let on = mcu.now();
+        // PLLON, with HSION and HSITRIM as after reset.
+        write(&mut mcu, RCC_CR, 0x81 | 1 << 24);
+        for (after, ready) in [(us - 1, 0), (us + 1, PLLRDY)] {
+            assert_eq!(mcu.advance_to(on + Time::from_us(after)), Ok(Stop::Deadline));
+            assert_eq!(read(&mut mcu, RCC_CR) & PLLRDY, ready, "{lock}");
+        }
+    }
+    for lock in ["74 us", "301 us"] {
+        let error = chosen(lock).unwrap_err();
+        assert!(error.to_string().contains("tLOCK"), "{error}");
+    }
 }
 
 /// RM0383 rev 4 table 61: at 32 kHz, a divider of 4 and RL at 0xFFF make a

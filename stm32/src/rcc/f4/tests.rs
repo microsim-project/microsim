@@ -18,7 +18,7 @@ const AHB1ENR: u32 = 0x30;
 const APB1ENR: u32 = 0x40;
 const APB2ENR: u32 = 0x44;
 
-/// The PLL's lock time in microseconds: DS10314 rev 8 table 41.
+/// The PLL's longest lock time in microseconds: DS10314 rev 8 table 41.
 const LOCK: u64 = 300;
 
 /// PPRE1 100: PCLK1 is HCLK / 2.
@@ -57,6 +57,7 @@ fn bench() -> Bench {
     // DS10314 rev 8 table 40: 32 kHz and 15 µs, typical.
     let lsi = Lsi { hz: 32_000, start_up: Time::from_us(15) };
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, (hsi, lsi));
+    cx.times.insert("tLOCK".into(), Time::from_us(LOCK));
     // In place of the ports, which take the pins on a whole chip.
     for pad in device.lse_pins.iter().chain(&device.hse_pins).flatten() {
         cx.pin(pad);

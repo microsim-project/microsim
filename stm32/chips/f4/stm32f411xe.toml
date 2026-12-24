@@ -1064,6 +1064,14 @@ typical = "2.2 us"
 maximum = "4 us"
 checked = true
 
+# DS10314 rev 8 table 41: the lock time of the main PLL, 75 to 200 us with its
+# VCO at 100 MHz and 100 to 300 us at 432 MHz. The limits are those of both.
+[parameter.tLOCK]
+type = "time"
+minimum = "75 us"
+maximum = "300 us"
+checked = true
+
 # DS10314 rev 8 table 40: the LSI's frequency.
 [parameter.fLSI]
 type = "frequency"
