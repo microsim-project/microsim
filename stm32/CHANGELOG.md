@@ -73,15 +73,16 @@ What changes for users of `microsim-stm32`.
 - `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,
   `timestamp_input` and `rtc_outputs`, `PortInputs` two, `timestamp` and
-  `rtc_output`, and `Shared` three, `tampts`, `tamper_events` and
-  `rtc_outputs`.
+  `rtc_output`, and `Shared` six, `tampts`, `tamper_events`, `rtc_outputs`,
+  `voltage_scale`, `pll_ready_at` and `rails`.
 - Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
   exceptions yet. None of its peripherals has a model: touching one stops the
   run with a fault that names the register.
 - Breaking: `CoreConfig` has a new variant, `Armv8m`, `Family` two new fields,
   `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
 - Adds the STM32F411, as `stm32f411`, with the STM32F4 series in `f4` and
-  `Family::F4`. None of its peripherals has a model yet.
+  `Family::F4`. It models RCC, PWR without its low-power modes, and FLASH_ACR.
+  Its other peripherals have no models yet.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven

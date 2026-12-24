@@ -41,7 +41,7 @@ use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::net::{
-    Drive, DriverId, Electrical, Electricals, InputId, NetId, Thresholds,
+    Drive, DriverId, Electrical, Electricals, InputId, NetId, Rails, Thresholds,
 };
 use microsim_core::sim::{self, Measured, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
@@ -89,6 +89,7 @@ pub mod stm32f411;
 pub mod stm32g071;
 pub mod stm32u545;
 pub mod strength;
+pub mod supply;
 pub mod syscfg;
 pub mod tamp;
 pub mod timer;
@@ -202,6 +203,15 @@ pub struct Shared {
     /// Either resets the chip with this cause, so a peripheral that Stop mode
     /// would leave in a state without a model does not mind.
     pub standby: Option<Reset>,
+    /// The regulator's voltage scale that PWR_CR's VOS selects, on a chip with
+    /// scales, which it is in while the PLL is on. 2 after reset: see
+    /// [`pwr::f4`].
+    pub voltage_scale: u32,
+    /// When the PLL locks, or did, while it is on, on a chip whose regulator
+    /// changes its scale with it.
+    pub pll_ready_at: Option<Time>,
+    /// The chip's supply and ground, if it has them: see [`supply`].
+    pub rails: Option<Rails>,
     /// When the chip is let go, once something has woken it from Standby or
     /// Shutdown: PWR tells the reset logic.
     pub woken_until: Option<Time>,
@@ -296,6 +306,9 @@ impl Shared {
             detector_locked: false,
             stopped: None,
             standby: None,
+            voltage_scale: 2,
+            pll_ready_at: None,
+            rails: None,
             woken_until: None,
             exti_lines: 0,
             exti_events: 0,
@@ -2175,7 +2188,7 @@ impl Config {
             hsi,
             msi,
             lsi,
-            ground: wiring.rails.map(|rails| rails.gnd),
+            rails: wiring.rails,
             factory,
             voltages,
             times,
@@ -2302,8 +2315,8 @@ struct Options {
     /// The MSI as it is after reset, on a chip that starts from it.
     msi: Option<Rate>,
     lsi: Lsi,
-    /// The net of the board's ground.
-    ground: Option<NetId>,
+    /// The nets of the board's supply and ground.
+    rails: Option<Rails>,
     factory: Vec<(u32, u32)>,
     /// See [`Context::voltages`].
     voltages: Voltages,
@@ -2334,7 +2347,7 @@ fn describe<K>(
         hsi,
         msi,
         lsi,
-        ground,
+        rails,
         factory,
         voltages,
         times,
@@ -2382,6 +2395,8 @@ fn describe<K>(
     // A flash that knows of the others has set them already.
     let loaded = cx.shared.loaded;
     cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog, ..loaded });
+    cx.shared.rails = rails;
+    let ground = rails.map(|rails| rails.gnd);
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
     cx.shared.hse_pins = cx.crystal_pins(chip, &chip.hse_pins, ground);
     cx.shared.hse_input = cx.clock_pin(chip, chip.hse_input.as_ref());

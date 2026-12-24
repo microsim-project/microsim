@@ -161,6 +161,7 @@ impl Peripheral for Flash {
 }
 
 pub mod f3;
+pub mod f4;
 
 #[cfg(test)]
 mod tests {

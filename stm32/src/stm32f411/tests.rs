@@ -222,3 +222,62 @@ fn a_peripheral_without_a_model_names_the_register() {
     assert_eq!(load_from(0x5000_0804), no_model("OTG_FS", "DCTL", 0x804));
     assert_eq!(load_from(0x4001_5000), no_model("SPI5", "CR1", 0));
 }
+
+/// Run the chip at 100 MHz from the HSI's PLL, 16 MHz over 8 times 100 over 2,
+/// with PWR_CR at `pwr_cr`, 3 wait states and PCLK1 at 50 MHz.
+fn run_at_100_mhz(pwr_cr: u32) -> (Standalone, Result<Stop, Fault>) {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            mov r4, #0x10000000     @ PWREN
+            str r4, [r0, #0x40]     @ RCC_APB1ENR
+            str r3, [r2]            @ PWR_CR
+            movw r4, #0x703
+            str r4, [r1]            @ FLASH_ACR
+            ldr r4, =0x24001908
+            str r4, [r0, #4]        @ RCC_PLLCFGR
+            ldr r4, [r0]
+            orr r4, r4, #0x01000000 @ PLLON
+            str r4, [r0]
+        wait:
+            ldr r4, [r0]
+            tst r4, #0x02000000     @ PLLRDY
+            beq wait
+        vosrdy:
+            ldr r4, [r2, #4]
+            tst r4, #0x4000
+            beq vosrdy
+            movw r4, #0x1002        @ PPRE1 2, SW the PLL
+            str r4, [r0, #8]        @ RCC_CFGR
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[0..4].copy_from_slice(&[0x4002_3800, 0x4002_3C00, 0x4000_7000, pwr_cr]);
+    let stop = mcu.run_until(Time::from_us(400));
+    (mcu, stop)
+}
+
+/// RM0383 rev 4 section 5.4.1: scale 1 is good for 100 MHz, and table 5: so are
+/// 3 wait states from 2.7 V. RCC_CFGR's SWS reads the PLL (section 6.3.3).
+#[test]
+fn the_chip_runs_at_100_mhz_in_voltage_scale_1() {
+    let (mut mcu, stop) = run_at_100_mhz(0b11 << 14);
+    assert_eq!(stop, Ok(Stop::Halted), "the program ends in a loop");
+    assert_eq!(mcu.read(0x4002_3808, Size::Word), Ok(0x100A));
+}
+
+/// RM0383 rev 4 section 5.4.1: "Scale 2 mode (reset value) <= 84 MHz".
+#[test]
+fn the_chip_refuses_100_mhz_in_the_voltage_scale_of_reset() {
+    let what = "an HCLK above what the regulator's voltage scale allows, 64 MHz in scale 3 or 84 \
+                MHz in scale 2 (PWR_CR VOS, RM0383 rev 4 section 5.4.1)";
+    let fault = PeripheralFault::Unmodelled { what };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: "RCC".into(), fault };
+    assert_eq!(run_at_100_mhz(0b10 << 14).1, Err(Fault::Component { component, fault }));
+}

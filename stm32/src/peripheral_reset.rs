@@ -3,7 +3,9 @@
 //! They are RCC_IOPRSTR, RCC_AHBRSTR, RCC_APBRSTR1 and RCC_APBRSTR2 on the C0
 //! and the G0 (RM0490 rev 6 sections 6.4.8 to 6.4.11, RM0444 rev 6 sections
 //! 5.4.9 to 5.4.12), and RCC_APB2RSTR, RCC_APB1RSTR and RCC_AHBRSTR on the F3
-//! (RM0316 rev 10 sections 9.4.4, 9.4.5 and 9.4.11).
+//! (RM0316 rev 10 sections 9.4.4, 9.4.5 and 9.4.11). The F4 has
+//! RCC_AHB1RSTR, RCC_AHB2RSTR, RCC_APB1RSTR and RCC_APB2RSTR (RM0383 rev 4
+//! sections 6.3.5 to 6.3.8).
 //!
 //! A bit that is set holds a peripheral in reset: its registers at their reset
 //! values, and its pins and requests released. The manuals do not say what an
@@ -64,6 +66,15 @@ pub const F3: [ResetRegister; 3] = [
     ResetRegister { offset: 0x0C, enables: 0x18, without: 0, ignored: 0 },
     ResetRegister { offset: 0x10, enables: 0x1C, without: 0, ignored: 0 },
     ResetRegister { offset: 0x28, enables: 0x14, without: 0b100_0011, ignored: 0 },
+];
+
+/// The F4's, RM0383 rev 4 sections 6.3.5 to 6.3.12: each 0x20 before its enable
+/// register.
+pub const F4: [ResetRegister; 4] = [
+    ResetRegister { offset: 0x10, enables: 0x30, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x14, enables: 0x34, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x20, enables: 0x40, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x24, enables: 0x44, without: 0, ignored: 0 },
 ];
 
 /// The peripheral reset registers of a chip.

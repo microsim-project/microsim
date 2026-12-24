@@ -1237,6 +1237,7 @@ impl Peripheral for Pwr {
 }
 
 pub mod f3;
+pub mod f4;
 
 #[cfg(test)]
 mod g0_standby_tests;

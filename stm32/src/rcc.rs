@@ -1961,6 +1961,7 @@ impl Peripheral for Rcc {
 }
 
 pub mod f3;
+pub mod f4;
 mod lsco;
 use lsco::give_lsco_pin;
 pub mod outputs;

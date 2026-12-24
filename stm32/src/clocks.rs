@@ -89,9 +89,14 @@ impl FlashLimits {
     /// and 2 wait states.
     pub const F3: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000, 72_000_000]]);
 
-    /// RM0383 rev 4 table 5, from 2.7 V to 3.6 V: 30, 64, 90 and 100 MHz with
-    /// 0, 1, 2 and 3 wait states.
-    pub const F4: FlashLimits = FlashLimits(&[&[30_000_000, 64_000_000, 90_000_000, 100_000_000]]);
+    /// RM0383 rev 4 table 5: a range for a supply from 2.7 V, from 2.4 V, from
+    /// 2.1 V and from 1.71 V. See [`crate::supply`].
+    pub const F4: FlashLimits = FlashLimits(&[
+        &[30_000_000, 64_000_000, 90_000_000, 100_000_000],
+        &[24_000_000, 48_000_000, 72_000_000, 96_000_000, 100_000_000],
+        &[18_000_000, 36_000_000, 54_000_000, 72_000_000, 90_000_000, 100_000_000],
+        &[16_000_000, 32_000_000, 48_000_000, 64_000_000, 80_000_000, 96_000_000, 100_000_000],
+    ]);
 
     /// RM0456 rev 7 table 54, for LPM = 0: VCORE ranges 1 to 4, with 0 to 4
     /// wait states.
@@ -348,6 +353,30 @@ mod tests {
         };
         assert_eq!(clocks.set_apb2_divider(1), Err(refusal));
         assert_eq!(clocks.set_apb2_divider(4), Ok(()), "keeping it is fine");
+    }
+
+    /// On the F4, the wait states allow less the lower the supply is.
+    ///
+    /// RM0383 rev 4 table 5.
+    #[test]
+    fn the_f4_needs_more_wait_states_at_a_lower_supply() {
+        let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
+        let table: [&[u64]; 4] = [
+            &[30, 64, 90, 100],
+            &[24, 48, 72, 96, 100],
+            &[18, 36, 54, 72, 90, 100],
+            &[16, 32, 48, 64, 80, 96, 100],
+        ];
+        for (range, limits) in (1..).zip(table) {
+            let mut clocks = Clocks::new(16_000_000, FlashLimits::F4);
+            assert_eq!(clocks.set_range(range), Ok(()));
+            for (latency, mhz) in (0..).zip(limits) {
+                let max = mhz * 1_000_000;
+                assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{range} {latency}");
+                assert_eq!(clocks.set_hclk(max + 1), too_fast, "{range} {latency}");
+                assert_eq!(clocks.set_hclk(max), Ok(()), "{range} {latency}");
+            }
+        }
     }
 
     /// On the G0, in range 1, up to 24 MHz with no wait state, 48 MHz with
