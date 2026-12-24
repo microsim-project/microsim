@@ -89,7 +89,8 @@
 //! request signal, in [`dmamux::Routes::fixed`]. A transfer to or from GPIO,
 //! which is on the AHB, is a fault as one to any peripheral off the APB.
 //!
-//! The STM32F4's DMA has streams instead, and a model of its own, [`f4`].
+//! The STM32F4's DMA has streams instead, and the STM32U5's have FIFOs and
+//! linked lists. They have models of their own, [`f4`] and [`u5`].
 // TODO: route the requests of the other peripherals of tables 76 and 78 when
 // they are modelled.
 
@@ -1219,6 +1220,7 @@ impl Registers for Regs {
 }
 
 pub mod f4;
+pub mod u5;
 
 #[cfg(test)]
 mod gate_tests;

@@ -10,6 +10,10 @@ use super::*;
 
 const DITHERING: &str = "a timer's dithering mode (TIMx_CR1 DITHEN)";
 
+/// The DMA requests of the trigger and the commutation event, which are one on
+/// the G0.
+const EVENT_REQUESTS: &[(&str, u32)] = &[("TRGI", TDE), ("COM", COMDE)];
+
 /// TIM6 and TIM7, the basic timers (chapter 57): the G0's with dithering.
 pub const TIM6: Capabilities = Capabilities {
     misses_matches: false,
@@ -206,6 +210,8 @@ pub const TIM15: Capabilities = Capabilities {
     clear_input: COMPARATOR,
     // Section 56.7.4: there is no CC2DE.
     dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
+    // Table 137 of chapter 17 has a request for each event.
+    event_requests: EVENT_REQUESTS,
     burst: false,
     // Section 56.7.19.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
@@ -335,6 +341,8 @@ pub const TIM1: Capabilities = Capabilities {
     clear_input: COMPARATOR,
     // Section 54.6.2.
     cr2: c0::TIM1.cr2 | oisn(4),
+    // Table 137 of chapter 17 has a request for each event.
+    event_requests: EVENT_REQUESTS,
     burst: false,
     // Sections 54.6.27 and 54.6.28.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES | ETRSEL),

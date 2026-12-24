@@ -1,7 +1,7 @@
 # The GPDMA of the STM32U5 series. RM0456 rev 7 section 17.8.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # RM0456 rev 7 table 186.
 interrupts = [
@@ -24,176 +24,176 @@ interrupts = [
 ]
 
 [register]
-SECCFGR = { offset = 0x00, reset = 0x0000_0000 }
-PRIVCFGR = { offset = 0x04, reset = 0x0000_0000 }
-RCFGLOCKR = { offset = 0x08, reset = 0x0000_0000 }
-MISR = { offset = 0x0C, reset = 0x0000_0000 }
-SMISR = { offset = 0x10, reset = 0x0000_0000 }
-C0LBAR = { offset = 0x50, reset = 0x0000_0000 }
-C0FCR = { offset = 0x5C, reset = 0x0000_0000 }
-C0SR = { offset = 0x60, reset = 0x0000_0001 }
-C0CR = { offset = 0x64, reset = 0x0000_0000 }
-C0TR1 = { offset = 0x90, reset = 0x0000_0000 }
-C0TR2 = { offset = 0x94, reset = 0x0000_0000 }
-C0BR1 = { offset = 0x98, reset = 0x0000_0000 }
-C0SAR = { offset = 0x9C, reset = 0x0000_0000 }
-C0DAR = { offset = 0xA0, reset = 0x0000_0000 }
-C0LLR = { offset = 0xCC, reset = 0x0000_0000 }
-C1LBAR = { offset = 0xD0, reset = 0x0000_0000 }
-C1FCR = { offset = 0xDC, reset = 0x0000_0000 }
-C1SR = { offset = 0xE0, reset = 0x0000_0001 }
-C1CR = { offset = 0xE4, reset = 0x0000_0000 }
-C1TR1 = { offset = 0x110, reset = 0x0000_0000 }
-C1TR2 = { offset = 0x114, reset = 0x0000_0000 }
-C1BR1 = { offset = 0x118, reset = 0x0000_0000 }
-C1SAR = { offset = 0x11C, reset = 0x0000_0000 }
-C1DAR = { offset = 0x120, reset = 0x0000_0000 }
-C1LLR = { offset = 0x14C, reset = 0x0000_0000 }
-C2LBAR = { offset = 0x150, reset = 0x0000_0000 }
-C2FCR = { offset = 0x15C, reset = 0x0000_0000 }
-C2SR = { offset = 0x160, reset = 0x0000_0001 }
-C2CR = { offset = 0x164, reset = 0x0000_0000 }
-C2TR1 = { offset = 0x190, reset = 0x0000_0000 }
-C2TR2 = { offset = 0x194, reset = 0x0000_0000 }
-C2BR1 = { offset = 0x198, reset = 0x0000_0000 }
-C2SAR = { offset = 0x19C, reset = 0x0000_0000 }
-C2DAR = { offset = 0x1A0, reset = 0x0000_0000 }
-C2LLR = { offset = 0x1CC, reset = 0x0000_0000 }
-C3LBAR = { offset = 0x1D0, reset = 0x0000_0000 }
-C3FCR = { offset = 0x1DC, reset = 0x0000_0000 }
-C3SR = { offset = 0x1E0, reset = 0x0000_0001 }
-C3CR = { offset = 0x1E4, reset = 0x0000_0000 }
-C3TR1 = { offset = 0x210, reset = 0x0000_0000 }
-C3TR2 = { offset = 0x214, reset = 0x0000_0000 }
-C3BR1 = { offset = 0x218, reset = 0x0000_0000 }
-C3SAR = { offset = 0x21C, reset = 0x0000_0000 }
-C3DAR = { offset = 0x220, reset = 0x0000_0000 }
-C3LLR = { offset = 0x24C, reset = 0x0000_0000 }
-C4LBAR = { offset = 0x250, reset = 0x0000_0000 }
-C4FCR = { offset = 0x25C, reset = 0x0000_0000 }
-C4SR = { offset = 0x260, reset = 0x0000_0001 }
-C4CR = { offset = 0x264, reset = 0x0000_0000 }
-C4TR1 = { offset = 0x290, reset = 0x0000_0000 }
-C4TR2 = { offset = 0x294, reset = 0x0000_0000 }
-C4BR1 = { offset = 0x298, reset = 0x0000_0000 }
-C4SAR = { offset = 0x29C, reset = 0x0000_0000 }
-C4DAR = { offset = 0x2A0, reset = 0x0000_0000 }
-C4LLR = { offset = 0x2CC, reset = 0x0000_0000 }
-C5LBAR = { offset = 0x2D0, reset = 0x0000_0000 }
-C5FCR = { offset = 0x2DC, reset = 0x0000_0000 }
-C5SR = { offset = 0x2E0, reset = 0x0000_0001 }
-C5CR = { offset = 0x2E4, reset = 0x0000_0000 }
-C5TR1 = { offset = 0x310, reset = 0x0000_0000 }
-C5TR2 = { offset = 0x314, reset = 0x0000_0000 }
-C5BR1 = { offset = 0x318, reset = 0x0000_0000 }
-C5SAR = { offset = 0x31C, reset = 0x0000_0000 }
-C5DAR = { offset = 0x320, reset = 0x0000_0000 }
-C5LLR = { offset = 0x34C, reset = 0x0000_0000 }
-C6LBAR = { offset = 0x350, reset = 0x0000_0000 }
-C6FCR = { offset = 0x35C, reset = 0x0000_0000 }
-C6SR = { offset = 0x360, reset = 0x0000_0001 }
-C6CR = { offset = 0x364, reset = 0x0000_0000 }
-C6TR1 = { offset = 0x390, reset = 0x0000_0000 }
-C6TR2 = { offset = 0x394, reset = 0x0000_0000 }
-C6BR1 = { offset = 0x398, reset = 0x0000_0000 }
-C6SAR = { offset = 0x39C, reset = 0x0000_0000 }
-C6DAR = { offset = 0x3A0, reset = 0x0000_0000 }
-C6LLR = { offset = 0x3CC, reset = 0x0000_0000 }
-C7LBAR = { offset = 0x3D0, reset = 0x0000_0000 }
-C7FCR = { offset = 0x3DC, reset = 0x0000_0000 }
-C7SR = { offset = 0x3E0, reset = 0x0000_0001 }
-C7CR = { offset = 0x3E4, reset = 0x0000_0000 }
-C7TR1 = { offset = 0x410, reset = 0x0000_0000 }
-C7TR2 = { offset = 0x414, reset = 0x0000_0000 }
-C7BR1 = { offset = 0x418, reset = 0x0000_0000 }
-C7SAR = { offset = 0x41C, reset = 0x0000_0000 }
-C7DAR = { offset = 0x420, reset = 0x0000_0000 }
-C7LLR = { offset = 0x44C, reset = 0x0000_0000 }
-C8LBAR = { offset = 0x450, reset = 0x0000_0000 }
-C8FCR = { offset = 0x45C, reset = 0x0000_0000 }
-C8SR = { offset = 0x460, reset = 0x0000_0001 }
-C8CR = { offset = 0x464, reset = 0x0000_0000 }
-C8TR1 = { offset = 0x490, reset = 0x0000_0000 }
-C8TR2 = { offset = 0x494, reset = 0x0000_0000 }
-C8BR1 = { offset = 0x498, reset = 0x0000_0000 }
-C8SAR = { offset = 0x49C, reset = 0x0000_0000 }
-C8DAR = { offset = 0x4A0, reset = 0x0000_0000 }
-C8LLR = { offset = 0x4CC, reset = 0x0000_0000 }
-C9LBAR = { offset = 0x4D0, reset = 0x0000_0000 }
-C9FCR = { offset = 0x4DC, reset = 0x0000_0000 }
-C9SR = { offset = 0x4E0, reset = 0x0000_0001 }
-C9CR = { offset = 0x4E4, reset = 0x0000_0000 }
-C9TR1 = { offset = 0x510, reset = 0x0000_0000 }
-C9TR2 = { offset = 0x514, reset = 0x0000_0000 }
-C9BR1 = { offset = 0x518, reset = 0x0000_0000 }
-C9SAR = { offset = 0x51C, reset = 0x0000_0000 }
-C9DAR = { offset = 0x520, reset = 0x0000_0000 }
-C9LLR = { offset = 0x54C, reset = 0x0000_0000 }
-C10LBAR = { offset = 0x550, reset = 0x0000_0000 }
-C10FCR = { offset = 0x55C, reset = 0x0000_0000 }
-C10SR = { offset = 0x560, reset = 0x0000_0001 }
-C10CR = { offset = 0x564, reset = 0x0000_0000 }
-C10TR1 = { offset = 0x590, reset = 0x0000_0000 }
-C10TR2 = { offset = 0x594, reset = 0x0000_0000 }
-C10BR1 = { offset = 0x598, reset = 0x0000_0000 }
-C10SAR = { offset = 0x59C, reset = 0x0000_0000 }
-C10DAR = { offset = 0x5A0, reset = 0x0000_0000 }
-C10LLR = { offset = 0x5CC, reset = 0x0000_0000 }
-C11LBAR = { offset = 0x5D0, reset = 0x0000_0000 }
-C11FCR = { offset = 0x5DC, reset = 0x0000_0000 }
-C11SR = { offset = 0x5E0, reset = 0x0000_0001 }
-C11CR = { offset = 0x5E4, reset = 0x0000_0000 }
-C11TR1 = { offset = 0x610, reset = 0x0000_0000 }
-C11TR2 = { offset = 0x614, reset = 0x0000_0000 }
-C11BR1 = { offset = 0x618, reset = 0x0000_0000 }
-C11SAR = { offset = 0x61C, reset = 0x0000_0000 }
-C11DAR = { offset = 0x620, reset = 0x0000_0000 }
-C11LLR = { offset = 0x64C, reset = 0x0000_0000 }
-C12LBAR = { offset = 0x650, reset = 0x0000_0000 }
-C12FCR = { offset = 0x65C, reset = 0x0000_0000 }
-C12SR = { offset = 0x660, reset = 0x0000_0001 }
-C12CR = { offset = 0x664, reset = 0x0000_0000 }
-C12TR1 = { offset = 0x690, reset = 0x0000_0000 }
-C12TR2 = { offset = 0x694, reset = 0x0000_0000 }
-C12BR1 = { offset = 0x698, reset = 0x0000_0000 }
-C12SAR = { offset = 0x69C, reset = 0x0000_0000 }
-C12DAR = { offset = 0x6A0, reset = 0x0000_0000 }
-C12TR3 = { offset = 0x6A4, reset = 0x0000_0000 }
-C12BR2 = { offset = 0x6A8, reset = 0x0000_0000 }
-C12LLR = { offset = 0x6CC, reset = 0x0000_0000 }
-C13LBAR = { offset = 0x6D0, reset = 0x0000_0000 }
-C13FCR = { offset = 0x6DC, reset = 0x0000_0000 }
-C13SR = { offset = 0x6E0, reset = 0x0000_0001 }
-C13CR = { offset = 0x6E4, reset = 0x0000_0000 }
-C13TR1 = { offset = 0x710, reset = 0x0000_0000 }
-C13TR2 = { offset = 0x714, reset = 0x0000_0000 }
-C13BR1 = { offset = 0x718, reset = 0x0000_0000 }
-C13SAR = { offset = 0x71C, reset = 0x0000_0000 }
-C13DAR = { offset = 0x720, reset = 0x0000_0000 }
-C13TR3 = { offset = 0x724, reset = 0x0000_0000 }
-C13BR2 = { offset = 0x728, reset = 0x0000_0000 }
-C13LLR = { offset = 0x74C, reset = 0x0000_0000 }
-C14LBAR = { offset = 0x750, reset = 0x0000_0000 }
-C14FCR = { offset = 0x75C, reset = 0x0000_0000 }
-C14SR = { offset = 0x760, reset = 0x0000_0001 }
-C14CR = { offset = 0x764, reset = 0x0000_0000 }
-C14TR1 = { offset = 0x790, reset = 0x0000_0000 }
-C14TR2 = { offset = 0x794, reset = 0x0000_0000 }
-C14BR1 = { offset = 0x798, reset = 0x0000_0000 }
-C14SAR = { offset = 0x79C, reset = 0x0000_0000 }
-C14DAR = { offset = 0x7A0, reset = 0x0000_0000 }
-C14TR3 = { offset = 0x7A4, reset = 0x0000_0000 }
-C14BR2 = { offset = 0x7A8, reset = 0x0000_0000 }
-C14LLR = { offset = 0x7CC, reset = 0x0000_0000 }
-C15LBAR = { offset = 0x7D0, reset = 0x0000_0000 }
-C15FCR = { offset = 0x7DC, reset = 0x0000_0000 }
-C15SR = { offset = 0x7E0, reset = 0x0000_0001 }
-C15CR = { offset = 0x7E4, reset = 0x0000_0000 }
-C15TR1 = { offset = 0x810, reset = 0x0000_0000 }
-C15TR2 = { offset = 0x814, reset = 0x0000_0000 }
-C15BR1 = { offset = 0x818, reset = 0x0000_0000 }
-C15SAR = { offset = 0x81C, reset = 0x0000_0000 }
-C15DAR = { offset = 0x820, reset = 0x0000_0000 }
-C15TR3 = { offset = 0x824, reset = 0x0000_0000 }
-C15BR2 = { offset = 0x828, reset = 0x0000_0000 }
-C15LLR = { offset = 0x84C, reset = 0x0000_0000 }
+SECCFGR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+PRIVCFGR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+RCFGLOCKR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+MISR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SMISR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+C0LBAR = { offset = 0x50, reset = 0x0000_0000, checked = true }
+C0FCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+C0SR = { offset = 0x60, reset = 0x0000_0001, checked = true }
+C0CR = { offset = 0x64, reset = 0x0000_0000, checked = true }
+C0TR1 = { offset = 0x90, reset = 0x0000_0000, checked = true }
+C0TR2 = { offset = 0x94, reset = 0x0000_0000, checked = true }
+C0BR1 = { offset = 0x98, reset = 0x0000_0000, checked = true }
+C0SAR = { offset = 0x9C, reset = 0x0000_0000, checked = true }
+C0DAR = { offset = 0xA0, reset = 0x0000_0000, checked = true }
+C0LLR = { offset = 0xCC, reset = 0x0000_0000, checked = true }
+C1LBAR = { offset = 0xD0, reset = 0x0000_0000, checked = true }
+C1FCR = { offset = 0xDC, reset = 0x0000_0000, checked = true }
+C1SR = { offset = 0xE0, reset = 0x0000_0001, checked = true }
+C1CR = { offset = 0xE4, reset = 0x0000_0000, checked = true }
+C1TR1 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+C1TR2 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+C1BR1 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+C1SAR = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+C1DAR = { offset = 0x120, reset = 0x0000_0000, checked = true }
+C1LLR = { offset = 0x14C, reset = 0x0000_0000, checked = true }
+C2LBAR = { offset = 0x150, reset = 0x0000_0000, checked = true }
+C2FCR = { offset = 0x15C, reset = 0x0000_0000, checked = true }
+C2SR = { offset = 0x160, reset = 0x0000_0001, checked = true }
+C2CR = { offset = 0x164, reset = 0x0000_0000, checked = true }
+C2TR1 = { offset = 0x190, reset = 0x0000_0000, checked = true }
+C2TR2 = { offset = 0x194, reset = 0x0000_0000, checked = true }
+C2BR1 = { offset = 0x198, reset = 0x0000_0000, checked = true }
+C2SAR = { offset = 0x19C, reset = 0x0000_0000, checked = true }
+C2DAR = { offset = 0x1A0, reset = 0x0000_0000, checked = true }
+C2LLR = { offset = 0x1CC, reset = 0x0000_0000, checked = true }
+C3LBAR = { offset = 0x1D0, reset = 0x0000_0000, checked = true }
+C3FCR = { offset = 0x1DC, reset = 0x0000_0000, checked = true }
+C3SR = { offset = 0x1E0, reset = 0x0000_0001, checked = true }
+C3CR = { offset = 0x1E4, reset = 0x0000_0000, checked = true }
+C3TR1 = { offset = 0x210, reset = 0x0000_0000, checked = true }
+C3TR2 = { offset = 0x214, reset = 0x0000_0000, checked = true }
+C3BR1 = { offset = 0x218, reset = 0x0000_0000, checked = true }
+C3SAR = { offset = 0x21C, reset = 0x0000_0000, checked = true }
+C3DAR = { offset = 0x220, reset = 0x0000_0000, checked = true }
+C3LLR = { offset = 0x24C, reset = 0x0000_0000, checked = true }
+C4LBAR = { offset = 0x250, reset = 0x0000_0000, checked = true }
+C4FCR = { offset = 0x25C, reset = 0x0000_0000, checked = true }
+C4SR = { offset = 0x260, reset = 0x0000_0001, checked = true }
+C4CR = { offset = 0x264, reset = 0x0000_0000, checked = true }
+C4TR1 = { offset = 0x290, reset = 0x0000_0000, checked = true }
+C4TR2 = { offset = 0x294, reset = 0x0000_0000, checked = true }
+C4BR1 = { offset = 0x298, reset = 0x0000_0000, checked = true }
+C4SAR = { offset = 0x29C, reset = 0x0000_0000, checked = true }
+C4DAR = { offset = 0x2A0, reset = 0x0000_0000, checked = true }
+C4LLR = { offset = 0x2CC, reset = 0x0000_0000, checked = true }
+C5LBAR = { offset = 0x2D0, reset = 0x0000_0000, checked = true }
+C5FCR = { offset = 0x2DC, reset = 0x0000_0000, checked = true }
+C5SR = { offset = 0x2E0, reset = 0x0000_0001, checked = true }
+C5CR = { offset = 0x2E4, reset = 0x0000_0000, checked = true }
+C5TR1 = { offset = 0x310, reset = 0x0000_0000, checked = true }
+C5TR2 = { offset = 0x314, reset = 0x0000_0000, checked = true }
+C5BR1 = { offset = 0x318, reset = 0x0000_0000, checked = true }
+C5SAR = { offset = 0x31C, reset = 0x0000_0000, checked = true }
+C5DAR = { offset = 0x320, reset = 0x0000_0000, checked = true }
+C5LLR = { offset = 0x34C, reset = 0x0000_0000, checked = true }
+C6LBAR = { offset = 0x350, reset = 0x0000_0000, checked = true }
+C6FCR = { offset = 0x35C, reset = 0x0000_0000, checked = true }
+C6SR = { offset = 0x360, reset = 0x0000_0001, checked = true }
+C6CR = { offset = 0x364, reset = 0x0000_0000, checked = true }
+C6TR1 = { offset = 0x390, reset = 0x0000_0000, checked = true }
+C6TR2 = { offset = 0x394, reset = 0x0000_0000, checked = true }
+C6BR1 = { offset = 0x398, reset = 0x0000_0000, checked = true }
+C6SAR = { offset = 0x39C, reset = 0x0000_0000, checked = true }
+C6DAR = { offset = 0x3A0, reset = 0x0000_0000, checked = true }
+C6LLR = { offset = 0x3CC, reset = 0x0000_0000, checked = true }
+C7LBAR = { offset = 0x3D0, reset = 0x0000_0000, checked = true }
+C7FCR = { offset = 0x3DC, reset = 0x0000_0000, checked = true }
+C7SR = { offset = 0x3E0, reset = 0x0000_0001, checked = true }
+C7CR = { offset = 0x3E4, reset = 0x0000_0000, checked = true }
+C7TR1 = { offset = 0x410, reset = 0x0000_0000, checked = true }
+C7TR2 = { offset = 0x414, reset = 0x0000_0000, checked = true }
+C7BR1 = { offset = 0x418, reset = 0x0000_0000, checked = true }
+C7SAR = { offset = 0x41C, reset = 0x0000_0000, checked = true }
+C7DAR = { offset = 0x420, reset = 0x0000_0000, checked = true }
+C7LLR = { offset = 0x44C, reset = 0x0000_0000, checked = true }
+C8LBAR = { offset = 0x450, reset = 0x0000_0000, checked = true }
+C8FCR = { offset = 0x45C, reset = 0x0000_0000, checked = true }
+C8SR = { offset = 0x460, reset = 0x0000_0001, checked = true }
+C8CR = { offset = 0x464, reset = 0x0000_0000, checked = true }
+C8TR1 = { offset = 0x490, reset = 0x0000_0000, checked = true }
+C8TR2 = { offset = 0x494, reset = 0x0000_0000, checked = true }
+C8BR1 = { offset = 0x498, reset = 0x0000_0000, checked = true }
+C8SAR = { offset = 0x49C, reset = 0x0000_0000, checked = true }
+C8DAR = { offset = 0x4A0, reset = 0x0000_0000, checked = true }
+C8LLR = { offset = 0x4CC, reset = 0x0000_0000, checked = true }
+C9LBAR = { offset = 0x4D0, reset = 0x0000_0000, checked = true }
+C9FCR = { offset = 0x4DC, reset = 0x0000_0000, checked = true }
+C9SR = { offset = 0x4E0, reset = 0x0000_0001, checked = true }
+C9CR = { offset = 0x4E4, reset = 0x0000_0000, checked = true }
+C9TR1 = { offset = 0x510, reset = 0x0000_0000, checked = true }
+C9TR2 = { offset = 0x514, reset = 0x0000_0000, checked = true }
+C9BR1 = { offset = 0x518, reset = 0x0000_0000, checked = true }
+C9SAR = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+C9DAR = { offset = 0x520, reset = 0x0000_0000, checked = true }
+C9LLR = { offset = 0x54C, reset = 0x0000_0000, checked = true }
+C10LBAR = { offset = 0x550, reset = 0x0000_0000, checked = true }
+C10FCR = { offset = 0x55C, reset = 0x0000_0000, checked = true }
+C10SR = { offset = 0x560, reset = 0x0000_0001, checked = true }
+C10CR = { offset = 0x564, reset = 0x0000_0000, checked = true }
+C10TR1 = { offset = 0x590, reset = 0x0000_0000, checked = true }
+C10TR2 = { offset = 0x594, reset = 0x0000_0000, checked = true }
+C10BR1 = { offset = 0x598, reset = 0x0000_0000, checked = true }
+C10SAR = { offset = 0x59C, reset = 0x0000_0000, checked = true }
+C10DAR = { offset = 0x5A0, reset = 0x0000_0000, checked = true }
+C10LLR = { offset = 0x5CC, reset = 0x0000_0000, checked = true }
+C11LBAR = { offset = 0x5D0, reset = 0x0000_0000, checked = true }
+C11FCR = { offset = 0x5DC, reset = 0x0000_0000, checked = true }
+C11SR = { offset = 0x5E0, reset = 0x0000_0001, checked = true }
+C11CR = { offset = 0x5E4, reset = 0x0000_0000, checked = true }
+C11TR1 = { offset = 0x610, reset = 0x0000_0000, checked = true }
+C11TR2 = { offset = 0x614, reset = 0x0000_0000, checked = true }
+C11BR1 = { offset = 0x618, reset = 0x0000_0000, checked = true }
+C11SAR = { offset = 0x61C, reset = 0x0000_0000, checked = true }
+C11DAR = { offset = 0x620, reset = 0x0000_0000, checked = true }
+C11LLR = { offset = 0x64C, reset = 0x0000_0000, checked = true }
+C12LBAR = { offset = 0x650, reset = 0x0000_0000, checked = true }
+C12FCR = { offset = 0x65C, reset = 0x0000_0000, checked = true }
+C12SR = { offset = 0x660, reset = 0x0000_0001, checked = true }
+C12CR = { offset = 0x664, reset = 0x0000_0000, checked = true }
+C12TR1 = { offset = 0x690, reset = 0x0000_0000, checked = true }
+C12TR2 = { offset = 0x694, reset = 0x0000_0000, checked = true }
+C12BR1 = { offset = 0x698, reset = 0x0000_0000, checked = true }
+C12SAR = { offset = 0x69C, reset = 0x0000_0000, checked = true }
+C12DAR = { offset = 0x6A0, reset = 0x0000_0000, checked = true }
+C12TR3 = { offset = 0x6A4, reset = 0x0000_0000, checked = true }
+C12BR2 = { offset = 0x6A8, reset = 0x0000_0000, checked = true }
+C12LLR = { offset = 0x6CC, reset = 0x0000_0000, checked = true }
+C13LBAR = { offset = 0x6D0, reset = 0x0000_0000, checked = true }
+C13FCR = { offset = 0x6DC, reset = 0x0000_0000, checked = true }
+C13SR = { offset = 0x6E0, reset = 0x0000_0001, checked = true }
+C13CR = { offset = 0x6E4, reset = 0x0000_0000, checked = true }
+C13TR1 = { offset = 0x710, reset = 0x0000_0000, checked = true }
+C13TR2 = { offset = 0x714, reset = 0x0000_0000, checked = true }
+C13BR1 = { offset = 0x718, reset = 0x0000_0000, checked = true }
+C13SAR = { offset = 0x71C, reset = 0x0000_0000, checked = true }
+C13DAR = { offset = 0x720, reset = 0x0000_0000, checked = true }
+C13TR3 = { offset = 0x724, reset = 0x0000_0000, checked = true }
+C13BR2 = { offset = 0x728, reset = 0x0000_0000, checked = true }
+C13LLR = { offset = 0x74C, reset = 0x0000_0000, checked = true }
+C14LBAR = { offset = 0x750, reset = 0x0000_0000, checked = true }
+C14FCR = { offset = 0x75C, reset = 0x0000_0000, checked = true }
+C14SR = { offset = 0x760, reset = 0x0000_0001, checked = true }
+C14CR = { offset = 0x764, reset = 0x0000_0000, checked = true }
+C14TR1 = { offset = 0x790, reset = 0x0000_0000, checked = true }
+C14TR2 = { offset = 0x794, reset = 0x0000_0000, checked = true }
+C14BR1 = { offset = 0x798, reset = 0x0000_0000, checked = true }
+C14SAR = { offset = 0x79C, reset = 0x0000_0000, checked = true }
+C14DAR = { offset = 0x7A0, reset = 0x0000_0000, checked = true }
+C14TR3 = { offset = 0x7A4, reset = 0x0000_0000, checked = true }
+C14BR2 = { offset = 0x7A8, reset = 0x0000_0000, checked = true }
+C14LLR = { offset = 0x7CC, reset = 0x0000_0000, checked = true }
+C15LBAR = { offset = 0x7D0, reset = 0x0000_0000, checked = true }
+C15FCR = { offset = 0x7DC, reset = 0x0000_0000, checked = true }
+C15SR = { offset = 0x7E0, reset = 0x0000_0001, checked = true }
+C15CR = { offset = 0x7E4, reset = 0x0000_0000, checked = true }
+C15TR1 = { offset = 0x810, reset = 0x0000_0000, checked = true }
+C15TR2 = { offset = 0x814, reset = 0x0000_0000, checked = true }
+C15BR1 = { offset = 0x818, reset = 0x0000_0000, checked = true }
+C15SAR = { offset = 0x81C, reset = 0x0000_0000, checked = true }
+C15DAR = { offset = 0x820, reset = 0x0000_0000, checked = true }
+C15TR3 = { offset = 0x824, reset = 0x0000_0000, checked = true }
+C15BR2 = { offset = 0x828, reset = 0x0000_0000, checked = true }
+C15LLR = { offset = 0x84C, reset = 0x0000_0000, checked = true }

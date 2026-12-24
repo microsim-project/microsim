@@ -32,7 +32,8 @@ impl Gate {
 /// Whether the model of a `kind` of peripheral of the STM32 stands still
 /// without its clock.
 pub fn freezes(kind: &str) -> bool {
-    kind.starts_with("tim") || matches!(kind, "usart" | "lpuart" | "spi" | "i2c" | "lptim" | "dma")
+    let others = ["usart", "lpuart", "spi", "i2c", "lptim", "dma", "gpdma", "lpdma"];
+    kind.starts_with("tim") || others.contains(&kind)
 }
 
 /// What closing the gate of a peripheral does to it.
