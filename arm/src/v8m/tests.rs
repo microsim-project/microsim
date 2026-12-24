@@ -22,6 +22,7 @@ type M33 = Machine<Cpu>;
 
 mod exceptions;
 mod fp;
+mod mpu;
 
 /// A core that stops on a HardFault, for code without handlers.
 fn stopping() -> Config {
@@ -249,6 +250,9 @@ fn registers_without_a_model_fault_by_name() {
                 | 0xD00..=0xD2C
                 | 0xD34..=0xD3C
                 | 0xD88
+                | 0xD90..=0xDB8
+                | 0xDC0
+                | 0xDC4
                 | 0xF00
                 | 0xF34..=0xF48
         )
@@ -263,7 +267,7 @@ fn registers_without_a_model_fault_by_name() {
         (0xE000_E104, "the core's NVIC_ISERn"),
         (0xE000_ED30, "the core's DFSR"),
         (0xE000_EDFC, "the core's DEMCR"),
-        (0xE000_ED94, "the core's MPU_CTRL"),
+        (0xE000_ED8C, "the core's NSACR"),
         (0xE000_EDD0, "the core's SAU_CTRL"),
         (0xE000_E000, "a reserved address in the System Control Space"),
     ];

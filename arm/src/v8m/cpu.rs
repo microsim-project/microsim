@@ -98,6 +98,10 @@ pub struct Config {
     pub dsp: bool,
     /// Whether the core has the floating-point extension, FPv5-SP.
     pub fpu: bool,
+    /// The regions of the MPU: 0, 4, 8, 12 or 16, where 0 is no MPU (100230
+    /// 0004-00 section B3.1). Only its registers have a model: enabling it
+    /// is a fault.
+    pub mpu_regions: u32,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -112,9 +116,10 @@ pub struct Config {
 impl Config {
     /// A Cortex-M33 r0p4, as ST builds it into the STM32U5: CPUID
     /// 0x410F_D214 (100230 0004-00 table B2-1), 4 priority bits (RM0456 rev
-    /// 7 section 22.1), the DSP extension and the FPU. Its
-    /// vector table is at address 0, and it has 32 interrupts and no SysTick
-    /// reference clock, until the chip says otherwise.
+    /// 7 section 22.1), the DSP extension, the FPU
+    /// and an MPU of 8 regions (section 3.7.1). Its vector table is at address
+    /// 0, and it has 32 interrupts and no SysTick reference clock, until the
+    /// chip says otherwise.
     pub fn cortex_m33() -> Config {
         Config {
             irq_count: 32,
@@ -126,6 +131,7 @@ impl Config {
             systick_calib: 0xC000_0000,
             dsp: true,
             fpu: true,
+            mpu_regions: 8,
             stop_on_hard_fault: false,
             deep_sleep: false,
         }
@@ -301,7 +307,7 @@ impl Stepping for Cpu {
 
 /// Whether `addr` is Device memory in the default memory map: the
 /// Peripheral, Device and System regions (DDI 0553B.z section B8.1). The
-/// MPU could change that, but it has no model.
+/// MPU could change that, but cannot be enabled.
 fn device(addr: u32) -> bool {
     matches!(addr >> 29, 2 | 5 | 6 | 7)
 }
@@ -924,7 +930,7 @@ impl Cpu {
         if d == SP || d == PC || n == PC {
             return Err(self.unpredictable("TT or TTT into SP or PC, or of PC"));
         }
-        // The MPU has no model, so it is off. Then every address can be read
+        // The MPU cannot be enabled. Then every address can be read
         // and written, with privilege or without, and is in no region
         // (sections E2.1.102, DefaultPermissions(), and E2.1.306,
         // MPUCheck()). Unprivileged code is told nothing (section E2.1.408,

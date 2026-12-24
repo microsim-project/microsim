@@ -5,6 +5,7 @@
 //! The instructions that both run alike are shared as functions.
 
 pub mod cpu;
+mod mpu;
 pub mod scs;
 
 #[cfg(test)]

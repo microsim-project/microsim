@@ -4,12 +4,13 @@
 //!
 //! Without the Security Extension, the registers are those of the Non-secure
 //! state. Any without a model faults when touched, naming the register (DDI
-//! 0553B.z section D1.1): the MPU, debug, and the identification registers
-//! other than CPUID. So do the NVIC registers past the interrupts the chip has.
+//! 0553B.z section D1.1): debug, and the identification registers other than
+//! CPUID. So do the NVIC registers past the interrupts the chip has.
 
 use microsim_core::ComponentFault;
 
 use super::Config;
+use super::mpu::{self, Mpu};
 use crate::Size;
 use crate::faults::{self, Fault, Faults};
 use crate::nvic::exception::*;
@@ -21,7 +22,7 @@ pub const BASE: u32 = 0xE000_E000;
 pub const LAST: u32 = 0xE000_EFFF;
 
 /// The offsets of the registers with a model, but for those of SysTick, the
-/// NVIC and the faults.
+/// NVIC, the MPU and the faults.
 pub mod reg {
     pub const ICTR: u32 = 0x004;
     pub const ACTLR: u32 = 0x008;
@@ -230,6 +231,8 @@ fn is_modelled(offset: u32) -> bool {
             | reg::CPUID..=faults::reg::HFSR
             | faults::reg::MMFAR..=reg::AFSR
             | reg::CPACR
+            | mpu::reg::TYPE..=mpu::reg::RLAR_A3
+            | mpu::reg::MAIR0..=mpu::reg::MAIR1
             | reg::STIR
             | reg::FPCCR..=reg::MVFR2
     )
@@ -260,6 +263,7 @@ pub struct Scs {
     /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
     /// firmware that forgets to permit it finds out.
     cpacr: u32,
+    mpu: Mpu,
     fpccr: u32,
     /// FPCAR and FPDSCR: where a lazy save goes, and what FPSCR starts from.
     /// Both are zero at reset (100230 0004-00 table B5-1).
@@ -279,6 +283,7 @@ impl Scs {
             ccr: 0,
             faults: Faults::default(),
             cpacr: 0,
+            mpu: Mpu::new(config.mpu_regions),
             fpccr: ASPEN | LSPEN,
             fpcar: 0,
             fpdscr: 0,
@@ -503,6 +508,9 @@ impl Scs {
                 self.faults.read(offset)?
             }
             reg::CPACR => self.cpacr,
+            mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
+                self.mpu.read(offset)
+            }
             // Without the FPU, they read as zero.
             reg::FPCCR..=reg::MVFR2 if !self.config.fpu => 0,
             reg::FPCCR => self.fpccr,
@@ -585,6 +593,9 @@ impl Scs {
                 });
             }
             reg::CPACR => self.cpacr = value & CPACR_FPU,
+            mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
+                self.mpu.write(offset, value, pc)?;
+            }
             reg::FPCCR..=reg::FPDSCR if !self.config.fpu => {}
             reg::FPCCR if value & !(FPCCR_CONTROL | FPCCR_STATE | FPCCR_SECURE) != 0 => {
                 return unmodelled("FPCCR's reserved bits");

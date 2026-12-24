@@ -50,7 +50,7 @@ fn a_part_the_chip_does_not_have_is_refused() {
 fn the_core_is_a_cortex_m33_with_the_fpu_and_16_priorities() {
     let CoreConfig::Armv8m(core) = device().core else { panic!("not an ARMv8-M core") };
     assert_eq!((core.cpuid, core.priority_bits), (0x410F_D214, 4));
-    assert_eq!((core.dsp, core.fpu), (true, true));
+    assert_eq!((core.dsp, core.fpu, core.mpu_regions), (true, true, 8));
 }
 
 /// RM0456 rev 7 section 22.2: "The SysTick timer calibration value (STCALIB)
