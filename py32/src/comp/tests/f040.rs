@@ -207,7 +207,6 @@ fn inputs_that_are_not_modelled_are_refused() {
         (0b1010 << 2, "the reserved input 1010"),
         (DIVIDER, "without COMP1_CSR's COMP_VCDIV_EN"),
         (0b1100 << 2, "the temperature sensor"),
-        (0b1111 << 2, "an operational amplifier"),
         (0b1111 << 6, "the reserved input 1111"),
         (0b10 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
         (0b11 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
@@ -312,6 +311,26 @@ fn a_comparator_on_a_reference_starts_with_it() {
     let findings = b.kinds().len();
     assert!(b.out(COMP2));
     assert_eq!(b.kinds().len(), findings);
+}
+
+/// Sections 16.4.1 and 16.4.3, INNSEL 1111: OPA1's output at COMP1, and OPA2's
+/// at COMP2. With both inputs at a fixed voltage it is 0.1 V or VCC - 0.2 V (DS
+/// table 5-29).
+#[test]
+fn each_comparator_compares_with_an_operational_amplifier() {
+    const OPA_CR1: u32 = 0x4001_0334;
+    let cases = [(COMP1, 4 << 6, 1 << 5, ["PA9", "PA10"]), (COMP2, 0, 1 << 6, ["PA7", "PA6"])];
+    for (base, inpsel, enable, [plus, minus]) in cases {
+        let mut b = chip();
+        let on = b.get(RCC_APBENR1);
+        b.put(RCC_APBENR1, on | 1 << 30).put(OPA_CR1, enable);
+        b.volts("PA0", 2.0).volts(plus, 1.1).volts(minus, 1.0).wait(200);
+        b.put(base, inpsel | 0b1111 << 2 | EN).wait(START);
+        assert!(!b.out(base), "2 V against 3 V");
+        b.volts(plus, 0.9).wait(20);
+        assert!(b.out(base), "2 V against 0.1 V");
+        assert_eq!(b.kinds(), []);
+    }
 }
 
 /// RM sections 16.4.1 and 16.4.3. There is no LOCK.

@@ -120,8 +120,8 @@
 //!   TSVREFE, without which they are a fault. They start with these bits,
 //!   within tstart_VREFBUF and tstart_VREFINT. VREFBUF at or above VCC is a
 //!   fault too.
-//! - The temperature sensor and the operational amplifiers as inputs are a
-//!   fault.
+//! - It can be the output of an operational amplifier (see [`crate::opa`]),
+//!   OPA1 for COMP1 and OPA2 for COMP2. The temperature sensor is a fault.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -151,6 +151,7 @@ use microsim_stm32::{
 
 use crate::kernel::Kernel;
 use crate::limits::{StartUp, Started};
+use crate::opa::output_of;
 use crate::rcc::COMPSEL;
 
 pub mod reg {
@@ -307,8 +308,8 @@ struct Traits {
     /// The parameters with the voltages of VREFBUF, each after its
     /// `Vrefbuff_sel`.
     vrefbuf: &'static [(usize, &'static str)],
-    /// The ADC's VREFINT is an input.
-    takes_vrefint: bool,
+    /// The ADC's VREFINT and an operational amplifier are inputs.
+    takes_internal: bool,
     /// VREFBUF needs VREFEN in ADC_CCR.
     needs_vrefen: bool,
     /// COMP_OUT is the output before POLARITY, not after it.
@@ -328,7 +329,7 @@ const F030: Traits = Traits {
     reference_start: "tSTART_SCALER",
     needs_main_regulator: true,
     vrefbuf: &[],
-    takes_vrefint: false,
+    takes_internal: false,
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
@@ -344,7 +345,7 @@ const F002B: Traits = Traits {
     start: ["tSTART(COMP)"; 2],
     reference_start: "tstart_VREFCMP",
     needs_main_regulator: false,
-    takes_vrefint: false,
+    takes_internal: false,
     vrefbuf: &[(0, "VREF15"), (1, "VREF20"), (2, "VREF25")],
     needs_vrefen: false,
     reads_before_polarity: false,
@@ -373,7 +374,7 @@ const F040: Traits = Traits {
     reference: VCDIV_EN,
     inputs: Regs::f040_inputs,
     vrefbuf: &[(1, "VREFBUF21"), (2, "VREFBUF26")],
-    takes_vrefint: true,
+    takes_internal: true,
     own_hysteresis: Some([HYST, F040_COMP2_HYST]),
     ..F030
 };
@@ -525,6 +526,8 @@ struct Wiring {
     /// The signal that is high while the ADC's VREFINT is on, and
     /// tstart_VREFINT, if that is an input.
     vrefint_on: Option<(NetId, StartUp)>,
+    /// The output of the operational amplifier with its number, if that is.
+    amplifier: Option<NetId>,
     /// This chip's propagation delays, by [`Traits::delay`].
     delay: [[Time; 2]; 2],
     /// The start-up times, by [`Traits::start`].
@@ -543,8 +546,9 @@ impl Wiring {
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
+        let amplifier = traits.takes_internal.then(|| cx.signal(&output_of("OPA", which)));
         let vrefint_on = traits
-            .takes_vrefint
+            .takes_internal
             .then(|| (cx.signal("ADC_VREFEN"), StartUp::of(chip, "tstart_VREFINT", cx)));
         let delay = traits.delay.map(|delays| delays.map(|symbol| cx.time(symbol)));
         let start = traits.start.map(|symbol| StartUp::of(chip, symbol, cx));
@@ -561,6 +565,7 @@ impl Wiring {
             others,
             vrefbuf,
             vrefint_on,
+            amplifier,
             delay,
             start,
             reference_start,
@@ -811,7 +816,10 @@ impl Regs {
                 let (volts, started, vcc) = self.f040_vrefbuf(cx)?;
                 return Ok(against_volts(volts, started, Some(vcc)));
             }
-            0b1111 => return refused("an operational amplifier as a comparator's input"),
+            0b1111 => {
+                let against = self.wiring.amplifier.expect("the chip has it as an input");
+                return Ok(Inputs { plus, against, volts: 0.0, started: None, vcc: None });
+            }
             _ => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
         }
         let csr = self.common(cx);

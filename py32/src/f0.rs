@@ -16,8 +16,8 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 
 use crate::timer::f040;
 use crate::{
-    adc, comp, crc, dbg, dma, exti, f002a, f002b, f002b_c, flash, gpio, i2c, iwdg, led, lptim, pwr,
-    rcc, rtc, spi, syscfg, timer, usart, wwdg,
+    adc, comp, crc, dbg, dma, exti, f002a, f002b, f002b_c, flash, gpio, i2c, iwdg, led, lptim, opa,
+    pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The PY32F030's family.
@@ -312,6 +312,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "gpio_f040" => (gpio::add_f040, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c_f040" => (i2c::add_f040, i2c::F040_REGISTERS, i2c::SIGNALS),
         "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
+        "opa" => (opa::add, opa::REGISTERS, &[]),
         "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
         "spi_f040" => (spi::add_f040, spi::F040_REGISTERS, spi::SIGNALS),

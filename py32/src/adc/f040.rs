@@ -52,10 +52,11 @@
 //! for them.
 //!
 //! Channels 16 to 18 are the temperature sensor, VREFINT and a third of VCC.
-//! TSVREFE switches the first two on. A sample of one of them shorter than
-//! tsamp_int, 20 µs, is a finding, and so is a conversion within the longest
-//! that the sensor, VREFINT or VREFBUF takes to start. The test gives the
-//! temperature, as [`Config::temperature`](crate::Config::temperature).
+//! TSVREFE switches the first two on. Channels 21 and 22 are the outputs of the
+//! operational amplifiers (see [`crate::opa`]). A sample of one of them shorter
+//! than tsamp_int, 20 µs, is a finding, and so is a conversion within the
+//! longest that the sensor, VREFINT or VREFBUF takes to start. The test gives
+//! the temperature, as [`Config::temperature`](crate::Config::temperature).
 //! Production measures the sensor and VREFINT: see [`calibration`].
 //!
 //! DMA (section 14.8): with the bit DMA, each result requests a read of ADC_DR
@@ -88,7 +89,6 @@
 //!   used". The bits that only wait for one, JEOCIE and JAWDEN, do nothing.
 //! - a channel of a timer as the trigger (TIMx_CCy), and EXTI's line 11
 //! - results of 10, 8 or 6 bits. No document says where ADC_DR has them.
-//! - the operational amplifiers' channels, 21 and 22
 //! - CALSET, whose factor has no register in the manual, and RSTCAL, which
 //!   section 14.11.3 reserves
 //!
@@ -128,6 +128,7 @@ use super::{
     millivolts_in_bcd, refused, undefined,
 };
 use crate::limits;
+use crate::opa::output_of;
 use crate::rcc::ADC_DIVIDER;
 
 pub mod reg {
@@ -334,6 +335,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             let net = cx.signal(&format!("{name}_{signal}"));
             cx.sim.add_driver(net, INTERNAL)
         }),
+        amplifiers: [0, 1].map(|which| cx.signal(&output_of("OPA", which))),
         divider: ADC_DIVIDER.map(|signal| cx.signal(signal)),
         triggers: ["TIM3", "TIM15"].map(|timer| cx.signal(&trigger_output_of(timer))),
         rails: cx.sim.rails(cx.sim.component()),
@@ -389,6 +391,8 @@ struct Wiring {
     references: [DriverId; 4],
     /// RCC_CR's ADC_DIV.
     divider: [NetId; 2],
+    /// The outputs of the operational amplifiers.
+    amplifiers: [NetId; 2],
     /// TRGO of TIM3 and of TIM15.
     triggers: [NetId; 2],
     rails: Option<Rails>,
@@ -723,10 +727,8 @@ impl Regs {
     /// Refuse a channel that the chip does not have, or that has no model.
     fn check_channel(&self, channel: usize) -> Result<(), PeripheralFault> {
         match channel {
-            channel if AMPLIFIERS.contains(&channel) => {
-                refused("an operational amplifier as the ADC's channel")
-            }
             0..=SUPPLY => Ok(()),
+            channel if AMPLIFIERS.contains(&channel) => Ok(()),
             _ => refused("a reserved channel of the ADC"),
         }
     }
@@ -760,14 +762,17 @@ impl Regs {
         Ok(())
     }
 
-    /// The net of a channel that is on a pin.
+    /// The net of a channel that is on a pin, or an amplifier's output.
     fn net(&self, channel: usize, cx: &BusCx) -> NetId {
+        if let Some(which) = AMPLIFIERS.iter().position(|&amplifier| amplifier == channel) {
+            return self.wiring.amplifiers[which];
+        }
         let (port, pin) = PINS[channel];
         cx.shared::<Shared>().inputs[&port].pads[pin].net
     }
 
-    /// The voltage of a channel that is on a pin, if it is known.
-    fn pin(&self, channel: usize, cx: &mut BusCx) -> Option<f64> {
+    /// The voltage of a channel that has a [net](Regs::net), if it is known.
+    fn outside(&self, channel: usize, cx: &mut BusCx) -> Option<f64> {
         let net = self.net(channel, cx);
         let volts = self.wiring.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
         if volts.is_none() {
@@ -837,7 +842,7 @@ impl Regs {
             TEMPERATURE => Some(self.sensor(cx)?),
             VREFINT => Some(self.reference(cx)?),
             SUPPLY => Some(vcc / 3.0),
-            _ => self.pin(channel, cx),
+            _ => self.outside(channel, cx),
         };
         let full = self.full_scale(vcc, cx)?;
         Ok(volts.map(|volts| code(volts, full)))

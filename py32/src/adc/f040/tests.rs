@@ -750,12 +750,11 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
         let text = bench().refused(offset, value);
         assert!(text.contains(what), "{offset:#x} {value:#x}: {text}");
     }
-    let starts: [(u32, u32, &[usize], &str); 5] = [
+    let starts: [(u32, u32, &[usize], &str); 4] = [
         (RESSEL, 0, &[1], "10, 8 or 6 bits"),
         (SCAN | DISCEN, CONT, &[1, 2], "together with CONT"),
         (DISCEN, 0, &[1, 2], "without SCAN"),
         (0, 0, &[19], "reserved channel"),
-        (0, 0, &[21], "operational amplifier"),
     ];
     for (cr1, cr2, channels, what) in starts {
         let mut b = bench();
