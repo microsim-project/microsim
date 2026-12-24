@@ -59,7 +59,7 @@ flowchart TD
     end
 
     subgraph cores [Cores]
-        arm["arm<br>Cortex-M0+, Cortex-M4"]
+        arm["arm<br>Cortex-M0+, Cortex-M4, Cortex-M33"]
         riscv["riscv<br>Hazard3"]
     end
 
@@ -185,7 +185,9 @@ are in the crate of their family.
 - `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
   and `microsim-rp` fill in. It also has the ARMv7-M core of the
-  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 is built on.
+  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 is built on,
+  and the ARMv8-M core of the [Cortex-M33][cortex-m33], another. What the two
+  run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
@@ -276,6 +278,7 @@ not depend on them.
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [cortex-m0plus]: https://developer.arm.com/Processors/Cortex-M0-Plus
 [cortex-m4]: https://developer.arm.com/Processors/Cortex-M4
+[cortex-m33]: https://developer.arm.com/Processors/Cortex-M33
 [hazard3]: https://github.com/Wren6991/Hazard3
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [w65c22]: https://www.westerndesigncenter.com/wdc/w65c22-chip.php

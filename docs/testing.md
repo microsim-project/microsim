@@ -21,9 +21,10 @@ The differential tests run the same programs on other simulators and compare
 their state with ours. Where they disagree, the datasheet decides, unless
 hardware has shown it wrong.
 
-- **Unicorn** for the ARM cores: its Cortex-M0 for the ARMv6-M core and its
-  Cortex-M4 for the ARMv7-M core. It does not count cycles, so it witnesses
-  what instructions do, not how long they take.
+- **Unicorn** for the ARM cores: its Cortex-M0 for the ARMv6-M core, its
+  Cortex-M4 for the ARMv7-M core and its Cortex-M33 for the ARMv8-M core. It
+  does not count cycles, so it witnesses what instructions do, not how long
+  they take.
 - **simavr** for the AVR core: registers, memory and the cycle count.
 - **Hazard3's RTL** for the RISC-V core, at the revision in the RP2350,
   simulated with Verilator: registers and the cycle count, and memory at the

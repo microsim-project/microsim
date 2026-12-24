@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use microsim_arm::bare::{BareCore, FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
-use microsim_arm::{Cpu, Size, v7m};
+use microsim_arm::{Cpu, Size, v7m, v8m};
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
@@ -103,6 +103,38 @@ impl Traced for v7m::Cpu {
     /// reset: CPACR permits it here too.
     fn after_reset(machine: &mut Machine<v7m::Cpu>) {
         machine.cpu.scs.write(0xD88, Size::Word, 0x00F0_0000, 0, 0).unwrap();
+    }
+
+    fn state(&self) -> State {
+        let mut r = [0; 16];
+        r[..13].copy_from_slice(&self.r);
+        r[13] = self.sp();
+        r[14] = self.lr;
+        r[15] = self.pc;
+        State {
+            r,
+            flags: self.apsr,
+            it: self.xpsr() & IT_BITS,
+            msp: self.msp(),
+            psp: self.psp(),
+            primask: u32::from(self.primask),
+            control: self.control(),
+        }
+    }
+}
+
+impl Traced for v8m::Cpu {
+    const UNICORN: &[&str] = &["--cortex-m33"];
+
+    fn machine() -> Machine<v8m::Cpu> {
+        Machine::cortex_m33()
+    }
+
+    /// As for the ARMv7-M core. Unicorn takes no reset either, which sets LR
+    /// to 0xFFFF_FFFF (DDI 0553B.z, TakeReset()): there it starts as zero.
+    fn after_reset(machine: &mut Machine<v8m::Cpu>) {
+        machine.cpu.scs.write(0xD88, 0x00F0_0000, 0).unwrap();
+        machine.cpu.lr = 0;
     }
 
     fn state(&self) -> State {
@@ -1031,6 +1063,38 @@ fn random_armv7m_instruction_streams_run_as_on_unicorn() {
     for seed in 1..=40u64 {
         let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
         let steps = compare::<v7m::Cpu>(&format!("random-m4-{seed}"), &image);
+        assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
+        total += steps;
+    }
+    println!("compared {total} random instructions");
+}
+
+// ---- the ARMv8-M core ----
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn every_armv6m_instruction_form_runs_on_armv8m_as_on_unicorn() {
+    assert!(compare::<v8m::Cpu>("instr-m33", &flash_image("instr.elf")) > 300);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn the_armv8m_arithmetic_programs_run_as_on_unicorn() {
+    for name in ["arith-m33-O0", "arith-m33-Os", "arith-m33-O2"] {
+        assert!(compare::<v8m::Cpu>(name, &flash_image(&format!("{name}.elf"))) > 200_000);
+    }
+}
+
+/// The instructions that ARMv7-M has too, which are all that the model of
+/// ARMv8-M runs.
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
+fn random_instruction_streams_run_on_armv8m_as_on_unicorn() {
+    let mut total = 0;
+    for seed in 1..=40u64 {
+        let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
+        let steps = compare::<v8m::Cpu>(&format!("random-m33-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
         total += steps;
     }

@@ -4,6 +4,11 @@ What changes for users of `microsim-arm`.
 
 ## 0.2.0 (unreleased)
 
+- Has the ARMv8-M core of the Cortex-M33 in `v8m`, and a bare machine with it,
+  `Machine::cortex_m33()`. It has no exceptions, NVIC, SysTick, MPU or
+  floating-point arithmetic yet, and no Security Extension. Each stops the run
+  with a fault that names it. Its cycle counts are provisional, as they have not
+  been measured.
 - `Layout::place_sources` has a peripheral's sources of an interrupt line start
   at another bit than 0.
 - An ARMv7-M core no longer counts as asleep after an instruction that takes no

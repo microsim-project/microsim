@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m, v8m};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: u32 = 32 * 1024;
@@ -189,6 +189,36 @@ impl BareCore for v7m::Cpu {
     }
 }
 
+impl BareCore for v8m::Cpu {
+    fn now(&self) -> u64 {
+        v8m::Cpu::now(self)
+    }
+
+    fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    fn reset(&mut self, mem: &mut Memory) -> Result<(), ComponentFault> {
+        v8m::Cpu::reset(self, mem)
+    }
+
+    fn step(&mut self, mem: &mut Memory) -> Result<Cycles, ComponentFault> {
+        v8m::Cpu::step(self, mem)
+    }
+
+    fn sleeping(&self) -> bool {
+        v8m::Cpu::sleeping(self)
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        v8m::Cpu::next_event(self)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        v8m::Cpu::skip_until(self, cycle);
+    }
+}
+
 pub struct Machine<C = Cpu> {
     pub cpu: C,
     pub mem: Memory,
@@ -218,6 +248,17 @@ impl Machine<v7m::Cpu> {
 
     pub fn with_v7m_config(config: v7m::Config) -> Self {
         Machine { cpu: v7m::Cpu::new(config), mem: Memory::new() }
+    }
+}
+
+impl Machine<v8m::Cpu> {
+    /// A machine with a Cortex-M33 as ST builds it into the STM32U5.
+    pub fn cortex_m33() -> Self {
+        Self::with_v8m_config(v8m::Config::cortex_m33())
+    }
+
+    pub fn with_v8m_config(config: v8m::Config) -> Self {
+        Machine { cpu: v8m::Cpu::new(config), mem: Memory::new() }
     }
 }
 

@@ -17,7 +17,7 @@ use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
 use crate::mcu::{Builder, Describe, Mcu, Standalone};
-use crate::{Config, Size, v7m};
+use crate::{Config, Size, v7m, v8m};
 
 /// `fault`, raised by the peripheral `peripheral`, as the chip names it.
 pub(crate) fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
@@ -1206,7 +1206,7 @@ fn a_chip_without_memory_at_address_0_is_refused() {
     let Err(error) = Standalone::new(builder) else { panic!("the chip was built") };
     assert_eq!(
         error.to_string(),
-        "cannot build the TEST: a Cortex-M core needs memory at address 0 for its vector table"
+        "cannot build the TEST: a Cortex-M core needs memory at 0x00000000 for its vector table"
     );
 }
 
@@ -1963,7 +1963,7 @@ fn a_chip_with_an_armv7m_core_without_memory_at_address_0_is_refused() {
         v7m::Standalone::new(builder).err(),
         Some(BuildError::Config {
             chip: "TEST".into(),
-            why: "a Cortex-M core needs memory at address 0 for its vector table".into(),
+            why: "a Cortex-M core needs memory at 0x00000000 for its vector table".into(),
         })
     );
 }
@@ -2016,4 +2016,69 @@ fn a_peripheral_changes_the_memory_that_an_alias_shows() {
     assert!(mcu.read(0xFFC, Size::Word).is_err());
     _ = mcu.write(LED, Size::Word, 0x3000_0000);
     assert!(mcu.run(10).is_err());
+}
+
+/// A chip with an ARMv8-M core starts from the vector table that its config
+/// names, without memory at address 0. It loads from a peripheral that answers
+/// later and stores to one, and stops at a register of the core that has no
+/// model, naming it.
+#[test]
+fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            movw r0, #0x3000
+            movt r0, #0x4000
+            ldr r2, [r0]
+            movw r3, #0
+            movt r3, #0x4000
+            movs r1, #1
+            str r1, [r3]
+            movw r0, #0xE010
+            movt r0, #0xE000
+            str r1, [r0]
+            b .
+        "
+    );
+    let config = v8m::Config { init_vtor: FLASH, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let led = sim.add_net("LED");
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(led, Electrical::PLACEHOLDER);
+        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        builder.pad("LED", led);
+        builder
+    });
+    let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v8m::Standalone { sim, id, rails };
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let what = "the core's SYST_CSR";
+    assert_eq!(mcu.run(1_000), Err(in_u1(ComponentFault::Unmodelled { what })));
+    assert!(mcu.cpu.r[2] >= 25, "the read waited for the answer: {}", mcu.cpu.r[2]);
+    let (at, level) = *mcu.nets().history(led).last().unwrap();
+    assert_eq!(level, Level::High);
+    assert!(at > us(u64::from(mcu.cpu.r[2])), "the store came after the answer");
+}
+
+/// The vector table of an ARMv8-M core is where the chip says, with memory
+/// there or not.
+#[test]
+fn a_chip_with_an_armv8m_core_without_memory_at_its_vector_table_is_refused() {
+    let config = v8m::Config { init_vtor: FLASH, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("ram", 0, 0x1000, true, 0);
+    assert_eq!(
+        v8m::Standalone::new(builder).err(),
+        Some(BuildError::Config {
+            chip: "TEST".into(),
+            why: "a Cortex-M core needs memory at 0x08000000 for its vector table".into(),
+        })
+    );
 }

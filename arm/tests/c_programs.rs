@@ -7,7 +7,7 @@
 //! `firmware/build.sh` in the repository root.
 
 use microsim_arm::Size;
-use microsim_arm::bare::{Machine, RAM_BASE, Stop};
+use microsim_arm::bare::{BareCore, Machine, RAM_BASE, Stop};
 use microsim_loader::{EM_ARM, parse_elf};
 
 const GROUPS: [&str; 12] = [
@@ -25,14 +25,13 @@ const GROUPS: [&str; 12] = [
     "float mul/div",
 ];
 
-fn run_arith(name: &str) -> u64 {
+fn run_arith<C: BareCore>(mut machine: Machine<C>, name: &str) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
     let expected =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut machine = Machine::new();
     machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
     let stop = machine.run(100_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
@@ -50,22 +49,29 @@ fn run_arith(name: &str) -> u64 {
             "{name}: group '{group}' differs from the host"
         );
     }
-    machine.cycles()
 }
 
 #[test]
 fn the_unoptimised_arithmetic_program_computes_what_the_host_does() {
-    run_arith("arith-O0.elf");
+    run_arith(Machine::new(), "arith-O0.elf");
 }
 
 #[test]
 fn the_arithmetic_program_optimised_for_size_computes_what_the_host_does() {
-    run_arith("arith-Os.elf");
+    run_arith(Machine::new(), "arith-Os.elf");
 }
 
 #[test]
 fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
-    run_arith("arith-O2.elf");
+    run_arith(Machine::new(), "arith-O2.elf");
+}
+
+/// Built for `thumbv8m.main`, at three optimisation levels.
+#[test]
+fn the_arithmetic_program_computes_what_the_host_does_on_a_cortex_m33() {
+    for name in ["arith-m33-O0.elf", "arith-m33-Os.elf", "arith-m33-O2.elf"] {
+        run_arith(Machine::cortex_m33(), name);
+    }
 }
 
 #[test]

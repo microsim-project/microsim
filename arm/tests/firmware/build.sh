@@ -1,5 +1,6 @@
 #!/bin/sh
-# Rebuild the checked-in test firmware for the bare Cortex-M0+ machine.
+# Rebuild the checked-in test firmware for the bare Cortex-M0+ and Cortex-M33
+# machines.
 # Needs arm-none-eabi-gcc with newlib.
 set -eu
 cd "$(dirname "$0")"
@@ -11,6 +12,13 @@ LINK="-nostartfiles -T bare.ld -specs=nano.specs -specs=nosys.specs"
 # uses a different mix of instructions.
 for opt in O0 Os O2; do
     $CC -"$opt" -Wall -Wextra $LINK -o "arith-$opt.elf" start.S ../../../firmware/arith.c
+done
+
+# The same for the Cortex-M33, without the FPU, whose data processing has no
+# model yet.
+for opt in O0 Os O2; do
+    arm-none-eabi-gcc -mcpu=cortex-m33 -mfloat-abi=soft -mthumb -"$opt" -Wall -Wextra \
+        $LINK -o "arith-m33-$opt.elf" start.S ../../../firmware/arith.c
 done
 
 # SVC, SysTick and PendSV handlers.

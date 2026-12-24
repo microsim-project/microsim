@@ -107,6 +107,21 @@ impl Access {
         }
     }
 
+    /// The addresses of the first and the last byte.
+    pub(crate) fn range(&self) -> (u32, u32) {
+        let (addr, bytes) = match *self {
+            Access::Load { addr, size, .. }
+            | Access::Store { addr, size, .. }
+            | Access::Table { addr, size, .. } => (addr, size.bytes()),
+            Access::Double { addr, .. } => (addr, 8),
+            Access::Multiple { addr, list, .. } | Access::Float { addr, list, .. } => {
+                (addr, 4 * list.count_ones())
+            }
+            Access::Preserve { addr, .. } => (addr, 4 * 17),
+        };
+        (addr, addr.wrapping_add(bytes - 1))
+    }
+
     /// The address and size of a single access, which may be unaligned.
     pub(crate) fn single(&self) -> Option<(u32, Size)> {
         match *self {

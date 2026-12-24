@@ -31,10 +31,11 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::deep_sleep::{self, DeepSleep};
 use crate::step::Slowly;
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m, v8m};
 
 /// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim). One with
-/// an ARMv7-M core is a [`v7m::Mcu`].
+/// an ARMv7-M core is a [`v7m::Mcu`], and one with an ARMv8-M core a
+/// [`v8m::Mcu`].
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single Cortex-M0+ chip in it.
@@ -401,8 +402,10 @@ impl Bus for MemoryBus<'_> {
 }
 
 /// What a chip is built from, such as a vendor's description of it, or a
-/// [`Builder`] itself, for a core whose config is `K`: [`Config`] for the
-/// ARMv6-M core, [`v7m::Config`] for the ARMv7-M one.
+/// [`Builder`] itself, for a core whose config is `K`.
+///
+/// That is [`Config`] for the ARMv6-M core, [`v7m::Config`] for the ARMv7-M
+/// one and [`v8m::Config`] for the ARMv8-M one.
 ///
 /// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
 /// anything that implements it.
@@ -429,6 +432,12 @@ impl<D: Describe> From<D> for Box<dyn Describe> {
 }
 
 impl<D: Describe<v7m::Config>> From<D> for Box<dyn Describe<v7m::Config>> {
+    fn from(describe: D) -> Self {
+        Box::new(describe)
+    }
+}
+
+impl<D: Describe<v8m::Config>> From<D> for Box<dyn Describe<v8m::Config>> {
     fn from(describe: D) -> Self {
         Box::new(describe)
     }
@@ -664,6 +673,10 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     type Config;
 
     fn new(config: Self::Config) -> Self;
+    /// Where a core configured as `config` has its vector table after reset.
+    fn vector_table(_config: &Self::Config) -> u32 {
+        0
+    }
     fn now(&self) -> u64;
     /// The chip's interrupt request lines, bit n for IRQ n.
     fn set_lines(&mut self, lines: u64);
@@ -818,6 +831,70 @@ impl Cortex for v7m::Cpu {
     }
 }
 
+impl Cortex for v8m::Cpu {
+    type Config = v8m::Config;
+
+    fn new(config: v8m::Config) -> Self {
+        v8m::Cpu::new(config)
+    }
+
+    fn vector_table(config: &v8m::Config) -> u32 {
+        config.init_vtor
+    }
+
+    fn now(&self) -> u64 {
+        v8m::Cpu::now(self)
+    }
+
+    /// The lines do nothing, as no interrupt can be enabled: the NVIC has no
+    /// model yet, and faults when the firmware touches it.
+    fn set_lines(&mut self, _: u64) {}
+
+    /// AIRCR has no model yet.
+    fn take_reset_request(&mut self) -> bool {
+        false
+    }
+
+    fn place(&self) -> (u32, u32, u32) {
+        (self.pc, self.sp(), 0)
+    }
+
+    fn sleeping(&self) -> bool {
+        v8m::Cpu::sleeping(self)
+    }
+
+    fn deep_sleep(&mut self) -> &mut Option<DeepSleep> {
+        &mut self.deep_sleep
+    }
+
+    fn wakes(&mut self) -> bool {
+        v8m::Cpu::has_work(self)
+    }
+
+    /// SysTick has no model yet.
+    fn stop_systick(&mut self) {}
+
+    fn start_systick(&mut self) {}
+
+    fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
+        v8m::Cpu::begin(self, bus)
+    }
+
+    fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
+    where
+        B::Io: Send + 'static,
+    {
+        v8m::Cpu::finish(self, bus)
+    }
+
+    fn resume<B: Bus>(&mut self, bus: &mut B, answer: Result<u32, ComponentFault>) -> Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        v8m::Cpu::resume(self, bus, answer)
+    }
+}
+
 /// Build the chip that `describe` describes, around a core of type `C`.
 fn build<C: Cortex + Core<Memory = Memory>>(
     sim: &mut sim::Builder,
@@ -825,10 +902,12 @@ fn build<C: Cortex + Core<Memory = Memory>>(
     wiring: Wiring,
 ) -> Result<Machine<C>, BuildError> {
     let Builder { config, layout } = describe.describe(sim, wiring)?;
-    if layout.mem.peek(0, Size::Word).is_none() || layout.mem.peek(4, Size::Word).is_none() {
+    let table = C::vector_table(&config);
+    let readable = |addr: u32| layout.mem.peek(addr, Size::Word).is_some();
+    if !readable(table) || !readable(table.wrapping_add(4)) {
         return Err(BuildError::Config {
             chip: layout.name,
-            why: "a Cortex-M core needs memory at address 0 for its vector table".into(),
+            why: format!("a Cortex-M core needs memory at {table:#010x} for its vector table"),
         });
     }
     let io = Io::new(layout.peripherals, layout.map);
@@ -1030,6 +1109,70 @@ impl Core for v7m::Cpu {
 
     fn skip_until(&mut self, cycle: u64) {
         v7m::Cpu::skip_until(self, cycle);
+    }
+}
+
+impl Core for v8m::Cpu {
+    type Memory = Memory;
+    type Config = Box<dyn Describe<v8m::Config>>;
+
+    fn supplies(describe: &Box<dyn Describe<v8m::Config>>) -> Vec<SupplyPin> {
+        describe.supplies()
+    }
+
+    fn build(
+        sim: &mut sim::Builder,
+        describe: Box<dyn Describe<v8m::Config>>,
+        wiring: Wiring,
+    ) -> Result<Machine<v8m::Cpu>, BuildError> {
+        build(sim, describe, wiring)
+    }
+
+    fn now(&self) -> u64 {
+        v8m::Cpu::now(self)
+    }
+
+    /// Reset from the vector table.
+    fn reset(&mut self, mem: &mut Memory) {
+        // Reset only reads the vector table's two words from memory, which
+        // the builder made sure exists.
+        v8m::Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
+    }
+
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        advance(self, lines, mem, chip)
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        resume(self, answer, mem, chip)
+    }
+
+    /// The RXEV input, which brings events from outside the core, as from
+    /// another processor's SEV (DDI 0553B.z, SEV and WFE).
+    fn receive_event(&mut self) {
+        v8m::Cpu::receive_event(self);
+    }
+
+    fn has_work(&mut self, _: u64) -> bool {
+        v8m::Cpu::has_work(self)
+    }
+
+    fn next_event(&self) -> Option<u64> {
+        v8m::Cpu::next_event(self)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        v8m::Cpu::skip_until(self, cycle);
     }
 }
 

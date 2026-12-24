@@ -17,7 +17,7 @@
 //! | Feature   | Module      | What it has                                   |
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
-//! | `arm`     | `arm`       | the Cortex-M0+ and Cortex-M4 cores and a bare machine |
+//! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
 //! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
@@ -34,8 +34,8 @@
 //! are not, so a build compiles only the chips it needs. `full` turns
 //! everything on.
 
-/// ARM Cortex-M0+ and Cortex-M4: the CPU cores and a bare machine with only
-/// flash and RAM. See [`microsim_arm`].
+/// ARM Cortex-M0+, Cortex-M4 and Cortex-M33: the CPU cores and a bare machine
+/// with only flash and RAM. See [`microsim_arm`].
 #[cfg(feature = "arm")]
 pub use microsim_arm as arm;
 /// AVR: the CPU core, and chips built from their descriptions. See

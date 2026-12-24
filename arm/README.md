@@ -1,8 +1,9 @@
 # microsim-arm
 
-The ARM Cortex-M cores of Microsim: the ARMv6-M core of the Cortex-M0+, and the
-ARMv7-M core of the Cortex-M4. Each includes its NVIC, SysTick and System
-Control Block.
+The ARM Cortex-M cores of Microsim: the ARMv6-M core of the Cortex-M0+, the
+ARMv7-M core of the Cortex-M4 and the ARMv8-M core of the Cortex-M33. The first
+two include their NVIC, SysTick and System Control Block. The Cortex-M33 runs
+instructions, but has no exceptions yet.
 
 The crate also has a bare machine with only flash and RAM, for running programs
 without a chip around them. The chips are in crates of their own, such as
