@@ -4,7 +4,9 @@
 //!
 //! Each is read from the bytes that GET_DESCRIPTOR returned. Bytes that
 //! break section 9.6 are [`Malformed`], which says how, in the words of a
-//! finding.
+//! finding. A descriptor may be longer than section 9.6 defines, as the
+//! endpoint descriptors of the audio class are: the bytes past its end are
+//! ignored, and the next descriptor starts where bLength says (section 9.5).
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -15,6 +17,8 @@ pub const CONFIGURATION: u8 = 2;
 pub const STRING: u8 = 3;
 pub const INTERFACE: u8 = 4;
 pub const ENDPOINT: u8 = 5;
+
+const RUNS_PAST: &str = "USB, a descriptor whose bLength runs past the end of its configuration";
 
 /// How descriptor bytes break section 9.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +54,8 @@ impl Device {
         if bytes.len() != usize::from(Device::LENGTH) {
             return Err(Malformed("USB, a device descriptor that is not 18 bytes long"));
         }
-        if bytes[0] != 18 {
-            return Err(Malformed("USB, a device descriptor whose bLength is not 18"));
+        if bytes[0] < 18 {
+            return Err(Malformed("USB, a device descriptor whose bLength is less than 18"));
         }
         if bytes[1] != DEVICE {
             return Err(Malformed("USB, a device descriptor whose bDescriptorType is not DEVICE"));
@@ -174,6 +178,9 @@ impl Configuration {
                 "USB, a configuration whose wTotalLength is not the length of its descriptors",
             ));
         }
+        if usize::from(bytes[0]) > bytes.len() {
+            return Err(Malformed(RUNS_PAST));
+        }
         if bytes[7] & 0x80 == 0 {
             return Err(Malformed("USB, a configuration whose bmAttributes has bit 7 clear"));
         }
@@ -187,16 +194,14 @@ impl Configuration {
         };
         // The bNumEndpoints of each interface.
         let mut declared = Vec::new();
-        let mut rest = &bytes[9..];
+        let mut rest = &bytes[usize::from(bytes[0])..];
         while !rest.is_empty() {
             let length = usize::from(rest[0]);
             if length < 2 {
                 return Err(Malformed("USB, a descriptor whose bLength is less than 2"));
             }
             if length > rest.len() {
-                return Err(Malformed(
-                    "USB, a descriptor whose bLength runs past the end of its configuration",
-                ));
+                return Err(Malformed(RUNS_PAST));
             }
             let (descriptor, after) = rest.split_at(length);
             configuration.add(descriptor, &mut declared)?;
@@ -225,8 +230,10 @@ impl Configuration {
     fn add(&mut self, descriptor: &[u8], declared: &mut Vec<usize>) -> Result<(), Malformed> {
         match descriptor[1] {
             INTERFACE => {
-                if descriptor.len() != 9 {
-                    return Err(Malformed("USB, an interface descriptor whose bLength is not 9"));
+                if descriptor.len() < 9 {
+                    return Err(Malformed(
+                        "USB, an interface descriptor whose bLength is less than 9",
+                    ));
                 }
                 declared.push(usize::from(descriptor[4]));
                 self.interfaces.push(Interface {
@@ -241,8 +248,10 @@ impl Configuration {
                 });
             }
             ENDPOINT => {
-                if descriptor.len() != 7 {
-                    return Err(Malformed("USB, an endpoint descriptor whose bLength is not 7"));
+                if descriptor.len() < 7 {
+                    return Err(Malformed(
+                        "USB, an endpoint descriptor whose bLength is less than 7",
+                    ));
                 }
                 if descriptor[2] & 0x0f == 0 {
                     return Err(Malformed("USB, an endpoint descriptor for endpoint 0"));
@@ -278,8 +287,8 @@ fn configuration_header(bytes: &[u8]) -> Result<(), Malformed> {
     if bytes.len() < usize::from(Configuration::LENGTH) {
         return Err(Malformed("USB, a configuration descriptor shorter than 9 bytes"));
     }
-    if bytes[0] != 9 {
-        return Err(Malformed("USB, a configuration descriptor whose bLength is not 9"));
+    if bytes[0] < 9 {
+        return Err(Malformed("USB, a configuration descriptor whose bLength is less than 9"));
     }
     if bytes[1] != CONFIGURATION {
         return Err(Malformed(

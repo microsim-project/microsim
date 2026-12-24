@@ -18,7 +18,8 @@
 //!   prediction of section 11.3, which it allows.
 //!
 //! Transactions are those of [`microsim_proto::usb::transaction`]: SETUP,
-//! OUT and IN, with their handshakes and data toggles. Below them, a test
+//! OUT and IN, with their handshakes and data toggles, and isochronous OUT and
+//! IN, which have neither. Below them, a test
 //! can [exchange](Host::exchange) raw packets, malformed or out of order,
 //! to make transactions of its own. On top of them, the
 //! host runs control, bulk and interrupt transfers, the standard requests
@@ -38,7 +39,7 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 
 use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time, first};
-use microsim_proto::usb::packet::{Packet, PacketError};
+use microsim_proto::usb::packet::{MAX_DATA, Packet, PacketError};
 use microsim_proto::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
 use microsim_proto::usb::{BIT_RATE, Event, Pins};
 
@@ -144,6 +145,8 @@ enum Request {
     Setup(Endpoint, [u8; 8]),
     Out(Endpoint, Vec<u8>),
     In(Endpoint),
+    IsochronousOut(Endpoint, Vec<u8>),
+    IsochronousIn(Endpoint),
     Exchange(Vec<Exchange>),
 }
 
@@ -165,8 +168,12 @@ impl Request {
             Request::Suspend => Kind::Suspend,
             Request::Resume => Kind::Resume,
             Request::Setup(_, request) => Kind::Transaction(transaction_bits(request.len())),
-            Request::Out(_, data) => Kind::Transaction(transaction_bits(data.len())),
-            Request::In(endpoint) => Kind::Transaction(transaction_bits(endpoint.max_packet)),
+            Request::Out(_, data) | Request::IsochronousOut(_, data) => {
+                Kind::Transaction(transaction_bits(data.len()))
+            }
+            Request::In(endpoint) | Request::IsochronousIn(endpoint) => {
+                Kind::Transaction(transaction_bits(endpoint.max_packet))
+            }
             Request::Exchange(steps) => Kind::Transaction(steps.iter().map(Exchange::bits).sum()),
         }
     }
@@ -273,6 +280,54 @@ impl Host {
             unreachable!("an IN is answered as received");
         };
         *endpoint = after;
+        result
+    }
+
+    /// Send `data` to an isochronous endpoint in the next frame, as
+    /// [`transaction::Host::isochronous_out`] does.
+    ///
+    /// An isochronous endpoint has at most one transaction in a frame
+    /// (section 5.6.4), so calls one after another make one in every frame.
+    /// To run several endpoints at once, give each a clone of the host in a
+    /// task of its own. Nothing is retried (section 5.6.5).
+    ///
+    /// Panics if `data` is longer than the endpoint's maximum packet size or
+    /// than [`MAX_DATA`], or if there are no frames: before the first reset,
+    /// or while the bus is suspended.
+    pub async fn isochronous_out(
+        &mut self,
+        endpoint: &Endpoint,
+        data: &[u8],
+    ) -> Result<(), Failure> {
+        assert!(
+            data.len() <= endpoint.max_packet.min(MAX_DATA),
+            "an isochronous packet is no longer than the endpoint's maximum packet size and 1023 bytes"
+        );
+        self.frame(0).await;
+        let request = Request::IsochronousOut(*endpoint, data.to_vec());
+        let Answer::Sent(_, result) = self.ask(request).await else {
+            unreachable!("an OUT is answered as sent");
+        };
+        result
+    }
+
+    /// Take a packet from an isochronous endpoint in the next frame, as
+    /// [`transaction::Host::isochronous_in`] does. Otherwise as
+    /// [`Host::isochronous_out`].
+    ///
+    /// A packet longer than the maximum packet size is a finding.
+    ///
+    /// Panics if the endpoint's maximum packet size is more than
+    /// [`MAX_DATA`], or if there are no frames.
+    pub async fn isochronous_in(&mut self, endpoint: &Endpoint) -> Result<Vec<u8>, Failure> {
+        assert!(endpoint.max_packet <= MAX_DATA, "an isochronous packet has at most 1023 bytes");
+        self.frame(0).await;
+        let Answer::Received(_, result) = self.ask(Request::IsochronousIn(*endpoint)).await else {
+            unreachable!("an IN is answered as received");
+        };
+        if let Ok(packet) = &result {
+            self.check_length(endpoint, packet);
+        }
         result
     }
 
@@ -505,6 +560,14 @@ async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
             let result = bus.r#in(&mut endpoint).await;
             Answer::Received(endpoint, result)
         }
+        Request::IsochronousOut(endpoint, data) => {
+            let result = bus.isochronous_out(&endpoint, &data).await;
+            Answer::Sent(endpoint, result)
+        }
+        Request::IsochronousIn(endpoint) => {
+            let result = bus.isochronous_in(&endpoint).await;
+            Answer::Received(endpoint, result)
+        }
         Request::Exchange(steps) => {
             let mut responses = Vec::new();
             for step in steps {
@@ -520,7 +583,8 @@ async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
 
 /// The most bit times that a SETUP, OUT or IN transaction with `data`
 /// bytes of data takes: the token, the data and the handshake, with the
-/// longest gaps between them.
+/// longest gaps between them. An isochronous one takes less, as it has no
+/// handshake.
 const fn transaction_bits(data: usize) -> u64 {
     let data = data as u64;
     // A token and a handshake have 16 bits after the PID and none.

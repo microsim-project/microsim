@@ -18,6 +18,8 @@ What changes for users of `microsim-proto`.
 - USB: a `Transceiver` inside a peripheral whose clock was stopped tells a
   suspend, a resume or a reset that passed meanwhile from a packet. It took the
   resume for a packet with an error before.
+- USB: `transaction::Host` and `Function` have isochronous OUT and IN
+  transactions, `isochronous_out` and `isochronous_in`.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

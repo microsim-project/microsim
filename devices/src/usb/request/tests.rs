@@ -160,7 +160,7 @@ fn respond(descriptors: &Descriptors, request: [u8; 8], configuration: u8) -> Op
         (0x80, 0x00) => Some(vec![0, 0]),
         (0x82, 0x00) => Some(vec![1, 0]),
         (0x80, 0x08) => Some(vec![configuration]),
-        (0x00, 0x05 | 0x09) => Some(Vec::new()),
+        (0x00, 0x05 | 0x09) | (0x01, 0x0b) => Some(Vec::new()),
         _ => None,
     }
 }
@@ -291,6 +291,16 @@ fn set_configuration_selects_the_configuration_that_get_configuration_returns() 
     });
     assert_eq!(values, (Ok(0), Ok(1)));
     assert_eq!(seen.configuration, 1);
+}
+
+// USB 2.0 section 9.4.10.
+#[test]
+fn set_interface_names_the_alternate_setting_and_the_interface() {
+    let (result, seen) = with_device(Descriptors::new(), |mut host, mut endpoint| async move {
+        host.set_interface(&mut endpoint, 2, 1).await
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(seen.requests[0].1, [0x01, 0x0b, 1, 0, 2, 0, 0, 0]);
 }
 
 // USB 2.0 section 9.4.5, table 9-3.

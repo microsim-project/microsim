@@ -1,8 +1,8 @@
 //! The transactions of USB at full speed: a token, and the data and
 //! handshake packets that follow it.
 //!
-//! Written from the USB 2.0 specification, sections 8.4.6, 8.5.2, 8.5.3
-//! and 8.6. A [`Host`] starts SETUP, OUT and IN transactions on an
+//! Written from the USB 2.0 specification, sections 8.4.6, 8.5.2, 8.5.3,
+//! 8.5.5 and 8.6. A [`Host`] starts SETUP, OUT and IN transactions on an
 //! [`Endpoint`] of a function, and a [`Function`] takes the tokens sent to
 //! its address and answers them as tables 8-4 to 8-6 say. Both keep the
 //! data toggles, DATA0 and DATA1, that tell a retried data packet from the
@@ -10,8 +10,10 @@
 //!
 //! Transfers, which are made of transactions, are not this module's: a
 //! control transfer is a SETUP, then INs or OUTs, then a status stage whose
-//! data is DATA1, which [`Endpoint::toggle`] can be set to. Isochronous
-//! transactions, which have no handshake, are not modelled.
+//! data is DATA1, which [`Endpoint::toggle`] can be set to.
+//!
+//! Isochronous transactions have no handshake and no toggle: their data goes
+//! as DATA0, and either end takes DATA0 and DATA1 (section 8.5.5).
 //!
 //! A response that the transaction does not allow, such as an ACK to an IN
 //! token or a NAK from the host, is a
@@ -209,6 +211,38 @@ impl Host {
             }
             Packet::Handshake(HandshakePid::Nak) => Err(Failure::Nak),
             Packet::Handshake(HandshakePid::Stall) => Err(Failure::Stall),
+            other => Err(self.unexpected(other, UNEXPECTED)),
+        }
+    }
+
+    /// Send an isochronous OUT transaction: the token, then `data` as DATA0
+    /// (section 8.5.5).
+    ///
+    /// The function does not answer. The host listens for as long as it waits
+    /// for a response, and one is a finding, such as that of an endpoint set
+    /// up for bulk transfers.
+    pub async fn isochronous_out(
+        &mut self,
+        endpoint: &Endpoint,
+        data: &[u8],
+    ) -> Result<(), Failure> {
+        self.token(TokenPid::Out, endpoint).await;
+        let data = Packet::Data { pid: DataPid::Data0, data: data.to_vec() };
+        self.transceiver.send_next(&data).await;
+        match self.response().await {
+            Err(Failure::Timeout) => Ok(()),
+            Ok(other) => Err(self.unexpected(other, UNEXPECTED)),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// Send an isochronous IN transaction: the token, then take the
+    /// function's data, whether DATA0 or DATA1, without a handshake (section
+    /// 8.5.5).
+    pub async fn isochronous_in(&mut self, endpoint: &Endpoint) -> Result<Vec<u8>, Failure> {
+        self.token(TokenPid::In, endpoint).await;
+        match self.response().await? {
+            Packet::Data { data, .. } => Ok(data),
             other => Err(self.unexpected(other, UNEXPECTED)),
         }
     }
@@ -479,6 +513,22 @@ impl<C: Context> Function<C> {
             }
             _ => false,
         }
+    }
+
+    /// Take the data of an isochronous OUT, whether DATA0 or DATA1, without a
+    /// handshake (section 8.5.5). Returns `None` if no data packet came in
+    /// time or it had an error.
+    pub async fn isochronous_out(&mut self) -> Option<Vec<u8>> {
+        match self.transceiver.receive_response().await {
+            Some(Ok(Packet::Data { data, .. })) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// Answer an isochronous IN with `data` as DATA0, which the host does not
+    /// acknowledge (section 8.5.5).
+    pub async fn isochronous_in(&mut self, data: Vec<u8>) {
+        self.transceiver.send_next(&Packet::Data { pid: DataPid::Data0, data }).await;
     }
 
     async fn handshake(&mut self, pid: HandshakePid) {

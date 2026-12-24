@@ -21,6 +21,7 @@ const SET_ADDRESS: u8 = 5;
 const GET_DESCRIPTOR: u8 = 6;
 const GET_CONFIGURATION: u8 = 8;
 const SET_CONFIGURATION: u8 = 9;
+const SET_INTERFACE: u8 = 11;
 
 /// The feature selector of an endpoint's halt (table 9-6).
 const ENDPOINT_HALT: u16 = 0;
@@ -146,6 +147,24 @@ impl Host {
         value: u8,
     ) -> Result<(), ControlError> {
         let request = request(0x00, SET_CONFIGURATION, u16::from(value), 0, 0);
+        self.control_write(endpoint, request, &[]).await
+    }
+
+    /// SET_INTERFACE: select the setting of `interface` whose
+    /// bAlternateSetting is `alternate` (section 9.4.10). The toggles of its
+    /// endpoints start at DATA0 (section 9.1.1.5), as they do in a new
+    /// [`Endpoint`].
+    ///
+    /// An interface for isochronous data has none of it in its setting 0
+    /// (section 5.6.3).
+    pub async fn set_interface(
+        &mut self,
+        endpoint: &mut Endpoint,
+        interface: u8,
+        alternate: u8,
+    ) -> Result<(), ControlError> {
+        let (value, index) = (u16::from(alternate), u16::from(interface));
+        let request = request(0x01, SET_INTERFACE, value, index, 0);
         self.control_write(endpoint, request, &[]).await
     }
 

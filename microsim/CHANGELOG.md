@@ -133,6 +133,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   lines 0 to 255, where it took a `u64`.
 - PY32: models the clock security systems of the HSE and the LSE, with the NMI
   and the break of the timers, and the bypass of the LSE.
+- The USB host has isochronous transactions, and takes the longer endpoint
+  descriptors of audio devices.
 
 ## 0.1.0
 

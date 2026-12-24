@@ -12,6 +12,7 @@ use microsim_proto::usb::{Event, Pins, Role, Transceiver};
 
 use super::{Exchange, Host, MAX_PACKET, bit_span};
 
+mod isochronous;
 mod suspend;
 
 /// When the test starts the host, with the bus long settled as idle.

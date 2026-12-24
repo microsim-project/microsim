@@ -410,6 +410,139 @@ fn after_a_raw_packet_without_a_response_the_next_waits_18_bit_times() {
     assert_eq!(rise.map(|&(at, _)| at - end), Some(bit(18)));
 }
 
+/// Run `host` against a function that takes one token, gives `answer` the bus
+/// and then listens for a response. Returns what the host
+/// returned, and what the function took and heard after.
+fn isochronous<H, HF, FF>(
+    host: impl FnOnce(Host) -> HF + Send + 'static,
+    answer: impl FnOnce(Function) -> FF + Send + 'static,
+) -> (H, Option<Vec<u8>>, bool)
+where
+    H: Send + 'static,
+    HF: Future<Output = H> + Send + 'static,
+    FF: Future<Output = (Function, Option<Vec<u8>>)> + Send + 'static,
+{
+    let bench = bench(
+        |hosted, _| host(hosted),
+        |mut function| async move {
+            function.token().await.expect("no reset");
+            let (mut function, taken) = answer(function).await;
+            let heard = function.transceiver().receive_response().await.is_some();
+            (taken, heard)
+        },
+    );
+    let (host, function) = bench.run();
+    let (taken, heard) = function.expect("the function is done");
+    (host, taken, heard)
+}
+
+// USB 2.0 section 8.5.5, figure 8-39: a token and data, without a handshake.
+// Section 5.6.3: up to 1023 bytes.
+#[test]
+fn an_isochronous_out_has_data_of_up_to_1023_bytes_and_no_handshake() {
+    let data: Vec<u8> = (0..1023).map(|n| n as u8).collect();
+    let expected = data.clone();
+    let (sent, taken, _) = isochronous(
+        |mut host| async move { host.isochronous_out(&endpoint(), &data).await },
+        |mut function| async move {
+            let taken = function.isochronous_out().await;
+            (function, taken)
+        },
+    );
+    assert_eq!(sent, Ok(()));
+    assert_eq!(taken, Some(expected));
+}
+
+// USB 2.0 section 8.5.5, figure 8-39.
+#[test]
+fn an_isochronous_in_has_data_of_up_to_1023_bytes_and_no_handshake() {
+    let data: Vec<u8> = (0..1023).map(|n| !n as u8).collect();
+    let expected = data.clone();
+    let (got, _, heard) = isochronous(
+        |mut host| async move { host.isochronous_in(&endpoint()).await },
+        |mut function| async move {
+            function.isochronous_in(data).await;
+            (function, None)
+        },
+    );
+    assert_eq!(got, Ok(expected));
+    assert!(!heard, "the host answered the data");
+}
+
+// USB 2.0 section 8.5.5, the note: a full-speed host or device sends only
+// DATA0.
+#[test]
+fn isochronous_data_goes_as_data0_whatever_the_toggle() {
+    let bench = bench(
+        |mut host, _| async move {
+            let mut endpoint = endpoint();
+            endpoint.toggle = DataPid::Data1;
+            host.isochronous_out(&endpoint, &[1]).await.unwrap();
+            host.transceiver().send_next(&in_token()).await;
+            host.transceiver().receive_response().await
+        },
+        |mut function| async move {
+            function.set_toggle(1, Direction::In, DataPid::Data1);
+            function.token().await.expect("no reset");
+            let out = function.transceiver().receive_response().await;
+            function.token().await.expect("no reset");
+            function.isochronous_in(vec![2]).await;
+            out
+        },
+    );
+    let (r#in, out) = bench.run();
+    assert_eq!(out, Some(Some(Ok(Packet::Data { pid: DataPid::Data0, data: vec![1] }))));
+    assert_eq!(r#in, Some(Ok(Packet::Data { pid: DataPid::Data0, data: vec![2] })));
+}
+
+fn in_token() -> Packet {
+    Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 }
+}
+
+// USB 2.0 section 8.5.5, the note: they accept either DATA0 or DATA1.
+#[test]
+fn isochronous_data_is_taken_as_data1_too() {
+    let data1 = |data: Vec<u8>| Packet::Data { pid: DataPid::Data1, data };
+    let bench = bench(
+        move |mut host, _| async move {
+            let out = Packet::Token { pid: TokenPid::Out, address: ADDRESS, endpoint: 1 };
+            host.transceiver().send_next(&out).await;
+            host.transceiver().send_next(&data1(vec![1])).await;
+            host.isochronous_in(&endpoint()).await
+        },
+        move |mut function| async move {
+            function.token().await.expect("no reset");
+            let out = function.isochronous_out().await;
+            function.token().await.expect("no reset");
+            function.transceiver().send_next(&data1(vec![2])).await;
+            out
+        },
+    );
+    assert_eq!(bench.run(), (Ok(vec![2]), Some(Some(vec![1]))));
+}
+
+// USB 2.0 section 8.5.5.
+#[test]
+fn a_handshake_in_an_isochronous_transaction_is_a_finding() {
+    let by = "USB, a response that the transaction does not allow";
+    let out = bench(
+        |mut host, _| async move { host.isochronous_out(&endpoint(), &[1]).await },
+        |mut function| async move {
+            function.token().await.expect("no reset");
+            function.out(1, OutReply::Accept).await;
+        },
+    );
+    assert_eq!(out.finding(), (FindingKind::Protocol, by));
+    let r#in = bench(
+        |mut host, _| async move { host.isochronous_in(&endpoint()).await },
+        |mut function| async move {
+            function.token().await.expect("no reset");
+            function.r#in(1, InReply::Nak).await;
+        },
+    );
+    assert_eq!(r#in.finding(), (FindingKind::Protocol, by));
+}
+
 // USB 2.0 section 8.4.6.4.
 #[test]
 fn a_nak_in_answer_to_a_setup_is_a_finding() {

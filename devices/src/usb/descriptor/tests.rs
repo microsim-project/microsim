@@ -1,6 +1,8 @@
 //! Tests of reading descriptors. They cite the USB 2.0 specification of
 //! 27 April 2000.
 
+use std::ops::Range;
+
 use super::{
     Configuration, Device, EndpointDescriptor, Interface, Malformed, TransferType, languages,
     string,
@@ -80,7 +82,7 @@ fn a_device_descriptor_is_18_bytes_of_type_device() {
     );
     assert_eq!(
         Device::parse(&with(&DEVICE, 0, 8)),
-        Err(Malformed("USB, a device descriptor whose bLength is not 18"))
+        Err(Malformed("USB, a device descriptor whose bLength is less than 18"))
     );
     assert_eq!(
         Device::parse(&with(&DEVICE, 1, 2)),
@@ -236,22 +238,56 @@ fn a_descriptor_whose_length_does_not_fit_its_configuration_is_malformed() {
     );
 }
 
-// USB 2.0 sections 9.6.5 and 9.6.6, tables 9-12 and 9-13.
+/// [`configuration`] with the bytes in `range` replaced by `descriptor`.
+fn replaced(range: Range<usize>, descriptor: &[u8]) -> Vec<u8> {
+    let mut bytes = configuration();
+    bytes.splice(range, descriptor.iter().copied());
+    bytes[2] = bytes.len() as u8;
+    bytes
+}
+
+// USB 2.0 section 9.5: a descriptor shorter than defined is invalid. Tables
+// 9-10, 9-12 and 9-13 have the lengths.
 #[test]
-fn interface_and_endpoint_descriptors_have_their_own_lengths() {
-    let mut bytes = configuration();
-    bytes.splice(9..18, [10, 4, 0, 0, 1, 2, 2, 1, 0, 0]);
-    bytes[2] = 54;
+fn a_descriptor_shorter_than_defined_is_malformed() {
     assert_eq!(
-        Configuration::parse(&bytes),
-        Err(Malformed("USB, an interface descriptor whose bLength is not 9"))
+        Configuration::parse(&with(&configuration(), 0, 8)),
+        Err(Malformed("USB, a configuration descriptor whose bLength is less than 9"))
     );
+    assert_eq!(
+        Configuration::parse(&replaced(9..18, &[8, 4, 0, 0, 1, 2, 2, 1])),
+        Err(Malformed("USB, an interface descriptor whose bLength is less than 9"))
+    );
+    assert_eq!(
+        Configuration::parse(&replaced(23..30, &[6, 5, 0x83, 3, 8, 0])),
+        Err(Malformed("USB, an endpoint descriptor whose bLength is less than 7"))
+    );
+}
+
+// USB 2.0 section 9.5: the bytes past the defined length are ignored, and the
+// next descriptor is found by bLength. The endpoint descriptors of the audio
+// class have 9 bytes.
+#[test]
+fn the_extra_bytes_of_a_longer_descriptor_are_ignored() {
+    let expected = Configuration::parse(&configuration());
+    assert!(expected.is_ok());
+    let bytes = configuration();
+    for range in [0..9, 9..18, 23..30] {
+        let mut longer = bytes[range.clone()].to_vec();
+        longer[0] += 2;
+        longer.extend([0xaa, 0x05]);
+        assert_eq!(Configuration::parse(&replaced(range, &longer)), expected);
+    }
+}
+
+// USB 2.0 sections 9.4.3 and 9.5.
+#[test]
+fn a_configuration_descriptor_longer_than_its_configuration_is_malformed() {
     let mut bytes = configuration();
-    bytes.splice(23..30, [8, 5, 0x83, 3, 8, 0, 16, 0]);
-    bytes[2] = 54;
+    bytes[0] = bytes.len() as u8 + 1;
     assert_eq!(
         Configuration::parse(&bytes),
-        Err(Malformed("USB, an endpoint descriptor whose bLength is not 7"))
+        Err(Malformed("USB, a descriptor whose bLength runs past the end of its configuration"))
     );
 }
 
