@@ -269,7 +269,7 @@ impl<'a, 'b> Controller<'a, 'b> {
         if !self.send(address).await? {
             return self.nacked().await;
         }
-        if self.bus.cx.regs(|regs| regs.traits.is_f040) && address & 0xF9 == 0xF0 {
+        if self.bus.cx.regs(|regs| regs.traits.addresses) && address & 0xF9 == 0xF0 {
             // The header of a 10-bit address. PY32F040 Reference Manual V0.2
             // section 28.3.5.3.
             self.bus.change(|state| state.sr1 |= ADD10);
@@ -283,8 +283,11 @@ impl<'a, 'b> Controller<'a, 'b> {
             state.sr1 |= ADDR;
             state.sr2 |= if read { 0 } else { TRA };
         });
+        let ack = || self.bus.cx.regs(|regs| (regs.state.cr1 & ACK != 0, regs.traits.early_ack));
+        let (at_addr, early) = ack();
         self.bus.stretch(|state| state.sr1 & ADDR == 0).await?;
-        if read { self.receive_bytes().await } else { self.send_bytes().await }
+        let first = if early { at_addr } else { ack().0 };
+        if read { self.receive_bytes(first).await } else { self.send_bytes().await }
     }
 
     /// What START and STOP ask for after a byte, if either is set.
@@ -341,9 +344,9 @@ impl<'a, 'b> Controller<'a, 'b> {
         }
     }
 
-    async fn receive_bytes(&mut self) -> Result<Next, Stopped> {
-        // What ACK said when the byte before was answered, for POS.
-        let mut before = self.bus.cx.regs(|regs| regs.state.cr1 & ACK != 0);
+    /// With POS, `before` is ACK for the first byte, and then what ACK said
+    /// when the byte before was answered.
+    async fn receive_bytes(&mut self, mut before: bool) -> Result<Next, Stopped> {
         loop {
             let byte = self.receive().await?;
             let acknowledge = self

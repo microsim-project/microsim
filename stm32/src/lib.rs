@@ -56,7 +56,6 @@ pub mod stm32u545;
 
 mod factory;
 mod flash;
-mod i2c;
 mod lptim;
 mod pwr;
 mod rtc;
@@ -98,6 +97,8 @@ pub mod gate;
 pub mod gpio;
 #[doc(hidden)]
 pub mod hsi;
+#[doc(hidden)]
+pub mod i2c;
 #[doc(hidden)]
 pub mod iwdg;
 #[doc(hidden)]

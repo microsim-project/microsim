@@ -108,6 +108,8 @@ use crate::{
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
+pub mod f4;
+
 pub mod reg {
     pub const CR1: u32 = 0x00;
     pub const CR2: u32 = 0x04;

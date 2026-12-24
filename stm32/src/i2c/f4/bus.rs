@@ -5,7 +5,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BUSY, Line, Regs, STOP, SWRST, State};
+use super::{BUSY, Line, Regs, START, STOP, SWRST, State};
 
 /// Why a transfer stopped short.
 pub(super) enum Stopped {
@@ -41,12 +41,22 @@ pub(super) struct Bus<'a> {
     by: &'static str,
     /// SCL and SDA when they were last looked at, `false` for low.
     seen: (bool, bool),
+    /// How often SCL rose since the last START, if the I2C has seen it.
+    rises: Option<u32>,
 }
 
 impl<'a> Bus<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
         let (scl, sda) = cx.regs(|regs| (regs.scl, regs.sda));
-        let mut bus = Bus { cx, enabled: 0, scl, sda, by: "an I2C interface", seen: (true, true) };
+        let mut bus = Bus {
+            cx,
+            enabled: 0,
+            scl,
+            sda,
+            by: "an I2C interface",
+            seen: (true, true),
+            rises: None,
+        };
         bus.resume();
         bus
     }
@@ -67,6 +77,7 @@ impl<'a> Bus<'a> {
     /// Take the lines as they are, whatever happened on them.
     pub(super) fn resume(&mut self) {
         self.seen = self.lines();
+        self.rises = None;
     }
 
     /// What happened since the lines were last looked at. Only levels count, as
@@ -87,6 +98,23 @@ impl<'a> Bus<'a> {
             ((true, false), (true, true)) => Event::Stop,
             _ => Event::Other,
         };
+        // SCL rises nine times for each byte, and once more for the STOP.
+        let misplaced = event == Event::Stop
+            && self.rises.take().is_some_and(|rises| rises % 9 != 1 || rises == 1);
+        match (event, &mut self.rises) {
+            (Event::Start, rises) => *rises = Some(0),
+            (Event::Rise, Some(rises)) => *rises += 1,
+            _ => {}
+        }
+        if misplaced {
+            self.cx.access(|regs, bus| {
+                if let Some(erratum) = regs.traits.misplaced_stop
+                    && regs.state.cr1 & START != 0
+                {
+                    bus.report(Finding::erratum(bus.time(), erratum));
+                }
+            });
+        }
         let cycle = self.cx.now();
         self.cx.regs(|regs| {
             if regs.state.cr1 & SWRST != 0 {

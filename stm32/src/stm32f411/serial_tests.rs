@@ -22,7 +22,11 @@ const RCC_APB2ENR: u32 = RCC + 0x44;
 
 /// The chip with its core asleep, and GPIOA to GPIOE clocked.
 fn sleeping() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    put_to_sleep(Standalone::new(Config::new(device()).skip_start_up()).unwrap())
+}
+
+/// `mcu` with its core asleep, and GPIOA to GPIOE clocked.
+fn put_to_sleep(mut mcu: Standalone) -> Standalone {
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -103,3 +107,5 @@ fn usart6_requests_interrupt_71() {
     wait(&mut mcu, 10);
     assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(71));
 }
+
+mod i2c;

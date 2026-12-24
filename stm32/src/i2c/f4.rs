@@ -1,0 +1,1024 @@
+//! The I2C with two status registers, as on the STM32F4 and Puya's PY32F0. Its
+//! registers are laid out as the STM32F1's, not as the STM32G0's.
+//!
+//! The sections cited are those of the PY32F030 Reference Manual V1.6 ("RM"),
+//! unless they name another document. RM0383, the STM32F411's manual, says the
+//! same in chapter 18 of rev 4, but for what follows. What a series has of its
+//! own is in [`Traits`].
+//!
+//! # The STM32F4
+//!
+//! - It has interrupts of its own for the events and for the errors (RM0383
+//!   table 70).
+//! - It has I2C_OAR2 and 10-bit addresses, as the PY32F040's below.
+//! - With POS, a controller takes ACK for the first byte as ADDR is set, not as
+//!   it is cleared: to receive two bytes, software clears ACK in between
+//!   (section 18.3.3). Puya's manual has it do so after ADDR is cleared, which
+//!   works too.
+//! - I2C_OAR1 is 0 after reset, though its bit 14 "should always be kept at 1
+//!   by software" (section 18.6.3). The model takes both, and the bit does
+//!   nothing.
+//! - FREQ is 2 to 50 MHz (section 18.6.2), and 4 MHz at least in fast mode
+//!   (section 18.3.3).
+//! - I2C_FLTR has the noise filters (section 18.6.10). The analogue one can be
+//!   turned off, and adds no delay in the model either way. The digital one is
+//!   not modelled, and a fault.
+//! - It takes half-words and words only (section 18.6), and nothing without its
+//!   clock.
+//! - A STOP that another device sends in the middle of a byte while START waits
+//!   for the bus is a finding: "the Start condition is not properly generated"
+//!   (ES0287 rev 6 section 2.9.3). The model sends it.
+//! - BERR never rises spuriously in the model, as it may on a chip (ES0287
+//!   section 2.9.1). SCL and SDA rise at once, so the set-up time of a repeated
+//!   START is never short (sections 2.9.4 and 2.9.6). With NOSTRETCH, a byte
+//!   that comes to I2C_DR while SCL is low goes out late without a finding
+//!   (section 2.9.5).
+//! - The SMBus alert SMBA is not modelled.
+// TODO: measure on an STM32F411 what the checks below ask for, and what bit 14
+// of I2C_OAR1 does.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
+//! are [`Regs`], and the function drives the signals `<name>_SCL` and
+//! `<name>_SDA`, which the GPIO ports route to pins in open-drain
+//! alternate-function mode. It reads the lines back through `<name>_SCL_IN` and
+//! `<name>_SDA_IN` (see [`crate::input_signal`]).
+//!
+//! The PY32F040's has more: see below.
+//!
+//! A line that is low sets BUSY, and a STOP clears it, with PE clear too
+//! (section 25.5.6). With PE set the I2C is a target to other controllers, and
+//! START makes it a controller from an idle bus to its STOP (section 25.3.2).
+//!
+//! # As a target
+//!
+//! The target answers its address in I2C_OAR1 and with ENGC the general call,
+//! and sends or receives bytes until a STOP or a repeated START, holding SCL
+//! low for software unless NOSTRETCH is set. `target.rs` has the details.
+//!
+//! # As a controller
+//!
+//! Setting START sends a START once the bus is idle, or a repeated START after
+//! the byte under way, and sets SB (section 25.3.5.2). A read of I2C_SR1 and
+//! then a write of the address to I2C_DR clears SB and sends the address. An
+//! ACK sets ADDR, which a read of I2C_SR1 and then of I2C_SR2 clears, and a
+//! NACK sets AF.
+//!
+//! Sending (section 25.3.5.4): once ADDR is clear, TxE is set while I2C_DR is
+//! empty. The controller takes its byte as the last one has been acknowledged.
+//! If there is none by then it sets BTF and holds SCL low. A NACK sets AF.
+//!
+//! Receiving (section 25.3.5.5): once ADDR is clear the controller reads a
+//! byte, answers it with an ACK if ACK is set, and puts it in I2C_DR with RxNE
+//! set. If the byte before is still there the new one stays in the shift
+//! register, and the controller sets BTF and holds SCL low until I2C_DR is
+//! read. With POS, ACK is for the byte after the one being received: the
+//! controller takes ACK as ADDR is cleared for the first byte, and as it
+//! answers a byte for the next.
+//!
+//! STOP and START act after the byte under way. After a NACK, received or sent,
+//! the controller holds SCL low until one is set. A STOP clears MSL, BUSY and
+//! STOP itself.
+// TODO: check on hardware: that TxE rises as ADDR is cleared, that a controller
+// that has sent a NACK waits for STOP or START, as its use with LAST suggests,
+// instead of reading a byte more, and that RxNE rises after the ninth clock.
+//!
+//! Another controller's 0 where this one sends a 1 sets ARLO and clears MSL
+//! (section 25.3.6.3). The controller lets go of the bus, and does not answer
+//! the winner as a target before its next START. A START or STOP of another
+//! device in the middle of a byte sets BERR and nothing else (section
+//! 25.3.6.1).
+//!
+//! # Timing
+//!
+//! SCL is low for tLOW from its fall, and high for tHIGH from its release, both
+//! from I2C_CCR in periods of PCLK (section 25.5.7). TRISE cycles after the
+//! release the controller looks at SCL. If it is still low, as when a target
+//! stretches the clock, the high time stops counting until SCL rises (section
+//! 25.3.5.1). It reads SDA then. Another controller that pulls SCL low ends the
+//! high time, and starts the low time. After SCL falls, SDA changes 300 ns
+//! later, by I2C_CR2's FREQ. tHIGH is also the hold time of a START and the
+//! set-up time of a repeated START and of a STOP, and tLOW is the bus free
+//! time. When the controller has held SCL low for software, SDA changes as it
+//! goes on, and SCL rises as long after that as it does without a wait.
+// TODO: measure on hardware what the manual does not say: when SDA changes after
+// SCL falls, when it is read, and the times around START and STOP. 300 ns is
+// the longest fall time of SCL in the I²C specification, which wants SDA to
+// change after it (UM10204 rev 7.0, table 11, note 2). Not in the model: the
+// delay of the analogue filters, 50 to 260 ns (Datasheet V1.8 table 5-34), and
+// what the synchronisation of SCL adds.
+//!
+//! # Interrupts and DMA
+//!
+//! The event interrupt is SB, ADDR, STOPF or BTF with ITEVTEN, TxE or RxNE with
+//! ITEVTEN and ITBUFEN, and the error interrupt BERR, ARLO, AF or OVR with
+//! ITERREN (table 25-1), from the edge after the flag rises. The PY32's are one
+//! interrupt.
+//!
+//! With DMAEN, TxE requests a write of I2C_DR on the signal `<name>_TX_DMA`,
+//! and RxNE a read on `<name>_RX_DMA`, which the chip routes to the DMA. With
+//! LAST too, a controller answers a byte that comes while the DMA channel has
+//! one item left with a NACK (section 25.3.8).
+//!
+//! # Findings
+//!
+//! Writing I2C_CR1 while START or STOP is still set is a finding: the bit may
+//! be set again (section 25.5.1, note). So is writing I2C_DR while TxE is
+//! clear, which overwrites the byte in it (section 25.5.4, note 2).
+//!
+//! Puya's HAL_I2C_Mem_Read_IT does the first: it sets START again at each TxE
+//! interrupt until the repeated START begins. The interrupt that this happens
+//! in then sets START for a second time, which breaks the transfer.
+//!
+//! # The PY32F040's
+//!
+//! The PY32F040's I2Cs do the same, and the differences are those of the
+//! PY32F040 Reference Manual V0.2 chapter 28, cited as "F040 RM". With ENDUAL
+//! in I2C_OAR2 the target answers the address there too, and sets DUALF for it
+//! (sections 28.5.4 and 28.5.7).
+//!
+//! A 10-bit address goes out as the header 11110xx0 with its two highest bits
+//! and then a byte with the rest (section 28.3.5.3). An ACK of the header that
+//! software writes for SB sets ADD10. A read of I2C_SR1 and then a write of the
+//! second byte to I2C_DR clears it, and an ACK of that byte sets ADDR. To read,
+//! software sends a repeated START and the header 11110xx1. A target with
+//! ADDMODE in I2C_OAR1 answers both bytes, and the second header after them,
+//! and sets ADDR after the second byte and after the second header (figure
+//! 28-3). It does not answer 7-bit addresses then, I2C_OAR2's included.
+//!
+//! Not modelled, and a fault: packet error checking, SMBus mode, and OA2MSK in
+//! I2C_OAR2, which the manual names without saying what it does.
+// TODO: check on hardware why Puya's application note AN1034E V1.7 section 8 has
+// a target clear PE after each STOP, and set it and ACK again. It does not say
+// what fails otherwise. The model works either way.
+// TODO: check on hardware whether ADDMODE has a say in a controller's ADD10. The
+// manual has it for the "slave mode" only.
+//!
+//! # Without the clock
+//!
+//! RCC may stop the I2C's clock. In a transfer that it takes part in, or with
+//! START set, that is a finding. It holds the lines as they were until the
+//! clock is back, and then goes on. It sees nothing of what happens on the bus
+//! meanwhile. With an APB prescaler above 1 that is a fault, as PCLK need not
+//! have an edge where the I2C goes on.
+//!
+//! No document says what a register does with the clock off in RCC. Puya's HAL
+//! clears PE in I2C_CR1 as it deinitialises an I2C, before it has ever enabled
+//! the clock. The model of the PY32's has that work while the register is 0: it
+//! reads as 0, and writing 0 does nothing. Any other access with the clock off
+//! is a fault.
+//!
+//! # Not modelled
+//!
+//! A fault when selected: packet error checking, setting START and STOP
+//! together, STOP or a repeated START with a byte in I2C_DR that is still to go
+//! out, STOP as a target, clearing PE during a transfer that the I2C takes part
+//! in, and an I2C_CR2 whose FREQ is not PCLK's frequency.
+//!
+//! So is another device that pulls SCL or SDA low as the controller sends a
+//! repeated START or a STOP.
+// TODO: check on hardware whether the I2C has packet error checking. Section
+// 25.2, PECERR in section 25.5.5 and Puya's SVD tell of it. Section 25.5.1 has
+// its bits as reserved, Puya's header leaves them out, section 25.5.6 has no
+// field for the PEC, and Puya's drivers do not use it. Check also what START
+// and STOP do together: the manual does not say which comes first.
+// TODO: Puya's application note AN1065 V1.6 section 5 says that BUSY gets stuck
+// after PF0 and PF1 are set up as SCL and SDA, until the module is reset. The
+// model's BUSY is set then only if a line is low. The note also has the DMA's
+// addresses set before DMAEN, without saying what fails otherwise. The model
+// works either way.
+
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::dmamux::Requests;
+use crate::gate::{Gate, Hold};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
+};
+
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+mod bus;
+mod controller;
+mod target;
+
+use bus::{Bus, Event, Stopped};
+use controller::Controller;
+use target::Target;
+
+pub mod reg {
+    pub const CR1: u32 = 0x00;
+    pub const CR2: u32 = 0x04;
+    pub const OAR1: u32 = 0x08;
+    /// Not on the PY32F030.
+    pub const OAR2: u32 = 0x0C;
+    pub const DR: u32 = 0x10;
+    pub const SR1: u32 = 0x14;
+    pub const SR2: u32 = 0x18;
+    pub const CCR: u32 = 0x1C;
+    pub const TRISE: u32 = 0x20;
+    /// Only on the STM32F4.
+    pub const FLTR: u32 = 0x24;
+}
+
+// I2C_CR1, section 25.5.1.
+pub const PE: u32 = 1 << 0;
+/// SMBus mode, not on the PY32F030.
+pub const SMBUS: u32 = 1 << 1;
+pub const SMBTYPE: u32 = 1 << 3;
+pub const ENARP: u32 = 1 << 4;
+pub const ENPEC: u32 = 1 << 5;
+pub const ENGC: u32 = 1 << 6;
+pub const NOSTRETCH: u32 = 1 << 7;
+pub const START: u32 = 1 << 8;
+pub const STOP: u32 = 1 << 9;
+pub const ACK: u32 = 1 << 10;
+pub const POS: u32 = 1 << 11;
+pub const PEC: u32 = 1 << 12;
+pub const ALERT: u32 = 1 << 13;
+pub const SWRST: u32 = 1 << 15;
+
+// I2C_CR2, section 25.5.2.
+pub const FREQ: u32 = 0x3F;
+pub const ITERREN: u32 = 1 << 8;
+pub const ITEVTEN: u32 = 1 << 9;
+pub const ITBUFEN: u32 = 1 << 10;
+pub const DMAEN: u32 = 1 << 11;
+pub const LAST: u32 = 1 << 12;
+
+// I2C_OAR1 and I2C_OAR2, F040 RM sections 28.5.3 and 28.5.4.
+pub const ADDMODE: u32 = 1 << 15;
+/// The address in I2C_OAR1 with ADDMODE.
+pub const ADD: u32 = 0x3FF;
+pub const ENDUAL: u32 = 1 << 0;
+
+// I2C_SR1, section 25.5.5.
+pub const SB: u32 = 1 << 0;
+pub const ADDR: u32 = 1 << 1;
+pub const BTF: u32 = 1 << 2;
+/// Not on the PY32F030.
+pub const ADD10: u32 = 1 << 3;
+pub const STOPF: u32 = 1 << 4;
+pub const RXNE: u32 = 1 << 6;
+pub const TXE: u32 = 1 << 7;
+pub const BERR: u32 = 1 << 8;
+pub const ARLO: u32 = 1 << 9;
+pub const AF: u32 = 1 << 10;
+pub const OVR: u32 = 1 << 11;
+
+// I2C_SR2, section 25.5.6.
+pub const MSL: u32 = 1 << 0;
+pub const BUSY: u32 = 1 << 1;
+pub const TRA: u32 = 1 << 2;
+pub const GENCALL: u32 = 1 << 4;
+pub const DUALF: u32 = 1 << 7;
+
+// I2C_CCR, section 25.5.7.
+pub const CCR: u32 = 0xFFF;
+pub const DUTY: u32 = 1 << 14;
+pub const FS: u32 = 1 << 15;
+
+// I2C_FLTR, RM0383 section 18.6.10.
+pub const DNF: u32 = 0xF;
+pub const ANOFF: u32 = 1 << 4;
+
+/// The flags of I2C_SR1 that ITERREN lets request the interrupt, and that
+/// software clears by writing 0.
+const ERRORS: u32 = BERR | ARLO | AF | OVR;
+
+/// The bits of I2C_CR1 that every series has a model of.
+pub const CR1: u32 = PE | ENGC | NOSTRETCH | START | STOP | ACK | POS | SWRST;
+
+/// The registers of the STM32F4's I2C, with the reset values of RM0383 section
+/// 18.6.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "OAR1", offset: reg::OAR1, reset: Some(0) },
+    ModelledRegister { name: "OAR2", offset: reg::OAR2, reset: Some(0) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "SR1", offset: reg::SR1, reset: Some(0) },
+    ModelledRegister { name: "SR2", offset: reg::SR2, reset: Some(0) },
+    ModelledRegister { name: "CCR", offset: reg::CCR, reset: Some(0) },
+    ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(2) },
+    ModelledRegister { name: "FLTR", offset: reg::FLTR, reset: Some(0) },
+];
+
+/// Bits of a register, by its offset, that a series refuses to have set, and
+/// what the fault calls them. The first that match name it.
+pub type Refused = &'static [(u32, u32, &'static str)];
+
+/// What every series refuses.
+const REFUSED: Refused = &[
+    (reg::CR1, ENPEC | PEC, "the I2C's packet error checking (ENPEC, PEC)"),
+    (reg::CR2, !(FREQ | ITERREN | ITEVTEN | ITBUFEN | DMAEN | LAST), "a reserved bit of I2C_CR2"),
+    (reg::DR, !0xFF, "a reserved bit of I2C_DR"),
+    (reg::CCR, !(CCR | DUTY | FS), "a reserved bit of I2C_CCR"),
+    (reg::TRISE, !0x3F, "a reserved bit of I2C_TRISE"),
+];
+
+/// The bits of SMBus mode in I2C_CR1, on a series that has it.
+pub const SMBUS_MODE: (u32, u32, &str) = (
+    reg::CR1,
+    SMBUS | SMBTYPE | ENARP | ALERT,
+    "the I2C's SMBus mode (SMBUS, SMBTYPE, ENARP, ALERT)",
+);
+
+/// What sets the I2C of one series apart from that of another.
+pub struct Traits {
+    /// What it refuses beside what every series does.
+    pub refused: Refused,
+    /// What is wrong with a value for I2C_OAR1, if anything beside that is.
+    pub check_oar1: fn(u32) -> Option<&'static str>,
+    /// It has I2C_OAR2, and 10-bit addresses with ADD10 and ADDMODE.
+    pub addresses: bool,
+    /// It has I2C_FLTR.
+    pub filter: bool,
+    /// With POS, a controller takes ACK for its first byte as ADDR is set, and
+    /// not as it is cleared.
+    pub early_ack: bool,
+    /// I2C_OAR1 and I2C_TRISE after reset.
+    pub oar1: u32,
+    pub trise: u32,
+    /// The least FREQ, and the least in fast mode, if the model checks it.
+    pub least_freq: Option<(u32, u32)>,
+    /// Whether the DMA may use a byte of I2C_DR.
+    pub bytes: bool,
+    /// Whether I2C_CR1 works as 0 without the clock.
+    pub without_clock: bool,
+    /// The number of a request of a peripheral at the DMA's router, if the chip
+    /// has one.
+    pub request: fn(&str, &str) -> Option<u32>,
+    /// The erratum of a misplaced STOP while START is set, if it has one.
+    pub misplaced_stop: Option<&'static str>,
+}
+
+/// The STM32F4's. RM0383 rev 4 chapter 18.
+const TRAITS: Traits = Traits {
+    refused: &[
+        SMBUS_MODE,
+        (reg::CR1, !CR1, "a reserved bit of I2C_CR1"),
+        (reg::OAR1, !(ADDMODE | 1 << 14 | ADD), "a reserved bit of I2C_OAR1"),
+        (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
+        (reg::FLTR, DNF, "the I2C's digital noise filter (DNF)"),
+        (reg::FLTR, !ANOFF, "a reserved bit of I2C_FLTR"),
+    ],
+    check_oar1: |_| None,
+    addresses: true,
+    filter: true,
+    early_ack: true,
+    oar1: 0,
+    trise: 2,
+    least_freq: Some((2, 4)),
+    bytes: false,
+    without_clock: false,
+    // The DMA has no model. Its registers are a fault, so that it cannot have
+    // the last item that LAST waits for.
+    request: |_, _| None,
+    misplaced_stop: Some(
+        "a START may not be sent properly if another controller sends a STOP in the middle of a \
+         byte while START is set (ES0287 rev 6 section 2.9.3)",
+    ),
+};
+
+/// The signals of the I2C.
+pub const SIGNALS: &[(&str, Direction)] = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
+
+/// A line of the bus: the I2C's driver on its signal, and the signal
+/// that reads the pin back.
+#[derive(Clone, Copy)]
+struct Line {
+    driver: DriverId,
+    input: NetId,
+}
+
+/// Add an I2C interface, with its SCL and SDA signals.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&TRAITS, description, cx);
+}
+
+/// Add an I2C interface with the `traits` of its series.
+pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
+    let name = &description.name;
+    let mut line = |signal: &str| {
+        let signal = format!("{name}_{signal}");
+        let output = cx.signal(&signal);
+        let driver = cx.sim.add_driver(output, INTERNAL);
+        Line { driver, input: cx.signal(&input_signal(&signal)) }
+    };
+    let (scl, sda) = (line("SCL"), line("SDA"));
+    let irqs = match *description.interrupts.as_slice() {
+        [irq] => [irq, irq],
+        [events, errors] => [events, errors],
+        _ => panic!("the I2C has one interrupt or two"),
+    };
+    let regs = Regs {
+        traits,
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(name),
+        irqs,
+        scl,
+        sda,
+        rx_request: (traits.request)(name, "RX"),
+        requests: Requests::add(name, cx),
+        state: State::new(traits),
+        pclk: 1,
+        enabled: 0,
+        free_at: 0,
+        requested_before: 0,
+        changed_at: 0,
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Follow the bus, and run the transfers of both roles: the controller's from
+/// START to STOP, and the target's from another controller's START.
+async fn behaviour(cx: Cx<Regs>) {
+    let mut bus = Bus::new(&cx);
+    loop {
+        let result = if bus.look() == Event::Start && cx.regs(|regs| regs.state.cr1 & PE != 0) {
+            Target::new(&mut bus).run().await
+        } else {
+            match cx.regs(|regs| regs.may_start()) {
+                Some(cycle) if cycle <= cx.now() => {
+                    let result = Controller::new(&mut bus).run().await;
+                    bus.resume();
+                    result
+                }
+                cycle => {
+                    bus.wait(cycle).await;
+                    Ok(())
+                }
+            }
+        };
+        // A reset released the lines. A fault stops the machine.
+        if let Err(Stopped::Faulted) = result {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// What a reset clears.
+#[derive(Clone, Debug, Default)]
+struct State {
+    cr1: u32,
+    cr2: u32,
+    oar1: u32,
+    oar2: u32,
+    ccr: u32,
+    trise: u32,
+    fltr: u32,
+    /// I2C_SR1, but for TxE: see [`State::sr1`].
+    sr1: u32,
+    sr2: u32,
+    /// The address byte written to I2C_DR for SB or ADD10.
+    address: Option<u8>,
+    /// The byte in I2C_DR that is to be sent.
+    tx: Option<u8>,
+    /// The last byte received into I2C_DR.
+    rx: u8,
+    /// A byte received while RxNE was set, still in the shift register.
+    shift: Option<u8>,
+    /// The last byte that went from I2C_DR to a controller.
+    sent: u8,
+    /// The I2C sends the bytes of the transfer under way, as I2C_DR gets them.
+    sending: bool,
+    /// The transfer under way is the controller's own.
+    controlling: bool,
+    /// The transfer under way is to this target, which has not had or sent a
+    /// NACK.
+    addressed: bool,
+    /// I2C_SR1 was read since SB or ADD10 was set: a write to I2C_DR clears it.
+    seen_sb: bool,
+    /// I2C_SR1 was read with ADDR set: a read of I2C_SR2 clears ADDR.
+    seen_addr: bool,
+    /// I2C_SR1 was read with STOPF set: a write to I2C_CR1 clears STOPF.
+    seen_stopf: bool,
+    /// The access before this one was a read of I2C_SR1, which has a read of
+    /// I2C_SR2 clear ADDR too.
+    after_sr1: bool,
+}
+
+impl State {
+    fn new(traits: &Traits) -> State {
+        State { oar1: traits.oar1, trise: traits.trise, ..State::default() }
+    }
+
+    fn sr1(&self) -> u32 {
+        self.sr1 | if self.sending && self.tx.is_none() { TXE } else { 0 }
+    }
+
+    fn busy(&self) -> bool {
+        self.sr2 & BUSY != 0
+    }
+
+    /// Whether the I2C takes part in a transfer, as a controller or a target.
+    fn transferring(&self) -> bool {
+        self.controlling || self.addressed
+    }
+
+    /// Whether ACK and POS ask for an ACK of the byte that has come in, where
+    /// `before` is ACK as the byte before was answered.
+    fn acknowledges(&self, before: &mut bool) -> bool {
+        let now = self.cr1 & ACK != 0;
+        let before = std::mem::replace(before, now);
+        if self.cr1 & POS != 0 { before } else { now }
+    }
+
+    /// Whether I2C_DR has a byte that was not read.
+    fn is_full(&self) -> bool {
+        self.sr1 & RXNE != 0
+    }
+
+    /// Put a byte that has come in into I2C_DR. If that is full the byte stays
+    /// in the shift register, with BTF set. Returns whether it does.
+    fn store(&mut self, byte: u8) -> bool {
+        if self.is_full() {
+            self.shift = Some(byte);
+            self.sr1 |= BTF;
+            return true;
+        }
+        self.rx = byte;
+        self.sr1 |= RXNE;
+        false
+    }
+
+    /// What a START or a STOP clears.
+    fn end_transfer(&mut self) {
+        self.sr1 &= !BTF;
+        self.sr2 &= !(TRA | GENCALL | DUALF);
+        self.sending = false;
+        self.addressed = false;
+        self.tx = None;
+        self.seen_sb = false;
+    }
+}
+
+/// The registers, and what the model needs beside them.
+#[derive(Clone)]
+pub struct Regs {
+    traits: &'static Traits,
+    base: u32,
+    names: Names,
+    gate: Gate,
+    /// The interrupts of the events and of the errors, which may be one.
+    irqs: [u32; 2],
+    scl: Line,
+    sda: Line,
+    /// The number of the RX request at the DMA's router.
+    rx_request: Option<u32>,
+    requests: Requests,
+    state: State,
+    /// HCLK cycles per PCLK period, from when PE was set.
+    pclk: u64,
+    /// Counts PE being cleared and resets, so that a run of the controller can
+    /// tell that one happened since it began.
+    enabled: u64,
+    /// When the last STOP came.
+    free_at: u64,
+    /// The interrupt requests before their last change, and the cycle of that
+    /// change.
+    requested_before: u64,
+    changed_at: u64,
+}
+
+impl Regs {
+    /// SCL's low and high times, in periods of PCLK (section 25.5.7).
+    fn clock(&self) -> (u64, u64) {
+        let ccr = u64::from(self.state.ccr & CCR);
+        match (self.state.ccr & FS != 0, self.state.ccr & DUTY != 0) {
+            (false, _) => (ccr, ccr),
+            (true, false) => (2 * ccr, ccr),
+            (true, true) => (16 * ccr, 9 * ccr),
+        }
+    }
+
+    /// 300 ns in periods of PCLK, by FREQ: from SCL's fall to a change of SDA.
+    fn hold(&self) -> u64 {
+        (u64::from(self.state.cr2 & FREQ) * 300).div_ceil(1000)
+    }
+
+    /// If START is set and the bus is idle, the cycle at which the START can
+    /// come.
+    fn may_start(&self) -> Option<u64> {
+        let start = self.state.cr1 & START != 0 && !self.state.busy();
+        start.then(|| self.free_at + self.clock().0 * self.pclk)
+    }
+
+    /// What is wrong with FREQ, if anything is. Section 25.5.2: it "must be
+    /// configured with the value of the APB clock frequency". Puya's HAL rounds
+    /// it down.
+    // Not checked on the PY32: the least FREQ, which is 4 MHz, or 12 MHz in
+    // fast mode, in section 25.5.2, 2 or 4 MHz in sections 25.3.4 and 25.3.5,
+    // and 2 or 9 MHz in table 5-33 of the Datasheet V1.8.
+    fn wrong_frequency(&self, cx: &BusCx) -> Option<&'static str> {
+        let pclk = cx.shared::<Shared>().clocks.hclk() / self.pclk;
+        let freq = self.state.cr2 & FREQ;
+        // RM0383 section 18.3.3: "at least: 2 MHz in Sm mode, 4 MHz in Fm
+        // mode". That PCLK does not exceed 50 MHz is RCC's to check.
+        if let Some((standard, fast)) = self.traits.least_freq
+            && freq < if self.state.ccr & FS != 0 { fast } else { standard }
+        {
+            return Some("an I2C_CR2 FREQ below the least that the manual allows");
+        }
+        let freq = u64::from(freq) * 1_000_000;
+        (pclk.abs_diff(freq) >= 1_000_000)
+            .then_some("an I2C_CR2 FREQ that is not PCLK's frequency in MHz")
+    }
+
+    /// What keeps the controller from sending a START with these settings, if
+    /// anything does.
+    fn unusable(&self, cx: &BusCx) -> Option<&'static str> {
+        let State { ccr, trise, .. } = self.state;
+        let wrong = self.wrong_frequency(cx);
+        if wrong.is_some() {
+            return wrong;
+        }
+        // Section 25.5.7, note 1.
+        let (least, high) = match ccr & (FS | DUTY) {
+            fast if fast == FS | DUTY => (1, 9 * (ccr & CCR)),
+            _ => (4, ccr & CCR),
+        };
+        if ccr & CCR < least {
+            return Some("an I2C_CCR below the least that the manual allows");
+        }
+        // The high time could end before the controller looks at SCL.
+        if trise >= high {
+            return Some("an I2C_TRISE that is not below SCL's high time");
+        }
+        None
+    }
+
+    /// Whether LAST asks for a NACK for the byte being received: the DMA
+    /// channel that reads I2C_DR has one item left.
+    ///
+    /// Section 25.3.8: "the DMA controller sends a hardware signal EOT_1, which
+    /// corresponds to DMA transmission (byte number - 1). If the LAST bit is
+    /// set in the I2C_CR2 register, the hardware will automatically send a NACK
+    /// after sending the next byte after EOT_1."
+    fn last_by_dma(&self, cx: &BusCx) -> bool {
+        let routes = &cx.shared::<Shared>().dma;
+        self.state.cr2 & (LAST | DMAEN) == LAST | DMAEN
+            && self
+                .rx_request
+                .and_then(|request| routes.channel(request))
+                .is_some_and(|x| routes.left.get(x) == Some(&1))
+    }
+
+    /// Drive the DMA requests that changed (section 25.3.8), and tell the gate
+    /// what closing it does from now on.
+    fn drive_outputs(&mut self, cx: &mut BusCx) {
+        let sr1 = if self.state.cr2 & DMAEN != 0 { self.state.sr1() } else { 0 };
+        for (driver, drive) in self.requests.changes([sr1 & TXE != 0, sr1 & RXNE != 0]) {
+            cx.drive(driver, drive);
+        }
+        let hold = self.hold_of_gate();
+        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+    }
+
+    /// What closing the gate does to the I2C.
+    fn hold_of_gate(&self) -> Hold {
+        if self.state.cr1 & START == 0 && !self.state.transferring() {
+            Hold::Idle
+        } else if self.pclk > 1 {
+            Hold::Unstoppable("stopping the clock of a busy I2C with an APB prescaler above 1")
+        } else {
+            Hold::Working("an I2C interface")
+        }
+    }
+
+    // ---- interrupts ----
+
+    /// The lines of the interrupts requested. Table 25-1.
+    fn request(&self) -> u64 {
+        let (sr1, cr2) = (self.state.sr1(), self.state.cr2);
+        let buffer = if cr2 & ITBUFEN != 0 { TXE | RXNE } else { 0 };
+        let event = cr2 & ITEVTEN != 0 && sr1 & (SB | ADDR | ADD10 | STOPF | BTF | buffer) != 0;
+        let error = cr2 & ITERREN != 0 && sr1 & ERRORS != 0;
+        u64::from(event) << self.irqs[0] | u64::from(error) << self.irqs[1]
+    }
+
+    /// Change something at `cycle`, keeping the interrupt request from before
+    /// for that cycle: a flag requests the interrupt from the next.
+    fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.request();
+        let result = change(self);
+        if self.request() != before && self.changed_at != cycle {
+            self.requested_before = before;
+            self.changed_at = cycle;
+        }
+        result
+    }
+
+    // ---- registers ----
+
+    fn read_register(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
+        let state = &mut self.state;
+        let after_sr1 = std::mem::replace(&mut state.after_sr1, offset == reg::SR1);
+        Ok(match offset {
+            reg::CR1 => state.cr1,
+            reg::CR2 => state.cr2,
+            reg::OAR1 => state.oar1,
+            reg::OAR2 if self.traits.addresses => state.oar2,
+            reg::DR => {
+                let byte = state.rx;
+                // Section 25.5.5, RxNE: "When BTF is set, reading data does not
+                // clear the RxNE bit because the data register is still full."
+                match state.shift.take() {
+                    Some(next) => state.rx = next,
+                    None => state.sr1 &= !RXNE,
+                }
+                if !state.sending {
+                    state.sr1 &= !BTF;
+                }
+                u32::from(byte)
+            }
+            reg::SR1 => {
+                state.seen_addr |= state.sr1 & ADDR != 0;
+                state.seen_sb |= state.sr1 & (SB | ADD10) != 0;
+                state.seen_stopf |= state.sr1 & STOPF != 0;
+                state.sr1()
+            }
+            reg::SR2 => {
+                // Section 25.5.6: "Even if the ADDR flag is set after reading
+                // the I2C_SR1 register, reading the I2C_SR2 register after
+                // reading I2C_SR1 will clear the ADDR flag." That cannot be so
+                // for any read of I2C_SR1 before: the interrupt handler of
+                // Puya's HAL reads I2C_SR2 before I2C_SR1, and finds ADDR set
+                // although it has read I2C_SR1 for SB.
+                // TODO: check on hardware which accesses between the two reads
+                // keep ADDR from being cleared.
+                if state.seen_addr || after_sr1 {
+                    // A target sends from here on. A controller has yet to go
+                    // on with the transfer.
+                    let sends = state.sr1 & ADDR != 0 && state.addressed;
+                    state.sending |= sends && state.sr2 & TRA != 0;
+                    state.sr1 &= !ADDR;
+                    state.seen_addr = false;
+                }
+                state.sr2
+            }
+            reg::CCR => state.ccr,
+            reg::TRISE => state.trise,
+            reg::FLTR if self.traits.filter => state.fltr,
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if value & SWRST != 0 {
+            self.enable(false, cx);
+            self.state = State { cr1: SWRST, ..State::new(self.traits) };
+            return Ok(());
+        }
+        let old = self.state.cr1;
+        if value & (START | STOP) == START | STOP {
+            return refuse("setting the I2C's START and STOP together");
+        }
+        if value & STOP != 0 && !self.state.controlling {
+            // Section 25.5.1, STOP: "In Slave Mode", "Release the SCL and SDA
+            // lines after the current byte transfer".
+            return refuse(if self.state.addressed {
+                "setting STOP as an I2C target"
+            } else {
+                "setting STOP outside an I2C transfer"
+            });
+        }
+        if value & PE == 0 && self.state.transferring() {
+            // Section 25.5.1, PE: "In master mode, this bit must never be
+            // cleared until the communication has ended." A target is disabled
+            // "after the current communication ends".
+            return refuse("clearing PE during an I2C transfer");
+        }
+        if old & (START | STOP) != 0 {
+            cx.report(Finding::busy(cx.time(), "I2C_CR1, written with START or STOP still set"));
+        }
+        if (old ^ value) & PE != 0 {
+            self.enable(value & PE != 0, cx);
+        }
+        self.state.cr1 = value;
+        if std::mem::take(&mut self.state.seen_stopf) {
+            self.state.sr1 &= !STOPF;
+        }
+        if value & PE == 0 {
+            // Section 25.5.1 and the flags of section 25.5.5: "cleared by
+            // hardware when PE = 0".
+            let State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, .. } = self.state;
+            let cr1 = cr1 & !(START | STOP | ACK | POS);
+            let sr2 = sr2 & BUSY;
+            self.state = State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, ..State::default() };
+        }
+        Ok(())
+    }
+
+    /// PE set, or cleared by software or a reset: hold PCLK while it is set,
+    /// and release the lines once it is not.
+    fn enable(&mut self, on: bool, cx: &mut BusCx) {
+        if on == (self.state.cr1 & PE != 0) {
+            return;
+        }
+        let shared = cx.shared_mut::<Shared>();
+        shared.clocks.hold_pclk(on);
+        self.pclk = shared.clocks.apb_divider();
+        if !on {
+            self.enabled += 1;
+            cx.drive(self.scl.driver, Drive::HighZ);
+            cx.drive(self.sda.driver, Drive::HighZ);
+        }
+    }
+
+    fn write_dr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let state = &mut self.state;
+        if state.sr1 & (SB | ADD10) != 0 {
+            if !std::mem::take(&mut state.seen_sb) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "writing the address to I2C_DR without reading I2C_SR1 after SB or \
+                           ADD10 was set",
+                });
+            }
+            state.sr1 &= !(SB | ADD10);
+            state.address = Some(value);
+        } else if state.sending {
+            if state.tx.is_some() {
+                cx.report(Finding::busy(cx.time(), "I2C_DR, written with TxE clear"));
+            }
+            state.tx = Some(value);
+        } else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing I2C_DR other than for SB or TxE",
+            });
+        }
+        Ok(())
+    }
+
+    /// What the series refuses about a write, if anything.
+    fn refused(&self, offset: u32, value: u32) -> Option<&'static str> {
+        let mut refused = REFUSED.iter().chain(self.traits.refused);
+        let bits = refused.find(|&&(at, bits, _)| at == offset && value & bits != 0);
+        let oar1 = || (offset == reg::OAR1).then(|| (self.traits.check_oar1)(value)).flatten();
+        bits.map(|&(.., what)| what).or_else(oar1)
+    }
+
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if let Some(what) = self.refused(offset, value) {
+            return refuse(what);
+        }
+        if self.state.cr1 & SWRST != 0 && offset != reg::CR1 {
+            return refuse("writing an I2C register while SWRST is set");
+        }
+        let enabled = self.state.cr1 & PE != 0;
+        let state = &mut self.state;
+        state.after_sr1 = false;
+        match offset {
+            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR2 => {
+                if enabled && (state.cr2 ^ value) & FREQ != 0 {
+                    return refuse("changing I2C_CR2's FREQ while PE is set");
+                }
+                state.cr2 = value;
+            }
+            reg::OAR1 => state.oar1 = value,
+            reg::OAR2 if self.traits.addresses => state.oar2 = value,
+            reg::DR => self.write_dr(value as u8, cx)?,
+            // Section 25.5.5: the errors are cleared by writing 0, and the rest
+            // is read-only.
+            reg::SR1 => state.sr1 &= value | !ERRORS,
+            reg::SR2 => {}
+            // Sections 25.5.7 and 25.5.8: only "when PE = 0".
+            reg::CCR if enabled && state.ccr != value => {
+                return refuse("changing I2C_CCR while PE is set");
+            }
+            reg::TRISE if enabled && state.trise != value => {
+                return refuse("changing I2C_TRISE while PE is set");
+            }
+            reg::CCR => state.ccr = value,
+            reg::TRISE => state.trise = value,
+            // RM0383 section 18.6.10: "only when the I2C is disabled (PE = 0)".
+            reg::FLTR if self.traits.filter => {
+                if enabled && state.fltr != value {
+                    return refuse("changing I2C_FLTR while PE is set");
+                }
+                state.fltr = value;
+            }
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    /// Whether an access with the clock off has no effect in any case, as
+    /// I2C_CR1 is 0 and `value`, which is written, is too.
+    fn is_idle(&self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> bool {
+        let cr1 = addr - self.base == reg::CR1 && size != Size::Byte;
+        self.traits.without_clock
+            && !self.gate.is_on(cx)
+            && cr1
+            && (self.state.cr1, value) == (0, 0)
+    }
+
+    /// The offset of the register an access is to.
+    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C interface with its clock disabled in RCC",
+            });
+        }
+        let offset = addr - self.base;
+        // Section 25.5: "Registers can be accessed half-word or word." The DMA
+        // reaches I2C_DR with the size of its channel's PSIZE, which Puya's HAL
+        // sets to a byte.
+        // TODO: check on hardware what a byte access to another register does.
+        if size == Size::Byte && !(self.traits.bytes && offset == reg::DR) {
+            return Err(PeripheralFault::Unmodelled {
+                what: if self.traits.bytes {
+                    "a byte access to an I2C register other than DR"
+                } else {
+                    "a byte access to an I2C register"
+                },
+            });
+        }
+        if offset & 3 != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to a reserved half of an I2C register",
+            });
+        }
+        Ok(offset)
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.is_idle(addr, size, 0, cx) {
+            return Ok(0);
+        }
+        let result = self.check_access(addr, size, cx).and_then(|offset| {
+            let cycle = cx.cycle;
+            if matches!(offset, reg::DR | reg::SR2) {
+                // The controller may be holding SCL low for this read.
+                cx.wake();
+            }
+            self.noting(cycle, |regs| regs.read_register(offset))
+        });
+        self.drive_outputs(cx);
+        result
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if self.is_idle(addr, size, value, cx) {
+            return Ok(());
+        }
+        let result = self.check_access(addr, size, cx).and_then(|offset| {
+            let cycle = cx.cycle;
+            self.noting(cycle, |regs| regs.write_register(offset, value, cx))
+        });
+        self.drive_outputs(cx);
+        result
+    }
+}
+
+/// Each access drives the DMA requests that it changes.
+impl Registers for Regs {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        if cycle > self.changed_at { self.request() } else { self.requested_before }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && (self.state.cr1 & START != 0 || self.state.transferring()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode during an I2C transfer, whose clock it stops",
+            });
+        }
+        Ok(false)
+    }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.state.cr1 & PE != 0 {
+            shared.clocks.hold_pclk(false);
+        }
+        self.clone_from(initial);
+        Ok(())
+    }
+}
