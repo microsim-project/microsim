@@ -557,10 +557,11 @@ impl<'a> BusCx<'a> {
         let start = match source {
             OscillatorSource::Chip => Oscillate::Follow(self.time()),
             OscillatorSource::Own { hz, first } => Oscillate::Start { first, hz: Some(hz) },
-            OscillatorSource::Phased { hz, phase } => {
-                let lead = Clock::starting(hz, phase);
-                let first =
-                    lead.time_of_edge(lead.edge_at_or_after(self.time() + Time::from_ps(1)));
+            OscillatorSource::Phased { hz, phase, lead } => {
+                let after = self.time() + Time::from_ps(1);
+                let grid = Clock::starting(hz, phase);
+                let first = grid.time_of_edge(grid.edge_at_or_after(after));
+                let first = lead.filter(|&lead| lead >= after && lead < first).unwrap_or(first);
                 Oscillate::Phased { first, hz, phase }
             }
         };
@@ -681,7 +682,7 @@ impl<'a> BusCx<'a> {
     /// switches the clock once an oscillator is ready, from that cycle on.
     /// The last request wins.
     pub fn set_frequency(&mut self, from_edge: u64, rate: impl Into<Rate>) {
-        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: None });
+        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: None, at: None });
     }
 
     /// Switch the chip's clock to a running oscillator of `rate` whose edges
@@ -690,7 +691,24 @@ impl<'a> BusCx<'a> {
     /// time, and those after it follow. Asked for as [`Self::set_frequency`]
     /// is.
     pub fn switch_clock(&mut self, from_edge: u64, rate: impl Into<Rate>, phase: Time) {
-        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: Some(phase) });
+        let (rate, phase) = (rate.into(), Some(phase));
+        self.frequency = Some(ClockChange { from_edge, rate, phase, at: None });
+    }
+
+    /// Switch the chip's clock to a running oscillator of `rate` whose edges
+    /// fall at `phase` and whole periods from it, with edge `from_edge` at the
+    /// first of them at or after `at`, as a synchronised switch holds the old
+    /// clock until an edge of the new one. Asked for as
+    /// [`Self::set_frequency`] is.
+    pub fn synchronise_clock(
+        &mut self,
+        from_edge: u64,
+        rate: impl Into<Rate>,
+        phase: Time,
+        at: Time,
+    ) {
+        let (rate, phase, at) = (rate.into(), Some(phase), Some(at));
+        self.frequency = Some(ClockChange { from_edge, rate, phase, at });
     }
 
     /// The change of the chip's clock that was asked for.

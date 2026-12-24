@@ -113,7 +113,12 @@ pub enum OscillatorSource {
     /// A clock of `hz` of its own whose edges fall at `phase` and whole
     /// periods from it, from the first after the time being processed: one
     /// whose edges a peripheral works out from the same phase.
-    Phased { hz: u64, phase: Time },
+    ///
+    /// With a `lead` after the time being processed and before the first of
+    /// them, the first edge is at `lead`, and those after it are the clock's
+    /// after it: the old clock's last edge, which a synchronised switch keeps
+    /// before those of the new one.
+    Phased { hz: u64, phase: Time, lead: Option<Time> },
 }
 
 /// What a peripheral asked of an oscillator. See [`BusCx::start_oscillator`].
@@ -126,8 +131,9 @@ pub(crate) enum Oscillate {
     /// Start it, unless it runs, with its first edge at `first`, at `hz`, or
     /// at the frequency it was added with.
     Start { first: Time, hz: Option<u64> },
-    /// Start it, unless it runs, with the edges of a clock of `hz` from
-    /// `phase`, the first of them at `first`.
+    /// Start it, unless it runs, with its first edge at `first`, and then the
+    /// edges of a clock of `hz` from `phase` after it. `first` is one of them
+    /// unless it leads them, as [`OscillatorSource::Phased`] has it.
     Phased { first: Time, hz: u64, phase: Time },
     /// Start it, unless it runs, on the chip's edges after this time.
     Follow(Time),
@@ -245,7 +251,7 @@ impl Domains {
         );
         assert_eq!(domain.clock.changes(), 0, "the oscillator has not been changed yet");
         domain.clock = Clock::starting(hz, domain.clock.time_of_edge(0));
-        domain.clock.change(ClockChange { from_edge: 0, rate: hz.into(), phase });
+        domain.clock.change(ClockChange { from_edge: 0, rate: hz.into(), phase, at: None });
         domain.oscillator = Some(PowerOn::Own(hz));
     }
 
@@ -260,7 +266,7 @@ impl Domains {
             domain.clock.follow(last + 1, &lead, lead.edge_at_or_after(time));
         } else {
             let from_edge = domain.clock.edge_at_or_after(time);
-            let change = ClockChange { from_edge, rate: hz.into(), phase };
+            let change = ClockChange { from_edge, rate: hz.into(), phase, at: None };
             domain.clock.change_at(time, change);
         }
         domain.own_edges = true;
@@ -409,9 +415,16 @@ impl Domains {
                 domain.clock.follow(last + 1, &lead, 0);
             }
             (Oscillate::Phased { first, hz, phase }, Some(last)) => {
-                let lead = Clock::starting(hz, phase);
-                let edge = lead.edge_at_or_after(first);
-                self.domains[id.0].clock.follow(last + 1, &lead, edge);
+                let grid = Clock::starting(hz, phase);
+                let edge = grid.edge_at_or_after(first);
+                let clock = &mut self.domains[id.0].clock;
+                if grid.time_of_edge(edge) == first {
+                    clock.follow(last + 1, &grid, edge);
+                } else {
+                    // The lead, and then the clock's edges after it.
+                    clock.follow(last + 1, &Clock::starting(hz, first), 0);
+                    clock.follow(last + 2, &grid, grid.edge_at_or_after(first + Time::from_ps(1)));
+                }
             }
             (Oscillate::Follow(at), Some(last)) => {
                 let from = self.last_chip_edge(at) + 1;
@@ -602,7 +615,7 @@ mod tests {
 
     /// Change the chip's clock to `hz` from its edge `from_edge`.
     fn set_chip(domains: &mut Domains, from_edge: u64, hz: u64) {
-        let change = ClockChange { from_edge, rate: hz.into(), phase: None };
+        let change = ClockChange { from_edge, rate: hz.into(), phase: None, at: None };
         domains.change_chip(Time::ZERO, change);
     }
 

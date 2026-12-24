@@ -495,7 +495,7 @@ impl Regs {
                 }
                 tick
             }
-            None => Tick { hz: cx.clock.hz(), phase: cx.clock.time_of_edge(cx.cycle) },
+            None => Tick::new(cx.clock.hz(), cx.clock.time_of_edge(cx.cycle)),
         };
         let hz = tick.hz / divider;
         if !FTG.contains(&hz) {

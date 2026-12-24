@@ -746,12 +746,12 @@ impl Regs {
             });
         }
         let line = match ssel {
-            0 => return Ok((Tick { hz: self.params.osc_hz, phase: time }, divider, None)),
+            0 => return Ok((Tick::new(self.params.osc_hz, time), divider, None)),
             1 => Line::Aclk,
             2 => {
                 let mclk = cx.chip_clock();
                 let phase = mclk.time_of_edge(mclk.edge_at_or_after(time));
-                return Ok((Tick { hz: mclk.hz(), phase }, divider, None));
+                return Ok((Tick::new(mclk.hz(), phase), divider, None));
             }
             _ => Line::Smclk,
         };

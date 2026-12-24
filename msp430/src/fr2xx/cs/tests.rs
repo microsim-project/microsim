@@ -12,8 +12,10 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
+use crate::bcs::Tick;
 use crate::fr2xx::chip::tests::{config, load, named, of_u1, r};
 use crate::fr2xx::chip::{Config, Standalone};
+use crate::fr2xx::cs::Line;
 use crate::fr2xx::sfr::{IFG1, ifg1};
 use crate::fr2xx::sys::Shared;
 
@@ -296,6 +298,82 @@ fn selms_and_divm_select_and_divide_mclk() {
          jmp ."
     );
     assert_eq!(mclk(&ran(quick(), elf)), 5_000);
+}
+
+/// The chip with the watchdog stopped, which a test drives as a debugger
+/// does, the FLL locking in 1 ms. Its loop of 3 cycles, NOP and JMP, ends a
+/// run at a cycle that is none of every other one.
+fn held() -> Standalone {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc\n again: nop\n jmp again"
+    );
+    load(quick(), elf)
+}
+
+/// Run `mcu` to `time`.
+fn go(mcu: &mut Standalone, time: Time) {
+    let stop = mcu.run_until(time);
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+}
+
+/// Write `value` to `addr` as a debugger does, and give the time of the
+/// write: that of the chip's next cycle.
+fn written(mcu: &mut Standalone, addr: u32, value: u32) -> Time {
+    let time = mcu.chip.clock().time_of_edge(mcu.cycles());
+    mcu.write(addr, Size::Half, value).unwrap();
+    time
+}
+
+/// The time of MCLK's `n`th edge after `time`.
+fn mclk_edge(mcu: &Standalone, time: Time, n: u64) -> Time {
+    let clock = mcu.chip.clock();
+    clock.time_of_edge(clock.edge_at_or_after(time + Time::from_ps(1)) + n - 1)
+}
+
+/// The REFO, at 32768 Hz from power-on.
+fn refo() -> Tick {
+    Tick::new(32_768, Time::ZERO)
+}
+
+/// A switch of MCLK's source is synchronised: "The current clock cycle
+/// continues until the next rising edge. The clock remains high until the
+/// next rising edge of the new clock. The new clock source is selected and
+/// continues with a full high period." SLAU445I section 3.2.14 and figure
+/// 3-7. Switched to the REFO, SELMS = 001b, DCOCLKDIV's cycle ends at its next
+/// edge, and the next cycle at the REFO's edge after the one that MCLK stays
+/// high through. SLAU445I table 3-8.
+#[test]
+fn a_switch_of_mclk_to_the_refo_waits_for_an_edge_of_each_clock() {
+    let mut mcu = held();
+    go(&mut mcu, Time::from_us(300));
+    let at = written(&mut mcu, 0x0188, 0x0101);
+    let dco = Tick::new(1_048_576, Time::ZERO);
+    assert_eq!(dco.at_or_after(at), at, "the write is at an edge of DCOCLKDIV");
+    go(&mut mcu, Time::from_us(500));
+    let last = dco.nth_after(at, 1);
+    assert_eq!(mclk_edge(&mcu, at, 1), last);
+    let hold = refo().nth_after(last, 1);
+    assert_eq!(mclk_edge(&mcu, at, 2), refo().nth_after(hold, 1));
+    assert_eq!(mclk_edge(&mcu, at, 3), refo().nth_after(hold, 2));
+    assert_eq!(mclk(&mcu), 32_768);
+}
+
+/// SMCLK, which MCLK's source gives, switches with it: it has DCOCLKDIV's
+/// next edge, and then the REFO's after the one that it stays high through.
+/// SLAU445I section 3.2.14. MCLK's cycle lasts through both, so the core sees
+/// SMCLK as the peripherals that count it do.
+#[test]
+fn smclk_switches_with_mclk_and_waits_for_an_edge_of_each_clock() {
+    let mut mcu = held();
+    go(&mut mcu, Time::from_us(300));
+    let at = written(&mut mcu, 0x0188, 0x0101);
+    let smclk = mcu.chip.shared::<Shared>().clocks.get(Line::Smclk);
+    let last = Tick::new(1_048_576, Time::ZERO).nth_after(at, 1);
+    let hold = refo().nth_after(last, 1);
+    let edges = [1, 2, 3].map(|n| smclk.nth_after(at, n));
+    assert_eq!(edges, [last, refo().nth_after(hold, 1), refo().nth_after(hold, 2)]);
 }
 
 /// At the factory trim, DCOFTRIMEN clear, the DCO's tap differs from chip to

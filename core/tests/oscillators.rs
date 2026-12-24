@@ -561,7 +561,7 @@ fn a_peripheral_counts_on_when_its_oscillator_switches_its_frequency() {
 /// after 8 µs.
 #[test]
 fn an_oscillator_switched_to_a_phase_has_the_edges_from_it() {
-    let source = OscillatorSource::Phased { hz: HZ, phase: ns(100) };
+    let source = OscillatorSource::Phased { hz: HZ, phase: ns(100), lead: None };
     let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
     let _ = chip.run_until(ns(23_000));
     let expected = [
@@ -578,10 +578,38 @@ fn an_oscillator_switched_to_a_phase_has_the_edges_from_it() {
 /// source are those after the time of the switch. Its edge 6 is at 15.5 µs.
 #[test]
 fn an_oscillator_switched_to_a_phase_starts_after_an_edge_at_the_time_of_the_switch() {
-    let source = OscillatorSource::Phased { hz: HZ, phase: ns(500) };
+    let source = OscillatorSource::Phased { hz: HZ, phase: ns(500), lead: None };
     let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
     let _ = chip.run_until(ns(16_000));
     let expected = [(ns(0), Level::Low), (ns(7_500), Level::High), (ns(15_500), Level::Low)];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// Switched at the chip's cycle 8, 8 µs, to 400 kHz from 0.1 µs with a lead
+/// at 9 µs, the oscillator has its edge 4 at 9 µs and its edges after it at
+/// those of that clock: 5 at 10.1 µs, 6 at 12.6 µs and 7 at 15.1 µs.
+#[test]
+fn an_oscillator_switched_with_a_lead_has_its_first_edge_at_it() {
+    let source = OscillatorSource::Phased { hz: HZ, phase: ns(100), lead: Some(ns(9_000)) };
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
+    let _ = chip.run_until(ns(16_000));
+    let expected = [(ns(0), Level::Low), (ns(7_500), Level::High), (ns(12_600), Level::Low)];
+    assert_eq!(changes(&chip, pins.output), expected);
+}
+
+/// A lead at or before the time of the switch, or after the first edge of
+/// the clock, is left out: here one at 11 µs, after the edge at 10.1 µs.
+#[test]
+fn an_oscillator_switched_with_a_late_lead_leaves_it_out() {
+    let source = OscillatorSource::Phased { hz: HZ, phase: ns(100), lead: Some(ns(11_000)) };
+    let (mut chip, pins) = chip_planned(&[], u64::MAX, true, vec![(8, Act::Switch(source))]);
+    let _ = chip.run_until(ns(23_000));
+    let expected = [
+        (ns(0), Level::Low),
+        (ns(7_500), Level::High),
+        (ns(15_100), Level::Low),
+        (ns(22_600), Level::High),
+    ];
     assert_eq!(changes(&chip, pins.output), expected);
 }
 

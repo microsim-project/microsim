@@ -71,19 +71,27 @@
 //! # The clocks
 //!
 //! MCLK is DCOCLKDIV, the REFO, XT1 or the VLO, by SELMS, divided by DIVM.
-//! SMCLK is MCLK's source divided by DIVM and DIVS. ACLK is the REFO. A change
-//! of MCLK takes effect at once. One above fSYSTEM's 16 MHz, SLASE59F section
-//! 5.3, is a finding. SMCLK, ACLK and the VLO are in what the peripherals
-//! share, as [`Clocks`], with what decides whether they run in a low-power
-//! mode: SMCLKOFF and the clock request enables of CSCTL8, section 3.2.12. The
-//! peripherals that count them hear of the low-power modes themselves.
+//! SMCLK is MCLK's source divided by DIVM and DIVS. ACLK is the REFO. An MCLK
+//! above fSYSTEM's 16 MHz, SLASE59F section 5.3, is a finding. SMCLK, ACLK and
+//! the VLO are in what the peripherals share, as [`Clocks`], with what decides
+//! whether they run in a low-power mode: SMCLKOFF and the clock request enables
+//! of CSCTL8, section 3.2.12. The peripherals that count them hear of the
+//! low-power modes themselves.
 //!
-//! A switch of SMCLK is "synchronized … to avoid critical race conditions",
-//! section 3.2.14, so a peripheral may count on across one. A peripheral that
-//! follows a change of SMCLK, SMCLKOFF or the request enables, as the
-//! watchdog and Timer_A do, hears of it as [`CLOCK_CHANGED`]: it counts the
-//! cycles before at the old rate and the rest at the new. The new clock
-//! counts from the write, without the synchronisation's delay.
+//! A switch of MCLK's source by SELMS, and with it of SMCLK's, is
+//! "synchronized as shown in Figure 3-7 to avoid critical race conditions",
+//! section 3.2.14: "The current clock cycle continues until the next rising
+//! edge. The clock remains high until the next rising edge of the new clock.
+//! The new clock source is selected and continues with a full high period."
+//! So each has the old clock's next edge, and then the new one's after the
+//! one it stays high through, as in the basic clock module+ of the
+//! MSP430G2xx (see [`crate::bcs`]), at the clocks, after their dividers. A
+//! change of a divider or of the DCO's frequency takes effect at the write.
+//!
+//! A peripheral may count on across a change of SMCLK. One that follows a
+//! change of SMCLK, SMCLKOFF or the request enables, as the watchdog and
+//! Timer_A do, hears of it as [`CLOCK_CHANGED`]: it counts the cycles before
+//! at the old rate and the rest at the new.
 //!
 //! # Not modelled
 //!
@@ -269,7 +277,7 @@ impl Clocks {
     /// at `refo` Hz, the VLO at `vlo` Hz and MODCLK at `modclk` Hz, all from
     /// power-on.
     pub fn new(dco: u64, refo: u64, vlo: u64, modclk: u64) -> Clocks {
-        let tick = |hz| Tick { hz, phase: Time::ZERO };
+        let tick = |hz| Tick::new(hz, Time::ZERO);
         Clocks {
             smclk: tick(dco),
             aclk: tick(refo),
@@ -457,6 +465,14 @@ impl Source {
             Source::Low(tick) => tick.hz,
         }
     }
+
+    /// The clock's edges, those of the DCO from `now`, as SMCLK has them.
+    fn tick(self, now: Time) -> Tick {
+        match self {
+            Source::Dco(hz) => Tick::new(hz, now),
+            Source::Low(tick) => tick,
+        }
+    }
 }
 
 /// The clock system.
@@ -481,6 +497,8 @@ pub struct Cs {
     overshoot: bool,
     /// MCLK as the chip last heard of it.
     mclk: Source,
+    /// The SELMS that selected it.
+    selms: u16,
     /// SMCLK's source as the peripherals last heard of it.
     smclk: Option<Source>,
 }
@@ -515,6 +533,7 @@ impl Cs {
             fll: Fll::Locking { at: lock_time, from: Start::Tap(0), fast: false },
             overshoot: false,
             mclk: Source::Dco(0),
+            selms: 0,
             smclk: None,
         };
         cs.mclk = Source::Dco(cs.dcoclkdiv());
@@ -745,7 +764,7 @@ impl Cs {
     /// MCLK's source, undivided: DCOCLKDIV, or the REFO for itself or for XT1,
     /// or the VLO.
     fn source(&self) -> Source {
-        let tick = |hz| Tick { hz, phase: Time::ZERO };
+        let tick = |hz| Tick::new(hz, Time::ZERO);
         match self.ctl[4] & csctl4::SELMS {
             0 => Source::Dco(self.dcoclkdiv()),
             3 => Source::Low(tick(self.vlo)),
@@ -770,9 +789,22 @@ impl Cs {
             let kind = FindingKind::SpeedGrade;
             cx.report(Finding { kind, net: None, time: now, by: BY, component: () });
         }
+        // SLAU445I section 3.2.14: a switch of source keeps the old clock to
+        // its next edge, and then holds it to an edge of the new one.
+        let selms = self.ctl[4] & csctl4::SELMS;
+        let switched = !fresh && selms != self.selms;
+        self.selms = selms;
         if mclk != self.mclk {
             self.mclk = mclk;
             match mclk {
+                // The cycle that ends at the old clock's next edge is the last,
+                // and the next ends at the edge after the one of the new clock
+                // that MCLK stays high through.
+                _ if switched => {
+                    let new = mclk.tick(now);
+                    let hold = new.nth_after(cx.clock.time_of_edge(cx.cycle + 1), 1);
+                    cx.synchronise_clock(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
+                }
                 Source::Dco(hz) => cx.set_frequency(cx.cycle, hz),
                 Source::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
             }
@@ -785,9 +817,10 @@ impl Cs {
         let clocks = &cx.shared::<Shared>().clocks;
         let smclk = match smclk_from {
             _ if !fresh && self.smclk == Some(smclk_from) => clocks.smclk,
-            Source::Dco(hz) => Tick { hz, phase: now },
+            Source::Dco(hz) => Tick::new(hz, now),
             Source::Low(tick) => tick,
         };
+        let smclk = if switched { smclk.synchronised(clocks.smclk, now) } else { smclk };
         let followed = !polled;
         let smclk_changed = smclk != clocks.smclk;
         if smclk_changed && clocks.rigid(Some(Line::Smclk), followed) {
@@ -1008,6 +1041,7 @@ impl Peripheral for Cs {
         }
         self.mode = 0;
         self.mclk = Source::Dco(self.dcoclkdiv());
+        self.selms = 0;
         self.smclk = None;
         self.start_locking(cx.time(), Start::Tap(0))?;
         self.update(cx, true, false)

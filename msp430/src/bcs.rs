@@ -60,20 +60,30 @@
 //! 70% "measured at P2.0/ACLK" from each of them, and falls then. SLAS735J
 //! gives no duty cycle of the VLO, nor of a divided ACLK, so it has none
 //! then.
-//! A change of MCLK takes effect from the cycle of the write, at the next
-//! edge of the oscillator switched to, section 5.2.8. SMCLK and ACLK are in
-//! what the peripherals share, as [`Clocks`]. The peripherals that count
-//! them hear of the low-power modes themselves: SCG1 turns SMCLK off,
-//! SLAU144K section 2.3. Each is in a clock domain of its own, which has the
-//! edges of the clock it counts and those halfway between them, or MCLK's
-//! while it counts neither: see [`Counting`].
+//! SMCLK and ACLK are in what the peripherals share, as [`Clocks`]. The
+//! peripherals that count them hear of the low-power modes themselves: SCG1
+//! turns SMCLK off, SLAU144K section 2.3. Each is in a clock domain of its own,
+//! which has the edges of the clock it counts and those halfway between them,
+//! or MCLK's while it counts neither: see [`Counting`].
 //!
-//! A switch of SMCLK or ACLK is "synchronized … to avoid critical race
-//! conditions", section 5.2.8, so a peripheral may count on across one. A
-//! peripheral that follows a change, as the watchdog and Timer_A do, hears of
-//! it as [`CLOCK_CHANGED`]: it counts the cycles before at the old rate and
-//! the rest at the new. The new clock counts from the write, without the
-//! synchronisation's delay of up to a cycle of each.
+//! A switch of MCLK or SMCLK from one source to another, by SELMx or SELS,
+//! is "synchronized to avoid critical race conditions", section 5.2.8 and
+//! figure 5-9: "The current clock cycle continues until the next rising
+//! edge. The clock remains high until the next rising edge of the new clock.
+//! The new clock source is selected and continues with a full high period."
+//! So the clock has the old one's next edge, and then the new one's after the
+//! one it stays high through: see [`Switched`]. The DCO has no phase that a
+//! document gives: switched to, it has its edges from the time of the
+//! switch. The guide describes the synchronisation at the clocks, after
+//! their dividers, so the model has it there. A change of a divider, of the
+//! DCO's frequency or of the low-frequency oscillator, and a switch from a
+//! clock with no oscillator running, takes effect at the write, as does any
+//! change of ACLK, which has no source to switch.
+//!
+//! A peripheral may count on across a change of SMCLK or ACLK. One that
+//! follows a change, as the watchdog and Timer_A do, hears of it as
+//! [`CLOCK_CHANGED`]: it counts the cycles before at the old rate and the rest
+//! at the new.
 //!
 //! # BCL12
 //!
@@ -122,6 +132,7 @@
 // LFXT1OF is set while P2SEL takes XIN and XOUT for the port, which the model
 // reads from the "LF off" signal of SLAS735J's pin schematic of P2.6.
 
+use std::mem::discriminant;
 use std::ops::RangeInclusive;
 
 use microsim_core::PeripheralFault;
@@ -386,28 +397,75 @@ const CRYSTAL_HZ: RangeInclusive<u64> = 10_001..=50_000;
 
 /// A clock that peripherals count: edges at `phase` and whole periods of
 /// `hz` from it, and none before.
+///
+/// With `switched` it is the clock a synchronised switch gives from the time of
+/// the switch: the old clock's last edge, and then the edges after the one
+/// of this clock that the switch waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tick {
     pub hz: u64,
     pub phase: Time,
+    pub switched: Option<Switched>,
+}
+
+/// The edges of a synchronised switch of clock.
+///
+/// SLAU144K section 5.2.8 and SLAU445I section 3.2.14: "The current clock
+/// cycle continues until the next
+/// rising edge. The clock remains high until the next rising edge of the new
+/// clock. The new clock source is selected and continues with a full high
+/// period."
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switched {
+    /// The old clock's next edge after the switch, its last.
+    pub lead: Time,
+    /// The new clock's next edge after `lead`, which the clock stays high
+    /// through: its edges after it are the clock's.
+    pub hold: Time,
 }
 
 impl Tick {
+    /// A clock of `hz` with its edges from `phase`.
+    pub fn new(hz: u64, phase: Time) -> Tick {
+        Tick { hz, phase, switched: None }
+    }
+
+    /// The clock that a synchronised switch from `old` at `now` gives: the
+    /// old one's next edge, and then this one's edges after the next of them.
+    pub fn synchronised(self, old: Tick, now: Time) -> Tick {
+        let lead = old.nth_after(now, 1);
+        let hold = self.nth_after(lead, 1);
+        Tick { switched: Some(Switched { lead, hold }), ..self }
+    }
+
     fn clock(self) -> Clock {
         Clock::starting(self.hz, self.phase)
     }
 
-    /// The clock divided by `divider`, from the same phase.
+    /// The clock divided by `divider`, from the same phase. A synchronised
+    /// clock is not divided.
     pub(crate) fn divided(self, divider: u64) -> Tick {
-        Tick { hz: self.hz / divider, phase: self.phase }
+        debug_assert!(self.switched.is_none(), "a synchronised clock is divided");
+        Tick::new(self.hz / divider, self.phase)
     }
 
-    /// The edges at or before `time`.
-    pub fn edges_through(self, time: Time) -> u64 {
+    /// The edges of the clock without its synchronisation at or before `time`.
+    fn grid_through(self, time: Time) -> u64 {
         if time < self.phase {
             return 0;
         }
         self.clock().edge_at_or_after(time + Time::from_ps(1))
+    }
+
+    /// The edges at or before `time`.
+    pub fn edges_through(self, time: Time) -> u64 {
+        let grid = self.grid_through(time);
+        match self.switched {
+            None => grid,
+            Some(Switched { lead, hold }) => {
+                u64::from(lead <= time) + grid - self.grid_through(hold.min(time))
+            }
+        }
     }
 
     /// The edges after `from`, up to `to`.
@@ -417,7 +475,13 @@ impl Tick {
 
     /// The time of the `n`th edge after `from`, counting from 1.
     pub fn nth_after(self, from: Time, n: u64) -> Time {
-        self.clock().time_of_edge(self.edges_through(from) + n - 1)
+        let grid = |from: Time, n: u64| self.clock().time_of_edge(self.grid_through(from) + n - 1);
+        match self.switched {
+            Some(Switched { lead, .. }) if from < lead && n == 1 => lead,
+            Some(Switched { lead, hold }) if from < lead => grid(hold, n - 1),
+            Some(Switched { hold, .. }) if from < hold => grid(hold, n),
+            _ => grid(from, n),
+        }
     }
 
     /// The time `halves` half periods after `from`, which is an edge: an
@@ -427,9 +491,11 @@ impl Tick {
     }
 
     /// The clock at twice the frequency, from the same phase, whose even
-    /// edges are this one's.
+    /// edges are this one's. Synchronised, it has the old clock's last edge,
+    /// and then the edges after the one the switch waits for: the first is
+    /// where the clock falls after its full high period.
     fn doubled(self) -> Tick {
-        Tick { hz: 2 * self.hz, phase: self.phase }
+        Tick { hz: 2 * self.hz, ..self }
     }
 
     /// The first edge at or after `time`.
@@ -437,18 +503,29 @@ impl Tick {
         self.nth_after(Time::from_ps(time.as_ps().saturating_sub(1)), 1)
     }
 
-    /// The time the clock falls after its `n`th edge, counting from 0, with
-    /// the clock high for `duty` of each period from its edge.
+    /// The time the clock falls after its `n`th edge without its
+    /// synchronisation, counting from 0, with the clock high for `duty` of each
+    /// period from its edge.
     fn fall(self, n: u64, duty: Ratio) -> Time {
         let (rise, next) = (self.clock().time_of_edge(n), self.clock().time_of_edge(n + 1));
         let high = u128::from((next - rise).as_ps()) * u128::from(duty.as_ppm()) / 1_000_000;
         rise + Time::from_ps(high.try_into().expect("within a period"))
     }
 
+    /// The time the clock falls in the cycle that a synchronised switch
+    /// stretches: after the full high period from the edge it waits for.
+    fn held_fall(self, duty: Ratio) -> Option<(Time, Time)> {
+        let Switched { lead, hold } = self.switched?;
+        Some((lead, self.fall(self.grid_through(hold) - 1, duty)))
+    }
+
     /// The first time after `from` that the clock falls, high for `duty` of
     /// each period from its edges.
     pub fn fall_after(self, from: Time, duty: Ratio) -> Time {
-        let edges = self.edges_through(from);
+        if let Some((_, fall)) = self.held_fall(duty).filter(|&(_, fall)| from < fall) {
+            return fall;
+        }
+        let edges = self.grid_through(from);
         match edges.checked_sub(1).map(|last| self.fall(last, duty)) {
             Some(fall) if fall > from => fall,
             _ => self.fall(edges, duty),
@@ -458,7 +535,10 @@ impl Tick {
     /// Whether the clock is high at `time`: from an edge for `duty` of the
     /// period. Low before its first edge.
     pub fn high_at(self, time: Time, duty: Ratio) -> bool {
-        let edges = self.edges_through(time);
+        if let Some((lead, _)) = self.held_fall(duty).filter(|&(_, fall)| time < fall) {
+            return time >= lead;
+        }
+        let edges = self.grid_through(time);
         edges.checked_sub(1).is_some_and(|last| time < self.fall(last, duty))
     }
 }
@@ -487,7 +567,10 @@ impl Counting {
         }
         self.tick = tick;
         let source = match tick.map(Tick::doubled) {
-            Some(Tick { hz, phase }) => OscillatorSource::Phased { hz, phase },
+            Some(Tick { hz, phase, switched }) => {
+                let lead = switched.map(|switched| switched.lead);
+                OscillatorSource::Phased { hz, phase, lead }
+            }
             None => OscillatorSource::Chip,
         };
         bus.switch_oscillator(bus.domain(), source);
@@ -555,7 +638,7 @@ impl Clocks {
     /// As at power-on: MCLK and SMCLK from the DCO at `dco` Hz, and no ACLK
     /// until the BCS+ starts LFXT1.
     pub fn new(dco: u64) -> Clocks {
-        let smclk = Some(Tick { hz: dco, phase: Time::ZERO });
+        let smclk = Some(Tick::new(dco, Time::ZERO));
         let dco_wake = dco_wake(7, dco);
         Clocks { smclk, aclk: None, aclk_duty: None, mclk_dco: true, dco_wake, counted: Vec::new() }
     }
@@ -648,6 +731,16 @@ enum Mclk {
     Dco(u64),
     /// LFXT1 or the VLO, divided.
     Low(Tick),
+}
+
+impl Mclk {
+    /// The clock's edges, those of the DCO from `now`, as SMCLK has them.
+    fn tick(self, now: Time) -> Tick {
+        match self {
+            Mclk::Dco(hz) => Tick::new(hz, now),
+            Mclk::Low(tick) => tick,
+        }
+    }
 }
 
 /// SMCLK's source, to tell whether it changed.
@@ -774,7 +867,7 @@ impl Bcs {
         let Some(start_up) = circuit.crystal.start_up else {
             return Err(refused("a crystal for LFXT1 that does not give its start-up time"));
         };
-        Ok(Connected { crystal: Some(Tick { hz, phase: cx.time() + start_up }) })
+        Ok(Connected { crystal: Some(Tick::new(hz, cx.time() + start_up)) })
     }
 
     /// The DCO's frequency as the registers set it.
@@ -822,7 +915,7 @@ impl Bcs {
         };
         let low = match (self.connected, self.vlo_on) {
             (Some(connected), _) => connected.crystal,
-            (_, Some(on)) => Some(Tick { hz: self.vlo, phase: on }),
+            (_, Some(on)) => Some(Tick::new(self.vlo, on)),
             _ => None,
         };
 
@@ -840,13 +933,7 @@ impl Bcs {
             None if mclk_low && !fault => self.mclk,
             _ => Mclk::Dco(self.dco_hz()? / divm),
         };
-        if mclk != self.mclk {
-            self.mclk = mclk;
-            match mclk {
-                Mclk::Dco(hz) => cx.set_frequency(cx.cycle, hz),
-                Mclk::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
-            }
-        }
+        self.give_mclk(mclk, fresh, cx);
 
         let divs = divider(self.bcsctl2 & bcsctl2::DIVS, 1);
         let smclk_from = match smclk_low {
@@ -863,8 +950,17 @@ impl Bcs {
         let clocks = &cx.shared::<Shared>().clocks;
         let smclk = match smclk_from {
             _ if !fresh && self.smclk == Some(smclk_from) => clocks.smclk,
-            SmclkFrom::Dco(hz) => Some(Tick { hz, phase: now }),
+            SmclkFrom::Dco(hz) => Some(Tick::new(hz, now)),
             SmclkFrom::Low(tick) => tick,
+        };
+        // SLAU144K section 5.2.8: a switch of source keeps the old clock to its
+        // next edge, and then holds it to an edge of the new one. A clock with
+        // no oscillator running has no edge to wait for.
+        let switched =
+            !fresh && self.smclk.is_some_and(|old| discriminant(&old) != discriminant(&smclk_from));
+        let smclk = match (smclk, clocks.smclk) {
+            (Some(new), Some(old)) if switched => Some(new.synchronised(old, now)),
+            _ => smclk,
         };
         let changed = |line, tick| fresh || clocks.get(line) != tick;
         let duty_changed = clocks.aclk_duty != aclk_duty;
@@ -883,6 +979,27 @@ impl Bcs {
             cx.signal_peripheral(addr, CLOCK_CHANGED);
         }
         Ok(())
+    }
+
+    /// Give the chip `mclk`, if it changed. SLAU144K section 5.2.8: after a
+    /// switch of its source, the cycle that ends at the old clock's next edge
+    /// is the last, and the next ends at the edge after the one of the new
+    /// clock that MCLK stays high through.
+    fn give_mclk(&mut self, mclk: Mclk, fresh: bool, cx: &mut BusCx) {
+        if mclk == self.mclk {
+            return;
+        }
+        let switched = !fresh && discriminant(&mclk) != discriminant(&self.mclk);
+        self.mclk = mclk;
+        match mclk {
+            _ if switched => {
+                let new = mclk.tick(cx.time());
+                let hold = new.nth_after(cx.clock.time_of_edge(cx.cycle + 1), 1);
+                cx.synchronise_clock(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
+            }
+            Mclk::Dco(hz) => cx.set_frequency(cx.cycle, hz),
+            Mclk::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
+        }
     }
 
     /// The register at `addr`, if the access may be made.

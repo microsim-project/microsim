@@ -24,6 +24,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - MSP430G2553 and MSP430FR2433: the serial ports go on with a new clock after
   a change of it between characters, and Timer_A's capture of ACLK and the
   MSP430FR2433's RTC counter across one, where that faulted before.
+- MSP430G2553 and MSP430FR2433: a switch of MCLK's or SMCLK's source waits for
+  the old clock's next edge, and then for one of the new clock, as the guides'
+  synchronisation does. Before, the new clock counted from the write.
 - STM32G071: TAMP_IN1 on PC13 no longer sets its flag as it is enabled at its
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.

@@ -374,7 +374,7 @@ impl Chip {
                         let BoardClock { hz, phase } = clock;
                         self.rate = hz.into();
                         let rate = self.rate;
-                        let change = ClockChange { from_edge, rate, phase };
+                        let change = ClockChange { from_edge, rate, phase, at: None };
                         self.domains.change_chip(time, change);
                     } else if self.has_run {
                         self.domains.restart_oscillator(domain, clock, time);
@@ -844,7 +844,8 @@ impl Chip {
         // come.
         if self.clock().rate() != rate || self.clock().changes_after(cycle) {
             let now = self.clock().time_of_edge(cycle);
-            self.domains.change_chip(now, ClockChange { from_edge: cycle, rate, phase: None });
+            self.domains
+                .change_chip(now, ClockChange { from_edge: cycle, rate, phase: None, at: None });
         }
         let changed = self.domains.reset(cycle);
         self.io.domains_changed(&changed, cycle);

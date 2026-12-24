@@ -36,12 +36,19 @@ What changes for users of `microsim-msp430`.
 - Breaking: `adc10::Params` has new fields.
 - Breaking: `fr2xx::adc::new`, `fr2xx::pmm::Pmm::new` and `fr2xx::cs::Cs::new`
   take another parameter.
+- MSP430G2553 and MSP430FR2433: a switch of MCLK's or SMCLK's source keeps the
+  old clock to its next edge, and then holds it through the new clock's next
+  edge, as SLAU144K section 5.2.8 and SLAU445I section 3.2.14 have it. Before,
+  the new clock counted from the write, so firmware ran up to a cycle of each
+  clock early, and a peripheral counted the old clock's last edge late.
 - MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
   MCLK resets the chip. Before, it went unnoticed.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
 - Breaking: `wdt::new` and `fr2xx::wdt::new` take the address of WDTCTL, and
   `timer_a::Shared` has a new method, `follow`.
+- Breaking: `bcs::Tick` has a new field, `switched`, for a synchronised switch,
+  and `Tick::new` makes one without.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

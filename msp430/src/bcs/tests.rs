@@ -7,13 +7,14 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::chip::BuildError;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::units::{Capacitance, Frequency};
+use microsim_core::units::{Capacitance, Frequency, Ratio};
 use microsim_core::{Component, ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
-use super::{Calibrated, dco_wake};
+use super::{Calibrated, Tick, dco_wake};
 use crate::chip::tests::{
     MAX_CYCLES, config, finish, of_u1, place_crystal, r, standalone, watch_crystal,
 };
@@ -657,6 +658,140 @@ fn the_watchdog_counts_on_across_a_change_of_smclk() {
     assert!(flag(&mcu));
 }
 
+/// The chip with the watchdog stopped, which a test drives as a debugger
+/// does. Its loop of 3 cycles, NOP and JMP, ends a run at a cycle that is
+/// none of every other one.
+fn held() -> Standalone {
+    built(config(), msp430_asm!("mov #0x5a80, &0x0120\n again: nop\n jmp again"))
+}
+
+/// Have the VLO give the low-frequency clock from 250 µs, at the typical
+/// 12 kHz of SLAS735J.
+fn vlo_on(mcu: &mut Standalone) -> Tick {
+    go(mcu, Time::from_us(250));
+    let on = written(mcu, 0x0053, Size::Byte, 0x20);
+    assert_eq!(on, Time::from_us(250));
+    Tick::new(12_000, on)
+}
+
+/// [`held`] on the VLO from 250 µs.
+fn on_the_vlo() -> (Standalone, Tick) {
+    let mut mcu = held();
+    let vlo = vlo_on(&mut mcu);
+    (mcu, vlo)
+}
+
+/// Run `mcu` to `time`.
+fn go(mcu: &mut Standalone, time: Time) {
+    let stop = mcu.advance_to(time);
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+}
+
+/// Write `value` to `addr` as a debugger does, and give the time of the
+/// write: that of the chip's next cycle.
+fn written(mcu: &mut Standalone, addr: u32, size: Size, value: u32) -> Time {
+    let time = mcu.chip.clock().time_of_edge(mcu.cycles());
+    mcu.write(addr, size, value).unwrap();
+    time
+}
+
+/// The time of MCLK's `n`th edge after `time`.
+fn mclk_edge(mcu: &Standalone, time: Time, n: u64) -> Time {
+    let clock = mcu.chip.clock();
+    clock.time_of_edge(clock.edge_at_or_after(time + Time::from_ps(1)) + n - 1)
+}
+
+/// Whether WDTIFG is set.
+fn wdtifg(mcu: &Standalone) -> bool {
+    mcu.chip.shared::<Shared>().sfr[IFG1] & ifg1::WDTIFG != 0
+}
+
+/// A switch of MCLK's source is synchronised: "The current clock cycle
+/// continues until the next rising edge. The clock remains high until the
+/// next rising edge of the new clock. The new clock source is selected and
+/// continues with a full high period." SLAU144K section 5.2.8 and figure 5-9.
+/// Switched to the VLO, SELMx = 11b, at 300 µs, the DCO's cycle ends at
+/// 301 µs, and the next at the VLO's edge after the one at 333.3 µs that
+/// MCLK stays high through: at 416.7 µs. SLAU144K section 5.3.3.
+#[test]
+fn a_switch_of_mclk_to_the_vlo_waits_for_an_edge_of_each_clock() {
+    let (mut mcu, vlo) = on_the_vlo();
+    mcu.write(0x0002, Size::Byte, 0x00).unwrap();
+    go(&mut mcu, Time::from_us(300));
+    let at = written(&mut mcu, 0x0058, Size::Byte, 0xc0);
+    assert_eq!(at, Time::from_us(300));
+    go(&mut mcu, Time::from_us(600));
+    assert_eq!(mclk_edge(&mcu, at, 1), Time::from_us(301));
+    let hold = vlo.nth_after(Time::from_us(301), 1);
+    assert_eq!(hold, vlo.nth_after(vlo.phase, 1));
+    assert_eq!(mclk_edge(&mcu, at, 2), vlo.nth_after(hold, 1));
+    assert_eq!(mclk_edge(&mcu, at, 3), vlo.nth_after(hold, 2));
+    assert_eq!(mclk(&mcu), 12_000);
+}
+
+/// Back to the DCO at an edge of the VLO, the VLO's cycle ends at its next
+/// edge, and MCLK stays high through the DCO's next edge: the cycle after
+/// ends a period of the DCO after that. SLAU144K section 5.2.8. No document
+/// gives the DCO's phase: the model has its edges from the time of the
+/// switch.
+#[test]
+fn a_switch_of_mclk_back_to_the_dco_waits_for_an_edge_of_each_clock() {
+    let (mut mcu, vlo) = on_the_vlo();
+    mcu.write(0x0002, Size::Byte, 0x00).unwrap();
+    mcu.write(0x0058, Size::Byte, 0xc0).unwrap();
+    go(&mut mcu, Time::from_us(450));
+    let at = written(&mut mcu, 0x0058, Size::Byte, 0x00);
+    assert_eq!(vlo.at_or_after(at), at, "the write is at a VLO edge");
+    go(&mut mcu, Time::from_us(700));
+    let last = vlo.nth_after(at, 1);
+    assert_eq!(mclk_edge(&mcu, at, 1), last);
+    let dco = Tick::new(1_000_000, at);
+    assert_eq!(mclk_edge(&mcu, at, 2), dco.nth_after(last, 2));
+    assert_eq!(mclk_edge(&mcu, at, 3), dco.nth_after(last, 3));
+    assert_eq!(mclk(&mcu), 1_000_000);
+}
+
+/// The WDT+'s interval timer, started to count 64 cycles of SMCLK, WDTISx =
+/// 11b, has counted 63 when SMCLK switches to the VLO, SELS = 1. The DCO's
+/// cycle continues to its next edge, which is the 64th, and sets WDTIFG
+/// then, not at the VLO's next edge, 333.3 µs. SLAU144K sections 5.2.8,
+/// 5.3.3 and 10.3.1.
+#[test]
+fn the_old_clocks_last_edge_counts_after_a_switch_of_smclk() {
+    let mut mcu = held();
+    go(&mut mcu, Time::from_us(200));
+    let start = written(&mut mcu, 0x0120, Size::Half, 0x5a1b);
+    vlo_on(&mut mcu);
+    go(&mut mcu, start + Time::from_ns(62_500));
+    assert_eq!(written(&mut mcu, 0x0058, Size::Byte, 0x08), start + Time::from_us(63));
+    go(&mut mcu, start + Time::from_us(63));
+    assert!(!wdtifg(&mcu));
+    go(&mut mcu, start + Time::from_us(64));
+    assert!(wdtifg(&mcu));
+}
+
+/// Switched with fewer counted, the DCO's next edge counts, the VLO's edge at
+/// 333.3 µs that SMCLK stays high through does not, and those after it do.
+/// SLAU144K section 5.2.8.
+#[test]
+fn the_edge_that_a_switch_of_smclk_waits_for_does_not_count() {
+    let mut mcu = held();
+    go(&mut mcu, Time::from_us(200));
+    let start = written(&mut mcu, 0x0120, Size::Half, 0x5a1b);
+    let vlo = vlo_on(&mut mcu);
+    go(&mut mcu, start + Time::from_ns(60_500));
+    let at = written(&mut mcu, 0x0058, Size::Byte, 0x08);
+    let counted = (at - start).as_ps() / 1_000_000;
+    assert!(counted < 63, "{counted}");
+    let hold = vlo.nth_after(at + Time::from_us(1), 1);
+    assert_eq!(hold, vlo.nth_after(vlo.phase, 1));
+    let last = vlo.nth_after(hold, 64 - (counted + 1));
+    go(&mut mcu, last - Time::from_us(3));
+    assert!(!wdtifg(&mcu));
+    go(&mut mcu, last + Time::from_us(1));
+    assert!(wdtifg(&mcu));
+}
+
 /// The WDT+ hears of a change of ACLK too: here DIVAx = 01b, /2, SLAU144K
 /// section 5.3.2, just after the interval timer starts to count ACLK from the
 /// VLO at 12 kHz, so that its 64 cycles take 10.67 ms rather than 5.33 ms.
@@ -950,4 +1085,41 @@ fn the_start_up_sequence_after_a_puc_is_spared() {
          mov.b #0x8f, &0x0057
          jmp ."
     ));
+}
+
+/// SLAU144K section 5.2.8 from the clock's side: a switch at 20.5 µs from 1
+/// MHz to 100 kHz from 3 µs keeps the old clock's edge at 21 µs, stays high
+/// through the new one's at 23 µs, and then has the new one's: 33 µs and on.
+fn synchronised() -> Tick {
+    let (old, new) = (Tick::new(1_000_000, Time::ZERO), Tick::new(100_000, Time::from_us(3)));
+    new.synchronised(old, Time::from_ns(20_500))
+}
+
+#[test]
+fn a_synchronised_clock_has_the_old_clocks_next_edge_and_the_new_ones_after_the_held_one() {
+    let tick = synchronised();
+    let us = Time::from_us;
+    let from = Time::from_ns(20_500);
+    assert_eq!([1, 2, 3].map(|n| tick.nth_after(from, n)), [us(21), us(33), us(43)]);
+    assert_eq!([us(21), us(25), us(23)].map(|from| tick.nth_after(from, 1)), [us(33); 3]);
+    assert_eq!(
+        [us(21), us(23), us(32), us(33)].map(|to| tick.edges_between(from, to)),
+        [1, 1, 1, 2]
+    );
+    assert_eq!(tick.at_or_after(us(21)), us(21));
+    assert_eq!(tick.at_or_after(Time::from_ns(21_001)), us(33));
+}
+
+/// The half periods of a synchronised clock: it is high from the old clock's
+/// last edge through the full high period after the new one's it waits for.
+#[test]
+fn a_synchronised_clock_falls_after_the_full_high_period_of_the_new_one() {
+    let tick = synchronised();
+    let (us, from) = (Time::from_us, Time::from_ns(20_500));
+    assert_eq!([1, 2, 3].map(|halves| tick.halves_after(from, halves)), [us(21), us(28), us(33)]);
+    let half = Ratio::from_ppm(500_000);
+    assert_eq!(tick.fall_after(us(21), half), us(28));
+    assert_eq!(tick.fall_after(us(28), half), us(38));
+    let high = [us(21), us(22), us(27), us(28), us(33)].map(|time| tick.high_at(time, half));
+    assert_eq!(high, [true, true, true, false, true]);
 }

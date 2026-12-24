@@ -39,6 +39,10 @@ What changes for users of `microsim-core`.
 - Breaking: `peripheral::Reset` is `#[non_exhaustive]` too, and has `Reset::Usb`
   for a reset of the chip by the reset of its USB bus.
 - Breaking: uses `microsim-loader` 0.2.0.
+- Breaking: `ClockChange` has a new field, `at`, which puts the edge of the
+  change no sooner than a time, and `BusCx::synchronise_clock` asks for such a
+  change, as a synchronised switch of clock makes. `OscillatorSource::Phased`
+  has a new field, `lead`, an edge before the clock's own, the old clock's last.
 - Breaking: `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
   `chip::wire_own_supplies` are no longer public. Nothing outside the crate used
   them.
