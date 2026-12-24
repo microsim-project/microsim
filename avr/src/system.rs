@@ -192,6 +192,8 @@ pub struct System {
     bod_off: Option<DriverId>,
     /// Whether BODS turned the detector off for the sleep the chip is in.
     is_bod_off: bool,
+    /// The sleep mode that the chip is in, if it stops the main clock.
+    stopped_by: Option<Mode>,
     /// The start-up time from power-down that the fuses select.
     start_up: StartUp,
     /// The power reduction registers.
@@ -242,6 +244,7 @@ impl System {
             bods_until: None,
             bod_off: None,
             is_bod_off: false,
+            stopped_by: None,
             start_up: StartUp { ck: 6, crystal: false },
             power: Reduction::default(),
         }
@@ -716,11 +719,12 @@ impl Peripheral for System {
                 share_pll(pll, cx);
             }
         }
-        if stops.is_some() && self.switch.as_ref().is_some_and(ClockSwitch::runs_both) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode that stops the main clock with two clock sources enabled \
-                       (CLKSEL0)",
-            });
+        if let Some(mode) = std::mem::replace(&mut self.stopped_by, stops) {
+            // The chip runs again the start-up time after the request.
+            let woken = cx.time() - self.wake_up_time(mode).min(cx.time());
+            if let Some(switch) = &mut self.switch {
+                switch.restart(woken, self.crystal_start);
+            }
         }
         if let Some(io) = cx.shared::<Shared>().io_clock {
             cx.gate(io, !sleep::stops_io(mode));

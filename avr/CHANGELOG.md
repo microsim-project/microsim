@@ -41,6 +41,9 @@ What changes for users of `microsim-avr`.
 - ATmega32U4 and ATmega16U2: power-down and power-save mode with the PLL enabled
   is a `FindingKind::ClockStopped`, as the datasheets have firmware disable it
   first. The PLL then locks again after the wake. It faulted before.
+- ATmega32U4 and ATmega16U2: a sleep mode that stops the main clock with both
+  clock sources of the clock switch enabled stops both. The one that is not
+  selected shows in CLKSTA again after its own start-up time. It faulted before.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.

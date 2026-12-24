@@ -14,8 +14,7 @@
 //! What a mode does that the model does not cover faults: a timer that
 //! counts Tn, the SPI as a slave, the TWI at work (`twi.rs`),
 //! Timer/Counter2 running synchronously in power-save and extended standby
-//! mode, which do not stop it, Timer/Counter4 running from the PLL, and in the
-//! modes that stop the main clock's use two clock sources enabled at once. The
+//! mode, which do not stop it, and Timer/Counter4 running from the PLL. The
 //! PLL is to be disabled before those modes: one that is not is a finding in
 //! power-down and power-save mode, and locks anew as the chip wakes (`pll.rs`).
 //! So do the standby modes without a crystal or resonator, for which they are

@@ -199,9 +199,28 @@ impl ClockSwitch {
         fuses::start_up(&self.fused.clocks, self.clksel1 & 0x0F, exsut)
     }
 
-    /// Whether the source that the switch does not select is enabled too.
-    pub fn runs_both(&self) -> bool {
-        self.rc.is_some() && self.ext.is_some()
+    /// The chip wakes from a sleep mode that stopped the clock sources, by a
+    /// request at `woken`, from when they start again. A crystal takes
+    /// `crystal` to oscillate before its start-up time.
+    ///
+    /// The chip waits for the source that the switch selects. The other one, if
+    /// it is enabled, runs after its own start-up time from power-down, as
+    /// CLKSTA shows. Section 7.3: power-down mode "basically halts all
+    /// generated clocks". Section 7.5: standby mode, which needs a crystal, "is
+    /// identical to Power-down with the exception that the Oscillator is kept
+    /// running", so that the RC oscillator stops. The sections do not name the
+    /// source that is not selected.
+    // TODO: measure on hardware what CLKSTA reads after the wake.
+    pub fn restart(&mut self, woken: Time, crystal: Time) {
+        if !self.selects_rc() {
+            let rc = woken + start_time(START_CK, self.rc().hz);
+            self.rc = self.rc.map(|_| rc);
+        } else if let Some(ext) = &mut self.ext {
+            let exsut = (self.clksel0 & CLKSEL0_EXSUT) >> 4;
+            let start_up = fuses::start_up(&self.fused.clocks, self.clksel1 & 0x0F, exsut);
+            let oscillating = if start_up.crystal { crystal } else { Time::ZERO };
+            ext.from = woken + oscillating + start_time(start_up.ck, ext.rate.hz);
+        }
     }
 
     /// The frequency the RC oscillator runs at, as RCFREQ selects.

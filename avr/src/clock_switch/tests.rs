@@ -501,3 +501,33 @@ fn a_reset_returns_to_the_clock_the_fuses_select() {
     assert_eq!(mcu.chip.clock().hz(), CRYSTAL_HZ);
     assert_eq!(mcu.read(u32::from(CLKSTA), Size::Byte), Ok(u32::from(CLKSTA_EXTON)));
 }
+
+/// Sections 7.3 and 7.5: the sleep modes that stop the main clock stop the RC
+/// oscillator, which takes 6 CK to start again (table 6-8), also from standby
+/// mode, which keeps the crystal's running. The one selected runs as the chip
+/// does.
+#[test]
+fn after_a_sleep_the_source_not_selected_starts_again() {
+    let woken = Time::from_ms(1);
+    let mut switch = on_the_crystal();
+    let both = switch.read(CLKSEL0, Time::ZERO).unwrap() | CLKSEL0_RCE;
+    write(&mut switch, CLKSEL0, both, Time::ZERO).unwrap();
+    switch.restart(woken, Time::ZERO);
+    assert_eq!(clksta(&switch, woken + at_ns(749)), CLKSTA_EXTON);
+    assert_eq!(clksta(&switch, woken + at_ns(750)), CLKSTA_EXTON | CLKSTA_RCON);
+
+    // One that is not enabled stays off.
+    let mut switch = on_the_crystal();
+    switch.restart(woken, Time::ZERO);
+    assert_eq!(clksta(&switch, Time::from_ms(2)), CLKSTA_EXTON);
+
+    // The crystal, with 16K CK of 16 MHz (table 6-4), takes 10 us to oscillate.
+    let mut switch = on_the_rc_oscillator();
+    let clksel1 = CLKSEL1_RCCKSEL | CRYSTAL_CKSEL;
+    write(&mut switch, CLKSEL1, clksel1, Time::ZERO).unwrap();
+    let both = CRYSTAL_SUT << 4 | CLKSEL0_RCE | CLKSEL0_EXTE;
+    write(&mut switch, CLKSEL0, both, Time::ZERO).unwrap();
+    switch.restart(woken, Time::from_us(10));
+    assert_eq!(clksta(&switch, woken + at_ns(1_033_999)), CLKSTA_RCON);
+    assert_eq!(clksta(&switch, woken + at_ns(1_034_000)), CLKSTA_EXTON | CLKSTA_RCON);
+}

@@ -714,10 +714,6 @@ fn what_still_needs_the_main_clock_of_the_atmega32u4_as_it_stops_is_unmodelled()
         a.ldi(16, 1 << 7 | 0b0100).sts(pll::PLLFRQ, 16);
         a.ldi(16, 1 << 1).sts(pll::PLLCSR, 16);
     });
-    let what = "a sleep mode that stops the main clock with two clock sources enabled (CLKSEL0)";
-    assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
-        a.ldi(16, 0b0001_1101).sts(clock_switch::CLKSEL0, 16);
-    });
 }
 
 /// Atmel-7766J section 6.11.5: "The PLL must be disabled before entering Power
@@ -795,4 +791,52 @@ fn the_start_up_time_is_that_of_the_clock_source_selected() {
         step_to(&mut mcu, HANDLER) - before
     };
     assert_eq!(run(smcr(Mode::PowerDown)) - run(IDLE), 6);
+}
+
+/// Atmel-7766J sections 7.3 and 7.5: power-down mode "basically halts all
+/// generated clocks", and standby mode all but the crystal's oscillator. So a
+/// clock source that the clock switch does not select stops too, and CLKSTA
+/// shows it once it has started again. Atmel-7799E sections 9.4 and 9.6 say the
+/// same. The RC oscillator takes 6 CK, and the crystal 16K CK (tables 6-4 and
+/// 6-8, 8-4 and 8-5).
+#[test]
+fn the_clock_source_not_selected_starts_again_after_the_wake() {
+    let boards = || {
+        let fused = |device| Board::new(device).crystal(16_000_000).fuse("CKSEL", 0b1111);
+        let mega32u4 = fused(atmega32u4::device()).unprogram("JTAGEN");
+        [mega32u4, fused(atmega16u2::device())].map(|config| {
+            let config = config.fuse("SUT", 0b01).unprogram("CKDIV8").unprogram("HWBE");
+            config.skip_start_up()
+        })
+    };
+    // RCE, EXTE and EXSUT of 01, with CLKS clear.
+    const BOTH: u8 = 0b0001_1100;
+    const RCON: u32 = 1 << 1;
+    const EXTON: u32 = 1 << 0;
+    // The addresses of CLKSEL0 and CLKSTA are the chip's own.
+    let registers = [(0xC5, 0xC7), (0xD0, 0xD2)];
+    for (config, (clksel0, clksta)) in boards().into_iter().zip(registers) {
+        let mut mcu = sleeper(config, smcr(Mode::PowerDown), |a| {
+            a.ldi(16, BOTH | 1).sts(clksel0, 16);
+            let poll = a.here();
+            a.lds(17, clksta).word(0xFF11).rjmp(poll);
+            a.ldi(16, BOTH).sts(clksel0, 16);
+            a.ldi(16, 0).sts(exint::EICRA, 16).ldi(16, 1).sts(exint::EIMSK, 16);
+        });
+        let running = |mcu: &mut Standalone| mcu.read(clksta.into(), Size::Byte);
+        let pin = held_high(&mut mcu, "PD0");
+        let woken = Time::from_ms(1);
+        assert_eq!(mcu.advance_to(woken), Ok(Stop::Deadline));
+        assert!(mcu.cpu.sleeping, "{clksel0:#x}");
+        mcu.drive(pin, Drive::Low);
+        step_to(&mut mcu, HANDLER);
+        mcu.drive(pin, Drive::High);
+        assert_eq!(running(&mut mcu), Ok(RCON), "{clksel0:#x}");
+        // The crystal's 16K CK are 1024 us, from a few cycles after the pin
+        // fell.
+        assert_eq!(mcu.advance_to(woken + Time::from_us(1024)), Ok(Stop::Deadline));
+        assert_eq!(running(&mut mcu), Ok(RCON), "{clksel0:#x}");
+        assert_eq!(mcu.advance_to(woken + Time::from_us(1025)), Ok(Stop::Deadline));
+        assert_eq!(running(&mut mcu), Ok(RCON | EXTON), "{clksel0:#x}");
+    }
 }
