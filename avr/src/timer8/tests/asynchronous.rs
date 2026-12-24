@@ -88,7 +88,7 @@ fn with_clock(hz: u64) -> Standalone {
 
 /// `mcu` with a clock of `hz` on TOSC1, PG4.
 fn clock_on_tosc1(mut mcu: Standalone, hz: u64) -> Standalone {
-    let pg4 = mcu.pin("PG4").unwrap();
+    let pg4 = mcu.pad("PG4").unwrap();
     let mut x2 = mcu.sim.build_component("X2", None).on(mcu.rails);
     oscillator::add(&mut x2, pg4, Frequency::from_hz(hz));
     mcu
@@ -98,7 +98,7 @@ fn clock_on_tosc1(mut mcu: Standalone, hz: u64) -> Standalone {
 /// load capacitors.
 fn with_crystal() -> Standalone {
     let mut mcu = chip(board());
-    let (input, output) = (mcu.pin("PG4").unwrap(), mcu.pin("PG3").unwrap());
+    let (input, output) = (mcu.pad("PG4").unwrap(), mcu.pad("PG3").unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let mut y2 = mcu.sim.build_component("Y2", None);
     let crystal = Crystal::new(Frequency::from_hz(WATCH_HZ));
@@ -138,7 +138,7 @@ fn unmodelled(what: &'static str) -> Fault {
 
 /// The rising edges of the clock on TOSC1.
 fn tosc1(mcu: &Standalone) -> Edges {
-    match mcu.nets().wave(mcu.pin("PG4").unwrap()) {
+    match mcu.nets().wave(mcu.pad("PG4").unwrap()) {
         Wave::Clock { clock, .. } => clock.rises(),
         wave => panic!("TOSC1 carries {wave:?}"),
     }
@@ -503,7 +503,7 @@ fn as2_on_an_atmega328p_that_runs_from_a_crystal_faults() {
 #[test]
 fn an_atmega328p_on_its_rc_oscillator_counts_a_watch_crystal() {
     let mut mcu = chip(Board::new(atmega328p::device()).unprogram("CKDIV8").skip_start_up());
-    let (input, output) = (mcu.pin("PB6").unwrap(), mcu.pin("PB7").unwrap());
+    let (input, output) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let mut y2 = mcu.sim.build_component("Y2", None);
     let crystal = Crystal::new(Frequency::from_hz(WATCH_HZ));

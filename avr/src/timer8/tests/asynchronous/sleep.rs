@@ -186,7 +186,7 @@ fn timer2_counts_again_after_power_down_once_its_registers_are_written() {
     let (mut mcu, _) = overflowing(true);
     write(&mut mcu, TIMSK2, 0);
     // INT0, on PD0 (table 13-12), wakes the chip at its low level.
-    let pd0 = mcu.pin("PD0").unwrap();
+    let pd0 = mcu.pad("PD0").unwrap();
     let int0 =
         mcu.sim.build_component("U2", None).on(mcu.rails).add_driver(pd0, Electrical::PLACEHOLDER);
     mcu.drive(int0, Drive::High);
