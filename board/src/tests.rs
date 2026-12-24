@@ -2,6 +2,7 @@
 //! exports them, with parts from the standard catalogue.
 
 use microsim_core::param::Param;
+use microsim_core::part::SetupError;
 use microsim_core::sim::net::{Drive, Electrical, Element, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
@@ -731,6 +732,9 @@ fn a_parameter_that_a_component_cannot_have_is_an_error() {
         error(|board| board.params("D1", Param::Typical)),
         "D1: it is left out, so it has no parameters"
     );
+    let absent = storage_delay(0, Param::Random, |board| board.param("U1", "tpd", "30 ns"));
+    let absent = absent.unwrap_err();
+    assert!(std::error::Error::source(&absent).unwrap().is::<SetupError>());
 }
 
 /// SCLS041 rev J section 6.7: QA follows RCLK by tpd, here as the board sets

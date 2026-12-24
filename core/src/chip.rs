@@ -1178,7 +1178,15 @@ impl fmt::Display for BuildError {
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            BuildError::NoSuchPad(error) => Some(error),
+            BuildError::Load(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<LoadError> for BuildError {
     fn from(error: LoadError) -> Self {

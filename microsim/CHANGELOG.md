@@ -100,6 +100,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   revision, is refused with the new `SetupError` of `microsim-core`, which was a
   `String`. `PartError` has it in `error`, in place of the text `why`. Where a
   name is unknown, the message lists those the part has.
+- `PartError` gives the error that it wraps as its `source`, and `PartBuilder` is
+  `Debug`.
 
 ## 0.1.0
 

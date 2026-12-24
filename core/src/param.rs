@@ -732,7 +732,15 @@ impl fmt::Display for SetError {
     }
 }
 
-impl std::error::Error for SetError {}
+impl std::error::Error for SetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SetError::NotGiven(error) => Some(error),
+            SetError::NotA(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<NotA> for SetError {
     fn from(error: NotA) -> Self {
@@ -1101,5 +1109,13 @@ mod tests {
         assert_ne!(value(&first, u1), value(&first, u2));
         let (other_seed, other_seed_u1) = sim(43);
         assert_ne!(value(&first, u1), value(&other_seed, other_seed_u1));
+    }
+
+    #[test]
+    fn a_setting_that_is_refused_gives_the_error_it_wraps_as_its_source() {
+        let error = SetError::NotA(NotA { message: "no time".into() });
+        let source = std::error::Error::source(&error).unwrap();
+        assert_eq!(source.to_string(), "no time");
+        assert!(std::error::Error::source(&SetError::ZeroResistance).is_none());
     }
 }

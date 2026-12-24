@@ -25,8 +25,9 @@ fn firmware(path: &str) -> Vec<u8> {
 }
 
 /// The error of a step that must fail.
+#[track_caller]
 fn refused(built: Result<PartBuilder, PartError>) -> PartError {
-    built.err().expect("the step is refused")
+    built.unwrap_err()
 }
 
 /// Put Y1 between the pads `pads` of `part`, with its load capacitors.
@@ -1101,4 +1102,35 @@ fn a_clock_with_a_battery_keeps_the_time_it_is_given() {
     sim.set_source(vcc, 0.0);
     assert_eq!(sim.run_until(Time::from_secs(30)), Ok(Stop::Deadline));
     assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 30, ..noon }));
+}
+
+#[test]
+fn an_error_gives_what_it_wraps_as_its_source() {
+    use std::error::Error;
+
+    use microsim_core::part::{Item, SetupError};
+
+    let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 4));
+    let source = error.source().unwrap().downcast_ref();
+    let name = "SUT".to_owned();
+    assert_eq!(source, Some(&SetupError::Bits { item: Item::Fuse, name, bits: 2, value: 4 }));
+
+    let error = refused(part("ATmega328P-PU").unwrap().firmware(b"no ELF file"));
+    assert!(error.source().unwrap().is::<LoadError>());
+
+    let mut sim = Sim::new();
+    let error = part("ATmega328P-PU").unwrap().build("U1", &mut sim).unwrap_err();
+    assert!(error.source().unwrap().is::<BuildError>());
+
+    let error = refused(part("ATmega328P-PU").unwrap().pad("PX1", sim.add_net("X")));
+    assert!(error.source().is_none());
+}
+
+#[test]
+fn a_builder_shows_its_part_and_its_wiring() {
+    let mut sim = Sim::new();
+    let builder = part("ATmega328P-PU").unwrap().pad("PB5", sim.add_net("LED")).unwrap();
+    let shown = format!("{builder:?}");
+    assert!(shown.contains(r#"name: "ATmega328P-PU", package: "28P3""#), "{shown}");
+    assert!(shown.contains(r#""PB5""#), "{shown}");
 }

@@ -2130,7 +2130,10 @@ fn a_pad_a_chip_does_not_have_names_those_it_has() {
     };
     let message = "the ATmega328P has no pad PB9. Its pads are PB0, PB1";
     assert_eq!(error.to_string(), message);
-    assert_eq!(BuildError::from(error).to_string(), message);
+    let build = BuildError::from(error.clone());
+    assert_eq!(build.to_string(), message);
+    let source = std::error::Error::source(&build).unwrap();
+    assert_eq!(source.downcast_ref(), Some(&error));
 }
 
 #[test]

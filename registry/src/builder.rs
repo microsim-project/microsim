@@ -102,6 +102,17 @@ pub struct PartBuilder {
     firmware: Vec<Segment>,
 }
 
+impl fmt::Debug for PartBuilder {
+    /// The part and how it is wired, without the bytes of its firmware.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartBuilder")
+            .field("name", &self.name())
+            .field("package", &self.package())
+            .field("wiring", &self.wiring)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PartBuilder {
     /// The part's name as its description spells it, such as
     /// `"ATmega328P-PU"`.
@@ -372,7 +383,20 @@ impl fmt::Display for PartError {
     }
 }
 
-impl std::error::Error for PartError {}
+impl std::error::Error for PartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PartError::NoSuchPart(error) => Some(error),
+            PartError::Fuse { error, .. }
+            | PartError::Revision { error, .. }
+            | PartError::Param { error, .. }
+            | PartError::Memory { error, .. } => Some(error),
+            PartError::Firmware { error, .. } => Some(error),
+            PartError::Build(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<NoSuchPart> for PartError {
     fn from(error: NoSuchPart) -> Self {

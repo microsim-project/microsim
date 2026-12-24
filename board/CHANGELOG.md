@@ -14,6 +14,7 @@ What changes for users of `microsim-board`.
   Raspberry Pi Pico, in `boards`.
 - Breaking: `Error::Parameter` has the `SetupError` of `microsim-core` in
   `error`, in place of the text `why`.
+- `Error` gives the error that it wraps as its `source`.
 
 ## 0.1.0
 

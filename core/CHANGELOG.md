@@ -62,6 +62,7 @@ What changes for users of `microsim-core`.
   `SetError::Bytes` has the identifier as text and how many bytes it has.
 - Breaking: text that is no `Identifier` is refused with `ParseIdentifierError`,
   which was a `String`.
+- `SetError` and `BuildError` give the error that they wrap as their `source`.
 
 ## 0.1.0
 
