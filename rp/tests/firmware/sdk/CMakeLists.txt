@@ -10,5 +10,12 @@ pico_sdk_init()
 
 add_executable(divide divide.c)
 target_link_libraries(divide pico_stdlib)
+
+add_executable(shout shout.c)
+target_link_libraries(shout pico_stdlib)
+pico_enable_stdio_usb(shout 1)
+pico_enable_stdio_uart(shout 0)
+
 # No debugging information, which has the paths of the machine that built it.
 target_link_options(divide PRIVATE -Wl,--strip-debug)
+target_link_options(shout PRIVATE -Wl,--strip-debug)

@@ -13,8 +13,11 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::usb::Host;
+use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
+use microsim_proto::usb;
 use microsim_rp::rp2040::{self, Config, Mcu, Standalone, device};
 
 /// The fault `fault` in U1, the RP2040 under test.
@@ -98,6 +101,10 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
     }
+    // To take the flash out of continuous read, the ROM clocks it with every
+    // data pin high, which is a read from FFFFFFh, beyond its memory. The ROM
+    // ignores what it samples then.
+    sim.allow_on(FindingKind::UnknownInput, r#do);
     let mut chip = Mcu::builder("U1", Config::new(device(), &boot_rom()));
     let ends = rp2040::CRYSTAL.map(|name| sim.add_net(name));
     let mut y1 = sim.build_component("Y1", None);
@@ -392,4 +399,49 @@ fn firmware_written_with_the_pico_sdk_divides_and_prints_on_the_picos_uart() {
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
+}
+
+/// Firmware written with the Pico SDK, unchanged, is a serial port on a
+/// Raspberry Pi Pico's USB connector, and sends back what it receives in upper
+/// case.
+///
+/// The firmware, `firmware/sdk/shout.c`, uses the SDK's `stdio_usb`, and so
+/// TinyUSB, whose port "should be considered as the reference implementation
+/// for this USB controller" (RP2040-datasheet build 4c5ccacb2c2f section
+/// 4.1.3.1). The names are those of the SDK's `stdio_usb_descriptors.c`. The
+/// serial number is the flash's unique ID, of 64 bits, in hexadecimal.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_is_a_serial_port_on_the_picos_usb() {
+    let mut chip = pico(&flash_image(include_bytes!("firmware/shout.elf")));
+    let [dp, dm] = rp2040::USB.map(|name| chip.pad(name).unwrap());
+    let mut j1 = chip.sim.build_component("J1", None).on(chip.rails);
+    // The model's levels take no side between two pulls, so the host has only
+    // the pull-down of DM.
+    let pull_down = j1.add_driver(dm, Electrical::PLACEHOLDER);
+    j1.drive(pull_down, Drive::PullDown);
+    let mut host = Host::new(&mut j1, usb::Pins { dp, dm }, "a USB host");
+    let mut port = AcmPort::new(&mut j1, &host);
+    let text = b"Hello, USB! It takes more than one packet of 64 bytes to send all of this.";
+    let session = j1.spawn(|cx| async move {
+        while cx.level(dp) != Level::High {
+            cx.changed(dp).await;
+        }
+        let device = host.enumerate(5).await.unwrap();
+        port.open(&device, LineCoding::new(115_200)).await.unwrap();
+        port.set_control_lines(true, true).await.unwrap();
+        port.send(text).await;
+        let answer = port.receive_bytes(text.len()).await;
+        cx.stop();
+        (device.strings.into_values().collect::<Vec<_>>(), answer)
+    });
+    assert_eq!(chip.sim.run_until(Time::from_ms(800)), Ok(Stop::Requested));
+    let (strings, answer) = chip.sim.take_result(&session).expect("the port has answered");
+    assert_eq!(String::from_utf8(answer).unwrap(), String::from_utf8_lossy(text).to_uppercase());
+    let [manufacturer, product, serial, ..] = &strings[..] else { panic!("{strings:?}") };
+    assert_eq!((&manufacturer[..], &product[..]), ("Raspberry Pi", "Pico"));
+    assert!(serial.len() == 16 && serial.chars().all(|digit| digit.is_ascii_hexdigit()));
+    let findings = chip.sim.findings();
+    let from_flash = [FindingKind::FloatingInput, FindingKind::UnknownInput];
+    assert!(findings.iter().all(|finding| from_flash.contains(&finding.kind)));
 }

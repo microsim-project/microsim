@@ -56,10 +56,12 @@ Only what the names do not say:
   core's tests. It also has Arduino's core for AVR and two versions of LUFA,
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
-  Pico SDK, with which `rp/tests/firmware/build.sh` builds a program:
+  Pico SDK, with which `rp/tests/firmware/build.sh` builds two programs, one
+  of them with TinyUSB, a submodule of the SDK:
 
   ```sh
   git submodule update --init vendor
+  git -C vendor/pico-sdk submodule update --init lib/tinyusb
   ```
 
 - Test firmware is checked in as ELF files, next to its source and a `build.sh`
