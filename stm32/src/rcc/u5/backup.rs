@@ -6,6 +6,8 @@
 //! and the LSI run on over such a reset. BDRST resets it, but for LSESYSEN,
 //! which a power-on reset clears.
 //!
+//! The independent watchdog has the LSI run without LSION (section 11.4.16).
+//!
 //! LSESYSEN gives the LSE to the peripherals but the RTC and the TAMP.
 //! LSESYSRDY rises two cycles of the LSE after both run.
 // TODO: measure on hardware when LSESYSRDY drops. The model drops it at once
@@ -108,6 +110,12 @@ impl Backup {
             if self.bdcr & LSEON != 0 || self.lse_ready(now) {
                 return refused("a backup domain reset while the LSE runs or LSERDY is set");
             }
+            if cx.shared::<Shared>().lsi.runs_watchdog() {
+                return refused(
+                    "a backup domain reset while the IWDG runs, which stops its LSI (ES0587 rev 6 \
+                     section 2.13.1)",
+                );
+            }
             // Whatever the write has for the bits that the reset clears.
             value = value & LSESYSEN | BDRST;
         }
@@ -119,8 +127,9 @@ impl Backup {
         if starts & LSESYSEN != 0 && (value & LSEON == 0 || !self.lse_ready(now)) {
             return refused("setting RCC_BDCR's LSESYSEN before LSERDY is set");
         }
+        let lsi = &cx.shared::<Shared>().lsi;
         if starts & LSEON != 0 && self.lse_ready(now)
-            || starts & LSION != 0 && cx.shared::<Shared>().lsi.ready(now)
+            || starts & LSION != 0 && lsi.started().is_none() && lsi.ready(now)
         {
             // TODO: measure on hardware: whether an oscillator starts again
             // from the beginning when it is switched on before its ready flag

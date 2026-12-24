@@ -16,7 +16,7 @@ const RCC: u32 = 0x4602_0C00;
 const FLASH_ACR: u32 = 0x4002_2000;
 
 /// Does nothing, for ever.
-const SPIN: &[u8] = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
+pub const SPIN: &[u8] = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
 
 /// The chip, with typical oscillators, spinning.
 pub fn chip() -> Standalone {

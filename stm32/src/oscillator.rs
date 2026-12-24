@@ -81,6 +81,11 @@ impl Oscillator {
         }
     }
 
+    /// Whether the independent watchdog asks for the oscillator.
+    pub fn runs_watchdog(&self) -> bool {
+        self.by_iwdg
+    }
+
     /// When the oscillator last started, while it runs.
     pub fn started(&self) -> Option<Time> {
         self.started

@@ -155,15 +155,15 @@ fn a_memory_without_a_model_and_a_secure_alias_fault_by_name() {
     }
 }
 
-/// TrustZone and other boot addresses are not modelled.
+/// TrustZone, other boot addresses and a hardware window watchdog are not
+/// modelled.
 #[test]
 fn options_that_are_not_modelled_are_refused() {
-    for (option, value) in [("TZEN", 1), ("NSBOOTADD0", 0x40_0000), ("NSWBOOT0", 0)] {
+    for (option, value) in [("TZEN", 1), ("NSBOOTADD0", 0x40_0000), ("NSWBOOT0", 0), ("WWDG_SW", 0)]
+    {
         let why = refused(Config::new(device()).option(option, value));
         assert!(why.contains(option), "{why}");
     }
-    let why = refused(Config::new(device()).option("IWDG_SW", 0));
-    assert!(why.contains("the IWDG has no model"), "{why}");
 }
 
 /// A chip with an ARMv8-M core is not built around another core.

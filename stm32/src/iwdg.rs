@@ -40,6 +40,8 @@
 //! PCLK1 is below twice the LSI's frequency is a finding (ES0287 rev 6 sections
 //! 2.7.3 and 2.7.4).
 //!
+//! The STM32U5's has a model of its own: see [`u5`].
+//!
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
 //! the watchdog is started, when the LSI need not run, or while the update
 //! of a value before is under way, which section 22.4.4 rules out, and byte
@@ -73,6 +75,8 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod u5;
 
 pub mod reg {
     pub const KR: u32 = 0x00;
