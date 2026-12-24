@@ -2063,3 +2063,81 @@ fn the_clock_of_a_busy_i2c_on_the_hsi_stays_on() {
     );
     assert_eq!(mcu.write(APB1ENR, Size::Word, 0), Err(fault));
 }
+
+/// Enables SYSCFG's clock, writes r4 to SYSCFG_CFGR1, enables the FPU and
+/// IRQ 81, the FPU's, and divides by zero. The handler counts its entries in
+/// r5, and at the third clears the flags in the FPSCR it stacked, as PM0214
+/// rev 10 section 4.6.7 has it with lazy stacking: a read of FPSCR, into r6,
+/// saves the floating-point state, and FPSCR is at FPCAR + 0x40.
+fn dividing_by_zero(cfgr1: u32) -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .fpu fpv4-sp-d16
+            .word 0x20001000, main
+            .org 4 * 97
+            .word fpu
+            .org 4 * 101
+            .thumb_func
+        main:
+            ldr r0, =0x40021018
+            movs r1, #1
+            str r1, [r0]
+            ldr r0, =0x40010000
+            str r4, [r0]
+            ldr r0, =0xE000ED88
+            mov r1, #0xF00000
+            str r1, [r0]
+            ldr r0, =0xE000E108
+            mov r1, #1 << 17
+            str r1, [r0]
+            dsb
+            isb
+            vmov.f32 s0, #1.0
+            vdiv.f32 s2, s0, s1
+            b .
+            .thumb_func
+        fpu:
+            adds r5, #1
+            cmp r5, #3
+            bne 1f
+            vmrs r6, fpscr
+            ldr r1, =0xE000EF38
+            ldr r1, [r1]
+            ldr r0, [r1, #0x40]
+            bic r0, r0, #0x8F
+            str r0, [r1, #0x40]
+            dmb
+        1:
+            bx lr
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[4] = cfgr1;
+    assert_eq!(mcu.run_until(Time::from_us(100)), Ok(Stop::Halted));
+    mcu
+}
+
+/// RM0316 rev 10 section 12.1.1 and table 82: with its bit of FPU_IE, an
+/// FPSCR flag requests IRQ 81. A revision Y STM32F303RET6 requests it as a
+/// level, and so takes it again after the handler returns, until the
+/// handler clears the flag in the stacked FPSCR. Its own floating-point
+/// context starts with FPSCR clear.
+#[test]
+fn a_division_by_zero_requests_the_fpu_interrupt_until_its_flag_is_cleared() {
+    let mcu = dividing_by_zero(0x7C00_0000);
+    assert_eq!(mcu.cpu.r[5], 3);
+    assert_eq!(mcu.cpu.r[6], 0, "the handler's FPSCR");
+    assert_eq!(mcu.cpu.fpscr & 0x8F, 0, "FPSCR, as unstacked");
+    assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::default());
+}
+
+/// RM0316 rev 10 section 12.1.1: FPU_IE[1] enables the divide-by-zero
+/// interrupt, so without it the division requests nothing.
+#[test]
+fn a_division_by_zero_requests_nothing_without_its_bit_of_fpu_ie() {
+    let mcu = dividing_by_zero(0x7400_0000);
+    assert_eq!(mcu.cpu.r[5], 0);
+    assert_eq!(mcu.cpu.fpscr & 0x8F, 0x02, "DZC");
+}

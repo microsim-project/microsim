@@ -81,6 +81,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   the PLL's lock time is a parameter, tLOCK.
 - STM32F303: has the bit-band aliases of the SRAM and the peripherals.
 - STM32F303: has the CCM SRAM, which only the core reaches.
+- STM32F303: raises the FPU interrupt from FPSCR's flags and SYSCFG's FPU_IE.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
   ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the timers, the LPTIM,
   the USARTs, the SPIs, the I2Cs, the ADC, the comparators, the operational

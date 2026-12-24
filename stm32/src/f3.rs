@@ -94,13 +94,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             optional = rtc::F3_BACKUP_REGISTERS;
             (RTC, rtc::F3_REGISTERS, &[])
         }
-        // The FPU's interrupt is not modelled.
         "spi" => {
             signals = spi::SIGNALS;
             optional = spi::I2S_REGISTERS;
             (spi::add_f3, spi::REGISTERS, &[])
         }
-        "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &["FPU"]),
+        "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &[]),
         "tim1" => {
             signals = timer::F3_TIM1_SIGNALS;
             (TIM1, timer::F3_TIM1_REGISTERS, &[])

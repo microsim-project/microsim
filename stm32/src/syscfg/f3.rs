@@ -15,9 +15,16 @@
 //! configured as the I2C's. SYSCFG drives a net for each, which has the GPIO
 //! port drive the pin through a stronger output (see [`crate::strength`]).
 //! Section 12.1.1 gives I2C2_FMP to the STM32F303xB/C only, so on the others it
-//! is reserved. FPU_IE is kept, but the FPU's interrupt is not modelled, and
-//! SYSCFG never requests it.
-// TODO: model the FPU interrupt, from FPSCR's flags and FPU_IE.
+//! is reserved.
+//!
+//! SYSCFG hears FPSCR's cumulative exception flags from the core, and requests
+//! the FPU interrupt while one that FPU_IE enables is set (section 12.1.1). A
+//! revision Y STM32F303RET6 requests it as a level, which pends the interrupt
+//! again after its handler returns, until the handler clears the flag. The
+//! handler sees the flags in the FPSCR it stacked, as its own floating-point
+//! context starts with them clear (PM0214 rev 10 section 4.6.7). FPU_IE bit 4,
+//! "Input normal interrupt enable", is taken to enable IDC, the input denormal
+//! flag, the one left.
 //!
 //! SYSCFG_RCR's bits write-protect the pages of 1 Kbyte of the CCM SRAM
 //! (section 12.1.2). Software sets them, and ES0261 rev 5 section 2.1.4 has
@@ -39,9 +46,10 @@
 //! peripherals have no model; PVD_LOCK, as the PVD has no model; reserved
 //! values of EXTIx; and reserved bits.
 
+use microsim_arm::fp_flags::{self, DZC, IDC, IOC, IXC, OFC, UFC};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
-    BusCx, Guard, MemoryMapped, MemoryRequest, Peripheral, Reset, Size,
+    BusCx, Guard, MemoryMapped, MemoryRequest, Peripheral, Reset, Signal, Size,
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
@@ -69,6 +77,8 @@ const MEM_MODE: u32 = 0b111;
 const REMAPS: u32 = 0b1111 << 5 | 0b1111 << 11;
 const ENCODER_MODE: u32 = 0b11 << 22;
 const FPU_IE: u32 = 0b11_1111 << 26;
+/// The flag of FPSCR that each bit of FPU_IE enables, from FPU_IE[0].
+const FPU_IE_FLAGS: [u32; 6] = [IOC, DZC, UFC, OFC, IDC, IXC];
 /// FPU_IE's reset value: all but the inexact interrupt.
 const CFGR1_RESET: u32 = 0b01_1111 << 26;
 
@@ -127,6 +137,10 @@ pub struct Syscfg {
     cfgr2: u32,
     /// The address of the CCM SRAM, whose pages SYSCFG_RCR protects.
     ccm: u32,
+    /// The FPU's interrupt.
+    irq: u32,
+    /// FPSCR's flags, as the core told them.
+    fp_flags: u32,
 }
 
 /// The size of a page of the CCM SRAM that SYSCFG_RCR protects: RM0316 rev 10
@@ -136,7 +150,8 @@ const CCM_PAGE: u32 = 0x400;
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let (ccm, _) = chip.ccm.expect("the STM32F3 has CCM SRAM");
     let syscfg = Syscfg::new(description, ccm, cx);
-    cx.add(description, syscfg);
+    let id = cx.add(description, syscfg);
+    cx.builder.hears_fp_flags(id);
 }
 
 /// SYSCFG refusing something it does not model.
@@ -168,6 +183,9 @@ impl Syscfg {
             cx.sim.nets_mut().drive(driver, Drive::Low, now);
             fast.push(driver);
         }
+        let &[irq] = description.interrupts.as_slice() else {
+            panic!("SYSCFG has the FPU's interrupt")
+        };
         Syscfg {
             base: description.base,
             names: Names::new(description),
@@ -177,6 +195,8 @@ impl Syscfg {
             rcr: 0,
             cfgr2: 0,
             ccm,
+            irq,
+            fp_flags: 0,
         }
     }
 
@@ -339,12 +359,29 @@ impl MemoryMapped for Syscfg {
 impl Peripheral for Syscfg {
     fn poll(&mut self, _: &mut BusCx) {}
 
+    /// The FPU interrupt, while a flag that FPU_IE enables is set.
+    fn interrupts(&self, _cycle: u64) -> u64 {
+        let enabled = (0..6).filter(|bit| self.cfgr1 >> (26 + bit) & 1 != 0);
+        let flags = enabled.fold(0, |flags, bit| flags | FPU_IE_FLAGS[bit]);
+        if self.fp_flags & flags != 0 { 1 << self.irq } else { 0 }
+    }
+
+    /// The core tells FPSCR's flags.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal.number != fp_flags::FP_FLAGS {
+            return refused("a signal to SYSCFG other than FPSCR's flags");
+        }
+        self.fp_flags = signal.data[0];
+        Ok(())
+    }
+
     /// Every reset puts the registers back, but SYSCFG_RCR, which only a
     /// power-on reset clears (ES0261 rev 5 section 2.1.4). The chip puts back
-    /// what is shared.
+    /// what is shared. FPSCR's flags are clear after it, as the core's are.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.cfgr1 = CFGR1_RESET;
         self.cfgr2 = 0;
+        self.fp_flags = 0;
         if cause == Reset::PowerOn {
             self.rcr = 0;
         }

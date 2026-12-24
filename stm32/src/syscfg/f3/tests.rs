@@ -31,7 +31,10 @@ fn bench() -> Bench {
     let oscillators = (crate::hsi::TEST, crate::lsi::TEST);
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);
     let ccm = device.ccm.unwrap().0;
-    let mut syscfg = Syscfg::new(device.peripheral("SYSCFG").unwrap(), ccm, &mut cx);
+    // The chip numbers a model's interrupts from the first of its lines.
+    let mut description = device.peripheral("SYSCFG").unwrap().clone();
+    description.interrupts = vec![0];
+    let mut syscfg = Syscfg::new(&description, ccm, &mut cx);
     syscfg.gate = Gate::ALWAYS_ON;
     let shared = cx.shared;
     Bench { sim, syscfg, clock: Clock::new(device.reset_hz), shared }
@@ -61,6 +64,25 @@ impl Bench {
         let mut cx =
             BusCx::new(1, self.sim.nets(), &self.clock, &mut effects).with_shared(&mut self.shared);
         self.syscfg.reset(cause, &mut cx).unwrap();
+    }
+
+    /// Have the core tell SYSCFG that FPSCR's flags are `flags`.
+    fn tell(&mut self, flags: u32) {
+        let mut effects = vec![];
+        let mut cx =
+            BusCx::new(1, self.sim.nets(), &self.clock, &mut effects).with_shared(&mut self.shared);
+        let signal = Signal { number: fp_flags::FP_FLAGS, data: [flags, 0] };
+        self.syscfg.signal(signal, &mut cx).unwrap();
+    }
+
+    /// Whether SYSCFG requests the FPU interrupt, its only one, which the
+    /// chip places at IRQ 81 (RM0316 rev 10 table 82).
+    fn requests(&self) -> bool {
+        match self.syscfg.interrupts(1) {
+            0 => false,
+            1 => true,
+            lines => panic!("SYSCFG requests {lines:#x}"),
+        }
     }
 
     fn reset_alone(&mut self) -> Result<(), PeripheralFault> {
@@ -196,4 +218,61 @@ fn an_offset_without_a_register_of_syscfg_names_none() {
     let mut b = bench();
     let fault = b.read_sized(0x1C, Size::Word);
     assert!(matches!(fault, Err(PeripheralFault::NoModel { offset: 0x1C, .. })), "{fault:?}");
+}
+
+/// RM0316 rev 10 section 12.1.1: FPU_IE[5] enables the inexact interrupt,
+/// FPU_IE[4] the input denormal one ("Input normal"), and FPU_IE[3] to
+/// FPU_IE[0] the overflow, underflow, divide-by-zero and invalid operation
+/// ones. Each requests IRQ 81 (table 82) while its flag in FPSCR is set.
+#[test]
+fn fpu_ie_enables_each_of_fpscr_s_flags_onto_the_fpu_interrupt() {
+    let mut b = bench();
+    let flags = [IOC, DZC, UFC, OFC, IDC, IXC];
+    for (bit, flag) in flags.into_iter().enumerate() {
+        b.write(CFGR1, 1 << (26 + bit)).unwrap();
+        b.tell(fp_flags::FLAGS & !flag);
+        assert!(!b.requests(), "FPU_IE[{bit}] with the other flags");
+        b.tell(flag);
+        assert!(b.requests(), "FPU_IE[{bit}]");
+    }
+    b.write(CFGR1, 0).unwrap();
+    b.tell(fp_flags::FLAGS);
+    assert!(!b.requests(), "FPU_IE clear");
+}
+
+/// The FPU interrupt is a level: it lasts as long as the flag. A revision Y
+/// STM32F303RET6 pends it again after its handler returns while the flag
+/// stays set.
+#[test]
+fn the_fpu_interrupt_lasts_while_its_flag_is_set() {
+    let mut b = bench();
+    b.tell(DZC);
+    assert!(b.requests());
+    b.tell(DZC | OFC);
+    assert!(b.requests());
+    b.tell(0);
+    assert!(!b.requests());
+}
+
+/// RM0316 rev 10 section 12.1.1: FPU_IE resets to 0x1F, all but the inexact
+/// interrupt.
+#[test]
+fn an_inexact_result_requests_nothing_after_reset() {
+    let mut b = bench();
+    b.tell(IXC);
+    assert!(!b.requests());
+    b.tell(IXC | UFC);
+    assert!(b.requests());
+}
+
+/// A reset clears FPSCR's flags, as the core's are, and SYSCFGRST leaves
+/// them, as they are the core's.
+#[test]
+fn a_reset_clears_the_flags_and_syscfgrst_keeps_them() {
+    let mut b = bench();
+    b.tell(DZC);
+    b.reset_alone().unwrap();
+    assert!(b.requests(), "SYSCFGRST");
+    b.reset(Reset::External);
+    assert!(!b.requests(), "a system reset");
 }
