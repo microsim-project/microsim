@@ -79,6 +79,9 @@ What changes for users of `microsim-stm32`.
   documented, and may change in any release. The chips, their `Config`, `Mcu`
   and `Standalone` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Breaking: `Config::param`, `param_force`, `set_option`, `revision`,
+  `unique_id` and `factory_word` fail with `microsim_core::part::SetupError`,
+  which was a `String`.
 
 ## 0.1.0
 

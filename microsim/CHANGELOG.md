@@ -96,6 +96,10 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   for `PartBuilder` already.
 - Adds the STM32F411, with its clocks, GPIO ports, SYSCFG, EXTI, USART1 and
   USART2. Its other peripherals have no models yet.
+- Breaking: what a test sets of a part, such as a parameter, a fuse or a
+  revision, is refused with the new `SetupError` of `microsim-core`, which was a
+  `String`. `PartError` has it in `error`, in place of the text `why`. Where a
+  name is unknown, the message lists those the part has.
 
 ## 0.1.0
 

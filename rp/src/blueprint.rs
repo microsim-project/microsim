@@ -6,9 +6,11 @@
 //! takes no ELF files. What it does take is the image of its boot ROM, as
 //! its memory `rom`, which is not part of Microsim: see [`crate::rp2040`].
 
+use std::fmt;
+
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Part};
+use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::Segment;
@@ -17,15 +19,30 @@ use crate::rp2040::{Config, device};
 
 /// The part `part` of `chip`, `"RP2040"`, as it is shipped. `chip` is one
 /// of [`CHIPS`](crate::CHIPS).
-pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, String> {
+pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
     if chip.part(part).is_none() {
-        return Err(format!("the {} has no part {part}", chip.name));
+        return Err(Error { message: format!("the {} has no part {part}", chip.name) });
     }
     let Some(rom) = chip.memories.iter().find(|memory| memory.name == "rom") else {
-        return Err(format!("the {}'s description has no memory rom", chip.name));
+        let message = format!("the {}'s description has no memory rom", chip.name);
+        return Err(Error { message });
     };
     Ok(Box::new(Rp2040 { rom: rom.start, config: Config::new(device(), &[]) }))
 }
+
+/// Why a part of this crate cannot be built by its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
 
 struct Rp2040 {
     /// The address of the boot ROM.
@@ -45,11 +62,16 @@ impl Blueprint for Rp2040 {
     }
 
     /// The RP2040 has no fuses.
-    fn fuse(&mut self, name: &str, _: u32) -> Result<(), String> {
-        Err(format!("the RP2040 has no fuse {name}"))
+    fn fuse(&mut self, name: &str, _: u32) -> Result<(), SetupError> {
+        Err(SetupError::unknown("RP2040", Item::Fuse, name, [""; 0]))
     }
 
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
         self.config = match force {
             false => self.config.clone().param(symbol, value)?,
             true => self.config.clone().param_force(symbol, value)?,
@@ -62,10 +84,10 @@ impl Blueprint for Rp2040 {
     }
 
     /// The boot ROM, whose image the builder gives.
-    fn memory(&self, name: &str) -> Result<u32, String> {
+    fn memory(&self, name: &str) -> Result<u32, SetupError> {
         match name {
             "rom" => Ok(self.rom),
-            _ => Err(format!("{name} is not a memory to program: that is rom, the boot ROM")),
+            _ => Err(SetupError::unknown("RP2040", Item::Memory, name, ["rom"])),
         }
     }
 

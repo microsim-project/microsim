@@ -46,6 +46,9 @@ What changes for users of `microsim-msp430`.
   is in `msp430fr2433`. The chips, their `Config`, `Mcu` and `Standalone`, the
   cores in `cpu` and `cpux` and the machine in `bare` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Breaking: `param` and `param_force` of both `Config`s, and
+  `fr2xx::chip::Config::revision`, fail with `microsim_core::part::SetupError`,
+  which was a `String`. `blueprint::blueprint` fails with `blueprint::Error`.
 
 ## 0.1.0
 

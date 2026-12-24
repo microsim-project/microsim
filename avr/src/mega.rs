@@ -25,6 +25,7 @@ use microsim_core::chip::{
     SharedState, StartCx, Step, oscillator,
 };
 use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 pub use microsim_core::sim::Stop;
@@ -182,14 +183,14 @@ impl Config {
     /// `"fWDT"`, the frequency of the watchdog oscillator, to one of the
     /// datasheet's values or to a value of its own within the datasheet's
     /// limits. See [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -205,7 +206,7 @@ impl Config {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SetupError> {
         let device = self.device;
         set_param(
             &device.name,
@@ -253,14 +254,24 @@ impl Config {
 
     /// Set the fuse `name` to `value`, as [`Config::fuse`] does, or say
     /// why not: the chip has no such fuse, or the value does not fit in it.
-    pub fn set_fuse(&mut self, name: &str, value: u8) -> Result<(), String> {
+    pub fn set_fuse(&mut self, name: &str, value: u8) -> Result<(), SetupError> {
+        self.set_fuse_bits(name, value.into())
+    }
+
+    /// Set the fuse `name` to `value`, of any width, as [`Config::set_fuse`]
+    /// does.
+    pub(crate) fn set_fuse_bits(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         let Some((index, field)) = fuses::find(self.device, name) else {
-            return Err(format!("the {} has no fuse {name}", self.device.name));
+            let fields = self.device.fuses.iter().flat_map(|byte| &byte.fields);
+            let known = fields.map(|field| &field.name[..]);
+            return Err(SetupError::unknown(&self.device.name, Item::Fuse, name, known));
         };
         let mask = field.mask();
-        if u16::from(value) >> field.width != 0 {
-            return Err(format!("fuse {name} has {} bits, too few for {value:#b}", field.width));
-        }
+        let bits = u32::from(field.width);
+        let Some(value) = u8::try_from(value).ok().filter(|value| u32::from(*value) >> bits == 0)
+        else {
+            return Err(SetupError::Bits { item: Item::Fuse, name: name.to_owned(), bits, value });
+        };
         self.fuses[index] = self.fuses[index] & !mask | value << field.bit;
         Ok(())
     }

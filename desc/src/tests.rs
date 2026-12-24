@@ -1957,7 +1957,8 @@ fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
     let chip = arm();
     let mut params = Params::default();
     let set = |params: &mut Params, symbol, value: &dyn param::Parameter| {
-        set_param("SAMPLE32", &chip.parameters, &[], params, symbol, value, false)
+        let set = set_param("SAMPLE32", &chip.parameters, &[], params, symbol, value, false);
+        set.map_err(|error| error.to_string())
     };
     set(&mut params, "tRSTTEMPO", &Param::Maximum).unwrap();
     set(&mut params, "fHSI48", &"48.01 MHz").unwrap();
@@ -1977,7 +1978,7 @@ fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
     );
     assert_eq!(
         set(&mut params, "tSTARTUP", &Param::Typical),
-        Err("the SAMPLE32 has no parameter tSTARTUP".into())
+        Err("the SAMPLE32 has no parameter tSTARTUP, only DUTY, RPU, V(BOR), VPOR, fHSI48, tRSTTEMPO".into())
     );
     let fhsi48 = chip.parameter("fHSI48").unwrap();
     assert!(fhsi48.set(&mut params, &"50 MHz", true).is_ok(), "forced");
@@ -1991,7 +1992,9 @@ fn a_resistance_of_zero_is_refused() {
 
 /// What PA2 and PB7 of the sample chip pull up and down through, in ohms, with
 /// the parameters that `choose` sets.
-fn pulls(choose: impl FnOnce(&mut dyn FnMut(&str, &str) -> Result<(), String>)) -> [[f64; 2]; 2] {
+fn pulls(
+    choose: impl FnOnce(&mut dyn FnMut(&str, &str) -> Result<(), SetupError>),
+) -> [[f64; 2]; 2] {
     let chip = arm();
     let pads = ["PA2", "PB7"].map(str::to_owned);
     let mut params = Params::default();
@@ -2031,15 +2034,18 @@ fn a_pad_can_have_a_pull_of_its_own() {
 fn only_a_resistance_can_be_set_for_a_pad_and_only_for_one_of_the_chips() {
     let error = |symbol, value| {
         let mut error = String::new();
-        pulls(|set| error = set(symbol, value).unwrap_err());
+        pulls(|set| error = set(symbol, value).unwrap_err().to_string());
         error
     };
     assert_eq!(
         error("RPU(PA2)", "60 kohm"),
         "parameter RPU(PA2): 60 kΩ is outside the datasheet's limits, 25 kΩ to 55 kΩ"
     );
-    assert_eq!(error("RPU(PA9)", "40 kohm"), "the SAMPLE32 has no parameter RPU(PA9)");
-    assert_eq!(error("tRSTTEMPO(PA2)", "300 us"), "the SAMPLE32 has no parameter tRSTTEMPO(PA2)");
+    let known = "only DUTY, RPU, V(BOR), VPOR, fHSI48, tRSTTEMPO";
+    for (symbol, value) in [("RPU(PA9)", "40 kohm"), ("tRSTTEMPO(PA2)", "300 us")] {
+        let expected = format!("the SAMPLE32 has no parameter {symbol}, {known}");
+        assert_eq!(error(symbol, value), expected);
+    }
 }
 
 #[test]
@@ -2172,7 +2178,8 @@ fn a_resistance_of_an_output_is_at_most_the_highest_of_its_datasheet() {
     let set = |symbol, value: &dyn param::Parameter| {
         let pads = ["PD0".to_owned()];
         let mut params = Params::default();
-        set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false)
+        let set = set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false);
+        set.map_err(|error| error.to_string())
     };
     let outside = |symbol, given, most| {
         let limits = format!("outside the datasheet's limits, at most {most}");

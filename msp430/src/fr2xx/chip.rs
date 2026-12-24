@@ -82,6 +82,7 @@ use microsim_core::chip::{
     Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{DriverId, NetId, Rails};
@@ -229,14 +230,15 @@ impl Config {
     ///
     /// Without it, the chip is of the latest revision that the description
     /// lists, the one with the highest number.
-    pub fn revision(mut self, name: &str) -> Result<Config, String> {
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
         let Description { name: chip, revisions, .. } = self.device;
         if revisions.is_empty() {
-            return Err(format!("the description of the {chip} lists no silicon revisions"));
+            let why = format!("the description of the {chip} lists no silicon revisions");
+            return Err(SetupError::unsupported(Item::Revision, why));
         }
         let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
-            let names: Vec<_> = revisions.iter().map(|revision| &revision.name[..]).collect();
-            return Err(format!("the {chip} has no revision {name}, only {}", names.join(", ")));
+            let known = revisions.iter().map(|revision| &revision.name[..]);
+            return Err(SetupError::unknown(chip, Item::Revision, name, known));
         };
         self.revision = Some(revision.clone());
         Ok(self)
@@ -280,12 +282,14 @@ impl Config {
         (dcorsel, dcoftrim): (u8, u8),
         lowest: Frequency,
         highest: Frequency,
-    ) -> Result<Config, String> {
+    ) -> Result<Config, SetupError> {
         if dcorsel > 5 || dcoftrim > 7 {
-            return Err(format!("no DCORSEL {dcorsel} with DCOFTRIM {dcoftrim}"));
+            let why = format!("no DCORSEL {dcorsel} with DCOFTRIM {dcoftrim}");
+            return Err(SetupError::unsupported(Item::Parameter, why));
         }
         if lowest.as_hz() == 0 || lowest >= highest {
-            return Err("the DCO's lowest tap is above 0 Hz and below its highest".to_owned());
+            let why = "the DCO's lowest tap is above 0 Hz and below its highest";
+            return Err(SetupError::unsupported(Item::Parameter, why));
         }
         let taps = Taps { lowest: lowest.as_hz(), highest: highest.as_hz() };
         self.dco.push((usize::from(dcorsel), usize::from(dcoftrim), taps));
@@ -303,14 +307,14 @@ impl Config {
     /// Set the parameter `symbol` of the chip's description, such as
     /// `"tWAKE-UP-RESET"`, to one of the datasheet's values or to a value of
     /// its own within the datasheet's limits. See [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -326,7 +330,7 @@ impl Config {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<Config, String> {
+    ) -> Result<Config, SetupError> {
         let device = self.device;
         let (name, parameters) = (&device.name, &device.parameters);
         set_param(name, parameters, &pads(device), &mut self.params, symbol, value, force)?;

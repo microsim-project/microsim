@@ -293,7 +293,7 @@ fn a_measured_temporization_replaces_the_datasheets() {
     held_until(mcu, release);
     let error = Config::new(device()).param("tRSTTEMPO", "600 us").unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "parameter tRSTTEMPO: 600 µs is outside the datasheet's limits, at most 500 µs"
     );
     let mcu = chip(Config::new(device()).param_force("tRSTTEMPO", "600 us").unwrap());
@@ -319,7 +319,7 @@ fn the_temporization_is_random_between_the_typical_and_the_maximum() {
 fn the_temporization_is_not_set_to_a_minimum() {
     let error = Config::new(device()).param("tRSTTEMPO", Param::Minimum).unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "parameter tRSTTEMPO: the datasheet gives no minimum, only a typical and a maximum"
     );
 }

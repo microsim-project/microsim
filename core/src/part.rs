@@ -1,11 +1,14 @@
 //! Parts: what is placed in a simulation, as a bill of materials lists it.
 
+mod setup;
+
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use microsim_loader::Segment;
+pub use setup::{Item, SetupError};
 
 use crate::chip::{BuildError, Core, Machine, NoSuchPad, Wiring};
 use crate::finding::ComponentId;
@@ -26,15 +29,15 @@ pub trait Blueprint {
     /// Set the fuse or option called `name`, such as `"CKSEL"`, to `value`,
     /// in the bits as the datasheet writes them, as a programmer does.
     /// The error says why not, such as that the part has no such fuse.
-    fn fuse(&mut self, name: &str, value: u32) -> Result<(), String>;
+    fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError>;
 
     /// Have the part be of the silicon revision `name`, such as `"B"`, in place
     /// of the one that its description is of. The error says why not, such as
     /// that the description does not list it.
     ///
     /// A family without revisions in its descriptions refuses every one.
-    fn revision(&mut self, _: &str) -> Result<(), String> {
-        Err("its description lists no silicon revisions".to_owned())
+    fn revision(&mut self, _: &str) -> Result<(), SetupError> {
+        Err(SetupError::unsupported(Item::Revision, "its description lists no silicon revisions"))
     }
 
     /// Set the parameter `symbol` of the part's datasheet, such as
@@ -42,7 +45,8 @@ pub trait Blueprint {
     /// of its own, which has to be within the datasheet's limits unless
     /// `force`. The error says why not, such as that the part has no such
     /// parameter. See [`crate::param`].
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String>;
+    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool)
+    -> Result<(), SetupError>;
 
     /// Choose which of its datasheet's values each parameter takes that is
     /// not set by itself, in place of the simulation's choice.
@@ -52,7 +56,7 @@ pub trait Blueprint {
     /// called `name`, such as `"eeprom"`, as the part's description names
     /// its memories. The error says why not, such as that the part has no
     /// such memory, or that it is not one a programmer writes.
-    fn memory(&self, name: &str) -> Result<u32, String>;
+    fn memory(&self, name: &str) -> Result<u32, SetupError>;
 
     /// Have the part hold `bytes` from the start, as a memory does that was
     /// programmed before it went on the board. The error says why not, such
@@ -61,8 +65,11 @@ pub trait Blueprint {
     /// A microcontroller has no contents but its firmware and its
     /// [memories](Blueprint::memory), so that is what a family says unless it
     /// has parts with contents.
-    fn contents(&mut self, _: &[u8]) -> Result<(), String> {
-        Err("its memories take firmware, or data by the memory's name".to_owned())
+    fn contents(&mut self, _: &[u8]) -> Result<(), SetupError> {
+        Err(SetupError::unsupported(
+            Item::Contents,
+            "its memories take firmware, or data by the memory's name",
+        ))
     }
 
     /// Place the part in `sim` as the component `reference`, such as
@@ -223,17 +230,17 @@ mod tests {
             None
         }
 
-        fn fuse(&mut self, _: &str, _: u32) -> Result<(), String> {
+        fn fuse(&mut self, _: &str, _: u32) -> Result<(), SetupError> {
             Ok(())
         }
 
-        fn param(&mut self, _: &str, _: &dyn Parameter, _: bool) -> Result<(), String> {
+        fn param(&mut self, _: &str, _: &dyn Parameter, _: bool) -> Result<(), SetupError> {
             Ok(())
         }
 
         fn params(&mut self, _: Param) {}
 
-        fn memory(&self, _: &str) -> Result<u32, String> {
+        fn memory(&self, _: &str) -> Result<u32, SetupError> {
             Ok(0)
         }
 
@@ -250,18 +257,14 @@ mod tests {
 
     #[test]
     fn a_family_without_revisions_refuses_every_one() {
-        assert_eq!(
-            Plain.revision("B"),
-            Err("its description lists no silicon revisions".to_owned())
-        );
+        let error = Plain.revision("B").unwrap_err();
+        assert_eq!(error.to_string(), "its description lists no silicon revisions");
     }
 
     #[test]
     fn a_family_without_contents_refuses_them() {
-        assert_eq!(
-            Plain.contents(&[0xFF]),
-            Err("its memories take firmware, or data by the memory's name".to_owned())
-        );
+        let error = Plain.contents(&[0xFF]).unwrap_err();
+        assert_eq!(error.to_string(), "its memories take firmware, or data by the memory's name");
     }
 
     #[test]

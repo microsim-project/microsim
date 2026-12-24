@@ -699,9 +699,9 @@ fn idcode_gives_the_device_and_its_revision() {
 #[test]
 fn a_revision_that_the_description_does_not_list_is_refused() {
     let refused = |device, name| Config::new(device).revision(name).unwrap_err();
-    assert_eq!(refused(device(), "Q"), "the STM32G071 has no revision Q, only B, Y, X");
+    assert_eq!(refused(device(), "Q").to_string(), "the STM32G071 has no revision Q, only B, Y, X");
     assert_eq!(
-        refused(crate::stm32c031::device(), "Z"),
+        refused(crate::stm32c031::device(), "Z").to_string(),
         "the description of the STM32C031 lists no silicon revisions"
     );
 }

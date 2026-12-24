@@ -7,6 +7,8 @@ What changes for users of `microsim-parts`.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Parts no longer report a clock at exactly their maximum frequency, such as
   30 MHz, whose period is no whole number of picoseconds.
+- Breaking: `Contents::check` fails with `microsim_core::part::SetupError`,
+  which was a `String`.
 
 ## 0.1.0
 

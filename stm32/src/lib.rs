@@ -34,6 +34,7 @@ use microsim_arm::{v7m, v8m};
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::net::{
     Drive, DriverId, Electrical, Electricals, InputId, NetId, Rails, Thresholds,
@@ -1960,14 +1961,15 @@ impl Config {
     /// description does not list it.
     ///
     /// Without it, the chip is of [`Description::revision`].
-    pub fn revision(mut self, name: &str) -> Result<Self, String> {
+    pub fn revision(mut self, name: &str) -> Result<Self, SetupError> {
         let Description { chip, revisions, .. } = self.device;
         if revisions.is_empty() {
-            return Err(format!("the description of the {chip} lists no silicon revisions"));
+            let why = format!("the description of the {chip} lists no silicon revisions");
+            return Err(SetupError::unsupported(Item::Revision, why));
         }
         let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
-            let names: Vec<_> = revisions.iter().map(|revision| &revision.name[..]).collect();
-            return Err(format!("the {chip} has no revision {name}, only {}", names.join(", ")));
+            let known = revisions.iter().map(|revision| &revision.name[..]);
+            return Err(SetupError::unknown(chip, Item::Revision, name, known));
         };
         self.revision = Some(revision.clone());
         Ok(self)
@@ -1976,9 +1978,12 @@ impl Config {
     /// Set the word that production programmed at `address`, such as an
     /// oscillator's calibration, which differs from chip to chip. Refused if
     /// the family has no such word.
-    pub fn factory_word(mut self, address: u32, value: u32) -> Result<Self, String> {
-        if !self.device.family.factory.iter().any(|&(at, _)| at == address) {
-            return Err(format!("the {} has no factory word {address:#x}", self.device.name));
+    pub fn factory_word(mut self, address: u32, value: u32) -> Result<Self, SetupError> {
+        let words = self.device.family.factory;
+        if !words.iter().any(|&(at, _)| at == address) {
+            let known = words.iter().map(|(at, _)| format!("{at:#x}"));
+            let (item, name) = (Item::FactoryWord, format!("{address:#x}"));
+            return Err(SetupError::unknown(&self.device.name, item, name, known));
         }
         self.factory.push((address, value));
         Ok(self)
@@ -1990,14 +1995,16 @@ impl Config {
     /// Without it the chip has one that is the same in every run, but also in
     /// every chip of its family. Refused if the family has no unique ID, or one
     /// of another length.
-    pub fn unique_id(mut self, id: &[u8]) -> Result<Self, String> {
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Self, SetupError> {
         let name = &self.device.name;
         let Some(place) = self.device.family.unique_id else {
-            return Err(format!("the {name} has no unique ID"));
+            let why = format!("the {name} has no unique ID");
+            return Err(SetupError::unsupported(Item::UniqueId, why));
         };
-        let (length, given) = (place.default.len(), id.len());
-        if given != length {
-            return Err(format!("the unique ID of the {name} has {length} bytes, not {given}"));
+        let (bytes, given) = (place.default.len(), id.len());
+        if given != bytes {
+            let part = Some(name.clone());
+            return Err(SetupError::Bytes { part, item: Item::UniqueId, bytes, given });
         }
         self.factory.extend(place.words(id));
         Ok(self)
@@ -2035,16 +2042,24 @@ impl Config {
     /// Set the option `name` to `value`, as [`Config::option`] does, or
     /// say why not: the chip has no such option, or the value does not fit
     /// in it.
-    pub fn set_option(&mut self, name: &str, value: u32) -> Result<(), String> {
+    pub fn set_option(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         let device = self.device;
         let found = device.options.iter().enumerate().find_map(|(index, word)| {
             Some((index, word.fields.iter().find(|field| field.name == name)?))
         });
         let Some((index, field)) = found else {
-            return Err(format!("the {} has no option {name}", device.name));
+            let fields = device.options.iter().flat_map(|word| &word.fields);
+            let known = fields.map(|field| &field.name[..]);
+            return Err(SetupError::unknown(&device.name, Item::Option, name, known));
         };
-        if u64::from(value) >> field.width != 0 {
-            return Err(format!("option {name} has {} bits, too few for {value:#b}", field.width));
+        let bits = field.width;
+        if u64::from(value) >> bits != 0 {
+            return Err(SetupError::Bits {
+                item: Item::Option,
+                name: name.to_owned(),
+                bits,
+                value,
+            });
         }
         self.options[index] = self.options[index] & !field.mask() | value << field.bit;
         Ok(())
@@ -2108,14 +2123,18 @@ impl Config {
     /// Set the parameter `symbol` of the chip's description, such as
     /// `"tRSTTEMPO"`, to one of the datasheet's values or to a value of its
     /// own within the datasheet's limits. See [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl param::Parameter) -> Result<Self, String> {
+    pub fn param(self, symbol: &str, value: impl param::Parameter) -> Result<Self, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl param::Parameter) -> Result<Self, String> {
+    pub fn param_force(
+        self,
+        symbol: &str,
+        value: impl param::Parameter,
+    ) -> Result<Self, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -2131,7 +2150,7 @@ impl Config {
         symbol: &str,
         value: &dyn param::Parameter,
         force: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SetupError> {
         let device = self.device;
         let Description { chip, parameters, pins, .. } = device;
         set_param(chip, parameters, pins, &mut self.params, symbol, value, force)?;

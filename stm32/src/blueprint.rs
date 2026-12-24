@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use microsim_arm::Cpu;
 use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Handle, Part};
+use microsim_core::part::{self, Blueprint, Handle, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_ARM, Segment};
@@ -60,16 +60,21 @@ impl Blueprint for Stm32 {
     }
 
     /// The options are an STM32's fuses.
-    fn fuse(&mut self, name: &str, value: u32) -> Result<(), String> {
+    fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         self.0.set_option(name, value)
     }
 
-    fn revision(&mut self, name: &str) -> Result<(), String> {
+    fn revision(&mut self, name: &str) -> Result<(), SetupError> {
         self.0 = self.0.clone().revision(name)?;
         Ok(())
     }
 
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
         self.0 = match force {
             false => self.0.clone().param(symbol, value)?,
             true => self.0.clone().param_force(symbol, value)?,
@@ -81,10 +86,10 @@ impl Blueprint for Stm32 {
         self.0 = self.0.clone().params(param);
     }
 
-    fn memory(&self, name: &str) -> Result<u32, String> {
+    fn memory(&self, name: &str) -> Result<u32, SetupError> {
         match name {
             "flash" => Ok(self.0.device.flash.0),
-            _ => Err(format!("{name} is not a memory to program: that is flash")),
+            _ => Err(SetupError::unknown(&self.0.device.name, Item::Memory, name, ["flash"])),
         }
     }
 

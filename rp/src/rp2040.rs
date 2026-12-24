@@ -58,6 +58,7 @@ pub use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
+use microsim_core::part::SetupError;
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
@@ -234,14 +235,14 @@ impl Config {
     /// or `"RPU(GPIO4)"` for one pin's, to one of the datasheet's values or to
     /// a value of its own within the datasheet's limits. See
     /// [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -257,7 +258,7 @@ impl Config {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<Config, String> {
+    ) -> Result<Config, SetupError> {
         let chip = self.device;
         let params = &mut self.params;
         set_param(&chip.name, &chip.parameters, &pulled(), params, symbol, value, force)?;

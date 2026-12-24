@@ -53,6 +53,15 @@ What changes for users of `microsim-core`.
   package. `Part::pad` and `Machine::pad` replace `pin`, `pads` replaces `pins`,
   and `MachineBuilder::pad` replaces `connect`. `Wiring` has `pads`, and the
   error is `NoSuchPad`.
+- Breaking: what a test sets of a part is refused with the new
+  `part::SetupError`, which was a `String`: in `Parameters::param` and
+  `param_force` and in the methods of `Blueprint`. It says what was set, in
+  `part::Item`, and which names there are. The messages stay as they were, but
+  where a name is unknown they list those the part has.
+- Breaking: `SetError` has the new variants `NotA` and `ZeroResistance`, and
+  `SetError::Bytes` has the identifier as text and how many bytes it has.
+- Breaking: text that is no `Identifier` is refused with `ParseIdentifierError`,
+  which was a `String`.
 
 ## 0.1.0
 

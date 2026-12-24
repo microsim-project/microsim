@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Part};
+use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::Segment;
@@ -45,11 +45,18 @@ impl Blueprint for Stm8 {
     }
 
     /// The option bytes are a memory, which the program can write too.
-    fn fuse(&mut self, name: &str, _: u32) -> Result<(), String> {
-        Err(format!("{name} is not set by name: an STM8's option bytes are its memory option"))
+    fn fuse(&mut self, name: &str, _: u32) -> Result<(), SetupError> {
+        let why =
+            format!("{name} is not set by name: an STM8's option bytes are its memory option");
+        Err(SetupError::unsupported(Item::Fuse, why))
     }
 
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
         self.0 = match force {
             false => self.0.clone().param(symbol, value)?,
             true => self.0.clone().param_force(symbol, value)?,
@@ -63,15 +70,15 @@ impl Blueprint for Stm8 {
 
     /// Flash, the data EEPROM and the option bytes are where the chip has
     /// them in its one address space.
-    fn memory(&self, name: &str) -> Result<u32, String> {
+    fn memory(&self, name: &str) -> Result<u32, SetupError> {
         let programmed =
             |kind| matches!(kind, MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option);
-        let mut memories = self.0.device.memories.iter().filter(|m| programmed(m.kind));
+        let memories = self.0.device.memories.iter().filter(|m| programmed(m.kind));
         match memories.clone().find(|memory| memory.name == name) {
             Some(memory) => Ok(memory.start),
             None => {
-                let names: Vec<&str> = memories.by_ref().map(|memory| &memory.name[..]).collect();
-                Err(format!("{name} is not a memory to program: those are {}", names.join(", ")))
+                let known = memories.map(|memory| &memory.name[..]);
+                Err(SetupError::unknown(&self.0.device.name, Item::Memory, name, known))
             }
         }
     }

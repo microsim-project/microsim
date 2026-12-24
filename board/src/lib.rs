@@ -86,6 +86,7 @@ use microsim_core::ComponentId;
 use microsim_core::chip::BuildError;
 use microsim_core::package::Package;
 use microsim_core::param::{Param, Parameter, Parameters, Row};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_core::units::Resistance;
@@ -483,7 +484,7 @@ impl<'a> Builder<'a> {
                 true => parameters.param_force(symbol, &**value),
             };
             parameters =
-                set.map_err(|why| Error::Parameter { reference: reference.to_owned(), why })?;
+                set.map_err(|error| Error::Parameter { reference: reference.to_owned(), error })?;
         }
         Ok(parameters)
     }
@@ -562,8 +563,9 @@ impl<'a> Builder<'a> {
                         .or_else(|| self.left_out_values.get(&component.value));
                     if let Some(reason) = reason {
                         if self.with_parameters().any(|other| other == reference) {
-                            let why = "it is left out, so it has no parameters".to_owned();
-                            return Err(Error::Parameter { reference: reference.clone(), why });
+                            let why = "it is left out, so it has no parameters";
+                            let error = SetupError::unsupported(Item::Parameter, why);
+                            return Err(Error::Parameter { reference: reference.clone(), error });
                         }
                         board.left_out.push((reference.clone(), reason.clone()));
                         continue;
@@ -711,7 +713,7 @@ pub enum Error {
     TwoNets { name: String },
     /// The builder sets a parameter that the component does not have, or to a
     /// value it cannot have.
-    Parameter { reference: String, why: String },
+    Parameter { reference: String, error: SetupError },
     /// The part cannot be placed as the board wires it.
     Place(BuildError),
 }
@@ -738,9 +740,8 @@ impl fmt::Display for Error {
                 write!(f, "{reference} is both placed and left out")
             }
             Error::TwoNets { name } => write!(f, "two nets are named {name}"),
-            Error::Value { reference, why } | Error::Parameter { reference, why } => {
-                write!(f, "{reference}: {why}")
-            }
+            Error::Value { reference, why } => write!(f, "{reference}: {why}"),
+            Error::Parameter { reference, error } => write!(f, "{reference}: {error}"),
             Error::Place(error) => error.fmt(f),
         }
     }

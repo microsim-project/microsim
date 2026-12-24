@@ -3,7 +3,8 @@
 
 use std::borrow::Cow;
 
-use super::{Identifier, Limits, NotA, Param, Parameter, Params, Quantity, Setting};
+use super::{Identifier, Limits, NotA, Param, Parameter, Params, Quantity, SetError, Setting};
+use crate::part::{Item, SetupError};
 use crate::sim::{Builder, Time};
 use crate::units::{Frequency, Ratio, Resistance, Voltage};
 
@@ -42,30 +43,22 @@ impl Values {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<(), String> {
-        let result = match self {
+    ) -> Result<(), SetupError> {
+        let set = match self {
             Values::Time(limits) => set_as(params, symbol, limits, value.time(), force),
             Values::Frequency(limits) => set_as(params, symbol, limits, value.frequency(), force),
             Values::Voltage(limits) => set_as(params, symbol, limits, value.voltage(), force),
-            Values::Resistance(limits) => {
-                let resistance = value.resistance();
-                if let Ok(Setting::Explicit(Resistance::ZERO)) = resistance {
-                    return Err(format!(
-                        "parameter {symbol}: a resistance of zero is not modelled"
-                    ));
-                }
-                set_as(params, symbol, limits, resistance, force)
-            }
-            Values::Ratio(limits) => set_as(params, symbol, limits, value.ratio(), force),
-            Values::Identifier(bytes) => match value.identifier() {
-                Ok(setting) => {
-                    let set = params.set_identifier(symbol, *bytes, setting);
-                    set.map_err(|error| error.to_string())
-                }
-                Err(error) => Err(error.to_string()),
+            Values::Resistance(limits) => match value.resistance() {
+                Ok(Setting::Explicit(Resistance::ZERO)) => Err(SetError::ZeroResistance),
+                resistance => set_as(params, symbol, limits, resistance, force),
             },
+            Values::Ratio(limits) => set_as(params, symbol, limits, value.ratio(), force),
+            Values::Identifier(bytes) => value
+                .identifier()
+                .map_err(SetError::NotA)
+                .and_then(|setting| params.set_identifier(symbol, *bytes, setting)),
         };
-        result.map_err(|why| format!("parameter {symbol}: {why}"))
+        set.map_err(|error| SetupError::Parameter { symbol: symbol.to_owned(), error })
     }
 }
 
@@ -77,9 +70,8 @@ fn set_as<T: Quantity>(
     limits: &Limits<T>,
     setting: Result<Setting<T>, NotA>,
     force: bool,
-) -> Result<(), String> {
-    let setting = setting.map_err(|error| error.to_string())?;
-    params.set(symbol, limits, setting, force).map_err(|error| error.to_string())
+) -> Result<(), SetError> {
+    params.set(symbol, limits, setting?, force)
 }
 
 /// One parameter of a [`Table`].
@@ -174,7 +166,7 @@ impl From<Table> for Cow<'static, [Row]> {
 /// assert_eq!(slowest.time("tpd", &sim.build(u1)), Time::from_ns(23));
 /// let measured = Parameters::new(TABLE).param("tpd", "11 ns")?;
 /// assert_eq!(measured.time("tpd", &sim.build(u1)), Time::from_ns(11));
-/// # Ok::<(), String>(())
+/// # Ok::<(), microsim_core::part::SetupError>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameters {
@@ -203,14 +195,14 @@ impl Parameters {
     /// Set the parameter `symbol` to one of the datasheet's values, as a
     /// [`Param`], or to a value of its own, such as `"30 ns"`, which has to be
     /// within the datasheet's limits.
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
         self.set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Parameters::param`] does, but to a
     /// value outside the datasheet's limits too, as of a part out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
         self.set(symbol, &value, true)
     }
 
@@ -221,10 +213,11 @@ impl Parameters {
         self
     }
 
-    fn set(mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<Self, String> {
+    fn set(mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<Self, SetupError> {
         let Some(&row) = self.row(symbol) else {
-            let known: Vec<_> = self.rows.iter().map(|row| row.symbol).collect();
-            return Err(format!("no parameter {symbol}, only {}", known.join(", ")));
+            let known = self.rows.iter().map(|row| row.symbol.to_owned()).collect();
+            let (item, name) = (Item::Parameter, symbol.to_owned());
+            return Err(SetupError::Unknown { part: None, item, name, known });
         };
         row.values.set(&mut self.chosen, symbol, value, force)?;
         Ok(self)
@@ -334,13 +327,16 @@ mod tests {
     #[test]
     fn a_symbol_that_a_part_does_not_have_is_an_error_that_names_those_it_has() {
         let error = Parameters::new(TABLE).param("tPD", "20 ns").unwrap_err();
-        assert_eq!(error, "no parameter tPD, only tpd, ten");
+        assert_eq!(error.to_string(), "no parameter tPD, only tpd, ten");
     }
 
     #[test]
     fn a_value_outside_a_parts_limits_has_to_be_forced() {
         let error = Parameters::new(TABLE).param("tpd", "24 ns").unwrap_err();
-        assert_eq!(error, "parameter tpd: 24 ns is outside the datasheet's limits, at most 23 ns");
+        assert_eq!(
+            error.to_string(),
+            "parameter tpd: 24 ns is outside the datasheet's limits, at most 23 ns"
+        );
         let parameters = Parameters::new(TABLE).params(Param::Typical);
         let parameters = parameters.param_force("tpd", ns(24)).unwrap();
         assert_eq!(built(&parameters, 0), (ns(24), ns(15)));
@@ -349,7 +345,7 @@ mod tests {
     #[test]
     fn a_value_of_another_quantity_than_a_parts_parameter_is_an_error() {
         let error = Parameters::new(TABLE).param("tpd", Frequency::from_hz(1)).unwrap_err();
-        assert_eq!(error, "parameter tpd: 1 Hz is a frequency, not a time");
+        assert_eq!(error.to_string(), "parameter tpd: 1 Hz is a frequency, not a time");
     }
 
     #[test]
@@ -369,11 +365,11 @@ mod tests {
         let set = |value| parameters.clone().param("R", value);
         assert_eq!(set("9k8").unwrap().resistance("R", &sim), ohms(9_800));
         assert_eq!(
-            set("9k").unwrap_err(),
+            set("9k").unwrap_err().to_string(),
             "parameter R: 9 kΩ is outside the datasheet's limits, 9.5 kΩ to 10.5 kΩ"
         );
         assert_eq!(
-            parameters.param_force("R", "0R").unwrap_err(),
+            parameters.param_force("R", "0R").unwrap_err().to_string(),
             "parameter R: a resistance of zero is not modelled"
         );
     }
@@ -390,11 +386,11 @@ mod tests {
         assert_eq!(Values::Ratio(limits).quantity(), "ratio");
         assert!(parameters.clone().param("D", "70 %").is_ok());
         assert_eq!(
-            parameters.clone().param("D", "80 %").unwrap_err(),
+            parameters.clone().param("D", "80 %").unwrap_err().to_string(),
             "parameter D: 80 % is outside the datasheet's limits, 30 % to 70 %"
         );
         assert_eq!(
-            parameters.param("D", "1 V").unwrap_err(),
+            parameters.param("D", "1 V").unwrap_err().to_string(),
             "parameter D: \"V\" is not a unit of ratio: use %"
         );
     }
@@ -435,17 +431,17 @@ mod tests {
         }
         let refused =
             |value: &dyn Parameter| parameters.clone().param("serial", value).unwrap_err();
-        assert_eq!(refused(&"0A1B2C"), "parameter serial: 0A1B2C has 3 bytes, not 2");
+        assert_eq!(refused(&"0A1B2C").to_string(), "parameter serial: 0A1B2C has 3 bytes, not 2");
         assert_eq!(
-            refused(&Param::Maximum),
+            refused(&Param::Maximum).to_string(),
             "parameter serial: an identifier has no maximum, only a random value or one of its own"
         );
         assert_eq!(
-            refused(&Time::from_ms(1)),
+            refused(&Time::from_ms(1)).to_string(),
             "parameter serial: 1 ms is a time, not an identifier"
         );
         assert_eq!(
-            Parameters::new(TABLE).param("tpd", value).unwrap_err(),
+            Parameters::new(TABLE).param("tpd", value).unwrap_err().to_string(),
             "parameter tpd: 0A1B is an identifier, not a time"
         );
     }

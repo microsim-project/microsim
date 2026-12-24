@@ -12,6 +12,8 @@ What changes for users of `microsim-board`.
   components and what connects them, with `load`. `FORMAT.md` defines them.
 - Has the board files of the Arduino Uno R3 without its USB bridge and of the
   Raspberry Pi Pico, in `boards`.
+- Breaking: `Error::Parameter` has the `SetupError` of `microsim-core` in
+  `error`, in place of the text `why`.
 
 ## 0.1.0
 

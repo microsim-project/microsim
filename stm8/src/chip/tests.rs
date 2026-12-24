@@ -198,9 +198,12 @@ fn a_unique_id_the_part_cannot_have_is_refused() {
     let fault = ComponentFault::BadDataAddress { addr: 0x4865 };
     assert_eq!(s003.run(MAX_CYCLES), Err(in_chip(stm8s003::PART, fault)));
     let why = Config::new(stm8s003::device()).unique_id(&[0; 12]).unwrap_err();
-    assert_eq!(why, format!("the {} has no unique ID", stm8s003::device().name));
+    assert_eq!(why.to_string(), format!("the {} has no unique ID", stm8s003::device().name));
     let why = Config::new(stm8s103::device()).unique_id(&[0; 16]).unwrap_err();
-    assert_eq!(why, format!("the unique ID of the {} has 12 bytes, not 16", stm8s103::PART));
+    assert_eq!(
+        why.to_string(),
+        format!("the unique ID of the {} has 12 bytes, not 16", stm8s103::PART)
+    );
 }
 
 /// DS5855 rev 16 table 6: the STM8S105 has 2 Kbytes of RAM from 0x0000.
@@ -1059,9 +1062,13 @@ fn the_first_instruction_runs_after_t_temp() {
 #[test]
 fn t_temp_is_not_set_to_a_typical_value() {
     let error = Config::new(stm8s103::device()).param("tTEMP", Param::Typical).unwrap_err();
-    assert_eq!(error, "parameter tTEMP: the datasheet gives no typical, only a maximum");
+    assert_eq!(
+        error.to_string(),
+        "parameter tTEMP: the datasheet gives no typical, only a maximum"
+    );
     let error = Config::new(stm8s103::device()).param("tTEMPO", Param::Typical).unwrap_err();
-    assert_eq!(error, "the STM8S103 has no parameter tTEMPO");
+    let error = error.to_string();
+    assert!(error.starts_with("the STM8S103 has no parameter tTEMPO, only ROH, ROL"), "{error}");
 }
 
 // ---- the clock controller ----

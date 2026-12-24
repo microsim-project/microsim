@@ -4,7 +4,7 @@ use std::fmt;
 
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{Blueprint, Part};
+use microsim_core::part::{Blueprint, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{NetId, Rails};
 use microsim_desc::Package;
@@ -69,13 +69,11 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         registry::Family::Stm8 => microsim_stm8::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "msp430")]
-        registry::Family::Msp430 => {
-            microsim_msp430::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
-        }
+        registry::Family::Msp430 => microsim_msp430::blueprint::blueprint(chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "rp")]
-        registry::Family::Rp => {
-            microsim_rp::blueprint::blueprint(chip, listing.name()).map_err(not_buildable)
-        }
+        registry::Family::Rp => microsim_rp::blueprint::blueprint(chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
             feature = "avr",
@@ -186,7 +184,7 @@ impl PartBuilder {
     pub fn fuse(mut self, name: &str, value: u32) -> Result<Self, PartError> {
         match self.blueprint.fuse(name, value) {
             Ok(()) => Ok(self),
-            Err(why) => Err(PartError::Fuse { part: self.name().into(), why }),
+            Err(error) => Err(PartError::Fuse { part: self.name().into(), error }),
         }
     }
 
@@ -198,7 +196,7 @@ impl PartBuilder {
     pub fn revision(mut self, name: &str) -> Result<Self, PartError> {
         match self.blueprint.revision(name) {
             Ok(()) => Ok(self),
-            Err(why) => Err(PartError::Revision { part: self.name().into(), why }),
+            Err(error) => Err(PartError::Revision { part: self.name().into(), error }),
         }
     }
 
@@ -239,7 +237,7 @@ impl PartBuilder {
     ) -> Result<Self, PartError> {
         match self.blueprint.param(symbol, value, force) {
             Ok(()) => Ok(self),
-            Err(why) => Err(PartError::Param { part: self.name().into(), why }),
+            Err(error) => Err(PartError::Param { part: self.name().into(), error }),
         }
     }
 
@@ -276,7 +274,7 @@ impl PartBuilder {
                 self.firmware.push(Segment { addr, data: data.to_vec() });
                 Ok(self)
             }
-            Err(why) => Err(PartError::Memory { part: self.name().into(), why }),
+            Err(error) => Err(PartError::Memory { part: self.name().into(), error }),
         }
     }
 
@@ -292,7 +290,7 @@ impl PartBuilder {
     pub fn contents(mut self, bytes: &[u8]) -> Result<Self, PartError> {
         match self.blueprint.contents(bytes) {
             Ok(()) => Ok(self),
-            Err(why) => Err(PartError::Memory { part: self.name().into(), why }),
+            Err(error) => Err(PartError::Memory { part: self.name().into(), error }),
         }
     }
 
@@ -326,13 +324,13 @@ pub enum PartError {
     /// The pad is on another net already.
     Connected { part: String, pad: String },
     /// The fuse cannot be set.
-    Fuse { part: String, why: String },
+    Fuse { part: String, error: SetupError },
     /// The part cannot be of the revision.
-    Revision { part: String, why: String },
+    Revision { part: String, error: SetupError },
     /// The parameter cannot be set.
-    Param { part: String, why: String },
+    Param { part: String, error: SetupError },
     /// The memory cannot be programmed.
-    Memory { part: String, why: String },
+    Memory { part: String, error: SetupError },
     /// The firmware cannot be read.
     Firmware { part: String, error: LoadError },
     /// The part cannot be built as it was set up.
@@ -356,14 +354,16 @@ impl fmt::Display for PartError {
             PartError::Connected { part, pad } => {
                 write!(f, "the {part}'s pad {pad} is on another net already")
             }
-            PartError::Fuse { part, why } => write!(f, "cannot set a fuse of the {part}: {why}"),
-            PartError::Revision { part, why } => {
-                write!(f, "cannot choose the revision of the {part}: {why}")
+            PartError::Fuse { part, error } => {
+                write!(f, "cannot set a fuse of the {part}: {error}")
             }
-            PartError::Param { part, why } => {
-                write!(f, "cannot set a parameter of the {part}: {why}")
+            PartError::Revision { part, error } => {
+                write!(f, "cannot choose the revision of the {part}: {error}")
             }
-            PartError::Memory { part, why } => write!(f, "cannot program the {part}: {why}"),
+            PartError::Param { part, error } => {
+                write!(f, "cannot set a parameter of the {part}: {error}")
+            }
+            PartError::Memory { part, error } => write!(f, "cannot program the {part}: {error}"),
             PartError::Firmware { part, error } => {
                 write!(f, "cannot read the firmware of the {part}: {error}")
             }

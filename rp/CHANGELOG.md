@@ -12,6 +12,9 @@ What changes for users of `microsim-rp`.
   `rp2040::standalone(config)`, and `rp2040::device()` or `CHIPS` replaces
   `rp2040::description()`.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Breaking: `rp2040::Config::param` and `param_force` fail with
+  `microsim_core::part::SetupError`, which was a `String`.
+  `blueprint::blueprint` fails with `blueprint::Error`.
 
 ## 0.1.0
 

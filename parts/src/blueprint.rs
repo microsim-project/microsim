@@ -3,7 +3,7 @@
 
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter, Parameters};
-use microsim_core::part::{Blueprint, Part};
+use microsim_core::part::{Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_loader::{LoadError, Segment};
 
@@ -24,7 +24,7 @@ struct Described {
     /// The parameters as they are chosen, for each of the description's
     /// columns, or why that column cannot have them. Which column it is shows
     /// only when the part is built, with its supply.
-    parameters: Vec<Result<Parameters, String>>,
+    parameters: Vec<Result<Parameters, SetupError>>,
     contents: Option<Vec<u8>>,
 }
 
@@ -34,11 +34,16 @@ impl Blueprint for Described {
         None
     }
 
-    fn fuse(&mut self, _: &str, _: u32) -> Result<(), String> {
-        Err("it has no fuses".to_owned())
+    fn fuse(&mut self, _: &str, _: u32) -> Result<(), SetupError> {
+        Err(SetupError::unsupported(Item::Fuse, "it has no fuses"))
     }
 
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
         for parameters in &mut self.parameters {
             if let Ok(chosen) = parameters.clone() {
                 *parameters = match force {
@@ -59,12 +64,14 @@ impl Blueprint for Described {
         }
     }
 
-    fn memory(&self, _: &str) -> Result<u32, String> {
-        Err("it has no memory".to_owned())
+    fn memory(&self, _: &str) -> Result<u32, SetupError> {
+        Err(SetupError::unsupported(Item::Memory, "it has no memory"))
     }
 
-    fn contents(&mut self, contents: &[u8]) -> Result<(), String> {
-        let holds = self.description.contents.ok_or("it has no contents")?;
+    fn contents(&mut self, contents: &[u8]) -> Result<(), SetupError> {
+        let Some(holds) = self.description.contents else {
+            return Err(SetupError::unsupported(Item::Contents, "it has no contents"));
+        };
         holds.check(contents)?;
         self.contents = Some(contents.to_vec());
         Ok(())

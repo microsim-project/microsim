@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn a_unique_id_of_another_length_is_refused() {
         let why = Config::new(stm32c031::device()).unique_id(&[0; 16]).unwrap_err();
-        assert_eq!(why, "the unique ID of the STM32C031C6T has 12 bytes, not 16");
+        assert_eq!(why.to_string(), "the unique ID of the STM32C031C6T has 12 bytes, not 16");
     }
 
     /// RM0316 rev 10 sections 34.1 and 34.2.

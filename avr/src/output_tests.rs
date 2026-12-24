@@ -92,7 +92,10 @@ fn a_test_sets_the_resistance_of_every_output_or_of_one() {
 #[test]
 fn a_resistance_above_that_of_vol_has_to_be_forced() {
     let error = crystal(8_000_000).param("ROL", "80 ohm").unwrap_err();
-    assert_eq!(error, "parameter ROL: 80 Ω is outside the datasheet's limits, at most 70 Ω");
+    assert_eq!(
+        error.to_string(),
+        "parameter ROL: 80 Ω is outside the datasheet's limits, at most 70 Ω"
+    );
 }
 
 /// DS40002061B section 30.1: 40 mA for each I/O pin. 5 V over the 50 Ω of the

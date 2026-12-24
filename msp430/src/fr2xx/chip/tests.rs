@@ -131,7 +131,7 @@ fn the_chip_is_of_revision_c_unless_built_as_a() {
     assert_eq!(revision(config()), Some(("C".to_owned(), 0x11)));
     assert_eq!(revision(config().revision("A").unwrap()), Some(("A".to_owned(), 0x10)));
     let refused = config().revision("B").unwrap_err();
-    assert_eq!(refused, "the MSP430FR2433 has no revision B, only A, C");
+    assert_eq!(refused.to_string(), "the MSP430FR2433 has no revision B, only A, C");
 }
 
 // ---- resets ----

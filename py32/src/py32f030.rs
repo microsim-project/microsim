@@ -152,7 +152,7 @@ mod tests {
             assert!(mcu.read(0x1FFF_0E10, Size::Word).is_err());
         }
         let why = Config::new(device()).unique_id(&[0; 12]).unwrap_err();
-        assert_eq!(why, "the unique ID of the PY32F030K28T6 has 16 bytes, not 12");
+        assert_eq!(why.to_string(), "the unique ID of the PY32F030K28T6 has 16 bytes, not 12");
     }
 
     /// Reference Manual V1.6 section 4.3: the lot's number in ASCII in bytes 0

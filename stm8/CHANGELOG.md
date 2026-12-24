@@ -9,6 +9,8 @@ What changes for users of `microsim-stm8`.
   `Description`, `name` and `new` are. The chips, their `Config`, `Mcu` and
   `Standalone`, the core in `cpu` and the machine in `bare` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Breaking: `Config::param`, `param_force` and `unique_id` fail with
+  `microsim_core::part::SetupError`, which was a `String`.
 
 ## 0.1.0
 

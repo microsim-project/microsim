@@ -35,7 +35,7 @@ use crate::units::{Frequency, ParseUnitError, Ratio, Resistance, Voltage};
 mod identifier;
 mod table;
 
-pub use identifier::Identifier;
+pub use identifier::{Identifier, ParseIdentifierError};
 pub use table::{Parameters, Row, Table, Values};
 
 /// Which of a datasheet's values a parameter takes.
@@ -523,7 +523,8 @@ impl Parameter for str {
     }
 
     fn identifier(&self) -> Result<Setting<Identifier>, NotA> {
-        self.parse().map(Setting::Explicit).map_err(|message| NotA { message })
+        let identifier = self.parse().map_err(|error: ParseIdentifierError| error.to_string());
+        identifier.map(Setting::Explicit).map_err(|message| NotA { message })
     }
 }
 
@@ -623,7 +624,10 @@ impl Params {
             Setting::Preset(Param::Random) => Chosen::Preset(Param::Random),
             Setting::Preset(param) => return Err(SetError::Identifier(param)),
             Setting::Explicit(value) if value.bytes() == bytes => Chosen::Identifier(value),
-            Setting::Explicit(value) => return Err(SetError::Bytes { value, bytes }),
+            Setting::Explicit(value) => {
+                let (value, given) = (value.to_string(), value.bytes());
+                return Err(SetError::Bytes { value, given, bytes });
+            }
         };
         self.each.insert(symbol.to_owned(), chosen);
         Ok(())
@@ -699,8 +703,12 @@ pub enum SetError {
     /// An identifier was set to one of a datasheet's values, which it has none
     /// of.
     Identifier(Param),
-    /// An identifier is not of the size of the parameter, in bytes.
-    Bytes { value: Identifier, bytes: u8 },
+    /// The identifier `value` has `given` bytes, and the parameter `bytes`.
+    Bytes { value: String, given: u8, bytes: u8 },
+    /// The value is not of the parameter's quantity, or is text that is none.
+    NotA(NotA),
+    /// A resistance of zero, which the models of parts do not take.
+    ZeroResistance,
 }
 
 impl fmt::Display for SetError {
@@ -715,14 +723,22 @@ impl fmt::Display for SetError {
                 "an identifier has no {}, only a random value or one of its own",
                 param.name()
             ),
-            SetError::Bytes { value, bytes } => {
-                write!(f, "{value} has {} bytes, not {bytes}", value.bytes())
+            SetError::Bytes { value, given, bytes } => {
+                write!(f, "{value} has {given} bytes, not {bytes}")
             }
+            SetError::NotA(error) => error.fmt(f),
+            SetError::ZeroResistance => f.write_str("a resistance of zero is not modelled"),
         }
     }
 }
 
 impl std::error::Error for SetError {}
+
+impl From<NotA> for SetError {
+    fn from(error: NotA) -> Self {
+        SetError::NotA(error)
+    }
+}
 
 #[cfg(test)]
 mod tests {

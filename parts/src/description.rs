@@ -11,7 +11,7 @@ use microsim_core::chip::{
 };
 use microsim_core::package::Package;
 use microsim_core::param::{Limits, Parameters, Row, Table};
-use microsim_core::part::{Handle, Part};
+use microsim_core::part::{Handle, Item, Part, SetupError};
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::units::Voltage;
@@ -75,10 +75,11 @@ pub struct Contents {
 
 impl Contents {
     /// Refuse contents of another size.
-    pub fn check(&self, contents: &[u8]) -> Result<(), String> {
-        match contents.len() == self.bytes {
+    pub fn check(&self, contents: &[u8]) -> Result<(), SetupError> {
+        let (bytes, given) = (self.bytes, contents.len());
+        match given == bytes {
             true => Ok(()),
-            false => Err(format!("it holds {} bytes, not {}", self.bytes, contents.len())),
+            false => Err(SetupError::Bytes { part: None, item: Item::Contents, bytes, given }),
         }
     }
 }
@@ -295,7 +296,7 @@ impl Description {
             (None, None) => Ok(Cow::default()),
             (None, Some(_)) => Err("it has no contents".to_owned()),
             (Some(holds), Some(contents)) => {
-                holds.check(contents)?;
+                holds.check(contents).map_err(|error| error.to_string())?;
                 Ok(contents.into())
             }
             (Some(Contents { bytes, new: Some(byte) }), None) => Ok(vec![byte; bytes].into()),

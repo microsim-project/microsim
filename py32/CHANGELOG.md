@@ -24,6 +24,8 @@ What changes for users of `microsim-py32`.
   limits. Reading COMP_OUT before the longest start-up time is a finding still.
 - The start-up and sampling times that the ADC checks firmware against are
   parameters of the chip's description, with the same values.
+- Breaking: the methods of `Config` that set something of the chip, such as
+  `param`, fail with `microsim_core::part::SetupError`, which was a `String`.
 
 ## 0.1.0
 

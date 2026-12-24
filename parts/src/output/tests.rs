@@ -220,7 +220,10 @@ fn a_measured_resistance_is_set_as_a_parameter() {
     assert!((volts(&measured, false) - 5.0 * 40.0 / 1040.0).abs() < 1e-6);
     assert!((volts(&measured, true) - 5.0 * 1000.0 / 1060.0).abs() < 1e-6);
     let refused = parameters().param("ROL", "100 ohm").unwrap_err();
-    assert_eq!(refused, "parameter ROL: 100 Ω is outside the datasheet's limits, at most 82.5 Ω");
+    assert_eq!(
+        refused.to_string(),
+        "parameter ROL: 100 Ω is outside the datasheet's limits, at most 82.5 Ω"
+    );
 }
 
 /// SCLS181H section 6.1: a continuous output current of at most ±25 mA.

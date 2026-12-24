@@ -39,6 +39,9 @@ What changes for users of `microsim-avr`.
 - Watchdog: a write with WDCE set while the timed sequence is open changes the
   settings, and one with WDCE and WDE set starts the sequence again, as on an
   ATmega2560. They faulted before.
+- Breaking: `Config::param`, `param_force` and `set_fuse` fail with
+  `microsim_core::part::SetupError`, which was a `String`. For an unknown fuse
+  or parameter it lists those there are.
 
 ## 0.1.0
 

@@ -357,18 +357,18 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses() {
     let n20 = || part("MSP430G2553IN20").unwrap();
     assert!(n20().memory("info", &[0xFF; 0x100]).is_ok());
     let error = refused(n20().memory("ram", &[0]));
-    let PartError::Memory { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "ram is not a memory to program: those are flash, info");
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "ram is not a memory to program: those are flash, info");
 
     let error = refused(n20().fuse("BSLSKEY", 0));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "the MSP430G2553 has no fuse BSLSKEY");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the MSP430G2553 has no fuse BSLSKEY");
 
     let rge = || part("MSP430FR2433IRGE").unwrap();
     assert!(rge().memory("info", &[0xFF; 0x200]).is_ok());
     let error = refused(rge().memory("ram", &[0]));
-    let PartError::Memory { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "ram is not a memory to program: those are fram, info");
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "ram is not a memory to program: those are fram, info");
 
     let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(n20().firmware(&elf));
@@ -489,14 +489,14 @@ fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
 fn an_rp2040_takes_its_boot_rom_and_parameters_but_no_firmware_or_fuses() {
     let rp2040 = || part("RP2040").unwrap();
     let error = refused(rp2040().memory("sram", &[0]));
-    let PartError::Memory { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "sram is not a memory to program: that is rom, the boot ROM");
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "sram is not a memory to program: that is rom");
     let error = refused(rp2040().fuse("BOOTSEL", 0));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "the RP2040 has no fuse BOOTSEL");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the RP2040 has no fuse BOOTSEL");
     let error = refused(rp2040().param("tPOR", Param::Typical));
-    let PartError::Param { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "the RP2040 has no parameter tPOR");
+    let PartError::Param { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the RP2040 has no parameter tPOR, only ROH, ROL, RPD, RPU, fROSC");
     // Table 646: RPU is from 50 to 80 kΩ.
     assert!(rp2040().param("RPU", "60 kohm").is_ok());
     assert!(rp2040().param("RPU", "40 kohm").is_err());
@@ -556,14 +556,15 @@ fn a_fuse_the_part_lacks_or_a_value_too_wide_is_refused() {
     let error = refused(part("ATmega328P-PU").unwrap().fuse("CKSEL4", 0));
     assert_eq!(
         error.to_string(),
-        "cannot set a fuse of the ATmega328P-PU: the ATmega328P has no fuse CKSEL4"
+        "cannot set a fuse of the ATmega328P-PU: the ATmega328P has no fuse CKSEL4, only CKSEL, \
+         SUT, CKOUT, CKDIV8, BOOTRST, BOOTSZ, EESAVE, WDTON, SPIEN, DWEN, RSTDISBL, BODLEVEL"
     );
     let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0b100));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "fuse SUT has 2 bits, too few for 0b100");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "fuse SUT has 2 bits, too few for 0b100");
     let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0x100));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "fuse SUT is in a byte, too small for 0x100");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "fuse SUT has 2 bits, too few for 0b100000000");
 }
 
 /// RM0490 rev 6 section 4.7.6: NRST_MODE has two bits.
@@ -571,8 +572,8 @@ fn a_fuse_the_part_lacks_or_a_value_too_wide_is_refused() {
 fn an_stm32s_options_are_its_fuses() {
     assert!(part("STM32C031C6T").unwrap().fuse("NRST_MODE", 0b11).is_ok());
     let error = refused(part("STM32C031C6T").unwrap().fuse("NRST_MODE", 0b100));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "option NRST_MODE has 2 bits, too few for 0b100");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "option NRST_MODE has 2 bits, too few for 0b100");
 }
 
 /// ES0418 rev 6 table 2.
@@ -726,7 +727,7 @@ fn a_memory_the_part_lacks_or_data_too_long_is_refused() {
     assert_eq!(
         error.to_string(),
         "cannot program the ATmega328P-PU: \
-         sram is not a memory to program: those are flash and eeprom"
+         sram is not a memory to program: those are flash, eeprom"
     );
     let error = refused(part("STM32C031C6T").unwrap().memory("eeprom", &[0]));
     assert!(matches!(error, PartError::Memory { .. }), "{error}");
@@ -791,12 +792,15 @@ fn an_stm8_takes_its_memories_but_no_fuses_or_elf_files() {
     let tssop20 = || part("STM8S103F3P").unwrap();
     assert!(tssop20().memory("option", &[0x00]).is_ok());
     let error = refused(tssop20().memory("ram", &[0]));
-    let PartError::Memory { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "ram is not a memory to program: those are eeprom, flash, option");
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "ram is not a memory to program: those are eeprom, flash, option");
 
     let error = refused(tssop20().fuse("ROP", 0xAA));
-    let PartError::Fuse { why, .. } = error else { panic!("{error}") };
-    assert_eq!(why, "ROP is not set by name: an STM8's option bytes are its memory option");
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(
+        why.to_string(),
+        "ROP is not set by name: an STM8's option bytes are its memory option"
+    );
 
     let elf = firmware("avr/tests/firmware/blink.elf");
     let error = refused(tssop20().firmware(&elf));
@@ -902,10 +906,9 @@ fn a_parameter_that_cannot_be_set_is_refused() {
     let stm32 = || part("STM32C031C6T").unwrap();
     let message = |error: PartError| error.to_string();
     let error = message(refused(stm32().param("tTEMP", Param::Maximum)));
-    assert_eq!(
-        error,
-        "cannot set a parameter of the STM32C031C6T: the STM32C031 has no parameter tTEMP"
-    );
+    let expected = "cannot set a parameter of the STM32C031C6T: the STM32C031 has no parameter \
+                    tTEMP, only ROH, ROL, ";
+    assert!(error.starts_with(expected), "{error}");
     let error = message(refused(stm32().param("tRSTTEMPO", "600 us")));
     assert_eq!(
         error,
@@ -919,10 +922,9 @@ fn a_parameter_that_cannot_be_set_is_refused() {
     let error = message(refused(part("STM8S103F3P").unwrap().param("tTEMP", Param::Typical)));
     assert!(error.ends_with("the datasheet gives no typical, only a maximum"), "{error}");
     let error = message(refused(part("ATmega328P-PU").unwrap().param("tTOUT", Param::Typical)));
-    assert_eq!(
-        error,
-        "cannot set a parameter of the ATmega328P-PU: the ATmega328P has no parameter tTOUT"
-    );
+    let expected = "cannot set a parameter of the ATmega328P-PU: the ATmega328P has no parameter \
+                    tTOUT, only ROH, ROL, ";
+    assert!(error.starts_with(expected), "{error}");
     assert!(part("ATmega328P-PU").unwrap().param("fWDT", "114 kHz").is_ok());
 }
 

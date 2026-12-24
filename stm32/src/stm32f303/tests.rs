@@ -193,7 +193,7 @@ fn the_pll_locks_after_the_chips_own_lock_time() {
         assert_eq!(mcu.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(PLLRDY), "{lock}");
     }
     let error = chosen("201 us").unwrap_err();
-    assert!(error.contains("tLOCK"), "{error}");
+    assert!(error.to_string().contains("tLOCK"), "{error}");
 }
 
 /// DocID026415 rev 5 table 41: fLSI is 30 to 50 kHz, and 40 kHz typical.

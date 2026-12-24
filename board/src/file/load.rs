@@ -492,7 +492,7 @@ fn image(file: &[u8], address: u32, placement: &Placement) -> Result<Vec<u8>, St
     };
     let mut image = match &placement.contents {
         Some(contents) => {
-            holds.check(contents)?;
+            holds.check(contents).map_err(|error| error.to_string())?;
             contents.clone()
         }
         None => vec![0xFF; holds.bytes],

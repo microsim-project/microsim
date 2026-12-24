@@ -159,7 +159,10 @@ fn t_temp_is_the_datasheets_maximum_unless_given_a_value_of_its_own() {
         assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(released, Level::High)]);
     }
     let error = config().param("tTEMP", "2 ms").unwrap_err();
-    assert_eq!(error, "parameter tTEMP: 2 ms is outside the datasheet's limits, at most 1.7 ms");
+    assert_eq!(
+        error.to_string(),
+        "parameter tTEMP: 2 ms is outside the datasheet's limits, at most 1.7 ms"
+    );
 }
 
 /// RM0016 rev 14 section 8.2: "The low pulse of duration tINFP(NRST) on the

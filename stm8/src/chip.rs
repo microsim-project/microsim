@@ -69,6 +69,7 @@ use microsim_core::chip::{
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
@@ -149,16 +150,18 @@ impl Config {
     /// Without it the chip has [`UNIQUE_ID`], the same in every run and in
     /// every chip. Refused if the part has no unique ID, as the STM8S003
     /// has none, or if `id` is not of its length.
-    pub fn unique_id(mut self, id: &[u8]) -> Result<Config, String> {
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Config, SetupError> {
         let name = &self.device.name;
         let memories = &self.device.memories;
         let Some(memory) = memories.iter().find(|memory| memory.kind == MemoryKind::UniqueId)
         else {
-            return Err(format!("the {name} has no unique ID"));
+            let why = format!("the {name} has no unique ID");
+            return Err(SetupError::unsupported(Item::UniqueId, why));
         };
-        let (length, given) = (memory.size as usize, id.len());
-        if given != length {
-            return Err(format!("the unique ID of the {name} has {length} bytes, not {given}"));
+        let (bytes, given) = (memory.size as usize, id.len());
+        if given != bytes {
+            let part = Some(name.clone());
+            return Err(SetupError::Bytes { part, item: Item::UniqueId, bytes, given });
         }
         self.unique_id = Some(id.to_vec());
         Ok(self)
@@ -167,14 +170,14 @@ impl Config {
     /// Set the parameter `symbol` of the chip's description, such as
     /// `"tTEMP"`, to one of the datasheet's values or to a value of its own
     /// within the datasheet's limits. See [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -190,7 +193,7 @@ impl Config {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<Config, String> {
+    ) -> Result<Config, SetupError> {
         let device = self.device;
         let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
         set_param(&device.chip, &device.parameters, &pads, &mut self.params, symbol, value, force)?;

@@ -13,7 +13,7 @@ use std::str::FromStr;
 /// # use microsim_core::param::Identifier;
 /// let serial: Identifier = "00000A1B2C3D".parse()?;
 /// assert_eq!(serial, Identifier::new(6, 0x0A1B_2C3D));
-/// # Ok::<(), String>(())
+/// # Ok::<(), microsim_core::param::ParseIdentifierError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identifier {
@@ -60,20 +60,32 @@ impl fmt::Display for Identifier {
 }
 
 impl FromStr for Identifier {
-    type Err = String;
+    type Err = ParseIdentifierError;
 
-    fn from_str(text: &str) -> Result<Identifier, String> {
+    fn from_str(text: &str) -> Result<Identifier, ParseIdentifierError> {
         let digits = text.len();
         let is_hex = text.bytes().all(|digit| digit.is_ascii_hexdigit());
         if !is_hex || !digits.is_multiple_of(2) || !(2..=32).contains(&digits) {
-            return Err(format!(
-                "{text:?} is no identifier: it has two hexadecimal digits for each byte"
-            ));
+            return Err(ParseIdentifierError { text: text.to_owned() });
         }
         let value = u128::from_str_radix(text, 16).expect("up to 32 hexadecimal digits");
         Ok(Identifier { bytes: (digits / 2) as u8, value })
     }
 }
+
+/// Text that is no [`Identifier`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseIdentifierError {
+    pub text: String,
+}
+
+impl fmt::Display for ParseIdentifierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is no identifier: it has two hexadecimal digits for each byte", self.text)
+    }
+}
+
+impl std::error::Error for ParseIdentifierError {}
 
 #[cfg(test)]
 mod tests {
@@ -93,12 +105,9 @@ mod tests {
     #[test]
     fn text_that_is_not_whole_bytes_in_hexadecimal_is_no_identifier() {
         for text in ["", "123", "0x12", "+1", "12 34", "1G", &"0".repeat(34)] {
-            assert_eq!(
-                text.parse::<Identifier>(),
-                Err(format!(
-                    "{text:?} is no identifier: it has two hexadecimal digits for each byte"
-                ))
-            );
+            let error = text.parse::<Identifier>().unwrap_err();
+            let why = "is no identifier: it has two hexadecimal digits for each byte";
+            assert_eq!(error.to_string(), format!("{text:?} {why}"));
         }
     }
 

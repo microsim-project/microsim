@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Part};
+use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_AVR, Segment};
@@ -43,14 +43,16 @@ impl Blueprint for Avr {
         Some(EM_AVR)
     }
 
-    fn fuse(&mut self, name: &str, value: u32) -> Result<(), String> {
-        let Ok(value) = u8::try_from(value) else {
-            return Err(format!("fuse {name} is in a byte, too small for {value:#x}"));
-        };
-        self.0.set_fuse(name, value)
+    fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
+        self.0.set_fuse_bits(name, value)
     }
 
-    fn param(&mut self, symbol: &str, value: &dyn Parameter, force: bool) -> Result<(), String> {
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
         self.0 = match force {
             false => self.0.clone().param(symbol, value)?,
             true => self.0.clone().param_force(symbol, value)?,
@@ -63,11 +65,14 @@ impl Blueprint for Avr {
     }
 
     /// Flash, and the EEPROM where avr-gcc links its `.eeprom` section.
-    fn memory(&self, name: &str) -> Result<u32, String> {
+    fn memory(&self, name: &str) -> Result<u32, SetupError> {
         match name {
             "flash" => Ok(0),
             "eeprom" => Ok(ELF_ADDRESS),
-            _ => Err(format!("{name} is not a memory to program: those are flash and eeprom")),
+            _ => {
+                let known = ["flash", "eeprom"];
+                Err(SetupError::unknown(&self.0.device.name, Item::Memory, name, known))
+            }
         }
     }
 

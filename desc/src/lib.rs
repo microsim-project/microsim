@@ -7,6 +7,7 @@ use microsim_core::ComponentId;
 use microsim_core::chip::{SpeedGrade, SupplyPin};
 use microsim_core::param::{self, Params};
 pub use microsim_core::param::{Limits, Values};
+use microsim_core::part::{Item, SetupError};
 use microsim_core::sim::{Sim, Time, net};
 use microsim_core::units::{Frequency, Ratio, Resistance, Voltage};
 
@@ -135,7 +136,7 @@ impl Parameter {
         params: &mut Params,
         value: &dyn param::Parameter,
         force: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), SetupError> {
         self.values.set(params, &self.symbol, value, force)
     }
 
@@ -234,7 +235,7 @@ pub fn set_param(
     symbol: &str,
     value: &dyn param::Parameter,
     force: bool,
-) -> Result<(), String> {
+) -> Result<(), SetupError> {
     let described = |symbol| parameters.iter().find(|parameter| parameter.symbol == symbol);
     if let Some(parameter) = described(symbol) {
         return parameter.set(params, value, force);
@@ -246,7 +247,10 @@ pub fn set_param(
     });
     match of_pad {
         Some(parameter) => parameter.values.set(params, symbol, value, force),
-        None => Err(format!("the {chip} has no parameter {symbol}")),
+        None => {
+            let known = parameters.iter().map(|parameter| &parameter.symbol[..]);
+            Err(SetupError::unknown(chip, Item::Parameter, symbol, known))
+        }
     }
 }
 

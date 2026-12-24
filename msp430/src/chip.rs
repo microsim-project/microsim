@@ -78,6 +78,7 @@ use microsim_core::chip::{
     Step as CoreStep, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::param::{Limits, Param, Parameter, Params};
+use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{NetId, Rails};
@@ -245,14 +246,14 @@ impl Config {
     /// Set the parameter `symbol` of the chip's description, such as
     /// `"td(BOR)"`, to one of the datasheet's values or to a value of its
     /// own within the datasheet's limits. See [`microsim_core::param`].
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
-    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, String> {
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
         self.set_param(symbol, &value, true)
     }
 
@@ -268,7 +269,7 @@ impl Config {
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
-    ) -> Result<Config, String> {
+    ) -> Result<Config, SetupError> {
         let device = self.device;
         set_param(
             &device.name,

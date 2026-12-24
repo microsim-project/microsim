@@ -4,6 +4,7 @@
 use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::{Param, Parameter};
+use microsim_core::part::SetupError;
 use microsim_core::sim::net::{
     Crystal, Drive, DriverId, Electrical, Element, NetId, Rails, SourceId,
 };
@@ -125,7 +126,7 @@ impl Board {
         self.with(|config| config.temperature(celsius))
     }
 
-    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Board, String> {
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Board, SetupError> {
         Ok(Board { config: self.config.param(symbol, value)?, ..self })
     }
 

@@ -398,7 +398,7 @@ fn an_lsi_outside_the_datasheet_is_refused() {
     for (symbol, value) in [("fLSI", "29.499 kHz"), ("fLSI", "34.001 kHz"), ("tSU(LSI)", "131 us")]
     {
         let error = set(symbol, value).unwrap_err();
-        assert!(error.contains("outside the datasheet's limits"), "{error}");
+        assert!(error.to_string().contains("outside the datasheet's limits"), "{error}");
     }
     for (symbol, value) in [("fLSI", "29.5 kHz"), ("fLSI", "34 kHz"), ("tSU(LSI)", "130 us")] {
         assert!(set(symbol, value).is_ok(), "{symbol} {value}");

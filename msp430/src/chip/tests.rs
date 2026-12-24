@@ -288,7 +288,10 @@ fn the_chip_starts_td_bor_after_power_on() {
 #[test]
 fn td_bor_is_not_set_to_a_maximum() {
     let error = Config::new(device()).param("td(BOR)", Param::Maximum).unwrap_err();
-    assert_eq!(error, "parameter td(BOR): the datasheet gives no maximum, only a typical");
+    assert_eq!(
+        error.to_string(),
+        "parameter td(BOR): the datasheet gives no maximum, only a typical"
+    );
 }
 
 /// A chip whose every parameter takes its maximum takes the typical
@@ -310,7 +313,10 @@ fn td_bor_can_be_given_a_value_of_its_own() {
     let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
     starts_after(config.clone().param("td(BOR)", "1.5 ms").unwrap(), Time::from_us(1500));
     let error = config.param("td(BOR)", "1.5 V").unwrap_err();
-    assert_eq!(error, "parameter td(BOR): \"V\" is not a unit of time: use ps, ns, us, ms or s");
+    assert_eq!(
+        error.to_string(),
+        "parameter td(BOR): \"V\" is not a unit of time: use ps, ns, us, ms or s"
+    );
 }
 
 /// Assert that a chip built from `config` stays in reset until `delay`
@@ -377,7 +383,10 @@ fn the_vlo_is_within_the_datasheet_s_range() {
     let limits = device().parameter("fVLO").unwrap().frequency().unwrap();
     assert_eq!(limits, Limits { minimum: khz(4), typical: khz(12), maximum: khz(20) });
     let error = Config::new(device()).param("fVLO", "25 kHz").unwrap_err();
-    assert!(error.contains("outside the datasheet's limits, 4 kHz to 20 kHz"), "{error}");
+    assert!(
+        error.to_string().contains("outside the datasheet's limits, 4 kHz to 20 kHz"),
+        "{error}"
+    );
 }
 
 /// fDCO(7,3) is 0.80 to 1.50 MHz, with no typical value. SLAS735J "DCO
@@ -390,7 +399,10 @@ fn the_dco_after_reset_is_within_the_datasheet_s_range() {
     let config = || Config::new(device()).part(PART);
     for text in ["799.999 kHz", "1.500001 MHz"] {
         let error = config().param(FDCO, text).unwrap_err();
-        assert!(error.contains("outside the datasheet's limits, 800 kHz to 1.5 MHz"), "{error}");
+        assert!(
+            error.to_string().contains("outside the datasheet's limits, 800 kHz to 1.5 MHz"),
+            "{error}"
+        );
     }
     for (text, cycles) in [("800 kHz", 800), ("1.5 MHz", 1500)] {
         let mut mcu = standalone(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
@@ -415,7 +427,7 @@ fn the_dco_after_reset_is_as_the_simulation_chooses() {
     assert_eq!(mcu.time_of_cycle(1_150), Time::from_ms(1));
     let error = Config::new(device()).param(FDCO, Param::Typical).unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "parameter fDCO(7,3): the datasheet gives no typical, only a minimum and a maximum"
     );
 }
