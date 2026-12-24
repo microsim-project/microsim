@@ -15,8 +15,8 @@
 //! counts Tn, the SPI as a slave, the TWI at work (`twi.rs`),
 //! Timer/Counter2 running synchronously in power-save and extended standby
 //! mode, which do not stop it, Timer/Counter4 running from the PLL, and in the
-//! modes that stop the main clock's use the PLL enabled, the USB controller
-//! clocked, and two clock sources enabled at once. So do the standby modes
+//! modes that stop the main clock's use the PLL enabled and two clock sources
+//! enabled at once. So do the standby modes
 //! without a crystal or resonator, for which they are "only recommended".
 //!
 //! Any interrupt wakes the chip from idle mode. From the others only those of

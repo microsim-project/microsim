@@ -411,27 +411,42 @@ fn after_a_reset_by_the_usb_bus_the_firmware_starts_the_pll_again() {
     }
 }
 
+/// SM2:0 of power-down mode.
+const POWER_DOWN: u8 = 0b010;
+
+/// SM2:0 of the modes that stop the main clock, table 7-1: power-down,
+/// power-save, standby and extended standby.
+const STOPPING: [u8; 4] = [POWER_DOWN, 0b011, 0b110, 0b111];
+
+/// A program that does what `setup` writes and goes to sleep with SM2:0 =
+/// `sm`, for WAKEUPI to wake it. The handler counts in r20, and r21 is 1 once
+/// the program goes on.
+fn sleeper(a: &mut Asm, sm: u8, setup: impl FnOnce(&mut Asm)) {
+    const HANDLER: u16 = 128;
+    a.jmp(HANDLER + 6);
+    while a.here() < HANDLER {
+        a.jmp(HANDLER);
+    }
+    a.ldi(16, 0).sts(UDIEN, 16).subi(20, 0xFF).reti().nop();
+    setup(a);
+    a.ldi(16, UDINT_WAKEUPI).sts(UDIEN, 16);
+    a.ldi(16, sm << 1 | 1).sts(system::SMCR, 16);
+    a.sei().sleep().ldi(21, 1).halt();
+}
+
 /// Section 22.8: "enable the WAKEUPI interrupt (WAKEUPE set). Then, as soon as
 /// an non-idle signal is seen by the controller, the WAKEUPI interrupt is
 /// triggered." Table 7-1, and Atmel-7799E table 9-1, have the USB asynchronous
 /// interrupts wake the chip from power-down.
 #[test]
 fn a_resume_wakes_the_chip_from_power_down() {
-    const HANDLER: u16 = 128;
     for kind in KINDS {
-        let program = |a: &mut Asm| {
-            a.jmp(HANDLER + 6);
-            while a.here() < HANDLER {
-                a.jmp(HANDLER);
-            }
-            a.ldi(16, 0).sts(UDIEN, 16).subi(20, 0xFF).reti().nop();
-            a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
-            a.ldi(16, awake(kind) | USBCON_FRZCLK).sts(USBCON, 16);
-            a.ldi(16, 0).sts(UDCON, 16);
-            a.ldi(16, UDINT_WAKEUPI).sts(UDIEN, 16);
-            // SM2:0 of 010, power-down, and SE.
-            a.ldi(16, 0b0101).sts(system::SMCR, 16);
-            a.sei().sleep().ldi(21, 1).halt();
+        let program = move |a: &mut Asm| {
+            sleeper(a, POWER_DOWN, |a| {
+                a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
+                a.ldi(16, awake(kind) | USBCON_FRZCLK).sts(USBCON, 16);
+                a.ldi(16, 0).sts(UDCON, 16);
+            });
         };
         let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
             cx.until(ms(8)).await;
@@ -442,5 +457,36 @@ fn a_resume_wakes_the_chip_from_power_down() {
         assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 0), "{kind:?}");
         to(&mut mcu, ms(20)).unwrap();
         assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}");
+    }
+}
+
+/// Section 21.7.2: in power-down mode "the oscillator is stopped and halts all
+/// the clocks (CPU and peripherals)", and the controller wakes up as WAKEUPI is
+/// triggered. Atmel-7799E section 20.5.2 says the same. So it is with FRZCLK
+/// clear too: the host's signalling is no fault for want of a clock. The
+/// firmware then starts the PLL, and the resume is heard to its end.
+#[test]
+fn with_frzclk_clear_the_controller_sleeps_and_wakes_the_chip_too() {
+    for (kind, sm) in KINDS.into_iter().flat_map(|kind| STOPPING.map(|sm| (kind, sm))) {
+        let program = move |a: &mut Asm| {
+            sleeper(a, sm, |a| {
+                a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
+                a.ldi(16, awake(kind)).sts(USBCON, 16);
+                a.ldi(16, 0).sts(UDCON, 16);
+            });
+        };
+        let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, ms(7)).unwrap();
+        assert!(mcu.cpu.sleeping, "{kind:?}, {sm:#b}");
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}, {sm:#b}: no suspend is heard");
+        to(&mut mcu, ms(12)).unwrap();
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}, {sm:#b}");
+        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "{kind:?}, {sm:#b}");
+        set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
+        to(&mut mcu, ms(29)).unwrap();
+        assert_ne!(get(&mut mcu, UDINT) & UDINT_EORSMI, 0, "{kind:?}, {sm:#b}");
     }
 }

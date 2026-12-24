@@ -26,8 +26,9 @@
 //! which disables the endpoints and clears UDADDR, its end, start-of-frame
 //! packets, a suspend and the end of a resume. Without that clock the
 //! controller still takes signalling for WAKEUPI. With FRZCLK set the rest is
-//! missed, as on the chip. With FRZCLK clear and no usable clock, a host that
-//! signals is a fault.
+//! missed, as on the chip, and so it is in a sleep mode that stops the main
+//! clock. With FRZCLK clear and no usable clock, a host that signals is a
+//! fault while the chip is awake.
 //!
 //! With RSTCPU set, the end of a reset of the bus resets the chip but for this
 //! controller. Section 21.6.1 has the controller "reset, but not disabled", and
@@ -373,6 +374,8 @@ pub struct Usb {
     udaddr: u8,
     /// The frame number of the last start-of-frame packet.
     udfnum: u16,
+    /// The chip is in a sleep mode that stops the controller's clock.
+    halted: bool,
     /// Since which cycle the endpoints request their interrupt.
     endpoints_request: Option<u64>,
     pads: Pads,
@@ -409,6 +412,7 @@ impl Usb {
             udien: 0,
             udaddr: 0,
             udfnum: 0,
+            halted: false,
             endpoints_request: None,
             pads,
             level: None,
@@ -432,7 +436,7 @@ impl Usb {
         self.follow_attachment(cx);
         let enabled = self.udaddr & UDADDR_ADDEN != 0;
         let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
-        bus::set(cx, self.clocked(), address);
+        bus::set(cx, self.clocked() && !self.halted, address);
     }
 
     /// Take up at `cx.cycle` the flags that transactions have raised.
@@ -908,15 +912,21 @@ impl Registers for Usb {
         false
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        let stops = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::stops_main_clock);
-        if stops && self.clocked() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode that stops the clock of the USB controller (USBCON USBE, \
-                       FRZCLK)",
-            });
+    /// Section 21.7.2: power-down mode "halts all the clocks (CPU and
+    /// peripherals)", and the controller wakes the chip by WAKEUPI and VBUSTI.
+    /// So the controller is as with FRZCLK set, whatever FRZCLK says. Table
+    /// 7-1 has the same for the other modes that stop the main clock. After
+    /// the wake it hears the bus as FRZCLK says.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let halted = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::stops_main_clock);
+        if halted == self.halted {
+            return Ok(false);
         }
-        Ok(false)
+        // What the bus did until now, it did before the change.
+        self.catch_up(cx);
+        self.halted = halted;
+        self.catch_up(cx);
+        Ok(true)
     }
 
     /// A reset by the USB bus leaves the controller as it is, and attached.

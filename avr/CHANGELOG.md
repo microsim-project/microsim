@@ -35,6 +35,9 @@ What changes for users of `microsim-avr`.
   Arduino Leonardo's boot loader does both. It faulted before.
 - ATmega32U4 and ATmega16U2: setting KILLBK on a USB endpoint with nothing
   written to it does nothing, where it faulted before.
+- ATmega32U4 and ATmega16U2: the USB controller can be left with its clock on,
+  FRZCLK clear, in a sleep mode that stops the main clock. It hears nothing then
+  but what sets WAKEUPI, and VBUS, which wake the chip. It faulted before.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.

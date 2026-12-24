@@ -12,7 +12,7 @@ use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
-    timer10, usart, usb,
+    timer10, usart,
 };
 
 /// SE in SMCR, DS40002061B section 10.11.1, with SM2:0 above it.
@@ -693,7 +693,7 @@ fn an_edge_that_needs_clkio_wakes_the_chip_from_idle_mode() {
 }
 
 /// Atmel-7766J table 7-1 has power-down mode stop the main clock source,
-/// which the PLL and the USB controller run from.
+/// which the PLL runs from.
 #[test]
 fn what_still_needs_the_main_clock_of_the_atmega32u4_as_it_stops_is_unmodelled() {
     let down = smcr(Mode::PowerDown);
@@ -704,10 +704,6 @@ fn what_still_needs_the_main_clock_of_the_atmega32u4_as_it_stops_is_unmodelled()
     let what = "a sleep mode that stops the main clock with two clock sources enabled (CLKSEL0)";
     assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
         a.ldi(16, 0b0001_1101).sts(clock_switch::CLKSEL0, 16);
-    });
-    let what = "a sleep mode that stops the clock of the USB controller (USBCON USBE, FRZCLK)";
-    assert_faults(mega32u4(), down, unmodelled("USB_DEVICE", what), |a| {
-        a.ldi(16, 1 << 7).sts(usb::USBCON, 16);
     });
 }
 
