@@ -22,6 +22,7 @@ use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, add_crystal};
 
 mod f002b;
 mod f002b_c;
+mod f040;
 
 const TIM1_BASE: u32 = 0x4001_2C00;
 const TIM3_BASE: u32 = 0x4000_0400;
@@ -500,6 +501,20 @@ fn what_the_timers_do_not_have_is_refused() {
     }
 }
 
+/// Check that `registers` are those that `caps` names.
+fn lists(caps: &Capabilities, registers: &[ModelledRegister]) {
+    let has = |offset| registers.iter().any(|register| register.offset == offset);
+    assert_eq!(has(reg::CR2), caps.cr2 != 0);
+    assert_eq!(has(reg::SMCR), caps.smcr != 0);
+    assert_eq!(has(reg::RCR), caps.rcr != 0);
+    assert_eq!(has(reg::BDTR), caps.bdtr != 0);
+    assert_eq!(has(reg::DCR) && has(reg::DMAR), caps.burst);
+    assert_eq!(has(reg::OR), !caps.ti1_rmp.is_empty());
+    for channel in 1..=6 {
+        assert_eq!(has(reg::ccr(channel)), channel <= caps.channels);
+    }
+}
+
 /// Each table names the registers that its list has.
 #[test]
 fn a_timer_lists_the_registers_its_capabilities_name() {
@@ -510,16 +525,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         (TIM14_F002B, TIM14_REGISTERS),
         (TIM16, TIM16_REGISTERS),
     ] {
-        let has = |offset| registers.iter().any(|register| register.offset == offset);
-        assert_eq!(has(reg::CR2), caps.cr2 != 0);
-        assert_eq!(has(reg::SMCR), caps.smcr != 0);
-        assert_eq!(has(reg::RCR), caps.rcr != 0);
-        assert_eq!(has(reg::BDTR), caps.bdtr != 0);
-        assert_eq!(has(reg::DCR) && has(reg::DMAR), caps.burst);
-        assert_eq!(has(reg::OR), !caps.ti1_rmp.is_empty());
-        for channel in 1..=6 {
-            assert_eq!(has(reg::ccr(channel)), channel <= caps.channels);
-        }
+        lists(&caps, registers);
     }
 }
 

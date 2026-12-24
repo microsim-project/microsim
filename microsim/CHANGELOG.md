@@ -45,7 +45,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - STM32F303: the HSI starts after the chip's own start-up time, 1 to 2 µs, and
   the PLL's lock time is a parameter, tLOCK.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
-  ports, EXTI, the DMA, the CRC, the watchdogs and the RTC have models.
+  ports, EXTI, the DMA, the CRC, the watchdogs, the RTC and the timers have
+  models.
 - A run that ends as `Stop::Halted` leaves every chip at the time it ended.
   Before, each stayed where it had stopped, and could run in the past in the
   next run.

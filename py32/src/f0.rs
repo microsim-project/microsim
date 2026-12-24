@@ -14,6 +14,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Constructor, Error, Family, Model};
 
+use crate::timer::f040;
 use crate::{
     adc, comp, crc, dbg, dma, exti, f002a, f002b, f002b_c, flash, gpio, i2c, iwdg, led, lptim, pwr,
     rcc, rtc, spi, syscfg, timer, usart, wwdg,
@@ -287,11 +288,18 @@ fn model(kind: &str) -> Option<Model> {
         "tim1_f002a" => (f002a::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim1_f002b" => (f002b::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim1_f002b_c" => (f002b_c::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim1_f040" => (f040::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim2" => (f040::add_tim2, timer::TIM3_REGISTERS, f040::TIM2_SIGNALS),
         "tim3" => (timer::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim3_f040" => (f040::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
         "tim14" => (timer::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim14_f002b" => (f002b::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim14_f002b_c" => (f002b_c::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim14_f040" => (f040::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim15" => (f040::add_tim15, f040::TIM15_REGISTERS, f040::TIM15_SIGNALS),
         "tim16" => (timer::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        "tim16_f040" => (f040::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         "tim16_f002a" => (f002a::add_tim16, f002a::TIM16_REGISTERS, &[]),
         "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),
         "usart_f002a" => (f002a::add_usart, usart::REGISTERS, usart::SIGNALS),
@@ -396,6 +404,7 @@ const KINDS: &[(&str, &str)] = &[
     ("tim1_f040", include_str!("../chips/f0/tim1_f040.toml")),
     ("tim2", include_str!("../chips/f0/tim2.toml")),
     ("tim3", include_str!("../chips/f0/tim3.toml")),
+    ("tim3_f040", include_str!("../chips/f0/tim2.toml")),
     ("tim6", include_str!("../chips/f0/tim6.toml")),
     ("usart", include_str!("../chips/f0/usart.toml")),
     ("usart_f002a", include_str!("../chips/f0/usart.toml")),

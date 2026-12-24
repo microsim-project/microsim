@@ -34,6 +34,8 @@
 //! captures its pin or MCO alone (PY32F002B-C Reference Manual V1.0 sections
 //! 16.4.1 and 16.4.11). SYSCFG selects the source of its TIM1's channel 1, and
 //! whether a comparator clears OCxREF with OCCS clear.
+//!
+//! The PY32F040's timers are in [`f040`].
 // TODO: check on hardware on the PY32F002B: that ICxIR and ICxIF are the edges
 // before CCxP, that a capture by CCxG sets neither, as in the model, what one
 // from TRC sets, which is a fault, and that ITR0 is TIM14's OC1. The manual
@@ -68,6 +70,8 @@ use microsim_stm32::timer::{
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, PeripheralDescription, mco,
 };
+
+pub mod f040;
 
 /// `TS[2:0]` in TIMx_SMCR.
 const TS: u32 = 0b111 << 4;

@@ -5,6 +5,9 @@
 //! there: see [`crate::syscfg`]. SYSCFG_CFGR3 and SYSCFG_CFGR4 pick the request
 //! that each DMA channel serves (see [`crate::dma`]).
 //!
+//! PVD_LOCK also has the voltage detector break TIM1, TIM15, TIM16 and TIM17,
+//! whose BKE enables it.
+//!
 //! Not modelled, and a fault: the timers' sources in SYSCFG_CFGR1 and
 //! SYSCFG_CFGR2, a change of an enabled channel's request, and GPIO_AHB_SEL,
 //! which moves the core's accesses to the ports from its I/O port to the AHB.
@@ -12,13 +15,16 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
+use microsim_stm32::timer::internal_break_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
-use super::{LOCKUP_LOCK, MEM_MODE, Mapping, PVD_LOCK, check_clock, refuse, route};
+use super::{LOCKUP_LOCK, MEM_MODE, Mapping, Output, PVD_LOCK, check_clock, refuse, route};
 use crate::dma;
 
 pub mod reg {
@@ -38,6 +44,9 @@ const TIMERS: u32 = 0xFC | 0b111 << 8 | 0b111 << 12 | 0b111 << 16;
 
 /// COMPx_BRK_TIMx and COMPx_Ocref_CLR_TIMx of SYSCFG_CFGR2, section 10.1.2.
 const COMPARATORS: u32 = 0b11 << 3 | 0b11 << 6 | 0b11 << 9 | 0b11 << 12 | 0x3F << 15;
+
+/// The timers with a break.
+const BREAKS: [&str; 4] = ["TIM1", "TIM15", "TIM16", "TIM17"];
 
 /// SYSCFG_CFGR3 with DMA1_MAP to DMA4_MAP and SYSCFG_CFGR4 with DMA5_MAP to
 /// DMA7_MAP, after reset: sections 10.1.3 and 10.1.4.
@@ -72,6 +81,10 @@ struct Syscfg {
     requests: [u32; 2],
     /// The registers of [`FILTERS`].
     filters: [u32; 5],
+    /// The output of the voltage detector.
+    detector: NetId,
+    /// The internal breaks of [`BREAKS`].
+    breaks: [Output; 4],
 }
 
 /// Add SYSCFG.
@@ -84,15 +97,36 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cfgr2: 0,
         requests: REQUESTS,
         filters: [0; 5],
+        detector: cx.signal("PVD_OUT"),
+        breaks: BREAKS.map(|timer| Output::new(&internal_break_of(timer), cx)),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
 }
 
-/// Nothing happens but by an access.
-async fn behaviour(_: Cx<Syscfg>) {}
+/// Drive the timers' breaks, again when a register or the voltage detector
+/// changes.
+async fn behaviour(cx: Cx<Syscfg>) {
+    loop {
+        let detector = cx.access(|syscfg, bus| {
+            syscfg.drive_breaks(bus);
+            syscfg.detector
+        });
+        first([cx.written(), cx.changed(detector)]).await;
+    }
+}
 
 impl Syscfg {
+    /// Section 10.1.2, PVD_LOCK: "1: PVD interrupt is connected to
+    /// TIM1/15/16/17 break input".
+    fn drive_breaks(&mut self, cx: &mut BusCx) {
+        let detected = cx.nets.level(self.detector) == Level::High;
+        let breaks = detected && self.cfgr2 & PVD_LOCK != 0;
+        for output in &mut self.breaks {
+            output.set(if breaks { Drive::High } else { Drive::Low }, cx);
+        }
+    }
+
     /// Write SYSCFG_CFGR3, `index` 0, or SYSCFG_CFGR4, 1.
     fn write_requests(
         &mut self,

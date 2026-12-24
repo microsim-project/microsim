@@ -253,8 +253,7 @@ fn an_early_access_after_a_reset_with_an_apb_prescaler_is_a_finding() {
     for (cycles, found) in [(4, 1), (5, 0)] {
         let found_errata = errata(|b| {
             b.set(CFGR, 0b100 << 12).set(0x3C, 1).at(100).set(APBRSTR1, 1).set(APBRSTR1, 0);
-            // TIM2 has no model yet, and its access is a fault besides.
-            let _ = b.at(100 + cycles).mcu.read(0x4000_0000, Size::Word);
+            b.at(100 + cycles).mcu.read(0x4000_0000, Size::Word).unwrap(); // TIM2_CR1
         });
         assert_eq!(found_errata.len(), found, "{cycles} cycles");
     }
