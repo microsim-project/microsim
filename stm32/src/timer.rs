@@ -1551,6 +1551,54 @@ pub mod f3 {
 pub mod f4 {
     use super::*;
 
+    /// TIM1 (chapter 12): the C0's, with a 3-bit TS and SMS, none of the modes
+    /// with a fourth bit of OCxM, no channels 5 and 6, and one break input.
+    ///
+    /// There is no UIFREMAP (section 12.4.1), TRGO2 (section 12.4.2), break
+    /// filter (section 12.4.18), TIMx_AF1 nor TIMx_TISEL. Table 37 has its four
+    /// vectors.
+    pub const TIM1: Capabilities = Capabilities {
+        channels: 4,
+        cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD,
+        // Section 12.4.3: bit 3, OCCS on other series, is reserved.
+        smcr: 0xFFFF & !OCCS,
+        // Table 49.
+        triggers: [Some("TIM5_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM4_TRGO")],
+        // Section 12.3.13: "applying a High level to the ETRF input".
+        clear_input: ClearInput::ExternalTrigger,
+        retriggerable: false,
+        combined: false,
+        asymmetric: false,
+        // Section 12.4.2.
+        cr2: CCPC
+            | CCUS
+            | CCDS
+            | MMS
+            | TI1S
+            | ois(1)
+            | ois(2)
+            | ois(3)
+            | ois(4)
+            | oisn(1)
+            | oisn(2)
+            | oisn(3),
+        // Section 12.4.6.
+        egr: UG | ccg(1) | ccg(2) | ccg(3) | ccg(4) | COMG | TG | BG,
+        // Table 28 has TIM1_TRIG on a stream without TIM1_COM.
+        event_requests: &[("TRGI", TDE), ("COM", COMDE)],
+        // Section 12.4.13.
+        rcr: 0xFF,
+        bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE,
+        break_inputs: 1,
+        af1: None,
+        af2: 0,
+        etr_sources: &[],
+        tisel: Tisel::Absent,
+        interrupts: 4,
+        bytes: true,
+        ..c0::TIM1
+    };
+
     /// TIM3 (chapter 13): the C0's, with a 3-bit TS and SMS and none of the
     /// modes with a fourth bit of OCxM.
     ///
@@ -1992,6 +2040,31 @@ pub const F3_TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
 ];
 
+/// The registers of the STM32F4's TIM1, with the reset values of RM0383 rev 4
+/// section 12.4.
+pub const F4_TIM1_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+];
+
 /// The registers of the STM32F4's TIM2 and TIM5, with the reset values of
 /// RM0383 rev 4 section 13.4.
 pub const F4_TIM2_REGISTERS: &[ModelledRegister] = &[
@@ -2114,6 +2187,20 @@ pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("CH3", Direction::Both),
     ("CH4", Direction::Both),
     ("ETR", Direction::In),
+];
+
+/// The signals of the STM32F4's TIM1, whose break input only reads its pin, as
+/// it has no BKBID.
+pub const F4_TIM1_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("CH2N", Direction::Out),
+    ("CH3N", Direction::Out),
+    ("ETR", Direction::In),
+    ("BKIN", Direction::In),
 ];
 
 /// The signals of the STM32F4's TIM9, as [`TIM3_SIGNALS`].

@@ -1,7 +1,5 @@
-# The advanced-control timer TIM1 of the STM32F4 series. RM0383 rev 4 chapter 12.
-# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
-# version 1.9, with the manual's names and reset values, and unchecked until a
-# model uses them.
+# The advanced-control timer TIM1 of the STM32F4 series. RM0383 rev 4
+# chapter 12.
 
 # Table 37: TIM1's BRK, UP and TRG_COM vectors are shared with TIM9, TIM10 and
 # TIM11.
@@ -26,23 +24,23 @@ ETR = "in"
 BKIN = "in"
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-SMCR = { offset = 0x08, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
-CCER = { offset = 0x20, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_FFFF }
-RCR = { offset = 0x30, reset = 0x0000_0000 }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-CCR2 = { offset = 0x38, reset = 0x0000_0000 }
-CCR3 = { offset = 0x3C, reset = 0x0000_0000 }
-CCR4 = { offset = 0x40, reset = 0x0000_0000 }
-BDTR = { offset = 0x44, reset = 0x0000_0000 }
-DCR = { offset = 0x48, reset = 0x0000_0000 }
-DMAR = { offset = 0x4C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 12.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 12.4.2
+SMCR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 12.4.3
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 12.4.4
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 12.4.5
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 12.4.6
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 12.4.7
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 12.4.8
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 12.4.9
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 12.4.10
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 12.4.11
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 12.4.12
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 12.4.13
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 12.4.14
+CCR2 = { offset = 0x38, reset = 0x0000_0000, checked = true }  # 12.4.15
+CCR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 12.4.16
+CCR4 = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 12.4.17
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 12.4.18
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true }   # 12.4.19
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }  # 12.4.20

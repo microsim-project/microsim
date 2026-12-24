@@ -74,6 +74,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             &[("MCO_1", Direction::Out), ("MCO_2", Direction::Out)],
         ),
         "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS, &[]),
+        "tim1" => (TIM1, timer::F4_TIM1_REGISTERS, timer::F4_TIM1_SIGNALS),
         "tim2" => (TIM2, timer::F4_TIM2_REGISTERS, timer::TIM3_SIGNALS),
         "tim3" => (TIM3, timer::F3_TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim9" => (TIM9, timer::F4_TIM9_REGISTERS, timer::F4_TIM9_SIGNALS),
@@ -95,6 +96,9 @@ fn add_timer(
     let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
     timer::add_on(caps, description, apb, cx);
 }
+
+const TIM1: Constructor =
+    |description, chip, cx| add_timer(&timer::f4::TIM1, description, chip, cx);
 
 /// TIM2 and TIM5, which share their kind, but not their triggers and remaps.
 const TIM2: Constructor = |description, chip, cx| {

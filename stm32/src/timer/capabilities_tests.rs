@@ -16,6 +16,7 @@ const TIMERS: &[(&str, &Capabilities, &[ModelledRegister])] = &[
     ("G0 TIM15", &g0::TIM15, G0_TIM15_REGISTERS),
     ("G0 TIM16", &g0::TIM16, TIM16_REGISTERS),
     ("G0 TIM17", &g0::TIM17, TIM16_REGISTERS),
+    ("F4 TIM1", &f4::TIM1, F4_TIM1_REGISTERS),
     ("F4 TIM2", &f4::TIM2, F4_TIM2_REGISTERS),
     ("F4 TIM3", &f4::TIM3, F3_TIM3_REGISTERS),
     ("F4 TIM4", &f4::TIM4, F3_TIM3_REGISTERS),
@@ -59,7 +60,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
 fn a_timers_break_inputs_reset_enabled() {
     for &(name, caps, registers) in TIMERS {
         let enabled = |offset, bit| reset(registers, offset).map(|value| value & bit != 0);
-        if caps.break_inputs > 0 {
+        if caps.break_inputs > 0 && caps.af1.is_some() {
             assert_eq!(enabled(reg::AF1, BKINE), Some(true), "{name} BKINE");
         }
         if caps.break_inputs > 1 {

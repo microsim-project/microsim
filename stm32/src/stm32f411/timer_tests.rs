@@ -1,4 +1,4 @@
-//! Tests of the STM32F411's timers TIM2 to TIM5 and TIM9 to TIM11, for what
+//! Tests of the STM32F411's timers, TIM1 to TIM5 and TIM9 to TIM11, for what
 //! they do not share with those of the other series.
 
 use microsim_asm::thumb_asm;
@@ -11,6 +11,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use super::*;
 
 /// RM0383 rev 4 table 1.
+const TIM1: u32 = 0x4001_0000;
 const TIM2: u32 = 0x4000_0000;
 const TIM3: u32 = 0x4000_0400;
 const TIM4: u32 = 0x4000_0800;
@@ -71,7 +72,7 @@ fn sleeping() -> Standalone {
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     write(&mut mcu, RCC + 0x30, 0xF);
     write(&mut mcu, RCC + 0x40, 0xF);
-    write(&mut mcu, RCC + 0x44, 0b111 << 16);
+    write(&mut mcu, RCC + 0x44, 0b111 << 16 | 1);
     mcu
 }
 
@@ -213,13 +214,20 @@ fn an_update_requests_the_timers_vector() {
 }
 
 /// RM0383 rev 4 tables 53 and 56: the masters of ITR0 to ITR3 of each slave.
-/// TIM1 and the reserved ones are left out. A master's update is TRGO with MMS
-/// 010 (section 13.4.2), and TIM10_OC and TIM11_OC are their OC1. The slave
-/// counts them in external clock mode 1, with TS as the number of the trigger
-/// (section 13.4.3).
+/// The reserved ones are left out, and TIM1's are in table 49. A master's
+/// update is TRGO with MMS 010 (section 13.4.2), and TIM10_OC and TIM11_OC are
+/// their OC1. The slave counts them in external clock mode 1, with TS as the
+/// number of the trigger (section 13.4.3).
 #[test]
 fn a_slave_counts_the_updates_of_the_master_on_each_internal_trigger() {
     let connections = [
+        (TIM1, 0, TIM5),
+        (TIM1, 1, TIM2),
+        (TIM1, 2, TIM3),
+        (TIM1, 3, TIM4),
+        (TIM2, 0, TIM1),
+        (TIM3, 0, TIM1),
+        (TIM4, 0, TIM1),
         (TIM2, 2, TIM3),
         (TIM2, 3, TIM4),
         (TIM3, 1, TIM2),
@@ -418,4 +426,153 @@ fn the_timers_are_read_by_bytes_but_not_written() {
         let written = mcu.write(timer + PSC, Size::Byte, 1);
         assert_eq!(written, refused(name, "a byte access to a timer register"));
     }
+}
+
+const RCR: u32 = 0x30;
+const BDTR: u32 = 0x44;
+/// TIM1_BDTR's BKE, BKP and MOE, RM0383 rev 4 section 12.4.18.
+const BKE: u32 = 1 << 12;
+const BKP: u32 = 1 << 13;
+const MOE: u32 = 1 << 15;
+
+/// The chip with TIM1 making PWM of 18 in 72 cycles on PA8, with its inverse on
+/// PA7, and TIM1_BDTR at `bdtr`. DS10314 rev 8 table 9: they are TIM1_CH1 and
+/// TIM1_CH1N at AF1.
+fn complementary(bdtr: u32) -> Standalone {
+    let mut mcu = sleeping();
+    alternate(&mut mcu, "PA8", 1);
+    alternate(&mut mcu, "PA7", 1);
+    write(&mut mcu, TIM1 + ARR, 71);
+    write(&mut mcu, TIM1 + CCR1, 18);
+    write(&mut mcu, TIM1 + CCMR1, PWM1 | 1 << 3);
+    // CC1E and CC1NE.
+    write(&mut mcu, TIM1 + CCER, 1 | 1 << 2);
+    write(&mut mcu, TIM1 + BDTR, bdtr);
+    write(&mut mcu, TIM1 + EGR, 1);
+    write(&mut mcu, TIM1 + CR1, 1 << 7 | CEN);
+    mcu
+}
+
+/// RM0383 rev 4 section 12.3.11: OC1 is OC1REF and OC1N its inverse, each
+/// rising a dead-time later than OC1REF changes. With DTG = 9 that is 9 tDTS
+/// (section 12.4.18), so of every 72 cycles OC1 is high for 9 and OC1N for 45.
+#[test]
+fn tim1_makes_complementary_pwm_with_a_dead_time() {
+    let mut mcu = complementary(MOE | 9);
+    wait(&mut mcu, 100);
+    let from = mcu.now();
+    wait(&mut mcu, 72 * 10);
+    for (pin, high) in [("PA8", 9), ("PA7", 45)] {
+        let clock = mcu.chip.clock();
+        let history = mcu.nets().history(mcu.pad(pin).unwrap()).iter();
+        let edges = history.filter(|&&(time, _)| time > from);
+        let edges: Vec<_> =
+            edges.map(|&(time, level)| (clock.edge_at_or_after(time), level)).collect();
+        let rise = edges.iter().position(|&(_, level)| level == Level::High).unwrap();
+        assert_eq!(edges[rise + 1].0 - edges[rise].0, high, "{pin}: the time high");
+        assert_eq!(edges[rise + 2].0 - edges[rise].0, 72, "{pin}: the period");
+    }
+}
+
+/// RM0383 rev 4 section 12.3.12: as the break input is at its level, high with
+/// BKP set, "The MOE bit is cleared asynchronously", the outputs go inactive,
+/// and "The break status flag (BIF bit in the TIMx_SR register) is set".
+/// Without AOE "MOE remains low until it is written to '1' again". DS10314 rev
+/// 8 table 9: TIM1_BKIN is PA6's AF1.
+#[test]
+fn a_break_on_bkin_turns_the_outputs_of_tim1_off() {
+    let mut mcu = complementary(0);
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let bkin = mcu.pad("PA6").unwrap();
+    let bkin = mcu.nets_mut().add_driver(bkin, bench, Electrical::PLACEHOLDER);
+    mcu.drive(bkin, Drive::Low);
+    alternate(&mut mcu, "PA6", 1);
+    // OSSI, so that the outputs are driven with MOE clear.
+    write(&mut mcu, TIM1 + BDTR, MOE | BKE | BKP | 1 << 10);
+    wait(&mut mcu, 10);
+    assert_ne!(read(&mut mcu, TIM1 + BDTR) & MOE, 0);
+    mcu.drive(bkin, Drive::High);
+    wait(&mut mcu, 200);
+    assert_eq!(read(&mut mcu, TIM1 + BDTR) & MOE, 0);
+    assert_ne!(read(&mut mcu, TIM1 + SR) & 1 << 7, 0, "BIF");
+    mcu.drive(bkin, Drive::Low);
+    wait(&mut mcu, 200);
+    assert_eq!(read(&mut mcu, TIM1 + BDTR) & MOE, 0);
+    for pin in ["PA8", "PA7"] {
+        assert_eq!(mcu.nets().level(mcu.pad(pin).unwrap()), Level::Low, "{pin}");
+    }
+}
+
+/// RM0383 rev 4 table 37: TIM1's break has the vector 24, its update 25, its
+/// trigger and commutation 26, and its captures and compares 27. BG, UG, TG,
+/// COMG and CC1G of TIM1_EGR (section 12.4.6) make the events that the same
+/// bits of TIM1_DIER enable (section 12.4.4). COMG needs CCPC (section 12.4.2).
+#[test]
+fn the_events_of_tim1_request_its_four_vectors() {
+    let events = [(1 << 7, 24), (1 << 0, 25), (1 << 6, 26), (1 << 5, 26), (1 << 1, 27)];
+    for (event, irq) in events {
+        let mut mcu = sleeping();
+        write(&mut mcu, TIM1 + CR2, 1);
+        write(&mut mcu, TIM1 + DIER, event);
+        write(&mut mcu, TIM1 + EGR, event);
+        wait(&mut mcu, 10);
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << irq, "{event:#x}");
+    }
+}
+
+/// RM0383 rev 4 table 37: "TIM1 Update interrupt and TIM10 global interrupt" is
+/// one vector, which goes on being requested until neither timer does.
+#[test]
+fn tim1_and_tim10_share_a_vector() {
+    let mut mcu = sleeping();
+    let requested = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()).low() == 1 << 25;
+    for timer in [TIM1, TIM10] {
+        write(&mut mcu, timer + DIER, 1);
+        write(&mut mcu, timer + EGR, 1);
+    }
+    wait(&mut mcu, 10);
+    assert!(requested(&mcu));
+    write(&mut mcu, TIM1 + SR, 0);
+    wait(&mut mcu, 10);
+    assert!(requested(&mcu), "TIM10 still requests it");
+    write(&mut mcu, TIM10 + SR, 0);
+    wait(&mut mcu, 10);
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 0);
+}
+
+/// RM0383 rev 4 section 12.4.18: LOCK level 1 freezes DTG, BKE, BKP and AOE,
+/// and level 2 OSSR and OSSI too.
+#[test]
+fn lock_level_1_of_tim1_leaves_ossi_and_ossr_free() {
+    const OFF_STATES: u32 = 0b11 << 10;
+    for (level, after) in [(1, OFF_STATES), (2, 0)] {
+        let mut mcu = sleeping();
+        write(&mut mcu, TIM1 + BDTR, level << 8);
+        write(&mut mcu, TIM1 + BDTR, level << 8 | OFF_STATES | 0x55);
+        assert_eq!(read(&mut mcu, TIM1 + BDTR), level << 8 | after, "level {level}");
+    }
+}
+
+/// RM0383 rev 4 section 12.4.13: REP is 8 bits. Section 12.4.2: OIS4, bit 14,
+/// is the last of TIM1_CR2, without MMS2. Section 12.4.18: TIM1_BDTR ends at
+/// MOE, bit 15, without a break filter nor a second break. Table 51 has no
+/// TIM1_CCMR3, which is at 0x54 on other series.
+#[test]
+fn tim1_has_no_second_break_no_trgo2_and_no_channels_5_and_6() {
+    let mut mcu = sleeping();
+    write(&mut mcu, TIM1 + RCR, 0xFF);
+    let cases = [
+        (RCR, 1 << 8, "a reserved bit of TIMx_RCR"),
+        (CR2, 1 << 20, "a reserved bit of TIMx_CR2"),
+        (BDTR, 1 << 16, "a reserved bit of TIMx_BDTR"),
+        (BDTR, 1 << 24, "a reserved bit of TIMx_BDTR"),
+        (SMCR, 1 << 3, "a reserved bit of TIMx_SMCR"),
+    ];
+    for (offset, value, what) in cases {
+        let written = mcu.write(TIM1 + offset, Size::Word, value);
+        assert_eq!(written, refused("TIM1", what), "{offset:#x} {value:#x}");
+    }
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x54 };
+    assert_eq!(mcu.write(TIM1 + 0x54, Size::Word, 0), faulted("TIM1", fault));
 }
