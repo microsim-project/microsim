@@ -157,6 +157,12 @@
 //! and WUTWF set, or in initialisation mode, and RTC_WUTR ignores them while
 //! WUTWF is clear and WUTE set.
 //!
+//! TIM16's TI1 may read the wakeup timer's signal, [`WAKE_UP`], which is
+//! high while WUTF is set. RM0444 section 5.2.16 says it "requires to enable
+//! the RTC interrupt", but a revision B STM32G071 on a NUCLEO-G071RB captures
+//! each rise of WUTF with WUTIE clear and EXTI's line 19 masked. A WUTF that
+//! is not cleared makes no further edge.
+//!
 //! Not modelled, and a fault: the wakeup timer counting ck_spre while the
 //! calendar does not count, WUT 0 with RTCCLK divided by 2, which is forbidden,
 //! clearing WUTF less than 1.5 RTCCLK periods before it rises again, which the
@@ -895,9 +901,11 @@ pub fn add(
         cx.sim.nets_mut().drive(driver, Drive::Low, now);
         Signal { driver, high: false }
     };
-    let signals = layout
-        .signals
-        .then(|| Signals { wakes: signal(pwr::RTC_WAKES), overflows: signal(CALENDAR_OVERFLOW) });
+    let signals = layout.signals.then(|| Signals {
+        wakes: signal(pwr::RTC_WAKES),
+        overflows: signal(CALENDAR_OVERFLOW),
+        wake_up: signal(WAKE_UP),
+    });
     let requests = layout
         .exti_requests
         .then(|| [ALARM_REQUEST, TAMP_STAMP_REQUEST, WKUP_REQUEST].map(&mut signal));
@@ -1172,6 +1180,9 @@ pub(crate) fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
 /// while [`Shared::calendar_overflowed`] says since when.
 pub const CALENDAR_OVERFLOW: &str = "RTC_CALOVF";
 
+/// The signal of the wakeup timer for TIM16's TI1: high while WUTF is set.
+pub const WAKE_UP: &str = "RTC_WKUP";
+
 /// The signal by which the RTC tells the port of RTC_TS that it has the pin,
 /// while it is high.
 pub const TS_TAKEN: &str = "RTC_TS_TAKEN";
@@ -1246,6 +1257,8 @@ struct Signals {
     wakes: Signal,
     /// [`CALENDAR_OVERFLOW`].
     overflows: Signal,
+    /// [`WAKE_UP`].
+    wake_up: Signal,
 }
 
 /// What sets a flag at an RTCCLK edge: alarm A or B or the wakeup timer.
@@ -2235,13 +2248,14 @@ impl Regs {
             }
             None => self.line.follow(requests, cx),
         }
-        let (overflowed, prescaler) = (self.overflowed, self.prescaler());
-        if let Some(Signals { wakes, overflows }) = &mut self.signals {
+        let (overflowed, prescaler, sr) = (self.overflowed, self.prescaler(), self.sr());
+        if let Some(Signals { wakes, overflows, wake_up }) = &mut self.signals {
             cx.shared_mut::<Shared>().rtc_prescaler = prescaler;
             cx.shared_mut::<Shared>().tampts = self.cr & TAMPTS != 0;
             cx.shared_mut::<Shared>().calendar_overflowed = overflowed;
             wakes.set(requests, cx);
             overflows.set(overflowed.is_some(), cx);
+            wake_up.set(sr & WUTF != 0, cx);
         }
     }
 

@@ -156,8 +156,7 @@ fn ti1sel_selects_the_clocks_of_rcc() {
 
 /// The other values of TI1SEL are reserved: RM0490 rev 6 sections 20.6.18 and
 /// 20.6.20 have HSIUSB48/256 on the STM32C071 only, and RM0444 rev 6 sections
-/// 24.4.12 to 25.6.20 MCO2 and HSI48/256 on the STM32G0B1 and G0C1. The RTC's
-/// wake-up on the G0 has no model.
+/// 24.4.12 to 25.6.20 MCO2 and HSI48/256 on the STM32G0B1 and G0C1.
 #[test]
 fn ti1sel_refuses_what_the_chip_lacks() {
     let reserved = "a reserved TIMx_TISEL value";
@@ -174,12 +173,7 @@ fn ti1sel_refuses_what_the_chip_lacks() {
     );
     refusals(
         stm32g071::device(),
-        &[
-            (TIM14, 0b0100, reserved),
-            (TIM16, 0b0011, "the RTC wake-up as TIM16's TI1 input"),
-            (TIM16, 0b0100, reserved),
-            (TIM17, 0b0001, reserved),
-        ],
+        &[(TIM14, 0b0100, reserved), (TIM16, 0b0100, reserved), (TIM17, 0b0001, reserved)],
     );
 }
 
@@ -382,4 +376,45 @@ fn a_second_capture_leaves_the_interrupt_requested() {
         assert_eq!(overcaptured, cycle >= second);
         assert_eq!(mcu.chip.io.interrupts(cycle).low() >> 21 & 1, 1, "{cycle} of {second}");
     }
+}
+
+const RTC: u32 = 0x4000_2800;
+
+/// TIM16's TI1 reads the RTC's wakeup timer: an edge as WUTF rises, and none
+/// while WUTF stays set. WUTIE need not be set.
+///
+/// RM0444 rev 6 section 5.2.16: TI1SEL selects the "RTC wake-up interrupt
+/// signal", which "requires to enable the RTC interrupt". A revision B
+/// STM32G071 on a NUCLEO-G071RB captured each rise of WUTF with WUTIE clear
+/// and EXTI's line 19 masked, and once only while WUTF stayed set (ENG-1147,
+/// 2026-12-24).
+#[test]
+fn tim16_captures_the_rise_of_the_rtcs_wakeup_flag() {
+    let mut mcu = chip(stm32g071::device());
+    or(&mut mcu, 0x4000_7000, 1 << 8); // PWR_CR1's DBP
+    or(&mut mcu, 0x4002_103C, 1 << 10); // RCC_APBENR1's RTCAPBEN
+    or(&mut mcu, RCC_CSR2, 1); // LSION
+    write(&mut mcu, RCC_CSR1, 0b10 << 8 | 1 << 15); // RTCCLK from the LSI
+    wait(&mut mcu, Time::from_ms(1));
+    write(&mut mcu, RTC + 0x24, 0xCA); // RTC_WPR
+    write(&mut mcu, RTC + 0x24, 0x53);
+    write(&mut mcu, RTC + 0x14, 3); // RTC_WUTR
+    capture(&mut mcu, TIM16, 0b0011, 0);
+    // WUTE, counting RTCCLK / 16: WUTF every 4 cycles of 2 kHz, 2 ms.
+    write(&mut mcu, RTC + 0x18, 1 << 10);
+    let mut captures = Vec::new();
+    // Half a millisecond after each WUTF.
+    for wait_for in [Time::from_us(2500), Time::from_ms(2), Time::from_ms(2)] {
+        wait(&mut mcu, wait_for);
+        assert_eq!(read(&mut mcu, TIM16 + reg::SR) & CC1IF, CC1IF, "a capture");
+        captures.push(read(&mut mcu, TIM16 + reg::CCR1));
+        write(&mut mcu, RTC + 0x5C, 1 << 2); // RTC_SCR's CWUTF
+    }
+    let periods: Vec<u32> = captures.windows(2).map(|w| w[1].wrapping_sub(w[0]) & 0xFFFF).collect();
+    assert_eq!(periods, [32_000; 2], "{captures:?}");
+    // The next WUTF, which stays set.
+    wait(&mut mcu, Time::from_ms(2));
+    read(&mut mcu, TIM16 + reg::CCR1);
+    wait(&mut mcu, Time::from_ms(10));
+    assert_eq!(read(&mut mcu, TIM16 + reg::SR) & CC1IF, 0);
 }

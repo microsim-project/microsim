@@ -187,7 +187,9 @@
 //!
 //! TI1SEL in TIMx_TISEL, or TI1_RMP in TIMx_OR, has TIM14, TIM16 and TIM17 read
 //! a clock of RCC as TI1 instead of the pin (RM0490 rev 6 section 6.2.14 and
-//! RM0444 rev 6 section 5.2.16): see [`crate::mco`]. The timer works out the
+//! RM0444 rev 6 section 5.2.16): see [`crate::mco`]. The G0's TIM16 may read
+//! the RTC's wake-up instead, which is high while WUTF is set, as the RTC's
+//! module describes. The timer works out the
 //! edges of a clock that it captures, and wakes at one only if the capture
 //! requests something (see `timer/capture.rs`). A clock whose half periods are
 //! shorter than a cycle of the timer's clock is a fault, as the input's
@@ -332,11 +334,10 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
-//! Not modelled, and a fault when selected: the RTC's wake-up as TIM16's TI1,
-//! encoder modes 1 and 2, ETR's sources on the chip, OCREF clear by a
-//! comparator, retriggerable one-pulse mode 2 counting down, a combined PWM
-//! mode whose neighbour is not in the opposite PWM mode,
-//! the core's accesses to TIMx_DMAR, which the
+//! Not modelled, and a fault when selected: encoder modes 1 and 2, ETR's
+//! sources on the chip, OCREF clear by a comparator, retriggerable one-pulse
+//! mode 2 counting down, a combined PWM mode whose neighbour is not in the
+//! opposite PWM mode, the core's accesses to TIMx_DMAR, which the
 //! manual describes only for the DMA, but for the G071's TIM1, TIM2 and TIM3,
 //! and on those in the middle of a DMA burst, a burst that reaches TIMx_DCR
 //! or TIMx_DMAR, CCxNE on a channel that captures,
@@ -1492,7 +1493,7 @@ pub mod g0 {
         tisel: Tisel::Sources(&[&[
             (0b0001, TiSource::Signal(LSI)),
             (0b0010, TiSource::Signal(LSE)),
-            (0b0011, unmodelled("the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)")),
+            (0b0011, TiSource::Signal(crate::rtc::WAKE_UP)),
         ]]),
         misses_breaks: true,
         misidles: false,

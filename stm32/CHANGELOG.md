@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: TIM16's TI1SEL selects the RTC's wakeup timer, which rises
+  with WUTF whether WUTIE is set or not, as on a revision B chip. It faulted
+  before.
 - STM32G071: RCC samples LSEON every second LSE cycle, as a revision B chip
   does. LSERDY drops 4 LSE cycles after the sample that sees LSEON clear, 5
   to 6 after the clear, where it dropped 6 after it. LSEON set again before
