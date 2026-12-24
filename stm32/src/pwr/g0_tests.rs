@@ -565,7 +565,10 @@ fn tvost_is_20_us_typical_and_40_us_at_most() {
 ///
 /// RM0444 rev 6 section 5.1.2: "A system reset sets all registers to their
 /// reset value unless otherwise specified in the register descriptions." The
-/// descriptions of section 4.4 except only the exit from Standby and PWRRST.
+/// descriptions of section 4.4 except only the exit from Standby and PWRRST. A
+/// revision B STM32G071 on a NUCLEO-G071RB has range 1 and VOSF clear from its
+/// first instructions after a software reset in range 2 (ENG-1147,
+/// 2026-12-24).
 #[test]
 fn every_reset_puts_the_registers_back() {
     for cause in [Reset::PowerOn, Reset::External, Reset::Software, Reset::Watchdog] {

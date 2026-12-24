@@ -490,3 +490,16 @@ fn an_rtc_interrupt_as_the_chip_goes_into_standby_is_not_missed() {
     }
     assert!(woken > 0 && refusals > 0, "{woken} woken, {refusals} refused");
 }
+
+/// REGLPS reads 1 as the chip wakes from Standby.
+///
+/// RM0444 rev 6 section 4.4.6: REGLPS tells "whether the low-power regulator is
+/// ready after a power-on reset or Standby/Shutdown". A revision B STM32G071 on
+/// a NUCLEO-G071RB reads PWR_SR2 as 0x0000_0180 from its first instructions
+/// after a wake by the RTC (ENG-1147, 2026-12-24).
+#[test]
+fn reglps_is_set_as_the_chip_wakes_from_standby() {
+    let mut b = bench();
+    b.standby().after(SHORTEST).wake();
+    assert_eq!(b.pwr(reg::SR2), FLASH_RDY | REGLPS);
+}

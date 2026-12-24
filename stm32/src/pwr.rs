@@ -197,10 +197,11 @@
 //! after the first Stop 1, is not modelled.
 //!
 //! PWR_SR2's REGLPS reads 1: the low-power regulator is "always enabled after
-//! a reset" (RM0444 section 4.1.3), and taken to have started by the time the
-//! core runs. A reset puts the regulator back in range 1 at once.
-// TODO: measure on hardware: REGLPS as the core starts, how long the flag
-// takes to set, and whether VOSF is set after a reset in range 2.
+//! a reset" (RM0444 section 4.1.3), and has started by the time the core runs.
+//! A reset puts the regulator back in range 1 at once. A revision B STM32G071
+//! on a NUCLEO-G071RB reads PWR_SR2 as 0x0000_0180 from its first instructions
+//! on, after a reset in range 2 and after Standby.
+// TODO: measure on hardware: REGLPS after a power-on reset.
 
 use std::task::Waker;
 
