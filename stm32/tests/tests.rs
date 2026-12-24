@@ -13,3 +13,4 @@ mod g071_description;
 mod g071_hello;
 mod hal;
 mod u545_description;
+mod u545_firmware;
