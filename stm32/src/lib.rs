@@ -670,8 +670,8 @@ pub struct Description {
     #[doc(hidden)]
     pub revisions: Vec<Revision>,
     /// The one of them that the chip is unless [`Config::revision`] chooses
-    /// another: the one that DBG_IDCODE's reset value names. None for a chip
-    /// whose description lists none.
+    /// another: the one that DBG_IDCODE's reset value names, or the oldest if
+    /// that value is not known. None for a chip whose description lists none.
     #[doc(hidden)]
     pub revision: Option<Revision>,
     /// The parameters of the chip's datasheet that are checked.
@@ -1142,15 +1142,18 @@ fn frequency(chip: &Chip, symbol: &str) -> Result<Limits<Frequency>, Error> {
     }
 }
 
-/// The revision of `chip` that its description is of: see
-/// [`Description::revision`].
+/// The revision of `chip` that its description is of, or the first if the
+/// description does not have DBG_IDCODE's value: see [`Description::revision`].
 fn described_revision(chip: &Chip) -> Result<Option<Revision>, Error> {
     if chip.revisions.is_empty() {
         return Ok(None);
     }
-    let dbg = chip.peripherals.iter().find(|peripheral| peripheral.kind == "dbg");
+    let dbg = chip.peripherals.iter().find(|peripheral| peripheral.kind.starts_with("dbg"));
     let idcode =
         dbg.and_then(|dbg| dbg.registers.iter().find(|register| register.name == "IDCODE"));
+    if idcode.is_some_and(|register| register.reset.defined == 0) {
+        return Ok(chip.revisions.first().cloned());
+    }
     let number = idcode.map(|register| register.reset.value >> dbg::REV_ID);
     match chip.revisions.iter().find(|revision| Some(revision.number) == number) {
         Some(revision) => Ok(Some(revision.clone())),

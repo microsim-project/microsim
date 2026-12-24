@@ -153,7 +153,12 @@ fn on(config: Config) -> Bench {
 /// A PY32F040, whose peripherals here are where the PY32F030's are, with
 /// `options` other than as shipped.
 fn f040(options: &[(&str, u32)]) -> Bench {
-    let config = Config::new(crate::py32f040::device());
+    f040_of("pre-C", options)
+}
+
+/// The same of version `version`.
+fn f040_of(version: &str, options: &[(&str, u32)]) -> Bench {
+    let config = Config::new(crate::py32f040::device()).revision(version).unwrap();
     let config = options.iter().fold(config, |config, &(name, value)| config.option(name, value));
     with_cr1(config, F040.reset)
 }
@@ -583,11 +588,19 @@ fn stop_too_soon_after_arrmcf_is_a_finding() {
 ///
 /// AN1034E V1.7 section 10: in continuous mode ARRMCF must be cleared before
 /// each entry into Stop mode, "and the system must wait for one LSI clock cycle
-/// multiplied by the PSC factor".
+/// multiplied by the PSC factor", but from version C on "only one LSI clock
+/// cycle".
 #[test]
 fn the_py32f040s_lptim_wakes_it_in_continuous_mode() {
-    for (presc, wait, expected) in [(2, 0, 1), (2, 3, 1), (2, 5, 0), (0, 2, 0)] {
-        let mut b = f040(&[]);
+    for (version, presc, wait, expected) in [
+        ("pre-C", 2, 0, 1),
+        ("pre-C", 2, 3, 1),
+        ("pre-C", 2, 5, 0),
+        ("pre-C", 0, 2, 0),
+        ("C", 2, 0, 1),
+        ("C", 2, 2, 0),
+    ] {
+        let mut b = f040_of(version, &[]);
         b.mcu.sim.allow(FindingKind::Erratum);
         b.set(LPTIM + 0x0C, presc << 9).lptim(LPTIM_ON_LSI);
         b.set(LPTIM + 0x10, 0b101).stop().after(periods(65 << presc));
@@ -597,7 +610,7 @@ fn the_py32f040s_lptim_wakes_it_in_continuous_mode() {
         b.set(LPTIM + 0x04, 1 << 1).after(periods(wait));
         b.stop();
         let found = b.mcu.sim.findings().to_vec();
-        assert_eq!(found.len(), expected, "/{}, {wait}: {found:?}", 1 << presc);
+        assert_eq!(found.len(), expected, "{version}, /{}, {wait}: {found:?}", 1 << presc);
         assert!(found.iter().all(|finding| finding.by.contains("in continuous mode")));
         b.after(periods(55 << presc));
         assert!(!b.stopped(), "again");

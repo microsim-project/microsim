@@ -137,8 +137,9 @@ name = "STM32C031"
 signals = ["EVENTOUT"]
 
 # Optional: the silicon revisions that the chip's model can be built as, each
-# by its marking with the number that firmware reads it as. The rest of the file
-# describes one of them. Which errata a revision has is up to the models, so a
+# by its marking with the number that firmware reads it as, or any that puts
+# them in order if no document gives it. The rest of the file describes one of
+# them. Which errata a revision has is up to the models, so a
 # revision is listed only once they have its errata.
 [revisions]
 A = 0x1000

@@ -8,6 +8,8 @@ What changes for users of `microsim-py32`.
   the flash, the ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the
   timers, the LPTIM, the USARTs, the SPIs, the I2Cs, the ADC, the comparators,
   the operational amplifiers, the divider and the LCD controller have models.
+  `Config::revision` builds it as version `C`, which fixes three errata that
+  Puya's application note AN1034E names, or as `pre-C`, as it is by default.
 - Breaking: `Description` is that of `microsim-stm32` 0.2.0, of which `name` and
   `chip` are public.
 - Breaking: the models of the peripherals, such as `timer` and `usart`, are no

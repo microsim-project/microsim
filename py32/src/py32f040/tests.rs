@@ -125,3 +125,13 @@ fn the_window_watchdog_resets_the_chip() {
 
 /// A stack pointer, a reset vector and `b .`.
 const SPIN: [u8; 12] = [0, 0x10, 0, 0x20, 9, 0, 0, 8, 0xFE, 0xE7, 0xFE, 0xE7];
+
+/// AN1034E V1.7 names version C, which fixes errata of those before it. The
+/// chip is one of those unless a test chooses otherwise.
+#[test]
+fn the_chip_is_older_than_version_c_unless_a_test_chooses_it() {
+    assert_eq!(device().revision.as_ref().unwrap().name, "pre-C");
+    assert!(Config::new(device()).revision("C").is_ok());
+    let refused = Config::new(device()).revision("D").unwrap_err();
+    assert_eq!(refused.to_string(), "the PY32F040 has no revision D, only pre-C, C");
+}

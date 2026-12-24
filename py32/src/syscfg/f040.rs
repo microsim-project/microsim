@@ -10,11 +10,12 @@
 //! connects the comparators to the OCREF clear of TIM1, TIM2 and TIM3.
 //!
 //! SYSCFG_CFGR1 selects a pin or a comparator for channel 1 of TIM1 and TIM3,
-//! channel 4 of TIM2, and ETR of TIM1 and TIM2.
+//! channel 4 of TIM2, and ETR of TIM1, TIM2 and, from version C on, TIM3 (see
+//! [`crate::timer::f040`]).
 //!
-//! Not modelled, and a fault: another source than the pin for TIM3's ETR, the
-//! ADC as an ETR, a change of an enabled channel's request, and GPIO_AHB_SEL,
-//! which moves the core's accesses to the ports from its I/O port to the AHB.
+//! Not modelled, and a fault: the ADC as an ETR, a change of an enabled
+//! channel's request, and GPIO_AHB_SEL, which moves the core's accesses to the
+//! ports from its I/O port to the AHB.
 
 use std::iter;
 
@@ -113,7 +114,9 @@ struct Syscfg {
     /// The OCREF clears of [`CLEARS`].
     clears: [Output; 3],
     /// The timers' inputs that SYSCFG_CFGR1 selects a source for.
-    inputs: [Selected; 5],
+    inputs: [Selected; 6],
+    /// TIM3 has its ETR.
+    has_tim3_etr: bool,
 }
 
 /// An input of a timer, and its sources by a field of SYSCFG_CFGR1.
@@ -157,7 +160,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             Selected::new(6, &input_signal("TIM3_CH1"), &selected_input_of("TIM3", 1), cx),
             Selected::new(8, "TIM1_ETR", &external_trigger_of("TIM1"), cx),
             Selected::new(12, "TIM2_ETR", &external_trigger_of("TIM2"), cx),
+            Selected::new(16, "TIM3_ETR", &external_trigger_of("TIM3"), cx),
         ],
+        // AN1034E V1.7 section 13.
+        has_tim3_etr: cx.is_revision(&["C"]),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
@@ -226,12 +232,13 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
-                refuse(value & ETR_SRC_TIM3 != 0, "SYSCFG_CFGR1's ETR_SRC_TIM3")?;
+                let what = "SYSCFG_CFGR1's ETR_SRC_TIM3 before version C of the chip";
+                refuse(!self.has_tim3_etr && value & ETR_SRC_TIM3 != 0, what)?;
                 for shift in [2, 4, 6] {
                     let what = "COMP3, which the chip does not have, in SYSCFG_CFGR1";
                     refuse(value >> shift & 0b11 == 0b11, what)?;
                 }
-                for shift in [8, 12] {
+                for shift in [8, 12, 16] {
                     let source = value >> shift & 0b111;
                     refuse(source == 0b011, "the ADC as a timer's ETR in SYSCFG_CFGR1")?;
                     refuse(source > 0b011, "a reserved ETR_SRC_TIMx in SYSCFG_CFGR1")?;
@@ -423,6 +430,22 @@ mod tests {
             }
             let lowest = 1 << (!bits).trailing_zeros();
             assert!(mcu.write(SYSCFG + offset, Size::Word, lowest).is_err(), "{offset:#x}");
+        }
+    }
+
+    /// Section 10.1.1, and AN1034E V1.7 section 13: version C has TIM3's ETR.
+    #[test]
+    fn version_c_selects_the_source_of_tim3s_etr() {
+        let config = Config::new(device()).skip_start_up().revision("C").unwrap();
+        let mut mcu = Standalone::new(config).unwrap();
+        clock(&mut mcu);
+        for value in [0b001 << 16, 0b010 << 16, 0] {
+            mcu.write(SYSCFG, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(SYSCFG, Size::Word), Ok(value));
+        }
+        for (value, what) in [(0b011 << 16, "the ADC"), (0b100 << 16, "a reserved ETR_SRC_TIMx")] {
+            let fault = mcu.write(SYSCFG, Size::Word, value).unwrap_err().to_string();
+            assert!(fault.contains(what), "{fault}");
         }
     }
 

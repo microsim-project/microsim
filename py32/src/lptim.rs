@@ -101,12 +101,11 @@
 //! while the LPTIM counts:
 //!
 //! - in continuous mode with ARRM set, or less than an LSI cycle times the
-//!   prescaler after ARRMCF cleared it. From version C on, one LSI cycle is
-//!   enough, but the model asks for the longer time.
+//!   prescaler after ARRMCF cleared it. From version C on (see
+//!   [`crate::Config::revision`]), one LSI cycle is enough.
 //! - in single mode less than four LSI cycles after the last count ended, which
 //!   woke the chip
-// TODO: ask for one LSI cycle alone once a chip can be given its version. The
-// note's four cycles around a change of LPTIM_ARR are as vague as AN1065's.
+// The note's four cycles around a change of LPTIM_ARR are as vague as AN1065's.
 //!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
@@ -183,8 +182,10 @@ enum Note {
     None,
     /// AN1065 V1.6 section 16.
     An1065,
-    /// AN1034E V1.7 section 10.
+    /// AN1034E V1.7 section 10, before version C.
     An1034,
+    /// The same, from version C on.
+    An1034C,
 }
 
 /// What sets one chip's LPTIM apart.
@@ -213,6 +214,7 @@ const F002B_C: Traits = Traits { least_on_pclk: 2, ..F002B };
 
 /// PY32F040 Reference Manual V0.2 section 24.6.
 const F040: Traits = Traits { note: Note::An1034, ..F002B };
+const F040_C: Traits = Traits { note: Note::An1034C, ..F040 };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -231,7 +233,7 @@ pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mu
 
 /// Add the PY32F040's LPTIM.
 pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(description, F040, cx);
+    add_with(description, if cx.is_revision(&["C"]) { F040_C } else { F040 }, cx);
 }
 
 fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Context) {
@@ -563,7 +565,13 @@ impl Regs {
                 "Stop mode with the LPTIM in continuous mode, without ARRM cleared for as many \
                  LSI cycles as its prescaler divides by (LPTIM_ICR ARRMCF)",
             ),
-            Note::An1034 if !continuous && Regs::is_recent(self.matched_at, SETTLE, cx) => {
+            Note::An1034C if continuous && uncleared(1) => Some(
+                "Stop mode with the LPTIM in continuous mode, without ARRM cleared for an LSI \
+                 cycle (LPTIM_ICR ARRMCF)",
+            ),
+            Note::An1034 | Note::An1034C
+                if !continuous && Regs::is_recent(self.matched_at, SETTLE, cx) =>
+            {
                 Some("Stop mode less than 4 LSI cycles after the LPTIM's last single count")
             }
             _ => None,

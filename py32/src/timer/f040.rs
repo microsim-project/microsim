@@ -19,17 +19,23 @@
 //! timer. Its place reads as 0 and takes only 0, as TIMx_SMCR's does on TIM6
 //! and TIM7 too.
 //!
-//! Not modelled, and a fault: TIM3's ETR, which application note AN1034E V1.7
-//! section 13 has disabled in chips before version C, and what the PY32F030's
-//! timers lack too.
+//! Application note AN1034E V1.7 section 13 has two errata that version C fixes
+//! (see [`crate::Config::revision`]). TIM3's ETR is disabled before it, so
+//! using it is a fault. And the break "must not be used" when "the polarity of
+//! PWM and the idle state are the same, and the polarity of PWMN and the idle
+//! state are different". The model takes that as a complementary pair of which
+//! one output idles active and the other inactive, either way round, and
+//! reports it.
+//!
+//! Not modelled, and a fault: what the PY32F030's timers lack too.
 // TODO: measure on hardware what TIM2's TIMx_ARR is after reset, and what the
 // place of TIM2's and TIM3's TIMx_RCR reads.
 // TODO: check on hardware whether TIM1's and TIM15's CC1IF rises as CEN is set:
 // "When CEN is turned on, this bit is also set" in sections 19.4.5 and 23.7.5,
 // but in none of the other timers', nor in the PY32F030's manual. The model
 // sets it at a match alone.
-// TODO: model TIM3's ETR, and the break that the same section of AN1034E
-// restricts before version C, once a chip can be given its version.
+// TODO: check on hardware which idle states the break fails with before version
+// C, and how.
 
 use microsim_stm32::timer::{
     self, ARPE, CCDS, CCPC, CCUS, CEN, CKD, COMDE, COMIE, Capabilities, ClearInput, MMS, MSM, OPM,
@@ -53,8 +59,11 @@ pub const TIM1: Capabilities = Capabilities {
     clear_input: ClearInput::Signal,
     // Section 19.4.5.
     shows_edges: true,
+    misidles: true,
     ..super::TIM1
 };
+/// TIM1 from version C on.
+pub const TIM1_C: Capabilities = Capabilities { misidles: false, ..TIM1 };
 
 /// TIM3 (chapter 20).
 pub const TIM3: Capabilities = Capabilities {
@@ -69,6 +78,8 @@ pub const TIM3: Capabilities = Capabilities {
     null_rcr: true,
     ..super::TIM3
 };
+/// TIM3 from version C on, with its ETR: sections 20.4.3 and 10.1.1.
+pub const TIM3_C: Capabilities = Capabilities { smcr: 0xFFFF, external_trigger: true, ..TIM3 };
 
 /// TIM2 (chapter 20): TIM3 with a 32-bit counter and an ETR.
 pub const TIM2: Capabilities = Capabilities {
@@ -142,8 +153,11 @@ pub const TIM15: Capabilities = Capabilities {
     shows_edges: true,
     misses_matches: false,
     misses_breaks: false,
+    misidles: true,
     ..g0::TIM15
 };
+/// TIM15 from version C on.
+pub const TIM15_C: Capabilities = Capabilities { misidles: false, ..TIM15 };
 
 /// TIM16 and TIM17 (section 23.8).
 pub const TIM16: Capabilities = Capabilities {
@@ -151,8 +165,11 @@ pub const TIM16: Capabilities = Capabilities {
     cr2: CCUS | super::TIM16.cr2,
     // The register map in section 23.8.16. Section 23.8.4 reserves them.
     shows_edges: true,
+    misidles: true,
     ..super::TIM16
 };
+/// TIM16 and TIM17 from version C on.
+pub const TIM16_C: Capabilities = Capabilities { misidles: false, ..TIM16 };
 
 /// The registers of TIM6 and TIM7, with the reset values of section 21.4.
 pub const TIM6_REGISTERS: &[ModelledRegister] = &[
@@ -187,7 +204,7 @@ pub const TIM15_REGISTERS: &[ModelledRegister] = &[
     register("DMAR", reg::DMAR, 0),
 ];
 
-/// The signals of TIM2.
+/// The signals of TIM2 and TIM3.
 pub const TIM2_SIGNALS: &[(&str, Direction)] = &[
     ("CH1", Direction::Both),
     ("CH2", Direction::Both),
@@ -204,9 +221,15 @@ pub const TIM15_SIGNALS: &[(&str, Direction)] = &[
     ("BKIN", Direction::In),
 ];
 
+/// Whether the chip is of version C, which fixes the errata of AN1034E V1.7
+/// section 13.
+fn is_fixed(cx: &Context) -> bool {
+    cx.is_revision(&["C"])
+}
+
 /// Add TIM1.
 pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    timer::add(&TIM1, description, cx);
+    timer::add(if is_fixed(cx) { &TIM1_C } else { &TIM1 }, description, cx);
 }
 
 /// Add TIM2.
@@ -216,7 +239,7 @@ pub fn add_tim2(description: &PeripheralDescription, _: &Description, cx: &mut C
 
 /// Add TIM3.
 pub fn add_tim3(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    timer::add(&TIM3, description, cx);
+    timer::add(if is_fixed(cx) { &TIM3_C } else { &TIM3 }, description, cx);
 }
 
 /// Add TIM6 or TIM7.
@@ -231,10 +254,10 @@ pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut 
 
 /// Add TIM15.
 pub fn add_tim15(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    timer::add(&TIM15, description, cx);
+    timer::add(if is_fixed(cx) { &TIM15_C } else { &TIM15 }, description, cx);
 }
 
 /// Add TIM16 or TIM17.
 pub fn add_tim16(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    timer::add(&TIM16, description, cx);
+    timer::add(if is_fixed(cx) { &TIM16_C } else { &TIM16 }, description, cx);
 }

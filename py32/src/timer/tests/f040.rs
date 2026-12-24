@@ -1,6 +1,7 @@
 //! Tests of the PY32F040's timers against the PY32F040 Reference Manual V0.2
 //! ("RM"). The pins are those of the PY32F040 Datasheet V1.1 tables 3-3 to 3-6.
 
+use microsim_core::FindingKind;
 use microsim_stm32::timer::{COMDE, COMG, ECE, TDE, TG, UIFREMAP, ccof, icif, icir};
 
 use super::*;
@@ -28,7 +29,13 @@ const TIMERS: [(u32, u32); 9] = [
 /// The chip with its ports, SYSCFG, the DMA, PWR and the timers clocked, for a
 /// test of the timer at `base`.
 fn chip(base: u32) -> Chip {
-    let mut b = Chip::with(Config::new(py32f040::device()), base);
+    chip_of("pre-C", base)
+}
+
+/// The same of version `version`.
+fn chip_of(version: &str, base: u32) -> Chip {
+    let config = Config::new(py32f040::device()).revision(version).unwrap();
+    let mut b = Chip::with(config, base);
     b.mcu.set_volts(3.3);
     b.or(0x4002_1034, 0b10_0111) // RCC_IOPENR
         .or(0x4002_1038, 1) // RCC_AHBENR: DMA
@@ -290,12 +297,19 @@ fn bkin_breaks_the_four_timers() {
 
 /// RM sections 19.3.4 and 20.3.3, external clock mode 2: the counter counts the
 /// rising edges of ETR. AN1034E V1.7 section 13: "The ETR function of TIMER3 is
-/// disabled".
+/// disabled. (This issue has been fixed in the C version.)".
 #[test]
-fn etr_clocks_tim1_and_tim2() {
-    for (base, pin) in [(TIM1_BASE, "PA12"), (TIM2_BASE, "PA0")] {
-        let mut b = chip(base);
-        alternate(&mut b, pin, 2);
+fn etr_clocks_tim1_and_tim2_and_from_version_c_on_tim3() {
+    let inputs = [
+        ("pre-C", TIM1_BASE, "PA12", 2),
+        ("pre-C", TIM2_BASE, "PA0", 2),
+        ("C", TIM1_BASE, "PA12", 2),
+        ("C", TIM2_BASE, "PA0", 2),
+        ("C", TIM3_BASE, "PF7", 0),
+    ];
+    for (version, base, pin, af) in inputs {
+        let mut b = chip_of(version, base);
+        alternate(&mut b, pin, af);
         let driver = drive(&mut b, pin);
         b.at(50).set(reg::SMCR, ECE).at(100).set(reg::CR1, CEN);
         for cycle in [110, 120, 130] {
@@ -306,6 +320,37 @@ fn etr_clocks_tim1_and_tim2() {
     }
     let text = chip(TIM3_BASE).refused(reg::SMCR, ECE);
     assert!(text.contains("reserved bit of TIMx_SMCR"), "{text}");
+}
+
+/// AN1034E V1.7 section 13: "When the polarity of PWM and the idle state are
+/// the same, and the polarity of PWMN and the idle state are different, the
+/// braking function must not be used", which version C fixes.
+#[test]
+fn a_break_with_a_pair_that_idles_apart_is_a_finding_before_version_c() {
+    let both = CC1E | CC1NE;
+    let apart = [(ois(1), 0), (oisn(1), 0), (0, CC1NP), (0, CC1P), (ois(1) | oisn(1), CC1P)];
+    let alike = [(0, 0), (ois(1) | oisn(1), 0), (ois(1), CC1P), (0, CC1P | CC1NP)];
+    let cases = apart.map(|case| (case, 1)).into_iter().chain(alike.map(|case| (case, 0)));
+    for ((idle, polarity), findings) in cases {
+        for base in [TIM1_BASE, TIM15_BASE, TIM16_BASE, TIM17_BASE] {
+            for (version, breaks, enables, findings) in [
+                ("pre-C", BKE, both, findings),
+                ("pre-C", 0, both, 0),
+                ("pre-C", BKE, CC1E, 0),
+                ("C", BKE, both, 0),
+            ] {
+                let mut b = chip_of(version, base);
+                b.mcu.sim.allow(FindingKind::Erratum);
+                // No pin is BKIN.
+                b.mcu.sim.allow(FindingKind::FloatingInput);
+                b.set(reg::CR2, idle).set(reg::BDTR, breaks | BKP | MOE);
+                b.at(50).set(reg::CCER, enables | polarity);
+                let found = b.mcu.sim.findings().iter();
+                let found = found.filter(|found| found.kind == FindingKind::Erratum).count();
+                assert_eq!(found, findings, "{version} {base:#x} {idle:#x} {polarity:#x}");
+            }
+        }
+    }
 }
 
 /// RM section 10.1.2: no comparator is connected to OCREF_CLR after reset, so
@@ -487,7 +532,10 @@ const SYSCFG: u32 = 0x4001_0000;
 /// against PC4 and PC1 at 2 V. RM sections 16.4.1 and 16.4.3 have them as
 /// COMP1's INPSEL 0 and INNSEL 8, and COMP2's INPSEL 9 and INNSEL 1.
 fn chip_with_comparators(base: u32) -> Chip {
-    let mut b = chip(base);
+    with_comparators(chip(base))
+}
+
+fn with_comparators(mut b: Chip) -> Chip {
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PC0", 1.0), ("PC4", 2.0), ("PB12", 1.0), ("PC1", 2.0)] {
         let net = b.mcu.pad(pin).unwrap();
@@ -599,14 +647,16 @@ fn syscfg_selects_what_a_channel_captures() {
     }
 }
 
-/// RM section 10.1.1, ETR_SRC_TIM1 and ETR_SRC_TIM2: "000: ETR sourced from
-/// GPIO", "001: ETR originated from COMP1" and "010: ETR derived from COMP2".
+/// RM section 10.1.1, ETR_SRC_TIM1, ETR_SRC_TIM2 and ETR_SRC_TIM3: "000: ETR
+/// sourced from GPIO", "001: ETR originated from COMP1" and "010: ETR derived
+/// from COMP2".
 #[test]
 fn syscfg_selects_the_source_of_etr() {
-    for (base, pin, shift) in [(TIM1_BASE, "PA12", 8), (TIM2_BASE, "PA0", 12)] {
+    let inputs = [(TIM1_BASE, "PA12", 2, 8), (TIM2_BASE, "PA0", 2, 12), (TIM3_BASE, "PF7", 0, 16)];
+    for (base, pin, af, shift) in inputs {
         for select in 0..3 {
-            let mut b = chip_with_comparators(base);
-            alternate(&mut b, pin, 2);
+            let mut b = with_comparators(chip_of("C", base));
+            alternate(&mut b, pin, af);
             let driver = drive(&mut b, pin);
             b.or(SYSCFG, select << shift);
             b.at(250).set(reg::SMCR, ECE).at(300).set(reg::CR1, CEN);

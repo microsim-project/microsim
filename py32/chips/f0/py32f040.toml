@@ -24,6 +24,13 @@ signals = [
   "OSC32_OUT",
 ]
 
+# PY32F040 Application Note AN1034E V1.7: "fixed in Version C", in sections 7,
+# 10 and 13. No document names the versions before it or gives DBG_IDCODE's
+# values, so the numbers are only the versions' order.
+[revisions]
+pre-C = 0
+C = 1
+
 # Not checked. No document gives the core's revision or says whether it has
 # VTOR. It is described as the PY32F030's.
 #

@@ -865,6 +865,10 @@ pub struct Capabilities {
     /// Whether a bidirectional break input does not signal a break shorter than
     /// two timer clock cycles, nor one by software, an erratum of the G0.
     pub misses_breaks: bool,
+    /// Whether the break must not be used with a complementary pair of which
+    /// one output idles active and the other inactive, an erratum of the
+    /// PY32F040 before version C.
+    pub misidles: bool,
     /// Whether SYSCLK clocks it in place of TIMPCLK, an erratum of the G071's
     /// revision B.
     pub on_sysclk: bool,
@@ -981,6 +985,7 @@ pub mod c0 {
         tisel: Tisel::Reserved,
         misses_matches: true,
         misses_breaks: false,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         interrupts: 2,
@@ -1050,6 +1055,7 @@ pub mod c0 {
         tisel: Tisel::Reserved,
         misses_matches: true,
         misses_breaks: false,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         interrupts: 1,
@@ -1106,6 +1112,7 @@ pub mod c0 {
         ]]),
         misses_matches: true,
         misses_breaks: false,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         interrupts: 1,
@@ -1166,6 +1173,7 @@ pub mod c0 {
         ]]),
         misses_matches: true,
         misses_breaks: false,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         interrupts: 1,
@@ -1232,6 +1240,7 @@ pub mod g0 {
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
         misses_breaks: true,
+        misidles: false,
         core_dmar: true,
         ..c0::TIM1
     };
@@ -1315,6 +1324,7 @@ pub mod g0 {
         tisel: Tisel::Absent,
         misses_matches: true,
         misses_breaks: false,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         interrupts: 1,
@@ -1377,6 +1387,7 @@ pub mod g0 {
         shows_edges: false,
         misses_matches: true,
         misses_breaks: true,
+        misidles: false,
         on_sysclk: false,
         core_dmar: false,
         // Section 25.5.20.
@@ -1408,6 +1419,7 @@ pub mod g0 {
             (0b0011, unmodelled("the RTC wake-up as TIM16's TI1 input (TIM16_TISEL TI1SEL)")),
         ]]),
         misses_breaks: true,
+        misidles: false,
         ..c0::TIM16
     };
 
@@ -1527,6 +1539,7 @@ pub mod f3 {
         tisel: Tisel::Absent,
         misses_matches: false,
         misses_breaks: false,
+        misidles: false,
         ..g0::TIM15
     };
 
@@ -2841,6 +2854,8 @@ enum Off {
 }
 
 /// What a bidirectional break input of the G0 runs into.
+const MISIDLED_BREAK: &str = "a timer break (TIMx_BDTR BKE) with a complementary pair of which one \
+                              output idles active and the other inactive (OISx, OISxN, CCxP, CCxNP)";
 const MISSED_BREAK: &str = "a bidirectional break shorter than two timer clock cycles, or by \
                             software, which the break input does not signal (ES0418 rev 6 section \
                             2.8.4)";
@@ -3718,6 +3733,21 @@ impl Regs {
         for which in 0..self.breaks.len() {
             self.look_at_break(which, cx.cycle, time, Look::Setting, cx);
         }
+    }
+
+    /// Whether the settings are those that [`Capabilities::misidles`] rules
+    /// out, now or from the next commutation event on.
+    fn misidles(&self) -> bool {
+        let differ = |ccer: u32, n: usize| {
+            let both = cce(n) | cce(n) << 2;
+            let active = (self.cr2 & ois(n) != 0) != (ccer & ccp(n) != 0);
+            let complement = (self.cr2 & oisn(n) != 0) != (ccer & ccnp(n) != 0);
+            ccer & both == both && active != complement
+        };
+        let mut pairs = (1..=self.caps.pins).filter(|&n| self.caps.complementary(n - 1));
+        self.caps.misidles
+            && self.bdtr & BKE != 0
+            && pairs.any(|n| differ(self.ccer, n) || differ(self.ccer_preload, n))
     }
 
     /// Whether a break input requests the break, which keeps MOE clear.
@@ -5189,6 +5219,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        let misidled = self.misidles();
         let written = match self.burst_target(addr, cx) {
             Ok(Some(target)) if self.null_to_reserved(target, value) => {
                 self.burst_step(cx.outside());
@@ -5201,6 +5232,9 @@ impl MemoryMapped for Regs {
             Ok(None) => self.write_sized(addr, size, value, cx),
             Err(fault) => Err(fault),
         };
+        if !misidled && self.misidles() {
+            cx.report(Finding::erratum(cx.time(), MISIDLED_BREAK));
+        }
         self.drive_requests(cx);
         self.tell_gate(cx);
         written
