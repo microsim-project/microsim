@@ -10,13 +10,14 @@
 //!
 //! The DMA issues a transfer a cycle, from one of the channels that are
 //! ready: it reads at that cycle, and writes what it read at the next,
-//! while the next transfer reads. The channels take turns, those with
-//! HIGH_PRIORITY first (table 125). The datasheet gives the rate, "one read
-//! access and one write access, up to 32 bits in size, every clock cycle",
-//! but not how many cycles a transfer takes from its trigger to its write.
-//! READ_ADDR and WRITE_ADDR read as the addresses of the next transfer,
-//! less one transfer while one is in flight, also where they do not
-//! increment, as erratum RP2040-E12 has it.
+//! while the next transfer reads. A read that waits for its answer, as one of
+//! the flash does on a miss in the cache, holds up every channel. The channels
+//! take turns, those with HIGH_PRIORITY first (table 125). The datasheet gives
+//! the rate, "one read access and one write access, up to 32 bits in size,
+//! every clock cycle", but not how many cycles a transfer takes from its
+//! trigger to its write. READ_ADDR and WRITE_ADDR read as the addresses of the
+//! next transfer, less one transfer while one is in flight, also where they do
+//! not increment, as erratum RP2040-E12 has it.
 //!
 //! A channel issues a transfer only while its TREQ_SEL allows: always for
 //! a permanent request, and otherwise while its counter of requests is not
@@ -310,8 +311,8 @@ struct Channel {
     requests: u32,
     /// The cycle up to which it has counted them.
     counted: u64,
-    /// The cycle it last issued a transfer at.
-    issued: Option<u64>,
+    /// The cycle a transfer of its last wrote at.
+    wrote: Option<u64>,
 }
 
 /// What paces a channel: TREQ_SEL (table 125).
@@ -578,10 +579,9 @@ impl Dma {
     /// 2.5.3.2). With the timers' requests counted.
     ///
     /// For a DREQ of a PIO block, an SPI, a UART or an I2C, that is the words
-    /// the FIFO has room for or holds, as the DMA sees them, less the transfer
-    /// to a TX FIFO the channel issued at the edge before, which the words do
-    /// not show yet: it writes at this edge, and the words show it from the
-    /// next.
+    /// the FIFO has room for or holds, as the DMA sees them, less the transfers
+    /// to a TX FIFO that the words do not show yet: one that is in flight, or
+    /// that writes at this edge, which they show from the next.
     fn credits(&self, index: usize, bus: &BusCx) -> u32 {
         let channel = &self.channels[index];
         match channel.pacing() {
@@ -589,9 +589,11 @@ impl Dma {
             Ok(Pacing::Timer(_) | Pacing::Wrap(_)) => channel.requests,
             Ok(Pacing::Dreq(dreq)) => {
                 let words = self.dreqs[dreq].words_before(bus.nets, bus.clock, bus.cycle);
-                let unseen =
-                    is_tx(dreq) && channel.issued.is_some_and(|cycle| cycle + 1 == bus.cycle);
-                words.saturating_sub(unseen.into())
+                let unseen = match is_tx(dreq) {
+                    true => channel.in_flight + u32::from(channel.wrote == Some(bus.cycle)),
+                    false => 0,
+                };
+                words.saturating_sub(unseen)
             }
             Err(_) => 0,
         }
@@ -622,8 +624,7 @@ impl Dma {
                     let dreq = &self.dreqs[index];
                     nets.extend(dreq.nets());
                     let seen = dreq.words_before(bus.nets, bus.clock, bus.cycle);
-                    let writing =
-                        is_tx(index) && channel.issued.is_some_and(|cycle| cycle + 1 == bus.cycle);
+                    let writing = is_tx(index) && channel.wrote == Some(bus.cycle);
                     (dreq.words(bus.nets) != seen || writing).then_some(bus.cycle + 1)
                 }
                 Ok(Pacing::Timer(timer)) => self.timers[timer].next(bus.cycle),
@@ -827,7 +828,6 @@ impl Dma {
         channel.read_addr = channel.advance(read, channel.ctrl & INCR_READ != 0, !ring_write);
         channel.write_addr = channel.advance(write, channel.ctrl & INCR_WRITE != 0, ring_write);
         channel.in_flight += 1;
-        channel.issued = Some(bus.cycle);
         if let Ok(Pacing::Timer(_) | Pacing::Wrap(_)) = channel.pacing() {
             channel.requests -= 1;
         }
@@ -873,6 +873,7 @@ impl Dma {
             self.halt(index, WRITE_ERROR);
             return Ok(());
         }
+        channel.wrote = Some(cycle);
         // An abort leaves the count at 0 with the write in flight.
         channel.count = channel.count.saturating_sub(1);
         if channel.busy && channel.count == 0 && channel.in_flight == 0 {
@@ -1097,6 +1098,9 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         cx.access(|dma, bus| {
             if live(dma, bus) {
                 dma.block.read_done(issued, read);
+                // The read can have waited for its answer, as one of the flash
+                // does. The write comes a cycle after it.
+                dma.block.stepped = Some(bus.cycle);
                 dma.block.request(bus.cycle);
                 dma.block.serve(bus);
             }

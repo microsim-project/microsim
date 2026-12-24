@@ -75,6 +75,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   and the USB controller, where it faulted before.
 - RP2040: the DMA sends and receives through the UARTs.
 - RP2040: models the SIO's interpolators.
+- RP2040: the DMA reads from flash.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
 - PY32: the comparators take the ADC's temperature sensor as an input.

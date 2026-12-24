@@ -25,6 +25,9 @@ What changes for users of `microsim-rp`.
 - RP2040: the DMA sends and receives through the UARTs, paced by their DREQs, and
   UARTDMACR has a model.
 - RP2040: models the SIO's interpolators.
+- RP2040: the DMA reads from flash through the XIP window, which was a fault
+  unless the cache had the word. Until the flash answers, other accesses to it
+  wait.
 
 ## 0.1.0
 

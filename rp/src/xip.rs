@@ -742,4 +742,113 @@ mod tests {
         assert_eq!(chip.run(10_000), Ok(Stop::Halted));
         assert_eq!(chip.read(0x1000_0040, Size::Word), Ok(word(0x40)));
     }
+
+    const DMA: u32 = 0x5000_0000;
+    /// DMA CTRL (table 125): EN, DATA_SIZE of a word, INCR_READ and INCR_WRITE.
+    const EN: u32 = 1 << 0;
+    const SIZE_WORD: u32 = 2 << 2;
+    const INCR_READ: u32 = 1 << 4;
+    const INCR_WRITE: u32 = 1 << 5;
+    /// TREQ_SEL: "Permanent request, for unpaced transfers", and
+    /// DREQ_UART0_TX (table 120).
+    const PERMANENT: u32 = 0x3F << 15;
+    const DREQ_UART0_TX: u32 = 20 << 15;
+
+    /// Have DMA channel 0 transfer `count` times from `from` to `to`.
+    fn dma(chip: &mut Standalone, (from, to): (u32, u32), count: u32, ctrl: u32) {
+        release(chip, "DMA");
+        for (register, value) in [(0x00, from), (0x04, to), (0x08, count), (0x0C, EN | ctrl)] {
+            chip.write(DMA + register, Size::Word, value).unwrap();
+        }
+    }
+
+    fn run_for(chip: &mut Standalone, cycles: u64) {
+        let end = chip.cycles() + cycles;
+        chip.advance_to(chip.time_of_cycle(end)).unwrap();
+    }
+
+    fn sram(chip: &mut Standalone, words: u32) -> Vec<u32> {
+        (0..words).map(|index| chip.read(SRAM + 4 * index, Size::Word).unwrap()).collect()
+    }
+
+    /// The DMA reads the flash through the window, and waits for each transfer.
+    ///
+    /// Section 2.6.3: the result of a transfer "is returned to the master that
+    /// initiated the read".
+    #[test]
+    fn the_dma_copies_from_the_flash() {
+        for alias in [0x1000_0000, 0x1300_0000] {
+            let mut chip = chip(thumb_asm!("b ."), [0; 4]);
+            let ctrl = SIZE_WORD | INCR_READ | INCR_WRITE | PERMANENT;
+            dma(&mut chip, (alias + 0x120, SRAM), 16, ctrl);
+            run_for(&mut chip, 1024 + 16 * 200);
+            let copied: Vec<_> = (0..16).map(|index| word(0x120 + 4 * index)).collect();
+            assert_eq!(sram(&mut chip, 16), copied);
+            assert_eq!(transfers(&chip), 16);
+        }
+    }
+
+    /// The DMA and the processor share the flash: each gets what it read, with
+    /// a transfer for each miss.
+    ///
+    /// Section 2.1: the flash XIP is one of the crossbar's "10 downstream
+    /// ports". Section 2.1.1: a port's arbiter manages "concurrent requests to
+    /// a downstream port".
+    #[test]
+    fn the_dma_copies_from_the_flash_while_the_processor_runs_from_it() {
+        // Add up the 16 words from r1 on, and write the sum to r2.
+        let in_flash = code(thumb_asm!(
+            "
+                movs r3, #16
+                movs r4, #0
+            1:  ldr r5, [r1]
+                adds r4, r4, r5
+                adds r1, #4
+                subs r3, #1
+                bne 1b
+                str r4, [r2]
+                b .
+            "
+        ));
+        let mut image = image();
+        image[0x100..0x100 + in_flash.len()].copy_from_slice(&in_flash);
+        let mut chip = chip_with_flash_running(&image, &code(thumb_asm!("bx r0")));
+        set_up(&mut chip, WITH_INSTRUCTION);
+        let sum = SRAM + 0x100;
+        chip.cpu.r[..3].copy_from_slice(&[0x1000_0101, 0x1000_0800, sum]);
+        let ctrl = SIZE_WORD | INCR_READ | INCR_WRITE | PERMANENT;
+        dma(&mut chip, (0x1300_0400, SRAM), 32, ctrl);
+        run_for(&mut chip, 1024 + 60 * 200);
+        let copied: Vec<_> = (0..32).map(|index| word(0x400 + 4 * index)).collect();
+        assert_eq!(sram(&mut chip, 32), copied);
+        let added = (0..16).fold(0u32, |sum, index| sum.wrapping_add(word(0x800 + 4 * index)));
+        assert_eq!(chip.read(sum, Size::Word), Ok(added));
+        // The DMA's, the processor's 16 words, and its code of 18 bytes.
+        assert_eq!(transfers(&chip), 32 + 16 + 5);
+    }
+
+    /// The DMA fills a transmit FIFO from the flash and no more, though each
+    /// transfer writes long after it was issued.
+    ///
+    /// Section 2.5.3.2: "the counter is decremented when the transfer is issued
+    /// to the address FIFOs", so that it does not issue more than the
+    /// peripheral has room for.
+    #[test]
+    fn the_dma_does_not_overfill_a_fifo_from_the_flash() {
+        const UART0: u32 = 0x4003_4000;
+        let mut chip = chip(thumb_asm!("b ."), [0; 4]);
+        chip.write(0x4000_8048, Size::Word, 1 << 11).unwrap();
+        release(&mut chip, "UART0");
+        run_for(&mut chip, 1);
+        // A divisor of 1024: a character takes 164000 cycles. UARTDMACR's
+        // TXDMAE.
+        for (register, value) in [(0x24, 1024), (0x2C, 0x70), (0x48, 2), (0x30, 0x301)] {
+            chip.write(UART0 + register, Size::Word, value).unwrap();
+        }
+        dma(&mut chip, (0x1300_0000, UART0), 40, INCR_READ | DREQ_UART0_TX);
+        run_for(&mut chip, 40 * 200 + 1024);
+        // The FIFO has 32 characters, and one is on its way out.
+        assert_eq!(chip.read(DMA + 0x08, Size::Word), Ok(40 - 33));
+        assert_eq!(transfers(&chip), 33);
+    }
 }
