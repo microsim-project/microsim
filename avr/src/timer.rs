@@ -551,6 +551,12 @@ pub struct Timer {
     /// For an asynchronous timer, the edge from which the CPU reads the last
     /// count in TCNTn, and what it read before it.
     shown: Option<(u64, u16)>,
+    /// For an asynchronous timer, the edge until which the CPU reads TCNTn as
+    /// it was before a sleep mode, and that value.
+    frozen: Option<(u64, u16)>,
+    /// An asynchronous timer runs in a sleep mode that stops clkI/O, in which
+    /// a flag requests its interrupt only after the following rise of TOSC1.
+    pub tosc_asleep: bool,
 }
 
 impl Timer {
@@ -606,6 +612,8 @@ impl Timer {
             triggering: 0,
             tosc: None,
             shown: None,
+            frozen: None,
+            tosc_asleep: false,
         }
     }
 
@@ -743,6 +751,9 @@ impl Timer {
     /// TCNTn as the CPU reads it at the edge `cycle`: for an asynchronous
     /// timer, without a count that it does not see yet.
     pub fn tcnt_read(&self, cycle: u64) -> u16 {
+        if let Some((_, value)) = self.frozen.filter(|&(until, _)| cycle < until) {
+            return value;
+        }
         match self.shown {
             Some((from, before)) if cycle < from => before,
             _ => self.counter.tcnt,
@@ -754,6 +765,11 @@ impl Timer {
     pub fn tifr_read(&self, cycle: u64) -> u8 {
         let unseen = (0..6).filter(|&bit| self.tifr & 1 << bit != 0 && self.raised_at[bit] > cycle);
         self.tifr & !unseen.fold(0, |all, bit| all | 1 << bit)
+    }
+
+    /// Have the CPU read TCNTn as `value` until the edge `until`.
+    pub fn freeze_tcnt(&mut self, until: u64, value: u16) {
+        self.frozen = Some((until, value));
     }
 
     /// Start the prescaler of an asynchronous timer from `time`, an edge of
@@ -783,10 +799,17 @@ impl Timer {
             let first = Self::tosc_counts(tosc, division, self.synced, clock);
             let ticks = Self::tosc_counts(tosc, division, cycle, clock) - first;
             let seen = |n| Self::tosc_count_at(tosc, division, first + n, clock);
+            // Asleep, a flag requests its interrupt after the next rise.
+            let late = u64::from(self.tosc_asleep);
+            let raised = |n: u64| {
+                let rise = tosc.rises.nth_after(tosc.prescaler_from, (first + n) * division + late);
+                edge_seeing(clock, rise.expect("a rise before the end of time"))
+                    + SYNCHRONISED_AFTER
+            };
             if ticks > 0 {
-                self.advance(ticks - 1, |n| seen(n) + SYNCHRONISED_AFTER);
+                self.advance(ticks - 1, raised);
                 let before = self.counter.tcnt;
-                self.advance(1, |_| seen(ticks) + SYNCHRONISED_AFTER);
+                self.advance(1, |_| raised(ticks));
                 self.shown = Some((seen(ticks) + SYNCHRONISED_AFTER, before));
             }
         }
@@ -1073,6 +1096,7 @@ impl Timer {
     pub fn write_tcnt(&mut self, value: u16) {
         self.counter.tcnt = value;
         self.shown = None;
+        self.frozen = None;
         self.counter.block_compare = true;
     }
 

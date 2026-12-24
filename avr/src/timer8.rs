@@ -14,10 +14,12 @@
 //! operation from TOSC1 (section 18.9): from a watch crystal between TOSC1
 //! and TOSC2, or with EXCLK from a clock on TOSC1. It then counts in a clock
 //! domain of its own, which the CPU's clock samples. Writes of TCNT2, OCR2x
-//! and TCCR2x wait for TOSC1, and the CPU sees counts and flags late. Not
-//! modelled, and a fault when used: the asynchronous timer in a sleep mode
-//! other than idle, PSRASY and TSM with it, and a clock on TOSC1 that changes
-//! while the timer counts it.
+//! and TCCR2x wait for TOSC1, and the CPU sees counts and flags late. It runs
+//! in ADC noise reduction, power-save and extended standby mode and wakes the
+//! chip from them, and stops in power-down and standby mode, after which its
+//! registers are lost. Not modelled, and a fault when used: PSRASY and TSM
+//! with the asynchronous timer, and a clock on TOSC1 that changes while the
+//! timer counts it.
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx connects it and leaves alone
@@ -168,6 +170,11 @@ pub struct Timer8 {
     reduced: bool,
     /// The sleep mode the chip is in.
     asleep: Option<sleep::Mode>,
+    /// TCNT2 as the CPU read it as the chip went to sleep.
+    slept_with: u16,
+    /// When Timer/Counter2's interrupt last woke the chip from a mode in which
+    /// it runs asynchronously.
+    woke: Option<Time>,
     /// Whether the timer's own clock domain was last opened, where it has one.
     running: bool,
 }
@@ -204,6 +211,8 @@ impl Timer8 {
             external: None,
             reduced: false,
             asleep: None,
+            slept_with: 0,
+            woke: None,
             running: true,
         }
     }
@@ -233,11 +242,108 @@ impl Timer8 {
         let Some(domain) = cx.shared::<Shared>().timer2_clock.filter(|_| self.asynchronous) else {
             return;
         };
-        let runs = !self.reduced && !self.asleep.is_some_and(sleep::Mode::stops_io);
+        let asleep = match self.asleep {
+            Some(mode) if self.counts_tosc1() => !Self::runs_asynchronously_in(mode),
+            mode => mode.is_some_and(sleep::Mode::stops_io),
+        };
+        let runs = !self.reduced && !asleep;
         if runs != self.running {
             self.running = runs;
             cx.gate(domain, runs);
         }
+    }
+
+    /// Whether the asynchronous timer runs in `mode`. DS40002211A section 20.8:
+    /// "the 32.768kHz Oscillator for Timer/Counter2 is always running, except
+    /// in Power-down and Standby modes".
+    fn runs_asynchronously_in(mode: sleep::Mode) -> bool {
+        !matches!(mode, sleep::Mode::PowerDown | sleep::Mode::Standby)
+    }
+
+    /// The asynchronous timer goes to sleep in `mode` at `cx.cycle`.
+    ///
+    /// DS40002211A section 20.8: in power-save and ADC noise reduction mode
+    /// "the MCU will enter sleep mode before the changes are effective" of a
+    /// write that waits, and "the device will never receive a compare match
+    /// interrupt" if it is of OCR2x. That faults where an interrupt is enabled
+    /// to wake the chip. TCNT2 then reads "as the previous value (before
+    /// entering sleep) until the next rising TOSC1 edge" after the wake.
+    ///
+    /// Re-entering one of those modes less than a cycle of TOSC1 after the
+    /// timer woke the chip from one, "the interrupt will not occur, and the
+    /// device will fail to wake up" in DS40002211A, while in DS40002061B
+    /// section 18.9 "the interrupt will immediately occur and the device wake
+    /// up again". That faults. Extended standby is power-save with the main
+    /// oscillator running, and is taken as one of them.
+    ///
+    /// In power-down and standby mode the oscillator stops, and "the contents
+    /// of all Timer/Counter2 Registers must be considered lost after a
+    /// wake-up". The timer stops, and its registers are as after a switch of
+    /// AS2 (see [`Timer8::write_assr`]). What becomes of a write that waits, or
+    /// of an enabled interrupt, the datasheet does not say: either faults.
+    fn fall_asleep(&mut self, mode: sleep::Mode, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if mode == sleep::Mode::Idle {
+            return Ok(());
+        }
+        if !Self::runs_asynchronously_in(mode) {
+            if self.base.timsk != 0 || self.busy() != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "power-down or standby mode, which stop Timer/Counter2's oscillator, \
+                           with its interrupts enabled or a write waiting for TOSC1 (ASSR AS2, \
+                           TIMSK2)",
+                });
+            }
+            self.base.select_clock(0, cx)?;
+            self.tccrb &= !CS;
+            self.corrupt = (1 << BUSY.len()) - 1;
+            self.unsure = self.base.flags;
+            return Ok(());
+        }
+        if self.base.timsk != 0 && self.busy() != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a sleep mode that Timer/Counter2 is to wake the chip from while a write of \
+                       it waits for TOSC1 (ASSR, TIMSK2)",
+            });
+        }
+        if let Some(woke) = self.woke.take() {
+            let rises = self.base.tosc.expect("the timer counts TOSC1").rises;
+            let next = |n| rises.nth_after(woke, n).expect("a rise before the end of time");
+            if cx.time() < woke + (next(2) - next(1)) {
+                return Err(PeripheralFault::Undefined {
+                    what: "a sleep mode less than a cycle of TOSC1 after Timer/Counter2 woke the \
+                           chip from one (ASSR AS2)",
+                });
+            }
+        }
+        self.slept_with = self.base.tcnt_read(cx.cycle);
+        self.base.tosc_asleep = true;
+        Ok(())
+    }
+
+    /// The asynchronous timer wakes with the chip at `cx.cycle`.
+    ///
+    /// After power-down and standby mode the oscillator starts again: a
+    /// crystal from its start-up time, as when AS2 is set.
+    fn wake(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(mode) = self.asleep.filter(|&mode| mode != sleep::Mode::Idle) else {
+            return Ok(());
+        };
+        let OscillatorPins::Free(oscillator) = self.oscillator else {
+            unreachable!("an asynchronous timer has its pins");
+        };
+        if !Self::runs_asynchronously_in(mode) {
+            let clock = self.tosc1_clock(oscillator, self.assr & EXCLK != 0, cx)?;
+            self.base.tosc = Some(Tosc { rises: clock.rises(), prescaler_from: cx.time() });
+            return Ok(());
+        }
+        let woken = self.interrupts(cx.cycle + 1) != 0;
+        self.woke = woken.then(|| cx.time());
+        self.base.tosc_asleep = false;
+        let rises = self.base.tosc.expect("the timer counts TOSC1").rises;
+        let rise = rises.nth_after(cx.time(), 1).expect("a rise before the end of time");
+        let until = crate::timer::edge_seeing(cx.clock, rise) + crate::timer::SYNCHRONISED_AFTER;
+        self.base.freeze_tcnt(until, self.slept_with);
+        Ok(())
     }
 
     /// TOSC1's net, while the timer counts a clock on it with EXCLK.
@@ -718,21 +824,26 @@ impl Registers for Timer8 {
     /// clock is only available for Timer/Counter2".
     ///
     /// Timer/Counter2 stops its clock domain itself in a sleep mode that stops
-    /// clkI/O, as the others' stops with clkI/O.
+    /// clkI/O, as the others' stops with clkI/O, unless it runs asynchronously
+    /// in it.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        let runs = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::runs_timer2);
-        if runs && self.asynchronous && self.base.cs != 0 {
+        self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        let entered = mode.and_then(sleep::Mode::of);
+        if self.counts_tosc1() {
+            match entered {
+                Some(mode) => self.fall_asleep(mode, cx)?,
+                None => self.wake(cx)?,
+            }
+        } else if self.asynchronous
+            && self.base.cs != 0
+            && entered.is_some_and(sleep::Mode::runs_timer2)
+        {
             return Err(PeripheralFault::Unmodelled {
-                what: "Timer/Counter2 running in power-save or extended standby mode",
+                what: "Timer/Counter2 running synchronously in power-save or extended standby \
+                       mode",
             });
         }
-        if self.counts_tosc1() && sleep::stops_io(mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Timer/Counter2's asynchronous operation in a sleep mode other than idle \
-                       (ASSR AS2)",
-            });
-        }
-        self.asleep = mode.and_then(sleep::Mode::of);
+        self.asleep = entered;
         self.gate(cx);
         self.base.sleep(mode)
     }

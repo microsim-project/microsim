@@ -613,7 +613,7 @@ fn timer2_running_through_power_save_mode_is_unmodelled() {
     let start = |a: &mut Asm| {
         a.ldi(16, 1).sts(0xB1, 16);
     };
-    let what = "Timer/Counter2 running in power-save or extended standby mode";
+    let what = "Timer/Counter2 running synchronously in power-save or extended standby mode";
     for mode in Mode::ALL {
         if mode.runs_timer2() {
             assert_faults(mega328(), smcr(mode), unmodelled("TC2", what), start);

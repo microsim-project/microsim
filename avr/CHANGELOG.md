@@ -17,7 +17,10 @@ What changes for users of `microsim-avr`.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Timer/Counter2 counts asynchronously from TOSC1, with a watch crystal or,
   with EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR
-  has their busy flags. ASSR faulted before.
+  has their busy flags. ASSR faulted before. It runs in ADC noise reduction,
+  power-save and extended standby mode, and wakes the chip from them.
+- Breaking: uses `microsim-core` 0.2.0.
+>>>>>>> 734a3f9 (avr: Run the asynchronous Timer/Counter2 in the sleep modes)
 
 ## 0.1.0
 

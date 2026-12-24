@@ -13,14 +13,16 @@
 //!
 //! What a mode does that the model does not cover faults: a timer that
 //! counts Tn, the SPI as a slave, the TWI at work (`twi.rs`),
-//! Timer/Counter2 running in power-save and extended standby mode, which do
-//! not stop it, Timer/Counter4 running from the PLL, and in the modes that
-//! stop the main clock's use the PLL enabled, the USB controller clocked, and
-//! two clock sources enabled at once. So do the standby modes without a
-//! crystal or resonator, for which they are "only recommended".
+//! Timer/Counter2 running synchronously in power-save and extended standby
+//! mode, which do not stop it, Timer/Counter4 running from the PLL, and in the
+//! modes that stop the main clock's use the PLL enabled, the USB controller
+//! clocked, and two clock sources enabled at once. So do the standby modes
+//! without a crystal or resonator, for which they are "only recommended".
 //!
 //! Any interrupt wakes the chip from idle mode. From the others only those of
-//! the datasheets' tables wake it, as the description gives them. The
+//! the datasheets' tables wake it, as the description gives them. An
+//! asynchronous Timer/Counter2 runs in ADC noise reduction, power-save and
+//! extended standby mode, and wakes the chip from them (`timer8.rs`). The
 //! datasheets do not say what one that is not of them does if it is pending as
 //! the CPU goes to sleep. On an Elegoo Mega 2560 (`tests/firmware/sleep.c`)
 //! Timer/Counter0's overflow wakes the chip from ADC noise reduction mode at

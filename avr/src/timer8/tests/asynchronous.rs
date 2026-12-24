@@ -63,22 +63,31 @@ fn board() -> Board {
 }
 
 /// A chip of `board` that runs NOPs, up to 100 000 or as many as its flash
-/// holds, then halts. Its pins' findings do not stop it.
+/// holds, then halts.
 fn chip(board: Board) -> Standalone {
     let words = (board.config.device.flash_words as usize - 2).min(100_000);
-    let mut mcu = build_for(board, |asm: &mut Asm| {
+    chip_running(board, |asm: &mut Asm| {
         for _ in 0..words {
             asm.nop();
         }
         asm.halt();
-    });
+    })
+}
+
+/// A chip of `board` that runs `program`. Its pins' findings do not stop it.
+fn chip_running(board: Board, program: impl FnOnce(&mut Asm)) -> Standalone {
+    let mut mcu = build_for(board, program);
     mcu.sim.allow(FindingKind::FloatingInput);
     mcu
 }
 
-/// A chip with a clock of `hz` on TOSC1, PG4.
+/// A chip that runs NOPs with a clock of `hz` on TOSC1, PG4.
 fn with_clock(hz: u64) -> Standalone {
-    let mut mcu = chip(board());
+    clock_on_tosc1(chip(board()), hz)
+}
+
+/// `mcu` with a clock of `hz` on TOSC1, PG4.
+fn clock_on_tosc1(mut mcu: Standalone, hz: u64) -> Standalone {
     let pg4 = mcu.pin("PG4").unwrap();
     let mut x2 = mcu.sim.build_component("X2", None).on(mcu.rails);
     oscillator::add(&mut x2, pg4, Frequency::from_hz(hz));
@@ -529,3 +538,5 @@ fn reaching_top_in_ocr2a_while_a_write_of_it_waits_faults() {
     let fault = (0..2000).find_map(|_| mcu.step().err());
     assert_eq!(fault, Some(undefined(what)));
 }
+
+mod sleep;

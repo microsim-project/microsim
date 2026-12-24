@@ -22,7 +22,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - STM32G071: models the RTC's calibration output CALIB.
 - STM32G071: models SYSCFG, with Fast-mode Plus and the IRTIM.
 - AVR: Timer/Counter2 counts asynchronously from a watch crystal or a clock
-  on TOSC1.
+  on TOSC1, also in power-save mode, from which it wakes the chip.
 - AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
   differential conversion as an ATmega2560 does, also when a trigger starts
   it.
