@@ -73,6 +73,8 @@ pub struct Scs {
     enabled: u32,
     /// The interrupt request lines from the chip, bit n for IRQ n.
     lines: u32,
+    /// The NMI's line from the chip.
+    nmi_line: bool,
     irq_priority: [u8; 32],
     svcall_priority: u8,
     pendsv_priority: u8,
@@ -92,6 +94,7 @@ impl Scs {
             active: 0,
             enabled: 0,
             lines: 0,
+            nmi_line: false,
             irq_priority: [0; 32],
             svcall_priority: 0,
             pendsv_priority: 0,
@@ -198,8 +201,21 @@ impl Scs {
         self.latch()
     }
 
+    /// The NMI's line from the chip, which is level-sensitive too.
+    pub fn set_nmi_line(&mut self, line: bool) {
+        self.nmi_line = line;
+        self.latch_nmi();
+    }
+
+    fn latch_nmi(&mut self) {
+        if self.nmi_line && !self.is_active(NMI) {
+            self.set_pending(NMI);
+        }
+    }
+
     /// Make the interrupts of high lines pending.
     pub fn latch(&mut self) -> Requests {
+        self.latch_nmi();
         let active_irqs = (self.active >> IRQ0) as u32;
         self.pend_irqs(self.lines & !active_irqs)
     }

@@ -790,7 +790,9 @@ impl Cortex for Cpu {
     }
 
     fn set_lines(&mut self, lines: &Lines) {
-        self.set_irq_lines(nvic_lines(lines));
+        let (irqs, nmi) = nvic_lines(lines);
+        self.set_irq_lines(irqs);
+        self.set_nmi_line(nmi);
     }
 
     fn take_reset_request(&mut self) -> bool {
@@ -1130,7 +1132,7 @@ impl Core for Cpu {
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {
-        self.set_irq_lines(nvic_lines(lines));
+        Cortex::set_lines(self, lines);
         Cpu::has_work(self)
     }
 
@@ -1274,15 +1276,40 @@ impl Core for v8m::Cpu {
     }
 }
 
-/// The chip's interrupt request lines as the NVIC takes them, IRQ0 to IRQ31.
+/// The line with which a peripheral of an ARMv6-M chip requests the NMI, past
+/// IRQ0 to IRQ31.
+pub const NMI_LINE: u32 = 32;
+
+/// The chip's interrupt request lines as the NVIC takes them, IRQ0 to IRQ31,
+/// and whether the chip requests the NMI.
 ///
 /// DDI 0419E section B3.4: "The ARMv6-M NVIC architecture supports up to 32
 /// discrete interrupts, IRQ[31:0]". A chip whose peripherals request more
 /// is built wrong.
-fn nvic_lines(lines: &Lines) -> u32 {
+fn nvic_lines(lines: &Lines) -> (u32, bool) {
+    let nmi = 1 << NMI_LINE;
     let low = match lines.words() {
-        &[low, 0, 0, 0] => u32::try_from(low).ok(),
+        &[low, 0, 0, 0] => u32::try_from(low & !nmi).ok().map(|irqs| (irqs, low & nmi != 0)),
         _ => None,
     };
     low.expect("an ARMv6-M NVIC has no IRQ past IRQ31")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DDI 0419E section B3.4: an ARMv6-M NVIC has IRQ0 to IRQ31. The next line
+    /// is the NMI's.
+    #[test]
+    fn line_32_of_an_armv6m_chip_is_the_nmi() {
+        assert_eq!(nvic_lines(&Lines::line(31)), (1 << 31, false));
+        assert_eq!(nvic_lines(&(Lines::line(NMI_LINE) | Lines::line(0))), (1, true));
+    }
+
+    #[test]
+    #[should_panic(expected = "no IRQ past IRQ31")]
+    fn an_armv6m_chip_has_no_line_past_the_nmi() {
+        nvic_lines(&Lines::line(33));
+    }
 }

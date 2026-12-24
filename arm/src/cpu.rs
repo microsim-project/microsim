@@ -807,6 +807,12 @@ impl Cpu {
         self.event |= self.scs.set_lines(lines).event;
     }
 
+    /// Set the NMI's line from the chip. While it is high, the NMI is pending
+    /// whenever it is not active.
+    pub fn set_nmi_line(&mut self, line: bool) {
+        self.scs.set_nmi_line(line);
+    }
+
     /// Set the event register, as an event from outside the core does.
     pub fn receive_event(&mut self) {
         self.event = true;

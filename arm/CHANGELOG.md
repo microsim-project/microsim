@@ -4,6 +4,8 @@ What changes for users of `microsim-arm`.
 
 ## 0.2.0 (unreleased)
 
+- A peripheral of an ARMv6-M chip can request the NMI, with the interrupt line
+  `mcu::NMI_LINE`. `Cpu::set_nmi_line` does so on a core without a chip.
 - `mcu::Layout::core_ram` adds RAM that only the core reaches, where a bus
   master finds nothing. A memory's guard can have areas that take no writes,
   and any memory can have a guard, not only one that a peripheral programs.

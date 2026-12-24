@@ -273,6 +273,46 @@ fn interrupt_lines_are_level_sensitive() {
     assert!(!m.cpu.scs.is_pending(IRQ0));
 }
 
+/// The NMI's line keeps it pending while it is high, whatever PRIMASK is, and
+/// wakes the core. The handler runs again until the line is low.
+///
+/// DDI 0419E sections B1.5.4, "Exception priorities and preemption", with NMI
+/// at -2, and B3.4.1, on level-sensitive interrupts.
+#[test]
+fn the_nmi_line_interrupts_a_core_that_masks_and_sleeps() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20003000, main
+            .org 4 * 2
+            .word nmi
+            .org 4 * 48
+            .thumb_func
+        main:
+            cpsid i
+            wfi
+        after_wfi:
+            b .
+            .thumb_func
+        nmi:
+            adds r4, #1
+            bx lr
+        "
+    );
+    let mut m = machine(elf);
+    steps(&mut m, 2);
+    assert!(m.cpu.sleeping() && !m.cpu.has_work());
+    m.cpu.set_nmi_line(true);
+    assert!(m.cpu.has_work());
+    while m.cpu.r[4] < 3 {
+        step(&mut m);
+        assert_eq!(m.cpu.ipsr, NMI);
+    }
+    assert_eq!(word(&m, TOP - 4), 1 << 24, "the xPSR of Thread mode");
+    m.cpu.set_nmi_line(false);
+    step(&mut m);
+    assert_eq!((m.cpu.ipsr, m.cpu.pc), (0, label(elf, "after_wfi")));
+}
+
 /// Only a more urgent interrupt preempts an active one, and ties between
 /// pending ones go to the lowest exception number.
 ///
