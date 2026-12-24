@@ -19,3 +19,7 @@
 	path = vendor/lufa-111009
 	url = https://github.com/abcminiuser/lufa
 	shallow = true
+[submodule "vendor/lufa-100807"]
+	path = vendor/lufa-100807
+	url = https://github.com/abcminiuser/lufa
+	shallow = true
