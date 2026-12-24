@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use microsim_arm::mcu::{Builder, Describe, Layout};
+use microsim_arm::nvic::MAX_IRQS;
 use microsim_arm::{v7m, v8m};
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
@@ -1387,13 +1388,24 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
             }),
             core.reset_hz,
         ),
+        Core::Armv8m(core) if core.interrupts > MAX_IRQS => {
+            return error(format!(
+                "{}'s core has {} interrupts, but its model takes up to {MAX_IRQS}",
+                chip.name, core.interrupts
+            ));
+        }
         Core::Armv8m(core) => (
             CoreConfig::Armv8m(v8m::Config {
+                irq_count: core.interrupts,
                 cpuid: core.cpuid,
                 priority_bits: core.priority_bits,
                 init_vtor: flash,
+                systick_divider: core.systick.map(|systick| systick.divider),
+                systick_calib: core.systick.map_or(0, |systick| systick.calibration),
                 dsp: core.dsp,
                 fpu: core.fpu,
+                stop_on_hard_fault: false,
+                deep_sleep,
             }),
             core.reset_hz,
         ),

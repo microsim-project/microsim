@@ -17,6 +17,8 @@ use microsim_core::ComponentFault;
 
 use super::Config;
 use crate::Size;
+pub use crate::faults::Fault;
+use crate::faults::{self, Faults};
 pub use crate::nvic::{MAX_IRQS, Masks, Set, exception};
 use crate::nvic::{Nvic, StateBit, reg as nvic};
 use crate::systick::SysTick;
@@ -35,7 +37,8 @@ pub const LAST: u32 = 0xE000_EFFF;
 
 use exception::*;
 
-/// Register offsets from [`BASE`]. Those of the NVIC are in [`nvic`].
+/// Register offsets from [`BASE`]. Those of the NVIC are in [`nvic`], and those
+/// of the faults in [`faults::reg`].
 mod reg {
     pub const ICTR: u32 = 0x004;
     pub const ACTLR: u32 = 0x008;
@@ -48,10 +51,6 @@ mod reg {
     pub const SHPR1: u32 = 0xD18;
     pub const SHPR3: u32 = 0xD20;
     pub const SHCSR: u32 = 0xD24;
-    pub const CFSR: u32 = 0xD28;
-    pub const HFSR: u32 = 0xD2C;
-    pub const MMFAR: u32 = 0xD34;
-    pub const BFAR: u32 = 0xD38;
     pub const AFSR: u32 = 0xD3C;
     pub const CPACR: u32 = 0xD88;
     pub const MPU_TYPE: u32 = 0xD90;
@@ -86,10 +85,6 @@ const STKALIGN: u32 = 1 << 9;
 /// BFHFNMIGN may not.
 const CCR_MODELLED: u32 = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP | STKALIGN;
 
-/// SHCSR's enable bits: MEMFAULTENA, BUSFAULTENA and USGFAULTENA (DDI
-/// 0403E.e B3.2.13).
-const SHCSR_ENABLES: u32 = 0x7_0000;
-
 /// The state bits of SHCSR (DDI 0403E.e B3.2.13).
 const SHCSR_STATE: [StateBit; 11] = [
     (15, SVCALL, true),
@@ -105,97 +100,12 @@ const SHCSR_STATE: [StateBit; 11] = [
     (0, MEM_MANAGE, false),
 ];
 
-/// The bits of HFSR that the core sets: FORCED and DEBUGEVT (DDI 0403E.e
-/// B3.2.16). VECTTBL needs a bus error on a vector read, which stops the
-/// run.
-mod hfsr {
-    pub const FORCED: u32 = 1 << 30;
-    pub const DEBUGEVT: u32 = 1 << 31;
-}
-
-/// The bits of CFSR (DDI 0403E.e B3.2.15).
-mod cfsr {
-    pub const IACCVIOL: u32 = 1 << 0;
-    pub const PRECISERR: u32 = 1 << 9;
-    pub const BFARVALID: u32 = 1 << 15;
-    pub const MMARVALID: u32 = 1 << 7;
-    pub const UNDEFINSTR: u32 = 1 << 16;
-    pub const INVSTATE: u32 = 1 << 17;
-    pub const INVPC: u32 = 1 << 18;
-    pub const NOCP: u32 = 1 << 19;
-    pub const UNALIGNED: u32 = 1 << 24;
-    pub const DIVBYZERO: u32 = 1 << 25;
-}
-
-/// A fault that the core raises, of those DDI 0403E.e B1.5.14 lists.
-///
-/// Bus errors other than the core's own stop the run as
-/// [`ComponentFault::BadDataAddress`] and the like, as on ARMv6-M, rather
-/// than raise BusFaults: whether an error is precise is up to the bus
-/// (B3.2.15), and the chips' models do not say. So the faults on stacking,
-/// unstacking and the vector read are not here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// UNDEFINSTR: an undefined instruction.
-    Undefined,
-    /// INVSTATE: execution with EPSR.T clear.
-    InvalidState,
-    /// INVPC: an exception return that fails the integrity checks.
-    InvalidPc,
-    /// UNALIGNED: an unaligned load or store multiple, dual or exclusive,
-    /// or any unaligned access with CCR.UNALIGN_TRP set.
-    Unaligned,
-    /// DIVBYZERO: SDIV or UDIV by zero with CCR.DIV_0_TRP set.
-    DivideByZero,
-    /// NOCP: a coprocessor that is absent or disabled.
-    NoCoprocessor,
-    /// PRECISERR: a precise bus error on a data access, at this address.
-    PreciseBusError(u32),
-    /// IACCVIOL: a fetch from an Execute Never region.
-    ExecuteNever,
-    /// BKPT, which escalates to a HardFault with DEBUGEVT: without a
-    /// debugger, DEMCR.MON_EN is clear and DebugMonitor is disabled.
-    Breakpoint,
-}
-
-impl Fault {
-    /// The exception that handles the fault, unless it escalates.
-    fn exception(self) -> u32 {
-        match self {
-            Fault::Undefined
-            | Fault::InvalidState
-            | Fault::InvalidPc
-            | Fault::Unaligned
-            | Fault::DivideByZero
-            | Fault::NoCoprocessor => USAGE_FAULT,
-            Fault::PreciseBusError(_) => BUS_FAULT,
-            Fault::ExecuteNever => MEM_MANAGE,
-            Fault::Breakpoint => DEBUG_MONITOR,
-        }
-    }
-
-    /// The bit the fault sets in CFSR, or for a breakpoint in HFSR.
-    fn status(self) -> u32 {
-        match self {
-            Fault::Undefined => cfsr::UNDEFINSTR,
-            Fault::InvalidState => cfsr::INVSTATE,
-            Fault::InvalidPc => cfsr::INVPC,
-            Fault::Unaligned => cfsr::UNALIGNED,
-            Fault::DivideByZero => cfsr::DIVBYZERO,
-            Fault::NoCoprocessor => cfsr::NOCP,
-            Fault::PreciseBusError(_) => cfsr::PRECISERR | cfsr::BFARVALID,
-            Fault::ExecuteNever => cfsr::IACCVIOL,
-            Fault::Breakpoint => hfsr::DEBUGEVT,
-        }
-    }
-}
-
 /// Whether the register at `offset` takes byte and halfword accesses, as
 /// the priority registers and CFSR do. The others take words only (DDI
 /// 0403E.e B3.1.1, B3.2.10 to B3.2.12, B3.2.15 and B3.4.9).
 pub fn takes(offset: u32, size: Size) -> bool {
     size == Size::Word
-        || matches!(offset, nvic::IPR0..=0x5EF | reg::SHPR1..=0xD23 | reg::CFSR..=0xD2B)
+        || matches!(offset, nvic::IPR0..=0x5EF | reg::SHPR1..=0xD23 | faults::reg::CFSR..=0xD2B)
         // "MPU_RASR is accessible using word or halfword accesses" (PM0214
         // rev 10 section 4.2.9), and so are its aliases.
         || size == Size::Half && rasr(offset & !3)
@@ -306,14 +216,7 @@ pub struct Scs {
     pub stkalign: bool,
     /// CCR.USERSETMPEND.
     user_set_mpend: bool,
-    /// SHCSR's enable bits, in their place.
-    fault_enables: u32,
-    cfsr: u32,
-    hfsr: u32,
-    /// MMFAR and BFAR, which are one register on the Cortex-M4: "BFAR and
-    /// MMFAR are the same physical register" (100166 0001-04 table 4-1).
-    /// `None` while unknown, as at reset.
-    fault_address: Option<u32>,
+    faults: Faults,
     /// AFSR: the AUXFAULT inputs, latched.
     afsr: u32,
     /// CPACR's CP10 and CP11 fields, in their place. Zero at reset, as
@@ -349,10 +252,7 @@ impl Scs {
             div_0_trp: false,
             stkalign: true,
             user_set_mpend: false,
-            fault_enables: 0,
-            cfsr: 0,
-            hfsr: 0,
-            fault_address: None,
+            faults: Faults::default(),
             afsr: 0,
             cpacr: 0,
             fpccr: ASPEN | LSPEN,
@@ -421,16 +321,14 @@ impl Scs {
     /// is not modelled and resets to zero (B3.2.21).
     pub fn update_fpccr(&mut self, frame: u32, privileged: bool, thread: bool, priority: i32) {
         self.fpcar = frame.wrapping_add(0x20) & !7;
-        let ready = |enable: u32, number: u32| {
-            self.fault_enables & enable != 0 && priority > self.nvic.priority(number)
-        };
+        let ready = |number| self.faults.enabled(number) && priority > self.nvic.priority(number);
         let bits = [
             (true, LSPACT),
             (!privileged, USER),
             (thread, THREAD),
             (priority > -1, HFRDY),
-            (ready(1 << 17, BUS_FAULT), BFRDY),
-            (ready(1 << 16, MEM_MANAGE), MMRDY),
+            (ready(BUS_FAULT), BFRDY),
+            (ready(MEM_MANAGE), MMRDY),
         ];
         let state = bits.iter().filter(|&&(set, _)| set).fold(0, |state, &(_, bit)| state | bit);
         self.fpccr = self.fpccr & (ASPEN | LSPEN) | state;
@@ -446,47 +344,16 @@ impl Scs {
     }
 
     /// Record that `fault` happened, and give the exception that handles
-    /// it: its own if that is enabled and its group priority preempts the
-    /// execution priority, or else HardFault, to which it escalates with
-    /// HFSR.FORCED (DDI 0403E.e B1.5.4, "Priority escalation").
+    /// it: its own if that is enabled and preempts, or else HardFault, to
+    /// which it escalates (DDI 0403E.e B1.5.4, "Priority escalation").
     pub fn raise(&mut self, fault: Fault, masks: Masks) -> u32 {
-        if fault == Fault::Breakpoint {
-            self.hfsr |= fault.status();
-            return HARD_FAULT;
-        }
-        let number = fault.exception();
-        self.cfsr |= fault.status();
-        if let Fault::PreciseBusError(address) = fault {
-            // MMFAR and BFAR are one register, so "the BFARVALID and
-            // MMFARVALID bits are mutually exclusive" (100166 0001-04 table
-            // 4-1).
-            self.cfsr &= !cfsr::MMARVALID;
-            self.fault_address = Some(address);
-        }
-        if self.fault_enabled(number)
-            && self.nvic.group_priority(number) < self.nvic.execution_priority(masks)
-        {
-            number
-        } else {
-            self.escalate()
-        }
+        self.faults.raise(fault, &self.nvic, masks)
     }
 
     /// An exception that cannot be taken escalates to HardFault, and sets
     /// HFSR.FORCED (DDI 0403E.e B1.5.4).
     pub fn escalate(&mut self) -> u32 {
-        self.hfsr |= hfsr::FORCED;
-        HARD_FAULT
-    }
-
-    /// Whether SHCSR enables the configurable fault exception `number`.
-    fn fault_enabled(&self, number: u32) -> bool {
-        match number {
-            MEM_MANAGE => self.fault_enables & 1 << 16 != 0,
-            BUS_FAULT => self.fault_enables & 1 << 17 != 0,
-            USAGE_FAULT => self.fault_enables & 1 << 18 != 0,
-            _ => false,
-        }
+        self.faults.escalate()
     }
 
     /// Latch AUXFAULT inputs that are high into AFSR (100166 0001-04
@@ -553,8 +420,8 @@ impl Scs {
         let shift = 8 * (offset & 3);
         // CFSR's bits are cleared by writing ones: the other bytes are
         // written as zeros, and stay as they are.
-        if offset & !3 == reg::CFSR {
-            return self.write_word(reg::CFSR, (value & mask(size)) << shift, cycle, pc);
+        if offset & !3 == faults::reg::CFSR {
+            return self.write_word(faults::reg::CFSR, (value & mask(size)) << shift, cycle, pc);
         }
         let old = self.read_word(offset & !3, cycle, 0)?;
         let new = old & !(mask(size) << shift) | (value & mask(size)) << shift;
@@ -582,13 +449,10 @@ impl Scs {
             }
             reg::CCR => self.ccr(),
             reg::SHPR1..=reg::SHPR3 => self.nvic.read_shpr((offset - reg::SHPR1) / 4 + 1),
-            reg::SHCSR => self.fault_enables | self.nvic.state(&SHCSR_STATE),
-            reg::CFSR => self.cfsr,
-            reg::HFSR => self.hfsr,
-            reg::MMFAR | reg::BFAR => self.fault_address.ok_or(ComponentFault::Unmodelled {
-                what: "MMFAR and BFAR before a fault or a write sets them, as they are unknown \
-                       at reset",
-            })?,
+            reg::SHCSR => self.faults.enables() | self.nvic.state(&SHCSR_STATE),
+            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
+                self.faults.read(offset)?
+            }
             reg::AFSR => self.afsr,
             // Without an FPU, CP10 and CP11 read as zero (B3.2.20).
             reg::CPACR => self.cpacr,
@@ -668,11 +532,13 @@ impl Scs {
                 self.div_0_trp = value & DIV_0_TRP != 0;
                 self.stkalign = value & STKALIGN != 0;
             }
-            reg::SHCSR => self.write_shcsr(value)?,
-            // Write one to clear (B3.2.15 and B3.2.16).
-            reg::CFSR => self.cfsr &= !value,
-            reg::HFSR => self.hfsr &= !value,
-            reg::MMFAR | reg::BFAR => self.fault_address = Some(value),
+            reg::SHCSR => {
+                self.faults.write_enables(value)?;
+                self.nvic.set_state(&SHCSR_STATE, value);
+            }
+            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
+                self.faults.write(offset, value);
+            }
             // "The bit can only be cleared by writing a one to the
             // corresponding AFSR bit" (100166 0001-04 section 4.4).
             reg::AFSR => self.afsr &= !value,
@@ -810,26 +676,6 @@ impl Scs {
             });
         }
         self.rasr[self.mpu_rnr as usize] = value;
-        Ok(())
-    }
-
-    /// Write SHCSR: the enables, and the pending and active states of the
-    /// system exceptions (DDI 0403E.e B3.2.13).
-    ///
-    /// A configurable fault that is pending while disabled faults as
-    /// unmodelled: the architecture says what a disabled fault does when it
-    /// happens, not what one that is already pending does.
-    fn write_shcsr(&mut self, value: u32) -> Result<(), ComponentFault> {
-        let enables = value & SHCSR_ENABLES;
-        for (enable, pended) in [(16, 13), (17, 14), (18, 12)] {
-            if value >> pended & 1 != 0 && enables >> enable & 1 == 0 {
-                return Err(ComponentFault::Unmodelled {
-                    what: "a MemManage, BusFault or UsageFault pending while disabled",
-                });
-            }
-        }
-        self.fault_enables = enables;
-        self.nvic.set_state(&SHCSR_STATE, value);
         Ok(())
     }
 

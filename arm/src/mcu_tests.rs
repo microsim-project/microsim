@@ -2161,7 +2161,7 @@ fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
             movt r3, #0x4000
             movs r1, #1
             str r1, [r3]
-            movw r0, #0xE010
+            movw r0, #0xEDFC
             movt r0, #0xE000
             str r1, [r0]
             b .
@@ -2183,12 +2183,111 @@ fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
     let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v8m::Standalone { sim, id, rails };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let what = "the core's SYST_CSR";
+    let what = "the core's DEMCR";
     assert_eq!(mcu.run(1_000), Err(in_u1(ComponentFault::Unmodelled { what })));
     assert!(mcu.cpu.r[2] >= 25, "the read waited for the answer: {}", mcu.cpu.r[2]);
     let (at, level) = *mcu.nets().history(led).last().unwrap();
     assert_eq!(level, Level::High);
     assert!(at > us(u64::from(mcu.cpu.r[2])), "the store came after the answer");
+}
+
+/// A chip with an ARMv8-M core with 85 interrupts, with the timer of
+/// [`chip`] on IRQ 84, and [`ResetLogic`] if `reset_logic`.
+fn m33_chip(elf: &[u8], reset_logic: bool) -> v8m::Standalone {
+    let config = v8m::Config { irq_count: 85, init_vtor: FLASH, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let described = Described(move |_: &mut sim::Builder| {
+        let timer =
+            builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        builder.place_lines(timer, 84);
+        if reset_logic {
+            builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
+        }
+        builder
+    });
+    let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v8m::Standalone { sim, id, rails };
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// A peripheral's interrupt wakes a chip's ARMv8-M core from WFI, which runs
+/// its handler and returns.
+#[test]
+fn a_peripheral_interrupt_wakes_a_sleeping_armv8m_core() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .org 4 * 100 // IRQ 84
+            .word handler
+            .org 0x200
+            .thumb_func
+        main:
+            movw r0, #0x1000
+            movt r0, #0x4000
+            movw r2, #0xE108
+            movt r2, #0xE000
+            movs r1, #1
+            lsls r3, r1, #20
+            str r3, [r2] // enable IRQ 84 in NVIC_ISER2
+            str r1, [r0] // start the timer
+            wfi
+            movs r5, #1
+            b .
+            .thumb_func
+        handler:
+            mrs r7, ipsr
+            movs r6, #0
+            str r6, [r0] // clear the request
+            bx lr
+        "
+    );
+    let mut mcu = m33_chip(elf, false);
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.ipsr, mcu.cpu.r[5], mcu.cpu.r[7]), (0, 1, 100));
+    assert!(mcu.cycles() > 100, "the core slept while the timer counted");
+}
+
+/// Counts its starts in the first word of RAM, and requests a system reset
+/// on the first two, with AIRCR.SYSRESETREQ (DDI 0553B.z section D1.2.3).
+const M33_RESETS_ITSELF_TWICE: &[u8] = thumb_asm!(
+    cpu = "cortex-m33",
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        movw r0, #0
+        movt r0, #0x2000
+        ldr r1, [r0]
+        adds r1, #1
+        str r1, [r0]
+        cmp r1, #3
+        beq done
+        ldr r2, =0xE000ED0C
+        ldr r3, =0x05FA0004
+        str r3, [r2]
+    done:
+        b .
+    "
+);
+
+/// The chip's reset logic takes an ARMv8-M core's reset request. Without any,
+/// it faults.
+#[test]
+fn an_armv8m_cores_reset_request_restarts_the_program_once_the_chip_takes_it() {
+    let mut mcu = m33_chip(M33_RESETS_ITSELF_TWICE, true);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    let ram = mcu.mem.region("ram").unwrap();
+    assert_eq!(u32::from_le_bytes(ram[..4].try_into().unwrap()), 3);
+    let what = "a system reset request (AIRCR.SYSRESETREQ)";
+    assert_eq!(
+        m33_chip(M33_RESETS_ITSELF_TWICE, false).run(1_000),
+        Err(in_u1(ComponentFault::Unmodelled { what }))
+    );
 }
 
 /// The vector table of an ARMv8-M core is where the chip says, with memory

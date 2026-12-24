@@ -8,8 +8,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Builds boards from board files, with `load`.
 - Has the Arduino Uno R3 without its USB bridge and the Raspberry Pi Pico, as
   board files in `board::boards`.
-- Has the ARMv8-M core of the Cortex-M33, as `arm::v8m`, which runs instructions
-  but has no exceptions yet.
+- Has the ARMv8-M core of the Cortex-M33, as `arm::v8m`, without the Security
+  Extension.
 - Adds the STM32U545 with that core. None of its peripherals has a model yet.
 - MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
   hardware multiplier, the device descriptors, LPM3.5 and LPM4.5, the internal

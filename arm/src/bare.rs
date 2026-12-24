@@ -252,9 +252,11 @@ impl Machine<v7m::Cpu> {
 }
 
 impl Machine<v8m::Cpu> {
-    /// A machine with a Cortex-M33 as ST builds it into the STM32U5.
+    /// A machine with a Cortex-M33 as ST builds it into the STM32U5, that
+    /// stops on a HardFault: test programs have no vector table beyond the
+    /// reset vector.
     pub fn cortex_m33() -> Self {
-        Self::with_v8m_config(v8m::Config::cortex_m33())
+        Self::with_v8m_config(v8m::Config { stop_on_hard_fault: true, ..v8m::Config::cortex_m33() })
     }
 
     pub fn with_v8m_config(config: v8m::Config) -> Self {

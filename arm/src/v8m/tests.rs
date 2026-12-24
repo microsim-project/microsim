@@ -20,6 +20,13 @@ const CPACR: u32 = scs::BASE + scs::reg::CPACR;
 
 type M33 = Machine<Cpu>;
 
+mod exceptions;
+
+/// A core that stops on a HardFault, for code without handlers.
+fn stopping() -> Config {
+    Config { stop_on_hard_fault: true, ..Config::cortex_m33() }
+}
+
 /// The halfwords of a program from `thumb_asm!`. It is linked at the start
 /// of flash and runs at [`CODE`], so it must not use its own absolute
 /// addresses.
@@ -50,7 +57,7 @@ fn machine_with(config: Config, code: &[u16]) -> M33 {
 }
 
 fn machine(code: &[u16]) -> M33 {
-    machine_with(Config::cortex_m33(), code)
+    machine_with(stopping(), code)
 }
 
 /// Run `machine` to the end of `code`, or to a fault.
@@ -105,7 +112,11 @@ fn unpredictable(code: &[u16]) -> &'static str {
 
 /// Permit the FPU's use, as firmware does with CPACR.
 fn permit_fpu(machine: &mut M33) {
-    machine.cpu.scs.write(scs::reg::CPACR, 0x00F0_0000, 0).unwrap();
+    set_cpacr(machine, 0x00F0_0000);
+}
+
+fn set_cpacr(machine: &mut M33, value: u32) {
+    machine.cpu.scs.write(scs::reg::CPACR, Size::Word, value, 0, 0).unwrap();
 }
 
 /// Set the first word of the RAM.
@@ -172,7 +183,7 @@ fn the_floating_point_feature_registers_read_as_the_manual_gives_them() {
     assert_eq!(values, [0x1011_0021, 0x1100_0011, 0x0000_0040]);
     let ldr = code(thumb_asm!(cpu = "cortex-m33", "ldr r0, [r1]"));
     for addr in addrs {
-        let mut machine = machine_with(Config { fpu: false, ..Config::cortex_m33() }, &ldr);
+        let mut machine = machine_with(Config { fpu: false, ..stopping() }, &ldr);
         machine.cpu.r[0] = 1;
         machine.cpu.r[1] = addr;
         assert_eq!(finish(machine, &ldr).unwrap().cpu.r[0], 0, "{addr:#x}");
@@ -183,8 +194,8 @@ fn the_floating_point_feature_registers_read_as_the_manual_gives_them() {
 /// coprocessors that the core does not have are RAZ/WI.
 #[test]
 fn cpacr_keeps_only_the_access_rights_of_the_fpu() {
-    let machine = write(CPACR, 0xFFFF_FFFF).unwrap();
-    assert_eq!(machine.cpu.scs.read(scs::reg::CPACR), Ok(0x00F0_0000));
+    let mut machine = write(CPACR, 0xFFFF_FFFF).unwrap();
+    assert_eq!(machine.cpu.scs.read(scs::reg::CPACR, Size::Word, 0, 0), Ok(0x00F0_0000));
 }
 
 /// Section D1.2.14, CP11: "If the value of this field is not programmed to
@@ -223,20 +234,34 @@ fn an_unprivileged_access_to_the_system_control_space_faults() {
 /// read and on a write, naming it (section D1.1).
 #[test]
 fn registers_without_a_model_fault_by_name() {
-    let modelled = [0xD00, 0xD88, 0xF40, 0xF44, 0xF48];
-    for offset in (0..0x1000).step_by(4).filter(|offset| !modelled.contains(offset)) {
+    let modelled = |offset| {
+        matches!(
+            offset,
+            0x004..=0x01C
+                | 0x100
+                | 0x180
+                | 0x200
+                | 0x280
+                | 0x300
+                | 0x380..=0x3BC
+                | 0x400..=0x41C
+                | 0xD00..=0xD2C
+                | 0xD34..=0xD3C
+                | 0xD88
+                | 0xF00
+                | 0xF40..=0xF48
+        )
+    };
+    for offset in (0..0x1000).step_by(4).filter(|&offset| !modelled(offset)) {
         let addr = scs::BASE + offset;
         let read = read(addr);
         assert!(matches!(read, Err(ComponentFault::Unmodelled { .. })), "{addr:#x}: {read:?}");
         assert_eq!(write(addr, 0).err(), read.err(), "{addr:#x}");
     }
     let names = [
-        (0xE000_E010, "the core's SYST_CSR"),
-        (0xE000_E100, "the core's NVIC_ISERn"),
-        (0xE000_ED04, "the core's ICSR"),
-        (0xE000_ED08, "the core's VTOR"),
-        (0xE000_ED0C, "the core's AIRCR"),
-        (0xE000_ED14, "the core's CCR"),
+        (0xE000_E104, "the core's NVIC_ISERn"),
+        (0xE000_ED30, "the core's DFSR"),
+        (0xE000_EDFC, "the core's DEMCR"),
         (0xE000_ED94, "the core's MPU_CTRL"),
         (0xE000_EDD0, "the core's SAU_CTRL"),
         (0xE000_EF34, "the core's FPCCR"),
@@ -258,17 +283,15 @@ fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
 
 // ---- what is not modelled ----
 
-/// Instructions that are UNDEFINED or do not exist on ARMv7-M, and SVC,
-/// fault by name.
+/// Instructions that are UNDEFINED or do not exist on ARMv7-M fault by name.
 #[test]
 fn instructions_that_are_not_modelled_fault_by_name() {
     let security = "a register of the Non-secure state, of the Security Extension";
-    let cases: [(&[u8], &str); 7] = [
+    let cases: [(&[u8], &str); 6] = [
         (thumb_asm!(cpu = "cortex-m33", "msr msplim, r0"), "MSPLIM and PSPLIM"),
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, psplim"), "MSPLIM and PSPLIM"),
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, msp_ns"), security),
         (thumb_asm!(cpu = "cortex-m33", "msr control_ns, r0"), security),
-        (thumb_asm!(cpu = "cortex-m33", "svc #0"), "SVC, as exceptions are not modelled yet"),
         (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vadd.f32 s0, s1, s2"), FP),
         (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmaxnm.f32 s0, s1, s2"), FP),
     ];
@@ -607,7 +630,7 @@ fn vlstm_and_vlldm_are_undefined_before_they_are_denied() {
     let why = "an undefined instruction";
     for code in cases.map(code) {
         assert_eq!(hard_fault(&code, |_| {}), why);
-        let machine = machine_with(Config { fpu: false, ..Config::cortex_m33() }, &code);
+        let machine = machine_with(Config { fpu: false, ..stopping() }, &code);
         let fault = finish(machine, &code).err();
         assert_eq!(fault, Some(ComponentFault::HardFault { pc: CODE, why }));
     }
@@ -638,7 +661,7 @@ fn the_fpu_faults_where_cpacr_denies_access() {
     let vmov = code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov s0, r0"));
     let why = "a floating-point instruction while CPACR denies access";
     assert_eq!(hard_fault(&vmov, |_| {}), why);
-    let privileged = |m: &mut M33| m.cpu.scs.write(scs::reg::CPACR, 0x0050_0000, 0).unwrap();
+    let privileged = |m: &mut M33| set_cpacr(m, 0x0050_0000);
     run(&vmov, privileged);
     let unprivileged = code(thumb_asm!(
         cpu = "cortex-m33",
@@ -651,7 +674,7 @@ fn the_fpu_faults_where_cpacr_denies_access() {
 /// extension none of its instructions.
 #[test]
 fn a_core_without_the_extensions_faults_on_their_instructions() {
-    let config = Config { fpu: false, dsp: false, ..Config::cortex_m33() };
+    let config = Config { fpu: false, dsp: false, ..stopping() };
     let cases: [(&[u8], &str); 2] = [
         (
             thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov s0, r0"),

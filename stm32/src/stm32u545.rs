@@ -3,9 +3,9 @@
 //! None of its peripherals has a model yet. Each stops the run when touched,
 //! naming the register.
 //!
-//! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one. That
-//! runs instructions, but has no exceptions yet. TrustZone is off, as TZEN is 0
-//! in the option bytes as shipped, and another value is refused.
+//! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
+//! TrustZone is off, as TZEN is 0 in the option bytes as shipped, and another
+//! value is refused.
 
 use std::sync::OnceLock;
 

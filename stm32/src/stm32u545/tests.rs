@@ -53,6 +53,26 @@ fn the_core_is_a_cortex_m33_with_the_fpu_and_16_priorities() {
     assert_eq!((core.dsp, core.fpu), (true, true));
 }
 
+/// RM0456 rev 7 section 22.2: "The SysTick timer calibration value (STCALIB)
+/// is 0x3E8", for SysTick on "external clock (HCLK/8)". Table 186 lists the
+/// interrupts.
+#[test]
+fn the_core_has_its_interrupts_and_a_systick_reference_clock() {
+    let CoreConfig::Armv8m(core) = device().core else { panic!("not an ARMv8-M core") };
+    assert_eq!((core.systick_divider, core.systick_calib), (Some(8), 0x3E8));
+    assert_eq!(core.irq_count, 126);
+}
+
+/// The core's NVIC has up to 240 interrupts.
+#[test]
+fn a_core_with_more_interrupts_than_its_model_takes_is_refused() {
+    let mut chip = crate::u5::stm32u545().unwrap();
+    let microsim_desc::Core::Armv8m(core) = &mut chip.core else { panic!("not an ARMv8-M core") };
+    core.interrupts = 241;
+    let error = Description::new(Family::U5, &chip, PART).unwrap_err();
+    assert_eq!(error.message, "STM32U545's core has 241 interrupts, but its model takes up to 240");
+}
+
 /// RM0456 rev 7 section 11.4: "The MSIS is used as system clock source after
 /// startup from reset, configured at 4 MHz." DS14216 rev 5 table 83: that is
 /// 3.98 to 4.06 MHz on a real chip.

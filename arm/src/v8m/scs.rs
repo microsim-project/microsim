@@ -1,27 +1,93 @@
 //! The System Control Space of the Cortex-M33: the core's own registers at
-//! 0xE000_E000.
+//! 0xE000_E000 (SysTick, the NVIC and the System Control Block) and the
+//! exception state they control.
 //!
-//! Only CPUID, CPACR and the floating-point feature registers have a model.
-//! Any other access faults, naming the register (DDI 0553B.z section D1.1).
-//
-// TODO: the NVIC, SysTick and the System Control Block, with the exception
-// model.
+//! Without the Security Extension, the registers are those of the Non-secure
+//! state. Any without a model faults when touched, naming the register (DDI
+//! 0553B.z section D1.1): the MPU, the lazy saving of the floating-point
+//! state, debug, and the identification registers other than CPUID. So do the
+//! NVIC registers past the interrupts the chip has.
 
 use microsim_core::ComponentFault;
 
 use super::Config;
+use crate::Size;
+use crate::faults::{self, Fault, Faults};
+use crate::nvic::exception::*;
+use crate::nvic::{Masks, Nvic, StateBit, reg as nvic};
+use crate::systick::SysTick;
 
 /// Where the System Control Space starts and ends.
 pub const BASE: u32 = 0xE000_E000;
 pub const LAST: u32 = 0xE000_EFFF;
 
-/// The offsets of the registers with a model.
+/// The offsets of the registers with a model, but for those of SysTick, the
+/// NVIC and the faults.
 pub mod reg {
+    pub const ICTR: u32 = 0x004;
+    pub const ACTLR: u32 = 0x008;
+    pub const CPPWR: u32 = 0x00C;
+    pub const ITNS0: u32 = 0x380;
+    pub const ITNS15: u32 = 0x3BC;
     pub const CPUID: u32 = 0xD00;
+    pub const ICSR: u32 = 0xD04;
+    pub const VTOR: u32 = 0xD08;
+    pub const AIRCR: u32 = 0xD0C;
+    pub const SCR: u32 = 0xD10;
+    pub const CCR: u32 = 0xD14;
+    pub const SHPR1: u32 = 0xD18;
+    pub const SHPR3: u32 = 0xD20;
+    pub const SHCSR: u32 = 0xD24;
+    pub const AFSR: u32 = 0xD3C;
     pub const CPACR: u32 = 0xD88;
+    pub const STIR: u32 = 0xF00;
     pub const MVFR0: u32 = 0xF40;
     pub const MVFR1: u32 = 0xF44;
     pub const MVFR2: u32 = 0xF48;
+}
+
+/// The bits of CCR (DDI 0553B.z section D1.2.9). Bits 9 and 0 are RES1.
+const USERSETMPEND: u32 = 1 << 1;
+const UNALIGN_TRP: u32 = 1 << 3;
+const DIV_0_TRP: u32 = 1 << 4;
+const CCR_RES1: u32 = 0x201;
+/// DC, IC and BP, which enable caches and branch prediction the core does
+/// not have, and are RAZ/WI (PM0264 rev 8 table 70).
+const CCR_IGNORED: u32 = 7 << 16;
+
+/// The state bits of SHCSR (D1.2.233) that software can write. SECUREFAULT's
+/// are RAZ/WI.
+const SHCSR_STATE: [StateBit; 12] = [
+    (21, HARD_FAULT, true),
+    (15, SVCALL, true),
+    (14, BUS_FAULT, true),
+    (13, MEM_MANAGE, true),
+    (12, USAGE_FAULT, true),
+    (11, SYSTICK, false),
+    (10, PENDSV, false),
+    (8, DEBUG_MONITOR, false),
+    (7, SVCALL, false),
+    (3, USAGE_FAULT, false),
+    (1, BUS_FAULT, false),
+    (0, MEM_MANAGE, false),
+];
+/// NMIACT and HARDFAULTACT, which the Non-secure state only reads.
+const SHCSR_READ_ONLY: [StateBit; 2] = [(5, NMI, false), (2, HARD_FAULT, false)];
+
+/// Whether the register at `offset` takes accesses of `size`.
+///
+/// The priority registers and CFSR take bytes and halfwords (DDI 0553B.z
+/// section D1.2). To the others, "Halfword and byte accesses are
+/// UNPREDICTABLE". Those without a model fault anyway, naming them.
+pub fn takes(offset: u32, size: Size) -> bool {
+    size == Size::Word
+        || matches!(offset, nvic::IPR0..=0x5EF | reg::SHPR1..=0xD23 | faults::reg::CFSR..=0xD2B)
+        || !is_modelled(offset & !3)
+}
+
+/// The bits of a value of `size`.
+fn mask(size: Size) -> u32 {
+    u32::MAX >> (32 - 8 * size.bytes())
 }
 
 /// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14). Those of
@@ -129,23 +195,60 @@ fn name(offset: u32) -> &'static str {
 }
 
 /// Whether the register at `offset` has a model.
-pub fn is_modelled(offset: u32) -> bool {
-    matches!(offset, reg::CPUID | reg::CPACR | reg::MVFR0 | reg::MVFR1 | reg::MVFR2)
+fn is_modelled(offset: u32) -> bool {
+    matches!(
+        offset,
+        0x004..=0x01C
+            | nvic::ISER0..=nvic::IPR123
+            | reg::CPUID..=faults::reg::HFSR
+            | faults::reg::MMFAR..=reg::AFSR
+            | reg::CPACR
+            | reg::STIR
+            | reg::MVFR0..=reg::MVFR2
+    )
+}
+
+/// What a register write asks of the core, besides changing state here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Requests {
+    /// An interrupt became pending and SEVONPEND is set: an event for WFE.
+    pub event: bool,
+    /// AIRCR.SYSRESETREQ was written.
+    pub reset: bool,
 }
 
 /// The System Control Space.
 #[derive(Clone, Debug)]
 pub struct Scs {
     config: Config,
+    /// The exceptions' states and priorities.
+    pub nvic: Nvic,
+    pub vtor: u32,
+    pub sleep_on_exit: bool,
+    pub sleep_deep: bool,
+    /// CCR's bits that software can set, in their place.
+    ccr: u32,
+    faults: Faults,
     /// CPACR's CP10 and CP11 fields, in their place. DDI 0553B.z section
     /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
     /// firmware that forgets to permit it finds out.
     cpacr: u32,
+    systick: SysTick,
 }
 
 impl Scs {
     pub fn new(config: Config) -> Scs {
-        Scs { config, cpacr: 0 }
+        Scs {
+            config,
+            nvic: Nvic::new(config.irq_count, config.priority_bits),
+            vtor: config.init_vtor,
+            sleep_on_exit: false,
+            sleep_deep: false,
+            ccr: 0,
+            faults: Faults::default(),
+            cpacr: 0,
+            systick: SysTick::new(config.systick_divider, config.systick_calib),
+        }
     }
 
     /// CPACR.CP10, which decides who may use the FPU.
@@ -153,25 +256,205 @@ impl Scs {
         self.cpacr >> 20 & 3
     }
 
-    /// Read the word at `offset`.
-    pub fn read(&self, offset: u32) -> Result<u32, ComponentFault> {
+    /// CCR.UNALIGN_TRP.
+    pub(crate) fn unalign_trp(&self) -> bool {
+        self.ccr & UNALIGN_TRP != 0
+    }
+
+    /// CCR.DIV_0_TRP.
+    pub(crate) fn div_0_trp(&self) -> bool {
+        self.ccr & DIV_0_TRP != 0
+    }
+
+    // ---- faults ----
+
+    /// Whether unprivileged code may access the register at `offset`: only
+    /// STIR, and only with CCR.USERSETMPEND set (DDI 0553B.z section
+    /// D1.2.9).
+    pub(crate) fn unprivileged_may_access(&self, offset: u32) -> bool {
+        offset == reg::STIR && self.ccr & USERSETMPEND != 0
+    }
+
+    /// Record that `fault` happened, and give the exception that handles
+    /// it, as [`Faults::raise`] does.
+    pub(crate) fn raise(&mut self, fault: Fault, masks: Masks) -> u32 {
+        self.faults.raise(fault, &self.nvic, masks)
+    }
+
+    /// Escalate to HardFault, as [`Faults::escalate`] does.
+    pub(crate) fn escalate(&mut self) -> u32 {
+        self.faults.escalate()
+    }
+
+    // ---- SysTick ----
+
+    /// Bring SysTick up to `cycle`: reaching zero sets COUNTFLAG, and pends
+    /// the SysTick exception if TICKINT is set.
+    pub(crate) fn sync(&mut self, cycle: u64) {
+        if self.systick.pends(cycle) {
+            self.nvic.set_pending(SYSTICK);
+        }
+    }
+
+    /// The next cycle at which SysTick will pend its exception, for a core
+    /// that sleeps until then.
+    pub(crate) fn next_event(&self) -> Option<u64> {
+        self.systick.next_event()
+    }
+
+    /// Stop SysTick's clocks at `cycle`, as deep sleep does.
+    pub(crate) fn stop_systick(&mut self, cycle: u64) {
+        self.sync(cycle);
+        self.systick.stop(cycle);
+    }
+
+    /// Start SysTick's clocks again at `cycle`.
+    pub(crate) fn start_systick(&mut self, cycle: u64) {
+        self.systick.start(cycle);
+    }
+
+    // ---- registers ----
+
+    /// Read `size` at `offset`, of a register that takes it: see
+    /// [`takes`]. `ipsr` is the core's, for ICSR.
+    pub fn read(
+        &mut self,
+        offset: u32,
+        size: Size,
+        cycle: u64,
+        ipsr: u32,
+    ) -> Result<u32, ComponentFault> {
+        let word = self.read_word(offset & !3, cycle, ipsr)?;
+        Ok(word >> (8 * (offset & 3)) & mask(size))
+    }
+
+    /// Write `size` at `offset`, of a register that takes it: see
+    /// [`takes`]. A byte or halfword changes only its own fields.
+    pub fn write(
+        &mut self,
+        offset: u32,
+        size: Size,
+        value: u32,
+        cycle: u64,
+        pc: u32,
+    ) -> Result<Requests, ComponentFault> {
+        if size == Size::Word {
+            return self.write_word(offset, value, cycle, pc);
+        }
+        let (word, shift) = (offset & !3, 8 * (offset & 3));
+        let new = (value & mask(size)) << shift;
+        // CFSR's bits are cleared by writing ones: the other bytes are
+        // written as zeros, and stay as they are.
+        let old = if word == faults::reg::CFSR { 0 } else { self.read_word(word, cycle, 0)? };
+        self.write_word(word, old & !(mask(size) << shift) | new, cycle, pc)
+    }
+
+    /// Read a register. `ipsr` is the core's, for ICSR.
+    fn read_word(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
+        self.sync(cycle);
+        if let Some(value) = self.systick.read(offset, cycle) {
+            return Ok(value);
+        }
+        let unmodelled = ComponentFault::Unmodelled { what: name(offset) };
         Ok(match offset {
+            reg::ICTR => self.nvic.ictr(),
+            // NVIC_ITNSn is RAZ/WI from the Non-secure state (D1.2.188), AFSR
+            // is not implemented (PM0264 rev 8 table 59), and STIR's INTID
+            // "reads as zero" (D1.2.239).
+            reg::ACTLR | reg::CPPWR | reg::ITNS0..=reg::ITNS15 | reg::AFSR | reg::STIR => 0,
+            nvic::ISER0..=nvic::IPR123 => self.nvic.read(offset).ok_or(unmodelled)?,
             reg::CPUID => self.config.cpuid,
+            // PENDNMISET reads as "NMI exception pending" (D1.2.126).
+            reg::ICSR => u32::from(self.nvic.is_pending(NMI)) << 31 | self.nvic.icsr(ipsr),
+            reg::VTOR => self.vtor,
+            // VECTKEYSTAT, and BFHFNMINS, which is RAO/WI without the
+            // Security Extension (D1.2.3).
+            reg::AIRCR => 0xFA05_2000 | self.nvic.prigroup << 8,
+            reg::SCR => {
+                u32::from(self.sleep_on_exit) << 1
+                    | u32::from(self.sleep_deep) << 2
+                    | u32::from(self.nvic.sev_on_pend) << 4
+            }
+            reg::CCR => CCR_RES1 | self.ccr,
+            reg::SHPR1..=reg::SHPR3 => self.nvic.read_shpr((offset - reg::SHPR1) / 4 + 1),
+            reg::SHCSR => {
+                self.faults.enables()
+                    | self.nvic.state(&SHCSR_STATE)
+                    | self.nvic.state(&SHCSR_READ_ONLY)
+            }
+            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
+                self.faults.read(offset)?
+            }
             reg::CPACR => self.cpacr,
             // Without the FPU, they read as zero.
             reg::MVFR0..=reg::MVFR2 if !self.config.fpu => 0,
             reg::MVFR0 => MVFR0,
             reg::MVFR1 => MVFR1,
             reg::MVFR2 => MVFR2,
-            _ => return Err(ComponentFault::Unmodelled { what: name(offset & !3) }),
+            _ => return Err(unmodelled),
         })
     }
 
-    /// Write the word at `offset`, by the instruction at `pc`.
-    pub fn write(&mut self, offset: u32, value: u32, pc: u32) -> Result<(), ComponentFault> {
+    /// Write a register, by the instruction at `pc`.
+    fn write_word(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cycle: u64,
+        pc: u32,
+    ) -> Result<Requests, ComponentFault> {
+        self.sync(cycle);
+        let mut requests = Requests::default();
+        if self.systick.write(offset, value, cycle) {
+            return Ok(requests);
+        }
+        let unmodelled = |what| Err(ComponentFault::Unmodelled { what });
         match offset {
-            // Read-only.
-            reg::CPUID | reg::MVFR0..=reg::MVFR2 => {}
+            // They disable parts of the core that the model does not have, and
+            // let the FPU lose its state while it sleeps.
+            reg::ACTLR | reg::CPPWR if value != 0 => return unmodelled(name(offset)),
+            // Read-only, or RAZ/WI.
+            reg::ICTR
+            | reg::ACTLR
+            | reg::CPPWR
+            | reg::ITNS0..=reg::ITNS15
+            | reg::CPUID
+            | reg::AFSR
+            | reg::MVFR0..=reg::MVFR2 => {}
+            nvic::ISER0..=nvic::IPR123 => {
+                let event = self.nvic.write(offset, value);
+                requests.event = event.ok_or(ComponentFault::Unmodelled { what: name(offset) })?;
+            }
+            // PENDNMICLR and the bits as in ARMv7-M (D1.2.126).
+            reg::ICSR => {
+                let bits = [(31, 30, NMI), (28, 27, PENDSV), (26, 25, SYSTICK)];
+                self.nvic.write_icsr(value, &bits, pc)?;
+            }
+            // TBLOFF is bits [31:7] (D1.2.272).
+            reg::VTOR => {
+                self.nvic.check_vtor(value, pc)?;
+                self.vtor = value;
+            }
+            reg::AIRCR => requests.reset = self.write_aircr(value, pc)?,
+            // SLEEPDEEPS is RAZ/WI (D1.2.230).
+            reg::SCR => {
+                self.sleep_on_exit = value & 2 != 0;
+                self.sleep_deep = value & 4 != 0;
+                self.nvic.sev_on_pend = value & 16 != 0;
+            }
+            reg::CCR => self.write_ccr(value & !CCR_IGNORED)?,
+            // PRI_12, DebugMonitor's priority (D1.2.236).
+            reg::SHPR3 if value & 0xFF != 0 => return unmodelled("DebugMonitor (SHPR3 PRI_12)"),
+            reg::SHPR1..=reg::SHPR3 => {
+                self.nvic.write_shpr((offset - reg::SHPR1) / 4 + 1, value);
+            }
+            reg::SHCSR => {
+                self.faults.write_enables(value)?;
+                self.nvic.set_state(&SHCSR_STATE, value);
+            }
+            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
+                self.faults.write(offset, value);
+            }
             reg::CPACR if !self.config.fpu => {}
             // "If the value of this field is not programmed to the same value
             // as the CP10 field, then the value is UNKNOWN" (D1.2.14, CP11).
@@ -182,8 +465,43 @@ impl Scs {
                 });
             }
             reg::CPACR => self.cpacr = value & CPACR_FPU,
-            _ => return Err(ComponentFault::Unmodelled { what: name(offset & !3) }),
+            reg::STIR => requests.event = self.nvic.write_stir(value),
+            _ => return unmodelled(name(offset)),
         }
+        Ok(requests)
+    }
+
+    /// Write CCR.
+    fn write_ccr(&mut self, value: u32) -> Result<(), ComponentFault> {
+        let modelled = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP;
+        if value & !modelled != CCR_RES1 {
+            return Err(ComponentFault::Unmodelled {
+                what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP and \
+                       DIV_0_TRP",
+            });
+        }
+        self.ccr = value & modelled;
         Ok(())
+    }
+
+    /// Write AIRCR. Returns whether SYSRESETREQ was written.
+    ///
+    /// PM0264 rev 8 table 66 has SYSRESETREQ as RAZ/WI without the Security
+    /// Extension, but its table 67 and DDI 0553B.z section D1.2.3 let the
+    /// Non-secure state request a reset unless SYSRESETREQS is set, which
+    /// without the extension it never is.
+    fn write_aircr(&mut self, value: u32, pc: u32) -> Result<bool, ComponentFault> {
+        // Without the key, the write is ignored (D1.2.3).
+        if value >> 16 != 0x05FA {
+            return Ok(false);
+        }
+        if value & 2 != 0 {
+            return Err(ComponentFault::Unpredictable {
+                pc,
+                what: "VECTCLRACTIVE written outside debug state",
+            });
+        }
+        self.nvic.prigroup = value >> 8 & 7;
+        Ok(value & 4 != 0)
     }
 }

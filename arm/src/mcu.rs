@@ -895,17 +895,16 @@ impl Cortex for v8m::Cpu {
         v8m::Cpu::now(self)
     }
 
-    /// The lines do nothing, as no interrupt can be enabled: the NVIC has no
-    /// model yet, and faults when the firmware touches it.
-    fn set_lines(&mut self, _: &Lines) {}
+    fn set_lines(&mut self, lines: &Lines) {
+        self.set_irq_lines(lines.words());
+    }
 
-    /// AIRCR has no model yet.
     fn take_reset_request(&mut self) -> bool {
-        false
+        std::mem::take(&mut self.reset_requested)
     }
 
     fn place(&self) -> (u32, u32, u32) {
-        (self.pc, self.sp(), 0)
+        (self.pc, self.sp(), self.ipsr)
     }
 
     fn sleeping(&self) -> bool {
@@ -920,10 +919,13 @@ impl Cortex for v8m::Cpu {
         v8m::Cpu::has_work(self)
     }
 
-    /// SysTick has no model yet.
-    fn stop_systick(&mut self) {}
+    fn stop_systick(&mut self) {
+        self.scs.stop_systick(v8m::Cpu::now(self));
+    }
 
-    fn start_systick(&mut self) {}
+    fn start_systick(&mut self) {
+        self.scs.start_systick(v8m::Cpu::now(self));
+    }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         v8m::Cpu::begin(self, bus)

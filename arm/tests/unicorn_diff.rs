@@ -133,7 +133,7 @@ impl Traced for v8m::Cpu {
     /// As for the ARMv7-M core. Unicorn takes no reset either, which sets LR
     /// to 0xFFFF_FFFF (DDI 0553B.z, TakeReset()): there it starts as zero.
     fn after_reset(machine: &mut Machine<v8m::Cpu>) {
-        machine.cpu.scs.write(0xD88, 0x00F0_0000, 0).unwrap();
+        machine.cpu.scs.write(0xD88, Size::Word, 0x00F0_0000, 0, 0).unwrap();
         machine.cpu.lr = 0;
     }
 

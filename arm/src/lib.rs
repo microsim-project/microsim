@@ -4,8 +4,7 @@
 //! running programs without a chip around them.
 //!
 //! Each core includes its own registers at 0xE000_E000: the NVIC, SysTick
-//! and the System Control Block, in [`scs`] and [`v7m::scs`]. Of the
-//! Cortex-M33's, [`v8m::scs`] has only a few.
+//! and the System Control Block, in [`scs`], [`v7m::scs`] and [`v8m::scs`].
 
 use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::Size;
@@ -14,6 +13,7 @@ mod alu;
 pub mod bare;
 pub mod cpu;
 pub mod deep_sleep;
+mod faults;
 pub mod mcu;
 pub mod nvic;
 pub mod scs;
