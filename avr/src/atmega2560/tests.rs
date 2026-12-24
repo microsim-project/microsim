@@ -163,7 +163,8 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             }
             // Table 14-1: TWI is vector 40, counted from 1. Table 13-12: SCL
             // and SDA are PD0 and PD1.
-            Model::Twi { vector, scl, sda, .. } => {
+            Model::Twi { vector, scl, sda, wake_aborts, .. } => {
+                assert!(*wake_aborts);
                 assert_eq!((*vector, *scl, *sda), (39, pin('D', 0), pin('D', 1)));
             }
             // Table 14-1: WDT is vector 13, counted from 1.

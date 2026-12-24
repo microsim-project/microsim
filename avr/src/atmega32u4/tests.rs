@@ -171,7 +171,8 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Xmem { .. } => panic!("the ATmega32U4 has no external memory interface"),
             // Table 9-1: TWI is vector 37, counted from 1. Table 10-10: SCL
             // and SDA are PD0 and PD1.
-            Model::Twi { vector, scl, sda, .. } => {
+            Model::Twi { vector, scl, sda, wake_aborts, .. } => {
+                assert!(*wake_aborts);
                 assert_eq!((*vector, *scl, *sda), (36, pin('D', 0), pin('D', 1)));
             }
             // Table 9-1: WDT is vector 13, counted from 1.

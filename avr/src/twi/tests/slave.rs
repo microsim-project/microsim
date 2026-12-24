@@ -4,16 +4,17 @@
 use microsim_asm::avr_asm;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Task, Time};
 use microsim_proto::i2c::testing::Controller;
 
 use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};
 use super::{bus, cycle, times, twi_fault};
+use crate::atmega168p;
 use crate::atmega328p::{Standalone, Stop};
-use crate::exint::{PCICR, PCMSK1};
+use crate::exint::{EIMSK, PCICR, PCMSK1};
 use crate::system::SMCR;
-use crate::testing::{build, load_elf};
+use crate::testing::{build, build_for, crystal_for, load_elf};
 
 /// TWAR with the slave's address, 0x42.
 const OWN: u8 = 0x42 << 1;
@@ -682,16 +683,79 @@ fn another_interrupt_that_wakes_the_chip_during_an_address_is_unmodelled() {
     assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Unmodelled { what }));
 }
 
-/// "The clock system to the TWI is turned off" (section 22.7.3): the
-/// datasheet does not say what becomes of a transfer of its own, or of one
-/// it is addressed in.
+/// DS40002065A section 22.5.4: "If another interrupt (e.g., INT0) occurs during
+/// TWI Power-down address match and wakes up the CPU, the TWI aborts operation
+/// and return to it's idle state." So the ATmega168P does not acknowledge the
+/// address, and takes the next one. Where the chip takes longer to start up
+/// than the address does, the TWI has it by then.
 #[test]
-fn going_to_sleep_with_the_twi_at_work_is_unmodelled() {
-    let mut mcu = build(|a| {
-        a.ldi(16, TWSTA | TWEN).sts(TWCR, 16);
-        a.ldi(16, MODES[0]).sts(SMCR, 16).sei().sleep().halt();
-    });
-    let _master = master(&mut mcu, |_| async {});
-    let what = "a sleep mode that stops clkI/O with the TWI at work";
-    assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Unmodelled { what }));
+fn another_interrupt_that_wakes_the_chip_during_an_address_aborts_it() {
+    for smcr in MODES {
+        let mut mcu = build_for(crystal_for(atmega168p::device(), 16_000_000), |a| {
+            a.jmp(80);
+            while a.here() < 64 {
+                a.jmp(64);
+            }
+            // INT0 and TWIE are off after the first.
+            a.ldi(16, 0).sts(EIMSK, 16).ldi(16, TWEA | TWEN).sts(TWCR, 16).reti();
+            while a.here() < 80 {
+                a.nop();
+            }
+            a.ldi(16, OWN).sts(TWAR, 16).ldi(16, TWEA | TWEN | TWIE).sts(TWCR, 16);
+            a.ldi(16, 1).sts(EIMSK, 16).ldi(16, smcr).sts(SMCR, 16).sei().sleep();
+            let wait = a.here();
+            a.lds(17, TWCR).word(0xFF17).rjmp(wait); // sbrs r17, 7
+            a.lds(20, TWSR).ldi(16, ANSWER).sts(TWCR, 16).halt();
+        });
+        let int0 = mcu.pad("PD2").unwrap();
+        let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
+        let int0 = button.add_driver(int0, Electrical::PLACEHOLDER);
+        mcu.drive(int0, Drive::High);
+        // In the middle of the address, which takes 90 us from 10 us on.
+        mcu.schedule_drive(int0, Drive::Low, Time::from_us(50));
+        let master = master(&mut mcu, |c| async move {
+            c.start().await;
+            let first = c.send(OWN).await;
+            c.stop().await;
+            c.cx.delay(Time::from_us(50)).await;
+            if first {
+                return [true; 2];
+            }
+            c.start().await;
+            let second = c.send(OWN).await;
+            c.stop().await;
+            [first, second]
+        });
+        let starts_up = matches!(smcr, 0b0101 | 0b0111);
+        assert_eq!(finish(&mut mcu, &master), [starts_up, true], "{smcr:#b}");
+        assert_eq!(mcu.cpu.r[20], 0x60, "{smcr:#b}");
+    }
+}
+
+/// "The clock system to the TWI is turned off" (section 22.7.3): the datasheet
+/// does not say what becomes of a transfer that it is addressed in, or of an
+/// address that has begun.
+#[test]
+fn going_to_sleep_during_another_masters_transfer_is_unmodelled() {
+    let at_work = "a sleep mode that stops clkI/O with the TWI at work";
+    let addressed = "a sleep mode that stops clkI/O with the TWI addressed as slave";
+    for (bytes, what) in [(0, at_work), (1, addressed)] {
+        let mut mcu = build(|a| {
+            a.ldi(16, OWN).sts(TWAR, 16).ldi(16, TWEA | TWEN).sts(TWCR, 16);
+            // About 48 us, or until TWINT is set.
+            a.ldi(17, 0);
+            let wait = a.here();
+            if bytes == 0 {
+                a.subi(17, 1).brne(wait);
+            } else {
+                a.lds(17, TWCR).word(0xFF17).rjmp(wait); // sbrs r17, 7
+            }
+            a.ldi(16, MODES[0]).sts(SMCR, 16).sei().sleep().halt();
+        });
+        let _master = master(&mut mcu, |c| async move {
+            c.start().await;
+            c.send(OWN).await
+        });
+        assert_eq!(mcu.run(1_000_000), twi_fault(PeripheralFault::Unmodelled { what }));
+    }
 }

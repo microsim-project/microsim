@@ -15,6 +15,8 @@ pub struct Shared {
     /// starts: it runs from clkI/O or from its oscillator (DS40002211A section
     /// 20.9).
     pub timer2_clock: Option<DomainId>,
+    /// The clock domain of the TWI, which the TWI itself stops and starts.
+    pub twi_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
     /// What the USB controller's registers and its side of the bus tell each

@@ -99,8 +99,10 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             }
             // Table 12-6: TWI is vector 25, counted from 1. Table 14-6: SDA
             // and SCL are PC4 and PC5.
-            Model::Twi { layout, vector, scl, sda } => {
+            // DS40002061B section 22.5.4 has no abort.
+            Model::Twi { layout, vector, scl, sda, wake_aborts } => {
                 assert_eq!((layout, *vector), (&Layout::default(), 24));
+                assert!(!wake_aborts);
                 let pc = |bit| Pin { port: 'C', bit };
                 assert_eq!([*sda, *scl], [pc(4), pc(5)]);
             }

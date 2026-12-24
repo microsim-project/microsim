@@ -18,6 +18,7 @@ use crate::atmega328p::{Standalone, Stop};
 use crate::testing::{in_atmega328p, in_peripheral, load_elf};
 
 mod slave;
+mod sleep;
 
 const CYCLE_PS: u64 = 62_500;
 

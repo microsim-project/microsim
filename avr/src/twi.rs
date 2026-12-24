@@ -90,12 +90,18 @@
 //! it faults, and so does sending it as slave transmitter, until the
 //! firmware writes it or another byte is received.
 //!
-//! It also faults to go to sleep with the TWI at work, and for another
-//! interrupt to wake the chip while the TWI receives an address. Then "the
-//! TWI aborts operation and return to it's idle state" in DS40002065A
-//! section 22.5.4, DS40002211A section 24.5.4 and Atmel-7766J section
-//! 20.5.4. DS40002061B has that removed, and does not say what happens
-//! instead.
+//! A master at work holds SCL and SDA as they are, with its clock stopped, and
+//! goes on after the wake. That is a finding.
+//!
+//! If another interrupt wakes the chip while the TWI receives an address, "the
+//! TWI aborts operation and return to it's idle state" in DS40002065A section
+//! 22.5.4, DS40002211A section 24.5.4 and Atmel-7766J section 20.5.4. It does
+//! not acknowledge the address then, and waits for the next START.
+//! DS40002061B has that removed, and does not say what happens instead, so it
+//! faults on the ATmega328P.
+//!
+//! It also faults to go to sleep while the TWI receives an address, is
+//! addressed as slave, or has a START that waits for the bus.
 //!
 //! # Lines at an unclear level
 //!
@@ -122,7 +128,7 @@ use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, sleep};
+use crate::{Shared, power, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -286,6 +292,11 @@ pub struct Regs {
     foreign: bool,
     /// Whether the chip is in a sleep mode other than idle.
     asleep: bool,
+    /// Whether the chip aborts the receiving of an address as another interrupt
+    /// wakes it: see [`placed`].
+    wake_aborts: bool,
+    /// Whether it did so, until the slave has heard of it.
+    aborted: bool,
     /// Whether the TWI woke the chip since TWDR last had a byte that is
     /// defined.
     woke: bool,
@@ -296,8 +307,9 @@ pub struct Regs {
 pub type Twi = Async<Regs>;
 
 /// The TWI with its registers where `layout` has them, requesting `vector`,
-/// on `wires`.
-pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Twi {
+/// on `wires`. Whether another interrupt that wakes the chip aborts the
+/// receiving of an address is `wake_aborts`. Without, that faults.
+pub fn placed(wires: Wires, layout: Layout, vector: u32, wake_aborts: bool) -> Twi {
     let regs = Regs {
         wires,
         layout,
@@ -318,6 +330,8 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Twi {
         addressed: false,
         foreign: false,
         asleep: false,
+        wake_aborts,
+        aborted: false,
         woke: false,
         stopped_at: None,
     };
@@ -607,7 +621,7 @@ impl<'a> Slave<'a> {
     }
 
     fn check(&self) -> Result<(), Stopped> {
-        if self.cx.regs(|regs| regs.enabled()) { Ok(()) } else { Err(Stopped) }
+        if self.cx.regs(|regs| regs.enabled() && !regs.aborted) { Ok(()) } else { Err(Stopped) }
     }
 
     /// Whether `input` reads high now: see [`read`].
@@ -770,28 +784,37 @@ impl<'a> Slave<'a> {
     /// Serve the bus from a START to a STOP.
     async fn serve(&mut self) -> Result<(), Stopped> {
         loop {
-            let address = match self.byte(None).await? {
-                Frame::Byte(address) => address,
-                Frame::Condition(Condition::Start) => continue,
-                Frame::Condition(Condition::Stop) => break,
+            let ended = match self.transfer().await {
+                Err(Stopped) if self.cx.regs(|regs| std::mem::take(&mut regs.aborted)) => {
+                    self.sda(true);
+                    self.follow().await
+                }
+                ended => ended,
             };
-            self.fall().await?;
-            let matched = self
-                .cx
-                .access(|regs, bus| regs.answer(address).map_err(|fault| bus.fault(fault)).ok());
-            let condition = match matched.ok_or(Stopped)? {
-                None => self.follow().await?,
-                Some(Match::Own { read: true }) => self.transmit(address).await?,
-                Some(Match::Own { read: false }) => self.receive(address, false).await?,
-                Some(Match::General) => self.receive(address, true).await?,
-            };
-            if condition == Condition::Stop {
+            if ended? == Condition::Stop {
                 break;
             }
         }
         let now = self.cx.now();
         self.cx.regs(|regs| regs.stopped_at = Some(now));
         Ok(())
+    }
+
+    /// Take what follows a START, up to the next START or STOP.
+    async fn transfer(&mut self) -> Result<Condition, Stopped> {
+        let address = match self.byte(None).await? {
+            Frame::Byte(address) => address,
+            Frame::Condition(condition) => return Ok(condition),
+        };
+        self.fall().await?;
+        let matched =
+            self.cx.access(|regs, bus| regs.answer(address).map_err(|fault| bus.fault(fault)).ok());
+        match matched.ok_or(Stopped)? {
+            None => self.follow().await,
+            Some(Match::Own { read: true }) => self.transmit(address).await,
+            Some(Match::Own { read: false }) => self.receive(address, false).await,
+            Some(Match::General) => self.receive(address, true).await,
+        }
     }
 
     /// Slave receiver mode, from the ninth clock of the address: table
@@ -1142,24 +1165,36 @@ impl Registers for Regs {
     }
 
     /// See the module's "In the sleep modes other than idle".
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         self.asleep = sleep::stops_io(mode);
-        let at_work = self.busy || self.pending.is_some() || self.addressed && !self.twint;
-        if self.enabled() && (at_work || self.shifting) {
-            return Err(PeripheralFault::Unmodelled {
-                what: if self.asleep {
-                    "a sleep mode that stops clkI/O with the TWI at work"
-                } else {
-                    "another interrupt waking the chip while the TWI receives an address"
-                },
-            });
+        if !self.enabled() {
+            return Ok(false);
         }
-        if self.asleep && self.addressed {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode that stops clkI/O with the TWI addressed as slave",
-            });
+        if self.busy {
+            if self.asleep {
+                cx.report(Finding::clock_stopped(cx.time(), "the TWI as a master at work"));
+            }
+            if let Some(domain) = cx.shared::<Shared>().twi_clock {
+                cx.gate(domain, !self.asleep);
+            }
+            return Ok(false);
         }
-        Ok(false)
+        let receiving = self.shifting || self.addressed && !self.twint;
+        let what = match (self.asleep, receiving) {
+            (true, _) if receiving || self.pending.is_some() => {
+                "a sleep mode that stops clkI/O with the TWI at work"
+            }
+            (true, _) if self.addressed => {
+                "a sleep mode that stops clkI/O with the TWI addressed as slave"
+            }
+            (false, true) if self.wake_aborts => {
+                self.aborted = true;
+                return Ok(true);
+            }
+            (false, true) => "another interrupt waking the chip while the TWI receives an address",
+            _ => return Ok(false),
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// See `power.rs`.

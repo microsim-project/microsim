@@ -13,9 +13,9 @@
 //! a timer counts, which is a finding (`timer.rs`), and a byte sent to the SPI
 //! as a slave (`spi.rs`).
 //!
-//! What a mode does that the model does not cover faults:
-//! the TWI at work (`twi.rs`), Timer/Counter2 running synchronously in
-//! power-save and extended standby mode, which do not stop it, and
+//! What a mode does that the model does not cover faults: the TWI during
+//! another master's transfer (`twi.rs`), Timer/Counter2 running synchronously
+//! in power-save and extended standby mode, which do not stop it, and
 //! Timer/Counter4 running from the PLL. The PLL is to be disabled before those
 //! modes: one that is not is a finding in power-down and power-save mode, and
 //! locks anew as the chip wakes (`pll.rs`). So do the standby modes without a

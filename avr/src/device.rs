@@ -338,6 +338,9 @@ pub(crate) enum Model {
         /// The pins of SCL and SDA.
         scl: Pin,
         sda: Pin,
+        /// Whether another interrupt that wakes the chip aborts the receiving
+        /// of an address.
+        wake_aborts: bool,
     },
     Wdt {
         layout: Layout,
@@ -866,7 +869,9 @@ fn plan_twi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout(peripheral, name, &twi::REGISTERS)?;
     let vector = planner.vector(peripheral, "TWI")?;
     let [scl, sda] = ["SCL", "SDA"].map(|signal| planner.signal(peripheral, signal));
-    planner.add(name, addresses, Model::Twi { layout, vector, scl: scl?, sda: sda? });
+    let wake_aborts = peripheral.variant.as_deref() == Some("wake_aborts");
+    let model = Model::Twi { layout, vector, scl: scl?, sda: sda?, wake_aborts };
+    planner.add(name, addresses, model);
     Ok(())
 }
 

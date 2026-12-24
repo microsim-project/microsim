@@ -82,6 +82,7 @@ checked = true
 
 [peripheral.TWI]
 kind = "twi"
+variant = "wake_unspecified"
 gate = { register = "CPU.PRR", bit = 7, off_when = 1, reset = true }
 checked = true
 

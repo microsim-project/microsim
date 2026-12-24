@@ -97,6 +97,7 @@ UDR1 = 0xCE
 
 [peripheral.TWI]
 kind = "twi"
+variant = "wake_aborts"
 gate = { register = "CPU.PRR0", bit = 7, off_when = 1, reset = true }
 checked = true
 

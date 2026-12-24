@@ -1,5 +1,10 @@
 # The 2-wire serial interface. DS40002211A chapter 24.
 
+# DS40002211A section 24.5.4: "If another interrupt (for example, INT0)
+# occurs during TWI Power-down address match and wakes up the CPU, the TWI aborts
+# operation".
+variants = ["wake_aborts"]
+
 # Table 14-1.
 interrupts = ["TWI"]
 

@@ -2352,10 +2352,11 @@ const USB_BUS: &str = "USB BUS";
 /// Whether the peripheral of `model` runs from clkI/O. DS40002061B section
 /// 9.1.2: it "is used by the majority of the I/O modules, like
 /// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
-/// ports and the external interrupts see their pins in sleep, and the TWI
-/// its address, and the watchdog counts on. Self-programming is timed by the
-/// calibrated RC oscillator, and halts the core. The ADC has clkADC, which
-/// runs in ADC noise reduction mode (section 9.1.5).
+/// ports and the external interrupts see their pins in sleep, and the TWI,
+/// which stops its clock itself, its address, and the watchdog counts on.
+/// Self-programming is timed by the calibrated RC oscillator, and halts the
+/// core. The ADC has clkADC, which runs in ADC noise reduction mode (section
+/// 9.1.5).
 fn on_io_clock(model: &Model) -> bool {
     match model {
         Model::Timer8 { .. }
@@ -2467,6 +2468,7 @@ fn clocked(
     });
     let mut gates = Vec::new();
     let mut timer2_clock = None;
+    let mut twi_clock = None;
     for Planned { name, addresses, model } in &device.models {
         let gated = device.power.gated.iter().find(|gated| gated.name == *name);
         let mut domain = None;
@@ -2476,6 +2478,12 @@ fn clocked(
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, own);
             timer2_clock = Some(own);
+        } else if let Model::Twi { .. } = model {
+            // It stops its clock itself in sleep, as only a master's stops.
+            let own = chip.add_domain(DomainId::CHIP, true);
+            let id = chip.io.peripherals.find(name).expect("the models were added");
+            chip.place(id, own);
+            twi_clock = Some(own);
         } else if on_io_clock(model) {
             domain = gated.map(|_| chip.add_domain(io_clock, true));
             let id = chip.io.peripherals.find(name).expect("the models were added");
@@ -2495,6 +2503,7 @@ fn clocked(
     let shared = Shared {
         io_clock: Some(io_clock),
         timer2_clock,
+        twi_clock,
         usb: usb.unwrap_or_default(),
         usb_endpoints: dpram.map(usb::endpoints::Endpoints::new).unwrap_or_default(),
         ..Shared::default()
@@ -2570,9 +2579,9 @@ fn add_model(
             let wires = wiring.spi.expect("the SPI is wired");
             peripherals.push(name, spi::placed(wires, layout.clone(), *vector))
         }
-        Model::Twi { layout, vector, .. } => {
+        Model::Twi { layout, vector, wake_aborts, .. } => {
             let wires = wiring.twi.expect("the TWI is wired");
-            peripherals.push(name, twi::placed(wires, layout.clone(), *vector))
+            peripherals.push(name, twi::placed(wires, layout.clone(), *vector, *wake_aborts))
         }
         Model::Wdt { layout, kind, vector } => {
             let (hz, always_on) = (wiring.watchdog_hz, wiring.wdton);

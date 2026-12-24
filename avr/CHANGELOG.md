@@ -50,6 +50,11 @@ What changes for users of `microsim-avr`.
 - The SPI as a slave can sleep in the modes that stop clkI/O. It holds its
   shift register, and the edges of SCK that it loses while it is selected are a
   `FindingKind::ClockStopped`. It faulted before.
+- The TWI as a master at work in a sleep mode other than idle holds the bus until
+  the chip wakes, and is a `FindingKind::ClockStopped`. It faulted before.
+- ATmega32U4, ATmega168P and ATmega2560: another interrupt that wakes the chip
+  while the TWI receives an address aborts that. It faulted before, and still
+  does on the ATmega328P, whose datasheet does not say what happens.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.
