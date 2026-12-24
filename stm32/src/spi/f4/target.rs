@@ -41,7 +41,7 @@ use microsim_core::sim::net::{Change, Drive, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BIDIMODE, CPHA, CPOL, LSBFIRST, MSTR, Regs, SLVFM, SPE, SSI, SSM};
+use super::{BIDIMODE, CPHA, CPOL, CRCEN, LSBFIRST, MSTR, Regs, SLVFM, SPE, SSI, SSM};
 
 /// What reads of the inputs are reported as.
 const BY: &str = "an SPI target";
@@ -121,7 +121,7 @@ pub(super) async fn follow(cx: &Cx<Regs>) {
 
 impl Regs {
     pub(super) fn is_target(&self) -> bool {
-        self.cr1 & (SPE | MSTR) == SPE
+        self.cr1 & MSTR == 0 && (self.cr1 & SPE != 0 || self.stopping)
     }
 
     /// Whether the last bit of the target's frame is still to come, which is
@@ -133,8 +133,16 @@ impl Regs {
     }
 
     /// Start as a target, or stop.
+    ///
+    /// An SCK that ran with CRCEN before SPE has disturbed the STM32F4's CRC.
     pub(super) fn switch_target(&mut self, cx: &mut BusCx) {
         let sck = cx.nets.level(self.pins.sck_in);
+        if self.traits.has_f4_crc && self.is_target() && self.cr1 & CRCEN != 0 {
+            let since = (Bound::Excluded(self.crc.watched), Bound::Included(cx.time()));
+            let mut changes = cx.nets.changes_in(self.pins.sck_in, since);
+            self.crc.disturbed |= changes.any(|change| is_edge(&change));
+        }
+        self.crc.watched = cx.time();
         self.target = Target { seen: cx.time(), sck, ..Target::IDLE };
         cx.drive(self.pins.miso, Drive::HighZ);
     }
@@ -189,6 +197,8 @@ impl Regs {
         for Change { time, from, to } in changes {
             self.target.sck = to;
             if !self.target.selected {
+                let edge = is_edge(&Change { time, from, to });
+                self.crc.disturbed |= self.traits.has_f4_crc && self.cr1 & CRCEN != 0 && edge;
                 continue;
             }
             if self.in_stop(time, cx) {
@@ -196,9 +206,12 @@ impl Regs {
                     what: "an SCK that runs in Stop mode while an SPI target is selected",
                 });
             }
-            let plain = |level| matches!(level, Level::High | Level::Low);
-            if self.known_sck(to, time, cx) && plain(from) {
+            if self.known_sck(to, time, cx) && is_plain(from) {
                 self.edge(time, to == Level::High, cx)?;
+                if self.stopping && !self.target_busy() {
+                    self.switch(false, cx);
+                    return Ok(());
+                }
             }
         }
         if !selected && self.target.selected {
@@ -247,8 +260,8 @@ impl Regs {
         }
         self.target.selected = false;
         self.target.edges = 0;
-        // Table 5-35, tdis(SO): 2 to 4 Tpclk, and 5 ns.
-        self.target.release = Some(cx.cycle + 2 * self.pclk);
+        // Table 5-35 has 2 to 4 Tpclk, and 5 ns, for tdis(SO).
+        self.target.release = Some(cx.cycle + self.traits.miso_release * self.pclk);
         Ok(())
     }
 
@@ -346,6 +359,16 @@ impl Regs {
             // Datasheet V1.1.
             cx.report(Finding::setup_time(self.pins.nss_in, time, BY));
         }
+        if self.crc.disturbed {
+            // RM0383 rev 4 section 20.3.6: "the CRC is sensitive to the SCK
+            // slave input clock as soon as CRCEN is set, and this, whatever the
+            // value of the SPE bit", and "even if a high level is applied on
+            // the NSS pin".
+            return Err(PeripheralFault::Unmodelled {
+                what: "a frame to an SPI target whose CRC counts an SCK that ran while the \
+                       target was not selected or not enabled",
+            });
+        }
         let sends = self.sends() && self.has_out();
         let cpha = self.cr1 & CPHA != 0;
         if sends && self.traits.has_an1034 && self.target.has_sent {
@@ -358,7 +381,7 @@ impl Regs {
         }
         self.target.has_sent |= sends;
         self.crc.in_frame = false;
-        self.target.out = sends.then(|| self.next_out());
+        self.target.out = if sends || !self.sends() { self.next_frame() } else { None };
         if !cpha {
             // It has been there since before the edge.
             self.target.miso = self.bit(self.target.out, 0);
@@ -399,7 +422,12 @@ impl Regs {
         let (divider, inclusive) = self.traits.target_limit;
         let limit = u64::from(self.bits() - 1) * divider * self.pclk;
         let fast = self.cr2 & SLVFM != 0;
-        if taken < limit || (taken == limit && !fast && !inclusive) {
+        let periods = u64::from(self.bits() - 1);
+        // Certain, though `taken` is up to a cycle short.
+        let too_fast = self.traits.target_fastest.is_some_and(|fastest| {
+            periods * cx.clock.hz() > fastest(self.conditions(cx)) * (taken + 1)
+        });
+        if too_fast || taken < limit || (taken == limit && !fast && !inclusive) {
             cx.report(Finding::clock_frequency(self.pins.sck_in, time, BY));
         }
         if fast && taken > limit + 1 {
@@ -411,6 +439,16 @@ impl Regs {
         }
         Ok(())
     }
+}
+
+/// Whether a level is high or low.
+fn is_plain(level: Level) -> bool {
+    matches!(level, Level::High | Level::Low)
+}
+
+/// Whether a change goes from high to low or back.
+fn is_edge(change: &Change) -> bool {
+    is_plain(change.from) && is_plain(change.to)
 }
 
 /// The cycles of HCLK from `from` to `to`. What the pins did took less than one

@@ -4,6 +4,7 @@
 //! The model is [`microsim_stm32::spi::f4`], with the [`Traits`] of each chip's
 //! interface.
 
+use microsim_stm32::clocks::Apb;
 pub use microsim_stm32::spi::f4::*;
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
 
@@ -32,24 +33,24 @@ pub const F040_REGISTERS: &[ModelledRegister] = &[
 
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F030, description, cx);
+    add_with(&F030, Apb::One, description, cx);
 }
 
 /// Add the PY32F002B's SPI interface, but for the bits that [`crate::f002b`]
 /// takes away.
 pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(&F002B, description, cx);
+    add_with(&F002B, Apb::One, description, cx);
 }
 
 /// Add the PY32F002B-C's SPI interface, but for the bits that
 /// [`crate::f002b_c`] takes away.
 pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(&F002B_C, description, cx);
+    add_with(&F002B_C, Apb::One, description, cx);
 }
 
 /// Add the PY32F040's SPI interface.
 pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&F040, description, cx);
+    add_with(&F040, Apb::One, description, cx);
 }
 
 /// Table 5-35 of the datasheets of the PY32F030 (V1.8), the PY32F003 (V1.9) and
@@ -57,34 +58,46 @@ pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut C
 const F030: Traits = Traits {
     has_dff: false,
     frames: None,
+    has_clrtxfifo: false,
     full: 3,
     packs: true,
     cr2_reserved: 0b11 << 3,
-    fastest: 12_000_000,
+    fastest: |_| 12_000_000,
+    target_fastest: None,
     target_limit: (4, false),
     nss_setup: 4,
+    miso_release: 2,
+    busy_delay: 0,
+    receives_at_capture: false,
+    target_finishes: false,
+    without_clock: true,
     has_crc: false,
+    has_f4_crc: false,
     has_i2s: false,
-    request: dma::request,
+    models_i2s: true,
+    request: Some(dma::request),
+    has_es0287: false,
     has_an1034: false,
     has_an1065: true,
 };
 /// AN1065 is about the PY32F030, PY32F003 and PY32F002A.
 const F002B: Traits = Traits { has_dff: true, has_an1065: false, ..F030 };
-const F002B_C: Traits = Traits { frames: Some(2), full: 1, target_limit: (8, true), ..F002B };
+const F002B_C: Traits =
+    Traits { frames: Some(2), has_clrtxfifo: true, full: 1, target_limit: (8, true), ..F002B };
 /// PY32F040 Datasheet V1.1 table 5-39 has the limits: 24 MHz for a controller,
 /// and for a target 18 MHz, a quarter of the fastest PCLK.
 const F040: Traits = Traits {
     frames: Some(4),
+    has_clrtxfifo: true,
     full: 3,
     packs: false,
     cr2_reserved: 0xFF << 8 | 1 << 3,
-    fastest: 24_000_000,
+    fastest: |_| 24_000_000,
     target_limit: (4, true),
     nss_setup: 2,
     has_crc: true,
     has_i2s: true,
-    request: dma::f040_request_number,
+    request: Some(dma::f040_request_number),
     has_an1034: true,
     ..F002B
 };

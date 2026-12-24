@@ -10,17 +10,25 @@
 //! CRCERR is set if it is not what SPI_RXCRCR has. A DMA channel that writes
 //! the last of its items to SPI_DR has the same done (section 29.3.13.3).
 //!
+//! On the STM32F4 it works in the receive-only modes and the bidirectional ones
+//! too, and an SCK that runs while a target is not selected or not enabled
+//! disturbs its CRC (RM0383 rev 4 section 20.3.6). The frame after that is a
+//! fault, unless CRCEN is cleared and set before it.
+//!
 //! The model clears CRCNEXT as the CRC's frame starts, which the manual does
 //! not say. Section 29.3.13.2 has the CRC follow the frame "currently
 //! processed", and section 29.5.1 has CRCNEXT set after "the last data is
 //! written". They agree with TXFIFO empty.
 //!
-//! A fault: CRCEN with BIDIMODE or RXONLY, as it "can only be used in full
-//! duplex mode", an even polynomial, and LSBFIRST, of which the section does
-//! not say what order it gives the CRC. A read of the CRC with BSY set is a
-//! finding, as it "will likely read an incorrect value".
+//! A fault: CRCEN with LSBFIRST, of which the section does not say what order
+//! it gives the CRC, and on the PY32F040 an even polynomial, and CRCEN with
+//! BIDIMODE or RXONLY, as it "can only be used in full duplex mode". A read of
+//! the CRC with BSY set is a finding, as it "will likely read an incorrect
+//! value".
 // TODO: check on hardware when CRCNEXT clears, and what the CRC is with
 // LSBFIRST.
+
+use microsim_core::sim::Time;
 
 /// The CRCs and what is to become of them.
 #[derive(Clone)]
@@ -36,6 +44,10 @@ pub(super) struct Crc {
     pub(super) after_dma: bool,
     /// The frame under way is the CRC's.
     pub(super) in_frame: bool,
+    /// SCK has disturbed the CRC of a target, on the STM32F4, and up to when
+    /// that has been looked for.
+    pub(super) disturbed: bool,
+    pub(super) watched: Time,
 }
 
 impl Crc {
@@ -46,10 +58,13 @@ impl Crc {
         error: false,
         after_dma: false,
         in_frame: false,
+        disturbed: false,
+        watched: Time::ZERO,
     };
 
-    /// Take CRCEN being set.
-    pub(super) fn restart(&mut self) {
+    /// Take CRCEN being set at `time`.
+    pub(super) fn restart(&mut self, time: Time) {
+        (self.disturbed, self.watched) = (false, time);
         (self.sent, self.received) = (0, 0);
         self.after_dma = false;
     }

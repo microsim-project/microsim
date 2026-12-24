@@ -357,6 +357,9 @@ impl Regs {
         if value & !0xFBF != 0 {
             return refuse("a reserved bit of SPI_I2SCFGR");
         }
+        if value & I2SMOD != 0 && !self.traits.models_i2s {
+            return refuse("the SPI's I2S mode (SPI_I2SCFGR I2SMOD)");
+        }
         if changed & I2SMOD != 0 && (self.cr1 & SPE != 0 || self.stopping) {
             return refuse("changing I2SMOD while SPE is set");
         }
@@ -418,7 +421,7 @@ impl Regs {
     fn switch_i2s(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        self.pclk = shared.clocks.apb_divider();
+        self.pclk = shared.clocks.divider(self.apb);
         self.enabled += 1;
         let I2s { cfgr, pr, .. } = self.i2s;
         if on {

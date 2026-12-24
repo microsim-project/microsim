@@ -1,8 +1,9 @@
-//! The SPI of Puya's PY32F0, as a controller and as a target.
+//! The SPI of the STM32F4 series and of Puya's PY32F0, as a controller and as a
+//! target.
 //!
 //! The sections cited are those of the PY32F030 Reference Manual V1.6 ("RM"),
 //! whose chapter 27 describes it, unless they name another document. What a
-//! chip has of its own is in [`Traits`].
+//! chip has of its own is in [`Traits`]. What the STM32F4 has comes last.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function shifts frames over the
@@ -156,11 +157,48 @@
 // holds, what a half-word access does with frames of 8 bits, when in the last
 // period of SCK BSY clears, and what a target sends without SPE toggled.
 //!
-//! No document says what a register does with the clock off in RCC. Puya's HAL
-//! clears bits in SPI_CR1 or SPI_I2SCFGR, as it deinitialises an SPI or I2S,
-//! before it has ever enabled the clock. The model has that work while the
-//! register is 0: it reads as 0, and writing 0 does nothing. Any other access
-//! with the clock off is a fault.
+//! The STM32F411's (RM0383 rev 4 chapter 20) is the PY32F040's but for this:
+//!
+//! - In place of the FIFOs it has a Tx and an Rx buffer of one frame, and no
+//!   FTLVL, FRLVL and CLRTXFIFO. A write of SPI_DR with TXE clear "overwrites
+//!   the data previously written to the Tx buffer" (section 20.3.5), which is a
+//!   finding. A read "returns the value held in the Rx buffer" (section
+//!   20.5.4), read before or not. With frames of 8 bits, only the low byte of a
+//!   larger access counts.
+//! - Section 20.5 has accesses by half-words and words. SPI_DR takes bytes too,
+//!   with frames of 8 bits, as ST's HAL does them.
+//! - BSY rises two periods of PCLK after the write that starts a controller
+//!   (section 20.3.5).
+//! - RXNE rises "on the last sampling clock edge" of a controller's frame, and
+//!   not at its end.
+//! - A target for which SPE is cleared finishes the frame under way (section
+//!   20.3.8). The model does the same for one that sends, as the workaround of
+//!   ES0287 rev 6 section 2.11.5 has it.
+//! - The CRC works in every direction (section 20.3.6). In a receive-only mode,
+//!   the frame that begins with CRCNEXT set is the CRC's.
+//! - SPI1, SPI4 and SPI5 are on PCLK2, and SPI2 and SPI3 on PCLK1. DS10314 rev
+//!   8 table 60 has the fastest SCKs, which depend on that, on VDD and on the
+//!   direction, and fPCLK / 2 for a target (section 20.2.1).
+//! - Findings, from ES0287 rev 6: clearing SPE of a controller that only
+//!   receives after RXNE rises and before SCK captures the next bit (section
+//!   2.11.1), making a controller of a receive-only target without SPE (section
+//!   2.11.2), and CRCEN with an even polynomial (section 2.11.3).
+//! - Any access with the clock off in RCC is a fault.
+//! - The I2S registers are there, but I2SMOD is a fault. So is TI mode, FRF.
+//!
+//! Not in the model, from ES0287 rev 6: the last bit that a controller loses if
+//! the pad of SCK is slow for PCLK (section 2.11.4), and the BSY of a target
+//! that at times stays set (section 2.11.5).
+// TODO: check on hardware on the STM32F411: when CRCNEXT clears, that SPI_DR
+// takes a byte with frames of 16 bits and what it sends then, what SPI_DR reads
+// before a first frame, and for how long clearing SPE keeps the next frame of a
+// receive-only controller from starting.
+//!
+//! No document says what a PY32's register does with the clock off in RCC.
+//! Puya's HAL clears bits in SPI_CR1 or SPI_I2SCFGR, as it deinitialises an SPI
+//! or I2S, before it has ever enabled the clock. The model has that work while
+//! the register is 0: it reads as 0, and writing 0 does nothing. Any other
+//! access with the clock off is a fault.
 //!
 //! RCC may stop the clock of an SPI. A controller with frames to shift stands
 //! still until the clock is back, which is a finding, and then goes on where it
@@ -182,6 +220,7 @@ mod target;
 
 use std::cmp::Ordering;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crc::Crc;
 use i2s::I2s;
@@ -192,9 +231,13 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 use target::Target;
 
-use crate::dmamux::{Requests, Serving};
+use crate::clocks::{Apb, apb_of};
+use crate::dmamux::{Progress, Requests, request_of};
 use crate::gate::{Gate, Hold};
-use crate::{Context, Direction, Names, PeripheralDescription, Shared, input_signal};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal, supply,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -207,7 +250,7 @@ pub mod reg {
     pub const CR2: u32 = 0x04;
     pub const SR: u32 = 0x08;
     pub const DR: u32 = 0x0C;
-    /// This and the next two are the PY32F040's alone.
+    /// This and the next two are the PY32F040's and the STM32F4's.
     pub const CRCPR: u32 = 0x10;
     pub const RXCRCR: u32 = 0x14;
     pub const TXCRCR: u32 = 0x18;
@@ -226,11 +269,11 @@ pub const LSBFIRST: u32 = 1 << 7;
 pub const SSI: u32 = 1 << 8;
 pub const SSM: u32 = 1 << 9;
 pub const RXONLY: u32 = 1 << 10;
-/// Frames of 16 bits, on the PY32F002B: its reference manual V1.0 section
-/// 21.4.1. The others have DS.
+/// Frames of 16 bits, on the STM32F4 and the PY32F002B: the latter's reference
+/// manual V1.0 section 21.4.1. The others have DS.
 pub const DFF: u32 = 1 << 11;
-/// This and CRCEN are the PY32F040's alone: its reference manual V0.2 section
-/// 29.5.1.
+/// This and CRCEN are the PY32F040's and the STM32F4's: the former's reference
+/// manual V0.2 section 29.5.1.
 pub const CRCNEXT: u32 = 1 << 12;
 pub const CRCEN: u32 = 1 << 13;
 pub const BIDIOE: u32 = 1 << 14;
@@ -243,6 +286,8 @@ pub const SSOE: u32 = 1 << 2;
 /// Of the PY32F002B-C and the PY32F040: section 21.4.2 of the PY32F002B-C
 /// Reference Manual V1.0.
 pub const CLRTXFIFO: u32 = 1 << 4;
+/// TI mode, on the STM32F4: RM0383 rev 4 section 20.5.2.
+pub const FRF: u32 = 1 << 4;
 pub const ERRIE: u32 = 1 << 5;
 pub const RXNEIE: u32 = 1 << 6;
 pub const TXEIE: u32 = 1 << 7;
@@ -256,7 +301,7 @@ pub const SLVFM: u32 = 1 << 15;
 // SPI_SR, section 27.4.3.
 pub const RXNE: u32 = 1 << 0;
 pub const TXE: u32 = 1 << 1;
-/// The PY32F040's alone.
+/// The PY32F040's and the STM32F4's.
 pub const CRCERR: u32 = 1 << 4;
 pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
@@ -270,6 +315,14 @@ pub const FTLVL: u32 = 0b11 << 11;
 /// 0F00h.
 // TODO: check on hardware that they read as zero after such a write.
 const CR2_READ_ONLY: u32 = 0b111 << 8;
+
+/// What ES0287 rev 6 section 2.11.3 has of the CRC.
+const EVEN_POLYNOMIAL: &str =
+    "the CRC of an SPI is wrong with an even polynomial (ES0287 rev 6 section 2.11.3)";
+
+/// The DMA requests, in the order of [`Regs::lines`].
+const TX: usize = 0;
+const RX: usize = 1;
 
 /// The bytes each FIFO holds: 32 bits (section 27.3.9.1).
 const FIFO: usize = 4;
@@ -293,9 +346,14 @@ pub struct Traits {
     /// DFF in SPI_CR1 gives the size of a frame, and of what sets RXNE, in
     /// place of DS and FRXTH in SPI_CR2.
     pub has_dff: bool,
-    /// The frames of either size that a FIFO holds, if not 32 bits. SPI_CR2 has
-    /// CLRTXFIFO then.
+    /// The frames of either size that a FIFO holds, if not 32 bits.
+    ///
+    /// With one, they are the STM32F4's Tx and Rx buffers: a read gives what
+    /// the Rx buffer holds, read before or not, and a write overwrites the Tx
+    /// buffer.
     pub frames: Option<usize>,
+    /// SPI_CR2 has CLRTXFIFO.
+    pub has_clrtxfifo: bool,
     /// What FTLVL and FRLVL have for a full FIFO.
     pub full: u32,
     /// An access to SPI_DR may have two frames of 8 bits.
@@ -303,18 +361,40 @@ pub struct Traits {
     /// The bits of SPI_CR2 that are refused.
     pub cr2_reserved: u32,
     /// The fastest SCK of a controller, in hertz.
-    pub fastest: u64,
+    pub fastest: fn(Conditions) -> u64,
+    /// The fastest SCK of a target, in hertz, besides `target_limit`.
+    pub target_fastest: Option<fn(Conditions) -> u64>,
     /// What fPCLK is divided by for the fastest SCK of a target, without SLVFM,
     /// and whether SCK can be as fast as that.
     pub target_limit: (u64, bool),
     /// The periods of PCLK that NSS has to be low before SCK, tsu(NSS).
     pub nss_setup: u64,
+    /// The periods of PCLK from a rise of NSS to the release of MISO, tdis(SO).
+    pub miso_release: u64,
+    /// The periods of PCLK from the write of SPI_DR that starts a controller to
+    /// when BSY is set.
+    pub busy_delay: u64,
+    /// A controller's frame is in the Rx buffer at the edge that captures its
+    /// last bit, and not at the end of the frame.
+    pub receives_at_capture: bool,
+    /// A target for which SPE is cleared during a frame finishes it.
+    pub target_finishes: bool,
+    /// SPI_CR1 at 0 can be read, and written with 0, with the clock off in RCC,
+    /// and so can SPI_CR2 and SPI_I2SCFGR.
+    pub without_clock: bool,
     /// It has the CRC.
     pub has_crc: bool,
-    /// It has I2S mode.
+    /// The CRC is as RM0383 has it: it works in every direction, and SCK
+    /// disturbs that of a target that is not selected or not enabled.
+    pub has_f4_crc: bool,
+    /// It has the registers of I2S mode.
     pub has_i2s: bool,
-    /// The number of a request in SYSCFG_CFGR3.
-    pub request: fn(&str, &str) -> u32,
+    /// I2S mode is modelled.
+    pub models_i2s: bool,
+    /// The number of a request in SYSCFG_CFGR3, on a chip that has it.
+    pub request: Option<fn(&str, &str) -> u32>,
+    /// The errata of ES0287 rev 6 section 2.11 hold.
+    pub has_es0287: bool,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
     pub has_an1034: bool,
     /// What Puya's application note AN1065 V1.6 section 8 says of a target with
@@ -322,9 +402,101 @@ pub struct Traits {
     pub has_an1065: bool,
 }
 
+/// What the fastest SCK depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct Conditions {
+    /// The APB that the interface is on.
+    pub apb: Apb,
+    /// VDD in microvolts, if the chip has a voltage.
+    pub vdd: Option<i64>,
+    /// The settings have it send, and receive.
+    pub sends: bool,
+    pub receives: bool,
+}
+
+/// The registers of the STM32F4's SPI, with the reset values of RM0383 rev 4
+/// section 20.5.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXE) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(7) },
+    ModelledRegister { name: "RXCRCR", offset: reg::RXCRCR, reset: Some(0) },
+    ModelledRegister { name: "TXCRCR", offset: reg::TXCRCR, reset: Some(0) },
+    ModelledRegister { name: "I2SCFGR", offset: reg::I2SCFGR, reset: Some(0) },
+    ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(2) },
+];
+
+/// The STM32F4's. DS10314 rev 8 table 60 has the times, and tdis(SO), 5 to 12
+/// ns, is less than a cycle.
+const TRAITS: Traits = Traits {
+    has_dff: true,
+    frames: Some(1),
+    has_clrtxfifo: false,
+    full: 0,
+    packs: false,
+    cr2_reserved: 0xFF << 8 | 1 << 3,
+    fastest,
+    target_fastest: Some(target_fastest),
+    target_limit: (2, true),
+    nss_setup: 3,
+    miso_release: 0,
+    busy_delay: 2,
+    receives_at_capture: true,
+    target_finishes: true,
+    without_clock: false,
+    has_crc: true,
+    has_f4_crc: true,
+    has_i2s: true,
+    models_i2s: false,
+    request: None,
+    has_es0287: true,
+    has_an1034: false,
+    has_an1065: false,
+};
+
+/// 2.7 V and 3 V in microvolts, which table 60 has the faster SCKs above.
+const VDD_2V7: i64 = 2_700_000;
+const VDD_3V0: i64 = 3_000_000;
+
+/// The fastest SCK of a controller: DS10314 rev 8 table 60.
+///
+/// Without BIDIMODE nothing tells one that ignores what it receives from one in
+/// full duplex, so it has the limit of the latter.
+fn fastest(on: Conditions) -> u64 {
+    // A chip without a voltage is taken to have enough.
+    let vdd = on.vdd.unwrap_or(i64::MAX);
+    match on.apb {
+        Apb::Two if !on.receives || vdd >= VDD_3V0 => 50_000_000,
+        Apb::Two if vdd >= VDD_2V7 => 42_000_000,
+        Apb::One | Apb::Two => 25_000_000,
+    }
+}
+
+/// The fastest SCK of a target: DS10314 rev 8 table 60.
+fn target_fastest(on: Conditions) -> u64 {
+    match on.apb {
+        Apb::Two if !on.sends => 50_000_000,
+        Apb::Two if on.vdd.is_none_or(|vdd| vdd >= VDD_2V7) => 38_000_000,
+        Apb::One | Apb::Two => 25_000_000,
+    }
+}
+
+/// Add the STM32F4's SPI interface, on the APB whose enable register gates it.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let apb = apb_of(chip, &description.name).expect("an SPI interface is on an APB");
+    add_with(&TRAITS, apb, description, cx);
+}
+
 /// Add an SPI interface with the `traits` of its series, with its SCK, MOSI,
-/// MISO and NSS signals.
-pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
+/// MISO and NSS signals, on `apb`.
+pub fn add_with(
+    traits: &'static Traits,
+    apb: Apb,
+    description: &PeripheralDescription,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
@@ -341,7 +513,9 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
     let pins = Pins { sck, mosi, miso, nss, sck_net, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
     let regs = Regs {
-        lines: ["TX", "RX"].map(|of| (traits.request)(name, of)),
+        apb,
+        lines: ["TX", "RX"].map(|of| traits.request.map(|request| request(name, of))),
+        signals: ["TX", "RX"].map(|of| request_of(name, of).into()),
         ..Regs::new(traits, description, cx.gate(name), irq, pins, requests)
     };
     let last = description.base + description.size - 1;
@@ -458,7 +632,7 @@ impl<'a> Shifter<'a> {
 
     /// Report an SCK that is faster than the datasheet allows.
     fn check_frequency(&self) {
-        let fastest = self.cx.regs(|regs| regs.traits.fastest);
+        let fastest = self.cx.access(|regs, bus| (regs.traits.fastest)(regs.conditions(bus)));
         let too_fast = self.cx.nets(|_, clock| clock.hz() / (2 * self.half) > fastest);
         if too_fast {
             let time = self.cx.nets(|_, clock| clock.time_of_edge(self.cx.now()));
@@ -480,13 +654,7 @@ impl<'a> Shifter<'a> {
             }) else {
                 break;
             };
-            let received = self.frame(start, frame).await?;
-            if frame.input.is_some() {
-                self.cx.access(|regs, bus| {
-                    regs.noting(bus, |regs, _| regs.receive(received));
-                    regs.drive_requests(bus);
-                });
-            }
+            self.frame(start, frame).await?;
             start += 2 * u64::from(self.bits) * self.half;
         }
         if self.cx.regs(|regs| regs.stopping) {
@@ -503,19 +671,28 @@ impl<'a> Shifter<'a> {
         Ok(())
     }
 
-    /// Shift one frame, starting at `start`, which is now, and return what
+    /// Shift one frame, starting at `start`, which is now, and receive what
     /// came in. Returns once the last bit is in: at the
     /// last edge of the frame, or the cycle after with CPHA, as that edge
     /// captures it.
-    async fn frame(&self, start: u64, Frame { out, input }: Frame) -> Result<u16, Disabled> {
+    async fn frame(&self, start: u64, Frame { out, input }: Frame) -> Result<(), Disabled> {
+        let receives_at_capture = self.cx.regs(|regs| regs.traits.receives_at_capture);
         let mut received = 0;
         // The last capture, whose bit is read once its cycle has passed.
         let mut captured: Option<(u32, u64)> = None;
-        let mut read = |captured: &mut Option<(u32, u64)>| {
+        let read = |captured: &mut Option<(u32, u64)>, received: &mut u16| {
             if let Some((shift, cycle)) = captured.take()
                 && input.is_some_and(|input| self.bit_at(input, cycle))
             {
-                received |= 1 << shift;
+                *received |= 1 << shift;
+            }
+        };
+        let receive = |frame| {
+            if input.is_some() {
+                self.cx.access(|regs, bus| {
+                    regs.noting(bus, |regs, bus| regs.take_in(frame, bus));
+                    regs.drive_requests(bus);
+                });
             }
         };
         for index in 0..self.bits {
@@ -535,25 +712,35 @@ impl<'a> Shifter<'a> {
                 self.cx.regs(|regs| regs.last_bit = true);
             }
             self.until(leading).await?;
-            read(&mut captured);
+            read(&mut captured, &mut received);
             self.drive(self.pins.sck, !self.idle);
             if self.cpha {
                 shift_out();
             } else {
                 captured = Some((shift, leading));
+                self.cx.regs(|regs| regs.sampled = leading);
+            }
+            if receives_at_capture && !self.cpha && index == self.bits - 1 {
+                self.until(leading + 1).await?;
+                read(&mut captured, &mut received);
+                receive(received);
             }
             self.until(trailing).await?;
-            read(&mut captured);
+            read(&mut captured, &mut received);
             self.drive(self.pins.sck, self.idle);
             if self.cpha {
                 captured = Some((shift, trailing));
+                self.cx.regs(|regs| regs.sampled = trailing);
             }
         }
         if let Some((_, cycle)) = captured {
             self.until(cycle + 1).await?;
-            read(&mut captured);
+            read(&mut captured, &mut received);
+            receive(received);
+        } else if !receives_at_capture {
+            receive(received);
         }
-        Ok(received)
+        Ok(())
     }
 }
 
@@ -593,9 +780,13 @@ pub struct Regs {
     irq: u32,
     pins: Pins,
     requests: Requests,
-    /// The numbers of its DMA requests in SYSCFG_CFGR3, TX first.
-    lines: [u32; 2],
+    /// The numbers of its DMA requests in SYSCFG_CFGR3, TX first, and their
+    /// signals.
+    lines: [Option<u32>; 2],
+    signals: [Arc<str>; 2],
     traits: &'static Traits,
+    /// The APB it is on.
+    apb: Apb,
     cr1: u32,
     cr2: u32,
     tx: VecDeque<u8>,
@@ -609,6 +800,14 @@ pub struct Regs {
     stopping: bool,
     /// The DMA channel that reads SPI_DR has one item left.
     last_received: bool,
+    /// The last frame read from RXFIFO, which one of a single frame still has.
+    held: u16,
+    /// The cycle from which BSY can be set.
+    busy_from: u64,
+    /// The cycles at which a controller last captured a bit, and at which RXNE
+    /// last rose since SPE was set.
+    sampled: u64,
+    rxne_rose: Option<u64>,
     target: Target,
     /// The cycle at which the chip last went into Stop mode, which stops the
     /// SPI's clock.
@@ -650,8 +849,10 @@ impl Regs {
             irq,
             pins,
             requests,
-            lines: [0; 2],
+            lines: [None; 2],
+            signals: ["", ""].map(Arc::from),
             traits,
+            apb: Apb::One,
             cr1: 0,
             cr2: 0,
             tx: VecDeque::new(),
@@ -660,6 +861,10 @@ impl Regs {
             last_bit: false,
             stopping: false,
             last_received: false,
+            held: 0,
+            busy_from: 0,
+            sampled: 0,
+            rxne_rose: None,
             target: Target::IDLE,
             slept_at: None,
             ovr: false,
@@ -689,6 +894,17 @@ impl Regs {
     /// The bytes that each FIFO holds.
     fn capacity(&self) -> usize {
         self.traits.frames.map_or(FIFO, |frames| frames * self.frame_bytes())
+    }
+
+    /// Whether the FIFOs are the Tx and Rx buffers of the STM32F4.
+    fn is_buffered(&self) -> bool {
+        self.traits.frames == Some(1)
+    }
+
+    /// What the fastest SCK depends on.
+    fn conditions(&self, cx: &BusCx) -> Conditions {
+        let receives = self.cr1 & (BIDIMODE | BIDIOE) != BIDIMODE | BIDIOE;
+        Conditions { apb: self.apb, vdd: supply::vdd(cx), sends: self.sends(), receives }
     }
 
     fn running(&self) -> bool {
@@ -727,6 +943,17 @@ impl Regs {
         self.cr1 & CRCNEXT != 0 || self.crc.after_dma
     }
 
+    /// Take what the next frame sends, if it sends. In a receive-only mode the
+    /// frame can still be the CRC's (RM0383 rev 4 section 20.3.6).
+    fn next_frame(&mut self) -> Option<u16> {
+        if self.sends() {
+            return Some(self.next_out());
+        }
+        self.crc.in_frame = self.crc_waits();
+        self.cr1 &= !CRCNEXT;
+        None
+    }
+
     /// Take the next frame that goes out, of which there is one, from TXFIFO or
     /// the CRC.
     fn next_out(&mut self) -> u16 {
@@ -751,7 +978,7 @@ impl Regs {
             return None;
         }
         self.shifting = true;
-        let out = self.sends().then(|| self.next_out());
+        let out = self.next_frame();
         Some(Frame { out, input: self.input() })
     }
 
@@ -776,6 +1003,15 @@ impl Regs {
             return;
         }
         self.rx.extend(bytes);
+    }
+
+    /// Take a frame that a controller received.
+    fn take_in(&mut self, frame: u16, cx: &BusCx) {
+        let before = self.rxne();
+        self.receive(frame);
+        if self.rxne() && !before {
+            self.rxne_rose = Some(cx.cycle);
+        }
     }
 
     fn txe(&self) -> bool {
@@ -809,9 +1045,12 @@ impl Regs {
 
     /// BSY, which is low "in the bidirectional receive mode of master mode"
     /// (section 27.3.10.3).
-    fn bsy(&self) -> bool {
+    fn bsy(&self, cycle: u64) -> bool {
         if self.is_target() {
             return self.target_busy();
+        }
+        if cycle < self.busy_from {
+            return false;
         }
         let ends = if self.sends() { !self.has_out() } else { self.stopping };
         if self.traits.has_an1034 && self.last_bit && ends {
@@ -827,7 +1066,7 @@ impl Regs {
         (fifo.len().div_ceil(units) as u32).min(self.traits.full)
     }
 
-    fn sr(&self) -> u32 {
+    fn sr(&self, cycle: u64) -> u32 {
         if self.i2s.is_selected() {
             return self.i2s.sr();
         }
@@ -837,7 +1076,7 @@ impl Regs {
             | bit(self.crc.error, CRCERR)
             | bit(self.modf, MODF)
             | bit(self.ovr, OVR)
-            | bit(self.bsy(), BSY)
+            | bit(self.bsy(cycle), BSY)
             | self.level(&self.rx) << 9
             | self.level(&self.tx) << 11
     }
@@ -913,22 +1152,32 @@ impl Regs {
     /// Whether the DMA channel that reads SPI_DR has one item left, besides
     /// one that it is moving.
     fn last_to_receive(&self, cx: &BusCx) -> bool {
-        let routes = &cx.shared::<Shared>().dma;
-        let Some(channel) = routes.channel(self.lines[1]) else { return false };
-        match routes.serving {
-            Some(serving) if serving.channel == channel => serving.left == 1,
-            _ => routes.left.get(channel) == Some(&1),
-        }
+        let left = |Progress { left, serving }| serving.map_or(left, |serving| serving.left);
+        self.progress(RX, cx).map(left) == Some(1)
+    }
+
+    /// What the DMA channel that serves the request `of`, [`TX`] or [`RX`], has
+    /// done.
+    fn progress(&self, of: usize, cx: &BusCx) -> Option<Progress> {
+        cx.shared::<Shared>().dma.progress(&self.signals[of], self.lines[of])
+    }
+
+    /// Whether the DMA is moving the last item of the channel that serves the
+    /// request `of`.
+    fn is_last_item(&self, of: usize, cx: &BusCx) -> bool {
+        let serving = self.progress(of, cx).and_then(|progress| progress.serving);
+        serving.is_some_and(|serving| serving.last)
     }
 
     /// The bytes of an access to SPI_DR: one for a half-word that is the last
-    /// of the DMA channel that serves the request `line`, if `bits` say that it
-    /// moves an odd number of frames (section 27.3.9.6).
-    fn access_bytes(&self, size: Size, line: u32, bits: u32, cx: &BusCx) -> usize {
-        let routes = &cx.shared::<Shared>().dma;
-        let last = |Serving { channel, last, .. }| last && routes.channel(line) == Some(channel);
-        let odd = self.packs_odd(bits) && routes.serving.is_some_and(last);
-        if size == Size::Byte || odd { 1 } else { 2 }
+    /// of the DMA channel that serves the request `of`, if `bits` say that it
+    /// moves an odd number of frames (section 27.3.9.6). The STM32F4 uses "only
+    /// the LSB of the register" with frames of 8 bits (RM0383 rev 4 section
+    /// 20.5.4).
+    fn access_bytes(&self, size: Size, of: usize, bits: u32, cx: &BusCx) -> usize {
+        let low = self.is_buffered() && self.frame_bytes() == 1;
+        let odd = self.packs_odd(bits) && self.is_last_item(of, cx);
+        if size == Size::Byte || odd || low { 1 } else { 2 }
     }
 
     /// A fault if an access to SPI_DR of `bytes` bytes does not go with the
@@ -1010,7 +1259,7 @@ impl Regs {
                     self.ovr = false;
                     self.ovr_read = false;
                 }
-                let sr = self.sr();
+                let sr = self.sr(cx.cycle);
                 if self.i2s.is_selected() {
                     self.i2s.read_sr();
                 }
@@ -1020,7 +1269,7 @@ impl Regs {
             reg::DR => self.read_dr(size, cx)?,
             reg::CRCPR if self.traits.has_crc => u32::from(self.crc.polynomial),
             reg::RXCRCR | reg::TXCRCR if self.traits.has_crc => {
-                if self.bsy() {
+                if self.bsy(cx.cycle) {
                     let by = "SPI_RXCRCR or SPI_TXCRCR with BSY set";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
@@ -1043,17 +1292,26 @@ impl Regs {
             // Section 29.5.4: it resets to 0.
             return Ok(u32::from(self.i2s.read_dr().unwrap_or(0)));
         }
-        let mut bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
+        let mut bytes = self.access_bytes(size, RX, LDMA_RX | RXDMAEN, cx);
         if !self.traits.packs && self.frame_bytes() == 1 && self.rx.len() <= 1 {
             bytes = 1;
         }
         self.check_size(bytes)?;
+        self.ovr_read |= self.ovr;
+        if self.is_buffered() {
+            if !self.rx.is_empty() {
+                let bytes = [self.rx.pop_front(), self.rx.pop_front()];
+                self.held = u16::from_le_bytes(bytes.map(Option::unwrap_or_default));
+            }
+            // RM0383 rev 4 section 20.5.4: a read "returns the value held in
+            // the Rx buffer".
+            return Ok(u32::from(self.held));
+        }
         if self.rx.len() < bytes {
             cx.report(Finding::undefined_register(cx.time(), "SPI_DR with too little in RXFIFO"));
         }
         let low = self.rx.pop_front().unwrap_or(0);
         let high = if bytes == 2 { self.rx.pop_front().unwrap_or(0) } else { 0 };
-        self.ovr_read |= self.ovr;
         Ok(u32::from(u16::from_le_bytes([low, high])))
     }
 
@@ -1069,12 +1327,12 @@ impl Regs {
     }
 
     /// Put a byte in TXFIFO, or two for a half-word.
-    fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn write_dr(&mut self, value: u32, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.i2s.is_selected() {
             Self::check_i2s_size(size)?;
             return self.i2s.write_dr(value as u16);
         }
-        let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
+        let bytes = self.access_bytes(size, TX, LDMA_TX | TXDMAEN, cx);
         self.check_size(bytes)?;
         if !self.sends() {
             // Section 27.3.9.1: the FIFOs are used "in all SPI modes except for
@@ -1082,6 +1340,12 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled {
                 what: "writing SPI_DR in a receive-only mode",
             });
+        }
+        if !self.txe() && self.is_buffered() {
+            // RM0383 rev 4 section 20.3.5: a write with TXE clear "overwrites
+            // the data previously written to the Tx buffer".
+            cx.report(Finding::busy(cx.time(), "SPI_DR written with TXE clear"));
+            self.tx.clear();
         }
         if !self.txe() {
             // Section 27.3.9.1: with TXE clear "the TXFIFO is considered as
@@ -1093,16 +1357,13 @@ impl Regs {
                 what: "writing two frames to SPI_DR with room for one in TXFIFO",
             });
         }
-        self.tx.extend(&(value as u16).to_le_bytes()[..bytes]);
-        let routes = &cx.shared::<Shared>().dma;
-        let channel = routes.channel(self.lines[0]);
-        if self.cr1 & CRCEN != 0
-            && routes
-                .serving
-                .is_some_and(|serving| serving.last && Some(serving.channel) == channel)
-        {
-            self.crc.after_dma = true;
+        if !self.busy() {
+            // RM0383 rev 4 section 20.3.5: "there is a 2 APB clock period delay
+            // between the write operation to SPI_DR and the BSY bit setting."
+            self.busy_from = cx.cycle + self.traits.busy_delay * self.pclk;
         }
+        self.tx.extend(&(value as u16).to_le_bytes()[..bytes]);
+        self.crc.after_dma |= self.cr1 & CRCEN != 0 && self.is_last_item(TX, cx);
         Ok(())
     }
 
@@ -1130,7 +1391,8 @@ impl Regs {
             "a reserved bit of SPI_CR1"
         } else if value & (CRCNEXT | CRCEN) == CRCNEXT {
             "CRCNEXT without CRCEN"
-        } else if value & CRCEN != 0 && value & (BIDIMODE | RXONLY) != 0 {
+        } else if !self.traits.has_f4_crc && value & CRCEN != 0 && value & (BIDIMODE | RXONLY) != 0
+        {
             // PY32F040 Reference Manual V0.2 section 29.5.1: "This bit can only
             // be used in full duplex mode."
             "an SPI's CRC (CRCEN) with BIDIMODE or RXONLY set"
@@ -1178,7 +1440,13 @@ impl Regs {
             });
         }
         let unfinished = match self.is_target() {
-            true => self.target_busy() || !self.tx.is_empty() || self.crc_waits(),
+            // RM0383 rev 4 section 20.3.8: "the current transfer completes
+            // before the SPI is effectively disabled".
+            true => {
+                self.target_busy() && !self.traits.target_finishes
+                    || !self.tx.is_empty()
+                    || self.crc_waits()
+            }
             false => self.sends() && self.busy(),
         };
         if changed & SPE != 0 && value & SPE == 0 && unfinished {
@@ -1201,10 +1469,14 @@ impl Regs {
                 value &= !(SPE | MSTR);
             }
         }
+        if self.traits.has_es0287 {
+            self.check_errata(value, cx);
+        }
         let was_on = self.cr1 & SPE != 0;
+        let finishes = self.is_target() && self.target_busy();
         self.cr1 = value;
         if changed & value & CRCEN != 0 {
-            self.crc.restart();
+            self.crc.restart(cx.time());
         }
         if value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && value & SSI == 0 {
             self.mode_fault();
@@ -1218,15 +1490,40 @@ impl Regs {
             if self.running() && changed & (BIDIMODE | BIDIOE | RXONLY) != 0 {
                 cx.drive(self.pins.mosi, self.idle_mosi());
             }
-        } else if value & SPE == 0 && self.shifting {
+        } else if value & SPE == 0 && (self.shifting || finishes) {
             // Section 27.3.9.3: in a receive-only mode SPE is cleared "while
-            // the last data frame is ongoing", which still comes in.
+            // the last data frame is ongoing", which still comes in. So does
+            // that of a target.
             self.stopping = true;
         } else {
             self.switch(on, cx);
         }
         self.check_nss(cx);
         Ok(())
+    }
+
+    /// Report what ES0287 rev 6 section 2.11 has of a write of `value` to
+    /// SPI_CR1.
+    fn check_errata(&self, value: u32, cx: &mut BusCx) {
+        let mut report = |by| cx.report(Finding::erratum(cx.time(), by));
+        let starts = |bit: u32| value & !self.cr1 & bit != 0;
+        let ends = self.cr1 & !value & SPE != 0;
+        let receives = !self.sends();
+        if ends && self.shifting && receives && self.rxne_rose.is_some_and(|at| at > self.sampled) {
+            report(
+                "BSY may stay set as SPE is cleared after RXNE rises and before SCK captures the \
+                 next bit (ES0287 rev 6 section 2.11.1)",
+            );
+        }
+        if starts(MSTR) && value & SPE == 0 && receives {
+            report(
+                "SCK starts as MSTR is set without SPE in an SPI that was a receive-only target \
+                 (ES0287 rev 6 section 2.11.2)",
+            );
+        }
+        if starts(CRCEN) && self.crc.polynomial & 1 == 0 {
+            report(EVEN_POLYNOMIAL);
+        }
     }
 
     /// A controller whose internal NSS is low: MODF, and SPE and MSTR
@@ -1242,7 +1539,8 @@ impl Regs {
     fn switch(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        self.pclk = shared.clocks.apb_divider();
+        self.pclk = shared.clocks.divider(self.apb);
+        self.rxne_rose = None;
         self.enabled += 1;
         self.shifting = false;
         self.last_bit = false;
@@ -1254,7 +1552,10 @@ impl Regs {
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let mut value = value;
-        if self.traits.frames.is_some() && value & CLRTXFIFO != 0 {
+        if !self.traits.has_clrtxfifo && value & FRF != 0 && self.is_buffered() {
+            return Err(PeripheralFault::Unmodelled { what: "the SPI's TI mode (SPI_CR2 FRF)" });
+        }
+        if self.traits.has_clrtxfifo && value & CLRTXFIFO != 0 {
             // PY32F002B-C Reference Manual V1.0 section 21.4.2: "Set by
             // software and reset by hardware", and "written only when SPI is
             // disabled (SPE = '0') for valid operation".
@@ -1294,7 +1595,12 @@ impl Regs {
             reg::CRCPR if self.traits.has_crc => {
                 let changed = value ^ u32::from(self.crc.polynomial);
                 self.while_disabled(changed, "changing SPI_CRCPR while SPE is set")?;
-                if value & 1 == 0 {
+                if value & 1 == 0 && self.traits.has_es0287 {
+                    // Of no concern without CRCEN.
+                    if self.cr1 & CRCEN != 0 {
+                        cx.report(Finding::erratum(cx.time(), EVEN_POLYNOMIAL));
+                    }
+                } else if value & 1 == 0 {
                     // PY32F040 Reference Manual V0.2 section 29.5.5.
                     return Err(PeripheralFault::Unmodelled { what: "an even SPI_CRCPR" });
                 }
@@ -1320,7 +1626,11 @@ impl Regs {
             reg::I2SCFGR if self.traits.has_i2s => self.i2s.cfgr,
             _ => return false,
         };
-        !self.gate.is_on(cx) && size != Size::Byte && register == 0 && value == 0
+        self.traits.without_clock
+            && !self.gate.is_on(cx)
+            && size != Size::Byte
+            && register == 0
+            && value == 0
     }
 
     /// The offset of the register an access is to. A word covers a 16-bit
@@ -1411,5 +1721,36 @@ impl Registers for Regs {
         }
         self.clone_from(initial);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn conditions(apb: Apb, volts: f64, sends: bool, receives: bool) -> Conditions {
+        Conditions { apb, vdd: Some((volts * 1e6) as i64), sends, receives }
+    }
+
+    /// DS10314 rev 8 table 60: SPI1, SPI4 and SPI5 reach 50 MHz as controllers
+    /// that only send. In full duplex, or receiving, they do so from 3 V, and
+    /// reach 42 MHz from 2.7 V. All reach 25 MHz.
+    #[test]
+    fn a_controllers_fastest_sck_depends_on_vdd_and_the_direction() {
+        let of = |apb, volts, receives| fastest(conditions(apb, volts, true, receives)) / 1_000_000;
+        assert_eq!([1.8, 2.6, 2.8, 3.3].map(|volts| of(Apb::Two, volts, true)), [25, 25, 42, 50]);
+        assert_eq!([1.8, 2.6, 2.8, 3.3].map(|volts| of(Apb::Two, volts, false)), [50; 4]);
+        assert_eq!([1.8, 3.3].map(|volts| of(Apb::One, volts, false)), [25; 2]);
+    }
+
+    /// DS10314 rev 8 table 60: SPI1, SPI4 and SPI5 reach 50 MHz as targets that
+    /// only receive, and 38 MHz from 2.7 V if they send. All reach 25 MHz.
+    #[test]
+    fn a_targets_fastest_sck_depends_on_vdd_and_the_direction() {
+        let of =
+            |apb, volts, sends| target_fastest(conditions(apb, volts, sends, true)) / 1_000_000;
+        assert_eq!([1.8, 2.6, 2.8, 3.3].map(|volts| of(Apb::Two, volts, true)), [25, 25, 38, 38]);
+        assert_eq!([1.8, 3.3].map(|volts| of(Apb::Two, volts, false)), [50; 2]);
+        assert_eq!([1.8, 3.3].map(|volts| of(Apb::One, volts, false)), [25; 2]);
     }
 }

@@ -109,3 +109,4 @@ fn usart6_requests_interrupt_71() {
 }
 
 mod i2c;
+mod spi;

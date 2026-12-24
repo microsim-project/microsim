@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    exti, flash, gpio, i2c, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
+    exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -75,6 +75,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             rcc::f4::REGISTERS,
             &[("MCO_1", Direction::Out), ("MCO_2", Direction::Out)],
         ),
+        "spi" => (spi::f4::add, spi::f4::REGISTERS, spi::f4::SIGNALS),
         "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS, &[]),
         "tim1" => (TIM1, timer::F4_TIM1_REGISTERS, timer::F4_TIM1_SIGNALS),
         "tim2" => (TIM2, timer::F4_TIM2_REGISTERS, timer::TIM3_SIGNALS),
