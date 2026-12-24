@@ -227,19 +227,6 @@ const CFGR3_BITS: u32 = 0b11 | 0b1111_1111 << 16 | I2CSW | TIMSW;
 /// The HSI's frequency, section 9.2.2.
 const HSI_HZ: u64 = 8_000_000;
 
-/// tSU(HSI), from HSION to HSIRDY: DocID026415 rev 5 table 40 gives 1 to 2 µs
-/// and no typical one. The model takes 2 µs.
-const HSI_START_UP: Time = Time::from_us(2);
-
-/// tLOCK, the PLL's lock time: at most 200 µs (DocID026415 rev 5 table 42),
-/// which the model takes.
-///
-/// A revision Y STM32F303RET6 locks well within it, and not in a fixed
-/// time: 53 µs to 16 MHz from 8 MHz, 80 µs to 36 MHz from 4 MHz and 125 µs
-/// to 72 MHz from 8 MHz. To 16 MHz from 2 MHz it took 62 µs in one run and
-/// 77 µs in the next.
-const PLL_LOCK: Time = Time::from_us(200);
-
 /// From clearing PLLON to PLLRDY going low. RM0316 rev 10 section 9.2.3
 /// says only to wait for it.
 ///
@@ -386,6 +373,15 @@ pub struct Rcc {
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     cfgr3: u32,
+    /// tSU(HSI), this chip's time from HSION to HSIRDY.
+    hsi_start_up: Time,
+    /// tLOCK, this chip's PLL lock time.
+    ///
+    /// The datasheet gives the maximum alone. A revision Y STM32F303RET6 locks
+    /// well within it, and not in a fixed time: 53 µs to 16 MHz from 8 MHz, 80
+    /// µs to 36 MHz from 4 MHz and 125 µs to 72 MHz from 8 MHz. To 16 MHz from
+    /// 2 MHz it took 62 µs in one run and 77 µs in the next.
+    pll_lock: Time,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
     /// When the HSI is ready, while HSION is set.
@@ -466,6 +462,8 @@ impl Rcc {
             tree: Tree::RESET,
             sw: HSI,
             cfgr3: 0,
+            hsi_start_up: cx.hsi.start_up,
+            pll_lock: cx.time("tLOCK"),
             pll_since: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
@@ -546,7 +544,7 @@ impl Rcc {
             true => self.hsi_ready_at?,
             false => self.hse.as_ref()?.ready_at()?,
         };
-        Some(self.pll_since?.max(input) + PLL_LOCK)
+        Some(self.pll_since?.max(input) + self.pll_lock)
     }
 
     /// When the clock of RCC_CIR's flag `flag` is, or was, ready, while it
@@ -786,7 +784,7 @@ impl Rcc {
             self.watch_hse(cx);
         }
         if starts & HSION != 0 {
-            self.hsi_ready_at = Some(now + HSI_START_UP);
+            self.hsi_ready_at = Some(now + self.hsi_start_up);
         } else if stops & HSION != 0 {
             if self.hsi_ready(now) {
                 // "After the HSION bit is cleared, HSIRDY goes low after 6 HSI

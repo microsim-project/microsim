@@ -38,17 +38,25 @@ struct Bench {
     cycle: u64,
 }
 
-/// RCC of the STM32F303xE.
+/// RCC of the STM32F303xE, with the longest tSU(HSI) and tLOCK.
 fn bench() -> Bench {
+    bench_of(Param::Maximum)
+}
+
+/// RCC of the STM32F303xE, with the tSU(HSI) and tLOCK that `param` chooses.
+fn bench_of(param: Param) -> Bench {
     let device = device();
     let hz = device.reset_hz;
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
     let mut chip = sim.build_component("U1", None).on(rails);
-    let start_up = device.hsi_start_up.nearest(Param::Typical, 0).unwrap();
+    let start_up = device.hsi_start_up.nearest(param, 0).unwrap();
     let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, (hsi, LSI));
+    let lock = device.parameters.iter().find(|parameter| parameter.symbol == "tLOCK");
+    let lock = lock.and_then(microsim_desc::Parameter::time).unwrap().nearest(param, 0).unwrap();
+    cx.times.insert("tLOCK".into(), lock);
     // In place of the ports, which take the pins on a whole chip.
     for pad in device.lse_pins.iter().chain(&device.hse_pins).flatten() {
         cx.pin(pad);
@@ -64,7 +72,11 @@ fn bench() -> Bench {
 
 /// RCC with an HSE crystal of `hz` that starts in 1 ms.
 fn with_hse(hz: u64) -> Bench {
-    let mut b = bench();
+    with_hse_on(bench(), hz)
+}
+
+/// `b` with an HSE crystal of `hz` that starts in 1 ms.
+fn with_hse_on(mut b: Bench, hz: u64) -> Bench {
     add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
     b
 }
@@ -321,6 +333,25 @@ fn hsirdy_drops_six_cycles_after_hsion_is_cleared() {
     assert_eq!(b.read(CR).map(|cr| cr & HSIRDY), Ok(0));
     b.cycle += 1;
     assert_eq!(b.read(CR).map(|cr| cr & HSIRDY), Ok(HSIRDY));
+}
+
+/// HSIRDY rises this chip's tSU(HSI) after HSION, 1 to 2 µs by DocID026415
+/// rev 5 table 40.
+#[test]
+fn hsirdy_rises_after_the_chips_own_start_up_time() {
+    for (param, start_up) in [(Param::Minimum, us(1)), (Param::Maximum, us(2))] {
+        let mut b = with_hse_on(bench_of(param), 8 * MHZ);
+        b.write(CR, 0x80 | HSION | HSEON).unwrap();
+        b.cycle += us(1_000);
+        b.write(CFGR, HSE).unwrap();
+        b.write(CR, 0x80 | HSEON).unwrap();
+        b.cycle += us(1);
+        b.write(CR, 0x80 | HSION | HSEON).unwrap();
+        b.cycle += start_up - 1;
+        assert_eq!(b.read(CR).map(|cr| cr & HSIRDY), Ok(0), "{param:?}");
+        b.cycle += 1;
+        assert_eq!(b.read(CR).map(|cr| cr & HSIRDY), Ok(HSIRDY), "{param:?}");
+    }
 }
 
 /// PLLRDY stays set for 3 HSI cycles after PLLON is cleared.

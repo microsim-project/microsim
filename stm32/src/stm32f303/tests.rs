@@ -133,6 +133,28 @@ fn the_hsi_is_as_table_40_has_it() {
     assert_eq!(device().hsi_start_up, limits);
 }
 
+/// tLOCK is a parameter of the chip, 200 µs at most by DocID026415 rev 5 table
+/// 42. PLLRDY rises that long after PLLON, with the PLL at 16 MHz from the
+/// HSI: RM0316 rev 10 sections 9.4.1 and 9.4.2.
+#[test]
+fn the_pll_locks_after_the_chips_own_lock_time() {
+    const CR: u32 = 0x4002_1000;
+    const PLLRDY: u32 = 1 << 25;
+    let chosen = |lock: &str| Config::new(device()).params(Param::Typical).param("tLOCK", lock);
+    for (lock, us) in [("80 us", 80), ("200 us", 200)] {
+        let mut mcu = sleeping_as(chosen(lock).unwrap());
+        mcu.write(CR + 4, Size::Word, 0b0010 << 18).unwrap();
+        let on = mcu.now();
+        mcu.write(CR, Size::Word, 0x83 | 1 << 24).unwrap();
+        assert_eq!(mcu.run_to(on + Time::from_us(us - 1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(0), "{lock}");
+        assert_eq!(mcu.run_to(on + Time::from_us(us + 1)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(CR, Size::Word).map(|cr| cr & PLLRDY), Ok(PLLRDY), "{lock}");
+    }
+    let error = chosen("201 us").unwrap_err();
+    assert!(error.contains("tLOCK"), "{error}");
+}
+
 /// DocID026415 rev 5 table 41: fLSI is 30 to 50 kHz, and 40 kHz typical.
 /// tsu(LSI) is 85 µs at most.
 #[test]
@@ -336,6 +358,11 @@ fn a_peripheral_past_irq63_without_a_model_names_the_register() {
 
 /// A chip that sleeps in a WFI loop, built with the typical parameters.
 fn sleeping() -> Standalone {
+    sleeping_as(Config::new(device()).params(Param::Typical))
+}
+
+/// `config`'s chip, which sleeps in a WFI loop.
+fn sleeping_as(config: Config) -> Standalone {
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "
@@ -346,8 +373,7 @@ fn sleeping() -> Standalone {
             b main
         "
     );
-    let mut mcu =
-        Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }

@@ -42,6 +42,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
+- STM32F303: the HSI starts after the chip's own start-up time, 1 to 2 µs, and
+  the PLL's lock time is a parameter, tLOCK.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
   ports, EXTI, the DMA, the CRC, the watchdogs and the RTC have models.
 - A run that ends as `Stop::Halted` leaves every chip at the time it ended.

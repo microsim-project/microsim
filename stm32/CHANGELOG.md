@@ -42,6 +42,9 @@ What changes for users of `microsim-stm32`.
   does, and `syscfg::MODEL` is SYSCFG's model on the STM32C0. `syscfg::add`
   takes a `syscfg::Layout`, and `syscfg::FMP` no longer has I2C_PC14_FMP,
   which `syscfg::I2C_PC14_FMP` is.
+- STM32F303: the PLL locks after this chip's tLOCK, a parameter of the chip's
+  description, and HSIRDY rises this chip's tSU(HSI) after HSION. The HSI took
+  2 µs on every chip before, and a random chip now takes 1 to 2 µs.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

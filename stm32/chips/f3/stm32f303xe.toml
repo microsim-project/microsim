@@ -673,6 +673,12 @@ minimum = "1 us"
 maximum = "2 us"
 checked = true
 
+# DocID026415 rev 5 table 42: the lock time of the PLL.
+[parameter.tLOCK]
+type = "time"
+maximum = "200 us"
+checked = true
+
 # DocID026415 rev 5 table 41: the LSI's frequency.
 [parameter.fLSI]
 type = "frequency"
