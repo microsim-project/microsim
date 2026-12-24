@@ -211,7 +211,7 @@ impl Host {
 }
 
 /// The eight bytes of a request (section 9.3, table 9-2).
-fn request(kind: u8, code: u8, value: u16, index: u16, length: u16) -> [u8; 8] {
+pub(super) fn request(kind: u8, code: u8, value: u16, index: u16, length: u16) -> [u8; 8] {
     let [value_low, value_high] = value.to_le_bytes();
     let [index_low, index_high] = index.to_le_bytes();
     let [length_low, length_high] = length.to_le_bytes();
