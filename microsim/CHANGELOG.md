@@ -73,9 +73,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the timers, the LPTIM,
   the USARTs, the SPIs, the I2Cs, the ADC, the comparators, the operational
   amplifiers, the divider and the LCD controller have models.
-- Adds the PY32F071 and the PY32F072, with the models of the PY32F040 and of the
-  third comparator and operational amplifier. The DAC, the USB device and the
-  PY32F072's CAN controller have none.
+- Adds the PY32F071 and the PY32F072, with the models of the PY32F040, of the
+  third comparator and operational amplifier and of the DAC. The USB device and
+  the PY32F072's CAN controller have none.
 - A run that ends as `Stop::Halted` leaves every chip at the time it ended.
   Before, each stayed where it had stopped, and could run in the past in the
   next run.

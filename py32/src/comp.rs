@@ -130,7 +130,8 @@
 //! - It has no window mode, and no divider for its negative input.
 //! - Its clock is COMP3SEL's in RCC_CCIPR.
 //!
-//! The DAC as an input of any of the three is a fault.
+//! The outputs of the DAC (see [`crate::dac`]) are inputs of the three: the
+//! first of COMP1, the second of COMP2 and either of COMP3.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -559,6 +560,8 @@ struct Wiring {
     vrefint_on: Option<(NetId, StartUp)>,
     /// The output of the operational amplifier with its number, if that is.
     amplifier: Option<NetId>,
+    /// The outputs of the DAC inside the chip, if it has one.
+    dac: Option<[NetId; 2]>,
     /// This chip's propagation delays, by [`Traits::delay`].
     delay: [[Time; 2]; 2],
     /// The start-up times, by [`Traits::start`].
@@ -579,6 +582,8 @@ impl Wiring {
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
         let amplifier = traits.takes_internal.then(|| cx.signal(&output_of("OPA", which)));
+        let dac = chip.peripheral("DAC").is_some();
+        let dac = dac.then(|| [0, 1].map(|channel| cx.signal(&output_of("DAC", channel))));
         let vrefint_on = traits
             .takes_internal
             .then(|| (cx.signal("ADC_VREFEN"), StartUp::of(chip, "tstart_VREFINT", cx)));
@@ -598,6 +603,7 @@ impl Wiring {
             vrefbuf,
             vrefint_on,
             amplifier,
+            dac,
             delay,
             start,
             reference_start,
@@ -657,6 +663,8 @@ struct Enabled {
 #[derive(Clone, Copy)]
 enum Minus {
     Pin((char, usize)),
+    /// An output of the DAC.
+    Net(NetId),
     /// A part of VCC or VREFBUF.
     Divider,
     /// The temperature sensor.
@@ -833,20 +841,28 @@ impl Regs {
         }
         let (which, select) = self.window(cx)?;
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
-        let Some(&plus) = F040_PLUS[which].get(((select & F040_INPSEL) >> 6) as usize) else {
-            return refused("the DAC or a reserved input, 1111 of COMPx_CSR's INPSEL");
+        // The DAC's channel with the comparator's number.
+        let dac = |which: usize| self.wiring.dac.map(|outputs| outputs[which]);
+        let plus = match F040_PLUS[which].get(((select & F040_INPSEL) >> 6) as usize) {
+            Some(&plus) => pads(plus),
+            None => match dac(which) {
+                Some(output) => output,
+                None => return refused("the reserved input 1111 of COMPx_CSR's INPSEL"),
+            },
         };
-        let plus = pads(plus);
         let innsel = (self.csr & F040_INNSEL) >> 2;
         let minus = match F040_MINUS[self.which].get(innsel as usize) {
             Some(&pad) => Minus::Pin(pad),
             None => match innsel {
+                0b1010 => match dac(self.which) {
+                    Some(output) => Minus::Net(output),
+                    None => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
+                },
                 0b1011 => Minus::Divider,
                 0b1100 => Minus::Sensor,
                 0b1101 => Minus::Vrefint,
                 0b1110 => Minus::Vrefbuf,
-                0b1111 => Minus::Amplifier,
-                _ => return refused("the DAC or a reserved input, 1010 of COMPx_CSR's INNSEL"),
+                _ => Minus::Amplifier,
             },
         };
         self.against(plus, minus, cx)
@@ -859,14 +875,15 @@ impl Regs {
             return refused("a reserved value of COMPx_CSR's PWRMODE");
         }
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        let dac = |select: u32| self.wiring.dac.expect("the chip has a DAC")[select as usize - 5];
         let plus = match (self.csr & F040_INPSEL) >> 6 {
             pin @ 0..5 => pads(COMP3_PINS[pin as usize]),
-            5 | 6 => return refused("the DAC as a comparator's input"),
+            output @ 5..7 => dac(output),
             _ => return refused("a reserved input of COMP3_CSR's INPSEL"),
         };
         let minus = match (self.csr & F040_INNSEL) >> 2 {
             pin @ 0..5 => Minus::Pin(COMP3_PINS[pin as usize]),
-            5 | 6 => return refused("the DAC as a comparator's input"),
+            output @ 5..7 => Minus::Net(dac(output)),
             7 => Minus::Sensor,
             8 => Minus::Vrefint,
             9 => Minus::Vrefbuf,
@@ -888,6 +905,7 @@ impl Regs {
         let net = |against| Inputs { plus, against, volts: 0.0, started: None, vcc: None };
         match minus {
             Minus::Pin((port, pin)) => Ok(net(cx.shared::<Shared>().inputs[&port].pads[pin].net)),
+            Minus::Net(output) => Ok(net(output)),
             Minus::Divider => {
                 let (volts, started, vcc) = self.f040_divider(cx)?;
                 Ok(against_volts(volts, started, Some(vcc)))

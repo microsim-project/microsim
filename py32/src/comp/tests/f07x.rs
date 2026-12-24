@@ -85,7 +85,7 @@ fn comp3_compares_with_the_third_operational_amplifier() {
     assert_eq!(b.kinds(), []);
 }
 
-/// RM section 18.4.5: what INPSEL and INNSEL reserve, and what has no model.
+/// RM section 18.4.5: what the register reserves, and what has no model.
 #[test]
 fn inputs_of_comp3_that_are_not_modelled_are_refused() {
     let mut cases = vec![
@@ -94,7 +94,6 @@ fn inputs_of_comp3_that_are_not_modelled_are_refused() {
     ];
     cases.extend((7..16).map(|inpsel| (inpsel << 6, "a reserved input of COMP3_CSR's INPSEL")));
     cases.extend((11..16).map(|innsel| (innsel << 2, "a reserved input of COMP3_CSR's INNSEL")));
-    cases.extend([5 << 6, 6 << 6, 5 << 2, 6 << 2].map(|dac| (dac, "the DAC")));
     for (csr, what) in cases {
         let mut b = chip();
         b.put(COMP3, csr | EN);

@@ -78,11 +78,12 @@ const REQUESTS: [Option<(&str, &str)>; 28] = [
 ];
 
 /// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
-/// V0.2 section 10.1.3, whose RD and WR are RX and TX here.
+/// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's are the
+/// PY32F07x's: PY32F07X Reference Manual V0.2 section 11.1.3.
 const F040_REQUESTS: [Option<(&str, &str)>; 51] = [
     Some(("ADC", "")),
-    None,
-    None,
+    Some(("DAC1", "")),
+    Some(("DAC2", "")),
     Some(("SPI1", "RX")),
     Some(("SPI1", "TX")),
     Some(("SPI2", "RX")),
@@ -135,9 +136,11 @@ const F040_REQUESTS: [Option<(&str, &str)>; 51] = [
 
 /// The request that the number `number` in the PY32F040's SYSCFG_CFGR3 and
 /// SYSCFG_CFGR4 selects: None for the 0x3F after reset, which selects none.
-/// Other numbers without a request are an error.
-pub(crate) fn f040_request(number: u32) -> Result<Option<u32>, ()> {
+/// Other numbers without a request are an error, and so are the DAC's without
+/// `has_dac`.
+pub(crate) fn f040_request(number: u32, has_dac: bool) -> Result<Option<u32>, ()> {
     match F040_REQUESTS.get(number as usize) {
+        Some(Some(("DAC1" | "DAC2", _))) if !has_dac => Err(()),
         Some(Some(_)) => Ok(Some(number)),
         None if number == 0x3F => Ok(None),
         _ => Err(()),

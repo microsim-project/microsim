@@ -1339,6 +1339,22 @@ type = "time"
 minimum = "15 us"
 checked = true
 
+# DS table 5-26: the time that the DAC takes for a step between its lowest and
+# its highest output, and to wake up.
+[parameter.tSETTLING]
+type = "time"
+typical = "4 us"
+maximum = "10 us"
+conditions = "CLOAD <= 50 pF, RLOAD >= 5 kOhm"
+checked = true
+
+[parameter.tWAKEUP]
+type = "time"
+typical = "6.5 us"
+maximum = "10 us"
+conditions = "CLOAD <= 50 pF, RLOAD >= 5 kOhm"
+checked = true
+
 # DS table 5-31: the start time of the internal reference.
 [parameter.tstart_VREFINT]
 type = "time"
