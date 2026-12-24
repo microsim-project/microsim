@@ -30,6 +30,7 @@ use microsim_core::{ComponentFault, Lines};
 use microsim_loader::{LoadError, Segment};
 
 use crate::deep_sleep::{self, DeepSleep};
+use crate::fp_flags::{self, FpOutput};
 use crate::step::Slowly;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m, v8m};
 
@@ -489,6 +490,8 @@ pub struct Layout {
     shared: Box<dyn FnOnce(&mut Chip) -> SharedState + Send>,
     /// The core starts from reset as the chip is built.
     starts: bool,
+    /// The peripheral that hears FPSCR's flags: see [`fp_flags`].
+    fp_flags: Option<PeripheralId>,
 }
 
 impl Layout {
@@ -659,6 +662,13 @@ impl Layout {
         self
     }
 
+    /// Have `peripheral` hear FPSCR's flags whenever they change, as
+    /// [`fp_flags`] says. The chip does not build if its core has no FPU.
+    pub fn hears_fp_flags(&mut self, peripheral: PeripheralId) -> &mut Self {
+        self.fp_flags = Some(peripheral);
+        self
+    }
+
     /// Name the pad that a net is on, such as `"PA5"`.
     pub fn pad(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
         self.pins.insert(name.into(), net);
@@ -689,6 +699,7 @@ impl<K> Builder<K> {
             pins: BTreeMap::new(),
             shared: Box::new(|_| SharedState::default()),
             starts: false,
+            fp_flags: None,
         };
         Builder { config, layout }
     }
@@ -741,6 +752,16 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn sleeping(&self) -> bool;
     /// Where the core stands in deep sleep, if it sleeps that way.
     fn deep_sleep(&mut self) -> &mut Option<DeepSleep>;
+    /// Have the peripheral `to` hear FPSCR's flags: false if the core has no
+    /// FPU that outputs them.
+    fn output_fp_flags(&mut self, _to: PeripheralId) -> bool {
+        false
+    }
+    /// What the peripheral that hears FPSCR's flags was told, with the flags
+    /// as they are, if one hears them.
+    fn fp_output(&mut self) -> Option<(&mut FpOutput, u32)> {
+        None
+    }
     /// Whether something wakes the core, with its lines as they were set.
     fn wakes(&mut self) -> bool;
     /// Stop SysTick's clocks at the current cycle.
@@ -847,6 +868,15 @@ impl Cortex for v7m::Cpu {
 
     fn deep_sleep(&mut self) -> &mut Option<DeepSleep> {
         &mut self.deep_sleep
+    }
+
+    fn output_fp_flags(&mut self, to: PeripheralId) -> bool {
+        self.fp_output = self.config.fpu.then(|| FpOutput::new(to));
+        self.config.fpu
+    }
+
+    fn fp_output(&mut self) -> Option<(&mut FpOutput, u32)> {
+        Some((self.fp_output.as_mut()?, self.fpscr & fp_flags::FLAGS))
     }
 
     fn wakes(&mut self) -> bool {
@@ -965,7 +995,17 @@ fn build<C: Cortex + Core<Memory = Memory>>(
     let mut chip = Chip::new(io, layout.rate);
     let shared = (layout.shared)(&mut chip);
     let chip = chip.with_shared(shared);
-    let mut machine = Machine::new(layout.name, C::new(config), layout.mem, chip, layout.pins);
+    let mut core = C::new(config);
+    if let Some(to) = layout.fp_flags
+        && !core.output_fp_flags(to)
+    {
+        return Err(BuildError::Config {
+            chip: layout.name,
+            why: "a peripheral hears FPSCR's flags, but the core has no FPU that outputs them"
+                .into(),
+        });
+    }
+    let mut machine = Machine::new(layout.name, core, layout.mem, chip, layout.pins);
     if layout.starts {
         machine.reset_core();
     }
@@ -984,6 +1024,9 @@ fn advance<C: Cortex>(
         return Ok(Step::Waiting(core.now(), Request::Reset(what)));
     }
     core.set_lines(lines);
+    if let Some(step) = fp_flags::advance(core) {
+        return Ok(step);
+    }
     if let Some(step) = deep_sleep::advance(core) {
         return Ok(step);
     }
@@ -1021,6 +1064,9 @@ fn resume<C: Cortex>(
     mem: &mut Memory,
     chip: &Chip,
 ) -> Result<Step, ComponentFault> {
+    if fp_flags::heard(core) {
+        return answer.map(|_| Step::Running);
+    }
     if let Some(step) = deep_sleep::heard(core) {
         return answer.map(|_| step);
     }

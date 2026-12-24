@@ -14,6 +14,7 @@ pub mod bare;
 pub mod cpu;
 pub mod deep_sleep;
 mod faults;
+pub mod fp_flags;
 pub mod mcu;
 pub mod nvic;
 pub mod scs;

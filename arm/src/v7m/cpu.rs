@@ -44,6 +44,7 @@ pub(super) mod pipeline;
 use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::deep_sleep::{self, DeepSleep};
+use crate::fp_flags::FpOutput;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::it::ItState;
 use crate::thumb2::memory::{Access, Split};
@@ -287,6 +288,8 @@ pub struct Cpu {
     sleep: Option<Sleep>,
     /// Where the core stands in deep sleep, if it sleeps that way.
     pub(crate) deep_sleep: Option<DeepSleep>,
+    /// The peripheral that hears FPSCR's flags, if one does.
+    pub(crate) fp_output: Option<FpOutput>,
     /// The event register of WFE and SEV.
     event: bool,
     /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
@@ -298,7 +301,7 @@ pub struct Cpu {
     requested: (scs::Set, u64),
     /// The System Control Space: NVIC, SysTick, System Control Block.
     pub scs: Scs,
-    config: Config,
+    pub(crate) config: Config,
     /// Cycles since power-on. Reset keeps it: time does not go back.
     now: u64,
     /// The address of the instruction being executed.
@@ -695,6 +698,7 @@ impl Cpu {
             fpscr: 0,
             sleep: None,
             deep_sleep: None,
+            fp_output: None,
             event: false,
             reset_requested: false,
             requested: (scs::Set::default(), 0),
@@ -721,8 +725,8 @@ impl Cpu {
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at address 0 (DDI 0403E.e B1.5.5, TakeReset()).
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
-        let (now, id) = (self.now, self.id);
-        *self = Cpu { now, id, ..Cpu::new(self.config) };
+        let (now, id, fp_output) = (self.now, self.id, self.fp_output);
+        *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
         let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {
