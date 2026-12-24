@@ -83,7 +83,10 @@ impl Flash {
             return unmodelled("a reserved bit of FLASH_ACR");
         }
         let limits = if value & LPM != 0 { FlashLimits::U5_LOW_POWER } else { FlashLimits::U5 };
-        cx.shared_mut::<Shared>().clocks.set_flash_reads(limits, value & LATENCY)?;
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        clocks.settle(now)?;
+        clocks.set_flash_reads(limits, value & LATENCY)?;
         self.acr = value;
         Ok(())
     }

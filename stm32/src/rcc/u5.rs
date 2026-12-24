@@ -53,8 +53,9 @@
 //! output MCO, SysTick on another clock, switching off the clock of a whole
 //! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
 //! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
-//! values, and setting reserved bits. RCC_BDCR ignores writes, as PWR_DBPR's
-//! DBP is clear.
+//! values, and setting reserved bits, and setting a bit of RCC_BDCR once
+//! PWR_DBPR's DBP lets a write through. While DBP is clear, RCC_BDCR ignores
+//! writes.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -423,6 +424,18 @@ impl Tree {
         }
     }
 
+    /// Why the clocks that run rule out each voltage range, from range 1, if
+    /// they do.
+    ///
+    /// Section 11.4.10: in range 4, MSIS and MSIK are "up to 24 MHz range".
+    fn ruled_out(self) -> [Option<PeripheralFault>; 4] {
+        let [msis, msik] = self.msi_ranges();
+        let fast = self.cr & MSISON != 0 && msis == 0 || self.cr & MSIKON != 0 && msik == 0;
+        let what =
+            "the MSI at 48 MHz in voltage range 4, which allows 24 MHz (RM0456 rev 7 table 115)";
+        [None, None, None, fast.then_some(PeripheralFault::Unmodelled { what })]
+    }
+
     /// The division factors of the APB prescalers.
     fn apb_dividers(self) -> [u64; 3] {
         [ppre(self.cfgr2, PPRE1), ppre(self.cfgr2, PPRE2), ppre(self.cfgr3, PPRE3)]
@@ -592,14 +605,12 @@ impl Rcc {
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree);
+        let now = cx.clock.time_of_edge(cx.cycle);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
-        // Section 11.4.10: in range 4, MSIS and MSIK are "up to 24 MHz range".
-        let [msis, msik] = tree.msi_ranges();
-        let fast = tree.cr & MSISON != 0 && msis == 0 || tree.cr & MSIKON != 0 && msik == 0;
-        if fast && clocks.range() == 4 {
-            return refused(
-                "the MSI at 48 MHz in voltage range 4, which allows 24 MHz (RM0456 rev 7 table 115)",
-            );
+        clocks.settle(now)?;
+        let ruled_out = tree.ruled_out();
+        if let Some(fault) = &ruled_out[clocks.range() - 1] {
+            return Err(fault.clone());
         }
         let changed = rate != clocks.rate();
         let old = [clocks.apb_divider(), clocks.apb2_divider(), clocks.apb3_divider()];
@@ -616,6 +627,7 @@ impl Rcc {
             set(clocks, old).expect("it was allowed a moment ago");
             return Err(fault);
         }
+        clocks.ruled_out = ruled_out;
         if new != old {
             cx.shared_mut::<Shared>().gates.pclk_changed();
         }
@@ -867,6 +879,9 @@ impl Rcc {
                 self.update_flags(cx);
                 self.cifr &= !value;
                 return Ok(());
+            }
+            reg::BDCR if value != 0 && cx.shared::<Shared>().dbp => {
+                return refused("the backup domain's clocks (RCC_BDCR)");
             }
             // Read-only, protected while PWR_DBPR's DBP is clear, and ignored
             // without TrustZone.

@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, dbg, flash, icache, rcc};
+use crate::{Constructor, Error, Model, dbg, flash, icache, pwr, rcc};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -95,11 +95,19 @@ pub fn stm32u545() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     // The interrupts of secure code, which TrustZone, off, never requests
     // (RM0456 rev 7 table 118).
-    let unraised: &[_] = if matches!(kind, "flash" | "rcc") { &["S"] } else { &[] };
+    //
+    // PWR's is for the wake-up from Stop 3 mode, which has no model (table
+    // 110).
+    let unraised: &[_] = match kind {
+        "flash" | "rcc" => &["S"],
+        "pwr" => &["S3WU"],
+        _ => &[],
+    };
     let (add, registers): (Constructor, _) = match kind {
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
+        "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         _ => return None,
     };

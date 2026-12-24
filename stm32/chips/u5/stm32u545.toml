@@ -1016,6 +1016,122 @@ minimum = "330 ns"
 conditions = "1.71 V <= VDD <= 3.6 V"
 checked = true
 
+# DS14216 rev 5 table 76: how long the regulator takes to raise the voltage, by
+# the ranges it rises between, until VOSRDY is set.
+[parameter."tVOST(LDO,4,3)"]
+type = "time"
+typical = "19 us"
+maximum = "21 us"
+conditions = "range 4 to range 3, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,4,3)"]
+type = "time"
+typical = "25 us"
+maximum = "38 us"
+conditions = "range 4 to range 3, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,3,2)"]
+type = "time"
+typical = "13 us"
+maximum = "15 us"
+conditions = "range 3 to range 2, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,3,2)"]
+type = "time"
+typical = "13 us"
+maximum = "23 us"
+conditions = "range 3 to range 2, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,2,1)"]
+type = "time"
+typical = "12 us"
+maximum = "14 us"
+conditions = "range 2 to range 1, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,2,1)"]
+type = "time"
+typical = "12 us"
+maximum = "17 us"
+conditions = "range 2 to range 1, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,4,1)"]
+type = "time"
+typical = "42 us"
+maximum = "47 us"
+conditions = "range 4 to range 1, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,4,1)"]
+type = "time"
+typical = "48 us"
+maximum = "76 us"
+conditions = "range 4 to range 1, SMPS, VDD = 3 V"
+checked = true
+
+# DS14216 rev 5 table 76: how long the regulator takes to change to the LDO and
+# to the SMPS, in each range, until REGS follows.
+[parameter."tLDO(1)"]
+type = "time"
+typical = "14 us"
+maximum = "16 us"
+conditions = "SMPS to LDO, range 1, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(2)"]
+type = "time"
+typical = "14 us"
+maximum = "18 us"
+conditions = "SMPS to LDO, range 2, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(3)"]
+type = "time"
+typical = "15 us"
+maximum = "17 us"
+conditions = "SMPS to LDO, range 3, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(4)"]
+type = "time"
+typical = "16 us"
+maximum = "20 us"
+conditions = "SMPS to LDO, range 4, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(1)"]
+type = "time"
+typical = "16 us"
+maximum = "19 us"
+conditions = "LDO to SMPS, range 1, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(2)"]
+type = "time"
+typical = "16 us"
+maximum = "19 us"
+conditions = "LDO to SMPS, range 2, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(3)"]
+type = "time"
+typical = "17 us"
+maximum = "20 us"
+conditions = "LDO to SMPS, range 3, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(4)"]
+type = "time"
+typical = "14 us"
+maximum = "16 us"
+conditions = "LDO to SMPS, range 4, VDD = 3 V"
+checked = true
+
 # DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to, and
 # in the first range of its other oscillators. The other ranges divide these.
 [parameter.fMSI]

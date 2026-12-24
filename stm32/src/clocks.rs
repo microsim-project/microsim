@@ -63,8 +63,11 @@ pub struct Clocks {
     limits: FlashLimits,
     /// The voltage range of the core's regulator, from 1.
     range: usize,
-    /// Why the clocks that run rule out range 2, if they do. RCC keeps it.
-    pub not_in_range_2: Option<PeripheralFault>,
+    /// The higher range that the voltage is rising to, and when it is there.
+    rising: Option<(usize, Time)>,
+    /// Why the clocks that run rule out each range, from range 1, if they do.
+    /// RCC keeps it.
+    pub ruled_out: [Option<PeripheralFault>; 4],
     /// Peripherals running now whose timing counts PCLK cycles.
     on_pclk: u32,
     /// Peripherals running now that count the HSI's periods in HCLK cycles.
@@ -211,7 +214,8 @@ impl Clocks {
             flash_latency: 0,
             limits,
             range: limits.reset_range,
-            not_in_range_2: None,
+            rising: None,
+            ruled_out: [const { None }; 4],
             on_pclk: 0,
             on_hsi: 0,
             hsi_ready_at: Some(Time::ZERO),
@@ -231,7 +235,7 @@ impl Clocks {
     /// the clocks that run are not too fast for it.
     pub fn set_range(&mut self, range: usize) -> Result<(), PeripheralFault> {
         assert!((1..=self.limits.ranges()).contains(&range), "the chip has range {range}");
-        if let (2, Some(fault)) = (range, &self.not_in_range_2) {
+        if let Some(fault) = &self.ruled_out[range - 1] {
             return Err(fault.clone());
         }
         if self.hclk.nominal_hz > self.limits.max_hclk(range, self.flash_latency) {
@@ -239,6 +243,32 @@ impl Clocks {
         }
         self.range = range;
         Ok(())
+    }
+
+    /// Have the voltage rise to that of `range`, a faster one, which counts
+    /// from `at` on.
+    pub fn raise_range(&mut self, range: usize, at: Time) {
+        assert!((1..self.range).contains(&range), "range {range} is faster");
+        self.rising = Some((range, at));
+    }
+
+    /// Take the range that the voltage was rising to, if it is there at `now`.
+    ///
+    /// Whoever asks for the range, or changes what it limits, does this first
+    /// on a chip whose range takes time to change.
+    pub fn settle(&mut self, now: Time) -> Result<(), PeripheralFault> {
+        if let Some((range, at)) = self.rising
+            && now >= at
+        {
+            self.set_range(range)?;
+            self.rising = None;
+        }
+        Ok(())
+    }
+
+    /// Whether the voltage is still rising, as of the last [`Clocks::settle`].
+    pub fn is_rising(&self) -> bool {
+        self.rising.is_some()
     }
 
     /// HCLK's nominal frequency.
@@ -545,6 +575,29 @@ mod tests {
             assert_eq!(clocks.set_hclk(16_000_000), Ok(()), "{latency}");
         }
         assert_eq!(clocks.range(), 2);
+    }
+
+    /// A range that the voltage rises to counts once it is there. The U5's
+    /// VOSRDY tells when: RM0456 rev 7 section 10.10.4.
+    #[test]
+    fn a_raised_range_counts_once_the_voltage_is_there() {
+        let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
+        clocks.raise_range(1, Time::from_us(47));
+        clocks.settle(Time::from_us(46)).unwrap();
+        assert_eq!((clocks.range(), clocks.is_rising()), (4, true));
+        clocks.settle(Time::from_us(47)).unwrap();
+        assert_eq!((clocks.range(), clocks.is_rising()), (1, false));
+    }
+
+    /// A range that the clocks rule out is refused, and only that.
+    #[test]
+    fn a_range_that_a_clock_rules_out_is_refused() {
+        let fault = PeripheralFault::Unmodelled { what: "a clock too fast for range 4" };
+        let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
+        clocks.ruled_out[3] = Some(fault.clone());
+        assert_eq!(clocks.set_range(3), Ok(()));
+        assert_eq!(clocks.set_range(4), Err(fault));
+        assert_eq!(clocks.range(), 3);
     }
 
     /// On the U5, the wait states allow less in a lower voltage range, and with

@@ -107,9 +107,10 @@ What changes for users of `microsim-stm32`.
 - Adds the STM32U545, in `stm32u545`, with its Cortex-M33 core, its flash and its
   SRAMs but for the backup SRAM, the unique ID and the size of the flash. It
   models DBGMCU, of revision Y or Z, RCC with the MSI and the HSI16 as clocks,
-  and FLASH_ACR and the ICACHE, but for what these two do to the time of an
-  instruction. The other peripherals have no model: touching one stops the run
-  with a fault that names the register.
+  PWR without its low-power modes and voltage monitors, and FLASH_ACR and the
+  ICACHE, but for what these two do to the time of an instruction. The other
+  peripherals have no model: touching one stops the run with a fault that names
+  the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU,

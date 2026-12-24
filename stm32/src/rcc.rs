@@ -1305,7 +1305,7 @@ impl Rcc {
             }
             Ok(())
         };
-        cx.shared_mut::<Shared>().clocks.not_in_range_2 = check().err();
+        cx.shared_mut::<Shared>().clocks.ruled_out[1] = check().err();
     }
 
     /// Take a new RCC_PLLCFGR. RM0444 rev 6 section 5.4.4: the
