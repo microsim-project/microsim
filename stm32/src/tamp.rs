@@ -197,8 +197,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "BKP4R", offset: reg::BKP4R, reset: Some(0) },
 ];
 
-pub type Tamp = Async<Regs>;
-
 /// Add TAMP.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("TAMP has one interrupt") };

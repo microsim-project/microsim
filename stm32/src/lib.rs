@@ -1,18 +1,13 @@
 //! STM32 microcontrollers for Microsim.
 //!
-//! A chip is built from a [`Description`]: its memories, its core's
-//! configuration, and its peripherals, each with a name, a kind and an
-//! address range. Each kind of peripheral has a model, registered in
-//! [`model`]; a peripheral whose kind has none is still on the bus, and
-//! touching it stops the run with a fault naming the register.
+//! A chip is built from the [`Description`] of one of its parts: its memories,
+//! its core's configuration, and its peripherals. A peripheral without a model
+//! is still on the bus, and touching it stops the run with a fault naming the
+//! register.
 //!
-//! A description is built from a chip's description files, in the format of
-//! [`microsim_desc`]. [`c0`] has the STM32C0 series' files, [`g0`] the
-//! STM32G0 series', [`f3`] the STM32F3 series', [`f4`] the STM32F4 series' and
-//! [`u5`] the STM32U5 series'. The STM32F3 and STM32F4 have an ARMv7-M core, so
-//! their chips are built as a [`v7m::Mcu`], those of the STM32U5 with their
-//! ARMv8-M core as a [`v8m::Mcu`], and those of the STM32C0 and STM32G0 as an
-//! [`Mcu`].
+//! The STM32F3 and STM32F4 have an ARMv7-M core, so their chips are built as a
+//! [`v7m::Mcu`], those of the STM32U5 with their ARMv8-M core as a
+//! [`v8m::Mcu`], and those of the STM32C0 and STM32G0 as an [`Mcu`].
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -50,51 +45,87 @@ use microsim_desc::{
     Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, set_param,
 };
 
-pub mod apb;
+// The API.
 pub mod blueprint;
-pub mod bypass;
-pub mod c0;
-pub mod clocks;
-pub mod crc;
-pub mod crystal;
-pub mod dbg;
-pub mod dma;
-pub mod dmamux;
-pub mod exti;
-pub mod f3;
-pub mod f4;
-pub mod factory;
-pub mod flash;
-pub mod g0;
-pub mod gate;
-pub mod gpio;
-pub mod hsi;
-pub mod i2c;
-pub mod iwdg;
-pub mod lacking;
-pub mod lptim;
-pub mod lsi;
-pub mod mco;
-pub mod oscillator;
-pub mod peripheral_reset;
-pub mod pwr;
-pub mod rcc;
-pub mod reset;
-pub mod rtc;
-pub mod signature;
-pub mod spi;
 pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32f411;
 pub mod stm32g071;
 pub mod stm32u545;
+
+mod factory;
+mod flash;
+mod i2c;
+mod lptim;
+mod pwr;
+mod rtc;
+mod spi;
+mod supply;
+mod tamp;
+
+// These are public for `microsim-py32`, whose chips share models with these,
+// and for tests. They are no part of the API, and may change in any release.
+#[doc(hidden)]
+pub mod apb;
+#[doc(hidden)]
+pub mod bypass;
+#[doc(hidden)]
+pub mod c0;
+#[doc(hidden)]
+pub mod clocks;
+#[doc(hidden)]
+pub mod crc;
+#[doc(hidden)]
+pub mod crystal;
+#[doc(hidden)]
+pub mod dbg;
+#[doc(hidden)]
+pub mod dma;
+#[doc(hidden)]
+pub mod dmamux;
+#[doc(hidden)]
+pub mod exti;
+#[doc(hidden)]
+pub mod f3;
+#[doc(hidden)]
+pub mod f4;
+#[doc(hidden)]
+pub mod g0;
+#[doc(hidden)]
+pub mod gate;
+#[doc(hidden)]
+pub mod gpio;
+#[doc(hidden)]
+pub mod hsi;
+#[doc(hidden)]
+pub mod iwdg;
+#[doc(hidden)]
+pub mod lacking;
+#[doc(hidden)]
+pub mod lsi;
+#[doc(hidden)]
+pub mod mco;
+#[doc(hidden)]
+pub mod oscillator;
+#[doc(hidden)]
+pub mod peripheral_reset;
+#[doc(hidden)]
+pub mod rcc;
+#[doc(hidden)]
+pub mod reset;
+#[doc(hidden)]
+pub mod signature;
+#[doc(hidden)]
 pub mod strength;
-pub mod supply;
+#[doc(hidden)]
 pub mod syscfg;
-pub mod tamp;
+#[doc(hidden)]
 pub mod timer;
+#[doc(hidden)]
 pub mod u5;
+#[doc(hidden)]
 pub mod usart;
+#[doc(hidden)]
 pub mod wwdg;
 
 #[cfg(test)]
@@ -127,6 +158,7 @@ use signature::UniqueId;
 /// That is the clock tree, the clock gates that RCC opens and closes, the
 /// GPIO inputs that EXTI watches, the LSI and the LSE, the pins of the crystal
 /// oscillators, the DMA requests' routes, and the RTC domain.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
@@ -246,6 +278,7 @@ pub struct Shared {
 /// What the option bytes in force say to peripherals other than the flash.
 ///
 /// They are as the chip was built, unless its flash loads others at a reset.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadedOptions {
     /// What the pad that carries NRST is.
@@ -266,6 +299,7 @@ pub struct LoadedOptions {
 }
 
 /// A memory that address 0 can show.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootMemory {
     Flash,
@@ -385,6 +419,7 @@ impl Shared {
 
 /// A pin of the chip: its net, and the input that reads it by the pad's
 /// thresholds.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub net: NetId,
@@ -392,6 +427,7 @@ pub struct Pin {
 }
 
 /// The pins of a GPIO port as the port's inputs see them.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct PortInputs {
     /// The pin each GPIO is on: its pad's, unless SYSCFG remaps it (see
@@ -430,6 +466,7 @@ impl PortInputs {
 }
 
 /// The pin of the clock output LSCO.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct LscoPin {
     pub pin: ClockPin,
@@ -443,6 +480,7 @@ pub struct LscoPin {
 }
 
 /// What makes a pad something other than a GPIO pin.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
     /// The option bytes make it the reset pin NRST.
@@ -481,10 +519,12 @@ impl Taken {
 
 /// The thresholds of a digital input, by the lowest supply each applies at, as
 /// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes them.
+#[doc(hidden)]
 pub type InputThresholds = Vec<(f64, Thresholds)>;
 
 /// The thresholds of the inputs of a chip's pins. They are empty where the
 /// chip's description gives none.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct Inputs {
     /// Those of the pads.
@@ -527,99 +567,134 @@ impl Inputs {
 pub struct Description {
     /// The part, such as `"STM32C031C6T"`.
     pub name: String,
+    #[doc(hidden)]
     pub family: Family,
+    #[doc(hidden)]
     pub core: CoreConfig,
     /// The core clock after reset.
+    #[doc(hidden)]
     pub reset_hz: u64,
+    #[doc(hidden)]
     pub flash: (u32, u32),
+    #[doc(hidden)]
     pub ram: (u32, u32),
+    #[doc(hidden)]
     pub peripherals: Vec<PeripheralDescription>,
     /// Every clock enable bit in RCC, whether or not its peripheral has a
     /// model.
+    #[doc(hidden)]
     pub gates: Vec<GateDescription>,
     /// Which pins can carry which peripheral signals. Only signals that a
     /// model uses are listed.
+    #[doc(hidden)]
     pub routes: Vec<Route>,
     /// The part's package, such as `"LQFP48"`.
+    #[doc(hidden)]
     pub package: String,
     /// The pads on the pins of the part's package, such as `"PA5"`. Ports
     /// connect only these to the chip's pins.
+    #[doc(hidden)]
     pub pins: Vec<String>,
     /// The pads that share a pin, a group for each pin that has several.
     /// The pads of a group are on one net.
+    #[doc(hidden)]
     pub bonds: Vec<Vec<String>>,
     /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
     /// the part's package carries it.
+    #[doc(hidden)]
     pub nrst: Option<String>,
     /// The thresholds of the pins' inputs.
+    #[doc(hidden)]
     pub inputs: Inputs,
     /// The pads of the pins that an LSE crystal goes on, such as `["PC14",
     /// "PC15"]`, if pins of the part's package carry them: see
     /// [`Family::lse_signals`].
+    #[doc(hidden)]
     pub lse_pins: Option<[String; 2]>,
     /// The pads of the pins that an HSE crystal goes on, as [`Self::lse_pins`]:
     /// see [`Family::hse_signals`].
+    #[doc(hidden)]
     pub hse_pins: Option<[String; 2]>,
     /// The pad of the pin that takes a clock for the HSE, if a pin of the
     /// part's package carries it: the input of the first of
     /// [`Family::hse_signals`] that is there.
+    #[doc(hidden)]
     pub hse_input: Option<String>,
     /// The pad of the clock output LSCO, if the part's package has it.
+    #[doc(hidden)]
     pub lsco: Option<String>,
     /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, each if the part's
     /// package has a pin for it.
+    #[doc(hidden)]
     pub tamper_inputs: [Option<String>; 3],
     /// The pad of the RTC's timestamp input RTC_TS, if the part's package has
     /// a pin for it.
+    #[doc(hidden)]
     pub timestamp_input: Option<String>,
     /// The pads of the RTC's outputs RTC_OUT1 and RTC_OUT2, each if the part's
     /// package has a pin for it.
+    #[doc(hidden)]
     pub rtc_outputs: [Option<String>; 2],
     /// The option bytes as the chip is shipped, each a word of fields.
+    #[doc(hidden)]
     pub options: Vec<Fuse>,
-    /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
+    /// tRSTTEMPO, the chip's parameter of that name.
+    #[doc(hidden)]
     pub temporization: Limits<Time>,
     /// The shortest pulse on NRST that is not filtered, the chip's parameter
     /// that [`Family::nrst_pulse`] names.
+    #[doc(hidden)]
     pub nrst_pulse: Limits<Time>,
-    /// The HSI's frequency, the chip's parameter that [`Family::hsi`] names:
-    /// see [`hsi`].
+    /// The HSI's frequency, the chip's parameter that [`Family::hsi`] names.
+    #[doc(hidden)]
     pub hsi_frequency: Limits<Frequency>,
     /// The HSI's start-up time, the chip's parameter that [`Family::hsi`]
     /// names.
+    #[doc(hidden)]
     pub hsi_start_up: Limits<Time>,
     /// The MSI's frequency after reset, the chip's parameter that
     /// [`Family::msi`] names, on a chip that starts from the MSI.
+    #[doc(hidden)]
     pub msi_frequency: Option<Limits<Frequency>>,
-    /// fLSI, the chip's parameter of that name: see [`lsi`].
+    /// fLSI, the chip's parameter of that name.
+    #[doc(hidden)]
     pub lsi_frequency: Limits<Frequency>,
     /// The LSI's start-up time, the chip's parameter that
-    /// [`Family::lsi_start_up`] names: see [`lsi`].
+    /// [`Family::lsi_start_up`] names.
+    #[doc(hidden)]
     pub lsi_start_up: Limits<Time>,
     /// The chip's name, such as `"STM32C031"`.
     pub chip: String,
     /// The silicon revisions that the chip can be built as.
+    #[doc(hidden)]
     pub revisions: Vec<Revision>,
     /// The one of them that the chip is unless [`Config::revision`] chooses
     /// another: the one that DBG_IDCODE's reset value names. None for a chip
     /// whose description lists none.
+    #[doc(hidden)]
     pub revision: Option<Revision>,
     /// The parameters of the chip's datasheet that are checked.
+    #[doc(hidden)]
     pub parameters: Vec<Parameter>,
     /// What the pads drive through.
+    #[doc(hidden)]
     pub outputs: Outputs,
     /// The supply pins of the part's package.
+    #[doc(hidden)]
     pub supplies: Vec<SupplyPin>,
     /// The GPIOs of the chip by port letter, a bit each, whether or not the
     /// part's package has pins for them.
+    #[doc(hidden)]
     pub ports: BTreeMap<char, u32>,
     /// The chip's wake-up pins by number, 1 for WKUP1, each with the pad that
     /// carries it on the part's package, if one does.
+    #[doc(hidden)]
     pub wake_up_pins: BTreeMap<u32, Option<String>>,
 }
 
 impl Description {
     /// The pads on the pin that carries `pad`, `pad` among them.
+    #[doc(hidden)]
     pub fn bonded<'a>(&'a self, pad: &'a str) -> impl Iterator<Item = &'a str> {
         let group = self.bonds.iter().find(|group| group.iter().any(|other| other == pad));
         let others = group.into_iter().flatten().map(String::as_str);
@@ -628,6 +703,7 @@ impl Description {
 
     /// Whether `pad` is in the RTC domain, as [`Family::rtc_domain_output`]
     /// gives it.
+    #[doc(hidden)]
     pub fn in_rtc_domain(&self, pad: &str) -> bool {
         let kind = self.outputs.pads.get(pad).map(String::as_str);
         kind.is_some_and(|kind| self.family.rtc_domain_output == Some(kind))
@@ -637,6 +713,7 @@ impl Description {
 /// A chip's core, which decides the type of the chip that is built: an
 /// [`Mcu`] around the ARMv6-M core, a [`v7m::Mcu`] around the ARMv7-M one or a
 /// [`v8m::Mcu`] around the ARMv8-M one.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum CoreConfig {
     Armv6m(microsim_arm::Config),
@@ -656,6 +733,7 @@ impl CoreConfig {
 }
 
 /// An RCC clock enable bit.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct GateDescription {
     /// The offset of the enable register in RCC.
@@ -669,6 +747,7 @@ pub struct GateDescription {
 
 /// A peripheral signal that a pin can carry, from the datasheet's
 /// alternate-function tables.
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     /// Such as `"PA2"`.
@@ -680,6 +759,7 @@ pub struct Route {
     pub direction: Direction,
 }
 
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// From the peripheral to the pin.
@@ -715,11 +795,13 @@ const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "MCO_1", "MCO_2", "O
 
 /// The name of the signal through which a peripheral reads back a pin it
 /// drives through `signal`, a signal that goes [`Direction::Both`] ways.
+#[doc(hidden)]
 pub fn input_signal(signal: &str) -> String {
     format!("{signal}_IN")
 }
 
 /// One peripheral of a chip.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct PeripheralDescription {
     pub name: String,
@@ -758,6 +840,7 @@ impl PeripheralDescription {
 /// STM32's are here. Another crate, for chips that share some of the
 /// STM32's peripherals, defines its own, with models of its own beside
 /// those of this crate that fit.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct Family {
     /// Its name, such as `"STM32C0"`. Families of one name are equal.
@@ -825,12 +908,15 @@ pub struct Family {
 }
 
 /// A chip's checked parameters that are voltages, by their symbols.
+#[doc(hidden)]
 pub type Voltages = BTreeMap<String, Voltage>;
 
 /// A chip's checked parameters that are times, by their symbols.
+#[doc(hidden)]
 pub type Times = BTreeMap<String, Time>;
 
 /// Gives factory words of a chip, by address, from its parameters.
+#[doc(hidden)]
 pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
 
 impl Family {
@@ -1147,6 +1233,7 @@ fn blocks(peripheral: &microsim_desc::Peripheral, base: u32) -> Vec<(u32, u32)> 
 
 impl Description {
     /// The description of `part`, one of `chip`'s, in `family`.
+    #[doc(hidden)]
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
         let pwr = chip.peripherals.iter().find(|peripheral| peripheral.name == "PWR");
         let stops = stops(family, pwr.map(|pwr| pwr.kind.as_str()));
@@ -1208,11 +1295,13 @@ impl Description {
     }
 
     /// Whether the chip has the option `name`, such as `"IRHEN"`.
+    #[doc(hidden)]
     pub fn has_option(&self, name: &str) -> bool {
         self.options.iter().flat_map(|word| &word.fields).any(|field| field.name == name)
     }
 
     /// The peripheral named `name`.
+    #[doc(hidden)]
     pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
     }
@@ -1565,6 +1654,7 @@ fn chip_output(family: Family, chip: &Chip, signal: &str) -> Option<Direction> {
 /// What a model's constructor gets: the simulation, for nets, the chip
 /// being built, what its peripherals will share, and the nets of
 /// peripheral signals.
+#[doc(hidden)]
 pub struct Context<'a, 'b> {
     pub sim: &'a mut sim::Builder<'b>,
     pub builder: &'a mut Layout,
@@ -1765,9 +1855,11 @@ fn gpio(pad: &str) -> Option<(char, usize)> {
 }
 
 /// Adds one peripheral to the chip being built.
+#[doc(hidden)]
 pub type Constructor = fn(&PeripheralDescription, &Description, &mut Context);
 
 /// The model of a kind of peripheral.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct Model {
     pub add: Constructor,
@@ -1787,6 +1879,7 @@ pub struct Model {
 
 /// A register that a model implements, which a peripheral's description has
 /// to give at the same offset.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct ModelledRegister {
     pub name: &'static str,
@@ -1798,6 +1891,7 @@ pub struct ModelledRegister {
 }
 
 /// The model for a kind of peripheral of `family`, if there is one.
+#[doc(hidden)]
 pub fn model(family: Family, kind: &str) -> Option<Model> {
     (family.model)(kind)
 }
@@ -1880,8 +1974,8 @@ impl Config {
     }
 
     /// Set the word that production programmed at `address`, such as an
-    /// oscillator's calibration, which differs from chip to chip: see
-    /// [`factory`]. Refused if the family has no such word.
+    /// oscillator's calibration, which differs from chip to chip. Refused if
+    /// the family has no such word.
     pub fn factory_word(mut self, address: u32, value: u32) -> Result<Self, String> {
         if !self.device.family.factory.iter().any(|&(at, _)| at == address) {
             return Err(format!("the {} has no factory word {address:#x}", self.device.name));
@@ -1891,7 +1985,7 @@ impl Config {
     }
 
     /// Set the chip's unique ID to `id`, its bytes in the order of their
-    /// addresses: see [`signature`].
+    /// addresses.
     ///
     /// Without it the chip has one that is the same in every run, but also in
     /// every chip of its family. Refused if the family has no unique ID, or one
@@ -2003,10 +2097,9 @@ impl Config {
         }
     }
 
-    /// Run the first instruction at power-on, without the wait of
-    /// tRSTTEMPO, as hardware never does: for tests that count cycles from
-    /// power-on, and for comparisons with simulators that start at once. See
-    /// [`reset`].
+    /// Run the first instruction at power-on, without the wait of tRSTTEMPO, as
+    /// hardware never does: for tests that count cycles from power-on, and for
+    /// comparisons with simulators that start at once.
     pub fn skip_start_up(mut self) -> Self {
         self.skip_start_up = true;
         self
@@ -2491,6 +2584,7 @@ fn register_runs(registers: &[Register]) -> Vec<(u32, u32)> {
 }
 
 /// The names of a peripheral's registers, for the faults it raises.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct Names {
     /// The offset, size in bytes and name of each register.

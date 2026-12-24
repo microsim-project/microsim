@@ -358,8 +358,6 @@ fn ir_out(carrier: Level, envelope: Level, inverted: bool) -> Drive {
     if nand == inverted { Drive::Low } else { Drive::High }
 }
 
-pub type Syscfg = Async<Regs>;
-
 /// Add SYSCFG, with a net for each remap, and the IRTIM if a pin can carry
 /// IR_OUT.
 pub fn add(

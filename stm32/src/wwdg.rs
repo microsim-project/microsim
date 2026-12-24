@@ -103,8 +103,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
-pub type Wwdg = Async<Regs>;
-
 /// Add the WWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, WDGTB);

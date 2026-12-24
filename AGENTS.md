@@ -172,7 +172,9 @@ Each published crate has a version of its own, apart from `microsim` and
 - Set the version in the crate's `Cargo.toml`, and the same version for it in
   the root `Cargo.toml`, in the same change.
 - After a patch, the crates that depend on it keep their versions, as their
-  published releases accept it.
+  published releases accept it. The exception is `microsim-py32`, which uses
+  parts of `microsim-stm32` that are not its API and so requires its exact
+  version: a patch of `microsim-stm32` gives `microsim-py32` one too.
 - After a breaking change, the crates that depend on it, directly or not, get a
   new minor version too, with an entry that names the new version of the
   dependency. Otherwise they do not work together with crates that use it. For

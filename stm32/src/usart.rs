@@ -321,8 +321,6 @@ pub const LPUART_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
 ];
 
-pub type Usart = Async<Regs>;
-
 /// Add a USART, with its TX and RX signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let name = &description.name;

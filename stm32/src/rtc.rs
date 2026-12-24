@@ -214,6 +214,7 @@ pub mod reg {
 /// The bits of RTC_TR, section 24.6.1.
 pub const TR_BITS: u32 = 0x007F_7F7F;
 /// RTC_TR's PM.
+#[cfg(test)]
 pub const PM: u32 = 1 << 22;
 /// The bits of RTC_DR, section 24.6.2.
 pub const DR_BITS: u32 = 0x00FF_FF3F;
@@ -415,8 +416,6 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "MISR", offset: reg::MISR, reset: Some(0) },
     ModelledRegister { name: "SCR", offset: reg::SCR, reset: Some(0) },
 ];
-
-pub type Rtc = Async<Regs>;
 
 /// Add the RTC, as `layout` says that the family has it.
 pub fn add(

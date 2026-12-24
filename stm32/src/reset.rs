@@ -29,7 +29,7 @@
 //! not show the reset. The window watchdog's and the low-power resets are
 //! not modelled.
 //!
-//! In Standby and Shutdown (see [`crate::pwr`]), the chip is held in reset too,
+//! In Standby and Shutdown (see `crate::pwr`), the chip is held in reset too,
 //! until NRST resets it, the watchdog does, or PWR says that a wake-up pin has
 //! woken it. NRST is as it was, and the chip drives it low as it wakes, in
 //! every mode.

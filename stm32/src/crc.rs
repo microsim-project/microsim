@@ -73,8 +73,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "POL", offset: reg::POL, reset: Some(CRC32) },
 ];
 
-pub type Crc = Async<Regs>;
-
 /// Add the CRC.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, u32::MAX);

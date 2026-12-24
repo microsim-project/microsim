@@ -23,7 +23,7 @@
 //!
 //! HSION, HSEON and PLLON may not be cleared while their clock is the system
 //! clock or is asked for as one, directly or through the PLL (sections 9.2.6
-//! and 9.4.1), nor HSION while the HSI clocks an I2C (see [`crate::i2c`]).
+//! and 9.4.1), nor HSION while the HSI clocks an I2C (see `crate::i2c`).
 //! Clearing HSION stops the HSI: HSIRDY drops six of its cycles later. HSEON
 //! runs the HSE from the crystal on OSC_IN and OSC_OUT, or with HSEBYP from a
 //! clock on OSC_IN (see [`crate::crystal`] and [`crate::bypass`]). HSERDY drops

@@ -53,7 +53,7 @@
 //! word where the peripheral takes words (section 11.4.6 and [`crate::apb`]).
 //! It takes two PCLK cycles and one more HCLK cycle if PCLK is slower
 //! (AN2548 rev 9 section 5.1.2), and the extra PCLK cycles that PWR's
-//! registers take (see [`crate::pwr::extra_apb_cycles`]).
+//! registers take (see `crate::pwr::extra_apb_cycles`).
 // TODO: measure on hardware: whether a write to the APB takes as long as a
 // read, as the model has it, and the cycle at which a peripheral's request
 // reaches the arbiter.
@@ -257,8 +257,6 @@ const F3_DMA2_REQUESTS: [&[(&str, &str)]; 5] = [
     &[("SPI4", "RX"), ("TIM7", "UP"), ("TIM20", "CH4"), ("TIM20", "TRGI_COM")],
     &[("SPI4", "TX"), ("UART4", "TX"), ("TIM8", "CH2")],
 ];
-
-pub type Dma = Async<Regs>;
 
 /// What differs between the DMAs that share this model.
 #[derive(Clone, Copy, Debug)]

@@ -126,7 +126,6 @@ pub mod reg {
 pub const PE: u32 = 1 << 0;
 pub const TXIE: u32 = 1 << 1;
 pub const RXIE: u32 = 1 << 2;
-pub const ADDRIE: u32 = 1 << 3;
 pub const NACKIE: u32 = 1 << 4;
 pub const STOPIE: u32 = 1 << 5;
 pub const TCIE: u32 = 1 << 6;
@@ -217,8 +216,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "RXDR", offset: reg::RXDR, reset: Some(0) },
     ModelledRegister { name: "TXDR", offset: reg::TXDR, reset: Some(0) },
 ];
-
-pub type I2c = Async<Regs>;
 
 /// A line of the bus: the controller's driver on its signal, and the
 /// signal that reads the pin back.

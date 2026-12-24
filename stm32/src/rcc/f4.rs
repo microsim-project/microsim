@@ -8,8 +8,8 @@
 //! prescalers (section 6.3.3). HCLK and PCLK2 may not exceed 100 MHz, nor PCLK1
 //! 50 MHz (section 6.2). HCLK is limited too by the regulator's voltage scale,
 //! to 64, 84 or 100 MHz, which PWR_CR's VOS selects while the PLL is on and is
-//! scale 3 while it is off (section 5.4.1): see [`crate::pwr::f4`]. The flash's
-//! wait states limit it by the supply voltage: see [`crate::flash::f4`].
+//! scale 3 while it is off (section 5.4.1): see `crate::pwr::f4`. The flash's
+//! wait states limit it by the supply voltage: see `crate::flash::f4`.
 //!
 //! The PLL divides the HSI or the HSE by PLLM, multiplies that by PLLN in its
 //! VCO, and divides the VCO's output by PLLP for SYSCLK (section 6.3.2). As

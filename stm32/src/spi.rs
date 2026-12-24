@@ -163,7 +163,6 @@ pub const LSBFIRST: u32 = 1 << 7;
 pub const SSI: u32 = 1 << 8;
 pub const SSM: u32 = 1 << 9;
 pub const RXONLY: u32 = 1 << 10;
-pub const CRCL: u32 = 1 << 11;
 pub const CRCNEXT: u32 = 1 << 12;
 pub const CRCEN: u32 = 1 << 13;
 pub const BIDIOE: u32 = 1 << 14;
@@ -190,7 +189,9 @@ pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const BSY: u32 = 1 << 7;
 pub const FRE: u32 = 1 << 8;
+#[cfg(test)]
 pub const FRLVL: u32 = 0b11 << 9;
+#[cfg(test)]
 pub const FTLVL: u32 = 0b11 << 11;
 
 /// I2SMOD in SPIx_I2SCFGR (section 27.9.8).
@@ -238,8 +239,6 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("MISO", Direction::Both),
     ("NSS", Direction::Both),
 ];
-
-pub type Spi = Async<Regs>;
 
 /// Add an SPI interface of the STM32C0 or G0, with its SCK, MOSI, MISO and NSS
 /// signals.

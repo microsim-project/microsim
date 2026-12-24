@@ -22,6 +22,7 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
 
 /// The part `part` of `chip`, a chip of `family`, as it is shipped: for a
 /// crate that defines a family of its own.
+#[doc(hidden)]
 pub fn blueprint_in(family: Family, chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
     Ok(Box::new(Stm32(Config::new(description(family, chip, part)?))))
 }

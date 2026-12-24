@@ -202,8 +202,6 @@ const TRAITS: Traits = Traits {
     port,
 };
 
-pub type Exti = Async<Regs>;
-
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(&TRAITS, description, cx);

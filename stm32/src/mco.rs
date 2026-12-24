@@ -4,7 +4,7 @@
 //!
 //! RCC says which clock its registers select, and the [`Output`] drives it on a
 //! net inside the chip as one [`Drive::Clock`], which the port passes on to the
-//! pin (see [`crate::gpio`]). It starts with the clock's next rising edge, and
+//! pin (see `crate::gpio`). It starts with the clock's next rising edge, and
 //! a divided clock is divided from there. An oscillator that starts has its
 //! first rising edge when it is ready, and the output is low until then.
 //!

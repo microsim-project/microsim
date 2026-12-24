@@ -159,8 +159,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
 ];
 
-pub type Lptim = Async<Regs>;
-
 /// Add an LPTIM, with its output signal.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let name = &description.name;

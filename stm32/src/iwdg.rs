@@ -119,8 +119,6 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "WINR", offset: reg::WINR, reset: Some(FULL) },
 ];
 
-pub type Iwdg = Async<Regs>;
-
 /// Add the IWDG.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, true, Updates::CounterSteps);

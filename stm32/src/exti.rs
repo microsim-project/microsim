@@ -49,7 +49,7 @@
 //!
 //! A line that EXTI_IMR1 unmasks wakes the chip from Stop mode with its
 //! interrupt, and one that EXTI_EMR1 unmasks with its event, if WFE entered it
-//! (see [`crate::pwr`]). The direct lines have no edge to select and no pending
+//! (see `crate::pwr`). The direct lines have no edge to select and no pending
 //! bit, and send their event as their source's interrupt request rises (section
 //! 14.4). Line 19 is the RTC's, and on the G0 line 21 is TAMP's and lines 29
 //! and 30 the LPTIMs' (RM0444 rev 6 table 65). The RTC and TAMP check their
@@ -161,8 +161,6 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "IMR2", offset: reg::IMR2, reset: Some(IMR2_RESET) },
     ModelledRegister { name: "EMR2", offset: reg::EMR2, reset: Some(0) },
 ];
-
-pub type Exti = Async<Regs>;
 
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {

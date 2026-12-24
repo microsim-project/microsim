@@ -38,14 +38,14 @@
 //! The pulls have the resistances of the parameters RPU and RPD: see
 //! [`microsim_desc::PadDrivers`].
 //!
-//! PWR can pull the pads too, with drivers of its own (see [`crate::pwr`]).
+//! PWR can pull the pads too, with drivers of its own (see `crate::pwr`).
 //!
 //! While TAMP has a pad as a tamper input, or the RTC as its timestamp input,
-//! the port drives nothing on it, but IDR still reads it (see [`crate::tamp`]
-//! and [`crate::rtc`]). While the RTC drives a pad as an output, the port
+//! the port drives nothing on it, but IDR still reads it (see `crate::tamp`
+//! and `crate::rtc`). While the RTC drives a pad as an output, the port
 //! drives nothing on it either, and the pad's input buffer is off, as in
 //! analog mode: IDR reads 0 for it, and EXTI nothing (see
-//! [`crate::rtc::output`]).
+//! `crate::rtc::output`).
 //!
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it.

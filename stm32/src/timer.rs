@@ -453,7 +453,6 @@ pub const UIFREMAP: u32 = 1 << 11;
 
 /// CMS values, section 18.4.1.
 pub mod cms {
-    pub const EDGE: u32 = 0b00 << 5;
     /// Compare flags set counting down.
     pub const CENTRE_1: u32 = 0b01 << 5;
     /// Compare flags set counting up.
@@ -544,7 +543,6 @@ pub const COMIF: u32 = 1 << 5;
 pub const TIF: u32 = 1 << 6;
 pub const BIF: u32 = 1 << 7;
 pub const B2IF: u32 = 1 << 8;
-pub const SBIF: u32 = 1 << 13;
 
 /// CCnIF, for channels 1 to 6. CC5IF and CC6IF are bits 16 and 17 of
 /// TIM1_SR (section 17.4.5).
@@ -1901,8 +1899,6 @@ pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(0) },
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
-
-pub type Timer = Async<Regs>;
 
 /// TIM1's signals: its channels drive their pins for compare and read them
 /// for capture, CH1N to CH3N are their complementary outputs, and BKIN and

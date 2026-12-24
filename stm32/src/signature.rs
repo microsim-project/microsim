@@ -9,7 +9,7 @@
 //! chip to chip. A test chooses it with
 //! [`Config::unique_id`](crate::Config::unique_id), and without that every chip
 //! of a family has the family's ([`Family::unique_id`](crate::Family::unique_id)).
-//! See [`factory`](crate::factory) for how firmware reads them.
+//! See `crate::factory` for how firmware reads them.
 
 use crate::{Description, Voltages};
 

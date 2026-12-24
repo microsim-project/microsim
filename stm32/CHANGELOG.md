@@ -54,64 +54,30 @@ What changes for users of `microsim-stm32`.
   is, and RCC refuses to clear HSION. A START with ERRIE set is a finding, by
   ES0261 section 2.6.6. I2C3 is a kind of its own, `i2c3`, without a model,
   as its vectors are past IRQ63. Firmware that used the I2Cs faulted before.
-- `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
-  `dma::Traits::STM32F3` its traits.
-- `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's
-  timers.
-- `spi::add_f3` is the STM32F3's SPI, and `i2c::add_f3` its I2C.
-- `Clocks::hold_hsi` and `Clocks::hsi_held` keep HCLK and the HSI for a
-  peripheral that counts the HSI's periods, and `Clocks::hsi_ready_at` says
-  when the HSI is ready.
-- `dmamux::Routes::progress` gives what the DMA channel that serves a request
-  signal has done, with a DMAMUX or without, as `dmamux::Progress`.
-- `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.
-- `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
-- `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
-- `clocks::Apb` names an APB, `clocks::apb_of` the one a peripheral is on, and
-  `Clocks::divider` its PCLK's divider.
-- `rtc::Prescaler::tick_after` gives the tick of ck_apre after an edge.
-- `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
-- Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,
-  `timestamp_input` and `rtc_outputs`, `PortInputs` two, `timestamp` and
-  `rtc_output`, and `Shared` seven, `tampts`, `tamper_events`, `rtc_outputs`,
-  `voltage_scale`, `pll_ready_at`, `rails` and `lsc_is_on`.
 - Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
   exceptions yet. None of its peripherals has a model: touching one stops the
   run with a fault that names the register.
-- Breaking: `CoreConfig` has a new variant, `Armv8m`, `Family` two new fields,
-  `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
-- Adds the STM32F411, as `stm32f411`, with the STM32F4 series in `f4` and
-  `Family::F4`. It models RCC, PWR without its low-power modes, FLASH_ACR, the
-  GPIO ports, SYSCFG, EXTI, USART1 and USART2. Its other peripherals have no
-  models yet.
-- Adds `usart::f4`, the USART with one status register, which `microsim-py32` had.
-  It has LIN, IrDA and smartcard mode for a series whose `Traits` have `modes`.
+- Adds the STM32F411, as `stm32f411`. It models RCC, PWR without its low-power
+  modes, FLASH_ACR, the GPIO ports, SYSCFG, EXTI, USART1 and USART2. Its other
+  peripherals have no models yet.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.
-- A model behind `lacking::add` still does what it does without a clock, such as
-  a timer's break.
-- The model of the DMA has the channels and interrupts of its description, seven
-  for example. `dma::SEVEN_CHANNELS` lists the registers of these.
 - STM32G071: models SYSCFG, with SYSCFG_CFGR1, SYSCFG_CFGR2, the interrupt
   line status registers, Fast-mode Plus and the IRTIM, whose IR_MOD 10 selects
   USART4. Firmware that touched SYSCFG faulted before.
 - SYSCFG_ITLINEx shows each source at the bit that its peripheral's interrupt
   in the chip's description gives, and the registers of the lines that the
   description has.
-- Breaking: `dma::Traits` has `half` for `half_of_one`: after how many items of
-  a block HTIF rises.
-- Breaking: `PeripheralDescription` has a new field, `interrupt_sources`.
-  `syscfg::REGISTERS` no longer holds SYSCFG_ITLINEx, which `syscfg::ITLINES`
-  does, and `syscfg::MODEL` is SYSCFG's model on the STM32C0. `syscfg::add`
-  takes a `syscfg::Layout`, and `syscfg::FMP` no longer has I2C_PC14_FMP,
-  which `syscfg::I2C_PC14_FMP` is.
 - STM32F303: the PLL locks after this chip's tLOCK, a parameter of the chip's
   description, and HSIRDY rises this chip's tSU(HSI) after HSION. The HSI took
   2 µs on every chip before, and a random chip now takes 1 to 2 µs.
-- Breaking: `dmamux::Routes` has a new field, `fixed`, where the DMAs of the
-  STM32F3 tell what they do.
-- Breaking: `timer::Capabilities` has a new field, `reload`: TIMx_ARR after
-  reset.
+- Breaking: the models of the peripherals, such as `timer` and `usart`, are no
+  longer part of the API, nor are the modules of the series, such as `g0`, and
+  what a `Family` or a `Description` says to the models. `CHIPS` has the
+  descriptions of the STM32C031 and the STM32G071, and `part` of a chip's module
+  those of its parts. Some of it is still public for `microsim-py32`, but not
+  documented, and may change in any release. The chips, their `Config`, `Mcu`
+  and `Standalone` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

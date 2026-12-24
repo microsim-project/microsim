@@ -15,8 +15,10 @@ autotests = false
 [dependencies]
 microsim-core.workspace = true
 microsim-desc.workspace = true
-# The PY32F030 shares some of its peripherals with the STM32G0.
-microsim-stm32.workspace = true
+# The PY32F030 shares some of its peripherals with the STM32G0. Their models are
+# no part of microsim-stm32's API and may change in any release, so it has to be
+# this one.
+microsim-stm32 = { path = "../stm32", version = "=0.2.0" }
 
 [dev-dependencies]
 microsim-arm.workspace = true
