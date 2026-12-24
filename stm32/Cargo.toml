@@ -1,6 +1,6 @@
 [package]
 name = "microsim-stm32"
-description = "STM32 microcontrollers for Microsim: the STM32C031, STM32G071, STM32F303 and STM32U545"
+description = "STM32 microcontrollers for Microsim: the STM32C031, STM32G071, STM32F303, STM32F411 and STM32U545"
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -10,6 +10,9 @@
 # RM0383 rev 4 table 37.
 interrupts = ["WKUP", "global"]
 
+# DS10314 rev 8 table 9.
+signals = { DM = "inout", DP = "inout", ID = "in", SOF = "out", VBUS = "in" }
+
 [register]
 GOTGCTL = { offset = 0x00, reset = 0x0001_0000 }
 GOTGINT = { offset = 0x04, reset = 0x0000_0000 }

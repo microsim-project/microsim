@@ -1,7 +1,7 @@
 //! EXTI, the extended interrupt and event controller, as on the STM32C0 and G0.
 //!
 //! The STM32F3's, with a pending bit per line and its ports in SYSCFG, is
-//! [`f3`].
+//! [`f3`], and the STM32F4's [`f4`].
 //!
 //! Its configurable lines turn edges into interrupts, those of GPIO pins on
 //! lines 0 to 15. The sections cited are those of RM0490 rev 6, for the C0. The
@@ -74,6 +74,7 @@ use crate::{
 };
 
 pub mod f3;
+pub mod f4;
 
 pub mod reg {
     pub const RTSR1: u32 = 0x00;

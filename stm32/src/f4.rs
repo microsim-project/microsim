@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, flash, pwr, rcc};
+use crate::{Constructor, Error, Model, exti, flash, gpio, pwr, rcc, syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f4/family.toml");
@@ -57,9 +57,12 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers): (Constructor, _) = match kind {
+        "exti" => (exti::f4::add, exti::f4::REGISTERS),
         "flash" => (flash::f4::add, flash::f4::REGISTERS),
+        "gpio" => (gpio::add, gpio::F4_REGISTERS),
         "pwr" => (pwr::f4::add, pwr::f4::REGISTERS),
         "rcc" => (rcc::f4::add, rcc::f4::REGISTERS),
+        "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS),
         _ => return None,
     };
     Some(Model { add, registers, signals: &[], optional: &[], unraised: &[] })

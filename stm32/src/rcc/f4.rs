@@ -26,7 +26,9 @@
 //! and 6.3.1). Clearing HSION stops the HSI: HSIRDY drops six of its cycles
 //! later. HSEON runs the HSE from the crystal on OSC_IN and OSC_OUT, or with
 //! HSEBYP from a clock on OSC_IN (see [`crate::crystal`] and
-//! [`crate::bypass`]). HSERDY drops six of its cycles after HSEON is cleared.
+//! [`crate::bypass`]). OSC_OUT is no GPIO pin then either (ES0287 rev 6
+//! section 2.2.15), so a port may not drive or pull it. HSERDY drops six of its
+//! cycles after HSEON is cleared.
 //!
 //! RCC_CIR enables the clock ready interrupts, has their flags and clears
 //! them. A flag rises when its clock becomes ready while its enable is set, and
@@ -848,6 +850,14 @@ impl Rcc {
         let shared = cx.shared::<Shared>();
         if bypassed {
             let pin = shared.hse_input.as_ref();
+            // ES0287 rev 6 section 2.2.15: "When an external clock is used and
+            // the HSE is bypassed, PH1 cannot be used as GPIO."
+            let output = shared.hse_pins.as_ref();
+            if output.is_some_and(|pins| cx.nets.driving(pins.nets.output).contains(&pins.chip)) {
+                return refused(
+                    "the HSE bypass while a GPIO port drives or pulls OSC_OUT (RCC_CR)",
+                );
+            }
             let hz = (&BYPASS_HZ, 1);
             let (clock, hse, finding) = bypass::find(pin, &shared.inputs, cx.nets, hz, now)?;
             finding.into_iter().for_each(|finding| cx.report(finding));
@@ -858,13 +868,13 @@ impl Rcc {
         Ok((hse, None))
     }
 
-    /// Give the HSE its pins, or only the one it has while it is bypassed, or
-    /// give them back to the ports.
+    /// Give the HSE its pins, or give them back to the ports. It has both while
+    /// it is bypassed too, if the package has them.
     fn give_hse_pins(&self, to_oscillator: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         match self.bypass {
-            Some(_) => shared.give_hse_input(to_oscillator),
-            None => shared.give_hse_pins(to_oscillator),
+            Some(_) if shared.hse_pins.is_none() => shared.give_hse_input(to_oscillator),
+            _ => shared.give_hse_pins(to_oscillator),
         }
     }
 

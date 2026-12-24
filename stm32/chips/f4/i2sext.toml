@@ -9,6 +9,9 @@
 # Section 20.5: "accessed by half-words (16 bits) or words (32 bits)".
 widths = [16, 32]
 
+# DS10314 rev 8 table 9.
+signals = { SD = "inout" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

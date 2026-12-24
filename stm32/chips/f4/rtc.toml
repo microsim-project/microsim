@@ -11,6 +11,9 @@ widths = [32]
 # RM0383 rev 4 table 37.
 interrupts = ["TAMP_STAMP", "WKUP", "ALARM"]
 
+# DS10314 rev 8 table 9.
+signals = { 50Hz = "in" }
+
 [register]
 TR = { offset = 0x00, reset = 0x0000_0000 }
 DR = { offset = 0x04, reset = 0x0000_2101 }

@@ -12,6 +12,9 @@ widths = [16, 32]
 # RM0383 rev 4 table 37.
 interrupts = ["global"]
 
+# DS10314 rev 8 table 9.
+signals = { CH1 = "inout", CH2 = "inout" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 SMCR = { offset = 0x08, reset = 0x0000_0000 }

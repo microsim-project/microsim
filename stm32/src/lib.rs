@@ -699,14 +699,15 @@ pub enum Direction {
 const MODELLED_OUTPUTS: &[(&str, &str)] = &[("IR_OUT", "syscfg")];
 
 /// The signals of no peripheral with registers that drive a pin, but have
-/// no model: the core's EVENTOUT and the LSE's OSC32_EN, and the IRTIM's
+/// no model: the core's EVENTOUT and the LSE's OSC32_EN, the STM32F4's clock
+/// outputs MCO_1 and MCO_2, which carry a clock from reset, and the IRTIM's
 /// IR_OUT on a chip without the model that drives it.
 ///
 /// A pin that selects one is driven to an unknown level, so that what
 /// reads it learns as much, rather than a fault: firmware that sets MODER
 /// before AFRL/AFRH selects such a function on its way to another, as AF0
 /// is OSC32_EN on PC15 and EVENTOUT on PD0.
-const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "OSC32_EN"];
+const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "MCO_1", "MCO_2", "OSC32_EN"];
 
 /// The name of the signal through which a peripheral reads back a pin it
 /// drives through `signal`, a signal that goes [`Direction::Both`] ways.
@@ -3223,7 +3224,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
             in_u1(ComponentFault::Peripheral {
                 peripheral: port.into(),
                 fault: PeripheralFault::Unmodelled {
-                    what: "a GPIO port with its clock disabled in RCC_IOPENR",
+                    what: "a GPIO port with its clock disabled in RCC",
                 },
             })
         };

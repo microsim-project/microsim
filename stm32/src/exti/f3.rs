@@ -39,6 +39,9 @@
 //! pin that a crystal oscillator has. The internal lines' interrupts and events
 //! "can be triggered only when the system is in STOP mode" (section 14.2.5),
 //! which RCC refuses, so their masks are kept.
+//!
+//! The STM32F4's is the same but for its lines: see [`super::f4`]. What a
+//! series has of its own is in [`Traits`].
 
 use std::iter;
 
@@ -94,7 +97,7 @@ const IMR2_RESET: u32 = 0x0000_000C;
 
 /// The lines of each interrupt that the description gives EXTI, by its name.
 /// Table 82.
-const GROUPS: [(&str, u64); 11] = [
+const GROUPS: &[(&str, u64)] = &[
     ("PVD", PVD_LINE),
     ("EXTI0", 1 << 0),
     ("EXTI1", 1 << 1),
@@ -124,11 +127,95 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PR2", offset: reg::PR2, reset: Some(0) },
 ];
 
+/// Lines whose sources have no model.
+#[derive(Clone, Copy, Debug)]
+pub struct WithoutModel {
+    pub lines: u64,
+    /// The fault of selecting an edge of one.
+    pub edge: &'static str,
+    /// The fault of triggering one from software, if its vector is not EXTI's
+    /// or not one that the core reaches.
+    pub trigger: Option<&'static str>,
+}
+
+/// What the EXTI of a series has of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Traits {
+    /// The names of IMR, EMR, RTSR, FTSR, SWIER and PR, of the first set of
+    /// registers and of the second, if there is one.
+    pub names: [[Option<&'static str>; 2]; 6],
+    /// The faults of setting a reserved bit in each.
+    pub reserved: [&'static str; 6],
+    /// IMR's reset value.
+    pub imr: u64,
+    /// The lines of each interrupt that a description can give EXTI, by its
+    /// name.
+    pub groups: &'static [(&'static str, u64)],
+    pub without_model: &'static [WithoutModel],
+    /// The port that a value of SYSCFG_EXTICRx selects for a line, if it is one
+    /// of the line's.
+    pub port: fn(u32, usize) -> Option<char>,
+}
+
+const TRAITS: Traits = Traits {
+    names: [
+        [Some("IMR1"), Some("IMR2")],
+        [Some("EMR1"), Some("EMR2")],
+        [Some("RTSR1"), Some("RTSR2")],
+        [Some("FTSR1"), Some("FTSR2")],
+        [Some("SWIER1"), Some("SWIER2")],
+        [Some("PR1"), Some("PR2")],
+    ],
+    reserved: [
+        // Section 14.3.7: IMR2's reserved bits "must be kept at reset value".
+        // IMR1 has none.
+        "a reserved bit of EXTI_IMR2",
+        "a reserved bit of EXTI_EMRx",
+        "a reserved bit of EXTI_RTSRx",
+        "a reserved bit of EXTI_FTSRx",
+        "a reserved bit of EXTI_SWIERx",
+        "a reserved bit of EXTI_PRx",
+    ],
+    imr: IMR1_RESET as u64 | (IMR2_RESET as u64) << 32,
+    groups: GROUPS,
+    without_model: &[
+        WithoutModel {
+            lines: PVD_LINE,
+            edge: "an edge of the PVD's output, on EXTI line 16",
+            trigger: None,
+        },
+        WithoutModel {
+            lines: FOREIGN_LINES,
+            edge: "an edge of the RTC's or USB's, on EXTI lines 17 to 20",
+            trigger: Some(
+                "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have",
+            ),
+        },
+        WithoutModel {
+            lines: COMP_LINES,
+            edge: "an edge of a comparator's output, on EXTI lines 21, 22 and 29 to 33",
+            trigger: Some(
+                "a software trigger of a comparator's EXTI line, whose vector is past IRQ63",
+            ),
+        },
+    ],
+    port,
+};
+
 pub type Exti = Async<Regs>;
 
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let regs = Regs::new(description);
+    add_with(&TRAITS, description, cx);
+}
+
+/// Add the EXTI of the series with `traits`.
+pub(super) fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    cx: &mut Context,
+) {
+    let regs = Regs::new(traits, description);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -147,10 +234,11 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// The bits of the registers `first` and `second`, which the description has
-/// to give, as lines.
-fn lines(description: &PeripheralDescription, first: &str, second: &str) -> u64 {
-    let [first, second] = [first, second].map(|name| u64::from(super::bits(description, name)));
+/// The bits of the registers `names`, of the first set and the second, which
+/// the description has to give, as lines.
+fn lines(description: &PeripheralDescription, names: [Option<&str>; 2]) -> u64 {
+    let [first, second] =
+        names.map(|name| name.map_or(0, |name| u64::from(super::bits(description, name))));
     first | second << 32
 }
 
@@ -162,6 +250,7 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 /// The registers and the pending edges.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     /// The external lines, one bit each, lines 32 and up in the high word.
@@ -190,39 +279,39 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription) -> Self {
-        let lines = lines(description, "RTSR1", "RTSR2");
-        for [first, second] in [["FTSR1", "FTSR2"], ["SWIER1", "SWIER2"], ["PR1", "PR2"]] {
-            assert_eq!(
-                self::lines(description, first, second),
-                lines,
-                "EXTI_{first}'s lines are not RTSR1's"
-            );
+    fn new(traits: &'static Traits, description: &PeripheralDescription) -> Self {
+        let [imr, emr, rtsr, alike @ ..] = traits.names;
+        let lines = lines(description, rtsr);
+        for names in alike {
+            let other = self::lines(description, names);
+            assert_eq!(other, lines, "the lines of EXTI's {names:?} are not those of {rtsr:?}");
         }
-        // The comparators' vectors are past those that the core reaches, so
-        // their lines never set their pending bits, and their groups are left
-        // out.
+        // The vectors past those that the core reaches are of lines that never
+        // set their pending bits, and their groups are left out.
+        let unraised = traits.without_model.iter().filter(|source| source.trigger.is_some());
+        let unraised = unraised.fold(0, |lines, source| lines | source.lines);
         let groups: Vec<_> = description
             .interrupts
             .iter()
             .zip(&description.interrupt_names)
             .map(|(&irq, name)| {
-                let group = GROUPS.iter().find(|(group, _)| group == name);
+                let group = traits.groups.iter().find(|(group, _)| group == name);
                 (irq, group.unwrap_or_else(|| panic!("no EXTI lines for the interrupt {name}")).1)
             })
             .filter(|&(irq, group)| {
-                assert!(irq < 64 || group & !COMP_LINES == 0, "EXTI line past IRQ63 but a COMP's");
+                assert!(irq < 64 || group & !unraised == 0, "an EXTI line's vector past IRQ63");
                 irq < 64
             })
             .collect();
         Regs {
+            traits,
             base: description.base,
             names: Names::new(description),
             lines,
-            masked_lines: self::lines(description, "IMR1", "IMR2"),
-            event_lines: self::lines(description, "EMR1", "EMR2"),
+            masked_lines: self::lines(description, imr),
+            event_lines: self::lines(description, emr),
             groups,
-            imr: u64::from(IMR1_RESET) | u64::from(IMR2_RESET) << 32,
+            imr: traits.imr,
             emr: 0,
             rtsr: 0,
             ftsr: 0,
@@ -243,7 +332,8 @@ impl Regs {
 
     /// The port of GPIO line `line`, and its inputs, if the chip has it.
     fn source<'a>(&self, line: usize, shared: &'a Shared) -> Option<&'a PortInputs> {
-        port(port_value(&shared.exticr, line), line).and_then(|letter| shared.inputs.get(&letter))
+        let letter = (self.traits.port)(port_value(&shared.exticr, line), line)?;
+        shared.inputs.get(&letter)
     }
 
     /// The nets of the active lines' pins.
@@ -340,6 +430,10 @@ impl Regs {
 
     /// The lines of the register at `offset`, of both sets.
     fn lines_of(&self, offset: u32) -> Option<u64> {
+        let [_, second] = self.traits.names[0];
+        if offset >= reg::IMR2 && second.is_none() {
+            return None;
+        }
         Some(match offset {
             reg::IMR1 | reg::IMR2 => self.imr,
             reg::EMR1 | reg::EMR2 => self.emr,
@@ -365,44 +459,41 @@ impl Regs {
         if self.lines_of(offset).is_none() {
             return Err(self.names.no_model(offset));
         }
-        let second = offset >= reg::IMR2;
         let word = u64::from(value) << shift(offset);
         let register = u64::from(u32::MAX) << shift(offset);
-        let reserved = |bits: u64, what: &'static str| {
-            if word & !bits != 0 { refused(what) } else { Ok(()) }
+        let traits = self.traits;
+        // The reserved bits of the register that is the `index`th of its set.
+        let reserved = |bits: u64, index: usize| {
+            if word & !bits != 0 { refused(traits.reserved[index]) } else { Ok(()) }
         };
         let merge = |old: u64| old & !register | word;
         let was_active = self.active();
         let old = (self.imr, self.emr, self.rtsr, self.ftsr);
         match offset {
             reg::IMR1 | reg::IMR2 => {
-                // Section 14.3.7: IMR2's reserved bits "must be kept at reset
-                // value".
-                if second && value & !0xF != 0 {
-                    return refused("a reserved bit of EXTI_IMR2");
-                }
-                self.imr = merge(self.imr) & self.masked_lines;
+                reserved(self.masked_lines, 0)?;
+                self.imr = merge(self.imr);
             }
             reg::EMR1 | reg::EMR2 => {
-                reserved(self.event_lines, "a reserved bit of EXTI_EMRx")?;
+                reserved(self.event_lines, 1)?;
                 self.emr = merge(self.emr);
             }
             reg::RTSR1 | reg::RTSR2 => {
-                reserved(self.lines, "a reserved bit of EXTI_RTSRx")?;
-                check_sources(word)?;
+                reserved(self.lines, 2)?;
+                traits.check_edges(word)?;
                 self.rtsr = merge(self.rtsr);
             }
             reg::FTSR1 | reg::FTSR2 => {
-                reserved(self.lines, "a reserved bit of EXTI_FTSRx")?;
-                check_sources(word)?;
+                reserved(self.lines, 3)?;
+                traits.check_edges(word)?;
                 self.ftsr = merge(self.ftsr);
             }
             reg::SWIER1 | reg::SWIER2 => {
-                reserved(self.lines, "a reserved bit of EXTI_SWIERx")?;
+                reserved(self.lines, 4)?;
                 self.software_trigger(word & !self.swier, cx)?;
             }
             _ => {
-                reserved(self.lines, "a reserved bit of EXTI_PRx")?;
+                reserved(self.lines, 5)?;
                 self.pr &= !word;
                 self.swier &= !word;
             }
@@ -421,15 +512,11 @@ impl Regs {
 
     /// Trigger `lines` from software, those whose bit of EXTI_SWIERx was 0.
     fn software_trigger(&mut self, lines: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if lines & FOREIGN_LINES != 0 {
-            return refused(
-                "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have",
-            );
-        }
-        if lines & COMP_LINES != 0 {
-            return refused(
-                "a software trigger of a comparator's EXTI line, whose vector is past IRQ63",
-            );
+        let mut without_model = self.traits.without_model.iter();
+        let refusal =
+            without_model.find_map(|source| source.trigger.filter(|_| lines & source.lines != 0));
+        if let Some(what) = refusal {
+            return refused(what);
         }
         // Section 14.3.5: "If the interrupt is enabled on this line in the
         // EXTI_IMR, writing a '1' to this bit when it is at '0' sets the
@@ -470,17 +557,14 @@ fn each64(lines: u64) -> impl Iterator<Item = usize> {
     each(lines as u32).chain(each((lines >> 32) as u32).map(|line| line + 32))
 }
 
-/// Refuse to select an edge of the lines whose sources have no model, among
-/// the `lines` to select.
-fn check_sources(lines: u64) -> Result<(), PeripheralFault> {
-    if lines & PVD_LINE != 0 {
-        refused("an edge of the PVD's output, on EXTI line 16")
-    } else if lines & FOREIGN_LINES != 0 {
-        refused("an edge of the RTC's or USB's, on EXTI lines 17 to 20")
-    } else if lines & COMP_LINES != 0 {
-        refused("an edge of a comparator's output, on EXTI lines 21, 22 and 29 to 33")
-    } else {
-        Ok(())
+impl Traits {
+    /// Refuse to select an edge of the lines whose sources have no model, among
+    /// the `lines` to select.
+    fn check_edges(&self, lines: u64) -> Result<(), PeripheralFault> {
+        match self.without_model.iter().find(|source| lines & source.lines != 0) {
+            Some(source) => refused(source.edge),
+            None => Ok(()),
+        }
     }
 }
 

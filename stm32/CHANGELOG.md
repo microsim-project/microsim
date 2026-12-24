@@ -81,8 +81,10 @@ What changes for users of `microsim-stm32`.
 - Breaking: `CoreConfig` has a new variant, `Armv8m`, `Family` two new fields,
   `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
 - Adds the STM32F411, as `stm32f411`, with the STM32F4 series in `f4` and
-  `Family::F4`. It models RCC, PWR without its low-power modes, and FLASH_ACR.
-  Its other peripherals have no models yet.
+  `Family::F4`. It models RCC, PWR without its low-power modes, FLASH_ACR, the
+  GPIO ports, SYSCFG and EXTI. Its other peripherals have no models yet.
+- The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
+  only some series have.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven

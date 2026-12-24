@@ -49,7 +49,7 @@ flowchart TD
     boards --> builder
 
     subgraph chips [Chips]
-        stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303, STM32U545"]
+        stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303, STM32F411,<br>STM32U545"]
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F040"]
         rp["rp<br>RP2040"]
         avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
@@ -161,7 +161,9 @@ The chips that are currently implemented are:
   input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
-  crate, and the STM32U545, of which only the core has a model.
+  crate, the STM32F411 with models of some of its peripherals, which the
+  documentation of `stm32f411` lists, and the STM32U545, of which only the core
+  has a model.
 - The [STM8S003, STM8S103, STM8S105 and STM8S207][stm8], in the `microsim-stm8`
   crate.
 - The [MSP430G2553 and MSP430FR2433][msp430], in the `microsim-msp430` crate.
@@ -185,9 +187,9 @@ are in the crate of their family.
 - `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
   and `microsim-rp` fill in. It also has the ARMv7-M core of the
-  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 is built on,
-  and the ARMv8-M core of the [Cortex-M33][cortex-m33], another, for the
-  STM32U545. What the two run alike is shared as functions.
+  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 and STM32F411
+  are built on, and the ARMv8-M core of the [Cortex-M33][cortex-m33], another,
+  for the STM32U545. What the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.

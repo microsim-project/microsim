@@ -38,6 +38,7 @@ PLLI2SCFGR = { offset = 0x84, reset = 0x2400_3000, checked = true }
 DCKCFGR = { offset = 0x8C, reset = 0x0000_0000, checked = true }    # 6.3.21
 
 # Section 6.1.2: the reset sources "act on the NRST pin", and the reset "is
-# output on the NRST pin".
+# output on the NRST pin". DS10314 rev 8 table 9 has the I2S clock's input, I2S2_CKIN.
 [signals]
 NRST = "inout"
+I2S_CKIN = "in"

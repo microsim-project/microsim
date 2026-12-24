@@ -257,7 +257,11 @@ impl Syscfg {
 
 /// Give the GPIO lines the ports of `exticr`, unless that moves one that EXTI
 /// watches from those of `old`.
-fn set_exticr(old: [u32; 4], exticr: [u32; 4], cx: &mut BusCx) -> Result<(), PeripheralFault> {
+pub(super) fn set_exticr(
+    old: [u32; 4],
+    exticr: [u32; 4],
+    cx: &mut BusCx,
+) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
     let moved = (0..16).filter(|&line| port_value(&old, line) != port_value(&exticr, line));
     if moved.into_iter().any(|line| shared.exti_watched >> line & 1 != 0) {

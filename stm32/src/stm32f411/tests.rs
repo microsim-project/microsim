@@ -1,5 +1,6 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Frequency, Resistance};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
@@ -221,6 +222,169 @@ fn a_peripheral_without_a_model_names_the_register() {
     assert_eq!(load_from(0x4002_3000), no_model("CRC", "DR", 0));
     assert_eq!(load_from(0x5000_0804), no_model("OTG_FS", "DCTL", 0x804));
     assert_eq!(load_from(0x4001_5000), no_model("SPI5", "CR1", 0));
+}
+
+/// RCC_CR, RCC_CFGR and RCC_AHB1ENR.
+const RCC_CR: u32 = 0x4002_3800;
+const RCC_CFGR: u32 = 0x4002_3808;
+const RCC_AHB1ENR: u32 = 0x4002_3830;
+const GPIOA: u32 = 0x4002_0000;
+const GPIOC: u32 = 0x4002_0800;
+const GPIOH: u32 = 0x4002_1C00;
+
+/// A chip in reset's state, with every port clocked.
+fn with_ports() -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.write(RCC_AHB1ENR, Size::Word, 0x9F).unwrap();
+    mcu
+}
+
+/// A driver of a part outside the chip on `pin`.
+fn driver_on(mcu: &mut Standalone, pin: &str) -> DriverId {
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let net = mcu.pad(pin).unwrap();
+    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+}
+
+/// The text of the fault of a word `value` written to `addr`.
+#[track_caller]
+fn refusal(mcu: &mut Standalone, addr: u32, value: u32) -> String {
+    mcu.write(addr, Size::Word, value).unwrap_err().to_string()
+}
+
+/// RM0383 rev 4 sections 8.4.1, 8.4.3 and 8.4.4: ports A and B, which have the
+/// debug port's pins, reset with values of their own, and the others to 0.
+#[test]
+fn ports_a_and_b_reset_with_the_debug_ports_pins_set_up() {
+    let mut mcu = with_ports();
+    let mut setup = |port: u32| {
+        [0x00, 0x08, 0x0C].map(|offset| mcu.read(0x4002_0000 + port + offset, Size::Word).unwrap())
+    };
+    assert_eq!(setup(0x000), [0xA800_0000, 0x0C00_0000, 0x6400_0000], "A");
+    assert_eq!(setup(0x400), [0x0000_0280, 0x0000_00C0, 0x0000_0100], "B");
+    for port in [0x800, 0xC00, 0x1000, 0x1C00] {
+        assert_eq!(setup(port), [0; 3], "{port:#x}");
+    }
+}
+
+/// RM0383 rev 4 sections 8.4.1 and 8.4.7: MODER's 01 makes a pin an output, and
+/// BSRR sets and resets it. PA5 is the LED of the NUCLEO-F411RE.
+#[test]
+fn a_port_drives_its_pins() {
+    let mut mcu = with_ports();
+    let pa5 = mcu.pad("PA5").unwrap();
+    mcu.write(GPIOA, Size::Word, 0xA800_0400).unwrap();
+    for (bsrr, level) in [(1 << 5, Level::High), (1 << 21, Level::Low)] {
+        mcu.write(GPIOA + 0x18, Size::Word, bsrr).unwrap();
+        assert_eq!(mcu.nets().level(pa5), level);
+    }
+}
+
+/// RM0383 rev 4 sections 8.4.1 and 8.4.5: a pin resets as an input, and IDR
+/// reads its level. PC13 is the button of the NUCLEO-F411RE.
+#[test]
+fn a_port_reads_its_pins() {
+    let mut mcu = with_ports();
+    let button = driver_on(&mut mcu, "PC13");
+    for (drive, idr) in [(Drive::High, 1 << 13), (Drive::Low, 0)] {
+        mcu.drive(button, drive);
+        assert_eq!(mcu.read(GPIOC + 0x10, Size::Word), Ok(idr));
+    }
+}
+
+/// RM0383 rev 4 table 26: the last register of a port is AFRH at 0x24. Other
+/// series have BRR at 0x28.
+#[test]
+fn a_port_has_no_brr() {
+    let mut mcu = with_ports();
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x28 };
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Peripheral { peripheral: "GPIOA".into(), fault };
+    let fault = Fault::Component { component, fault };
+    assert_eq!(mcu.write(GPIOA + 0x28, Size::Word, 1 << 5), Err(fault.clone()));
+    assert_eq!(mcu.read(GPIOA + 0x28, Size::Word), Err(fault));
+}
+
+/// DS10314 rev 8 table 9: AF0 is MCO_1 on PA8 and MCO_2 on PC9. RM0383 rev 4
+/// section 6.3.3: MCO1 and MCO2 reset to 00, the HSI and SYSCLK, so either pin
+/// carries a clock as soon as its port selects it. The clock has no model.
+#[test]
+fn a_pin_that_selects_a_clock_output_is_at_an_unknown_level() {
+    let mut mcu = with_ports();
+    for (pin, moder, value) in
+        [("PA8", GPIOA, 0xA800_0000 | 0b10 << 16), ("PC9", GPIOC, 0b10 << 18)]
+    {
+        let net = mcu.pad(pin).unwrap();
+        assert_eq!(mcu.nets().level(net), Level::Floating);
+        mcu.write(moder, Size::Word, value).unwrap();
+        assert_eq!(mcu.nets().level(net), Level::Unknown, "{pin}");
+    }
+}
+
+/// RCC_CR's HSEON and HSEBYP, RM0383 rev 4 section 6.3.1.
+const HSEON: u32 = 1 << 16;
+const HSEBYP: u32 = 1 << 18;
+/// RCC_CR after reset, with HSICAL at 0.
+const CR_RESET: u32 = 0x83;
+
+/// A chip with a clock of `hz` on OSC_IN, PH0.
+fn with_clock_on_ph0(hz: u64) -> Standalone {
+    let mut mcu = with_ports();
+    let driver = driver_on(&mut mcu, "PH0");
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    mcu
+}
+
+/// RM0383 rev 4 section 6.2.1: with HSEBYP and HSEON set, the HSE is a clock
+/// that "has to drive the OSC_IN pin".
+#[test]
+fn the_chip_runs_from_a_clock_on_ph0() {
+    let mut mcu = with_clock_on_ph0(8_000_000);
+    mcu.write(RCC_CR, Size::Word, CR_RESET | HSEBYP | HSEON).unwrap();
+    mcu.write(RCC_CFGR, Size::Word, 0b01).unwrap();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r1, [r0]
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[0] = RCC_CFGR;
+    mcu.run_until(Time::from_us(10)).unwrap();
+    assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b0101), "SWS reads the HSE");
+    assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+}
+
+/// DS10314 rev 8 table 35: fHSE_ext is 1 to 50 MHz.
+#[test]
+fn the_bypassed_hse_takes_1_to_50_mhz() {
+    for (hz, allowed) in
+        [(999_999, false), (1_000_000, true), (50_000_000, true), (50_000_001, false)]
+    {
+        let mut mcu = with_clock_on_ph0(hz);
+        let result = mcu.write(RCC_CR, Size::Word, CR_RESET | HSEBYP | HSEON);
+        assert_eq!(result.is_ok(), allowed, "{hz} Hz: {result:?}");
+    }
+}
+
+/// ES0287 rev 6 section 2.2.15: "When an external clock is used and the HSE is
+/// bypassed, PH1 cannot be used as GPIO." RM0383 rev 4 section 6.2.1 has
+/// OSC_OUT "left HI-Z".
+#[test]
+fn ph1_is_no_gpio_while_the_hse_is_bypassed() {
+    let bypassed = CR_RESET | HSEBYP | HSEON;
+    let mut mcu = with_clock_on_ph0(8_000_000);
+    mcu.write(RCC_CR, Size::Word, bypassed).unwrap();
+    let fault = refusal(&mut mcu, GPIOH, 0b01 << 2);
+    assert!(fault.contains("a change of a GPIO pin that the HSE has while it runs"), "{fault}");
+    let mut mcu = with_clock_on_ph0(8_000_000);
+    mcu.write(GPIOH, Size::Word, 0b01 << 2).unwrap();
+    let fault = refusal(&mut mcu, RCC_CR, bypassed);
+    assert!(fault.contains("the HSE bypass while a GPIO port drives or pulls OSC_OUT"), "{fault}");
 }
 
 /// Run the chip at 100 MHz from the HSI's PLL, 16 MHz over 8 times 100 over 2,

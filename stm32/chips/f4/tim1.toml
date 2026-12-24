@@ -13,6 +13,18 @@ widths = [16, 32]
 # RM0383 rev 4 table 37.
 interrupts = ["BRK", "UP", "TRG_COM", "CC"]
 
+# DS10314 rev 8 table 9.
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH3 = "inout"
+CH4 = "inout"
+CH1N = "out"
+CH2N = "out"
+CH3N = "out"
+ETR = "in"
+BKIN = "in"
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

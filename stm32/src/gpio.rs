@@ -50,6 +50,8 @@
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it.
 //!
+//! The STM32F4's ports have no BRR, which its descriptions leave out.
+//!
 //! Not modelled: output speed, and as faults, a clock on an open-drain pin and
 //! locking the configuration (LCKR).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
@@ -111,6 +113,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
 ];
 
+/// The registers of a port of the STM32F4, which has no BRR.
+pub const F4_REGISTERS: &[ModelledRegister] = REGISTERS.split_at(REGISTERS.len() - 1).0;
+
 /// A clock that a pin would only pull low.
 const OPEN_DRAIN_CLOCK: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a clock output on an open-drain pin (GPIO OTYPER)" };
@@ -157,6 +162,8 @@ pub struct Regs {
     /// The port's letter, such as `'A'`.
     letter: char,
     gate: Gate,
+    /// Whether the port has BRR.
+    brr: bool,
     setup: Setup,
 }
 
@@ -314,6 +321,7 @@ fn parts(
         names: Names::new(description),
         letter,
         gate: cx.gate(&description.name),
+        brr: description.register("BRR").is_some(),
         setup,
     };
     (regs, pins)
@@ -616,9 +624,7 @@ impl Regs {
         if self.gate.is_on(cx) {
             Ok(())
         } else {
-            Err(PeripheralFault::Unmodelled {
-                what: "a GPIO port with its clock disabled in RCC_IOPENR",
-            })
+            Err(PeripheralFault::Unmodelled { what: "a GPIO port with its clock disabled in RCC" })
         }
     }
 
@@ -674,7 +680,8 @@ impl Regs {
             reg::PUPDR => setup.pupdr,
             reg::IDR => self.idr(cx),
             reg::ODR => setup.odr,
-            reg::BSRR | reg::BRR | reg::LCKR => 0,
+            reg::BSRR | reg::LCKR => 0,
+            reg::BRR if self.brr => 0,
             reg::AFRL => setup.afr[0],
             reg::AFRH => setup.afr[1],
             _ => return Err(self.names.no_model(offset)),
@@ -704,7 +711,7 @@ impl Regs {
                 let value = value & mask;
                 setup.odr = (setup.odr & !(value >> 16)) | (value & 0xFFFF);
             }
-            reg::BRR => setup.odr &= !(value & mask & 0xFFFF),
+            reg::BRR if self.brr => setup.odr &= !(value & mask & 0xFFFF),
             reg::LCKR => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "locking the GPIO configuration (LCKR)",
@@ -1336,7 +1343,7 @@ mod tests {
         assert_eq!(b.routes, 4);
     }
 
-    /// A port whose clock is off in RCC_IOPENR refuses accesses.
+    /// A port whose clock is off in RCC refuses accesses.
     ///
     /// RM0490 rev 6 section 6.4.12 gates each port's clock. What a port does
     /// without it is not documented, so the model refuses.
@@ -1345,7 +1352,7 @@ mod tests {
         let mut b = bench('B');
         b.shared.gates.set(b.gate, false);
         let refused = |what| Err(PeripheralFault::Unmodelled { what });
-        let refusal = refused("a GPIO port with its clock disabled in RCC_IOPENR");
+        let refusal = refused("a GPIO port with its clock disabled in RCC");
         assert_eq!(b.read(reg::IDR, Size::Word), refusal);
         assert_eq!(b.write(reg::ODR, Size::Word, 1), refusal.map(|_| ()));
     }

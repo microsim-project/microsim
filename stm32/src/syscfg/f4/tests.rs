@@ -1,0 +1,148 @@
+//! Tests of SYSCFG on the STM32F411xE, on a whole chip whose registers the test
+//! reads and writes, as a debugger would: RM0383 rev 4 chapter 7.
+
+use microsim_core::{ComponentFault, Fault};
+
+use super::*;
+use crate::stm32f411::{Config, Standalone, device};
+
+const SYSCFG: u32 = 0x4001_3800;
+const EXTI: u32 = 0x4001_3C00;
+const GPIOC_PUPDR: u32 = 0x4002_080C;
+const RCC_APB2RSTR: u32 = 0x4002_3824;
+const RCC_AHB1ENR: u32 = 0x4002_3830;
+const RCC_APB2ENR: u32 = 0x4002_3844;
+/// SYSCFGEN in RCC_APB2ENR and SYSCFGRST in RCC_APB2RSTR.
+const SYSCFG_BIT: u32 = 1 << 14;
+
+fn without_clock() -> Standalone {
+    Standalone::new(Config::new(device()).skip_start_up()).unwrap()
+}
+
+/// A chip with SYSCFG clocked.
+fn chip() -> Standalone {
+    let mut mcu = without_clock();
+    mcu.write(RCC_APB2ENR, Size::Word, SYSCFG_BIT).unwrap();
+    mcu
+}
+
+fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+    mcu.write(SYSCFG + offset, Size::Word, value).map_err(of_syscfg)
+}
+
+fn read(mcu: &mut Standalone, offset: u32) -> u32 {
+    mcu.read(SYSCFG + offset, Size::Word).unwrap()
+}
+
+/// The fault of SYSCFG in `fault`.
+#[track_caller]
+fn of_syscfg(fault: Fault) -> PeripheralFault {
+    match fault {
+        Fault::Component { fault: ComponentFault::Peripheral { peripheral, fault }, .. }
+            if peripheral == "SYSCFG" =>
+        {
+            fault
+        }
+        other => panic!("not SYSCFG's: {other}"),
+    }
+}
+
+/// Section 7.2.1: MEM_MODE is that of the BOOT pins, main flash in the model.
+/// Sections 7.2.2 to 7.2.7: the others reset to 0.
+#[test]
+fn the_registers_reset_to_0() {
+    let mut mcu = chip();
+    for offset in [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x20] {
+        assert_eq!(read(&mut mcu, offset), 0, "{offset:#04x}");
+    }
+}
+
+/// Table 22: nothing is between SYSCFG_EXTICR4 at 0x14 and SYSCFG_CMPCR at
+/// 0x20.
+#[test]
+fn an_offset_without_a_register_is_refused() {
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x18 };
+    assert_eq!(write(&mut chip(), 0x18, 0), Err(fault));
+}
+
+/// Section 6.3.12 gates SYSCFG with SYSCFGEN.
+#[test]
+fn syscfg_without_its_clock_is_refused() {
+    let what = "SYSCFG with its clock disabled in RCC_APB2ENR";
+    assert_eq!(write(&mut without_clock(), 0x08, 0), refused(what));
+}
+
+/// The manual does not say which accesses SYSCFG takes.
+#[test]
+fn an_access_narrower_than_a_word_is_refused() {
+    let result = chip().read(SYSCFG + 0x08, Size::Half).map_err(of_syscfg);
+    assert_eq!(result, refused("an access to SYSCFG narrower than a word"));
+}
+
+/// Sections 7.2.3 to 7.2.6: 0000 to 0100 select PA to PE and 0111 selects PH.
+/// 0101 and 0110 are reserved, and the values from 1000 are not listed.
+#[test]
+fn a_port_value_selects_ports_a_to_e_or_h() {
+    let ports: String = (0..16).map(|value| port(value, 0).unwrap_or('-')).collect();
+    assert_eq!(ports, "ABCDE--H--------");
+}
+
+/// Sections 7.2.3 to 7.2.6: four lines in each register, and bits 31:16
+/// reserved.
+#[test]
+fn exticr_keeps_the_port_of_each_line() {
+    let mut mcu = chip();
+    for (offset, value) in [(0x08, 0x0721), (0x0C, 0x4321), (0x10, 0x0004), (0x14, 0x0020)] {
+        write(&mut mcu, offset, value).unwrap();
+        assert_eq!(read(&mut mcu, offset), value);
+    }
+    let reserved = refused("a reserved value of SYSCFG_EXTICRx");
+    assert_eq!(write(&mut mcu, 0x08, 0x5000), reserved);
+    assert_eq!(write(&mut mcu, 0x14, 0x0008), reserved);
+    let bit = refused("setting a reserved bit of SYSCFG_EXTICRx");
+    assert_eq!(write(&mut mcu, 0x08, 1 << 16), bit);
+    assert_eq!(read(&mut mcu, 0x08), 0x0721, "a refused write changes nothing");
+}
+
+/// Section 6.3.8: SYSCFGRST resets SYSCFG.
+#[test]
+fn syscfgrst_puts_the_lines_back_on_port_a() {
+    let mut mcu = chip();
+    write(&mut mcu, 0x14, 0x0020).unwrap();
+    mcu.write(RCC_APB2RSTR, Size::Word, SYSCFG_BIT).unwrap();
+    mcu.write(RCC_APB2RSTR, Size::Word, 0).unwrap();
+    assert_eq!(read(&mut mcu, 0x14), 0);
+}
+
+/// The manual does not say whether moving a line is an edge.
+#[test]
+fn a_line_that_exti_watches_may_not_move() {
+    let mut mcu = chip();
+    write(&mut mcu, 0x14, 0x0020).unwrap();
+    // PC13 with its pull-up, so that it does not float.
+    mcu.write(RCC_AHB1ENR, Size::Word, 1 << 2).unwrap();
+    mcu.write(GPIOC_PUPDR, Size::Word, 0b01 << 26).unwrap();
+    mcu.write(EXTI, Size::Word, 1 << 13).unwrap();
+    mcu.write(EXTI + 0x0C, Size::Word, 1 << 13).unwrap();
+    let what =
+        "moving an unmasked EXTI line with an edge selected to another port (SYSCFG_EXTICRx)";
+    assert_eq!(write(&mut mcu, 0x14, 0), refused(what));
+    assert_eq!(write(&mut mcu, 0x14, 0x1121), Ok(()), "lines 12, 14 and 15 move");
+}
+
+/// Section 7.2.1: 01 is the system flash memory and 11 the embedded SRAM.
+/// Section 7.2.2: ADC1DC2. Section 7.2.7: CMP_PD.
+#[test]
+fn what_has_no_model_is_refused() {
+    let mut mcu = chip();
+    let memory = refused("a memory other than the main flash at address 0 (SYSCFG_MEMRMP)");
+    assert_eq!(write(&mut mcu, 0x00, 0b01), memory);
+    assert_eq!(write(&mut mcu, 0x00, 0b11), memory);
+    let what = "the ADC's accuracy option, as the ADC has no model (SYSCFG_PMC ADC1DC2)";
+    assert_eq!(write(&mut mcu, 0x04, 1 << 16), refused(what));
+    let what = "the I/O compensation cell (SYSCFG_CMPCR CMP_PD)";
+    assert_eq!(write(&mut mcu, 0x20, 1), refused(what));
+    let reserved = refused("setting a reserved bit of SYSCFG");
+    assert_eq!(write(&mut mcu, 0x00, 0b100), reserved);
+    assert_eq!(write(&mut mcu, 0x04, 1), reserved);
+}

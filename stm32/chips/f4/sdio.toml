@@ -9,6 +9,19 @@ widths = [32]
 # RM0383 rev 4 table 37.
 interrupts = ["global"]
 
+# DS10314 rev 8 table 9.
+[signals]
+CK = "out"
+CMD = "inout"
+D0 = "inout"
+D1 = "inout"
+D2 = "inout"
+D3 = "inout"
+D4 = "inout"
+D5 = "inout"
+D6 = "inout"
+D7 = "inout"
+
 [register]
 POWER = { offset = 0x00, reset = 0x0000_0000 }
 CLKCR = { offset = 0x04, reset = 0x0000_0000 }
