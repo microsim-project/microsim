@@ -1,7 +1,7 @@
 # The low-power timers of the STM32U5 series. RM0456 rev 7 section 58.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -16,15 +16,15 @@ CH2 = "inout"
 OUT = "out"
 
 [register]
-ISR = { offset = 0x00, reset = 0x0000_0000 }
-ICR = { offset = 0x04, reset = 0x0000_0000 }
-DIER = { offset = 0x08, reset = 0x0000_0000 }
-CFGR = { offset = 0x0C, reset = 0x0000_0000 }
-CR = { offset = 0x10, reset = 0x0000_0000 }
-CCR1 = { offset = 0x14, reset = 0x0000_0000 }
-ARR = { offset = 0x18, reset = 0x0000_0001 }
-CNT = { offset = 0x1C, reset = 0x0000_0000 }
-CFGR2 = { offset = 0x24, reset = 0x0000_0000 }
-RCR = { offset = 0x28, reset = 0x0000_0000 }
-CCMR1 = { offset = 0x2C, reset = 0x0000_0000 }
-CCR2 = { offset = 0x34, reset = 0x0000_0000 }
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+ICR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+DIER = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CFGR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+CR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+CCR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+ARR = { offset = 0x18, reset = 0x0000_0001, checked = true }
+CNT = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+CFGR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+RCR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CCMR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+CCR2 = { offset = 0x34, reset = 0x0000_0000, checked = true }

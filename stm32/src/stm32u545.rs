@@ -2,9 +2,10 @@
 //!
 //! RCC, PWR, the flash interface's FLASH_ACR, the ICACHE, RAMCFG, the GPIO
 //! ports, SYSCFG, EXTI, DBGMCU, the U(S)ARTs, LPUART1, TIM1 to TIM8, TIM15 to
-//! TIM17, the IWDG, the WWDG and the CRC have models. The other peripherals
-//! have none, and stop the run when touched, naming the register. So do the
-//! backup SRAM, the OTP area, the bootloader and the addresses for secure code.
+//! TIM17, LPTIM1 to LPTIM4, the IWDG, the WWDG and the CRC have models. The
+//! other peripherals have none, and stop the run when touched, naming the
+//! register. So do the backup SRAM, the OTP area, the bootloader and the
+//! addresses for secure code.
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
 //! TrustZone is off, as TZEN is 0 in the option bytes as shipped, and another

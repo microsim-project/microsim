@@ -178,6 +178,11 @@ pub struct Shared {
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: oscillator::Oscillator,
+    /// MSIK, while MSIKON is set, on a chip with peripherals that run from it.
+    pub msik: Option<oscillator::Oscillator>,
+    /// How many peripherals count MSIK's edges: RCC refuses to change MSIK
+    /// then.
+    pub on_msik: u32,
     /// The LSE, once LSEON was first set, with the crystal found then.
     pub lse: Option<oscillator::Oscillator>,
     /// The LSE's pins, if the part's package has both.
@@ -335,6 +340,8 @@ impl Shared {
             on_sysclk: Vec::new(),
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
+            msik: None,
+            on_msik: 0,
             lse: None,
             lse_pins: None,
             hse: None,

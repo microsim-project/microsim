@@ -299,6 +299,10 @@ const SYSTICKSEL: u32 = 0b11 << 22;
 /// RCC_CCIPR3. PCLK is 0.
 const USARTSEL: u32 = 0b11 | 0b11_1111 << 4;
 const LPUART1SEL: u32 = 0b111;
+/// LPTIM2SEL in RCC_CCIPR1, of which 0 is PCLK1, and LPTIM34SEL and LPTIM1SEL
+/// in RCC_CCIPR3, of which 0 is MSIK.
+const LPTIM2SEL: u32 = 0b11 << 18;
+const LPTIMSEL: u32 = 0b1111 << 8;
 
 // RCC_CSR, section 11.8.50.
 const MSIKSRANGE: u32 = 0b1111 << 8;
@@ -441,6 +445,8 @@ fn pll1_off(lock: Time) -> Oscillator {
     Oscillator::new(4_000_000, lock, 0)
 }
 
+const MSIK_USED: &str = "switching MSIK off or changing its range while a peripheral runs from it";
+
 const PLL_RUNS: &str = "a change of PLL1's settings while it is on (RM0456 rev 7 section 11.4.6)";
 
 /// The cycles for which a ready flag stays set after its clock is switched off
@@ -494,6 +500,7 @@ impl Tree {
 /// Add the U5's RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description, chip, cx);
+    rcc.publish_msik(&mut cx.shared);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -690,6 +697,11 @@ impl Rcc {
         (booster.sysclk_hz, booster.clock) = (sysclk_hz, clock);
     }
 
+    /// Tell the peripherals that run from MSIK of it.
+    fn publish_msik(&self, shared: &mut Shared) {
+        shared.msik = self.msik.started().map(|_| self.msik.clone());
+    }
+
     /// The oscillator that `sw` asks for as the system clock, if it is there.
     fn source(&self, sw: u32) -> Option<&Oscillator> {
         match sw {
@@ -882,6 +894,9 @@ impl Rcc {
         {
             return refused("switching off the source of PLL1 or the booster while it runs");
         }
+        if stops & MSIKON != 0 && cx.shared::<Shared>().on_msik > 0 {
+            return refused(MSIK_USED);
+        }
         // "Before enabling the PLLs, make sure that the reference frequency
         // (refx_ck) provided to the PLL is stable" (section 11.4.6).
         if starts & PLL1ON != 0
@@ -924,6 +939,7 @@ impl Rcc {
                 clock.request(Requester::Rcc, false, now);
             }
         }
+        self.publish_msik(cx.shared_mut::<Shared>());
         self.publish(cx);
         self.follow_sw(cx)
     }
@@ -996,6 +1012,9 @@ impl Rcc {
         if old[0] != new[0] && self.feeds(FROM_MSIS, cx) {
             return refused("a change of the range of MSIS while PLL1 or the booster runs from it");
         }
+        if old[1] != new[1] && cx.shared::<Shared>().on_msik > 0 {
+            return refused(MSIK_USED);
+        }
         self.switch(tree, cx)?;
         let msi = self.msi;
         for (index, clock) in [&mut self.msis, &mut self.msik].into_iter().enumerate() {
@@ -1003,6 +1022,7 @@ impl Rcc {
                 *clock = msi.running(new[index], at);
             }
         }
+        self.publish_msik(cx.shared_mut::<Shared>());
         Ok(())
     }
 
@@ -1153,6 +1173,13 @@ impl Rcc {
             reg::CCIPR3 if new & LPUART1SEL != 0 => {
                 refused("a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)")
             }
+            reg::CCIPR1 if new & LPTIM2SEL != 0 => {
+                refused("a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)")
+            }
+            reg::CCIPR3 if new & LPTIMSEL != 0 => refused(
+                "a kernel clock of LPTIM1, LPTIM3 or LPTIM4 other than MSIK (RCC_CCIPR3 LPTIM1SEL \
+                 and LPTIM34SEL)",
+            ),
             // SPRIV is secure code's to write.
             reg::PRIVCFGR if new == SPRIV => Ok(()),
             _ => {
@@ -1253,6 +1280,7 @@ impl Peripheral for Rcc {
         (self.sw, self.stop_wake_up) = (MSIS, 0);
         self.msis = self.msi.running(4, Time::ZERO);
         self.msik = self.msis.clone();
+        self.publish_msik(cx.shared_mut::<Shared>());
         self.hsi16 = self.hsi16_off();
         self.hse = Hse::default();
         self.pll1 = pll1_off(self.lock);

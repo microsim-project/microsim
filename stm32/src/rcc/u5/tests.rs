@@ -423,7 +423,7 @@ fn the_reset_registers_have_the_peripherals_bits() {
 fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let mut mcu = chip();
     for (offset, bits) in
-        [(reg::CCIPR1, 0xEF3F_FC00), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFD8)]
+        [(reg::CCIPR1, 0xEF33_FC00), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_F0D8)]
     {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), bits);
@@ -437,6 +437,13 @@ fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     }
     let what = "a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)";
     assert_eq!(write(&mut mcu, reg::CCIPR3, 0b100), refusal(what));
+    let what = "a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)";
+    assert_eq!(write(&mut mcu, reg::CCIPR1, 0b01 << 18), refusal(what));
+    let what = "a kernel clock of LPTIM1, LPTIM3 or LPTIM4 other than MSIK (RCC_CCIPR3 LPTIM1SEL \
+                and LPTIM34SEL)";
+    for field in [8, 10] {
+        assert_eq!(write(&mut mcu, reg::CCIPR3, 0b01 << field), refusal(what));
+    }
 }
 
 /// RM0456 rev 7 section 11.8: the registers take "word, half-word, and byte
