@@ -108,5 +108,6 @@ fn usart6_requests_interrupt_71() {
     assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(71));
 }
 
+mod dma;
 mod i2c;
 mod spi;

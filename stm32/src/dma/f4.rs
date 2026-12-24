@@ -336,6 +336,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             line.collect()
         })
     });
+    let registers = chip.peripherals.iter().flat_map(|p| &p.registers);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -348,6 +349,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         under_way: None,
         peripherals: Target::all(chip, |_, _| 0),
         gpio: chip.peripherals.iter().filter(|p| p.kind == "gpio").map(|p| p.base).collect(),
+        dmar: registers.filter(|register| register.name == "DMAR").map(|r| r.address).collect(),
         lines,
     };
     let last = description.base + description.size - 1;
@@ -730,8 +732,9 @@ pub struct Regs {
     under_way: Option<Serving>,
     /// The chip's peripherals as the DMA reaches them.
     peripherals: Vec<Target>,
-    /// Where the GPIO ports are.
+    /// Where the GPIO ports are, and each timer's TIMx_DMAR.
     gpio: Vec<u32>,
+    dmar: Vec<u32>,
     /// The requests in the DMA's table.
     lines: Vec<Line>,
 }
@@ -1265,6 +1268,12 @@ impl Regs {
             }
         }
         stream.check_block()?;
+        if stream.pburst() > 1 && self.dmar.contains(&stream.par) {
+            // Sections 12.4.20 and 13.4.18 have the DMA write TIMx_DMAR once
+            // for each register of the timer's burst, and do not say what
+            // PBURST does to that.
+            return Err("a DMA burst at the peripheral port to TIMx_DMAR");
+        }
         let channel = (stream.cr & CHSEL) >> CHSEL.trailing_zeros();
         let lines = if memory_to_memory {
             Vec::new()

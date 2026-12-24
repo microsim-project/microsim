@@ -576,3 +576,68 @@ fn tim1_has_no_second_break_no_trgo2_and_no_channels_5_and_6() {
     let fault = PeripheralFault::NoModel { register: None, offset: 0x54 };
     assert_eq!(mcu.write(TIM1 + 0x54, Size::Word, 0), faulted("TIM1", fault));
 }
+
+/// Every request of the timers in RM0383 rev 4 tables 27 and 28 rises with its
+/// event, on the signal that the DMA serves.
+///
+/// Sections 12.4.4 and 13.4.4: UDE, CC1DE to CC4DE, COMDE and TDE in TIMx_DIER.
+/// Sections 12.4.6 and 13.4.6: the bits of TIMx_EGR that make the events.
+#[test]
+fn the_events_of_the_timers_request_the_dma() {
+    let mut mcu = sleeping();
+    for (base, requests) in [
+        (0x4001_0000, "TIM1_CH1 TIM1_CH2 TIM1_CH3 TIM1_CH4 TIM1_UP TIM1_TRGI TIM1_COM"),
+        (0x4000_0000, "TIM2_CH1 TIM2_CH2 TIM2_CH3 TIM2_CH4 TIM2_UP"),
+        (0x4000_0400, "TIM3_CH1 TIM3_CH2 TIM3_CH3 TIM3_CH4 TIM3_UP TIM3_TRGI"),
+        (0x4000_0800, "TIM4_CH1 TIM4_CH2 TIM4_CH3 TIM4_UP"),
+        (0x4000_0C00, "TIM5_CH1 TIM5_CH2 TIM5_CH3 TIM5_CH4 TIM5_UP TIM5_TRGI"),
+    ] {
+        let tim1 = base == 0x4001_0000;
+        if tim1 {
+            // CCPC, without which COMG does nothing.
+            write(&mut mcu, base + 0x04, 1);
+        }
+        write(&mut mcu, base + 0x0C, if tim1 { 0x7F00 } else { 0x5F00 });
+        let level = |mcu: &Standalone, request: &str| {
+            let net = mcu.nets().find(&format!("{request}_DMA")).unwrap();
+            mcu.nets().level(net)
+        };
+        for request in requests.split(' ') {
+            assert_eq!(level(&mcu, request), Level::Low, "{request}");
+        }
+        write(&mut mcu, base + 0x14, if tim1 { 0x7F } else { 0x5F });
+        wait(&mut mcu, 2);
+        for request in requests.split(' ') {
+            assert_eq!(level(&mcu, request), Level::High, "{request}");
+        }
+    }
+}
+
+/// An update of TIM1 has DMA2's stream 5 write a burst through TIM1_DMAR, one
+/// item for each of CCR1 to CCR3, and the next update the next three.
+///
+/// RM0383 rev 4 section 12.4.20 and its example. DBL is 2, for three transfers,
+/// and DBA 13, for TIM1_CCR1 at 34h (section 12.4.19).
+#[test]
+fn the_dma_writes_the_compare_registers_through_tim1_dmar() {
+    let (tim1, stream) = (0x4001_0000, 0x4002_6400 + 0x10 + 0x18 * 5);
+    let mut mcu = sleeping();
+    write(&mut mcu, RCC + 0x30, 0x1F | 1 << 22);
+    for i in 0..6 {
+        write(&mut mcu, 0x2000_0400 + 4 * i, 100 + i);
+    }
+    write(&mut mcu, tim1 + 0x48, 2 << 8 | 13);
+    write(&mut mcu, tim1 + 0x0C, 1 << 8);
+    write(&mut mcu, stream + 4, 6);
+    write(&mut mcu, stream + 8, tim1 + 0x4C);
+    write(&mut mcu, stream + 12, 0x2000_0400);
+    // Channel 6, words, MINC and memory to peripheral.
+    write(&mut mcu, stream, 6 << 25 | 0b10 << 13 | 0b10 << 11 | 1 << 10 | 1 << 6 | 1);
+    for first in [100, 103] {
+        write(&mut mcu, tim1 + 0x14, 1);
+        wait(&mut mcu, 60);
+        let compare = [0x34, 0x38, 0x3C, 0x40].map(|offset| read(&mut mcu, tim1 + offset));
+        assert_eq!(compare, [first, first + 1, first + 2, 0]);
+    }
+    assert_eq!(read(&mut mcu, stream) & 1, 0, "the block is over");
+}

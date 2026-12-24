@@ -175,7 +175,10 @@
 //!   20.3.8). The model does the same for one that sends, as the workaround of
 //!   ES0287 rev 6 section 2.11.5 has it.
 //! - The CRC works in every direction (section 20.3.6). In a receive-only mode,
-//!   the frame that begins with CRCNEXT set is the CRC's.
+//!   the frame that begins with CRCNEXT set is the CRC's. With the DMA the CRC
+//!   follows the last item without CRCNEXT (section 20.3.9), which is a fault
+//!   in a receive-only mode, as the section does not say how the SPI tells the
+//!   last frame of the data.
 //! - SPI1, SPI4 and SPI5 are on PCLK2, and SPI2 and SPI3 on PCLK1. DS10314 rev
 //!   8 table 60 has the fastest SCKs, which depend on that, on VDD and on the
 //!   direction, and fPCLK / 2 for a target (section 20.2.1).
@@ -1475,6 +1478,7 @@ impl Regs {
         let was_on = self.cr1 & SPE != 0;
         let finishes = self.is_target() && self.target_busy();
         self.cr1 = value;
+        self.check_crc_by_dma()?;
         if changed & value & CRCEN != 0 {
             self.crc.restart(cx.time());
         }
@@ -1550,6 +1554,19 @@ impl Regs {
         self.tell_gate(cx);
     }
 
+    /// Refuse the CRC with a receiver that only the DMA's count tells which
+    /// frame is the CRC's: RM0383 rev 4 section 20.3.9 has it "automatic", but
+    /// not how the SPI tells the last frame of the data.
+    fn check_crc_by_dma(&self) -> Result<(), PeripheralFault> {
+        let counts = self.cr1 & (SPE | CRCEN) == SPE | CRCEN && self.cr2 & RXDMAEN != 0;
+        if counts && !self.sends() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the CRC of an SPI that only receives, with the DMA",
+            });
+        }
+        Ok(())
+    }
+
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let mut value = value;
         if !self.traits.has_clrtxfifo && value & FRF != 0 && self.is_buffered() {
@@ -1573,7 +1590,7 @@ impl Regs {
         self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
         self.cr2 = value;
-        Ok(())
+        self.check_crc_by_dma()
     }
 
     fn write_register(

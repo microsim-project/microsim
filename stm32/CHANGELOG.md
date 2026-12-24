@@ -96,7 +96,8 @@ What changes for users of `microsim-stm32`.
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU,
   USART1, USART2, USART6, SPI1 to SPI5 without I2S and TI modes, I2C1 to
   I2C3 without SMBus mode and packet error checking, and DMA1 and DMA2, with
-  their FIFOs, bursts and double-buffer mode. Its other peripherals have no
+  their FIFOs, bursts and double-buffer mode, for the USARTs, the SPIs, the
+  I2Cs and the timers. Its other peripherals have no
   models yet.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.

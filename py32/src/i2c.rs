@@ -57,7 +57,6 @@ const F030: Traits = Traits {
     oar1: 0,
     trise: 0,
     least_freq: None,
-    bytes: true,
     without_clock: true,
     request: |peripheral, request| Some(dma::request(peripheral, request)),
     misplaced_stop: None,

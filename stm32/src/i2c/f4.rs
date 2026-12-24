@@ -117,7 +117,8 @@
 //! With DMAEN, TxE requests a write of I2C_DR on the signal `<name>_TX_DMA`,
 //! and RxNE a read on `<name>_RX_DMA`, which the chip routes to the DMA. With
 //! LAST too, a controller answers a byte that comes while the DMA channel has
-//! one item left with a NACK (section 25.3.8).
+//! one item left with a NACK (section 25.3.8). So does the STM32F4's with its
+//! DMA's streams (RM0383 rev 4 section 18.3.8).
 //!
 //! # Findings
 //!
@@ -192,7 +193,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::dmamux::Requests;
+use crate::dmamux::{Requests, request_of};
 use crate::gate::{Gate, Hold};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -349,8 +350,6 @@ pub struct Traits {
     pub trise: u32,
     /// The least FREQ, and the least in fast mode, if the model checks it.
     pub least_freq: Option<(u32, u32)>,
-    /// Whether the DMA may use a byte of I2C_DR.
-    pub bytes: bool,
     /// Whether I2C_CR1 works as 0 without the clock.
     pub without_clock: bool,
     /// The number of a request of a peripheral at the DMA's router, if the chip
@@ -377,10 +376,8 @@ const TRAITS: Traits = Traits {
     oar1: 0,
     trise: 2,
     least_freq: Some((2, 4)),
-    bytes: false,
     without_clock: false,
-    // The DMA has no model. Its registers are a fault, so that it cannot have
-    // the last item that LAST waits for.
+    // The DMA's streams each serve fixed requests.
     request: |_, _| None,
     misplaced_stop: Some(
         "a START may not be sent properly if another controller sends a STOP in the middle of a \
@@ -427,7 +424,7 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
         irqs,
         scl,
         sda,
-        rx_request: (traits.request)(name, "RX"),
+        rx_request: (request_of(name, "RX"), (traits.request)(name, "RX")),
         requests: Requests::add(name, cx),
         state: State::new(traits),
         pclk: 1,
@@ -574,8 +571,8 @@ pub struct Regs {
     irqs: [u32; 2],
     scl: Line,
     sda: Line,
-    /// The number of the RX request at the DMA's router.
-    rx_request: Option<u32>,
+    /// The RX request's signal, and its number at the DMA's router.
+    rx_request: (String, Option<u32>),
     requests: Requests,
     state: State,
     /// HCLK cycles per PCLK period, from when PE was set.
@@ -666,12 +663,10 @@ impl Regs {
     /// set in the I2C_CR2 register, the hardware will automatically send a NACK
     /// after sending the next byte after EOT_1."
     fn last_by_dma(&self, cx: &BusCx) -> bool {
-        let routes = &cx.shared::<Shared>().dma;
+        let (signal, line) = &self.rx_request;
+        let progress = || cx.shared::<Shared>().dma.progress(signal, *line);
         self.state.cr2 & (LAST | DMAEN) == LAST | DMAEN
-            && self
-                .rx_request
-                .and_then(|request| routes.channel(request))
-                .is_some_and(|x| routes.left.get(x) == Some(&1))
+            && progress().is_some_and(|progress| progress.left == 1)
     }
 
     /// Drive the DMA requests that changed (section 25.3.8), and tell the gate
@@ -940,16 +935,12 @@ impl Regs {
         }
         let offset = addr - self.base;
         // Section 25.5: "Registers can be accessed half-word or word." The DMA
-        // reaches I2C_DR with the size of its channel's PSIZE, which Puya's HAL
-        // sets to a byte.
+        // reaches I2C_DR with the size of its channel's PSIZE, which ST's and
+        // Puya's HAL set to a byte.
         // TODO: check on hardware what a byte access to another register does.
-        if size == Size::Byte && !(self.traits.bytes && offset == reg::DR) {
+        if size == Size::Byte && offset != reg::DR {
             return Err(PeripheralFault::Unmodelled {
-                what: if self.traits.bytes {
-                    "a byte access to an I2C register other than DR"
-                } else {
-                    "a byte access to an I2C register"
-                },
+                what: "a byte access to an I2C register other than I2C_DR",
             });
         }
         if offset & 3 != 0 {

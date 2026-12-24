@@ -517,16 +517,21 @@ fn over8_refuses_bit_3_of_brr_and_changes_only_while_ue_is_clear() {
     assert!(b.refused(reg::CR1, UE | OVER8).contains("OVER8"));
 }
 
-/// Section 19.6: "accessed by half-words (16 bits) or words (32 bits)".
+/// Section 19.6: "accessed by half-words (16 bits) or words (32 bits)". A byte
+/// of USART_DR is taken too, as the DMA moves one with ST's HAL: section 2.1.7
+/// has the bridge make it a word.
 #[test]
-fn a_half_word_is_taken_and_a_byte_refused() {
+fn only_usart_dr_takes_a_byte() {
+    for size in [Size::Byte, Size::Half] {
+        let mut b = bench();
+        b.enable(100, TE).at(300);
+        b.mcu.write(USART2 + reg::DR, size, 0x41).unwrap();
+        b.at(600);
+        assert_eq!(b.sent(), frame(300, 0x41, 8, BIT));
+    }
     let mut b = bench();
-    b.enable(100, TE).at(300);
-    b.mcu.write(USART2 + reg::DR, Size::Half, 0x41).unwrap();
-    let text = b.mcu.write(USART2 + reg::DR, Size::Byte, 0x41).unwrap_err().to_string();
-    assert!(text.contains("byte access"), "{text}");
-    b.at(600);
-    assert_eq!(b.sent(), frame(300, 0x41, 8, BIT));
+    let text = b.mcu.write(USART2 + reg::BRR, Size::Byte, 0x41).unwrap_err().to_string();
+    assert!(text.contains("a byte access to a USART register other than USART_DR"), "{text}");
 }
 
 /// Section 6.3.11: USART2EN gates its clock.

@@ -15,9 +15,9 @@ use super::*;
 use crate::i2c::f4::*;
 
 /// RM0383 rev 4 table 1.
-const I2C1: u32 = 0x4000_5400;
-const I2C2: u32 = 0x4000_5800;
-const I2C3: u32 = 0x4000_5C00;
+pub(super) const I2C1: u32 = 0x4000_5400;
+pub(super) const I2C2: u32 = 0x4000_5800;
+pub(super) const I2C3: u32 = 0x4000_5C00;
 
 /// RCC_APB1ENR, and I2C1EN to I2C3EN in it: section 6.3.11.
 const RCC_APB1ENR: u32 = RCC + 0x40;
@@ -26,8 +26,8 @@ const I2CEN: u32 = 0b111 << 21;
 const GPIO_OTYPER: u32 = 0x04;
 
 /// The EEPROM's address byte for a write, and for a read.
-const WRITE: u32 = 0xA0;
-const READ: u32 = 0xA1;
+pub(super) const WRITE: u32 = 0xA0;
+pub(super) const READ: u32 = 0xA1;
 
 /// I2C_OAR1's address and I2C_OAR2's.
 const FIRST: u8 = 0x42;
@@ -35,20 +35,20 @@ const SECOND: u8 = 0x94;
 
 /// The pins that carry SCL and SDA of an I2C, with their functions: DS10314 rev
 /// 8 table 9.
-const I2C1_PINS: [(&str, u32); 2] = [("PB6", 4), ("PB7", 4)];
-const I2C2_PINS: [(&str, u32); 2] = [("PB10", 4), ("PB3", 9)];
-const I2C3_PINS: [(&str, u32); 2] = [("PA8", 4), ("PC9", 4)];
+pub(super) const I2C1_PINS: [(&str, u32); 2] = [("PB6", 4), ("PB7", 4)];
+pub(super) const I2C2_PINS: [(&str, u32); 2] = [("PB10", 4), ("PB3", 9)];
+pub(super) const I2C3_PINS: [(&str, u32); 2] = [("PA8", 4), ("PC9", 4)];
 
 /// The chip with the clocks of the I2Cs on, and one of them on a bus.
-struct Bus {
-    mcu: Standalone,
+pub(super) struct Bus {
+    pub(super) mcu: Standalone,
     base: u32,
     scl: NetId,
     sda: NetId,
 }
 
 impl Bus {
-    fn new(base: u32, pins: [(&str, u32); 2]) -> Bus {
+    pub(super) fn new(base: u32, pins: [(&str, u32); 2]) -> Bus {
         Bus::on(sleeping(), base, pins)
     }
 
@@ -71,20 +71,20 @@ impl Bus {
 
     /// Section 18.6.8: "Thigh = CCR * TPCLK1", and section 18.6.9: TRISE is
     /// 1000 ns and one more period.
-    fn set_up(&mut self) {
+    pub(super) fn set_up(&mut self) {
         self.set(reg::CR2, 16).set(reg::CCR, 80).set(reg::TRISE, 17).set(reg::CR1, PE);
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         write(&mut self.mcu, self.base + offset, value);
         self
     }
 
-    fn get(&mut self, offset: u32) -> u32 {
+    pub(super) fn get(&mut self, offset: u32) -> u32 {
         read(&mut self.mcu, self.base + offset)
     }
 
-    fn or(&mut self, offset: u32, bits: u32) -> &mut Self {
+    pub(super) fn or(&mut self, offset: u32, bits: u32) -> &mut Self {
         let value = self.get(offset) | bits;
         self.set(offset, value)
     }
@@ -97,7 +97,7 @@ impl Bus {
 
     /// Run until one of `flags` is set in I2C_SR1.
     #[track_caller]
-    fn until(&mut self, flags: u32) -> &mut Self {
+    pub(super) fn until(&mut self, flags: u32) -> &mut Self {
         for _ in 0..20_000 {
             if self.get(reg::SR1) & flags != 0 {
                 return self;
@@ -109,7 +109,7 @@ impl Bus {
 
     /// Run until BUSY is clear.
     #[track_caller]
-    fn idle(&mut self) -> &mut Self {
+    pub(super) fn idle(&mut self) -> &mut Self {
         for _ in 0..20_000 {
             if self.get(reg::SR2) & BUSY == 0 {
                 return self;
@@ -121,20 +121,20 @@ impl Bus {
 
     /// Set START, and send an address byte once SB is set.
     #[track_caller]
-    fn address(&mut self, byte: u32) -> &mut Self {
+    pub(super) fn address(&mut self, byte: u32) -> &mut Self {
         self.or(reg::CR1, START).until(SB).set(reg::DR, byte)
     }
 
     /// Wait for ADDR and clear it.
     #[track_caller]
-    fn addressed(&mut self) -> &mut Self {
+    pub(super) fn addressed(&mut self) -> &mut Self {
         self.until(ADDR);
         self.get(reg::SR2);
         self
     }
 
     #[track_caller]
-    fn send(&mut self, byte: u32) -> &mut Self {
+    pub(super) fn send(&mut self, byte: u32) -> &mut Self {
         self.until(TXE).set(reg::DR, byte)
     }
 
@@ -150,7 +150,7 @@ impl Bus {
     }
 
     /// A 24LC256 at address 50h, which has 0xFF in each byte, and pull-ups.
-    fn eeprom(&mut self) -> Eeprom {
+    pub(super) fn eeprom(&mut self) -> Eeprom {
         let rails = self.mcu.rails;
         let sim = &mut self.mcu.sim;
         let component = sim.add_component("U2", Some("24LC256"));
@@ -201,7 +201,7 @@ impl Bus {
     }
 
     #[track_caller]
-    fn no_findings(&self) {
+    pub(super) fn no_findings(&self) {
         assert!(self.mcu.sim.findings().is_empty(), "{:?}", self.mcu.sim.findings());
     }
 }
@@ -413,15 +413,15 @@ fn unmodelled_modes_and_reserved_bits_are_faults() {
 }
 
 /// Section 18.6: "The peripheral registers have to be accessed by half-words
-/// (16 bits) or words (32 bits)."
+/// (16 bits) or words (32 bits)." A byte of I2C_DR is taken too, as the DMA
+/// moves one with ST's HAL: section 2.1.7 has the bridge make it a word.
 #[test]
-fn a_byte_access_is_a_fault() {
+fn a_byte_access_is_a_fault_but_to_i2c_dr() {
     let mut bus = Bus::new(I2C1, I2C1_PINS);
     assert_eq!(bus.mcu.read(I2C1 + reg::TRISE, Size::Half).unwrap(), 2);
-    for offset in [reg::CR1, reg::DR] {
-        let text = bus.mcu.read(I2C1 + offset, Size::Byte).unwrap_err().to_string();
-        assert!(text.contains("byte access"), "{text}");
-    }
+    assert_eq!(bus.mcu.read(I2C1 + reg::DR, Size::Byte).unwrap(), 0);
+    let text = bus.mcu.read(I2C1 + reg::CR1, Size::Byte).unwrap_err().to_string();
+    assert!(text.contains("a byte access to an I2C register other than I2C_DR"), "{text}");
 }
 
 /// Section 6.3.11: I2C1EN is 0 after reset, "I2C1 clock disabled".
