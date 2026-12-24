@@ -7,6 +7,9 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32G071: the RTC takes a write of INIT or ALRxE at the first RTCCLK edge
+  at least 15 bus cycles after it, as a revision B chip does. A write closer
+  to an edge than that waits for the next one, where it was taken at once.
 - STM32G071: ALRAWF and ALRBWF in RTC_ICSR always read 1, and RTC_ALRMAR and
   RTC_ALRMBR ignore a write while their alarm is enabled outside
   initialisation mode, as a revision B chip has them. Before, the flags fell

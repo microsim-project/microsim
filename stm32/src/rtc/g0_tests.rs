@@ -339,6 +339,43 @@ fn init_set_again_too_soon_is_an_erratum() {
     assert_eq!(found, [G0.init_erratum]);
 }
 
+/// RM0444 rev 6 section 30.3.8 has a write of RTC_CR take effect "after
+/// around 2 RTCCLK clock cycles". On a revision B STM32G071 on a
+/// NUCLEO-G071RB, at HCLK and PCLK of 16 MHz and of 4 MHz, a write of INIT,
+/// ALRAE or WUTE was taken at the first RTCCLK edge at least about 15 cycles
+/// after it, and INITF read 1 at the edge after that one.
+#[test]
+fn init_is_taken_at_the_first_edge_at_least_15_cycles_after_the_write() {
+    for (before, initf) in [(15, 11), (14, 12)] {
+        let mut b = bench();
+        b.unlock();
+        b.at(b.edge(10) - before).set(reg::ICSR, INIT);
+        b.at(b.edge(initf) - 1);
+        assert_eq!(b.icsr() & INITF, 0, "{before} cycles before the edge");
+        b.at(b.edge(initf));
+        assert_eq!(b.icsr() & INITF, INITF, "{before} cycles before the edge");
+    }
+}
+
+/// On a revision B STM32G071 on a NUCLEO-G071RB, an alarm enabled at least
+/// about 15 cycles before the RTCCLK edge that precedes a matching tick of
+/// ck_apre catches that tick, and ALRAF rises at the edge after it. Enabled
+/// later, it waits for the next match.
+#[test]
+fn alrae_is_taken_at_the_first_edge_at_least_15_cycles_after_the_write() {
+    for (before, alraf) in [(15, 2), (14, 6)] {
+        let mut b = bench();
+        let from = b.start(FAST, 0, 0, DR_RESET);
+        // SS: 3 at edge `from`, 2, 1 at `from` + 2, and again at `from` + 6.
+        b.set(reg::ALRMASSR, 2 << 24 | 1).set(reg::ALRMAR, EACH_SECOND);
+        b.at(b.edge(from + 1) - before).set(reg::CR, ALRAE);
+        b.at(b.edge(from + alraf) - 1);
+        assert_eq!(b.read(reg::SR), Ok(0), "{before} cycles before the edge");
+        b.at(b.edge(from + alraf));
+        assert_eq!(b.read(reg::SR), Ok(ALRAF), "{before} cycles before the edge");
+    }
+}
+
 /// Run to the edges `edges` in turn, and check that WUTF rises at each. Clear
 /// it after each.
 fn wutf_rises_at(b: &mut Bench, edges: &[u64]) {

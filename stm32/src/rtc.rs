@@ -110,6 +110,11 @@
 //! their alarm was enabled. The model follows the chip. A write to
 //! RTC_ALRMASSR or RTC_ALRMBSSR then, which was not measured, is a fault.
 //!
+//! A write of INIT or ALRxE is taken at the first RTCCLK edge at least 15
+//! cycles of the bus clock after it, as on a revision B STM32G071 on a
+//! NUCLEO-G071RB at PCLK of 16 MHz and of 4 MHz. INITF rises at the edge
+//! after that one, and the alarm catches the ticks of ck_apre after it.
+//!
 //! A system reset leaves the calendar counting and keeps the registers, but
 //! for the shadow registers, INIT, INITF and RSF (RM0444 section 30.3.10).
 //!
@@ -349,6 +354,10 @@ pub struct Layout {
     /// Its ALRxWF fall while their alarm is enabled or in initialisation
     /// mode, as the manuals have them. Otherwise they always read 1.
     alarm_write_flags: bool,
+    /// How many cycles of the bus clock before an RTCCLK edge a write of
+    /// INIT or ALRxE must come for that edge to take it. Otherwise the first
+    /// edge after the write takes it, whenever it comes.
+    write_cutoff: Option<u64>,
 }
 
 pub const C0: Layout = Layout {
@@ -363,6 +372,7 @@ pub const C0: Layout = Layout {
     timestamp: false,
     outputs: false,
     alarm_write_flags: true,
+    write_cutoff: None,
 };
 
 pub const G0: Layout = Layout {
@@ -377,6 +387,7 @@ pub const G0: Layout = Layout {
     timestamp: true,
     outputs: true,
     alarm_write_flags: false,
+    write_cutoff: Some(15),
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -990,6 +1001,15 @@ impl Regs {
     /// The first RTCCLK edge after the cycle being processed.
     fn next_edge(cx: &BusCx) -> u64 {
         Regs::edge(cx).map_or(0, |edge| edge + 1)
+    }
+
+    /// The RTCCLK edge that takes a write of INIT or ALRxE at the cycle being
+    /// processed: the first after it, or with [`Layout::write_cutoff`] the
+    /// first at least that many cycles after it.
+    fn taking_edge(&self, cx: &BusCx) -> u64 {
+        let Some(cycles) = self.layout.write_cutoff else { return Regs::next_edge(cx) };
+        let time = cx.clock.time_of_edge(cx.cycle + cycles);
+        Regs::rtcclk(cx).and_then(|clock| clock.edge_at_or_after(time)).unwrap_or(0)
     }
 
     fn prediv_a(&self) -> u64 {
@@ -1808,10 +1828,9 @@ impl Regs {
         self.shadow = (tr, dr, ss);
         self.locked = None;
         self.rsf_kept = false;
-        // INITF rises at the second edge after the write, and the
-        // calendar stops there. With the erratum, it is at once.
-        let next = Regs::next_edge(cx);
-        let initf = if too_soon { next - 1 } else { next + 1 };
+        // INITF rises at the edge after the one that takes the write, and
+        // the calendar stops there. With the erratum, it is at once.
+        let initf = if too_soon { Regs::next_edge(cx) - 1 } else { self.taking_edge(cx) + 1 };
         self.init = Some(Init::Pending(initf));
         if let Some(counter) = self.counter
             && counter.from.is_some()
@@ -1965,7 +1984,11 @@ impl Regs {
             });
         }
         self.check_alarm(i)?;
-        self.schedule_alarm(i, Regs::edge(cx));
+        let after = match self.layout.write_cutoff {
+            Some(_) => Some(self.taking_edge(cx)),
+            None => Regs::edge(cx),
+        };
+        self.schedule_alarm(i, after);
         Ok(())
     }
 
