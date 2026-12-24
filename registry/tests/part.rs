@@ -2,7 +2,6 @@
 
 #![cfg(feature = "full")]
 
-use microsim_builder::{PartBuilder, PartError, part};
 use microsim_core::Part;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::chip::{BuildError, Die};
@@ -11,6 +10,7 @@ use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{LoadError, Segment};
+use microsim_registry::{PartBuilder, PartError, part};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
 fn board() -> (Sim, Rails, NetId) {

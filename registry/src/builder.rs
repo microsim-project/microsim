@@ -21,13 +21,13 @@ use crate::registry::{self, Listing, NoSuchPart, Source};
 ///
 /// ```
 /// # #[cfg(feature = "avr")]
-/// # fn main() -> Result<(), microsim_builder::PartError> {
+/// # fn main() -> Result<(), microsim_registry::PartError> {
 /// use microsim_core::sim::Sim;
 ///
 /// let mut sim = Sim::new();
 /// let rails = sim.add_supply("VCC", "GND", 5.0);
 /// let led = sim.add_net("LED");
-/// let u1 = microsim_builder::part("ATmega328P-PU")?
+/// let u1 = microsim_registry::part("ATmega328P-PU")?
 ///     .pad("PB5", led)?
 ///     .rails(rails)
 ///     .fuse("CKDIV8", 1)?

@@ -1,4 +1,5 @@
-//! Builds a chip or a part by its ordering code, whatever its family.
+//! The registry of chips and parts by their ordering codes, whatever their
+//! family.
 //!
 //! [`part`] looks a name such as `"ATmega328P-PU"` up in the [`registry`],
 //! which lists the parts that the enabled families describe, and gives a

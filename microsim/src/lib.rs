@@ -56,7 +56,6 @@ pub use microsim_avr as avr;
 pub use microsim_board as board;
 #[cfg(feature = "board")]
 pub use microsim_board::load;
-pub use microsim_builder::{PartBuilder, PartError, part, registry};
 pub use microsim_core::*;
 pub use microsim_desc as desc;
 /// Things that connect to a chip's pins from outside. See
@@ -87,6 +86,7 @@ pub use microsim_proto as proto;
 /// ```
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;
+pub use microsim_registry::{PartBuilder, PartError, part, registry};
 /// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
 /// and a bare machine with only flash and RAM. See [`microsim_riscv`].
 #[cfg(feature = "riscv")]

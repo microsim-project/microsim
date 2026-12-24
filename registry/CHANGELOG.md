@@ -1,6 +1,6 @@
 # Changelog
 
-What changes for users of `microsim-builder`.
+What changes for users of `microsim-registry`.
 
 ## 0.1.0 (unreleased)
 

@@ -4,7 +4,6 @@ members = [
   "arm",
   "avr",
   "board",
-  "builder",
   "cli",
   "core",
   "desc",
@@ -16,6 +15,7 @@ members = [
   "parts",
   "proto",
   "py32",
+  "registry",
   "riscv",
   "rp",
   "stm32",
@@ -54,7 +54,6 @@ microsim-asm = { path = "tools/asm" }
 microsim-atdf = { path = "tools/atdf" }
 microsim-avr = { path = "avr", version = "0.2.0" }
 microsim-board = { path = "board", version = "0.2.0" }
-microsim-builder = { path = "builder", version = "0.1.0" }
 microsim-core = { path = "core", version = "0.2.0" }
 microsim-desc = { path = "desc", version = "0.2.0" }
 microsim-devices = { path = "devices", version = "0.2.0" }
@@ -65,6 +64,7 @@ microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.2.0" }
 microsim-proto = { path = "proto", version = "0.2.0" }
 microsim-py32 = { path = "py32", version = "0.2.0" }
+microsim-registry = { path = "registry", version = "0.1.0" }
 microsim-riscv = { path = "riscv", version = "0.2.0" }
 microsim-rp = { path = "rp", version = "0.2.0" }
 microsim-stm32 = { path = "stm32", version = "0.2.0" }

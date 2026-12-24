@@ -1,6 +1,6 @@
 [package]
-name = "microsim-builder"
-description = "Builds the chips and parts of Microsim by their ordering codes"
+name = "microsim-registry"
+description = "The registry of the chips and parts of Microsim, which builds them by their ordering codes"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

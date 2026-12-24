@@ -3,8 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use microsim_builder::registry::Source as Described;
-use microsim_builder::{PartBuilder, PartError};
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::param::Parameters;
 use microsim_core::sim::Sim;
@@ -13,6 +11,8 @@ use microsim_core::{FindingKind, Part as Placed};
 use microsim_loader::{LoadError, Segment, parse_elf, parse_ihex};
 use microsim_parts::passive::resistor::Resistor;
 use microsim_parts::passive::{capacitor, crystal, resistor};
+use microsim_registry::registry::Source as Described;
+use microsim_registry::{PartBuilder, PartError};
 
 use super::join::{Joined, Point};
 use super::tree::{Firmware, Placement, Read, Reader, Tree, in_scope, within};
@@ -392,7 +392,7 @@ impl Build<'_> {
             move |error: PartError| Error { key, message: error.to_string() }
         };
         let pinout = placement.listing.pinout;
-        let mut builder = microsim_builder::part(&part.name).map_err(at("part"))?;
+        let mut builder = microsim_registry::part(&part.name).map_err(at("part"))?;
         let numbers = pinout.pins.iter().chain(&pinout.supplies).map(|(number, _)| number);
         for number in numbers {
             if let Some(&net) = self.board.nets.get(&within(reference, number)) {

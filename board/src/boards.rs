@@ -5,7 +5,7 @@
 //! `board = "arduino-uno-r3-sans-usb"`.
 //!
 //! The chips of a board have to be there: those of the Arduino Uno take the
-//! feature `avr` of `microsim-builder` or of `microsim`, and those of the
+//! feature `avr` of `microsim-registry` or of `microsim`, and those of the
 //! Raspberry Pi Pico the feature `rp`.
 //!
 //! ```

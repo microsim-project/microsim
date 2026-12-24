@@ -2,7 +2,7 @@
 
 #![cfg(feature = "full")]
 
-use microsim_builder::registry::{Family, find, parts};
+use microsim_registry::registry::{Family, find, parts};
 
 /// A part of each family is found by its ordering code, in any case, with
 /// its description and its package.

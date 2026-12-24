@@ -251,7 +251,6 @@ dependencies = [
  "microsim-arm",
  "microsim-avr",
  "microsim-board",
- "microsim-builder",
  "microsim-core",
  "microsim-desc",
  "microsim-devices",
@@ -260,6 +259,7 @@ dependencies = [
  "microsim-parts",
  "microsim-proto",
  "microsim-py32",
+ "microsim-registry",
  "microsim-riscv",
  "microsim-rp",
  "microsim-stm32",
@@ -312,29 +312,13 @@ dependencies = [
 name = "microsim-board"
 version = "0.2.0"
 dependencies = [
- "microsim-builder",
  "microsim-core",
  "microsim-loader",
  "microsim-netlist",
  "microsim-parts",
+ "microsim-registry",
  "serde",
  "toml",
-]
-
-[[package]]
-name = "microsim-builder"
-version = "0.1.0"
-dependencies = [
- "microsim-avr",
- "microsim-core",
- "microsim-desc",
- "microsim-loader",
- "microsim-msp430",
- "microsim-parts",
- "microsim-py32",
- "microsim-rp",
- "microsim-stm32",
- "microsim-stm8",
 ]
 
 [[package]]
@@ -450,6 +434,22 @@ dependencies = [
  "microsim-proto",
  "microsim-stm32",
  "microsim-svd",
+]
+
+[[package]]
+name = "microsim-registry"
+version = "0.1.0"
+dependencies = [
+ "microsim-avr",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-msp430",
+ "microsim-parts",
+ "microsim-py32",
+ "microsim-rp",
+ "microsim-stm32",
+ "microsim-stm8",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use microsim_builder::registry::{self, Listing};
+use microsim_registry::registry::{self, Listing};
 
 use super::join::Point;
 use super::{Component, Error, File, Kind, On, Part, Source, invalid};
