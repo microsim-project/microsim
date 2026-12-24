@@ -576,16 +576,16 @@ fn faultmask_is_cleared_by_cpsie_and_exception_return() {
 fn the_masks_raise_the_execution_priority() {
     let mut scs = Scs::new(super::Config::cortex_m4f());
     let none = Masks::default();
-    assert_eq!(scs.execution_priority(none), 256);
-    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, ..none }), 0x70);
-    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, primask: true, ..none }), 0);
-    assert_eq!(scs.execution_priority(Masks { primask: true, faultmask: true, ..none }), -1);
+    assert_eq!(scs.nvic.execution_priority(none), 256);
+    assert_eq!(scs.nvic.execution_priority(Masks { basepri: 0x70, ..none }), 0x70);
+    assert_eq!(scs.nvic.execution_priority(Masks { basepri: 0x70, primask: true, ..none }), 0);
+    assert_eq!(scs.nvic.execution_priority(Masks { primask: true, faultmask: true, ..none }), -1);
     // PRIGROUP 5: the group priority is bits [7:6].
     scs.write(0xD0C, Size::Word, 0x05FA_0500, 0, 0).unwrap();
-    assert_eq!(scs.execution_priority(Masks { basepri: 0x70, ..none }), 0x40);
+    assert_eq!(scs.nvic.execution_priority(Masks { basepri: 0x70, ..none }), 0x40);
     scs.write(0x400, Size::Word, 0x70, 0, 0).unwrap();
-    scs.activate(IRQ0);
-    assert_eq!(scs.execution_priority(none), 0x40);
+    scs.nvic.activate(IRQ0);
+    assert_eq!(scs.nvic.execution_priority(none), 0x40);
 }
 
 /// Only the group priority decides whether a pending exception preempts.
@@ -605,14 +605,14 @@ fn only_the_group_priority_preempts() {
     scs.write(0x400, Size::Word, 0x5080_5070, 0, 0).unwrap();
     scs.write(0x100, Size::Word, 0xF, 0, 0).unwrap();
     scs.write(0x200, Size::Word, 0xF, 0, 0).unwrap();
-    assert_eq!(scs.most_urgent_pending(), Some(IRQ0 + 1));
-    scs.activate(IRQ0 + 1);
-    assert_eq!(scs.most_urgent_pending(), Some(IRQ0 + 3));
-    assert_eq!(scs.to_take(none), None);
+    assert_eq!(scs.nvic.most_urgent_pending(), Some(IRQ0 + 1));
+    scs.nvic.activate(IRQ0 + 1);
+    assert_eq!(scs.nvic.most_urgent_pending(), Some(IRQ0 + 3));
+    assert_eq!(scs.nvic.to_take(none), None);
     // BASEPRI masks by group too: 0x50 masks group 0x40.
-    scs.deactivate(IRQ0 + 1);
-    assert_eq!(scs.to_take(Masks { basepri: 0x50, ..none }), None);
-    assert_eq!(scs.to_take(Masks { basepri: 0x80, ..none }), Some(IRQ0 + 3));
+    scs.nvic.deactivate(IRQ0 + 1);
+    assert_eq!(scs.nvic.to_take(Masks { basepri: 0x50, ..none }), None);
+    assert_eq!(scs.nvic.to_take(Masks { basepri: 0x80, ..none }), Some(IRQ0 + 3));
 }
 
 /// SHPR1 keeps the priorities of MemManage, BusFault and UsageFault, with
@@ -627,7 +627,7 @@ fn shpr1_keeps_the_fault_priorities() {
         m.cpu.r[1] = SHPR1;
     });
     assert_eq!(m.cpu.r[2], 0x00F0_F0F0);
-    assert_eq!((4..7).map(|n| m.cpu.scs.priority(n)).collect::<Vec<_>>(), [0xF0; 3]);
+    assert_eq!((4..7).map(|n| m.cpu.scs.nvic.priority(n)).collect::<Vec<_>>(), [0xF0; 3]);
 }
 
 /// STIR makes the external interrupt it names pending, if the chip has it.
@@ -642,8 +642,8 @@ fn stir_makes_an_interrupt_pending() {
         m.cpu.r[1] = STIR;
         m.cpu.r[2] = 100;
     });
-    assert!(m.cpu.scs.is_pending(IRQ0 + 3));
-    assert!(!m.cpu.scs.is_pending(IRQ0 + 100));
+    assert!(m.cpu.scs.nvic.is_pending(IRQ0 + 3));
+    assert!(!m.cpu.scs.nvic.is_pending(IRQ0 + 100));
     let what = "a read of STIR, which is write-only";
     assert_eq!(
         fault(&code(thumb_asm!(cpu = "cortex-m4", "ldr r0, [r1]")), |m| m.cpu.r[1] = STIR),
@@ -897,7 +897,7 @@ fn sysresetreq_asks_for_a_reset() {
 #[test]
 fn shpr3_keeps_the_implemented_priority_bits() {
     let m = write(SHPR3, 0xFFFF_0000).unwrap();
-    assert_eq!((m.cpu.scs.priority(SYSTICK), m.cpu.scs.priority(PENDSV)), (0xF0, 0xF0));
+    assert_eq!((m.cpu.scs.nvic.priority(SYSTICK), m.cpu.scs.nvic.priority(PENDSV)), (0xF0, 0xF0));
     let what = "DebugMonitor (SHPR3 PRI_12)";
     assert_eq!(write(SHPR3, 0x10).err(), Some(ComponentFault::Unmodelled { what }));
 }

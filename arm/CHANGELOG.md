@@ -28,6 +28,8 @@ What changes for users of `microsim-arm`.
   the chip, and an unprivileged one is a BusFault.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Breaking: `mcu::Layout::pad` replaces `pin`.
+- Breaking: the states and priorities of an ARMv7-M core's exceptions, such as
+  `is_pending`, are in the `nvic` of its `v7m::scs::Scs`.
 - An ARMv7-M chip passes its interrupt lines past IRQ63 to the NVIC, up to the
   240 it can have, and `mcu::Layout::place_lines` places a peripheral's lines
   there. Before, it passed IRQ0 to IRQ63 only.

@@ -931,7 +931,7 @@ impl Cpu {
         // UpdateFPCCR(): with lazy stacking, the floating-point state is saved
         // later, into the room left for it (B1.5.6).
         if self.fpca && self.scs.lspen() {
-            let priority = self.scs.execution_priority(self.masks());
+            let priority = self.scs.nvic.execution_priority(self.masks());
             self.scs.update_fpccr(frame, self.privileged(), self.ipsr == 0, priority);
         }
         let exc_return = match (use_psp, self.ipsr != 0) {
@@ -952,7 +952,7 @@ impl Cpu {
         // ExceptionTaken(): "Mark Floating-point inactive".
         self.fpca = false;
         self.itstate = ItState::default();
-        self.scs.activate(number);
+        self.scs.nvic.activate(number);
         self.event = true;
         self.sleep = None;
         self.scs.vtor.wrapping_add(4 * number)
@@ -986,12 +986,12 @@ impl Cpu {
             return Err(self.unpredictable_fault("an EXC_RETURN with bit 4 clear without an FPU"));
         }
         let returning = self.ipsr;
-        let inactive = !self.scs.is_active(returning);
-        let nested = self.scs.active_count();
+        let inactive = !self.scs.nvic.is_active(returning);
+        let nested = self.scs.nvic.active_count();
         // Exception return clears the local monitor, and DeActivate() clears
         // FAULTMASK unless it returns from NMI.
         self.exclusive = None;
-        self.scs.deactivate(returning);
+        self.scs.nvic.deactivate(returning);
         if returning != exception::NMI {
             self.faultmask = false;
         }
@@ -1016,10 +1016,10 @@ impl Cpu {
 
         // A line still high makes its interrupt pending again as the
         // handler returns.
-        self.event |= self.scs.latch().event;
+        self.event |= self.scs.nvic.latch();
 
         // Tail-chaining: the frame stays on the stack for the next handler.
-        if let Some(next) = self.scs.to_take(self.masks()) {
+        if let Some(next) = self.scs.nvic.to_take(self.masks()) {
             self.lr = exc_return;
             return Ok(Return::Chain(next));
         }
@@ -1164,7 +1164,9 @@ impl Cpu {
         }
         // At priority -1 or higher, in the HardFault or NMI handler or with
         // FAULTMASK set, no handler can run: lockup (DDI 0403E.e B1.5.15).
-        if self.scs.execution_priority(self.masks()) <= self.scs.priority(exception::HARD_FAULT) {
+        if self.scs.nvic.execution_priority(self.masks())
+            <= self.scs.nvic.priority(exception::HARD_FAULT)
+        {
             return Err(ComponentFault::Lockup { pc: self.at, why });
         }
         Ok(())
@@ -1172,7 +1174,8 @@ impl Cpu {
 
     /// Whether an SVC can preempt what runs now. If not, it escalates.
     fn svc_preempts(&self) -> bool {
-        self.scs.group_priority(exception::SVCALL) < self.scs.execution_priority(self.masks())
+        self.scs.nvic.group_priority(exception::SVCALL)
+            < self.scs.nvic.execution_priority(self.masks())
     }
 
     /// The priority masks, as the System Control Space takes them.
@@ -1185,7 +1188,7 @@ impl Cpu {
     /// Set the interrupt request lines from the chip: bit n of word i for
     /// IRQ 64i + n. A line that is high keeps its interrupt pending.
     pub fn set_irq_lines(&mut self, lines: &[u64]) {
-        self.event |= self.scs.set_lines(lines).event;
+        self.event |= self.scs.nvic.set_lines(lines);
     }
 
     /// Latch the AUXFAULT inputs that are high into AFSR (100166 0001-04
@@ -1221,13 +1224,13 @@ impl Cpu {
     /// exception, or wake up. Changes nothing the program can see.
     pub fn has_work(&mut self) -> bool {
         self.scs.sync(self.now);
-        self.event |= self.scs.latch().event;
+        self.event |= self.scs.nvic.latch();
         match self.sleep {
-            None => self.scs.to_take(self.masks()).is_some(),
+            None => self.scs.nvic.to_take(self.masks()).is_some(),
             Some(Sleep::Interrupt) => {
-                self.scs.to_take(Masks { primask: false, ..self.masks() }).is_some()
+                self.scs.nvic.to_take(Masks { primask: false, ..self.masks() }).is_some()
             }
-            Some(Sleep::Event) => self.event || self.scs.to_take(self.masks()).is_some(),
+            Some(Sleep::Event) => self.event || self.scs.nvic.to_take(self.masks()).is_some(),
         }
     }
 
@@ -1236,10 +1239,10 @@ impl Cpu {
         match self.sleep {
             None => true,
             Some(Sleep::Interrupt) => {
-                self.scs.to_take(Masks { primask: false, ..self.masks() }).is_some()
+                self.scs.nvic.to_take(Masks { primask: false, ..self.masks() }).is_some()
             }
             Some(Sleep::Event) => {
-                std::mem::take(&mut self.event) || self.scs.to_take(self.masks()).is_some()
+                std::mem::take(&mut self.event) || self.scs.nvic.to_take(self.masks()).is_some()
             }
         }
     }
@@ -1307,14 +1310,14 @@ impl Cpu {
     /// or a fault.
     pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
-        self.event |= self.scs.latch().event;
+        self.event |= self.scs.nvic.latch();
         if self.sleep.is_some() {
             if !self.wakes() {
                 return Some(0);
             }
             self.sleep = None;
         }
-        if let Some(number) = self.scs.to_take(self.masks()) {
+        if let Some(number) = self.scs.nvic.to_take(self.masks()) {
             self.slow = Some(Slow::Exception(number));
             return None;
         }
@@ -1596,7 +1599,7 @@ impl Cpu {
     /// privileged. It cannot be set at priority -1 or -2, where it is left
     /// as it is (DDI 0403E.e B5.2.1 and B5.2.3).
     fn set_faultmask(&mut self, set: bool) {
-        if !set || self.scs.execution_priority(self.masks()) > -1 {
+        if !set || self.scs.nvic.execution_priority(self.masks()) > -1 {
             self.faultmask = set;
         }
     }
@@ -1763,12 +1766,12 @@ impl Cpu {
             // Its low bits are those of a priority that the NVIC does not
             // implement (DDI 0403E.e B1.4.3).
             sysm::BASEPRI => {
-                self.basepri = self.scs.priority_bits(value);
+                self.basepri = self.scs.nvic.priority_bits(value);
                 Ok(self.mask_cycles(before))
             }
             // BASEPRI_MAX only raises the priority it masks to.
             sysm::BASEPRI_MAX => {
-                let new = self.scs.priority_bits(value);
+                let new = self.scs.nvic.priority_bits(value);
                 if new != 0 && (new < self.basepri || self.basepri == 0) {
                     self.basepri = new;
                 }

@@ -292,7 +292,7 @@ fn usersetmpend_lets_unprivileged_code_write_stir() {
     let m = run(&program, |m| {
         m.cpu.r[0..5].copy_from_slice(&[CCR, 0x202, 1, STIR, 3]);
     });
-    assert!(m.cpu.scs.is_pending(IRQ0 + 3));
+    assert!(m.cpu.scs.nvic.is_pending(IRQ0 + 3));
 }
 
 /// A fetch from an Execute Never region of the default memory map, here
@@ -487,7 +487,7 @@ fn a_return_to_thread_mode_with_another_exception_active_raises_invpc() {
     m.cpu.r[6] = 1 << 7 | 1 << 10;
     run_to(&mut m, handler(HARD_FAULT));
     assert_eq!(peek_scs(&mut m, CFSR), INVPC);
-    assert!(m.cpu.scs.is_active(PENDSV) && !m.cpu.scs.is_active(SVCALL));
+    assert!(m.cpu.scs.nvic.is_active(PENDSV) && !m.cpu.scs.nvic.is_active(SVCALL));
 }
 
 /// An exception return whose unstacked IPSR does not match the mode it

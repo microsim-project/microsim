@@ -15,6 +15,7 @@ pub mod bare;
 pub mod cpu;
 pub mod deep_sleep;
 pub mod mcu;
+pub mod nvic;
 pub mod scs;
 mod step;
 mod systick;
