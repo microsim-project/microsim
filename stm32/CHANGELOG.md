@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: a write of PWR_CR1's VOS while VOSF is set takes and starts the
+  regulator again, and one of 0b00 or 0b11 keeps the range, as a revision B
+  chip does. Both faulted before.
 - STM32F303: models the RTC: its calendar, alarms A and B, the wakeup timer
   and the 16 backup registers, behind PWR_CR's DBP. Its interrupts reach the
   core through EXTI lines 17, 19 and 20, which now have the vectors

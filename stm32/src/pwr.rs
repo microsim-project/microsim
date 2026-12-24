@@ -136,7 +136,13 @@
 //! then. The lower limits hold from the write that selects range 2, and until
 //! VOSF clears on the way back to range 1, as the firmware is to wait for it
 //! before it raises the clock. Selecting range 2 while the clocks are above
-//! its limits is a fault, and so is changing VOS while VOSF is set.
+//! its limits is a fault.
+//!
+//! A revision B STM32G071 on a NUCLEO-G071RB, at 16 MHz, had VOSF set at once
+//! and for 24.3 µs from range 1 to range 2 and 21.3 µs back, within table 35's
+//! 20 µs typical and 40 µs most, which the model keeps. A change of VOS while
+//! VOSF was set took, and VOSF cleared about tVOST after it. VOS kept its range
+//! on a write of 0b00 or 0b11.
 //!
 //! PWR_CR1's DBP lets firmware write RCC_BDCR (RM0444 section 4.1.2): see
 //! [`Shared::dbp`].
@@ -180,8 +186,7 @@
 //! a reset" (RM0444 section 4.1.3), and taken to have started by the time the
 //! core runs. A reset puts the regulator back in range 1 at once.
 // TODO: measure on hardware: REGLPS as the core starts, how long the flag
-// takes to set, whether VOSF is set after a reset in range 2, and what a
-// write to VOS does while VOSF is set.
+// takes to set, and whether VOSF is set after a reset in range 2.
 
 use std::task::Waker;
 
@@ -943,8 +948,9 @@ impl Pwr {
             return Err(PeripheralFault::Unmodelled { what: "a reserved value of PWR_CR1's LPMS" });
         }
         refuse(value, self.layout.cr1_refused)?;
+        let mut value = value;
         if self.layout.voltage_scaling {
-            self.scale(value, cx)?;
+            value = self.scale(value, cx)?;
             cx.shared_mut::<Shared>().dbp = value & DBP != 0;
         }
         cx.shared_mut::<Shared>().standby = match value & LPMS {
@@ -957,26 +963,25 @@ impl Pwr {
     }
 
     /// Start the regulator towards the voltage range of a new PWR_CR1,
-    /// `value`, if it changes.
-    fn scale(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if !matches!(value & VOS, VOS_RANGE_1 | VOS_RANGE_2) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a value of PWR_CR1's VOS that cannot be written (0b00 or 0b11)",
-            });
-        }
+    /// `value`, if it changes, and return `value` with the VOS it keeps.
+    ///
+    /// As on a revision B STM32G071 on a NUCLEO-G071RB, VOS keeps its range
+    /// on a write of 0b00 or 0b11, which "Cannot be written" (RM0444 rev 6
+    /// section 4.4.1), and a change while VOSF is set starts the regulator
+    /// again, with VOSF set until tVOST after it.
+    fn scale(&mut self, value: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let value = match value & VOS {
+            VOS_RANGE_1 | VOS_RANGE_2 => value,
+            _ => value & !VOS | self.cr1 & VOS,
+        };
         if (value ^ self.cr1) & VOS == 0 {
-            return Ok(());
-        }
-        if self.settles.is_some() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "changing PWR_CR1's VOS while PWR_SR2's VOSF is set",
-            });
+            return Ok(value);
         }
         if range(value) == 2 {
             cx.shared_mut::<Shared>().clocks.set_range(2)?;
         }
         self.settles = Some(cx.clock.time_of_edge(cx.cycle) + self.voltage_scaling);
-        Ok(())
+        Ok(value)
     }
 
     /// Clear VOSF once the regulator is in the new range, or have the chip

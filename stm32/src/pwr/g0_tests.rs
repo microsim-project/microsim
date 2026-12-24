@@ -313,29 +313,40 @@ fn range_2_refuses_a_64_mhz_pll() {
     mcu.write(RCC_CFGR, Size::Word, 0b010).unwrap();
 }
 
-/// VOS takes no 00 or 11: "Cannot be written (forbidden by hardware)".
-///
-/// RM0444 rev 6 section 4.4.1.
+/// VOS takes no 00 or 11: "Cannot be written (forbidden by hardware)"
+/// (RM0444 rev 6 section 4.4.1). On a revision B STM32G071 on a NUCLEO-G071RB,
+/// such a write left VOS at range 1, and VOSF clear.
 #[test]
-fn vos_takes_only_the_two_ranges() {
-    let refusal = refused("a value of PWR_CR1's VOS that cannot be written (0b00 or 0b11)");
+fn vos_keeps_its_range_on_a_write_of_00_or_11() {
     for vos in [0b00, 0b11] {
-        assert_eq!(write(&mut bench(), reg::CR1, FPD_STOP | vos << 9), refusal, "{vos:#04b}");
+        let mut mcu = bench();
+        write(&mut mcu, reg::CR1, FPD_STOP | DBP | vos << 9).unwrap();
+        assert_eq!(read(&mut mcu, reg::CR1), Ok(CR1_RESET | DBP), "{vos:#04b}");
+        assert!(!vosf(&mut mcu), "{vos:#04b}");
     }
 }
 
-/// VOS may not change again while VOSF is set, which the manual does not
-/// describe. Other bits may.
-///
-/// RM0444 rev 6 section 4.1.4.
+/// A change of VOS while VOSF is set takes, and starts the regulator again,
+/// as on a revision B STM32G071 on a NUCLEO-G071RB: range 1 written 100
+/// cycles after range 2 had VOSF clear 358 cycles at 16 MHz, 22.4 µs, after
+/// it. Other bits take too.
 #[test]
-fn vos_may_not_change_while_vosf_is_set() {
+fn a_change_of_vos_while_vosf_is_set_starts_the_regulator_again() {
     let mut mcu = bench();
     latency(&mut mcu, 1).unwrap();
     write(&mut mcu, reg::CR1, RANGE_2).unwrap();
     write(&mut mcu, reg::CR1, RANGE_2 | DBP).unwrap();
-    let refusal = refused("changing PWR_CR1's VOS while PWR_SR2's VOSF is set");
-    assert_eq!(write(&mut mcu, reg::CR1, CR1_RESET), refusal);
+    let later = mcu.now() + Time::from_us(10);
+    mcu.advance_to(later).unwrap();
+    write(&mut mcu, reg::CR1, CR1_RESET).unwrap();
+    let start = mcu.now();
+    assert_eq!(read(&mut mcu, reg::CR1), Ok(CR1_RESET));
+    mcu.advance_to(start + TVOST - Time::from_ns(100)).unwrap();
+    assert!(vosf(&mut mcu));
+    assert_eq!(latency(&mut mcu, 0), refused_by("FLASH", TOO_FAST), "range 2's limits");
+    mcu.advance_to(start + TVOST + Time::from_ns(100)).unwrap();
+    assert!(!vosf(&mut mcu));
+    latency(&mut mcu, 0).unwrap();
 }
 
 /// RCC_BDCR takes writes only while DBP is set, and a reset clears DBP.
