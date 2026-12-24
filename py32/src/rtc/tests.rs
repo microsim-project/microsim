@@ -6,7 +6,7 @@
 //! from edge 0.
 
 use microsim_core::peripheral::Reset;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::Level;
 
 use super::*;
 use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CSR, add_crystal, lsi_edge};

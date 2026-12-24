@@ -23,10 +23,9 @@ use microsim_stm32::Shared;
 use microsim_stm32::mco::Source;
 
 use super::{
-    HSE, HSERDYF, HSIRDYF, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, RtcClock, Tree,
-    hpre, ppre, refused,
+    HSE, HSERDYF, HSIRDYF, LSE, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, RtcClock,
+    Tree, hpre, ppre, refused,
 };
-use crate::rcc::LSE_HZ;
 
 impl Rcc {
     /// The clock that MCO carries with RCC_CFGR `cfgr`, if one, or a refusal if
@@ -48,7 +47,7 @@ impl Rcc {
                 of(rate, PLLRDYF)?
             }
             0b110 => of(self.lsi_hz.into(), LSIRDYF)?,
-            0b111 => of(LSE_HZ.into(), LSERDYF)?,
+            0b111 => of(self.lse_hz().into(), LSERDYF)?,
             // PY32F040 Reference Manual (Chinese) V0.4 section 8.5.3. V0.2 has
             // the bit and lists no clock above 0111.
             0b1000 => self.sysclk_output()?.divided_by(hpre(cfgr)),
@@ -77,7 +76,7 @@ impl Rcc {
         let domain = self.rtc_domain();
         let rtc = domain.source.filter(|_| domain.enabled).and_then(|clock| match clock {
             RtcClock::Lsi => of(self.lsi_hz, LSIRDYF, 1),
-            RtcClock::Lse => of(LSE_HZ, LSERDYF, 1),
+            RtcClock::Lse => of(self.lse_hz(), LSERDYF, 1),
             // Section 8.6.18.
             RtcClock::Hse => of(self.hse_hz(), HSERDYF, 128),
         });
@@ -90,15 +89,19 @@ impl Rcc {
     /// SYSCLK, as MCO carries it.
     fn sysclk_output(&self) -> Result<Source, PeripheralFault> {
         let rate = self.sysclk(self.tree)?;
-        match self.hse_edges(self.tree) {
+        match self.bypass_edges(self.tree) {
             Some(edge) => Source::oscillator(rate, Some(edge)),
             None => Ok(Source::sysclk(rate, self.sysclk_changes)),
         }
     }
 
-    /// An edge of the system clock of `tree` if it is the bypassed HSE, whose
-    /// edges SYSCLK and HCLK then have.
-    pub(super) fn hse_edges(&self, tree: Tree) -> Option<Time> {
-        self.hse.as_ref().filter(|_| self.bypass.is_some() && tree.sws == HSE)?.ready_at()
+    /// An edge of the system clock of `tree` if it is a bypassed oscillator,
+    /// whose edges SYSCLK and HCLK then have.
+    pub(super) fn bypass_edges(&self, tree: Tree) -> Option<Time> {
+        match tree.sws {
+            HSE => self.hse.as_ref().filter(|_| self.bypass.is_some())?.ready_at(),
+            LSE => self.lse.as_ref().filter(|_| self.lse_bypass.is_some())?.ready_at(),
+            _ => None,
+        }
     }
 }

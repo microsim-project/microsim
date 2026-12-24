@@ -1,5 +1,6 @@
-//! The clock security system of the HSE, which RCC_CR's CSSON switches on, and
-//! what stops the HSE: sections 8.3 and 8.6.1 to 8.6.8.
+//! The clock security systems of the HSE and the LSE, which RCC_CR's CSSON and
+//! RCC_BDCR's LSECSSON switch on, and what stops either: sections 8.3, 8.6.1 to
+//! 8.6.8 and 8.6.18.
 //!
 //! The HSE fails as the board stops its clock: something drives a pin of the
 //! crystal, such as a short to ground, or the clock on a bypassed OSC_IN stops.
@@ -14,10 +15,27 @@
 //! the HSE again once firmware has switched it on.
 //!
 //! An HSE that fails while it clocks the RTC is a fault, with CSSON too.
+//!
+//! The LSE fails in the same way, and has LSECSSON, LSECSSF and LSECSSC in
+//! place of those. LSECSSON takes a 1 once the LSE is ready, and a 0 only after
+//! a failure, which LSECSSD tells. The hardware turns the LSE off, and the LSI
+//! goes on in its place, switched on if it was off:
+//!
+//! - as the system clock, but on the PY32F030, whose manual does not say so
+//! - for the RTC on the PY32F040 and the PY32F07x, where RTCSEL then selects
+//!   the LSI
+//!
+//! Anything else that runs from the LSE as it fails is a fault, with LSECSSON
+//! too. So is switching the LSE on again before LSECSSON was cleared.
+//!
+//! In Stop mode a failure of the LSE wakes the chip (table 6-1), and one of the
+//! HSE cannot happen, as it is off.
 // TODO: measure on hardware: how long the detection takes (the model: until the
 // next edge of HCLK), whether the break lasts until CSSC (the model: yes) or is
 // a pulse, and what a clock does that changes and does not stop, which the
-// model refuses.
+// model refuses. Also whether RTCSEL reads as the LSI after the RTC goes on
+// with it (the model: yes), and what clears LSECSSD (the model: clearing
+// LSECSSON).
 
 use microsim_arm::mcu::NMI_LINE;
 use microsim_core::PeripheralFault;
@@ -26,9 +44,13 @@ use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
 use microsim_core::sim::net::Drive;
 use microsim_stm32::Shared;
 use microsim_stm32::crystal::CrystalPins;
+use microsim_stm32::oscillator::Requester;
+use microsim_stm32::rcc::RtcClock;
 
 use super::{
-    CSSC, CSSON, HSE, HSEON, HSERDYF, HSION, HSISYS, PLL, PLLON, PllSource, Rcc, Tree, refused,
+    CSSC, CSSON, HSE, HSEON, HSERDYF, HSION, HSISYS, LPTIM_LSE, LSCOSEL, LSE, LSECSSC, LSECSSD,
+    LSECSSON, LSEON, LSERDY, LSERDYF, LSI, LSION, LseFailure, PLL, PLLON, PllSource, RTCSEL,
+    RTCSEL_LSI, Rcc, Tree, refused,
 };
 
 /// The signal of a clock failure, to the breaks of the timers.
@@ -36,10 +58,13 @@ pub(crate) const FAILURE: &str = "RCC_CSS";
 
 /// The flags of RCC_CIFR that request the NMI, at the bits that clear them in
 /// RCC_CICR.
-pub(super) const FAILURES: u32 = CSSC;
+pub(super) const FAILURES: u32 = CSSC | LSECSSC;
 
 /// RCC's numbers for its waits for the two pins of the HSE's crystal.
 const HSE_WAITS: u64 = 16;
+/// The same for the LSE's crystal, and its wait for the clock of its bypass.
+const LSE_WAITS: u64 = 18;
+const LSE_BYPASS_WAIT: u64 = 20;
 
 /// Whether the crystal between `pins` still has nothing else on it.
 fn runs(pins: Option<&CrystalPins>, cx: &BusCx) -> bool {
@@ -114,6 +139,101 @@ impl Rcc {
         self.give_hse_pins(false, cx);
         (self.hse, self.bypass) = (None, None);
         self.cifr |= CSSC;
+        Ok(())
+    }
+
+    /// RCC_BDCR with `value` written, as the security system of the LSE lets it
+    /// be: LSECSSD is read-only, and LSECSSON stays set until a failure.
+    pub(super) fn lse_security(&self, value: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let (failed, on) = (self.bdcr & LSECSSD != 0, self.bdcr & LSECSSON != 0);
+        if value & LSECSSON != 0 && !on && self.ready(LSERDYF, LSERDY, cx) == 0 {
+            return refused("setting RCC_BDCR's LSECSSON before LSERDY");
+        }
+        let on = value & LSECSSON != 0 || on && !failed;
+        if failed && on && value & LSEON != 0 {
+            return refused(
+                "the LSE switched on after a failure, before RCC_BDCR's LSECSSON is cleared",
+            );
+        }
+        let bits = if on { LSECSSON | self.bdcr & LSECSSD } else { 0 };
+        Ok(value & !(LSECSSON | LSECSSD) | bits)
+    }
+
+    /// Have the chip poll RCC when the clock of the LSE changes, while LSEON is
+    /// set.
+    pub(super) fn watch_lse(&self, cx: &mut BusCx) {
+        let (true, Some(waker)) = (self.bdcr & LSEON != 0, &self.waker) else { return };
+        match self.lse_bypass {
+            Some(bypass) => bypass.watch(LSE_BYPASS_WAIT, waker, cx),
+            None => {
+                let pins = cx.shared::<Shared>().lse_pins.clone();
+                watch(pins.as_ref(), LSE_WAITS, waker, cx);
+            }
+        }
+    }
+
+    /// Notice an LSE whose clock has stopped, while LSEON is set.
+    pub(super) fn check_lse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.bdcr & LSEON == 0 {
+            return Ok(());
+        }
+        // It is ready, as LSECSSON is set.
+        let watched = self.bdcr & LSECSSON != 0;
+        match self.lse_bypass {
+            Some(bypass) if watched && bypass.has_stopped(cx.nets) => self.fail_lse(cx),
+            Some(bypass) => bypass.check(cx.nets),
+            None if runs(cx.shared::<Shared>().lse_pins.as_ref(), cx) => Ok(()),
+            None if watched => self.fail_lse(cx),
+            None => refused(
+                "an LSE crystal that something stops, without its clock security system \
+                 (RCC_BDCR LSECSSON)",
+            ),
+        }
+    }
+
+    /// The clock security system has found that the LSE failed.
+    fn fail_lse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let follows = self.traits.lse_failure;
+        let clocks_rtc = Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lse);
+        if clocks_rtc && follows != LseFailure::SysClkAndRtc {
+            return refused(
+                "a failure of the LSE while it clocks the RTC, which this chip's manual does not \
+                 describe",
+            );
+        }
+        if self.clocks_lptim(LPTIM_LSE, cx) {
+            return refused("a failure of the LSE while it clocks the LPTIM");
+        }
+        if self.bdcr & LSCOSEL != 0 && self.lsc_clocks(cx) {
+            return refused(
+                "a failure of the LSE while it clocks a comparator, the voltage detector or the \
+                 LCD controller",
+            );
+        }
+        if self.tree.sws == LSE {
+            if follows == LseFailure::Nothing {
+                return refused(
+                    "a failure of the LSE while it clocks SYSCLK, which this chip's manual does \
+                     not describe",
+                );
+            }
+            let lsi = &mut cx.shared_mut::<Shared>().lsi;
+            lsi.request(Requester::Rcc, true, now);
+            let start = lsi.ready_at().filter(|&ready| ready > now);
+            (self.csr, self.sw) = (self.csr | LSION, LSI);
+            self.switch_at(Tree { sws: LSI, ..self.tree }, start, cx)?;
+        }
+        self.give_lse_pins(false, cx);
+        (self.lse, self.lse_bypass) = (None, None);
+        cx.shared_mut::<Shared>().lse = None;
+        self.bdcr = self.bdcr & !LSEON | LSECSSD;
+        if clocks_rtc {
+            self.bdcr = self.bdcr & !RTCSEL | RTCSEL_LSI;
+            self.rtc_enabled_at = now;
+            self.publish_rtc(cx);
+        }
+        self.cifr |= LSECSSC;
         Ok(())
     }
 

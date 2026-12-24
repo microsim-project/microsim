@@ -46,6 +46,12 @@ What changes for users of `microsim-py32`.
   the timers break. A test stops a crystal by driving one of its pins.
 - A crystal of the HSE that something on the board stops while the chip runs is a
   fault without CSSON. It went unnoticed before.
+- The clock security system of the LSE, RCC_BDCR's LSECSSON, which was a fault.
+  As the LSE's clock stops, the LSI takes over the system clock, and on the
+  PY32F040 and the PY32F07x the RTC's too. A crystal of the LSE that something
+  stops without LSECSSON is a fault. It went unnoticed before.
+- The bypass of the LSE, RCC_BDCR's LSEBYP, which takes a clock of up to 1 MHz on
+  OSC32_IN.
 
 ## 0.1.0
 

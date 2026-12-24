@@ -89,18 +89,18 @@
 // Check on hardware whether it matters with the PLL divided to 24 MHz.
 //!
 //! With RCC_CR's HSEBYP the HSE runs from a clock on OSC_IN in place of a
-//! crystal: see [`microsim_stm32::bypass`]. CSSON has the clock security system
-//! watch either: see [`css`].
+//! crystal, and with RCC_BDCR's LSEBYP the LSE from one on OSC32_IN: see
+//! [`microsim_stm32::bypass`]. CSSON and LSECSSON have the clock security
+//! systems watch them: see [`css`].
 //!
 //! RCC_CFGR puts a clock out on the pin MCO: see [`outputs`].
 //!
-//! Not modelled, and a fault: the bypass of the LSE, its clock security
-//! system, the clock output LSCO of the chips before the PY32F040, MCO of the
-//! HSI_10M, HSE/128 for the RTC, the LSI's trim and the start-up times of the
-//! LSI and the PY32F002B's LSE (RCC_ICSCR and RCC_ECSCR), the NRST filter's
-//! switch, the clock of the flash and the SRAM in sleep mode, an oscillator
-//! that the board or RCC_ECSCR does not provide for, reserved values, and an
-//! HCLK that is not a whole number of hertz.
+//! Not modelled, and a fault: the clock output LSCO of the chips before the
+//! PY32F040, MCO of the HSI_10M, HSE/128 for the RTC, the LSI's trim and the
+//! start-up times of the LSI and the PY32F002B's LSE (RCC_ICSCR and RCC_ECSCR),
+//! the NRST filter's switch, the clock of the flash and the SRAM in sleep mode,
+//! an oscillator that the board or RCC_ECSCR does not provide for, reserved
+//! values, and an HCLK that is not a whole number of hertz.
 //!
 //! RCC_CCIPR selects the clocks of the LPTIM, the comparators and the filter of
 //! the voltage detector: see [`crate::lptim`], [`crate::comp`] and
@@ -125,7 +125,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
-use microsim_stm32::crystal::{self, Accepts, LSE_HZ};
+use microsim_stm32::crystal::{self, Accepts};
 use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::hsi::Hsi;
 use microsim_stm32::mco::{self, Output};
@@ -256,6 +256,9 @@ const LSERDY: u32 = 1 << 1;
 const LSEBYP: u32 = 1 << 2;
 const LSECSSON: u32 = 1 << 5;
 const LSECSSD: u32 = 1 << 6;
+/// fLSE_ext, the frequencies that a bypassed LSE takes: Datasheet V1.8 table
+/// 5-12 and those of the other chips.
+const LSE_BYPASS_HZ: RangeInclusive<u64> = 0..=1_000_000;
 const RTCSEL: u32 = 0b11 << 8;
 const RTCSEL_LSE: u32 = 0b01 << 8;
 const RTCSEL_LSI: u32 = 0b10 << 8;
@@ -448,6 +451,8 @@ struct Traits {
     lsi_word: Option<u32>,
     /// The typical start-up time of an LSE crystal by LSE_DRIVER, from 01 on.
     lse_start_up: [fn(u64) -> Time; 3],
+    /// What goes on with the LSI as the LSE fails.
+    lse_failure: LseFailure,
     /// PWR_CR1's DBP has to be set for a write to RCC_BDCR.
     bdcr_needs_dbp: bool,
     /// How far above [`COMPSEL`] RCC_CCIPR has COMP1SEL and COMP2SEL.
@@ -457,6 +462,16 @@ struct Traits {
     /// A peripheral on a divided PCLK takes no access for a time after its
     /// reset.
     settles_after_reset: bool,
+}
+
+/// What the manual has go on with the LSI as the LSE fails with LSECSSON set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LseFailure {
+    /// It does not say.
+    Nothing,
+    SysClk,
+    /// The LPTIM too, which has no model.
+    SysClkAndRtc,
 }
 
 const F030: Traits = Traits {
@@ -486,6 +501,7 @@ const F030: Traits = Traits {
     lsi_word: Some(LSI_FACTORY.0),
     // Datasheet V1.8 table 5-14, which gives one for any drive.
     lse_start_up: [|_| Time::from_secs(3); 3],
+    lse_failure: LseFailure::Nothing,
     bdcr_needs_dbp: true,
     compsel_shift: 0,
     an1065: true,
@@ -571,6 +587,8 @@ const F002B: Traits = Traits {
     lsi_word: Some(F002B_FACTORY[1].0),
     // The same, table 5-13.
     lse_start_up: [|_| Time::from_ms(280), |_| Time::from_ms(420), |_| Time::from_ms(300)],
+    // PY32F002B Reference Manual V1.0 section 8.3.
+    lse_failure: LseFailure::SysClk,
     bdcr_needs_dbp: false,
     compsel_shift: 2,
     an1065: false,
@@ -621,6 +639,8 @@ const F040: Traits = Traits {
     ],
     lsi_word: Some(F040_FACTORY[5].0),
     an1065: false,
+    // Section 8.3.1.2.
+    lse_failure: LseFailure::SysClkAndRtc,
     // The start-up time of the LSE is the PY32F030's: table 5-15.
     ..F030
 };
@@ -761,6 +781,8 @@ pub struct Rcc {
     /// The LSE, once LSEON was set, with the crystal found then. RCC puts it
     /// back into what the peripherals share after a system reset.
     lse: Option<Oscillator>,
+    /// The clock on its pin, if it was switched on with LSEBYP set.
+    lse_bypass: Option<Bypass>,
     /// The LSI's frequency on this chip.
     lsi_hz: u64,
     /// The factory's HSI_TRIM for each of [`HSI`].
@@ -793,7 +815,7 @@ pub struct Rcc {
     /// with one.
     can: Option<Gate>,
     lcd: Gate,
-    /// RCC_BDCR's LSEON, RTCSEL, RTCEN and BDRST.
+    /// RCC_BDCR but LSERDY.
     bdcr: u32,
     /// The RTC's gate, which it holds while it runs.
     rtc: Gate,
@@ -849,6 +871,8 @@ fn add_with(
     cx: &mut Context,
 ) {
     let rcc = Rcc::new(traits, description, chip, cx);
+    let input = chip.lse_pins.as_ref().map(|[input, _]| input);
+    cx.shared.lse_input = cx.clock_pin(chip, input);
     cx.shared.hsi = rcc.running_hsi(rcc.tree);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
@@ -925,6 +949,7 @@ impl Rcc {
             hse: None,
             bypass: None,
             lse: None,
+            lse_bypass: None,
             lsi_hz: cx.shared.lsi.hz(),
             trims,
             lsi_trim: lsi_trim & LSI_TRIM,
@@ -1030,6 +1055,10 @@ impl Rcc {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
 
+    fn lse_hz(&self) -> u64 {
+        self.lse.as_ref().map_or(0, Oscillator::hz)
+    }
+
     fn pll_source(&self) -> PllSource {
         match (self.traits.f040, self.pllcfgr & F040_PLLSRC) {
             (false, 0) | (true, 0b10) => PllSource::Hsi,
@@ -1093,7 +1122,7 @@ impl Rcc {
                 (input.derived(self.pll_factor() * input.nominal_hz), 1)
             }
             LSI => (self.lsi_hz.into(), 1),
-            LSE => (LSE_HZ.into(), 1),
+            LSE => (self.lse_hz().into(), 1),
             _ => (self.hsi(tree.icscr)?, 1 << ((tree.cr & HSIDIV) >> 11)),
         })
     }
@@ -1192,8 +1221,8 @@ impl Rcc {
 
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        // With the bypassed HSE as SYSCLK, HCLK has its edges.
-        self.switch_at(tree, self.hse_edges(tree), cx)
+        // With a bypassed oscillator as SYSCLK, HCLK has its edges.
+        self.switch_at(tree, self.bypass_edges(tree), cx)
     }
 
     /// The same, with the edges of the new system clock at `phase` and whole
@@ -1414,6 +1443,15 @@ impl Rcc {
         }
     }
 
+    /// The same for the LSE.
+    fn give_lse_pins(&self, to_oscillator: bool, cx: &mut BusCx) {
+        let shared = cx.shared_mut::<Shared>();
+        match self.lse_bypass {
+            Some(_) => shared.give_lse_input(to_oscillator),
+            None => shared.give_lse_pins(to_oscillator),
+        }
+    }
+
     /// The HSE, off, with its crystal, which has to be in the range that
     /// RCC_ECSCR's HSE_FREQ is set for (section 8.6.5), or with the clock on
     /// OSC_IN if it is bypassed.
@@ -1488,9 +1526,32 @@ impl Rcc {
         Ok((hse, None))
     }
 
-    /// The LSE, off, with its crystal. LSE_DRIVER is not 00.
-    fn find_lse(&self, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
+    /// The LSE, off, with its crystal, or with the clock on OSC32_IN if it is
+    /// bypassed. LSE_DRIVER is not 00.
+    // TODO: measure on hardware when LSERDY rises with LSEBYP set on the chips
+    // before the PY32F040 without LSE_STARTUP, whose manuals do not say. The
+    // model takes the first rising edge.
+    fn find_lse(
+        &self,
+        bypassed: bool,
+        cx: &mut BusCx,
+    ) -> Result<(Oscillator, Option<Bypass>), PeripheralFault> {
         let shared = cx.shared::<Shared>();
+        if bypassed {
+            let pin = shared.lse_input.as_ref();
+            // Section 9.3.13, as for the HSE.
+            if pin.is_some_and(|pin| !pin.is_analog(&shared.inputs)) {
+                return refused("the LSE bypass with its pin not in analog mode (RCC_BDCR LSEON)");
+            }
+            // PY32F040 Reference Manual V0.2 section 8.5.5, with LSE_STARTUP
+            // at 00.
+            let pulses = if self.traits.ecscr.0 & LSE_STARTUP != 0 { 2048 } else { 1 };
+            let now = cx.clock.time_of_edge(cx.cycle);
+            let clock = (&LSE_BYPASS_HZ, pulses);
+            let (clock, lse, finding) = bypass::find_lse(pin, &shared.inputs, cx.nets, clock, now)?;
+            finding.into_iter().for_each(|finding| cx.report(finding));
+            return Ok((lse, Some(clock)));
+        }
         let pins = shared.lse_pins.as_ref();
         // Section 9.3.13, as for the HSE.
         if pins.is_some_and(|pins| !pins.are_analog(&shared.inputs)) {
@@ -1501,7 +1562,7 @@ impl Rcc {
         let start_up = self.traits.lse_start_up[driver as usize - 1];
         let (lse, findings) = Accepts { start_up, ..crystal::LSE }.find(pins, cx.nets, now)?;
         findings.into_iter().for_each(|finding| cx.report(finding));
-        Ok(lse)
+        Ok((lse, None))
     }
 
     /// Take a new RCC_ICSCR, section 8.6.2.
@@ -1578,11 +1639,9 @@ impl Rcc {
         if value & !BDCR_BITS != 0 {
             return refused(RESERVED);
         }
-        if value & LSEBYP != 0 {
-            return refused("the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)");
-        }
-        if value & LSECSSON != 0 {
-            return refused("the clock security system on the LSE (RCC_BDCR LSECSSON)");
+        let value = self.lse_security(value, cx)?;
+        if (value ^ self.bdcr) & LSEBYP != 0 && self.bdcr & LSEON != 0 {
+            return refused("a change of RCC_BDCR's LSEBYP while LSEON is set");
         }
         if value & LSCOEN != 0 && !self.traits.f040 {
             return refused("the output of the low-speed clock LSC (RCC_BDCR LSCOEN)");
@@ -1624,7 +1683,8 @@ impl Rcc {
                 );
             }
             if value & LSEON != 0 {
-                self.lse = Some(self.find_lse(cx)?);
+                let (lse, bypass) = self.find_lse(value & LSEBYP != 0, cx)?;
+                (self.lse, self.lse_bypass) = (Some(lse), bypass);
             }
             if let Some(lse) = &mut self.lse {
                 lse.request(Requester::Rcc, value & LSEON != 0, cx.clock.time_of_edge(cx.cycle));
@@ -1634,7 +1694,7 @@ impl Rcc {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
             shared.lse_without_hse = self.lse_without_hse;
-            shared.give_lse_pins(value & LSEON != 0);
+            self.give_lse_pins(value & LSEON != 0, cx);
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         if changed & value & BDRST != 0 {
@@ -1644,7 +1704,7 @@ impl Rcc {
         if changed & value & RTCEN != 0 {
             self.rtc_enabled_at = now;
         }
-        self.bdcr = value & (LSEON | RTCSEL | RTCEN | BDRST | LSCOSEL | LSCOEN);
+        self.bdcr = value & !LSERDY;
         let shared = cx.shared_mut::<Shared>();
         shared.lsc_is_lse = value & LSCOSEL != 0;
         shared.lsc_is_on = value & LSCOEN != 0;
@@ -1927,13 +1987,15 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        let followed = self.check_hse(cx).and_then(|()| self.follow_sw(cx));
+        let followed = self.check_hse(cx).and_then(|()| self.check_lse(cx));
+        let followed = followed.and_then(|()| self.follow_sw(cx));
         let followed = followed.and_then(|()| self.follow_calibration(cx));
         if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
             cx.fault(fault);
         }
         self.follow_timer_clocks(cx);
         self.watch_hse(cx);
+        self.watch_lse(cx);
         self.update_flags(cx);
         self.signal_failure(cx);
     }
@@ -1975,13 +2037,16 @@ impl Peripheral for Rcc {
             self.csr = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
-            self.lse = None;
+            (self.lse, self.lse_bypass) = (None, None);
         } else if self.hse_clocks_rtc() {
             return refused("a system reset, which stops the HSE, while the HSE clocks the RTC");
         } else {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
-            shared.give_lse_pins(self.bdcr & LSEON != 0);
+            match self.lse_bypass {
+                Some(_) => shared.give_lse_input(self.bdcr & LSEON != 0),
+                None => shared.give_lse_pins(self.bdcr & LSEON != 0),
+            }
             if let Some(started) = self.lsi_since {
                 shared.lsi.resume(Requester::Rtc, started);
             }
@@ -2024,6 +2089,8 @@ mod crystal_tests;
 mod css_tests;
 #[cfg(test)]
 mod erratum_tests;
+#[cfg(test)]
+mod lse_tests;
 #[cfg(test)]
 mod output_tests;
 #[cfg(test)]

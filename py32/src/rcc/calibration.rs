@@ -16,7 +16,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::mco::{LSE, Output, Source, Traits};
 use microsim_stm32::{Context, Description, Shared};
 
-use super::{HSERDYF, LSE_HZ, LSERDYF, PLL, Rcc, Tree};
+use super::{HSERDYF, LSERDYF, PLL, Rcc, Tree};
 
 /// The signals of the CTC's TRIMVALUE, by bit.
 pub(crate) const TRIM: [&str; 7] =
@@ -98,7 +98,7 @@ impl Rcc {
             None => None,
         };
         let lse = self.ready_at(LSERDYF, shared);
-        let lse = lse.map(|ready| Source::from_ready((LSE_HZ.into(), 1), ready));
+        let lse = lse.map(|ready| Source::from_ready((self.lse_hz().into(), 1), ready));
         let hse = self.ready_at(HSERDYF, shared);
         let hse = hse.map(|ready| Source::from_ready((self.hse_hz().into(), 1), ready));
         let (Some(calibration), Some(waker)) = (&mut self.calibration, &self.waker) else {

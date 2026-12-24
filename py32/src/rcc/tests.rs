@@ -9,6 +9,7 @@ use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
 use microsim_desc::Parameter;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_stm32::crystal::LSE_HZ;
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device, part};
@@ -503,8 +504,6 @@ fn what_is_not_modelled_is_refused() {
         (PLLCFGR, 0b10),
         (CIER, 1 << 2),
         (CCIPR, 1),
-        (BDCR, LSEBYP),
-        (BDCR, LSECSSON),
         (BDCR, RTCEN | RTCSEL_HSE), // The HSE is off.
         (BDCR, RTCEN | RTCSEL_LSI), // The LSI is off.
         (BDCR, RTCEN | RTCSEL_LSE), // So is the LSE.

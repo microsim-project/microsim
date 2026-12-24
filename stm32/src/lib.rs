@@ -191,6 +191,9 @@ pub struct Shared {
     pub lse: Option<oscillator::Oscillator>,
     /// The LSE's pins, if the part's package has both.
     pub lse_pins: Option<CrystalPins>,
+    /// The pin of the LSE that takes a clock, on a chip whose model has the
+    /// LSE's bypass.
+    pub lse_input: Option<ClockPin>,
     /// The HSE, while it clocks the RTC.
     pub hse: Option<oscillator::Oscillator>,
     /// The HSE's pins, if the part's package has both.
@@ -348,6 +351,7 @@ impl Shared {
             on_msik: 0,
             lse: None,
             lse_pins: None,
+            lse_input: None,
             hse: None,
             hse_pins: None,
             hse_input: None,
@@ -419,6 +423,14 @@ impl Shared {
     pub fn give_lse_pins(&mut self, to_oscillator: bool) {
         if let Some(pins) = &self.lse_pins {
             pins.give(&mut self.inputs, Taken::Lse, to_oscillator);
+        }
+    }
+
+    /// Give the LSE the one pin it has while it is bypassed as it starts, or
+    /// give it back to the port as it stops.
+    pub fn give_lse_input(&mut self, to_oscillator: bool) {
+        if let Some(pin) = &self.lse_input {
+            pin.give(&mut self.inputs, Taken::Lse, to_oscillator);
         }
     }
 
