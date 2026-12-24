@@ -122,6 +122,16 @@ struct Shared {
     sio_held: bool,
     /// How often it has put the SIO into reset.
     sio_resets: u32,
+    /// The clock domain of the USB controller, which the clock generators run
+    /// while `clk_usb` is at 48 MHz.
+    clk_usb: DomainId,
+    /// The USB device was attached to the bus when its registers were last
+    /// written.
+    usb_attached: bool,
+    /// How often RESETS has put the USB controller into reset.
+    usb_resets: u32,
+    /// What tells the USB controller that it is held in reset.
+    usb: usb::Held,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
 }
@@ -144,6 +154,8 @@ struct Outputs {
     i2c: [i2c::Outputs; 2],
     /// The clock outputs.
     clocks: [clocks::outputs::Wire; 4],
+    /// What tells the USB controller that it is held in reset.
+    usb: usb::Held,
 }
 
 impl Shared {
@@ -161,7 +173,7 @@ impl Shared {
         rosc_hz: u64,
         crystal: oscillator::Pins,
     ) -> Shared {
-        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
+        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
@@ -211,6 +223,10 @@ impl Shared {
             uart,
             sio_held: false,
             sio_resets: 0,
+            clk_usb: DomainId::CHIP,
+            usb_attached: false,
+            usb_resets: 0,
+            usb,
             cache: xip_ctrl::Cache::default(),
         }
     }

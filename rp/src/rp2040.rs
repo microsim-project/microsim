@@ -35,7 +35,8 @@
 //! boot ROM does to load the second stage of the boot loader, and on four
 //! data lines. Once the second stage has set the SSI up, the flash is
 //! memory in the XIP address window, behind the XIP cache, and the chip
-//! runs the code there.
+//! runs the code there. The USB controller is a full-speed device on the pins
+//! of [`USB`].
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -93,7 +94,7 @@ use crate::sysinfo::{self, Sysinfo};
 use crate::tbman::{self, Tbman};
 use crate::timer::{self, Timer};
 use crate::uart::{self, Uart};
-use crate::usb::{self, Usb};
+use crate::usb::{self, Controller, Usb};
 use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
@@ -190,8 +191,7 @@ pub const GPIOS: [&str; 30] = pad::GPIOS;
 /// The external reset (datasheet section 2.12.5).
 pub const RUN: &str = "RUN";
 
-/// The USB pins. The chip does not drive them, as the USB controller has no
-/// model: firmware that uses it stops the run.
+/// The USB pins, which the USB controller drives as a full-speed device.
 pub const USB: [&str; 2] = ["USB_DP", "USB_DM"];
 
 /// The pins of the crystal oscillator, its input and its output. Firmware that
@@ -375,6 +375,14 @@ struct Context<'a, 'b> {
     regulator: chip_reset::Output,
     /// The peripherals that `clk_peri` clocks.
     on_clk_peri: Vec<PeripheralId>,
+    /// The nets of [`USB`], and what tells the USB controller that it is held
+    /// in reset.
+    usb: [NetId; 2],
+    usb_held: usb::Held,
+    /// The start and the size of the USB controller's DPSRAM.
+    dpsram: (u32, u32),
+    /// The peripheral that `clk_usb` clocks, once it is added.
+    on_clk_usb: Option<PeripheralId>,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -506,6 +514,20 @@ fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, Async::new(dma, dma::run));
 }
 
+/// Add the USB controller, with the window of its DPSRAM.
+fn add_usb(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the USB controller's description has one interrupt")
+    };
+    let block = Usb::new(cx.sim, cx.usb, cx.usb_held, interrupt);
+    let usb = Bus { block, names: rules.names, reset: rules.reset };
+    let (start, size) = cx.dpsram;
+    let usb = Async::new(Controller::new(usb, start), usb::run);
+    let id = cx.builder.peripheral(name, range.0, range.1, usb);
+    cx.builder.claim(id, start, start + (size - 1));
+    cx.on_clk_usb = Some(id);
+}
+
 /// Add a PLL: the system PLL, or else the USB PLL.
 fn add_pll(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Pll::new(usize::from(name != "PLL_SYS"));
@@ -556,7 +578,7 @@ fn model(kind: &str) -> Option<Model> {
         "rtc" => model(rtc::REGISTERS, add_rtc),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
-        "usbctrl_regs" => model(usb::REGISTERS, add::<Usb>),
+        "usbctrl_regs" => model(usb::REGISTERS, add_usb),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add_chip_reset),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
@@ -635,6 +657,11 @@ impl Describe for Config {
         });
         let supplies = chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part));
         let regulator = chip_reset::Output::new(sim, &supplies, &wiring.supplies);
+        // The USB controller drives its pins, so it needs their nets first.
+        let mut pins = wiring.pads;
+        let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.add_net(name)));
+        let usb_held = usb::Held::new(sim);
+        let dpsram = memory("usb_dpsram")?;
         let mut cx = Context {
             builder,
             sim,
@@ -649,7 +676,11 @@ impl Describe for Config {
             dreqs,
             windows,
             regulator,
+            usb,
+            usb_held,
+            dpsram,
             on_clk_peri: Vec::new(),
+            on_clk_usb: None,
         };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
@@ -668,10 +699,9 @@ impl Describe for Config {
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
         }
-        let Context { mut builder, sim, on_clk_peri, .. } = cx;
+        let Context { mut builder, sim, on_clk_peri, on_clk_usb, .. } = cx;
         let Some(rails) = wiring.rails else { return error("it is on no rails") };
         // A pin is on the board's net, if the board gives one.
-        let mut pins = wiring.pads;
         let mut net = |name| {
             let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
             builder.pad(name, net);
@@ -679,10 +709,10 @@ impl Describe for Config {
         };
         let (nets, gpios, run) = (PINS.map(&mut net), GPIOS.map(&mut net), net(RUN));
         let fixed = FIXED.map(|pin| (pin, net(pin.name)));
-        for pin in USB {
-            net(pin);
-        }
         let [input, output] = CRYSTAL.map(&mut net);
+        for (name, net) in USB.into_iter().zip(usb) {
+            builder.pad(name, net);
+        }
         let crystal = oscillator::Pins { input, output, ground: rails.gnd };
         if let Some(pin) = pins.into_keys().next() {
             let pins = self::pins().map(Into::into).collect();
@@ -692,7 +722,7 @@ impl Describe for Config {
                 pads: pins,
             }));
         }
-        let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks };
+        let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb: usb_held };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
@@ -700,7 +730,12 @@ impl Describe for Config {
             for id in on_clk_peri {
                 chip.place(id, clk_peri);
             }
-            Shared { clk_peri, ..shared }
+            // It is off until the clock generators run it.
+            let clk_usb = chip.add_oscillator(clocks::USB_HZ, false);
+            if let Some(id) = on_clk_usb {
+                chip.place(id, clk_usb);
+            }
+            Shared { clk_peri, clk_usb, ..shared }
         });
         reset::add(sim, &mut builder, run, &characteristics);
         for (pin, net) in fixed {

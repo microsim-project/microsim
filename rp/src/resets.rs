@@ -81,6 +81,7 @@ impl Block for Resets {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "what a reset does to each peripheral, one by one")]
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             RESET => {
@@ -145,6 +146,13 @@ impl Block for Resets {
                         shared.pwm_resets += 1;
                         shared.pwm
                     });
+                let usb = bit("USBCTRL").expect("RESETS has the USB controller");
+                if !shared.held & value & usb != 0 {
+                    shared.usb_attached = false;
+                    shared.usb_resets += 1;
+                }
+                let usb_held = (shared.held ^ value) & usb != 0;
+                let usb_held = usb_held.then_some((shared.usb, value & usb != 0));
                 // The pins' edges count from when IO_BANK0 leaves reset.
                 if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
                     shared.bank0_released = now;
@@ -164,6 +172,9 @@ impl Block for Resets {
                 }
                 for outputs in quiet_i2cs {
                     outputs.quiet(cx);
+                }
+                if let Some((net, held)) = usb_held {
+                    net.drive(held, cx);
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

@@ -225,6 +225,13 @@ const GENERATORS: [Generator; 8] = {
         output(0x024),
     ]
 };
+/// The place of `clk_usb` among [`GENERATORS`].
+const CLK_USB: usize = 1;
+
+/// The clock of the USB controller, which "requires clk_usb to be running at 48
+/// MHz" (section 4.1.2.1).
+pub(crate) const USB_HZ: u64 = 48_000_000;
+
 /// The place of `clk_gpout0` among [`GENERATORS`].
 const OUTPUTS: usize = 4;
 
@@ -620,6 +627,33 @@ impl Tree {
         }
     }
 
+    /// Whether `clk_usb` is at 48 MHz at `now`, within the 0.25% that USB 2.0
+    /// section 7.1.11 allows a full-speed device.
+    pub(crate) fn usb_runs(&self, now: Time) -> bool {
+        self.usb_hz(now).is_some_and(|hz| hz.abs_diff(USB_HZ) <= USB_HZ / 400)
+    }
+
+    /// The frequency of `clk_usb` at `now`, in hertz, if it is enabled and its
+    /// source gives a clock.
+    fn usb_hz(&self, now: Time) -> Option<u64> {
+        self.generator_rate(CLK_USB, now).ok().map(Rate::hz)
+    }
+
+    /// Have the clock domain of `clk_usb` run as these clocks say, where the
+    /// clocks were `old` before.
+    fn run_usb(&self, old: &Tree, now: Time, cx: &mut BusCx) {
+        let (runs, domain) = (self.usb_runs(now), cx.shared::<Shared>().clk_usb);
+        if runs == old.usb_runs(now) {
+            return;
+        }
+        if runs {
+            let first = now + Time::from_ps(PS as u64 / USB_HZ);
+            cx.switch_oscillator(domain, OscillatorSource::Own { hz: USB_HZ, first });
+        } else {
+            cx.stop_oscillator(domain);
+        }
+    }
+
     /// `clk_rtc` at `now`, if its generator is enabled. INT of CLK_RTC_DIV
     /// divides its source, "0 -> divide by 2^16" (table 236). The fraction is
     /// 0, as one that is not faults.
@@ -653,6 +687,7 @@ impl Tree {
         let shared = cx.shared::<Shared>();
         let (old, armed) = (shared.clocks, shared.timer_armed);
         let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
+        let usb_attached = shared.usb_attached;
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
         let tick_changes = old.ticking(now) != self.ticking(now);
         if tick_changes {
@@ -687,6 +722,9 @@ impl Tree {
         if spis != 0 && self.peri_hz(now).is_some_and(|peri| spi::too_fast(peri, hz)) {
             return Err(Refused::Unmodelled(spi::TOO_FAST));
         }
+        if usb_attached && self.usb_hz(now) != old.usb_hz(now) {
+            return Err(Refused::Unmodelled("a change of clk_usb while a USB device is attached"));
+        }
         // The RTC counts the periods of clk_rtc it took when it came to
         // need it.
         if rtc && self.rtc_clock(now) != old.rtc_clock(now) {
@@ -701,6 +739,7 @@ impl Tree {
             None => {}
         }
         self.run_peri(&old, now, cx);
+        self.run_usb(&old, now, cx);
         Ok(())
     }
 }

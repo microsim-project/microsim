@@ -156,6 +156,13 @@ pub(crate) trait Block: Send + 'static {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
 
+    /// Whether the register at `offset` has a bit cleared by a write of 1 to
+    /// it (the type WC). A write at its alias for the atomic clear then clears
+    /// the bits it names too.
+    fn clears(&self, _offset: u32) -> bool {
+        false
+    }
+
     /// Return to the state after reset. RESETS holds the peripheral in
     /// reset, or the chip is reset.
     fn reset(&mut self);
@@ -208,7 +215,8 @@ pub(crate) trait Block: Send + 'static {
 /// 0x3000, where a write is an "atomic XOR", "atomic bitmask set" and "atomic
 /// bitmask clear" of the register (section 2.1.2). The datasheet does not
 /// say what a read there gives, so that is a fault. The change is made
-/// from what a read of the register gives.
+/// from what a read of the register gives. Of a register whose bits a 1
+/// clears, only the bitmask clear has a model: see [`Block::clears`].
 // TODO: UART, SPI, I2C and SSI have the aliases from "a bus interposer,
 // which translates upstream atomic writes into downstream read-modify-write
 // sequences" and "extends the access time by two system clock cycles".
@@ -291,6 +299,12 @@ impl<B: Block> MemoryMapped for Bus<B> {
         };
         let new = match alias {
             0 => replicated,
+            3 if self.block.clears(offset) => replicated,
+            _ if self.block.clears(offset) => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an atomic XOR or set of a register whose bits a write of 1 clears",
+                });
+            }
             1 => held(self, cx)? ^ replicated,
             2 => held(self, cx)? | replicated,
             _ => held(self, cx)? & !replicated,
@@ -437,7 +451,8 @@ mod tests {
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart = [0, 1].map(|index| crate::uart::Outputs::new(sim, index));
             let clocks = outputs::wires(sim);
-            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks };
+            let usb = crate::usb::Held::new(sim);
+            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks, usb };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
             let pins = Characteristics {

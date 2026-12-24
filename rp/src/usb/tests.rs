@@ -1,0 +1,244 @@
+//! Tests of the USB controller against section 4.1 of the RP2040 datasheet,
+//! build 4c5ccacb2c2f, with a USB host on the pins.
+//!
+//! `clk_usb` is the USB PLL's 48 MHz, and `clk_sys` the system PLL's 62.5 MHz.
+//! The tests set the controller up as the datasheet's example does (section
+//! 4.1.3.2.1).
+
+use microsim_arm::mcu::Standalone;
+use microsim_core::FindingKind;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::Frequency;
+use microsim_devices::usb::{Exchange, Host};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
+use microsim_proto::usb::transaction::{Endpoint as Pipe, Failure};
+
+use super::*;
+use crate::tests::{add_crystal, config, release, rom_with};
+
+mod device;
+mod registers;
+
+const DPSRAM: u32 = 0x5010_0000;
+const REGS: u32 = 0x5011_0000;
+const RESET: u32 = 0x4000_C000;
+const XOR: u32 = 0x1000;
+const SET: u32 = 0x2000;
+const CLEAR: u32 = 0x3000;
+const USBCTRL: u32 = 1 << 24;
+
+const CLK_SYS_CTRL: u32 = 0x4000_803C;
+const CLK_USB_CTRL: u32 = 0x4000_8054;
+const CLK_USB_DIV: u32 = 0x4000_8058;
+/// ENABLE of CLK_USB_CTRL, with the USB PLL as the source.
+const CLK_USB_ON: u32 = 1 << 11;
+const PLL_SYS: u32 = 0x4002_8000;
+const PLL_USB: u32 = 0x4002_C000;
+/// The exception of USBCTRL_IRQ, interrupt 5 (section 2.3.2).
+const IRQ: u32 = 16 + 5;
+
+// The offsets of buffer control registers (table 415), and their bits for
+// buffer 0 (table 417).
+const EP0_IN: u32 = 0x80;
+const EP0_OUT: u32 = 0x84;
+const FULL: u32 = 1 << 15;
+const LAST: u32 = 1 << 14;
+const DATA1: u32 = 1 << 13;
+const SELECT_0: u32 = 1 << 12;
+const STALL: u32 = 1 << 11;
+const AVAILABLE: u32 = 1 << 10;
+
+struct Bench {
+    chip: Standalone,
+    host: Host,
+}
+
+impl Bench {
+    /// An RP2040 with its USB controller out of reset and clocked, and a host
+    /// that has done nothing yet.
+    fn new() -> Bench {
+        // wfi, and a branch back to it.
+        let mut chip = Standalone::new(config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7]))).unwrap();
+        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+        chip.write(0x4002_400C, Size::Word, 1).unwrap();
+        chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
+        chip.advance_to(chip.now() + Time::from_us(22)).unwrap();
+        for (name, pll, fbdiv, prim) in [
+            ("PLL_SYS", PLL_SYS, 125, 6 << 16 | 4 << 12),
+            ("PLL_USB", PLL_USB, 100, 5 << 16 | 5 << 12),
+        ] {
+            release(&mut chip, name);
+            chip.write(pll + 0x8, Size::Word, fbdiv).unwrap();
+            chip.write(pll + 0x4, Size::Word, 0xC).unwrap();
+            chip.write(pll + 0xC, Size::Word, prim).unwrap();
+            chip.write(pll + 0x4, Size::Word, 0x4).unwrap();
+        }
+        chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
+        chip.write(CLK_USB_CTRL, Size::Word, CLK_USB_ON).unwrap();
+        release(&mut chip, "USBCTRL");
+        let [dp, dm] = crate::rp2040::USB.map(|name| chip.pad(name).unwrap());
+        let mut j1 = chip.sim.build_component("J1", None).on(chip.rails);
+        // The model's levels take no side between two pulls, so the host has
+        // only the pull-down of DM.
+        let pull_down = j1.add_driver(dm, Electrical::PLACEHOLDER);
+        j1.drive(pull_down, Drive::PullDown);
+        let host = Host::new(&mut j1, Pins { dp, dm }, "a USB host");
+        Bench { chip, host }
+    }
+
+    /// The same with the controller set up, but not attached.
+    fn ready() -> Bench {
+        let mut bench = Bench::new();
+        bench.set(USB_MUXING, TO_PHY | SOFTCON);
+        bench.set(USB_PWR, VBUS_DETECT | VBUS_DETECT_OVERRIDE_EN);
+        bench.set(MAIN_CTRL, CONTROLLER_EN);
+        bench.set(SIE_CTRL, EP0_INT_1BUF);
+        bench
+    }
+
+    /// The same with the device attached, and reset by the host.
+    fn attached() -> Bench {
+        let mut bench = Bench::ready();
+        bench.set(SIE_CTRL + SET, PULLUP_EN);
+        bench.run(async |mut host| host.reset().await);
+        // The host leaves the device this long to recover.
+        bench.wait(Time::from_ms(10));
+        bench.clear_status();
+        bench
+    }
+
+    fn clear_status(&mut self) {
+        self.set(SIE_STATUS, 0xFFFF_FFFF);
+        self.get(SOF_RD);
+    }
+
+    fn wait(&mut self, span: Time) {
+        self.try_wait(span).unwrap();
+    }
+
+    fn try_wait(&mut self, span: Time) -> Result<(), String> {
+        let end = self.chip.now() + span;
+        self.chip.advance_to(end).map(|_| ()).map_err(|fault| fault.to_string())
+    }
+
+    fn get(&mut self, offset: u32) -> u32 {
+        self.chip.read(REGS + offset, Size::Word).unwrap()
+    }
+
+    fn set(&mut self, offset: u32, value: u32) {
+        self.chip.write(REGS + offset, Size::Word, value).unwrap();
+    }
+
+    /// Why a register cannot be written.
+    fn refused(&mut self, offset: u32, value: u32) -> String {
+        self.chip.write(REGS + offset, Size::Word, value).unwrap_err().to_string()
+    }
+
+    /// A word of the DPSRAM.
+    fn word(&mut self, offset: u32) -> u32 {
+        self.chip.read(DPSRAM + offset, Size::Word).unwrap()
+    }
+
+    fn put(&mut self, offset: u32, value: u32) {
+        self.chip.write(DPSRAM + offset, Size::Word, value).unwrap();
+    }
+
+    fn load(&mut self, offset: u32, data: &[u8]) {
+        for (address, &byte) in (DPSRAM + offset..).zip(data) {
+            self.chip.write(address, Size::Byte, byte.into()).unwrap();
+        }
+    }
+
+    fn unload(&mut self, offset: u32, count: u32) -> Vec<u8> {
+        let bytes = DPSRAM + offset..DPSRAM + offset + count;
+        bytes.map(|address| self.chip.read(address, Size::Byte).unwrap() as u8).collect()
+    }
+
+    /// Whether the interrupt is requested.
+    fn interrupted(&mut self) -> bool {
+        self.wait(Time::from_us(1));
+        // Its bit of NVIC_ICPR, at 0xE000E280.
+        let cycle = self.chip.cycles();
+        self.chip.cpu.scs.write(0x280, 1 << (IRQ - 16), cycle, 0).unwrap();
+        self.wait(Time::from_us(1));
+        self.chip.cpu.scs.is_pending(IRQ)
+    }
+
+    /// Have the host do `script`, to its end.
+    fn run<T: Send + 'static, F>(&mut self, script: impl FnOnce(Host) -> F + Send + 'static) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        self.try_run(script).unwrap()
+    }
+
+    fn try_run<T: Send + 'static, F>(
+        &mut self,
+        script: impl FnOnce(Host) -> F + Send + 'static,
+    ) -> Result<T, String>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        let host = self.host.clone();
+        let mut part = self.chip.sim.build_component("the test's script", None);
+        let task = part.spawn(move |_| script(host));
+        for _ in 0..20_000 {
+            self.try_wait(Time::from_us(5))?;
+            if let Some(result) = self.chip.sim.take_result(&task) {
+                return Ok(result);
+            }
+        }
+        panic!("the host is not done after 100 ms");
+    }
+
+    fn setup(&mut self, request: [u8; 8]) {
+        self.run(async move |mut host| host.setup(&mut Pipe::new(0, 0), request).await).unwrap();
+    }
+
+    /// An OUT to `pipe`, which keeps its toggle.
+    fn out(&mut self, pipe: &mut Pipe, data: &[u8]) -> Result<(), Failure> {
+        let (mut own, data) = (*pipe, data.to_vec());
+        let (after, result) = self.run(async move |mut host| {
+            let result = host.out(&mut own, &data).await;
+            (own, result)
+        });
+        *pipe = after;
+        result
+    }
+
+    fn r#in(&mut self, pipe: &mut Pipe) -> Result<Vec<u8>, Failure> {
+        let mut own = *pipe;
+        let (after, result) = self.run(async move |mut host| {
+            let result = host.r#in(&mut own).await;
+            (own, result)
+        });
+        *pipe = after;
+        result
+    }
+
+    /// Have the host send `packets`, and return what the device answers to the
+    /// last of them.
+    fn answer(&mut self, packets: Vec<Vec<u8>>) -> Option<Packet> {
+        self.try_answer(packets).unwrap()
+    }
+
+    fn try_answer(&mut self, packets: Vec<Vec<u8>>) -> Result<Option<Packet>, String> {
+        let mut steps: Vec<_> = packets.into_iter().map(Exchange::Send).collect();
+        steps.push(Exchange::Receive);
+        let answers = self.try_run(async move |mut host| host.exchange(&steps).await)?;
+        Ok(answers[0].clone().map(Result::unwrap))
+    }
+
+    fn findings(&self, kind: FindingKind) -> usize {
+        self.chip.sim.findings().iter().filter(|finding| finding.kind == kind).count()
+    }
+}
+
+fn token(pid: TokenPid, endpoint: u8) -> Vec<u8> {
+    Packet::Token { pid, address: 0, endpoint }.to_bytes()
+}
+
+fn data(pid: DataPid, data: &[u8]) -> Vec<u8> {
+    Packet::Data { pid, data: data.to_vec() }.to_bytes()
+}

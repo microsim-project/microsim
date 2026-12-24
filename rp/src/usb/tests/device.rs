@@ -1,0 +1,511 @@
+//! What the device does on the bus.
+
+use super::*;
+
+/// Endpoint control (table 416): enabled, with an interrupt per buffer, and a
+/// buffer at 0x180.
+const BULK: u32 = 1 << 31 | 1 << 29 | 2 << 26 | 0x180;
+const DOUBLE: u32 = 1 << 30;
+const PER_TWO: u32 = 1 << 28;
+const ON_STALL: u32 = 1 << 17;
+const ON_NAK: u32 = 1 << 16;
+/// The control registers of endpoint 1 (table 415).
+const EP1_IN_CTRL: u32 = 0x08;
+const EP1_OUT_CTRL: u32 = 0x0C;
+const EP1_IN: u32 = 0x88;
+const EP1_OUT: u32 = 0x8C;
+/// Endpoint 1 in BUFF_STATUS (table 427).
+const EP1_IN_BIT: u32 = 1 << 2;
+const EP1_OUT_BIT: u32 = 1 << 3;
+
+const REQUEST: [u8; 8] = [0x80, 6, 0, 1, 0, 0, 0x40, 0];
+
+fn ack() -> Option<Packet> {
+    Some(Packet::Handshake(HandshakePid::Ack))
+}
+
+fn nak() -> Option<Packet> {
+    Some(Packet::Handshake(HandshakePid::Nak))
+}
+
+fn stalled() -> Option<Packet> {
+    Some(Packet::Handshake(HandshakePid::Stall))
+}
+
+/// Table 425: BUS_RESET is "Device: bus reset received", and CONNECTED "Device:
+/// connected". Table 439: DEV_CONN_DIS is "Set when the device connection state
+/// changes" and "Cleared by writing to SIE_STATUS.CONNECTED".
+#[test]
+fn a_reset_of_the_bus_sets_bus_reset_and_connects_the_device() {
+    let mut bench = Bench::ready();
+    bench.set(INTE, 1 << 12);
+    bench.set(SIE_CTRL + SET, PULLUP_EN);
+    assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED), 0);
+    assert!(!bench.interrupted());
+    let mut host = bench.host.clone();
+    let mut part = bench.chip.sim.build_component("the test's script", None);
+    part.spawn(move |_| async move { host.reset().await });
+    // While the bus is in reset, SE0 (USB 2.0 section 7.1.7.5).
+    bench.wait(Time::from_ms(20));
+    assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED | 0xC), BUS_RESET);
+    assert!(bench.interrupted());
+    bench.wait(Time::from_ms(35));
+    assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED), BUS_RESET | CONNECTED);
+    assert_eq!(bench.get(INTR) & (1 << 12 | 1 << 13), 1 << 12 | 1 << 13);
+    bench.set(SIE_STATUS, BUS_RESET | CONNECTED);
+    assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED), 0);
+    assert_eq!(bench.get(INTR) & (1 << 12 | 1 << 13), 0);
+}
+
+/// Table 423: SOF_RD has the "last SOF received from the host". Table 439:
+/// DEV_SOF, bit 17, is "Set every time the device receives a SOF", and "Cleared
+/// by reading SOF_RD".
+#[test]
+fn the_frame_number_follows_the_host() {
+    let mut bench = Bench::attached();
+    bench.wait(Time::from_ms(1));
+    assert_ne!(bench.get(INTR) & 1 << 17, 0);
+    let frame = bench.get(SOF_RD);
+    assert_eq!(bench.get(INTR) & 1 << 17, 0);
+    bench.wait(Time::from_ms(3));
+    assert_eq!(bench.get(SOF_RD), frame + 3);
+}
+
+/// Section 4.1.2.8.4: "The device goes into suspend when it does not see any
+/// start of frame packets". Table 439: DEV_SUSPEND, bit 14, is "Set when the
+/// device suspend state changes", and DEV_RESUME_FROM_HOST, bit 15, is "Set
+/// when the device receives a resume from the host".
+#[test]
+fn the_device_suspends_and_resumes_with_the_bus() {
+    let mut bench = Bench::attached();
+    assert_eq!(bench.get(SIE_STATUS) & (SUSPENDED | RESUME), 0);
+    bench.run(async |mut host| host.suspend().await);
+    bench.wait(Time::from_ms(4));
+    assert_eq!(bench.get(SIE_STATUS) & (SUSPENDED | RESUME), SUSPENDED);
+    assert_eq!(bench.get(INTR) & (1 << 14 | 1 << 15), 1 << 14);
+    bench.set(SIE_STATUS, SUSPENDED);
+    assert_eq!(bench.get(INTR) & 1 << 14, 0);
+    bench.run(async |mut host| host.resume().await);
+    assert_eq!(bench.get(SIE_STATUS) & RESUME, RESUME);
+    assert_eq!(bench.get(INTR) & 1 << 15, 1 << 15);
+    bench.set(SIE_STATUS, RESUME);
+    assert_eq!(bench.get(INTR) & 1 << 15, 0);
+}
+
+/// Section 4.1.2.8.1: "the setup packet will be put into the setup packet
+/// buffer at DPSRAM offset 0x0", and "SIE_STATUS.SETUP_REC is set". The
+/// controller "MUST always accept a setup packet".
+#[test]
+fn a_setup_is_put_at_the_start_of_the_dpsram() {
+    let mut bench = Bench::attached();
+    bench.set(INTE, 1 << 16);
+    assert!(!bench.interrupted());
+    // Whatever the buffers are.
+    bench.put(EP0_OUT, STALL);
+    bench.setup(REQUEST);
+    assert_eq!(bench.unload(0, 8), REQUEST);
+    assert_eq!(bench.get(SIE_STATUS) & SETUP_REC, SETUP_REC);
+    assert!(bench.interrupted());
+    bench.set(SIE_STATUS + CLEAR, SETUP_REC);
+    assert_eq!(bench.get(INTS), 0);
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+}
+
+/// Table 425: DATA_SEQ_ERROR is raised if "A SETUP packet is received followed
+/// by a DATA1 packet".
+#[test]
+fn a_setup_with_data1_is_a_sequence_error() {
+    let mut bench = Bench::attached();
+    let answer = bench.answer(vec![token(TokenPid::Setup, 0), data(DataPid::Data1, &REQUEST)]);
+    assert_eq!(answer, None);
+    assert_eq!(bench.get(SIE_STATUS) & (SETUP_REC | DATA_SEQ_ERROR), DATA_SEQ_ERROR);
+    assert_eq!(bench.unload(0, 8), [0; 8]);
+}
+
+/// USB 2.0 section 8.4.1: a function answers only to its own address. Table
+/// 419: ADDRESS is "the address that the device should respond to".
+#[test]
+fn the_device_answers_to_its_address_alone() {
+    let mut bench = Bench::attached();
+    bench.set(ADDR_ENDP, 5);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Timeout));
+    assert_eq!(bench.r#in(&mut Pipe::new(5, 0)), Err(Failure::Nak));
+}
+
+/// Section 4.1.2.8.2: with AVAILABLE and FULL the data goes out, then "length,
+/// pid, and last_buff are set. Everything else is written to zero." Table 425:
+/// ACK_REC. Table 424: EP0_INT_1BUF sets the bit in BUFF_STATUS. Table 415:
+/// endpoint 0's buffer is at 0x100.
+#[test]
+fn an_in_sends_a_full_buffer_with_its_pid() {
+    let mut bench = Bench::attached();
+    bench.set(INTE, 1 << 4);
+    let mut pipe = Pipe::new(0, 0);
+    bench.load(0x100, b"hello");
+    bench.put(EP0_IN, FULL | AVAILABLE | 5);
+    assert_eq!(bench.r#in(&mut pipe), Ok(b"hello".to_vec()));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP0_IN), 5);
+    assert_eq!(bench.get(BUFF_STATUS), 1);
+    assert_eq!(bench.get(BUFF_CPU_SHOULD_HANDLE), 0);
+    assert_eq!(bench.get(SIE_STATUS) & (ACK_REC | TRANS_COMPLETE), ACK_REC);
+    assert!(bench.interrupted());
+    bench.set(BUFF_STATUS + CLEAR, 1);
+    assert_eq!((bench.get(BUFF_STATUS), bench.get(INTS)), (0, 0));
+
+    // The host takes DATA1 next. The last buffer of a transfer completes it.
+    bench.put(EP0_IN, FULL | LAST | DATA1 | AVAILABLE);
+    assert_eq!(bench.r#in(&mut pipe), Ok(vec![]));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP0_IN), LAST | DATA1);
+    assert_eq!(bench.get(SIE_STATUS) & TRANS_COMPLETE, TRANS_COMPLETE);
+    assert_eq!(bench.get(INTR) & 1 << 3, 1 << 3);
+}
+
+/// Section 4.1.2.8.2: "Otherwise send NAK". Table 424: EP0_INT_NAK has it set a
+/// bit in EP_STATUS_STALL_NAK, as "Interrupt on NAK" does (table 416).
+#[test]
+fn an_in_without_a_full_and_available_buffer_gets_a_nak() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK);
+    for (register, number) in [(EP0_IN, 0), (EP1_IN, 1)] {
+        for control in [0, FULL | 1, AVAILABLE | 1] {
+            bench.put(register, control);
+            assert_eq!(bench.r#in(&mut Pipe::new(0, number)), Err(Failure::Nak));
+            assert_eq!(bench.word(register), control);
+        }
+    }
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 0);
+    bench.set(SIE_CTRL + SET, EP0_INT_NAK);
+    bench.put(EP1_IN_CTRL, BULK | ON_NAK);
+    bench.r#in(&mut Pipe::new(0, 0)).unwrap_err();
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 1);
+    bench.r#in(&mut Pipe::new(0, 1)).unwrap_err();
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 1 | EP1_IN_BIT);
+    assert_eq!(bench.get(INTR) & 1 << 19, 1 << 19);
+    bench.set(EP_STATUS_STALL_NAK + CLEAR, 1 | EP1_IN_BIT);
+    assert_eq!(bench.get(INTR) & 1 << 19, 0);
+}
+
+/// Table 425: RX_TIMEOUT is raised "if an ACK is not received in the maximum
+/// time". The buffer is not done then, as the host has not got it, and goes
+/// again.
+#[test]
+fn an_in_that_the_host_does_not_acknowledge_goes_again() {
+    let mut bench = Bench::attached();
+    bench.load(0x100, b"again");
+    bench.put(EP0_IN, FULL | AVAILABLE | 5);
+    let sent = Some(Packet::Data { pid: DataPid::Data0, data: b"again".to_vec() });
+    assert_eq!(bench.answer(vec![token(TokenPid::In, 0)]), sent);
+    bench.wait(Time::from_us(10));
+    assert_eq!(bench.get(SIE_STATUS) & (RX_TIMEOUT | ACK_REC), RX_TIMEOUT);
+    assert_eq!(bench.word(EP0_IN), FULL | AVAILABLE | 5);
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Ok(b"again".to_vec()));
+}
+
+/// Erratum RP2040-E15 has a controller that hangs after an error in the
+/// handshake of an IN.
+#[test]
+fn an_answer_to_an_in_other_than_an_ack_is_not_modelled() {
+    let mut bench = Bench::attached();
+    bench.put(EP0_IN, FULL | AVAILABLE);
+    let steps = [
+        Exchange::Send(token(TokenPid::In, 0)),
+        Exchange::Receive,
+        Exchange::Send(Packet::Handshake(HandshakePid::Nak).to_bytes()),
+        Exchange::Receive,
+    ];
+    let error = bench.try_run(async move |mut host| host.exchange(&steps).await).unwrap_err();
+    assert!(error.contains("erratum RP2040-E15"), "{error}");
+}
+
+/// Section 4.1.2.8.3: with AVAILABLE set and FULL unset the data goes to the
+/// buffer, and "the FULL bit is set in the buffer control register to indicate
+/// that data has been received". The length is that of the data.
+#[test]
+fn an_out_fills_an_available_buffer() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, BULK);
+    bench.put(EP1_OUT, AVAILABLE | 64);
+    let mut pipe = Pipe::new(0, 1);
+    assert_eq!(bench.out(&mut pipe, b"abc"), Ok(()));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP1_OUT), FULL | 3);
+    assert_eq!(bench.unload(0x180, 3), b"abc");
+    assert_eq!(bench.get(BUFF_STATUS), EP1_OUT_BIT);
+    bench.put(EP1_OUT, DATA1 | LAST | AVAILABLE | 64);
+    assert_eq!(bench.out(&mut pipe, &[7; 64]), Ok(()));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP1_OUT), FULL | LAST | DATA1 | 64);
+    assert_eq!(bench.unload(0x180, 64), [7; 64]);
+    assert_eq!(bench.get(SIE_STATUS) & TRANS_COMPLETE, TRANS_COMPLETE);
+}
+
+/// Section 4.1.2.8.3 needs "the AVAILABLE bit set and the FULL bit unset".
+#[test]
+fn an_out_without_an_empty_and_available_buffer_gets_a_nak() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, BULK | ON_NAK);
+    for control in [64, FULL | AVAILABLE | 64] {
+        bench.put(EP1_OUT, control);
+        assert_eq!(bench.out(&mut Pipe::new(0, 1), b"abc"), Err(Failure::Nak));
+        assert_eq!(bench.word(EP1_OUT), control);
+    }
+    assert_eq!(bench.unload(0x180, 3), [0; 3]);
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), EP1_OUT_BIT);
+}
+
+/// Table 425: DATA_SEQ_ERROR is raised if an OUT "doesn't match the data pid in
+/// the buffer control register". USB 2.0 section 8.6.3: the receiver discards
+/// the data and answers ACK.
+#[test]
+fn an_out_with_the_wrong_pid_is_a_sequence_error() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, BULK);
+    bench.put(EP1_OUT, AVAILABLE | DATA1 | 64);
+    let answer = bench.answer(vec![token(TokenPid::Out, 1), data(DataPid::Data0, b"old")]);
+    assert_eq!(answer, ack());
+    assert_eq!(bench.get(SIE_STATUS) & DATA_SEQ_ERROR, DATA_SEQ_ERROR);
+    assert_eq!(bench.word(EP1_OUT), AVAILABLE | DATA1 | 64);
+    assert_eq!(bench.unload(0x180, 3), [0; 3]);
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+}
+
+/// Table 425: CRC_ERROR is "Raised by the Serial RX engine". USB 2.0 section
+/// 8.4.6.3: data with an error gets no answer.
+#[test]
+fn data_with_a_crc_error_gets_no_answer() {
+    let mut bench = Bench::attached();
+    bench.chip.sim.allow(FindingKind::Protocol);
+    bench.put(EP1_OUT_CTRL, BULK);
+    bench.put(EP1_OUT, AVAILABLE | 64);
+    let mut wrong = data(DataPid::Data0, b"abc");
+    wrong[1] ^= 1;
+    assert_eq!(bench.answer(vec![token(TokenPid::Out, 1), wrong]), None);
+    assert_eq!(bench.get(SIE_STATUS) & CRC_ERROR, CRC_ERROR);
+    assert_eq!(bench.get(INTR) & 1 << 9, 1 << 9);
+    assert_eq!(bench.word(EP1_OUT), AVAILABLE | 64);
+}
+
+/// Section 4.1.2.8.1: "to send a stall on EP0, you have to set both the stall
+/// bit in the buffer control register, and the appropriate bit in
+/// EP_STALL_ARM", and "These bits are cleared when a setup packet is received".
+#[test]
+fn a_stall_of_endpoint_0_has_to_be_armed_and_ends_with_a_setup() {
+    let mut bench = Bench::attached();
+    bench.set(SIE_CTRL + SET, EP0_INT_STALL);
+    bench.put(EP0_IN, STALL);
+    bench.put(EP0_OUT, STALL);
+    let out = || vec![token(TokenPid::Out, 0), data(DataPid::Data1, &[])];
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Nak));
+    assert_eq!(bench.answer(out()), nak());
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 0);
+    bench.set(EP_STALL_ARM, 0b01);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Stall));
+    assert_eq!(bench.answer(out()), nak());
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 0b01);
+    bench.set(EP_STALL_ARM, 0b10);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Nak));
+    assert_eq!(bench.answer(out()), stalled());
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 0b11);
+    bench.setup(REQUEST);
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.get(EP_STALL_ARM), 0);
+    assert_eq!(bench.answer(out()), nak());
+}
+
+/// Section 4.1.2.8.2: "If STALL is set in the buffer control register", the
+/// device sends one. Table 416: "Interrupt on Stall", bit 17.
+#[test]
+fn another_endpoint_stalls_by_its_buffer_control_alone() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK | ON_STALL);
+    bench.put(EP1_IN, STALL | FULL | AVAILABLE | 3);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Stall));
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), EP1_IN_BIT);
+    assert_eq!(bench.word(EP1_IN), STALL | FULL | AVAILABLE | 3);
+}
+
+/// Table 416: bit 31 is "Endpoint Enable". Endpoint 0 has none, as "A device
+/// must support Endpoint 0" (section 4.1.2.7.3).
+#[test]
+fn a_disabled_endpoint_does_not_answer() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK & !(1 << 31));
+    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Timeout));
+    assert_eq!(bench.word(EP1_IN), FULL | AVAILABLE | 3);
+}
+
+/// Table 416: bit 29 enables the interrupt "for every transferred buffer".
+#[test]
+fn an_endpoint_without_interrupts_leaves_buff_status_alone() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK & !(1 << 29));
+    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Ok(vec![0; 3]));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP1_IN), 3);
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+}
+
+/// Section 4.1.2.7.4: "the buffer select flips between buffer 0 and 1".
+/// Section 4.1.2.8.2: with both buffers done "The cleared BUFF_STATUS bit will
+/// be set again, and BUFF_CPU_SHOULD_HANDLE will change". Table 416: buffer 1
+/// is 64 bytes after buffer 0. Table 417: buffer 1 has the upper half.
+#[test]
+fn a_double_buffered_in_sends_its_buffers_in_turn() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK | DOUBLE);
+    let mut pipe = Pipe::new(0, 1);
+    bench.load(0x180, b"one");
+    bench.load(0x1C0, b"four");
+    bench.put(EP1_IN, (FULL | DATA1 | AVAILABLE | 4) << 16 | FULL | AVAILABLE | 3);
+    assert_eq!(bench.r#in(&mut pipe), Ok(b"one".to_vec()));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP1_IN), (FULL | DATA1 | AVAILABLE | 4) << 16 | 3);
+    assert_eq!(bench.r#in(&mut pipe), Ok(b"four".to_vec()));
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.word(EP1_IN), (DATA1 | 4) << 16 | 3);
+    assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (EP1_IN_BIT, 0));
+    bench.set(BUFF_STATUS + CLEAR, EP1_IN_BIT);
+    assert_eq!(bench.get(BUFF_STATUS), EP1_IN_BIT);
+    assert_eq!(bench.get(BUFF_CPU_SHOULD_HANDLE), EP1_IN_BIT);
+    bench.set(BUFF_STATUS + CLEAR, EP1_IN_BIT);
+    assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (0, 0));
+    // It is buffer 0's turn.
+    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    assert_eq!(bench.r#in(&mut pipe), Ok(b"one".to_vec()));
+}
+
+/// Table 416: bit 28 enables the interrupt "for every 2 transferred buffers".
+#[test]
+fn an_interrupt_per_two_buffers_comes_with_buffer_1() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, BULK & !(1 << 29) | DOUBLE | PER_TWO);
+    bench.put(EP1_OUT, (DATA1 | AVAILABLE | 64) << 16 | AVAILABLE | 64);
+    let mut pipe = Pipe::new(0, 1);
+    bench.out(&mut pipe, b"one").unwrap();
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+    bench.out(&mut pipe, b"four").unwrap();
+    bench.wait(Time::from_us(5));
+    assert_eq!(bench.get(BUFF_STATUS), EP1_OUT_BIT);
+    assert_eq!(bench.unload(0x180, 3), b"one");
+    assert_eq!(bench.unload(0x1C0, 4), b"four");
+    assert_eq!(bench.word(EP1_OUT), (FULL | DATA1 | 4) << 16 | FULL | 3);
+}
+
+/// Table 417: bit 12 is "Reset buffer select to buffer 0 - cleared at end of
+/// transfer".
+#[test]
+fn the_buffer_select_can_be_reset() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK | DOUBLE);
+    let mut pipe = Pipe::new(0, 1);
+    bench.load(0x180, b"zero");
+    for select in [0, SELECT_0] {
+        let toggle = if pipe.toggle == DataPid::Data1 { DATA1 } else { 0 };
+        bench.put(EP1_IN, select | toggle | FULL | AVAILABLE | 4);
+        assert_eq!(bench.r#in(&mut pipe), Ok(b"zero".to_vec()));
+        bench.wait(Time::from_us(5));
+        assert_eq!(bench.word(EP1_IN), toggle | 4);
+    }
+    // Without it, it would be buffer 1's turn.
+    bench.put(EP1_IN, FULL | AVAILABLE | 4);
+    assert_eq!(bench.r#in(&mut pipe), Err(Failure::Nak));
+}
+
+/// Table 418: with EP_ABORT "A NAK will be sent for every access to the
+/// endpoint until this bit is cleared", and EP_ABORT_DONE is "Set once an
+/// endpoint is idle".
+#[test]
+fn an_aborted_endpoint_sends_naks() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK);
+    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    bench.set(EP_ABORT, EP1_IN_BIT);
+    assert_eq!(bench.get(EP_ABORT_DONE), EP1_IN_BIT);
+    assert_eq!(bench.get(INTR) & 1 << 18, 1 << 18);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Nak));
+    bench.set(EP_ABORT_DONE + CLEAR, EP1_IN_BIT);
+    assert_eq!(bench.get(INTR) & 1 << 18, 0);
+    bench.set(EP_ABORT, 0);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Ok(vec![0; 3]));
+}
+
+/// Table 418: EP_ABORT_DONE is set "when it is safe to modify the buffer
+/// control register", so not before a transaction with it has ended.
+#[test]
+fn an_abort_is_done_once_the_transaction_has_ended() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, BULK);
+    bench.put(EP1_IN, FULL | AVAILABLE | 64);
+    let mut host = bench.host.clone();
+    let mut part = bench.chip.sim.build_component("the test's script", None);
+    part.spawn(move |_| async move {
+        host.r#in(&mut Pipe::new(0, 1)).await.unwrap();
+    });
+    let dp = bench.chip.pad("USB_DP").unwrap();
+    // The token takes 35 bit times of 83 ns, and the data 547.
+    while bench.chip.sim.nets().level(dp) == Level::High {
+        bench.wait(Time::from_ns(100));
+    }
+    bench.wait(Time::from_us(10));
+    bench.set(EP_ABORT, EP1_IN_BIT);
+    assert_eq!(bench.get(EP_ABORT_DONE), 0);
+    bench.wait(Time::from_us(50));
+    assert_eq!(bench.get(EP_ABORT_DONE), EP1_IN_BIT);
+    assert_eq!(bench.get(BUFF_STATUS), EP1_IN_BIT);
+}
+
+/// The module lists isochronous endpoints as not modelled. Table 416: type 1.
+#[test]
+fn an_isochronous_endpoint_is_not_modelled() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, 1 << 31 | 1 << 26 | 0x180);
+    let error = bench.try_answer(vec![token(TokenPid::In, 1)]).unwrap_err();
+    assert!(error.contains("an isochronous USB endpoint"), "{error}");
+}
+
+/// Section 4.1.2.7: "For other packet types the maximum size is 64 bytes per
+/// buffer", and "addresses 0x100-0xfff (3840 bytes) can be used for data
+/// buffers".
+#[test]
+fn a_buffer_that_does_not_fit_is_undefined() {
+    for (control, buffer, what) in [
+        (BULK, 65, "a USB buffer of more than 64 bytes"),
+        (BULK & !0xFFC0 | 0xC0, 64, "a USB buffer outside the DPSRAM's space for buffers"),
+        (BULK & !0xFFC0 | 0x1000, 64, "a USB buffer outside the DPSRAM's space for buffers"),
+    ] {
+        let mut bench = Bench::attached();
+        bench.put(EP1_IN_CTRL, control);
+        bench.put(EP1_IN, FULL | AVAILABLE | buffer);
+        let error = bench.try_answer(vec![token(TokenPid::In, 1)]).unwrap_err();
+        assert!(error.contains(what), "{error}");
+    }
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, BULK);
+    bench.put(EP1_OUT, AVAILABLE | 2);
+    let packets = vec![token(TokenPid::Out, 1), data(DataPid::Data0, b"abc")];
+    let error = bench.try_answer(packets).unwrap_err();
+    assert!(error.contains("more data than its buffer's length"), "{error}");
+}
+
+/// Erratum RP2040-E16: SETUP_REC and others are not "correctly registered when
+/// clk_sys is equal to or slower than clk_usb". "Signalling of quasi-static bus
+/// states such as reset, suspend, and resume are not affected". The ring
+/// oscillator's 6.5 MHz are too slow.
+#[test]
+fn an_event_with_a_system_clock_too_slow_for_usb_is_a_finding() {
+    let mut bench = Bench::ready();
+    bench.chip.sim.allow(FindingKind::Erratum);
+    bench.chip.write(CLK_SYS_CTRL, Size::Word, 0).unwrap();
+    bench.set(SIE_CTRL + SET, PULLUP_EN);
+    bench.run(async |mut host| host.reset().await);
+    bench.wait(Time::from_ms(10));
+    assert_eq!(bench.findings(FindingKind::Erratum), 0);
+    bench.setup(REQUEST);
+    assert_eq!(bench.findings(FindingKind::Erratum), 1);
+}

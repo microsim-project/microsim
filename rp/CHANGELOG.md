@@ -30,6 +30,9 @@ What changes for users of `microsim-rp`.
   wait.
 - RP2040: software can raise interrupts 26 to 31, which have no source. The Pico
   SDK runs its background tasks from them. Before, that did nothing.
+- RP2040: models the USB controller as a full-speed device, with its DPSRAM. Host
+  mode and isochronous endpoints are faults. USB_DP and USB_DM were not driven
+  before.
 
 ## 0.1.0
 
