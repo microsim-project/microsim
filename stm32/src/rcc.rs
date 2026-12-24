@@ -85,6 +85,15 @@
 //! domain, so it runs on through other resets. LSEDRV is kept, and may not
 //! be raised while LSEON is set (section 6.2.4).
 //!
+//! On the C0, clearing LSEON stops the LSE, and LSERDY drops 6 LSE cycles
+//! later, as RM0490 section 6.4.22 has it. A revision B STM32G071 on a
+//! NUCLEO-G071RB samples LSEON every second LSE cycle, counted from LSERDY's
+//! rise, and so does the model of the G0. A clear that a sample sees stops
+//! the LSE, and LSERDY drops 4 LSE cycles later, 5 to 6 after the clear where
+//! RM0444 section 5.4.23 gives 6. LSEON set again before that sample changes
+//! nothing, and set again after it, while LSERDY is still set, starts the LSE
+//! as LSERDY drops.
+//!
 //! RCC_CR's HSEON runs the HSE from the crystal on its pins, or with HSEBYP
 //! from a clock on one of them, and HSERDY tells when it is ready: see
 //! [`crate::crystal`] and [`crate::bypass`]. It can be the system clock,
@@ -118,13 +127,13 @@
 //! bypassed HSE, setting HSEON or HSION again before HSERDY or HSIRDY drops,
 //! the PLL running from HSI16 with HSION clear, PLLRCLK as the system clock
 //! with PLLREN clear, the clock security system, RTCCLK from HSE/32, setting
-//! LSEON again before LSERDY drops, an RTC domain reset while the LSE runs or
-//! LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the domain
-//! in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than PCLK, an
-//! HCLK that is not a whole number of hertz (such as HSIDIV × AHB prescaler
-//! above 1024), reserved values, and every register not mentioned here.
-//! HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are kept,
-//! for when those have models.
+//! LSEON again before LSERDY drops on the C0, an RTC domain reset while the LSE
+//! runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the
+//! domain in reset, a USART, LPUART1, LPTIM or I2C1 kernel clock other than
+//! PCLK, an HCLK that is not a whole number of hertz (such as HSIDIV × AHB
+//! prescaler above 1024), reserved values, and every register not mentioned
+//! here. HSIKERDIV and the kernel clock selections of I2S1, CEC and the ADC are
+//! kept, for when those have models.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -316,6 +325,11 @@ struct Layout {
     rtc_in_standby: bool,
     /// The reset flags keep their supply in Standby.
     flags_in_standby: bool,
+    /// RCC samples LSEON every second LSE cycle, counted from LSERDY's rise,
+    /// and LSERDY drops 4 LSE cycles after the sample that sees it clear.
+    /// Otherwise the LSE stops as LSEON clears, and LSERDY drops 6 LSE cycles
+    /// later.
+    lseon_sampled: bool,
     /// The family has the PLL.
     pll: bool,
     /// What MCO and MCO2 do where the manuals leave it open. With a level
@@ -363,6 +377,7 @@ const C0: Layout = Layout {
     dbp: false,
     rtc_in_standby: false,
     flags_in_standby: false,
+    lseon_sampled: false,
     pll: false,
     // RM0490 rev 6 section 6.4.3 warns of truncated cycles as MCO changes.
     output_traits: Traits { idle: Drive::Unknown, at_once: true },
@@ -445,6 +460,8 @@ const G0: Layout = Layout {
     rtc_in_standby: true,
     // As a revision B STM32G071 on a NUCLEO-G071RB keeps them: see flags.
     flags_in_standby: true,
+    // As a revision B STM32G071 on a NUCLEO-G071RB does.
+    lseon_sampled: true,
     pll: true,
     // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco
     // and the lsco module.
@@ -599,6 +616,9 @@ pub struct Rcc {
     /// The LSE, once LSEON was set, with the crystal found then. RCC puts it
     /// back into what the peripherals share after a system reset.
     lse: Option<Oscillator>,
+    /// When the sample comes that sees LSEON clear, and stops the LSE, with
+    /// [`Layout::lseon_sampled`].
+    lse_release: Option<Time>,
     /// The LSI's frequency on this chip.
     lsi_hz: u64,
     /// When the RTC domain was last reset.
@@ -684,6 +704,10 @@ fn add(
 
 /// The traits of the G071's outputs.
 const MEASURED: Traits = Traits { idle: Drive::Low, at_once: true };
+
+/// RCC's wait for the sample that sees LSEON clear. The clock outputs' are 3
+/// to 8, and LSCO's 9.
+const LSE_RELEASE: u64 = 10;
 
 /// The clock outputs of `layout`, and the nets of
 /// [`outputs::TIMER_CLOCKS`], off.
@@ -812,6 +836,7 @@ impl Rcc {
             csr2: flags(Reset::PowerOn),
             csr1: 0,
             lse: None,
+            lse_release: None,
             // `add` sets the chip's.
             lsi_hz: 0,
             rtc_reset_at: Time::ZERO,
@@ -1470,8 +1495,10 @@ impl Rcc {
         } else {
             value = self.check_rtcsel(value)?;
         }
+        // A set of LSEON while LSERDY is still set keeps the crystal.
         let found = match value & !self.csr1 & LSEON {
             0 => None,
+            _ if self.lse_release.is_some() || self.lse_ready(now) => None,
             _ => Some(self.find_lse(cx)?),
         };
         if (value ^ self.csr1) & LSCOEN != 0 {
@@ -1487,13 +1514,8 @@ impl Rcc {
         if found.is_some() {
             self.lse = found;
         }
-        if (old ^ value) & LSEON != 0
-            && let Some(lse) = &mut self.lse
-        {
-            lse.request(Requester::Rcc, value & LSEON != 0, now);
-            let shared = cx.shared_mut::<Shared>();
-            shared.lse.clone_from(&self.lse);
-            shared.give_lse_pins(value & LSEON != 0);
+        if (old ^ value) & LSEON != 0 {
+            self.request_lse(value & LSEON != 0, cx);
         }
         if value & !old & RTCEN != 0 {
             self.rtc_enabled_at = now;
@@ -1544,7 +1566,54 @@ impl Rcc {
         let pins = cx.shared::<Shared>().lse_pins.as_ref();
         let (lse, findings) = accepts.find(pins, cx.nets, now)?;
         findings.into_iter().for_each(|finding| cx.report(finding));
-        Ok(lse)
+        Ok(if self.layout.lseon_sampled { lse.with_stop_cycles(4) } else { lse })
+    }
+
+    /// Have LSEON ask for the LSE, or no longer ask.
+    ///
+    /// With [`Layout::lseon_sampled`], a clear of LSEON stops a ready LSE at
+    /// the next sample, an even edge counted from LSERDY's rise. A set before
+    /// then keeps it running, and one after starts it again as LSERDY drops.
+    fn request_lse(&mut self, on: bool, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let Some(lse) = &mut self.lse else { return };
+        let sampled = self.layout.lseon_sampled;
+        match on {
+            true if self.lse_release.take().is_some() => return,
+            true if sampled => lse.request_after_drop(Requester::Rcc, now),
+            false if sampled && lse.ready(now) => {
+                let k = lse.edge_at_or_after(now).expect("a ready LSE has edges");
+                let sample = lse.edge(k + k % 2).expect("a ready LSE has edges");
+                self.lse_release = Some(sample);
+                self.follow_lse_release(cx);
+                return;
+            }
+            _ => lse.request(Requester::Rcc, on, now),
+        }
+        let shared = cx.shared_mut::<Shared>();
+        shared.lse.clone_from(&self.lse);
+        shared.give_lse_pins(on);
+    }
+
+    /// Stop the LSE once the sample has come that sees LSEON clear, or have
+    /// the chip poll RCC then.
+    fn follow_lse_release(&mut self, cx: &mut BusCx) {
+        let Some(at) = self.lse_release else { return };
+        if cx.clock.time_of_edge(cx.cycle) >= at {
+            self.lse_release = None;
+            if let Some(lse) = &mut self.lse {
+                lse.request(Requester::Rcc, false, at);
+            }
+            let shared = cx.shared_mut::<Shared>();
+            shared.lse.clone_from(&self.lse);
+            shared.give_lse_pins(false);
+        } else if let Some(waker) = &self.waker {
+            // The cycle at that time is another once HCLK changes.
+            for wait in [WaitFor::Cycle(cx.clock.edge_at_or_after(at)), WaitFor::Clock] {
+                cx.wait(WaitRequest::Cancel(LSE_RELEASE, wait));
+                cx.wait(WaitRequest::Wait(LSE_RELEASE, wait, waker.clone()));
+            }
+        }
     }
 
     /// Refuse what RCC_CSR1 `value` asks of the LSE that the model does not
@@ -1577,14 +1646,13 @@ impl Rcc {
                 "raising RCC_BDCR's LSEDRV while LSEON is set, which section 5.2.5 rules out",
             ));
         }
-        if value & LSEON != 0 && self.csr1 & LSEON == 0 && self.lse_ready(now) {
-            // TODO: model what a revision B STM32G071 on a NUCLEO-G071RB does.
-            // It samples LSEON every second LSE cycle, counted from LSERDY's
-            // rise. A clear that no sample sees changes nothing. A clear that
-            // one sees stops the LSE, and LSERDY drops 4 LSE cycles later, so
-            // 5 to 6 after the clear. LSEON set again after that sample starts
-            // the LSE from the drop, with its whole start-up time. Measure the
-            // C031.
+        if value & LSEON != 0
+            && self.csr1 & LSEON == 0
+            && self.lse_ready(now)
+            && !self.layout.lseon_sampled
+        {
+            // TODO: measure on hardware: whether the C031 samples LSEON as
+            // the G071 does.
             return Err(self.refused(
                 "setting RCC_CSR1's LSEON again before LSERDY drops",
                 "setting RCC_BDCR's LSEON again before LSERDY drops",
@@ -1815,6 +1883,7 @@ impl Rcc {
 /// no byte accesses (RM0490 rev 6 section 6.4).
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.follow_lse_release(cx);
         let offset = addr - self.base;
         if offset & !3 == CR && size != Size::Byte {
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -1852,6 +1921,7 @@ impl MemoryMapped for Rcc {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.follow_lse_release(cx);
         self.write_register(addr, size, value, cx)
     }
 }
@@ -1859,6 +1929,7 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
+        self.follow_lse_release(cx);
         if self.lsion_in_standby && cx.shared::<Shared>().woken_until.is_some() {
             self.lsion_in_standby = false;
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -1942,6 +2013,7 @@ impl Peripheral for Rcc {
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
             self.lsi_since = None;
             self.lse = None;
+            self.lse_release = None;
         } else {
             if let Some(started) = self.lsi_since {
                 cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
@@ -1953,7 +2025,7 @@ impl Peripheral for Rcc {
             }
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
-            shared.give_lse_pins(self.csr1 & LSEON != 0);
+            shared.give_lse_pins(self.csr1 & LSEON != 0 || self.lse_release.is_some());
             give_lsco_pin(self.csr1 & LSCOEN != 0, cx);
         }
         self.lsco.iter_mut().for_each(Output::forget_wait);

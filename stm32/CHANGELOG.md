@@ -4,6 +4,11 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: RCC samples LSEON every second LSE cycle, as a revision B chip
+  does. LSERDY drops 4 LSE cycles after the sample that sees LSEON clear, 5
+  to 6 after the clear, where it dropped 6 after it. LSEON set again before
+  that sample keeps the LSE running, and set again after it starts the LSE as
+  LSERDY drops. Setting LSEON again before LSERDY dropped faulted before.
 - STM32G071: PWR takes accesses while RCC_APBENR1's PWREN is clear, as a
   revision B chip does. Its registers read their values, but PWR_SR2 reads
   0x0000_0300, and writes are ignored. Such accesses faulted before.

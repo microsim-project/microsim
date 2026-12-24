@@ -394,3 +394,84 @@ fn the_switch_to_the_pll_needs_the_wait_states_and_pllren() {
     assert_eq!(b.write(CFGR, Size::Word, 0b010), refused(TOO_FAST));
     assert_eq!(b.read(CFGR, Size::Word), Ok(0));
 }
+
+/// The G071 with LSEON set at cycle 0, so that its LSE is ready at cycle
+/// 16 000 and has an edge every 488.28 cycles from then. RCC samples LSEON at
+/// the even ones, the second at cycle 16 976.6 and the fourth at 17 953.1.
+fn lse_running() -> Bench {
+    let mut b = g0();
+    b.shared.dbp = true;
+    b.cycle = 0;
+    b.write(BDCR, Size::Word, LSEON).unwrap();
+    b
+}
+
+impl Bench {
+    fn lserdy_at(&mut self, cycle: u64) -> bool {
+        self.cycle = cycle;
+        self.read(BDCR, Size::Word).unwrap() & LSERDY != 0
+    }
+
+    fn lseon_at(&mut self, cycle: u64, on: bool) {
+        self.cycle = cycle;
+        self.write(BDCR, Size::Word, if on { LSEON } else { 0 }).unwrap();
+    }
+}
+
+/// A clear of LSEON stops the LSE at the next sample, every second LSE
+/// cycle from LSERDY's rise, and LSERDY drops 4 LSE cycles after it. So it
+/// drops 5 to 6 LSE cycles after the clear.
+///
+/// RM0444 rev 6 section 5.4.23 gives 6: "After the LSEON bit is cleared,
+/// LSERDY goes low after 6 external low-speed oscillator clock cycles." A
+/// revision B STM32G071 on a NUCLEO-G071RB, swept across the phase of the
+/// clear, drops LSERDY 2508 to 2922 cycles at 16 MHz after the clear, 4 LSE
+/// cycles after the sample (ENG-1147, 2026-12-24).
+#[test]
+fn lserdy_drops_four_lse_cycles_after_the_sample_that_sees_lseon_clear() {
+    let mut b = lse_running();
+    b.lseon_at(16_100, false);
+    // Sampled at 16 976.6: dropped at 18 929.7.
+    assert!(b.lserdy_at(18_929));
+    assert!(!b.lserdy_at(18_930));
+
+    let mut b = lse_running();
+    b.lseon_at(16_977, false);
+    // Sampled at 17 953.1: dropped at 19 906.3.
+    assert!(b.lserdy_at(19_906));
+    assert!(!b.lserdy_at(19_907));
+}
+
+/// LSEON set again before the sample that would see it clear changes
+/// nothing: the LSE runs on.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB keeps LSERDY set for 2 s after
+/// a clear of up to 1.9 LSE cycles before the sample (ENG-1147, 2026-12-24).
+#[test]
+fn lseon_set_again_before_the_sample_keeps_the_lse_running() {
+    let mut b = lse_running();
+    b.lseon_at(16_100, false);
+    b.lseon_at(16_976, true);
+    assert!(b.lserdy_at(18_930));
+    assert!(b.lserdy_at(1_000_000));
+    b.poll();
+    assert_eq!(b.read(BDCR, Size::Word).map(|bdcr| bdcr & LSEON), Ok(LSEON));
+}
+
+/// LSEON set again after the sample, while LSERDY is still set, starts the
+/// LSE as LSERDY drops, with its whole start-up time.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB takes 2.0086 M to 2.0095 M
+/// cycles at 16 MHz from the drop to LSERDY's rise, as from LSEON to the rise
+/// of a start from off, 2.0090 M to 2.0095 M (ENG-1147, 2026-12-24).
+#[test]
+fn lseon_set_again_after_the_sample_starts_the_lse_as_lserdy_drops() {
+    let mut b = lse_running();
+    b.lseon_at(16_100, false);
+    b.lseon_at(16_977, true);
+    assert!(b.lserdy_at(18_929));
+    assert!(!b.lserdy_at(18_930));
+    // The crystal starts in 1 ms, 16 000 cycles.
+    assert!(!b.lserdy_at(34_929));
+    assert!(b.lserdy_at(34_930));
+}

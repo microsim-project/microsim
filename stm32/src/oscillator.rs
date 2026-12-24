@@ -56,6 +56,12 @@ impl Oscillator {
         }
     }
 
+    /// The oscillator, but with its ready flag set for `stop_cycles` of its
+    /// cycles after it stops.
+    pub fn with_stop_cycles(self, stop_cycles: u64) -> Self {
+        Oscillator { stop_cycles, ..self }
+    }
+
     pub fn hz(&self) -> u64 {
         self.hz
     }
@@ -70,7 +76,10 @@ impl Oscillator {
         }
         let wanted = self.by_rcc || self.by_iwdg || self.by_rtc || self.by_sysclk;
         match (self.started, wanted) {
-            (None, true) => self.started = Some(now),
+            (None, true) => {
+                self.started = Some(now);
+                self.ready_until = Time::ZERO;
+            }
             (Some(_), false) => {
                 if self.ready(now) {
                     self.ready_until = now + self.period() * self.stop_cycles;
@@ -84,6 +93,19 @@ impl Oscillator {
     /// Whether the independent watchdog asks for the oscillator.
     pub fn runs_watchdog(&self) -> bool {
         self.by_iwdg
+    }
+
+    /// `by` asks for the oscillator at `now`. If it has stopped but its ready
+    /// flag is still set, it starts as the flag drops, and the flag stays set
+    /// until then.
+    pub fn request_after_drop(&mut self, by: Requester, now: Time) {
+        let until = self.ready_until;
+        let stopped = self.started.is_none();
+        self.request(by, true, now);
+        if stopped && now < until {
+            self.started = Some(until);
+            self.ready_until = until;
+        }
     }
 
     /// When the oscillator last started, while it runs.
@@ -111,7 +133,7 @@ impl Oscillator {
     /// The ready flag at `now`.
     pub fn ready(&self, now: Time) -> bool {
         match self.ready_at() {
-            Some(ready) => now >= ready,
+            Some(ready) => now >= ready || now < self.ready_until,
             None => now < self.ready_until,
         }
     }
@@ -164,6 +186,20 @@ mod tests {
         osc.request(Requester::Rcc, false, us(20));
         assert!(osc.ready(Time::from_ns(23_999)));
         assert!(!osc.ready(us(24)));
+    }
+
+    /// Asked for again while its ready flag is still set, the oscillator
+    /// starts as the flag drops, and the flag stays set until then.
+    #[test]
+    fn asked_for_after_a_stop_it_starts_as_the_flag_drops() {
+        let mut osc = Oscillator::new(1_000_000, Time::from_us(5), 4);
+        osc.request(Requester::Rcc, true, Time::ZERO);
+        osc.request(Requester::Rcc, false, Time::from_us(10));
+        osc.request_after_drop(Requester::Rcc, Time::from_us(12));
+        assert!(osc.ready(Time::from_us(13)));
+        assert!(!osc.ready(Time::from_us(14)));
+        assert_eq!(osc.ready_at(), Some(Time::from_us(19)));
+        assert!(osc.ready(Time::from_us(19)));
     }
 
     /// An oscillator stopped before it was ready does not show ready.
