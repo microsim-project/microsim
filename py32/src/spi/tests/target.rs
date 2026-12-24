@@ -184,6 +184,37 @@ fn a_target_without_data_sends_nobody_knows_what() {
     p.clean();
 }
 
+/// With CPHA clear, a target that has run out of data and gets more is a
+/// finding, unless SPE is toggled first.
+///
+/// Puya's application note AN1065 V1.6 section 8: the data is wrong "from the
+/// second frame on", the first being "the last data of the previous frame",
+/// unless SPE is written 0 and then 1 before each.
+#[test]
+fn a_target_that_sends_again_without_spe_toggled_is_a_finding() {
+    for (mode, toggles, findings) in [(0, false, 1), (0, true, 0), (CPHA, false, 0)] {
+        let mut p = pair(mode, BYTES);
+        p.b.mcu.sim.allow(FindingKind::Erratum);
+        // Two bytes in a row are one transfer.
+        p.b.send(0xA5).send(0x0F);
+        let start = p.select() + 8;
+        let captures = p.clock(start, &[bits(0), bits(0)].concat());
+        let end = captures[15] + 2 * HALF;
+        p.b.at(end);
+        p.clean();
+        if toggles {
+            p.b.set(reg::CR1, mode).set(reg::CR1, mode | SPE);
+        }
+        p.b.send(0x3C);
+        let start = p.b.now() + 8;
+        let captures = p.clock(start, &bits(0));
+        p.b.at(captures[7] + 2 * HALF);
+        assert_eq!(p.miso(&captures), levels(&bits(0x3C)));
+        let kinds = p.b.mcu.sim.findings().iter().map(|finding| finding.kind);
+        assert_eq!(kinds.collect::<Vec<_>>(), vec![FindingKind::Erratum; findings]);
+    }
+}
+
 /// A target whose NSS is high ignores SCK and MOSI.
 ///
 /// RM section 27.3.5: "In slave mode, the NSS works as a standard 'chip select'

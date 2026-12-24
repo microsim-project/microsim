@@ -310,7 +310,11 @@ fn work_an_eeprom(mut b: Board) {
 /// SPI and I2C targets by interrupt. The bench is the controller.
 #[test]
 fn a_target_answers_on_both_buses() {
-    ask_a_target(Board::f030("target"));
+    let mut b = Board::f030("target");
+    // AN1065 V1.6 section 8: with CPHA clear, a target that sends again needs
+    // SPE toggled, which the HAL does not do.
+    b.mcu.sim.allow(FindingKind::Erratum);
+    ask_a_target(b);
 }
 
 #[test]

@@ -67,6 +67,8 @@ pub(super) struct Target {
     received: u16,
     /// It has sent a frame since SPE was set.
     has_sent: bool,
+    /// It has sent a frame since SPE was set and then had nothing to send.
+    ran_dry: bool,
     /// What MISO has during a frame, and with CPHA after it.
     miso: Drive,
     /// What the target drives MISO with.
@@ -88,6 +90,7 @@ impl Target {
         out: None,
         received: 0,
         has_sent: false,
+        ran_dry: false,
         miso: Drive::Unknown,
         driven: Drive::HighZ,
         release: None,
@@ -316,6 +319,7 @@ impl Regs {
         }
         if self.target.edges == 2 * bits {
             self.target.edges = 0;
+            self.target.ran_dry |= self.target.has_sent && !self.has_out();
         }
         Ok(())
     }
@@ -343,14 +347,19 @@ impl Regs {
             cx.report(Finding::setup_time(self.pins.nss_in, time, BY));
         }
         let sends = self.sends() && self.has_out();
+        let cpha = self.cr1 & CPHA != 0;
         if sends && self.traits.has_an1034 && self.target.has_sent {
             let by = "an SPI target that sends a frame without SPE toggled since the last";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        if sends && self.traits.has_an1065 && !cpha && self.target.ran_dry {
+            let by = "an SPI target with CPHA clear that sends again without SPE toggled";
             cx.report(Finding::erratum(cx.time(), by));
         }
         self.target.has_sent |= sends;
         self.crc.in_frame = false;
         self.target.out = sends.then(|| self.next_out());
-        if self.cr1 & CPHA == 0 {
+        if !cpha {
             // It has been there since before the edge.
             self.target.miso = self.bit(self.target.out, 0);
         }

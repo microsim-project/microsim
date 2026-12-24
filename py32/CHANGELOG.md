@@ -19,6 +19,9 @@ What changes for users of `microsim-py32`.
 - The USARTs take TE being cleared while they send an idle frame, and send
   another when it is set again. It was a fault before, which firmware that sends
   by DMA with Puya's HAL ran into.
+- PY32F030, PY32F003 and PY32F002A: an SPI target with CPHA clear that sends
+  again after it has run out of data, without SPE toggled, is an erratum
+  finding, by AN1065 section 8.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - The comparators start, and follow their inputs, after this chip's tSTART,
   tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the

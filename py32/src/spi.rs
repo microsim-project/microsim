@@ -93,6 +93,14 @@
 // has SPE set last. And it asks for four NOPs after a write of SPI_DR "to make
 // sure that it is sent", without saying what fails. The model works either way.
 //!
+//! The same section has a target with CPHA clear send wrong data "from the
+//! second frame on": the first data of a frame is the last of the frame before,
+//! unless SPE is cleared and set in between. A frame of several data is a whole
+//! transfer. The model takes one to end as TXFIFO is empty at the end of a data
+//! frame, and reports what is sent after it without SPE toggled. It still sends
+//! the right data.
+// TODO: check on hardware when a target sends the last data again.
+//!
 //! SLVFM is for target mode, so it does nothing in a controller.
 //!
 //! The PY32F002B's interface (PY32F002B Reference Manual V1.0 chapter 21) has
@@ -355,6 +363,9 @@ struct Traits {
     request: fn(&str, &str) -> u32,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
     has_an1034: bool,
+    /// What Puya's application note AN1065 V1.6 section 8 says of a target with
+    /// CPHA clear holds.
+    has_an1065: bool,
 }
 
 /// Table 5-35 of the datasheets of the PY32F030 (V1.8), the PY32F003 (V1.9) and
@@ -372,8 +383,10 @@ const F030: Traits = Traits {
     has_i2s: false,
     request: dma::request,
     has_an1034: false,
+    has_an1065: true,
 };
-const F002B: Traits = Traits { has_dff: true, ..F030 };
+/// AN1065 is about the PY32F030, PY32F003 and PY32F002A.
+const F002B: Traits = Traits { has_dff: true, has_an1065: false, ..F030 };
 const F002B_C: Traits = Traits { frames: Some(2), full: 1, target_limit: (8, true), ..F002B };
 /// PY32F040 Datasheet V1.1 table 5-39 has the limits: 24 MHz for a controller,
 /// and for a target 18 MHz, a quarter of the fastest PCLK.
