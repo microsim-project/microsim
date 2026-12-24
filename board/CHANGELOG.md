@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-board`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Builds boards from board files, with `load`, and has those of the Arduino Uno R3
 without its USB bridge and of the Raspberry Pi Pico.

@@ -45,7 +45,7 @@ everything.
 
 ```toml
 [dev-dependencies]
-microsim = { version = "0.1", features = ["stm32"] }
+microsim = { version = "0.2", features = ["stm32"] }
 ```
 
 The [documentation](https://docs.rs/microsim) lists the features and what each

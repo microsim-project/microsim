@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-py32`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Adds the PY32F040, the PY32F071 and the PY32F072, models the clock security
 systems, and hides the models of the peripherals.

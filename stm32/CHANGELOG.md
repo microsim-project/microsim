@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-stm32`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Adds the STM32F411 and the STM32U545, models most of the STM32F303's
 peripherals, brings the STM32G071 closer to the hardware, and hides the models

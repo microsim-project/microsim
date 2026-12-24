@@ -96,7 +96,7 @@ family you need:
 
 ```toml
 [dev-dependencies]
-microsim = { version = "0.1", features = ["stm32"] }
+microsim = { version = "0.2", features = ["stm32"] }
 ```
 
 With Nix, run the command line tool straight from the repository:

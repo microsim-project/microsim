@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-rp`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Runs firmware built with the Pico SDK, also as a USB device, and builds the
 RP2040 like the other chips, with `Standalone::new`.

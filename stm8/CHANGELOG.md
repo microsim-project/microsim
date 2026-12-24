@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-stm8`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Hides the models of the peripherals, and makes the errors of what a test sets
 typed.

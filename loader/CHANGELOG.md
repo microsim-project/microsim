@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-loader`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - Breaking: `LoadError` is `#[non_exhaustive]`, so a `match` on it needs an arm
   for the rest.

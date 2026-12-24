@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-devices`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Adds a CAN node, and a USB serial port and isochronous transactions to the USB
 host.

@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-proto`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Adds the CAN bus and isochronous USB transactions.
 

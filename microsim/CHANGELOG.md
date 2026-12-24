@@ -3,7 +3,7 @@
 What changes for users of `microsim`, as a summary of each crate that it
 re-exports. The crates' own changelogs have the detail.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - core: Bumps to 0.2, which tells a chip's pads from its package's pins, so that
   `pad` replaces `pin`, renames `run_to` to `advance_to`, makes the errors of

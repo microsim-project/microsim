@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-msp430`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Models the MSP430FR2433's ADC, RTC counter, hardware multiplier and lowest power
 modes, builds it by part name, makes the MSP430G2553's comparator references

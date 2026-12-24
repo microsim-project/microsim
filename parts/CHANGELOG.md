@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-parts`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Has the pins of a part in its `Description`, in place of a `Package`.
 

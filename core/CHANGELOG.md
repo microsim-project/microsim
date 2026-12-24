@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-core`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Tells a chip's pads from its package's pins, so that `pad` replaces `pin`,
 renames `run_to` to `advance_to`, makes the errors of what a test sets typed,

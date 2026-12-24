@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-avr`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Connects the USB device of the ATmega32U4 and the ATmega16U2 to a host, adds the
 ATmega32U4's ADC and the asynchronous Timer/Counter2, and hides the models of

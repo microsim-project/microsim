@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-desc`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Describes ARMv8-M cores and the Cortex-M4's bit-band aliases.
 

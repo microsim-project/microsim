@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-arm`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Adds the ARMv8-M core of the Cortex-M33, and runs the floating-point arithmetic
 of the Cortex-M4.

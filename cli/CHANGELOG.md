@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-cli`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 Released together with `microsim` 0.2.0, without changes of its own.
 
