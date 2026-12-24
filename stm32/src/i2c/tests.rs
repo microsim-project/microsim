@@ -1036,3 +1036,39 @@ fn a_busy_i2c_on_a_divided_clock_keeps_it() {
     assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0), Ok(()));
     assert_eq!(gate(&mut b, false, now + 210), Ok(()));
 }
+
+/// On SYSCLK, I2CCLK keeps its timing with the APB prescaler at 2, where on
+/// PCLK it would halve.
+///
+/// RM0490 rev 6 section 6.4.20: I2C1SEL 01 selects SYSCLK.
+#[test]
+fn on_sysclk_i2c1_keeps_its_timing_with_an_apb_prescaler() {
+    let mut b = board(SLEEP, true);
+    b.mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
+    b.mcu.write(0x4002_1054, Size::Word, 0b01 << 12).unwrap(); // RCC_CCIPR
+    b.mcu.write(RCC_APBENR1, Size::Word, 1 << 21).unwrap();
+    b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.set(reg::TIMINGR, TIMING).set(reg::CR1, PE);
+    let start = b.now();
+    b.set(reg::TXDR, 0xFF);
+    b.write_byte_preloaded();
+    let scl = b.edges(b.scl, start);
+    assert_eq!(scl[1].0 - scl[0].0, SYNC + SCLL, "low");
+    assert_eq!(scl[2].0 - scl[1].0, SYNC + SCLH, "high");
+    assert_eq!(b.port(), 0xFF);
+}
+
+/// RCC refuses a change of I2C1's kernel clock while I2C1 is clocked, as the
+/// model takes it as PE is set.
+#[test]
+fn i2c1sel_changes_only_while_i2c1_is_not_clocked() {
+    let mut b = board(SLEEP, true);
+    let refusal = Err(in_u1(ComponentFault::Peripheral {
+        peripheral: "RCC".into(),
+        fault: PeripheralFault::Unmodelled {
+            what: "a change of the kernel clock of a USART or I2C in RCC_CCIPR while its clock \
+                   is enabled in RCC",
+        },
+    }));
+    assert_eq!(b.mcu.write(0x4002_1054, Size::Word, 0b01 << 12), refusal);
+}

@@ -112,9 +112,13 @@ fn what_the_g0_model_does_not_do_is_refused() {
     // MCO2SEL and MCOPRE[3]: the G071 has no MCO2.
     assert_eq!(b.write(CFGR, Size::Word, 1 << 16), reserved);
     assert_eq!(b.write(CFGR, Size::Word, 1 << 31), reserved);
-    // USART2 on SYSCLK.
-    let refusal = refused("a USART2 kernel clock other than PCLK (RCC_CCIPR USART2SEL)");
-    assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 2), refusal);
+    // USART2 on HSI16 or the LSE, and I2C1 on HSI16.
+    let refusal = refused("a USART2 kernel clock other than PCLK or SYSCLK (RCC_CCIPR USART2SEL)");
+    for selection in [0b10, 0b11] {
+        assert_eq!(b.write(CCIPR, Size::Word, selection << 2), refusal);
+    }
+    let refusal = refused("an I2C1 kernel clock other than PCLK or SYSCLK (RCC_CCIPR I2C1SEL)");
+    assert_eq!(b.write(CCIPR, Size::Word, 0b10 << 12), refusal);
     // LPUART1 on SYSCLK, HSI16 or the LSE.
     let refusal = refused("an LPUART1 kernel clock other than PCLK (RCC_CCIPR LPUART1SEL)");
     for selection in 1..=3 {

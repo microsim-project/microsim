@@ -15,8 +15,8 @@
 //! turns into the pull-up's level, and a pin in push-pull mode would
 //! drive high.
 //!
-//! Timing (section 25.4.9), in periods of I2CCLK, which is PCLK, or the HSI on
-//! the F3: the
+//! Timing (section 25.4.9), in periods of I2CCLK, which is PCLK or SYSCLK, or
+//! the HSI on the F3: the
 //! controller detects its own edges of SCL `tSYNC` after them, and counts
 //! SCL low for tSCLL = (SCLL + 1) × tPRESC and high for tSCLH = (SCLH + 1)
 //! × tPRESC from there, with tPRESC = (PRESC + 1) × tI2CCLK. A target that
@@ -29,6 +29,10 @@
 //! SDA set up for less than one I2CCLK period before SCL rises is a finding:
 //! the chip reads the bit before it then (ES0418 rev 6 section 2.11.1, ES0568
 //! rev 4 section 2.8.1).
+//!
+//! On SYSCLK, the I2C counts in a clock domain that runs at SYSCLK, one cycle
+//! an I2CCLK period (see [`crate::gate`]). It takes its I2CCLK as PE is set,
+//! and RCC refuses a change of it while the I2C is clocked.
 // TODO: measure on hardware: tSYNC, which section 25.4.9 gives as two to
 // three I2CCLK periods plus the delays of the noise filters (the model: three
 // periods and DNF, without the analog filter's delay); when the controller
@@ -81,9 +85,9 @@
 //! Not modelled, and a fault: the rest of target mode (general call, byte
 //! control, NOSTRETCH), 10-bit addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
-//! other than PCLK or the F3's HSI, which RCC refuses, configuration that
-//! sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that breaks
-//! the clock requirements of section 25.4.3, and setting STOP outside a
+//! other than PCLK, SYSCLK or the F3's HSI, which RCC refuses, configuration
+//! that sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
+//! breaks the clock requirements of section 25.4.3, and setting STOP outside a
 //! transfer. So is Stop mode with PE set: without the wake-up from Stop, "the
 //! I2C peripheral must be disabled before entering Stop mode" (section
 //! 25.4.16). On the bus: another device that pulls SCL low in the high period,
@@ -1091,7 +1095,11 @@ impl Regs {
                 Variant::C0G0 | Variant::U5(_) => {
                     let apb = if let Variant::U5(apb) = self.variant { apb } else { Apb::One };
                     shared.clocks.hold_pclk(on);
-                    self.i2cclk = shared.clocks.divider(apb);
+                    // An I2C on SYSCLK counts each cycle of its clock domain.
+                    self.i2cclk = match shared.gates.on_own_clock(self.gate) {
+                        true => 1,
+                        false => shared.clocks.divider(apb),
+                    };
                 }
                 Variant::F3 => {
                     shared.clocks.hold_hsi(on);

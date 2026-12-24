@@ -27,7 +27,10 @@
 //! kernel cycles (RM0490 rev 6 section 26.5.7: with oversampling by 16, baud =
 //! clock / USARTDIV), which the model counts in HCLK cycles. When HCLK
 //! changes, the bits stretch or shrink with it; the APB prescaler cannot
-//! change while the USART is enabled.
+//! change while the USART is enabled. A USART whose kernel clock RCC_CCIPR
+//! sets to SYSCLK counts in a clock domain that runs at SYSCLK, one cycle a
+//! kernel cycle (see [`crate::gate`]). It takes its kernel clock as UE is set,
+//! and RCC refuses a change of it while the USART is clocked.
 //!
 //! Transmitter (section 26.5.5): enabling it (UE and TE) drives TX high
 //! and sends an idle frame, ten (or eleven) bits of high. A byte written
@@ -136,7 +139,8 @@
 //! synchronous, half-duplex and RS-485 modes, hardware flow control,
 //! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB
 //! first, wake-up from Stop, the autonomous mode, a kernel clock other than
-//! PCLK, and disabling the transmitter or the USART while it is sending.
+//! PCLK or SYSCLK, and disabling the transmitter or the USART while it is
+//! sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
@@ -640,8 +644,9 @@ pub struct Regs {
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
     told: Hold,
-    /// HCLK cycles per PCLK cycle, read from the clock tree when UE is set.
-    /// The clock tree keeps it while UE is.
+    /// Cycles of the USART's clock domain per kernel clock cycle, read from
+    /// the clock tree when UE is set: HCLK cycles per PCLK cycle, or 1 on
+    /// SYSCLK. The clock tree keeps it while UE is.
     apb_divider: u64,
     irq: u32,
     tx: DriverId,
@@ -920,7 +925,11 @@ impl Regs {
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.hold_pclk(value & UE != 0);
-            self.apb_divider = shared.clocks.divider(self.apb);
+            // A USART on SYSCLK counts each cycle of its clock domain.
+            self.apb_divider = match shared.gates.on_own_clock(self.gate) {
+                true => 1,
+                false => shared.clocks.divider(self.apb),
+            };
         }
         Ok(())
     }
@@ -1225,6 +1234,8 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod g0_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]

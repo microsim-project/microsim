@@ -184,6 +184,8 @@ pub struct Shared {
     pub selected: Vec<Gate>,
     /// The AHB prescaler's division of SYSCLK into HCLK, as RCC sets it.
     pub hpre: u64,
+    /// SYSCLK, as the source of an oscillator domain: see [`gate::sysclk`].
+    pub sysclk: microsim_core::chip::OscillatorSource,
     /// Stop mode has stopped the clocks, and with them the oscillators of
     /// [`Shared::on_sysclk`] and [`Shared::selected`]: see
     /// [`gate::stop_oscillators`].
@@ -356,6 +358,7 @@ impl Shared {
             on_sysclk: Vec::new(),
             selected: Vec::new(),
             hpre: 1,
+            sysclk: microsim_core::chip::OscillatorSource::Chip,
             oscillators_stopped: false,
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
@@ -2819,7 +2822,8 @@ impl Clocked {
         for (id, gate, sysclk) in self.oscillators {
             let domain = chip.add_following_oscillator();
             chip.place(id, domain);
-            shared.gates.set_oscillator(gate, domain, sysclk);
+            let kernel = if sysclk { gate::Kernel::Sysclk } else { gate::Kernel::Pclk };
+            shared.gates.set_oscillator(gate, domain, kernel);
         }
     }
 }

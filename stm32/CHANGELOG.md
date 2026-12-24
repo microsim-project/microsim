@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071 and STM32C031: USART1 and I2C1, and the G071's USART2, run from
+  SYSCLK where RCC_CCIPR selects it, whatever the prescalers. It faulted
+  before. RCC refuses a change of their kernel clock while they are clocked.
 - STM32G071: TIM1 and TIM15 count PLLQCLK where RCC_CCIPR's TIM1SEL and
   TIM15SEL select it, as a revision B chip does. TIM1SEL faulted before, and
   TIM15SEL was taken but did nothing. While either runs from PLLQCLK, RCC

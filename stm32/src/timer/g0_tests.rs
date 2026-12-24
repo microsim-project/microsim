@@ -890,8 +890,7 @@ fn pllqclk_for_tim1_and_tim15_outside_the_manuals_conditions_is_refused() {
     write(&mut mcu, CFGR, 0b010).unwrap();
     // Changing TIM15SEL while TIM15 counts, but not while it stands still.
     write(&mut mcu, TIM15, CEN).unwrap();
-    let what = "a change of the clock of TIM1 or TIM15 while it runs (RCC_CCIPR TIM1SEL or \
-                TIM15SEL)";
+    let what = "a change of a kernel clock in RCC_CCIPR while the peripheral runs";
     assert_eq!(write(&mut mcu, CCIPR, 0), refused("RCC", what));
     write(&mut mcu, TIM15, 0).unwrap();
     assert_eq!(write(&mut mcu, CCIPR, 0), Ok(()));
