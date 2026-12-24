@@ -679,8 +679,7 @@ fn the_hse_without_a_crystal_is_refused() {
 fn the_settings_of_peripherals_without_a_model_are_kept() {
     let mut b = bench();
     b.write(CFGR, 25 << 16 | I2SSRC).unwrap();
-    b.write(DCKCFGR, 1 << 24).unwrap();
-    assert_eq!((b.read(CFGR), b.read(DCKCFGR)), (Ok(0x0099_0000), Ok(1 << 24)));
+    assert_eq!(b.read(CFGR), Ok(0x0099_0000));
 }
 
 /// What the model leaves out is a fault: RM0383 rev 4 sections 6.3.1 to 6.3.3,

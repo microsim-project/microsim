@@ -1,12 +1,12 @@
-//! The timers of the STM32C0, the STM32G0 and the STM32F3.
+//! The timers of the STM32C0, the STM32G0, the STM32F3 and the STM32F4.
 //!
 //! Another family's timers with these registers can use the model through
 //! [`add`], with a table of [`Capabilities`] of their own.
 //!
 //! The C0's TIM1, TIM3, TIM14, TIM16 and TIM17 follow RM0490 rev 6 chapters 17
 //! to 20, and the G0's, with TIM2, TIM6, TIM7 and TIM15, RM0444 rev 6 chapters
-//! 21 to 25 (see [`g0`]). The F3's follow RM0316 rev 10 (see [`f3`]). The
-//! sections cited are RM0490's.
+//! 21 to 25 (see [`g0`]). The F3's follow RM0316 rev 10 (see [`f3`]), and the
+//! F4's RM0383 rev 4 (see [`f4`]). The sections cited are RM0490's.
 //!
 //! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
@@ -38,7 +38,8 @@
 //! APB prescaler is 1, else twice PCLK (RM0490 rev 6 section 6.2.11), so one
 //! CK_PSC cycle lasts one HCLK cycle with an APB prescaler of 1 or 2 and half
 //! the prescaler's HCLK cycles above that. The APB prescaler cannot change
-//! while the counter runs.
+//! while the counter runs. The F4's TIMPRE raises that to four times PCLK: see
+//! [`Clocks::timer_divider`](crate::clocks::Clocks::timer_divider).
 //!
 //! On the G071's revision B, "TIM16 and TIM17 are unduly clocked by SYSCLK"
 //! whatever the prescalers (ES0418 rev 6 section 2.8.6). RCC refuses to have
@@ -357,7 +358,8 @@
 //! 19.4 and 20.6 rule out.
 //!
 //! The model misses the second of two matches at consecutive ticks as ES0568
-//! rev 4 section 2.6.2 and ES0418 rev 6 section 2.8.2 describe, and on those
+//! rev 4 section 2.6.2, ES0418 rev 6 section 2.8.2 and ES0287 rev 6 section
+//! 2.6.3 describe, and on those
 //! chips a write that makes CNT equal CCRx has the compare event, as the
 //! G071 does (see `Regs::tick` and `Regs::rematch`).
 
@@ -719,11 +721,13 @@ pub mod mode {
 pub enum TiSource {
     /// A signal inside the chip, by its name. Only TI1 can have one.
     Signal(&'static str),
+    /// The pin, which more values than 0 select.
+    Pin,
     /// A source without a model, as the fault of selecting it calls it.
     Unmodelled(&'static str),
 }
 
-/// What clears OCxREF with OCCS clear.
+/// What clears OCxREF with OCCS clear, or on a timer without OCCS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClearInput {
     /// Nothing.
@@ -731,6 +735,8 @@ pub enum ClearInput {
     /// The signal `<TIMx>_OCREF_CLR` while it is high, which the chip's own
     /// model drives (see [`clear_input_of`]).
     Signal,
+    /// ETRF, on a timer without OCCS.
+    ExternalTrigger,
     /// An input without a model, as the fault of using it calls it.
     Unmodelled(&'static str),
 }
@@ -839,6 +845,9 @@ pub struct Capabilities {
     /// The sources of TI1_RMP in TIMx_OR, by value, or none if it does not have
     /// the register. Other values but 00, the pin, are reserved.
     pub ti1_rmp: &'static [(u32, TiSource)],
+    /// The other fields of TIMx_OR, by mask, with the fault that refuses a
+    /// value but 0.
+    pub remaps: &'static [Source],
     /// Whether TIMx_SR shows for each channel which edges it captured at:
     /// ICnIR, a rising one, at bits 16 to 19 and ICnIF, a falling one, at bits
     /// 20 to 23. It has at most four channels then.
@@ -847,8 +856,8 @@ pub struct Capabilities {
     pub tisel: Tisel,
     /// Whether the comparator signals the moment CNT comes to equal CCRx, so
     /// that a write can make a compare event and the second of two matches at
-    /// consecutive ticks can be missed, as the errata of the C0 and the G0
-    /// have it (see `Regs::tick` and `Regs::rematch`).
+    /// consecutive ticks can be missed, as the errata of the C0, the G0 and the
+    /// F4 have it (see `Regs::tick` and `Regs::rematch`).
     pub misses_matches: bool,
     /// Whether a bidirectional break input does not signal a break shorter than
     /// two timer clock cycles, nor one by software, an erratum of the G0.
@@ -962,6 +971,7 @@ pub mod c0 {
         break_comparators: 0,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         // Section 17.4.28.
         tisel: Tisel::Reserved,
@@ -1029,6 +1039,7 @@ pub mod c0 {
         break_comparators: 0,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         // Section 18.4.25.
         tisel: Tisel::Reserved,
@@ -1078,6 +1089,7 @@ pub mod c0 {
         break_comparators: 0,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         // Section 19.4.12.
         tisel: Tisel::Sources(&[&[
@@ -1137,6 +1149,7 @@ pub mod c0 {
         break_comparators: 0,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         // Section 20.6.18.
         tisel: Tisel::Sources(&[&[
@@ -1289,6 +1302,7 @@ pub mod g0 {
         break_comparators: 0,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         tisel: Tisel::Absent,
         misses_matches: true,
@@ -1350,6 +1364,7 @@ pub mod g0 {
         break_comparators: BKCMPE,
         or1: false,
         ti1_rmp: &[],
+        remaps: &[],
         shows_edges: false,
         misses_matches: true,
         misses_breaks: true,
@@ -1532,10 +1547,113 @@ pub mod f3 {
     );
 }
 
+/// The STM32F4's timers, from RM0383 rev 4.
+pub mod f4 {
+    use super::*;
+
+    /// TIM3 (chapter 13): the C0's, with a 3-bit TS and SMS and none of the
+    /// modes with a fourth bit of OCxM.
+    ///
+    /// There is no UIFREMAP (section 13.4.1), TIMx_AF1 nor TIMx_TISEL. ES0287
+    /// rev 6 section 2.6.3 has the missed compare event.
+    pub const TIM3: Capabilities = Capabilities {
+        cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD,
+        // Section 13.4.3: bit 3, OCCS on other series, is reserved.
+        smcr: 0xFFFF & !OCCS,
+        // Table 53.
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM5_TRGO"), Some("TIM4_TRGO")],
+        // Section 13.3.11: "applying a High level to the ETRF input".
+        clear_input: ClearInput::ExternalTrigger,
+        retriggerable: false,
+        combined: false,
+        asymmetric: false,
+        // Table 27 has TIM3_TRIG.
+        event_requests: &[("TRGI", TDE)],
+        af1: None,
+        tisel: Tisel::Absent,
+        bytes: true,
+        ..c0::TIM3
+    };
+
+    /// TIM4: TIM3 with its own triggers (table 53). Table 27 has no
+    /// TIM4_TRIG, so TDE requests nothing.
+    pub const TIM4: Capabilities = Capabilities {
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), None],
+        event_requests: &[],
+        ..TIM3
+    };
+
+    /// TIM2: TIM3 with a 32-bit counter, ARR and CCRx (section 13.4.10), its
+    /// own triggers (table 53) and TIM2_OR. As for TIM4, TDE requests nothing.
+    pub const TIM2: Capabilities = Capabilities {
+        counter: 0xFFFF_FFFF,
+        reload: 0xFFFF_FFFF,
+        triggers: [Some("TIM1_TRGO"), None, Some("TIM3_TRGO"), Some("TIM4_TRGO")],
+        event_requests: &[],
+        // Section 13.4.19: 00 is reserved, and the reset value.
+        remaps: &[(0b11 << 10, "a source of TIM2's internal trigger ITR1 (TIM2_OR ITR1_RMP)")],
+        ..TIM3
+    };
+
+    /// TIM5: TIM2 with its own triggers (table 53) and TIM5_OR. Table 27 has
+    /// TIM5_TRIG.
+    pub const TIM5: Capabilities = Capabilities {
+        triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM4_TRGO"), None],
+        event_requests: &[("TRGI", TDE)],
+        // Section 13.4.20.
+        remaps: &[(
+            0b11 << 6,
+            "the LSI, the LSE or the RTC's wake-up as TIM5's TI4 input (TIM5_OR TI4_RMP)",
+        )],
+        ..TIM2
+    };
+
+    /// TIM10 (section 14.5): the C0's TIM14 without UIFREMAP and TIMx_TISEL.
+    pub const TIM10: Capabilities = Capabilities {
+        cr1: CEN | UDIS | URS | OPM | ARPE | CKD,
+        tisel: Tisel::Absent,
+        bytes: true,
+        ..c0::TIM14
+    };
+
+    /// TIM11: TIM10 with TIM11_OR (section 14.5.11). HSE_RTC is refused, as
+    /// RCC does not give it the timer.
+    pub const TIM11: Capabilities = Capabilities {
+        ti1_rmp: &[
+            (0b01, TiSource::Pin),
+            (0b10, TiSource::Unmodelled("HSE_RTC as TIM11's TI1 input (TIM11_OR TI1_RMP)")),
+            (0b11, TiSource::Pin),
+        ],
+        ..TIM10
+    };
+
+    /// TIM9 (section 14.4): TIM10 with a second channel and the slave mode
+    /// controller, but no ETR, encoder mode nor TRGO.
+    pub const TIM9: Capabilities = Capabilities {
+        channels: 2,
+        pins: 2,
+        negated: 2,
+        // Section 14.4.2.
+        smcr: SMS | 0b111 << 4 | MSM,
+        // Table 56, whose TIM10_OC and TIM11_OC are their channels.
+        triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM10_CH1"), Some("TIM11_CH1")],
+        // Section 14.4.3.
+        dier: UIE | ccie(1) | ccie(2) | TIE,
+        // Section 14.4.5.
+        egr: UG | ccg(1) | ccg(2) | TG,
+        ..TIM10
+    };
+}
+
 impl Capabilities {
     /// Whether it has the slave mode controller and TIMx_SMCR.
     fn slave(&self) -> bool {
         self.smcr != 0
+    }
+
+    /// Whether it has TIMx_OR, which remaps its inputs.
+    fn remapped(&self) -> bool {
+        !self.ti1_rmp.is_empty() || !self.remaps.is_empty()
     }
 
     /// Whether it has the break and dead-time register, the main output
@@ -1874,6 +1992,78 @@ pub const F3_TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
 ];
 
+/// The registers of the STM32F4's TIM2 and TIM5, with the reset values of
+/// RM0383 rev 4 section 13.4.
+pub const F4_TIM2_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF_FFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "OR", offset: reg::OR, reset: Some(0) },
+];
+
+/// The registers of the STM32F4's TIM9, with the reset values of RM0383 rev 4
+/// section 14.4.
+pub const F4_TIM9_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+];
+
+/// The registers of the STM32F4's TIM10, with the reset values of RM0383 rev 4
+/// section 14.5.
+pub const F4_TIM10_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+];
+
+/// The registers of the STM32F4's TIM11: TIM10's, and TIM11_OR (RM0383 rev 4
+/// section 14.5.11).
+pub const F4_TIM11_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "OR", offset: reg::OR, reset: Some(0) },
+];
+
 /// The registers of the G0's TIM2: TIM3's, but for ARR's reset value
 /// (RM0444 rev 6 section 22.4.15).
 pub const G0_TIM2_REGISTERS: &[ModelledRegister] = &[
@@ -1925,6 +2115,10 @@ pub const TIM3_SIGNALS: &[(&str, Direction)] = &[
     ("CH4", Direction::Both),
     ("ETR", Direction::In),
 ];
+
+/// The signals of the STM32F4's TIM9, as [`TIM3_SIGNALS`].
+pub const F4_TIM9_SIGNALS: &[(&str, Direction)] =
+    &[("CH1", Direction::Both), ("CH2", Direction::Both)];
 
 /// TIM14's signal, as [`TIM3_SIGNALS`].
 pub const TIM14_SIGNALS: &[(&str, Direction)] = &[("CH1", Direction::Both)];
@@ -2044,7 +2238,7 @@ pub fn add_on(
         .iter()
         .filter_map(|&(value, source)| match source {
             TiSource::Signal(name) => Some((value, cx.signal(name))),
-            TiSource::Unmodelled(_) => None,
+            TiSource::Pin | TiSource::Unmodelled(_) => None,
         })
         .collect();
     let pins = Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers };
@@ -2568,7 +2762,7 @@ fn check_source(
     reserved: &'static str,
 ) -> Result<(), PeripheralFault> {
     match sources.iter().find(|&&(source, _)| source == value) {
-        Some((_, TiSource::Signal(_))) => Ok(()),
+        Some((_, TiSource::Signal(_) | TiSource::Pin)) => Ok(()),
         Some(&(_, TiSource::Unmodelled(what))) => Err(PeripheralFault::Unmodelled { what }),
         None if value == 0 => Ok(()),
         None => Err(PeripheralFault::Unmodelled { what: reserved }),
@@ -2774,8 +2968,8 @@ impl Regs {
 
     // ---- the trigger outputs ----
 
-    /// HCLK cycles per cycle of the timer clock. RM0490 rev 6 section 6.2.11:
-    /// TIMPCLK is PCLK with the APB prescaler at 1, else twice PCLK.
+    /// HCLK cycles per cycle of the timer clock: see
+    /// [`Clocks::timer_divider`](crate::clocks::Clocks::timer_divider).
     ///
     /// SYSCLK is HCLK, as RCC refuses an AHB prescaler above 1 for a timer on
     /// SYSCLK.
@@ -2783,7 +2977,7 @@ impl Regs {
         if self.caps.on_sysclk {
             return 1;
         }
-        (cx.shared::<Shared>().clocks.divider(self.apb) / 2).max(1)
+        cx.shared::<Shared>().clocks.timer_divider(self.apb)
     }
 
     /// The event of `mode` at `cycle`: a pulse on each trigger output whose
@@ -2930,7 +3124,8 @@ impl Regs {
     /// with TIMx_RCR other than 0, at the turns that make an update. CCRx
     /// written by software between the two ticks stops matching for a while,
     /// and the second match is not missed. The C0's erratum names the same
-    /// cases, and the model takes its comparator to work alike.
+    /// cases, as does the F4's, ES0287 rev 6 section 2.6.3, and the model takes
+    /// their comparators to work alike.
     fn tick(&mut self, cycle: u64) {
         let centre = self.centre();
         let counting_down = self.down;
@@ -3690,7 +3885,7 @@ impl Regs {
             reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
-            reg::OR1 if caps.or1 || !caps.ti1_rmp.is_empty() => self.or1,
+            reg::OR1 if caps.or1 || caps.remapped() => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
@@ -3795,8 +3990,12 @@ impl Regs {
             reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
             reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
             reg::OR1 if caps.or1 => self.write_or1(value)?,
-            reg::OR if !caps.ti1_rmp.is_empty() => {
-                reserved(value, TI1_RMP, "a reserved bit of TIMx_OR")?;
+            reg::OR if caps.remapped() => {
+                if let Some(&(_, what)) = caps.remaps.iter().find(|(mask, _)| value & mask != 0) {
+                    return Err(PeripheralFault::Unmodelled { what });
+                }
+                let ti1_rmp = if caps.ti1_rmp.is_empty() { 0 } else { TI1_RMP };
+                reserved(value, ti1_rmp, "a reserved bit of TIMx_OR")?;
                 check_source(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
                 self.check_ti1_free(value != self.or1)?;
                 self.or1 = value;

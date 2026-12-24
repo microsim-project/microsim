@@ -32,7 +32,8 @@
 //! and the comparison makes it active again, in the next PWM cycle, or with a
 //! duty of 100% until the next overflow. The forced modes take no notice. With
 //! OCCS clear another input does the same, on a chip that has one and a model
-//! for it (see [`Capabilities::clear_input`]). As ES0568 rev 4 section 2.6.3
+//! for it (see [`Capabilities::clear_input`]). The STM32F4 has no OCCS, and
+//! only ETRF (RM0383 rev 4 section 13.3.11). As ES0568 rev 4 section 2.6.3
 //! and ES0418 rev 6 section 2.8.3 have it, a reset mode that restarts the
 //! counter before the comparison has made OCxREF inactive leaves it low for
 //! another cycle.
@@ -391,9 +392,15 @@ impl Regs {
         }
     }
 
+    /// Whether ETRF is what clears OCxREF with `smcr`, by OCCS or as the timer
+    /// has no other.
+    fn cleared_by_etr(&self, smcr: u32) -> bool {
+        smcr & OCCS != 0 || self.caps.clear_input == ClearInput::ExternalTrigger
+    }
+
     /// What clears OCxREF, as OCCS selects it, if a channel has OCxCE.
     fn clear_source(&self) -> Option<Source> {
-        let source = if self.smcr & OCCS != 0 { Source::External } else { Source::Clear };
+        let source = if self.cleared_by_etr(self.smcr) { Source::External } else { Source::Clear };
         (1..=6).any(|n| clearable(self.ccmr, n)).then_some(source)
     }
 
@@ -723,7 +730,7 @@ impl Regs {
                 "timer retriggerable one-pulse mode with centre-aligned counting (TIMx_CR1 CMS)"
             } else if down && mode_of(ccmr, index) == mode::RETRIGGERABLE_2 {
                 "timer retriggerable one-pulse mode 2 counting down"
-            } else if (smcr & OCCS != 0 || self.caps.clear_input == ClearInput::Signal)
+            } else if (self.cleared_by_etr(smcr) || self.caps.clear_input == ClearInput::Signal)
                 && clearable(ccmr, index + 1)
             {
                 "OCREF clear of a timer channel in retriggerable one-pulse mode (OCxCE)"
@@ -742,10 +749,12 @@ impl Regs {
         if !(1..=6).any(|n| clearable(ccmr, n)) {
             return Ok(());
         }
-        let what = if smcr & OCCS == 0 {
+        let what = if !self.cleared_by_etr(smcr) {
             match self.caps.clear_input {
                 ClearInput::Unmodelled(what) => what,
-                ClearInput::Unconnected | ClearInput::Signal => return Ok(()),
+                ClearInput::Unconnected | ClearInput::Signal | ClearInput::ExternalTrigger => {
+                    return Ok(());
+                }
             }
         } else if self.caps.smcr & ECE == 0 {
             "OCREF clear by ETR, which the timer does not have (TIMx_SMCR OCCS)"

@@ -96,7 +96,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `pin` and `pins`. A pin is one of the package now, such as `"19"`, as it was
   for `PartBuilder` already.
 - Adds the STM32F411, with its clocks and clock outputs, GPIO ports, SYSCFG,
-  EXTI, USART1 and USART2. Its other peripherals have no models yet.
+  EXTI, TIM2 to TIM5, TIM9 to TIM11, USART1 and USART2. Its other peripherals
+  have no models yet.
 - Breaking: what a test sets of a part, such as a parameter, a fuse or a
   revision, is refused with the new `SetupError` of `microsim-core`, which was a
   `String`. `PartError` has it in `error`, in place of the text `why`. Where a

@@ -16,6 +16,13 @@ const TIMERS: &[(&str, &Capabilities, &[ModelledRegister])] = &[
     ("G0 TIM15", &g0::TIM15, G0_TIM15_REGISTERS),
     ("G0 TIM16", &g0::TIM16, TIM16_REGISTERS),
     ("G0 TIM17", &g0::TIM17, TIM16_REGISTERS),
+    ("F4 TIM2", &f4::TIM2, F4_TIM2_REGISTERS),
+    ("F4 TIM3", &f4::TIM3, F3_TIM3_REGISTERS),
+    ("F4 TIM4", &f4::TIM4, F3_TIM3_REGISTERS),
+    ("F4 TIM5", &f4::TIM5, F4_TIM2_REGISTERS),
+    ("F4 TIM9", &f4::TIM9, F4_TIM9_REGISTERS),
+    ("F4 TIM10", &f4::TIM10, F4_TIM10_REGISTERS),
+    ("F4 TIM11", &f4::TIM11, F4_TIM11_REGISTERS),
 ];
 
 /// The reset value of the register at `offset`, if the list has it.
@@ -31,7 +38,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         assert_eq!(has(reg::SMCR), caps.slave(), "{name} SMCR");
         assert_eq!(has(reg::DCR), caps.burst, "{name} DCR");
         assert_eq!(has(reg::DMAR), caps.burst, "{name} DMAR");
-        assert_eq!(has(reg::OR1), caps.or1, "{name} OR1");
+        assert_eq!(has(reg::OR1), caps.or1 || caps.remapped(), "{name} OR1");
         assert_eq!(has(reg::TISEL), caps.tisel != Tisel::Absent, "{name} TISEL");
         assert_eq!(has(reg::CCMR1), caps.channels > 0, "{name} CCMR1");
         assert_eq!(has(reg::CCER), caps.channels > 0, "{name} CCER");

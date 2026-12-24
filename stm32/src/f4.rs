@@ -8,7 +8,11 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Direction, Error, Model, exti, flash, gpio, pwr, rcc, syscfg, usart};
+use crate::clocks::apb_of;
+use crate::{
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, exti, flash,
+    gpio, pwr, rcc, syscfg, timer, usart,
+};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f4/family.toml");
@@ -70,8 +74,43 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             &[("MCO_1", Direction::Out), ("MCO_2", Direction::Out)],
         ),
         "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS, &[]),
+        "tim2" => (TIM2, timer::F4_TIM2_REGISTERS, timer::TIM3_SIGNALS),
+        "tim3" => (TIM3, timer::F3_TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim9" => (TIM9, timer::F4_TIM9_REGISTERS, timer::F4_TIM9_SIGNALS),
+        "tim10" => (TIM10, timer::F4_TIM10_REGISTERS, timer::TIM14_SIGNALS),
+        "tim11" => (TIM11, timer::F4_TIM11_REGISTERS, timer::TIM14_SIGNALS),
         "usart" => (usart::f4::add, usart::f4::REGISTERS, usart::f4::SIGNALS),
         _ => return None,
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
+
+/// Add a timer with `caps`, on the APB whose enable register gates it.
+fn add_timer(
+    caps: &'static timer::Capabilities,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    let apb = apb_of(chip, &description.name).expect("a timer is on an APB");
+    timer::add_on(caps, description, apb, cx);
+}
+
+/// TIM2 and TIM5, which share their kind, but not their triggers and remaps.
+const TIM2: Constructor = |description, chip, cx| {
+    let caps = if description.name == "TIM5" { &timer::f4::TIM5 } else { &timer::f4::TIM2 };
+    add_timer(caps, description, chip, cx);
+};
+
+/// TIM3 and TIM4, which share their kind, but not their triggers.
+const TIM3: Constructor = |description, chip, cx| {
+    let caps = if description.name == "TIM4" { &timer::f4::TIM4 } else { &timer::f4::TIM3 };
+    add_timer(caps, description, chip, cx);
+};
+
+const TIM9: Constructor =
+    |description, chip, cx| add_timer(&timer::f4::TIM9, description, chip, cx);
+const TIM10: Constructor =
+    |description, chip, cx| add_timer(&timer::f4::TIM10, description, chip, cx);
+const TIM11: Constructor =
+    |description, chip, cx| add_timer(&timer::f4::TIM11, description, chip, cx);

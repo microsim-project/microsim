@@ -56,6 +56,11 @@
 //! PWR_CR's DBP allows them, and ignores them otherwise (section 5.4.1): see
 //! [`Shared::dbp`]. RTCSEL is kept once set, until the domain is reset.
 //!
+//! The timers run on HCLK with their APB's prescaler at 1, else on twice PCLK.
+//! With RCC_DCKCFGR's TIMPRE set, they run on HCLK with it at 1 or 2, else on
+//! four times PCLK (section 6.2). TIMPRE may change only while no peripheral
+//! counts PCLK cycles.
+//!
 //! RCC_CFGR puts clocks out on the pins MCO1 and MCO2: see `outputs.rs`.
 //!
 //! Not modelled, and a fault: PLLI2S, the PLL's spread spectrum (RCC_SSCGR),
@@ -65,8 +70,7 @@
 //! LSEON again before its ready flag drops, a backup domain reset while the LSE
 //! runs or LSERDY is set, an HCLK that is not a whole number of hertz, reserved
 //! values, and setting reserved bits.
-//! RTCPRE, I2SSRC and RCC_DCKCFGR's TIMPRE are kept, for when their users have
-//! models.
+//! RTCPRE and I2SSRC are kept, for when their users have models.
 // TODO: measure on hardware the wait states of RCC_CFGR during a switch, and
 // of successive accesses to RCC_BDCR and RCC_CSR (sections 6.3.3, 6.3.17 and
 // 6.3.18). The model inserts none.
@@ -1141,6 +1145,7 @@ impl Rcc {
             BDCR => self.write_bdcr(new, cx),
             DCKCFGR if new & !TIMPRE != 0 => refused(RESERVED),
             DCKCFGR => {
+                cx.shared_mut::<Shared>().clocks.set_fast_timers(new & TIMPRE != 0)?;
                 self.dckcfgr = new;
                 Ok(())
             }
