@@ -74,6 +74,7 @@ pub mod reg {
     pub const POEN0: u32 = 0x0C;
     pub const POEN1: u32 = 0x10;
     pub const RAM0: u32 = 0x14;
+    #[cfg(test)]
     pub const RAM8: u32 = 0x34;
     pub const RAM15: u32 = 0x50;
 }

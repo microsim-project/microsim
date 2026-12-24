@@ -251,7 +251,9 @@ pub const CRCERR: u32 = 1 << 4;
 pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const BSY: u32 = 1 << 7;
+#[cfg(test)]
 pub const FRLVL: u32 = 0b11 << 9;
+#[cfg(test)]
 pub const FTLVL: u32 = 0b11 << 11;
 
 /// Reserved bits of SPI_CR2 that ignore writes: section 27.4.2 marks them as

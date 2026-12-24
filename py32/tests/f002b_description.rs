@@ -8,7 +8,7 @@ use crate::svd;
 
 /// The PY32F002B's description, as the crate's files give it.
 fn description() -> Chip {
-    microsim_py32::f0::py32f002b().unwrap_or_else(|error| panic!("{error}"))
+    crate::description("PY32F002B")
 }
 
 /// Where the description and the SVD differ, and why the description is

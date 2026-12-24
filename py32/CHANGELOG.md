@@ -8,7 +8,12 @@ What changes for users of `microsim-py32`.
   the flash, the ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the
   timers, the LPTIM, the USARTs, the SPIs, the I2Cs, the ADC, the comparators,
   the operational amplifiers, the divider and the LCD controller have models.
-- Breaking: `Family` and `Description` are those of `microsim-stm32` 0.2.0.
+- Breaking: `Description` is that of `microsim-stm32` 0.2.0, of which `name` and
+  `chip` are public.
+- Breaking: the models of the peripherals, such as `timer` and `usart`, are no
+  longer public, nor are `Family` and the chips' families in `f0`. `CHIPS` has
+  the descriptions. The chips, their `Config`, `Mcu` and `Standalone` stay as
+  they were.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.

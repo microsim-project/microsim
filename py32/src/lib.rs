@@ -1,15 +1,13 @@
 //! Puya PY32 microcontrollers for Microsim.
 //!
-//! A chip is built as `microsim-stm32` builds its own, from a
-//! [`Description`] in a [`Family`] that this crate defines, in [`f0`].
-//! Puya's chips share some of their peripherals with the STM32, so a kind of
-//! peripheral has its model from there where that fits, and from here where it
-//! does not. A peripheral whose kind has no model is still on the bus, and
-//! touching it stops the run with a fault naming the register. The kinds with
-//! models are those of [`rcc`], [`pwr`], [`flash`], [`gpio`], [`syscfg`],
-//! [`exti`], [`dma`], [`timer`], [`lptim`], [`rtc`], [`usart`], [`spi`],
-//! [`i2c`], [`adc`], [`comp`], [`crc`], [`led`], [`iwdg`], [`wwdg`] and
-//! [`mod@dbg`].
+//! A chip is built as `microsim-stm32` builds its own, from the
+//! [`Description`] of one of its parts. Puya's chips share some of their
+//! peripherals with the STM32, so a kind of peripheral has its model from there
+//! where that fits, and from here where it does not. RCC, PWR, the flash, the
+//! ports, SYSCFG, EXTI, the DMA, the timers, the LPTIM, the RTC, the USARTs,
+//! the SPIs, the I2C, the ADC, the comparators, the CRC, the LED controller,
+//! the watchdogs and DBG have models. A peripheral without one is still on the
+//! bus, and touching it stops the run with a fault naming the register.
 //!
 //! [`py32f030`] has the PY32F030's parts and what it takes to use one:
 //!
@@ -44,46 +42,46 @@
 
 use microsim_desc::Chip;
 
-pub mod adc;
+mod adc;
 pub mod blueprint;
-pub mod comp;
-pub mod crc;
-pub mod dbg;
-pub mod div;
-pub mod dma;
-pub mod exti;
-pub mod f0;
-pub mod f002a;
-pub mod f002b;
-pub mod f002b_c;
-pub mod flash;
-pub mod gpio;
-pub mod i2c;
-pub mod iwdg;
+mod comp;
+mod crc;
+mod dbg;
+mod div;
+mod dma;
+mod exti;
+mod f0;
+mod f002a;
+mod f002b;
+mod f002b_c;
+mod flash;
+mod gpio;
+mod i2c;
+mod iwdg;
 mod kernel;
-pub mod lcd;
-pub mod led;
+mod lcd;
+mod led;
 mod limits;
-pub mod lptim;
-pub mod opa;
-pub mod pwr;
+mod lptim;
+mod opa;
+mod pwr;
 pub mod py32f002a;
 pub mod py32f002b;
 pub mod py32f002b_c;
 pub mod py32f003;
 pub mod py32f030;
 pub mod py32f040;
-pub mod rcc;
-pub mod rtc;
-pub mod spi;
-pub mod syscfg;
+mod rcc;
+mod rtc;
+mod spi;
+mod syscfg;
 #[cfg(test)]
 mod testing;
-pub mod timer;
-pub mod usart;
-pub mod wwdg;
+mod timer;
+mod usart;
+mod wwdg;
 
-pub use microsim_stm32::{Config, Description, Error, Family, Mcu, Param, Standalone, Stop};
+pub use microsim_stm32::{Config, Description, Error, Mcu, Param, Standalone, Stop};
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.

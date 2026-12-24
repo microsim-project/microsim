@@ -6,7 +6,7 @@
 /// What is unchecked, and why: no document settles it.
 #[test]
 fn what_is_unchecked_is_known() {
-    let chip = microsim_py32::f0::py32f002b_c().unwrap_or_else(|error| panic!("{error}"));
+    let chip = crate::description("PY32F002B-C");
     assert_eq!(
         chip.unchecked(),
         [

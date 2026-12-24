@@ -262,7 +262,9 @@ pub const EXTSEL_TIM1_TRGO: u32 = 0b000 << 6;
 pub const EXTSEL_TIM1_CC4: u32 = 0b001 << 6;
 pub const EXTSEL_TIM3_TRGO: u32 = 0b011 << 6;
 pub const EXTEN: u32 = 0b11 << 10;
+#[cfg(test)]
 pub const EXTEN_RISING: u32 = 0b01 << 10;
+#[cfg(test)]
 pub const EXTEN_FALLING: u32 = 0b10 << 10;
 pub const OVRMOD: u32 = 1 << 12;
 pub const CONT: u32 = 1 << 13;
