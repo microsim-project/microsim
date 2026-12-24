@@ -120,6 +120,27 @@
 // FRLVL have with one frame, as section 21.4.3 calls their 1 "FIFO full" and
 // figure 21-10 still has two bits for each.
 //!
+//! The PY32F040's (PY32F040 Reference Manual V0.2 chapter 29) is that one's but
+//! for this:
+//!
+//! - It makes DMA requests.
+//! - Each FIFO holds four frames, of 16 bits too: "a depth of 4 and a width of
+//!   16 bits (8 bits when the data frame is set to 8 bits)" (section 29.2.1).
+//!   FTLVL and FRLVL have two bits, and count them in quarters. Section
+//!   29.3.9.1 has FIFOs of 32 bits, but its Chinese V0.4 has the four frames.
+//! - With frames of 8 bits a half-word access to SPI_DR is a fault. Figure 29-9
+//!   has it pack two frames, section 29.5.4 has "Unused bits" ignored, and the
+//!   Chinese V0.4 has accesses match the frame.
+//! - SCK can be as fast as 24 MHz, and fPCLK / 4 for a target.
+//! - Puya's application note AN1034E V1.7 section 12 has BSY clear "during the
+//!   last clock period". The model has that at the period's start. It has a
+//!   target clear SPE and set it again "before sending each frame", without
+//!   saying what fails, so a second frame without is a finding.
+//! - The CRC and I2S are not modelled.
+// TODO: check on hardware on the PY32F040: how many frames of 16 bits a FIFO
+// holds, what a half-word access does with frames of 8 bits, when in the last
+// period of SCK BSY clears, and what a target sends without SPE toggled.
+//!
 //! No document says what a register does with the clock off in RCC. Puya's HAL
 //! clears bits in SPI_CR1, as it deinitialises an SPI, before it has ever
 //! enabled the clock. The model has that work while the register is 0: it reads
@@ -142,6 +163,7 @@
 
 mod target;
 
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -192,7 +214,8 @@ pub const BIDIMODE: u32 = 1 << 15;
 pub const RXDMAEN: u32 = 1 << 0;
 pub const TXDMAEN: u32 = 1 << 1;
 pub const SSOE: u32 = 1 << 2;
-/// Of the PY32F002B-C alone: its reference manual V1.0 section 21.4.2.
+/// Of the PY32F002B-C and the PY32F040: section 21.4.2 of the PY32F002B-C
+/// Reference Manual V1.0.
 pub const CLRTXFIFO: u32 = 1 << 4;
 pub const ERRIE: u32 = 1 << 5;
 pub const RXNEIE: u32 = 1 << 6;
@@ -226,16 +249,8 @@ const FIFO: usize = 4;
 /// The reserved bits of SPI_CR1.
 const CR1_RESERVED: u32 = 0b111 << 11;
 
-/// The fastest SCK that table 5-35 of the datasheets of the PY32F030 (V1.8),
-/// the PY32F003 (V1.9) and the PY32F002A (V0.2) allows, in hertz.
-const FASTEST: u64 = 12_000_000;
-
 /// What reads of the inputs are reported as.
 const BY: &str = "an SPI controller";
-
-/// The bits of SPI_CR2 whose features the model refuses, with what they
-/// are.
-const CR2_REFUSED: &[(u32, &str)] = &[(0b11 << 3, "a reserved bit of SPI_CR2")];
 
 /// The registers of an SPI interface, with the reset values of section 27.4.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -270,22 +285,64 @@ pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context)
     add_with(description, &F002B_C, cx);
 }
 
+/// Add the PY32F040's SPI interface.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, &F040, cx);
+}
+
 /// What the interfaces of the chips differ in.
 struct Traits {
     /// DFF in SPI_CR1 gives the size of a frame, and of what sets RXNE, in
     /// place of DS and FRXTH in SPI_CR2.
     has_dff: bool,
-    /// A FIFO holds two frames of either size, and not 32 bits. FTLVL and FRLVL
-    /// have one bit each, and SPI_CR2 has CLRTXFIFO.
-    two_frames: bool,
+    /// The frames of either size that a FIFO holds, if not 32 bits. SPI_CR2 has
+    /// CLRTXFIFO then.
+    frames: Option<usize>,
+    /// What FTLVL and FRLVL have for a full FIFO.
+    full: u32,
+    /// An access to SPI_DR may have two frames of 8 bits.
+    packs: bool,
+    /// The bits of SPI_CR2 that are refused.
+    cr2_reserved: u32,
+    /// The fastest SCK of a controller, in hertz.
+    fastest: u64,
     /// What fPCLK is divided by for the fastest SCK of a target, without SLVFM,
     /// and whether SCK can be as fast as that.
     target_limit: (u64, bool),
+    /// The periods of PCLK that NSS has to be low before SCK, tsu(NSS).
+    nss_setup: u64,
+    /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
+    has_an1034: bool,
 }
 
-const F030: Traits = Traits { has_dff: false, two_frames: false, target_limit: (4, false) };
+/// Table 5-35 of the datasheets of the PY32F030 (V1.8), the PY32F003 (V1.9) and
+/// the PY32F002A (V0.2) has the limits.
+const F030: Traits = Traits {
+    has_dff: false,
+    frames: None,
+    full: 3,
+    packs: true,
+    cr2_reserved: 0b11 << 3,
+    fastest: 12_000_000,
+    target_limit: (4, false),
+    nss_setup: 4,
+    has_an1034: false,
+};
 const F002B: Traits = Traits { has_dff: true, ..F030 };
-const F002B_C: Traits = Traits { two_frames: true, target_limit: (8, true), ..F002B };
+const F002B_C: Traits = Traits { frames: Some(2), full: 1, target_limit: (8, true), ..F002B };
+/// PY32F040 Datasheet V1.1 table 5-39 has the limits: 24 MHz for a controller,
+/// and for a target 18 MHz, a quarter of the fastest PCLK.
+const F040: Traits = Traits {
+    frames: Some(4),
+    full: 3,
+    packs: false,
+    cr2_reserved: 0xFF << 8 | 1 << 3,
+    fastest: 24_000_000,
+    target_limit: (4, true),
+    nss_setup: 2,
+    has_an1034: true,
+    ..F002B
+};
 
 fn add_with(description: &PeripheralDescription, traits: &'static Traits, cx: &mut Context) {
     let name = &description.name;
@@ -414,7 +471,8 @@ impl<'a> Shifter<'a> {
 
     /// Report an SCK that is faster than the datasheet allows.
     fn check_frequency(&self) {
-        let too_fast = self.cx.nets(|_, clock| clock.hz() / (2 * self.half) > FASTEST);
+        let fastest = self.cx.regs(|regs| regs.traits.fastest);
+        let too_fast = self.cx.nets(|_, clock| clock.hz() / (2 * self.half) > fastest);
         if too_fast {
             let time = self.cx.nets(|_, clock| clock.time_of_edge(self.cx.now()));
             self.cx.report(Finding::clock_frequency(self.pins.sck_net, time, BY));
@@ -486,6 +544,9 @@ impl<'a> Shifter<'a> {
                 // The trailing edge of the bit before shifted this one.
                 shift_out();
             }
+            if index == self.bits - 1 {
+                self.cx.regs(|regs| regs.last_bit = true);
+            }
             self.until(leading).await?;
             read(&mut captured);
             self.drive(self.pins.sck, !self.idle);
@@ -554,6 +615,8 @@ pub struct Regs {
     rx: VecDeque<u8>,
     /// A frame is under way, or the next one is about to start.
     shifting: bool,
+    /// The last bit of a controller's frame is under way.
+    last_bit: bool,
     /// SPE was cleared in a receive-only mode, whose last frame is still
     /// under way.
     stopping: bool,
@@ -604,6 +667,7 @@ impl Regs {
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             shifting: false,
+            last_bit: false,
             stopping: false,
             last_received: false,
             target: Target::IDLE,
@@ -632,7 +696,7 @@ impl Regs {
 
     /// The bytes that each FIFO holds.
     fn capacity(&self) -> usize {
-        if self.traits.two_frames { 2 * self.frame_bytes() } else { FIFO }
+        self.traits.frames.map_or(FIFO, |frames| frames * self.frame_bytes())
     }
 
     fn running(&self) -> bool {
@@ -664,6 +728,7 @@ impl Regs {
     /// Take the next frame, if there is one, from TXFIFO to the shift
     /// register if it sends.
     fn take_frame(&mut self) -> Option<Frame> {
+        self.last_bit = false;
         if !self.has_frame() {
             return None;
         }
@@ -721,14 +786,18 @@ impl Regs {
         if self.is_target() {
             return self.target_busy();
         }
+        let ends = if self.sends() { self.tx.is_empty() } else { self.stopping };
+        if self.traits.has_an1034 && self.last_bit && ends {
+            return false;
+        }
         self.busy() && self.cr1 & (MSTR | BIDIMODE | BIDIOE) != MSTR | BIDIMODE
     }
 
     /// A FIFO's level as FTLVL and FRLVL give it: empty, a quarter, a
     /// half, or full, which section 27.4.3 says FTLVL is above a half.
     fn level(&self, fifo: &VecDeque<u8>) -> u32 {
-        let most = if self.traits.two_frames { 1 } else { 3 };
-        fifo.len().min(most) as u32
+        let units = if self.traits.frames.is_some() { self.frame_bytes() } else { 1 };
+        (fifo.len().div_ceil(units) as u32).min(self.traits.full)
     }
 
     fn sr(&self) -> u32 {
@@ -826,6 +895,19 @@ impl Regs {
         if size == Size::Byte || odd { 1 } else { 2 }
     }
 
+    /// A fault if an access to SPI_DR of `bytes` bytes does not go with the
+    /// size of a frame.
+    fn check_size(&self, bytes: usize) -> Result<(), PeripheralFault> {
+        let what = match bytes.cmp(&self.frame_bytes()) {
+            Ordering::Less => "a byte access to SPI_DR with frames of 16 bits",
+            Ordering::Greater if !self.traits.packs => {
+                "a half-word access to SPI_DR with frames of 8 bits"
+            }
+            _ => return Ok(()),
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
     // ---- pins ----
 
     /// Drive a controller's pins as NSS's settings ask, outside a frame: SCK
@@ -907,11 +989,7 @@ impl Regs {
     // LDMA_RX. The model gives 0.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
-        if bytes < self.frame_bytes() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a byte read of SPI_DR with frames of 16 bits",
-            });
-        }
+        self.check_size(bytes)?;
         if self.rx.len() < bytes {
             cx.report(Finding::undefined_register(cx.time(), "SPI_DR with too little in RXFIFO"));
         }
@@ -924,11 +1002,7 @@ impl Regs {
     /// Put a byte in TXFIFO, or two for a half-word.
     fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
-        if bytes < self.frame_bytes() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a byte write to SPI_DR with frames of 16 bits",
-            });
-        }
+        self.check_size(bytes)?;
         if !self.sends() {
             // Section 27.3.9.1: the FIFOs are used "in all SPI modes except for
             // receiver-only mode".
@@ -1062,6 +1136,7 @@ impl Regs {
         self.pclk = shared.clocks.apb_divider();
         self.enabled += 1;
         self.shifting = false;
+        self.last_bit = false;
         self.stopping = false;
         self.enable_pins(on && self.running(), cx);
         self.switch_target(cx);
@@ -1070,7 +1145,7 @@ impl Regs {
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let mut value = value;
-        if self.traits.two_frames && value & CLRTXFIFO != 0 {
+        if self.traits.frames.is_some() && value & CLRTXFIFO != 0 {
             // PY32F002B-C Reference Manual V1.0 section 21.4.2: "Set by
             // software and reset by hardware", and "written only when SPI is
             // disabled (SPE = '0') for valid operation".
@@ -1078,8 +1153,8 @@ impl Regs {
             self.tx.clear();
             value &= !CLRTXFIFO;
         }
-        if let Some(&(_, what)) = CR2_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(PeripheralFault::Unmodelled { what });
+        if value & self.traits.cr2_reserved != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR2" });
         }
         let value = value & !CR2_READ_ONLY;
         let changed = self.cr2 ^ value;

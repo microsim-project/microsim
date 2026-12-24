@@ -18,6 +18,7 @@ use crate::py32f030::{Config, Standalone, device};
 
 mod f002b;
 mod f002b_c;
+mod f040;
 mod gate;
 mod target;
 
@@ -824,9 +825,9 @@ fn a_byte_access_to_spi_dr_with_16_bit_frames_is_a_fault() {
     let mut b = bench();
     b.set(reg::CR2, SIXTEEN).set(reg::CR1, CONTROLLER | SPE);
     let text = b.mcu.write(SPI1 + reg::DR, Size::Byte, 1).unwrap_err().to_string();
-    assert!(text.contains("a byte write to SPI_DR with frames of 16 bits"), "{text}");
+    assert!(text.contains("a byte access to SPI_DR with frames of 16 bits"), "{text}");
     let text = b.mcu.read(SPI1 + reg::DR, Size::Byte).unwrap_err().to_string();
-    assert!(text.contains("a byte read of SPI_DR with frames of 16 bits"), "{text}");
+    assert!(text.contains("a byte access to SPI_DR with frames of 16 bits"), "{text}");
 }
 
 /// Reading more than RXFIFO holds is a finding. Allowed, the read gives what is

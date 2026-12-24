@@ -65,6 +65,8 @@ pub(super) struct Target {
     /// The frame that goes out, and the bits that have come in.
     out: Option<u16>,
     received: u16,
+    /// It has sent a frame since SPE was set.
+    has_sent: bool,
     /// What MISO has during a frame, and with CPHA after it.
     miso: Drive,
     /// What the target drives MISO with.
@@ -85,6 +87,7 @@ impl Target {
         last_edge: None,
         out: None,
         received: 0,
+        has_sent: false,
         miso: Drive::Unknown,
         driven: Drive::HighZ,
         release: None,
@@ -156,13 +159,14 @@ impl Regs {
         let selected = self.selected(cx);
         if selected && !self.target.selected {
             let nss_fell = (self.cr1 & SSM == 0).then_some(now);
-            let Target { seen, sck, driven, .. } = self.target;
+            let Target { seen, sck, driven, has_sent, .. } = self.target;
             self.target = Target {
                 selected,
                 nss_fell,
                 seen,
                 sck,
                 driven,
+                has_sent,
                 nss: self.target.nss,
                 ..Target::IDLE
             };
@@ -329,12 +333,18 @@ impl Regs {
             });
         }
         if let Some(fell) = self.target.nss_fell.filter(|_| self.target.last_edge.is_none())
-            && cycles(fell, time, cx) < 4 * self.pclk
+            && cycles(fell, time, cx) < self.traits.nss_setup * self.pclk
         {
-            // Table 5-35, tsu(NSS): 4 Tpclk.
+            // Table 5-35, tsu(NSS): 4 Tpclk. 2 in table 5-39 of the PY32F040
+            // Datasheet V1.1.
             cx.report(Finding::setup_time(self.pins.nss_in, time, BY));
         }
         let sends = self.sends() && self.tx.len() >= self.frame_bytes();
+        if sends && self.traits.has_an1034 && self.target.has_sent {
+            let by = "an SPI target that sends a frame without SPE toggled since the last";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        self.target.has_sent |= sends;
         self.target.out = sends.then(|| self.pop_frame());
         if self.cr1 & CPHA == 0 {
             // It has been there since before the edge.

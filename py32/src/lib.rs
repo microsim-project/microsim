@@ -30,7 +30,8 @@
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
-//! watchdogs, the RTC, the timers, the LPTIM and the USARTs have models.
+//! watchdogs, the RTC, the timers, the LPTIM, the USARTs and the SPIs have
+//! models.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the

@@ -311,6 +311,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
         "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
+        "spi_f040" => (spi::add_f040, spi::REGISTERS, spi::SIGNALS),
         "syscfg_f040" => (syscfg::f040::add, syscfg::f040::REGISTERS, &[]),
         "tim14_f040" => (f040::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim15" => (f040::add_tim15, f040::TIM15_REGISTERS, f040::TIM15_SIGNALS),
