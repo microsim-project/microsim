@@ -1,5 +1,7 @@
 //! USART and LPUART, as on the STM32C0, the STM32G0 and the STM32F3.
 //!
+//! The STM32F4's and the PY32's, with one status register, is [`f4`].
+//!
 //! The USART is RM0490 rev 6 section 26, RM0444 rev 6 chapter 33 and RM0316 rev
 //! 10 chapter 29, the LPUART RM0444 rev 6 chapter 34. Asynchronous mode, 8 data
 //! bits, no parity, one or two stop bits, with the FIFOs disabled.
@@ -146,6 +148,8 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 ///
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+pub mod f4;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;

@@ -9,7 +9,9 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
