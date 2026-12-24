@@ -435,9 +435,9 @@ mod tests {
             let pwm = crate::pwm::Outputs::new(sim);
             let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
-            let uart_tx = [nets[0]; 2];
+            let uart = [0, 1].map(|index| crate::uart::Outputs::new(sim, index));
             let clocks = outputs::wires(sim);
-            let outputs = crate::Outputs { xip: nets, uart_tx, pio, pwm, spi, i2c, clocks };
+            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
             let pins = Characteristics {

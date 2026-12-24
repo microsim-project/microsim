@@ -95,6 +95,8 @@ struct Shared {
     uarts_enabled: u32,
     /// How often RESETS has put each UART into reset.
     uart_resets: [u32; 2],
+    /// The UARTs' transmit data and DREQs.
+    uart: [uart::Outputs; 2],
     /// How often RESETS has put PIO0 and PIO1 into reset.
     pio_resets: [u32; 2],
     /// How often RESETS has put the DMA into reset.
@@ -130,8 +132,8 @@ struct Outputs {
     /// The SSI's outputs for the QSPI bank's pads, in the order of
     /// [`pad::QSPI`].
     xip: [NetId; 6],
-    /// The UARTs' transmit data.
-    uart_tx: [NetId; 2],
+    /// The UARTs' transmit data and DREQs.
+    uart: [uart::Outputs; 2],
     /// The PIO blocks' output levels and output enables.
     pio: [pio::Outputs; 2],
     /// The PWM's outputs.
@@ -159,14 +161,14 @@ impl Shared {
         rosc_hz: u64,
         crystal: oscillator::Pins,
     ) -> Shared {
-        let Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks } = outputs;
+        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
             pad::Pad::new(sim, named, characteristics, pad::QSPI_RESET[pin], signal)
         });
         let bank0 = std::array::from_fn(|pin| {
-            let signal = pad::Signal::of_gpio(pin, uart_tx);
+            let signal = pad::Signal::of_gpio(pin, uart.map(|outputs| outputs.txd.0));
             let named = (pad::GPIOS[pin], gpios[pin]);
             let pad = pad::Pad::new(sim, named, characteristics, pad::GPIO_RESET, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
@@ -206,6 +208,7 @@ impl Shared {
             pwm,
             spi,
             i2c,
+            uart,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

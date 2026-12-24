@@ -351,9 +351,9 @@ struct Context<'a, 'b> {
     /// The nets of the SSI's outputs for the pins of the QSPI bank, in
     /// the order of [`pad::QSPI`].
     xip: [NetId; 6],
-    /// The nets of the transmit data and of the receive data of UART0 and
-    /// UART1.
-    uart_tx: [NetId; 2],
+    /// The transmit data and DREQs of UART0 and UART1.
+    uart: [uart::Outputs; 2],
+    /// The nets of their receive data.
     uart_rx: [NetId; 2],
     /// The outputs of PIO0 and PIO1 to the pads.
     pio: [pio::Outputs; 2],
@@ -416,8 +416,7 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the UART's description has one interrupt")
     };
-    let txd = cx.sim.add_driver(cx.uart_tx[index], INTERNAL);
-    let block = Uart::new(index, interrupt, txd, cx.uart_rx[index]);
+    let block = Uart::new(index, interrupt, cx.uart[index], cx.uart_rx[index]);
     let uart = Bus { block, names: rules.names, reset: rules.reset };
     let id = cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
     cx.on_clk_peri.push(id);
@@ -459,7 +458,7 @@ fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 /// between its pins and the UARTs, the PWM and the SPIs, and the pins'
 /// interrupts.
 fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let tx = cx.uart_tx;
+    let tx = cx.uart.map(|outputs| outputs.txd.0);
     let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net, INTERNAL));
     let b = cx.pwm.inputs.map(|net| cx.sim.add_driver(net, INTERNAL));
     let [interrupt] = rules.interrupts[..] else {
@@ -499,7 +498,8 @@ fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let dreqs = std::array::from_fn(|dreq| match dreq {
         0..16 => cx.dreqs[dreq / 8][dreq % 8],
         16..20 => cx.spi[(dreq - 16) / 2].dreqs[dreq % 2],
-        _ => cx.i2c[(dreq - 20) / 2].dreqs[dreq % 2],
+        20..24 => cx.uart[(dreq - 20) / 2].dreqs[dreq % 2],
+        _ => cx.i2c[(dreq - 24) / 2].dreqs[dreq % 2],
     });
     let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
     let dma = Bus { block, names: rules.names, reset: rules.reset };
@@ -619,7 +619,7 @@ impl Describe for Config {
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
         let windows = [memory("xip")?, memory("xip_cache")?];
-        let uart_tx = ["UART0_TX", "UART1_TX"].map(|name| sim.add_net(name));
+        let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.add_net(name));
         let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
         let pwm = pwm::Outputs::new(sim);
@@ -639,7 +639,7 @@ impl Describe for Config {
             builder,
             sim,
             xip,
-            uart_tx,
+            uart,
             uart_rx,
             pio,
             pwm,
@@ -692,7 +692,7 @@ impl Describe for Config {
                 pads: pins,
             }));
         }
-        let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks };
+        let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {

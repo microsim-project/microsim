@@ -87,7 +87,7 @@ fn treq(dreq: u32) -> u32 {
 // TREQ_SEL's requests (tables 120 and 125).
 const DREQ_PIO0_TX0: u32 = 0;
 const DREQ_PIO0_RX0: u32 = 4;
-const DREQ_UART0_TX: u32 = 20;
+const DREQ_ADC: u32 = 36;
 const TREQ_TIMER0: u32 = 0x3B;
 const TREQ_TIMER1: u32 = 0x3C;
 
@@ -794,9 +794,9 @@ fn a_reset_stops_the_channels() {
 fn a_channel_paced_by_another_peripherals_dreq_is_not_modelled() {
     let mut chip = chip();
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
-    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(DREQ_UART0_TX) | COPY);
+    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(DREQ_ADC) | COPY);
     let written = chip.write(DMA + AL3_READ_ADDR_TRIG, Size::Word, FROM);
-    assert_eq!(written, Err(unmodelled("a DMA channel paced by DREQ_UART0_TX")));
+    assert_eq!(written, Err(unmodelled("a DMA channel paced by DREQ_ADC")));
 
     let mut chip = self::chip();
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
@@ -811,11 +811,11 @@ fn a_channel_paced_by_another_peripherals_dreq_is_not_modelled() {
 fn a_chained_channel_that_is_paced_by_another_peripheral_stops_the_run() {
     let mut chip = chip();
     write_ch(&mut chip, 1, TRANS_COUNT, 1);
-    write_ch(&mut chip, 1, AL1_CTRL, EN | treq(DREQ_UART0_TX) | COPY);
+    write_ch(&mut chip, 1, AL1_CTRL, EN | treq(DREQ_ADC) | COPY);
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
     write_ch(&mut chip, 0, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(1));
     let stopped = chip.advance_to(chip.time_of_cycle(START + 4));
-    assert_eq!(stopped, Err(unmodelled("a DMA channel paced by DREQ_UART0_TX")));
+    assert_eq!(stopped, Err(unmodelled("a DMA channel paced by DREQ_ADC")));
 }
 
 /// DATA_SIZE 3 is none of the sizes table 125 gives.

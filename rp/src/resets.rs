@@ -102,10 +102,13 @@ impl Block for Resets {
                     shared.rtc_resets += 1;
                     shared.rtc_free_from = Some(microsim_core::sim::Time::ZERO);
                 }
+                // A UART in reset requests no DMA transfers.
+                let mut quiet_uarts = Vec::new();
                 for (uart, name) in ["UART0", "UART1"].into_iter().enumerate() {
                     if !shared.held & value & bit(name).expect("RESETS has the UARTs") != 0 {
                         shared.uarts_enabled &= !(1 << uart);
                         shared.uart_resets[uart] += 1;
+                        quiet_uarts.push(shared.uart[uart]);
                     }
                 }
                 // A PIO block in reset drives nothing.
@@ -154,6 +157,9 @@ impl Block for Resets {
                     pwm.quiet(cx);
                 }
                 for outputs in quiet_spis {
+                    outputs.quiet(cx);
+                }
+                for outputs in quiet_uarts {
                     outputs.quiet(cx);
                 }
                 for outputs in quiet_i2cs {

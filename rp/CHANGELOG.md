@@ -22,6 +22,8 @@ What changes for users of `microsim-rp`.
   ENABLE runs and sets BADWRITE, and one enabled before STARTUP is written
   counts its delay from that write. `clk_peri`, which has no divider, takes a
   divisor of 1.
+- RP2040: the DMA sends and receives through the UARTs, paced by their DREQs, and
+  UARTDMACR has a model.
 
 ## 0.1.0
 

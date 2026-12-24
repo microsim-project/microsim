@@ -1,5 +1,5 @@
-//! The DREQs of the FIFOs of the PIO blocks, the SPIs and the I2Cs, and of the
-//! PWM's wraps, which pace the DMA's channels: nets inside the chip
+//! The DREQs of the FIFOs of the PIO blocks, the SPIs, the UARTs and the I2Cs,
+//! and of the PWM's wraps, which pace the DMA's channels: nets inside the chip
 //! (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
 //!
 //! The DMA keeps a counter for each channel, which "Each 1-clock pulse on
@@ -8,7 +8,7 @@
 //! peripheral has capacity for" (section 2.5.3.2). The datasheet does not
 //! say when a peripheral pulses. So here a DREQ carries the capacity
 //! itself instead of pulses: the words its FIFO has room for, or holds, as
-//! a number on four nets, from which the DMA works out its count. That
+//! a number on six nets, from which the DMA works out its count. That
 //! holds while the DMA is the only one to use the FIFO.
 //!
 //! The DMA sees the words as the block drove them at the edge before, as
@@ -17,7 +17,7 @@
 //!
 //! "the user must not access a FIFO which is currently being serviced by
 //! the DMA", and "multiple channels should not be connected to the same
-//! DREQ", as that makes the counts go wrong. A fifth net says whether a
+//! DREQ", as that makes the counts go wrong. Another net says whether a
 //! busy channel is paced by the DREQ, and the block faults when a core
 //! accesses its FIFO then. The DMA faults on a second busy channel.
 //!
@@ -43,12 +43,12 @@ use crate::pio::just_before;
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
-/// The nets that carry a DREQ's number of words: enough for an I2C's FIFO
-/// of 16.
-const BITS: usize = 5;
+/// The nets that carry a DREQ's number of words: enough for a UART's FIFO
+/// of 32.
+const BITS: usize = 6;
 
-/// A DREQ of a FIFO of a PIO block, an SPI or an I2C, and whether a busy DMA
-/// channel is paced by it.
+/// A DREQ of a FIFO of a PIO block, an SPI, a UART or an I2C, and whether a
+/// busy DMA channel is paced by it.
 #[derive(Clone, Copy)]
 pub(crate) struct Dreq {
     /// The number of words, a bit on each, the lowest first. The block

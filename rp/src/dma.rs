@@ -21,17 +21,17 @@
 //! A channel issues a transfer only while its TREQ_SEL allows: always for
 //! a permanent request, and otherwise while its counter of requests is not
 //! 0, which each transfer it issues lowers by one (section 2.5.3.2). The
-//! DREQs of the PIO blocks, the SPIs and the I2Cs are in [`crate::dreq`]: the
-//! counter is worked out from the words a FIFO has room for or holds. A
+//! DREQs of the PIO blocks, the SPIs, the UARTs and the I2Cs are in
+//! [`crate::dreq`]: the counter is worked out from the words a FIFO has room for or holds. A
 //! pacing timer requests
 //! X/Y times a cycle (table 145), from the cycle TIMERn was written, and a
 //! channel counts its requests from the cycle it starts. So does a channel
 //! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap.
 //!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
-//! other than a PIO block, an SPI, an I2C and the PWM, two busy channels paced
-//! by the same DREQ, a pacing timer with Y 0 or X greater than Y, a write to
-//! DBG_CTDREQ, the sniffer and FIFO_LEVELS.
+//! other than a PIO block, an SPI, a UART, an I2C and the PWM, two busy
+//! channels paced by the same DREQ, a pacing timer with Y 0 or X greater than
+//! Y, a write to DBG_CTDREQ, the sniffer and FIFO_LEVELS.
 // TODO: check on hardware how many cycles pass from a trigger to the first
 // read and from a read to its write, whether a trigger in a cycle at which
 // the DMA has issued a transfer waits for the next, whether a channel that
@@ -118,10 +118,11 @@ const PERMANENT: u32 = 0x3F;
 const TREQ_TIMER0: u32 = 59;
 /// The DREQs that carry words, by their numbers (table 120): those of the
 /// PIO blocks, PIO0's TX FIFOs, its RX FIFOs and then PIO1's, and those of
-/// the SPIs, SPI0's TX and RX and then SPI1's, 0 to 19, and those of the
-/// I2Cs, I2C0's TX and RX and then I2C1's, 32 to 35. The DMA keeps them in
-/// that order, by their indices: see [`word_dreq`].
-const WORD_DREQS: usize = 24;
+/// the SPIs, SPI0's TX and RX and then SPI1's, and of the UARTs in the same
+/// order, 0 to 23, and those of the I2Cs, I2C0's TX and RX and then I2C1's, 32
+/// to 35. The DMA keeps them in that order, by their indices: see
+/// [`word_dreq`].
+const WORD_DREQS: usize = 28;
 /// DREQ_I2C0_TX, the first of the I2Cs' (table 120).
 const DREQ_I2C0_TX: usize = 32;
 /// The DREQs of the PWM's wraps, DREQ_PWM_WRAP0 to DREQ_PWM_WRAP7, from
@@ -132,11 +133,7 @@ const PWM_DREQS: usize = 8;
 const DREQS: u32 = 40;
 /// The other DREQs, by their numbers (table 120), and what a channel paced
 /// by one meets.
-const UNMODELLED_DREQS: [(u32, &str); 8] = [
-    (20, "a DMA channel paced by DREQ_UART0_TX"),
-    (21, "a DMA channel paced by DREQ_UART0_RX"),
-    (22, "a DMA channel paced by DREQ_UART1_TX"),
-    (23, "a DMA channel paced by DREQ_UART1_RX"),
+const UNMODELLED_DREQS: [(u32, &str); 4] = [
     (36, "a DMA channel paced by DREQ_ADC"),
     (37, "a DMA channel paced by DREQ_XIP_STREAM"),
     (38, "a DMA channel paced by DREQ_XIP_SSITX"),
@@ -147,8 +144,8 @@ const UNMODELLED_DREQS: [(u32, &str); 8] = [
 /// if it is one of them.
 fn word_dreq(dreq: usize) -> Option<usize> {
     match dreq {
-        0..20 => Some(dreq),
-        DREQ_I2C0_TX..36 => Some(dreq - DREQ_I2C0_TX + 20),
+        0..24 => Some(dreq),
+        DREQ_I2C0_TX..36 => Some(dreq - DREQ_I2C0_TX + 24),
         _ => None,
     }
 }
@@ -322,7 +319,7 @@ struct Channel {
 enum Pacing {
     /// "Permanent request, for unpaced transfers".
     Permanent,
-    /// A DREQ that carries words, of a PIO block or an SPI, 0 to 19.
+    /// A DREQ that carries words, by its index: see [`word_dreq`].
     Dreq(usize),
     /// The DREQ of a PWM slice's wraps, 0 to 7 for DREQ_PWM_WRAP0 to
     /// DREQ_PWM_WRAP7.
@@ -475,15 +472,15 @@ pub(crate) struct Dma {
     intf: [u32; 2],
     /// The numbers of the interrupts IRQ_0 and IRQ_1.
     interrupts: [u32; 2],
-    /// The DREQs of the PIO blocks, the SPIs and the I2Cs, by their
-    /// indices: see [`word_dreq`].
+    /// The DREQs of the PIO blocks, the SPIs, the UARTs and the I2Cs, by
+    /// their indices: see [`word_dreq`].
     dreqs: [Dreq; WORD_DREQS],
     /// The DREQs of the PWM's wraps.
     wraps: [Pulse; PWM_DREQS],
     /// The DREQs last said to pace a busy channel, one bit each: those of
     /// the PIO blocks, the SPIs and the I2Cs and then those of the PWM. The
     /// nets show a drive only once the access is over, so they cannot say.
-    served: u32,
+    served: u64,
     timers: [Timer; TIMERS],
     requests: Requests,
     /// The high priority channels still to be served in this round of
@@ -580,10 +577,11 @@ impl Dma {
     /// its pacing allows: as many as its counter of requests (section
     /// 2.5.3.2). With the timers' requests counted.
     ///
-    /// For a DREQ of a PIO block, an SPI or an I2C, that is the words the FIFO
-    /// has room for or holds, as the DMA sees them, less the transfer to a TX
-    /// FIFO the channel issued at the edge before, which the words do not show
-    /// yet: it writes at this edge, and the words show it from the next.
+    /// For a DREQ of a PIO block, an SPI, a UART or an I2C, that is the words
+    /// the FIFO has room for or holds, as the DMA sees them, less the transfer
+    /// to a TX FIFO the channel issued at the edge before, which the words do
+    /// not show yet: it writes at this edge, and the words show it from the
+    /// next.
     fn credits(&self, index: usize, bus: &BusCx) -> u32 {
         let channel = &self.channels[index];
         match channel.pacing() {
@@ -645,8 +643,8 @@ impl Dma {
         (nets, next)
     }
 
-    /// Say on each DREQ of the PIO blocks, the SPIs, the I2Cs and the PWM
-    /// whether a busy channel is paced by it.
+    /// Say on each DREQ of the PIO blocks, the SPIs, the UARTs, the I2Cs and
+    /// the PWM whether a busy channel is paced by it.
     fn serve(&mut self, cx: &mut BusCx) {
         let pacings = (0..WORD_DREQS).map(Pacing::Dreq).chain((0..PWM_DREQS).map(Pacing::Wrap));
         let served = pacings

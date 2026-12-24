@@ -11,13 +11,18 @@
 //!
 //! Characters of 8 bits without parity and with one stop bit, through the
 //! FIFOs, and the transmit, receive, receive timeout, framing error and
-//! overrun error interrupts.
+//! overrun error interrupts, and the DREQs that pace the DMA (see
+//! [`crate::dreq`]). Those carry how many characters the FIFOs have room
+//! for or hold, which is what the single requests of section 4.2.5 ask for.
 //!
 //! A fault when selected: character mode, with the FIFOs disabled, other
 //! word lengths, parity, two stop bits, breaks, sent or received,
 //! hardware flow control, the modem status outputs and interrupts,
-//! loopback, IrDA and DMA. UARTRSR, UARTILPR and the identification
-//! registers have no model. The modem status inputs read as 0 in UARTFR.
+//! loopback and IrDA. A core's access to a FIFO while a busy DMA channel is
+//! paced by its DREQ is a fault too, as "the user must not access a FIFO which
+//! is currently being serviced by the DMA" (section 2.5.3.2). UARTRSR, UARTILPR
+//! and the identification registers have no model. The modem status inputs read
+//! as 0 in UARTFR.
 //!
 //! # Timing model
 //!
@@ -65,10 +70,11 @@ use std::collections::VecDeque;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{first, join};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{self, first, join};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::dreq::Dreq;
 use crate::{Shared, clocks};
 
 const UARTDR: u32 = 0x000;
@@ -147,6 +153,45 @@ const TX: u32 = 1 << 5;
 const RX: u32 = 1 << 4;
 const INTERRUPTS: u32 = 0x7F0;
 const MODEM: u32 = 0xF;
+/// The error interrupts, whose OR is UARTEINTR (section 4.2.6.5).
+const ERRORS: u32 = 0xF << 7;
+
+// UARTDMACR (table 460).
+const DMAONERR: u32 = 1 << 2;
+const TXDMAE: u32 = 1 << 1;
+const RXDMAE: u32 = 1 << 0;
+
+/// The electrical characteristics of the drivers on nets inside the chip,
+/// which nothing outside it loads.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+/// A UART's transmit data, a net inside the chip with the UART's driver on
+/// it, and its DREQs.
+#[derive(Clone, Copy)]
+pub(crate) struct Outputs {
+    pub txd: (NetId, DriverId),
+    /// DREQ_UARTn_TX and DREQ_UARTn_RX (table 120).
+    pub dreqs: [Dreq; 2],
+}
+
+impl Outputs {
+    /// The outputs of UART `index`, and its DREQs, with no characters.
+    pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
+        let net = sim.add_net(format!("UART{index}_TX"));
+        let txd = (net, sim.add_driver(net, INTERNAL));
+        let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_UART{index}_{fifo}"), 0));
+        Outputs { txd, dreqs }
+    }
+
+    /// Have the DREQs carry no characters, as after reset.
+    pub(crate) fn quiet(&self, cx: &mut BusCx) {
+        for dreq in &self.dreqs {
+            if dreq.words(cx.nets) != 0 {
+                dreq.offer(0, cx);
+            }
+        }
+    }
+}
 
 /// How many characters a FIFO holds at the trigger point `select` of
 /// UARTIFLS (table 455): an eighth, a quarter, a half, three quarters or
@@ -182,8 +227,8 @@ pub(crate) struct Uart {
     index: usize,
     /// The number of its interrupt.
     interrupt: u32,
-    /// Its driver on the net of the transmit data.
-    txd: DriverId,
+    /// Its transmit data and its DREQs.
+    outputs: Outputs,
     /// The net of the receive data.
     rxd: NetId,
     ibrd: u32,
@@ -195,6 +240,7 @@ pub(crate) struct Uart {
     cr: u32,
     ifls: u32,
     imsc: u32,
+    dmacr: u32,
     /// The raw interrupt status.
     ris: u32,
     /// The interrupts among them that were raised at the cycle
@@ -204,6 +250,8 @@ pub(crate) struct Uart {
     tx: VecDeque<u8>,
     /// The received characters, with their error bits as in UARTDR.
     rx: VecDeque<u16>,
+    /// The characters the DREQs last carried, TX's and RX's.
+    offered: [usize; 2],
     /// A character is on its way out, or in.
     sending: bool,
     receiving: bool,
@@ -220,11 +268,11 @@ pub(crate) struct Uart {
 }
 
 impl Uart {
-    pub(crate) fn new(index: usize, interrupt: u32, txd: DriverId, rxd: NetId) -> Uart {
+    pub(crate) fn new(index: usize, interrupt: u32, outputs: Outputs, rxd: NetId) -> Uart {
         Uart {
             index,
             interrupt,
-            txd,
+            outputs,
             rxd,
             ibrd: 0,
             fbrd: 0,
@@ -233,11 +281,13 @@ impl Uart {
             cr: CR_RESET,
             ifls: IFLS_RESET,
             imsc: 0,
+            dmacr: 0,
             ris: 0,
             fresh: 0,
             raised_at: 0,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
+            offered: [0; 2],
             sending: false,
             receiving: false,
             overrun: false,
@@ -276,6 +326,39 @@ impl Uart {
         }
         self.fresh |= new;
         self.ris |= new;
+    }
+
+    /// Have the DREQs carry what the FIFOs have room for and hold.
+    fn update(&mut self, cx: &mut BusCx) {
+        // "All request signals are deasserted if the UART is disabled or the
+        // relevant DMA enable bit, TXDMAE or RXDMAE, in the DMA Control
+        // Register, UARTDMACR, is cleared" (section 4.2.5).
+        let enabled = |dmae: u32| self.cr & UARTEN != 0 && self.dmacr & dmae != 0;
+        // "If this bit is set to 1, the DMA receive request outputs [...]
+        // are disabled when the UART error interrupt is asserted" (table
+        // 460).
+        let error = self.dmacr & DMAONERR != 0 && self.ris & self.imsc & ERRORS != 0;
+        let words = [
+            if enabled(TXDMAE) { DEPTH - self.tx.len() } else { 0 },
+            if enabled(RXDMAE) && !error { self.rx.len() } else { 0 },
+        ];
+        for (index, dreq) in self.outputs.dreqs.iter().enumerate() {
+            if words[index] != self.offered[index] {
+                dreq.offer(words[index], cx);
+            }
+        }
+        self.offered = words;
+    }
+
+    /// Refuse a core's access to the FIFO with the DREQ `dreq`, 0 for TX
+    /// and 1 for RX, while a busy DMA channel is paced by it: "the user
+    /// must not access a FIFO which is currently being serviced by the
+    /// DMA" (section 2.5.3.2).
+    fn check_served(&self, dreq: usize, cx: &BusCx) -> Result<(), Refused> {
+        if !cx.outside() && self.outputs.dreqs[dreq].served(cx.nets) {
+            return Err(Refused::Unmodelled("a core's access to a UART FIFO that the DMA serves"));
+        }
+        Ok(())
     }
 
     /// Whether the model has the UART as `cr`, `lcr_h` and `divisor` set
@@ -341,7 +424,7 @@ impl Uart {
 
     /// Take the next character out of the transmit FIFO, if the
     /// transmitter is enabled and has one.
-    fn send(&mut self, cx: &BusCx) -> Option<(u8, Frame)> {
+    fn send(&mut self, cx: &mut BusCx) -> Option<(u8, Frame)> {
         self.sync(cx);
         if self.cr & (UARTEN | TXE) != UARTEN | TXE {
             return None;
@@ -353,6 +436,7 @@ impl Uart {
             self.raise(TX, cx.cycle);
         }
         self.sending = true;
+        self.update(cx);
         Some((character, self.frame(cx)))
     }
 
@@ -377,7 +461,7 @@ impl Uart {
 
     /// Take in the character `data` of `frame`, at the sample of its stop
     /// bit, which was high or not.
-    fn received(&mut self, frame: Frame, data: u8, stop: bool, cx: &BusCx) {
+    fn received(&mut self, frame: Frame, data: u8, stop: bool, cx: &mut BusCx) {
         if self.sync(cx) || frame.resets != self.resets {
             return;
         }
@@ -404,6 +488,7 @@ impl Uart {
             self.raise(level | if stop { 0 } else { FE }, cx.cycle);
         }
         self.timeout_at = Some(edge(frame, STOP_SAMPLE + 32 * 16));
+        self.update(cx);
     }
 }
 
@@ -437,7 +522,7 @@ pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
 /// the Least Significant Bit (LSB) first", and the stop bit (section
 /// 4.2.2.6).
 async fn transmit(cx: &Cx<Bus<Uart>>) {
-    let txd = cx.regs(|uart| uart.block.txd);
+    let txd = cx.regs(|uart| uart.block.outputs.txd.1);
     // The marking state.
     cx.drive(txd, Drive::High);
     loop {
@@ -527,6 +612,7 @@ impl Block for Uart {
         }
         match offset {
             UARTDR => {
+                self.check_served(1, cx)?;
                 // The reset value of the data is "undef" (table 447), and
                 // nothing says what an empty FIFO reads as.
                 let empty = "a read of UARTDR with the receive FIFO empty";
@@ -543,6 +629,7 @@ impl Block for Uart {
                 if self.rx.is_empty() {
                     self.ris &= !RT;
                 }
+                self.update(cx);
                 Ok(u32::from(character))
             }
             UARTFR => {
@@ -569,7 +656,7 @@ impl Block for Uart {
             // Write-only in table 459, which does not say what a read
             // returns.
             UARTICR => Err(Refused::Unmodelled("a read of the write-only UARTICR")),
-            UARTDMACR => Ok(0),
+            UARTDMACR => Ok(self.dmacr),
             _ => Err(Refused::NoModel),
         }
     }
@@ -581,6 +668,7 @@ impl Block for Uart {
         }
         match offset {
             UARTDR => {
+                self.check_served(0, cx)?;
                 if self.tx.len() == DEPTH {
                     let full = "a write to UARTDR with the transmit FIFO full";
                     return Err(Refused::Unmodelled(full));
@@ -638,21 +726,24 @@ impl Block for Uart {
                 return Err(Refused::Unmodelled("a write to a read-only register"));
             }
             UARTICR => self.ris &= !(value & INTERRUPTS),
-            UARTDMACR => {
-                if value & 7 != 0 {
-                    return Err(Refused::Unmodelled("DMA"));
-                }
-            }
+            UARTDMACR => self.dmacr = value & (DMAONERR | TXDMAE | RXDMAE),
             _ => return Err(Refused::NoModel),
         }
+        self.update(cx);
         Ok(())
     }
 
     fn reset(&mut self) {
         *self = Uart {
             resets: self.resets,
-            ..Uart::new(self.index, self.interrupt, self.txd, self.rxd)
+            ..Uart::new(self.index, self.interrupt, self.outputs, self.rxd)
         };
+    }
+
+    /// The DREQs have no characters, as after reset.
+    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
+        self.reset();
+        self.outputs.quiet(cx);
     }
 
     /// An interrupt raised at one edge of `clk_peri` is requested from the
@@ -1292,8 +1383,8 @@ mod tests {
     /// What the model does not have faults when it is selected.
     ///
     /// Tables 453 and 454 have the bits of UARTLCR_H and UARTCR, table 455 the
-    /// reserved trigger points, table 456 the modem status interrupts in bits 3
-    /// to 0, and table 460 the DMA enables.
+    /// reserved trigger points, and table 456 the modem status interrupts in
+    /// bits 3 to 0.
     #[test]
     fn what_the_model_lacks_is_a_fault() {
         let (mut chip, _) = enabled();
@@ -1311,7 +1402,6 @@ mod tests {
             (IFLS, 5, "a reserved trigger point of UARTIFLS"),
             (IFLS, 5 << 3, "a reserved trigger point of UARTIFLS"),
             (IMSC, 1 << 1, "the modem status interrupts"),
-            (DMACR, 1, "DMA"),
             (FR, 0, "a write to a read-only register"),
             (RIS, 0, "a write to a read-only register"),
         ] {
@@ -1669,5 +1759,211 @@ mod tests {
         }
         // The clocks can change again.
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Ok(()));
+    }
+
+    const DMA: u32 = 0x5000_0000;
+    const SRAM: u32 = 0x2000_0000;
+    const FROM: u32 = SRAM + 0x1000;
+    const TO: u32 = SRAM + 0x2000;
+    /// The TRANS_COUNT of DMA channel 0 (table 119).
+    const TRANS_COUNT: u32 = DMA + 0x08;
+    /// CTRL: INCR_READ and INCR_WRITE (table 125).
+    const INCR_READ: u32 = 1 << 4;
+    const INCR_WRITE: u32 = 1 << 5;
+    // UARTDMACR (table 460).
+    const DMAONERR: u32 = 1 << 2;
+    const TXDMAE: u32 = 1 << 1;
+    const RXDMAE: u32 = 1 << 0;
+    /// DREQ_UART0_TX and DREQ_UART0_RX (table 120).
+    const DREQ_UART0_TX: u32 = 20;
+    const DREQ_UART0_RX: u32 = 21;
+
+    /// Start DMA channel `channel` to transfer `count` bytes from `from` to
+    /// `to`, paced by `dreq` and with `incr` in CTRL, chaining to nothing.
+    fn dma(
+        chip: &mut Standalone,
+        channel: u32,
+        (from, to): (u32, u32),
+        count: u32,
+        (dreq, incr): (u32, u32),
+    ) {
+        let base = DMA + 0x40 * channel;
+        let ctrl = 1 | incr | channel << 11 | dreq << 15;
+        for (register, value) in [(0x00, from), (0x04, to), (0x08, count), (0x0C, ctrl)] {
+            chip.write(base + register, Size::Word, value).unwrap();
+        }
+    }
+
+    fn transfers_left(chip: &mut Standalone) -> u32 {
+        chip.read(TRANS_COUNT, Size::Word).unwrap()
+    }
+
+    /// The DMA sends from SRAM and receives into it, more characters than the
+    /// FIFOs hold, paced by the DREQs of each UART, here from a board that
+    /// wires TX to RX.
+    ///
+    /// Table 120: DREQ_UART0_TX is 20, DREQ_UART0_RX 21, DREQ_UART1_TX 22 and
+    /// DREQ_UART1_RX 23. Section 4.2.5: UARTTXDMASREQ "is asserted when there
+    /// is at least one empty location in the transmit FIFO", and UARTRXDMASREQ
+    /// "when the receive FIFO contains at least one character".
+    #[test]
+    fn the_dma_sends_and_receives_through_the_dreqs() {
+        for (uart, tx, rx, dreq) in [(UART0, 0, 1, 20), (UART1, 4, 5, 22)] {
+            let mut sim = Sim::new();
+            let rails = sim.add_supply("VCC", "GND", 3.3);
+            let wire = sim.add_net("LOOP");
+            let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+            let id = Mcu::builder("U1", config(&rom))
+                .pad(["GPIO0", "GPIO4"][tx / 4], wire)
+                .pad(["GPIO1", "GPIO5"][tx / 4], wire)
+                .rails(rails)
+                .build(&mut sim)
+                .unwrap();
+            let mut chip = Standalone { sim, id, rails };
+            chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+            for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0", "DMA"] {
+                release(&mut chip, name);
+            }
+            run(&mut chip, 1);
+            for pin in [tx as u32, rx] {
+                chip.write(IO_BANK0 + 8 * pin + 4, Size::Word, F2).unwrap();
+            }
+            let setup = [(IBRD, 4), (LCR_H, FORMAT), (DMACR, TXDMAE | RXDMAE), (CR, ENABLED)];
+            for (register, value) in setup {
+                chip.write(uart + register, Size::Word, value).unwrap();
+            }
+            run(&mut chip, 1);
+            let data: Vec<u32> = (0..40).map(|index| (0x31 * index) & 0xFF).collect();
+            for (addr, &byte) in (FROM..).zip(&data) {
+                chip.write(addr, Size::Byte, byte).unwrap();
+            }
+            dma(&mut chip, 1, (uart + DR, TO), 40, (dreq + 1, INCR_WRITE));
+            dma(&mut chip, 0, (FROM, uart + DR), 40, (dreq, INCR_READ));
+            run(&mut chip, 40 * 10 * BIT + BIT);
+            let received: Vec<u32> =
+                (TO..).take(40).map(|addr| chip.read(addr, Size::Byte).unwrap()).collect();
+            assert_eq!(received, data);
+            assert_eq!(chip.read(uart + RIS, Size::Word).unwrap() & (OE | FE), 0);
+        }
+    }
+
+    /// The DMA fills the transmit FIFO and no more: 32 characters, and the
+    /// one that is being sent.
+    ///
+    /// Section 4.2.1: the FIFOs enable "up to 32-bytes to be stored
+    /// independently in both transmit and receive modes". Section 2.5.3.2:
+    /// "the DMA attempts to keep as many transfers in flight as the peripheral
+    /// has capacity for".
+    #[test]
+    fn the_dma_fills_the_transmit_fifo_and_no_more() {
+        let (mut chip, _) = enabled();
+        release(&mut chip, "DMA");
+        write(&mut chip, DMACR, TXDMAE);
+        dma(&mut chip, 0, (FROM, UART0 + DR), 60, (DREQ_UART0_TX, INCR_READ));
+        run(&mut chip, 5 * BIT);
+        assert_eq!(transfers_left(&mut chip), 60 - 33);
+        assert_eq!(read(&mut chip, FR) & TXFF, TXFF);
+        run(&mut chip, 10 * BIT);
+        assert_eq!(transfers_left(&mut chip), 60 - 34);
+    }
+
+    /// The DREQs request nothing while the UART is disabled or its DMA for the
+    /// FIFO is.
+    ///
+    /// Section 4.2.5: "All request signals are deasserted if the UART is
+    /// disabled or the relevant DMA enable bit, TXDMAE or RXDMAE, in the DMA
+    /// Control Register, UARTDMACR, is cleared." Table 460: TXDMAE is bit 1.
+    #[test]
+    fn the_dreqs_request_only_with_the_uart_and_its_dma_enabled() {
+        let (mut chip, _) = enabled();
+        release(&mut chip, "DMA");
+        dma(&mut chip, 0, (FROM, UART0 + DR), 4, (DREQ_UART0_TX, INCR_READ));
+        write(&mut chip, DMACR, RXDMAE);
+        run(&mut chip, 10);
+        assert_eq!(transfers_left(&mut chip), 4, "its DMA disabled");
+        write(&mut chip, CR, 0x300);
+        write(&mut chip, DMACR, TXDMAE);
+        run(&mut chip, 10);
+        assert_eq!(transfers_left(&mut chip), 4, "the UART disabled");
+        write(&mut chip, CR, ENABLED);
+        run(&mut chip, 10);
+        assert_eq!(transfers_left(&mut chip), 0, "both enabled");
+    }
+
+    /// With DMAONERR the receive DREQ requests nothing while the error
+    /// interrupt is asserted, and without it the DMA goes on.
+    ///
+    /// Table 460, DMAONERR: "If this bit is set to 1, the DMA receive request
+    /// outputs, UARTRXDMASREQ or UARTRXDMABREQ, are disabled when the UART
+    /// error interrupt is asserted." Section 4.2.6: "Setting the appropriate
+    /// mask bit HIGH enables the interrupt."
+    #[test]
+    fn dmaonerr_stops_the_receive_dreq_while_the_error_interrupt_is_asserted() {
+        for (dmacr, imsc, left) in
+            [(RXDMAE | DMAONERR, FE, 4), (RXDMAE | DMAONERR, 0, 3), (RXDMAE, FE, 3)]
+        {
+            let (mut chip, host) = enabled();
+            release(&mut chip, "DMA");
+            write(&mut chip, DMACR, dmacr);
+            write(&mut chip, IMSC, imsc);
+            dma(&mut chip, 0, (UART0 + DR, TO), 4, (DREQ_UART0_RX, INCR_WRITE));
+            // A framing error.
+            send(&mut chip, host, 0x55, false);
+            run(&mut chip, 10);
+            assert_eq!(transfers_left(&mut chip), left, "{dmacr:#x} {imsc:#x}");
+            write(&mut chip, ICR, FE);
+            run(&mut chip, 10);
+            assert_eq!(transfers_left(&mut chip), 3, "the interrupt cleared");
+        }
+    }
+
+    /// UARTDMACR reads as written, and as 0 after the UART was in reset, which
+    /// ends its requests.
+    ///
+    /// Table 460: DMAONERR, TXDMAE and RXDMAE are bits 2 to 0, read-write, and
+    /// the rest is reserved.
+    #[test]
+    fn uartdmacr_reads_as_written_until_a_reset() {
+        let (mut chip, _) = enabled();
+        release(&mut chip, "DMA");
+        write(&mut chip, DMACR, 0xFFFF_FFFF);
+        assert_eq!(read(&mut chip, DMACR), 7);
+        chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 22).unwrap();
+        dma(&mut chip, 0, (FROM, UART0 + DR), 4, (DREQ_UART0_TX, INCR_READ));
+        run(&mut chip, 10);
+        assert_eq!(transfers_left(&mut chip), 4, "no request while in reset");
+        release(&mut chip, "UART0");
+        assert_eq!(read(&mut chip, DMACR), 0);
+    }
+
+    /// A core's access to a FIFO whose DREQ paces a busy DMA channel faults.
+    ///
+    /// Section 2.5.3.2: "the user must not access a FIFO which is currently
+    /// being serviced by the DMA."
+    #[test]
+    fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
+        // Wait for a word at the start of SRAM, and write it to the address
+        // it gives.
+        let mut chip = crate::tests::chip_running(&crate::tests::code(microsim_asm::thumb_asm!(
+            "
+                ldr r0, 2f
+            1:  ldr r1, [r0]
+                cmp r1, #0
+                beq 1b
+                str r1, [r1]
+                b .
+                .p2align 2
+            2:  .word 0x20000000
+            "
+        )));
+        for name in ["DMA", "UART0"] {
+            release(&mut chip, name);
+        }
+        dma(&mut chip, 0, (FROM, UART0 + DR), 4, (DREQ_UART0_TX, INCR_READ));
+        chip.write(SRAM, Size::Word, UART0 + DR).unwrap();
+        let at = chip.cycles();
+        let stopped = chip.advance_to(chip.time_of_cycle(at + 20));
+        let what = "a core's access to a UART FIFO that the DMA serves";
+        assert_eq!(stopped, Err(unmodelled(what)));
     }
 }
