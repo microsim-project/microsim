@@ -1877,6 +1877,37 @@ fn a_peripheral_interrupt_wakes_a_sleeping_armv7m_core() {
     assert_eq!(mcu.cpu.reg(7), 1, "the handler ran once");
 }
 
+/// A store that pipelines after a load takes no cycle of its own, and
+/// neither does an IT that folds (100166 0001-04 section 3.3.3 and table
+/// 3-1). The core is not asleep then, and runs on.
+#[test]
+fn an_armv7m_core_runs_on_after_an_instruction_that_takes_no_cycles() {
+    let (mut mcu, _) = m4_chip(
+        thumb_asm!(
+            "
+                .syntax unified
+                .cpu cortex-m4
+                .word 0x20001000, main
+                .thumb_func
+            main:
+                movw r0, #0
+                movt r0, #0x2000
+                ldr r1, [r0]
+                str r1, [r0, #4]
+                movs r2, #1
+                nop
+                it eq
+                moveq r3, #1
+                movs r4, #1
+                b .
+            "
+        ),
+        false,
+    );
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.reg(2), mcu.cpu.reg(4)), (1, 1), "stopped at {:#x}", mcu.cpu.pc);
+}
+
 /// Counts its starts in the first word of RAM, and requests a system reset
 /// on the first two, with AIRCR.SYSRESETREQ (DDI 0403E.e B3.2.6).
 const M4_RESETS_ITSELF_TWICE: &[u8] = thumb_asm!(

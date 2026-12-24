@@ -255,7 +255,7 @@ impl<C: BareCore> Machine<C> {
     }
 
     /// Execute one instruction or take one exception. Returns the cycles
-    /// that took: 0 if the core is asleep.
+    /// that took: 0 if the core is asleep, or if the instruction takes none.
     pub fn step(&mut self) -> Result<u32, ComponentFault> {
         self.cpu.step(&mut self.mem)
     }
@@ -265,7 +265,8 @@ impl<C: BareCore> Machine<C> {
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
             let at = self.cpu.pc();
-            if self.step()? == 0 {
+            // An instruction may take no cycles too, such as one that pipelines.
+            if self.step()? == 0 && self.cpu.sleeping() {
                 match self.cpu.next_event() {
                     Some(cycle) => self.cpu.skip_until(cycle),
                     None => return Ok(Stop::Asleep),

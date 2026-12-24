@@ -1511,9 +1511,10 @@ impl Cpu {
     }
 
     /// Run until the next instruction boundary: take an exception, or
-    /// execute one instruction. Returns the cycles that took, or 0 if the
-    /// core is asleep and nothing wakes it: then let time pass with
-    /// [`Cpu::skip_until`].
+    /// execute one instruction. Returns the cycles that took, which can be
+    /// 0 for an instruction that pipelines or folds. It is 0 too if the core
+    /// is asleep and nothing wakes it, as [`Cpu::sleeping`] tells: then let
+    /// time pass with [`Cpu::skip_until`].
     pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, ComponentFault> {
         match self.begin(bus) {
             Some(cycles) => Ok(cycles),

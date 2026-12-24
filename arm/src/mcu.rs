@@ -868,7 +868,8 @@ fn advance<C: Cortex>(
             }
         },
     };
-    if cycles == 0 {
+    // An instruction may take no cycles too, such as one that pipelines.
+    if cycles == 0 && core.sleeping() {
         return Ok(Step::Idle(1));
     }
     // An instruction that branches to itself changes nothing, so its
