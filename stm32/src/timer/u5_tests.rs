@@ -1,8 +1,7 @@
 //! Tests of the timers of the STM32U545, on the whole chip, for what differs
 //! from the other series: RM0456 rev 7 chapters 54 to 57.
 
-use microsim_core::Lines;
-use microsim_core::sim::Time;
+use microsim_core::{ComponentFault, Fault, Lines};
 
 use super::*;
 use crate::rcc::u5::pll_tests::at_160_mhz;
@@ -39,12 +38,7 @@ impl Timer {
         mcu.write(RCC + offset, Size::Word, enabled | 1 << bit).unwrap();
     }
 
-    fn write(
-        self,
-        mcu: &mut Standalone,
-        offset: u32,
-        value: u32,
-    ) -> Result<(), microsim_core::Fault> {
+    fn write(self, mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
         mcu.write(self.base + offset, Size::Word, value)
     }
 
@@ -119,7 +113,8 @@ fn dithering_is_refused() {
     let mut mcu = chip();
     TIM6.enable(&mut mcu);
     TIM6.refuses(&mut mcu, reg::CR1, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)");
-    TIM6.refuses(&mut mcu, reg::ARR, 1 << 16, "a reserved bit of TIMx_ARR");
+    let what = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
+    TIM6.refuses(&mut mcu, reg::ARR, 1 << 16, what);
 }
 
 /// RM0456 rev 7 section 57.4: "The peripheral registers can be accessed by
@@ -135,4 +130,244 @@ fn a_timer_of_the_u545_takes_half_words_where_the_upper_half_is_reserved() {
     }
     let half = mcu.write(TIM6.base + reg::ARR, Size::Half, 0x1234);
     assert_eq!(half, refusal_of("TIM6", HALF_OF_32_BITS));
+}
+
+/// Give `pad` the alternate function `af`, and return its net.
+fn alternate(mcu: &mut Standalone, pad: &str, af: u32) -> NetId {
+    let port = u32::from(pad.as_bytes()[1] - b'A');
+    let pin: u32 = pad[2..].parse().unwrap();
+    let gpio = 0x4202_0000 + 0x400 * port;
+    let mut set = |addr: u32, mask: u32, value: u32| {
+        let old = mcu.read(addr, Size::Word).unwrap();
+        mcu.write(addr, Size::Word, old & !mask | value).unwrap();
+    };
+    // RCC_AHB2ENR1, section 11.8.30.
+    set(RCC + 0x8C, 0, 1 << port);
+    set(gpio + 0x20 + pin / 8 * 4, 0xF << (pin % 8 * 4), af << (pin % 8 * 4));
+    set(gpio, 0b11 << (2 * pin), 0b10 << (2 * pin));
+    mcu.pad(pad).unwrap()
+}
+
+/// The changes of `net` after `start`, by the cycle of HCLK.
+fn edges(mcu: &Standalone, net: NetId, start: Time) -> Vec<(u64, Level)> {
+    let clock = mcu.chip.clock();
+    let history = mcu.nets().history(net).iter();
+    history
+        .filter(|&&(time, _)| time > start)
+        .map(|&(time, level)| (clock.edge_at_or_after(time), level))
+        .collect()
+}
+
+/// How many cycles each level but the first and the last of `net` lasted after
+/// `start`.
+fn widths(mcu: &Standalone, net: NetId, start: Time) -> Vec<(u64, Level)> {
+    let edges = edges(mcu, net, start);
+    edges.windows(2).map(|pair| (pair[1].0 - pair[0].0, pair[0].1)).collect()
+}
+
+/// Set channel `n` up for PWM mode 1 with preload, high for `ccr` cycles, and
+/// enable its output with `ccer`.
+fn pwm(timer: Timer, mcu: &mut Standalone, n: usize, ccr: u32, ccer: u32) {
+    let shift = if n % 2 == 1 { 0 } else { 8 };
+    timer.set(
+        mcu,
+        &[
+            (reg::ccr(n), ccr),
+            (reg::ccmr(n), (oc1m(mode::PWM1) | OC1PE) << shift),
+            (reg::CCER, ccer << (4 * (n - 1))),
+        ],
+    );
+}
+
+/// Check that `net` is high for `high` cycles of a period of `period`, three
+/// times and more over 10 µs.
+#[track_caller]
+fn assert_pwm(mcu: &mut Standalone, net: NetId, high: u64, period: u64) {
+    let start = mcu.sim.now();
+    pass(mcu, Time::from_us(10));
+    let widths = widths(mcu, net, start);
+    assert!(widths.len() > 6, "{widths:?}");
+    for (width, level) in widths {
+        let expected = if level == Level::High { high } else { period - high };
+        assert_eq!(width, expected, "{level:?}");
+    }
+}
+
+const TIM2: Timer = timer("TIM2", 0x4000_0000, (APB1ENR1, 0), 45);
+const TIM3: Timer = timer("TIM3", 0x4000_0400, (APB1ENR1, 1), 46);
+const TIM4: Timer = timer("TIM4", 0x4000_0800, (APB1ENR1, 2), 47);
+const TIM5: Timer = timer("TIM5", 0x4000_0C00, (APB1ENR1, 3), 48);
+
+/// RM0456 rev 7 section 55.4.10, with the pins and alternate functions of
+/// DS14216 rev 5 table 28.
+#[test]
+fn tim2_to_tim5_of_the_u545_give_pwm_at_160_mhz() {
+    for (timer, n, pad, af) in [
+        (TIM2, 1, "PA0", 1),
+        (TIM2, 4, "PA3", 1),
+        (TIM3, 1, "PA6", 2),
+        (TIM4, 2, "PB7", 2),
+        (TIM5, 3, "PA2", 2),
+    ] {
+        let mut mcu = at_160_mhz();
+        timer.enable(&mut mcu);
+        let net = alternate(&mut mcu, pad, af);
+        timer.set(&mut mcu, &[(reg::ARR, 159)]);
+        pwm(timer, &mut mcu, n, 40, CC1E);
+        timer.set(&mut mcu, &[(reg::EGR, UG), (reg::CR1, ARPE | CEN)]);
+        assert_pwm(&mut mcu, net, 40, 160);
+    }
+}
+
+/// RM0456 rev 7 table 556: TIM2 to TIM5 are all 32 bits. Table 186 has their
+/// interrupts.
+#[test]
+fn tim2_to_tim5_of_the_u545_count_32_bits() {
+    for timer in [TIM2, TIM3, TIM4, TIM5] {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        assert_eq!(timer.read(&mut mcu, reg::ARR), 0xFFFF_FFFF);
+        timer.set(
+            &mut mcu,
+            &[
+                (reg::CCR1, 0x0001_0000),
+                (reg::CNT, 0x0000_FFF0),
+                (reg::SR, 0),
+                (reg::DIER, CC1IE),
+                (reg::CR1, CEN),
+            ],
+        );
+        pass(&mut mcu, Time::from_us(3));
+        assert_eq!(interrupts(&mut mcu), Lines::NONE);
+        pass(&mut mcu, Time::from_us(2));
+        assert_eq!(interrupts(&mut mcu), Lines::line(timer.irq));
+        assert!((0x1_0000..0x1_0010).contains(&timer.read(&mut mcu, reg::CNT)));
+    }
+}
+
+/// RM0456 rev 7 table 563, with TS of section 55.5.3: ITR4 is 01000. `master`
+/// updates every 10 cycles and clocks `slave`.
+#[test]
+fn a_timer_of_the_u545_follows_the_internal_triggers_past_itr3() {
+    for (slave, ts, master) in [
+        (TIM2, 0b00000, None),
+        (TIM2, 0b00010, Some(TIM3)),
+        (TIM2, 0b01000, Some(TIM5)),
+        (TIM3, 0b01000, Some(TIM5)),
+        (TIM4, 0b01000, Some(TIM5)),
+        (TIM5, 0b00011, Some(TIM4)),
+    ] {
+        let mut mcu = chip();
+        slave.enable(&mut mcu);
+        let ts = (ts & 0b111) << 4 | (ts >> 3) << 20;
+        slave.set(&mut mcu, &[(reg::SMCR, ts), (reg::SMCR, ts | 0b111), (reg::CR1, CEN)]);
+        if let Some(master) = master {
+            master.enable(&mut mcu);
+            master.set(&mut mcu, &[(reg::ARR, 9), (reg::CR2, 0b010 << 4), (reg::CR1, CEN)]);
+        }
+        pass(&mut mcu, Time::from_us(251));
+        let expected = if master.is_some() { 100 } else { 0 };
+        assert_eq!(slave.read(&mut mcu, reg::CNT), expected, "{} {ts:#x}", slave.name);
+    }
+}
+
+/// RM0456 rev 7 table 563: these inputs are reserved.
+#[test]
+fn a_reserved_internal_trigger_of_the_u545_is_refused() {
+    for (timer, ts) in [(TIM2, 1 << 4), (TIM3, 2 << 4), (TIM4, 3 << 4)] {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        let what = "an internal trigger that the timer does not have (TIMx_SMCR TS)";
+        timer.refuses(&mut mcu, reg::SMCR, ts | 0b111, what);
+    }
+    // ITR4 of TIM5, and ITR12.
+    for (timer, ts) in [(TIM5, 1 << 20), (TIM2, 2 << 20)] {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        timer.refuses(&mut mcu, reg::SMCR, ts | 0b111, "a reserved TIMx_SMCR TS value");
+    }
+}
+
+/// RM0456 rev 7 section 55.5.9: "the OCREF level changes [...] when the output
+/// compare mode switches from “force active/inactive” mode to “PWM” mode."
+#[test]
+fn a_channel_of_the_u545_leaves_a_forced_level_for_pwm_at_once() {
+    let mut mcu = chip();
+    TIM2.enable(&mut mcu);
+    let net = alternate(&mut mcu, "PA0", 1);
+    TIM2.set(&mut mcu, &[(reg::CCR1, 100), (reg::CCER, CC1E)]);
+    for (force, pwm, level) in [
+        (mode::FORCE_INACTIVE, mode::PWM1, Level::High),
+        (mode::FORCE_ACTIVE, mode::PWM2, Level::Low),
+    ] {
+        TIM2.set(&mut mcu, &[(reg::CCMR1, oc1m(force))]);
+        pass(&mut mcu, Time::from_us(1));
+        assert_ne!(mcu.nets().level(net), level);
+        TIM2.set(&mut mcu, &[(reg::CCMR1, oc1m(pwm))]);
+        pass(&mut mcu, Time::from_us(1));
+        assert_eq!(mcu.nets().level(net), level);
+    }
+}
+
+/// RM0456 rev 7 sections 55.5.1 to 55.5.25: what the second generation adds
+/// and the model does not have, by the offsets of table 575.
+#[test]
+fn what_the_timers_of_the_u545_add_is_refused_by_name() {
+    let mut mcu = chip();
+    TIM2.enable(&mut mcu);
+    for (offset, value, what) in [
+        (0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
+        (0x04, 1 << 25, "a timer's encoder clock as its trigger output (TIMx_CR2 MMS)"),
+        (0x08, 0b0001, "a timer's encoder modes (TIMx_SMCR SMS)"),
+        (0x08, 0b0011, "a timer's encoder modes (TIMx_SMCR SMS)"),
+        (0x08, 1 << 16 | 0b010, "a timer's encoder modes (TIMx_SMCR SMS)"),
+        (0x08, 1 << 16 | 0b111, "a timer's encoder modes (TIMx_SMCR SMS)"),
+        (0x08, 1 << 16 | 0b001, "timer combined gated and reset mode (TIMx_SMCR SMS)"),
+        (0x08, 1 << 24, "the preload of a timer's slave mode (TIMx_SMCR SMSPE)"),
+        (
+            0x0C,
+            1 << 21,
+            "a timer's index, direction change or transition error interrupt (TIMx_DIER)",
+        ),
+        (0x1C, 1 << 16 | 0b010 << 4, "a timer's pulse on compare (TIMx_CCMR2 OCxM 1010)"),
+        (0x1C, 1 << 24 | 0b011 << 12, "a timer's direction output (TIMx_CCMR2 OCxM 1011)"),
+        (0x18, 1 << 16 | 0b010 << 4, "a reserved TIMx_CCMRx OCxM value"),
+        (0x58, 1, "a timer's index input or pulse generator (TIMx_ECR)"),
+        (0x5C, 1, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
+        (0x5C, 6, "a reserved TIMx_TISEL value"),
+        (0x60, 0b0001 << 14, "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)"),
+        (0x60, 0b0110 << 14, "a reserved TIMx_AF1 ETRSEL value"),
+        (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
+        (0x3DC, 1 << 16, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+    ] {
+        TIM2.refuses(&mut mcu, offset, value, what);
+        TIM2.set(&mut mcu, &[(offset, 0)]);
+        assert_eq!(TIM2.read(&mut mcu, offset), 0, "{offset:#x}");
+    }
+    let clear = "COMP1 as the source of the timer's OCREF clear (TIMx_AF2 OCRSEL)";
+    TIM2.refuses(&mut mcu, reg::CCMR1, OC1CE, clear);
+}
+
+/// RM0456 rev 7 table 575: TIMx_DMAR is at 0x3E0, and 0x048 and 0x04C, where
+/// other series have the registers of the bursts, are reserved.
+#[test]
+fn an_offset_without_a_model_is_a_fault_that_names_it() {
+    let mut mcu = chip();
+    TIM2.enable(&mut mcu);
+    for (offset, register) in [
+        (0x3E0, Some("DMAR")),
+        (0x48, None),
+        (0x4C, None),
+        (0x50, None),
+        (0x54, None),
+        (0x68, None),
+    ] {
+        let fault = PeripheralFault::NoModel { register: register.map(Into::into), offset };
+        let Err(Fault::Component { fault: found, .. }) = mcu.read(TIM2.base + offset, Size::Word)
+        else {
+            panic!("{offset:#x} reads");
+        };
+        let peripheral = "TIM2".into();
+        assert_eq!(found, ComponentFault::Peripheral { peripheral, fault });
+    }
 }

@@ -123,6 +123,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
+        "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
@@ -130,6 +131,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     let (optional, signals): (&[_], &[_]) = match kind {
         "gpio" => (gpio::U5_REGISTERS, &[]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
+        "tim2" => (&[], timer::TIM3_SIGNALS),
         "lpuart" | "usart" => {
             (usart::U5_REGISTERS, &[("TX", Direction::Out), ("RX", Direction::In)])
         }
@@ -149,5 +151,15 @@ fn add_timer(
     timer::add_on(caps, description, apb, cx);
 }
 
+/// TIM2 to TIM5, which share their kind, but not their triggers and sources.
+const TIM2: Constructor = |description, chip, cx| {
+    let caps = match description.name.as_str() {
+        "TIM3" => &timer::u5::TIM3,
+        "TIM4" => &timer::u5::TIM4,
+        "TIM5" => &timer::u5::TIM5,
+        _ => &timer::u5::TIM2,
+    };
+    add_timer(caps, description, chip, cx);
+};
 const TIM6: Constructor =
     |description, chip, cx| add_timer(&timer::u5::TIM6, description, chip, cx);
