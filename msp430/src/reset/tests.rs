@@ -343,3 +343,133 @@ fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     assert_eq!(p10(&mcu), Level::High);
     assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
 }
+
+// ---- The brownout reset ----
+
+/// The chip of `config` running [`RUNS`] with RST/NMI on VCC, on `volts`
+/// from power-on, which may be too low for it to run. Below 1.8 V, the
+/// lowest VCC at which SLAS735J gives the pins' thresholds, RST/NMI has no
+/// known level.
+fn on_volts(config: Config, volts: f64) -> Standalone {
+    let mut mcu = Standalone::wired(config, |sim, rails, chip| {
+        let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
+        sim.set_source(source, volts);
+        chip.pad("RST", rails.vcc)
+    })
+    .unwrap();
+    mcu.load(&parse_elf(RUNS, EM_MSP430).unwrap()).unwrap();
+    for kind in [FindingKind::SupplyRange, FindingKind::SpeedGrade, FindingKind::UnknownInput] {
+        mcu.sim.allow(kind);
+    }
+    mcu
+}
+
+/// Put `mcu` on `volts` and run it until `us`. Whether it is held in reset
+/// then.
+fn held_at(mcu: &mut Standalone, volts: f64, us: u64) -> bool {
+    mcu.set_volts(volts);
+    run_to(mcu, us);
+    mcu.chip.held_in_reset()
+}
+
+/// SLAS735J, "POR, BOR", note 2: "During power up, the CPU begins code
+/// execution following a period of td(BOR) after VCC = V(B_IT-) +
+/// Vhys(B_IT-)", 1.35 V and 140 mV typically.
+#[test]
+fn the_chip_starts_td_bor_after_vcc_rises_above_v_bit_plus() {
+    let mut mcu = on_volts(powering_up(), 1.48);
+    run_to(&mut mcu, 3_000);
+    assert!(mcu.chip.held_in_reset());
+    assert!(held_at(&mut mcu, 1.5, 4_900));
+    run_to(&mut mcu, 5_100);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
+}
+
+/// The brownout reset holds the chip "until VCC rises above V(B_IT+)", and a
+/// skipped start-up lets it go then. SLAU144K section 2.1.1.
+#[test]
+fn a_chip_that_skips_its_start_up_waits_for_vcc() {
+    let mut mcu = on_volts(config(), 1.0);
+    run_to(&mut mcu, 100);
+    assert!(mcu.chip.held_in_reset());
+    assert!(!held_at(&mut mcu, 3.0, 200));
+    assert_eq!(p10(&mcu), Level::High);
+}
+
+/// VCC below V(B_IT-) resets the running chip, as a POR, which sets PORIFG.
+/// It stays in reset until VCC rises above V(B_IT-) + Vhys(B_IT-), and for
+/// td(BOR) after. SLAU144K section 2.1.1, SLAS735J "POR, BOR" and table 7.
+#[test]
+fn vcc_below_v_bit_minus_resets_the_chip_until_it_rises_past_the_hysteresis() {
+    let mut mcu = on_volts(powering_up(), 3.0);
+    run_to(&mut mcu, 2_100);
+    mcu.write(0x0002, Size::Byte, 0).unwrap();
+    assert!(!mcu.chip.held_in_reset());
+    assert!(held_at(&mut mcu, 1.34, 2_200));
+    assert_eq!(p10(&mcu), Level::Floating);
+    assert!(held_at(&mut mcu, 1.48, 3_000));
+    assert!(held_at(&mut mcu, 3.0, 4_900));
+    run_to(&mut mcu, 5_100);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
+}
+
+/// A VCC that stays above V(B_IT-), 1.35 V typically, resets nothing.
+/// SLAS735J, "POR, BOR".
+#[test]
+fn vcc_above_v_bit_minus_resets_nothing() {
+    let mut mcu = on_volts(config(), 3.0);
+    run_to(&mut mcu, 100);
+    assert!(!held_at(&mut mcu, 1.36, 200));
+    assert!(!held_at(&mut mcu, 3.0, 300));
+}
+
+/// A drop below V(B_IT-), however short, resets the chip. SLAS735J gives
+/// no shortest drop.
+#[test]
+fn a_short_drop_below_v_bit_minus_resets_the_chip() {
+    let mut mcu = on_volts(config(), 3.0);
+    run_to(&mut mcu, 100);
+    mcu.set_volts(1.0);
+    let ended = Time::from_us(100) + Time::from_ns(1);
+    assert_eq!(mcu.advance_to(ended), Ok(Stop::Deadline));
+    mcu.set_volts(3.0);
+    run_to(&mut mcu, 101);
+    assert!(mcu.chip.held_in_reset());
+    run_to(&mut mcu, 200);
+    assert!(!mcu.chip.held_in_reset());
+}
+
+/// SLAS735J, "RAM": V(RAMh), 1.6 V at the least, is "the minimum supply
+/// voltage VCC when the data in RAM remains unchanged". Below it, the model
+/// has the RAM forget what it holds.
+#[test]
+fn ram_forgets_what_it_holds_below_v_ramh() {
+    const RAM: u32 = 0x0200;
+    for (volts, kept) in [(1.6, Some(0x34)), (1.59, None)] {
+        let mut mcu = on_volts(config(), 3.0);
+        run_to(&mut mcu, 100);
+        mcu.write(RAM, Size::Word, 0x1234).unwrap();
+        assert!(!held_at(&mut mcu, volts, 200), "{volts} V");
+        assert!(!held_at(&mut mcu, 3.0, 300), "{volts} V");
+        assert_eq!(mcu.mem.peek(RAM), kept, "{volts} V");
+        // What firmware writes after the drop, it keeps.
+        mcu.write(RAM, Size::Word, 0x5678).unwrap();
+        assert!(!held_at(&mut mcu, 3.3, 400), "{volts} V");
+        assert_eq!(mcu.mem.peek(RAM), Some(0x78), "{volts} V");
+    }
+}
+
+/// A drop below V(B_IT-) during td(BOR) starts it again once VCC has risen.
+/// SLAS735J, "POR, BOR", note 2.
+#[test]
+fn a_drop_during_td_bor_starts_it_again() {
+    let mut mcu = on_volts(powering_up(), 3.0);
+    run_to(&mut mcu, 1_000);
+    assert!(held_at(&mut mcu, 1.0, 1_100));
+    assert!(held_at(&mut mcu, 3.0, 3_000));
+    run_to(&mut mcu, 3_200);
+    assert_eq!(p10(&mcu), Level::High);
+    assert_eq!(reset_flags(&mcu), ifg1::PORIFG);
+}

@@ -80,7 +80,7 @@ use microsim_core::chip::{
 use microsim_core::param::{Limits, Param, Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
-use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{NetId, Rails};
 use microsim_core::sim::{Builder, Measured, Sim, Time};
 use microsim_core::units::Ratio;
@@ -536,21 +536,32 @@ fn push_usci(
     }
 }
 
-/// The reset logic of `device`, the component being built in `sim`, with
-/// RST/NMI on `rst`. It holds the chip in reset for td(BOR) after power-on,
-/// as `params` choose it, unless the start-up is skipped.
+/// The reset logic of `device`, the component being built in `sim` on
+/// `rails`, with RST/NMI on `rst`. It holds the chip in reset for td(BOR)
+/// after power-on, as `params` choose it, unless the start-up is skipped,
+/// and while VCC is below the brownout reset's levels.
 fn reset_logic(
     device: &Description,
     (skip_start_up, params): (bool, &Params),
-    rst: Option<Pin>,
-    sim: &Builder,
+    (rst, rails): (Option<Pin>, Rails),
+    sim: &mut Builder,
 ) -> Result<Async<reset::Logic>, String> {
     let Some(rst) = rst else { return Err("its package bonds no RST/NMI pin".to_owned()) };
+    let component = sim.component();
     let delay = match skip_start_up {
         true => None,
-        false => Some(reset::delay(device, params, sim, sim.component())?),
+        false => Some(reset::delay(device, params, sim, component)?),
     };
-    Ok(reset::new(delay, rst, reset::shortest_pulse(device, "t(reset)")?))
+    let volts = |symbol| voltage(device, symbol, params, sim, component);
+    let levels = reset::Levels {
+        falling: volts("V(B_IT-)")?,
+        hysteresis: volts("Vhys(B_IT-)")?,
+        retention: volts("V(RAMh)")?,
+    };
+    let ram = device.memories.iter().find(|memory| memory.name == "ram");
+    let Some(ram) = ram.map(|memory| memory.start) else { return Err("it has no RAM".to_owned()) };
+    let supply = reset::Supply::new(sim, rails, levels, ram);
+    Ok(reset::new(delay, supply, rst, reset::shortest_pulse(device, "t(reset)")?))
 }
 
 /// The nets of XIN and XOUT among `pins`, if the package has both, with the
@@ -933,6 +944,22 @@ impl CoreMemory for Memory {
         Ok(())
     }
 
+    /// The RAM loses what it holds while VCC is below V(RAMh). Nothing else
+    /// asks anything of the memories.
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        let MemoryRequest::PowerOff(addr) = request else {
+            return Err(ComponentFault::Unmodelled { what: "a peripheral's request of memory" });
+        };
+        match self.find_mut(addr) {
+            Some((region, _)) if region.kind == Kind::Ram => {
+                region.bytes.fill(0);
+                region.known.fill(false);
+                Ok(())
+            }
+            _ => Err(ComponentFault::BadDataAddress { addr }),
+        }
+    }
+
     /// Nothing has written the RAM.
     fn power_off(&mut self) {
         for region in &mut self.regions {
@@ -1254,7 +1281,8 @@ impl Core for Processor {
                 map.claim(register.address, register.address + register.size / 8 - 1, id);
             }
         }
-        let logic = reset_logic(device, (skip_start_up, &params), rst, sim).map_err(refuse)?;
+        let logic =
+            reset_logic(device, (skip_start_up, &params), (rst, rails), sim).map_err(refuse)?;
         peripherals.push("RESET", logic);
         let Some(shared) = shared else {
             return Err(refuse("it has no SFRs".to_owned()));

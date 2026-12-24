@@ -407,6 +407,29 @@ low = { of_vcc = 0.25 }
 high = { of_vcc = 0.75 }
 checked = true
 
+# SLAS735J, "POR, BOR": the brownout reset holds the chip while VCC is below
+# V(B_IT-), and from then until VCC rises above V(B_IT-) + Vhys(B_IT-), which
+# note 1 has at no more than 1.8 V. Both are typical only.
+[parameter."V(B_IT-)"]
+type = "voltage"
+typical = "1.35 V"
+conditions = "dVCC/dt <= 3 V/s"
+checked = true
+
+[parameter."Vhys(B_IT-)"]
+type = "voltage"
+typical = "140 mV"
+conditions = "dVCC/dt <= 3 V/s"
+checked = true
+
+# SLAS735J, "RAM": V(RAMh), "RAM retention supply voltage", the lowest VCC at
+# which "the data in RAM remains unchanged".
+[parameter."V(RAMh)"]
+type = "voltage"
+minimum = "1.6 V"
+conditions = "CPU halted"
+checked = true
+
 # SLAS735J, "POR, BOR", and its note 2: "During power up, the CPU begins code
 # execution following a period of td(BOR)".
 [parameter."td(BOR)"]

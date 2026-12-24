@@ -4,6 +4,10 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.0 (unreleased)
 
+- MSP430G2553: the brownout reset holds the chip while VCC is below V(B_IT-),
+  and until it rises above V(B_IT-) + Vhys(B_IT-), and td(BOR) counts from
+  then. The RAM loses what it holds while VCC is below V(RAMh). All three are
+  parameters of the chip's description. A chip on a low supply ran before.
 - MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
   hardware multiplier, the device descriptors, LPM3.5 and LPM4.5. Firmware that
   used them faulted before.

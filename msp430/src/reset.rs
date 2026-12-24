@@ -5,7 +5,21 @@
 //! "During power up, the CPU begins code execution following a period of
 //! td(BOR)", which is 2000 µs typically, and has no maximum. SLAS735J,
 //! "POR, BOR", note 2. It is the parameter td(BOR) of the chip's
-//! description. A chip powers on when it is built, at edge 0 of its clock.
+//! description. A chip powers on when it is built, at edge 0 of its clock,
+//! if VCC is high enough then.
+//!
+//! The brownout reset watches VCC too. It holds the chip in reset while VCC
+//! is below V(B_IT-), and from then on until VCC rises above V(B_IT-) +
+//! Vhys(B_IT-): SLAU144K section 2.1.1 and SLAS735J, "POR, BOR", figure 12.
+//! A brownout is a POR, [`Reset::PowerOn`], as the BOR "resets the device by
+//! triggering a POR signal". Note 2 counts td(BOR) "after VCC = V(B_IT-) +
+//! Vhys(B_IT-)". A chip that is built with VCC below that waits for VCC
+//! likewise. Both levels are parameters of the chip's description, as typical
+//! values. So is V(RAMh), "RAM retention supply voltage" (SLAS735J, "RAM"):
+//! while VCC is below it, the RAM loses what it holds, and reads as nothing
+//! has written it. A level of VCC that nobody knows counts as high. A VCC
+//! below 1.8 V while the chip runs is a finding of the core's, as one outside
+//! the chip's operating range.
 //!
 //! RST/NMI starts in reset mode, after every PUC (SLAU144K sections 2.1.2
 //! and 10.2.2). Then "the CPU is held in the reset state as long as the
@@ -55,6 +69,9 @@
 // SLAU144K figure 2-1 has a delay of "~50 µs" after the POR latch, which
 // section 2.2.1.1 does not mention, and which the model leaves out.
 
+use std::future::Future;
+use std::pin::Pin as Pinned;
+
 use microsim_core::param::Params;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -65,6 +82,10 @@ use microsim_desc::Chip;
 
 use crate::port::Pin;
 use crate::sfr::{IFG1, Shared, ifg1};
+
+mod supply;
+
+pub use supply::{Levels, Supply};
 
 /// What a finding of the RST/NMI pin names as having noticed it.
 pub(crate) const BY: &str = "the RST/NMI pin";
@@ -117,6 +138,7 @@ pub struct Nmi {
 #[derive(Clone, Debug)]
 pub struct Logic {
     delay: Option<Time>,
+    supply: Supply,
     pin: Pin,
     /// t(reset)'s minimum.
     shortest: Time,
@@ -153,10 +175,11 @@ impl Registers for Logic {
 }
 
 /// The reset logic, holding the chip in reset for `delay` after power-on if
-/// that is given, with RST/NMI on `pin`, which a low pulse of `shortest`
-/// surely resets.
-pub fn new(delay: Option<Time>, pin: Pin, shortest: Time) -> Async<Logic> {
-    Async::new(Logic { delay, pin, shortest, reported: None }, behaviour)
+/// that is given, and while `supply` is too low, with RST/NMI on `pin`, which
+/// a low pulse of `shortest` surely resets.
+pub fn new(delay: Option<Time>, supply: Supply, pin: Pin, shortest: Time) -> Async<Logic> {
+    let logic = Logic { delay, supply, pin, shortest, reported: None };
+    Async::new(logic, behaviour)
 }
 
 /// What RST/NMI in reset mode asks for.
@@ -203,8 +226,32 @@ pub(crate) fn last_pulse(history: &[(Time, Level)], since: Time) -> Option<(Time
 }
 
 async fn behaviour(cx: Cx<Logic>) {
+    let supply = cx.regs(|logic| logic.supply);
+    let time = |cycle| cx.nets(|_, clock| clock.time_of_edge(cycle));
+    let last = cx.last_reset();
+    // When VCC was high enough, and since when a drop of it counts.
+    let (rose, since) = match last {
+        None | Some((Reset::PowerOn, _)) => {
+            let rose = supply.rise(&cx).await;
+            (rose, rose)
+        }
+        // A reset that comes after the power-on reset, which td(BOR) ended.
+        // It may have hidden a drop since the cycle before.
+        Some(_) => (cx.powered_at(), time(cx.now().saturating_sub(1)).max(cx.powered_at())),
+    };
+    let parts: [Part<'_>; 2] = [Box::pin(supply.watch(&cx, since)), Box::pin(supplied(&cx, rose))];
+    // A reset ends the other part, which would let the chip go, and starts
+    // both again.
+    first(parts).await;
+}
+
+/// A part of the reset logic, which runs beside the other.
+type Part<'a> = Pinned<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// See to the resets with VCC high enough since `supplied`, after the last
+/// brownout reset.
+async fn supplied(cx: &Cx<Logic>, supplied: Time) {
     let Logic { delay, pin, shortest, .. } = cx.regs(|logic| logic.clone());
-    let supplied = cx.powered_at();
     let powered = delay.map(|delay| cx.nets(|_, clock| clock.edge_at_or_after(supplied + delay)));
     let start = cx.now();
     let held = match powered {
@@ -230,13 +277,13 @@ async fn behaviour(cx: Cx<Logic>) {
         let changed = cx.changed(pin.net);
         let now = cx.now();
         if let Some(nmi) = cx.access(|_, bus| bus.shared::<Shared>().nmi) {
-            nmi_edges(&cx, pin, nmi, &mut seen);
+            nmi_edges(cx, pin, nmi, &mut seen);
             changed.await;
             continue;
         }
         let pulse = cx.nets(|nets, _| last_pulse(nets.readings(pin.input), started));
         if let Some((fell, rose)) = pulse {
-            check_pulse(&cx, pin, shortest, fell, rose);
+            check_pulse(cx, pin, shortest, fell, rose);
         }
         match cx.nets(|nets, clock| state(nets.readings(pin.input), clock, now, held)) {
             State::Low if now >= held => {
@@ -258,12 +305,12 @@ async fn behaviour(cx: Cx<Logic>) {
                 }
                 if first([cx.until(until), changed]).await.0 == 0 {
                     let fell = cx.nets(|nets, _| last_pulse(nets.readings(pin.input), started));
-                    release(&cx, fell.map(|(fell, _)| fell), power_on);
+                    release(cx, fell.map(|(fell, _)| fell), power_on);
                 }
             }
             State::Running => {
                 let fell = cx.nets(|nets, _| last_pulse(nets.readings(pin.input), started));
-                release(&cx, fell.map(|(fell, _)| fell), power_on);
+                release(cx, fell.map(|(fell, _)| fell), power_on);
                 changed.await;
             }
             State::Unclear(level, at) => {
