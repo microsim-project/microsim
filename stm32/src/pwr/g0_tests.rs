@@ -469,6 +469,31 @@ fn the_wake_up_pins_are_those_of_the_datasheet() {
     }
 }
 
+/// While APC is set, PWR's pulls act in Run mode, and a pad with both bits
+/// set is pulled down. Without APC, none acts.
+///
+/// RM0444 rev 6 section 4.4.12: PUy activates a pull-up "while the
+/// corresponding PDy bit is zero and the APC bit of the PWR_CR3 register is
+/// set". On a revision B STM32G071 on a NUCLEO-G071RB, PC0 to PC3 and PC6 to
+/// PC9, which float on the board, were charged by the port's pulls and let
+/// go: PWR's pull-up took them to 1 and its pull-down to 0 with APC, and both
+/// left them at 0. Without APC they kept their charge.
+#[test]
+fn pwrs_pulls_act_in_run_mode_while_apc_is_set() {
+    let mut mcu = bench();
+    let level = |mcu: &Standalone| mcu.nets().level(mcu.pad("PC2").unwrap());
+    write(&mut mcu, reg::PUCRC, 1 << 2).unwrap();
+    assert_eq!(level(&mcu), Level::Floating);
+    write(&mut mcu, reg::CR3, EIWUL | APC).unwrap();
+    assert_eq!(level(&mcu), Level::High);
+    write(&mut mcu, reg::PDCRC, 1 << 2).unwrap();
+    assert_eq!(level(&mcu), Level::Low);
+    write(&mut mcu, reg::PUCRC, 0).unwrap();
+    assert_eq!(level(&mcu), Level::Low);
+    write(&mut mcu, reg::CR3, EIWUL).unwrap();
+    assert_eq!(level(&mcu), Level::Floating);
+}
+
 /// The pull registers keep the bits of the G071's pins, and refuse the
 /// others.
 ///

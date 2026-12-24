@@ -100,7 +100,14 @@
 //! runs, and note 10 of table 27 has the configuration "kept when exiting
 //! Standby mode". But that note, table 39 and RM0444 rev 6 section 7.3.4 write
 //! of the pulls for Standby and Shutdown alone.
-// TODO: measure on hardware: whether the pulls act in Run and Stop mode.
+//!
+//! A revision B STM32G071 on a NUCLEO-G071RB had them act in Run mode: PWR's
+//! pull-up and pull-down took pins of port C that float on the board to 1 and
+//! to 0 with APC set, both bits left them at 0, and without APC none acted. A
+//! PWR pull against the opposite one of the port read 0 either way, which
+//! does not tell a pull that wins from a level in between.
+// TODO: measure on hardware: whether the pulls act in Stop mode, on the C0
+// and the G0, and in Run mode on the C0.
 //!
 //! The C0's internal wake-up line has no source in the model: the manual names
 //! none, and the RTC has no supply in Standby. EIWUL is kept, and WUFI reads 0.
