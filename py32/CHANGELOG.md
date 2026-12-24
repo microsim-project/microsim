@@ -4,59 +4,69 @@ What changes for users of `microsim-py32`.
 
 ## 0.2.0 (unreleased)
 
+Adds the PY32F040, the PY32F071 and the PY32F072, models the clock security
+systems, and hides the models of the peripherals.
+
+### Breaking changes
+
+- The models of the peripherals, such as `timer` and `usart`, are no longer
+  public, nor are `Family` and the chips' families in `f0`. `CHIPS` has the
+  descriptions. The chips, their `Config`, `Mcu` and `Standalone` stay as they
+  were.
+- `Description` is that of `microsim-stm32` 0.2.0, of which `name` and `chip`
+  are public.
+- The methods of `Config` that set something of the chip, such as `param`, fail
+  with `microsim_core::part::SetupError`, which was a `String`.
+- Uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+
+### New chips
+
 - Adds the PY32F040, in `py32f040`. Of its peripherals, RCC, PWR, SYSCFG, DBG,
   the flash, the ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the
   timers, the LPTIM, the USARTs, the SPIs, the I2Cs, the ADC, the comparators,
   the operational amplifiers, the divider and the LCD controller have models.
+  The I2Cs have packet error checking, and I2C1 the SMBus mode, with its
+  time-outs, SMBA, and the default, host and alert response addresses.
   `Config::revision` builds it as version `C`, which fixes three errata that
   Puya's application note AN1034E names, or as `pre-C`, as it is by default.
 - Adds the PY32F071 and the PY32F072, in `py32f071` and `py32f072`, with the
   models of the PY32F040, of the third comparator and operational amplifier, of
   the DAC, of the CTC, which trims the HSI against a reference, of the USB
-  device, with its control, bulk and interrupt endpoints on the pads PA11 and
-  PA12, and of the PY32F072's CAN controller, without its time-triggered mode.
-- Breaking: `Description` is that of `microsim-stm32` 0.2.0, of which `name` and
-  `chip` are public.
-- Breaking: the models of the peripherals, such as `timer` and `usart`, are no
-  longer public, nor are `Family` and the chips' families in `f0`. `CHIPS` has
-  the descriptions. The chips, their `Config`, `Mcu` and `Standalone` stay as
-  they were.
-- PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
-  also while its clock is stopped, as in Stop mode.
+  device, and of the PY32F072's CAN controller, without its time-triggered mode.
+  The USB device is on the pads PA11 and PA12, and has control, bulk, interrupt
+  and isochronous endpoints, with their DMA requests.
+
+### Other changes
+
+- Models the clock security system of the HSE, RCC_CR's CSSON, which was a
+  fault. As the HSE's clock stops, the chip goes on with the HSI, CSSF requests
+  the NMI, and the timers break. A test stops a crystal by driving one of its
+  pins.
+- A crystal of the HSE that something on the board stops while the chip runs is
+  a fault without CSSON. It went unnoticed before.
+- Models the clock security system of the LSE, RCC_BDCR's LSECSSON, which was a
+  fault. As the LSE's clock stops, the LSI takes over the system clock, and on
+  the PY32F040 and the PY32F07x the RTC's too. A crystal of the LSE that
+  something stops without LSECSSON is a fault. It went unnoticed before.
+- Models the bypass of the LSE, RCC_BDCR's LSEBYP, which takes a clock of up to
+  1 MHz on OSC32_IN.
+- The comparators start, and follow their inputs, after this chip's tSTART,
+  tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the chip's
+  description. They took the datasheet's typical tD and longest start-up times
+  before, and a random chip now has values between the datasheet's limits.
+  Reading COMP_OUT before the longest start-up time is a finding still.
+- The comparators take the ADC's temperature sensor as an input, and follow the
+  chip's temperature. It was a fault before.
+- The start-up and sampling times that the ADC checks firmware against are
+  parameters of the chip's description, with the same values.
 - The USARTs take TE being cleared while they send an idle frame, and send
   another when it is set again. It was a fault before, which firmware that sends
   by DMA with Puya's HAL ran into.
 - PY32F030, PY32F003 and PY32F002A: an SPI target with CPHA clear that sends
   again after it has run out of data, without SPE toggled, is an erratum
   finding, by AN1065 section 8.
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
-- The comparators start, and follow their inputs, after this chip's tSTART,
-  tSTART_SCALER, tstart_VREFCMP, tstart_VREFBUF and tD, parameters of the
-  chip's description. They took the datasheet's typical tD and longest start-up
-  times before, and a random chip now has values between the datasheet's
-  limits. Reading COMP_OUT before the longest start-up time is a finding still.
-- The comparators take the ADC's temperature sensor as an input, and follow the
-  chip's temperature. It was a fault before.
-- The start-up and sampling times that the ADC checks firmware against are
-  parameters of the chip's description, with the same values.
-- Breaking: the methods of `Config` that set something of the chip, such as
-  `param`, fail with `microsim_core::part::SetupError`, which was a `String`.
-- The clock security system of the HSE, RCC_CR's CSSON, which was a fault. As the
-  HSE's clock stops, the chip goes on with the HSI, CSSF requests the NMI, and
-  the timers break. A test stops a crystal by driving one of its pins.
-- A crystal of the HSE that something on the board stops while the chip runs is a
-  fault without CSSON. It went unnoticed before.
-- The clock security system of the LSE, RCC_BDCR's LSECSSON, which was a fault.
-  As the LSE's clock stops, the LSI takes over the system clock, and on the
-  PY32F040 and the PY32F07x the RTC's too. A crystal of the LSE that something
-  stops without LSECSSON is a fault. It went unnoticed before.
-- The bypass of the LSE, RCC_BDCR's LSEBYP, which takes a clock of up to 1 MHz on
-  OSC32_IN.
-- PY32F071 and PY32F072: the USB device has isochronous endpoints, with ISO
-  Update, UnderRun, OverRun and DataError, and the DMA requests of its endpoints.
-- PY32F040 and PY32F07x: the I2Cs have packet error checking, and I2C1 the SMBus
-  mode, with its time-outs, SMBA, and the default, host and alert response
-  addresses. They were faults before.
+- PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
+  also while its clock is stopped, as in Stop mode.
 
 ## 0.1.0
 

@@ -4,76 +4,88 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.0 (unreleased)
 
-- MSP430G2553 and MSP430FR2433: the UART of USCI_A and eUSCI_A counts UCLK,
-  UCSSELx 00b, a clock that the board drives at UCAxCLK, where it faulted
-  before. One faster than fUSCI is a finding, which on the MSP430G2553 is the
-  fSYSTEM that VCC allows.
-- MSP430FR2433: an I2C master of eUSCI_B counts UCLKI, UCSSELx 00b, a clock
-  that the board drives at UCBxCLK, where it faulted before. One faster than
-  feUSCI is a finding.
-- MSP430G2553 and MSP430FR2433: Timer_A counts a clock that the board drives
-  at TACLK or INCLK, TASSELx 00b and 11b, where it faulted before. One faster
-  than fTA is a finding, which on the MSP430G2553 is the fSYSTEM that VCC
-  allows. Timer1_A3 of the MSP430G2553 has INCLK at P3.7.
-- MSP430FR2433: eUSCI_A's UART and the SPI masters of eUSCI_A and eUSCI_B
-  count MODCLK, UCSSELx 01b, at fMODOSC, where they faulted before. Each
-  character an SPI master on MODCLK starts is a finding, by SLAZ664S USCI45.
-- MSP430G2553: the brownout reset holds the chip while VCC is below V(B_IT-),
-  and until it rises above V(B_IT-) + Vhys(B_IT-), and td(BOR) counts from
-  then. The RAM loses what it holds while VCC is below V(RAMh). All three are
-  parameters of the chip's description. A chip on a low supply ran before.
-- MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
-  hardware multiplier, the device descriptors, LPM3.5 and LPM4.5. Firmware that
-  used them faulted before.
-- `Config::descriptors` gives the MSP430FR2433 the values of its descriptors
-  that differ from unit to unit.
-- MSP430G2553: tREFON, tSensor(sample) and tVMID(sample) are parameters of the
-  chip's description. The reference on VREF+ settles after this chip's tREFON,
-  and a conversion against it faults within the longest.
-- MSP430FR2433: models PMMCTL2's internal 1.5-V reference and the temperature
-  sensor, on the ADC's channels 13 and 12 and as VR+ with ADCSREFx = 001b.
-  tSETTLE(REF), VREF(1.5V) and tSENSOR(sample) are parameters of the chip's
-  description. `fr2xx::chip::Config::temperature` sets the temperature the
-  sensor reads.
-- MSP430FR2433: the DCO's frequencies at DCOFTRIM 0 and 7 are parameters of
-  the chip's description, and `fr2xx::chip::Config::dco_trim` gives a unit's
-  at any DCOFTRIM. With them the software trim runs, and CSCTL0 reads and
-  writes the DCO's tap. The FLL that starts above its target reads too fast,
-  sets FLLULIFG and locks after tFLL,lock, where it faulted before. FLLWARNEN
-  can be set while the FLL stays locked.
-- MSP430G2553 and MSP430FR2433: the watchdog and Timer_A count on across a
-  change of the clock they count, where the clock module faulted before. On the
-  MSP430FR2433 that includes SMCLKOFF and CSCTL8's request enables.
-- MSP430G2553 and MSP430FR2433: the serial ports go on with their new clock
-  after a change of it between characters, and Timer_A's capture of ACLK and
-  the MSP430FR2433's RTC counter across one, where the clock module faulted
-  before. A change during a character faults.
-- `CHIPS` has the MSP430FR2433, and `blueprint::blueprint` builds it, so that
-  it can be built by part name. Its part's handle is a `Die`, whose temperature
-  the ADC's temperature sensor reads.
-- MSP430G2553 and MSP430FR2433: a switch of MCLK's or SMCLK's source keeps the
-  old clock to its next edge, and then holds it through the new clock's next
-  edge, as SLAU144K section 5.2.8 and SLAU445I section 3.2.14 have it. Before,
-  the new clock counted from the write, so firmware ran up to a cycle of each
-  clock early, and a peripheral counted the old clock's last edge late.
-- MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
-  MCLK resets the chip. Before, it went unnoticed.
-- MSP430FR2433: eUSCI_B's I2C mode models UCETXINT, the early UCTXIFG0 of a
-  slave, UCSWACK and UCTXACK, the address acknowledge by software, UCCLTOx,
-  the clock low time-out on MODCLK, and a master on MODCLK, UCSSELx 01b.
-  Firmware that used them faulted before.
-- Breaking: MSP430G2553: Comparator_A+'s V(Ref025) and V(Ref050) are ratios of
-  VCC, 24 % and 48 %, where they were voltages at VCC = 3 V. `param` sets them
-  as ratios.
-- Breaking: the models of the peripherals, such as `bcs` and `timer_a`, are no
-  longer public, nor are those in `fr2xx` but for `chip`. `Calibrated` and
+Models the MSP430FR2433's ADC, RTC counter, hardware multiplier and lowest power
+modes, builds it by part name, makes the MSP430G2553's comparator references
+ratios of VCC, and hides the models of the peripherals.
+
+### Breaking changes
+
+- The models of the peripherals, such as `bcs` and `timer_a`, are no longer
+  public, nor are those in `fr2xx` but for `chip`. `Calibrated` and
   `Adc10Calibration` are in `msp430g2553`, and `Descriptors` with what it holds
   is in `msp430fr2433`. The chips, their `Config`, `Mcu` and `Standalone`, the
   cores in `cpu` and `cpux` and the machine in `bare` stay as they were.
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
-- Breaking: `param` and `param_force` of both `Config`s, and
+- `param` and `param_force` of both `Config`s, and
   `fr2xx::chip::Config::revision`, fail with `microsim_core::part::SetupError`,
   which was a `String`. `blueprint::blueprint` fails with `blueprint::Error`.
+- On the MSP430G2553, Comparator_A+'s V(Ref025) and V(Ref050) are ratios of VCC,
+  24 % and 48 %, where they were voltages at VCC = 3 V. `param` sets them as
+  ratios.
+- Uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+
+### MSP430FR2433
+
+- Models the ADC, with SYSCFG2's ADCPCTLx, which make its pins analog, the RTC
+  counter, the CRC module, the 32-bit hardware multiplier, the device
+  descriptors, LPM3.5 and LPM4.5. Firmware that used them faulted before.
+- `Config::descriptors` gives the MSP430FR2433 the values of its descriptors
+  that differ from unit to unit.
+- Models PMMCTL2's internal 1.5-V reference and the temperature sensor, on the
+  ADC's channels 13 and 12 and as VR+ with ADCSREFx = 001b. tSETTLE(REF),
+  VREF(1.5V) and tSENSOR(sample) are parameters of the chip's description.
+  `fr2xx::chip::Config::temperature` sets the temperature the sensor reads.
+- The DCO's frequencies at DCOFTRIM 0 and 7 are parameters of the chip's
+  description, and `fr2xx::chip::Config::dco_trim` gives a unit's at any
+  DCOFTRIM. With them the software trim runs, and CSCTL0 reads and writes the
+  DCO's tap. The FLL that starts above its target reads too fast, sets FLLULIFG
+  and locks after tFLL,lock, where it faulted before. FLLWARNEN can be set while
+  the FLL stays locked.
+- eUSCI_B's I2C mode models UCETXINT, the early UCTXIFG0 of a slave, UCSWACK and
+  UCTXACK, the address acknowledge by software, UCCLTOx, the clock low time-out
+  on MODCLK, and a master on MODCLK, UCSSELx 01b. Firmware that used them
+  faulted before.
+- eUSCI_A's UART and the SPI masters of eUSCI_A and eUSCI_B count MODCLK,
+  UCSSELx 01b, at fMODOSC, where they faulted before. Each character an SPI
+  master on MODCLK starts is a finding, by SLAZ664S USCI45.
+- An I2C master of eUSCI_B counts UCLKI, UCSSELx 00b, a clock that the board
+  drives at UCBxCLK, where it faulted before. One faster than feUSCI is a
+  finding.
+- `CHIPS` has the MSP430FR2433, and `blueprint::blueprint` builds it, so that it
+  can be built by part name. Its part's handle is a `Die`, whose temperature the
+  ADC's temperature sensor reads. It can be built from a netlist too.
+- A pulse on RST/NMI that comes and goes between two edges of MCLK resets the
+  chip. Before, it went unnoticed.
+
+### MSP430G2553
+
+- The brownout reset holds the chip while VCC is below V(B_IT-), and until it
+  rises above V(B_IT-) + Vhys(B_IT-), and td(BOR) counts from then. The RAM
+  loses what it holds while VCC is below V(RAMh). All three are parameters of
+  the chip's description. A chip on a low supply ran before.
+- tREFON, tSensor(sample) and tVMID(sample) are parameters of the chip's
+  description. The reference on VREF+ settles after this chip's tREFON, and a
+  conversion against it faults within the longest.
+
+### MSP430G2553 and MSP430FR2433
+
+- The UART of USCI_A and eUSCI_A counts UCLK, UCSSELx 00b, a clock that the
+  board drives at UCAxCLK, where it faulted before. One faster than fUSCI is a
+  finding, which on the MSP430G2553 is the fSYSTEM that VCC allows.
+- Timer_A counts a clock that the board drives at TACLK or INCLK, TASSELx 00b
+  and 11b, where it faulted before. One faster than fTA is a finding, which on
+  the MSP430G2553 is the fSYSTEM that VCC allows. Timer1_A3 of the MSP430G2553
+  has INCLK at P3.7.
+- The watchdog and Timer_A count on across a change of the clock they count,
+  where the clock module faulted before. On the MSP430FR2433 that includes
+  SMCLKOFF and CSCTL8's request enables.
+- The serial ports go on with their new clock after a change of it between
+  characters, and Timer_A's capture of ACLK goes on across one, where the clock
+  module faulted before. A change during a character faults.
+- A switch of MCLK's or SMCLK's source keeps the old clock to its next edge, and
+  then holds it through the new clock's next edge, as SLAU144K section 5.2.8 and
+  SLAU445I section 3.2.14 have it. Before, the new clock counted from the write,
+  so firmware ran up to a cycle of each clock early, and a peripheral counted
+  the old clock's last edge late.
 
 ## 0.1.0
 

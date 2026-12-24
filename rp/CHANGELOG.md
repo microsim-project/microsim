@@ -4,35 +4,39 @@ What changes for users of `microsim-rp`.
 
 ## 0.2.0 (unreleased)
 
-- `rp2040` has the names that the modules of the other chips have, `part`,
-  `device`, `Mcu`, `Standalone`, `Stop` and `Param`, so that
-  `use microsim_rp::rp2040::*` is all that a test needs.
+Runs firmware built with the Pico SDK, also as a USB device, and builds the
+RP2040 like the other chips, with `Standalone::new`.
+
 - Breaking: `rp2040::Config::new` takes the part too, as in
   `Config::new(device(), &rom)`. `Standalone::new(config)` replaces
   `rp2040::standalone(config)`, and `rp2040::device()` or `CHIPS` replaces
   `rp2040::description()`.
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Breaking: `rp2040::Config::param` and `param_force` fail with
   `microsim_core::part::SetupError`, which was a `String`.
   `blueprint::blueprint` fails with `blueprint::Error`.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- `rp2040` has the names that the modules of the other chips have, `part`,
+  `device`, `Mcu`, `Standalone`, `Stop` and `Param`, so that
+  `use microsim_rp::rp2040::*` is all that a test needs.
+- RP2040: models the USB controller as a full-speed device, with its DPSRAM.
+  Host mode and isochronous endpoints are faults. USB_DP and USB_DM were not
+  driven before. Firmware with the Pico SDK's `stdio_usb`, and so TinyUSB, is a
+  serial port on a USB host.
 - RP2040: models the SIO's integer divider, which the Pico SDK uses for C's `/`
   and `%`.
-- RP2040: takes what the Pico SDK's start-up code writes, where it faulted
-  before. USBCTRL_REGS has TRANSCEIVER_PD of SIE_CTRL. An XOSC with an invalid
-  ENABLE runs and sets BADWRITE, and one enabled before STARTUP is written
-  counts its delay from that write. `clk_peri`, which has no divider, takes a
-  divisor of 1.
-- RP2040: the DMA sends and receives through the UARTs, paced by their DREQs, and
-  UARTDMACR has a model.
 - RP2040: models the SIO's interpolators.
+- RP2040: the DMA sends and receives through the UARTs, paced by their DREQs,
+  and UARTDMACR has a model.
 - RP2040: the DMA reads from flash through the XIP window, which was a fault
   unless the cache had the word. Until the flash answers, other accesses to it
   wait.
 - RP2040: software can raise interrupts 26 to 31, which have no source. The Pico
   SDK runs its background tasks from them. Before, that did nothing.
-- RP2040: models the USB controller as a full-speed device, with its DPSRAM. Host
-  mode and isochronous endpoints are faults. USB_DP and USB_DM were not driven
-  before.
+- RP2040: takes what the Pico SDK's start-up code writes, where it faulted
+  before. USBCTRL_REGS has TRANSCEIVER_PD of SIE_CTRL. An XOSC with an invalid
+  ENABLE runs and sets BADWRITE, and one enabled before STARTUP is written
+  counts its delay from that write. `clk_peri`, which has no divider, takes a
+  divisor of 1.
 
 ## 0.1.0
 

@@ -4,17 +4,19 @@ What changes for users of `microsim-parts`.
 
 ## 0.2.0 (unreleased)
 
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
-- Parts no longer report a clock at exactly their maximum frequency, such as
-  30 MHz, whose period is no whole number of picoseconds.
-- Breaking: `Contents::check` fails with `microsim_core::part::SetupError`,
-  which was a `String`.
+Has the pins of a part in its `Description`, in place of a `Package`.
+
 - Breaking: `Description::package` and the `PACKAGE` of the resistor, the
   capacitor and the crystal are gone. `Description::pins` has the pins, and the
   new `Description::numbers` gives the numbers of those with a name, such as
   the supply pins.
 - Breaking: `testing::package_nets` and `testing::check_pinout` take the
   part's `Description`.
+- Breaking: `Contents::check` fails with `microsim_core::part::SetupError`,
+  which was a `String`.
+- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Parts no longer report a clock at exactly their maximum frequency, such as
+  30 MHz, whose period is no whole number of picoseconds.
 
 ## 0.1.0
 

@@ -4,34 +4,91 @@ What changes for users of `microsim-core`.
 
 ## 0.2.0 (unreleased)
 
+Tells a chip's pads from its package's pins, so that `pad` replaces `pin`,
+renames `run_to` to `advance_to`, makes the errors of what a test sets typed,
+makes the enums of faults, findings and errors `#[non_exhaustive]`, removes
+`Package`, and gives chips up to 256 interrupt lines.
+
+### Breaking changes
+
+- What has a name such as `"PB5"` is a pad, and a pin is one of the package.
+  `Part::pad` and `Machine::pad` replace `pin`, `pads` replaces `pins`, and
+  `MachineBuilder::pad` replaces `connect`. `Wiring` has `pads`, and the error
+  is `NoSuchPad`.
+- `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as they always
+  get to the given time, while `run_until` stops once nothing more can happen.
+- What a test sets of a part is refused with the new `part::SetupError`, which
+  was a `String`: in `Parameters::param` and `param_force` and in the methods of
+  `Blueprint`. It says what was set, in `part::Item`, and which names there are.
+  The messages stay as they were, but where a name is unknown they list those
+  the part has.
+- Text that is no `Identifier` is refused with `ParseIdentifierError`, which was
+  a `String`.
+- `SetError` has the new variants `NotA` and `ZeroResistance`, and
+  `SetError::Bytes` has the identifier as text and how many bytes it has.
+- `Fault`, `ComponentFault`, `PeripheralFault`, `FindingKind`, `BuildError`,
+  `SetError` and `peripheral::Reset` are `#[non_exhaustive]`, so a `match` on
+  them needs an arm for the rest.
+- A change of a net from before its last one stops the run with a new
+  `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
+- `package::Package` is gone. The descriptions of `microsim-parts` and
+  `microsim-desc` have the pins of a part by name.
+- `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`, whose own
+  methods do the same, the latter in cycles.
+- `Core::advance` and `Core::has_work` take the chip's lines as a `&Lines`, a
+  set of lines 0 to 255, where they took a `u64`, and `chip::Io::interrupts`
+  gives one.
+- `Guard` has `read_only`, areas of a memory that nothing writes to, and any
+  peripheral may ask for a guard of any memory.
+- `ClockChange` has a new field, `at`, which puts the edge of the change no
+  sooner than a time, and `BusCx::synchronise_clock` asks for such a change, as
+  a synchronised switch of clock makes. `OscillatorSource::Phased` has a new
+  field, `lead`, an edge before the clock's own, the old clock's last.
+- `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
+  `chip::wire_own_supplies` are no longer public. Nothing outside the crate used
+  them.
+- Uses `microsim-loader` 0.2.0.
+
+### Additions
+
+- `peripheral::Reset` has the new variant `Usb`, for a reset of the chip by the
+  reset of its USB bus.
+- The functions of `Sim`, `Nets` and `Standalone` that take a voltage, such as
+  `Sim::add_supply` and `Nets::crossing`, take a `Voltage` as well as an `f64`,
+  which is rounded to the nearest microvolt. `move_crossing` and `aim_crossing`
+  of a task or peripheral take an `f64` as well as a `Voltage`.
+- `Quantity::changed` and `Measured::changed` have a task wait for the next step
+  of what a test sets, and `Measured::now` reads it in a task.
+- `SetError` and `BuildError` give the error that they wrap as their `source`.
+- A peripheral can defer an access of a bus master, such as a DMA, with
+  `BusCx::defer`, where that was a fault. While a peripheral has an access to
+  answer, others to it by the core or bus masters wait for their turn.
+- `Peripherals::place_lines` has a peripheral's interrupt lines start at another
+  of the chip's lines than 0, so that a chip can have lines up to 255. A
+  peripheral still requests 64 at most, from its first.
+- `Peripherals::place_sources` has a peripheral's sources of an interrupt line
+  start at another bit than 0 in what `BusCx::interrupt_sources` gives, for a
+  line that several peripherals share.
+
+### Fixes
+
+- `BusCx::clock_started` gives an oscillator with edges of its own the edge with
+  which it last started, where it panicked.
 - `Nets::wave_changes`, and so a wait for a net's wave, counts a driver that
   starts or stops on a net whose level is not solved, such as one with a crystal
   or a capacitor on it. Its level is unknown before and after.
-- `BusCx::clock_started` gives an oscillator with edges of its own the edge
-  with which it last started, where it panicked.
-- Breaking: `Guard` has `read_only`, areas of a memory that nothing writes to,
-  and any peripheral may ask for a guard of any memory.
-- A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer
-  lost when the clock of another domain changes first.
 - `Clock::change` replaces a change from the same edge altogether. Before, the
   edge kept the time that a first change with a phase had moved it to. It also
   replaces a change from the edge after, which was a panic.
 - A chip's reset just before a change of its clock no longer panics. The change
   does not come.
+- A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer
+  lost when the clock of another domain changes first.
 - A comparator that is aimed at another net with the same clock no longer counts
   the edges from before as changes of that net.
-- A driven net that becomes a rail, or gets a source on it, is at its new voltage
-  at once, and inputs read what is added from then on. Before, both could keep
-  the old value until something else changed.
-- `Peripherals::place_sources` has a peripheral's sources of an interrupt line
-  start at another bit than 0 in what `BusCx::interrupt_sources` gives, for a
-  line that several peripherals share.
-- `Quantity::changed` and `Measured::changed` have a task wait for the next step
-  of what a test sets, and `Measured::now` reads it in a task.
-- Breaking: a change of a net from before its last one stops the run with a new
-  `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
-- Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
-  whose own methods do the same, the latter in cycles.
+- A driven net that becomes a rail, or gets a source on it, is at its new
+  voltage at once, and inputs read what is added from then on. Before, both
+  could keep the old value until something else changed.
 - A run that ends as `Stop::Halted` leaves every CPU at the time it ended.
   Before, each stayed where it had stopped, and could run in the past in the
   next run.
@@ -42,51 +99,6 @@ What changes for users of `microsim-core`.
   if its period is no whole number of picoseconds.
 - A chip that is held in reset, or asleep with its clock stopped, no longer
   reports a speed grade finding for a clock of 0 Hz.
-- Breaking: `Fault`, `ComponentFault`, `PeripheralFault`, `FindingKind`,
-  `BuildError` and `SetError` are `#[non_exhaustive]`, so a `match` on them needs
-  an arm for the rest.
-- Breaking: `peripheral::Reset` is `#[non_exhaustive]` too, and has `Reset::Usb`
-  for a reset of the chip by the reset of its USB bus.
-- Breaking: uses `microsim-loader` 0.2.0.
-- Breaking: `ClockChange` has a new field, `at`, which puts the edge of the
-  change no sooner than a time, and `BusCx::synchronise_clock` asks for such a
-  change, as a synchronised switch of clock makes. `OscillatorSource::Phased`
-  has a new field, `lead`, an edge before the clock's own, the old clock's last.
-- Breaking: `sim::Loan`, `sim::Scheduler`, `sim::EventId`, `sim::Woken` and
-  `chip::wire_own_supplies` are no longer public. Nothing outside the crate used
-  them.
-- Breaking: `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as
-  they always get to the given time, while `run_until` stops once nothing more
-  can happen.
-- Breaking: what has a name such as `"PB5"` is a pad, and a pin is one of the
-  package. `Part::pad` and `Machine::pad` replace `pin`, `pads` replaces `pins`,
-  and `MachineBuilder::pad` replaces `connect`. `Wiring` has `pads`, and the
-  error is `NoSuchPad`.
-- Breaking: what a test sets of a part is refused with the new
-  `part::SetupError`, which was a `String`: in `Parameters::param` and
-  `param_force` and in the methods of `Blueprint`. It says what was set, in
-  `part::Item`, and which names there are. The messages stay as they were, but
-  where a name is unknown they list those the part has.
-- Breaking: `SetError` has the new variants `NotA` and `ZeroResistance`, and
-  `SetError::Bytes` has the identifier as text and how many bytes it has.
-- Breaking: text that is no `Identifier` is refused with `ParseIdentifierError`,
-  which was a `String`.
-- `SetError` and `BuildError` give the error that they wrap as their `source`.
-- The functions of `Sim`, `Nets` and `Standalone` that take a voltage, such as
-  `Sim::add_supply` and `Nets::crossing`, take a `Voltage` as well as an `f64`,
-  which is rounded to the nearest microvolt. `move_crossing` and `aim_crossing`
-  of a task or peripheral take an `f64` as well as a `Voltage`.
-- Breaking: `package::Package` is gone. The descriptions of `microsim-parts` and
-  `microsim-desc` have the pins of a part by name.
-- `Peripherals::place_lines` has a peripheral's interrupt lines start at
-  another of the chip's lines than 0, so that a chip can have lines up to 255.
-  A peripheral still requests 64 at most, from its first.
-- Breaking: `Core::advance` and `Core::has_work` take the chip's lines as a
-  `&Lines`, a set of lines 0 to 255, where they took a `u64`, and
-  `chip::Io::interrupts` gives one.
-- A peripheral can defer an access of a bus master, such as a DMA, with
-  `BusCx::defer`, where that was a fault. While a peripheral has an access to
-  answer, others to it by the core or bus masters wait for their turn.
 
 ## 0.1.0
 

@@ -4,6 +4,9 @@ What changes for users of `microsim-stm8`.
 
 ## 0.2.0 (unreleased)
 
+Hides the models of the peripherals, and makes the errors of what a test sets
+typed.
+
 - Breaking: the models of the peripherals, such as `uart` and `clk`, are no
   longer public, nor is what a chip's description says to them. Of
   `Description`, `name` and `new` are. The chips, their `Config`, `Mcu` and

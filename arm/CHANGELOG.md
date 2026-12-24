@@ -4,55 +4,67 @@ What changes for users of `microsim-arm`.
 
 ## 0.2.0 (unreleased)
 
-- A peripheral of an ARMv6-M chip can request the NMI, with the interrupt line
-  `mcu::NMI_LINE`. `Cpu::set_nmi_line` does so on a core without a chip.
-- `mcu::Layout::core_ram` adds RAM that only the core reaches, where a bus
-  master finds nothing. A memory's guard can have areas that take no writes,
-  and any memory can have a guard, not only one that a peripheral programs.
-- Has the ARMv8-M core of the Cortex-M33 in `v8m`, and a bare machine with it,
+Adds the ARMv8-M core of the Cortex-M33, and runs the floating-point arithmetic
+of the Cortex-M4.
+
+### Breaking changes
+
+- An ARMv7-M core has the bit-band aliases of the Cortex-M4, unless
+  `v7m::Config::bit_band` is clear, a new field. An access to one was a fault,
+  as nothing was there. LDM, LDRD, VLDR and their kin fault there, and so does
+  an access that is not at a word.
+- `mcu::Layout::pad` replaces `pin`.
+- The states and priorities of an ARMv7-M core's exceptions, such as
+  `is_pending`, are in the `nvic` of its `v7m::scs::Scs`, and
+  `v7m::scs::FPDSCR_FIELDS` is no longer public.
+- `v7m::scs::Fault` has a new variant, `StackOverflow`, which only an ARMv8-M
+  core raises, so a `match` on it needs another arm.
+- Uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+
+### Additions
+
+- Adds the ARMv8-M core of the Cortex-M33 in `v8m`, and a bare machine with it,
   `Machine::cortex_m33()`. Its MPU cannot be enabled, and it has no
-  floating-point arithmetic or Security Extension yet. Each stops the run with
-  a fault that names it. Its cycle counts are provisional, as they have not
-  been measured.
-- An ARMv8-M chip can have a peripheral of its own on the private peripheral
-  bus, from 0xE004_4000 to 0xE00F_FFFF. The core passes privileged accesses there
-  to the chip, and an unprivileged one is a BusFault.
-- `Layout::place_sources` has a peripheral's sources of an interrupt line start
-  at another bit than 0.
+  floating-point arithmetic or Security Extension yet. Each stops the run with a
+  fault that names it. Its cycle counts are provisional, as they have not been
+  measured. A chip with it can have a peripheral of its own on the private
+  peripheral bus, from 0xE004_4000 to 0xE00F_FFFF. The core passes privileged
+  accesses there to the chip, and an unprivileged one is a BusFault.
 - An ARMv7-M core with the FPU runs FPv4-SP's data processing, with FPSCR's
   rounding modes, flush-to-zero, default NaN, alternative half precision and
   cumulative flags. It stopped the run before. The cycles are those of the
   Cortex-M4 TRM's table 7-1, without the cycle an instruction waits for the
   result of the one before.
-- A chip with an ARMv7-M or ARMv8-M core runs on after a lazy save of the
-  floating-point state. It took the save for a branch to itself, and the core
-  stopped there.
 - `Layout::hears_fp_flags` has a peripheral hear FPSCR's cumulative exception
   flags, the Cortex-M4's FPIXC to FPIOC outputs, whenever they change, with a
   signal that `fp_flags` describes. A chip whose core has no FPU then does not
   build.
-- An ARMv7-M core's new floating-point context starts with FPSCR's flags and
-  NZCV clear, as on a revision Y STM32F303RET6. It kept them, as the
-  architecture's pseudocode does.
-- An ARMv7-M core no longer counts as asleep after an instruction that takes no
-  cycles, such as a store right after a load. A chip with one stopped, or skipped
-  the time until its next event.
-- An ARMv7-M core takes a cycle more for a load or store whose address uses the
-  result of a 16-bit shift by a register, as after other data processing.
-- Breaking: an ARMv7-M core has the bit-band aliases of the Cortex-M4, unless
-  `v7m::Config::bit_band` is clear, a new field. An access to one was a fault, as
-  nothing was there. LDM, LDRD, VLDR and their kin fault there, and so does an
-  access that is not at a word.
-- An ARMv7-M chip can have a peripheral of its own on the private peripheral bus,
-  from 0xE004_2000 to 0xE00F_EFFF. The core passes privileged accesses there to
-  the chip, and an unprivileged one is a BusFault.
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
-- Breaking: `mcu::Layout::pad` replaces `pin`.
-- Breaking: the states and priorities of an ARMv7-M core's exceptions, such as
-  `is_pending`, are in the `nvic` of its `v7m::scs::Scs`.
+- An ARMv7-M chip can have a peripheral of its own on the private peripheral
+  bus, from 0xE004_2000 to 0xE00F_EFFF. The core passes privileged accesses
+  there to the chip, and an unprivileged one is a BusFault.
 - An ARMv7-M chip passes its interrupt lines past IRQ63 to the NVIC, up to the
   240 it can have, and `mcu::Layout::place_lines` places a peripheral's lines
   there. Before, it passed IRQ0 to IRQ63 only.
+- `Layout::place_sources` has a peripheral's sources of an interrupt line start
+  at another bit than 0.
+- `mcu::Layout::core_ram` adds RAM that only the core reaches, where a bus
+  master finds nothing. A memory's guard can have areas that take no writes, and
+  any memory can have a guard, not only one that a peripheral programs.
+- A peripheral of an ARMv6-M chip can request the NMI, with the interrupt line
+  `mcu::NMI_LINE`. `Cpu::set_nmi_line` does so on a core without a chip.
+
+### Fixes
+
+- An ARMv7-M core's new floating-point context starts with FPSCR's flags and
+  NZCV clear, as on a revision Y STM32F303RET6. It kept them, as the
+  architecture's pseudocode does.
+- A chip with an ARMv7-M core runs on after a lazy save of the floating-point
+  state. It took the save for a branch to itself, and the core stopped there.
+- An ARMv7-M core no longer counts as asleep after an instruction that takes no
+  cycles, such as a store right after a load. A chip with one stopped, or
+  skipped the time until its next event.
+- An ARMv7-M core takes a cycle more for a load or store whose address uses the
+  result of a 16-bit shift by a register, as after other data processing.
 
 ## 0.1.0
 

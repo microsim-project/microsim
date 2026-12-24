@@ -163,14 +163,13 @@ Every published crate has a `CHANGELOG.md`.
 - A change that users of a crate notice gets an entry in the crate's changelog,
   in the same change. That includes a simulation that gives another result with
   the same API, as it can make a user's test fail.
-- If users of `microsim` notice it too, such as a new chip or a breaking
-  change, it also gets an entry in `microsim/CHANGELOG.md`.
 - Refactoring, tests and documentation get none.
 - Entries go under the next version, at the top, marked "(unreleased)".
+- `microsim/CHANGELOG.md` gets its entries at the release, from the summaries of
+  the crates.
 
 Each published crate has a version of its own, apart from `microsim` and
-`microsim-cli`, which share the one in the root `Cargo.toml`. An entry in
-`microsim/CHANGELOG.md` therefore gives both a new version.
+`microsim-cli`, which share the one in the root `Cargo.toml`.
 
 - If the changelog's top version is released, the first entry after it starts
   the next version: a patch, such as 0.1.1, or a minor version, such as 0.2.0,
@@ -191,9 +190,21 @@ Each published crate has a version of its own, apart from `microsim` and
   version is too low for its changes. It does not see changes in behaviour, or
   those that a crate only re-exports.
 
-To release, take the "(unreleased)" off, update the version in the READMEs'
-examples, publish the crates whose versions are new, and tag each as
-`microsim-core-v0.1.1`. `microsim` and `microsim-cli` share a tag, `v0.2.0`.
+To release:
+
+1. Clean up the unreleased section of each crate's changelog. Compare it with
+   the commits since the last release, add what is missing, and merge entries
+   about the same thing. Put breaking changes first, and group a long section
+   under headings, such as one for each chip.
+2. Start the section with a summary of a sentence or a short paragraph. A
+   section with a single entry needs none.
+3. Write the entries of `microsim/CHANGELOG.md` from the summaries, one for each
+   re-exported crate that has a new version, such as "stm32: Bumps to 0.2, which
+   adds the STM32F411". The detail is only in the crate's changelog.
+4. Give `microsim` and `microsim-cli` a new version if they do not have one yet.
+5. Take the "(unreleased)" off, and update the version in the READMEs' examples.
+6. Publish the crates whose versions are new, and tag each as
+   `microsim-core-v0.1.1`. `microsim` and `microsim-cli` share a tag, `v0.2.0`.
 
 ## Commits
 

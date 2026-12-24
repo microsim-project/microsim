@@ -4,6 +4,88 @@ What changes for users of `microsim-avr`.
 
 ## 0.2.0 (unreleased)
 
+Connects the USB device of the ATmega32U4 and the ATmega16U2 to a host, adds the
+ATmega32U4's ADC and the asynchronous Timer/Counter2, and hides the models of
+the peripherals.
+
+### Breaking changes
+
+- The models of the peripherals, such as `timer8` and `usart`, are no longer
+  public, nor are the modules of the chips' families, such as `atmega48`.
+  `CHIPS` has the descriptions. `Device` and its `Error` are at the root of the
+  crate, and of its fields `name` and `part` are public. `Eeprom` is in `mega`.
+  The chips, their `Config`, `Mcu` and `Standalone`, and the core in `cpu` stay
+  as they were.
+- `Config::param`, `param_force` and `set_fuse` fail with
+  `microsim_core::part::SetupError`, which was a `String`. For an unknown fuse
+  or parameter it lists those there are.
+- Uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+
+### USB device of the ATmega32U4 and the ATmega16U2
+
+- The USB device attaches to its bus at the new pads `DP` and `DM`, with the
+  pull-up on D+, where clearing DETACH faulted. With its 48 MHz clock from the
+  PLL it hears resets, suspends, resumes and start-of-frame packets, and its
+  control, bulk and interrupt endpoints take part in the host's transactions.
+  With RSTCPU set, the end of a reset of the bus resets the chip but for its USB
+  controller, and sets USBRF in MCUSR.
+- The USB controller takes what LUFA's firmware does. UDADDR takes an address
+  and ADDEN in one write, a write that leaves UDCON, UDINT or UDIEN as it is
+  does nothing while USBE is clear, the device misses the bus while the PLL
+  locks, and endpoints whose memory overlaps work until one overwrites the data
+  of the other. Each faulted before. The ATmega16U2 now runs the Arduino Uno's
+  USB to serial firmware.
+- Selecting a USB endpoint and reading its registers, but for UEDATX, with
+  FRZCLK set is a `FindingKind::UndefinedRegister`, as the Arduino Leonardo's
+  boot loader does both. It faulted before. With the finding allowed, the
+  ATmega32U4 runs that boot loader up to where it has written a page.
+- Setting KILLBK on a USB endpoint with nothing written to it does nothing,
+  where it faulted before.
+- The USB controller can be left with its clock on, FRZCLK clear, in a sleep
+  mode that stops the main clock. It hears nothing then but what sets WAKEUPI,
+  and VBUS, which wake the chip. It faulted before.
+
+### Sleep modes
+
+- A timer that counts Tn can sleep in the modes that stop clkI/O. It sees Tn
+  again as the chip wakes, and pulses that came and went meanwhile are a
+  `FindingKind::PulseDuration`. It faulted before.
+- The SPI as a slave can sleep in the modes that stop clkI/O. It holds its shift
+  register, and the edges of SCK that it loses while it is selected are a
+  `FindingKind::ClockStopped`. It faulted before.
+- The TWI as a master at work in a sleep mode other than idle holds the bus
+  until the chip wakes, and is a `FindingKind::ClockStopped`. It faulted before.
+- ATmega32U4, ATmega168P and ATmega2560: another interrupt that wakes the chip
+  while the TWI receives an address aborts that. It faulted before, and still
+  does on the ATmega328P, whose datasheet does not say what happens.
+- ATmega32U4 and ATmega16U2: power-down and power-save mode with the PLL enabled
+  is a `FindingKind::ClockStopped`, as the datasheets have firmware disable it
+  first. The PLL then locks again after the wake. It faulted before.
+- ATmega32U4 and ATmega16U2: a sleep mode that stops the main clock with both
+  clock sources of the clock switch enabled stops both. The one that is not
+  selected shows in CLKSTA again after its own start-up time. It faulted before.
+
+### Other peripherals
+
+- ATmega32U4: has its ADC, but for the temperature sensor, whose voltage the
+  datasheet does not give, and its analog comparator. They faulted before, and
+  so stopped an Arduino sketch as it started.
+- ATmega16U2: the signature row has the unique serial number, which
+  `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
+  before.
+- Timer/Counter2 counts asynchronously from TOSC1, with a watch crystal or, with
+  EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR has
+  their busy flags. ASSR faulted before. It runs in ADC noise reduction,
+  power-save and extended standby mode, and wakes the chip from them.
+- USART: UCSRnC takes another frame format while the receiver and transmitter
+  are off, and turning one on with it faults. The write faulted before.
+- Watchdog: a write that enables it counts from the oscillator's next edge, a
+  cycle of it later than before, unless a WDR came while it was stopped. A
+  time-out resets the chip three cycles of the oscillator later. Both are as on
+  an ATmega2560. The ATmega16U2's watchdog is as before.
+- Watchdog: a write with WDCE set while the timed sequence is open changes the
+  settings, and one with WDCE and WDE set starts the sequence again, as on an
+  ATmega2560. They faulted before.
 - ADC: ADIF and ADSC show the end of a conversion that ADSC starts 2 cycles
   after its last edge of the ADC's clock, as on an ATmega2560, and no longer 3.
   The interrupt is still requested at 3. The end of a single ended auto
@@ -11,76 +93,9 @@ What changes for users of `microsim-avr`.
   Microchip's core and on an ATmega2560.
 - ADC: the first differential conversion after ADEN starts after a rise of
   CKADC2, as the later ones do, and so ends later than before.
-- ADC: an auto triggered first differential conversion follows CKADC2, which
-  the trigger does not reset, as on an ATmega2560. It was timed as one that
-  ADSC starts before.
-- ATmega32U4: has its ADC, but for the temperature sensor, whose voltage the
-  datasheet does not give, and its analog comparator. They faulted before, and
-  so stopped an Arduino sketch as it started.
-- ATmega32U4 and ATmega16U2: the USB device attaches to its bus at the new pads
-  `DP` and `DM`, with the pull-up on D+, where clearing DETACH faulted.
-- ATmega32U4 and ATmega16U2: the USB device hears resets, suspends, resumes and
-  start-of-frame packets, with its 48 MHz clock from the PLL.
-- ATmega32U4 and ATmega16U2: the control, bulk and interrupt endpoints of the USB
-  device take part in the host's transactions.
-- ATmega32U4 and ATmega16U2: with RSTCPU set, the end of a reset of the USB bus
-  resets the chip but for its USB controller, and sets USBRF in MCUSR.
-- ATmega32U4 and ATmega16U2: the USB controller takes what LUFA's firmware does.
-  UDADDR takes an address and ADDEN in one write, a write that leaves UDCON,
-  UDINT or UDIEN as it is does nothing while USBE is clear, the device misses the
-  bus while the PLL locks, and endpoints whose memory overlaps work until one
-  overwrites the data of the other. Each faulted before.
-- ATmega32U4 and ATmega16U2: selecting a USB endpoint and reading its registers,
-  but for UEDATX, with FRZCLK set is a `FindingKind::UndefinedRegister`, as the
-  Arduino Leonardo's boot loader does both. It faulted before.
-- ATmega32U4 and ATmega16U2: setting KILLBK on a USB endpoint with nothing
-  written to it does nothing, where it faulted before.
-- ATmega32U4 and ATmega16U2: the USB controller can be left with its clock on,
-  FRZCLK clear, in a sleep mode that stops the main clock. It hears nothing then
-  but what sets WAKEUPI, and VBUS, which wake the chip. It faulted before.
-- ATmega32U4 and ATmega16U2: power-down and power-save mode with the PLL enabled
-  is a `FindingKind::ClockStopped`, as the datasheets have firmware disable it
-  first. The PLL then locks again after the wake. It faulted before.
-- ATmega32U4 and ATmega16U2: a sleep mode that stops the main clock with both
-  clock sources of the clock switch enabled stops both. The one that is not
-  selected shows in CLKSTA again after its own start-up time. It faulted before.
-- A timer that counts Tn can sleep in the modes that stop clkI/O. It sees Tn
-  again as the chip wakes, and pulses that came and went meanwhile are a
-  `FindingKind::PulseDuration`. It faulted before.
-- The SPI as a slave can sleep in the modes that stop clkI/O. It holds its
-  shift register, and the edges of SCK that it loses while it is selected are a
-  `FindingKind::ClockStopped`. It faulted before.
-- The TWI as a master at work in a sleep mode other than idle holds the bus until
-  the chip wakes, and is a `FindingKind::ClockStopped`. It faulted before.
-- ATmega32U4, ATmega168P and ATmega2560: another interrupt that wakes the chip
-  while the TWI receives an address aborts that. It faulted before, and still
-  does on the ATmega328P, whose datasheet does not say what happens.
-- ATmega16U2: the signature row has the unique serial number, which
-  `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
-  before.
-- USART: UCSRnC takes another frame format while the receiver and transmitter are
-  off, and turning one on with it faults. The write faulted before.
-- Breaking: the models of the peripherals, such as `timer8` and `usart`, are no
-  longer public, nor are the modules of the chips' families, such as `atmega48`.
-  `CHIPS` has the descriptions. `Device` and its `Error` are at the root of the
-  crate, and of its fields `name` and `part` are public. `Eeprom` is in `mega`.
-  The chips, their `Config`, `Mcu` and `Standalone`, and the core in `cpu` stay
-  as they were.
-- Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
-- Timer/Counter2 counts asynchronously from TOSC1, with a watch crystal or,
-  with EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR
-  has their busy flags. ASSR faulted before. It runs in ADC noise reduction,
-  power-save and extended standby mode, and wakes the chip from them.
-- Watchdog: a write that enables it counts from the oscillator's next edge, a
-  cycle of it later than before, unless a WDR came while it was stopped. A
-  time-out resets the chip three cycles of the oscillator later. Both are as
-  on an ATmega2560. The ATmega16U2's watchdog is as before.
-- Watchdog: a write with WDCE set while the timed sequence is open changes the
-  settings, and one with WDCE and WDE set starts the sequence again, as on an
-  ATmega2560. They faulted before.
-- Breaking: `Config::param`, `param_force` and `set_fuse` fail with
-  `microsim_core::part::SetupError`, which was a `String`. For an unknown fuse
-  or parameter it lists those there are.
+- ADC: an auto triggered first differential conversion follows CKADC2, which the
+  trigger does not reset, as on an ATmega2560. It was timed as one that ADSC
+  starts before.
 
 ## 0.1.0
 

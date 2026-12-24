@@ -4,25 +4,27 @@ What changes for users of `microsim-proto`.
 
 ## 0.2.0 (unreleased)
 
+Adds the CAN bus and isochronous USB transactions.
+
+- Breaking: uses `microsim-core` 0.2.0.
 - Adds `can`, CAN 2.0 with standard and extended frames: `can::Node` sends and
   receives them bit by bit, arbitrates, acknowledges, resynchronises, and
   signals and counts errors, as a task or inside a chip's peripheral.
   `can::transceiver` connects a controller's TX and RX to a bus.
+- USB: `transaction::Host` and `Function` have isochronous OUT and IN
+  transactions, `isochronous_out` and `isochronous_in`.
 - USB: a `Transceiver` and a `Function` also run inside a chip's peripheral that
   has a clock of its own, connected through a `Connection` with their `connect`.
   `Context` is what they need of the task or peripheral.
-- USB: `Connection::release` lets go of the bus after a `Transceiver` was dropped
-  while it sent something.
+- USB: `Connection::release` lets go of the bus after a `Transceiver` was
+  dropped while it sent something.
 - USB: `Transceiver::send_resume_until` drives resume signalling until a future
   is done, for a device whose firmware ends it.
+- USB: `Transceiver::receive_response_bytes` takes a response without looking at
+  its CRC.
 - USB: a `Transceiver` inside a peripheral whose clock was stopped tells a
   suspend, a resume or a reset that passed meanwhile from a packet. It took the
   resume for a packet with an error before.
-- USB: `transaction::Host` and `Function` have isochronous OUT and IN
-  transactions, `isochronous_out` and `isochronous_in`.
-- USB: `Transceiver::receive_response_bytes` takes a response without looking at
-  its CRC.
-- Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0
 
