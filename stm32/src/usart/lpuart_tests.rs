@@ -375,6 +375,45 @@ fn data_bits_have_no_noise_detection() {
     assert_eq!(b.read(reg::RDR), 0xFB);
 }
 
+/// A single sample decides each data bit and the stop bit, in the middle of
+/// the bit: a glitch low for 30 cycles changes the bit only if it covers the
+/// sample.
+///
+/// Sources disagree. RM0444 rev 6 section 34.4.6 says "Only a single sample is
+/// taken of each of the incoming bits", and also "sampling for 1 stop bit is
+/// done on the 8th, 9th and 10th samples". A revision B STM32G071 on a
+/// NUCLEO-G071RB, sent 0xFF through PC0's pulls, reads data bit 3 as 0 and sets
+/// FE for glitches that begin in these ranges of cycles after the start bit
+/// (ENG-1147, 2026-12-24). They end at single samples ⌊9 × LPUARTDIV / 512⌋
+/// and ⌊19 × LPUARTDIV / 512⌋ after it: 720 and 1520 for LPUART_BRR 0xA000,
+/// 727 and 1536 for 0xA1C0. Three samples 10 cycles apart would make the
+/// ranges 20 cycles wide.
+#[test]
+fn a_single_sample_decides_each_data_bit_and_the_stop_bit() {
+    for (brr, bit_3, stop) in
+        [(0xA000, [691, 720], [1491, 1520]), (0xA1C0, [698, 727], [1507, 1536])]
+    {
+        let cases = [
+            (bit_3[0] - 1, 0xFF, 0),
+            (bit_3[0], 0xF7, 0),
+            (bit_3[1], 0xF7, 0),
+            (bit_3[1] + 1, 0xFF, 0),
+            (stop[0] - 1, 0xFF, 0),
+            (stop[0], 0xFF, FE),
+            (stop[1], 0xFF, FE),
+            (stop[1] + 1, 0xFF, 0),
+        ];
+        for (glitch, byte, fe) in cases {
+            let mut b = bench();
+            b.enable(100, brr, RE);
+            b.drive(&[(1000, false), (1160, true), (1000 + glitch, false), (1030 + glitch, true)]);
+            b.at(3000);
+            assert_eq!(b.isr() & (RXNE | FE), RXNE | fe, "{brr:#x} {glitch}");
+            assert_eq!(b.read(reg::RDR), byte, "{brr:#x} {glitch}");
+        }
+    }
+}
+
 /// With two stop bits only the second is sampled, so a low first stop bit is
 /// no framing error, and the frame is delivered at 1001 + ⌊21 × 4 / 2⌋ =
 /// 1043.

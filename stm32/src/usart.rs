@@ -92,7 +92,10 @@
 //! bit low. A start bit that reads high there sets NE, and the receiver goes
 //! back to waiting. There is no noise detection on the data. With one stop
 //! bit, RXNE and FE are set at its sample. With two, only the second is
-//! sampled, and RXNE and FE are set there.
+//! sampled, and RXNE and FE are set there. Section 34.4.6 also says "sampling
+//! for 1 stop bit is done on the 8th, 9th and 10th samples", but a revision B
+//! STM32G071 on a NUCLEO-G071RB samples data bits and the stop bit once, at
+//! these cycles, without the prescaler.
 //!
 //! LPUART_BRR takes 20 bits, and values below 0x300 are forbidden (section
 //! 34.7.5): enabling the transmitter or receiver with one is a fault. So is
@@ -107,10 +110,9 @@
 // divides; whether FE raises the interrupt with EIE outside DMA mode (the
 // register description says it does, table 133 says "in multibuffer
 // communication"). For the LPUART: its bits with LPUART_BRR from 0x300 to
-// 0x400, where its samples fall, and its stop-bit sampling, where RM0444 rev 6
-// section 34.4.6 says both "sampling for 1 stop bit is done on the 8th, 9th
-// and 10th samples" and "only a single sample is taken of each of the incoming
-// bits". The model takes the single sample.
+// 0x400, and whether its samples round in the prescaled clock with the
+// prescaler, as the transmitter's bits do (within a cycle, both fit a revision
+// B STM32G071).
 //!
 //! Not modelled, and a fault when selected: the FIFOs, parity, 7- and
 //! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
