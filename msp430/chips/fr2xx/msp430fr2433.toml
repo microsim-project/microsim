@@ -643,3 +643,10 @@ type = "frequency"
 maximum = "16 MHz"
 conditions = "VCC = 2 V, 3 V"
 checked = true
+
+# SLASE59F table 5-19: feUSCI, "eUSCI input clock frequency", in I2C mode, for
+# SMCLK, MODCLK and UCLK, with a duty cycle of 50 % +-10 %.
+[parameter."feUSCI(I2C)"]
+type = "frequency"
+maximum = "16 MHz"
+checked = true

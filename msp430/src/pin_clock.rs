@@ -1,5 +1,6 @@
 //! A clock that the board drives into a pin, which a peripheral counts:
-//! Timer_A's TACLK and INCLK, and the UARTs' UCLK.
+//! Timer_A's TACLK and INCLK, the UARTs' UCLK, and UCLKI of the MSP430FR2433's
+//! I2C master.
 //!
 //! The clock is the one that the pin reads from its net, as the board's
 //! [`Drive::Clock`](microsim_core::sim::net::Drive::Clock) gives it, with its

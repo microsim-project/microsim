@@ -15,8 +15,9 @@
 //! = 0FC1h selects a master on SMCLK in reset, and 07C1h a slave.
 
 use microsim_asm::msp430_asm;
-use microsim_core::sim::net::{Drive, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use crate::fr2xx::chip::Standalone;
@@ -1056,18 +1057,107 @@ fn settings_that_slau445i_leaves_open_fault() {
     )));
 }
 
-/// No model: a master's BRCLK from UCLKI, UCSSELx 00b. SLAU445I table 24-4.
+/// Addresses 20h as a master on UCLKI, UCSSELx 00b, SLAU445I table 24-4,
+/// with UCBRx = 40, and then sleeps in LPM3 with CSCTL8's SMCLKREQEN clear,
+/// which stops SMCLK, SLAU445I section 3.2.12. P1SEL0.1 gives P1.1 to
+/// UCB0CLK, SLASE59F tables 6-7 and 6-17.
+const ADDRESSES_ON_UCLKI: &[u8] = msp430_asm!(
+    cpu = "msp430x",
+    base = "0xc400",
+    "mov #0x5a80, &0x01cc
+     mov #0x0000, &0x0190
+     bis.b #0x0e, &0x020a
+     bic #1, &0x0130
+     mov #0x0f01, &0x0540
+     mov #40, &0x0546
+     mov #0x20, &0x0560
+     bic #1, &0x0540
+     bis #0x16, &0x0540
+     bis #0x00d0, sr
+     jmp ."
+);
+
+/// [`board`] with `elf` and a clock of `hz` from 0 s at P1.1, UCB0CLK, from
+/// a driver on the board, which it gives too.
+fn on_uclki(elf: &[u8], hz: u64) -> (Standalone, DriverId) {
+    let mut mcu = board(elf);
+    let net = mcu.pad("P1.1").unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    (mcu, driver)
+}
+
+/// A clock of 4 MHz at UCLKI with UCBRx = 40 gives halves of SCL of 20 of its
+/// cycles, 5 µs, SLAU445I section 24.3.7, without waiting for the FLL. No
+/// low-power mode stops it: the master goes on in LPM3.
 #[test]
-fn a_master_on_uclki_has_no_model() {
-    assert!(unmodelled(msp430_asm!(
+fn a_master_on_uclki_times_scl_from_the_clock_at_ucb0clk() {
+    let (mut mcu, _) = on_uclki(ADDRESSES_ON_UCLKI, 4_000_000);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
+    let scl = transitions(&mcu, LINES.0);
+    for pair in scl[..19].windows(2) {
+        assert!(((pair[1] - pair[0]).as_ps() as f64 - 5e6).abs() < 1e3, "{scl:?}");
+    }
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// SLASE59F table 5-19 gives feUSCI as 16 MHz at most for UCLK: 20 MHz at
+/// UCB0CLK is a finding, here with UCBRx = 200 for 100 kHz.
+#[test]
+fn a_clock_at_uclki_above_feusci_is_a_finding() {
+    let elf = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
         "mov #0x5a80, &0x01cc
+         bis.b #0x0e, &0x020a
+         bic #1, &0x0130
+         mov #0x0f01, &0x0540
+         mov #200, &0x0546
+         bic #1, &0x0540
+         jmp ."
+    );
+    let (mut mcu, _) = on_uclki(elf, 20_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::ClockFrequency, "eUSCI_B's UCLKI"));
+}
+
+/// SLAU445I does not say what a master does when UCLKI changes while it
+/// counts it: a change from 4 MHz to 2 MHz faults, while it addresses and
+/// after.
+#[test]
+fn a_change_of_the_clock_at_uclki_while_counting_faults() {
+    for at in [Time::from_us(80), Time::from_ms(2)] {
+        let (mut mcu, driver) = on_uclki(ADDRESSES_ON_UCLKI, 4_000_000);
+        let slower = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
+        mcu.schedule_drive(driver, slower, at);
+        let what = "a change of the clock at UCBxCLK while eUSCI_B counts it";
+        let fault = fault_by(&mut mcu, at + Time::from_ms(1));
+        assert_eq!(fault, PeripheralFault::Unmodelled { what });
+    }
+}
+
+/// UCLKI at P1.1 reaches eUSCI_B0 only while P1SEL0.1 gives the pin to it,
+/// SLASE59F table 6-17: counting it otherwise has no model.
+#[test]
+fn a_master_on_uclki_at_a_pin_its_port_keeps_faults() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bic #1, &0x0130
          mov #0x0f01, &0x0540
          mov #10, &0x0546
          bic #1, &0x0540
          jmp ."
-    )));
+    );
+    let (mut mcu, _) = on_uclki(elf, 4_000_000);
+    let what = "eUSCI_B counting UCLKI at a pin that its port does not give to eUSCI_B";
+    let fault = fault_by(&mut mcu, Time::from_ms(1));
+    assert_eq!(fault, PeripheralFault::Unmodelled { what });
 }
 
 /// UCETXINT is "Only in slave mode", and with it "the slave addresses defined

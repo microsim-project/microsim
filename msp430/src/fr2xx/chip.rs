@@ -1054,7 +1054,8 @@ fn push_eusci(
         let net = |signal| functions.outputs[&format!("{name}.{signal}")];
         let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
         let i2c = i2c::Drivers { scl, sda };
-        let new = fr2xx::eusci_b::new(device, peripheral, pins, drivers, i2c)?;
+        let limit = pin_limit(device, "feUSCI(I2C)")?;
+        let new = fr2xx::eusci_b::new(device, peripheral, pins, (drivers, limit), i2c)?;
         return Ok(peripherals.push(name, new));
     }
     let txd = functions.outputs[&format!("{name}.TXD")];
