@@ -404,9 +404,14 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
+ "microsim-msp430-gcc",
  "microsim-parts",
  "microsim-proto",
 ]
+
+[[package]]
+name = "microsim-msp430-gcc"
+version = "0.0.0"
 
 [[package]]
 name = "microsim-netlist"

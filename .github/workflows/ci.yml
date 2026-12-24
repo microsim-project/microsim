@@ -79,6 +79,25 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast --all-features
       - run: cargo check -p microsim --locked --no-default-features
 
+  msp430-support-files:
+    name: MSP430 descriptions against TI's support files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      # TI's files, the witness, are not in the repository. flake.nix gives
+      # nix develop the same version. TI's server refuses curl's own user
+      # agent.
+      - name: Download TI's msp430-gcc support files
+        run: |
+          curl -sSfL -A "Mozilla/5.0" -o "$RUNNER_TEMP/support.zip" \
+            https://software-dl.ti.com/msp430/msp430_public_sw/mcu/msp430/MSPGCC/6_1_1_0/exports/msp430-gcc-support-files-1.207.zip
+          echo "38f61940c6fe09e92ed9fc25124bd1705500d6f0db4af494fa5470de53a67570  $RUNNER_TEMP/support.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/support.zip" -d "$RUNNER_TEMP"
+          echo "MSP430_SUPPORT_FILES=$RUNNER_TEMP/msp430-gcc-support-files/include" >> "$GITHUB_ENV"
+      - run: cargo test -p microsim-msp430 --locked --test ti_support_files -- --ignored
+
   msrv:
     name: rust-version
     runs-on: ubuntu-latest

@@ -25,6 +25,7 @@ members = [
   "tools/atdf",
   "tools/atdf2chipdesc",
   "tools/mchp",
+  "tools/msp430-gcc",
   "tools/svd",
   "tools/svd2chipdesc",
   "wdc",
@@ -59,6 +60,7 @@ microsim-desc = { path = "desc", version = "0.2.0" }
 microsim-devices = { path = "devices", version = "0.2.0" }
 microsim-loader = { path = "loader", version = "0.2.0" }
 microsim-msp430 = { path = "msp430", version = "0.2.0" }
+microsim-msp430-gcc = { path = "tools/msp430-gcc" }
 microsim-netlist = { path = "netlist", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.2.0" }
 microsim-proto = { path = "proto", version = "0.2.0" }

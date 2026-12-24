@@ -66,10 +66,11 @@ Only what the names do not say:
   keeps the results in `tests/asm`, so that the tests build without it. After
   changing one, run `scripts/asm-cache.sh` and commit the cache.
 - `tools` has what the tests and descriptions are made with, which the product
-  does not depend on: `asm`, the readers `svd` and `atdf`, the reference
-  tracers for the differential tests, `mchp`, which loads Microchip's simulator
-  from the `resources` submodule, and the tools that draft chip descriptions
-  from SVD and ATDF.
+  does not depend on: `asm`, the readers `svd`, `atdf` and `msp430-gcc`, which
+  reads TI's msp430-gcc support files, the reference tracers for the
+  differential tests, `mchp`, which loads Microchip's simulator from the
+  `resources` submodule, and the tools that draft chip descriptions from SVD
+  and ATDF.
 
 ## Datasheets
 
@@ -105,6 +106,11 @@ model. Read what it says from the extract, never from memory.
 - The tests that run the RP2040's boot ROM are `#[ignore]`d too. The ROM's
   image is not in the repository, as parts of it may only be used on an RP2040.
   They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
+- So are the tests of the MSP430 descriptions against TI's msp430-gcc support
+  files, which are not in the repository either. They need
+  `MSP430_SUPPORT_FILES` to name the `include` directory of TI's
+  `msp430-gcc-support-files-1.207.zip`. `nix develop` sets it, and CI downloads
+  the archive.
 - So are the tests of the PY32's descriptions against Puya's SVDs, which come
   without a licence. They need `PY32F030_SVD`, `PY32F003_SVD`, `PY32F002A_SVD`,
   `PY32F002B_SVD` and `PY32F040_SVD` to name `PY32F030xx.svd`,

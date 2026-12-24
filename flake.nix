@@ -163,6 +163,15 @@
           # rustfmt.toml asks for. CI installs the same nightly, in
           # .github/workflows/ci.yml: change the two together.
           rustfmt = pkgs.rust-bin.nightly."2026-12-08".rustfmt;
+          # TI's msp430-gcc support files, the witness of the MSP430
+          # descriptions, in one directory as the include directory of TI's
+          # archive has them. nixpkgs splits them into include and lib. CI
+          # downloads the same version, in .github/workflows/ci.yml.
+          msp430-support-files = pkgs.runCommand "msp430-support-files" { } ''
+            mkdir $out
+            ln -s ${pkgs.pkgsCross.msp430.msp430GccSupport}/include/* $out/
+            ln -s ${pkgs.pkgsCross.msp430.msp430GccSupport}/lib/* $out/
+          '';
         in
         {
           default = pkgs.mkShell {
@@ -202,6 +211,7 @@
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
             UCSIM_TRACE = "${tools.ucsim-trace}/bin/ucsim-trace";
             MSP430_TRACE = "${tools.msp430-trace}/bin/msp430-trace";
+            MSP430_SUPPORT_FILES = "${msp430-support-files}";
             # The linker of riscv32-none-elf-gcc takes neither `-z relro`
             # nor `-z now`, which nixpkgs' wrapper passes it by default.
             hardeningDisable = [

@@ -1,0 +1,11 @@
+[package]
+name = "microsim-msp430-gcc"
+description = "Reading TI's msp430-gcc support files for Microsim"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
