@@ -57,8 +57,10 @@ async fn serve(cx: Cx<Regs>) {
 }
 ```
 
-Only the core can wait. A deferred access from outside it, such as a test's
-`read`, is a fault. A function that never answers leaves the core blocked.
+A bus master, such as a DMA, waits in the same way. Other accesses to the
+peripheral, by the core or by bus masters, wait until it has answered. A
+deferred access from outside the chip, such as a test's `read`, is a fault. A
+function that never answers leaves who asked blocked.
 
 A peripheral that a core runs code from, such as the cache in front of an
 external flash, answers `peek` for what a read will give when that is

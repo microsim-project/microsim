@@ -91,8 +91,8 @@ pub struct BusCx<'a> {
     event: bool,
     deferred: bool,
     answer: Option<Result<u32, PeripheralFault>>,
-    /// The access is not the core's: see [`BusCx::from_outside`].
-    outside: bool,
+    /// Who makes the access under way.
+    accessor: Accessor,
     reset: Option<ResetRequest>,
     /// See [`BusCx::reset_peripheral`].
     peripheral_resets: Vec<PeripheralReset>,
@@ -113,6 +113,16 @@ pub struct BusCx<'a> {
     sources: Option<Box<[u32; Lines::COUNT as usize]>>,
     /// See [`BusCx::measure`].
     states: Option<States<'a>>,
+}
+
+/// Who makes an access.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Accessor {
+    Core,
+    /// A bus master, such as a DMA.
+    Master,
+    /// Something outside the chip, which cannot wait for an answer.
+    Debugger,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -257,7 +267,7 @@ impl<'a> BusCx<'a> {
             event: false,
             deferred: false,
             answer: None,
-            outside: false,
+            accessor: Accessor::Core,
             reset: None,
             peripheral_resets: Vec::new(),
             signals: Vec::new(),
@@ -312,7 +322,7 @@ impl<'a> BusCx<'a> {
     ///
     /// Nothing waits for its answer, so it cannot be deferred.
     pub fn from_outside(mut self) -> Self {
-        self.outside = true;
+        self.accessor = Accessor::Debugger;
         self
     }
 
@@ -339,7 +349,7 @@ impl<'a> BusCx<'a> {
         self.last_reset = last_reset;
         self.running_since = running_since;
         self.powered = powered;
-        self.outside = outside;
+        self.accessor = if outside { Accessor::Debugger } else { Accessor::Core };
     }
 
     /// For the chip: process the time `at`, between the chip's edge before
@@ -797,13 +807,15 @@ impl<'a> BusCx<'a> {
 
     /// Leave this access unanswered for now, as a peripheral that stalls
     /// the bus does. What the access returns is ignored, unless it is a
-    /// fault. The instruction that made it waits until the peripheral
-    /// gives the answer with [`BusCx::answer`], from a later poll.
+    /// fault. The instruction that made it, or the bus master, waits until the
+    /// peripheral gives the answer with [`BusCx::answer`], from a later poll.
+    /// Until then the chip makes no other access of theirs to the peripheral,
+    /// so it has one to answer at most.
     ///
-    /// Only an access by the core can wait. For any other this is a
-    /// fault, so ask before the access changes anything: `cx.defer()?`.
+    /// An access by a debugger cannot wait. For one this is a fault, so ask
+    /// before the access changes anything: `cx.defer()?`.
     pub fn defer(&mut self) -> Result<(), PeripheralFault> {
-        if self.outside {
+        if self.accessor == Accessor::Debugger {
             return Err(PeripheralFault::Unmodelled {
                 what: "an access from outside the core that is answered later",
             });
@@ -825,7 +837,8 @@ impl<'a> BusCx<'a> {
 
     /// Answer the access that was left with [`BusCx::defer`], at
     /// `cx.cycle`: what a read reads, or anything for a write. The
-    /// instruction that waits for it carries on from this cycle.
+    /// instruction or the bus master that waits for it carries on from this
+    /// cycle.
     pub fn answer(&mut self, answer: Result<u32, PeripheralFault>) {
         self.answer = Some(answer);
     }
@@ -1037,13 +1050,12 @@ impl<'a> BusCx<'a> {
     /// Whether the access under way is not the core's, but a bus master's
     /// or a debugger's.
     pub fn outside(&self) -> bool {
-        self.outside
+        self.accessor != Accessor::Core
     }
 
-    /// For the chip: whether the access under way is not the core's, and
-    /// so cannot be deferred. Returns what it was.
-    pub(crate) fn set_outside(&mut self, outside: bool) -> bool {
-        std::mem::replace(&mut self.outside, outside)
+    /// For the chip: who makes the access under way. Returns who did.
+    pub(crate) fn set_accessor(&mut self, accessor: Accessor) -> Accessor {
+        std::mem::replace(&mut self.accessor, accessor)
     }
 }
 

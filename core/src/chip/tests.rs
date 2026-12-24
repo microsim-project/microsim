@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Wake, Waker};
@@ -12,7 +13,7 @@ use crate::peripheral::{
     Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets, Square};
-use crate::sim::{ClockChange, Effect, first};
+use crate::sim::{ClockChange, Effect, first, join};
 use crate::units::Frequency;
 
 /// The component that the drivers of these tests belong to.
@@ -263,6 +264,9 @@ impl Peripheral for Unmodelled {
 #[derive(Default)]
 struct Ram {
     bytes: [u8; 16],
+    /// Has 0x23 read as 0x1234 for bus masters, though a peripheral has the
+    /// address: a flash that has opened again.
+    open: bool,
 }
 
 const RAM: u32 = 0x100;
@@ -303,6 +307,9 @@ impl Memory for Ram {
     }
 
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
+        if self.open && addr == 0x23 {
+            return Some(Ok(0x1234));
+        }
         self.debug_read(addr, size).map(Ok)
     }
 
@@ -565,6 +572,10 @@ impl MemoryMapped for Refuser {
 }
 
 impl Peripheral for Refuser {
+    fn signal(&mut self, _: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.write(0x20, Size::Word, 0, cx)
+    }
+
     fn poll(&mut self, cx: &mut BusCx) {
         if self.pending.is_some_and(|cycle| cx.cycle > cycle) {
             self.pending = None;
@@ -585,6 +596,35 @@ fn a_deferred_answer_that_faults_names_its_peripheral() {
     let fault = PeripheralFault::Unmodelled { what: "this write" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(answer, Some(Err(fault)));
+}
+
+const SIGNAL: Signal = Signal { number: 1, data: [0; 2] };
+
+/// As a register access can be, such as for an instruction that halts the core
+/// until the flash is erased.
+#[test]
+fn a_signal_can_be_answered_later() {
+    let mut bench = Bench::of(|_| (Probe::default(), Refuser::default()));
+    let id = bench.ids[1];
+    assert!(bench.performing(5, |io, cx| io.signal(id, SIGNAL, cx)).deferred);
+    assert!(bench.io.stalls(id));
+    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answer;
+    assert!(answer.is_some());
+    assert!(!bench.io.stalls(id));
+}
+
+/// The answer would be for either.
+#[test]
+fn a_signal_is_not_answered_later_while_an_access_is() {
+    let mut bench = Bench::with_master_and(Refuser::default(), |cx| async move {
+        note(&cx, cx.bus_write(0x20, Size::Word, 0).await.map(|()| 0));
+    });
+    bench.start_master(5);
+    let id = bench.ids[1];
+    let what = "a signal that is answered later while an access waits for its answer";
+    let fault = PeripheralFault::Unmodelled { what };
+    let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
+    assert_eq!(bench.performing(6, |io, cx| io.signal(id, SIGNAL, cx)).result, Err(fault));
 }
 
 /// A peripheral that closes the memory at [`RAM`] at every poll.
@@ -1777,7 +1817,7 @@ fn a_reset_of_one_peripheral_leaves_the_waits_of_the_others() {
             cx.running().await;
             cx.regs(|notes| notes.done.push(("running", cx.now())));
         };
-        crate::sim::join(clock, running).await;
+        join(clock, running).await;
     };
     let mut bench = Bench::beside_resets(Async::new(Notes::default(), function));
     bench.running_since = None;
@@ -1945,17 +1985,251 @@ fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults_only_where_i
     assert_eq!(mem.debug_read(RAM, Size::Word), Some(0), "and the write did nothing");
 }
 
-/// Only the core can wait for a peripheral to answer later.
+/// Registers that answer a read three cycles later, with its address, and
+/// remember the cycle that each access came at. Writing [`HALT`] halts the
+/// core, and is not deferred.
+#[derive(Clone, Default)]
+struct Slow {
+    accesses: Vec<(u32, u64)>,
+}
+
+impl MemoryMapped for Slow {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        cx.defer()?;
+        self.accesses.push((addr, cx.cycle));
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.accesses.push((addr, cx.cycle));
+        if value == HALT {
+            cx.halt_core(2);
+        }
+        Ok(())
+    }
+}
+
+impl Registers for Slow {}
+
+impl Bench {
+    /// A bus master at 0x10 that does what `function` says once it is written
+    /// to, and `other` at 0x20.
+    fn with_master_and<F>(
+        other: impl Peripheral,
+        function: impl Fn(Cx<Notes>) -> F + Clone + Send + 'static,
+    ) -> Bench
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Bench::of(|_| {
+            let master = Async::new(Notes::default(), move |cx: Cx<Notes>| {
+                let function = function.clone();
+                async move {
+                    cx.written().await;
+                    function(cx).await;
+                }
+            });
+            (master, other)
+        })
+    }
+
+    /// One with [`Slow`] at 0x20.
+    fn with_slow<F>(function: impl Fn(Cx<Notes>) -> F + Clone + Send + 'static) -> Bench
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let slow = Async::new(Slow::default(), |cx: Cx<Slow>| async move {
+            loop {
+                let access = cx.deferred().await;
+                let addr = access.addr;
+                cx.clocks(3).await;
+                cx.answer(access, Ok(addr));
+            }
+        });
+        Bench::with_master_and(slow, function)
+    }
+
+    /// One where 0x20 answers an access with what a read of 0x23 gives.
+    fn with_slow_memory() -> Bench {
+        let slow = Async::new(Slow::default(), |cx: Cx<Slow>| async move {
+            let access = cx.deferred().await;
+            let read = cx.bus_read(0x23, Size::Word).await;
+            cx.answer(access, Ok(read.unwrap()));
+        });
+        Bench::with_master_and(slow, |_| async {})
+    }
+
+    /// One whose master reads 0x20.
+    fn with_slow_read() -> Bench {
+        Bench::with_slow(|cx| async move { note(&cx, cx.bus_read(0x20, Size::Word).await) })
+    }
+
+    /// The accesses that [`Slow`] had.
+    fn slow(&self) -> Vec<(u32, u64)> {
+        self.io.peripherals.typed::<Async<Slow>>(self.ids[1]).regs(|slow| slow.accesses.clone())
+    }
+
+    /// Have the core make `access` at `cycle`. Whether it waits.
+    fn core_waits(&mut self, cycle: u64, access: IoAccess) -> bool {
+        let Performed { result, deferred, fault, .. } =
+            self.performing(cycle, |io, cx| io.access(access, cx));
+        assert_eq!((result, fault), (Ok(Some(0)), None));
+        deferred
+    }
+
+    /// Poll at `cycle`. What the core waits for reads, if it is answered.
+    fn core_answer(&mut self, cycle: u64) -> Option<Result<u32, ComponentFault>> {
+        self.performing(cycle, |_, _| ((), Also::Nothing)).answer
+    }
+}
+
+const READ_21: IoAccess = IoAccess::Read(0x21, Size::Word);
+
 #[test]
-fn a_peripheral_cannot_defer_a_bus_masters_access() {
+fn a_peripheral_can_answer_a_bus_masters_access_later() {
+    let mut bench = Bench::with_slow_read();
+    assert_eq!(bench.start_master(5), None);
+    bench.poll(7);
+    assert_eq!(bench.answers(), []);
+    assert_eq!(bench.core_answer(8), None, "the core waits for nothing");
+    assert_eq!(bench.answers(), [(Ok(0x20), 8)]);
+}
+
+/// A peripheral that stalls the bus stalls it for whoever comes next, too.
+#[test]
+fn an_access_of_the_core_waits_for_the_bus_masters_before_it() {
+    let mut bench = Bench::with_slow_read();
+    bench.start_master(5);
+    assert!(bench.core_waits(6, READ_21));
+    assert_eq!(bench.core_answer(8), None);
+    assert_eq!(bench.answers(), [(Ok(0x20), 8)]);
+    assert_eq!(bench.core_answer(11), Some(Ok(0x21)));
+    assert_eq!(bench.slow(), [(0x20, 5), (0x21, 8)]);
+}
+
+#[test]
+fn an_access_of_a_bus_master_waits_for_the_cores_before_it() {
+    let mut bench = Bench::with_slow_read();
+    assert!(bench.core_waits(5, READ_21));
+    assert_eq!(bench.start_master(6), None);
+    assert_eq!(bench.core_answer(8), Some(Ok(0x21)));
+    assert_eq!(bench.core_answer(11), None);
+    assert_eq!(bench.answers(), [(Ok(0x20), 11)]);
+    assert_eq!(bench.slow(), [(0x21, 5), (0x20, 8)]);
+}
+
+/// A flash that opens reads the word that the core waits for.
+#[test]
+fn a_peripheral_that_stalls_the_bus_can_read_its_memory_for_the_answer() {
+    let mut bench = Bench::with_slow_memory();
+    bench.mem = Box::new(Ram { open: true, ..Ram::default() });
+    let answer = bench.performing(5, |io, cx| io.access(READ_21, cx)).answer;
+    assert_eq!(answer, Some(Ok(0x1234)));
+}
+
+/// It would wait for itself.
+#[test]
+fn a_peripheral_that_stalls_the_bus_does_not_wait_for_its_own_registers() {
+    let mut bench = Bench::with_slow_memory();
+    let what = "an access of its own to it that waits for its answer to another";
+    let fault = PeripheralFault::Unmodelled { what };
+    let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
+    assert_eq!(bench.performing(5, |io, cx| io.access(READ_21, cx)).fault, Some(fault));
+}
+
+/// The access of the core's that was queued does then what it would have done
+/// at once.
+#[test]
+fn a_queued_access_of_the_core_that_is_not_deferred_is_answered_as_it_is_made() {
+    let mut bench = Bench::with_slow_read();
+    bench.start_master(5);
+    assert!(bench.core_waits(6, IoAccess::Write(0x21, Size::Word, HALT)));
+    let Performed { answer, halt, .. } = bench.performing(8, |_, _| ((), Also::Nothing));
+    assert_eq!((answer, halt), (Some(Ok(0)), 2));
+    assert_eq!(bench.slow(), [(0x20, 5), (0x21, 8)]);
+}
+
+#[test]
+fn accesses_of_bus_masters_to_a_peripheral_that_stalls_the_bus_are_made_in_order() {
+    let mut bench = Bench::with_slow(|cx| async move {
+        let read = async |addr| {
+            let answer = cx.bus_read(addr, Size::Word).await;
+            note(&cx, answer);
+        };
+        join(read(0x20), join(read(0x22), read(0x21))).await;
+    });
+    bench.start_master(5);
+    for cycle in [8, 11, 14] {
+        bench.poll(cycle);
+    }
+    assert_eq!(bench.answers(), [(Ok(0x20), 8), (Ok(0x22), 11), (Ok(0x21), 14)]);
+    assert_eq!(bench.slow(), [(0x20, 5), (0x22, 8), (0x21, 11)]);
+}
+
+/// The core is reset alone while its access is queued.
+#[test]
+fn a_queued_access_that_the_core_abandons_is_not_made() {
+    let mut bench = Bench::with_slow_read();
+    bench.start_master(5);
+    assert!(bench.core_waits(6, READ_21));
+    bench.at(7, |io, _| (io.drop_answer(), Also::Nothing));
+    assert_eq!(bench.core_answer(8), None);
+    assert_eq!(bench.core_answer(11), None);
+    assert_eq!(bench.slow(), [(0x20, 5)]);
+    assert_eq!(bench.answers(), [(Ok(0x20), 8)]);
+}
+
+/// The answer to an access whose wait is gone goes to nobody, and does not hold
+/// up the next.
+#[test]
+fn a_deferred_access_whose_wait_is_gone_is_answered_to_nobody() {
+    let mut bench = Bench::with_slow(|cx| async move {
+        let read = async { cx.bus_read(0x20, Size::Word).await.map(drop) };
+        let cycle = async {
+            cx.clocks(1).await;
+            Ok(())
+        };
+        type Either<'a> = Pin<Box<dyn Future<Output = Result<(), BusError>> + Send + 'a>>;
+        let either: [Either; 2] = [Box::pin(read), Box::pin(cycle)];
+        first(either).await.1.unwrap();
+        note(&cx, cx.bus_read(0x21, Size::Word).await);
+    });
+    bench.start_master(5);
+    for cycle in [6, 8, 11] {
+        bench.poll(cycle);
+    }
+    assert_eq!(bench.answers(), [(Ok(0x21), 11)]);
+    assert!(bench.io.answers.is_empty());
+}
+
+#[test]
+fn a_reset_forgets_the_accesses_that_wait_for_an_answer() {
+    let mut bench = Bench::with_slow_read();
+    bench.start_master(5);
+    assert!(bench.core_waits(6, READ_21));
+    bench.at(7, |io, cx| io.reset(Reset::External, cx)).unwrap();
+    assert_eq!(bench.core_answer(8), None);
+    assert!(!bench.io.stalls(bench.ids[1]));
+}
+
+/// A bus master would wait for ever.
+#[test]
+fn a_reset_of_a_peripheral_that_a_bus_master_waits_for_is_not_modelled() {
     let mut bench = Bench::with_master(|cx| async move {
         note(&cx, cx.bus_write(0x20, Size::Word, DEFER).await.map(|()| 0));
     });
-    let what = "an access from outside the core that is answered later";
+    bench.start_master(5);
+    let hold = |_: &mut Io, cx: &mut BusCx| (cx.reset_peripheral(0x20, true), Also::Nothing);
+    let what = "a reset of it while a bus master waits for its answer";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
-    assert_eq!(bench.start_master(5), Some(fault));
-    assert_eq!(bench.answers(), []);
+    assert_eq!(bench.performing(6, hold).fault, Some(fault));
 }
 
 #[test]

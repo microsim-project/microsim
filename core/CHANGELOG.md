@@ -84,6 +84,9 @@ What changes for users of `microsim-core`.
 - Breaking: `Core::advance` and `Core::has_work` take the chip's lines as a
   `&Lines`, a set of lines 0 to 255, where they took a `u64`, and
   `chip::Io::interrupts` gives one.
+- A peripheral can defer an access of a bus master, such as a DMA, with
+  `BusCx::defer`, where that was a fault. While a peripheral has an access to
+  answer, others to it by the core or bus masters wait for their turn.
 
 ## 0.1.0
 

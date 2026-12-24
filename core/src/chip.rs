@@ -574,7 +574,8 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let polled = self.polled.take();
         let (performed, mut clocks) = self.perform_once(cx, mem, cycle, polled, act);
-        let Performed { result, halt, mut event, deferred, mut answer, mut reset, .. } = performed;
+        let Performed { result, mut halt, mut event, deferred, mut answer, mut reset, .. } =
+            performed;
 
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
@@ -595,6 +596,7 @@ impl Chip {
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
             event |= again.event;
+            halt += again.halt;
             clocks = asked;
         }
 
@@ -791,6 +793,9 @@ impl Chip {
     /// every instruction costs too much.
     pub fn peek(&self, addr: u32, size: Size, cycle: u64) -> Option<u32> {
         let id = self.io.map.find(addr)?;
+        if self.io.stalls(id) {
+            return None;
+        }
         let own = self.domains.cycle_at(self.io.domain(id), cycle);
         self.io.peripherals.get(id).peek(addr, size, &PeekCx::new(own, &*self.shared.value))
     }

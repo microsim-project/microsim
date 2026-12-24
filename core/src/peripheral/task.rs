@@ -400,7 +400,8 @@ impl<R> Cx<R> {
 
     /// Answer the access that the registers deferred with
     /// [`BusCx::defer`], at this cycle: what a read reads, or anything
-    /// for a write. The instruction that waits for it carries on.
+    /// for a write. The instruction or the bus master that waits for it
+    /// carries on.
     pub fn answer(&self, _: Deferred, answer: Result<u32, PeripheralFault>) {
         self.access(|_, bus| bus.answer(answer));
     }
