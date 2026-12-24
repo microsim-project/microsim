@@ -404,6 +404,35 @@ fn vbus_arriving_raises_the_usb_general_interrupt() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b11));
 }
 
+/// Section 22.2: "The D+ or D- pull-up will be activated as soon as the DETACH
+/// bit is cleared and VBUS is present." Firmware attaches first here, as
+/// drivers that wait for the cable do, and VBUS arrives later.
+#[test]
+fn the_usb_device_attaches_at_d_plus_as_vbus_arrives() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, (1 << USBE) | (1 << FRZCLK) | (1 << OTGPADE)
+            sts USBCON, r16
+            ldi r16, 0
+            sts UDCON, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let [vbus, dp] = ["VBUS", "DP"].map(|name| mcu.pad(name).unwrap());
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let driver = mcu.nets_mut().add_driver(vbus, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.nets().level(dp), Level::Floating);
+    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.nets().level(dp), Level::High);
+}
+
 /// Sections 22.6 and 22.14: an IN endpoint activated by the flow of figure
 /// 22-2 has a free bank, which sets TXINI. With TXINE, that sets the
 /// endpoint's EPINTx and requests the USB Endpoint interrupt (figure 22-5),

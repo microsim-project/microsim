@@ -17,9 +17,14 @@
 //! USBE is clear or FRZCLK set only the registers of section 21.7.3 can be
 //! accessed.
 //!
-//! Not modelled, and a fault when used: attaching to the bus (UDCON
-//! DETACH), low speed (LSM), remote wake-up (RMWKUP), and on the ATmega16U2
-//! direct drive of D+ and D- and reading them (UPOE).
+//! The device attaches to the bus with the pull-up on D+, which UDCON's
+//! DETACH switches, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2).
+//! It pulls D+ to the chip's VCC: the regulator of the USB pads, UVREGE or
+//! REGDIS and the voltage at UCAP, is not modelled.
+//!
+//! Not modelled, and a fault when used: what a host does with the bus once
+//! the device is attached, low speed (LSM), remote wake-up (RMWKUP), and on
+//! the ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -30,11 +35,13 @@
 
 pub mod endpoints;
 
+use std::ops::Bound;
+
 use endpoints::{Dpram, Endpoints};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
-use microsim_core::sim::first;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
@@ -264,6 +271,23 @@ const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled
 /// What findings about the VBUS pad name it by.
 const BY: &str = "the USB controller's VBUS pad";
 
+/// The electrical characteristics of the pull-up on D+.
+///
+/// The datasheets do not give its resistance. USB 2.0 section 7.1.5.1 has a
+/// device pull its line up through 1.5 kΩ, within 5%.
+pub(crate) const PULL_UP: Electrical = Electrical { pull_up: 1_500.0, ..Electrical::PLACEHOLDER };
+
+/// The controller's pads, sections 2.2.8, 2.2.9 and 2.2.13.
+#[derive(Clone, Copy, Debug)]
+pub struct Pads {
+    pub dp: NetId,
+    pub dm: NetId,
+    /// What pulls D+ up while the device is attached.
+    pub pull_up: DriverId,
+    /// The VBUS pad, where the chip and its package have it.
+    pub vbus: Option<NetId>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Usb {
     kind: Kind,
@@ -280,26 +304,22 @@ pub struct Usb {
     udien: u8,
     udaddr: u8,
     endpoints: Endpoints,
-    /// The net of the VBUS pad, where the package has it.
-    pad: Option<NetId>,
-    /// The pad's level when last read while enabled, so that an unclear
+    pads: Pads,
+    /// The VBUS pad's level when last read while enabled, so that an unclear
     /// level is reported once.
     level: Option<Level>,
+    /// While the device is attached: until when it has heard the bus.
+    heard: Option<Time>,
+    /// What the function is to stop the run with.
+    fault: Option<PeripheralFault>,
     layout: Layout,
     vectors: Vectors,
 }
 
 impl Usb {
     /// The controller of `kind` as after reset, with its registers and
-    /// vectors where a device has them, its endpoints' memory, and its VBUS
-    /// pad on `pad`.
-    pub fn placed(
-        kind: Kind,
-        layout: Layout,
-        vectors: Vectors,
-        dpram: Dpram,
-        pad: Option<NetId>,
-    ) -> Self {
+    /// vectors where a device has them, its endpoints' memory, and its pads.
+    pub fn placed(kind: Kind, layout: Layout, vectors: Vectors, dpram: Dpram, pads: Pads) -> Self {
         Usb {
             kind,
             regcr: 0,
@@ -313,10 +333,53 @@ impl Usb {
             udien: 0,
             udaddr: 0,
             endpoints: Endpoints::new(dpram),
-            pad,
+            pads,
             level: None,
+            heard: None,
+            fault: None,
             layout,
             vectors,
+        }
+    }
+
+    /// Take up what the pads have done by `cx.cycle`.
+    fn catch_up(&mut self, cx: &mut BusCx) {
+        self.follow_vbus(cx);
+        self.listen(cx);
+        self.follow_attachment(cx);
+    }
+
+    /// Whether the device is attached to the bus. Section 22.2: the pull-up
+    /// "will be activated as soon as the DETACH bit is cleared and VBUS is
+    /// present", and section 21.11: "The USB peripheral cannot attach to the
+    /// bus while VBUS bit is not set." Without a VBUS pad it is "as soon as the
+    /// DETACH bit is cleared" (Atmel-7799E section 21.2).
+    fn attached(&self) -> bool {
+        self.udcon & UDCON_DETACH == 0 && (self.vbus || self.kind == Kind::WithoutVbus)
+    }
+
+    /// Pull D+ up from `cx.cycle` on while the device is attached.
+    fn follow_attachment(&mut self, cx: &mut BusCx) {
+        let attached = self.attached();
+        if attached != self.heard.is_some() {
+            self.heard = attached.then(|| cx.time());
+            cx.drive(self.pads.pull_up, if attached { Drive::PullUp } else { Drive::HighZ });
+        }
+    }
+
+    /// Hear what the bus has done by `cx.cycle` while the device is attached.
+    fn listen(&mut self, cx: &BusCx) {
+        let Some(heard) = self.heard else { return };
+        let now = cx.time();
+        self.heard = Some(now);
+        let went = |net, level| {
+            let since = (Bound::Excluded(heard), Bound::Included(now));
+            cx.nets.changes_in(net, since).any(|change| change.to == level)
+        };
+        // At full speed the bus idles with D+ high and D- low.
+        if went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High) {
+            let what = "what a host does with the USB bus";
+            self.fault = Some(PeripheralFault::Unmodelled { what });
         }
     }
 
@@ -324,9 +387,9 @@ impl Usb {
     /// while OTGPADE is set, and VBUSTI is raised as VBUS changes (section
     /// 21.11). A pad that floats, or whose level nobody knows, reads as low
     /// and is a finding.
-    fn catch_up(&mut self, cx: &mut BusCx) {
+    fn follow_vbus(&mut self, cx: &mut BusCx) {
         let enabled = self.usbcon & USBCON_OTGPADE != 0;
-        let vbus = match self.pad.filter(|_| enabled) {
+        let vbus = match self.pads.vbus.filter(|_| enabled) {
             Some(net) => {
                 let time = cx.clock.time_of_edge(cx.cycle);
                 let level = cx.nets.level_at(net, time);
@@ -457,7 +520,6 @@ impl Usb {
             USBCON => {
                 reserved(self.kind.usbcon_bits(), "setting a reserved bit of USBCON")?;
                 self.write_usbcon(value);
-                self.catch_up(cx);
             }
             // Section 21.13.1: USBSTA is read-only.
             USBSTA => {}
@@ -497,6 +559,7 @@ impl Usb {
             }
             addr => unreachable!("not a USB register: {addr:#x}"),
         }
+        self.catch_up(cx);
         Ok(())
     }
 
@@ -532,15 +595,11 @@ impl Usb {
         }
     }
 
-    /// Write UDCON: what the model does not have faults, attaching to the
-    /// bus, low speed and remote wake-up. RSTCPU is kept: it acts on a USB
-    /// reset, which comes only once the device is attached.
+    /// Write UDCON: what the model does not have faults, low speed and remote
+    /// wake-up. RSTCPU is kept: it acts on a USB reset, which faults.
     fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.device_enabled(DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
-        if value & UDCON_DETACH == 0 {
-            return unmodelled("attaching the USB device to the bus (UDCON DETACH)");
-        }
         if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
             return unmodelled("USB low speed (UDCON LSM)");
         }
@@ -598,24 +657,31 @@ impl Usb {
 }
 
 /// The USB controller of `kind` with its registers and vectors where a
-/// device has them, its endpoints' memory, and its VBUS pad on `pad`.
+/// device has them, its endpoints' memory, and its pads.
 pub fn placed(
     kind: Kind,
     layout: Layout,
     vectors: Vectors,
     dpram: Dpram,
-    pad: Option<NetId>,
+    pads: Pads,
 ) -> Async<Usb> {
-    Async::new(Usb::placed(kind, layout, vectors, dpram, pad), behaviour)
+    Async::new(Usb::placed(kind, layout, vectors, dpram, pads), behaviour)
 }
 
-/// Take up the VBUS pad's level whenever it changes, and after a write,
-/// which can enable the pad.
+/// Take up what the pads do whenever one changes, and after a write, which can
+/// enable the VBUS pad and attach the device.
 async fn behaviour(cx: Cx<Usb>) {
-    let pad = cx.regs(|usb| usb.pad);
+    let pads = cx.regs(|usb| usb.pads);
     loop {
-        cx.access(Usb::catch_up);
-        let changed = pad.map(|net| cx.changed(net));
+        if let Some(fault) = cx.access(|usb, bus| {
+            usb.catch_up(bus);
+            usb.fault.take()
+        }) {
+            cx.fault(fault);
+        }
+        let attached = cx.regs(|usb| usb.heard.is_some());
+        let bus = [pads.dp, pads.dm].into_iter().filter(|_| attached);
+        let changed = bus.chain(pads.vbus).map(|net| cx.changed(net));
         first(std::iter::once(cx.written()).chain(changed)).await;
     }
 }

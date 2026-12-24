@@ -3,7 +3,7 @@
 
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
-use microsim_core::sim::{Clock, Sim};
+use microsim_core::sim::{Clock, Effect, Sim};
 
 use super::*;
 
@@ -13,6 +13,8 @@ struct Bench {
     sim: Sim,
     clock: Clock,
     usb: Usb,
+    dp: DriverId,
+    dm: DriverId,
     vbus: DriverId,
     findings: Vec<Finding<()>>,
 }
@@ -31,13 +33,18 @@ fn bench_of(kind: Kind) -> Bench {
     sim.set_rails(bench, rails);
     let pad = sim.nets_mut().add("VBUS");
     let vbus = sim.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER);
+    let [dp, dm] = ["D+", "D-"].map(|name| sim.nets_mut().add(name));
+    let pull_up = sim.nets_mut().add_driver(dp, bench, PULL_UP);
     let layout = Layout::as_on_the_atmega328p();
     let (vectors, pad) = match kind {
         Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
         Kind::WithoutVbus => (VECTORS_WITHOUT_VBUS, None),
     };
-    let usb = Usb::placed(kind, layout, vectors, kind.dpram(), pad);
-    Bench { sim, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
+    let pads = Pads { dp, dm, pull_up, vbus: pad };
+    let usb = Usb::placed(kind, layout, vectors, kind.dpram(), pads);
+    let [dp, dm] =
+        [dp, dm].map(|net| sim.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
+    Bench { sim, clock: Clock::new(16_000_000), usb, dp, dm, vbus, findings: Vec::new() }
 }
 
 impl Bench {
@@ -47,8 +54,12 @@ impl Bench {
         let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
         let result = act(&mut self.usb, &mut cx);
         for effect in effects {
-            if let microsim_core::sim::Effect::Finding(finding) = effect {
-                self.findings.push(finding);
+            match effect {
+                Effect::Finding(finding) => self.findings.push(finding),
+                Effect::Drive { driver, drive, time } => {
+                    self.sim.nets_mut().drive(driver, drive, time);
+                }
+                _ => {}
             }
         }
         result
@@ -67,6 +78,19 @@ impl Bench {
     fn vbus(&mut self, drive: Drive, cycle: u64) {
         self.sim.nets_mut().drive(self.vbus, drive, self.clock.time_of_edge(cycle));
         self.at(cycle, Usb::catch_up);
+    }
+
+    /// Drive D+ and D- at `cycle`, and let the controller take it up then.
+    fn bus(&mut self, dp: Drive, dm: Drive, cycle: u64) {
+        let time = self.clock.time_of_edge(cycle);
+        self.sim.nets_mut().drive(self.dp, dp, time);
+        self.sim.nets_mut().drive(self.dm, dm, time);
+        self.at(cycle, Usb::catch_up);
+    }
+
+    /// What the controller's pull-up on D+ does.
+    fn pull_up(&self) -> Drive {
+        self.sim.nets().drive_of(self.usb.pads.pull_up)
     }
 
     /// The controller enabled, with its clock running.
@@ -321,20 +345,78 @@ fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
     assert_eq!(bench.read(UDMFN, 0), Ok(0));
 }
 
-/// What the model does not have faults, naming its register: attaching to
-/// the bus (section 22.9), low speed (section 21.8) and remote wake-up
-/// (section 22.10).
+/// What the model does not have faults, naming its register: low speed
+/// (section 21.8) and remote wake-up (section 22.10).
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = Bench::enabled();
     let fault = |what| Err(PeripheralFault::Unmodelled { what });
-    let attach = fault("attaching the USB device to the bus (UDCON DETACH)");
-    assert_eq!(bench.write(UDCON, 0, 0), attach);
     let low_speed = fault("USB low speed (UDCON LSM)");
     assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_LSM, 0), low_speed);
     let wake_up = fault("USB remote wake-up (UDCON RMWKUP)");
     assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RMWKUP, 0), wake_up);
     assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
+}
+
+/// Section 22.2: "The D+ or D- pull-up will be activated as soon as the DETACH
+/// bit is cleared and VBUS is present." Section 21.11: "The USB peripheral
+/// cannot attach to the bus while VBUS bit is not set."
+#[test]
+fn the_pull_up_is_on_while_detach_is_clear_and_vbus_is_set() {
+    let mut bench = Bench::enabled();
+    bench.vbus(Drive::Low, 0);
+    bench.write(UDCON, 0, 1).unwrap();
+    assert_eq!(bench.pull_up(), Drive::HighZ, "OTGPADE is clear");
+    bench.write(USBCON, USBCON_USBE | USBCON_OTGPADE, 2).unwrap();
+    assert_eq!(bench.pull_up(), Drive::HighZ, "VBUS is low");
+    bench.vbus(Drive::High, 3);
+    assert_eq!(bench.pull_up(), Drive::PullUp);
+    bench.vbus(Drive::Low, 4);
+    assert_eq!(bench.pull_up(), Drive::HighZ);
+    bench.vbus(Drive::High, 5);
+    bench.write(UDCON, UDCON_DETACH, 6).unwrap();
+    assert_eq!(bench.pull_up(), Drive::HighZ, "DETACH is set");
+}
+
+/// Atmel-7799E section 21.2, of the controller without a VBUS pad: "The D+
+/// pull-up will be activated as soon as the DETACH bit is cleared." Section
+/// 21.9: "setting DETACH will disconnect the pull-up on the D+".
+#[test]
+fn without_vbus_the_pull_up_is_on_while_detach_is_clear() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    assert_eq!(bench.pull_up(), Drive::HighZ);
+    bench.write(UDCON, 0, 1).unwrap();
+    assert_eq!(bench.pull_up(), Drive::PullUp);
+    bench.write(UDCON, UDCON_DETACH, 2).unwrap();
+    assert_eq!(bench.pull_up(), Drive::HighZ);
+}
+
+/// Section 22.2: clearing USBE resets the device, "Note that DETACH is set",
+/// and "the D+ or D- pull up are not activated". Section 21.7.3: UDCON's DETACH
+/// can be written with FRZCLK set.
+#[test]
+fn clearing_usbe_detaches_and_frzclk_does_not() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 1).unwrap();
+    bench.write(UDCON, 0, 2).unwrap();
+    assert_eq!(bench.pull_up(), Drive::PullUp);
+    bench.write(USBCON, USBCON_FRZCLK, 3).unwrap();
+    assert_eq!(bench.pull_up(), Drive::HighZ);
+}
+
+/// What a host does with the bus is not modelled: it faults once the device is
+/// attached, and not before.
+#[test]
+fn signalling_on_the_bus_faults_while_the_device_is_attached() {
+    let fault = PeripheralFault::Unmodelled { what: "what a host does with the USB bus" };
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.bus(Drive::Low, Drive::Low, 1);
+    bench.bus(Drive::HighZ, Drive::PullDown, 2);
+    bench.write(UDCON, 0, 3).unwrap();
+    bench.at(4, Usb::catch_up);
+    assert_eq!(bench.usb.fault, None);
+    bench.bus(Drive::Low, Drive::High, 5);
+    assert_eq!(bench.usb.fault, Some(fault));
 }
 
 /// Atmel-7799E sections 20.10.1, 20.10.3 and 21.18.1 give the registers of

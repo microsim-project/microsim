@@ -365,6 +365,28 @@ fn below_2v7_a_driven_pin_is_a_finding() {
     assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
 }
 
+/// Section 21.2: "The D+ pull-up will be activated as soon as the DETACH bit is
+/// cleared." There is no VBUS pad to wait for.
+#[test]
+fn the_usb_device_attaches_at_d_plus_as_detach_is_cleared() {
+    let program = avr_asm!(
+        mcu = "atmega16u2",
+        "
+            ldi r16, (1 << USBE) | (1 << FRZCLK)
+            sts USBCON, r16
+            ldi r16, 0
+            sts UDCON, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let dp = mcu.pad("DP").unwrap();
+    assert_eq!(mcu.nets().level(dp), Level::Floating);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.nets().level(dp), Level::High);
+}
+
 /// Section 20.10.2: UPOE at 0xFB is the USB controller's. DPI and DMI read
 /// the D+ and D- pins, for which the datasheet gives no input levels, so
 /// reading it faults, naming the bits.

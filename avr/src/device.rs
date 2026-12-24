@@ -863,7 +863,7 @@ fn plan_twi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     Ok(())
 }
 
-/// The USB device controller, with its VBUS pad, which has no port.
+/// The USB device controller, with its VBUS pad. Its pads have no port.
 fn plan_usb(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_usb_of(planner, peripheral, usb::Kind::WithVbus)
 }
@@ -887,6 +887,11 @@ fn plan_usb_of(
         general: planner.vector(peripheral, "GEN")?,
         endpoint: planner.vector(peripheral, "COM")?,
     };
+    for signal in ["DP", "DM"] {
+        if !planner.dedicated_pad(peripheral, signal)? {
+            return unsupported(format!("no pin carries {name}'s {signal}"));
+        }
+    }
     let vbus = match kind {
         usb::Kind::WithVbus => planner.dedicated_pad(peripheral, "VBUS")?,
         usb::Kind::WithoutVbus => false,

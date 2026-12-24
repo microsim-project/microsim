@@ -1551,8 +1551,8 @@ struct ChipPins {
     xtal: oscillator::Pins,
     /// What reads XTAL1 as the input of a clock, unless a port has the pin.
     xtal1: Option<InputId>,
-    /// The VBUS pad's net, if the chip has a USB controller that senses it.
-    vbus: Option<NetId>,
+    /// The USB controller's pads, if the chip has one.
+    usb: Option<usb::Pads>,
 }
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
@@ -1612,6 +1612,17 @@ fn chip_pins(
         }
     }
     let reset = reset_pin.map(|pin| net_of(pin, "RESET"));
+    // The USB controller's pads, which have no port (Atmel-7766J sections
+    // 2.2.8, 2.2.9 and 2.2.13).
+    let has_vbus = device.models.iter().find_map(|planned| match planned.model {
+        Model::Usb { vbus, .. } => Some(vbus),
+        _ => None,
+    });
+    let usb = has_vbus.map(|has_vbus| {
+        let [dp, dm] = ["DP", "DM"].map(|name| net_of(SignalPin::Dedicated, name));
+        let vbus = has_vbus.then(|| net_of(SignalPin::Dedicated, "VBUS"));
+        (dp, dm, vbus)
+    });
     let reset = reset.map(|net| {
         let now = sim.now();
         let thresholds = device.reset_thresholds.clone();
@@ -1622,14 +1633,9 @@ fn chip_pins(
         let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
         sim.nets_mut().add_input(xtal.input, rails, thresholds, now)
     });
-    // The USB controller's VBUS pad, which has no port (Atmel-7766J
-    // section 2.2.13).
-    let has_vbus =
-        device.models.iter().any(|planned| matches!(planned.model, Model::Usb { vbus: true, .. }));
-    let vbus = has_vbus.then(|| {
-        let net = board.remove("VBUS").unwrap_or_else(|| sim.add_net("VBUS"));
-        names.insert("VBUS".to_owned(), net);
-        net
+    let usb = usb.map(|(dp, dm, vbus)| {
+        let pull_up = sim.add_driver(dp, usb::PULL_UP);
+        usb::Pads { dp, dm, pull_up, vbus }
     });
     if let Some(name) = board.keys().next() {
         return Err(BuildError::NoSuchPad(NoSuchPad {
@@ -1638,7 +1644,7 @@ fn chip_pins(
             pads: names.keys().cloned().collect(),
         }));
     }
-    Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
+    Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, usb })
 }
 
 /// The pins whose digital inputs DIDR0, DIDR1 and DIDR2 disable, by bit.
@@ -2108,8 +2114,8 @@ struct Wiring<'a> {
     usarts: BTreeMap<&'a str, usart::Wires>,
     /// See [`timer_outputs`].
     timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
-    /// The VBUS pad's net, if the chip has a USB controller that senses it.
-    vbus: Option<NetId>,
+    /// The USB controller's pads, if the chip has one.
+    usb: Option<usb::Pads>,
     /// The driver of the net that is high while PUD is set.
     pud: DriverId,
     /// The driver of the net that is high while the brown-out detector is off
@@ -2443,7 +2449,8 @@ fn add_model(
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
         }
         Model::Usb { kind, layout, vectors, dpram, .. } => {
-            let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, wiring.vbus);
+            let pads = wiring.usb.expect("the USB controller is wired");
+            let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, pads);
             peripherals.push(name, usb)
         }
         Model::Spi { layout, vector, .. } => {
@@ -2586,7 +2593,7 @@ impl Core for Cpu {
         let clock_pins = xtal.filter(|&(_, used)| used).filter_map(|(pin, _)| pin.on_port());
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
-        let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, vbus: vbus_net } =
+        let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, usb: usb_pads } =
             chip_pins(device, reset_pin, &taken.concat(), wiring.pads, &pad_drivers, sim)?;
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
@@ -2639,7 +2646,7 @@ impl Core for Cpu {
             clock: clock_input,
             usarts,
             timer_outputs,
-            vbus: vbus_net,
+            usb: usb_pads,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             pud: sim.add_driver(pull_ups_disabled, INTERNAL),
             bod_off: brown_out.map(|(_, off)| sim.add_driver(off, INTERNAL)),
