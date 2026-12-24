@@ -68,6 +68,8 @@ mod tamp;
 // These are public for `microsim-py32`, whose chips share models with these,
 // and for tests. They are no part of the API, and may change in any release.
 #[doc(hidden)]
+pub mod adc;
+#[doc(hidden)]
 pub mod apb;
 #[doc(hidden)]
 pub mod bypass;
@@ -105,6 +107,8 @@ pub mod i2c;
 pub mod iwdg;
 #[doc(hidden)]
 pub mod lacking;
+#[doc(hidden)]
+pub mod limits;
 #[doc(hidden)]
 pub mod lsi;
 #[doc(hidden)]

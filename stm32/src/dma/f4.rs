@@ -188,8 +188,8 @@ const fn registers() -> [ModelledRegister; 4 + 6 * STREAMS] {
 type Requests = &'static [(&'static str, &'static str)];
 
 /// RM0383 rev 4 table 27, the requests of DMA1: a row for each channel, with
-/// streams 0 to 7. Those of the I2S extensions and of the ADC and SDIO have no
-/// peripheral with a model yet.
+/// streams 0 to 7. Those of the I2S extensions and of SDIO have no peripheral
+/// with a model yet.
 const DMA1_REQUESTS: [[Requests; STREAMS]; 8] = [
     [
         &[("SPI3", "RX")],

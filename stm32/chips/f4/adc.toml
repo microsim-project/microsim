@@ -1,7 +1,6 @@
 # The ADC of the STM32F4 series. RM0383 rev 4 chapter 11.
 # The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
-# version 1.9, with the manual's names and reset values, and unchecked until a
-# model uses them.
+# version 1.9, with the manual's names and reset values.
 
 # Section 11.12: written "at word level (32 bits)". Reads by bytes and half-words
 # are allowed too, which the format cannot tell apart from writes.
@@ -10,28 +9,47 @@ widths = [32]
 # RM0383 rev 4 table 37.
 interrupts = ["global"]
 
+# The channels on pins. DS10314 rev 8 table 8 calls them ADC1_0 to ADC1_15.
+[signals]
+IN0 = "in"
+IN1 = "in"
+IN2 = "in"
+IN3 = "in"
+IN4 = "in"
+IN5 = "in"
+IN6 = "in"
+IN7 = "in"
+IN8 = "in"
+IN9 = "in"
+IN10 = "in"
+IN11 = "in"
+IN12 = "in"
+IN13 = "in"
+IN14 = "in"
+IN15 = "in"
+
 [register]
-SR = { offset = 0x00, reset = 0x0000_0000 }
-CR1 = { offset = 0x04, reset = 0x0000_0000 }
-CR2 = { offset = 0x08, reset = 0x0000_0000 }
-SMPR1 = { offset = 0x0C, reset = 0x0000_0000 }
-SMPR2 = { offset = 0x10, reset = 0x0000_0000 }
-JOFR1 = { offset = 0x14, reset = 0x0000_0000 }
-JOFR2 = { offset = 0x18, reset = 0x0000_0000 }
-JOFR3 = { offset = 0x1C, reset = 0x0000_0000 }
-JOFR4 = { offset = 0x20, reset = 0x0000_0000 }
-HTR = { offset = 0x24, reset = 0x0000_0FFF }
-LTR = { offset = 0x28, reset = 0x0000_0000 }
-SQR1 = { offset = 0x2C, reset = 0x0000_0000 }
-SQR2 = { offset = 0x30, reset = 0x0000_0000 }
-SQR3 = { offset = 0x34, reset = 0x0000_0000 }
-JSQR = { offset = 0x38, reset = 0x0000_0000 }
-JDR1 = { offset = 0x3C, reset = 0x0000_0000 }
-JDR2 = { offset = 0x40, reset = 0x0000_0000 }
-JDR3 = { offset = 0x44, reset = 0x0000_0000 }
-JDR4 = { offset = 0x48, reset = 0x0000_0000 }
-DR = { offset = 0x4C, reset = 0x0000_0000 }
+SR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+CR2 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+SMPR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SMPR2 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+JOFR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+JOFR2 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+JOFR3 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+JOFR4 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+HTR = { offset = 0x24, reset = 0x0000_0FFF, checked = true }
+LTR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+SQR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+SQR2 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+SQR3 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+JSQR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+JDR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+JDR2 = { offset = 0x40, reset = 0x0000_0000, checked = true }
+JDR3 = { offset = 0x44, reset = 0x0000_0000, checked = true }
+JDR4 = { offset = 0x48, reset = 0x0000_0000, checked = true }
+DR = { offset = 0x4C, reset = 0x0000_0000, checked = true }
 # Section 11.12.15: ADC_CCR is at 0x04 from ADC1's base address + 0x300. The chip
 # has one ADC, so its common register is described with it. The SVD has an
 # ADC_CSR at 0x300, which the manual does not.
-CCR = { offset = 0x304, reset = 0x0000_0000 }
+CCR = { offset = 0x304, reset = 0x0000_0000, checked = true }

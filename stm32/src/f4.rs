@@ -10,8 +10,8 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, crc,
+    dbg, dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -63,6 +63,7 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let optional = if kind == "rtc" { rtc::BACKUP_REGISTERS } else { &[] };
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "adc" => (adc::f4::add, adc::f4::REGISTERS, &[]),
         "crc" => (crc::fixed::add, crc::fixed::REGISTERS, &[]),
         "dbgmcu" => (dbg::f4::add, dbg::f4::REGISTERS, &[]),
         "dma" => (dma::f4::add, dma::f4::REGISTERS, &[]),

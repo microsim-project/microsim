@@ -86,7 +86,8 @@ PH1 = { functions = ["OSC_OUT"], checked = true }
 NRST = { functions = ["RCC.NRST"], port = false, checked = true }
 BOOT0 = { functions = ["BOOT0"], port = false, checked = true }
 
-# DS10314 table 9: the alternate functions. A function that the table gives two
+# DS10314 table 9: the alternate functions, with the ADC's channels, which are
+# additional functions in table 8. A function that the table gives two
 # names, such as SPI1_SCK/I2S1_CK, has both. The I2S is a mode of the SPI, and
 # its signals are the SPI's. I2S2_CKIN is the I2S clock's input, RCC's (RM0383
 # section 6.2).
@@ -95,6 +96,7 @@ af.1 = ["TIM2.CH1", "TIM2.ETR"]
 af.2 = "TIM5.CH1"
 af.7 = "USART2.CTS"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN0"]
 checked = true
 
 [pad.PA1]
@@ -103,6 +105,7 @@ af.2 = "TIM5.CH2"
 af.5 = ["SPI4.MOSI", "SPI4.I2S_SD"]
 af.7 = "USART2.RTS"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN1"]
 checked = true
 
 [pad.PA2]
@@ -112,6 +115,7 @@ af.3 = "TIM9.CH1"
 af.5 = "RCC.I2S_CKIN"
 af.7 = "USART2.TX"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN2"]
 checked = true
 
 [pad.PA3]
@@ -121,6 +125,7 @@ af.3 = "TIM9.CH2"
 af.5 = "SPI2.I2S_MCK"
 af.7 = "USART2.RX"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN3"]
 checked = true
 
 [pad.PA4]
@@ -128,12 +133,14 @@ af.5 = ["SPI1.NSS", "SPI1.I2S_WS"]
 af.6 = ["SPI3.NSS", "SPI3.I2S_WS"]
 af.7 = "USART2.CK"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN4"]
 checked = true
 
 [pad.PA5]
 af.1 = ["TIM2.CH1", "TIM2.ETR"]
 af.5 = ["SPI1.SCK", "SPI1.I2S_CK"]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN5"]
 checked = true
 
 [pad.PA6]
@@ -143,6 +150,7 @@ af.5 = "SPI1.MISO"
 af.6 = "SPI2.I2S_MCK"
 af.12 = "SDIO.CMD"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN6"]
 checked = true
 
 [pad.PA7]
@@ -150,6 +158,7 @@ af.1 = "TIM1.CH1N"
 af.2 = "TIM3.CH2"
 af.5 = ["SPI1.MOSI", "SPI1.I2S_SD"]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN7"]
 checked = true
 
 [pad.PA8]
@@ -221,6 +230,7 @@ af.1 = "TIM1.CH2N"
 af.2 = "TIM3.CH3"
 af.6 = ["SPI5.SCK", "SPI5.I2S_CK"]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN8"]
 checked = true
 
 [pad.PB1]
@@ -228,6 +238,7 @@ af.1 = "TIM1.CH3N"
 af.2 = "TIM3.CH4"
 af.6 = ["SPI5.NSS", "SPI5.I2S_WS"]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN9"]
 checked = true
 
 [pad.PB2]
@@ -349,29 +360,35 @@ checked = true
 
 [pad.PC0]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN10"]
 checked = true
 
 [pad.PC1]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN11"]
 checked = true
 
 [pad.PC2]
 af.5 = "SPI2.MISO"
 af.6 = "I2S2ext.SD"
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN12"]
 checked = true
 
 [pad.PC3]
 af.5 = ["SPI2.MOSI", "SPI2.I2S_SD"]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN13"]
 checked = true
 
 [pad.PC4]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN14"]
 checked = true
 
 [pad.PC5]
 af.15 = "EVENTOUT"
+functions = ["ADC1.IN15"]
 checked = true
 
 [pad.PC6]
@@ -1104,6 +1121,14 @@ checked = true
 type = "time"
 typical = "15 us"
 maximum = "40 us"
+checked = true
+
+# DS10314 rev 8 table 65: the ADC's power-up time, which firmware has to allow
+# for.
+[parameter.tSTAB]
+type = "time"
+typical = "2 us"
+maximum = "3 us"
 checked = true
 
 # DS10314 rev 8 table 54: VOL and VOH of the I/Os at 0.4 V, by supply. The row
