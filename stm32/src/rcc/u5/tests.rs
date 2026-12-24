@@ -423,7 +423,7 @@ fn the_reset_registers_have_the_peripherals_bits() {
 fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let mut mcu = chip();
     for (offset, bits) in
-        [(reg::CCIPR1, 0xEF00_FC00), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_F0C0)]
+        [(reg::CCIPR1, 0xEF00_0000), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_F000)]
     {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), bits);
@@ -443,6 +443,12 @@ fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     }
     let what = "a kernel clock of SPI3 other than PCLK3 (RCC_CCIPR3 SPI3SEL)";
     assert_eq!(write(&mut mcu, reg::CCIPR3, 0b10 << 3), refusal(what));
+    let what = "a kernel clock of I2C1, I2C2 or I2C4 other than PCLK1 (RCC_CCIPR1)";
+    for field in [10, 12, 14] {
+        assert_eq!(write(&mut mcu, reg::CCIPR1, 0b10 << field), refusal(what));
+    }
+    let what = "a kernel clock of I2C3 other than PCLK3 (RCC_CCIPR3 I2C3SEL)";
+    assert_eq!(write(&mut mcu, reg::CCIPR3, 0b01 << 6), refusal(what));
     let what = "a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)";
     assert_eq!(write(&mut mcu, reg::CCIPR1, 0b01 << 18), refusal(what));
     let what = "a kernel clock of LPTIM1, LPTIM3 or LPTIM4 other than MSIK (RCC_CCIPR3 LPTIM1SEL \

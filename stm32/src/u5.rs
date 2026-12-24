@@ -11,7 +11,8 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, icache, iwdg, lptim, pwr, ramcfg, rcc, spi, syscfg, timer, usart, wwdg,
+    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, spi, syscfg, timer, usart,
+    wwdg,
 };
 
 /// The family file.
@@ -120,6 +121,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
         "lpuart" => (usart::add_u5, usart::LPUART_REGISTERS),
         "usart" => (usart::add_u5, usart::REGISTERS),
+        "i2c" => (i2c::add_u5, i2c::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
@@ -137,6 +139,8 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     };
     let (optional, signals): (&[_], &[_]) = match kind {
         "gpio" => (gpio::U5_REGISTERS, &[]),
+        // SMBA is SMBus's, which the model refuses.
+        "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
         "lptim" => (&[], lptim::u5::SIGNALS),
         "spi" => (&[], spi::u5::SIGNALS),

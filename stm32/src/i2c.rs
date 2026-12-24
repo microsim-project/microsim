@@ -1,8 +1,9 @@
-//! I2C, the I²C interface of the STM32C0, G0 and F3, as a controller.
+//! I2C, the I²C interface of the STM32C0, G0, F3 and U5, as a controller.
 //!
 //! RM0490 rev 6 chapter 25, RM0444 rev 6 chapter 32 and RM0316 rev 10 chapter
-//! 28 describe it. The sections cited are RM0490's. The F3's differences are at
-//! [`add_f3`].
+//! 28 describe it, and RM0456 rev 7 chapter 65. The sections cited are
+//! RM0490's. The F3's differences are at [`add_f3`], and the U5's at
+//! [`add_u5`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function generates the bus's START and
@@ -96,6 +97,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
+use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
 use crate::{
@@ -122,6 +124,8 @@ pub mod reg {
     pub const PECR: u32 = 0x20;
     pub const RXDR: u32 = 0x24;
     pub const TXDR: u32 = 0x28;
+    /// On the STM32U5 only.
+    pub const AUTOCR: u32 = 0x2C;
 }
 
 // I2C_CR1, section 25.9.1.
@@ -144,6 +148,10 @@ pub const SMBHEN: u32 = 1 << 20;
 pub const SMBDEN: u32 = 1 << 21;
 pub const ALERTEN: u32 = 1 << 22;
 pub const PECEN: u32 = 1 << 23;
+// On the STM32U5 only: RM0456 rev 7 section 65.9.1.
+pub const FMP: u32 = 1 << 24;
+pub const ADDRACLR: u32 = 1 << 30;
+pub const STOPFACLR: u32 = 1 << 31;
 
 // I2C_CR2, section 25.9.2.
 pub const SADD: u32 = 0x3FF;
@@ -179,6 +187,13 @@ pub const PECCF: u32 = 1 << 11;
 pub const TIMOUTCF: u32 = 1 << 12;
 pub const ALERTCF: u32 = 1 << 13;
 
+// I2C_AUTOCR, RM0456 rev 7 section 65.9.12.
+pub const TCDMAEN: u32 = 1 << 6;
+pub const TCRDMAEN: u32 = 1 << 7;
+pub const TRIGSEL: u32 = 0xF << 16;
+pub const TRIGPOL: u32 = 1 << 20;
+pub const TRIGEN: u32 = 1 << 21;
+
 /// OA1EN in I2C_OAR1 and OA2EN in I2C_OAR2 (sections 25.9.3 and 25.9.4).
 const OA_EN: u32 = 1 << 15;
 /// OA1MODE in I2C_OAR1: a 10-bit address (section 25.9.3).
@@ -188,6 +203,7 @@ const TIMEOUT_EN: u32 = 1 << 15 | 1 << 31;
 // The reserved bits of the registers that have them, sections 25.9.1,
 // 25.9.2 to 25.9.5, 25.9.8 and 25.9.11.
 const CR1_RESERVED: u32 = 0xFF00_2000;
+const U5_CR1_RESERVED: u32 = CR1_RESERVED & !(FMP | ADDRACLR | STOPFACLR);
 const CR2_RESERVED: u32 = 0xF800_0000;
 const OAR1_RESERVED: u32 = !(OA_EN | OA1MODE | 0x3FF);
 const OAR2_RESERVED: u32 = !(OA_EN | 0x7FE);
@@ -195,6 +211,7 @@ const TIMINGR_RESERVED: u32 = 0xF << 24;
 const ICR_RESERVED: u32 =
     !(ADDRCF | NACKCF | STOPCF | BERRCF | ARLOCF | OVRCF | PECCF | TIMOUTCF | ALERTCF);
 const TXDR_RESERVED: u32 = !0xFF;
+const AUTOCR_RESERVED: u32 = !(TCDMAEN | TCRDMAEN | TRIGSEL | TRIGPOL | TRIGEN);
 
 /// The bits of I2C_CR1 whose features the model refuses, with what they
 /// are.
@@ -202,6 +219,8 @@ const CR1_REFUSED: &[(u32, &str)] = &[
     (SBC | NOSTRETCH | GCEN, "I2C target mode (SBC, NOSTRETCH, GCEN)"),
     (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
     (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
+    (FMP, "the drive of I2C Fast-mode Plus (I2C_CR1 FMP)"),
+    (ADDRACLR | STOPFACLR, "I2C target mode (ADDRACLR, STOPFACLR)"),
 ];
 
 /// The registers of I2C1, with the reset values of section 25.9.
@@ -218,6 +237,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "RXDR", offset: reg::RXDR, reset: Some(0) },
     ModelledRegister { name: "TXDR", offset: reg::TXDR, reset: Some(0) },
 ];
+
+/// The register that only the STM32U5 has, with its reset value.
+pub const U5_REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "AUTOCR", offset: reg::AUTOCR, reset: Some(0) }];
 
 /// A line of the bus: the controller's driver on its signal, and the
 /// signal that reads the pin back.
@@ -250,6 +273,26 @@ pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut
     add_variant(description, ev, Variant::F3, cx);
 }
 
+/// Add an I2C interface of the STM32U5.
+///
+/// RM0456 rev 7 chapter 65 has the C0's I2C, with two vectors as on the F3
+/// (table 186). I2CCLK is the PCLK of its APB, which RCC_CCIPR1 and RCC_CCIPR3
+/// select after reset, and RCC refuses the others. I2C_AUTOCR is new: its
+/// trigger and its DMA requests for control events are faults, as are
+/// I2C_CR1's FMP and the bits that clear a target's flags. ES0587 rev 6 section
+/// 2.15.2 has the spurious BERR of the F3, and section 2.15.1 the set-up time
+/// of SDA of the C0.
+// TODO: measure how long a write of I2C_CR1, I2C_CR2 or an own address waits
+// for the one before. Section 65.9.1 has "up to 2 x i2c_pclk + 6 x i2c_ker_ck",
+// and the model no wait.
+pub fn add_u5(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[ev, _er] = description.interrupts.as_slice() else {
+        panic!("an I2C of the STM32U5 has two interrupts")
+    };
+    let apb = apb_of(chip, &description.name).expect("an I2C is on an APB");
+    add_variant(description, ev, Variant::U5(apb), cx);
+}
+
 /// The I2Cs that share this model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Variant {
@@ -257,6 +300,25 @@ enum Variant {
     C0G0,
     /// The STM32F3's, on the HSI.
     F3,
+    /// The STM32U5's, on the PCLK of this APB.
+    U5(Apb),
+}
+
+impl Variant {
+    /// Why ERRIE is a finding in a controller's transfer, if it is.
+    fn spurious_bus_error(self) -> Option<&'static str> {
+        match self {
+            Variant::C0G0 => None,
+            Variant::F3 => Some(
+                "BERR may rise spuriously in a controller's transfer, and with ERRIE request the \
+                 error interrupt (ES0261 rev 5 section 2.6.6)",
+            ),
+            Variant::U5(_) => Some(
+                "BERR may rise spuriously in a controller's transfer, and with ERRIE request the \
+                 error interrupt (ES0587 rev 6 section 2.15.2)",
+            ),
+        }
+    }
 }
 
 /// The HSI's frequency, which clocks the STM32F3's I2C: RM0316 rev 10 section
@@ -304,13 +366,10 @@ async fn behaviour(cx: Cx<Regs>) {
             }
             before = after;
         }
-        if cx.regs(|regs| regs.variant == Variant::F3 && regs.cr1 & ERRIE != 0) {
+        let errors_on = cx.regs(|regs| (regs.cr1 & ERRIE != 0).then_some(regs.variant));
+        if let Some(by) = errors_on.and_then(Variant::spurious_bus_error) {
             let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
-            cx.report(Finding::erratum(
-                time,
-                "BERR may rise spuriously in a controller's transfer, and with ERRIE request the \
-                 error interrupt (ES0261 rev 5 section 2.6.6)",
-            ));
+            cx.report(Finding::erratum(time, by));
         }
         let mut controller = Controller::new(&cx);
         // Clearing PE released the lines. A fault stops the machine.
@@ -724,6 +783,7 @@ pub struct Regs {
     oar2: u32,
     timingr: u32,
     timeoutr: u32,
+    autocr: u32,
     txe: bool,
     rxne: bool,
     nackf: bool,
@@ -793,6 +853,7 @@ impl Regs {
             oar2: 0,
             timingr: 0,
             timeoutr: 0,
+            autocr: 0,
             txe: true,
             rxne: false,
             nackf: false,
@@ -954,13 +1015,15 @@ impl Regs {
     }
 
     /// The reserved bits of the register at `offset`.
-    fn reserved(offset: u32) -> u32 {
+    fn reserved(&self, offset: u32) -> u32 {
         match offset {
+            reg::CR1 if matches!(self.variant, Variant::U5(_)) => U5_CR1_RESERVED,
             reg::CR1 => CR1_RESERVED,
             reg::CR2 => CR2_RESERVED,
             reg::TIMINGR => TIMINGR_RESERVED,
             reg::ICR => ICR_RESERVED,
             reg::TXDR => TXDR_RESERVED,
+            reg::AUTOCR => AUTOCR_RESERVED,
             _ => 0,
         }
     }
@@ -984,6 +1047,7 @@ impl Regs {
                 u32::from(self.rxdr)
             }
             reg::TXDR => u32::from(self.txdr),
+            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => self.autocr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1002,7 +1066,7 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & CR1_RESERVED != 0 {
+        if value & self.reserved(reg::CR1) != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_CR1" });
         }
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
@@ -1024,9 +1088,10 @@ impl Regs {
             let on = value & PE != 0;
             let shared = cx.shared_mut::<Shared>();
             match self.variant {
-                Variant::C0G0 => {
+                Variant::C0G0 | Variant::U5(_) => {
+                    let apb = if let Variant::U5(apb) = self.variant { apb } else { Apb::One };
                     shared.clocks.hold_pclk(on);
-                    self.i2cclk = shared.clocks.apb_divider();
+                    self.i2cclk = shared.clocks.divider(apb);
                 }
                 Variant::F3 => {
                     shared.clocks.hold_hsi(on);
@@ -1162,8 +1227,30 @@ impl Regs {
                 self.txdr = value as u8;
                 self.txe = false;
             }
+            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => self.write_autocr(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
+        Ok(())
+    }
+
+    fn write_autocr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & AUTOCR_RESERVED != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_AUTOCR" });
+        }
+        if value & TRIGEN != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C's trigger (I2C_AUTOCR TRIGEN)",
+            });
+        }
+        if value & (TCDMAEN | TCRDMAEN) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an I2C's DMA requests for control events (I2C_AUTOCR TCDMAEN, TCRDMAEN)",
+            });
+        }
+        // RM0456 rev 7 section 65.9.12: TRIGPOL and TRIGSEL "can be written
+        // only when PE = 0".
+        self.while_disabled(self.autocr, value, "changing I2C_AUTOCR while PE is set")?;
+        self.autocr = value;
         Ok(())
     }
 }
@@ -1188,7 +1275,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
         let offset = word.addr - self.base;
-        let value = word.written_but(value, Regs::reserved(offset));
+        let value = word.written_but(value, self.reserved(offset));
         let result = self.check_access(cx).and_then(|()| {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, cx))
@@ -1222,7 +1309,7 @@ impl Registers for Regs {
         shared.gates.set_hold(self.gate, Hold::Idle);
         if self.cr1 & PE != 0 {
             match self.variant {
-                Variant::C0G0 => shared.clocks.hold_pclk(false),
+                Variant::C0G0 | Variant::U5(_) => shared.clocks.hold_pclk(false),
                 Variant::F3 => shared.clocks.hold_hsi(false),
             }
         }
@@ -1233,3 +1320,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod u5_tests;

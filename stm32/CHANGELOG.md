@@ -114,14 +114,15 @@ What changes for users of `microsim-stm32`.
   modes and voltage monitors, the GPIO ports, EXTI with the lines of the pins,
   SYSCFG, RAMCFG with the wait states of the SRAMs, the U(S)ARTs and LPUART1 on
   their PCLK and without the autonomous mode, SPI1 to SPI3 on their PCLK,
-  without TI mode, the RDY signal and the autonomous mode, TIM1 to TIM8 and
-  TIM15 to TIM17 without dithering, encoder modes and DMA bursts, LPTIM1 to
-  LPTIM4 on PCLK1 or MSIK and without inputs, triggers and DMA requests, GPDMA1
-  and LPDMA1 with their linked lists, 2D addressing and triggers, for the
-  U(S)ARTs, LPUART1, the SPIs and the timers, the IWDG, the WWDG, the CRC, and
-  FLASH_ACR and the ICACHE, but for what these two do to the time of an
-  instruction. The other peripherals have no model: touching one stops the run
-  with a fault that names the register.
+  without TI mode, the RDY signal and the autonomous mode, I2C1 to I2C4 as
+  controllers on their PCLK, without Fast-mode Plus' drive and the autonomous
+  mode, TIM1 to TIM8 and TIM15 to TIM17 without dithering, encoder modes and DMA
+  bursts, LPTIM1 to LPTIM4 on PCLK1 or MSIK and without inputs, triggers and DMA
+  requests, GPDMA1 and LPDMA1 with their linked lists, 2D addressing and
+  triggers, for the U(S)ARTs, LPUART1, the SPIs, the I2Cs and the timers, the
+  IWDG, the WWDG, the CRC, and FLASH_ACR and the ICACHE, but for what these two
+  do to the time of an instruction. The other peripherals have no model:
+  touching one stops the run with a fault that names the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU,

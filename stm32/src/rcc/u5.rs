@@ -302,6 +302,10 @@ const LPUART1SEL: u32 = 0b111;
 /// SPI1SEL and SPI2SEL in RCC_CCIPR1 and SPI3SEL in RCC_CCIPR3. PCLK is 0.
 const SPI12SEL: u32 = 0b11 << 20 | 0b11 << 16;
 const SPI3SEL: u32 = 0b11 << 3;
+/// I2C1SEL, I2C2SEL and I2C4SEL in RCC_CCIPR1 and I2C3SEL in RCC_CCIPR3. PCLK
+/// is 0.
+const I2C124SEL: u32 = 0b11_1111 << 10;
+const I2C3SEL: u32 = 0b11 << 6;
 /// LPTIM2SEL in RCC_CCIPR1, of which 0 is PCLK1, and LPTIM34SEL and LPTIM1SEL
 /// in RCC_CCIPR3, of which 0 is MSIK.
 const LPTIM2SEL: u32 = 0b11 << 18;
@@ -1181,6 +1185,12 @@ impl Rcc {
             }
             reg::CCIPR3 if new & SPI3SEL != 0 => {
                 refused("a kernel clock of SPI3 other than PCLK3 (RCC_CCIPR3 SPI3SEL)")
+            }
+            reg::CCIPR1 if new & I2C124SEL != 0 => {
+                refused("a kernel clock of I2C1, I2C2 or I2C4 other than PCLK1 (RCC_CCIPR1)")
+            }
+            reg::CCIPR3 if new & I2C3SEL != 0 => {
+                refused("a kernel clock of I2C3 other than PCLK3 (RCC_CCIPR3 I2C3SEL)")
             }
             reg::CCIPR1 if new & LPTIM2SEL != 0 => {
                 refused("a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)")

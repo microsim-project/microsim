@@ -11,8 +11,8 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Nets, Rails};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
@@ -74,8 +74,17 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let (scl, sda) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
-    let rails = mcu.rails;
-    let sim = &mut mcu.sim;
+    let p = expander(&mut mcu.sim, mcu.rails, scl, sda);
+    let mut b = Bench { mcu, scl, sda, p };
+    if set_up {
+        b.set_up();
+    }
+    b
+}
+
+/// Add a PCF8574 at address 0x20 on `scl` and `sda`, with their pull-ups, and
+/// return P0 to P7.
+pub(super) fn expander(sim: &mut Sim, rails: Rails, scl: NetId, sda: NetId) -> [NetId; 8] {
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
@@ -103,11 +112,7 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
     let u2 = sim.add_component("U2", Some("PCF8574"));
     sim.set_rails(u2, rails);
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
-    let mut b = Bench { mcu, scl, sda, p: pins.p };
-    if set_up {
-        b.set_up();
-    }
-    b
+    pins.p
 }
 
 /// The board sleeping, with I2C1 enabled.
@@ -115,6 +120,15 @@ fn bench() -> Bench {
     let mut b = board(SLEEP, true);
     b.set(reg::TIMINGR, TIMING).set(reg::CR1, PE);
     b
+}
+
+/// What P7 to P0 show, as a byte.
+pub(super) fn port(nets: &Nets, p: &[NetId; 8]) -> u8 {
+    p.iter().enumerate().fold(0, |byte, (bit, &net)| match nets.level(net) {
+        Level::High => byte | 1 << bit,
+        Level::Low => byte,
+        level => panic!("P{bit} is {level:?}"),
+    })
 }
 
 impl Bench {
@@ -178,11 +192,7 @@ impl Bench {
 
     /// What P7 to P0 show, as a byte.
     fn port(&self) -> u8 {
-        self.p.iter().enumerate().fold(0, |byte, (bit, &net)| match self.mcu.nets().level(net) {
-            Level::High => byte | 1 << bit,
-            Level::Low => byte,
-            level => panic!("P{bit} is {level:?}"),
-        })
+        port(self.mcu.nets(), &self.p)
     }
 
     /// Write `byte` to the PCF8574 with AUTOEND, waiting for TXIS and

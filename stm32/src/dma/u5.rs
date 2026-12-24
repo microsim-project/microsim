@@ -286,6 +286,14 @@ const GPDMA_REQUESTS: Requests = &[
     (9, "SPI2", "TX"),
     (10, "SPI3", "RX"),
     (11, "SPI3", "TX"),
+    (12, "I2C1", "RX"),
+    (13, "I2C1", "TX"),
+    (15, "I2C2", "RX"),
+    (16, "I2C2", "TX"),
+    (18, "I2C3", "RX"),
+    (19, "I2C3", "TX"),
+    (21, "I2C4", "RX"),
+    (22, "I2C4", "TX"),
     (24, "USART1", "RX"),
     (25, "USART1", "TX"),
     (28, "USART3", "RX"),
@@ -343,8 +351,14 @@ const GPDMA_REQUESTS: Requests = &[
 ];
 
 /// Table 148, for the same.
-const LPDMA_REQUESTS: Requests =
-    &[(0, "LPUART1", "RX"), (1, "LPUART1", "TX"), (2, "SPI3", "RX"), (3, "SPI3", "TX")];
+const LPDMA_REQUESTS: Requests = &[
+    (0, "LPUART1", "RX"),
+    (1, "LPUART1", "TX"),
+    (2, "SPI3", "RX"),
+    (3, "SPI3", "TX"),
+    (4, "I2C3", "RX"),
+    (5, "I2C3", "TX"),
+];
 
 /// The triggers of table 139 that have a model, but for the transfer complete
 /// events of the DMAs.
