@@ -9,6 +9,12 @@ What changes for users of `microsim-parts`.
   30 MHz, whose period is no whole number of picoseconds.
 - Breaking: `Contents::check` fails with `microsim_core::part::SetupError`,
   which was a `String`.
+- Breaking: `Description::package` and the `PACKAGE` of the resistor, the
+  capacitor and the crystal are gone. `Description::pins` has the pins, and the
+  new `Description::numbers` gives the numbers of those with a name, such as
+  the supply pins.
+- Breaking: `testing::package_nets` and `testing::check_pinout` take the
+  part's `Description`.
 
 ## 0.1.0
 

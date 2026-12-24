@@ -686,14 +686,14 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC74, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = SN74HC74.wiring(package_nets(SN74HC74.package().pins));
+    let wiring = SN74HC74.wiring(package_nets(&SN74HC74));
     let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let pins = |pins: Pins| [pins.clr, pins.d, pins.clk, pins.pre, pins.q, pins.q_bar];
     assert_eq!(
         flip_flops.map(|flip_flop| pins(flip_flop).map(pin_number)),
         [[1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, 8]]
     );
-    check_pinout(SN74HC74.package(), flip_flops.into_iter().flat_map(pins));
+    check_pinout(&SN74HC74, flip_flops.into_iter().flat_map(pins));
 }
 
 /// Section 6.9: each delay at 2 V and at 4.5 V, typical and at most.

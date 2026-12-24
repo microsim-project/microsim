@@ -553,18 +553,17 @@ fn edges_while_preset_is_low_do_not_count_towards_the_frequency() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS76A, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
 
-    let wiring = SN74LS76A.wiring(package_nets(SN74LS76A.package().pins));
-    let package = SN74LS76A.package();
-    assert_eq!((package.pins, package.vcc, package.gnd), (16, Some(5), Some(13)));
+    let wiring = SN74LS76A.wiring(package_nets(&SN74LS76A));
+    assert_eq!(supply_pins(&SN74LS76A), [vec![5], vec![13]]);
     let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let pins = |f: Pins| [f.j, f.k, f.clk, f.pre, f.clr, f.q, f.q_bar];
     assert_eq!(
         flip_flops.map(|f| pins(f).map(pin_number)),
         [[4, 16, 1, 2, 3, 15, 14], [9, 12, 6, 7, 8, 11, 10]]
     );
-    check_pinout(SN74LS76A.package(), flip_flops.into_iter().flat_map(pins));
+    check_pinout(&SN74LS76A, flip_flops.into_iter().flat_map(pins));
 }
 
 /// Page 6: each delay, typical and at most.

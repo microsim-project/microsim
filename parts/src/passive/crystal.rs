@@ -7,12 +7,8 @@
 //! the crystal. No logic level is there to read on hardware either, but a
 //! small sine wave.
 
-use microsim_core::package::Package;
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Crystal, Element, NetId};
-
-/// Two pins, without supply pins, as an HC-49 has.
-pub const PACKAGE: Package = Package::passive(2);
 
 /// Put `crystal` between the nets `ends`. It panics if its frequency is zero.
 pub fn add(sim: &mut Builder, ends: [NetId; 2], crystal: Crystal) {

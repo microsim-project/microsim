@@ -719,15 +719,14 @@ fn of_u1(fault: Fault) -> ComponentFault {
 /// Table 2-1, SOIC, SPDIP and SSOP.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    let package = MCP23S17.package();
-    let wiring = MCP23S17.wiring(package_nets(package.pins));
+    let wiring = MCP23S17.wiring(package_nets(&MCP23S17));
     let Pins { cs, sck, si, so, a0, a1, a2, reset, int_a, int_b, gpa, gpb } =
         pinout(&|pin| wiring.pads[pin]);
     let pins = [cs, sck, si, so, a0, a1, a2, reset, int_b, int_a];
     assert_eq!(pins.map(pin_number), [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     assert_eq!(gpa.map(pin_number), [21, 22, 23, 24, 25, 26, 27, 28]);
     assert_eq!(gpb.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8]);
-    check_pinout(package, pins.into_iter().chain(gpa).chain(gpb));
+    check_pinout(&MCP23S17, pins.into_iter().chain(gpa).chain(gpb));
 }
 
 /// Table 1-4: TV is at most 90 ns from 1.8 V and 45 ns from 2.7 V, and TDIS 100

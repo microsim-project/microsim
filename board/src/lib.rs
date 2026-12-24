@@ -6,8 +6,8 @@
 //! is about netlists. [`boards`] has the board files that come with Microsim.
 //!
 //! A [`Builder`] takes a board's [`Netlist`] and a [`Catalogue`], which says
-//! how to put a part of each value, such as `74LS00`, on a board: its
-//! [`Package`] and the model to add, given the net on each pin. It makes a
+//! how to put a part of each value, such as `74LS00`, on a board: how many
+//! pins it has and the model to add, given the net on each pin. It makes a
 //! net in the simulation for each of the netlist's nets, under the same
 //! name, and adds each component's model on them. The [`Board`] it gives
 //! back finds the nets by name or by pin.
@@ -38,7 +38,8 @@
 //!   them](Catalogue::read_resistors).
 //! - A pin the netlist puts a placed component's pin on that its package does
 //!   not have.
-//! - A chip whose VCC or GND pins are not on the supply nets of those names.
+//! - A part with a [`Description`] whose VCC or GND pins are not on the supply
+//!   nets of those names.
 //! - A name in the builder that the netlist does not have, such as a component
 //!   to leave out that is not on the board.
 //! - A parameter that a component does not have, or a value outside its limits,
@@ -84,14 +85,13 @@ use std::rc::Rc;
 
 use microsim_core::ComponentId;
 use microsim_core::chip::BuildError;
-use microsim_core::package::Package;
 use microsim_core::param::{Param, Parameter, Parameters, Row};
 use microsim_core::part::{Item, SetupError};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
 use microsim_core::units::{Resistance, Voltage};
 use microsim_netlist::Netlist;
-use microsim_parts::description::Description;
+use microsim_parts::description::{Description, Supply};
 use microsim_parts::passive::resistor::Resistor;
 
 pub mod boards;
@@ -112,8 +112,8 @@ type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters);
 /// How to put one kind of part on a board.
 #[derive(Clone)]
 pub struct Part {
-    /// Its pins, by number.
-    pub package: Package,
+    /// How many pins it has.
+    pins: u8,
     model: Model,
 }
 
@@ -134,7 +134,7 @@ impl Part {
     /// Its supply is checked, so the board needs a voltage: see
     /// [`Builder::volts`].
     pub fn described(description: &'static Description) -> Part {
-        Part { package: description.package(), model: Model::Described(description, None) }
+        Part::of(description, None)
     }
 
     /// The part that `description` describes, as [`Part::described`] has it,
@@ -142,28 +142,38 @@ impl Part {
     /// went on the board. The board does not build if the part holds another
     /// number of bytes.
     pub fn with_contents(description: &'static Description, contents: impl Into<Rc<[u8]>>) -> Part {
-        let model = Model::Described(description, Some(contents.into()));
-        Part { package: description.package(), model }
+        Part::of(description, Some(contents.into()))
     }
 
-    /// A part in `package`, added by `add` from the net on each of its pins.
-    pub fn new(
-        package: Package,
-        add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId) + 'static,
-    ) -> Part {
-        Part::with_parameters(package, &[], move |sim, pin, _| add(sim, pin))
+    fn of(description: &'static Description, contents: Option<Rc<[u8]>>) -> Part {
+        let pins = description.pins.len().try_into().expect("a part has fewer than 256 pins");
+        Part { pins, model: Model::Described(description, contents) }
     }
 
-    /// A part in `package` with the parameters `rows`, such as those of a
+    /// A part of `pins` pins, added by `add` from the net on each of them, by
+    /// number from 1.
+    ///
+    /// The board does not know which of its pins are supplies, and so does not
+    /// check that they are on the supply nets.
+    pub fn new(pins: u8, add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId) + 'static) -> Part {
+        Part::with_parameters(pins, &[], move |sim, pin, _| add(sim, pin))
+    }
+
+    /// A part of `pins` pins with the parameters `rows`, such as those of a
     /// [`Table`](microsim_core::param::Table), added by `add` from
     /// the net on each of its pins and from what the board chose for its
-    /// parameters.
+    /// parameters. As with [`Part::new`], its supply pins are not checked.
     pub fn with_parameters(
-        package: Package,
+        pins: u8,
         rows: impl Into<Cow<'static, [Row]>>,
         add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId, &Parameters) + 'static,
     ) -> Part {
-        Part { package, model: Model::Add(rows.into(), Rc::new(add)) }
+        Part { pins, model: Model::Add(rows.into(), Rc::new(add)) }
+    }
+
+    /// How many pins it has. They are numbered from 1.
+    pub fn pins(&self) -> u8 {
+        self.pins
     }
 
     /// The parameters it has as the component `reference`, with the net of
@@ -225,7 +235,7 @@ struct Placed {
 
 impl fmt::Debug for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Part").field("package", &self.package).finish_non_exhaustive()
+        f.debug_struct("Part").field("pins", &self.pins).finish_non_exhaustive()
     }
 }
 
@@ -573,7 +583,7 @@ impl<'a> Builder<'a> {
                     self.catalogue.part(component)?
                 }
             };
-            let nets = self.pins(sim, &mut board, reference, part.package)?;
+            let nets = self.pins(sim, &mut board, reference, &part)?;
             let rows = part.rows(sim, reference, &nets)?;
             let parameters = self.parameters(reference, rows)?;
             let placed = part.place(sim, component, rails, &nets, &parameters)?;
@@ -590,16 +600,16 @@ impl<'a> Builder<'a> {
         sim: &mut Sim,
         board: &mut Board,
         reference: &str,
-        package: Package,
+        part: &Part,
     ) -> Result<Vec<NetId>, Error> {
         for (on, pin) in board.pins.keys() {
-            let in_package = pin.parse::<u8>().is_ok_and(|pin| (1..=package.pins).contains(&pin));
+            let in_package = pin.parse::<u8>().is_ok_and(|pin| (1..=part.pins).contains(&pin));
             if on == reference && !in_package {
                 return Err(Error::NoSuchPin { reference: reference.to_owned(), pin: pin.clone() });
             }
         }
-        let mut nets = Vec::with_capacity(package.pins.into());
-        for pin in 1..=package.pins {
+        let mut nets = Vec::with_capacity(part.pins.into());
+        for pin in 1..=part.pins {
             let key = (reference.to_owned(), pin.to_string());
             let net = match board.pins.get(&key) {
                 Some(&net) => net,
@@ -611,13 +621,15 @@ impl<'a> Builder<'a> {
             };
             nets.push(net);
         }
-        let supplies = (package.vcc_pins().map(|pin| (pin, &self.vcc)))
-            .chain(package.gnd_pins().map(|pin| (pin, &self.gnd)));
+        let Model::Described(description, _) = part.model else { return Ok(nets) };
+        let Supply { vcc, gnd, .. } = description.supply;
+        let supplies = (description.numbers(vcc).map(|pin| (pin, &self.vcc)))
+            .chain(description.numbers(gnd).map(|pin| (pin, &self.gnd)));
         for (pin, supply) in supplies {
             let net = nets[usize::from(pin) - 1];
             if Some(&net) != board.nets.get(supply) {
-                let on =
-                    self.netlist.net_of(reference, &pin.to_string()).map(|net| net.name.clone());
+                let pin = pin.to_string();
+                let on = self.netlist.net_of(reference, &pin).map(|net| net.name.clone());
                 return Err(Error::Supply {
                     reference: reference.to_owned(),
                     pin,
@@ -700,7 +712,7 @@ pub enum Error {
     NoSuchPin { reference: String, pin: String },
     /// A supply pin of the component is not on the supply net: it is on
     /// `net`, or on none.
-    Supply { reference: String, pin: u8, supply: String, net: Option<String> },
+    Supply { reference: String, pin: String, supply: String, net: Option<String> },
     /// The netlist has no supply net of this name.
     NoSupply { name: String },
     /// The builder names a component that the netlist does not have.

@@ -5,13 +5,9 @@
 //! the run with [`Unsolved`](microsim_core::ComponentFault::Unsolved), which
 //! names the capacitor.
 
-use microsim_core::package::Package;
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Element, NetId};
 use microsim_core::units::Capacitance;
-
-/// Two pins, without supply pins.
-pub const PACKAGE: Package = Package::passive(2);
 
 /// Put a capacitor of `capacitance` between the nets `ends`, the positive one
 /// first if it is polarised. It panics if `capacitance` is zero.

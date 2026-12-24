@@ -115,13 +115,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{CD74HCT139, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = CD74HCT139.wiring(package_nets(CD74HCT139.package().pins));
+    let wiring = CD74HCT139.wiring(package_nets(&CD74HCT139));
     let decoders = pinout(&|pin| wiring.pads[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.e), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
     check_pinout(
-        CD74HCT139.package(),
+        &CD74HCT139,
         decoders.iter().flat_map(|d| d.select.into_iter().chain([d.e]).chain(d.y)),
     );
 }

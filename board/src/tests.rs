@@ -1,18 +1,20 @@
 //! Tests build boards from small netlists of their own, written as KiCad
 //! exports them, with parts from the standard catalogue.
 
-use microsim_core::param::Param;
+use microsim_core::param::{Limits, Param};
 use microsim_core::part::SetupError;
 use microsim_core::sim::net::{Drive, Electrical, Element, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
 use microsim_netlist::{Netlist, read_kicad};
+use microsim_parts::description::{Description, Supply};
 use microsim_parts::io::um245r;
 use microsim_parts::memory::{at27c1024, at28c16};
+use microsim_parts::testing::supply_pins;
 
 use crate::catalogue::{self, standard};
-use crate::{Board, Builder, Error, Part};
+use crate::{Board, Builder, Catalogue, Error, Model, Part};
 
 /// Longer than any part's delay.
 const SETTLE: Time = Time::from_us(1);
@@ -292,7 +294,7 @@ fn a_supply_pin_off_its_supply_is_an_error() {
     let error = build_error(&netlist);
     let expected = Error::Supply {
         reference: "U1".into(),
-        pin: 14,
+        pin: "14".into(),
         supply: "VCC".into(),
         net: Some("GND".into()),
     };
@@ -305,7 +307,7 @@ fn an_unconnected_supply_pin_is_an_error() {
     let netlist = netlist(&[("U1", "74LS00")], &[("VCC", &[("U1", 14)]), ("GND", &[])]);
     let error = build_error(&netlist);
     let expected =
-        Error::Supply { reference: "U1".into(), pin: 7, supply: "GND".into(), net: None };
+        Error::Supply { reference: "U1".into(), pin: "7".into(), supply: "GND".into(), net: None };
     assert_eq!(error, expected);
 }
 
@@ -325,7 +327,7 @@ fn a_second_gnd_pin_off_gnd_is_an_error() {
         .unwrap_err();
     let expected = Error::Supply {
         reference: "U1".into(),
-        pin: 30,
+        pin: "30".into(),
         supply: "GND".into(),
         net: Some("/X".into()),
     };
@@ -348,7 +350,7 @@ fn a_second_vcc_pin_off_vcc_is_an_error() {
         .unwrap_err();
     let expected = Error::Supply {
         reference: "U1".into(),
-        pin: 21,
+        pin: "21".into(),
         supply: "VCC".into(),
         net: Some("/X".into()),
     };
@@ -479,16 +481,13 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
 fn each_part_of_the_standard_catalogue_goes_on_a_board_by_its_supply_pins() {
     let catalogue = standard();
     for value in catalogue.values() {
-        let package = catalogue.get(value).unwrap().package;
-        let netlist = netlist(
-            &[("U1", value)],
-            &[
-                ("VCC", &[("U1", package.vcc.expect("a chip has VCC"))]),
-                ("GND", &[("U1", package.gnd.expect("a chip has GND"))]),
-            ],
-        );
+        let part = catalogue.get(value).unwrap();
+        let Model::Described(description, _) = part.model else { panic!("{value}") };
+        let [vcc, gnd] = supply_pins(description)
+            .map(|pins| pins.into_iter().map(|pin| ("U1", pin)).collect::<Vec<_>>());
+        let netlist = netlist(&[("U1", value)], &[("VCC", &vcc), ("GND", &gnd)]);
         let board = build(&netlist).unwrap_or_else(|error| panic!("{value}: {error}")).1;
-        assert!(board.pin("U1", &package.pins.to_string()).is_some(), "{value}");
+        assert!(board.pin("U1", &part.pins().to_string()).is_some(), "{value}");
     }
 }
 
@@ -789,4 +788,32 @@ fn a_board_whose_voltage_does_not_suit_a_part_is_a_finding() {
         "U1 (74HC595): VCC (2 V to 6 V) was outside its operating range on VCC at 0 s \
          (allow SupplyRange findings if intended)"
     );
+}
+
+/// A package with more than two ground pins has each of them checked.
+#[test]
+fn a_third_gnd_pin_off_gnd_is_an_error() {
+    static PART: Description = Description {
+        names: &[],
+        pins: &["VCC", "GND", "GND", "GND"],
+        supply: Supply {
+            vcc: "VCC",
+            gnd: "GND",
+            range: Limits { minimum: None, typical: None, maximum: None },
+            io: None,
+            backup: None,
+        },
+        outputs: &[],
+        contents: None,
+        columns: &[],
+    };
+    let netlist = netlist(
+        &[("U1", "X")],
+        &[("VCC", &[("U1", 1)]), ("GND", &[("U1", 2), ("U1", 3)]), ("/X", &[("U1", 4)])],
+    );
+    let error = Builder::new(&netlist, &Catalogue::new(), "VCC", "GND")
+        .place("U1", Part::described(&PART))
+        .build(&mut Sim::new())
+        .unwrap_err();
+    assert_eq!(error.to_string(), "pin 4 of U1 is on /X, not on GND");
 }

@@ -244,10 +244,9 @@ fn the_contents_must_be_65536_words() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AT27C1024_45, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
 
-    let package = AT27C1024_45.package();
-    let pin = package_nets(package.pins);
+    let pin = package_nets(&AT27C1024_45);
     let wiring = AT27C1024_45.wiring(&pin);
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(
@@ -259,13 +258,13 @@ fn the_pinout_follows_the_datasheet() {
         [19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4, 3]
     );
     assert_eq!([pins.ce, pins.oe].map(pin_number), [2, 20]);
-    assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [11, 30]);
+    assert_eq!(supply_pins(&AT27C1024_45)[1], [11, 30]);
     // VPP, NC and PGM, which the model does not use.
     let named = [1, 38, 39].map(|pin| AT27C1024_45.pins[pin - 1]);
     assert_eq!(named, ["VPP", "NC", "PGM"]);
     let unused = [1, 38, 39].map(&pin);
     check_pinout(
-        package,
+        &AT27C1024_45,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe]).chain(unused),
     );
 }

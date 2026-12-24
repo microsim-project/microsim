@@ -33,8 +33,7 @@
 //! kind: its component, its name, and the nets of its pins.
 //!
 //! A part acts through its [pins](pin): an [`In`](pin::In) reads a net and an
-//! [`Out`](pin::Out) drives one. A [`Package`](package::Package) says how many
-//! pins it has and which supply it.
+//! [`Out`](pin::Out) drives one.
 //!
 //! ## Tasks and devices
 //!
@@ -77,7 +76,6 @@
 pub mod chip;
 pub mod fault;
 pub mod finding;
-pub mod package;
 pub mod param;
 pub mod part;
 pub mod peripheral;

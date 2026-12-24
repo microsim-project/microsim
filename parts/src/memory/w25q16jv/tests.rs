@@ -872,12 +872,11 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     for part in [&W25Q16JV_Q, &W25Q16JV_M] {
-        let package = part.package();
-        let wiring = part.wiring(package_nets(package.pins));
+        let wiring = part.wiring(package_nets(part));
         let Pins { cs, clk, di, r#do, wp, hold } = pinout(&|pin| wiring.pads[pin]);
         let pins = [cs, r#do, wp, di, clk, hold];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 5, 6, 7]);
-        check_pinout(package, pins);
+        check_pinout(part, pins);
     }
 }
 

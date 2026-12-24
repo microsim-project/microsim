@@ -104,6 +104,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `Debug`.
 - A supply, such as that of `Sim::add_supply`, is set to a `Voltage` as well as
   to an `f64`.
+- Breaking: `core::package::Package` is gone. A part that `board` places without
+  a `Description` says how many pins it has instead.
 
 ## 0.1.0
 

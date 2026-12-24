@@ -226,14 +226,14 @@ fn the_pinout_follows_the_datasheet() {
     use super::{CD74HC283, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = CD74HC283.wiring(package_nets(CD74HC283.package().pins));
+    let wiring = CD74HC283.wiring(package_nets(&CD74HC283));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.a.map(pin_number), [5, 3, 14, 12]);
     assert_eq!(pins.b.map(pin_number), [6, 2, 15, 11]);
     assert_eq!(pins.s.map(pin_number), [4, 1, 13, 10]);
     assert_eq!([pins.c_in, pins.c_out].map(pin_number), [7, 9]);
     check_pinout(
-        CD74HC283.package(),
+        &CD74HC283,
         pins.a.into_iter().chain(pins.b).chain(pins.s).chain([pins.c_in, pins.c_out]),
     );
 }

@@ -546,13 +546,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS161A, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = SN74LS161A.wiring(package_nets(SN74LS161A.package().pins));
+    let wiring = SN74LS161A.wiring(package_nets(&SN74LS161A));
     let pins = pinout(&|pin| wiring.pads[pin]);
     let controls = [pins.clr, pins.clk, pins.load, pins.enp, pins.ent, pins.rco];
     assert_eq!(controls.map(pin_number), [1, 2, 9, 7, 10, 15]);
     assert_eq!(pins.data.map(pin_number), [3, 4, 5, 6]);
     assert_eq!(pins.q.map(pin_number), [14, 13, 12, 11]);
-    check_pinout(SN74LS161A.package(), controls.into_iter().chain(pins.data).chain(pins.q));
+    check_pinout(&SN74LS161A, controls.into_iter().chain(pins.data).chain(pins.q));
 }
 
 /// SDLS060 page 15: each delay, typical and at most.

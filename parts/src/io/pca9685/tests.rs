@@ -1080,8 +1080,7 @@ fn in_u1(fault: ComponentFault) -> Fault {
 /// Table 3, TSSOP28.
 #[test]
 fn the_pinout_follows_the_datasheet() {
-    let package = PCA9685.package();
-    let wiring = PCA9685.wiring(package_nets(package.pins));
+    let wiring = PCA9685.wiring(package_nets(&PCA9685));
     let Pins { address, scl, sda, oe, extclk, led } = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(address.map(pin_number), [1, 2, 3, 4, 5, 24]);
     assert_eq!([oe, extclk, scl, sda].map(pin_number), [23, 25, 26, 27]);
@@ -1093,7 +1092,7 @@ fn the_pinout_follows_the_datasheet() {
         led[8..].iter().copied().map(pin_number).collect::<Vec<_>>(),
         [15, 16, 17, 18, 19, 20, 21, 22]
     );
-    check_pinout(package, address.into_iter().chain([scl, sda, oe, extclk]).chain(led));
+    check_pinout(&PCA9685, address.into_iter().chain([scl, sda, oe, extclk]).chain(led));
 }
 
 /// Table 15, Fast-mode Plus: tVD;DAT is 0.05 µs to 0.45 µs. tPLZ, tPZH and tPLH

@@ -212,13 +212,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS157, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = SN74LS157.wiring(package_nets(SN74LS157.package().pins));
+    let wiring = SN74LS157.wiring(package_nets(&SN74LS157));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.select, pins.g].map(pin_number), [1, 15]);
     let selectors = pins.selectors.map(|s| [s.a, s.b, s.y].map(pin_number));
     assert_eq!(selectors, [[2, 3, 4], [5, 6, 7], [11, 10, 9], [14, 13, 12]]);
     check_pinout(
-        SN74LS157.package(),
+        &SN74LS157,
         [pins.select, pins.g]
             .into_iter()
             .chain(pins.selectors.iter().flat_map(|s| [s.a, s.b, s.y])),

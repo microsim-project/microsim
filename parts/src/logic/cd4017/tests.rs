@@ -532,12 +532,12 @@ fn the_pinout_follows_the_datasheet() {
     use super::{CD4017B, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = CD4017B.wiring(package_nets(CD4017B.package().pins));
+    let wiring = CD4017B.wiring(package_nets(&CD4017B));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.outputs.map(pin_number), [3, 2, 4, 7, 10, 1, 5, 6, 9, 11]);
     let others = [pins.carry_out, pins.clock_inhibit, pins.clock, pins.reset];
     assert_eq!(others.map(pin_number), [12, 13, 14, 15]);
-    check_pinout(CD4017B.package(), others.into_iter().chain(pins.outputs));
+    check_pinout(&CD4017B, others.into_iter().chain(pins.outputs));
 }
 
 /// Page 3-54: each delay at 5 V, 10 V and 15 V, typical and at most.

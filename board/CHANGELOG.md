@@ -16,6 +16,11 @@ What changes for users of `microsim-board`.
   `error`, in place of the text `why`.
 - `Error` gives the error that it wraps as its `source`.
 - `Builder::volts` takes a `Voltage` as well as an `f64`.
+- Breaking: `Part::new` and `Part::with_parameters` take how many pins the part
+  has, in place of a `Package`, and `Part::pins` replaces its `package`. Only a
+  part with a `Description` has its supply pins checked against the supply nets,
+  and then every one of them, not only two of each supply.
+- Breaking: `Error::Supply` has its `pin` as text, as `Error::NoSuchPin` has.
 
 ## 0.1.0
 

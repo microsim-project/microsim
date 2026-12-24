@@ -144,13 +144,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{CD74HCT151, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = CD74HCT151.wiring(package_nets(CD74HCT151.package().pins));
+    let wiring = CD74HCT151.wiring(package_nets(&CD74HCT151));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.select.map(pin_number), [11, 10, 9]);
     assert_eq!(pins.d.map(pin_number), [4, 3, 2, 1, 15, 14, 13, 12]);
     assert_eq!([pins.y, pins.w, pins.g].map(pin_number), [5, 6, 7]);
     let nets = pins.select.into_iter().chain(pins.d).chain([pins.y, pins.w, pins.g]);
-    check_pinout(CD74HCT151.package(), nets);
+    check_pinout(&CD74HCT151, nets);
 }
 
 /// Section 5.5, HCT types: each delay, typical and at most.

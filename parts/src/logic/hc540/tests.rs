@@ -152,12 +152,12 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC540, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = SN74HC540.wiring(package_nets(SN74HC540.package().pins));
+    let wiring = SN74HC540.wiring(package_nets(&SN74HC540));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.oe.map(pin_number), [1, 19]);
     assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.y.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
-    check_pinout(SN74HC540.package(), pins.oe.into_iter().chain(pins.a).chain(pins.y));
+    check_pinout(&SN74HC540, pins.oe.into_iter().chain(pins.a).chain(pins.y));
 }
 
 /// U1, the chip under test, as faults name it.

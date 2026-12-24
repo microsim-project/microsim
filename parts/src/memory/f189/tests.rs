@@ -537,14 +537,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{F189, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let package = F189.package();
-    let wiring = F189.wiring(package_nets(package.pins));
+    let wiring = F189.wiring(package_nets(&F189));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.a.map(pin_number), [1, 15, 14, 13]);
     assert_eq!([pins.cs, pins.we].map(pin_number), [2, 3]);
     assert_eq!(pins.d.map(pin_number), [4, 6, 10, 12]);
     assert_eq!(pins.o.map(pin_number), [5, 7, 9, 11]);
-    check_pinout(package, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
+    check_pinout(&F189, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
 }
 
 /// Page 4: each delay, typical at 25 °C and at most over 0 °C to 70 °C, and the

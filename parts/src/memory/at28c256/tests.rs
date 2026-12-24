@@ -818,17 +818,16 @@ fn the_contents_must_be_32768_bytes() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AT28C256_15, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
 
-    let package = AT28C256_15.package();
-    let wiring = AT28C256_15.wiring(package_nets(package.pins));
+    let wiring = AT28C256_15.wiring(package_nets(&AT28C256_15));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
-    assert_eq!((package.vcc, package.gnd), (Some(28), Some(14)));
+    assert_eq!(supply_pins(&AT28C256_15), [vec![28], vec![14]]);
     check_pinout(
-        package,
+        &AT28C256_15,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
 }

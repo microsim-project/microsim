@@ -242,10 +242,9 @@ fn the_contents_must_be_2097152_words() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{M27C322_80, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
 
-    let package = M27C322_80.package();
-    let wiring = M27C322_80.wiring(package_nets(package.pins));
+    let wiring = M27C322_80.wiring(package_nets(&M27C322_80));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(
         pins.address.map(pin_number),
@@ -256,8 +255,8 @@ fn the_pinout_follows_the_datasheet() {
         [14, 16, 18, 20, 23, 25, 27, 29, 15, 17, 19, 21, 24, 26, 28, 30]
     );
     assert_eq!([pins.e, pins.g].map(pin_number), [11, 13]);
-    assert_eq!(package.gnd_pins().collect::<Vec<_>>(), [12, 31]);
-    check_pinout(package, pins.address.into_iter().chain(pins.data).chain([pins.e, pins.g]));
+    assert_eq!(supply_pins(&M27C322_80)[1], [12, 31]);
+    check_pinout(&M27C322_80, pins.address.into_iter().chain(pins.data).chain([pins.e, pins.g]));
 }
 
 /// Table 9: each time, of both speeds.

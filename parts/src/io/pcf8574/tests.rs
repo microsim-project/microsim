@@ -607,13 +607,12 @@ fn in_u1(fault: ComponentFault) -> Fault {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     for part in [&PCF8574, &PCF8574A] {
-        let package = part.package();
-        let wiring = part.wiring(package_nets(package.pins));
+        let wiring = part.wiring(package_nets(part));
         let Pins { a0, a1, a2, scl, sda, int, p } = pinout(&|pin| wiring.pads[pin]);
         let pins = [a0, a1, a2, int, scl, sda];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 13, 14, 15]);
         assert_eq!(p.map(pin_number), [4, 5, 6, 7, 9, 10, 11, 12]);
-        check_pinout(package, pins.into_iter().chain(p));
+        check_pinout(part, pins.into_iter().chain(p));
     }
 }
 

@@ -67,6 +67,8 @@ What changes for users of `microsim-core`.
   `Sim::add_supply` and `Nets::crossing`, take a `Voltage` as well as an `f64`,
   which is rounded to the nearest microvolt. `move_crossing` and `aim_crossing`
   of a task or peripheral take an `f64` as well as a `Voltage`.
+- Breaking: `package::Package` is gone. The descriptions of `microsim-parts` and
+  `microsim-desc` have the pins of a part by name.
 
 ## 0.1.0
 

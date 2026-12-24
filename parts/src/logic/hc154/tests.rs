@@ -108,15 +108,12 @@ fn the_pinout_follows_the_datasheet() {
     use super::{CD74HC154, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = CD74HC154.wiring(package_nets(CD74HC154.package().pins));
+    let wiring = CD74HC154.wiring(package_nets(&CD74HC154));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [23, 22, 21, 20]);
     assert_eq!([pins.e1, pins.e2].map(pin_number), [18, 19]);
     assert_eq!(pins.y.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17]);
-    check_pinout(
-        CD74HC154.package(),
-        pins.address.into_iter().chain([pins.e1, pins.e2]).chain(pins.y),
-    );
+    check_pinout(&CD74HC154, pins.address.into_iter().chain([pins.e1, pins.e2]).chain(pins.y));
 }
 
 /// Pages 4 and 5, HC types: each delay at 2 V, where there is no typical one,

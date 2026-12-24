@@ -3,11 +3,11 @@
 //! Each bench puts the part on a board of its own, drives its inputs and
 //! reads its outputs. They panic where a test would fail.
 
-use microsim_core::package::Package;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
+use crate::description::{Description, Supply};
 use crate::gate::{OneInput, TwoInputs};
 
 /// How long a bench waits for outputs to settle: longer than any delay.
@@ -326,10 +326,11 @@ pub fn contenders<const I: usize, const O: usize>(
     })
 }
 
-/// The net on each pin of a package of `pins` pins, for tests of a pinout:
-/// [`pin_number`] gives back the pin a net is on.
-pub fn package_nets(pins: u8) -> impl Fn(u8) -> NetId {
+/// The net on each pin of the part that `description` describes, for tests of
+/// a pinout: [`pin_number`] gives back the pin a net is on.
+pub fn package_nets(description: &Description) -> impl Fn(u8) -> NetId + use<> {
     let mut sim = Sim::new();
+    let pins = description.pins.len();
     let nets: Vec<NetId> = (1..=pins).map(|pin| sim.add_net(format!("pin {pin}"))).collect();
     move |pin| match usize::from(pin).checked_sub(1).and_then(|index| nets.get(index)) {
         Some(&net) => net,
@@ -342,13 +343,18 @@ pub fn pin_number(net: NetId) -> u8 {
     u8::try_from(net.index() + 1).expect("a package has at most 255 pins")
 }
 
+/// The VCC pins and the GND pins of the part that `description` describes.
+pub fn supply_pins(description: &Description) -> [Vec<u8>; 2] {
+    let Supply { vcc, gnd, .. } = description.supply;
+    [vcc, gnd].map(|name| description.numbers(name).collect())
+}
+
 /// Check that a pinout puts `nets`, from [`package_nets`], on every pin of
-/// `package` but the supply pins, each on one.
-pub fn check_pinout(package: Package, nets: impl IntoIterator<Item = NetId>) {
+/// the part but its VCC and GND pins, each on one.
+pub fn check_pinout(description: &Description, nets: impl IntoIterator<Item = NetId>) {
     let mut used: Vec<u8> = nets.into_iter().map(pin_number).collect();
-    used.extend(package.vcc_pins());
-    used.extend(package.gnd_pins());
+    used.extend(supply_pins(description).concat());
     used.sort_unstable();
-    let all: Vec<u8> = (1..=package.pins).collect();
+    let all: Vec<u8> = (1..).zip(description.pins).map(|(number, _)| number).collect();
     assert_eq!(used, all, "the pinout and supply should use each pin once");
 }

@@ -9,7 +9,6 @@ use microsim_core::chip::{
     BuildError, NoSuchPad, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
     watch_supplies,
 };
-use microsim_core::package::Package;
 use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::part::{Handle, Item, Part, SetupError};
 use microsim_core::sim::net::{Level, NetId, Rails};
@@ -120,22 +119,9 @@ const ON: Voltage = Voltage::from_uv(1);
 
 impl Description {
     /// The numbers of the pins called `name`, from 1.
-    fn numbers(&self, name: &str) -> impl Iterator<Item = u8> {
+    pub fn numbers(&self, name: &str) -> impl Iterator<Item = u8> {
         let numbers = (1..).zip(self.pins);
         numbers.filter(move |(_, pin)| **pin == name).map(|(number, _)| number)
-    }
-
-    /// How many pins it has, and which supply it.
-    pub fn package(&self) -> Package {
-        let (mut vcc, mut gnd) = (self.numbers(self.supply.vcc), self.numbers(self.supply.gnd));
-        let pins = self.pins.len().try_into().expect("a part has fewer than 256 pins");
-        Package {
-            pins,
-            vcc: vcc.next(),
-            gnd: gnd.next(),
-            second_vcc: vcc.next(),
-            second_gnd: gnd.next(),
-        }
     }
 
     /// Whether `name` is of a pin that is connected, and is no supply.

@@ -605,7 +605,7 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC595, pinout};
     use crate::testing::{package_nets, pin_number};
 
-    let wiring = SN74HC595.wiring(package_nets(16));
+    let wiring = SN74HC595.wiring(package_nets(&SN74HC595));
     let supplies: Vec<_> = wiring.supplies.keys().map(String::as_str).collect();
     assert_eq!(supplies, ["16", "8"]);
     assert_eq!((SN74HC595.pins[15], SN74HC595.pins[7]), ("VCC", "GND"));

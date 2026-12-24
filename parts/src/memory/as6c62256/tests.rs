@@ -468,17 +468,16 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AS6C62256_55, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
 
-    let package = AS6C62256_55.package();
-    let wiring = AS6C62256_55.wiring(package_nets(package.pins));
+    let wiring = AS6C62256_55.wiring(package_nets(&AS6C62256_55));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
-    assert_eq!((package.vcc, package.gnd), (Some(28), Some(14)));
+    assert_eq!(supply_pins(&AS6C62256_55), [vec![28], vec![14]]);
     check_pinout(
-        package,
+        &AS6C62256_55,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
 }

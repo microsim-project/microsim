@@ -84,7 +84,7 @@ pub fn standard() -> Catalogue {
 /// is modelled.
 pub fn resistor(resistor: impl Into<Resistor>) -> Part {
     let rows = vec![resistor.into().parameter()];
-    Part::with_parameters(resistor::PACKAGE, rows, |sim, pin, parameters| {
+    Part::with_parameters(2, rows, |sim, pin, parameters| {
         let resistance = parameters.resistance("R", sim);
         resistor::add(sim, [pin(1), pin(2)], resistance);
     })
@@ -93,7 +93,7 @@ pub fn resistor(resistor: impl Into<Resistor>) -> Part {
 /// A capacitor of `capacitance`, to place on a board. See [`mod@capacitor`]
 /// for what of it is modelled.
 pub fn capacitor(capacitance: Capacitance) -> Part {
-    Part::new(capacitor::PACKAGE, move |sim, pin| {
+    Part::new(2, move |sim, pin| {
         capacitor::add(sim, [pin(1), pin(2)], capacitance);
     })
 }
@@ -101,5 +101,5 @@ pub fn capacitor(capacitance: Capacitance) -> Part {
 /// A crystal or a ceramic resonator with two pins, to place on a board. See
 /// [`mod@crystal`] for what of it is modelled.
 pub fn crystal(crystal: Crystal) -> Part {
-    Part::new(crystal::PACKAGE, move |sim, pin| crystal::add(sim, [pin(1), pin(2)], crystal))
+    Part::new(2, move |sim, pin| crystal::add(sim, [pin(1), pin(2)], crystal))
 }

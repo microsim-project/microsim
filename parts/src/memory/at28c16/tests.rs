@@ -668,14 +668,13 @@ fn the_pinout_follows_the_datasheet() {
     use super::{AT28C16_15, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let package = AT28C16_15.package();
-    let wiring = AT28C16_15.wiring(package_nets(package.pins));
+    let wiring = AT28C16_15.wiring(package_nets(&AT28C16_15));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19]);
     assert_eq!(pins.data.map(pin_number), [9, 10, 11, 13, 14, 15, 16, 17]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [18, 20, 21]);
     check_pinout(
-        package,
+        &AT28C16_15,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
 }

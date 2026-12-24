@@ -150,7 +150,7 @@ fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC153, pinout};
     use crate::testing::{check_pinout, package_nets, pin_number};
 
-    let wiring = SN74HC153.wiring(package_nets(SN74HC153.package().pins));
+    let wiring = SN74HC153.wiring(package_nets(&SN74HC153));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.a, pins.b].map(pin_number), [14, 2]);
     let section = |s: Section| [s.g, s.c[0], s.c[1], s.c[2], s.c[3], s.y];
@@ -159,7 +159,7 @@ fn the_pinout_follows_the_datasheet() {
         [[1, 6, 5, 4, 3, 7], [15, 10, 11, 12, 13, 9]]
     );
     let nets = [pins.a, pins.b].into_iter().chain(pins.sections.into_iter().flat_map(section));
-    check_pinout(SN74HC153.package(), nets);
+    check_pinout(&SN74HC153, nets);
 }
 
 /// Section 5.5: each delay at 2 V and at 4.5 V, typical and at most.

@@ -14,14 +14,10 @@
 //! It has one parameter, `R`, its resistance. A [`Resistor`] says what that can
 //! be.
 
-use microsim_core::package::Package;
 use microsim_core::param::{Limits, Row, Values};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Element, NetId};
 use microsim_core::units::Resistance;
-
-/// Two pins, without supply pins.
-pub const PACKAGE: Package = Package::passive(2);
 
 /// A resistor as it is sold: what its marking says, and how far it can be off.
 ///
