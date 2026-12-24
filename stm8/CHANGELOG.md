@@ -4,6 +4,10 @@ What changes for users of `microsim-stm8`.
 
 ## 0.2.0 (unreleased)
 
+- Breaking: the models of the peripherals, such as `uart` and `clk`, are no
+  longer public, nor is what a chip's description says to them. Of
+  `Description`, `name` and `new` are. The chips, their `Config`, `Mcu` and
+  `Standalone`, the core in `cpu` and the machine in `bare` stay as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 
 ## 0.1.0

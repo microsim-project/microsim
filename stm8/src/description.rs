@@ -25,47 +25,47 @@ pub struct Description {
     /// The part, such as `"STM8S103F3P"`.
     pub name: String,
     /// SP after reset, the top of RAM.
-    pub sp_reset: u16,
-    pub memories: Vec<MemoryDescription>,
+    pub(crate) sp_reset: u16,
+    pub(crate) memories: Vec<MemoryDescription>,
     /// In the order of the description's.
-    pub peripherals: Vec<PeripheralDescription>,
+    pub(crate) peripherals: Vec<PeripheralDescription>,
     /// The pads of ports that the part's package bonds to pins.
-    pub pads: Vec<PadDescription>,
+    pub(crate) pads: Vec<PadDescription>,
     /// The pad that carries NRST, such as `"NRST"`, if the package bonds
     /// it to a pin.
-    pub nrst: Option<String>,
+    pub(crate) nrst: Option<String>,
     /// The option bytes, in the memory `option`. Its other bytes are
     /// reserved.
-    pub options: Vec<OptionByte>,
+    pub(crate) options: Vec<OptionByte>,
     /// tTEMP, the reset release delay after power-on, as the chip's
     /// parameter of that name gives it: see [`crate::reset`].
-    pub t_temp: Limits<Time>,
+    pub(crate) t_temp: Limits<Time>,
     /// tINFP(NRST), the shortest pulse on NRST that is not filtered, the
     /// chip's parameter of that name.
-    pub t_infp: Limits<Time>,
+    pub(crate) t_infp: Limits<Time>,
     /// tOP(NRST), how long the chip drives NRST low for an internal reset, the
     /// chip's parameter of that name.
-    pub t_op: Limits<Time>,
+    pub(crate) t_op: Limits<Time>,
     /// fHSI, the chip's parameter of that name: see [`crate::hsi`].
-    pub hsi_frequency: Limits<Frequency>,
+    pub(crate) hsi_frequency: Limits<Frequency>,
     /// tsu(HSI), the HSI's start-up time, the chip's parameter of that name.
-    pub hsi_start_up: Limits<Time>,
+    pub(crate) hsi_start_up: Limits<Time>,
     /// fLSI, the chip's parameter of that name: see [`crate::lsi`].
-    pub lsi_frequency: Limits<Frequency>,
+    pub(crate) lsi_frequency: Limits<Frequency>,
     /// tsu(LSI), the LSI's start-up time, the chip's parameter of that name.
-    pub lsi_start_up: Limits<Time>,
+    pub(crate) lsi_start_up: Limits<Time>,
     /// The chip's name, such as `"STM8S103"`.
-    pub chip: String,
+    pub(crate) chip: String,
     /// The parameters of the chip's datasheet that are checked.
-    pub parameters: Vec<Parameter>,
+    pub(crate) parameters: Vec<Parameter>,
     /// What the pads drive through.
-    pub outputs: Outputs,
+    pub(crate) outputs: Outputs,
     /// The supply pins of the part's package.
-    pub supplies: Vec<SupplyPin>,
+    pub(crate) supplies: Vec<SupplyPin>,
     /// The input thresholds of the pads, NRST's among them, by supply, as
     /// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes
     /// them: see [`gpio::input`].
-    pub thresholds: Vec<(f64, Thresholds)>,
+    pub(crate) thresholds: Vec<(f64, Thresholds)>,
 }
 
 /// An option byte: a setting the chip loads at reset, which a programmer
@@ -401,13 +401,8 @@ impl Description {
         Ok(description)
     }
 
-    /// The peripheral named `name`.
-    pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
-        self.peripherals.iter().find(|peripheral| peripheral.name == name)
-    }
-
     /// The option bit `field`, such as `"IWDG_HW"`, if the chip has it.
-    pub fn option_bit(&self, field: &str) -> Option<OptionBit> {
+    pub(crate) fn option_bit(&self, field: &str) -> Option<OptionBit> {
         self.options.iter().find_map(|option| {
             let (_, mask) = option.fields.iter().find(|(name, _)| name == field)?;
             Some(OptionBit { addr: option.addr, mask: *mask })
@@ -415,7 +410,7 @@ impl Description {
     }
 
     /// The memory of kind `kind`, the first if there are several.
-    pub fn memory(&self, kind: MemoryKind) -> Option<&MemoryDescription> {
+    pub(crate) fn memory(&self, kind: MemoryKind) -> Option<&MemoryDescription> {
         self.memories.iter().find(|memory| memory.kind == kind)
     }
 

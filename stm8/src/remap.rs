@@ -89,11 +89,6 @@ impl Route {
     pub fn pins(&self) -> impl Iterator<Item = Pin> + '_ {
         self.0.iter().map(|&(_, pin)| pin)
     }
-
-    /// Whether no pin can carry the function.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 /// The AFR bits that the FLASH loaded at reset.

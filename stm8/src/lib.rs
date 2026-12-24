@@ -7,12 +7,10 @@
 //! for what it does and what it leaves to the chip.
 //!
 //! A chip is built from a [`Description`] of one of its parts: its
-//! memories, its core's configuration, and its peripherals. Each kind of
-//! peripheral with a model is registered in [`description::model`]. A
-//! peripheral whose kind has none is still on the bus, and touching it
-//! stops the run with a fault naming the register. [`stm8s`] has the
-//! descriptions of the STM8S chips, and each chip has a module, such as
-//! [`stm8s103`], with its parts:
+//! memories, its core's configuration, and its peripherals. A peripheral
+//! without a model is still on the bus, and touching it stops the run with a
+//! fault naming the register. See [`chip`] for how a chip behaves. Each chip
+//! has a module, such as [`stm8s103`], with its parts:
 //!
 //! ```
 //! use microsim_stm8::stm8s103::*;
@@ -21,43 +19,43 @@
 //! assert_eq!(mcu.name(), "STM8S103F3P");
 //! ```
 
-pub mod adc;
-pub mod awu;
+mod adc;
+mod awu;
 pub mod bare;
-pub mod beep;
+mod beep;
 pub mod blueprint;
-pub mod cfg;
+mod cfg;
 pub mod chip;
-pub mod clk;
+mod clk;
 pub mod cpu;
 mod decode;
-pub mod description;
+mod description;
 mod execute;
-pub mod exti;
-pub mod flash;
-pub mod gate;
-pub mod gpio;
-pub mod halt;
-pub mod hsi;
-pub mod i2c;
-pub mod itc;
-pub mod iwdg;
-pub mod lsi;
-pub mod remap;
-pub mod reset;
-pub mod rst;
+mod exti;
+mod flash;
+mod gate;
+mod gpio;
+mod halt;
+mod hsi;
+mod i2c;
+mod itc;
+mod iwdg;
+mod lsi;
+mod remap;
+mod reset;
+mod rst;
 mod shared;
-pub mod spi;
-pub mod stm8s;
+mod spi;
+mod stm8s;
 pub mod stm8s003;
 pub mod stm8s103;
 pub mod stm8s105;
 pub mod stm8s207;
-pub mod tim2;
-pub mod tim4;
-pub mod uart;
-pub mod unmodelled;
-pub mod wwdg;
+mod tim2;
+mod tim4;
+mod uart;
+mod unmodelled;
+mod wwdg;
 
 #[cfg(test)]
 mod output_tests;

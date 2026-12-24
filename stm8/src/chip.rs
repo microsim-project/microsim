@@ -11,7 +11,7 @@
 //! the chip is shipped, and an access to a reserved byte among them faults.
 //! A firmware image goes into flash, the EEPROM and the option bytes, as a
 //! programmer puts it. The core's writes to them go to the FLASH
-//! peripheral, which programs them (see [`crate::flash`]). A read of a
+//! peripheral, which programs them. A read of a
 //! memory that cannot be read while the FLASH programs faults, and so does
 //! loading a block other than from RAM. So does any access to a memory
 //! whose contents are not modelled, such as the unique ID.
@@ -30,34 +30,32 @@
 //! # Pins
 //!
 //! Each pad of a port that the package bonds to a pin has a net, named like
-//! `PD5`, which the port drives: see [`crate::gpio`]. NRST has a net of its
-//! own, named `NRST`, which the reset logic drives: see [`crate::reset`].
+//! `PD5`, which the port drives. NRST has a net of its
+//! own, named `NRST`, which the reset logic drives.
 //! Other pins of no port have none. A peripheral's output that the model
 //! drives, such as UART1's TX, has a net of its own, named like `UART1.TX`,
 //! which the port of its pin passes on. A peripheral's input reads its pin.
-//! Which pin carries a function, the AFR bits of OPT2 decide: see
-//! [`crate::remap`].
+//! Which pin carries a function, the AFR bits of OPT2 decide.
 //!
 //! # Clock and reset
 //!
 //! The chip starts at 2 MHz: the HSI RC oscillator of 16 MHz, divided by 8.
 //! RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147 rev 10, table
 //! 34. The clock controller changes the divider, and switches to the HSE
-//! crystal, if the board has one, see [`crate::clk`]. The
-//! chip stays in reset for tTEMP after power-on, and while NRST is low, see
-//! [`crate::reset`].
+//! crystal, if the board has one. The
+//! chip stays in reset for tTEMP after power-on, and while NRST is low.
 //!
 //! fMASTER is a clock domain under the chip's clock, which HALT stops, and
-//! each peripheral clock gate is one under fMASTER's: see [`crate::gate`].
+//! each peripheral clock gate is one under fMASTER's.
 //! Most peripherals are on fMASTER or behind their gate. The ports, EXTI,
 //! the ITC, CLK, the AWU, the IWDG, the beeper and the reset logic are on
 //! the chip's clock, which goes on through Halt and Active-halt mode.
 //!
 //! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5: the core
-//! asks the chip for a reset, which RST takes, see [`crate::rst`]. Without
+//! asks the chip for a reset, which RST takes. Without
 //! RST, the request faults. HALT stops the clocks until an interrupt that
 //! wakes the chip, in Halt mode, or in Active-halt mode with AWU_CSR.AWUEN
-//! set, see [`crate::halt`]. WFI with AWUEN set faults, as RM0016 rev 14
+//! set. WFI with AWUEN set faults, as RM0016 rev 14
 //! section 12.4.1 has the AWU wake the chip from Wait mode too, which is
 //! not modelled.
 
@@ -136,8 +134,7 @@ impl Config {
 
     /// Run the first instruction at power-on, without the wait of tTEMP,
     /// as hardware never does: for tests that count cycles from power-on,
-    /// and for comparisons with simulators that start at once. See
-    /// [`crate::reset`].
+    /// and for comparisons with simulators that start at once.
     pub fn skip_start_up(mut self) -> Config {
         self.skip_start_up = true;
         self
