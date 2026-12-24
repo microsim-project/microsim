@@ -68,6 +68,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   a 16-bit shift by a register.
 - STM32F303: the HSI starts after the chip's own start-up time, 1 to 2 µs, and
   the PLL's lock time is a parameter, tLOCK.
+- STM32F303: has the bit-band aliases of the SRAM and the peripherals.
 - Adds the PY32F040. Of its peripherals, RCC, PWR, SYSCFG, DBG, the flash, the
   ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the timers, the LPTIM,
   the USARTs, the SPIs, the I2Cs, the ADC, the comparators, the operational

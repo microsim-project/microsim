@@ -16,6 +16,10 @@ What changes for users of `microsim-arm`.
   the time until its next event.
 - An ARMv7-M core takes a cycle more for a load or store whose address uses the
   result of a 16-bit shift by a register, as after other data processing.
+- Breaking: an ARMv7-M core has the bit-band aliases of the Cortex-M4, unless
+  `v7m::Config::bit_band` is clear, a new field. An access to one was a fault, as
+  nothing was there. LDM, LDRD, VLDR and their kin fault there, and so does an
+  access that is not at a word.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Breaking: `mcu::Layout::pad` replaces `pin`.
 - An ARMv7-M chip passes its interrupt lines past IRQ63 to the NVIC, up to the

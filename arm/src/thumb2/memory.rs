@@ -44,6 +44,18 @@ pub(crate) enum Access {
         second: bool,
         then: Then,
     },
+    /// A load, into `reg`, or a store of the bit that a word of a bit-band
+    /// alias stands for: `bit` of what is at `addr`. A store reads that
+    /// first, into `read`. Only an ARMv7-M core has these.
+    Bit {
+        reg: Option<usize>,
+        addr: u32,
+        size: Size,
+        bit: u32,
+        set: bool,
+        read: Option<u32>,
+        then: Then,
+    },
     /// TBB and TBH: read the entry at `addr`, and branch forward by twice
     /// its value.
     Table {
@@ -112,6 +124,7 @@ impl Access {
         let (addr, bytes) = match *self {
             Access::Load { addr, size, .. }
             | Access::Store { addr, size, .. }
+            | Access::Bit { addr, size, .. }
             | Access::Table { addr, size, .. } => (addr, size.bytes()),
             Access::Double { addr, .. } => (addr, 8),
             Access::Multiple { addr, list, .. } | Access::Float { addr, list, .. } => {
@@ -127,6 +140,7 @@ impl Access {
         match *self {
             Access::Load { addr, size, .. }
             | Access::Store { addr, size, .. }
+            | Access::Bit { addr, size, .. }
             | Access::Table { addr, size, .. } => Some((addr, size)),
             _ => None,
         }
@@ -220,6 +234,15 @@ pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
                 core.store(bus, addr, Size::Word, value, cycle, false).map(written)
             }
         }
+        // Both in the store's one cycle: a write comes at the end of its cycle,
+        // so nothing gets between the two.
+        Access::Bit { addr, size, bit, set, read, .. } => match read {
+            None => core.load(bus, addr, size, 1, false),
+            Some(value) => {
+                let value = value & !(1 << bit) | u32::from(set) << bit;
+                core.store(bus, addr, size, value, 1, false).map(written)
+            }
+        },
         Access::Table { addr, size, split } => {
             let (at, part) = split.next(addr, size);
             core.load(bus, at, part, 1 + split.parts, false)
@@ -280,6 +303,7 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             }
             Some(Access::Double { load, regs, addr, second: true, then })
         }
+        Access::Bit { .. } => completed_bit(core, access, value),
         Access::Table { addr, size, split } => match split.advance(addr, size, value) {
             Ok(value) => {
                 core.branch_to(core.pc().wrapping_add(2 * value));
@@ -328,6 +352,24 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             None
         }
     }
+}
+
+/// [`completed`] for an [`Access::Bit`]: a store has its write left after the
+/// read.
+fn completed_bit<C: Thumb2>(core: &mut C, mut access: Access, value: u32) -> Option<Access> {
+    let Access::Bit { reg, bit, ref mut read, then, .. } = access else {
+        unreachable!("only an access to a bit")
+    };
+    match reg {
+        Some(reg) => core.set_reg(reg, value >> bit & 1),
+        None if read.is_none() => {
+            *read = Some(value);
+            return Some(access);
+        }
+        None => {}
+    }
+    finish(core, then, None);
+    None
 }
 
 /// Do as much of `access` as the bus can at once. Returns what is left,

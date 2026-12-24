@@ -40,7 +40,7 @@ signals = [
 # vectors up to 85, SPI5's. Section 6.2: SysTick's clock is "the AHB clock
 # (HCLK) divided by 8", and section 10.1.2: "The SysTick calibration value is
 # fixed to 10500". DS10314 sections 3.1 and 3.4: the core has the FPU and the
-# MPU. RM0383 section 6.2.6: "After a system reset, the HSI oscillator is
+# MPU. RM0383 section 2.3.3: it has the bit-band aliases. Section 6.2.6: "After a system reset, the HSI oscillator is
 # selected as the system clock", 16 MHz (section 6.2.2).
 [core.armv7m]
 cpuid = 0x410F_C241
@@ -49,6 +49,7 @@ interrupts = 86
 dsp = true
 fpu = true
 mpu = true
+bit_band = true
 systick = { divider = 8, calibration = 10500 }
 reset_hz = 16_000_000
 checked = true

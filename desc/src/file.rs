@@ -246,6 +246,7 @@ pub struct Armv7mCore {
     pub dsp: bool,
     pub fpu: bool,
     pub mpu: bool,
+    pub bit_band: bool,
     pub systick: Option<Systick>,
     pub reset_hz: u64,
     #[serde(default)]

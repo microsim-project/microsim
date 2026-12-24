@@ -26,6 +26,9 @@
 //   pair.
 // - Whether a store before LDM, STM, PUSH, POP, LDRD or STRD to another bus
 //   holds them up. The model lets it not.
+// - A store to a bit-band alias holds up the next access to the system bus
+//   "while the bit-band operation is being carried out" (100166 0001-04 section
+//   3.7.1). For how long is not given. The model lets it not.
 // - The cycle in which a pipelined or stalled access reaches the bus. The model
 //   keeps it where it would be alone.
 

@@ -34,12 +34,13 @@ fn the_core_starts_at_16_mhz() {
 
 /// RM0383 rev 4 section 10.1.1: "4 bits of interrupt priority are used", and
 /// table 37 numbers the vectors up to 85, SPI5's. DS10314 rev 8 sections 3.1
-/// and 3.4: the core has the FPU and the MPU.
+/// and 3.4: the core has the FPU and the MPU. RM0383 section 2.3.3: it has the
+/// bit-band aliases.
 #[test]
 fn the_core_is_a_cortex_m4_with_86_interrupts_and_16_priorities() {
     let CoreConfig::Armv7m(core) = device().core else { panic!("not an ARMv7-M core") };
     assert_eq!((core.irq_count, core.priority_bits), (86, 4));
-    assert_eq!((core.dsp, core.fpu, core.mpu), (true, true, true));
+    assert_eq!((core.dsp, core.fpu, core.mpu, core.bit_band), (true, true, true, true));
     assert_eq!(device().peripheral("SPI5").unwrap().interrupts, [85]);
 }
 
@@ -444,4 +445,34 @@ fn the_chip_refuses_100_mhz_in_the_voltage_scale_of_reset() {
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
     let fault = ComponentFault::Peripheral { peripheral: "RCC".into(), fault };
     assert_eq!(run_at_100_mhz(0b10 << 14).1, Err(Fault::Component { component, fault }));
+}
+
+/// RM0383 rev 4 section 2.3.3: a write to a word of the alias is "a
+/// read-modify-write operation on the targeted bit". Bit 24 of RCC_CR, at
+/// 0x4002_3800, is PLLON (section 6.3.1), which has its alias at 0x4247_0060.
+/// RCC takes it as a word, and sets PLLRDY once the PLL has locked.
+#[test]
+fn firmware_starts_the_pll_through_its_bit_band_alias() {
+    let mut mcu = Standalone::new(Config::new(device())).unwrap();
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20020000, main
+            .thumb_func
+        main:
+            movw r0, #0x0060
+            movt r0, #0x4247
+            movs r1, #1
+            str r1, [r0]
+            ldr r2, [r0]
+        wait:
+            ldr r3, [r0, #4] // PLLRDY
+            cmp r3, #0
+            beq wait
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (1, 1));
 }

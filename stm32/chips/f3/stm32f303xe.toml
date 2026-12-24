@@ -49,7 +49,8 @@ signals = [
 # interrupt priority are used". Table 82 numbers the vectors up to 84, SPI4's.
 # Section 9.2: SysTick's clock is "the AHB clock (HCLK) divided by 8", and
 # section 14.1.2: "The SysTick calibration value is set to 9000". DocID026415
-# section 3.2: the core has the FPU and the MPU. Section 9.2.6: "After a
+# section 3.2: the core has the FPU and the MPU. PM0214 section 2.2.5: it has
+# the bit-band aliases. RM0316 section 9.2.6: "After a
 # system reset, the HSI oscillator is selected as system clock", 8 MHz
 # (section 9.2.2).
 [core.armv7m]
@@ -59,6 +60,7 @@ interrupts = 85
 dsp = true
 fpu = true
 mpu = true
+bit_band = true
 systick = { divider = 8, calibration = 9000 }
 reset_hz = 8_000_000
 checked = true

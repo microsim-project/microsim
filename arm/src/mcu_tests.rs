@@ -2143,3 +2143,52 @@ fn a_chip_with_an_armv8m_core_without_memory_at_its_vector_table_is_refused() {
         })
     );
 }
+
+/// A store to a bit-band alias reads a peripheral's word and writes it back in
+/// the one cycle of the store: 100166 0001-04 section 3.7.1, "an atomic
+/// read-modify-write operation".
+#[test]
+fn a_store_to_a_bit_band_alias_reads_and_writes_a_peripheral_in_one_cycle() {
+    let alias = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            mov.w r0, #0x42000000
+            mov.w r2, #0x40000000
+            movs r1, #6
+            str r1, [r2]
+            movs r1, #1
+            str r1, [r0]
+            ldr r3, [r2]
+            b .
+        "
+    );
+    let plain = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            mov.w r0, #0x40000000
+            mov.w r2, #0x40000000
+            movs r1, #6
+            str r1, [r2]
+            movs r1, #7
+            str r1, [r0]
+            ldr r3, [r2]
+            b .
+        "
+    );
+    let [alias, plain] = [alias, plain].map(|elf| {
+        let (mut mcu, led) = m4_chip(elf, false);
+        assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+        assert_eq!(mcu.cpu.reg(3), 7);
+        mcu.nets().history(led).last().copied().unwrap()
+    });
+    assert_eq!(alias.1, Level::High);
+    assert_eq!(alias, plain);
+}

@@ -73,6 +73,8 @@ What changes for users of `microsim-stm32`.
 - STM32F303: the PLL locks after this chip's tLOCK, a parameter of the chip's
   description, and HSIRDY rises this chip's tSU(HSI) after HSION. The HSI took
   2 µs on every chip before, and a random chip now takes 1 to 2 µs.
+- STM32F303 and STM32F411: have the bit-band aliases of the SRAM and the
+  peripherals. An access to one faulted before.
 - Breaking: the models of the peripherals, such as `timer` and `usart`, are no
   longer part of the API, nor are the modules of the series, such as `g0`, and
   what a `Family` or a `Description` says to the models. `CHIPS` has the

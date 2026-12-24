@@ -1,7 +1,7 @@
 //! The 32-bit loads and stores that the Cortex-M4 has rules of its own
 //! for: the exclusives, and which encodings are what.
 
-use super::{Cpu, Effect, Exec, Thumb2, access_cycles};
+use super::{Cpu, Effect, Exec, Thumb2, access_cycles, bit_band};
 use crate::Bus;
 pub(super) use crate::thumb2::load_store::multiple;
 use crate::thumb2::load_store::{dual, exclusive, single, table_branch};
@@ -48,7 +48,7 @@ impl Cpu {
         let exclusive = exclusive(self, op1, op2)?;
         // "The Cortex-M4 processor does not support exclusive accesses to
         // bit-band regions" (100166 0001-04 section 3.6).
-        if matches!(exclusive.addr, 0x2200_0000..0x2400_0000 | 0x4200_0000..0x4400_0000) {
+        if self.config.bit_band && bit_band::alias(exclusive.addr) {
             return Err(self.unpredictable("an exclusive load or store to a bit-band alias"));
         }
         // Whether other stores clear the monitor is IMPLEMENTATION DEFINED

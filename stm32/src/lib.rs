@@ -1365,6 +1365,7 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
                 dsp: core.dsp,
                 fpu: core.fpu,
                 mpu: core.mpu,
+                bit_band: core.bit_band,
                 stop_on_hard_fault: false,
                 deep_sleep,
             }),
@@ -3023,7 +3024,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         text.replace(
             core,
             "[core.armv7m]\ncpuid = 0x410F_C241\npriority_bits = 4\ninterrupts = 85\n\
-             dsp = true\nfpu = true\nmpu = true\n",
+             dsp = true\nfpu = true\nmpu = true\nbit_band = true\n",
         )
     }
 

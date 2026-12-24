@@ -36,6 +36,7 @@
 
 use std::convert::Infallible;
 
+mod bit_band;
 mod fp;
 mod load_store;
 pub(super) mod pipeline;
@@ -116,6 +117,9 @@ pub struct Config {
     pub fpu: bool,
     /// Whether the core has the Cortex-M4's MPU, with 8 regions.
     pub mpu: bool,
+    /// Whether the core has the bit-band aliases, an option of the Cortex-M4
+    /// (100166 0001-04 section 3.7).
+    pub bit_band: bool,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -134,7 +138,8 @@ impl Config {
     /// reference clock until a chip says otherwise.
     ///
     /// With the DSP extension, the FPU and the MPU, which the STM32F303xD/E
-    /// has (DocID026415 rev 5 section 3.2).
+    /// has (DocID026415 rev 5 section 3.2), and the bit-band aliases (PM0214
+    /// section 2.2.5).
     pub fn cortex_m4f() -> Config {
         Config {
             irq_count: 32,
@@ -146,6 +151,7 @@ impl Config {
             dsp: true,
             fpu: true,
             mpu: true,
+            bit_band: true,
             stop_on_hard_fault: false,
             deep_sleep: false,
         }
@@ -409,6 +415,8 @@ fn access_cycles(access: &Access, immediate: bool) -> Cycles {
     match *access {
         Access::Load { reg, .. } => 2 + refill(reg == PC),
         Access::Store { .. } => 2 - Cycles::from(immediate),
+        // It is counted as the load or store it was decoded as.
+        Access::Bit { .. } => 2,
         Access::Double { .. } => 3,
         Access::Table { .. } => 3 + LOAD_REFILL,
         Access::Multiple { load, list, .. } => {
@@ -795,8 +803,7 @@ impl Cpu {
                 self.unpredictable("an unaligned access to Device or Strongly-ordered memory")
             );
         }
-        let bit_band = |a: u32| (0x2200_0000..0x2400_0000).contains(&a);
-        if addr >> 29 != last >> 29 || bit_band(addr) != bit_band(last) {
+        if addr >> 29 != last >> 29 || bit_band::alias(addr) != bit_band::alias(last) {
             return Err(self.unpredictable("an unaligned access across a region boundary"));
         }
         Ok(())
@@ -1419,6 +1426,7 @@ impl Cpu {
             }
             None => 0,
         };
+        let access = if self.config.bit_band { self.bit_banded(access)? } else { access };
         self.access = memory::proceed(self, bus, access)?;
         Ok(cycles + extra)
     }

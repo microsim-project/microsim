@@ -33,6 +33,7 @@ const STIR: u32 = 0xE000_EF00;
 
 type M4 = Machine<Cpu>;
 
+mod bit_band;
 mod dsp;
 mod faults;
 mod fp;

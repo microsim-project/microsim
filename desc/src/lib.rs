@@ -340,6 +340,9 @@ pub struct Armv7mCore {
     pub fpu: bool,
     /// Whether the core has an MPU.
     pub mpu: bool,
+    /// Whether the core has the bit-band aliases, an option of the Cortex-M4
+    /// (100166 0001-04 section 3.7).
+    pub bit_band: bool,
     pub systick: Option<Systick>,
     /// The core clock after reset.
     pub reset_hz: u64,
@@ -1350,6 +1353,7 @@ fn armv7m(core: &file::Armv7mCore) -> Result<Core, Error> {
         dsp: core.dsp,
         fpu: core.fpu,
         mpu: core.mpu,
+        bit_band: core.bit_band,
         systick: core
             .systick
             .as_ref()

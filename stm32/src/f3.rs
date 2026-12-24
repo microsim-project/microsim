@@ -191,6 +191,7 @@ interrupts = 85
 dsp = true
 fpu = true
 mpu = true
+bit_band = true
 reset_hz = 8_000_000
 systick = { divider = 8, calibration = 9000 }
 

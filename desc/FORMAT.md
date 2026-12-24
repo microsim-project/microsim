@@ -163,6 +163,7 @@ reset_hz = 12_000_000
 # dsp = true
 # fpu = true
 # mpu = true
+# bit_band = true
 # systick = { divider = 8, calibration = 9000 }
 # reset_hz = 8_000_000
 #

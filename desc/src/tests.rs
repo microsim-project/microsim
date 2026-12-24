@@ -355,11 +355,11 @@ fn armv7m(fields: &str) -> Result<Chip, Error> {
 fn an_armv7m_core_is_as_the_chip_file_gives_it() {
     let chip = armv7m(
         "cpuid = 0x410F_C241\npriority_bits = 4\ninterrupts = 85\ndsp = true\nfpu = \
-         true\nmpu = false\n",
+         true\nmpu = false\nbit_band = true\n",
     );
     let Core::Armv7m(core) = chip.unwrap().core else { panic!("not an ARMv7-M core") };
     assert_eq!((core.cpuid, core.priority_bits, core.interrupts), (0x410F_C241, 4, 85));
-    assert_eq!((core.dsp, core.fpu, core.mpu), (true, true, false));
+    assert_eq!((core.dsp, core.fpu, core.mpu, core.bit_band), (true, true, false, true));
     assert_eq!(core.systick, Some(Systick { divider: 8, calibration: 1000 }));
 }
 
@@ -368,7 +368,7 @@ fn an_armv7m_core_is_as_the_chip_file_gives_it() {
 fn an_armv7m_core_with_fewer_than_3_priority_bits_is_refused() {
     let error = armv7m(
         "cpuid = 0\npriority_bits = 2\ninterrupts = 32\ndsp = false\nfpu = \
-                        false\nmpu = false\n",
+                        false\nmpu = false\nbit_band = false\n",
     )
     .unwrap_err();
     assert!(error.message.contains("3 to 8 priority bits, not 2"), "{}", error.message);
@@ -381,7 +381,7 @@ fn an_armv7m_core_with_fewer_than_3_priority_bits_is_refused() {
 fn an_armv7m_core_with_more_than_240_interrupts_is_refused() {
     let error = armv7m(
         "cpuid = 0\npriority_bits = 4\ninterrupts = 241\ndsp = false\nfpu = \
-                        false\nmpu = false\n",
+                        false\nmpu = false\nbit_band = false\n",
     )
     .unwrap_err();
     assert!(error.message.contains("1 to 240 interrupts, not 241"), "{}", error.message);
@@ -390,7 +390,7 @@ fn an_armv7m_core_with_more_than_240_interrupts_is_refused() {
 #[test]
 fn an_interrupt_beyond_an_armv7m_cores_count_is_refused() {
     let fields = "cpuid = 0\npriority_bits = 4\ninterrupts = 28\ndsp = false\nfpu = \
-                  false\nmpu = false\n";
+                  false\nmpu = false\nbit_band = false\n";
     let error = armv7m(fields).unwrap_err();
     assert!(error.message.contains("but the core has 28"), "{}", error.message);
 }
