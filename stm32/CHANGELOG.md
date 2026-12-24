@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: 13 cycles of the wake-up time from Stop 0 and Stop 1 are cycles
+  of HCLK, so a chip woken at HCLK below 16 MHz takes longer, as a revision B
+  chip does. The times stay those of DS12232 at 16 MHz.
 - STM32G071: a write of PWR_CR1's VOS while VOSF is set takes and starts the
   regulator again, and one of 0b00 or 0b11 keeps the range, as a revision B
   chip does. Both faulted before.

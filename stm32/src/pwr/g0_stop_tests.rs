@@ -204,6 +204,34 @@ fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
     }
 }
 
+/// At a slower HCLK the chip takes longer to wake: 13 cycles of the wake-up
+/// time are cycles of HCLK, and the rest is the time it takes at 16 MHz.
+///
+/// DS12232 rev 5 table 34 gives tWUSTOP0 and tWUSTOP1 for HCLK at 16 MHz
+/// alone. A revision B STM32G071 on a NUCLEO-G071RB, from SRAM, took 33, 19,
+/// 17 and 15.5 cycles to wake from Stop 0 at HCLK of 16, 8, 4 and 2 MHz, and
+/// 69, 41, 27 and 20.5 from Stop 1. The firmware's few cycles to PA5 come on
+/// top, and are longer at 2 MHz too.
+#[test]
+fn a_slower_hclk_wakes_the_chip_later() {
+    let took = |lpms: u32, hsidiv: u32| {
+        let mut b = bench();
+        b.modify(RCC_CR, 0, hsidiv << 11).set(PWR_CR1, VOS_RANGE_1 | lpms);
+        b.after(Time::from_us(50)).stop().after(Time::from_ms(5));
+        let pressed = b.press();
+        b.after(Time::from_us(40));
+        b.went(Level::Low) - pressed
+    };
+    // 13 cycles at 2 MHz in place of 13 at 16 MHz: 6.5 µs less 0.8125 µs.
+    // The firmware's cycles to PA5, at most 6, add 0.4375 µs each.
+    let later = Time::from_ps(5_687_500);
+    for lpms in [STOP_0, STOP_1] {
+        let (fast, slow) = (took(lpms, 0), took(lpms, 0b011));
+        let limits = fast + later..=fast + later + Time::from_ps(6 * 437_500);
+        assert!(limits.contains(&slow), "{fast:?} and {slow:?}, LPMS {lpms}");
+    }
+}
+
 /// tWUSTOP0 and tWUSTOP1 are parameters of the chip, one for each of FPD_STOP's
 /// settings.
 ///

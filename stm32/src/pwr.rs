@@ -43,11 +43,17 @@
 //! with it, the wake-up time after that, which is longer if FPD_STOP powered
 //! the flash memory down. The wake-up times are parameters of the chip, such as
 //! tWUSTOP0.
+//!
+//! On the G0, 13 cycles of the wake-up time are cycles of HCLK, and the rest
+//! is a time, as a revision B STM32G071 on a NUCLEO-G071RB showed at HCLK of
+//! 2 to 16 MHz. The times of DS12232 rev 5 table 34 are for 16 MHz, so a
+//! slower HCLK wakes the chip later. That chip, from SRAM, woke as fast with
+//! FPD_STOP set as without, and in 2.06 µs from Stop 0 and 4.3 µs from Stop 1
+//! at 16 MHz, near the table's 2 µs and 5 µs for SRAM.
 // TODO: measure on hardware: the wake-up time at another HCLK than 12 MHz on
-// the C0 and 16 MHz on the G0, the only ones DS13867 rev 4 table 36 and
-// DS12232 rev 5 table 34 have (the model: the same time); when HCLK reaches
-// the peripherals as the chip wakes (the model: as the core runs); and how
-// the edges of PCLK fall after it.
+// the C0, the only one DS13867 rev 4 table 36 has (the model: the same time);
+// when HCLK reaches the peripherals as the chip wakes (the model: as the core
+// runs); and how the edges of PCLK fall after it.
 //!
 //! The model does not tell where the code that runs next is. DS13867 rev 4
 //! table 36 gives code in the SRAM a wake-up time of its own, 2.5 µs, and
@@ -307,16 +313,36 @@ struct StopMode {
     /// The time from the entry to the return to Run mode below which an
     /// erratum may strike, and the erratum.
     shortest: Option<(Time, &'static str)>,
+    /// How many cycles of HCLK the wake-up time has, and the HCLK it is given
+    /// for: at another HCLK, they take as long as its cycles do, and the rest
+    /// takes the same time.
+    hclk_cycles: Option<(u64, u64)>,
 }
 
+/// The HCLK cycles of the G0's wake-up from Stop mode, at the 16 MHz that
+/// DS12232 rev 5 table 34 gives its times for.
+///
+/// A revision B STM32G071 on a NUCLEO-G071RB, from SRAM, took 33, 19, 17 and
+/// 15.5 cycles to wake from Stop 0 at HCLK of 16, 8, 4 and 2 MHz, and 69, 41,
+/// 27 and 20.5 from Stop 1, each the same in 8 trials. A time with 13 cycles
+/// of HCLK fits Stop 1 within 0.25 µs, and Stop 0 within 0.5 µs.
+const G0_HCLK_CYCLES: Option<(u64, u64)> = Some((13, 16_000_000));
+
 /// Stop mode of the C0.
-const C0_STOP: StopMode = StopMode { lpms: LPMS_STOP, wake_up: "tWULPSTOP", shortest: None };
+const C0_STOP: StopMode =
+    StopMode { lpms: LPMS_STOP, wake_up: "tWULPSTOP", shortest: None, hclk_cycles: None };
 
 /// Stop 0 mode of the G0.
-const G0_STOP_0: StopMode = StopMode { lpms: LPMS_STOP, wake_up: "tWUSTOP0", shortest: None };
+const G0_STOP_0: StopMode =
+    StopMode { lpms: LPMS_STOP, wake_up: "tWUSTOP0", shortest: None, hclk_cycles: G0_HCLK_CYCLES };
 
 /// Stop 1 mode of the G0.
-const G0_STOP_1: StopMode = StopMode { lpms: LPMS_STOP_1, wake_up: "tWUSTOP1", shortest: None };
+const G0_STOP_1: StopMode = StopMode {
+    lpms: LPMS_STOP_1,
+    wake_up: "tWUSTOP1",
+    shortest: None,
+    hclk_cycles: G0_HCLK_CYCLES,
+};
 
 /// Stop 1 mode of the G071's revisions B and Y: [`G0_STOP_1`] with an erratum,
 /// ES0418 rev 6 section 2.2.12, which revision X does not have (table 3).
@@ -1154,7 +1180,9 @@ impl Pwr {
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_duration(mode.shortest, now + time, cx);
         let hz = u128::from(cx.shared::<Shared>().clocks.rate().hz);
-        let cycles = (u128::from(time.as_ps()) * hz).div_ceil(1_000_000_000_000) as u64;
+        let (hclk, at) = mode.hclk_cycles.unwrap_or((0, 1));
+        let ps = u128::from(time.as_ps()) - u128::from(hclk) * 1_000_000_000_000 / u128::from(at);
+        let cycles = (ps * hz).div_ceil(1_000_000_000_000) as u64 + hclk;
         cx.halt_core(cycles);
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
