@@ -87,12 +87,23 @@ strip = true
 lto = true
 codegen-units = 1
 
+# Optimize for small code size.
 [profile.small]
 inherits = "release"
 opt-level = "z"
 
+# Backtraces need only line tables. Full debug info makes linking the test
+# binaries slower and target larger. The test profile inherits this.
+[profile.dev]
+debug = "line-tables-only"
+
+# Bump opt level for tests.
 [profile.test]
 opt-level = 1
+
+# Drop debug info for external dependencies. Keeps target folder size lower.
+[profile.dev.package."*"]
+debug = false
 
 # The w65c02s crate's decimal ADC relies on wrapping arithmetic, which
 # overflows with checks on.
