@@ -306,6 +306,18 @@ fn some_writes_change_nothing() {
     }
 }
 
+/// RM0456 rev 7 section 10.10.5: ASV and USV are "used to validate" VDDA and
+/// VDDUSB, and are clear after reset.
+#[test]
+fn asv_and_usv_are_kept_until_a_reset() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::SVMCR, ASV | USV).unwrap();
+    assert_eq!(read(&mut mcu, reg::SVMCR), 0x5000_0000);
+    mcu.reset(Reset::Software).unwrap();
+    mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::SVMCR), 0);
+}
+
 #[test]
 fn what_pwr_does_not_model_is_refused() {
     for (offset, value, what) in [
@@ -316,6 +328,15 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
+        (reg::SVMCR, 1 << 4, "the PVD (PWR_SVMCR PVDE and PVDLS)"),
+        (reg::SVMCR, 1 << 24, "a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)"),
+        (reg::SVMCR, 1 << 27, "a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)"),
+        (
+            reg::SVMCR,
+            IO2SV,
+            "the I/Os on VDDIO2, which the package does not have (PWR_SVMCR IO2SV)",
+        ),
+        (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),
         (reg::DBPR, 2, "setting a reserved bit of PWR_DBPR"),
         (reg::PRIVCFGR, NSPRIV, "privileged access only to PWR (PWR_PRIVCFGR NSPRIV)"),
         (reg::PRIVCFGR, 4, "setting a reserved bit of PWR_PRIVCFGR"),

@@ -30,6 +30,10 @@
 //! kept, but the chip's RCC refuses deep sleep. So PWR_SR's flags stay clear,
 //! and CSSF has nothing to clear.
 //!
+//! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
+//! (sections 10.4.4 and 10.4.6). They are kept, for the peripherals there, none
+//! of which has a model.
+//!
 //! TrustZone is off, so PWR_SECCFGR and SPRIV in PWR_PRIVCFGR read as 0 and
 //! ignore writes, which only a secure access may do (sections 10.10.13 and
 //! 10.10.14).
@@ -37,9 +41,10 @@
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, the fast start of the regulators
 //! (FSTEN), switching off the power of an SRAM, privileged access only
-//! (NSPRIV), reserved bits, accesses with the clock disabled in RCC, byte and
-//! half-word accesses, of which section 10.10 says nothing, and the other
-//! registers, for the voltage monitors, the wake-up pins, the pulls of Standby
+//! (NSPRIV), the PVD and the monitors of the other supplies, IO2SV, as the
+//! STM32U545's package has no VDDIO2, reserved bits, accesses with the clock
+//! disabled in RCC, byte and half-word accesses, of which section 10.10 says
+//! nothing, and the other registers, for the wake-up pins, the pulls of Standby
 //! mode and the backup domain's supply.
 // TODO: accesses to PWR_CR1 and PWR_CR3 take 14 AHB cycles more (sections
 // 10.10.1 and 10.10.3). The model has none of them.
@@ -58,6 +63,7 @@ mod reg {
     pub const CR1: u32 = 0x00;
     pub const CR3: u32 = 0x08;
     pub const VOSR: u32 = 0x0C;
+    pub const SVMCR: u32 = 0x10;
     pub const DBPR: u32 = 0x28;
     pub const SECCFGR: u32 = 0x30;
     pub const PRIVCFGR: u32 = 0x34;
@@ -82,6 +88,15 @@ const VOSRDY: u32 = 1 << 15;
 const VOS: u32 = 0b11 << 16;
 const BOOSTEN: u32 = 1 << 18;
 
+// PWR_SVMCR, section 10.10.5.
+/// PVDE and PVDLS.
+const PVD: u32 = 0b1111 << 4;
+/// UVMEN, IO2VMEN, AVM1EN and AVM2EN.
+const MONITORS: u32 = 0b1111 << 24;
+const USV: u32 = 1 << 28;
+const IO2SV: u32 = 1 << 29;
+const ASV: u32 = 1 << 30;
+
 // PWR_DBPR, section 10.10.11.
 const DBP: u32 = 1 << 0;
 
@@ -104,6 +119,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
     ModelledRegister { name: "VOSR", offset: reg::VOSR, reset: Some(VOSRDY) },
+    ModelledRegister { name: "SVMCR", offset: reg::SVMCR, reset: Some(0) },
     ModelledRegister { name: "DBPR", offset: reg::DBPR, reset: Some(0) },
     ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: Some(0) },
     ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
@@ -195,6 +211,7 @@ pub struct Pwr {
     /// The LDO and the SMPS.
     regulators: [Regulator; 2],
     cr1: u32,
+    svmcr: u32,
     vos: u32,
     /// REGSEL: the SMPS is selected.
     smps: bool,
@@ -209,6 +226,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         gate: cx.gate(&description.name),
         regulators: [Regulator::ldo(cx), Regulator::smps(cx)],
         cr1: 0,
+        svmcr: 0,
         vos: 0,
         smps: false,
         regulator_at: Time::ZERO,
@@ -285,6 +303,26 @@ impl Pwr {
         Ok(())
     }
 
+    /// Take a new PWR_SVMCR, section 10.10.5.
+    fn write_svmcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & PVD != 0 {
+            return refused("the PVD (PWR_SVMCR PVDE and PVDLS)");
+        }
+        if value & MONITORS != 0 {
+            return refused("a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)");
+        }
+        if value & IO2SV != 0 {
+            return refused(
+                "the I/Os on VDDIO2, which the package does not have (PWR_SVMCR IO2SV)",
+            );
+        }
+        if value & !(ASV | USV) != 0 {
+            return refused("setting a reserved bit of PWR_SVMCR");
+        }
+        self.svmcr = value;
+        Ok(())
+    }
+
     /// Take a new PWR_CR3, section 10.10.3.
     fn write_cr3(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & FSTEN != 0 {
@@ -355,6 +393,7 @@ impl MemoryMapped for Pwr {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR3 => flag(REGSEL, self.smps),
+            reg::SVMCR => self.svmcr,
             reg::VOSR => {
                 let booster =
                     flag(BOOSTEN, booster.is_on()) | flag(BOOSTRDY, booster.is_ready(now));
@@ -383,6 +422,7 @@ impl MemoryMapped for Pwr {
         match offset {
             reg::CR1 => self.write_cr1(value),
             reg::CR3 => self.write_cr3(value, cx),
+            reg::SVMCR => self.write_svmcr(value),
             reg::VOSR => self.write_vosr(value, cx),
             reg::DBPR if value & !DBP != 0 => refused("setting a reserved bit of PWR_DBPR"),
             reg::DBPR => {
@@ -413,7 +453,8 @@ impl Peripheral for Pwr {
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.cr1, self.vos, self.smps, self.regulator_at) = (0, 0, false, Time::ZERO);
+        (self.cr1, self.svmcr, self.vos) = (0, 0, 0);
+        (self.smps, self.regulator_at) = (false, Time::ZERO);
         Ok(())
     }
 }
