@@ -145,9 +145,9 @@ const DIFFERENCES: &[&str] = &[
     "DBGMCU.IDCODE: reset 0x10006431/0xFFFFFFFF, SVD 0x10006411/0xFFFFFFFF",
     // Table 37: vector 3 is the RTC's wake-up.
     "DMA1: interrupts [11, 12, 13, 14, 15, 16, 17, 47], SVD [3, 11, 12, 13, 14, 15, 16, 17, 47]",
-    // Table 37: vector 2 is the RTC's tamper and timestamp, which RTC_ISR
-    // flags.
-    "EXTI: interrupts [1, 6, 7, 8, 9, 10, 23, 40], SVD [1, 2, 6, 7, 8, 9, 10, 23, 40]",
+    // Table 37: vectors 3 and 41 are the RTC's wake-up and alarms, which reach
+    // the core through EXTI lines 22 and 17.
+    "EXTI: interrupts [1, 2, 3, 6, 7, 8, 9, 10, 23, 40, 41], SVD [1, 2, 6, 7, 8, 9, 10, 23, 40]",
     // Section 3.8.6: "The option bits are loaded with values from flash
     // memory".
     "FLASH.OPTCR: reset 0x00000000/0x00000000, SVD 0x00000014/0xFFFFFFFF",
@@ -196,8 +196,8 @@ const DIFFERENCES: &[&str] = &[
     "RCC.PLLI2SCFGR: reset 0x24003000/0xFFFFFFFF, SVD 0x20003000/0xFFFFFFFF",
     // Section 6.3.21.
     "RCC.DCKCFGR: not in the SVD",
-    // Table 37, as for DMA1 and EXTI.
-    "RTC: interrupts [2, 3, 41], SVD [41]",
+    // Table 37, as for EXTI.
+    "RTC: interrupts [], SVD [41]",
     // Section 20.5.9, as for I2S2ext.
     "SPI1.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x0000000A/0xFFFFFFFF",
     "SPI2.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x0000000A/0xFFFFFFFF",

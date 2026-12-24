@@ -1,6 +1,6 @@
-//! The real-time clock, RTC, of the STM32C0, the STM32G0 and the STM32F3:
-//! RM0490 rev 6 chapter 24, RM0444 rev 6 chapter 30 and RM0316 rev 10 chapter
-//! 27.
+//! The real-time clock, RTC, of the STM32C0, the STM32G0, the STM32F3 and the
+//! STM32F4: RM0490 rev 6 chapter 24, RM0444 rev 6 chapter 30, RM0316 rev 10
+//! chapter 27 and RM0383 rev 4 chapter 17.
 //!
 //! The sections cited are RM0490's, unless they say otherwise.
 //!
@@ -237,6 +237,34 @@
 //! 0, the outputs, HSE/32 as RTCCLK, which RCC refuses, a write to RTC_WUTR
 //! while WUTE is set, which section 27.3.7 rules out, and Stop and Standby
 //! mode, which RCC refuses too.
+//!
+//! # The STM32F4
+//!
+//! The F4's RTC is the F3's, with 20 backup registers and RTC_CALIBR at 0x18
+//! (RM0383 rev 4 section 17.6.21). Its requests are on EXTI's lines 17, 21 and
+//! 22 (section 17.5). Its timing is the manual's too, as the F3's: INITF comes
+//! after "1 to 2 RTCCLK clock cycles", the calendar counts "after 4 RTCCLK
+//! clock cycles", and a change of RTC_CR acts "after 1 to 2 RTCCLK clock
+//! cycles" (section 17.3.5).
+// TODO: measure on hardware: the F4's RTC timing, as the F3's, and how often
+// the shadow registers are copied. Sections 17.3.2 and 17.6.3 say every two
+// RTCCLK cycles, and section 17.3.6 every one (the model: every one).
+//!
+//! The timestamp is the G0's, on PC13. "TSF is set 2 ck_apre cycles after the
+//! timestamp event occurs", and "There is no delay in the setting of TSOVF"
+//! (section 17.3.12). Its pin is in the backup domain, and so, as on the G0,
+//! TSE set at the pin's active level takes no timestamp.
+// TODO: measure on hardware: whether it does on the F4.
+//!
+//! Two errata of ES0287 rev 6 are findings: INIT set again too soon (section
+//! 2.8.4), and section 2.8.2. By that, reading RTC_SSR or RTC_TR "one APB clock
+//! period before the shadow registers are updated" may not keep the higher
+//! registers. The model does not keep them then, and reports it if the copy
+//! changes them. An interrupt masked by another on the same line (section
+//! 2.8.3) comes of EXTI's line seeing one edge.
+//!
+//! Not modelled, and a fault: the coarse calibration of RTC_CALIBR and DCE, and
+//! what the F3's does not have but the timestamp.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -313,6 +341,8 @@ pub const TSEDGE: u32 = 1 << 3;
 pub const REFCKON: u32 = 1 << 4;
 pub const BYPSHAD: u32 = 1 << 5;
 pub const FMT: u32 = 1 << 6;
+/// The STM32F4's, RM0383 rev 4 section 17.6.3.
+pub const DCE: u32 = 1 << 7;
 pub const ALRAE: u32 = 1 << 8;
 pub const TSE: u32 = 1 << 11;
 pub const ALRAIE: u32 = 1 << 12;
@@ -411,6 +441,9 @@ pub struct Layout {
     scr_bits: u32,
     /// What names the erratum of INIT set again too soon, if it has it.
     init_erratum: Option<&'static str>,
+    /// What names the erratum of reading RTC_SSR or RTC_TR an APB cycle before
+    /// a copy, which does not keep the higher shadow registers, if it has it.
+    lock_erratum: Option<&'static str>,
     /// It has a model of the timestamp, TSE.
     timestamp: bool,
     /// It has a model of the outputs: see [`output`].
@@ -450,6 +483,7 @@ pub const C0: Layout = Layout {
         "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0568 rev 4 section \
          2.7.1)",
     ),
+    lock_erratum: None,
     timestamp: false,
     outputs: false,
     alarm_write_flags: true,
@@ -472,6 +506,7 @@ pub const G0: Layout = Layout {
         "RTC_ICSR's INIT set one to two RTCCLK cycles after it was cleared (ES0418 rev 6 section \
          2.10.1)",
     ),
+    lock_erratum: None,
     timestamp: true,
     outputs: true,
     alarm_write_flags: false,
@@ -516,6 +551,7 @@ pub const F3: Layout = Layout {
     cr_bits: F3_CR_BITS,
     scr_bits: 0,
     init_erratum: None,
+    lock_erratum: None,
     timestamp: false,
     outputs: false,
     alarm_write_flags: true,
@@ -524,20 +560,40 @@ pub const F3: Layout = Layout {
     falling_ticks: false,
 };
 
+/// The STM32F4's, RM0383 rev 4 chapter 17.
+pub const F4: Layout = Layout {
+    cr_bits: F3_CR_BITS | DCE,
+    // Section 17.3.6: "In any case the APB1 clock frequency must never be lower
+    // than the RTC clock frequency."
+    min_pclk: F3.min_pclk,
+    init_erratum: Some(
+        "RTC_ISR's INIT set one to two RTCCLK cycles after it was cleared (ES0287 rev 6 section \
+         2.8.4)",
+    ),
+    lock_erratum: Some(
+        "RTC_SSR or RTC_TR read an APB cycle before a copy to the shadow registers, which does \
+         not keep the higher ones (ES0287 rev 6 section 2.8.2)",
+    ),
+    timestamp: true,
+    ..F3
+};
+
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
 const EXTI_LINE: u32 = 19;
 
-/// The signal of the STM32F3's request of alarm A's or B's interrupt, which
-/// EXTI's line 17 sees. RM0316 rev 10 section 27.5 and table 82.
+/// The signal of the STM32F3's and F4's request of alarm A's or B's interrupt,
+/// which EXTI's line 17 sees. RM0316 rev 10 section 27.5 and table 82, and
+/// RM0383 rev 4 section 17.5.
 pub const ALARM_REQUEST: &str = "RTC_ALARM";
-/// The signal of the STM32F3's request of the timestamp's or a tamper's
-/// interrupt, which EXTI's line 19 sees.
+/// The signal of their request of the timestamp's or a tamper's interrupt,
+/// which EXTI's line 19 sees, or on the F4 line 21.
 pub const TAMP_STAMP_REQUEST: &str = "RTC_TAMP_STAMP";
-/// The signal of the STM32F3's request of the wakeup timer's interrupt, which
-/// EXTI's line 20 sees.
+/// The signal of their request of the wakeup timer's interrupt, which EXTI's
+/// line 20 sees, or on the F4 line 22.
 pub const WKUP_REQUEST: &str = "RTC_WKUP";
 
-/// The registers of the STM32F3's RTC, RM0316 rev 10 section 27.6.20.
+/// The registers of the STM32F3's RTC, RM0316 rev 10 section 27.6.20, and of
+/// the STM32F4's, RM0383 rev 4 section 17.6.21.
 pub mod f3_reg {
     pub const TR: u32 = 0x00;
     pub const DR: u32 = 0x04;
@@ -545,6 +601,8 @@ pub mod f3_reg {
     pub const ISR: u32 = 0x0C;
     pub const PRER: u32 = 0x10;
     pub const WUTR: u32 = 0x14;
+    /// The STM32F4's.
+    pub const CALIBR: u32 = 0x18;
     pub const ALRMAR: u32 = 0x1C;
     pub const ALRMBR: u32 = 0x20;
     pub const WPR: u32 = 0x24;
@@ -634,16 +692,31 @@ pub const F3_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ALRMBSSR", offset: f3_reg::ALRMBSSR, reset: Some(0) },
 ];
 
-/// The backup registers of the STM32F3's RTC, of which a part has 16 or 5
-/// (RM0316 rev 10 section 27.3.1).
-pub const F3_BACKUP_REGISTERS: &[ModelledRegister] = &{
-    const NAMES: [&str; 16] = [
-        "BKP0R", "BKP1R", "BKP2R", "BKP3R", "BKP4R", "BKP5R", "BKP6R", "BKP7R", "BKP8R", "BKP9R",
-        "BKP10R", "BKP11R", "BKP12R", "BKP13R", "BKP14R", "BKP15R",
-    ];
-    let mut registers = [ModelledRegister { name: "", offset: 0, reset: Some(0) }; 16];
+/// The registers of the STM32F4's RTC, with their reset values after a backup
+/// domain reset. RM0383 rev 4 section 17.6.
+pub const F4_REGISTERS: &[ModelledRegister] = &{
+    let calibr = ModelledRegister { name: "CALIBR", offset: f3_reg::CALIBR, reset: Some(0) };
+    let mut registers = [calibr; F3_REGISTERS.len() + 1];
     let mut i = 0;
-    while i < 16 {
+    while i < F3_REGISTERS.len() {
+        registers[i] = F3_REGISTERS[i];
+        i += 1;
+    }
+    registers
+};
+
+/// The backup registers of the STM32F3's RTC, of which a part has 16 or 5
+/// (RM0316 rev 10 section 27.3.1), and of the STM32F4's, which has 20 (RM0383
+/// rev 4 section 17.6.20).
+pub const BACKUP_REGISTERS: &[ModelledRegister] = &{
+    const NAMES: [&str; 20] = [
+        "BKP0R", "BKP1R", "BKP2R", "BKP3R", "BKP4R", "BKP5R", "BKP6R", "BKP7R", "BKP8R", "BKP9R",
+        "BKP10R", "BKP11R", "BKP12R", "BKP13R", "BKP14R", "BKP15R", "BKP16R", "BKP17R", "BKP18R",
+        "BKP19R",
+    ];
+    let mut registers = [ModelledRegister { name: "", offset: 0, reset: Some(0) }; 20];
+    let mut i = 0;
+    while i < 20 {
         registers[i].name = NAMES[i];
         registers[i].offset = f3_reg::BKP0R + 4 * i as u32;
         i += 1;
@@ -658,7 +731,7 @@ enum Register {
     Dr,
     Ssr,
     Icsr,
-    /// The STM32F3's RTC_ISR, RTC_ICSR and RTC_SR in one.
+    /// The STM32F3's and F4's RTC_ISR, RTC_ICSR and RTC_SR in one.
     Isr,
     Prer,
     Wutr,
@@ -677,6 +750,7 @@ enum Register {
     Misr,
     Scr,
     Tafcr,
+    Calibr,
     /// RTC_BKPxR, by its number.
     Bkp(usize),
 }
@@ -707,6 +781,7 @@ impl Register {
             "MISR" => Misr,
             "SCR" => Scr,
             "TAFCR" => Tafcr,
+            "CALIBR" => Calibr,
             name => Bkp(name.strip_prefix("BKP")?.strip_suffix('R')?.parse().ok()?),
         })
     }
@@ -2045,8 +2120,36 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether reading `register`, RTC_SSR or RTC_TR, does not keep the higher
+    /// shadow registers, now at `held`, by [`Layout::lock_erratum`]: the next
+    /// copy comes within an APB cycle, and changes them.
+    fn fails_to_lock(&self, register: Register, held: (u32, u32), cx: &mut BusCx) -> bool {
+        let Some(erratum) = self.layout.lock_erratum else { return false };
+        if register == Register::Tr && self.locked.is_some() {
+            return false;
+        }
+        let edge = Regs::next_edge(cx);
+        let apb = cx.shared::<Shared>().clocks.apb_divider();
+        let soon = cx.clock.time_of_edge(cx.cycle + apb);
+        let copied = self.copies_from().is_some_and(|from| edge >= from);
+        let near = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)).is_some_and(|at| at <= soon);
+        if !copied || !near {
+            return false;
+        }
+        let (tr, dr, _) = self.calendar_at(Some(edge));
+        let changes = dr != held.1 || register == Register::Ssr && tr != held.0;
+        if changes {
+            cx.report(Finding::erratum(Regs::now(cx), erratum));
+        }
+        changes
+    }
+
     /// Read RTC_TR, RTC_DR or RTC_SSR.
-    fn read_calendar(&mut self, register: Register, cx: &BusCx) -> Result<u32, PeripheralFault> {
+    fn read_calendar(
+        &mut self,
+        register: Register,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.check_placed(cx)?;
         if self.cr & BYPSHAD != 0 {
             let (tr, dr, ss) = self.calendar_at(self.calendar_edge(cx));
@@ -2065,14 +2168,15 @@ impl Regs {
             });
         }
         let (tr, dr, ss) = self.shadow(cx);
+        let keeps = register == Register::Dr || !self.fails_to_lock(register, (tr, dr), cx);
         Ok(match register {
             Register::Ssr => {
-                self.locked = Some((tr, dr));
+                self.locked = keeps.then_some((tr, dr));
                 ss
             }
             Register::Tr => {
                 let (tr, dr) = self.locked.unwrap_or((tr, dr));
-                self.locked = Some((tr, dr));
+                self.locked = keeps.then_some((tr, dr));
                 tr
             }
             _ => self.locked.take().map_or(dr, |(_, dr)| dr),
@@ -2125,7 +2229,7 @@ impl Regs {
             Some(Tsdr) => self.stamp.map_or(0, |stamp| stamp.dr),
             Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
             // Write-only, or taking only 0.
-            Some(Wpr | Calr | Shiftr | Scr | Tafcr) => 0,
+            Some(Wpr | Calr | Shiftr | Scr | Tafcr | Calibr) => 0,
             Some(Bkp(i)) => self.backup[i],
             _ => return Err(self.names.no_model(offset)),
         })
@@ -2170,10 +2274,10 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of the STM32F3's RTC_ISR: writing 0 to a flag clears it,
-    /// and the low byte is RTC_ICSR's, which only INIT and RSF of take writes,
-    /// and only while the registers are unlocked. RM0316 rev 10 sections 27.3.7
-    /// and 27.6.4.
+    /// Take a write of the STM32F3's or F4's RTC_ISR: writing 0 to a flag
+    /// clears it, and the low byte is RTC_ICSR's, which only INIT and RSF of
+    /// take writes, and only while the registers are unlocked. RM0316 rev 10
+    /// sections 27.3.7 and 27.6.4, and RM0383 rev 4 sections 17.3.5 and 17.6.4.
     ///
     /// The other bits are read-only or reserved, and the model ignores what is
     /// written there, as section 27.6.4 does not say what comes of it.
@@ -2191,7 +2295,7 @@ impl Regs {
 
     /// Whether firmware sets INIT now "between one and two RTCCLK cycles after
     /// being cleared", when INITF rises at once: ES0568 rev 4 section 2.7.1 and
-    /// ES0418 rev 6 section 2.10.1.
+    /// ES0418 rev 6 section 2.10.1, and ES0287 rev 6 section 2.8.4.
     fn too_soon(&self, hz: u64, cx: &BusCx) -> bool {
         let Some(left) = self.left_init else { return false };
         let cycles = u128::from((Regs::now(cx) - left).as_ps()) * u128::from(hz);
@@ -2314,6 +2418,9 @@ impl Regs {
             return refuse("the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
         }
         self.check_timestamp(value, cx)?;
+        if value & DCE != 0 {
+            return refuse("coarse calibration (RTC_CR DCE)");
+        }
         if value & REFCKON != 0 {
             return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
         }
@@ -2571,6 +2678,7 @@ impl Regs {
                     | Wutr
                     | Cr
                     | Calr
+                    | Calibr
                     | Shiftr
                     | Alrmar
                     | Alrmassr
@@ -2590,6 +2698,7 @@ impl Regs {
             Some(Cr) => self.write_cr(value, cx)?,
             Some(Wpr) => self.write_wpr(value)?,
             Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
+            Some(Calibr) if value != 0 => return refuse("coarse calibration (RTC_CALIBR)"),
             Some(Shiftr) => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
             Some(Alrmar) => self.write_alarm(0, false, value, cx)?,
             Some(Alrmassr) => self.write_alarm(0, true, value, cx)?,
@@ -2601,9 +2710,9 @@ impl Regs {
                     "the RTC's tamper detection and its control of PC13 to PC15 (RTC_TAFCR)",
                 );
             }
-            // RTC_CALR and RTC_TAFCR at 0 change nothing, and the rest are
-            // read-only.
-            Some(Calr | Tafcr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
+            // RTC_CALR, RTC_CALIBR and RTC_TAFCR at 0 change nothing, and the
+            // rest are read-only.
+            Some(Calr | Calibr | Tafcr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
             Some(Scr) => self.write_scr(value, cx)?,
             Some(Bkp(i)) => self.backup[i] = value,
             _ => return Err(self.names.no_model(offset)),
@@ -2691,6 +2800,8 @@ pub mod output;
 
 #[cfg(test)]
 mod f3_tests;
+#[cfg(test)]
+mod f4_tests;
 #[cfg(test)]
 pub(crate) mod g0_tests;
 #[cfg(test)]

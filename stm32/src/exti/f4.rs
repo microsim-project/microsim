@@ -6,20 +6,21 @@
 //! lines take their ports from SYSCFG_EXTICRx: see [`crate::syscfg::f4`].
 //!
 //! Lines 0 to 4 each have an interrupt, lines 5 to 9 share EXTI9_5, lines 10 to
-//! 15 EXTI15_10, and line 16 is the PVD's (table 37).
+//! 15 EXTI15_10, and line 16 is the PVD's (table 37). Lines 17, 21 and 22 see
+//! the RTC's interrupt requests: of its alarms, of its tamper and timestamp,
+//! and of its wake-up timer (section 17.5). See `rtc`.
 // TODO: check on hardware what an STM32F303 was measured for: that an edge or a
 // software trigger of a masked line sets no pending bit, and that a software
 // trigger while the line's bit of EXTI_SWIER is still 1 does nothing.
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which section
-//! 10.3 says nothing; the edges of lines 16, 17, 18, 21 and 22, whose sources
-//! have no model; a software trigger of lines 17, 18, 21 and 22, whose vectors
-//! the RTC and USB have; and lines on a port the chip does not have, or on a
-//! pin that a crystal oscillator has.
+//! 10.3 says nothing; the edges of lines 16 and 18, whose sources have no
+//! model; a software trigger of line 18, whose vector USB has; and lines on a
+//! port the chip does not have, or on a pin that a crystal oscillator has.
 
 use super::f3::{Traits, WithoutModel, add_with, reg};
 use crate::syscfg::f4::port;
-use crate::{Context, Description, ModelledRegister, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, PeripheralDescription, rtc};
 
 /// The registers of EXTI, with the reset values of section 10.3.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -34,9 +35,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The line of the PVD's output. Section 10.2.5.
 const PVD_LINE: u64 = 1 << 16;
 
-/// The lines of the RTC's alarm, USB's wake-up, the RTC's tamper and timestamp,
-/// and its wake-up timer, whose vectors those peripherals have. Section 10.2.5.
-const FOREIGN_LINES: u64 = 0b11 << 17 | 0b11 << 21;
+/// The line of USB's wake-up, whose vector USB has. Section 10.2.5.
+const USB_LINE: u64 = 1 << 18;
+
+/// The lines of the RTC's alarms, its tamper and timestamp, and its wake-up
+/// timer, by their signals. Sections 10.2.5 and 17.5.
+const RTC_LINES: &[(usize, &str)] =
+    &[(17, rtc::ALARM_REQUEST), (21, rtc::TAMP_STAMP_REQUEST), (22, rtc::WKUP_REQUEST)];
 
 const TRAITS: Traits = Traits {
     names: [
@@ -59,6 +64,8 @@ const TRAITS: Traits = Traits {
     // Table 37.
     groups: &[
         ("PVD", PVD_LINE),
+        ("TAMP_STAMP", 1 << 21),
+        ("RTC_WKUP", 1 << 22),
         ("EXTI0", 1 << 0),
         ("EXTI1", 1 << 1),
         ("EXTI2", 1 << 2),
@@ -66,6 +73,7 @@ const TRAITS: Traits = Traits {
         ("EXTI4", 1 << 4),
         ("EXTI9_5", 0b1_1111 << 5),
         ("EXTI15_10", 0b11_1111 << 10),
+        ("RTC_ALARM", 1 << 17),
     ],
     without_model: &[
         WithoutModel {
@@ -74,15 +82,12 @@ const TRAITS: Traits = Traits {
             trigger: None,
         },
         WithoutModel {
-            lines: FOREIGN_LINES,
-            edge: "an edge of the RTC's or USB's, on EXTI lines 17, 18, 21 and 22",
-            trigger: Some(
-                "a software trigger of EXTI lines 17, 18, 21 and 22, whose vectors the RTC and \
-                 USB have",
-            ),
+            lines: USB_LINE,
+            edge: "an edge of USB's wake-up, on EXTI line 18",
+            trigger: Some("a software trigger of EXTI line 18, whose vector USB has"),
         },
     ],
-    signals: &[],
+    signals: RTC_LINES,
     port,
 };
 

@@ -10,13 +10,17 @@ name = "STM32F411xE"
 
 # Signals of no peripheral with registers. DS10314 rev 8 table 8: OSC_IN and
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.
-# BOOT0 selects the boot memory, RM0383 section 2.4. Table 9 gives the core's
+# BOOT0 selects the boot memory, RM0383 section 2.4. PC13 has the RTC's
+# RTC_TAMP1, RTC_OUT and RTC_TS. Table 9 gives the core's
 # EVENTOUT and the pins of the debug port and the trace.
 signals = [
   "OSC_IN",
   "OSC_OUT",
   "OSC32_IN",
   "OSC32_OUT",
+  "RTC_TAMP1",
+  "RTC_OUT",
+  "RTC_TS",
   "BOOT0",
   "EVENTOUT",
   "SWDIO",
@@ -67,9 +71,14 @@ STM32F411RET = { package = "LQFP64", memory = { flash = 0x8_0000 }, checked = tr
 
 # DS10314 table 8: what the pads carry besides their alternate functions: the
 # oscillators' pins, and NRST and BOOT0, pins of their own and no port's. Nothing
-# models NRST and BOOT0 yet, so a board cannot wire them.
+# models NRST and BOOT0 yet, so a board cannot wire them. PC13's RTC_TAMP1 is
+# RTC_AMP1 in the table, and RTC_TAMP1 in RM0383 rev 4 section 8.3.15.
 [pad]
-PC13 = { functions = [], output = "power_switch", checked = true }
+PC13 = { functions = [
+  "RTC_TAMP1",
+  "RTC_OUT",
+  "RTC_TS",
+], output = "power_switch", checked = true }
 PC14 = { functions = ["OSC32_IN"], output = "power_switch", checked = true }
 PC15 = { functions = ["OSC32_OUT"], output = "power_switch", checked = true }
 PH0 = { functions = ["OSC_IN"], checked = true }
@@ -846,12 +855,13 @@ size = 0x400
 gate = { register = "RCC.APB2ENR", bit = 14 }
 checked = true
 
-# Section 10.2.5: the PVD is EXTI line 16.
+# Section 10.2.5: the PVD is EXTI line 16, and the RTC's alarms, tamper and
+# timestamp, and wake-up timer are lines 17, 21 and 22.
 [peripheral.EXTI]
 kind = "exti"
 base = 0x4001_3C00
 size = 0x400
-interrupts = { PVD = 1, EXTI0 = 6, EXTI1 = 7, EXTI2 = 8, EXTI3 = 9, EXTI4 = 10, EXTI9_5 = 23, EXTI15_10 = 40 }
+interrupts = { PVD = 1, TAMP_STAMP = 2, RTC_WKUP = 3, EXTI0 = 6, EXTI1 = 7, EXTI2 = 8, EXTI3 = 9, EXTI4 = 10, EXTI9_5 = 23, EXTI15_10 = 40, RTC_ALARM = 41 }
 checked = true
 
 # Table 37: TIM9, TIM10 and TIM11 share TIM1's BRK, UP and TRG_COM vectors.
@@ -925,7 +935,6 @@ checked = true
 kind = "rtc"
 base = 0x4000_2800
 size = 0x400
-interrupts = { TAMP_STAMP = 2, WKUP = 3, ALARM = 41 }
 checked = true
 
 [peripheral.WWDG]

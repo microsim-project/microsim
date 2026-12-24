@@ -1089,7 +1089,7 @@ impl Family {
         stops: None,
         freezes: gate::freezes,
         lsco_over_port: false,
-        rtc_domain_output: None,
+        rtc_domain_output: Some("power_switch"),
         factory: &[],
         calibration: signature::f4,
         unique_id: Some(signature::F4),

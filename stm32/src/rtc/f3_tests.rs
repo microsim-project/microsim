@@ -201,7 +201,7 @@ impl Bench {
 #[test]
 fn registers_read_their_reset_values_after_power_on() {
     let mut b = unclocked();
-    for register in F3_REGISTERS.iter().chain(F3_BACKUP_REGISTERS) {
+    for register in F3_REGISTERS.iter().chain(&BACKUP_REGISTERS[..16]) {
         assert_eq!(b.read(register.offset).ok(), register.reset, "{}", register.name);
     }
     assert_eq!(b.read(reg::ISR), Ok(0b111), "WUTWF, ALRBWF and ALRAWF");

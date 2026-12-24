@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
+    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -61,6 +61,7 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
+    let optional = if kind == "rtc" { rtc::BACKUP_REGISTERS } else { &[] };
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
         "crc" => (crc::fixed::add, crc::fixed::REGISTERS, &[]),
         "dbgmcu" => (dbg::f4::add, dbg::f4::REGISTERS, &[]),
@@ -76,6 +77,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             rcc::f4::REGISTERS,
             &[("MCO_1", Direction::Out), ("MCO_2", Direction::Out)],
         ),
+        "rtc" => (RTC, rtc::F4_REGISTERS, &[]),
         "spi" => (spi::f4::add, spi::f4::REGISTERS, spi::f4::SIGNALS),
         "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS, &[]),
         "tim1" => (TIM1, timer::F4_TIM1_REGISTERS, timer::F4_TIM1_SIGNALS),
@@ -88,8 +90,11 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
         _ => return None,
     };
-    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
+    Some(Model { add, registers, signals, optional, unraised: &[] })
 }
+
+/// The RTC, of the STM32F4's layout.
+const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::F4, description, chip, cx);
 
 /// Add a timer with `caps`, on the APB whose enable register gates it.
 fn add_timer(

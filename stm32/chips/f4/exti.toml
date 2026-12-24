@@ -1,13 +1,15 @@
 # The EXTI of the STM32F4 series. RM0383 rev 4 section 10.3, which does not say
 # which accesses the registers take.
 
-# The PVD reaches the core through EXTI line 16, so EXTI has its vector. Lines
-# 17, 18, 21 and 22 are the RTC's and the USB's (section 10.2.5), whose vectors
-# those peripherals have.
+# The PVD and the RTC reach the core through EXTI lines 16, 17, 21 and 22
+# (section 10.2.5), so EXTI has their vectors. Line 18 is USB's, whose vector USB
+# has.
 
 # RM0383 rev 4 table 37.
 interrupts = [
   "PVD",
+  "TAMP_STAMP",
+  "RTC_WKUP",
   "EXTI0",
   "EXTI1",
   "EXTI2",
@@ -15,6 +17,7 @@ interrupts = [
   "EXTI4",
   "EXTI9_5",
   "EXTI15_10",
+  "RTC_ALARM",
 ]
 
 # bits gives the lines: 0 to 18, 21 and 22. Lines 19 and 20 are reserved.

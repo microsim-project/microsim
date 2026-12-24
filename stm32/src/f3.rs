@@ -91,7 +91,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         "rtc" => {
-            optional = rtc::F3_BACKUP_REGISTERS;
+            optional = rtc::BACKUP_REGISTERS;
             (RTC, rtc::F3_REGISTERS, &[])
         }
         "spi" => {

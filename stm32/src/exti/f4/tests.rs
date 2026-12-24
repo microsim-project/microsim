@@ -186,12 +186,14 @@ fn a_line_can_be_on_port_h() {
 }
 
 /// Table 37: lines 0 to 4 have vectors 6 to 10, lines 5 to 9 share 23, lines 10
-/// to 15 share 40, and line 16, the PVD's, has 1. Section 10.3.5: a software
-/// trigger of an unmasked line sets its pending bit.
+/// to 15 share 40, line 16, the PVD's, has 1, and lines 17, 21 and 22, the
+/// RTC's, have 41, 2 and 3. Section 10.3.5: a software trigger of an unmasked
+/// line sets its pending bit.
 #[test]
 fn each_line_requests_the_vector_of_table_37() {
     let vectors = [6, 7, 8, 9, 10, 23, 23, 23, 23, 23, 40, 40, 40, 40, 40, 40, 1];
-    for (line, vector) in vectors.into_iter().enumerate() {
+    let rtc = [(17, 41), (21, 2), (22, 3)];
+    for (line, vector) in vectors.into_iter().enumerate().chain(rtc) {
         let mut b = bench();
         b.set(IMR, 1 << line).at(100).set(SWIER, 1 << line);
         assert_eq!((b.read(SWIER), b.read(PR)), (1 << line, 1 << line));
@@ -199,19 +201,15 @@ fn each_line_requests_the_vector_of_table_37() {
     }
 }
 
-/// Section 10.2.5: lines 16, 17, 18, 21 and 22 are the PVD's, the RTC's and
-/// USB's, which have no models. Table 37 gives the vectors of all but the PVD's
-/// to those peripherals.
+/// Section 10.2.5: lines 16 and 18 are the PVD's and USB's, which have no
+/// models. Table 37 gives USB the vector of its line.
 #[test]
 fn the_lines_of_sources_without_a_model_are_refused() {
     let mut b = bench();
     let pvd = refused("an edge of the PVD's output, on EXTI line 16");
     assert_eq!(b.write(RTSR, 1 << 16), pvd);
-    for line in [17, 18, 21, 22] {
-        let edge = "an edge of the RTC's or USB's, on EXTI lines 17, 18, 21 and 22";
-        assert_eq!(b.write(FTSR, 1 << line), refused(edge));
-        let trigger = "a software trigger of EXTI lines 17, 18, 21 and 22, whose vectors the RTC \
-                       and USB have";
-        assert_eq!(b.write(SWIER, 1 << line), refused(trigger));
-    }
+    let edge = "an edge of USB's wake-up, on EXTI line 18";
+    assert_eq!(b.write(FTSR, 1 << 18), refused(edge));
+    let trigger = "a software trigger of EXTI line 18, whose vector USB has";
+    assert_eq!(b.write(SWIER, 1 << 18), refused(trigger));
 }
