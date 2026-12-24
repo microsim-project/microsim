@@ -21,4 +21,5 @@ mod c_programs;
 mod crystal;
 mod serial_echo;
 mod simavr_diff;
+mod usb_device;
 mod witness;

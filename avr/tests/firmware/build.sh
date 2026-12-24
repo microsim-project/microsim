@@ -74,3 +74,8 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o first-different
 # clearing ACD sets ACI. A test to run on an Arduino Mega 2560: see the
 # source.
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o triggered.elf triggered.c
+
+# A USB device that answers the standard requests and sends back what it
+# receives, on the ATmega32U4 and the ATmega16U2.
+avr-gcc -mmcu=atmega32u4 -Os -Wall -Wextra -o usb-device-32u4.elf usb-device.c
+avr-gcc -mmcu=atmega16u2 -Os -Wall -Wextra -o usb-device-16u2.elf usb-device.c
