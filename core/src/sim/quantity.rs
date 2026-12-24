@@ -1,7 +1,7 @@
 //! Physical quantities that parts measure, as a test sets them.
 
 use super::task::{State, States};
-use super::{Sim, Time};
+use super::{Signal, Sim, TaskCx, Time, first};
 
 /// A physical quantity that a part measures, such as a temperature.
 ///
@@ -11,7 +11,8 @@ use super::{Sim, Time};
 /// The value is what the part measures, its errors included: a sensor
 /// reads it as it is, to its resolution. A part reads it as of the time it
 /// measures, with [`Quantity::at`], or over the time a measurement could
-/// have been made, with [`Quantity::during`]. A chip's peripheral reads it with
+/// have been made, with [`Quantity::during`], and waits for the next with
+/// [`Quantity::changed`]. A chip's peripheral reads it with
 /// [`BusCx::measure`](crate::peripheral::BusCx::measure).
 ///
 /// The past is fixed, so that a run stays deterministic: a test sets
@@ -28,11 +29,13 @@ use super::{Sim, Time};
 pub struct Quantity<T> {
     /// When each value began, in order. The first holds before its time too.
     steps: State<Vec<(Time, T)>>,
+    /// Raised as a test sets a step.
+    set: Signal,
 }
 
 impl<T> Clone for Quantity<T> {
     fn clone(&self) -> Self {
-        Quantity { steps: self.steps.clone() }
+        Quantity { steps: self.steps.clone(), set: self.set }
     }
 }
 
@@ -40,7 +43,7 @@ impl<T: Clone + Send + 'static> Quantity<T> {
     /// A quantity that is `value` from the start of the run, and before
     /// it.
     pub fn new(sim: &Sim, value: T) -> Quantity<T> {
-        Quantity { steps: sim.state(vec![(Time::ZERO, value)]) }
+        Quantity { steps: sim.state(vec![(Time::ZERO, value)]), set: sim.signal() }
     }
 
     /// A quantity that nobody has set. The first value it is set to holds
@@ -48,7 +51,7 @@ impl<T: Clone + Send + 'static> Quantity<T> {
     ///
     /// A part that reads one has no value to go by, and should stop the run.
     pub fn unset(sim: &Sim) -> Quantity<T> {
-        Quantity { steps: sim.state(Vec::new()) }
+        Quantity { steps: sim.state(Vec::new()), set: sim.signal() }
     }
 
     /// Step to `value` now, until the next step.
@@ -72,6 +75,7 @@ impl<T: Clone + Send + 'static> Quantity<T> {
                 Err(index) => steps.insert(index, (at, value)),
             }
         });
+        sim.raise(self.set);
     }
 
     /// The value at `time`, or `None` if nobody has set any. Only inside a
@@ -90,6 +94,24 @@ impl<T: Clone + Send + 'static> Quantity<T> {
             values
         })
     }
+
+    /// Wait for the next step after this call, or, if nobody has set any, for
+    /// the first to be set.
+    pub async fn changed(&self, cx: &TaskCx) {
+        let now = cx.now();
+        let was_unset = self.steps.get(Vec::is_empty);
+        loop {
+            // A test may still set an earlier step than the next.
+            let set = self.set.wait();
+            let next = self.steps.get(|steps| steps.iter().map(|&(at, _)| at).find(|&at| at > now));
+            match next {
+                Some(_) if was_unset => return,
+                Some(at) if at <= cx.now() => return,
+                Some(at) => _ = first([cx.until(at), set]).await,
+                None => set.await,
+            }
+        }
+    }
 }
 
 /// What a chip is given to measure, such as the temperature of its die: one
@@ -104,6 +126,24 @@ pub enum Measured<T> {
 }
 
 impl<T: Clone + Send + 'static> Measured<T> {
+    /// Wait until it may have changed: see [`Quantity::changed`]. A constant
+    /// never does. With [`Measured::now`], for a task of the chip that has the
+    /// value act on a net.
+    pub async fn changed(&self, cx: &TaskCx) {
+        match self {
+            Measured::Constant(_) => std::future::pending().await,
+            Measured::Quantity(quantity) => quantity.changed(cx).await,
+        }
+    }
+
+    /// The value now, or `None` if nobody has set any.
+    pub fn now(&self, cx: &TaskCx) -> Option<T> {
+        match self {
+            Measured::Constant(value) => Some(value.clone()),
+            Measured::Quantity(quantity) => quantity.at(cx.now()),
+        }
+    }
+
     /// The value at `time`, or `None` if nobody has set any. `states` are those
     /// of the simulation, which only a quantity needs.
     pub(crate) fn at(&self, time: Time, states: Option<States>) -> Option<T> {
@@ -230,6 +270,55 @@ mod tests {
         quantity.set(&mut sim, ms(15), 2);
         let q = quantity.clone();
         assert_eq!(read(&mut sim, ms(20), move || q.at(ms(16))), Some(2));
+    }
+
+    /// The times at which a task sees `quantity` change, with its value then.
+    fn follow(sim: &mut Sim, quantity: &Quantity<i32>) -> State<Vec<(Time, Option<i32>)>> {
+        let seen = sim.state(Vec::new());
+        let (measured, mut log) = (Measured::from(quantity.clone()), seen.clone());
+        sim.build_component("bench", None).spawn(move |cx| async move {
+            loop {
+                measured.changed(&cx).await;
+                log.with(|log| log.push((cx.now(), measured.now(&cx))));
+            }
+        });
+        seen
+    }
+
+    #[test]
+    fn a_task_waits_for_each_step_set_before_or_between_runs() {
+        let mut sim = Sim::new();
+        let quantity = Quantity::new(&sim, 1);
+        quantity.set(&mut sim, ms(10), 2);
+        quantity.set(&mut sim, ms(40), 5);
+        let seen = follow(&mut sim, &quantity);
+        sim.run_until(ms(15)).unwrap();
+        quantity.set(&mut sim, ms(30), 4);
+        quantity.set(&mut sim, ms(20), 3);
+        sim.run_until(ms(50)).unwrap();
+        quantity.set_now(&mut sim, 6);
+        sim.run_until(ms(60)).unwrap();
+        let expected = [
+            (ms(10), Some(2)),
+            (ms(20), Some(3)),
+            (ms(30), Some(4)),
+            (ms(40), Some(5)),
+            (ms(50) + Time::from_ps(1), Some(6)),
+        ];
+        assert_eq!(sim.with_state(&seen, |seen| seen.clone()), expected);
+    }
+
+    #[test]
+    fn a_task_waits_for_an_unset_quantity_to_be_set() {
+        let mut sim = Sim::new();
+        let quantity = Quantity::unset(&sim);
+        let seen = follow(&mut sim, &quantity);
+        sim.run_until(ms(10)).unwrap();
+        quantity.set(&mut sim, ms(20), 7);
+        sim.run_until(ms(30)).unwrap();
+        // The first value holds before its time too.
+        let expected = [(ms(10), Some(7)), (ms(20), Some(7))];
+        assert_eq!(sim.with_state(&seen, |seen| seen.clone()), expected);
     }
 
     /// What a chip's peripheral measures of `measured` at each of `times`.

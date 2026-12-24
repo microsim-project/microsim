@@ -21,6 +21,8 @@ What changes for users of `microsim-core`.
 - `Peripherals::place_sources` has a peripheral's sources of an interrupt line
   start at another bit than 0 in what `BusCx::interrupt_sources` gives, for a
   line that several peripherals share.
+- `Quantity::changed` and `Measured::changed` have a task wait for the next step
+  of what a test sets, and `Measured::now` reads it in a task.
 - Breaking: a change of a net from before its last one stops the run with a new
   `Fault::OutOfOrder`, and `Nets::take_disorder` gives it. It was a panic.
 - Breaking: `sim::AsyncCx` is gone. A task has `TaskCx` and a peripheral `Cx`,
