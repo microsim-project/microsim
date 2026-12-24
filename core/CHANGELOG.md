@@ -7,6 +7,8 @@ What changes for users of `microsim-core`.
 - `Nets::wave_changes`, and so a wait for a net's wave, counts a driver that
   starts or stops on a net whose level is not solved, such as one with a crystal
   or a capacitor on it. Its level is unknown before and after.
+- `BusCx::clock_started` gives an oscillator with edges of its own the edge
+  with which it last started, where it panicked.
 - Breaking: `Guard` has `read_only`, areas of a memory that nothing writes to,
   and any peripheral may ask for a guard of any memory.
 - A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer

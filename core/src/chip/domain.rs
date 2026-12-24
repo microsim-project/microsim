@@ -78,7 +78,8 @@ struct Domain {
     /// Modulo 2^64, as an oscillator may have counted more edges than the
     /// chip before it follows the chip's clock.
     lag: u64,
-    /// The edge from which it last followed the chip's clock.
+    /// The edge from which it last followed the chip's clock, or with edges
+    /// of its own, from which it last started.
     since: u64,
     /// The chip's edge from which it last started.
     start: u64,
@@ -264,6 +265,7 @@ impl Domains {
         if let Some(last) = domain.clock.stopped() {
             let lead = Clock::starting(hz, phase.unwrap_or(time));
             domain.clock.follow(last + 1, &lead, lead.edge_at_or_after(time));
+            domain.since = last + 1;
         } else {
             let from_edge = domain.clock.edge_at_or_after(time);
             let change = ClockChange { from_edge, rate: hz.into(), phase, at: None };
@@ -413,6 +415,7 @@ impl Domains {
                 let domain = &mut self.domains[id.0];
                 let lead = Clock::starting(hz, first);
                 domain.clock.follow(last + 1, &lead, 0);
+                domain.since = last + 1;
             }
             (Oscillate::Phased { first, hz, phase }, Some(last)) => {
                 let grid = Clock::starting(hz, phase);
@@ -425,6 +428,7 @@ impl Domains {
                     clock.follow(last + 1, &Clock::starting(hz, first), 0);
                     clock.follow(last + 2, &grid, grid.edge_at_or_after(first + Time::from_ps(1)));
                 }
+                self.domains[id.0].since = last + 1;
             }
             (Oscillate::Follow(at), Some(last)) => {
                 let from = self.last_chip_edge(at) + 1;
@@ -450,11 +454,14 @@ impl Domains {
         true
     }
 
-    /// The edge of a domain on the chip's edges with which it last started, 0
-    /// if it never stopped.
+    /// The edge of a domain with which it last started, 0 if it never stopped:
+    /// on the chip's edges, or for an oscillator with edges of its own, its
+    /// first after a stop.
     pub(crate) fn started_with(&self, id: DomainId) -> u64 {
         let domain = &self.domains[id.0];
-        assert!(!domain.own_edges, "an oscillator has a start of its own");
+        if domain.own_edges {
+            return domain.since;
+        }
         domain.start.wrapping_sub(domain.lag)
     }
 
@@ -1088,6 +1095,20 @@ mod tests {
         let lead = Clock::starting(3_000_000, phase);
         assert_eq!(domains.time_of(lsi, 1), Some(first));
         assert_eq!(domains.time_of(lsi, 8), Some(lead.time_of_edge(37)));
+    }
+
+    /// An oscillator with edges of its own last started with the edge after the
+    /// last it had before it stopped.
+    #[test]
+    fn an_oscillator_of_its_own_starts_with_the_edge_after_its_last() {
+        let (mut domains, lsi) = stopped();
+        domains.oscillate(lsi, Oscillate::Start { first: Time::from_us(10), hz: None });
+        assert_eq!(domains.started_with(lsi), 1);
+        // 400 kHz from 10 µs: its edge 5 at 20 µs.
+        domains.oscillate(lsi, Oscillate::Stop(Time::from_us(20)));
+        let (first, phase) = (Time::from_us(30), Time::from_us(30));
+        domains.oscillate(lsi, Oscillate::Phased { first, hz: 400_000, phase });
+        assert_eq!(domains.started_with(lsi), 6);
     }
 
     /// A clock of 2 MHz from 0.1 µs, from the edge at 10.1 µs.

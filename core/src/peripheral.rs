@@ -470,8 +470,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// The edge with which the peripheral's clock last started after a stop, 0
-    /// if it never stopped. For a clock on the chip's edges, not an
-    /// oscillator's.
+    /// if it never stopped.
     ///
     /// Whatever changed since the edge before it came while the clock stood
     /// still, or right after it ran.
