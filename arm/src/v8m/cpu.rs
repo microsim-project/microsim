@@ -19,8 +19,7 @@
 //
 // TODO:
 // - Exceptions: the NVIC, SysTick, SVC, and the handlers of faults.
-// - The rest of ARMv8-M's instructions: load-acquire and store-release, TT, the
-//   stack limits, and the floating-point data processing.
+// - The stack limits, and the floating-point data processing.
 // - The Security Extension.
 
 use std::convert::Infallible;
@@ -114,6 +113,11 @@ const PPB_LAST: u32 = 0xE00F_FFFF;
 
 /// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180).
 const SG: (u32, u32) = (0xE97F, 0xE97F);
+
+/// TT_RESP's R and RW, "Readable" and "Read and writable" (DDI 0553B.z
+/// section D1.2.269).
+const TT_RESP_R: u32 = 1 << 18;
+const TT_RESP_RW: u32 = 1 << 19;
 
 type Exec = Result<Cycles, ComponentFault>;
 
@@ -583,7 +587,9 @@ impl Cpu {
     fn branch_exchange(&mut self, op: u32) -> Exec {
         let m = (op >> 3 & 0xF) as usize;
         if op & 4 != 0 {
-            return Err(self.unsupported("BXNS or BLXNS, of the Security Extension"));
+            // BXNS and BLXNS: "UNDEFINED if executed in Non-secure state, or
+            // if the Security Extension is not implemented".
+            return Err(self.undefined());
         }
         if op & 3 != 0 {
             return Err(self.unpredictable("BX or BLX with a (0) bit set"));
@@ -640,7 +646,8 @@ impl Cpu {
         let class = op1 >> 4 & 0x7F;
         let plain = |()| cycles::PLAIN;
         match op1 >> 11 & 3 {
-            0b01 if (op1, op2) == SG => Err(self.unsupported("SG, of the Security Extension")),
+            // Without the Security Extension, SG does nothing (C2.4.180).
+            0b01 if (op1, op2) == SG => Ok(cycles::PLAIN),
             0b01 if class >> 5 == 0b01 => integer::shifted_register(self, op1, op2).map(plain),
             0b01 if class & 0b110_0100 == 0 => {
                 let access = load_store::multiple(self, op1, op2)?;
@@ -679,12 +686,12 @@ impl Cpu {
         let access = match (op1 >> 7 & 3, op1 >> 5 & 1, op2 >> 4 & 0xF) {
             // STREX with Rt 1111.
             (0b00, 0, _) if !load && op2 >> 12 == 0xF => {
-                return Err(self.unsupported("TT, TTT, TTA or TTAT"));
+                return self.test_target(op1, op2);
             }
             (0b00, 0, _) | (0b01, 0, 0b0100 | 0b0101) => return self.exclusive(bus, op1, op2),
             (0b01, 0, 0b0000 | 0b0001) if load => load_store::table_branch(self, op1, op2)?,
             (0b01, 0, 0b1000..=0b1010 | 0b1100..=0b1110) => {
-                return Err(self.unsupported("a load-acquire or store-release"));
+                return self.acquire_or_release(bus, op1, op2);
             }
             (0b01, 0, _) => return Err(self.undefined()),
             _ => load_store::dual(self, op1, op2)?,
@@ -696,11 +703,91 @@ impl Cpu {
     /// B9.2).
     fn exclusive(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let exclusive = load_store::exclusive(self, op1, op2)?;
-        let mut tagged = self.exclusive;
+        self.run_exclusive(bus, exclusive)
+    }
+
+    /// Do an exclusive access as far as the local monitor allows it.
+    fn run_exclusive(
+        &mut self,
+        bus: &mut (impl Bus + ?Sized),
+        exclusive: load_store::Exclusive,
+    ) -> Exec {
+        // Those to the private peripheral bus "do not update the internal
+        // local exclusive monitor", and a store always succeeds (100230
+        // 0004-00 section C.9).
+        let ppb = (PPB_FIRST..=PPB_LAST).contains(&exclusive.addr);
+        let mut tagged = if ppb { Some(exclusive.size) } else { self.exclusive };
         let effect = exclusive.run(self, &mut tagged);
-        self.exclusive = tagged;
+        if !ppb {
+            self.exclusive = tagged;
+        }
         let effect = effect?;
         self.effect(bus, effect)
+    }
+
+    /// LDA, STL, LDAEX, STLEX and their byte and halfword forms (DDI 0553B.z
+    /// sections C2.4.68 to C2.4.73 and C2.4.216 to C2.4.221).
+    ///
+    /// They also order the accesses around them. The model does every access
+    /// in program order, so there is nothing to add.
+    fn acquire_or_release(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
+        let load = op1 & 0x10 != 0;
+        let exclusive = op2 & 0x40 != 0;
+        let (n, t, d) = ((op1 & 0xF) as usize, (op2 >> 12) as usize, (op2 & 0xF) as usize);
+        let size = match op2 >> 4 & 3 {
+            0b00 => Size::Byte,
+            0b01 => Size::Half,
+            _ => Size::Word,
+        };
+        // Only a store-release exclusive has a register in bits 3 to 0.
+        let ones = if exclusive && !load { 0xF00 } else { 0xF0F };
+        if op2 & ones != ones {
+            return Err(self.unpredictable("a load-acquire or store-release with a (1) bit clear"));
+        }
+        if exclusive {
+            let exclusive = load_store::Exclusive::new(self, load, size, n, 0, t, d)?;
+            return self.run_exclusive(bus, exclusive);
+        }
+        if t == SP || t == PC || n == PC {
+            return Err(self.unpredictable("a load-acquire or store-release with SP or PC"));
+        }
+        let addr = self.reg(n);
+        // MemO[] asks for an aligned address (section E2.1.297).
+        if !addr.is_multiple_of(size.bytes()) {
+            return Err(self.raise(Raised::Unaligned, "an unaligned load-acquire or store-release"));
+        }
+        let access = if load {
+            Access::load(t, addr, size, None)
+        } else {
+            Access::store(addr, size, self.reg(t))
+        };
+        self.leave(bus, access)
+    }
+
+    /// TT and TTT: what the MPU permits at an address, as TT_RESP (DDI
+    /// 0553B.z sections C2.4.254 and D1.2.269).
+    ///
+    /// TTA and TTAT are UNDEFINED outside Secure state, and the fields about
+    /// the Security Extension are zero.
+    fn test_target(&mut self, op1: u32, op2: u32) -> Exec {
+        let (n, d) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize);
+        if op2 & 0x80 != 0 {
+            return Err(self.undefined());
+        }
+        if op2 & 0x3F != 0 {
+            return Err(self.unpredictable("TT or TTT with a (0) bit set"));
+        }
+        if d == SP || d == PC || n == PC {
+            return Err(self.unpredictable("TT or TTT into SP or PC, or of PC"));
+        }
+        // The MPU has no model, so it is off. Then every address can be read
+        // and written, with privilege or without, and is in no region
+        // (sections E2.1.102, DefaultPermissions(), and E2.1.306,
+        // MPUCheck()). Unprivileged code is told nothing (section E2.1.408,
+        // TTResp()).
+        let response = if self.npriv { 0 } else { TT_RESP_RW | TT_RESP_R };
+        self.set_reg(d, response);
+        Ok(cycles::PLAIN)
     }
 
     /// Branches and miscellaneous control (DDI 0553B.z section C2.3.4).
@@ -880,11 +967,13 @@ impl Cpu {
         if matches!(op, 0b00_0000 | 0b00_0001 | 0b11_0000..=0b11_1111) {
             return Err(self.undefined());
         }
+        // VLSTM and VLLDM are UNDEFINED outside Secure state, which comes
+        // before a NOCP UsageFault (I_GGMG).
+        if op1 & 0xFFA0 == 0xEC20 && op2 >> 8 & 0xF == 0b1010 {
+            return Err(self.undefined());
+        }
         if !self.config.fpu || op2 >> 9 & 7 != 0b101 {
             return Err(self.fault("an instruction for a coprocessor the core does not have"));
-        }
-        if op1 & 0xFFE0 == 0xEC20 {
-            return Err(self.unsupported("VLSTM or VLLDM"));
         }
         match self.scs.cp10() {
             0b11 => {}

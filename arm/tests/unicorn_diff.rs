@@ -756,6 +756,31 @@ fn random_exclusive_or_hint(rng: &mut Rng) -> Item {
     }
 }
 
+/// A random load-acquire or store-release through r6, exclusive or not, or
+/// SG, of those in DDI 0553B.z section C2.4.
+fn random_acquire_or_release(rng: &mut Rng) -> Item {
+    let d = rng.dest();
+    // LDAB, LDAH or LDA, and with bit 6 the exclusive forms.
+    let size = 0xF8F | rng.below(3) << 4;
+    let load = |t: u16| [0xE8D6, t << 12 | size];
+    let store = |t: u16| [0xE8C6, t << 12 | size];
+    let load_exclusive = |t: u16| [0xE8D6, t << 12 | size | 0x40];
+    let store_exclusive = |d: u16, t: u16| [0xE8C6, t << 12 | size & 0xFF0 | 0x40 | d];
+    let other = |rng: &mut Rng| (d + 1 + rng.below(5)) % 6;
+    let (t, u) = (other(rng), other(rng));
+    match rng.below(6) {
+        0 | 1 => Item::Code(load(d).to_vec()),
+        2 => Item::Code(store(t).to_vec()),
+        // A pair that succeeds, and a store that fails after it.
+        3 => Item::Code([load_exclusive(t), store_exclusive(d, u)].concat()),
+        4 => {
+            let pair = [load_exclusive(t), store_exclusive(d, u), store_exclusive(d, t)];
+            Item::Code(pair.concat())
+        }
+        _ => Item::Code(vec![0xE97F, 0xE97F]),
+    }
+}
+
 /// A random instruction of the DSP extension, of those in DDI 0403E.e
 /// tables A5-12, A5-22 and A5-24 to A5-28, or a move of the GE bits.
 fn random_dsp(rng: &mut Rng) -> Item {
@@ -920,7 +945,20 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 /// hints, the DSP extension, the FPU's transfers, loads and stores, and wide
 /// branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
-    random_program_with(seed, instructions, |rng| match rng.below(32) {
+    random_program_with(seed, instructions, random_armv7m_item)
+}
+
+/// A random program like [`random_armv7m_program`]'s, with the load-acquires
+/// and store-releases of ARMv8-M.
+fn random_armv8m_program(seed: u64, instructions: usize) -> Vec<u8> {
+    random_program_with(seed, instructions, |rng| match rng.below(12) {
+        0 => random_acquire_or_release(rng),
+        _ => random_armv7m_item(rng),
+    })
+}
+
+fn random_armv7m_item(rng: &mut Rng) -> Item {
+    match rng.below(32) {
         0 | 1 => random_it_block(rng),
         3..=7 => random_immediate(rng),
         9..=12 => random_register(rng),
@@ -939,7 +977,7 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
             skip: 1 + rng.below(3) as usize,
         },
         _ => random_item(rng),
-    })
+    }
 }
 
 /// A random program from the items `item` makes.
@@ -1085,15 +1123,13 @@ fn the_armv8m_arithmetic_programs_run_as_on_unicorn() {
     }
 }
 
-/// The instructions that ARMv7-M has too, which are all that the model of
-/// ARMv8-M runs.
 #[test]
 #[ignore = "needs the Unicorn tracer"]
 #[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
 fn random_instruction_streams_run_on_armv8m_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {
-        let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
+        let image = random_armv8m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
         let steps = compare::<v8m::Cpu>(&format!("random-m33-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
         total += steps;

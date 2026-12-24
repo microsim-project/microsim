@@ -11,8 +11,8 @@ use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use super::{Config, Cpu, cpu, scs};
-use crate::Size;
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE, Stop};
+use crate::{Answer, Bus, Size};
 
 const STACK_TOP: u32 = RAM_BASE + RAM_SIZE;
 const CODE: u32 = FLASH_BASE + 8;
@@ -106,6 +106,11 @@ fn unpredictable(code: &[u16]) -> &'static str {
 /// Permit the FPU's use, as firmware does with CPACR.
 fn permit_fpu(machine: &mut M33) {
     machine.cpu.scs.write(scs::reg::CPACR, 0x00F0_0000, 0).unwrap();
+}
+
+/// Set the first word of the RAM.
+fn set_ram(machine: &mut M33, value: u32) {
+    let Answer::Now(()) = machine.mem.write(RAM_BASE, Size::Word, value, 0).unwrap();
 }
 
 /// Load the word at `addr`.
@@ -257,21 +262,8 @@ fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
 /// fault by name.
 #[test]
 fn instructions_that_are_not_modelled_fault_by_name() {
-    let acquire = "a load-acquire or store-release";
     let security = "a register of the Non-secure state, of the Security Extension";
-    let cases: [(&[u8], &str); 19] = [
-        (thumb_asm!(cpu = "cortex-m33", "lda r0, [r1]"), acquire),
-        (thumb_asm!(cpu = "cortex-m33", "ldab r0, [r1]"), acquire),
-        (thumb_asm!(cpu = "cortex-m33", "ldaexh r0, [r1]"), acquire),
-        (thumb_asm!(cpu = "cortex-m33", "stlh r0, [r1]"), acquire),
-        (thumb_asm!(cpu = "cortex-m33", "stlex r2, r0, [r1]"), acquire),
-        (thumb_asm!(cpu = "cortex-m33", "tt r0, r1"), "TT, TTT, TTA or TTAT"),
-        (thumb_asm!(cpu = "cortex-m33", "ttat r0, r1"), "TT, TTT, TTA or TTAT"),
-        (thumb_asm!(cpu = "cortex-m33", "sg"), "SG, of the Security Extension"),
-        (thumb_asm!(cpu = "cortex-m33", "bxns r0"), "BXNS or BLXNS, of the Security Extension"),
-        (thumb_asm!(cpu = "cortex-m33", "blxns r0"), "BXNS or BLXNS, of the Security Extension"),
-        (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlstm r0"), "VLSTM or VLLDM"),
-        (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlldm r0"), "VLSTM or VLLDM"),
+    let cases: [(&[u8], &str); 7] = [
         (thumb_asm!(cpu = "cortex-m33", "msr msplim, r0"), "MSPLIM and PSPLIM"),
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, psplim"), "MSPLIM and PSPLIM"),
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, msp_ns"), security),
@@ -341,6 +333,287 @@ fn a_store_exclusive_matches_a_load_exclusive_of_any_address() {
     // The first store clears the monitor, and the second fails.
     assert_eq!((machine.cpu.r[2], machine.cpu.r[5]), (0, 1));
 }
+
+/// 100230 section C.9: "Exclusive accesses to the PPB memory region
+/// (0xE0000000:0xE00FFFFF) do not update the internal local exclusive
+/// monitor", and "the status register is always updated with the value 0".
+#[test]
+fn exclusives_on_the_private_peripheral_bus_pass_the_monitor_by() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+        @ The monitor is open, and the store happens.
+        strex r2, r3, [r4]
+        @ This load does not close it, so a store to RAM fails.
+        ldrex r5, [r4]
+        strex r6, r3, [r1]
+        @ These leave it closed, so a store to RAM happens.
+        ldrex r7, [r1]
+        ldaex r7, [r4]
+        stlex r8, r3, [r4]
+        strex r9, r3, [r1]
+        "
+    ));
+    let machine = run(&code, |m| {
+        m.cpu.r[1] = RAM_BASE;
+        m.cpu.r[2] = 9;
+        m.cpu.r[3] = 0x00F0_0000;
+        m.cpu.r[4] = CPACR;
+    });
+    assert_eq!((machine.cpu.r[2], machine.cpu.r[5]), (0, 0x00F0_0000));
+    assert_eq!((machine.cpu.r[6], machine.cpu.r[7]), (1, 0x00F0_0000));
+    assert_eq!((machine.cpu.r[8], machine.cpu.r[9]), (0, 0));
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(0x00F0_0000));
+}
+
+// ---- load-acquire and store-release ----
+
+/// Sections C2.4.68, C2.4.69 and C2.4.73: LDA loads a word, and LDAB and LDAH
+/// a byte and a halfword, zero-extended.
+#[test]
+fn a_load_acquire_loads_a_word_or_zero_extends_what_is_smaller() {
+    let cases: [(&[u8], u32); 3] = [
+        (thumb_asm!(cpu = "cortex-m33", "lda r0, [r1]"), 0xF1F2_F3F4),
+        (thumb_asm!(cpu = "cortex-m33", "ldah r0, [r1]"), 0xF3F4),
+        (thumb_asm!(cpu = "cortex-m33", "ldab r0, [r1]"), 0xF4),
+    ];
+    for (elf, value) in cases {
+        let machine = run(&code(elf), |m| {
+            set_ram(m, 0xF1F2_F3F4);
+            m.cpu.r[1] = RAM_BASE;
+        });
+        assert_eq!(machine.cpu.r[0], value);
+        assert_eq!(machine.cpu.r[1], RAM_BASE);
+    }
+}
+
+/// Sections C2.4.216, C2.4.217 and C2.4.221: STL stores a word, STLB
+/// `R[t][7:0]` and STLH `R[t][15:0]`.
+#[test]
+fn a_store_release_stores_as_much_of_the_register_as_its_size() {
+    let cases: [(&[u8], u32); 3] = [
+        (thumb_asm!(cpu = "cortex-m33", "stl r0, [r1]"), 0xF1F2_F3F4),
+        (thumb_asm!(cpu = "cortex-m33", "stlh r0, [r1]"), 0x1111_F3F4),
+        (thumb_asm!(cpu = "cortex-m33", "stlb r0, [r1]"), 0x1111_11F4),
+    ];
+    for (elf, value) in cases {
+        let machine = run(&code(elf), |m| {
+            set_ram(m, 0x1111_1111);
+            m.cpu.r[0] = 0xF1F2_F3F4;
+            m.cpu.r[1] = RAM_BASE;
+        });
+        assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(value));
+    }
+}
+
+/// Sections C2.4.70 to C2.4.72 and C2.4.218 to C2.4.220: the exclusive forms
+/// use the same monitor as LDREX and STREX. The store's status is 0 "If the
+/// operation updates memory", and 1 if it "fails to update memory".
+#[test]
+fn a_store_release_exclusive_stores_only_after_an_exclusive_load() {
+    let cases: [(&[u8], u32, u32); 5] = [
+        (
+            thumb_asm!(
+                cpu = "cortex-m33",
+                "ldaex r0, [r1]\n stlex r2, r3, [r1]\n stlex r4, r5, [r1]"
+            ),
+            0x1122_3344,
+            0xF1F2_F3F4,
+        ),
+        (
+            thumb_asm!(
+                cpu = "cortex-m33",
+                "ldaexh r0, [r1]\n stlexh r2, r3, [r1]\n stlexh r4, r5, [r1]"
+            ),
+            0x3344,
+            0x1122_F3F4,
+        ),
+        (
+            thumb_asm!(
+                cpu = "cortex-m33",
+                "ldaexb r0, [r1]\n stlexb r2, r3, [r1]\n stlexb r4, r5, [r1]"
+            ),
+            0x44,
+            0x1122_33F4,
+        ),
+        (
+            thumb_asm!(
+                cpu = "cortex-m33",
+                "ldrex r0, [r1]\n stlex r2, r3, [r1]\n strex r4, r5, [r1]"
+            ),
+            0x1122_3344,
+            0xF1F2_F3F4,
+        ),
+        (
+            thumb_asm!(
+                cpu = "cortex-m33",
+                "ldaex r0, [r1]\n strex r2, r3, [r1]\n stlex r4, r5, [r1]"
+            ),
+            0x1122_3344,
+            0xF1F2_F3F4,
+        ),
+    ];
+    for (elf, loaded, stored) in cases {
+        let machine = run(&code(elf), |m| {
+            set_ram(m, 0x1122_3344);
+            m.cpu.r[1] = RAM_BASE;
+            m.cpu.r[2] = 9;
+            m.cpu.r[3] = 0xF1F2_F3F4;
+        });
+        assert_eq!((machine.cpu.r[0], machine.cpu.r[2], machine.cpu.r[4]), (loaded, 0, 1));
+        assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(stored));
+    }
+}
+
+/// Sections E2.1.297, MemO[], and E2.1.125, ExclusiveMonitorsPass(): an
+/// unaligned address raises an UNALIGNED UsageFault, in Normal memory too,
+/// and whether the monitor lets the store pass or not.
+#[test]
+fn an_unaligned_load_acquire_or_store_release_faults() {
+    let plain = "an unaligned load-acquire or store-release";
+    let exclusive = "an unaligned exclusive load or store";
+    let cases: [(&[u8], &str); 8] = [
+        (thumb_asm!(cpu = "cortex-m33", "lda r0, [r1]"), plain),
+        (thumb_asm!(cpu = "cortex-m33", "ldah r0, [r1]"), plain),
+        (thumb_asm!(cpu = "cortex-m33", "stl r0, [r1]"), plain),
+        (thumb_asm!(cpu = "cortex-m33", "stlh r0, [r1]"), plain),
+        (thumb_asm!(cpu = "cortex-m33", "ldaex r0, [r1]"), exclusive),
+        (thumb_asm!(cpu = "cortex-m33", "ldaexh r0, [r1]"), exclusive),
+        (thumb_asm!(cpu = "cortex-m33", "stlex r2, r0, [r1]"), exclusive),
+        (thumb_asm!(cpu = "cortex-m33", "stlexh r2, r0, [r1]"), exclusive),
+    ];
+    for (elf, why) in cases {
+        assert_eq!(hard_fault(&code(elf), |m| m.cpu.r[1] = RAM_BASE + 1), why);
+    }
+}
+
+/// Sections C2.4.68 to C2.4.73 and C2.4.216 to C2.4.221: "if t IN {13,15} ||
+/// n == 15 then UNPREDICTABLE", and for the status of a store "if d == n ||
+/// d == t" as well. The base may be SP.
+#[test]
+fn a_load_acquire_or_store_release_with_registers_it_cannot_use_is_unpredictable() {
+    let plain = "a load-acquire or store-release with SP or PC";
+    let exclusive = "an exclusive load or store with SP or PC";
+    let status = "an exclusive store with its status in SP, PC, Rn or Rt";
+    let ones = "a load-acquire or store-release with a (1) bit clear";
+    let cases = [
+        // LDA SP, [R1], LDA PC, [R1], LDA R0, [PC] and STL SP, [R1].
+        ([0xE8D1, 0xDFAF], plain),
+        ([0xE8D1, 0xFFAF], plain),
+        ([0xE8DF, 0x0FAF], plain),
+        ([0xE8C1, 0xDFAF], plain),
+        // LDAEX SP, [R1], LDAEXB R0, [PC] and STLEX R2, PC, [R1].
+        ([0xE8D1, 0xDFEF], exclusive),
+        ([0xE8DF, 0x0FCF], exclusive),
+        ([0xE8C1, 0xFFE2], exclusive),
+        // STLEX with its status in SP, PC, Rn and Rt.
+        ([0xE8C1, 0x0FED], status),
+        ([0xE8C1, 0x0FEF], status),
+        ([0xE8C1, 0x0FE1], status),
+        ([0xE8C1, 0x0FE0], status),
+        // LDA, LDAEX, STL and STLEX.
+        ([0xE8D1, 0x0EAF], ones),
+        ([0xE8D1, 0x0FEE], ones),
+        ([0xE8C1, 0x0FAE], ones),
+        ([0xE8C1, 0x0EE2], ones),
+    ];
+    for (op, what) in cases {
+        assert_eq!(unpredictable(&op), what, "{op:x?}");
+    }
+    let lda = code(thumb_asm!(cpu = "cortex-m33", "mov sp, r1\n lda r0, [sp]"));
+    let machine = run(&lda, |m| {
+        m.cpu.r[1] = RAM_BASE;
+        set_ram(m, 5);
+    });
+    assert_eq!(machine.cpu.r[0], 5);
+}
+
+// ---- TT, and the instructions of the Security Extension ----
+
+/// Sections D1.2.269, TT_RESP, E2.1.102, DefaultPermissions(), and E2.1.306,
+/// MPUCheck(): with the MPU off, any address is "Readable", bit 18, and "Read
+/// and writable", bit 19, with privilege or without, and in no region.
+#[test]
+fn tt_and_ttt_permit_everything_without_an_mpu() {
+    let code = code(thumb_asm!(cpu = "cortex-m33", "tt r0, r1\n ttt r2, r1"));
+    for addr in [0, FLASH_BASE, RAM_BASE + 1, 0x4000_0000, 0xE000_ED00, 0xFFFF_FFFF] {
+        let machine = run(&code, |m| m.cpu.r[1] = addr);
+        assert_eq!((machine.cpu.r[0], machine.cpu.r[2]), (0x000C_0000, 0x000C_0000));
+    }
+}
+
+/// Section E2.1.408, TTResp(): "MPU region information only available when
+/// privileged or when inspecting the other MPU state".
+#[test]
+fn tt_and_ttt_tell_unprivileged_code_nothing() {
+    let code =
+        code(thumb_asm!(cpu = "cortex-m33", "msr control, r3\n isb\n tt r0, r1\n ttt r2, r1"));
+    let machine = run(&code, |m| (m.cpu.r[0], m.cpu.r[2], m.cpu.r[3]) = (9, 9, 1));
+    assert_eq!((machine.cpu.r[0], machine.cpu.r[2]), (0, 0));
+}
+
+/// Section C2.4.254: "if d IN {13,15} || n == 15 then UNPREDICTABLE", and bits
+/// 5 to 0 are (0).
+#[test]
+fn tt_with_registers_it_cannot_use_is_unpredictable() {
+    let registers = "TT or TTT into SP or PC, or of PC";
+    // TT SP, R1, TT PC, R1 and TT R0, PC.
+    for op in [[0xE841, 0xFD00], [0xE841, 0xFF00], [0xE84F, 0xF000]] {
+        assert_eq!(unpredictable(&op), registers);
+    }
+    assert_eq!(unpredictable(&[0xE841, 0xF001]), "TT or TTT with a (0) bit set");
+}
+
+/// Section C2.4.180: "If the address of this instruction is in Non-secure
+/// memory the instruction behaves as a NOP", and its operation does nothing
+/// without the Security Extension.
+#[test]
+fn sg_does_nothing() {
+    let code = code(thumb_asm!(cpu = "cortex-m33", "sg"));
+    let machine = run(&code, |m| m.cpu.lr = 0x0800_0001);
+    assert_eq!(machine.cpu.lr, 0x0800_0001);
+    assert_eq!((machine.cpu.r, machine.cpu.xpsr()), ([0; 13], 1 << 24));
+}
+
+/// BXNS and BLXNS are "UNDEFINED if executed in Non-secure state, or if the
+/// Security Extension is not implemented" (sections C2.4.27 and C2.4.29), and
+/// TTA and TTAT, and VLSTM and VLLDM, outside Secure state (sections
+/// C2.4.254, C2.4.367 and C2.4.368).
+#[test]
+fn the_instructions_of_the_secure_state_are_undefined() {
+    let cases: [&[u8]; 6] = [
+        thumb_asm!(cpu = "cortex-m33", "bxns r0"),
+        thumb_asm!(cpu = "cortex-m33", "blxns r0"),
+        thumb_asm!(cpu = "cortex-m33", "tta r0, r1"),
+        thumb_asm!(cpu = "cortex-m33", "ttat r0, r1"),
+        thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlstm r0"),
+        thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlldm r0"),
+    ];
+    for elf in cases {
+        assert_eq!(hard_fault(&code(elf), permit_fpu), "an undefined instruction");
+    }
+}
+
+/// I_GGMG: "Arm recommends that a NOCP UsageFault takes precedence over
+/// UNDEFINSTR faults for all instructions" of a coprocessor, except VLLDM and
+/// VLSTM. The model follows that, with CPACR denying access and without the
+/// FPU.
+#[test]
+fn vlstm_and_vlldm_are_undefined_before_they_are_denied() {
+    let cases: [&[u8]; 2] = [
+        thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlstm r0"),
+        thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlldm r0"),
+    ];
+    let why = "an undefined instruction";
+    for code in cases.map(code) {
+        assert_eq!(hard_fault(&code, |_| {}), why);
+        let machine = machine_with(Config { fpu: false, ..Config::cortex_m33() }, &code);
+        let fault = finish(machine, &code).err();
+        assert_eq!(fault, Some(ComponentFault::HardFault { pc: CODE, why }));
+    }
+}
+
+// ---- the floating-point extension ----
 
 /// Section E2.1.127, ExecuteFPCheck(): the first floating-point instruction
 /// of a context sets CONTROL.FPCA and "FPSCR = FPDSCR[31:0]", which has no

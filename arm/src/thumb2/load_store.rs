@@ -160,22 +160,39 @@ pub(crate) fn exclusive<C: Thumb2>(core: &C, op1: u32, op2: u32) -> Result<Exclu
     if op2 & ones != ones {
         return Err(core.unpredictable("an exclusive load or store with a (1) bit clear"));
     }
-    if t == SP || t == PC || n == PC {
-        return Err(core.unpredictable("an exclusive load or store with SP or PC"));
-    }
-    if !load && (d == SP || d == PC || d == n || d == t) {
-        return Err(core.unpredictable("STREX with its status in SP, PC, Rn or Rt"));
-    }
-    let addr = core.reg(n).wrapping_add(offset);
-    // Exclusives must be aligned, or raise an UNALIGNED UsageFault
-    // (A3.2.1).
-    if !addr.is_multiple_of(size.bytes()) {
-        return Err(core.raise(Raised::Unaligned, "an unaligned exclusive load or store"));
-    }
-    Ok(Exclusive { load, addr, size, t, d })
+    Exclusive::new(core, load, size, n, offset, t, d)
 }
 
 impl Exclusive {
+    /// An exclusive access of register `t` at the address in register `n`
+    /// plus `offset`. A store has its status in register `d`, which a load
+    /// ignores.
+    pub(crate) fn new<C: Thumb2>(
+        core: &C,
+        load: bool,
+        size: Size,
+        n: usize,
+        offset: u32,
+        t: usize,
+        d: usize,
+    ) -> Result<Exclusive, C::Trap> {
+        if t == SP || t == PC || n == PC {
+            return Err(core.unpredictable("an exclusive load or store with SP or PC"));
+        }
+        if !load && (d == SP || d == PC || d == n || d == t) {
+            return Err(
+                core.unpredictable("an exclusive store with its status in SP, PC, Rn or Rt")
+            );
+        }
+        let addr = core.reg(n).wrapping_add(offset);
+        // Exclusives must be aligned, or raise an UNALIGNED UsageFault
+        // (A3.2.1).
+        if !addr.is_multiple_of(size.bytes()) {
+            return Err(core.raise(Raised::Unaligned, "an unaligned exclusive load or store"));
+        }
+        Ok(Exclusive { load, addr, size, t, d })
+    }
+
     /// Do what the local monitor, `tagged`, allows. It has the size of the
     /// last exclusive load while it is in its Exclusive Access state, and no
     /// address, so any store matches the last load.
