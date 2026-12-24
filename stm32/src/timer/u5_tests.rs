@@ -469,3 +469,124 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         timer.set(&mut mcu, &[(offset, 0)]);
     }
 }
+
+/// Table 186 has TIM1's interrupts from 41 and TIM8's from 51 on: the break,
+/// the update, the trigger and commutation, and the capture and compare.
+const TIM1: Timer = timer("TIM1", 0x4001_2C00, (APB2ENR, 11), 41);
+const TIM8: Timer = timer("TIM8", 0x4001_3400, (APB2ENR, 13), 51);
+
+/// RM0456 rev 7 sections 54.3.10 and 54.3.17, with the pins and alternate
+/// functions of DS14216 rev 5 table 28. The fourth channel has a complementary
+/// output too.
+#[test]
+fn tim1_and_tim8_of_the_u545_give_complementary_pwm_at_160_mhz() {
+    gives_complementary_pwm(TIM1, 1, ("PA8", 1), ("PB13", 1));
+    gives_complementary_pwm(TIM8, 4, ("PC9", 3), ("PB2", 3));
+    gives_complementary_pwm(TIM8, 2, ("PC7", 3), ("PB14", 3));
+}
+
+/// RM0456 rev 7 section 54.6.2: OIS4N is CR2's bit 15, the level "after a
+/// dead-time when MOE = 0", which LOCK level 1 protects.
+#[test]
+fn the_fourth_complementary_output_of_the_u545_has_an_idle_level() {
+    let mut mcu = chip();
+    TIM8.enable(&mut mcu);
+    let net = alternate(&mut mcu, "PB2", 3);
+    TIM8.set(&mut mcu, &[(reg::CCER, (CC1E | CC1NE) << 12), (reg::BDTR, OSSI)]);
+    pass(&mut mcu, Time::from_us(5));
+    assert_eq!(mcu.nets().level(net), Level::Low);
+    TIM8.set(&mut mcu, &[(reg::CR2, 1 << 15)]);
+    pass(&mut mcu, Time::from_us(5));
+    assert_eq!(mcu.nets().level(net), Level::High);
+    // The first write of BDTR froze LOCK, so another chip has it.
+    let mut mcu = chip();
+    TIM8.enable(&mut mcu);
+    TIM8.set(&mut mcu, &[(reg::BDTR, 1 << 8), (reg::CR2, 1 << 15)]);
+    assert_eq!(TIM8.read(&mut mcu, reg::CR2), 0);
+}
+
+/// RM0456 rev 7 table 186.
+#[test]
+fn tim1_and_tim8_of_the_u545_have_four_interrupts() {
+    for timer in [TIM1, TIM8] {
+        let mut mcu = chip();
+        timer.enable(&mut mcu);
+        timer.set(&mut mcu, &[(reg::DIER, UIE | CC1IE | TIE | BIE)]);
+        for (event, line) in [(BG, 0), (UG, 1), (TG, 2), (CC1G, 3)] {
+            timer.set(&mut mcu, &[(reg::EGR, event)]);
+            pass(&mut mcu, Time::from_us(1));
+            assert_eq!(interrupts(&mut mcu), Lines::line(timer.irq + line), "{event:#x}");
+            timer.set(&mut mcu, &[(reg::SR, 0)]);
+        }
+    }
+}
+
+/// RM0456 rev 7 sections 54.6.21 to 54.6.23: channel 5 and its CCMR3 are at
+/// 0x48 and 0x50, and GC5C1 ANDs OC5REF with channel 1's.
+#[test]
+fn channel_5_of_the_u545_shortens_channel_1() {
+    let mut mcu = chip();
+    TIM1.enable(&mut mcu);
+    let net = alternate(&mut mcu, "PA8", 1);
+    TIM1.set(&mut mcu, &[(reg::ARR, 9), (0x50, oc1m(mode::PWM1)), (0x48, GC5C1 | 3)]);
+    pwm(TIM1, &mut mcu, 1, 6, CC1E);
+    TIM1.set(&mut mcu, &[(reg::BDTR, MOE), (reg::EGR, UG), (reg::CR1, ARPE | CEN)]);
+    pass(&mut mcu, Time::from_us(5));
+    assert_pwm(&mut mcu, net, 3, 10);
+    assert_eq!(TIM1.read(&mut mcu, 0x48), GC5C1 | 3);
+}
+
+/// RM0456 rev 7 table 538: ITR0 of TIM1 and ITR5 of TIM8 are reserved.
+#[test]
+fn tim1_and_tim8_of_the_u545_trigger_each_other() {
+    for (slave, ts, master) in [(TIM1, 0b001 << 4 | 1 << 20, TIM8), (TIM8, 0, TIM1)] {
+        let mut mcu = chip();
+        slave.enable(&mut mcu);
+        master.enable(&mut mcu);
+        slave.set(&mut mcu, &[(reg::SMCR, ts), (reg::SMCR, ts | 0b111), (reg::CR1, CEN)]);
+        master.set(&mut mcu, &[(reg::ARR, 9), (reg::CR2, 0b010 << 4), (reg::CR1, CEN)]);
+        pass(&mut mcu, Time::from_us(251));
+        assert_eq!(slave.read(&mut mcu, reg::CNT), 100, "{}", slave.name);
+    }
+    let mut mcu = chip();
+    TIM1.enable(&mut mcu);
+    TIM8.enable(&mut mcu);
+    let what = "an internal trigger that the timer does not have (TIMx_SMCR TS)";
+    TIM1.refuses(&mut mcu, reg::SMCR, 0b111, what);
+    let what = "a reserved TIMx_SMCR TS value";
+    TIM8.refuses(&mut mcu, reg::SMCR, 0b001 << 4 | 1 << 20 | 0b111, what);
+}
+
+/// RM0456 rev 7 section 54.6.20: LOCK level 1 leaves OSSI, OSSR and the disarm
+/// bits writable, and level 2 protects OSSI and OSSR.
+#[test]
+fn lock_of_the_u545_protects_the_off_states_from_level_2() {
+    for (level, value) in [(1, OSSI | OSSR), (2, 0)] {
+        let mut mcu = chip();
+        TIM1.enable(&mut mcu);
+        let lock = level << LOCK.trailing_zeros();
+        TIM1.set(&mut mcu, &[(reg::BDTR, lock), (reg::BDTR, lock | OSSI | OSSR)]);
+        assert_eq!(TIM1.read(&mut mcu, reg::BDTR), lock | value);
+    }
+}
+
+/// RM0456 rev 7 section 54.6, by the offsets of table 555.
+#[test]
+fn what_tim1_of_the_u545_adds_is_refused_by_name() {
+    let dithered = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
+    let breaks = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+    for (offset, value, what) in [
+        (0x34, 1 << 16, dithered),
+        (0x4C, 1 << 19, dithered),
+        (0x54, 1, "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)"),
+        (0x58, 1, "a timer's index input or pulse generator (TIMx_ECR)"),
+        (0x60, 1 << 7, breaks),
+        (0x64, 1 << 1, breaks),
+        (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
+        (0x3DC, 1, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+    ] {
+        let mut mcu = chip();
+        TIM1.enable(&mut mcu);
+        TIM1.refuses(&mut mcu, offset, value, what);
+    }
+}

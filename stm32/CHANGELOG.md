@@ -110,7 +110,7 @@ What changes for users of `microsim-stm32`.
   LSI, the LSE and PLL1 as clocks, up to 160 MHz, PWR without its low-power
   modes and voltage monitors, the GPIO ports, EXTI with the lines of the pins,
   SYSCFG, RAMCFG with the wait states of the SRAMs, the U(S)ARTs and LPUART1 on
-  their PCLK and without the autonomous mode, TIM2 to TIM7 and TIM15 to TIM17
+  their PCLK and without the autonomous mode, TIM1 to TIM8 and TIM15 to TIM17
   without dithering, encoder modes and DMA bursts, the IWDG, the WWDG, the CRC,
   and FLASH_ACR and the ICACHE, but for what these two do to the time of an
   instruction. The other peripherals have no model: touching one stops the run

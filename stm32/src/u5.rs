@@ -123,6 +123,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
+        "tim1" => (TIM1, timer::u5::TIM1_REGISTERS),
         "tim15" => (TIM15, timer::u5::TIM15_REGISTERS),
         "tim16" => (TIM16, timer::u5::TIM16_REGISTERS),
         "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
@@ -133,6 +134,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     let (optional, signals): (&[_], &[_]) = match kind {
         "gpio" => (gpio::U5_REGISTERS, &[]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
+        "tim1" => (&[], timer::u5::TIM1_SIGNALS),
         "tim15" => (&[], timer::TIM15_SIGNALS),
         "tim16" => (&[], timer::TIM16_SIGNALS),
         "tim2" => (&[], timer::TIM3_SIGNALS),
@@ -171,3 +173,9 @@ const TIM15: Constructor =
     |description, chip, cx| add_timer(&timer::u5::TIM15, description, chip, cx);
 const TIM16: Constructor =
     |description, chip, cx| add_timer(&timer::u5::TIM16, description, chip, cx);
+
+/// TIM1 and TIM8, which share their kind, but not their triggers.
+const TIM1: Constructor = |description, chip, cx| {
+    let caps = if description.name == "TIM8" { &timer::u5::TIM8 } else { &timer::u5::TIM1 };
+    add_timer(caps, description, chip, cx);
+};
