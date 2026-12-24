@@ -1456,6 +1456,36 @@ pub mod f3 {
         ..TIM3
     };
 
+    /// TIM1 and TIM8, the advanced-control timers (chapter 20): the C0's TIM1
+    /// with a 3-bit TS and four vectors.
+    ///
+    /// Section 20.4.3 has TS in bits 6:4, and section 20.4.20 neither the
+    /// breaks' disarm nor their bidirectional mode. There is no TIMx_AF1,
+    /// TIMx_AF2 nor TIMx_TISEL. TIMx_OR has only the remaps of the ADCs'
+    /// watchdogs onto ETR (section 20.4.23), which the model does not
+    /// implement. Table 82 gives each its BRK, UP, TRG_COM and CC vectors.
+    pub const TIM1: Capabilities = Capabilities {
+        // SMS, OCCS, TS, MSM and the ETR settings: bits 15:0, and SMS[3].
+        smcr: 0xFFFF | SMS_3,
+        // Table 121, with SYSCFG_CFGR1's TIM1_ITR3_RMP clear (section 12.1.1).
+        triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM4_TRGO")],
+        clear_input: COMPARATOR_CLEAR_INPUT,
+        bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BK2F | BK2E | BK2P,
+        af1: None,
+        af2: 0,
+        etr_sources: &[],
+        tisel: Tisel::Absent,
+        misses_matches: false,
+        interrupts: 4,
+        ..c0::TIM1
+    };
+
+    /// TIM8: TIM1 with its own triggers (table 121).
+    pub const TIM8: Capabilities = Capabilities {
+        triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM4_TRGO"), Some("TIM3_TRGO")],
+        ..TIM1
+    };
+
     /// The bits of TIMx_BDTR of TIM15 to TIM17, without the break filter:
     /// sections 23.5.16 and 23.6.14.
     const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
@@ -1708,6 +1738,34 @@ pub const G0_TIM15_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of the STM32F3's TIM1 and TIM8, with the reset values of
+/// RM0316 rev 10 section 20.4, but TIMx_OR (section 20.4.23).
+pub const F3_TIM1_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "CCMR3", offset: reg::CCMR3, reset: Some(0) },
+    ModelledRegister { name: "CCR5", offset: reg::CCR5, reset: Some(0) },
+    ModelledRegister { name: "CCR6", offset: reg::CCR6, reset: Some(0) },
+];
+
 /// The registers of the STM32F3's TIM15, with the reset values of RM0316 rev
 /// 10 section 23.5.
 pub const F3_TIM15_REGISTERS: &[ModelledRegister] = &[
@@ -1887,6 +1945,21 @@ pub const TIM15_SIGNALS: &[(&str, Direction)] = &[
 /// TIM16's and TIM17's signals, as [`TIM15_SIGNALS`].
 pub const TIM16_SIGNALS: &[(&str, Direction)] =
     &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::Both)];
+
+/// The signals of the STM32F3's TIM1 and TIM8, whose break inputs only read
+/// their pins, as they have no BKBID nor BK2BID.
+pub const F3_TIM1_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH3", Direction::Both),
+    ("CH4", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("CH2N", Direction::Out),
+    ("CH3N", Direction::Out),
+    ("ETR", Direction::In),
+    ("BKIN", Direction::In),
+    ("BKIN2", Direction::In),
+];
 
 /// The signals of the STM32F3's TIM15, whose break input only reads its pin, as
 /// it has no BKBID.
@@ -4513,14 +4586,21 @@ impl Regs {
         self.sr & (self.dier & INTERRUPT_FLAGS | b2ie)
     }
 
-    /// The interrupt lines requested at `cycle`. TIM1 requests CC for the
-    /// capture/compare flags and BRK_UP_TRG_COM for the others.
+    /// The interrupt lines requested at `cycle`. The C0's and G0's TIM1
+    /// request CC for the capture/compare flags and BRK_UP_TRG_COM for the
+    /// others. The F3's TIM1 and TIM8 have BRK, UP, TRG_COM and CC each.
     pub fn interrupts(&self, cycle: u64) -> u64 {
         let line = |irq: u32, flags: u32| if self.requested(flags, cycle) { 1 << irq } else { 0 };
         match self.irqs[..] {
             [irq] => line(irq, u32::MAX),
             [other, cc] => line(other, !CC_FLAGS) | line(cc, CC_FLAGS),
-            _ => unreachable!("a timer has one or two interrupt lines"),
+            [brk, up, trg_com, cc] => {
+                line(brk, BIF | B2IF)
+                    | line(up, UIF)
+                    | line(trg_com, TIF | COMIF)
+                    | line(cc, CC_FLAGS)
+            }
+            _ => unreachable!("a timer has one, two or four interrupt lines"),
         }
     }
 

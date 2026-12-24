@@ -1326,7 +1326,7 @@ gate = { register = "RCC.APB2ENR", bit = 18 }
 checked = true
 
 [peripheral.TIM20]
-kind = "tim1"
+kind = "tim20"
 base = 0x4001_5000
 size = 0x400
 interrupts = { BRK = 77, UP = 78, TRG_COM = 79, CC = 80 }

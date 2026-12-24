@@ -1296,3 +1296,151 @@ fn tim15_counts_the_updates_of_tim2_on_itr0() {
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_ns(1250 * 8 + 500)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(TIM15 + TIM_CNT, Size::Word), Ok(8));
 }
+
+/// TIM1, TIM8 and TIM20, RM0316 rev 10 table 3, with TIM1's and TIM8's enables
+/// in RCC_APB2ENR, section 9.4.7.
+const TIM1: u32 = 0x4001_2C00;
+const TIM8: u32 = 0x4001_3400;
+const TIM20: u32 = 0x4001_5000;
+const TIM1EN: u32 = 1 << 11;
+const TIM8EN: u32 = 1 << 13;
+
+/// A sleeping chip with TIM1 and TIM8 clocked.
+fn advanced_timers() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(APB2ENR, Size::Word, TIM1EN | TIM8EN).unwrap();
+    mcu
+}
+
+/// TIM1 and TIM8 make complementary PWM with a dead-time at 72 MHz, on PCLK2,
+/// with APB2's prescaler at 1.
+///
+/// RM0316 rev 10 section 20.3.15: with CC1E and CC1NE set, OC1 is OC1REF and
+/// OC1N its inverse, each rising a dead-time of DTG × tDTS after OC1REF's
+/// change, with DTG below 128 (section 20.4.20). With ARR = 71, CCR1 = 18 and
+/// DTG = 9, OC1 is high for 9 of every 72 cycles and OC1N for 45. DocID026415
+/// rev 5 table 14: TIM1's CH1 and CH1N are PA8 and PA7 at AF6, and TIM8's PC6
+/// and PC10 at AF4.
+#[test]
+fn advanced_timers_make_complementary_pwm_with_a_dead_time_at_72_mhz() {
+    for (timer, enable, pin, complement, af) in
+        [(TIM1, TIM1EN, "PA8", "PA7", 6), (TIM8, TIM8EN, "PC6", "PC10", 4)]
+    {
+        let mut mcu = sleeping_at_72_mhz();
+        mcu.write(APB2ENR, Size::Word, enable).unwrap();
+        mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPCEN).unwrap();
+        alternate(&mut mcu, pin, af);
+        alternate(&mut mcu, complement, af);
+        mcu.write(timer + TIM_ARR, Size::Word, 71).unwrap();
+        mcu.write(timer + TIM_CCR1, Size::Word, 18).unwrap();
+        mcu.write(timer + TIM_CCMR1, Size::Word, 0b110 << 4 | 1 << 3).unwrap();
+        // CC1E and CC1NE (section 20.4.11).
+        mcu.write(timer + TIM_CCER, Size::Word, 1 | 1 << 2).unwrap();
+        mcu.write(timer + TIM_BDTR, Size::Word, MOE | 9).unwrap();
+        mcu.write(timer + TIM_EGR, Size::Word, 1).unwrap();
+        mcu.write(timer + TIM_CR1, Size::Word, 1 << 7 | 1).unwrap();
+        let from = mcu.sim.now() + Time::from_us(2);
+        assert_eq!(mcu.advance_to(from + Time::from_us(3)), Ok(Stop::Deadline));
+        for (pin, high) in [(pin, 9), (complement, 45)] {
+            let edges = edges_in_cycles(&mcu, pin, from);
+            let rises: Vec<_> = edges.iter().filter(|(_, level)| *level == Level::High).collect();
+            assert!(rises.len() >= 2, "{pin}: {edges:?}");
+            assert_eq!(rises[1].0 - rises[0].0, 72, "{pin}: the period");
+            let fall =
+                edges.iter().find(|&&(cycle, level)| cycle > rises[0].0 && level == Level::Low);
+            assert_eq!(fall.unwrap().0 - rises[0].0, high, "{pin}: the time high");
+        }
+    }
+}
+
+/// TIM1's and TIM8's events request their own vectors: RM0316 rev 10 table 82
+/// gives TIM1 24 to 27 and TIM8 43 to 46, for the break, the update, the
+/// trigger and commutation, and the captures and compares.
+///
+/// Section 20.4.6: BG, UG, TG, COMG and CC1G of TIMx_EGR make the events, and
+/// section 20.4.4: BIE, UIE, TIE, COMIE and CC1IE enable their interrupts, at
+/// the same bits of TIMx_DIER. COMG needs CCPC, bit 0 of TIMx_CR2 (section
+/// 20.4.2).
+#[test]
+fn advanced_timer_events_request_their_own_vectors() {
+    for (timer, first) in [(TIM1, 24), (TIM8, 43)] {
+        let events = [(1 << 7, 0), (1, 1), (1 << 6, 2), (1 << 5, 2), (1 << 1, 3)];
+        for (event, vector) in events {
+            let mut mcu = advanced_timers();
+            mcu.write(timer + 0x04, Size::Word, 1).unwrap();
+            mcu.write(timer + TIM_DIER, Size::Word, event).unwrap();
+            mcu.write(timer + TIM_EGR, Size::Word, event).unwrap();
+            assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+            let irq = first + vector;
+            assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << irq, "{timer:#x} {event:#x}");
+        }
+    }
+}
+
+/// TIM1's update requests DMA1's channel 5 and TIM8's DMA2's channel 1: RM0316
+/// rev 10 tables 76 and 78. UDE is bit 8 of TIMx_DIER (section 20.4.4).
+#[test]
+fn advanced_timer_updates_request_their_dma_channels() {
+    for (timer, dma, enable, x) in [(TIM1, DMA1, DMA1EN, 5), (TIM8, DMA2, DMA2EN, 1)] {
+        let mut mcu = advanced_timers();
+        mcu.write(AHBENR, Size::Word, 0x14 | enable).unwrap();
+        mcu.write(SOURCE, Size::Word, 1234).unwrap();
+        dma_start(&mut mcu, dma, x, timer + TIM_ARR, SOURCE, 1, DIR | 0b10 << 8 | 0b10 << 10);
+        mcu.write(timer + TIM_DIER, Size::Word, 1 << 8).unwrap();
+        mcu.write(timer + TIM_EGR, Size::Word, 1).unwrap();
+        assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(2)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(timer + TIM_ARR, Size::Word), Ok(1234), "{timer:#x}");
+    }
+}
+
+/// TIM1's and TIM8's breaks have two inputs with their own filters, but no
+/// disarm nor bidirectional mode: RM0316 rev 10 section 20.4.20 has bits 25:16
+/// of TIMx_BDTR for BK2P, BK2E, BK2F and BKF, and bits 31:26 reserved. The
+/// model refuses BK2E without OSSI and OSSR, so it is left clear.
+#[test]
+fn advanced_timers_have_no_break_disarm_nor_bidirectional_mode() {
+    let mut mcu = advanced_timers();
+    for (timer, name) in [(TIM1, "TIM1"), (TIM8, "TIM8")] {
+        assert_eq!(mcu.write(timer + TIM_BDTR, Size::Word, 0x2FF << 16), Ok(()), "{name}");
+        mcu.write(timer + TIM_BDTR, Size::Word, 0).unwrap();
+        let fault = unmodelled(name, "a reserved bit of TIMx_BDTR");
+        assert_eq!(mcu.write(timer + TIM_BDTR, Size::Word, 1 << 28), Err(fault), "{name}");
+    }
+}
+
+/// TIMx_OR of TIM1 and TIM8 remaps the ADCs' analog watchdogs onto ETR
+/// (RM0316 rev 10 section 20.4.23), which has no model.
+#[test]
+fn advanced_timer_or_has_no_model() {
+    let mut mcu = advanced_timers();
+    assert_eq!(mcu.write(TIM1 + 0x50, Size::Word, 0), no_model("TIM1", "OR", 0x50));
+    assert_eq!(mcu.write(TIM8 + 0x50, Size::Word, 0), no_model("TIM8", "OR", 0x50));
+}
+
+/// ITR2 is TIM3's TRGO for TIM1 and TIM4's for TIM8: RM0316 rev 10 table 121.
+/// With MMS 010, updates are TRGO (section 21.4.2), and external clock mode
+/// 1, SMS 0111, clocks the timer with them (section 20.4.3).
+#[test]
+fn advanced_timers_count_the_updates_of_their_itr2() {
+    for (timer, master) in [(TIM1, TIM3), (TIM8, TIM4)] {
+        let mut mcu = advanced_timers();
+        mcu.write(APB1ENR, Size::Word, TIM3EN | TIM4EN).unwrap();
+        mcu.write(master + TIM_ARR, Size::Word, 9).unwrap();
+        mcu.write(master + 0x04, Size::Word, 0b010 << 4).unwrap();
+        mcu.write(timer + TIM_SMCR, Size::Word, 0b010 << 4 | 0b111).unwrap();
+        mcu.write(timer + TIM_CR1, Size::Word, 1).unwrap();
+        mcu.write(master + TIM_CR1, Size::Word, 1).unwrap();
+        // 10 cycles of the master at 8 MHz an update: 1.25 µs.
+        let deadline = mcu.sim.now() + Time::from_ns(1250 * 8 + 500);
+        assert_eq!(mcu.advance_to(deadline), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(timer + TIM_CNT, Size::Word), Ok(8), "{timer:#x}");
+    }
+}
+
+/// TIM20's vectors, 77 to 80 in RM0316 rev 10 table 82, are past the lines a
+/// chip reaches, so it has no model, and TIMx_CR1 is at offset 0 (section
+/// 20.4.1).
+#[test]
+fn tim20_has_no_model() {
+    assert_eq!(load_from(TIM20), no_model("TIM20", "CR1", 0));
+}

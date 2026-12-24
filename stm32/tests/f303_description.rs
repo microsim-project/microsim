@@ -278,6 +278,9 @@ const DIFFERENCES: &[&str] = &[
     // RM0316 rev 10 table 82: vector 27 is TIM1_CC, which the SVD gives TIM20.
     // Section 20.4.23: OR is at 0x50 in TIM1, TIM8 and TIM20, not 0x60.
     "TIM1: interrupts [24, 25, 26, 27], SVD [24, 25, 26]",
+    // Section 20.4.14, and a revision Y STM32F303RET6 on a NUCLEO-F303RE reads
+    // 0xFFFF in TIM1's and TIM8's ARR.
+    "TIM1.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM1.OR: not in the SVD",
     "TIM1: SVD has OR at 0x60",
     // Sections 23.5.12 and 23.6.11, and a revision Y STM32F303RET6 on a
@@ -300,6 +303,7 @@ const DIFFERENCES: &[&str] = &[
     // 0xFFFF in both.
     "TIM6.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM7.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM8.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM8.OR: not in the SVD",
     "TIM8: SVD has OR at 0x60",
     "TSC: interrupts [8], SVD []",

@@ -1,6 +1,9 @@
-# The advanced-control timer of the STM32F3 series. RM0316 rev 10 chapter 20.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+# The advanced-control timers TIM1 and TIM8 of the STM32F3 series. RM0316 rev
+# 10 chapter 20.
+
+# Section 20.4: "The peripheral registers can be accessed by half-words (16-bit)
+# or words (32-bit)."
+widths = [16, 32]
 
 # Section 20.4.23 has TIMx_OR at 0x50. The SVD has it at 0x60.
 #
@@ -24,32 +27,27 @@ BKIN = "in"
 BKIN2 = "in"
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-SMCR = { offset = 0x08, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR1_Input,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR2_Input,
-# which resets to 0x0000_0000.
-CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
-CCER = { offset = 0x20, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_0000 }
-RCR = { offset = 0x30, reset = 0x0000_0000 }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-CCR2 = { offset = 0x38, reset = 0x0000_0000 }
-CCR3 = { offset = 0x3C, reset = 0x0000_0000 }
-CCR4 = { offset = 0x40, reset = 0x0000_0000 }
-BDTR = { offset = 0x44, reset = 0x0000_0000 }
-DCR = { offset = 0x48, reset = 0x0000_0000 }
-DMAR = { offset = 0x4C, reset = 0x0000_0000 }
-# Section 20.4.23: OR is at 0x50, before CCMR3_Output.
-OR = { offset = 0x50, reset = 0x0000_0000 }
-CCMR3_Output = { offset = 0x54, reset = 0x0000_0000 }
-CCR5 = { offset = 0x58, reset = 0x0000_0000 }
-CCR6 = { offset = 0x5C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 20.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 20.4.2
+SMCR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 20.4.3
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 20.4.4
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 20.4.5
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 20.4.6
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 20.4.7
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 20.4.9
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true } # 20.4.11
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true } # 20.4.12
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true } # 20.4.13
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true } # 20.4.14
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true } # 20.4.15
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true } # 20.4.16
+CCR2 = { offset = 0x38, reset = 0x0000_0000, checked = true } # 20.4.17
+CCR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true } # 20.4.18
+CCR4 = { offset = 0x40, reset = 0x0000_0000, checked = true } # 20.4.19
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true } # 20.4.20
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true } # 20.4.21
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true } # 20.4.22
+OR = { offset = 0x50, reset = 0x0000_0000, checked = true } # 20.4.23
+CCMR3 = { offset = 0x54, reset = 0x0000_0000, checked = true } # 20.4.24
+CCR5 = { offset = 0x58, reset = 0x0000_0000, checked = true } # 20.4.25
+CCR6 = { offset = 0x5C, reset = 0x0000_0000, checked = true } # 20.4.26

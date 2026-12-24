@@ -39,6 +39,10 @@ What changes for users of `microsim-stm32`.
   used them faulted before.
 - STM32F303: models TIM15, TIM16 and TIM17, without a break filter. TIM16's
   TI1 remaps are refused. Firmware that used them faulted before.
+- STM32F303: models TIM1 and TIM8, each with its BRK, UP, TRG_COM and CC
+  vectors. TIMx_OR, which remaps the ADCs' watchdogs, faults. TIM20 is a kind
+  of its own, `tim20`, without a model, as its vectors are past IRQ63.
+  Firmware that used TIM1 or TIM8 faulted before.
 - `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
   `dma::Traits::STM32F3` its traits.
 - `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's
