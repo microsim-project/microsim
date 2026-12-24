@@ -73,8 +73,8 @@ What changes for users of `microsim-stm32`.
 - `PortInputs::reads_nothing` tells whether the input buffer of a pin is off.
 - Breaking: `Family` has a new field, `rtc_domain_output`, `Description` two,
   `timestamp_input` and `rtc_outputs`, `PortInputs` two, `timestamp` and
-  `rtc_output`, and `Shared` six, `tampts`, `tamper_events`, `rtc_outputs`,
-  `voltage_scale`, `pll_ready_at` and `rails`.
+  `rtc_output`, and `Shared` seven, `tampts`, `tamper_events`, `rtc_outputs`,
+  `voltage_scale`, `pll_ready_at`, `rails` and `lsc_is_on`.
 - Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
   exceptions yet. None of its peripherals has a model: touching one stops the
   run with a fault that names the register.

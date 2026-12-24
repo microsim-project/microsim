@@ -182,6 +182,9 @@ pub struct Shared {
     /// RCC_BDCR's LSCOSEL: the low-speed clock LSC is the LSE and not the LSI,
     /// on a chip with peripherals that run from it.
     pub lsc_is_lse: bool,
+    /// RCC_BDCR's LSCOEN: the LSC is on for the peripherals that need this, on
+    /// a chip with such.
+    pub lsc_is_on: bool,
     /// The LSE was switched on while the HSE was off, on a chip where that may
     /// upset the peripherals that run from it.
     pub lse_without_hse: bool,
@@ -300,6 +303,7 @@ impl Shared {
             dbp: false,
             ccipr: 0,
             lsc_is_lse: false,
+            lsc_is_on: false,
             lse_without_hse: false,
             low_power_regulator: false,
             detector_filters: false,
