@@ -141,6 +141,33 @@ fn waveform(cfgr: u32, words: &[u16]) -> (String, String) {
     result
 }
 
+/// Puya's HAL clears I2SE before it enables the clock (`HAL_I2S_DeInit`).
+#[test]
+fn i2scfgr_takes_only_0_with_the_clock_off() {
+    let mut b = Bench::with(Config::new(py32f040::device()), SPI1);
+    b.set(reg::I2SCFGR, 0);
+    assert_eq!(b.read(reg::I2SCFGR), 0);
+    assert!(b.refused(reg::I2SCFGR, I2SMOD).contains("clock disabled"));
+}
+
+/// Puya's LL library clears both bits at once (`LL_I2S_Disable`), and its HAL
+/// the settings with them (`HAL_I2S_Init`).
+#[test]
+fn i2se_and_i2smod_are_cleared_together() {
+    let mut b = chip(&[]);
+    pull(&mut b, "PA7", true);
+    enable(&mut b, SPI1, CONTROLLER);
+    assert!(b.refused(reg::I2SCFGR, I2SMOD | CONTROLLER | BITS_24).contains("I2SE"));
+    b.set(reg::I2SCFGR, CONTROLLER);
+    assert_eq!(b.read(reg::I2SCFGR), CONTROLLER);
+    // Receiving, it would go on to the end of a half-word with I2SMOD set.
+    enable(&mut b, SPI1, CONTROLLER | RECEIVE);
+    b.at(200).set(reg::I2SCFGR, 0).at(210);
+    for pin in ["PA4", "PA5"] {
+        assert_eq!(b.mcu.nets().level(b.mcu.pad(pin).unwrap()), Level::Floating, "{pin}");
+    }
+}
+
 /// RM sections 29.5.8 and 29.5.9: SPI_I2SCFGR is 0 after reset, and SPI_I2SPR
 /// is 2.
 #[test]

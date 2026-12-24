@@ -130,7 +130,10 @@
 //!   29.3.9.1 has FIFOs of 32 bits, but its Chinese V0.4 has the four frames.
 //! - With frames of 8 bits a half-word access to SPI_DR is a fault. Figure 29-9
 //!   has it pack two frames, section 29.5.4 has "Unused bits" ignored, and the
-//!   Chinese V0.4 has accesses match the frame.
+//!   Chinese V0.4 has accesses match the frame. The exception is a read with
+//!   one frame in RXFIFO, which gives that frame in any case, or with none,
+//!   which is the same finding as a byte's. Puya's LL library reads bytes so,
+//!   and its HAL clears OVR so.
 //! - SCK can be as fast as 24 MHz, and fPCLK / 4 for a target.
 //! - Puya's application note AN1034E V1.7 section 12 has BSY clear "during the
 //!   last clock period". The model has that at the period's start. It has a
@@ -143,10 +146,10 @@
 // period of SCK BSY clears, and what a target sends without SPE toggled.
 //!
 //! No document says what a register does with the clock off in RCC. Puya's HAL
-//! clears bits in SPI_CR1, as it deinitialises an SPI, before it has ever
-//! enabled the clock. The model has that work while the register is 0: it reads
-//! as 0, and writing 0 does nothing. Any other access with the clock off is a
-//! fault.
+//! clears bits in SPI_CR1 or SPI_I2SCFGR, as it deinitialises an SPI or I2S,
+//! before it has ever enabled the clock. The model has that work while the
+//! register is 0: it reads as 0, and writing 0 does nothing. Any other access
+//! with the clock off is a fault.
 //!
 //! RCC may stop the clock of an SPI. A controller with frames to shift stands
 //! still until the clock is back, which is a finding, and then goes on where it
@@ -1105,14 +1108,13 @@ impl Regs {
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if self.i2s.is_selected() {
             Self::check_i2s_size(size)?;
-            let word = self.i2s.read_dr();
-            if word.is_none() {
-                let by = "SPI_DR in I2S mode before anything was received";
-                cx.report(Finding::undefined_register(cx.time(), by));
-            }
-            return Ok(u32::from(word.unwrap_or(0)));
+            // Section 29.5.4: it resets to 0.
+            return Ok(u32::from(self.i2s.read_dr().unwrap_or(0)));
         }
-        let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
+        let mut bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
+        if !self.traits.packs && self.frame_bytes() == 1 && self.rx.len() <= 1 {
+            bytes = 1;
+        }
         self.check_size(bytes)?;
         if self.rx.len() < bytes {
             cx.report(Finding::undefined_register(cx.time(), "SPI_DR with too little in RXFIFO"));
@@ -1383,6 +1385,7 @@ impl Regs {
         let register = match addr - self.base {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
+            reg::I2SCFGR if self.traits.has_i2s => self.i2s.cfgr,
             _ => return false,
         };
         !self.gate.is_on(cx) && size != Size::Byte && register == 0 && value == 0

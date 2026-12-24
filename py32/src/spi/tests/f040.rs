@@ -137,6 +137,23 @@ fn an_access_to_dr_has_the_size_of_a_frame() {
     }
 }
 
+/// Puya's LL library reads a byte with a word access (`LL_SPI_ReceiveData8`).
+/// However the interface takes that, one frame in RXFIFO is what it gives.
+#[test]
+fn a_word_reads_a_byte_that_is_alone_in_rxfifo() {
+    for size in [Size::Half, Size::Word] {
+        let mut b = looped();
+        b.set(reg::CR1, CONTROLLER | SPE);
+        send(&mut b, Size::Byte, 0xA5);
+        wait(&mut b, 1, 8);
+        assert_eq!(b.mcu.read(SPI1 + reg::DR, size), Ok(0xA5));
+        send(&mut b, Size::Byte, 0x5A);
+        send(&mut b, Size::Byte, 0x11);
+        wait(&mut b, 2, 8);
+        assert!(b.mcu.read(SPI1 + reg::DR, size).is_err(), "two frames");
+    }
+}
+
 /// Application note AN1034E V1.7 section 12: "the SPI->SR.BSY bit is cleared
 /// during the last clock period". It stays set if another frame waits.
 #[test]

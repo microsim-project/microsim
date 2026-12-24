@@ -58,8 +58,9 @@
 //! possible to transmit only partial data frames", a WS that does not go with
 //! CHLEN, SPE with I2SMOD, a change of the settings while I2SE is set, clearing
 //! I2SE while a half-word waits or goes out, and Stop mode or a stopped clock
-//! with I2SE set. The external clock I2S_CKIN is not modelled either, as no
-//! document says what selects it.
+//! with I2SE set. A write that clears I2SE and I2SMOD can change the settings,
+//! and ends I2S at once. The external clock I2S_CKIN is not modelled either, as
+//! no document says what selects it.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
@@ -359,7 +360,9 @@ impl Regs {
         if changed & I2SMOD != 0 && (self.cr1 & SPE != 0 || self.stopping) {
             return refuse("changing I2SMOD while SPE is set");
         }
-        if self.i2s.is_on() && changed & !I2SE != 0 {
+        // Puya's drivers clear I2SMOD with I2SE, and the HAL the settings too.
+        let leaves = self.i2s.cfgr & I2SE != 0 && value & (I2SE | I2SMOD) == 0;
+        if self.i2s.is_on() && changed & !I2SE != 0 && !leaves {
             return refuse("changing SPI_I2SCFGR while I2SE is set");
         }
         if changed & I2SE == 0 {
@@ -374,7 +377,7 @@ impl Regs {
                 return refuse("clearing I2SE while a half-word waits or goes out");
             }
             self.i2s.cfgr = value;
-            if self.i2s.is_controller() && !self.i2s.sends() {
+            if !leaves && self.i2s.is_controller() && !self.i2s.sends() {
                 self.i2s.stopping = true;
             } else {
                 self.switch_i2s(false, cx);
