@@ -66,8 +66,8 @@
 //! and the ATDF have it, and the model follows those. The read clears
 //! SPMEN and the command's bit. The chip's memory has the bytes. The
 //! calibration byte of the RC oscillator is each chip's own: one read on a
-//! chip not given one faults, and so do the reserved addresses and the unique
-//! serial number of the ATmega16U2.
+//! chip not given one faults, and so do the reserved addresses. The
+//! ATmega16U2's unique serial number is the one the chip is built with.
 //!
 //! A page erase or write, or a write of the lock bits, takes the parameter
 //! tSPM, which the calibrated RC oscillator times, whatever the system clock

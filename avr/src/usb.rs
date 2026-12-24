@@ -319,7 +319,6 @@ const STOPPED_ENDPOINTS: &str =
 
 // What writing a device register faults with while the device is in reset.
 const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
-const DISABLED_UDINT: &str = "writing UDINT while the USB controller is disabled (USBCON USBE)";
 const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
 
 const STOPPED_FLAG: &str = "clearing a flag of UDINT while the USB controller has no clock (USBCON \
@@ -526,7 +525,7 @@ impl Usb {
         if went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High) {
             self.raise(UDINT_WAKEUPI, cx.cycle);
             self.udint &= !UDINT_SUSPI;
-            if let Some(fault) = cx.shared::<Shared>().usb.missing_clock(now) {
+            if let Some(fault) = cx.shared::<Shared>().usb.missing_clock() {
                 self.fault = Some(fault);
             }
         }
@@ -693,7 +692,6 @@ impl Usb {
             // Setting by software has no effect."
             UDINT => {
                 reserved(UDINT_FLAGS, "setting a reserved bit of UDINT")?;
-                self.device_enabled(DISABLED_UDINT)?;
                 let cleared = self.udint & !value;
                 let clocked = cx.shared::<Shared>().usb.clocked(cx.time());
                 if cleared & self.kind.clocked_flags() != 0 && !clocked {
@@ -703,12 +701,12 @@ impl Usb {
             }
             UDIEN => {
                 reserved(UDINT_FLAGS, "setting a reserved bit of UDIEN")?;
-                self.device_enabled(DISABLED_UDIEN)?;
+                self.device_enabled(value != self.udien, DISABLED_UDIEN)?;
                 self.udien = value;
             }
             UDADDR => {
                 self.needs_clock(STOPPED_UDADDR)?;
-                self.write_udaddr(value)?;
+                self.write_udaddr(value);
             }
             // Section 22.18.1: UDFNUM and UDMFN are read-only.
             UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
@@ -756,11 +754,12 @@ impl Usb {
         Ok(())
     }
 
-    /// Fault with `what` where a device register is written while USBE
-    /// holds the device in reset (section 22.2). The datasheet does not say
-    /// what such a write does.
-    fn device_enabled(&self, what: &'static str) -> Result<(), PeripheralFault> {
-        if self.usbcon & USBCON_USBE != 0 {
+    /// Fault with `what` where a write that `changes` a device register comes
+    /// while USBE holds the device in reset (section 22.2). The datasheet does
+    /// not say what such a write does. One that leaves the register as the
+    /// reset has it is nothing either way, and LUFA's start-up makes some.
+    fn device_enabled(&self, changes: bool, what: &'static str) -> Result<(), PeripheralFault> {
+        if self.usbcon & USBCON_USBE != 0 || !changes {
             Ok(())
         } else {
             Err(PeripheralFault::Undefined { what })
@@ -770,7 +769,7 @@ impl Usb {
     /// Write UDCON: what the model does not have faults, low speed and remote
     /// wake-up.
     fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
-        self.device_enabled(DISABLED_UDCON)?;
+        self.device_enabled(value != self.udcon, DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
         if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
             return unmodelled("USB low speed (UDCON LSM)");
@@ -783,22 +782,17 @@ impl Usb {
     }
 
     /// Write UDADDR. Section 22.18.1: ADDEN is set by writing 1, and
-    /// "Clearing by software has no effect." Section 22.7: "ADDEN and UADD
-    /// shall not be written at the same time", so a write that sets ADDEN
-    /// and changes UADD faults.
+    /// "Clearing by software has no effect."
+    ///
+    /// Section 22.7: "ADDEN and UADD shall not be written at the same time".
+    /// LUFA does so all the same, and the firmware of the Arduino Uno's
+    /// ATmega16U2 with it, which works on hardware. So both take effect.
     ///
     /// The register table marks ADDEN write-only, but has hardware clear it,
     /// which only something that reads it back could tell. The model reads
     /// it back.
-    fn write_udaddr(&mut self, value: u8) -> Result<(), PeripheralFault> {
-        let address = |udaddr: u8| udaddr & !UDADDR_ADDEN;
-        if value & UDADDR_ADDEN != 0 && address(value) != address(self.udaddr) {
-            return Err(PeripheralFault::Undefined {
-                what: "writing the USB address and ADDEN at the same time (UDADDR)",
-            });
-        }
+    fn write_udaddr(&mut self, value: u8) {
         self.udaddr = value | self.udaddr & UDADDR_ADDEN;
-        Ok(())
     }
 
     /// The controller has started a handler. Its flags are cleared only by

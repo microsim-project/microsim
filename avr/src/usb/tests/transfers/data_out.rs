@@ -205,3 +205,32 @@ fn an_out_endpoint_does_not_answer_a_setup_or_an_in() {
         }
     }
 }
+
+/// Atmel-7766J section 21.9: two endpoints can "use a common area. The data of
+/// those endpoints are potentially lost." Here endpoint 2, allocated last,
+/// slides endpoint 3 into endpoint 4. A packet that overwrites data of the
+/// other faults, and one that does not is received.
+#[test]
+fn a_packet_that_overwrites_the_data_of_an_overlapping_endpoint_faults() {
+    const BULK_IN: u8 = BULK_OUT | 1;
+    for kind in KINDS {
+        for (written, overwrites) in [(56, false), (57, true)] {
+            let mut bus = Bus::at(kind, 0, vec![(4, Step::Out(Data0, vec![7]))]);
+            bus.activate(0, 0, 0, 1);
+            bus.activate(3, BULK_IN, 3, 1);
+            bus.activate(4, BULK_OUT, 3, 1);
+            bus.activate(2, BULK_IN, 0, 1);
+            bus.set(UENUM, 3);
+            bus.write(&vec![0; written]);
+            let what = "overwriting the data of a USB endpoint whose memory overlaps another's \
+                        (UECFG1X ALLOC)";
+            let outcome = bus.try_step().map(|_| ());
+            let expected = if overwrites {
+                fault(kind, "USB BUS", PeripheralFault::Undefined { what })
+            } else {
+                Ok(())
+            };
+            assert_eq!(outcome, expected, "{kind:?}: {written}");
+        }
+    }
+}

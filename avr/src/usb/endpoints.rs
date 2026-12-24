@@ -15,6 +15,7 @@
 pub mod transactions;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use super::{
     PeripheralFault, UEBCHX, UEBCLX, UECFG0X, UECFG1X, UECONX, UEDATX, UEIENX, UEINT, UEINTX,
@@ -217,6 +218,36 @@ impl Endpoint {
         self.filling.as_ref().is_some_and(|bank| !bank.is_empty())
             || !self.busy.is_empty()
             || !self.received.is_empty()
+    }
+
+    /// Where bank `bank` is in the DPRAM.
+    fn place_of(&self, bank: usize) -> Range<usize> {
+        let size = usize::from(self.size());
+        let start = usize::from(self.start) + bank * size;
+        start..start + size
+    }
+
+    /// The bank `after` the one CURRBK has, or before it if negative.
+    fn bank_at(&self, after: isize) -> usize {
+        (isize::from(self.bank as i8) + after).rem_euclid(self.banks() as isize) as usize
+    }
+
+    /// The parts of the DPRAM that hold data: what was written of a bank to
+    /// be sent, and all of a bank with a packet received until it is free.
+    fn held(&self) -> impl Iterator<Item = Range<usize>> {
+        let written = |bank: usize, length: usize| {
+            let start = self.place_of(bank).start;
+            start..start + length
+        };
+        // CURRBK is the bank after those handed over, whether or not it is
+        // free.
+        let busy = self.busy.iter().enumerate().map(move |(i, bank)| {
+            let before = self.busy.len() as isize - i as isize;
+            written(self.bank_at(-before), bank.len())
+        });
+        let filling = self.filling.iter().map(move |bank| written(self.bank_at(0), bank.len()));
+        let received = (0..self.received.len()).map(|i| self.place_of(self.bank_at(i as isize)));
+        busy.chain(filling).chain(received).filter(|held| !held.is_empty())
     }
 
     /// Whether the CPU can write to the bank it has: RWAL of an IN endpoint.
@@ -429,26 +460,31 @@ impl Endpoints {
         }
     }
 
-    /// Whether endpoint `n`'s memory overlaps that of another allocated
-    /// endpoint. Section 21.9: "a memory conflict appear, in that both
-    /// Endpoint 4 and 5 use a common area. The data of those endpoints are
-    /// potentially lost."
-    fn conflicts(&self, n: usize) -> bool {
-        let endpoint = &self.endpoints[n];
-        let end = endpoint.start + endpoint.length();
-        self.endpoints.iter().enumerate().any(|(m, other)| {
-            m != n
-                && other.allocated()
-                && other.start < end
-                && endpoint.start < other.start + other.length()
-        })
-    }
-
-    /// Fault where endpoint `n`'s memory is used while it overlaps another's.
-    fn exclusive(&self, n: usize) -> Result<(), PeripheralFault> {
-        if self.conflicts(n) {
+    /// Fault where writing `length` bytes from `offset` into bank `bank` of
+    /// endpoint `n` overwrites what a bank of another endpoint holds, as their
+    /// memory overlaps.
+    ///
+    /// Section 21.9: "a memory conflict appear, in that both Endpoint 4 and 5
+    /// use a common area. The data of those endpoints are potentially lost."
+    /// The endpoints work as others do until one overwrites data of the other.
+    /// The firmware of the Arduino Uno's ATmega16U2 relies on that, as it
+    /// allocates endpoint 2 after 3 and 4, which share 8 bytes then.
+    fn overwrite(
+        &self,
+        n: usize,
+        bank: usize,
+        offset: usize,
+        length: usize,
+    ) -> Result<(), PeripheralFault> {
+        let start = self.endpoints[n].place_of(bank).start + offset;
+        let written = start..start + length;
+        let mut others = self.endpoints.iter().enumerate().filter(|&(m, _)| m != n);
+        if others.any(|(_, other)| {
+            other.held().any(|held| held.start < written.end && written.start < held.end)
+        }) {
             return Err(PeripheralFault::Undefined {
-                what: "using a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)",
+                what: "overwriting the data of a USB endpoint whose memory overlaps another's \
+                       (UECFG1X ALLOC)",
             });
         }
         Ok(())
@@ -493,7 +529,6 @@ impl Endpoints {
         if !self.active(n) {
             return Err(PeripheralFault::Undefined { what: INACTIVE });
         }
-        self.exclusive(n)?;
         let endpoint = &mut self.endpoints[n];
         if endpoint.is_in() {
             return Err(PeripheralFault::Undefined { what: "reading UEDATX of a USB IN endpoint" });
@@ -797,8 +832,7 @@ impl Endpoints {
         if !self.active(n) {
             return Err(PeripheralFault::Undefined { what: INACTIVE });
         }
-        self.exclusive(n)?;
-        let endpoint = &mut self.endpoints[n];
+        let endpoint = &self.endpoints[n];
         if !endpoint.is_in() && !endpoint.is_control() {
             return Err(PeripheralFault::Undefined {
                 what: "writing UEDATX of a USB OUT endpoint",
@@ -823,7 +857,10 @@ impl Endpoints {
                        RWAL)",
             });
         }
-        if let Some(bank) = &mut endpoint.filling {
+        if let Some(bank) = &endpoint.filling {
+            self.overwrite(n, endpoint.bank_at(0), bank.len(), 1)?;
+        }
+        if let Some(bank) = &mut self.endpoints[n].filling {
             bank.push(value);
         }
         Ok(())

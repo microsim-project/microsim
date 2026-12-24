@@ -44,14 +44,9 @@ fn pid(toggle: bool) -> DataPid {
 impl Endpoints {
     /// Whether endpoint `n` answers the host. Section 22.6: "As long as the
     /// endpoint is not correctly configured (CFGOK cleared), the hardware does
-    /// not acknowledge the packets sent by the host." One whose memory overlaps
-    /// another's faults.
-    pub fn answers(&self, n: usize) -> Result<bool, PeripheralFault> {
-        if n >= self.endpoints.len() || !self.active(n) {
-            return Ok(false);
-        }
-        self.exclusive(n)?;
-        Ok(true)
+    /// not acknowledge the packets sent by the host."
+    pub fn answers(&self, n: usize) -> bool {
+        n < self.endpoints.len() && self.active(n)
     }
 
     pub fn is_control(&self, n: usize) -> bool {
@@ -70,10 +65,11 @@ impl Endpoints {
     /// received". Section 22.11.1: "the STALLRQ request and STALLEDI sent flags
     /// are automatically reset". Both toggles are DATA1 then (USB 2.0 section
     /// 8.5.3).
-    pub fn take_setup(&mut self, n: usize, request: [u8; 8]) {
+    pub fn take_setup(&mut self, n: usize, request: [u8; 8]) -> Result<(), PeripheralFault> {
         if !self.active(n) {
-            return;
+            return Ok(());
         }
+        self.overwrite(n, 0, 0, request.len())?;
         let endpoint = &mut self.endpoints[n];
         endpoint.clear();
         endpoint.uecon &= !UECONX_STALLRQ;
@@ -82,6 +78,7 @@ impl Endpoints {
         endpoint.to_host = request[0] & DEVICE_TO_HOST != 0;
         endpoint.received.push_back(request.into());
         endpoint.raise(UEINTX_RXSTPI, UNSEEN);
+        Ok(())
     }
 
     /// What endpoint `n` answers to an OUT whose data has the toggle `data`.
@@ -132,18 +129,27 @@ impl Endpoints {
     /// gets to it. FIFOCON of a control endpoint is "always 0" (section 22.12).
     ///
     /// Section 22.12.2: the status stage of a control read sets TXINI too.
-    pub fn answered_out(&mut self, n: usize, answer: OutAnswer, mut data: Vec<u8>) {
+    pub fn answered_out(
+        &mut self,
+        n: usize,
+        answer: OutAnswer,
+        mut data: Vec<u8>,
+    ) -> Result<(), PeripheralFault> {
         if !self.active(n) {
-            return;
+            return Ok(());
+        }
+        let endpoint = &self.endpoints[n];
+        let size = usize::from(endpoint.size());
+        let bank = endpoint.bank_at(endpoint.received.len() as isize);
+        if answer == OutAnswer::Take {
+            self.overwrite(n, bank, 0, data.len().min(size))?;
         }
         let endpoint = &mut self.endpoints[n];
         match answer {
             OutAnswer::Take => {
-                let size = usize::from(endpoint.size());
                 endpoint.overflow |= data.len() > size;
                 data.truncate(size);
-                let bank = (endpoint.bank + endpoint.received.len() as u8) % endpoint.banks();
-                endpoint.received_toggles[usize::from(bank)] = endpoint.out_toggle;
+                endpoint.received_toggles[bank] = endpoint.out_toggle;
                 endpoint.out_toggle = !endpoint.out_toggle;
                 endpoint.received.push_back(data.into());
                 if endpoint.received.len() == 1 {
@@ -158,6 +164,7 @@ impl Endpoints {
             OutAnswer::Nak => endpoint.raise(UEINTX_NAKOUTI, UNSEEN),
             OutAnswer::Stall => endpoint.raise(UEINTX_STALLEDI, UNSEEN),
         }
+        Ok(())
     }
 
     /// What endpoint `n` answers to an IN. Section 22.11.2: data that the host

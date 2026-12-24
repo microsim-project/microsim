@@ -77,6 +77,9 @@ impl Bench {
     }
 }
 
+const OVERWRITING: &str =
+    "overwriting the data of a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)";
+
 fn undefined(what: &'static str) -> Result<(), PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
 }
@@ -434,8 +437,8 @@ fn an_enabled_flag_requests_the_endpoint_interrupt() {
 /// again bigger slides endpoint 4 up, but "The Endpoint 5 does not move and
 /// a memory conflict appear, in that both Endpoint 4 and 5 use a common
 /// area. The data of those endpoints are potentially lost." "CFGOK is set
-/// by hardware even in the case where there is a "conflict"". Using either
-/// faults.
+/// by hardware even in the case where there is a "conflict"". Overwriting the
+/// data of the other faults.
 #[test]
 fn freeing_and_allocating_bigger_slides_the_next_endpoint_into_a_conflict() {
     let mut bench = Bench::enabled();
@@ -447,17 +450,34 @@ fn freeing_and_allocating_bigger_slides_the_next_endpoint_into_a_conflict() {
     bench.write(UECFG1X, epsize(64), 0).unwrap();
     bench.write(UECFG1X, epsize(64) | DOUBLE | UECFG1X_ALLOC, 0).unwrap();
     assert_eq!(bench.read(UESTA0X, 0), Ok(UESTA0X_CFGOK));
-    let conflict =
-        undefined("using a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)");
-    for n in [4, 5] {
+    for n in 2..=4 {
         bench.write(UENUM, n, 0).unwrap();
         assert_eq!(bench.read(UESTA0X, 0), Ok(UESTA0X_CFGOK));
-        assert_eq!(bench.write(UEDATX, 0, 0), conflict, "endpoint {n}");
-    }
-    for n in [2, 3] {
-        bench.write(UENUM, n, 0).unwrap();
         assert_eq!(bench.write(UEDATX, 0, 0), Ok(()), "endpoint {n}");
     }
+    bench.write(UENUM, 5, 0).unwrap();
+    assert_eq!(bench.read(UESTA0X, 0), Ok(UESTA0X_CFGOK));
+    assert_eq!(bench.write(UEDATX, 0, 0), undefined(OVERWRITING));
+}
+
+/// Atmel-7799E section 20.6: endpoints 0, 3, 4 and then 2, as LUFA 100807
+/// allocates them, against "The firmware shall thus configure them in the same
+/// order". Endpoint 2 slides endpoint 3 by its 8 bytes and "the ki+2 and upper
+/// Endpoint memory does not slide", so that the last 8 bytes of endpoint 3 are
+/// the first of endpoint 4. A packet of up to 56 bytes does not reach them.
+#[test]
+fn endpoints_that_overlap_work_until_one_overwrites_the_data_of_the_other() {
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.activate(0, 0, epsize(8), 0).unwrap();
+    bench.activate(3, BULK | IN, epsize(64), 0).unwrap();
+    bench.activate(4, BULK | IN, epsize(64), 0).unwrap();
+    bench.activate(2, BULK | IN, epsize(8), 0).unwrap();
+    bench.write(UENUM, 4, 0).unwrap();
+    bench.fill(1);
+    bench.write(UENUM, 3, 0).unwrap();
+    bench.fill(56);
+    assert_eq!(bench.write(UEDATX, 0, 0), undefined(OVERWRITING));
+    assert_eq!(bench.byte_count(), 56);
 }
 
 /// Section 21.9: "Deactivate and reactivate the same Endpoint with the same

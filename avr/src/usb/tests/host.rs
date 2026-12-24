@@ -382,8 +382,10 @@ fn the_start_up_time_follows_a_reset_by_the_usb_bus() {
 
 /// The PLL is reset with the chip, which the datasheets do not say of the
 /// controller's clock. So the controller has none until the firmware starts the
-/// PLL again, and a host that signals before then is a fault. After that the
-/// device hears the bus, to which it has stayed attached.
+/// PLL again, and a host that signals before then is a fault. While the PLL
+/// locks the device misses the bus, to which it has stayed attached: Arduino's
+/// firmware for the Uno's ATmega16U2 restarts the PLL after each reset of the
+/// bus while the host sends frames, and works on hardware.
 #[test]
 fn after_a_reset_by_the_usb_bus_the_firmware_starts_the_pll_again() {
     for kind in KINDS {
@@ -404,7 +406,7 @@ fn after_a_reset_by_the_usb_bus_the_firmware_starts_the_pll_again() {
         let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
         // The PLL locks 1 ms after 53.5 ms, and the bus is not idle for 3 ms.
         assert_eq!(run(53_400).map(|_| ()), expected);
-        assert_eq!(run(54_400).map(|_| ()), expected);
+        assert_eq!(run(54_400), Ok(0));
         assert_eq!(run(54_600), Ok(7));
     }
 }

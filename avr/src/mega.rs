@@ -132,9 +132,17 @@ pub struct Config {
     skip_start_up: bool,
     /// The calibration byte of the RC oscillator in the signature row.
     calibration: Option<u8>,
+    /// The unique serial number in the signature row, where the chip has one.
+    unique_id: [u8; 10],
     /// The temperature that the ADC's temperature sensor reads, in °C.
     temperature: Option<Measured<f64>>,
 }
+
+/// The unique serial number of a chip whose test chooses none.
+///
+/// It is made up: Atmel-7799E section 23.8.10 gives its length and not what
+/// is in it.
+pub const UNIQUE_ID: [u8; 10] = *b"SIM0000000";
 
 impl Config {
     /// A chip as it is shipped, whose pins are on nets of their own, with its
@@ -146,6 +154,7 @@ impl Config {
             params: Params::default(),
             skip_start_up: false,
             calibration: None,
+            unique_id: UNIQUE_ID,
             temperature: None,
         }
     }
@@ -157,6 +166,28 @@ impl Config {
     pub fn calibration(mut self, byte: u8) -> Self {
         self.calibration = Some(byte);
         self
+    }
+
+    /// Set the chip's unique serial number to `id`, its bytes in the order of
+    /// their addresses in the signature row, from 0x0E (Atmel-7799E section
+    /// 23.8.10 and table 23-6). Firmware can use it as its USB serial number.
+    ///
+    /// Without it the chip has [`UNIQUE_ID`], the same in every run and in
+    /// every chip. Refused if the chip has no serial number, as most have none,
+    /// or if `id` is not ten bytes long.
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Self, SetupError> {
+        let name = &self.device.name;
+        if self.device.serial_number.is_none() {
+            let why = format!("the {name} has no unique ID");
+            return Err(SetupError::unsupported(Item::UniqueId, why));
+        }
+        self.unique_id = id.try_into().map_err(|_| SetupError::Bytes {
+            part: Some(name.clone()),
+            item: Item::UniqueId,
+            bytes: UNIQUE_ID.len(),
+            given: id.len(),
+        })?;
+        Ok(self)
     }
 
     /// The temperature that the ADC's temperature sensor reads, in °C, its
@@ -692,6 +723,8 @@ pub struct Memory {
     locks: Vec<u8>,
     /// The calibration byte of the RC oscillator, if the chip was given one.
     calibration: Option<u8>,
+    /// The unique serial number, for a chip that has one.
+    unique_id: [u8; 10],
     /// Unmodelled I/O registers as plain memory, by data-space address
     /// from 0x20, for comparing against simulators that model them that
     /// way. `None`, the default, makes them faults.
@@ -731,6 +764,7 @@ impl Memory {
             fuses,
             locks: shipped_locks(device),
             calibration: None,
+            unique_id: UNIQUE_ID,
             plain_io: None,
             xmem: None,
             watchdog: None,
@@ -860,13 +894,15 @@ impl Memory {
     /// The byte at the byte address `z` of `row`, which an LPM reads after a
     /// write of SPMCSR asks for it.
     ///
-    /// The unique serial number, where a chip has one, is not modelled.
-    ///
     /// DS40002211A section 29.6.9 has the fuses and lock bits at 0 to 3: the
     /// low fuse byte, the lock bits, the extended and the high fuse byte, as
     /// DS40002061B section 27.8.9 has them on the ATmega328P. Table 29-5 has
     /// the signature bytes at 0, 2 and 4, and the RC oscillator's calibration
     /// byte at 1. "All other addresses are reserved".
+    ///
+    /// On the ATmega16U2, Atmel-7799E table 23-6 has the unique serial number
+    /// "From 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it
+    /// ten bytes. The last address therefore faults.
     fn row_byte(&self, row: spm::Row, z: u32) -> Result<u8, ComponentFault> {
         let byte = match (row, z) {
             (spm::Row::FusesAndLocks, 0) => self.fuses.first(),
@@ -878,16 +914,16 @@ impl Memory {
                 Some(byte) => Some(byte),
                 None => return Err(ComponentFault::Unmodelled { what: NO_CALIBRATION }),
             },
-            (spm::Row::Signature, z)
-                if self
-                    .device
-                    .serial_number
-                    .is_some_and(|(first, last)| (first..=last).contains(&z)) =>
-            {
-                return Err(ComponentFault::Unmodelled {
-                    what: "a read of the unique serial number in the signature row",
-                });
-            }
+            (spm::Row::Signature, z) => match self.device.serial_number {
+                Some((first, last)) if (first..=last).contains(&z) => {
+                    let byte = self.unique_id.get((z - first) as usize);
+                    Some(byte.ok_or(ComponentFault::Unmodelled {
+                        what: "a read of the eleventh address of the unique serial number, \
+                               which has ten bytes",
+                    })?)
+                }
+                _ => None,
+            },
             _ => None,
         };
         byte.copied().ok_or(ComponentFault::Undefined {
@@ -2646,7 +2682,7 @@ impl Core for Cpu {
         let comparator = config.comparator_parameters(sim).map_err(refused)?;
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
-        let Config { device, fuses, calibration, .. } = config;
+        let Config { device, fuses, calibration, unique_id, .. } = config;
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
 
@@ -2766,6 +2802,7 @@ impl Core for Cpu {
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
         memory.calibration = calibration;
+        memory.unique_id = unique_id;
         memory.xmem = reached.xmem;
         memory.watchdog = reached.watchdog;
         memory.system = Some(system);

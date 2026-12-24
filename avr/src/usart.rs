@@ -113,6 +113,13 @@ pub const RTSEN: u8 = 1 << 0;
 /// UCSR0C for asynchronous 8N1, which is also its reset value.
 const FRAME_8N1: u8 = 0x06;
 
+/// UCSRnC's UPM, USBS and UCSZ, which give the frame format.
+const FRAME: u8 = 0x3E;
+
+/// What a frame format that has no model faults with.
+const OTHER_FRAMES: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" };
+
 // Interrupt vector numbers on the ATmega328P.
 pub const VECTOR_RX: u32 = 18;
 pub const VECTOR_UDRE: u32 = 19;
@@ -282,6 +289,7 @@ async fn receive(cx: &Cx<Regs>) {
 pub struct Regs {
     wires: Wires,
     ucsr0b: u8,
+    ucsr0c: u8,
     double_speed: bool,
     ubrr: u16,
     /// UCSRnD.
@@ -314,6 +322,7 @@ impl Regs {
         Regs {
             wires,
             ucsr0b: 0,
+            ucsr0c: FRAME_8N1,
             double_speed: false,
             ubrr: 0,
             flow_control: 0,
@@ -357,7 +366,7 @@ impl Regs {
                     | (if self.double_speed { U2X } else { 0 })
             }
             UCSR0B => self.ucsr0b,
-            UCSR0C => FRAME_8N1,
+            UCSR0C => self.ucsr0c,
             UCSR0D => self.flow_control,
             UBRR0L => self.ubrr as u8,
             UBRR0H => (self.ubrr >> 8) as u8,
@@ -384,10 +393,9 @@ impl Regs {
                 self.double_speed = value & U2X != 0;
             }
             UCSR0B => {
-                if value & UCSZ02 != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "USART frame formats other than 8N1",
-                    });
+                let enables = value & (TXEN | RXEN) != 0;
+                if value & UCSZ02 != 0 || enables && self.ucsr0c != FRAME_8N1 {
+                    return Err(OTHER_FRAMES);
                 }
                 let sending = self.tx_busy || self.tx_buffer.is_some();
                 if sending && self.tx_enabled() && value & TXEN == 0 {
@@ -402,12 +410,15 @@ impl Regs {
                     self.overrun = false;
                 }
             }
+            // DS40002061B section 20.4: the format is that of the frames that
+            // the receiver and transmitter use, so another one does nothing
+            // while both are off. LUFA's drivers write 0 before the format.
             UCSR0C => {
-                if value != FRAME_8N1 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "USART frame formats other than 8N1",
-                    });
+                let disabled = !self.tx_enabled() && !self.rx_enabled();
+                if value != FRAME_8N1 && !(disabled && value & !FRAME == 0) {
+                    return Err(OTHER_FRAMES);
                 }
+                self.ucsr0c = value;
             }
             // "Do not set these bits": Atmel-7766J section 18.11.5.
             UCSR0D if value & !(CTSEN | RTSEN) != 0 => {

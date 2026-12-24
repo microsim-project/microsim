@@ -99,13 +99,20 @@ impl Link {
         self.running().is_some_and(|(_, from)| from <= now)
     }
 
-    /// What signalling on the bus at `now` faults with while USBCON lets a
-    /// clock in that is not there or not right.
-    pub(super) fn missing_clock(&self, now: Time) -> Option<PeripheralFault> {
+    /// What signalling on the bus faults with while USBCON lets a clock in that
+    /// is not there or not right.
+    ///
+    /// A PLL that has yet to lock is no fault: the controller misses the bus
+    /// until then. The datasheets do not say so, but the firmware of the
+    /// Arduino Uno's ATmega16U2 works on hardware. After each reset of the bus
+    /// it starts the PLL anew as the host's first start-of-frame packet sets
+    /// WAKEUPI, with FRZCLK clear.
+    pub(super) fn missing_clock(&self) -> Option<PeripheralFault> {
         match &self.clock {
-            _ if !self.open || self.clocked(now) => None,
+            _ if !self.open => None,
+            UsbClock::Runs { .. } => None,
             UsbClock::Unusable(what) => Some(PeripheralFault::Undefined { what }),
-            _ => Some(UNCLOCKED),
+            UsbClock::Stopped => Some(UNCLOCKED),
         }
     }
 }
@@ -241,10 +248,8 @@ async fn listen(cx: Cx<Bus>, wires: Wires) {
 /// the endpoint does not take part in, such as an IN from an OUT endpoint, gets
 /// no answer.
 async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n: usize) {
-    match endpoints(cx, |endpoints| endpoints.answers(n)) {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(fault) => return cx.fault(fault),
+    if !endpoints(cx, |endpoints| endpoints.answers(n)) {
+        return;
     }
     let (control, is_in) = endpoints(cx, |all| (all.is_control(n), all.is_in(n)));
     match pid {
@@ -264,7 +269,9 @@ async fn setup(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
         return report(cx, "USB, a SETUP whose data is not eight bytes of DATA0");
     };
     send(cx, bus, &Packet::Handshake(HandshakePid::Ack)).await;
-    endpoints(cx, |endpoints| endpoints.take_setup(n, request));
+    if let Err(fault) = endpoints(cx, |endpoints| endpoints.take_setup(n, request)) {
+        return cx.fault(fault);
+    }
     tell(cx);
 }
 
@@ -279,7 +286,9 @@ async fn out(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
         OutAnswer::Stall => HandshakePid::Stall,
     };
     send(cx, bus, &Packet::Handshake(handshake)).await;
-    endpoints(cx, |endpoints| endpoints.answered_out(n, answer, data));
+    if let Err(fault) = endpoints(cx, |endpoints| endpoints.answered_out(n, answer, data)) {
+        return cx.fault(fault);
+    }
     tell(cx);
 }
 

@@ -12,7 +12,7 @@ use microsim_loader::Segment;
 
 use super::{EEPROM_WRITE_WHILE_LOADING, PeripheralFault, T_SPM, T_SPM_CYCLES, step_to};
 use crate::device::Device;
-use crate::mega::{Standalone, Stop};
+use crate::mega::{Config, Standalone, Stop, UNIQUE_ID};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, run_to_halt};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p};
 
@@ -419,23 +419,58 @@ const READ_SIGNATURE_ROW: &[u8] = avr_asm!(
     "
 );
 
+/// What `chip` reads from `z` in the signature row.
+fn signature_row(config: Config, z: u32) -> u8 {
+    let mut mcu = Board::from(config).crystal(16_000_000).skip_start_up().build().unwrap();
+    mcu.mem.load_flash(0, &elf_flash(READ_SIGNATURE_ROW)).unwrap();
+    set_z(&mut mcu, z);
+    mcu.run(1000).unwrap();
+    mcu.cpu.r[20]
+}
+
+/// Atmel-7799E section 23.8.10: the ATmega16U2 "includes a unique 10 bytes
+/// serial number located in the signature row", from 0x0E (table 23-6).
+#[test]
+fn the_unique_serial_number_is_the_one_the_chip_is_built_with() {
+    let id = [0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69];
+    let config = Config::new((ATMEGA16U2.device)()).unique_id(&id).unwrap();
+    for (z, byte) in (0x0E..).zip(id) {
+        assert_eq!(signature_row(config.clone(), z), byte, "{z:#x}");
+    }
+}
+
+#[test]
+fn without_a_choice_the_unique_serial_number_is_the_same_in_every_run() {
+    let config = Config::new((ATMEGA16U2.device)());
+    for (z, byte) in (0x0E..).zip(UNIQUE_ID) {
+        assert_eq!(signature_row(config.clone(), z), byte, "{z:#x}");
+    }
+}
+
+#[test]
+fn a_unique_serial_number_the_chip_cannot_have_is_refused() {
+    let why = Config::new((ATMEGA16U2.device)()).unique_id(&[0; 11]).unwrap_err();
+    assert_eq!(why.to_string(), "the unique ID of the ATmega16U2 has 10 bytes, not 11");
+    let why = Config::new((ATMEGA32U4.device)()).unique_id(&[0; 10]).unwrap_err();
+    assert_eq!(why.to_string(), "the ATmega32U4 has no unique ID");
+}
+
 /// Atmel-7799E table 23-6: the ATmega16U2's unique serial number is "From
-/// 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it ten bytes.
-/// It has no model, so reading it faults. "All other addresses are reserved",
+/// 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it ten bytes,
+/// so the last address faults. "All other addresses are reserved",
 /// and Atmel-7766J table 27-6 has no serial number on the ATmega32U4, nor has
 /// table 27-5 of DS40002061B and DS40002065A on the ATmega328P and ATmega168P.
 #[test]
-fn reading_the_unique_serial_number_faults() {
-    let serial = ComponentFault::Unmodelled {
-        what: "a read of the unique serial number in the signature row",
+fn reading_the_signature_row_beyond_the_serial_number_faults() {
+    let eleventh = ComponentFault::Unmodelled {
+        what: "a read of the eleventh address of the unique serial number, which has ten bytes",
     };
     let reserved = ComponentFault::Undefined {
         what: "a read of a reserved address of the fuses, lock bits or signature",
     };
     let cases = [
         (&ATMEGA16U2, 0x0D, &reserved),
-        (&ATMEGA16U2, 0x0E, &serial),
-        (&ATMEGA16U2, 0x18, &serial),
+        (&ATMEGA16U2, 0x18, &eleventh),
         (&ATMEGA16U2, 0x19, &reserved),
         (&ATMEGA32U4, 0x0E, &reserved),
         (&ATMEGA328P, 0x0E, &reserved),

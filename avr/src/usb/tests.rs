@@ -291,14 +291,26 @@ fn registers_that_need_the_clock_fault_while_it_is_stopped() {
 }
 
 /// Section 22.2: with USBE clear the device is held in reset. The datasheet
-/// does not say what writing its registers does then: it faults.
+/// does not say whether its registers take a write then: one that would change
+/// them faults.
 #[test]
-fn writing_the_device_while_it_is_disabled_faults() {
+fn changing_the_device_while_it_is_disabled_faults() {
     let mut bench = bench();
     let fault = |what| Err(PeripheralFault::Undefined { what });
-    assert_eq!(bench.write(UDCON, UDCON_DETACH, 0), fault(DISABLED_UDCON));
-    assert_eq!(bench.write(UDINT, 0, 0), fault(DISABLED_UDINT));
-    assert_eq!(bench.write(UDIEN, 0, 0), fault(DISABLED_UDIEN));
+    assert_eq!(bench.write(UDCON, 0, 0), fault(DISABLED_UDCON));
+    assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RSTCPU, 0), fault(DISABLED_UDCON));
+    assert_eq!(bench.write(UDIEN, UDINT_SOFI, 0), fault(DISABLED_UDIEN));
+}
+
+/// A write of what the registers hold in reset gives the same whether or not
+/// they take it. LUFA makes such writes of UDIEN and UDINT as it starts.
+#[test]
+fn writing_the_device_its_reset_values_while_it_is_disabled_does_nothing() {
+    let mut bench = bench();
+    for (addr, value) in [(UDCON, UDCON_DETACH), (UDINT, 0), (UDIEN, 0)] {
+        bench.write(addr, value, 0).unwrap();
+        assert_eq!(bench.read(addr, 0), Ok(value), "{addr:#x}");
+    }
 }
 
 /// Section 21.6.2: clearing USBE "acts as an hardware reset", and section
@@ -321,8 +333,7 @@ fn clearing_usbe_resets_the_device() {
 
 /// Section 22.18.1: ADDEN is set by writing 1, and "Clearing by software
 /// has no effect". Section 22.7: the firmware "records that address in
-/// UADD, but keep ADDEN cleared", then sets ADDEN, and "ADDEN and UADD
-/// shall not be written at the same time": that faults.
+/// UADD, but keep ADDEN cleared", then sets ADDEN.
 ///
 /// The register's table marks ADDEN write-only, but has hardware clear it,
 /// which only something that reads it back could tell. The model reads it
@@ -336,11 +347,17 @@ fn adden_is_set_after_uadd_and_not_cleared_by_software() {
     assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
     bench.write(UDADDR, 0x2A, 0).unwrap();
     assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
-    let together = PeripheralFault::Undefined {
-        what: "writing the USB address and ADDEN at the same time (UDADDR)",
-    };
+}
+
+/// Section 22.7: "ADDEN and UADD shall not be written at the same time". LUFA
+/// writes them so once the status stage is over, and Arduino's firmware for the
+/// Uno's ATmega16U2, which is built with it, takes its address on hardware. The
+/// hardware wins: the write takes both.
+#[test]
+fn a_write_of_uadd_and_adden_together_takes_both() {
     let mut bench = Bench::enabled();
-    assert_eq!(bench.write(UDADDR, UDADDR_ADDEN | 0x2A, 0), Err(together));
+    bench.write(UDADDR, UDADDR_ADDEN | 0x2A, 0).unwrap();
+    assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
 }
 
 /// Sections 21.13.1 and 22.18.1: reserved bits are not to be set, "Do not

@@ -22,6 +22,16 @@ What changes for users of `microsim-avr`.
   device take part in the host's transactions.
 - ATmega32U4 and ATmega16U2: with RSTCPU set, the end of a reset of the USB bus
   resets the chip but for its USB controller, and sets USBRF in MCUSR.
+- ATmega32U4 and ATmega16U2: the USB controller takes what LUFA's firmware does.
+  UDADDR takes an address and ADDEN in one write, a write that leaves UDCON,
+  UDINT or UDIEN as it is does nothing while USBE is clear, the device misses the
+  bus while the PLL locks, and endpoints whose memory overlaps work until one
+  overwrites the data of the other. Each faulted before.
+- ATmega16U2: the signature row has the unique serial number, which
+  `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
+  before.
+- USART: UCSRnC takes another frame format while the receiver and transmitter are
+  off, and turning one on with it faults. The write faulted before.
 - Breaking: the models of the peripherals, such as `timer8` and `usart`, are no
   longer public, nor are the modules of the chips' families, such as `atmega48`.
   `CHIPS` has the descriptions. `Device` and its `Error` are at the root of the

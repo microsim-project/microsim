@@ -40,6 +40,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - AVR: the ADC shows the end of a conversion a cycle sooner, and times the first
   differential conversion as an ATmega2560 does, also when a trigger starts
   it.
+- AVR: the ATmega16U2 runs the Arduino Uno's USB to serial firmware, and its
+  unique serial number can be set.
 - Peripherals that wait for their clock to change, such as timers and flash
   controllers, no longer miss it after firmware switches another peripheral's
   clock on or off.
