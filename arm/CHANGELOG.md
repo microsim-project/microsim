@@ -20,6 +20,9 @@ What changes for users of `microsim-arm`.
   `v7m::Config::bit_band` is clear, a new field. An access to one was a fault, as
   nothing was there. LDM, LDRD, VLDR and their kin fault there, and so does an
   access that is not at a word.
+- An ARMv7-M chip can have a peripheral of its own on the private peripheral bus,
+  from 0xE004_2000 to 0xE00F_EFFF. The core passes privileged accesses there to
+  the chip, and an unprivileged one is a BusFault.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Breaking: `mcu::Layout::pad` replaces `pin`.
 - An ARMv7-M chip passes its interrupt lines past IRQ63 to the NVIC, up to the

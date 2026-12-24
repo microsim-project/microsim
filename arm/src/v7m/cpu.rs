@@ -180,10 +180,38 @@ mod sysm {
 /// extension, APSR has the GE bits too: [`dsp::GE`].
 const NZCVQ: u32 = 0xF800_0000;
 
-/// The private peripheral bus: the core's own address range, which the
-/// chip's bus never sees.
+/// The private peripheral bus: the core's own address range, of which the
+/// chip's bus sees only [`VENDOR_FIRST`] to [`VENDOR_LAST`].
 const PPB_FIRST: u32 = 0xE000_0000;
 const PPB_LAST: u32 = 0xE00F_FFFF;
+
+/// The part of the external PPB for "vendor specific peripherals" (100166
+/// 0001-04, Private Peripheral Bus), such as ST's DBGMCU: DDI 0403E.e table
+/// C1-1 has 0xE004_2000 to 0xE00F_EFFF as IMPLEMENTATION DEFINED.
+const VENDOR_FIRST: u32 = 0xE004_2000;
+const VENDOR_LAST: u32 = 0xE00F_EFFF;
+
+/// Whether `addr` is on the private peripheral bus, and the chip's bus has what
+/// is there.
+fn is_vendor(addr: u32) -> bool {
+    (VENDOR_FIRST..=VENDOR_LAST).contains(&addr)
+}
+
+/// The fault of an access to the private peripheral bus that nothing answers.
+fn nothing_on_the_ppb() -> ComponentFault {
+    ComponentFault::Unmodelled {
+        what: "the private peripheral bus outside the System Control Space",
+    }
+}
+
+/// What an access to the vendor's part of the PPB gave: where the chip has
+/// nothing, the fault says what the address is.
+fn vendor_answer<T>(answer: Result<T, ComponentFault>) -> Result<T, Trap> {
+    Ok(answer.map_err(|fault| match fault {
+        ComponentFault::BadDataAddress { .. } => nothing_on_the_ppb(),
+        fault => fault,
+    })?)
+}
 
 /// Why an instruction did not finish normally.
 #[derive(Clone, Debug)]
@@ -814,10 +842,7 @@ impl Cpu {
     /// `user` for an access made as unprivileged code makes it.
     fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<u32, Trap> {
         if !(scs::BASE..=scs::LAST).contains(&addr) {
-            return Err(ComponentFault::Unmodelled {
-                what: "the private peripheral bus outside the System Control Space",
-            }
-            .into());
+            return Err(nothing_on_the_ppb().into());
         }
         let offset = addr - scs::BASE;
         // "Unprivileged access to the PPB causes BusFault errors unless
@@ -834,6 +859,19 @@ impl Cpu {
             ));
         }
         Ok(offset)
+    }
+
+    /// Check an access to the vendor's part of the private peripheral bus, at
+    /// `addr`. "It is accessible in privileged mode only" (100166 0001-04,
+    /// Private Peripheral Bus). `user` as [`Cpu::ppb_access`] takes it.
+    fn vendor_access(&self, addr: u32, user: bool) -> Result<(), Trap> {
+        if user || !self.privileged() {
+            return Err(Trap::Raise(
+                Fault::PreciseBusError(addr),
+                "an unprivileged access to the private peripheral bus",
+            ));
+        }
+        Ok(())
     }
 
     // ---- exceptions ----
@@ -1887,6 +1925,10 @@ impl Thumb2 for Cpu {
         user: bool,
     ) -> Result<Answer<u32, B::Io>, Trap> {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
+        if is_vendor(addr) {
+            self.vendor_access(addr, user)?;
+            return vendor_answer(bus.read(addr, size, cycle));
+        }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
@@ -1907,6 +1949,10 @@ impl Thumb2 for Cpu {
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
+        if is_vendor(addr) {
+            self.vendor_access(addr, user)?;
+            return vendor_answer(bus.write(addr, size, value, cycle));
+        }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             // "Software must not change the value of the ASPEN bit or LSPEN

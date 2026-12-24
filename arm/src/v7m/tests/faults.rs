@@ -236,6 +236,45 @@ fn an_unprivileged_scs_access_is_a_precise_bus_fault() {
     assert_eq!(stacked_pc(&m), MAIN + 10);
 }
 
+/// An unprivileged access to the vendor's part of the private peripheral bus is
+/// a precise BusFault, as one to the System Control Space.
+///
+/// 100166 0001-04, Private Peripheral Bus: the external PPB "is accessible in
+/// privileged mode only".
+#[test]
+fn an_unprivileged_access_to_the_vendors_ppb_is_a_precise_bus_fault() {
+    const VENDOR: u32 = 0xE004_2000;
+    let main = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        str r1, [r0]
+        msr control, r2
+        isb
+        ldr r4, [r3]
+        "
+    ));
+    let mut m = machine_with_handlers(&main, &[]);
+    m.cpu.r[0..4].copy_from_slice(&[SHCSR, BUSFAULTENA, 1, VENDOR]);
+    run_to(&mut m, handler(BUS_FAULT));
+    assert_eq!(peek_scs(&mut m, CFSR), PRECISERR | BFARVALID);
+    assert_eq!(peek_scs(&mut m, BFAR), VENDOR);
+}
+
+/// Where the chip has nothing on the private peripheral bus, an access stops
+/// the run and names the bus.
+#[test]
+fn an_access_to_the_vendors_ppb_that_nothing_answers_names_it() {
+    let what = "the private peripheral bus outside the System Control Space";
+    let load = code(thumb_asm!(cpu = "cortex-m4", "ldr r4, [r3]"));
+    let store = code(thumb_asm!(cpu = "cortex-m4", "str r4, [r3]"));
+    for code in [load, store] {
+        for addr in [0xE004_1000, 0xE004_2000, 0xE00F_EFFC, 0xE00F_F000] {
+            let found = fault(&code, |m| m.cpu.r[3] = addr);
+            assert_eq!(found, ComponentFault::Unmodelled { what }, "{addr:#x}");
+        }
+    }
+}
+
 /// With CCR.USERSETMPEND set, unprivileged code may write STIR.
 ///
 /// DDI 0403E.e B3.2.8 and B3.1.1.

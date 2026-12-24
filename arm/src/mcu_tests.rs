@@ -2192,3 +2192,46 @@ fn a_store_to_a_bit_band_alias_reads_and_writes_a_peripheral_in_one_cycle() {
     assert_eq!(alias.1, Level::High);
     assert_eq!(alias, plain);
 }
+
+/// A chip with an ARMv7-M core can have a peripheral on the private peripheral
+/// bus, from 0xE004_2000 to 0xE00F_EFFF, which DDI 0403E.e table C1-1 has as
+/// IMPLEMENTATION DEFINED: ST's DBGMCU is there.
+#[test]
+fn an_armv7m_core_reaches_the_chips_peripheral_on_its_private_bus() {
+    const VENDOR: u32 = 0xE004_2000;
+    let mut builder = Builder::new("TEST", v7m::Config::cortex_m4f(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let net = sim.add_net("LED");
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        builder.peripheral("LED", VENDOR, VENDOR + 3, Led { driver, value: 0 });
+        builder.pad("LED", net);
+        builder
+    });
+    let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v7m::Standalone { sim, id, rails };
+    let elf = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            movw r0, #0x2000
+            movt r0, #0xE004
+            movs r1, #1
+            str r1, [r0]
+            ldr r3, [r0]
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.reg(3), 1);
+    assert_eq!(mcu.nets().level(mcu.pad("LED").unwrap()), Level::High);
+}
