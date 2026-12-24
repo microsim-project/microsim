@@ -59,10 +59,13 @@
 //! table 24-3 makes read-only, and clearing UCSWRST after UCBxIE or UCBxIFG
 //! were written while it held them reset. A read of UCBxIFG while a flag holds
 //! no defined value, see [`crate::i2c`], is a finding, and enabling its
-//! interrupt faults.
+//! interrupt faults. So does a change of SMCLK, or of whether it runs, while a
+//! master transfers, which SLAU445I does not cover. Between transfers the
+//! master goes on with the new SMCLK, which the clock system signals: see
+//! [`crate::bcs::CLOCK_CHANGED`].
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
@@ -70,7 +73,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 use super::cs::Line;
 use super::sys::Shared;
 use super::{read_lane, write_lane};
-use crate::bcs::{self, Counting, Tick};
+use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
 use crate::i2c::{self, I2c, Registers as I2cRegisters, ctlw1, flags};
 use crate::port::Pins;
 use crate::spi::{Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi, ctl0, stat};
@@ -574,13 +577,20 @@ impl Regs {
         self.i2c_view(|i2c, regs| i2c.check::<Shared>(regs, clock, cx))
     }
 
+    /// The address at which the clock system signals a change of SMCLK: the
+    /// first register's.
+    fn base(&self) -> u32 {
+        self.registers.first().map_or(0, |&(addr, _)| addr)
+    }
+
     /// Release the module from reset, as clearing UCSWRST does, and have the
-    /// clock system keep BRCLK, which a slave has not.
+    /// clock system keep BRCLK, which a slave has not, and signal a change of
+    /// it.
     fn release(&mut self, cx: &mut BusCx) {
-        let master = self.master();
+        let (master, base) = (self.master(), self.base());
         let shared = cx.shared_mut::<Shared>();
         self.clock = master.then(|| shared.clocks.get(Line::Smclk));
-        shared.clocks.count(&self.name, master.then_some(Line::Smclk));
+        shared.clocks.follow(&self.name, master.then_some(Line::Smclk), base);
         let clock = self.clock;
         match self.i2c_mode() {
             true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
@@ -824,6 +834,30 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// SMCLK changed, or whether it runs, [`CLOCK_CHANGED`]: work the master
+    /// out up to now, and go on with the new SMCLK, unless it transfers. In I2C
+    /// mode the new SCL must not be above fSCL.
+    fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal != CLOCK_CHANGED || !self.enabled() || !self.master() {
+            return Ok(());
+        }
+        self.catch_up(cx)?;
+        let clock = Some(cx.shared::<Shared>().clocks.get(Line::Smclk));
+        if self.needs_clock() && (clock != self.clock || Regs::halted(cx, self.mode)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of SMCLK, or of whether it runs, while an eUSCI_B master \
+                       transfers",
+            });
+        }
+        if self.i2c_mode() {
+            self.i2c_view(|i2c, regs| i2c.check::<Shared>(regs, clock, cx))?;
+        }
+        self.clock = clock;
+        self.spi.retime(clock, true);
+        self.i2c.retime(clock, true);
+        Ok(())
+    }
+
     /// UCBxIFG's flags request the interrupt with their enables.
     fn interrupts(&self, _: u64) -> u64 {
         u64::from(self.ifg & self.ie != 0) << self.vector

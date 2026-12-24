@@ -18,7 +18,7 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use super::adc::ctl1;
 use crate::fr2xx::chip::Standalone;
-use crate::fr2xx::chip::tests::{MAX_CYCLES, config, load, of_u1, r};
+use crate::fr2xx::chip::tests::{MAX_CYCLES, config, load, named, of_u1, r};
 
 const ADCCTL1: u32 = 0x0702;
 
@@ -385,6 +385,66 @@ fn a_conversion_on_smclk_before_the_fll_locks_is_a_finding() {
          jmp ."
     ));
     assert_eq!(finding(mcu), (FindingKind::UnknownFrequency, "the ADC"));
+}
+
+/// The chip with `elf` loaded, its FLL locking in 1 ms, and A1 at 2.25 V.
+fn locking_on_a1(elf: &[u8]) -> Standalone {
+    let mut mcu = load(config().param("tFLL,lock", Time::from_ms(1)).unwrap(), elf);
+    mcu.set_volts(3.0);
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    mcu
+}
+
+/// A conversion takes ADCCLK as it starts: DIVS = /8 in CSCTL5, SLAU445I
+/// table 3-9, between two conversions on SMCLK takes the second's ADCCLK
+/// below SLASE59F table 5-21's 0.45 MHz, to 131 kHz.
+#[test]
+fn a_change_of_smclk_between_conversions_times_the_next() {
+    let mcu = locking_on_a1(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0002, &0x0164
+         mov #0x0210, &0x0700
+         mov #0x0218, &0x0702
+         mov #0x0001, &0x070a
+         bis #0x0003, &0x0700
+     wait:
+         bit #0x0001, &0x071c
+         jz wait
+         mov &0x0712, r5
+         mov #0x0030, &0x018a
+         bis #0x0001, &0x0700
+         jmp ."
+    ));
+    let by = "the ADC's ADCCLK, outside SLASE59F's fADCCLK";
+    assert_eq!(finding(mcu), (FindingKind::ClockFrequency, by));
+}
+
+/// SLAU445I does not say what a conversion does when its clock changes
+/// during it: DIVS = /2 in CSCTL5 while the ADC converts on SMCLK faults.
+#[test]
+fn a_change_of_smclk_during_a_conversion_faults() {
+    let mcu = locking_on_a1(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0002, &0x0164
+         mov #0x0210, &0x0700
+         mov #0x0218, &0x0702
+         mov #0x0001, &0x070a
+         bis #0x0003, &0x0700
+         mov #0x0010, &0x018a
+         jmp ."
+    ));
+    let what = "a change of SMCLK while a peripheral counts it";
+    assert_eq!(fault(mcu), named("CS", PeripheralFault::Unmodelled { what }));
 }
 
 // ---- modes ----

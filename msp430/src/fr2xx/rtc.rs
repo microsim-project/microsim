@@ -35,9 +35,11 @@
 //! SMCLK runs in AM and LPM0, section 15.1, and with SMCLKOFF set only on the
 //! RTC's request, section 3.2.12. The VLO runs in AM, LPM0 and LPM3. The
 //! counter counts in a clock domain of its own, so it overflows at its clock's
-//! edges, whatever MCLK (see [`crate::bcs::Counting`]). An overflow on SMCLK
-//! from the DCO before the FLL has locked is a finding, as its time is not
-//! known: see [`crate::fr2xx::cs`].
+//! edges, whatever MCLK (see [`crate::bcs::Counting`]). It goes on with SMCLK
+//! as it changes, or as SMCLKOFF or SMCLKREQEN change, which the clock system
+//! signals: see [`crate::bcs::CLOCK_CHANGED`]. An overflow on SMCLK from the
+//! DCO before the FLL has locked is a finding, as its time is not known: see
+//! [`crate::fr2xx::cs`].
 //!
 //! # Resets
 //!
@@ -98,7 +100,7 @@
 // as it goes to 0 from it.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -107,7 +109,7 @@ use microsim_desc::Peripheral as Description;
 use super::cs::{Line, csctl8};
 use super::sys::{Depth, Shared, depth};
 use super::{read_lane, write_lane};
-use crate::bcs::{Counting, Tick};
+use crate::bcs::{CLOCK_CHANGED, Counting, Tick};
 
 /// RTCCTL's bits. SLAU445I section 15.3.1, table 15-2.
 pub mod ctl {
@@ -163,6 +165,9 @@ pub struct Regs {
     at: Option<Time>,
     /// The low-power mode.
     mode: u32,
+    /// The clock that RTCSS selects, as the clock system last gave it, and
+    /// whether SMCLKOFF stops SMCLK without the RTC's request.
+    source: (Option<Tick>, bool),
     /// The counter counted as a reset came that left it alone.
     through_reset: bool,
     /// The counter's clock domain.
@@ -195,6 +200,7 @@ pub fn new(description: &Description, (lock, wake): (NetId, DriverId)) -> Result
         prescale: 0,
         at: None,
         mode: 0,
+        source: (None, false),
         through_reset: false,
         counting: Counting::default(),
         lock,
@@ -218,8 +224,8 @@ async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(|regs, bus| {
             regs.catch_up(bus);
-            regs.counting.follow(regs.clock(bus), bus);
-            regs.next_overflow(bus).map(|time| bus.clock.edge_at_or_after(time))
+            regs.counting.follow(regs.clock(), bus);
+            regs.next_overflow().map(|time| bus.clock.edge_at_or_after(time))
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
@@ -243,15 +249,21 @@ impl Regs {
 
     /// The clock that the counter counts, while it runs. SMCLK runs unless
     /// SCG1 stops it, or SMCLKOFF does without the RTC's request.
-    fn clock(&self, cx: &BusCx) -> Option<Tick> {
+    fn clock(&self) -> Option<Tick> {
         let line = self.line().filter(|_| self.at.is_some())?;
-        let clocks = &cx.shared::<Shared>().clocks;
-        let requested = clocks.requests & csctl8::SMCLKREQEN != 0;
+        let (tick, gated) = self.source;
         let runs = match line {
-            Line::Smclk => self.mode & mode::SCG1 == 0 && (requested || !clocks.smclk_off),
+            Line::Smclk => self.mode & mode::SCG1 == 0 && !gated,
             _ => true,
         };
-        runs.then(|| clocks.get(line))
+        tick.filter(|_| runs)
+    }
+
+    /// Take the clock that RTCSS selects as the clock system gives it.
+    fn retime(&mut self, cx: &BusCx) {
+        let clocks = &cx.shared::<Shared>().clocks;
+        let requested = clocks.requests & csctl8::SMCLKREQEN != 0;
+        self.source = (self.line().map(|line| clocks.get(line)), !requested && clocks.smclk_off);
     }
 
     /// Start working the counter out, as the chip starts to run.
@@ -266,13 +278,14 @@ impl Regs {
         self.follow(cx);
     }
 
-    /// Have the clock system keep the clock that RTCSS selects, and stop
-    /// waking the chip.
+    /// Take the clock that RTCSS selects, have the clock system signal a
+    /// change of it, and stop waking the chip.
     fn follow(&mut self, cx: &mut BusCx) {
         cx.drive(self.wake, Drive::HighZ);
+        self.retime(cx);
         let counted = self.line();
         if cx.shared::<Shared>().clocks.counted_by(WHO) != counted {
-            cx.shared_mut::<Shared>().clocks.count(WHO, counted);
+            cx.shared_mut::<Shared>().clocks.follow(WHO, counted, self.base);
         }
     }
 
@@ -284,8 +297,8 @@ impl Regs {
     }
 
     /// The time of the next overflow, if the counter counts.
-    fn next_overflow(&self, cx: &BusCx) -> Option<Time> {
-        let (clock, at) = (self.clock(cx)?, self.at?);
+    fn next_overflow(&self) -> Option<Time> {
+        let (clock, at) = (self.clock()?, self.at?);
         let edges = (self.cycles_to_overflow()? - 1) * self.divider();
         Some(clock.nth_after(at, self.divider() - self.prescale + edges))
     }
@@ -293,7 +306,7 @@ impl Regs {
     /// Work the counter out up to `cx`'s time, each overflow in turn.
     fn catch_up(&mut self, cx: &mut BusCx) {
         let to = cx.time();
-        while let Some(time) = self.next_overflow(cx).filter(|&time| time <= to) {
+        while let Some(time) = self.next_overflow().filter(|&time| time <= to) {
             if self.line() == Some(Line::Smclk)
                 && !cx.shared::<Shared>().clocks.known_at(Line::Smclk, time)
             {
@@ -308,7 +321,7 @@ impl Regs {
             }
         }
         let Some(at) = self.at else { return };
-        if let Some(clock) = self.clock(cx).filter(|_| self.cycles_to_overflow().is_some()) {
+        if let Some(clock) = self.clock().filter(|_| self.cycles_to_overflow().is_some()) {
             let edges = self.prescale + clock.edges_between(at, to);
             let cycles = edges / self.divider();
             self.prescale = edges % self.divider();
@@ -423,6 +436,18 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// SMCLK changed, or whether it runs, [`CLOCK_CHANGED`]: work the counter
+    /// out up to now, and go on counting the new clock. SLAU445I section 15.2.2
+    /// asks for RTCSR with a change of RTCSS or RTCPS only, and says nothing
+    /// against a change of the clock that RTCSS selects.
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == CLOCK_CHANGED && self.at.is_some() {
+            self.catch_up(cx);
+            self.retime(cx);
+        }
+        Ok(())
+    }
+
     /// RTCIFG requests the interrupt with RTCIE set. Section 15.2.4.
     fn interrupts(&self, _: u64) -> u64 {
         let requests = self.ctl & ctl::RTCIE != 0 && self.ctl & ctl::RTCIFG != 0;

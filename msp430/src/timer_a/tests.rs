@@ -1066,17 +1066,33 @@ fn switching_a_capture_to_aclk_from_the_vlo_faults() {
     )));
 }
 
-/// The timer works the captures out from ACLK as the basic clock module
-/// gives it, so a change of ACLK while a block captures it is not modelled.
+/// A block that captures ACLK goes on with ACLK as it changes: DIVAx = 01b,
+/// /2, SLAU144K section 5.3.2, takes the 30 or 31 counts of SMCLK between
+/// the captures of the crystal's rises to 61 or 62.
 #[test]
-fn a_change_of_aclk_while_capturing_it_faults() {
+fn a_change_of_aclk_while_capturing_it_retimes_the_captures() {
     let mut mcu = on_crystal(config(), capturing_rises());
+    let before = captures(&mut mcu, Time::from_us(1_100), 400);
+    assert!(between(&before).iter().all(|&counts| counts == 30 || counts == 31), "{before:?}");
+    mcu.write(0x0057, Size::Byte, 0x97).unwrap();
+    let after = captures(&mut mcu, Time::from_us(1_600), 800);
+    assert!(after.len() > 10, "{after:?}");
+    assert!(between(&after).iter().all(|&counts| counts == 61 || counts == 62), "{after:?}");
+}
+
+/// A capture of the falls needs ACLK's duty cycle, which SLAS735J does not
+/// give of the VLO: a switch of ACLK to it while a block captures both edges
+/// faults.
+#[test]
+fn a_switch_of_aclk_to_the_vlo_while_capturing_its_falls_faults() {
+    let mut mcu = on_crystal(config(), capturing_both());
     let stop = mcu.advance_to(Time::from_us(1_200));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
-    let fault = of_u1(mcu.write(0x0053, Size::Byte, 0x20).unwrap_err());
-    let what = "a change of ACLK, or LFXT1 or the VLO stopping, while a peripheral counts or \
-                captures ACLK";
-    assert_eq!(fault, named("BCS", PeripheralFault::Unmodelled { what }));
+    mcu.write(0x0053, Size::Byte, 0x20).unwrap();
+    let fault = of_u1(mcu.advance_to(Time::from_us(1_210)).unwrap_err());
+    let what = "a Timer_A capture of the falls of ACLK from the VLO or divided, whose duty \
+                cycle SLAS735J does not give";
+    assert_eq!(fault, named("TA0", PeripheralFault::Unmodelled { what }));
 }
 
 /// A capture sets CCIFG, which requests TACCR0's interrupt with CCIE set,

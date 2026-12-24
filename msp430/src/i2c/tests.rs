@@ -18,13 +18,18 @@ use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 use microsim_proto::i2c::testing::Controller;
 use microsim_proto::i2c::{self as bus, Labels, Target};
 
+use crate::bcs::Calibrated;
 use crate::chip::Standalone;
-use crate::chip::tests::{chip, fault, of_u1, r};
-use crate::usci_a::tests::{finding, run_to, spans, transitions};
+use crate::chip::tests::{chip, config, fault, of_u1, r};
+use crate::usci_a::tests::{built, finding, run_to, spans, transitions};
 
 /// The chip running `elf`, with pull-ups on SCL and SDA.
 fn board(elf: &[u8]) -> Standalone {
-    let mut mcu = chip(elf);
+    pulled_up(chip(elf))
+}
+
+/// `mcu` with pull-ups on SCL and SDA.
+fn pulled_up(mut mcu: Standalone) -> Standalone {
     let bench = mcu.sim.add_component("pull-ups", None);
     mcu.sim.set_rails(bench, mcu.rails);
     for name in ["P1.6", "P1.7"] {
@@ -1271,4 +1276,37 @@ fn a_start_after_the_handler_was_entered_is_no_usci29() {
     let mut mcu = stop_then_start_on(mcu, Time::from_us(50));
     run_to(&mut mcu, Time::from_ms(1));
     assert_eq!(r(&mcu, 5), 1);
+}
+
+/// A master between transfers goes on with the new BRCLK, and one that takes
+/// SCL above SLAS735J's fSCL of 400 kHz is undefined, as at the release from
+/// reset: UCBRx = 10 makes 100 kHz of SMCLK at 1 MHz, and 1.6 MHz once the
+/// firmware sets the DCO to its 16 MHz calibration, SLAU144K section 24.2.1.
+#[test]
+fn a_change_of_brclk_that_takes_scl_above_fscl_is_undefined() {
+    let config = config().calibrated(Calibrated::Mhz16, 0x8F, 0x95, 16_000_000);
+    let mut mcu = pulled_up(built(
+        config,
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+             bis.b #0xc0, &0x0026
+             bis.b #0xc0, &0x0041
+             mov.b #0x0f, &0x0068
+             mov.b #0x81, &0x0069
+             mov.b #10, &0x006a
+             bic.b #0x01, &0x0069
+             clr.b &0x0056
+             mov.b &0x10f9, &0x0057
+             mov.b &0x10f8, &0x0056
+             jmp ."
+        ),
+    ));
+    let ComponentFault::Peripheral { peripheral, fault } =
+        of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err())
+    else {
+        panic!("not a peripheral's");
+    };
+    assert_eq!(peripheral, "USCI_B0");
+    let what = "an SCL above SLAS735J's fSCL of 400 kHz";
+    assert_eq!(fault, PeripheralFault::Undefined { what });
 }

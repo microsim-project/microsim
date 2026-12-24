@@ -15,7 +15,7 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use super::ctl1;
-use crate::chip::tests::{config, of_u1, r, standalone_in};
+use crate::chip::tests::{config, named, of_u1, r, standalone_in};
 use crate::chip::{Config, Standalone};
 use crate::usci_a::tests::bench;
 
@@ -769,6 +769,48 @@ fn an_adc10clk_outside_fadc10clk_is_a_finding() {
     ));
     let by = "the ADC10's ADC10CLK, outside SLAS735J's fADC10CLK";
     assert_eq!(finding(mcu), (FindingKind::ClockFrequency, by));
+}
+
+/// A conversion takes ADC10CLK as it starts: DIVSx = 11b, /8, SLAU144K
+/// section 5.3.3, between two conversions on SMCLK takes the second's
+/// ADC10CLK below SLAS735J's fADC10CLK of 0.45 MHz, to 125 kHz.
+#[test]
+fn a_change_of_smclk_between_conversions_times_the_next() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1018, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+     wait:
+         bit #0x0004, &0x01b0
+         jz wait
+         bic #0x0004, &0x01b0
+         mov.b #0x06, &0x0058
+         bis #0x0001, &0x01b0
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    let by = "the ADC10's ADC10CLK, outside SLAS735J's fADC10CLK";
+    assert_eq!(finding(mcu), (FindingKind::ClockFrequency, by));
+}
+
+/// SLAU144K does not say what a conversion does when its clock changes
+/// during it: DIVSx = 01b, /2, while the ADC10 converts on SMCLK faults.
+#[test]
+fn a_change_of_smclk_during_a_conversion_faults() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov #0x1018, &0x01b2
+         mov.b #0x02, &0x004a
+         mov #0x0010, &0x01b0
+         bis #0x0003, &0x01b0
+         mov.b #0x02, &0x0058
+         jmp ."
+    ));
+    divider(&mut mcu, "P1.1", 10_000, 30_000);
+    let what = "a change of SMCLK while a peripheral counts it";
+    assert_eq!(fault(mcu), named("BCS", PeripheralFault::Unmodelled { what }));
 }
 
 // ---- sequences and the DTC ----

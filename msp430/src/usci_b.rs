@@ -28,8 +28,11 @@
 //! follows MCLK.
 //!
 //! Not modelled, and a fault: an SMCLK that SCG1 stops, which USCI would
-//! turn on again for the whole chip (sections 16.3.7 and 17.3.6). The basic
-//! clock module faults when BRCLK changes while UCSWRST is clear.
+//! turn on again for the whole chip (sections 16.3.7 and 17.3.6). So is a
+//! change of a master's BRCLK while it transfers, which SLAU144K does not
+//! cover. Between transfers the master goes on with the new BRCLK, which the
+//! basic clock module signals, see [`crate::bcs::CLOCK_CHANGED`], and an SCL
+//! above fSCL faults as it would at the release from reset.
 //!
 //! What SLAU144K leaves unsettled faults too: a change of the
 //! configuration while UCSWRST is clear, which section 16.3.1 says to make
@@ -38,12 +41,12 @@
 //! interrupt enables or flags were written while it held them reset.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
-use crate::bcs::{Counting, Line};
+use crate::bcs::{CLOCK_CHANGED, Counting, Line};
 use crate::i2c::{self, I2c, Registers as I2cRegisters};
 use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
@@ -462,12 +465,19 @@ impl Regs {
         }
     }
 
+    /// The address at which the basic clock module signals a change of
+    /// BRCLK: the first register's.
+    fn base(&self) -> u32 {
+        self.registers.first().map_or(0, |&(addr, _)| addr)
+    }
+
     /// Release the module from reset, as clearing UCSWRST does, and have the
-    /// basic clock module keep BRCLK.
+    /// basic clock module keep BRCLK and signal a change of it.
     fn release(&mut self, cx: &mut BusCx) {
         let line = self.line();
         let clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
-        cx.shared_mut::<Shared>().clocks.count(&self.name, line);
+        let base = self.base();
+        cx.shared_mut::<Shared>().clocks.follow(&self.name, line, base);
         match self.i2c_mode() {
             true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
             false => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
@@ -674,6 +684,34 @@ impl Regs {
 }
 
 impl Registers for Regs {
+    /// BRCLK changed, [`CLOCK_CHANGED`]: work the module out up to now, and
+    /// have a master go on with the new one, unless it transfers. A slave
+    /// does not count BRCLK.
+    fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal != CLOCK_CHANGED || !self.enabled() || !self.master() {
+            return Ok(());
+        }
+        self.catch_up(cx)?;
+        let clock = self.line().and_then(|line| cx.shared::<Shared>().clocks.get(line));
+        let busy = self.spi_view(Spi::needs_clock) || self.i2c_view(cx, I2c::needs_clock);
+        if busy {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of BRCLK while a USCI master transfers",
+            });
+        }
+        if clock.is_some_and(|clock| clock.phase > cx.time()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "USCI counting a clock whose crystal is starting",
+            });
+        }
+        if self.i2c_mode() {
+            self.i2c_view(cx, |i2c, regs| i2c.check::<Shared>(regs, clock, cx))?;
+        }
+        self.spi.retime(clock, true);
+        self.i2c.retime(clock, true);
+        Ok(())
+    }
+
     /// SCG1 is bit 3 of the mode, see [`crate::chip`]. It stops SMCLK,
     /// which USCI would turn on again while it is busy.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {

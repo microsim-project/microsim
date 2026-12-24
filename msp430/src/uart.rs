@@ -356,6 +356,13 @@ impl Uart {
         (self.unread, self.clock, self.on) = (false, None, false);
     }
 
+    /// Go on with BRCLK `clock`, as it changes between characters.
+    pub fn retime(&mut self, clock: Option<Tick>) {
+        if self.on {
+            self.clock = clock;
+        }
+    }
+
     /// Whether a character is being sent or received, or waits to be sent.
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.sending.is_some() || self.receiving.is_some()

@@ -379,6 +379,57 @@ fn a_master_clock_of_brclk_changes_every_half_period() {
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
 
+/// Between characters the master goes on with the new BRCLK, as a switch of
+/// SMCLK is "synchronized … to avoid critical race conditions", SLAU144K
+/// section 5.2.8: with UCBRx = 10 the halves of the master clock's cycles
+/// are 5 µs, and 10 µs for the second 55h, sent once UCB0RXIFG shows the
+/// first has ended and DIVSx has divided SMCLK by 2. Section 5.3.3.
+#[test]
+fn a_change_of_brclk_between_characters_retimes_the_next() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xa0, &0x0026
+         bis.b #0xa0, &0x0041
+         mov.b #0x81, &0x0069
+         mov.b #0x69, &0x0068
+         mov.b #10, &0x006a
+         bic.b #0x01, &0x0069
+         mov.b #0x55, &0x006f
+     wait:
+         bit.b #0x04, &0x0003
+         jz wait
+         mov.b #0x02, &0x0058
+         mov.b #0x55, &0x006f
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(1));
+    let clk = transitions(&mcu, "P1.5");
+    let halves: Vec<_> = clk.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(halves.len(), 31, "{halves:?}");
+    assert_eq!(halves[..15], [Time::from_us(5); 15]);
+    assert_eq!(halves[16..], [Time::from_us(10); 15]);
+}
+
+/// A change of a master's BRCLK while it shifts a character would stretch
+/// the clock from the change on, which SLAU144K does not describe: it
+/// faults.
+#[test]
+fn a_change_of_brclk_while_the_master_shifts_faults() {
+    let fault = usci_fault(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0xa0, &0x0026
+         bis.b #0xa0, &0x0041
+         mov.b #0x81, &0x0069
+         mov.b #0x69, &0x0068
+         mov.b #10, &0x006a
+         bic.b #0x01, &0x0069
+         mov.b #0x55, &0x006f
+         mov.b #0x02, &0x0058
+         jmp ."
+    ));
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+}
+
 /// USCI_B has no asynchronous mode for UCSYNC clear. SLAU144K section
 /// 16.4.1.
 #[test]

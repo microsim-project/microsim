@@ -14,7 +14,7 @@ use microsim_loader::{EM_MSP430, Segment, parse_elf};
 
 use super::{cycles, fctl3};
 use crate::bcs::Calibrated;
-use crate::chip::tests::{chip, config, of_u1, r, standalone};
+use crate::chip::tests::{chip, config, named, of_u1, r, standalone};
 use crate::chip::{Config, Standalone};
 use crate::usci_a::tests::run_to;
 
@@ -716,6 +716,53 @@ fn a_write_with_ftg_out_of_range_faults() {
          jmp ."
     )));
     assert!(undefined(&fault, "fFTG outside"), "{fault}");
+}
+
+/// An operation takes the timing generator's clock as it starts: DIVSx =
+/// 11b, /8, SLAU144K section 5.3.3, between two writes on SMCLK divided by
+/// 3 takes the second's fFTG to 42 kHz, below the 257 kHz of section 7.3.1.
+#[test]
+fn a_change_of_smclk_between_writes_times_the_next() {
+    let mcu = in_ram(
+        config(),
+        msp430_asm!(
+            base = "0x0200",
+            "mov #0x5a80, &0x0120
+             mov #0xa582, &0x012a
+             mov #0xa500, &0x012c
+             mov #0xa540, &0x0128
+             mov #0x1234, &0xfc00
+         wait:
+             bit #1, &0x012c
+             jnz wait
+             mov.b #0x06, &0x0058
+             mov #0x5678, &0xfc02
+             jmp ."
+        ),
+    );
+    let fault = fault(mcu);
+    assert!(undefined(&fault, "fFTG outside"), "{fault}");
+}
+
+/// SLAU144K does not say what a write does when fFTG changes during it:
+/// DIVSx = 01b, /2, while a write counts SMCLK faults.
+#[test]
+fn a_change_of_smclk_during_a_write_faults() {
+    let mcu = in_ram(
+        config(),
+        msp430_asm!(
+            base = "0x0200",
+            "mov #0x5a80, &0x0120
+             mov #0xa582, &0x012a
+             mov #0xa500, &0x012c
+             mov #0xa540, &0x0128
+             mov #0x1234, &0xfc00
+             mov.b #0x02, &0x0058
+             jmp ."
+        ),
+    );
+    let what = "a change of SMCLK while a peripheral counts it";
+    assert_eq!(fault(mcu), named("BCS", PeripheralFault::Unmodelled { what }));
 }
 
 /// Tables 7-1 and 7-2 give WRT with ERASE no meaning.

@@ -494,6 +494,9 @@ pub struct Regs<S> {
     at: Option<Time>,
     /// The clock that TASSELx selects, unless it has no oscillator.
     clock: Option<Tick>,
+    /// ACLK, and its duty cycle, as the blocks that capture it work its
+    /// edges out from, unless it has no oscillator.
+    aclk: (Option<Tick>, Option<Ratio>),
     /// The low-power mode, SR's bits 7:4 shifted down.
     mode: u32,
     /// The low-power mode stops the clock that TASSELx selects.
@@ -584,6 +587,7 @@ pub fn new<S: Shared>(
         unsettled: false,
         at: None,
         clock: None,
+        aclk: (None, None),
         mode: 0,
         stopped: false,
         stopped_by_ccr0: false,
@@ -613,7 +617,7 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
             let clock = regs.clock.filter(|_| regs.mode() != Mode::Stop);
             regs.counting.follow(clock, bus);
             regs.hold_aclk(bus);
-            let wake = regs.next_count().into_iter().chain(regs.next_aclk_edge(bus)).min();
+            let wake = regs.next_count().into_iter().chain(regs.next_aclk_edge(bus.time())).min();
             let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
             let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
             (wake, outputs, regs.capture_nets())
@@ -925,7 +929,7 @@ impl<S: Shared> Regs<S> {
         for x in 0..self.channels.len() {
             let Some(input) = self.capture_input(x) else { continue };
             if input.aclk() {
-                let edge = self.aclk_edge(x, from, cx)?.filter(|&time| time <= to);
+                let edge = self.aclk_edge(x, from)?.filter(|&time| time <= to);
                 match (&mut first, edge) {
                     (_, None) => {}
                     (Some((at, edges)), Some(time)) if *at == time => edges.push(x),
@@ -979,12 +983,11 @@ impl<S: Shared> Regs<S> {
     /// The first edge of ACLK after `from` that block `x`, which captures
     /// ACLK, captures, if ACLK runs. A fall faults unless ACLK has a duty
     /// cycle.
-    fn aclk_edge(&self, x: usize, from: Time, cx: &BusCx) -> Result<Option<Time>, PeripheralFault> {
-        let shared = cx.shared::<S>();
-        let Some(tick) = shared.clock(Line::Aclk) else { return Ok(None) };
+    fn aclk_edge(&self, x: usize, from: Time) -> Result<Option<Time>, PeripheralFault> {
+        let (Some(tick), duty) = self.aclk else { return Ok(None) };
         let channel = &self.channels[x];
         let rise = channel.captures(true).then(|| tick.nth_after(from, 1));
-        let fall = match (channel.captures(false), shared.aclk_duty()) {
+        let fall = match (channel.captures(false), duty) {
             (false, _) => None,
             (true, Some(duty)) => Some(tick.fall_after(from, duty)),
             (true, None) => {
@@ -997,22 +1000,25 @@ impl<S: Shared> Regs<S> {
         Ok(rise.into_iter().chain(fall).min())
     }
 
-    /// The next edge of ACLK that a block captures, after `cx`'s time.
-    fn next_aclk_edge(&self, cx: &BusCx) -> Option<Time> {
+    /// The next edge of ACLK that a block captures, after `now`.
+    fn next_aclk_edge(&self, now: Time) -> Option<Time> {
         let capturing =
             (0..self.channels.len()).filter(|&x| self.capture_input(x).is_some_and(Input::aclk));
-        capturing.filter_map(|x| self.aclk_edge(x, cx.time(), cx).ok().flatten()).min()
+        capturing.filter_map(|x| self.aclk_edge(x, now).ok().flatten()).min()
     }
 
-    /// Have the basic clock module keep ACLK while a block captures it, as
-    /// the timer works its edges out from it.
-    fn hold_aclk(&self, cx: &mut BusCx) {
+    /// Take ACLK as the clock module gives it, and have the clock module
+    /// signal a change of it while a block captures it, as the timer works
+    /// its edges out from it.
+    fn hold_aclk(&mut self, cx: &mut BusCx) {
         let who = format!("{}.CCI", self.name);
         let capturing =
             (0..self.channels.len()).any(|x| self.capture_input(x).is_some_and(Input::aclk));
         let line = capturing.then_some(Line::Aclk);
-        if cx.shared::<S>().counted_by(&who) != line {
-            cx.shared_mut::<S>().count(&who, line);
+        let shared = cx.shared::<S>();
+        self.aclk = (shared.clock(Line::Aclk), shared.aclk_duty());
+        if shared.counted_by(&who) != line {
+            cx.shared_mut::<S>().follow(&who, line, self.base);
         }
     }
 
@@ -1368,11 +1374,13 @@ impl<S: Shared> Registers for Regs<S> {
     /// count the old one up to now, and go on with the new one. SLAU144K
     /// section 12.2.1 and SLAU445I section 13.2.7 ask for the timer to be
     /// stopped to change its own settings, such as TASSELx, and say nothing
-    /// against a change of the clock it selects.
+    /// against a change of the clock it selects. So too ACLK, which a block
+    /// captures: its edges up to now are captured, and the new ACLK's after.
     fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if signal == CLOCK_CHANGED && self.at.is_some() {
             self.catch_up(cx)?;
             self.follow(cx)?;
+            self.hold_aclk(cx);
         }
         Ok(())
     }

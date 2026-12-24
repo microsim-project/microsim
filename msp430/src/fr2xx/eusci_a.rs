@@ -60,7 +60,10 @@
 //!
 //! A fault: the multiprocessor formats and UCDORM, UCTXADDR,
 //! automatic baud rate detection, the IrDA encoder and decoder, and BRCLK from
-//! UCLK or MODCLK, UCSSELx 00b and 01b.
+//! UCLK or MODCLK, UCSSELx 00b and 01b. So is a change of SMCLK, or of whether
+//! it runs, while a character is sent or received, which SLAU445I does not
+//! cover. Between characters the module goes on with the new SMCLK, which the
+//! clock system signals: see [`crate::bcs::CLOCK_CHANGED`].
 //!
 //! What SLAU445I leaves unsettled faults too: a change of the configuration
 //! while UCSWRST is clear, which section 22.3.1 says to make with it set, a
@@ -80,7 +83,7 @@
 // BRCLK, TXD unknown in reset, and the two flags left alone.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -89,7 +92,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 use super::cs::Line;
 use super::sys::Shared;
 use super::{read_lane, write_lane};
-use crate::bcs::{self, Counting, Tick};
+use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
 use crate::port::Pins;
 use crate::spi::{self, Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi};
 use crate::timer_a::Shared as _;
@@ -568,13 +571,25 @@ impl Regs {
         self.spi_view(|_, regs| Spi::check(regs))
     }
 
+    /// Whether the module counts BRCLK, which an SPI slave does not.
+    fn counts(&self) -> bool {
+        !self.sync() || self.master()
+    }
+
+    /// The address at which the clock system signals a change of SMCLK: the
+    /// first register's.
+    fn base(&self) -> u32 {
+        self.registers.first().map_or(0, |&(addr, _)| addr)
+    }
+
     /// Release the module from reset, as clearing UCSWRST does, and have the
-    /// clock system keep BRCLK, which an SPI slave has not.
+    /// clock system keep BRCLK, which an SPI slave has not, and signal a
+    /// change of it.
     fn release(&mut self, cx: &mut BusCx) {
-        let counts = !self.sync() || self.master();
+        let (counts, base) = (self.counts(), self.base());
         let shared = cx.shared_mut::<Shared>();
         self.clock = counts.then(|| shared.clocks.get(Line::Smclk));
-        shared.clocks.count(&self.name, counts.then_some(Line::Smclk));
+        shared.clocks.follow(&self.name, counts.then_some(Line::Smclk), base);
         let clock = self.clock;
         match self.sync() {
             true => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
@@ -806,6 +821,28 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// SMCLK changed, or whether it runs, [`CLOCK_CHANGED`]: work the module
+    /// out up to now, and go on with the new SMCLK, unless a character is
+    /// being sent or received.
+    fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal != CLOCK_CHANGED || !self.enabled() || !self.counts() {
+            return Ok(());
+        }
+        self.catch_up(cx)?;
+        let clock = Some(cx.shared::<Shared>().clocks.get(Line::Smclk));
+        let busy = self.uart.busy() || self.spi_view(Spi::needs_clock);
+        if busy && (clock != self.clock || Regs::halted(cx, self.mode)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of SMCLK, or of whether it runs, while eUSCI_A sends or receives \
+                       a character",
+            });
+        }
+        self.clock = clock;
+        self.uart.retime(clock);
+        self.spi.retime(clock, self.master());
+        Ok(())
+    }
+
     /// UCAxIFG's flags request the interrupt with their enables.
     fn interrupts(&self, _: u64) -> u64 {
         u64::from(self.ifg & self.ie != 0) << self.vector

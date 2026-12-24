@@ -21,6 +21,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - STM32F303: models the U(S)ARTs, the WWDG, the CRC, the DMAs, the basic
   timers, TIM1 to TIM4, TIM8, TIM15 to TIM17, SPI1 to SPI3, I2C1 and I2C2,
   and describes the pads' alternate functions.
+- MSP430G2553 and MSP430FR2433: the serial ports go on with a new clock after
+  a change of it between characters, and Timer_A's capture of ACLK and the
+  MSP430FR2433's RTC counter across one, where that faulted before.
 - STM32G071: TAMP_IN1 on PC13 no longer sets its flag as it is enabled at its
   active level.
 - STM32G071: models the RTC's timestamp on RTC_TS and of tamper events.

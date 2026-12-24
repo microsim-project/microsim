@@ -28,8 +28,11 @@
 //! Not modelled, and a fault: the multiprocessor formats and UCDORM,
 //! UCTXADDR, automatic baud rate detection, the IrDA encoder and decoder,
 //! the clock UCLK, and an SMCLK that SCG1 stops, which USCI would turn on
-//! again for the whole chip (sections 15.3.14 and 16.3.7). The basic clock
-//! module faults when BRCLK changes while UCSWRST is clear.
+//! again for the whole chip (sections 15.3.14 and 16.3.7). So is a change of
+//! BRCLK while a character is sent or received, which SLAU144K does not
+//! cover: the bits would stretch from the change on. Between characters the
+//! module goes on with the new BRCLK, which the basic clock module signals:
+//! see [`crate::bcs::CLOCK_CHANGED`].
 //!
 //! The module counts BRCLK in a clock domain of its own, so its pins change
 //! at BRCLK's edges, whatever MCLK (see [`crate::bcs::Counting`]). An SPI
@@ -58,12 +61,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_desc::{Chip, Peripheral as Description};
 
-use crate::bcs::{Counting, Line, Tick};
+use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{self, Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi};
@@ -519,12 +522,25 @@ impl Regs {
         self.line().filter(|_| self.ctl0 & spi::ctl0::UCMST != 0)
     }
 
+    /// The line that BRCLK comes from while UCSWRST is clear, if the module
+    /// counts it.
+    fn counted(&self) -> Option<Line> {
+        if self.sync() { self.spi_line() } else { self.line() }
+    }
+
+    /// The address at which the basic clock module signals a change of
+    /// BRCLK: the first register's.
+    fn base(&self) -> u32 {
+        self.registers.first().map_or(0, |&(addr, _)| addr)
+    }
+
     /// Release the module from reset, as clearing UCSWRST does, and have the
-    /// basic clock module keep BRCLK.
+    /// basic clock module keep BRCLK and signal a change of it.
     fn release(&mut self, cx: &mut BusCx) {
-        let line = if self.sync() { self.spi_line() } else { self.line() };
+        let line = self.counted();
         self.clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
-        cx.shared_mut::<Shared>().clocks.count(&self.name, line);
+        let base = self.base();
+        cx.shared_mut::<Shared>().clocks.follow(&self.name, line, base);
         let clock = self.clock;
         if self.sync() {
             self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx));
@@ -708,6 +724,34 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    /// BRCLK changed, [`CLOCK_CHANGED`]: work the module out up to now, and
+    /// go on with the new one, unless a character is being sent or received.
+    fn signal(&mut self, signal: Told, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal != CLOCK_CHANGED || !self.enabled() {
+            return Ok(());
+        }
+        self.catch_up(cx)?;
+        let clock = self.counted().and_then(|line| cx.shared::<Shared>().clocks.get(line));
+        if clock == self.clock {
+            return Ok(());
+        }
+        let busy = if self.sync() { self.spi_view(Spi::needs_clock) } else { self.busy() };
+        if busy {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of BRCLK while USCI sends or receives a character",
+            });
+        }
+        if clock.is_some_and(|clock| clock.phase > cx.time()) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "USCI counting a clock whose crystal is starting",
+            });
+        }
+        self.clock = clock;
+        self.uart.retime(clock);
+        self.spi.retime(clock, self.ctl0 & spi::ctl0::UCMST != 0);
+        Ok(())
+    }
+
     /// SCG1 is bit 3 of the mode, see [`crate::chip`]. It stops SMCLK,
     /// which USCI would turn on again while it is busy.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {

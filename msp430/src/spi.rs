@@ -372,6 +372,14 @@ impl Spi {
         (self.clock, self.data, self.active, self.on) = (None, Drive::Unknown, false, false);
     }
 
+    /// Go on with BRCLK `clock`, as it changes between characters, which a
+    /// master counts and a slave, `master` false, has not.
+    pub fn retime(&mut self, clock: Option<Tick>, master: bool) {
+        if self.on {
+            self.clock = clock.filter(|_| master);
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.shift.as_ref().is_some_and(|shift| shift.edges > 0)
     }

@@ -343,6 +343,43 @@ fn a_start_leaves_ucstpifg_set() {
     assert_eq!((r(&mcu, 4), r(&mcu, 5)), (0x000A, 0x000A));
 }
 
+/// A master between transfers goes on with the new SMCLK, and one that takes
+/// SCL above SLASE59F's fSCL of 400 kHz is undefined, as at the release from
+/// reset: UCBRx = 8 makes 250 kHz of SMCLK from the FLL at 16 MHz, SLAU445I
+/// section 3.2.11.1, with DIVS = /8, and 500 kHz once DIVS = /4 in CSCTL5,
+/// table 3-9.
+#[test]
+fn a_change_of_smclk_that_takes_scl_above_fscl_is_undefined() {
+    let fault = fault_of(board(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0xa510, &0x01a0
+         bis #0x40, sr
+         mov #0x10, &0x0186
+         mov #0, &0x0180
+         mov #0x003b, &0x0182
+         mov #487, &0x0184
+         nop
+         nop
+         nop
+         bic #0x40, sr
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         bis.b #0x0c, &0x020a
+         bic #1, &0x0130
+         mov #0x0030, &0x018a
+         mov #0x0fc1, &0x0540
+         mov #8, &0x0546
+         bic #1, &0x0540
+         mov #0x0020, &0x018a
+         jmp ."
+    )));
+    let what = "an SCL above SLASE59F's fSCL of 400 kHz";
+    assert_eq!(fault, PeripheralFault::Undefined { what });
+}
+
 // ---- slave ----
 
 /// The own addresses: "UCBxI2COA3 has the highest priority if the address

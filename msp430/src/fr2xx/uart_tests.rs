@@ -454,6 +454,95 @@ fn lpm3_without_smclkreqen_while_the_uart_is_busy_faults() {
     )));
 }
 
+/// A change of SMCLK between characters retimes the next: DIVS = /1 in
+/// CSCTL5 after /2, SLAU445I table 3-9, once UCBUSY reads 0, section 22.4.5,
+/// halves the bits of the second 55h, at UCBRx = 10 in low-frequency mode,
+/// section 22.3.9.1.
+#[test]
+fn a_change_of_smclk_between_characters_retimes_the_next() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x30, &0x020a
+         bic #1, &0x0130
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0010, &0x018a
+         mov #0x0081, &0x0500
+         mov #10, &0x0506
+         clr &0x0508
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+     busy:
+         bit #1, &0x050a
+         jnz busy
+         clr &0x018a
+         mov #0x55, &0x050e
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(3));
+    let times = transitions(&mcu, "P1.4");
+    assert_eq!(times.len(), 20, "{times:?}");
+    let brclks = |pairs: &[Time]| -> Vec<u64> {
+        let periods = pairs.windows(2).map(|pair| (pair[1] - pair[0]).as_ps() as f64);
+        periods.map(|ps| (ps * 1048576e-12).round() as u64).collect()
+    };
+    assert_eq!(brclks(&times[..10]), [20; 9]);
+    assert_eq!(brclks(&times[10..]), [10; 9]);
+}
+
+/// SLAU445I does not say what a character does when SMCLK changes during
+/// it: DIVS = /2 in CSCTL5 while a character is sent faults.
+#[test]
+fn a_change_of_smclk_during_a_character_faults() {
+    assert!(unmodelled(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0081, &0x0500
+         mov #10, &0x0506
+         clr &0x0508
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+     busy:
+         bit #1, &0x050a
+         jz busy
+         mov #0x0010, &0x018a
+         jmp ."
+    )));
+}
+
+/// SMCLKOFF stops SMCLK while SMCLKREQEN is clear, SLAU445I section 3.2.12,
+/// which SLAU445I does not say a character survives: setting it in CSCTL5
+/// while a character is sent faults.
+#[test]
+fn smclkoff_without_smclkreqen_during_a_character_faults() {
+    assert!(unmodelled(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0x0003, &0x0190
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0081, &0x0500
+         mov #10, &0x0506
+         clr &0x0508
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+     busy:
+         bit #1, &0x050a
+         jz busy
+         mov #0x0100, &0x018a
+         jmp ."
+    )));
+}
+
 /// UCSTTIFG "is set after a Start bit was received", before the character
 /// is complete: R4 has UCA0IFG at the first poll that finds it set.
 /// SLAU445I table 22-18.

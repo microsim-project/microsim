@@ -31,7 +31,7 @@ const IFG2: u32 = 0x0003;
 const BIT: Time = Time::from_ps(1_000_000_000_000 / 9600);
 
 /// The chip built as `config`, with `elf` loaded.
-fn built(config: Config, elf: &[u8]) -> Standalone {
+pub(crate) fn built(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
     mcu
@@ -305,6 +305,53 @@ fn the_transmitter_times_its_bits_from_brclk_whatever_mclk() {
     ));
     run_to(&mut mcu, Time::from_ms(2));
     assert_eq!(spans(&transitions(&mcu, "P1.2")), [10; 9]);
+}
+
+/// A switch of SMCLK is "synchronized … to avoid critical race conditions",
+/// SLAU144K section 5.2.8, and section 15.3.1 asks for UCSWRST only to
+/// configure the module itself. So between characters the module goes on
+/// with the new BRCLK: DIVSx = 00b after 11b, /1 after /8, takes the 80 µs
+/// bits of UCBRx = 10 to 10 µs for the second 55h, which goes out once
+/// UCBUSY has cleared. Section 5.3.3.
+#[test]
+fn a_change_of_brclk_between_characters_retimes_the_next() {
+    let mut mcu = chip(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x04, &0x0026
+         bis.b #0x04, &0x0041
+         mov.b #0x06, &0x0058
+         mov.b #0x81, &0x0061
+         mov.b #10, &0x0062
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+     wait:
+         bit.b #0x01, &0x0065
+         jnz wait
+         clr.b &0x0058
+         mov.b #0x55, &0x0067
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(2));
+    let spans = spans(&transitions(&mcu, "P1.2"));
+    assert_eq!(spans.len(), 19, "{spans:?}");
+    assert_eq!((&spans[..9], &spans[10..]), (&[80; 9][..], &[10; 9][..]));
+}
+
+/// A change of BRCLK while a character goes out would stretch its bits from
+/// the change on, which SLAU144K does not describe: it faults.
+#[test]
+fn a_change_of_brclk_during_a_character_faults() {
+    assert!(unmodelled(msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x04, &0x0026
+         bis.b #0x04, &0x0041
+         mov.b #0x81, &0x0061
+         mov.b #10, &0x0062
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+         mov.b #0x02, &0x0058
+         jmp ."
+    )));
 }
 
 /// In oversampling mode a bit lasts 16 BITCLK16 periods of UCBRx BRCLKs,

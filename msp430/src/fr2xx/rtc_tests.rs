@@ -400,6 +400,65 @@ fn smclk_counts_in_lpm0_and_not_in_lpm3() {
     assert_eq!(overflows_asleep(0xd8), 0);
 }
 
+/// The program that has the RTC count SMCLK with RTCMOD = 999, toggles P1.0
+/// at each overflow and writes `csctl5` to CSCTL5 at the second, with CSCTL8
+/// clear, run for 10 ms.
+fn overflows_with_csctl5(csctl5: u16) -> Vec<Time> {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x3000, sp
+         clr r15
+         mov #0x5a80, &0x01cc
+         mov.b #0, &0x0202
+         bis.b #1, &0x0204
+         bic #1, &0x0130
+         wait: bit #0x0300, &0x018e
+         jnz wait
+         mov #0, &0x0190
+         mov #999, &0x0308
+         mov #0x1042, &0x0300
+         eint
+         jmp .
+     isr:
+         mov &0x0304, r14
+         xor.b #1, &0x0202
+         inc r15
+         cmp #2, r15
+         jnz done
+         mov &0xc500, &0x018a
+     done:
+         reti
+         .section .vectors, \"a\"
+         .space 2 * 52
+         .word isr
+         "
+    ));
+    mcu.mem.debug_write(0xC500, Size::Half, csctl5.into()).unwrap().unwrap();
+    mcu.run_until(Time::from_ms(10)).unwrap();
+    toggles(&mcu)
+}
+
+/// The counter goes on with SMCLK as it changes: DIVS = /2 in CSCTL5,
+/// SLAU445I table 3-9, at the second overflow takes the periods of RTCMOD =
+/// 999 from 1000 cycles of SMCLK to 2000. Section 15.2.2 asks for RTCSR with
+/// a change of RTCSS or RTCPS only.
+#[test]
+fn a_change_of_smclk_retimes_the_counter() {
+    let spans = smclk_spans(&overflows_with_csctl5(0x0010));
+    assert_eq!(spans.len(), 4, "{spans:?}");
+    assert_eq!(spans[0], 1000, "{spans:?}");
+    assert!(1000 < spans[1] && spans[1] < 2000, "{spans:?}");
+    assert!(spans[2..].iter().all(|&span| span == 2000), "{spans:?}");
+}
+
+/// SMCLKOFF stops SMCLK without the RTC's request, SLAU445I section 3.2.12:
+/// set at the second overflow, the counter counts no further.
+#[test]
+fn smclkoff_without_smclkreqen_stops_the_counter() {
+    assert_eq!(overflows_with_csctl5(0x0100).len(), 2);
+}
+
 // ---- resets ----
 
 /// The registers are `-{0}`, reset by a brownout only, so a PUC leaves them

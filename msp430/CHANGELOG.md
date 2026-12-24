@@ -26,6 +26,10 @@ What changes for users of `microsim-msp430`.
 - MSP430G2553 and MSP430FR2433: the watchdog and Timer_A count on across a
   change of the clock they count, where the clock module faulted before. On the
   MSP430FR2433 that includes SMCLKOFF and CSCTL8's request enables.
+- MSP430G2553 and MSP430FR2433: the serial ports go on with their new clock
+  after a change of it between characters, and Timer_A's capture of ACLK and
+  the MSP430FR2433's RTC counter across one, where the clock module faulted
+  before. A change during a character faults.
 - `CHIPS` has the MSP430FR2433, and `blueprint::blueprint` builds it, so that
   it can be built by part name. Its part's handle is a `Die`, whose temperature
   the ADC's temperature sensor reads.

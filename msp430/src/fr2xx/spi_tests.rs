@@ -238,6 +238,62 @@ fn a_ucbrx_of_0_gives_brclk_itself() {
     assert_eq!(half_brclks(&mcu, "P1.6"), [1; 15]);
 }
 
+/// Between transfers the master goes on with a new SMCLK: DIVS = /1 in
+/// CSCTL5 after /8, SLAU445I table 3-9, once UCRXIFG tells that the first
+/// byte is in, takes the half periods of UCB0CLK at UCBRx = 4 from 16 BRCLKs
+/// at 1048576 Hz to 2 for the second. Section 23.3.6.
+#[test]
+fn a_change_of_smclk_between_transfers_retimes_the_next() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0e, &0x020a
+         bic #1, &0x0130
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x0030, &0x018a
+         mov #0x2981, &0x0540
+         mov #4, &0x0546
+         bic #1, &0x0540
+         mov #0x55, &0x054e
+     wait:
+         bit #1, &0x056c
+         jz wait
+         clr &0x018a
+         mov #0x55, &0x054e
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(3));
+    let halves = half_brclks(&mcu, "P1.1");
+    assert_eq!(halves.len(), 31, "{halves:?}");
+    assert_eq!((&halves[..15], &halves[16..]), (&[32; 15][..], &[4; 15][..]));
+}
+
+/// SLAU445I does not say what a transfer does when SMCLK changes during it:
+/// DIVS = /2 in CSCTL5 while the master shifts faults.
+#[test]
+fn a_change_of_smclk_while_the_master_shifts_faults() {
+    assert!(unmodelled(
+        msp430_asm!(
+            cpu = "msp430x",
+            base = "0xc400",
+            "mov #0x5a80, &0x01cc
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         mov #0x2981, &0x0540
+         mov #4, &0x0546
+         bic #1, &0x0540
+         mov #0x55, &0x054e
+         mov #0x0010, &0x018a
+         jmp ."
+        ),
+        "eUSCI_B0"
+    ));
+}
+
 /// With UCLISTEN set, "UCAxTXD is internally fed back to the receiver": the
 /// master receives what it sends, which UCRXIFG and UCA0IV, 02h, tell.
 /// SLAU445I sections 23.3.8.2 and 23.4.3.

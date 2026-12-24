@@ -99,7 +99,9 @@
 //! A fault, as not modelled: the buffered VEREF+,
 //! whose buffer's settling time SLASE59F does not give, the RTC's event and
 //! TA1.1B as SHI (SLASE59F table 6-16), ADCISSH, and a conversion going on
-//! through a PUC.
+//! through a PUC. The clock system faults at a change of ACLK or SMCLK while a
+//! conversion counts it, which SLAU445I does not cover: a conversion takes its
+//! clock as it starts.
 //!
 //! A fault, as the documents leave it unsettled:
 //!

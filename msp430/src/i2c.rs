@@ -804,6 +804,14 @@ impl I2c {
         self.seen = [(cx.time(), false); 2];
     }
 
+    /// Go on with BRCLK `clock`, as it changes between transfers, which a
+    /// master counts and a slave, `master` false, has not.
+    pub fn retime(&mut self, clock: Option<Tick>, master: bool) {
+        if self.on {
+            self.clock = clock.filter(|_| master);
+        }
+    }
+
     /// Stop, as UCSWRST is set: the module lets the bus go.
     pub fn stop(&mut self) {
         let signals = Arc::clone(&self.signals);
