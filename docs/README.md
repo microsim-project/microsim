@@ -164,9 +164,8 @@ The chips that are currently implemented are:
   input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
-  crate, the STM32F411 with models of some of its peripherals, which the
-  documentation of `stm32f411` lists, and the STM32U545, of which only the core
-  has a model.
+  crate, and the STM32F411 and the STM32U545 with models of some of their
+  peripherals, which the documentation of `stm32f411` and `stm32u545` lists.
 - The [STM8S003, STM8S103, STM8S105 and STM8S207][stm8], in the `microsim-stm8`
   crate.
 - The [MSP430G2553 and MSP430FR2433][msp430], in the `microsim-msp430` crate.

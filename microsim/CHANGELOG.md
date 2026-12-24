@@ -10,7 +10,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   board files in `board::boards`.
 - Has the ARMv8-M core of the Cortex-M33, as `arm::v8m`, without the Security
   Extension.
-- Adds the STM32U545 with that core. Few of its peripherals have a model yet.
+- Adds the STM32U545 with that core. It blinks a pin and
+  echoes over a USART at up to 160 MHz. Only some of its peripherals have a
+  model.
 - MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
   hardware multiplier, the device descriptors, LPM3.5 and LPM4.5, the internal
   reference, the temperature sensor and the DCO's software trim.

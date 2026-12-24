@@ -296,7 +296,7 @@ fn the_transmitter_refuses_a_brr_that_erratum_2_13_1_affects() {
     b.set(reg::BRR, 0x369);
     let refusal = refused(
         "an LPUART transmitter with LPUART_BRR between 0x300 and 0x400 and not a multiple of \
-         0x100 (ES0418 rev 6 erratum 2.13.1)",
+         0x100 (errata ES0418 rev 6 2.13.1 and ES0587 rev 6 2.17.1)",
     );
     assert_eq!(b.write(reg::CR1, UE | TE), refusal);
     b.set(reg::CR1, UE | RE);

@@ -1,7 +1,8 @@
 # microsim-stm32
 
 ST's STM32 microcontrollers for Microsim: the STM32C031, STM32G071, STM32F303,
-STM32F411 and STM32U545. Of the STM32U545 only the core has a model.
+STM32F411 and STM32U545. Of the STM32F411 and the STM32U545, only some
+peripherals have a model.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

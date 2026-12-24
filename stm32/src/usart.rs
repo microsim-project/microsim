@@ -1,10 +1,12 @@
-//! USART and LPUART, as on the STM32C0, the STM32G0 and the STM32F3.
+//! USART and LPUART, as on the STM32C0, the STM32G0, the STM32F3 and the
+//! STM32U5.
 //!
 //! The STM32F4's and the PY32's, with one status register, is [`f4`].
 //!
 //! The USART is RM0490 rev 6 section 26, RM0444 rev 6 chapter 33 and RM0316 rev
-//! 10 chapter 29, the LPUART RM0444 rev 6 chapter 34. Asynchronous mode, 8 data
-//! bits, no parity, one or two stop bits, with the FIFOs disabled.
+//! 10 chapter 29, the LPUART RM0444 rev 6 chapter 34, and both RM0456 rev 7
+//! chapters 66 and 67. Asynchronous mode, 8 data bits, no parity, one or two
+//! stop bits, with the FIFOs disabled.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter and
@@ -73,6 +75,15 @@
 //! STM32F303xD/E's UART4 and UART5 no flow control and no smartcard mode, so
 //! USART_ICR has no CTSCF and EOBCF on them, and UART5 no DMA either.
 //!
+//! # The STM32U5
+//!
+//! RM0456 rev 7 table 674 gives both feature sets the prescaler. The U5's have
+//! a register more, USART_AUTOCR, for the autonomous mode, in which a trigger
+//! starts the transmitter in Stop mode. It has no model, so the register keeps
+//! its reset value. The kernel clock is the PCLK of the instance's APB: PCLK2
+//! for USART1, PCLK3 for LPUART1 and PCLK1 for the others (sections 11.8.46 and
+//! 11.8.48). RCC refuses another.
+//!
 //! # The LPUART
 //!
 //! A bit lasts LPUARTDIV × prescaler / 256 kernel cycles (RM0444 rev 6 section
@@ -100,8 +111,9 @@
 //! LPUART_BRR takes 20 bits, and values below 0x300 are forbidden (section
 //! 34.7.5): enabling the transmitter or receiver with one is a fault. So is
 //! enabling the transmitter with LPUART_BRR between 0x300 and 0x400 and not a
-//! multiple of 0x100, as ES0418 rev 6 erratum 2.13.1 says the bits then come
-//! out with a jitter it does not describe.
+//! multiple of 0x100, as ES0418 rev 6 erratum 2.13.1, and ES0587 rev 6 erratum
+//! 2.17.1 on the U5, say the bits then come out with a jitter that they do not
+//! describe.
 // TODO: measure on hardware: the phase of the transmitter's bit clock
 // against a TDR write or TE being set; when TEACK and REACK follow TE and
 // RE (the model: at once); whether RXNE rises at sample 10 or at the end
@@ -113,6 +125,9 @@
 // 0x400, and whether its samples round in the prescaled clock with the
 // prescaler, as the transmitter's bits do (within a cycle, both fit a revision
 // B STM32G071).
+// TODO: a low glitch shorter than half a bit in the second half of the stop bit
+// may corrupt the data (ES0587 rev 6 section 2.16.1, ES0418 rev 6 section
+// 2.12.2). It is no finding yet.
 //!
 //! Not modelled, and a fault when selected: the FIFOs, parity, 7- and
 //! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
@@ -120,8 +135,8 @@
 //! mute mode, break characters, auto baud rate, LIN, IrDA, smartcard,
 //! synchronous, half-duplex and RS-485 modes, hardware flow control,
 //! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB
-//! first, wake-up from Stop, a kernel clock other than PCLK, and disabling
-//! the transmitter or the USART while it is sending.
+//! first, wake-up from Stop, the autonomous mode, a kernel clock other than
+//! PCLK, and disabling the transmitter or the USART while it is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
@@ -168,6 +183,7 @@ pub mod reg {
     pub const RDR: u32 = 0x24;
     pub const TDR: u32 = 0x28;
     pub const PRESC: u32 = 0x2C;
+    pub const AUTOCR: u32 = 0x30;
 }
 
 // USART_CR1, FIFOs disabled.
@@ -234,6 +250,13 @@ const F3_UART_ICR_BITS: u32 = 0x0012_095F;
 const F3_CR1_RESERVED: u32 = 0x7 << 29;
 /// LPUART_ICR's (RM0444 rev 6 section 34.7.9).
 const LPUART_ICR_BITS: u32 = 0x0012_025F;
+/// WUCF, which USART_ICR and LPUART_ICR lack on the STM32U5 (RM0456 rev 7
+/// sections 66.8.12 and 67.7.10).
+const WUCF: u32 = 1 << 20;
+
+/// USART_AUTOCR after reset, bit 31 of which is reserved (RM0456 rev 7 section
+/// 66.8.16).
+const AUTOCR_RESET: u32 = 0x8000_0000;
 
 /// LPUART_CR1's reserved bits, which are OVER8, RTOIE and EOBIE in USART_CR1
 /// (RM0444 rev 6 sections 34.7.1 and 34.7.2).
@@ -294,6 +317,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
 ];
 
+/// USART_AUTOCR and LPUART_AUTOCR, which the STM32U5 has besides the others.
+pub const U5_REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "AUTOCR", offset: reg::AUTOCR, reset: Some(AUTOCR_RESET) }];
+
 /// The registers of a USART of the STM32F3: those of the others without PRESC
 /// (RM0316 rev 10 section 29.8.12).
 pub const F3_REGISTERS: &[ModelledRegister] = &[
@@ -333,12 +360,25 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         Some("basic") => Variant::Basic,
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
-    add_variant(description, variant, Apb::One, cx);
+    add_variant(description, variant, Apb::One, false, cx);
 }
 
 /// Add an LPUART, with its TX and RX signals.
 pub fn add_lpuart(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::LowPower, Apb::One, cx);
+    add_variant(description, Variant::LowPower, Apb::One, false, cx);
+}
+
+/// Add a USART or an LPUART of the STM32U5, with its TX and RX signals. Its
+/// kernel clock is the PCLK of its APB.
+pub fn add_u5(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let variant = match description.variant.as_deref() {
+        Some("full") => Variant::Full,
+        Some("basic") => Variant::Basic,
+        _ => Variant::LowPower,
+    };
+    let apb = apb_of(chip, name).expect("a USART is on an APB");
+    add_variant(description, variant, apb, true, cx);
 }
 
 /// Add a USART of the STM32F3, with its TX and RX signals. Its kernel clock is
@@ -353,10 +393,16 @@ pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut 
         other => panic!("{name} is no USART of the STM32F3: {other:?}"),
     };
     let apb = apb_of(chip, name).expect("a USART is on an APB");
-    add_variant(description, variant, apb, cx);
+    add_variant(description, variant, apb, false, cx);
 }
 
-fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, cx: &mut Context) {
+fn add_variant(
+    description: &PeripheralDescription,
+    variant: Variant,
+    apb: Apb,
+    is_u5: bool,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal, INTERNAL);
@@ -364,7 +410,7 @@ fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, 
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let mut regs = Regs::new(description, variant, cx.gate(name), irq, tx, rx, requests);
-    regs.apb = apb;
+    (regs.apb, regs.is_u5) = (apb, is_u5);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -588,6 +634,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     variant: Variant,
+    /// The STM32U5's, with USART_AUTOCR.
+    is_u5: bool,
     apb: Apb,
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
@@ -643,6 +691,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             variant,
+            is_u5: false,
             apb: Apb::One,
             gate,
             told: Hold::Idle,
@@ -897,7 +946,7 @@ impl Regs {
         if starting && (0x300..0x400).contains(&self.brr) && self.brr & 0xFF != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "an LPUART transmitter with LPUART_BRR between 0x300 and 0x400 and not a \
-                       multiple of 0x100 (ES0418 rev 6 erratum 2.13.1)",
+                       multiple of 0x100 (errata ES0418 rev 6 2.13.1 and ES0587 rev 6 2.17.1)",
             });
         }
         Ok(())
@@ -906,12 +955,13 @@ impl Regs {
     /// LPUART_ICR's bits, those of USART_ICR on an STM32F3 instance, or those
     /// that USART_ICR has on some instance of the others.
     fn icr_bits(&self) -> u32 {
-        match self.variant {
+        let bits = match self.variant {
             Variant::LowPower => LPUART_ICR_BITS,
             Variant::F3Usart => F3_ICR_BITS,
             Variant::F3Uart4 | Variant::F3Uart5 => F3_UART_ICR_BITS,
             Variant::Full | Variant::Basic => ICR_BITS,
-        }
+        };
+        if self.is_u5 { bits & !WUCF } else { bits }
     }
 
     /// Whether the instance has USART_PRESC, which the STM32F3's lack.
@@ -996,6 +1046,7 @@ impl Regs {
             }
             reg::TDR => self.tdr_value,
             reg::PRESC if self.has_presc() => self.presc,
+            reg::AUTOCR if self.is_u5 => AUTOCR_RESET,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1092,7 +1143,7 @@ impl Regs {
                 self.tc = false;
             }
             reg::PRESC if self.has_presc() => {
-                if self.variant == Variant::Basic && value != 0 {
+                if self.variant == Variant::Basic && !self.is_u5 && value != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "the prescaler of a USART with the basic feature set",
                     });
@@ -1100,6 +1151,13 @@ impl Regs {
                 let value = value & 0xF;
                 self.while_disabled(self.presc, value, "changing USART_PRESC while UE is set")?;
                 self.presc = value;
+            }
+            reg::AUTOCR if self.is_u5 => {
+                if value != AUTOCR_RESET {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the autonomous mode of a USART (USART_AUTOCR)",
+                    });
+                }
             }
             offset => return Err(self.names.no_model(offset)),
         }
@@ -1173,3 +1231,5 @@ mod gate_tests;
 mod lpuart_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod u5_tests;

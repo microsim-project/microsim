@@ -423,7 +423,7 @@ fn the_reset_registers_have_the_peripherals_bits() {
 fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let mut mcu = chip();
     for (offset, bits) in
-        [(reg::CCIPR1, 0xEF3F_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)]
+        [(reg::CCIPR1, 0xEF3F_FC00), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFD8)]
     {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), bits);
@@ -431,6 +431,12 @@ fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let what = "SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)";
     assert_eq!(write(&mut mcu, reg::CCIPR1, 1 << 22), refusal(what));
     assert_eq!(write(&mut mcu, reg::CCIPR1, 1 << 2), refusal(RESERVED), "no USART2");
+    let what = "a kernel clock of a USART other than PCLK (RCC_CCIPR1)";
+    for field in [0, 4, 6, 8] {
+        assert_eq!(write(&mut mcu, reg::CCIPR1, 0b10 << field), refusal(what));
+    }
+    let what = "a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)";
+    assert_eq!(write(&mut mcu, reg::CCIPR3, 0b100), refusal(what));
 }
 
 /// RM0456 rev 7 section 11.8: the registers take "word, half-word, and byte

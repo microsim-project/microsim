@@ -1259,6 +1259,7 @@ checked = true
 
 [peripheral.USART3]
 kind = "usart"
+variant = "full"
 base = 0x4000_4800
 size = 0x400
 interrupts = { global = 63 }
@@ -1267,6 +1268,7 @@ checked = true
 
 [peripheral.UART4]
 kind = "usart"
+variant = "basic"
 base = 0x4000_4C00
 size = 0x400
 interrupts = { global = 64 }
@@ -1275,6 +1277,7 @@ checked = true
 
 [peripheral.UART5]
 kind = "usart"
+variant = "basic"
 base = 0x4000_5000
 size = 0x400
 interrupts = { global = 65 }
@@ -1355,6 +1358,7 @@ checked = true
 
 [peripheral.USART1]
 kind = "usart"
+variant = "full"
 base = 0x4001_3800
 size = 0x400
 interrupts = { global = 61 }

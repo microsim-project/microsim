@@ -8,7 +8,10 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, dbg, exti, flash, gpio, icache, pwr, ramcfg, rcc, syscfg};
+use crate::{
+    Constructor, Direction, Error, Model, dbg, exti, flash, gpio, icache, pwr, ramcfg, rcc, syscfg,
+    usart,
+};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -110,6 +113,8 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
+        "lpuart" => (usart::add_u5, usart::LPUART_REGISTERS),
+        "usart" => (usart::add_u5, usart::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
@@ -117,6 +122,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         _ => return None,
     };
-    let optional: &[_] = if kind == "gpio" { gpio::U5_REGISTERS } else { &[] };
-    Some(Model { add, registers, optional, signals: &[], unraised })
+    let (optional, signals): (&[_], &[_]) = match kind {
+        "gpio" => (gpio::U5_REGISTERS, &[]),
+        "lpuart" | "usart" => {
+            (usart::U5_REGISTERS, &[("TX", Direction::Out), ("RX", Direction::In)])
+        }
+        _ => (&[], &[]),
+    };
+    Some(Model { add, registers, optional, signals, unraised })
 }

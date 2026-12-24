@@ -1,0 +1,258 @@
+//! Tests of the USARTs and the LPUART of the STM32U545, on the whole chip, for
+//! what differs from the other series: RM0456 rev 7 chapters 66 and 67.
+//!
+//! HCLK is the MSIS of 4 MHz. PCLK1 is a half of it, PCLK2 a quarter and PCLK3
+//! an eighth.
+
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::{Fault, Lines};
+
+use super::*;
+use crate::rcc::u5::tests::{chip, pass, refusal_of};
+use crate::stm32u545::Standalone;
+
+const RCC: u32 = 0x4602_0C00;
+const GPIOA: u32 = 0x4202_0000;
+
+/// An instance and its pins.
+struct Instance {
+    name: &'static str,
+    /// RM0456 rev 7 table 6.
+    base: u32,
+    /// Its bit in an RCC_APBxENR (sections 11.8.33 to 11.8.36).
+    enable: (u32, u32),
+    /// RM0456 rev 7 table 186.
+    irq: u32,
+    /// TX and RX, as the port and the pin, and their alternate function
+    /// (DS14216 rev 5 tables 28 and 29).
+    tx: (u32, u32),
+    rx: (u32, u32),
+    af: u32,
+    /// The HCLK cycles in one of its PCLK.
+    divider: u64,
+}
+
+const USART1: Instance = Instance {
+    name: "USART1",
+    base: 0x4001_3800,
+    enable: (0xA4, 14),
+    irq: 61,
+    tx: (0, 9),
+    rx: (0, 10),
+    af: 7,
+    divider: 4,
+};
+const USART3: Instance = Instance {
+    name: "USART3",
+    base: 0x4000_4800,
+    enable: (0x9C, 18),
+    irq: 63,
+    tx: (2, 10),
+    rx: (2, 11),
+    af: 7,
+    divider: 2,
+};
+const UART4: Instance = Instance {
+    name: "UART4",
+    base: 0x4000_4C00,
+    enable: (0x9C, 19),
+    irq: 64,
+    tx: (0, 0),
+    rx: (0, 1),
+    af: 8,
+    divider: 2,
+};
+const UART5: Instance = Instance {
+    name: "UART5",
+    base: 0x4000_5000,
+    enable: (0x9C, 20),
+    irq: 65,
+    tx: (2, 12),
+    rx: (3, 2),
+    af: 8,
+    divider: 2,
+};
+const LPUART1: Instance = Instance {
+    name: "LPUART1",
+    base: 0x4600_2400,
+    enable: (0xA8, 6),
+    irq: 66,
+    tx: (0, 2),
+    rx: (0, 3),
+    af: 8,
+    divider: 8,
+};
+const ALL: [Instance; 5] = [USART1, USART3, UART4, UART5, LPUART1];
+
+struct Bench {
+    mcu: Standalone,
+    instance: Instance,
+    tx: NetId,
+    /// A sender outside the chip, on RX.
+    sender: DriverId,
+}
+
+/// The chip with the clock and the pins of `instance` set up, and RX held high.
+fn bench(instance: Instance) -> Bench {
+    let mut mcu = chip();
+    let mut set = |addr: u32, mask: u32, value: u32| {
+        let old = mcu.read(addr, Size::Word).unwrap();
+        mcu.write(addr, Size::Word, old & !mask | value).unwrap();
+    };
+    // Sections 11.8.7 and 11.8.8: PPRE1 100, PPRE2 101 and PPRE3 110.
+    set(RCC + 0x20, 0, 0b100 << 4 | 0b101 << 8);
+    set(RCC + 0x24, 0, 0b110 << 4);
+    // Ports A to D in RCC_AHB2ENR1.
+    set(RCC + 0x8C, 0, 0xF);
+    let (register, bit) = instance.enable;
+    set(RCC + register, 0, 1 << bit);
+    let pads = [instance.tx, instance.rx].map(|(port, pin)| {
+        let gpio = GPIOA + port * 0x400;
+        set(gpio + 0x20 + pin / 8 * 4, 0xF << (pin % 8 * 4), instance.af << (pin % 8 * 4));
+        set(gpio, 0b11 << (2 * pin), 0b10 << (2 * pin));
+        format!("P{}{pin}", ["A", "B", "C", "D"][port as usize])
+    });
+    let [tx, rx] = pads.map(|pad| mcu.pad(&pad).unwrap());
+    let outside = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(outside, mcu.rails);
+    let sender = mcu.nets_mut().add_driver(rx, outside, Electrical::PLACEHOLDER);
+    mcu.drive(sender, Drive::High);
+    Bench { mcu, instance, tx, sender }
+}
+
+impl Bench {
+    fn read(&mut self, offset: u32) -> u32 {
+        self.mcu.read(self.instance.base + offset, Size::Word).unwrap()
+    }
+
+    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+        self.mcu.write(self.instance.base + offset, Size::Word, value)
+    }
+
+    fn set(&mut self, offset: u32, value: u32) {
+        self.write(offset, value).unwrap();
+    }
+
+    /// Whether the instance requests its own vector, and no other is requested.
+    fn requested(&self) -> bool {
+        let lines = self.mcu.chip.io.interrupts(self.mcu.cycles());
+        *lines == Lines::line(self.instance.irq)
+    }
+
+    /// Enable the instance with `cr1` at 16 kernel cycles a bit, and give how
+    /// long a bit is.
+    fn enable(&mut self, cr1: u32) -> Time {
+        let brr = if self.instance.name == "LPUART1" { 16 << 8 } else { 16 };
+        self.set(reg::BRR, brr);
+        self.set(reg::CR1, UE | cr1);
+        Time::from_ns(16 * self.instance.divider * 250)
+    }
+
+    /// How long TX held each level but the last while `value` was sent, to the
+    /// cycle of HCLK.
+    fn sends(&mut self, value: u8, bit: Time) -> Vec<(u64, Level)> {
+        let start = self.mcu.sim.now();
+        self.set(reg::TDR, u32::from(value));
+        pass(&mut self.mcu, bit * 25);
+        let clock = self.mcu.chip.clock();
+        let history = self.mcu.nets().history(self.tx).iter();
+        let edges: Vec<_> = history
+            .filter(|&&(time, _)| time > start)
+            .map(|&(time, level)| (clock.edge_at_or_after(time), level))
+            .collect();
+        edges.windows(2).map(|pair| (pair[1].0 - pair[0].0, pair[0].1)).collect()
+    }
+}
+
+/// RM0456 rev 7 sections 11.8.46 and 11.8.48: after reset, PCLK2 is the kernel
+/// clock of USART1, PCLK1 that of USART3, UART4 and UART5, and PCLK3 that of
+/// LPUART1. With oversampling by 16, the baud rate is usart_ker_ck_pres /
+/// USARTDIV (section 66.5.8), and the LPUART's is 256 times that (section
+/// 67.4.8).
+#[test]
+fn each_instance_sends_on_the_pclk_of_its_apb() {
+    for instance in ALL {
+        let cycles = 16 * instance.divider;
+        let name = instance.name;
+        let mut b = bench(instance);
+        let bit = b.enable(TE);
+        let (low, high) = ((cycles, Level::Low), (cycles, Level::High));
+        // The start bit and 0x55, from bit 0 on.
+        let expected = [low, high, low, high, low, high, low, high, low];
+        assert_eq!(b.sends(0x55, bit), expected, "{name}");
+    }
+}
+
+/// RM0456 rev 7 table 186: each instance has a vector of its own.
+#[test]
+fn each_instance_receives_and_requests_its_own_interrupt() {
+    for instance in ALL {
+        let name = instance.name;
+        let mut b = bench(instance);
+        let bit = b.enable(RE | RXNEIE);
+        pass(&mut b.mcu, bit);
+        for index in 0..10 {
+            assert!(!b.requested(), "{name} before bit {index}");
+            // The start bit, 0xA3 and the stop bit.
+            let high = (0xA3 << 1 | 1 << 9) >> index & 1 != 0;
+            b.mcu.drive(b.sender, if high { Drive::High } else { Drive::Low });
+            pass(&mut b.mcu, bit);
+        }
+        assert!(b.requested(), "{name}");
+        assert_eq!(b.read(reg::ISR) & (RXNE | FE | NE | ORE), RXNE, "{name}");
+        assert_eq!(b.read(reg::RDR), 0xA3, "{name}");
+    }
+}
+
+/// RM0456 rev 7 tables 674 and 686: every instance has the prescaler, those
+/// with the basic feature set too. Section 66.8.15: 0b0010 divides by 4.
+#[test]
+fn every_instance_has_the_prescaler() {
+    for instance in ALL {
+        let cycles = 4 * 16 * instance.divider;
+        let name = instance.name;
+        let mut b = bench(instance);
+        b.set(reg::PRESC, 0b0010);
+        let bit = b.enable(TE) * 4;
+        assert_eq!(b.sends(0xFF, bit), [(cycles, Level::Low)], "{name}");
+    }
+}
+
+/// RM0456 rev 7 sections 66.8.16 and 67.7.14: USART_AUTOCR is 0x8000_0000 after
+/// reset.
+#[test]
+fn the_autonomous_mode_is_refused() {
+    for instance in ALL {
+        let name = instance.name;
+        let mut b = bench(instance);
+        assert_eq!(b.read(reg::AUTOCR), 0x8000_0000, "{name}");
+        b.set(reg::AUTOCR, 0x8000_0000);
+        // TRIGEN.
+        let refused = refusal_of(name, "the autonomous mode of a USART (USART_AUTOCR)");
+        assert_eq!(b.write(reg::AUTOCR, 0x8000_0000 | 1 << 17), refused);
+    }
+}
+
+/// RM0456 rev 7 sections 66.8.12 and 67.7.10: there is no WUCF at bit 20.
+#[test]
+fn icr_has_no_wucf() {
+    for (instance, bits) in [(USART1, 0x0002_3BFF), (UART4, 0x0002_3BFF), (LPUART1, 0x0002_025F)] {
+        let name = instance.name;
+        let mut b = bench(instance);
+        b.set(reg::ICR, bits);
+        let refused = refusal_of(name, "a reserved bit of USART_ICR");
+        assert_eq!(b.write(reg::ICR, 1 << 20), refused);
+    }
+}
+
+/// ES0587 rev 6 section 2.17.1: the transmitter's bits jitter where the ratio
+/// of its kernel clock to the baud rate "is not an integer, and is in the three
+/// to four range".
+#[test]
+fn the_lpuart_refuses_to_send_at_a_fractional_ratio_below_four() {
+    let mut b = bench(LPUART1);
+    b.set(reg::BRR, 0x369);
+    let error = b.write(reg::CR1, UE | TE).unwrap_err().to_string();
+    assert!(error.contains("ES0587 rev 6 2.17.1"), "{error}");
+}

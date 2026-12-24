@@ -2,9 +2,6 @@
 #
 # ISR resets to its value with the FIFO disabled, section 67.7.9, as CR1 resets
 # to 0.
-#
-# The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -13,14 +10,14 @@ interrupts = ["global"]
 signals = { TX = "out", RX = "in", CTS = "in", RTS_DE = "out" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-CR3 = { offset = 0x08, reset = 0x0000_0000 }
-BRR = { offset = 0x0C, reset = 0x0000_0000 }
-RQR = { offset = 0x18, reset = 0x0000_0000 }
-ISR = { offset = 0x1C, reset = 0x0000_00C0 }
-ICR = { offset = 0x20, reset = 0x0000_0000 }
-RDR = { offset = 0x24, reset = 0x0000_0000 }
-TDR = { offset = 0x28, reset = 0x0000_0000 }
-PRESC = { offset = 0x2C, reset = 0x0000_0000 }
-AUTOCR = { offset = 0x30, reset = 0x8000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+CR3 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+BRR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+RQR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+ISR = { offset = 0x1C, reset = 0x0000_00C0, checked = true }
+ICR = { offset = 0x20, reset = 0x0000_0000, checked = true }
+RDR = { offset = 0x24, reset = 0x0000_0000, checked = true }
+TDR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+PRESC = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+AUTOCR = { offset = 0x30, reset = 0x8000_0000, checked = true }

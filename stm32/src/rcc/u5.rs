@@ -54,7 +54,8 @@
 // allows it at once. Measure on hardware what an access sooner does.
 //!
 //! The registers RCC_CCIPR1 to RCC_CCIPR3 are kept. They select the kernel
-//! clocks of peripherals, whose models read them. SysTick's stays HCLK / 8.
+//! clocks of peripherals. A USART's or the LPUART's stays its PCLK, and
+//! SysTick's HCLK / 8.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
 //! reset sources "act on the NRST pin" (section 11.3.2), so each sets PINRSTF
@@ -294,6 +295,10 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;
+/// USART1SEL, USART3SEL, UART4SEL and UART5SEL in RCC_CCIPR1, and LPUART1SEL in
+/// RCC_CCIPR3. PCLK is 0.
+const USARTSEL: u32 = 0b11 | 0b11_1111 << 4;
+const LPUART1SEL: u32 = 0b111;
 
 // RCC_CSR, section 11.8.50.
 const MSIKSRANGE: u32 = 0b1111 << 8;
@@ -1141,6 +1146,12 @@ impl Rcc {
             reg::BDCR => self.backup.write(new, cx),
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
+            }
+            reg::CCIPR1 if new & USARTSEL != 0 => {
+                refused("a kernel clock of a USART other than PCLK (RCC_CCIPR1)")
+            }
+            reg::CCIPR3 if new & LPUART1SEL != 0 => {
+                refused("a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)")
             }
             // SPRIV is secure code's to write.
             reg::PRIVCFGR if new == SPRIV => Ok(()),
