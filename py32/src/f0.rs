@@ -12,7 +12,7 @@ use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::hsi::Symbols;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
-use microsim_stm32::{Constructor, Error, Family, Model};
+use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegister};
 
 use crate::timer::f040;
 use crate::{
@@ -226,9 +226,12 @@ const FACTORY: [(u32, u32); 34] = {
     words
 };
 
+/// What adds a model, its registers and its signals.
+type Parts = (Constructor, &'static [ModelledRegister], &'static [(&'static str, Direction)]);
+
 /// The model for a kind of peripheral of the series, if there is one.
 fn model(kind: &str) -> Option<Model> {
-    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+    let (add, registers, signals): Parts = match kind {
         "adc" => (adc::add, adc::REGISTERS, &[]),
         "adc_f002a" => (f002a::add_adc, adc::REGISTERS, &[]),
         "adc_f002b" => (f002b::add_adc, adc::REGISTERS, &[]),
@@ -238,22 +241,17 @@ fn model(kind: &str) -> Option<Model> {
         "comp_f002b_c" => (comp::add_f002b_c, comp::REGISTERS, comp::SIGNALS),
         "crc" => (crc::add, crc::REGISTERS, &[]),
         "dbg" => (dbg::add, microsim_stm32::dbg::REGISTERS, &[]),
-        "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002a" => (f002a::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b" => (f002b::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f002b_c" => (f002b_c::add_dbg, microsim_stm32::dbg::REGISTERS, &[]),
-        "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
         "dma" => (dma::add, dma::REGISTERS, &[]),
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "exti_f002a" => (f002a::add_exti, exti::REGISTERS, &[]),
         "exti_f002b" => (f002b::add_exti, exti::F002B_REGISTERS, &[]),
-        "exti_f040" => (exti::add_f040, exti::F040_REGISTERS, &[]),
         "flash" => (flash::add, flash::REGISTERS, &[]),
         "flash_f002b" => (f002b::add_flash, flash::F002B_REGISTERS, &[]),
         "flash_f002b_c" => (f002b_c::add_flash, flash::F002B_REGISTERS, &[]),
-        "flash_f040" => (flash::add_f040, flash::F040_REGISTERS, &[]),
         "gpio" => (gpio::add, microsim_stm32::gpio::REGISTERS, &[]),
-        "gpio_f040" => (gpio::add_f040, microsim_stm32::gpio::REGISTERS, &[]),
         "gpio_f002b" => (f002b::add_gpio, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c" => (i2c::add, i2c::REGISTERS, i2c::SIGNALS),
         "i2c_f002a" => (f002a::add_i2c, i2c::REGISTERS, i2c::SIGNALS),
@@ -264,7 +262,6 @@ fn model(kind: &str) -> Option<Model> {
         "lptim_f002b" => (lptim::add_f002b, lptim::REGISTERS, &[]),
         "lptim_f002b_c" => (lptim::add_f002b_c, lptim::REGISTERS, &[]),
         "pwr" => (pwr::add, pwr::REGISTERS, &[]),
-        "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "pwr_f002a" => (f002a::add_pwr, f002a::PWR_REGISTERS, &[]),
         "pwr_f002b" => (f002b::add_pwr, pwr::F002B_REGISTERS, &[]),
         "pwr_f002b_c" => (f002b_c::add_pwr, pwr::F002B_C_REGISTERS, &[]),
@@ -273,14 +270,12 @@ fn model(kind: &str) -> Option<Model> {
         "rcc_f002b" => (rcc::add_f002b, rcc::F003_REGISTERS, rcc::SIGNALS),
         "rcc_f002b_c" => (rcc::add_f002b_c, rcc::F003_REGISTERS, rcc::SIGNALS),
         "rcc_f003" => (rcc::add_f003, rcc::F003_REGISTERS, rcc::SIGNALS),
-        "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
         "rtc" => (rtc::add, rtc::REGISTERS, rtc::SIGNALS),
         "spi" => (spi::add, spi::REGISTERS, spi::SIGNALS),
         "spi_f002a" => (f002a::add_spi, spi::REGISTERS, spi::SIGNALS),
         "spi_f002b" => (f002b::add_spi, spi::REGISTERS, spi::SIGNALS),
         "spi_f002b_c" => (f002b_c::add_spi, spi::REGISTERS, spi::SIGNALS),
         "syscfg" => (syscfg::add, syscfg::REGISTERS, &[]),
-        "syscfg_f040" => (syscfg::f040::add, syscfg::f040::REGISTERS, &[]),
         "syscfg_f002a" => (f002a::add_syscfg, f002a::SYSCFG_REGISTERS, &[]),
         "syscfg_f002b" => (f002b::add_syscfg, syscfg::F002B_REGISTERS, &[]),
         "syscfg_f002b_c" => (f002b_c::add_syscfg, syscfg::F002B_REGISTERS, &[]),
@@ -288,26 +283,42 @@ fn model(kind: &str) -> Option<Model> {
         "tim1_f002a" => (f002a::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim1_f002b" => (f002b::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim1_f002b_c" => (f002b_c::add_tim1, f002a::TIM1_REGISTERS, timer::TIM1_SIGNALS),
-        "tim1_f040" => (f040::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
-        "tim2" => (f040::add_tim2, timer::TIM3_REGISTERS, f040::TIM2_SIGNALS),
         "tim3" => (timer::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
-        "tim3_f040" => (f040::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
-        "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
         "tim14" => (timer::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim14_f002b" => (f002b::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim14_f002b_c" => (f002b_c::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
-        "tim14_f040" => (f040::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
-        "tim15" => (f040::add_tim15, f040::TIM15_REGISTERS, f040::TIM15_SIGNALS),
         "tim16" => (timer::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
-        "tim16_f040" => (f040::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         "tim16_f002a" => (f002a::add_tim16, f002a::TIM16_REGISTERS, &[]),
         "usart" => (usart::add, usart::REGISTERS, usart::SIGNALS),
         "usart_f002a" => (f002a::add_usart, usart::REGISTERS, usart::SIGNALS),
         "usart_f002b" => (f002b::add_usart, usart::REGISTERS, usart::SIGNALS),
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
-        _ => return None,
+        _ => f040_model(kind)?,
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })
+}
+
+/// The same for the kinds that only the PY32F040 has.
+fn f040_model(kind: &str) -> Option<Parts> {
+    Some(match kind {
+        "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
+        "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
+        "exti_f040" => (exti::add_f040, exti::F040_REGISTERS, &[]),
+        "flash_f040" => (flash::add_f040, flash::F040_REGISTERS, &[]),
+        "gpio_f040" => (gpio::add_f040, microsim_stm32::gpio::REGISTERS, &[]),
+        "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
+        "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
+        "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
+        "syscfg_f040" => (syscfg::f040::add, syscfg::f040::REGISTERS, &[]),
+        "tim14_f040" => (f040::add_tim14, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim15" => (f040::add_tim15, f040::TIM15_REGISTERS, f040::TIM15_SIGNALS),
+        "tim16_f040" => (f040::add_tim16, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        "tim1_f040" => (f040::add_tim1, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim2" => (f040::add_tim2, timer::TIM3_REGISTERS, f040::TIM2_SIGNALS),
+        "tim3_f040" => (f040::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
+        _ => return None,
+    })
 }
 
 /// What NRST_MODE makes of PF2, or of the PY32F002B's PC0. Reference manual

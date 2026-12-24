@@ -262,7 +262,8 @@ impl Bench {
     /// Start the LPTIM on the clock that RCC_CCIPR `source` selects, for 50 of
     /// its periods.
     fn lptim(&mut self, source: u32) -> &mut Self {
-        self.set(RCC_CSR, 1).set(RCC_BDCR, 1).after(Time::from_ms(2));
+        let oscillator = if source == LPTIM_ON_LSE { RCC_BDCR } else { RCC_CSR };
+        self.set(oscillator, 1).after(Time::from_ms(2));
         self.set(RCC_CCIPR, source).set(LPTIM + 0x08, 1 << 1).set(LPTIM + 0x10, 1);
         self.set(LPTIM + 0x18, 50).set(LPTIM + 0x10, 0b11)
     }
@@ -573,6 +574,52 @@ fn stop_too_soon_after_arrmcf_is_a_finding() {
         let found = b.mcu.sim.findings();
         assert_eq!(found.len(), expected, "{wait:?}: {found:?}");
         assert!(found.iter().all(|finding| finding.by.contains("ARRMCF")));
+    }
+}
+
+/// PY32F040 Reference Manual V0.2 table 24-2: on the LSI the LPTIM counts on in
+/// Stop mode, and its interrupt wakes the chip. In continuous mode it does so
+/// again and again.
+///
+/// AN1034E V1.7 section 10: in continuous mode ARRMCF must be cleared before
+/// each entry into Stop mode, "and the system must wait for one LSI clock cycle
+/// multiplied by the PSC factor".
+#[test]
+fn the_py32f040s_lptim_wakes_it_in_continuous_mode() {
+    for (presc, wait, expected) in [(2, 0, 1), (2, 3, 1), (2, 5, 0), (0, 2, 0)] {
+        let mut b = f040(&[]);
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.set(LPTIM + 0x0C, presc << 9).lptim(LPTIM_ON_LSI);
+        b.set(LPTIM + 0x10, 0b101).stop().after(periods(65 << presc));
+        assert!(!b.stopped());
+        assert_eq!(b.read(LPTIM) & 1 << 1, 1 << 1, "ARRM");
+        assert!(b.mcu.sim.findings().is_empty());
+        b.set(LPTIM + 0x04, 1 << 1).after(periods(wait));
+        b.stop();
+        let found = b.mcu.sim.findings().to_vec();
+        assert_eq!(found.len(), expected, "/{}, {wait}: {found:?}", 1 << presc);
+        assert!(found.iter().all(|finding| finding.by.contains("in continuous mode")));
+        b.after(periods(55 << presc));
+        assert!(!b.stopped(), "again");
+    }
+}
+
+/// AN1034E V1.7 section 10: in once mode, "wake-up from STOP and wait 4 LSI
+/// clock cycles before entering STOP again".
+#[test]
+fn stop_too_soon_after_a_single_count_is_a_finding_on_the_py32f040() {
+    for (wait, expected) in [(1, 1), (5, 0)] {
+        let mut b = f040(&[]);
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.lptim(LPTIM_ON_LSI).stop();
+        while b.stopped() {
+            b.after(Time::from_us(10));
+        }
+        b.after(periods(wait)).set(LPTIM + 0x04, 1 << 1).set(LPTIM + 0x10, 0);
+        b.set(LPTIM + 0x10, 1).set(LPTIM + 0x18, 50).set(LPTIM + 0x10, 0b11).stop();
+        let found = b.mcu.sim.findings();
+        assert_eq!(found.len(), expected, "{wait}: {found:?}");
+        assert!(found.iter().all(|finding| finding.by.contains("single count")));
     }
 }
 

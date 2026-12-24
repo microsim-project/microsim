@@ -368,10 +368,10 @@ fn arrm_and_arrok_request_the_interrupt_apart() {
     assert!(!b.at(120).requests(IRQ), "ARROKIE was set after ARROK");
 }
 
-/// PY32F002B Reference Manual V1.0 sections 17.6.1 to 17.6.5. The other chips
-/// have no ARROK, CNTSTRT and COUNTRST: RM sections 21.6.2 to 21.6.5.
+/// PY32F002B Reference Manual V1.0 sections 17.6.1 to 17.6.5. The PY32F030 has
+/// no ARROK, CNTSTRT and COUNTRST: RM sections 21.6.2 to 21.6.5.
 #[test]
-fn only_the_py32f002b_has_arrok_and_a_continuous_mode() {
+fn the_py32f030_has_no_arrok_and_no_continuous_mode() {
     for offset in [reg::ICR, reg::IER] {
         f002b().set(offset, ARRM | ARROK);
         assert!(bench().refused(offset, ARROK).contains("reserved"), "{offset:#x}");
@@ -536,4 +536,72 @@ fn a_start_needs_enable_and_one_mode() {
         assert!(b.refused(reg::CR, ENABLE | bit).contains("while ENABLE is clear"), "{bit:#x}");
     }
     assert!(b.refused(reg::CR, 1 << 5).contains("reserved"));
+}
+
+// ---- the PY32F040 ----
+
+/// The PY32F040, whose PCLK has 8 MHz, with a prescaler of 2.
+fn f040() -> Bench {
+    let config = Config::new(crate::py32f040::device());
+    let mut b = Bench::with(config, LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    b.at(100).set(reg::CFGR, 1 << 9);
+    b
+}
+
+/// PY32F040 Reference Manual V0.2 sections 24.6.1 to 24.6.3: ARROK, which
+/// ARROKIE has request the interrupt. Table 12-1: it is at position 17.
+#[test]
+fn the_py32f040s_arrok_requests_the_interrupt() {
+    let mut b = f040();
+    b.set(reg::IER, ARROK).set(reg::CR, ENABLE).set(reg::ARR, 5);
+    assert_eq!(b.at(106).read(reg::ISR), 0);
+    assert_eq!(b.at(107).read(reg::ISR), ARROK);
+    assert!(b.at(108).requests(IRQ));
+    assert_eq!(b.set(reg::ICR, ARROK).read(reg::ISR), 0);
+    assert!(!b.at(109).requests(IRQ));
+}
+
+/// PY32F040 Reference Manual V0.2 section 24.3.4: "The timer runs freely,
+/// starting from the trigger event and not stopping until the timer is
+/// disable", and SNGSTRT has it "stop as soon as it reaches ARR". Section
+/// 24.6.7: LPTIM_CNT goes from 0.
+#[test]
+fn the_py32f040_counts_in_continuous_mode_until_sngstrt() {
+    let mut b = f040();
+    b.set(reg::CR, ENABLE).set(reg::ARR, 3).set(reg::CR, ENABLE | CNTSTRT);
+    assert_eq!(counts(&mut b, [107, 109, 111, 113, 115, 117]), [0, 1, 2, 3, 0, 1]);
+    assert_eq!(b.read(reg::ISR), ARROK | ARRM);
+    b.set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(counts(&mut b, [119, 121, 123, 200]), [2, 3, 3, 3]);
+}
+
+/// PY32F040 Reference Manual V0.2 section 24.3.7: "a delay of 3 clock cycles of
+/// the Kernel clock is required to synchronise the reset signal".
+#[test]
+fn the_py32f040s_countrst_sets_the_counter_to_0() {
+    let mut b = f040();
+    b.set(reg::CR, ENABLE).set(reg::ARR, 100).set(reg::CR, ENABLE | CNTSTRT);
+    b.at(120).set(reg::CR, ENABLE | COUNTRST);
+    assert_eq!((b.at(122).read(reg::CR), b.read(reg::CNT)), (ENABLE | COUNTRST, 7));
+    assert_eq!((b.at(123).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
+}
+
+/// AN1034E V1.7 section 10: with PCLK "the prescaler cannot be set to 1", and
+/// with RSTARE "the interval between two reads of the CNT registers should
+/// satisfy 4 LSI clocks".
+#[test]
+fn the_py32f040_has_the_errata_of_its_application_note() {
+    let mut b = f040();
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b.set(reg::CR, ENABLE | RSTARE);
+    b.read(reg::CNT);
+    // Four cycles at 32.768 kHz are 977 of the HSI's.
+    b.at(1_100).read(reg::CNT);
+    assert_eq!(found(&b), Vec::<&str>::new());
+    b.at(2_000).read(reg::CNT);
+    assert_eq!(found(&b), ["reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart"]);
+    let mut b = f040();
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b.set(reg::CFGR, 0).set(reg::CR, ENABLE);
+    assert_eq!(found(&b), ["enabling the LPTIM on PCLK with a prescaler of 1"]);
 }

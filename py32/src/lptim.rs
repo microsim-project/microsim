@@ -95,6 +95,19 @@
 // mode right after LPTIM_ARR and SNGSTRT. The model asks only that a write has
 // arrived before the next.
 //!
+//! The PY32F040 has ARROK, CNTSTRT and COUNTRST too (PY32F040 Reference Manual
+//! V0.2 sections 24.6.1 and 24.6.5). Its own findings are those of application
+//! note AN1034E V1.7 section 10: the first and the third above, and Stop mode
+//! while the LPTIM counts:
+//!
+//! - in continuous mode with ARRM set, or less than an LSI cycle times the
+//!   prescaler after ARRMCF cleared it. From version C on, one LSI cycle is
+//!   enough, but the model asks for the longer time.
+//! - in single mode less than four LSI cycles after the last count ended, which
+//!   woke the chip
+// TODO: ask for one LSI cycle alone once a chip can be given its version. The
+// note's four cycles around a change of LPTIM_ARR are as vague as AN1065's.
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -129,7 +142,7 @@ pub mod reg {
 
 /// ARRM, ARRMCF and ARRMIE (sections 21.6.1 to 21.6.3).
 pub const ARRM: u32 = 1 << 1;
-/// ARROK, ARROKCF and ARROKIE, of the PY32F002B alone.
+/// ARROK, ARROKCF and ARROKIE, which the PY32F030 does not have.
 pub const ARROK: u32 = 1 << 4;
 
 // LPTIM_CFGR, section 21.6.4.
@@ -139,7 +152,7 @@ pub const PRELOAD: u32 = 1 << 22;
 // LPTIM_CR, section 21.6.5.
 pub const ENABLE: u32 = 1 << 0;
 pub const SNGSTRT: u32 = 1 << 1;
-/// On the PY32F002B and the PY32F002B-C alone, as COUNTRST is.
+/// Not on the PY32F030, as COUNTRST is not.
 pub const CNTSTRT: u32 = 1 << 2;
 pub const COUNTRST: u32 = 1 << 3;
 pub const RSTARE: u32 = 1 << 4;
@@ -150,7 +163,7 @@ const EXTI_LINE: u32 = 29;
 /// The kernel cycles that a write of LPTIM_ARR and a start take to arrive.
 const DELAY: u64 = 3;
 
-/// The LSI cycles that AN1065 V1.6 section 16 has firmware wait.
+/// The LSI cycles that the application notes have firmware wait.
 const SETTLE: u64 = 4;
 
 /// The registers of the LPTIM, with the reset values of section 21.6.
@@ -164,6 +177,16 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
 ];
 
+/// The application note of Puya's whose warnings are findings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Note {
+    None,
+    /// AN1065 V1.6 section 16.
+    An1065,
+    /// AN1034E V1.7 section 10.
+    An1034,
+}
+
 /// What sets one chip's LPTIM apart.
 #[derive(Clone, Copy)]
 struct Traits {
@@ -171,22 +194,25 @@ struct Traits {
     flags: u32,
     /// The bits of LPTIM_CR.
     cr: u32,
-    /// Whether AN1065 is about the chip.
-    an1065: bool,
+    /// The application note about the chip.
+    note: Note,
     /// The least prescaler with PCLK as the kernel clock.
     least_on_pclk: u64,
 }
 
 const F030: Traits =
-    Traits { flags: ARRM, cr: ENABLE | SNGSTRT | RSTARE, an1065: true, least_on_pclk: 1 };
+    Traits { flags: ARRM, cr: ENABLE | SNGSTRT | RSTARE, note: Note::An1065, least_on_pclk: 1 };
 
 ///
 /// CNTSTRT and COUNTRST are Puya's header's. The manual does not have them.
 const F002B: Traits =
-    Traits { flags: ARRM | ARROK, cr: F030.cr | CNTSTRT | COUNTRST, an1065: false, ..F030 };
+    Traits { flags: ARRM | ARROK, cr: F030.cr | CNTSTRT | COUNTRST, note: Note::None, ..F030 };
 
 /// PY32F002B-C Reference Manual V1.0 sections 17.3.3 and 17.6.5.
 const F002B_C: Traits = Traits { least_on_pclk: 2, ..F002B };
+
+/// PY32F040 Reference Manual V0.2 section 24.6.
+const F040: Traits = Traits { note: Note::An1034, ..F002B };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -201,6 +227,11 @@ pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut 
 /// Add the PY32F002B-C's LPTIM, which has a rule for its prescaler.
 pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B_C, cx);
+}
+
+/// Add the PY32F040's LPTIM.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F040, cx);
 }
 
 fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Context) {
@@ -228,6 +259,7 @@ fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Contex
         counter: Counter::Stopped(0),
         read_at: None,
         cleared_at: None,
+        matched_at: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -342,6 +374,8 @@ pub struct Regs {
     read_at: Option<Time>,
     /// When ARRMCF last cleared ARRM.
     cleared_at: Option<Time>,
+    /// When LPTIM_CNT was last at LPTIM_ARR.
+    matched_at: Option<Time>,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -427,6 +461,7 @@ impl Regs {
                 }
                 Event::Match => {
                     self.arrm.raise(kernel.cycle_of(at, cx));
+                    self.matched_at = Some(cx.time());
                     if self.continuous {
                         self.counter = Counter::Full(at + self.prescaler());
                     } else {
@@ -509,30 +544,48 @@ impl Regs {
                  that it does not wake the chip",
             );
         }
-        if self.traits.an1065 && (self.arrm.set || Regs::is_recent(self.cleared_at, cx)) {
-            let by = "Stop mode without ARRM cleared for 4 LSI cycles (LPTIM_ICR ARRMCF)";
+        if let Some(by) = self.stops_too_soon(cx) {
             cx.report(Finding::erratum(cx.time(), by));
         }
         Ok(())
     }
 
-    /// Whether `time` is less than [`SETTLE`] cycles of the LSI ago.
-    fn is_recent(time: Option<Time>, cx: &BusCx) -> bool {
-        let settle = Time::from_ps(SETTLE * 1_000_000_000_000 / cx.shared::<Shared>().lsi.hz());
+    /// What the application note rules out of entering Stop mode now, while the
+    /// LPTIM counts.
+    fn stops_too_soon(&self, cx: &BusCx) -> Option<&'static str> {
+        let uncleared = |cycles| self.arrm.set || Regs::is_recent(self.cleared_at, cycles, cx);
+        let continuous = self.continuous || self.continue_at.is_some();
+        match self.traits.note {
+            Note::An1065 if uncleared(SETTLE) => {
+                Some("Stop mode without ARRM cleared for 4 LSI cycles (LPTIM_ICR ARRMCF)")
+            }
+            Note::An1034 if continuous && uncleared(self.prescaler()) => Some(
+                "Stop mode with the LPTIM in continuous mode, without ARRM cleared for as many \
+                 LSI cycles as its prescaler divides by (LPTIM_ICR ARRMCF)",
+            ),
+            Note::An1034 if !continuous && Regs::is_recent(self.matched_at, SETTLE, cx) => {
+                Some("Stop mode less than 4 LSI cycles after the LPTIM's last single count")
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `time` is less than `cycles` of the LSI ago.
+    fn is_recent(time: Option<Time>, cycles: u64, cx: &BusCx) -> bool {
+        let settle = Time::from_ps(cycles * 1_000_000_000_000 / cx.shared::<Shared>().lsi.hz());
         time.is_some_and(|time| cx.time() < time + settle)
     }
 
-    /// Report what AN1065 V1.6 section 16 rules out of the `kernel` clock that
+    /// Report what the application note rules out of the `kernel` clock that
     /// the LPTIM is enabled on.
     fn check_kernel(&self, kernel: Kernel, cx: &mut BusCx) {
-        if !self.traits.an1065 {
-            return;
-        }
         let by = match kernel {
-            Kernel::Pclk { .. } if self.prescaler() == 1 => {
+            Kernel::Pclk { .. } if self.traits.note != Note::None && self.prescaler() == 1 => {
                 "enabling the LPTIM on PCLK with a prescaler of 1"
             }
-            Kernel::Lse if cx.shared::<Shared>().lse_without_hse => {
+            Kernel::Lse
+                if self.traits.note == Note::An1065 && cx.shared::<Shared>().lse_without_hse =>
+            {
                 "enabling the LPTIM on the LSE, switched on while the HSE was off"
             }
             _ => return,
@@ -659,7 +712,7 @@ impl Regs {
         let now = self.enabled.and_then(|enabled| enabled.kernel.now(cx));
         let count = self.count_at(now);
         if self.rstare {
-            if self.traits.an1065 && Regs::is_recent(self.read_at, cx) {
+            if self.traits.note != Note::None && Regs::is_recent(self.read_at, SETTLE, cx) {
                 let by = "reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart";
                 cx.report(Finding::erratum(cx.time(), by));
             }
