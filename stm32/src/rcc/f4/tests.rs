@@ -8,7 +8,6 @@ use microsim_core::sim::{Clock, Sim};
 use super::*;
 use crate::Param;
 use crate::clocks::TOO_FAST;
-use crate::hsi::Hsi;
 use crate::lsi::Lsi;
 use crate::stm32f411::device;
 use crate::testing::add_crystal;
@@ -328,6 +327,45 @@ fn pllrdy_drops_after_pllon_is_cleared() {
     assert!(b.has(CR, PLLRDY));
     b.cycle += 1;
     assert!(!b.has(CR, PLLRDY));
+}
+
+/// DS10314 rev 8 table 39: the HSI is off by -8 to 5.5 %. What is made from it
+/// is off by as much, while the limits are for the nominal frequency: the PLL's
+/// 100 MHz is allowed.
+#[test]
+fn every_clock_made_from_the_hsi_is_off_as_the_hsi_is() {
+    use crate::stm32f411::{Config, Standalone};
+    // The core sleeps.
+    let elf = microsim_asm::thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    let program = microsim_loader::parse_elf(elf, microsim_loader::EM_ARM).unwrap();
+    for (param, hsi) in [(Param::Minimum, 14_720_000), (Param::Maximum, 16_880_000)] {
+        let config = Config::new(device()).skip_start_up().params(Param::Typical);
+        let mut mcu = Standalone::new(config.param("fHSI", param).unwrap()).unwrap();
+        mcu.load(&program).unwrap();
+        let rcc = 0x4002_3800;
+        let rate = |mcu: &Standalone| mcu.chip.clock().rate();
+        assert_eq!(rate(&mcu), Rate { hz: hsi, nominal_hz: 16 * MHZ });
+        mcu.write(rcc + CFGR, Size::Word, 0b1000 << 4).unwrap();
+        assert_eq!(rate(&mcu), Rate { hz: hsi / 2, nominal_hz: 8 * MHZ });
+        // Scale 1 and 3 wait states, for 100 MHz.
+        mcu.write(rcc + APB1ENR, Size::Word, 1 << 28).unwrap();
+        mcu.write(0x4000_7000, Size::Word, 0b11 << 14).unwrap();
+        mcu.write(0x4002_3C00, Size::Word, 3).unwrap();
+        mcu.write(rcc + PLLCFGR, Size::Word, pll(0, 8, 100, 2)).unwrap();
+        mcu.write(rcc + CR, Size::Word, 0x81 | PLLON).unwrap();
+        mcu.write(rcc + CFGR, Size::Word, 0b100 << 10 | PLL).unwrap();
+        mcu.run_until(Time::from_us(400)).unwrap();
+        assert_eq!(rate(&mcu), Rate { hz: hsi * 100 / 16, nominal_hz: 100 * MHZ });
+    }
 }
 
 /// RM0383 rev 4 section 6.3.1: HSION, HSEON and PLLON cannot be cleared while

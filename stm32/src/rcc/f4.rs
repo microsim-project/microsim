@@ -80,13 +80,14 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::{Rate, Time};
 
 use super::{RTC_DOMAIN_RESET, RtcClock, RtcDomain, lanes};
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
 use crate::gate::{self, Gate};
+use crate::hsi::Hsi;
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, supply};
@@ -221,22 +222,15 @@ const RESET_FLAGS: u32 = BORRSTF | PINRSTF | PORRSTF | SFTRSTF | IWDGRSTF | WWDG
 /// RCC_DCKCFGR's TIMPRE, section 6.3.21.
 const TIMPRE: u32 = 1 << 24;
 
-/// The HSI's frequency, section 6.2.2.
-const HSI_HZ: u64 = 16_000_000;
-
-/// tsu(HSI), from HSION to HSIRDY: DS10314 rev 8 table 39 gives 2.2 µs,
-/// typical, and at most 4 µs.
-const HSI_START_UP: Time = Time::from_ns(2_200);
-
 /// tLOCK, the PLL's lock time: DS10314 rev 8 table 41 has 75 to 200 µs with the
 /// VCO at 100 MHz and 100 to 300 µs at 432 MHz. The model takes the longest.
 // TODO: measure on hardware how long the PLL takes.
 const PLL_LOCK: Time = Time::from_us(300);
 
-/// From clearing PLLON to PLLRDY going low: 3 HSI cycles, as on the STM32F3.
+/// The HSI cycles from clearing PLLON to PLLRDY going low, as on the STM32F3.
 /// RM0383 rev 4 does not say.
 // TODO: measure on hardware.
-const PLL_STOP: Time = Time::from_ps(3_000_000_000_000 / HSI_HZ);
+const PLL_STOP: u64 = 3;
 
 /// fPLL_IN, fVCO_OUT and fPLL_OUT, DS10314 rev 8 table 41.
 const PLL_IN: RangeInclusive<u64> = 950_000..=2_100_000;
@@ -378,6 +372,7 @@ impl Tree {
 pub struct Rcc {
     base: u32,
     names: Names,
+    hsi: Hsi,
     tree: Tree,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
@@ -457,6 +452,7 @@ impl Rcc {
         let mut rcc = Rcc {
             base: description.base,
             names: Names::new(description),
+            hsi: cx.hsi,
             tree: Tree::RESET,
             sw: HSI,
             dckcfgr: 0,
@@ -484,7 +480,8 @@ impl Rcc {
             waker: None,
         };
         rcc.reset_enables();
-        assert_eq!(rcc.hclk(rcc.tree), Ok(chip.reset_hz), "the chip starts at the reset clock");
+        let hz = rcc.hclk(rcc.tree).map(|rate| rate.nominal_hz);
+        assert_eq!(hz, Ok(chip.reset_hz), "the chip starts at the reset clock");
         rcc
     }
 
@@ -494,39 +491,44 @@ impl Rcc {
         }
     }
 
+    /// The length of `count` HSI cycles.
+    fn hsi_cycles(&self, count: u64) -> Time {
+        Time::from_ps(count * 1_000_000_000_000 / self.hsi.rate.hz)
+    }
+
     fn hse_hz(&self) -> u64 {
         self.hse.as_ref().map_or(0, Oscillator::hz)
     }
 
-    /// The PLL's input as a fraction of hertz, with the HSE at `hse`.
-    fn pll_input(tree: Tree, hse: u64) -> (u64, u64) {
-        let hz = if tree.pllcfgr & PLLSRC == 0 { HSI_HZ } else { hse };
-        (hz, u64::from(tree.pllcfgr & PLLM))
+    /// The PLL's input as a fraction, with the HSE at `hse`.
+    fn pll_input(&self, tree: Tree, hse: u64) -> (Rate, u64) {
+        let rate = if tree.pllcfgr & PLLSRC == 0 { self.hsi.rate } else { hse.into() };
+        (rate, u64::from(tree.pllcfgr & PLLM))
     }
 
-    /// The PLL's output as a fraction of hertz.
-    fn pll_output(&self, tree: Tree) -> (u64, u64) {
-        let (hz, divider) = Rcc::pll_input(tree, self.hse_hz());
-        (hz * plln(tree.pllcfgr), divider * pllp(tree.pllcfgr))
+    /// The PLL's output as a fraction.
+    fn pll_output(&self, tree: Tree) -> (Rate, u64) {
+        let (rate, divider) = self.pll_input(tree, self.hse_hz());
+        (rate.derived(rate.nominal_hz * plln(tree.pllcfgr)), divider * pllp(tree.pllcfgr))
     }
 
-    /// SYSCLK's frequency as a fraction of hertz.
-    fn sysclk(&self, tree: Tree) -> (u64, u64) {
+    /// SYSCLK's rate as a fraction.
+    fn sysclk(&self, tree: Tree) -> (Rate, u64) {
         match tree.sws {
-            HSE => (self.hse_hz(), 1),
+            HSE => (self.hse_hz().into(), 1),
             PLL => self.pll_output(tree),
-            _ => (HSI_HZ, 1),
+            _ => (self.hsi.rate, 1),
         }
     }
 
-    /// HCLK's frequency.
-    fn hclk(&self, tree: Tree) -> Result<u64, PeripheralFault> {
-        let (hz, divider) = self.sysclk(tree);
+    /// HCLK's rate.
+    fn hclk(&self, tree: Tree) -> Result<Rate, PeripheralFault> {
+        let (rate, divider) = self.sysclk(tree);
         let divider = divider * hpre(tree.cfgr);
-        if !hz.is_multiple_of(divider) {
+        if !rate.nominal_hz.is_multiple_of(divider) {
             return refused("an HCLK frequency that is not a whole number of hertz");
         }
-        Ok(hz / divider)
+        Ok(rate.derived(rate.nominal_hz / divider))
     }
 
     /// When the PLL locks, while PLLON is set: tLOCK after it and its input
@@ -606,7 +608,9 @@ impl Rcc {
 
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let hz = self.hclk(tree)?;
+        let rate = self.hclk(tree)?;
+        // The limits are for the nominal frequency.
+        let hz = rate.nominal_hz;
         let (pclk1, pclk2) = (ppre(tree.cfgr, PPRE1), ppre(tree.cfgr, PPRE2));
         if hz / pclk1 > PCLK1_MAX {
             return refused("a PCLK1 above 50 MHz (RM0383 rev 4 section 6.2)");
@@ -620,12 +624,12 @@ impl Rcc {
         }
         supply::follow(cx)?;
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
-        let changed = hz != clocks.hclk();
+        let changed = rate != clocks.rate();
         let old = (clocks.apb_divider(), clocks.apb2_divider());
         let set = |clocks: &mut crate::clocks::Clocks| {
             clocks.set_apb_divider(pclk1)?;
             clocks.set_apb2_divider(pclk2)?;
-            if changed { clocks.set_hclk(hz) } else { Ok(()) }
+            if changed { clocks.set_hclk(rate) } else { Ok(()) }
         };
         if let Err(fault) = set(clocks) {
             clocks.set_apb_divider(old.0).expect("it was allowed a moment ago");
@@ -638,9 +642,9 @@ impl Rcc {
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
         match self.hse_edges(tree) {
             Some(phase) if changed || tree.sws != self.tree.sws => {
-                cx.switch_clock(cx.cycle + 1, hz, phase);
+                cx.switch_clock(cx.cycle + 1, rate, phase);
             }
-            None if changed => cx.set_frequency(cx.cycle, hz),
+            None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
         }
         self.tree = tree;
@@ -785,12 +789,12 @@ impl Rcc {
             self.watch_hse(cx);
         }
         if starts & HSION != 0 {
-            self.hsi_ready_at = Some(now + HSI_START_UP);
+            self.hsi_ready_at = Some(now + self.hsi.start_up);
         } else if stops & HSION != 0 {
             if self.hsi_ready(now) {
                 // "After the HSION bit is cleared, HSIRDY goes low after 6 HSI
                 // oscillator clock cycles."
-                self.hsi_ready_until = now + Time::from_ps(6_000_000_000_000 / HSI_HZ);
+                self.hsi_ready_until = now + self.hsi_cycles(6);
             }
             self.hsi_ready_at = None;
         }
@@ -798,7 +802,7 @@ impl Rcc {
             self.pll_since = Some(now);
         } else if stops & PLLON != 0 {
             if pll_ready {
-                self.pll_ready_until = now + PLL_STOP;
+                self.pll_ready_until = now + self.hsi_cycles(PLL_STOP);
             }
             self.pll_since = None;
         }
@@ -809,7 +813,7 @@ impl Rcc {
     /// Refuse a PLL that starts with `tree` outside its limits, the HSE at
     /// `hse` hertz.
     fn check_pll(&self, tree: Tree, hse: u64) -> Result<(), PeripheralFault> {
-        let (hz, pllm) = Rcc::pll_input(tree, hse);
+        let (Rate { nominal_hz: hz, .. }, pllm) = self.pll_input(tree, hse);
         let (plln, pllp) = (plln(tree.pllcfgr), pllp(tree.pllcfgr));
         let pllq = (tree.pllcfgr & PLLQ) >> PLLQ.trailing_zeros();
         if pllm < 2 || !(50..=432).contains(&plln) || pllq < 2 {
