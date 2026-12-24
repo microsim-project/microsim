@@ -7,6 +7,10 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32G071: the RTC's calendar ticks on RTCCLK's falling edges, and counts
+  from the second edge after INIT is cleared, where it counted from the
+  fourth, as a revision B chip does. Reads of RTC_TR, RTC_DR and RTC_SSR, and
+  the calendar's overflow, come half a period earlier and two edges sooner.
 - STM32G071: the RTC takes a write of INIT or ALRxE at the first RTCCLK edge
   at least 15 bus cycles after it, as a revision B chip does. A write closer
   to an edge than that waits for the next one, where it was taken at once.

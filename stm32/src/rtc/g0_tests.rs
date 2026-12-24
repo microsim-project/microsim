@@ -68,7 +68,7 @@ pub(crate) fn unclocked_part(part: &'static Description) -> Bench {
     let mut mcu =
         Standalone::new(Config::new(part).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let mut b = Bench { mcu, ready: READY, period: 500 };
+    let mut b = Bench { mcu, ready: READY, period: 500, counts_after: 1 };
     enable(&mut b);
     b
 }
@@ -290,13 +290,14 @@ fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
     b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
     b.at(lse_edge(5)).set(reg::PRER, FAST).set(reg::TR, tr(0x10, 0, 0));
     b.set(reg::DR, DR_RESET).set(reg::ICSR, 0);
-    // Counting from edge 9, so seconds at edges 13 and 17.
-    b.at(lse_edge(14));
+    // Counting from edge 7, so seconds half a period, 244 cycles, before
+    // edges 11 and 15.
+    b.at(lse_edge(12));
     b.mcu.reset(Reset::External).unwrap();
     enable(&mut b);
-    b.at(lse_edge(17) - 1);
+    b.at(lse_edge(15) - 260);
     assert_eq!(b.time(), (tr(0x10, 0, 1), DR_RESET));
-    b.at(lse_edge(17));
+    b.at(lse_edge(15) - 230);
     assert_eq!(b.time(), (tr(0x10, 0, 2), DR_RESET));
 }
 
@@ -374,6 +375,52 @@ fn alrae_is_taken_at_the_first_edge_at_least_15_cycles_after_the_write() {
         b.at(b.edge(from + alraf));
         assert_eq!(b.read(reg::SR), Ok(ALRAF), "{before} cycles before the edge");
     }
+}
+
+/// RM0444 rev 6 section 30.3.10 has the calendar count again "after 4 RTCCLK
+/// clock cycles" once INIT is cleared. On a revision B STM32G071 on a
+/// NUCLEO-G071RB, with the edge s taking the write, ck_apre ticked at
+/// s + 0.5 + j (PREDIV_A + 1) for j from 1: on falling edges, the first after
+/// PREDIV_A + 1 periods. Measured for PREDIV_A 0, 1 and 3. The shadow
+/// registers changed in the same read as the calendar did with BYPSHAD.
+#[test]
+fn the_calendar_ticks_on_falling_edges_from_the_edge_after_init_is_cleared() {
+    for cr in [0, BYPSHAD] {
+        let mut b = bench();
+        b.enter_init().set(reg::PRER, 0x0001_0003).set(reg::CR, cr);
+        b.set(reg::TR, 0).set(reg::DR, DR_RESET);
+        let s = b.next_edge();
+        b.set(reg::ICSR, 0);
+        for (j, ss) in [(1, 2), (2, 1), (3, 0)] {
+            let tick = b.edge(s + 2 * j) + b.period / 2;
+            b.at(tick - 1);
+            assert_eq!(b.read(reg::SSR), Ok(ss + 1), "before tick {j}, CR {cr:#x}");
+            b.at(tick);
+            assert_eq!(b.read(reg::SSR), Ok(ss), "at tick {j}, CR {cr:#x}");
+        }
+    }
+}
+
+/// On a revision B STM32G071 on a NUCLEO-G071RB, with the edge s taking the
+/// setting of INIT, the calendar's last tick was at s + 0.5, and INITF read 1
+/// at s + 1. Read with BYPSHAD.
+#[test]
+fn the_calendar_stops_after_the_falling_edge_after_init_is_set() {
+    let mut b = bench();
+    b.start(FAST, BYPSHAD, 0, DR_RESET);
+    b.at(b.edge(20) + 10);
+    let ss = b.read(reg::SSR).unwrap();
+    // Edge 21 takes the write. SS steps at 20.5 and 21.5.
+    b.set(reg::ICSR, INIT);
+    b.at(b.edge(21) + b.period / 2 - 1);
+    assert_eq!(b.read(reg::SSR), Ok((ss + 3) % 4));
+    b.at(b.edge(21) + b.period / 2);
+    assert_eq!(b.read(reg::SSR), Ok((ss + 2) % 4), "the tick at s + 0.5");
+    assert_eq!(b.icsr() & INITF, 0);
+    b.at(b.edge(22));
+    assert_eq!(b.icsr() & INITF, INITF);
+    b.at(b.edge(24));
+    assert_eq!(b.read(reg::SSR), Ok((ss + 2) % 4), "no tick after it");
 }
 
 /// Run to the edges `edges` in turn, and check that WUTF rises at each. Clear

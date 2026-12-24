@@ -115,6 +115,16 @@
 //! NUCLEO-G071RB at PCLK of 16 MHz and of 4 MHz. INITF rises at the edge
 //! after that one, and the alarm catches the ticks of ck_apre after it.
 //!
+//! Its calendar ticks on RTCCLK's falling edges, as on that chip. After INIT
+//! is cleared, with the edge s taking the write, ck_apre ticks at s + 0.5 +
+//! j (PREDIV_A + 1) for j from 1, where RM0444 rev 6 section 30.3.10 has it
+//! count "after 4 RTCCLK clock cycles". After INIT is set, the last tick is
+//! at s + 0.5. An alarm's flag rises at the rising edge after its tick, and
+//! the shadow registers change with the calendar, as the chip showed. A
+//! single write of RTC_PRER takes. The model keeps TAMP's prescaler and the
+//! timestamp on the rising edges that the calendar's ticks come before,
+//! which no measurement has settled.
+//!
 //! A system reset leaves the calendar counting and keeps the registers, but
 //! for the shadow registers, INIT, INITF and RSF (RM0444 section 30.3.10).
 //!
@@ -358,6 +368,11 @@ pub struct Layout {
     /// INIT or ALRxE must come for that edge to take it. Otherwise the first
     /// edge after the write takes it, whenever it comes.
     write_cutoff: Option<u64>,
+    /// Its calendar ticks on RTCCLK's falling edges: the tick the model counts
+    /// at an edge comes half a period before it. And it counts from the edge
+    /// after the one that takes the clearing of INIT, where otherwise it
+    /// counts from the fourth edge after the write.
+    falling_ticks: bool,
 }
 
 pub const C0: Layout = Layout {
@@ -373,6 +388,7 @@ pub const C0: Layout = Layout {
     outputs: false,
     alarm_write_flags: true,
     write_cutoff: None,
+    falling_ticks: false,
 };
 
 pub const G0: Layout = Layout {
@@ -388,6 +404,7 @@ pub const G0: Layout = Layout {
     outputs: true,
     alarm_write_flags: false,
     write_cutoff: Some(15),
+    falling_ticks: true,
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -1012,6 +1029,21 @@ impl Regs {
         Regs::rtcclk(cx).and_then(|clock| clock.edge_at_or_after(time)).unwrap_or(0)
     }
 
+    /// Half of RTCCLK's period, by which [`Layout::falling_ticks`] brings a
+    /// tick forward, or zero.
+    fn half_period(&self, cx: &BusCx) -> Time {
+        match Regs::rtcclk(cx) {
+            Some(clock) if self.layout.falling_ticks => Time::from_ps(500_000_000_000 / clock.hz()),
+            _ => Time::ZERO,
+        }
+    }
+
+    /// The last RTCCLK edge whose tick of ck_apre has come by the cycle being
+    /// processed: see [`Layout::falling_ticks`].
+    fn calendar_edge(&self, cx: &BusCx) -> Option<u64> {
+        Regs::rtcclk(cx)?.edge_at_or_before(Regs::now(cx) + self.half_period(cx))
+    }
+
     fn prediv_a(&self) -> u64 {
         u64::from(self.prer >> 16 & 0x7F) + 1
     }
@@ -1076,7 +1108,7 @@ impl Regs {
                 from + ticks * self.prediv_a()
             }
         };
-        Regs::rtcclk(cx)?.edge(edge)
+        Some(Regs::rtcclk(cx)?.edge(edge)? - self.half_period(cx))
     }
 
     /// The first edge from which copies to the shadow registers are made,
@@ -1093,7 +1125,8 @@ impl Regs {
         if self.init.is_some() {
             return (self.held.0, self.held.1, self.shadow.2);
         }
-        let copy = self.copies_from().zip(Regs::edge(cx)).filter(|&(from, edge)| edge >= from);
+        let copy =
+            self.copies_from().zip(self.calendar_edge(cx)).filter(|&(from, edge)| edge >= from);
         match copy {
             Some((_, edge)) => self.calendar_at(Some(edge)),
             None => self.shadow,
@@ -1133,7 +1166,7 @@ impl Regs {
     /// Section 24.6.4: INITS is set "when the calendar year field is
     /// different from 0".
     fn inits(&self, cx: &BusCx) -> bool {
-        self.calendar_at(Regs::edge(cx)).1 >> 16 & 0xFF != 0
+        self.calendar_at(self.calendar_edge(cx)).1 >> 16 & 0xFF != 0
     }
 
     // ---- the alarms ----
@@ -1676,7 +1709,7 @@ impl Regs {
     fn read_calendar(&mut self, offset: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
         self.check_placed(cx)?;
         if self.cr & BYPSHAD != 0 {
-            let (tr, dr, ss) = self.calendar_at(Regs::edge(cx));
+            let (tr, dr, ss) = self.calendar_at(self.calendar_edge(cx));
             return Ok(match offset {
                 reg::TR => tr,
                 reg::DR => dr,
@@ -1861,8 +1894,12 @@ impl Regs {
                 what: "RTC_TR and RTC_DR not holding a time and a date in the format FMT gives",
             });
         };
-        // Counting starts again at the fourth edge after the write.
-        let from = Regs::next_edge(cx) + 3;
+        // Counting starts again at the fourth edge after the write, or at the
+        // edge after the one that takes it.
+        let from = match self.layout.falling_ticks {
+            true => self.taking_edge(cx) + 1,
+            false => Regs::next_edge(cx) + 3,
+        };
         self.counter =
             Some(Counter { seconds, weekday, ss: self.prediv_s(), from: Some(from), stop: None });
         self.init = None;

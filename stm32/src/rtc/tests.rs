@@ -82,6 +82,9 @@ pub(crate) struct Bench {
     /// The first edge of RTCCLK, and its period, in cycles.
     pub ready: u64,
     pub period: u64,
+    /// The edges from the one after INIT is cleared to the one from which the
+    /// calendar counts.
+    pub counts_after: u64,
 }
 
 /// A C031 sleeping in a WFI loop, with the RTC's bus clock enabled and, from
@@ -119,7 +122,7 @@ fn lse_bench() -> Bench {
 fn on(config: Config) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let mut b = Bench { mcu, ready: READY, period: PERIOD };
+    let mut b = Bench { mcu, ready: READY, period: PERIOD, counts_after: 3 };
     b.enable();
     b
 }
@@ -185,11 +188,11 @@ impl Bench {
 
     /// Set the calendar with RTC_PRER `prer` and RTC_CR `cr` in initialisation
     /// mode, and leave it. The edge from which the calendar counts: the
-    /// fourth after INIT is cleared.
+    /// fourth after INIT is cleared, or on the G0 the second.
     pub fn start(&mut self, prer: u32, cr: u32, time: u32, date: u32) -> u64 {
         self.enter_init().set(reg::PRER, prer).set(reg::CR, cr);
         self.set(reg::TR, time).set(reg::DR, date);
-        let from = self.next_edge() + 3;
+        let from = self.next_edge() + self.counts_after;
         self.set(reg::ICSR, 0);
         from
     }

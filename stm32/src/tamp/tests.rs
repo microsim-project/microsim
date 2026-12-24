@@ -233,9 +233,11 @@ fn the_calendars_overflow_erases_the_backup_registers() {
     let mut b = bench();
     let overflow = before_the_overflow(&mut b);
     fill(&mut b);
-    b.at(b.edge(overflow) - 1);
+    // It ticks on a falling edge, half a period before the rising one.
+    let tick = b.edge(overflow) - b.period / 2;
+    b.at(tick - 1);
     assert_eq!((read(&mut b, reg::SR), backup(&mut b)), (Ok(0), filled()));
-    b.at(b.edge(overflow) + 1);
+    b.at(tick + 1);
     assert_eq!((read(&mut b, reg::SR), backup(&mut b)), (Ok(ITAMP5), [0; 5]));
     fill(&mut b);
     assert_eq!(backup(&mut b), [0; 5]);
@@ -264,9 +266,10 @@ fn the_calendar_can_overflow_again() {
         // with SS at 4.
         let time = tr(0x23, 0x59, 0x56);
         let overflow = b.start(0x0001_0004, 0, time, dr(0x99, 4, 0x12, 0x31)) + 30;
-        b.at(b.edge(overflow) - 1);
+        let tick = b.edge(overflow) - b.period / 2;
+        b.at(tick - 1);
         assert_eq!(read(&mut b, reg::SR), Ok(0));
-        b.at(b.edge(overflow) + 1);
+        b.at(tick + 1);
         assert_eq!(read(&mut b, reg::SR), Ok(ITAMP5));
         set(&mut b, reg::SCR, ITAMP5);
     }
