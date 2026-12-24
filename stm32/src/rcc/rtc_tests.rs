@@ -128,7 +128,8 @@ fn the_rtc_asks_for_the_lsi_while_it_clocks_the_rtc() {
 /// RTCSEL "cannot be changed anymore unless the RTC domain is reset".
 ///
 /// RM0490 rev 6 section 6.4.22. Not settled: what a write that would change
-/// it does on hardware. The model refuses it.
+/// it does on the C0. The model refuses it. A revision B STM32G071 ignores
+/// the change: see `rtcsel_ignores_a_change_until_the_rtc_domain_is_reset`.
 #[test]
 fn rtcsel_stays_until_the_rtc_domain_is_reset() {
     let mut b = bench();

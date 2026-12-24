@@ -55,6 +55,26 @@ fn bdcr_ignores_writes_until_dbp_allows_them() {
     assert_eq!(b.read(BDCR, Size::Word), Ok(RTCSEL_LSI));
 }
 
+/// RM0444 rev 6 section 5.4.23: RTCSEL "cannot be changed anymore unless
+/// the RTC domain is reset". The manual does not say what a write that would
+/// change it does. A revision B STM32G071 on a NUCLEO-G071RB ignored the
+/// change and took the rest of the write: 0x8100 written over 0x8200 read
+/// back 0x8200.
+#[test]
+fn rtcsel_ignores_a_change_until_the_rtc_domain_is_reset() {
+    let mut b = g0();
+    b.shared.dbp = true;
+    b.write(BDCR, Size::Word, RTCSEL_LSI | RTCEN).unwrap();
+    b.write(BDCR, Size::Word, RTCSEL_LSE | RTCEN).unwrap();
+    assert_eq!(b.read(BDCR, Size::Word), Ok(RTCSEL_LSI | RTCEN));
+    b.write(BDCR, Size::Word, 0).unwrap();
+    assert_eq!(b.read(BDCR, Size::Word), Ok(RTCSEL_LSI));
+    b.write(BDCR, Size::Word, RTCRST).unwrap();
+    b.write(BDCR, Size::Word, 0).unwrap();
+    b.write(BDCR, Size::Word, RTCSEL_LSE).unwrap();
+    assert_eq!(b.read(BDCR, Size::Word), Ok(RTCSEL_LSE));
+}
+
 /// RM0444 rev 6 section 5.4.23: LSEDRV has two bits, from low to high
 /// drive. Section 5.2.5: it may be lowered while LSEON is set, but not
 /// raised.

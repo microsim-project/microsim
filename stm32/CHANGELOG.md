@@ -7,6 +7,9 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32G071: a write to RCC_BDCR that would change RTCSEL once it is set
+  keeps RTCSEL and takes the rest of the write, as a revision B chip does. It
+  faulted before.
 - STM32G071: TAMP_IN1 on PC13, in the RTC domain, sees its pin while TAMP1E
   is clear, so that enabling it at its active level no longer sets TAMP1F.
   TAMP_IN2 on PA0 still does, as a revision B chip has it.

@@ -75,15 +75,14 @@
 //! LSION = 0 if the LSI is requested [...] by the RTC"). RCC puts both back
 //! into what the peripherals share, which a reset puts back to power-on.
 //! The RTC sees its clock and its domain's resets in [`RtcDomain`]. RTCSEL
-//! is kept once set, until the domain is reset (section 6.4.22).
+//! is kept once set, until the domain is reset (section 6.4.22). The C0
+//! faults on a write that changes it. A revision B STM32G071 on a
+//! NUCLEO-G071RB ignores the change and takes the rest of the write.
 //!
 //! RCC_CSR1's LSEON runs the LSE from the crystal on its pins, and LSERDY
 //! tells when it is ready: see [`crate::crystal`]. The LSE is in the RTC
 //! domain, so it runs on through other resets. LSEDRV is kept, and may not
 //! be raised while LSEON is set (section 6.2.4).
-// TODO: measure on hardware: whether the RTC asks for the LSI with RTCSEL
-// alone or only with RTCEN too (the model: with both), and what a write that
-// changes RTCSEL once it is set does (the model: a fault).
 //!
 //! RCC_CR's HSEON runs the HSE from the crystal on its pins, or with HSEBYP
 //! from a clock on one of them, and HSERDY tells when it is ready: see
@@ -1433,7 +1432,7 @@ impl Rcc {
         if value & !(CSR1_BITS | self.layout.lsedrv) != 0 {
             return Err(RESERVED);
         }
-        let value = value & !(LSERDY | LSECSSD);
+        let mut value = value & !(LSERDY | LSECSSD);
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_lse(value, now)?;
         if value & LSECSSON != 0 {
@@ -1458,7 +1457,7 @@ impl Rcc {
                 self.reset_rtc_domain(cx);
             }
         } else {
-            self.check_rtcsel(value)?;
+            value = self.check_rtcsel(value)?;
         }
         let found = match value & !self.csr1 & LSEON {
             0 => None,
@@ -1497,22 +1496,30 @@ impl Rcc {
         Ok(())
     }
 
-    /// Refuse an RTCSEL in RCC_CSR1 `value` that the domain or the model does
-    /// not allow.
-    fn check_rtcsel(&self, value: u32) -> Result<(), PeripheralFault> {
+    /// RCC_CSR1 `value` with the RTCSEL that the domain keeps, or a refusal
+    /// of an RTCSEL that the domain or the model does not allow.
+    ///
+    /// Once RTCSEL is set, the C0 refuses a change of it. The G0 keeps it and
+    /// takes the rest of the write, as a revision B STM32G071 on a
+    /// NUCLEO-G071RB did: 0x8100 written over 0x8200 read back 0x8200.
+    fn check_rtcsel(&self, value: u32) -> Result<u32, PeripheralFault> {
         let old = self.csr1 & RTCSEL;
-        if old != 0 && value & RTCSEL != old {
-            return Err(self.refused(
-                "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain reset allows",
-                "a change of RCC_BDCR's RTCSEL once set, which only an RTC domain reset allows",
-            ));
-        }
+        let value = match self.layout.series {
+            Series::G0 if old != 0 => value & !RTCSEL | old,
+            _ if old != 0 && value & RTCSEL != old => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain \
+                           reset allows",
+                });
+            }
+            _ => value,
+        };
         match value & RTCSEL {
             RTCSEL => Err(self.refused(
                 "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
                 "HSE/32 as the RTC clock (RCC_BDCR RTCSEL)",
             )),
-            _ => Ok(()),
+            _ => Ok(value),
         }
     }
 
