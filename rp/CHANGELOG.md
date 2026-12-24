@@ -24,6 +24,7 @@ What changes for users of `microsim-rp`.
   divisor of 1.
 - RP2040: the DMA sends and receives through the UARTs, paced by their DREQs, and
   UARTDMACR has a model.
+- RP2040: models the SIO's interpolators.
 
 ## 0.1.0
 

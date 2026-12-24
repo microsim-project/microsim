@@ -1,7 +1,8 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1.
 //!
-//! CPUID, the registers of the pins, the spinlocks and the integer divider are
-//! modelled, the last in [`divider`]. The chip has one processor here, core 0,
+//! CPUID, the registers of the pins, the spinlocks, the integer divider and the
+//! interpolators are modelled, the last two in [`divider`] and
+//! [`interpolator`]. The chip has one processor here, core 0,
 //! so CPUID reads 0. On the chip, core 1 sleeps in the boot ROM until core 0
 //! wakes it through the SIO's FIFOs, which have no model.
 //!
@@ -17,10 +18,12 @@
 //! firmware holds already.
 
 mod divider;
+mod interpolator;
 
 use microsim_core::peripheral::BusCx;
 
 use self::divider::Divider;
+use self::interpolator::Interpolator;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::pad::Pad;
@@ -69,6 +72,38 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "DIV_QUOTIENT", offset: 0x070, reset: Some(0) },
     Modelled { name: "DIV_REMAINDER", offset: 0x074, reset: Some(0) },
     Modelled { name: "DIV_CSR", offset: 0x078, reset: Some(1) },
+    Modelled { name: "INTERP0_ACCUM0", offset: 0x080, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM1", offset: 0x084, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE0", offset: 0x088, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE1", offset: 0x08c, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE2", offset: 0x090, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_LANE0", offset: 0x094, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_LANE1", offset: 0x098, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_FULL", offset: 0x09c, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_LANE0", offset: 0x0a0, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_LANE1", offset: 0x0a4, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_FULL", offset: 0x0a8, reset: Some(0) },
+    Modelled { name: "INTERP0_CTRL_LANE0", offset: 0x0ac, reset: Some(0) },
+    Modelled { name: "INTERP0_CTRL_LANE1", offset: 0x0b0, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM0_ADD", offset: 0x0b4, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM1_ADD", offset: 0x0b8, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE_1AND0", offset: 0x0bc, reset: None },
+    Modelled { name: "INTERP1_ACCUM0", offset: 0x0c0, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM1", offset: 0x0c4, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE0", offset: 0x0c8, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE1", offset: 0x0cc, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE2", offset: 0x0d0, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_LANE0", offset: 0x0d4, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_LANE1", offset: 0x0d8, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_FULL", offset: 0x0dc, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_LANE0", offset: 0x0e0, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_LANE1", offset: 0x0e4, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_FULL", offset: 0x0e8, reset: Some(0) },
+    Modelled { name: "INTERP1_CTRL_LANE0", offset: 0x0ec, reset: Some(0) },
+    Modelled { name: "INTERP1_CTRL_LANE1", offset: 0x0f0, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM0_ADD", offset: 0x0f4, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM1_ADD", offset: 0x0f8, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE_1AND0", offset: 0x0fc, reset: None },
     Modelled { name: "SPINLOCK0", offset: 0x100, reset: Some(0) },
     Modelled { name: "SPINLOCK1", offset: 0x104, reset: Some(0) },
     Modelled { name: "SPINLOCK2", offset: 0x108, reset: Some(0) },
@@ -129,12 +164,20 @@ fn inputs(pads: &[Pad], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused
     Ok(value)
 }
 
+/// Which interpolator the register at `offset` is in, and where in it.
+fn interpolator(offset: u32) -> (usize, u32) {
+    let at = offset - interpolator::FIRST;
+    ((at / interpolator::SIZE) as usize, at % interpolator::SIZE)
+}
+
 #[derive(Default)]
 pub(crate) struct Sio {
     /// The spinlocks that are claimed, one bit each.
     locks: u32,
     /// The divider of processor 0.
     divider: Divider,
+    /// The interpolators INTERP0 and INTERP1 of processor 0.
+    interpolators: [Interpolator; 2],
     /// How often the power-on state machine had reset the SIO when its
     /// registers were last accessed.
     resets: u32,
@@ -198,6 +241,10 @@ impl Block for Sio {
                 Ok(if free { lock } else { 0 })
             }
             divider::FIRST..=divider::LAST => self.divider.read(offset, cx),
+            interpolator::FIRST..=interpolator::LAST => {
+                let (number, register) = interpolator(offset);
+                self.interpolators[number].read(register)
+            }
             // Write-only in tables 22 to 24, 26 to 28, 30 to 32 and 34 to
             // 36, which do not say what a read returns.
             GPIO_OUT..=GPIO_HI_OE_XOR => {
@@ -224,6 +271,10 @@ impl Block for Sio {
                 Ok(())
             }
             divider::FIRST..=divider::LAST => self.divider.write(offset, value, cx),
+            interpolator::FIRST..=interpolator::LAST => {
+                let (number, register) = interpolator(offset);
+                self.interpolators[number].write(number, register, value)
+            }
             GPIO_OUT..=GPIO_HI_OE_XOR => {
                 let hi = offset >= GPIO_HI_OUT;
                 let enables = matches!(offset & !0xC, GPIO_OE | GPIO_HI_OE);
@@ -253,7 +304,7 @@ impl Block for Sio {
     }
 
     /// RESETS has no reset for the SIO. A reset of the chip releases the
-    /// spinlocks and resets the divider.
+    /// spinlocks and resets the divider and the interpolators.
     fn reset(&mut self) {
         *self = Sio { resets: self.resets, ..Sio::default() };
     }

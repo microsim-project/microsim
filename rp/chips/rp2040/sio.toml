@@ -1,7 +1,7 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From SIO. CPUID, the registers of the pins, the spinlocks and the divider are
-# checked against the RP2040 datasheet, build 4c5ccacb2c2f. Table 18 has CPUID at
-# offset 0x000, read-only, with a reset value of "undef". The model supplies
+# From SIO. CPUID, the registers of the pins, the spinlocks, the divider and the
+# interpolators are checked against the RP2040 datasheet, build 4c5ccacb2c2f.
+# Table 18 has CPUID at offset 0x000, read-only, with a reset value of "undef". The model supplies
 # the value. Table 17 has GPIO_IN at offset 0x004 and GPIO_HI_IN at 0x008.
 # Table 19 has bits 29 to 0 of the first as the "Input value for GPIO0...29",
 # and table 20 bits 5 to 0 of the second as the "Input value on QSPI IO", both
@@ -13,6 +13,8 @@
 # has SPINLOCK_ST at 0x05C and SPINLOCK0 to SPINLOCK31 at 0x100 to 0x17C, and
 # tables 40 and 80 their 32 bits, with a reset value of 0. Table 17 has the
 # divider's registers at 0x060 to 0x078, and tables 41 to 47 their reset values.
+# It has the interpolators' at 0x080 to 0x0FC, and tables 48 to 79 their reset
+# values.
 
 interrupts = ["IRQ_PROC0", "IRQ_PROC1"]
 
@@ -47,38 +49,38 @@ DIV_SDIVISOR = { offset = 0x6C, reset = 0x0000_0000, checked = true }
 DIV_QUOTIENT = { offset = 0x70, reset = 0x0000_0000, checked = true }
 DIV_REMAINDER = { offset = 0x74, reset = 0x0000_0000, checked = true }
 DIV_CSR = { offset = 0x78, reset = 0x0000_0001, checked = true }
-INTERP0_ACCUM0 = { offset = 0x80, reset = 0x0000_0000 }
-INTERP0_ACCUM1 = { offset = 0x84, reset = 0x0000_0000 }
-INTERP0_BASE0 = { offset = 0x88, reset = 0x0000_0000 }
-INTERP0_BASE1 = { offset = 0x8C, reset = 0x0000_0000 }
-INTERP0_BASE2 = { offset = 0x90, reset = 0x0000_0000 }
-INTERP0_POP_LANE0 = { offset = 0x94, reset = 0x0000_0000 }
-INTERP0_POP_LANE1 = { offset = 0x98, reset = 0x0000_0000 }
-INTERP0_POP_FULL = { offset = 0x9C, reset = 0x0000_0000 }
-INTERP0_PEEK_LANE0 = { offset = 0xA0, reset = 0x0000_0000 }
-INTERP0_PEEK_LANE1 = { offset = 0xA4, reset = 0x0000_0000 }
-INTERP0_PEEK_FULL = { offset = 0xA8, reset = 0x0000_0000 }
-INTERP0_CTRL_LANE0 = { offset = 0xAC, reset = 0x0000_0000 }
-INTERP0_CTRL_LANE1 = { offset = 0xB0, reset = 0x0000_0000 }
-INTERP0_ACCUM0_ADD = { offset = 0xB4, reset = 0x0000_0000 }
-INTERP0_ACCUM1_ADD = { offset = 0xB8, reset = 0x0000_0000 }
-INTERP0_BASE_1AND0 = { offset = 0xBC, reset = 0x0000_0000 }
-INTERP1_ACCUM0 = { offset = 0xC0, reset = 0x0000_0000 }
-INTERP1_ACCUM1 = { offset = 0xC4, reset = 0x0000_0000 }
-INTERP1_BASE0 = { offset = 0xC8, reset = 0x0000_0000 }
-INTERP1_BASE1 = { offset = 0xCC, reset = 0x0000_0000 }
-INTERP1_BASE2 = { offset = 0xD0, reset = 0x0000_0000 }
-INTERP1_POP_LANE0 = { offset = 0xD4, reset = 0x0000_0000 }
-INTERP1_POP_LANE1 = { offset = 0xD8, reset = 0x0000_0000 }
-INTERP1_POP_FULL = { offset = 0xDC, reset = 0x0000_0000 }
-INTERP1_PEEK_LANE0 = { offset = 0xE0, reset = 0x0000_0000 }
-INTERP1_PEEK_LANE1 = { offset = 0xE4, reset = 0x0000_0000 }
-INTERP1_PEEK_FULL = { offset = 0xE8, reset = 0x0000_0000 }
-INTERP1_CTRL_LANE0 = { offset = 0xEC, reset = 0x0000_0000 }
-INTERP1_CTRL_LANE1 = { offset = 0xF0, reset = 0x0000_0000 }
-INTERP1_ACCUM0_ADD = { offset = 0xF4, reset = 0x0000_0000 }
-INTERP1_ACCUM1_ADD = { offset = 0xF8, reset = 0x0000_0000 }
-INTERP1_BASE_1AND0 = { offset = 0xFC, reset = 0x0000_0000 }
+INTERP0_ACCUM0 = { offset = 0x80, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
+INTERP0_BASE0 = { offset = 0x88, reset = 0x0000_0000, checked = true }
+INTERP0_BASE1 = { offset = 0x8C, reset = 0x0000_0000, checked = true }
+INTERP0_BASE2 = { offset = 0x90, reset = 0x0000_0000, checked = true }
+INTERP0_POP_LANE0 = { offset = 0x94, reset = 0x0000_0000, checked = true }
+INTERP0_POP_LANE1 = { offset = 0x98, reset = 0x0000_0000, checked = true }
+INTERP0_POP_FULL = { offset = 0x9C, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_LANE0 = { offset = 0xA0, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_LANE1 = { offset = 0xA4, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_FULL = { offset = 0xA8, reset = 0x0000_0000, checked = true }
+INTERP0_CTRL_LANE0 = { offset = 0xAC, reset = 0x0000_0000, checked = true }
+INTERP0_CTRL_LANE1 = { offset = 0xB0, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM0_ADD = { offset = 0xB4, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM1_ADD = { offset = 0xB8, reset = 0x0000_0000, checked = true }
+INTERP0_BASE_1AND0 = { offset = 0xBC, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM0 = { offset = 0xC0, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM1 = { offset = 0xC4, reset = 0x0000_0000, checked = true }
+INTERP1_BASE0 = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+INTERP1_BASE1 = { offset = 0xCC, reset = 0x0000_0000, checked = true }
+INTERP1_BASE2 = { offset = 0xD0, reset = 0x0000_0000, checked = true }
+INTERP1_POP_LANE0 = { offset = 0xD4, reset = 0x0000_0000, checked = true }
+INTERP1_POP_LANE1 = { offset = 0xD8, reset = 0x0000_0000, checked = true }
+INTERP1_POP_FULL = { offset = 0xDC, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_LANE0 = { offset = 0xE0, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_LANE1 = { offset = 0xE4, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_FULL = { offset = 0xE8, reset = 0x0000_0000, checked = true }
+INTERP1_CTRL_LANE0 = { offset = 0xEC, reset = 0x0000_0000, checked = true }
+INTERP1_CTRL_LANE1 = { offset = 0xF0, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM0_ADD = { offset = 0xF4, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM1_ADD = { offset = 0xF8, reset = 0x0000_0000, checked = true }
+INTERP1_BASE_1AND0 = { offset = 0xFC, reset = 0x0000_0000, checked = true }
 SPINLOCK0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
 SPINLOCK1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
 SPINLOCK2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
