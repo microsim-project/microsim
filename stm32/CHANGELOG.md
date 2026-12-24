@@ -7,6 +7,11 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32G071: ALRAWF and ALRBWF in RTC_ICSR always read 1, and RTC_ALRMAR and
+  RTC_ALRMBR ignore a write while their alarm is enabled outside
+  initialisation mode, as a revision B chip has them. Before, the flags fell
+  while the alarm was enabled or in initialisation mode, and such a write
+  faulted.
 - STM32G071: a write to RCC_BDCR that would change RTCSEL once it is set
   keeps RTCSEL and takes the rest of the write, as a revision B chip does. It
   faulted before.

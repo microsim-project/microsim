@@ -102,10 +102,16 @@
 //!
 //! # The STM32G071
 //!
-//! The G071's RTC has alarm B too, which is as alarm A. ALRBWF and WUTWF in
-//! RTC_ICSR are flags, where the C0 has reserved bits that read 1. A system
-//! reset leaves the calendar counting and keeps the registers, but for the
-//! shadow registers, INIT, INITF and RSF (RM0444 section 30.3.10).
+//! The G071's RTC has alarm B too, which is as alarm A. WUTWF in RTC_ICSR is
+//! a flag, where the C0 has a reserved bit that reads 1. ALRAWF and ALRBWF
+//! fall while their alarm is enabled or in initialisation mode (RM0444 rev 6
+//! section 30.6.4), but on a revision B STM32G071 on a NUCLEO-G071RB both
+//! read 1 throughout, and RTC_ALRMAR and RTC_ALRMBR ignored a write while
+//! their alarm was enabled. The model follows the chip. A write to
+//! RTC_ALRMASSR or RTC_ALRMBSSR then, which was not measured, is a fault.
+//!
+//! A system reset leaves the calendar counting and keeps the registers, but
+//! for the shadow registers, INIT, INITF and RSF (RM0444 section 30.3.10).
 //!
 //! Its registers are in the RTC domain, behind PWR_CR1's DBP (RM0444 sections
 //! 4.1.2 and 30.3.8). A write to any of them while DBP is clear is a fault, as
@@ -340,6 +346,9 @@ pub struct Layout {
     timestamp: bool,
     /// It has a model of the outputs: see [`output`].
     outputs: bool,
+    /// Its ALRxWF fall while their alarm is enabled or in initialisation
+    /// mode, as the manuals have them. Otherwise they always read 1.
+    alarm_write_flags: bool,
 }
 
 pub const C0: Layout = Layout {
@@ -353,6 +362,7 @@ pub const C0: Layout = Layout {
                    4 section 2.7.1)",
     timestamp: false,
     outputs: false,
+    alarm_write_flags: true,
 };
 
 pub const G0: Layout = Layout {
@@ -366,6 +376,7 @@ pub const G0: Layout = Layout {
                    6 section 2.10.1)",
     timestamp: true,
     outputs: true,
+    alarm_write_flags: false,
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -1094,6 +1105,11 @@ impl Regs {
         from == 0 || Regs::edge(cx).is_some_and(|edge| edge >= from)
     }
 
+    /// Alarm `i`'s write flag, ALRAWF or ALRBWF.
+    fn alarm_writable(&self, i: usize, cx: &BusCx) -> bool {
+        !self.layout.alarm_write_flags || self.writable(i, cx)
+    }
+
     /// Section 24.6.4: INITS is set "when the calendar year field is
     /// different from 0".
     fn inits(&self, cx: &BusCx) -> bool {
@@ -1673,7 +1689,7 @@ impl Regs {
     fn icsr(&self, cx: &BusCx) -> u32 {
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
         let others = if self.layout.events == 3 {
-            flag(self.writable(1, cx), ALRBWF) | flag(self.writable(WAKEUP, cx), WUTWF)
+            flag(self.alarm_writable(1, cx), ALRBWF) | flag(self.writable(WAKEUP, cx), WUTWF)
         } else {
             ICSR_RESERVED
         };
@@ -1682,7 +1698,7 @@ impl Regs {
             | flag(self.initf(cx), INITF)
             | flag(self.rsf(cx), RSF)
             | flag(self.inits(cx), INITS)
-            | flag(self.writable(0, cx), ALRAWF)
+            | flag(self.alarm_writable(0, cx), ALRAWF)
     }
 
     fn read_register(
@@ -1995,7 +2011,10 @@ impl Regs {
 
     /// Write alarm `i`'s RTC_ALRMxSSR if `sub_second`, or its RTC_ALRMxR.
     ///
-    /// They take writes while ALRxWF or INITF is set.
+    /// They take writes while ALRxWF or INITF is set. Where ALRxWF always
+    /// reads 1, they take writes while the alarm is disabled or in
+    /// initialisation mode, and RTC_ALRMxR ignores them otherwise, as on a
+    /// revision B STM32G071.
     fn write_alarm(
         &mut self,
         i: usize,
@@ -2008,7 +2027,17 @@ impl Regs {
                 what: "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR",
             });
         }
-        if !self.writable(i, cx) && !self.initf(cx) {
+        let enabled = self.cr & ALRAE << i != 0 && !self.initf(cx);
+        if !self.layout.alarm_write_flags && enabled {
+            if sub_second {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write to RTC_ALRMASSR or RTC_ALRMBSSR while its alarm is enabled, \
+                           outside initialisation mode",
+                });
+            }
+            return Ok(());
+        }
+        if self.layout.alarm_write_flags && !self.writable(i, cx) && !self.initf(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a write to an alarm's registers while its write flag in RTC_ICSR is clear, \
                        outside initialisation mode",

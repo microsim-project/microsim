@@ -178,44 +178,75 @@ fn alarm_b_compares_the_low_bits_of_ss() {
     assert_eq!(b.read(reg::SR), Ok(ALRBF));
 }
 
-/// Alarm B's registers take writes while ALRBWF is set: from the second RTCCLK
-/// edge after ALRBE is cleared, whatever alarm A does.
-///
-/// RM0444 rev 6 sections 30.3.8 and 30.6.4.
+/// ALRAWF and ALRBWF are "cleared by hardware in initialization mode" and set
+/// "after the ALRxE bit has been set to 0" (RM0444 rev 6 section 30.6.4). A
+/// revision B STM32G071 on a NUCLEO-G071RB read both as 1 throughout: after
+/// the RTC domain's reset, in initialisation mode, after it, and with ALRAE
+/// and ALRBE set and cleared, sampled eight times per RTCCLK period.
 #[test]
-fn alarm_bs_registers_take_writes_only_while_alrbwf_is_set() {
+fn alrawf_and_alrbwf_read_1_whatever_the_alarms_do() {
+    let mut b = bench();
+    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
+    b.enter_init();
+    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
+    b.set(reg::ICSR, 0);
+    b.set(reg::ALRMBR, EACH_SECOND).set(reg::ALRMAR, EACH_SECOND);
+    b.set(reg::CR, ALRAE | ALRBE);
+    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
+    b.set(reg::CR, 0);
+    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
+}
+
+/// The alarm registers "can be written only when ALRxWF is set to 1 in
+/// RTC_ICSR, or in initialization mode" (RM0444 rev 6 sections 30.6.12 and
+/// 30.6.14). On a revision B STM32G071 on a NUCLEO-G071RB, whose ALRxWF read
+/// 1, RTC_ALRMAR and RTC_ALRMBR ignored a write while their alarm was
+/// enabled, and took one four RTCCLK periods after it was disabled. As
+/// firmware cannot wait for ALRxWF, the model takes it at once. Not measured:
+/// RTC_ALRMxSSR while the alarm is enabled, which the model refuses.
+#[test]
+fn an_alarms_register_ignores_writes_while_the_alarm_is_enabled() {
     let mut b = bench();
     b.start(FAST, 0, 0, DR_RESET);
     b.set(reg::ALRMBR, EACH_SECOND).set(reg::ALRMAR, EACH_SECOND);
     b.set(reg::CR, ALRAE | ALRBE);
-    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), 0);
+    b.set(reg::ALRMBR, 0).set(reg::ALRMAR, 0);
+    assert_eq!((b.read(reg::ALRMAR), b.read(reg::ALRMBR)), (Ok(EACH_SECOND), Ok(EACH_SECOND)));
     let refusal = refused(
-        "a write to an alarm's registers while its write flag in RTC_ICSR is clear, outside \
+        "a write to RTC_ALRMASSR or RTC_ALRMBSSR while its alarm is enabled, outside \
          initialisation mode",
     );
-    assert_eq!(b.write(reg::ALRMBR, 0), refusal);
     assert_eq!(b.write(reg::ALRMBSSR, 0), refusal);
-    b.at(b.edge(20) + 10).set(reg::CR, ALRAE);
-    b.at(b.edge(22) - 1);
-    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), 0);
-    b.at(b.edge(22));
-    assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRBWF);
-    b.set(reg::ALRMBR, MSK4).set(reg::ALRMBSSR, 1 << 24);
+    b.set(reg::CR, ALRAE);
+    b.set(reg::ALRMBR, MSK4).set(reg::ALRMBSSR, 1 << 24).set(reg::ALRMAR, 0);
     assert_eq!((b.read(reg::ALRMBR), b.read(reg::ALRMBSSR)), (Ok(MSK4), Ok(1 << 24)));
-    assert_eq!(b.write(reg::ALRMAR, 0), refusal);
+    assert_eq!(b.read(reg::ALRMAR), Ok(EACH_SECOND));
 }
 
-/// WUTWF, ALRBWF and ALRAWF are "cleared by hardware in initialization mode".
+/// The alarm registers take writes in initialisation mode, whether or not
+/// their alarm is enabled.
+///
+/// RM0444 rev 6 sections 30.6.12 and 30.6.14.
+#[test]
+fn an_alarms_registers_take_writes_in_initialisation_mode() {
+    let mut b = bench();
+    b.start(FAST, 0, 0, DR_RESET);
+    b.set(reg::ALRMAR, EACH_SECOND).set(reg::CR, ALRAE);
+    b.enter_init();
+    b.set(reg::ALRMAR, MSK4).set(reg::ALRMASSR, 1 << 24);
+    assert_eq!((b.read(reg::ALRMAR), b.read(reg::ALRMASSR)), (Ok(MSK4), Ok(1 << 24)));
+}
+
+/// WUTWF is "cleared by hardware in initialization mode".
 ///
 /// RM0444 rev 6 section 30.6.4.
 #[test]
-fn the_write_flags_are_clear_in_initialisation_mode() {
+fn wutwf_is_clear_in_initialisation_mode() {
     let mut b = bench();
     b.enter_init();
-    assert_eq!(b.icsr() & (WUTWF | ALRBWF | ALRAWF), 0);
-    b.set(reg::ALRMBR, MSK4);
+    assert_eq!(b.icsr() & WUTWF, 0);
     b.set(reg::ICSR, 0);
-    assert_eq!(b.icsr() & (WUTWF | ALRBWF | ALRAWF), WUTWF | ALRBWF | ALRAWF);
+    assert_eq!(b.icsr() & WUTWF, WUTWF);
 }
 
 /// A system reset leaves the calendar counting, and the registers but for the
