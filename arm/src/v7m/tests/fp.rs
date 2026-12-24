@@ -297,10 +297,11 @@ fn vpush_vpop_vldm_and_vstm_move_consecutive_registers() {
 }
 
 /// With FPCCR.ASPEN set, as at reset, a floating-point instruction sets
-/// CONTROL.FPCA, and FPSCR takes FPDSCR's fields. One with FPCA set leaves
-/// FPSCR as it is. With ASPEN clear, FPCA stays clear.
+/// CONTROL.FPCA, and FPSCR takes FPDSCR's fields, with the rest clear. One
+/// with FPCA set leaves FPSCR as it is. With ASPEN clear, FPCA stays clear.
 ///
-/// DDI 0403E.e B1.6.3, ExecuteFPCheck(), B3.2.21 and B3.2.23.
+/// DDI 0403E.e B1.6.3, ExecuteFPCheck(), B3.2.21 and B3.2.23. The pseudocode
+/// keeps FPSCR's other fields, but a revision Y STM32F303RET6 clears them.
 #[test]
 fn a_new_fp_context_sets_fpca_and_takes_fpdscr() {
     let program = code(thumb_asm!(
@@ -318,7 +319,7 @@ fn a_new_fp_context_sets_fpca_and_takes_fpdscr() {
     let mut m = machine(&program);
     setup(ASPEN | LSPEN)(&mut m);
     m.step().unwrap();
-    assert_eq!((m.cpu.fpscr, m.cpu.control()), (0x07C0_009F, 4));
+    assert_eq!((m.cpu.fpscr, m.cpu.control()), (0x07C0_0000, 4));
     let m = run(&program, setup(ASPEN | LSPEN));
     assert_eq!((m.cpu.fpscr, m.cpu.r[2]), (0, 4));
     let mut m = machine(&program);
@@ -445,9 +446,9 @@ const HFRDY: u32 = 1 << 4;
 const MMRDY: u32 = 1 << 5;
 const BFRDY: u32 = 1 << 6;
 
-/// A machine whose Thread mode, with CONTROL from r3, uses the FPU, makes
-/// room for a padding word, and calls SVC. The SVC handler uses the FPU
-/// unless r2 is zero, and returns.
+/// A machine whose Thread mode, with CONTROL from r3, uses the FPU, sets
+/// FPSCR from r4, makes room for a padding word, and calls SVC. The SVC handler
+/// uses the FPU unless r2 is zero, and returns.
 fn fp_context_machine(setup: impl FnOnce(&mut M4)) -> M4 {
     let elf = thumb_asm!(
         cpu = "cortex-m4",
@@ -461,6 +462,7 @@ fn fp_context_machine(setup: impl FnOnce(&mut M4)) -> M4 {
         main:
             msr control, r3
             vmov s0, r0
+            vmsr fpscr, r4
             sub sp, #4
             svc #0
             b .
@@ -478,8 +480,7 @@ fn fp_context_machine(setup: impl FnOnce(&mut M4)) -> M4 {
     setup(&mut m);
     enable_fpu(&mut m);
     m.cpu.s[..16].copy_from_slice(&std::array::from_fn::<u32, 16, _>(|i| i as u32 + 1));
-    m.cpu.fpscr = 0x9F;
-    m.cpu.r[..4].copy_from_slice(&[0x1111, 0x2222, 1, 0]);
+    m.cpu.r[..5].copy_from_slice(&[0x1111, 0x2222, 1, 0, 0x9F]);
     m
 }
 
@@ -508,7 +509,7 @@ fn an_fp_context_stacks_the_extended_frame() {
         poke_scs(m, CCR, 0);
         poke_scs(m, FPCCR, ASPEN);
     });
-    for _ in 0..3 {
+    for _ in 0..4 {
         m.step().unwrap();
     }
     assert_eq!(m.step().unwrap(), 29);
@@ -538,7 +539,7 @@ fn an_fp_context_stacks_the_extended_frame() {
 #[test]
 fn lazy_stacking_saves_the_fp_state_on_first_use() {
     let mut m = fp_context_machine(|_| {});
-    for _ in 0..3 {
+    for _ in 0..4 {
         m.step().unwrap();
     }
     assert_eq!(m.step().unwrap(), 12);
@@ -571,7 +572,7 @@ fn lazy_stacking_saves_the_fp_state_on_first_use() {
 fn a_return_before_the_lazy_save_leaves_the_fp_state() {
     let mut m = fp_context_machine(|_| {});
     m.cpu.r[2] = 0;
-    for _ in 0..5 {
+    for _ in 0..6 {
         m.step().unwrap();
     }
     m.cpu.s[1] = 0x3333;
@@ -590,7 +591,7 @@ fn a_return_before_the_lazy_save_leaves_the_fp_state() {
 fn lazy_stacking_records_who_was_running() {
     let mut m = fp_context_machine(|m| poke_scs(m, SHCSR, 3 << 16));
     m.cpu.r[3] = 1;
-    for _ in 0..4 {
+    for _ in 0..5 {
         m.step().unwrap();
     }
     let fpccr = ASPEN | LSPEN | LSPACT | USER | THREAD | HFRDY | MMRDY | BFRDY;

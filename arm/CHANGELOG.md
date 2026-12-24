@@ -22,6 +22,9 @@ What changes for users of `microsim-arm`.
   cumulative flags. It stopped the run before. The cycles are those of the
   Cortex-M4 TRM's table 7-1, without the cycle an instruction waits for the
   result of the one before.
+- An ARMv7-M core's new floating-point context starts with FPSCR's flags and
+  NZCV clear, as on a revision Y STM32F303RET6. It kept them, as the
+  architecture's pseudocode does.
 - An ARMv7-M core no longer counts as asleep after an instruction that takes no
   cycles, such as a store right after a load. A chip with one stopped, or skipped
   the time until its next event.

@@ -151,7 +151,7 @@ const USER: u32 = 1 << 1;
 const LSPACT: u32 = 1 << 0;
 const FPCCR_FIELDS: u32 = ASPEN | LSPEN | MONRDY | BFRDY | MMRDY | HFRDY | THREAD | USER | LSPACT;
 /// FPDSCR's fields: AHP, DN, FZ and RMode (B3.2.23).
-pub const FPDSCR_FIELDS: u32 = 0x07C0_0000;
+const FPDSCR_FIELDS: u32 = 0x07C0_0000;
 /// What MVFR0 and MVFR1 read as on the Cortex-M4 (100166 0001-04 table
 /// 7-4).
 const MVFR0: u32 = 0x1011_0021;

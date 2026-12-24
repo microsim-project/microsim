@@ -12,7 +12,7 @@
 use super::{Access, Cpu, Exec, PPB_FIRST, PPB_LAST, PRESERVE_CYCLES, Thumb2, Trap, access_cycles};
 use crate::Bus;
 use crate::thumb2::float::{self, Timing};
-use crate::v7m::scs::{FPDSCR_FIELDS, Fault};
+use crate::v7m::scs::Fault;
 
 impl Cpu {
     /// An instruction in the coprocessor space, `op1` and `op2` its
@@ -97,12 +97,17 @@ impl Cpu {
     /// then the instruction runs again. With FPCCR.ASPEN, the first
     /// floating-point instruction of a context sets CONTROL.FPCA, and
     /// FPSCR takes FPDSCR's fields (DDI 0403E.e B1.6.3).
+    ///
+    /// The pseudocode keeps the rest of FPSCR, but a revision Y
+    /// STM32F303RET6 clears it: an FPU interrupt handler's first VMRS reads
+    /// 0 where the interrupted code left NZCV and DZC set, after automatic or
+    /// lazy stacking. Until then, the flags still drive the FPU's interrupt.
     pub(super) fn begin_fp(&mut self) -> Result<(), Trap> {
         if self.scs.lspact() {
             return Err(self.preserve_fp_state());
         }
         if self.scs.aspen() && !self.fpca {
-            self.fpscr = self.fpscr & !FPDSCR_FIELDS | self.scs.fpdscr();
+            self.fpscr = self.scs.fpdscr();
             self.fpca = true;
         }
         Ok(())
