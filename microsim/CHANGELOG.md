@@ -95,6 +95,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   the chip. Its control, bulk and interrupt endpoints answer the host.
 - The USB host has the serial port of a CDC-ACM device, as
   `devices::usb::cdc::AcmPort`.
+- Models the CAN bus, as `proto::can`, with a node for the test bench, as
+  `devices::can::CanNode`.
 - Breaking: the enums of faults, findings and errors, such as `Fault`,
   `FindingKind` and `PartError`, and that of the causes of a reset, `Reset`, are
   `#[non_exhaustive]`, so a `match` on them needs an arm for the rest.

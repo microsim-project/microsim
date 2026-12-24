@@ -1,12 +1,12 @@
 [package]
 name = "microsim-devices"
-description = "Test bench devices for Microsim: a serial port and a USB host that connect to a chip's pins"
+description = "Test bench devices for Microsim: a serial port, a USB host and a CAN node that connect to a chip's pins"
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-keywords = ["uart", "usb", "simulator", "testing", "microsim"]
+keywords = ["uart", "usb", "can", "simulator", "microsim"]
 categories = ["embedded", "simulation", "development-tools::testing"]
 exclude.workspace = true
 
