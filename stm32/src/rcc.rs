@@ -48,6 +48,12 @@
 //! peripherals, from [`Description::gates`] (see [`crate::gate`]). On the
 //! G071's revision B, TIM16's and TIM17's run their timers at SYSCLK, which
 //! RCC keeps up as SYSCLK and the AHB prescaler change: see [`crate::timer`].
+//! TIM1's and TIM15's run them at TIMPCLK or PLLQCLK, as RCC_CCIPR's TIM1SEL
+//! and TIM15SEL select (section 5.2.13). PLLQCLK may clock them only "if PCLK
+//! is derived from PLLRCLK, and PLLQCLK frequency is an integer multiplication
+//! by 2 or more of the PCLK frequency": while one runs from it, a write that
+//! would break that is refused, as are Stop mode, which stops the PLL, and a
+//! change of the selection while the timer counts.
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
 //! reset, and which only a power reset clears (section 6.4.23), on the G0 but
@@ -139,6 +145,7 @@ use std::ops::RangeInclusive;
 use std::task::Waker;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
@@ -330,6 +337,9 @@ struct Layout {
     /// Otherwise the LSE stops as LSEON clears, and LSERDY drops 6 LSE cycles
     /// later.
     lseon_sampled: bool,
+    /// The timers whose clock RCC_CCIPR selects, TIMPCLK or PLLQCLK, and
+    /// their fields.
+    timer_kernels: &'static [(&'static str, u32)],
     /// The family has the PLL.
     pll: bool,
     /// What MCO and MCO2 do where the manuals leave it open. With a level
@@ -378,6 +388,7 @@ const C0: Layout = Layout {
     rtc_in_standby: false,
     flags_in_standby: false,
     lseon_sampled: false,
+    timer_kernels: &[],
     pll: false,
     // RM0490 rev 6 section 6.4.3 warns of truncated cycles as MCO changes.
     output_traits: Traits { idle: Drive::Unknown, at_once: true },
@@ -445,11 +456,6 @@ const G0: Layout = Layout {
             refused: &[0b01, 0b10],
             what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
         },
-        Selection {
-            field: TIM1SEL,
-            refused: &[0b1],
-            what: "a TIM1 clock other than TIMPCLK (RCC_CCIPR TIM1SEL)",
-        },
         // "Reserved". I2C2I2S1SEL's 11 is I2S_CKIN on chips whose I2S1 it
         // selects for.
         Selection { field: I2C1SEL, refused: &[0b11], what: RESERVED_SELECTION },
@@ -462,6 +468,7 @@ const G0: Layout = Layout {
     flags_in_standby: true,
     // As a revision B STM32G071 on a NUCLEO-G071RB does.
     lseon_sampled: true,
+    timer_kernels: &[("TIM1", TIM1SEL), ("TIM15", TIM15SEL)],
     pll: true,
     // As a revision B STM32G071 on a NUCLEO-G071RB has them: see crate::mco
     // and the lsco module.
@@ -601,6 +608,9 @@ pub struct Rcc {
     /// The cycle RCC waits for to set the next flag, if it waits.
     flag_wait: Option<u64>,
     ccipr: u32,
+    /// The gates of the timers of [`Layout::timer_kernels`], and their
+    /// fields.
+    timer_kernels: Vec<(Gate, u32)>,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
     /// RCC_CSR1 but its read-only bits. LSERDY is the LSE's, and LSECSSD
@@ -689,6 +699,13 @@ fn add(
     rcc.lsi_hz = cx.shared.lsi.hz();
     rcc.pll_lock = layout.pll.then(|| cx.time("tLOCK"));
     (rcc.outputs, rcc.timer_clocks) = clock_outputs(layout, cx);
+    for &(name, field) in layout.timer_kernels {
+        let gate = cx.gate(name);
+        if gate != Gate::ALWAYS_ON {
+            cx.shared.selected.push(gate);
+            rcc.timer_kernels.push((gate, field));
+        }
+    }
     let net = cx.signal(RTC_DOMAIN_RESET);
     rcc.rtc_reset = Some((cx.sim.add_driver(net, Electrical::PLACEHOLDER), false));
     let last = description.base + description.size - 1;
@@ -826,6 +843,7 @@ impl Rcc {
             flagged: [None; 6],
             flag_wait: None,
             ccipr: 0,
+            timer_kernels: vec![],
             csr2: flags(Reset::PowerOn),
             csr1: 0,
             lse: None,
@@ -1049,6 +1067,13 @@ impl Rcc {
         }
         if self.outputs_stop() {
             return Err(mco::IN_STOP);
+        }
+        let gates = &cx.shared::<Shared>().gates;
+        let on_pllq = |&(gate, field): &(Gate, u32)| self.ccipr & field != 0 && gates.is_on(gate);
+        if self.timer_kernels.iter().any(on_pllq) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with TIM1 or TIM15 clocked on PLLQCLK, which Stop mode stops",
+            });
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         self.switch((self.cr | HSION) & !(HSEON | PLLON), SW_HSISYS, self.cfgr, cx)?;
@@ -1355,6 +1380,8 @@ impl Rcc {
                 what: "writing PLLREN while PLLRCLK is the system clock",
             });
         }
+        let gates = &cx.shared::<Shared>().gates;
+        self.check_timer_kernels(self.sws, self.cfgr, value, self.ccipr, |gate| gates.is_on(gate))?;
         self.pllcfgr = value;
         self.publish_range_2(cx);
         Ok(())
@@ -1375,6 +1402,8 @@ impl Rcc {
             return Err(PeripheralFault::Unmodelled { what: "a reserved SW value in RCC_CFGR" });
         }
         self.check_outputs(value, cx.shared::<Shared>())?;
+        let gates = &cx.shared::<Shared>().gates;
+        self.check_timer_kernels(sw, value, self.pllcfgr, self.ccipr, |gate| gates.is_on(gate))?;
         let (old_sw, old_cfgr) = (self.sw, self.cfgr);
         self.switch(self.cr, self.sws, value & (HPRE | PPRE | self.layout.mco), cx)?;
         self.sw = sw;
@@ -1435,7 +1464,7 @@ impl Rcc {
         Ok(())
     }
 
-    fn write_ccipr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn write_ccipr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.layout.ccipr_bits != 0 {
             return Err(RESERVED);
         }
@@ -1445,8 +1474,74 @@ impl Rcc {
                 return Err(PeripheralFault::Unmodelled { what: selection.what });
             }
         }
+        let gates = &cx.shared::<Shared>().gates;
+        let changed =
+            self.timer_kernels.iter().filter(|&&(_, field)| (value ^ self.ccipr) & field != 0);
+        if changed.clone().any(|&(gate, _)| gates.is_held(gate)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of the clock of TIM1 or TIM15 while it runs (RCC_CCIPR TIM1SEL or \
+                       TIM15SEL)",
+            });
+        }
+        // A closed gate takes its clock as it opens.
+        let changed = changed.filter(|&&(gate, _)| gates.is_on(gate));
+        let changed: Vec<_> = changed.map(|&(gate, field)| (gate, value & field != 0)).collect();
+        let open = |gate| gates.is_on(gate);
+        self.check_timer_kernels(self.sws, self.cfgr, self.pllcfgr, value, open)?;
+        for (gate, on_pllq) in changed {
+            let source = self.timer_kernel(on_pllq, cx);
+            gate::select(gate, source, cx);
+        }
         self.ccipr = value;
         Ok(())
+    }
+
+    /// Check that each timer that `ccipr` puts on PLLQCLK, and whose gate is
+    /// `open`, may run from it, with SYSCLK `sw`, RCC_CFGR `cfgr` and
+    /// RCC_PLLCFGR `pllcfgr`.
+    ///
+    /// RM0444 rev 6 section 5.2.13: PLLQCLK may be selected "if PCLK is
+    /// derived from PLLRCLK, and PLLQCLK frequency is an integer
+    /// multiplication by 2 or more of the PCLK frequency, without exceeding
+    /// 128 MHz". The PLL's limits keep it below 128 MHz.
+    fn check_timer_kernels(
+        &self,
+        sw: u32,
+        cfgr: u32,
+        pllcfgr: u32,
+        ccipr: u32,
+        open: impl Fn(Gate) -> bool,
+    ) -> Result<(), PeripheralFault> {
+        let on_pllq = |&&(gate, field): &&(Gate, u32)| ccipr & field != 0 && open(gate);
+        if !self.timer_kernels.iter().any(|kernel| on_pllq(&kernel)) {
+            return Ok(());
+        }
+        let prescaler = hpre(cfgr) * ppre(cfgr);
+        let per_pclk = pll::q_per(pllcfgr, prescaler).filter(|&cycles| cycles >= 2);
+        if sw == SW_PLLRCLK && pllcfgr & pll::PLLQEN != 0 && per_pclk.is_some() {
+            return Ok(());
+        }
+        Err(PeripheralFault::Unmodelled {
+            what: "TIM1 or TIM15 on PLLQCLK without PCLK from PLLRCLK and PLLQCLK a whole \
+                   multiple of 2 or more of it (RM0444 rev 6 section 5.2.13)",
+        })
+    }
+
+    /// The clock of a timer of [`Layout::timer_kernels`] whose gate opens:
+    /// TIMPCLK, which follows the chip's edges, or PLLQCLK if `on_pllq`, once
+    /// [`Rcc::check_timer_kernels`] allows it.
+    ///
+    /// PLLQCLK's edges are taken to fall on HCLK's edge being processed.
+    /// Both come from the PLL's VCO, but how their dividers line up is not
+    /// known.
+    fn timer_kernel(&self, on_pllq: bool, cx: &BusCx) -> OscillatorSource {
+        if !on_pllq {
+            return OscillatorSource::Chip;
+        }
+        let pclk = ppre(self.cfgr);
+        let cycles = pll::q_per(self.pllcfgr, hpre(self.cfgr) * pclk);
+        let hz = cx.clock.hz() * cycles.expect("RCC checked that PLLQCLK may clock it") / pclk;
+        OscillatorSource::Phased { hz, phase: cx.time(), lead: None }
     }
 
     /// Take a new RCC_CSR1.
@@ -1794,9 +1889,24 @@ impl Rcc {
                 });
             }
         }
-        let gates = enable.gates.iter().map(|&(bit, _, gate)| (gate, new >> bit & 1 != 0));
-        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
-        enable.value = new;
+        let gates: Vec<_> =
+            enable.gates.iter().map(|&(bit, _, gate)| (gate, new >> bit & 1 != 0)).collect();
+        let shared = cx.shared::<Shared>();
+        let open = |gate| match gates.iter().find(|&&(other, _)| other == gate) {
+            Some(&(_, on)) => on,
+            None => shared.gates.is_on(gate),
+        };
+        self.check_timer_kernels(self.sws, self.cfgr, self.pllcfgr, self.ccipr, open)?;
+        // A timer whose gate opens takes its clock as it does.
+        let opens = |&(gate, _): &(Gate, u32)| open(gate) && !shared.gates.is_on(gate);
+        let kernels: Vec<_> = self.timer_kernels.iter().copied().filter(opens).collect();
+        for (gate, field) in kernels {
+            let source = self.timer_kernel(self.ccipr & field != 0, cx);
+            cx.shared_mut::<Shared>().gates.set_source(gate, source);
+        }
+        gate::switch(&gates, cx)?;
+        let enable = self.enables.iter_mut().find(|enable| enable.offset == register);
+        enable.expect("it was found a moment ago").value = new;
         Ok(())
     }
 }
@@ -1852,7 +1962,7 @@ impl Rcc {
                     CFGR => self.write_cfgr(new & !SWS, cx),
                     PLLCFGR => self.write_pllcfgr(new, cx),
                     CSR1 => self.write_csr1(new, cx),
-                    _ => self.write_ccipr(new),
+                    _ => self.write_ccipr(new, cx),
                 }
             }
             CSR2 => self.write_csr2(mask, value, cx),
@@ -2040,9 +2150,13 @@ impl Peripheral for Rcc {
         for enable in &mut self.enables {
             enable.value = enable.reset;
         }
-        // The gates close, and the timers on SYSCLK follow the chip again.
-        for (domain, _) in cx.shared::<Shared>().gates.sysclk_domains() {
+        // The gates close, and the timers in oscillators follow the chip
+        // again.
+        for (domain, _) in cx.shared::<Shared>().gates.oscillators() {
             cx.stop_oscillator(domain);
+        }
+        for &(gate, _) in &self.timer_kernels {
+            cx.shared_mut::<Shared>().gates.set_source(gate, OscillatorSource::Chip);
         }
         self.resets.reset();
         Ok(())

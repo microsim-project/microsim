@@ -179,11 +179,15 @@ pub struct Shared {
     /// The gates of the timers that SYSCLK clocks, by an erratum: see
     /// [`timer`]. Each has an oscillator domain at SYSCLK.
     pub on_sysclk: Vec<Gate>,
+    /// The gates of the timers whose clock RCC_CCIPR selects. Each has an
+    /// oscillator domain, which RCC runs from that clock.
+    pub selected: Vec<Gate>,
     /// The AHB prescaler's division of SYSCLK into HCLK, as RCC sets it.
     pub hpre: u64,
-    /// Stop mode has stopped SYSCLK, and with it the oscillators of
-    /// [`Shared::on_sysclk`]: see [`gate::stop_sysclk`].
-    pub sysclk_stopped: bool,
+    /// Stop mode has stopped the clocks, and with them the oscillators of
+    /// [`Shared::on_sysclk`] and [`Shared::selected`]: see
+    /// [`gate::stop_oscillators`].
+    pub oscillators_stopped: bool,
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: oscillator::Oscillator,
@@ -350,8 +354,9 @@ impl Shared {
             clocks: Clocks::new(hclk, family.flash_limits),
             gates: Gates::default(),
             on_sysclk: Vec::new(),
+            selected: Vec::new(),
             hpre: 1,
-            sysclk_stopped: false,
+            oscillators_stopped: false,
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
             msik: None,
@@ -2757,8 +2762,9 @@ struct Clocked {
     gated: Vec<(PeripheralId, Gate, bool)>,
     /// Those in an oscillator, and its frequency.
     own: Vec<(PeripheralId, u64)>,
-    /// Those in an oscillator at SYSCLK, which their gate starts and stops.
-    on_sysclk: Vec<(PeripheralId, Gate)>,
+    /// Those in an oscillator that their gate starts and stops, and whether
+    /// that runs at SYSCLK.
+    oscillators: Vec<(PeripheralId, Gate, bool)>,
 }
 
 impl Clocked {
@@ -2775,11 +2781,15 @@ impl Clocked {
             let freezes = (chip.family.freezes)(&chip.peripheral(name)?.kind);
             freezes.then(|| (id(name), cx.gate(name), gate.reset))
         });
-        let (on_sysclk, gated): (Vec<_>, Vec<_>) =
-            gated.partition(|&(_, gate, _)| cx.shared.on_sysclk.contains(&gate));
-        let on_sysclk = on_sysclk.into_iter().map(|(id, gate, _)| (id, gate)).collect();
+        let in_oscillator =
+            |gate: &Gate| cx.shared.on_sysclk.contains(gate) || cx.shared.selected.contains(gate);
+        let (oscillators, gated): (Vec<_>, Vec<_>) =
+            gated.partition(|(_, gate, _)| in_oscillator(gate));
+        let oscillators = oscillators.into_iter();
+        let oscillators =
+            oscillators.map(|(id, gate, _)| (id, gate, cx.shared.on_sysclk.contains(&gate)));
         let own = cx.own_clocks.iter().map(|(name, hz)| (id(name), *hz)).collect();
-        Clocked { stopped, gated, own, on_sysclk }
+        Clocked { stopped, gated, own, oscillators: oscillators.collect() }
     }
 
     /// Give `chip` the domains, and put the peripherals in them. A gate's is
@@ -2806,10 +2816,10 @@ impl Clocked {
             shared.own_clocks.push(domain);
         }
         // RCC stops them while their gates are closed, as after a reset.
-        for (id, gate) in self.on_sysclk {
+        for (id, gate, sysclk) in self.oscillators {
             let domain = chip.add_following_oscillator();
             chip.place(id, domain);
-            shared.gates.set_sysclk_domain(gate, domain);
+            shared.gates.set_oscillator(gate, domain, sysclk);
         }
     }
 }

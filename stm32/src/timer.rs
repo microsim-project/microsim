@@ -51,6 +51,11 @@
 //! four times PCLK, where the timers are no longer "fully functional", is a
 //! finding.
 //!
+//! On the G071, RCC_CCIPR selects TIMPCLK or PLLQCLK for TIM1 and TIM15
+//! (RM0444 rev 6 section 5.2.13), as a revision B STM32G071 on a
+//! NUCLEO-G071RB counts them. Each counts in a clock domain of its own too,
+//! which follows the chip's clock for TIMPCLK and runs at PLLQCLK otherwise.
+//!
 //! The counter starts one CK_PSC cycle after CEN is set (section 18.3.1,
 //! figures 168 and 169) and steps once every PSC + 1 CK_PSC cycles, the
 //! prescaler counting from where it stopped. Counting up, it counts from 0 to
@@ -3185,13 +3190,14 @@ impl Regs {
     /// The timer's domain's cycles per cycle of the timer clock: see
     /// [`Clocks::timer_divider`](crate::clocks::Clocks::timer_divider).
     ///
-    /// A timer on SYSCLK counts each cycle of its domain, which runs at
-    /// SYSCLK.
+    /// A timer on SYSCLK or PLLQCLK counts each cycle of its domain, which
+    /// runs at that clock.
     fn timer_clock(&self, cx: &BusCx) -> u64 {
-        if self.caps.on_sysclk {
+        let shared = cx.shared::<Shared>();
+        if shared.gates.on_own_clock(self.gate) {
             return 1;
         }
-        cx.shared::<Shared>().clocks.timer_divider(self.apb)
+        shared.clocks.timer_divider(self.apb)
     }
 
     /// The event of `mode` at `cycle`: a pulse on each trigger output whose

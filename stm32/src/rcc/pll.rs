@@ -187,3 +187,10 @@ pub fn r(pllcfgr: u32, hz: u64) -> (u64, u64) {
     let (numerator, denominator) = vco(pllcfgr, hz);
     (numerator, denominator * divider(pllcfgr, PLLR))
 }
+
+/// How many cycles of PLLQCLK there are in each cycle of a clock that
+/// divides PLLRCLK by `prescaler`, if that is a whole number.
+pub fn q_per(pllcfgr: u32, prescaler: u64) -> Option<u64> {
+    let (q, cycles) = (divider(pllcfgr, PLLQ), divider(pllcfgr, PLLR) * prescaler);
+    (cycles % q == 0).then_some(cycles / q)
+}

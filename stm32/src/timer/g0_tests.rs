@@ -768,6 +768,136 @@ fn tim16_follows_sysclk_as_hpre_changes_and_holds_without_its_clock() {
     assert_eq!(mcu.read(TIM16 + 0x24, Size::Word), Ok(held));
 }
 
+// ---- PLLQCLK ----
+
+const PLLCFGR: u32 = 0x4002_100C;
+const CCIPR: u32 = 0x4002_1054;
+const TIM1SEL: u32 = 1 << 22;
+const TIM15SEL: u32 = 1 << 24;
+/// RCC_PLLCFGR with HSI16 as the input, N = 16, PLLQCLK at 128 MHz (Q = 2)
+/// and PLLRCLK at 64 MHz (R = 4), both enabled.
+const PLL_128_64: u32 = 0b10 | 16 << 8 | 1 << 24 | 1 << 25 | 1 << 28 | 3 << 29;
+
+/// A G071 with TIM1 and TIM15 clocked, and SYSCLK at PLLRCLK from `pllcfgr`
+/// with an APB prescaler of `ppre`, RCC_CFGR's bits.
+fn on_the_pll(pllcfgr: u32, ppre: u32) -> Standalone {
+    let mut mcu = chip();
+    let acr = mcu.read(0x4002_2000, Size::Word).unwrap();
+    write(&mut mcu, 0x4002_2000, acr | 2).unwrap(); // FLASH_ACR LATENCY
+    write(&mut mcu, PLLCFGR, pllcfgr).unwrap();
+    write(&mut mcu, 0x4002_1000, 0x0100_0500).unwrap(); // RCC_CR PLLON
+    let end = mcu.now() + Time::from_us(50);
+    mcu.advance_to(end).unwrap();
+    write(&mut mcu, CFGR, ppre | 0b010).unwrap();
+    mcu
+}
+
+/// What the counters of TIM1 and TIM15 count in 10 µs.
+fn counted_by_tim1_and_tim15(mcu: &mut Standalone) -> [u32; 2] {
+    for timer in [TIM1, TIM15] {
+        write(mcu, timer + 0x24, 0).unwrap();
+        write(mcu, timer, CEN).unwrap();
+    }
+    let start = mcu.now();
+    assert_eq!(mcu.advance_to(start + Time::from_us(10)), Ok(Stop::Deadline));
+    [TIM1, TIM15].map(|timer| mcu.read(timer + 0x24, Size::Word).unwrap())
+}
+
+/// TIM1 and TIM15 count PLLQCLK where RCC_CCIPR's TIM1SEL and TIM15SEL select
+/// it, else TIMPCLK, whatever the APB prescaler.
+///
+/// RM0444 rev 6 sections 5.2.13 and 5.4.21. A revision B STM32G071 on a
+/// NUCLEO-G071RB, with SYSCLK at 64 MHz from PLLRCLK and PLLQCLK at 128 MHz,
+/// counted 0xFCC on TIM1 on PLLQCLK where TIM2 counted 0x7E4, the same on
+/// TIM15, and with PPRE 4 0xFF0 where TIM2 counted 0x3FC (ENG-1179,
+/// 2026-12-24).
+#[test]
+fn tim1_and_tim15_count_pllqclk_as_rcc_ccipr_selects() {
+    const PPRE_2: u32 = 0b100 << 12;
+    // 10 µs, but for a cycle or two of the accesses.
+    let near = |found: [u32; 2], [hz1, hz15]: [u32; 2]| {
+        found[0].abs_diff(hz1 / 100_000) <= 3 && found[1].abs_diff(hz15 / 100_000) <= 3
+    };
+    for (ppre, ccipr, expected) in [
+        (0, 0, [64_000_000, 64_000_000]),
+        (0, TIM1SEL | TIM15SEL, [128_000_000, 128_000_000]),
+        (0, TIM1SEL, [128_000_000, 64_000_000]),
+        (0, TIM15SEL, [64_000_000, 128_000_000]),
+        (PPRE_2, TIM1SEL, [128_000_000, 64_000_000]),
+        (PPRE_4, TIM1SEL | TIM15SEL, [128_000_000, 128_000_000]),
+        (PPRE_4, 0, [32_000_000, 32_000_000]),
+    ] {
+        let mut mcu = on_the_pll(PLL_128_64, ppre);
+        write(&mut mcu, CCIPR, ccipr).unwrap();
+        let found = counted_by_tim1_and_tim15(&mut mcu);
+        assert!(near(found, expected), "PPRE {ppre:#x}, CCIPR {ccipr:#x}: {found:?}");
+    }
+}
+
+/// TIM1 counts on at PLLQCLK as its clock is stopped and started again, and
+/// takes TIMPCLK again as TIM1SEL is cleared while it stands still.
+#[test]
+fn tim1_holds_on_pllqclk_without_its_clock_and_returns_to_timpclk() {
+    let mut mcu = on_the_pll(PLL_128_64, PPRE_4);
+    write(&mut mcu, CCIPR, TIM1SEL).unwrap();
+    write(&mut mcu, TIM1, CEN).unwrap();
+    let start = mcu.now();
+    mcu.advance_to(start + Time::from_us(5)).unwrap();
+    write(&mut mcu, TIM1, 0).unwrap();
+    let held = mcu.read(TIM1 + 0x24, Size::Word).unwrap();
+    assert!(held.abs_diff(640) <= 3, "{held}");
+    // TIM1EN cleared and set again.
+    write(&mut mcu, APBENR2, 0b111 << 16).unwrap();
+    mcu.advance_to(start + Time::from_us(10)).unwrap();
+    write(&mut mcu, APBENR2, 1 << 11 | 0b111 << 16).unwrap();
+    assert_eq!(mcu.read(TIM1 + 0x24, Size::Word), Ok(held));
+    write(&mut mcu, TIM1, CEN).unwrap();
+    mcu.advance_to(start + Time::from_us(15)).unwrap();
+    let count = mcu.read(TIM1 + 0x24, Size::Word).unwrap() - held;
+    assert!(count.abs_diff(640) <= 3, "{count}");
+    write(&mut mcu, TIM1, 0).unwrap();
+    write(&mut mcu, CCIPR, 0).unwrap();
+    let [tim1, _] = counted_by_tim1_and_tim15(&mut mcu);
+    assert!(tim1.abs_diff(320) <= 3, "TIMPCLK at 32 MHz: {tim1}");
+}
+
+/// RM0444 rev 6 section 5.2.13: PLLQCLK can clock TIM1 and TIM15 "if PCLK is
+/// derived from PLLRCLK, and PLLQCLK frequency is an integer multiplication
+/// by 2 or more of the PCLK frequency". While one runs from it, what would
+/// break that is refused, as is a change of its clock while it counts.
+#[test]
+fn pllqclk_for_tim1_and_tim15_outside_the_manuals_conditions_is_refused() {
+    let what = "TIM1 or TIM15 on PLLQCLK without PCLK from PLLRCLK and PLLQCLK a whole multiple \
+                of 2 or more of it (RM0444 rev 6 section 5.2.13)";
+    // SYSCLK from HSISYS, with TIM1 clocked or as its clock starts.
+    let mut mcu = chip();
+    assert_eq!(write(&mut mcu, CCIPR, TIM1SEL), refused("RCC", what));
+    write(&mut mcu, APBENR2, 0b111 << 16).unwrap();
+    write(&mut mcu, CCIPR, TIM1SEL).unwrap();
+    assert_eq!(write(&mut mcu, APBENR2, 1 << 11 | 0b111 << 16), refused("RCC", what));
+    // PLLQCLK at 1.33 times PCLK, with Q = 3, and at PCLK, with Q = 4.
+    for q in [2, 3] {
+        let mut mcu = on_the_pll(PLL_128_64 | q << 25, 0);
+        assert_eq!(write(&mut mcu, CCIPR, TIM15SEL), refused("RCC", what), "Q = {}", q + 1);
+    }
+    // Once it runs from PLLQCLK: SYSCLK from HSISYS, and PLLQEN cleared.
+    let mut mcu = on_the_pll(PLL_128_64, 0);
+    write(&mut mcu, CCIPR, TIM15SEL).unwrap();
+    assert_eq!(write(&mut mcu, CFGR, 0), refused("RCC", what));
+    assert_eq!(write(&mut mcu, PLLCFGR, PLL_128_64 & !(1 << 24)), refused("RCC", what));
+    // HPRE 2 leaves PLLQCLK at 4 times PCLK.
+    assert_eq!(write(&mut mcu, CFGR, HPRE_2 | 0b010), Ok(()));
+    write(&mut mcu, CFGR, 0b010).unwrap();
+    // Changing TIM15SEL while TIM15 counts, but not while it stands still.
+    write(&mut mcu, TIM15, CEN).unwrap();
+    let what = "a change of the clock of TIM1 or TIM15 while it runs (RCC_CCIPR TIM1SEL or \
+                TIM15SEL)";
+    assert_eq!(write(&mut mcu, CCIPR, 0), refused("RCC", what));
+    write(&mut mcu, TIM15, 0).unwrap();
+    assert_eq!(write(&mut mcu, CCIPR, 0), Ok(()));
+    assert_eq!(write(&mut mcu, CFGR, 0), Ok(()));
+}
+
 /// RM0444 rev 6 section 22.4.3: with OCCS clear, OCREF clear is by the
 /// comparator that TIMx_OR1 selects, which has no model.
 #[test]

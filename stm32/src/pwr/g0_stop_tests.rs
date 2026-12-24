@@ -622,3 +622,20 @@ fn tim16_stands_still_in_stop_on_every_revision() {
         assert!(count.abs_diff(awake) <= 2, "revision {revision}: {count} in {awake} µs awake");
     }
 }
+
+/// Stop mode with TIM1 on PLLQCLK is refused, as Stop mode stops the PLL and
+/// PCLK is no longer from PLLRCLK after it.
+///
+/// RM0444 rev 6 sections 5.2.13 and 5.3.
+#[test]
+fn stop_with_tim1_on_pllqclk_is_refused() {
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    const RCC_CCIPR: u32 = 0x4002_1054;
+    let pllcfgr = 0b10 | 16 << 8 | 1 << 24 | 1 << 25 | 1 << 28 | 3 << 29;
+    let mut b = bench();
+    b.modify(FLASH_ACR, 0, 2).set(RCC_PLLCFGR, pllcfgr).modify(RCC_CR, 0, 1 << 24);
+    b.set(RCC_CFGR, 0b010).after(Time::from_us(50));
+    b.set(RCC_APBENR2, 1 << 11).set(RCC_CCIPR, 1 << 22);
+    let what = "Stop mode with TIM1 or TIM15 clocked on PLLQCLK, which Stop mode stops";
+    assert_eq!(b.sleep(), refused("RCC", what));
+}

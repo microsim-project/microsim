@@ -1142,7 +1142,7 @@ impl Pwr {
         }
         self.entered = cx.clock.time_of_edge(cx.cycle);
         cx.gate(Pwr::stopped(cx), false);
-        gate::stop_sysclk(true, cx);
+        gate::stop_oscillators(true, cx);
         Ok(())
     }
 
@@ -1238,7 +1238,7 @@ impl Peripheral for Pwr {
         if cx.cycle >= cycle {
             self.starts = None;
             cx.gate(Pwr::stopped(cx), true);
-            gate::stop_sysclk(false, cx);
+            gate::stop_oscillators(false, cx);
         } else if let Some(waker) = &self.waker {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));

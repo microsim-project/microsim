@@ -7,9 +7,11 @@
 //! to it with a [`Hold`]. Any other peripheral keeps its gate open while it
 //! runs.
 //!
-//! A timer that SYSCLK clocks, by an erratum of the G071's revision B, has an
-//! oscillator domain instead, which follows SYSCLK: see [`sysclk`]. RCC starts
-//! and stops it as the gate opens and closes, and as Stop mode stops SYSCLK.
+//! A timer with a clock other than HCLK's edges has an oscillator domain
+//! instead, which RCC starts and stops as the gate opens and closes, and as
+//! Stop mode stops the clocks. One that SYSCLK clocks, by an erratum of the
+//! G071's revision B, follows SYSCLK: see [`sysclk`]. One whose clock RCC_CCIPR
+//! selects follows TIMPCLK or runs at PLLQCLK, as RCC tells it: see [`select`].
 // TODO: give the other peripherals a domain too.
 
 use microsim_core::PeripheralFault;
@@ -75,8 +77,9 @@ struct State {
 enum Domain {
     /// Gated from the chip's clock.
     Gated(DomainId),
-    /// An oscillator that runs at SYSCLK while the gate is open.
-    Sysclk(DomainId),
+    /// An oscillator that runs from `source` while the gate is open, and that
+    /// follows SYSCLK if `sysclk`.
+    Oscillator { id: DomainId, source: OscillatorSource, sysclk: bool },
 }
 
 /// The state of every gate of a chip.
@@ -107,20 +110,39 @@ impl Gates {
         self.0[Gates::index(gate)].domain = Some(Domain::Gated(domain));
     }
 
-    /// Have `gate` start and stop the oscillator `domain`, which runs at
-    /// SYSCLK: see [`sysclk`]. Panics for [`Gate::ALWAYS_ON`].
-    pub fn set_sysclk_domain(&mut self, gate: Gate, domain: DomainId) {
-        self.0[Gates::index(gate)].domain = Some(Domain::Sysclk(domain));
+    /// Have `gate` start and stop the oscillator `domain`, which follows the
+    /// chip's clock until RCC says otherwise, and SYSCLK if `sysclk`: see
+    /// [`sysclk`] and [`select`]. Panics for [`Gate::ALWAYS_ON`].
+    pub fn set_oscillator(&mut self, gate: Gate, domain: DomainId, sysclk: bool) {
+        let source = OscillatorSource::Chip;
+        self.0[Gates::index(gate)].domain = Some(Domain::Oscillator { id: domain, source, sysclk });
     }
 
-    /// The oscillators that run at SYSCLK, by their gates, and whether those
-    /// are open.
-    pub fn sysclk_domains(&self) -> Vec<(DomainId, bool)> {
+    /// The oscillators behind gates, and whether those are open.
+    pub fn oscillators(&self) -> Vec<(DomainId, bool)> {
         let domains = self.0.iter().filter_map(|state| match state.domain {
-            Some(Domain::Sysclk(domain)) => Some((domain, state.on)),
+            Some(Domain::Oscillator { id, .. }) => Some((id, state.on)),
             _ => None,
         });
         domains.collect()
+    }
+
+    /// Whether the peripheral behind `gate` counts each cycle of its clock
+    /// domain, an oscillator that runs at SYSCLK or at a clock RCC selects,
+    /// rather than the cycles of a PCLK the chip's clock divides.
+    pub fn on_own_clock(&self, gate: Gate) -> bool {
+        let domain = gate.0.and_then(|index| self.0[index].domain);
+        matches!(domain, Some(Domain::Oscillator { source, sysclk, .. })
+            if sysclk || source != OscillatorSource::Chip)
+    }
+
+    /// Have the oscillator behind `gate` run from `source` once it starts.
+    /// Panics for a gate without one.
+    pub fn set_source(&mut self, gate: Gate, new: OscillatorSource) {
+        match &mut self.0[Gates::index(gate)].domain {
+            Some(Domain::Oscillator { source, .. }) => *source = new,
+            _ => panic!("a gate without an oscillator"),
+        }
     }
 
     fn index(gate: Gate) -> usize {
@@ -199,46 +221,66 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         let domain = state.domain;
         match domain {
             Some(Domain::Gated(domain)) => cx.gate(domain, on),
-            Some(Domain::Sysclk(_)) if cx.shared::<Shared>().sysclk_stopped => {}
-            Some(Domain::Sysclk(domain)) if on => {
-                let source = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
-                cx.switch_oscillator(domain, source);
-            }
-            Some(Domain::Sysclk(domain)) => cx.stop_oscillator(domain),
+            Some(Domain::Oscillator { .. }) if cx.shared::<Shared>().oscillators_stopped => {}
+            Some(Domain::Oscillator { id, source, .. }) if on => cx.switch_oscillator(id, source),
+            Some(Domain::Oscillator { id, .. }) => cx.stop_oscillator(id),
             None => {}
         }
     }
     Ok(())
 }
 
-/// Run the oscillators at SYSCLK whose gates are open from `source`, unless
-/// Stop mode stops them.
+/// Run the oscillators at SYSCLK from `source`, those whose gates are open
+/// at once, unless Stop mode stops them.
 pub fn follow_sysclk(source: OscillatorSource, cx: &mut BusCx) {
-    if cx.shared::<Shared>().sysclk_stopped {
-        return;
-    }
-    for (domain, on) in cx.shared::<Shared>().gates.sysclk_domains() {
-        if on {
-            cx.switch_oscillator(domain, source);
+    let gates = &mut cx.shared_mut::<Shared>().gates;
+    let mut started = Vec::new();
+    for state in &mut gates.0 {
+        if let Some(Domain::Oscillator { id, source: old, sysclk: true }) = &mut state.domain {
+            *old = source;
+            started.extend(state.on.then_some(*id));
         }
+    }
+    if !cx.shared::<Shared>().oscillators_stopped {
+        started.into_iter().for_each(|id| cx.switch_oscillator(id, source));
     }
 }
 
-/// Stop the oscillators at SYSCLK as Stop mode stops SYSCLK, or start those
-/// whose gates are open as it starts again, from the chip's edge being
+/// Run the oscillator behind `gate` from `source`, at once if the gate is
+/// open, unless Stop mode stops it. Panics for a gate without one.
+pub fn select(gate: Gate, source: OscillatorSource, cx: &mut BusCx) {
+    let shared = cx.shared_mut::<Shared>();
+    shared.gates.set_source(gate, source);
+    let state = shared.gates.0[Gates::index(gate)];
+    if let (true, false, Some(Domain::Oscillator { id, .. })) =
+        (state.on, shared.oscillators_stopped, state.domain)
+    {
+        cx.switch_oscillator(id, source);
+    }
+}
+
+/// Stop the oscillators behind gates as Stop mode stops the clocks, or start
+/// those whose gates are open as they start again, from the chip's edge being
 /// processed.
-pub fn stop_sysclk(stopped: bool, cx: &mut BusCx) {
+pub fn stop_oscillators(stopped: bool, cx: &mut BusCx) {
+    cx.shared_mut::<Shared>().oscillators_stopped = stopped;
     if stopped {
-        for (domain, on) in cx.shared::<Shared>().gates.sysclk_domains() {
+        for (domain, on) in cx.shared::<Shared>().gates.oscillators() {
             if on {
                 cx.stop_oscillator(domain);
             }
         }
+        return;
     }
-    cx.shared_mut::<Shared>().sysclk_stopped = stopped;
-    if !stopped {
-        let source = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
-        follow_sysclk(source, cx);
+    let source = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
+    follow_sysclk(source, cx);
+    let states = cx.shared::<Shared>().gates.0.clone();
+    for state in states {
+        if let (true, Some(Domain::Oscillator { id, source, sysclk: false })) =
+            (state.on, state.domain)
+        {
+            cx.switch_oscillator(id, source);
+        }
     }
 }
 
