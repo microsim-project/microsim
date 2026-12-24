@@ -754,8 +754,10 @@ pub enum Tisel {
 /// or refuses them. A mask of 0 means the register does not exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The bits of TIMx_CNT, TIMx_ARR and TIMx_CCRx, and ARR's reset value.
+    /// The bits of TIMx_CNT, TIMx_ARR and TIMx_CCRx.
     pub counter: u32,
+    /// TIMx_ARR after reset.
+    pub reload: u32,
     /// The channels that compare: those on pins, and any inside.
     pub channels: usize,
     /// The channels on pins, the first ones.
@@ -874,6 +876,7 @@ pub mod c0 {
     /// break inputs, the slave mode controller and DMA.
     pub const TIM1: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 6,
         pins: 4,
         complementary: 3,
@@ -975,6 +978,7 @@ pub mod c0 {
     /// counter is (section 18.2).
     pub const TIM3: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 4,
         pins: 4,
         complementary: 0,
@@ -1039,6 +1043,7 @@ pub mod c0 {
     /// TIM14: one channel, counting up (chapter 19).
     pub const TIM14: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 1,
         pins: 1,
         complementary: 0,
@@ -1093,6 +1098,7 @@ pub mod c0 {
     /// repetition counter, the break and DMA (chapter 20).
     pub const TIM16: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 1,
         pins: 1,
         complementary: 1,
@@ -1230,6 +1236,7 @@ pub mod g0 {
     /// ETR can also come from the LSE (section 22.4.25).
     pub const TIM2: Capabilities = Capabilities {
         counter: 0xFFFF_FFFF,
+        reload: 0xFFFF_FFFF,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM15_TRGO"), Some("TIM3_TRGO"), Some("TIM14_CH1")],
         etr_sources: &[
@@ -1244,6 +1251,7 @@ pub mod g0 {
     /// with no channels, whose update requests the interrupt and the DMA.
     pub const TIM6: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 0,
         pins: 0,
         complementary: 0,
@@ -1298,6 +1306,7 @@ pub mod g0 {
     /// slave mode controller without ETR, and DMA.
     pub const TIM15: Capabilities = Capabilities {
         counter: 0xFFFF,
+        reload: 0xFFFF,
         channels: 2,
         pins: 2,
         complementary: 1,
@@ -2322,9 +2331,9 @@ impl Regs {
             cnt: 0,
             down: false,
             psc: 0,
-            arr: caps.counter,
+            arr: caps.reload,
             psc_now: 0,
-            arr_now: caps.counter,
+            arr_now: caps.reload,
             raised_at: [0; 18],
             ck_psc: 1,
             held: false,
