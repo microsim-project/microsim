@@ -1,11 +1,12 @@
 //! DBG tests against the PY32F030 Reference Manual V1.6 ("RM"). What DBG shares
 //! with the STM32C0's is tested there.
 
-use microsim_core::peripheral::Reset;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_stm32::dbg::reg;
 
 use super::*;
 use crate::testing::{Bench, RCC_APBENR1};
+use crate::{Config, py32f071, py32f072};
 
 const DBG: u32 = 0x4001_5800;
 /// RCC_APBENR1's DBGEN: RM section 8.6.15.
@@ -41,13 +42,23 @@ fn the_registers_keep_the_bits_of_the_chips_peripherals_and_no_others() {
     }
 }
 
+/// PY32F07X Reference Manual V0.2 section 35.9.3: DBG_CAN_STOP, besides the
+/// bits of the PY32F040.
+#[test]
+fn the_py32f072_has_the_bit_of_its_can_controller() {
+    for (device, takes) in [(py32f071::device(), false), (py32f072::device(), true)] {
+        let mut b = Bench::with(Config::new(device), DBG).enable(RCC_APBENR1 + 4, 1 << 10);
+        assert_eq!(b.mcu.write(DBG + reg::APB_FZ1, Size::Word, 1 << 19).is_ok(), takes);
+    }
+}
+
 /// PY32F040 Reference Manual V0.2 sections 31.9.1 to 31.9.4: no value for
 /// DBG_IDCODE, DBG_STOP and DBG_SLEEP, the freeze bits of the LPTIM, the I2C1,
 /// the IWDG, the WWDG, the RTC, TIM7, TIM6, TIM3 and TIM2, and those of TIM17
 /// to TIM14 and TIM1. Section 8.5.15 has DBG's clock in RCC_APBENR2.
 #[test]
 fn the_py32f040_has_the_bits_of_its_peripherals() {
-    let config = crate::py32f040::Config::new(crate::py32f040::device());
+    let config = Config::new(crate::py32f040::device());
     let mut b = Bench::with(config, DBG).enable(RCC_APBENR1 + 4, 1 << 10);
     assert!(b.unreadable(reg::IDCODE).contains("DBG_IDCODE"));
     for (offset, bits) in

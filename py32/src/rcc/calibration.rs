@@ -1,8 +1,9 @@
 //! What RCC has to do with the CTC of the PY32F07x, on a chip with one:
 //! PY32F07X Reference Manual V0.2 chapter 9.
 //!
-//! The PLL's clock and the LSE are on nets of their own while they run, for the
-//! CTC to count and to compare it with. The CTC's TRIMVALUE is on [`TRIM`], and
+//! The clocks of the PLL, the LSE and the HSE are on nets of their own while
+//! they run, for the CTC to count and to compare with, and for the USB device
+//! and the CAN controller to run on. The CTC's TRIMVALUE is on [`TRIM`], and
 //! each step of it from 64 changes the HSI by a thousandth, on top of
 //! HSI_TRIM: "about 48KHz" of the PLL's 48 MHz (section 9.4.1).
 //!
@@ -15,7 +16,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::mco::{LSE, Output, Source, Traits};
 use microsim_stm32::{Context, Description, Shared};
 
-use super::{LSE_HZ, LSERDYF, PLL, Rcc, Tree};
+use super::{HSERDYF, LSE_HZ, LSERDYF, PLL, Rcc, Tree};
 
 /// The signals of the CTC's TRIMVALUE, by bit.
 pub(crate) const TRIM: [&str; 7] =
@@ -24,21 +25,22 @@ pub(crate) const TRIM: [&str; 7] =
 /// The TRIMVALUE that leaves the HSI as HSI_TRIM has it.
 pub(crate) const MIDDLE: u32 = 64;
 
-/// The signal of the PLL's clock, and that of the LSE.
+/// The signals of the PLL's clock, the LSE and the HSE.
 pub(crate) const PLL_CLOCK: &str = "RCC_PLLCLK";
 pub(crate) const LSE_CLOCK: &str = LSE;
+pub(crate) const HSE_CLOCK: &str = "RCC_HSE";
 
-/// The CTC counts edges alone, so a half of a period cut short does not matter.
+/// Edges alone count, so a half of a period cut short does not matter.
 const TRAITS: Traits = Traits { idle: Drive::Unknown, at_once: true };
 
 /// RCC's numbers for its waits: those of the outputs, and the first of the
-/// trim's. Its others are 0 to 5.
-const OUTPUT_WAITS: [u64; 2] = [6, 7];
+/// seven of the trim. Its others are 0 to 5.
+const OUTPUT_WAITS: [u64; 3] = [6, 7, 15];
 const TRIM_WAITS: u64 = 8;
 
 pub(super) struct Calibration {
-    /// The nets of the PLL's clock and of the LSE.
-    outputs: [Output; 2],
+    /// The nets of the PLL's clock, of the LSE and of the HSE.
+    outputs: [Output; 3],
     trim_nets: [NetId; 7],
     /// The CTC's TRIMVALUE.
     trim: u32,
@@ -48,11 +50,12 @@ impl Calibration {
     /// What RCC needs for the CTC of `chip`, if it has one with a model.
     pub(super) fn new(chip: &Description, cx: &mut Context) -> Option<Calibration> {
         chip.peripheral("CTC").filter(|ctc| ctc.kind == "ctc_f07x")?;
-        let [pll, lse] = OUTPUT_WAITS;
+        let [pll, lse, hse] = OUTPUT_WAITS;
         Some(Calibration {
             outputs: [
                 Output::new(PLL_CLOCK, pll, TRAITS, cx),
                 Output::new(LSE_CLOCK, lse, TRAITS, cx),
+                Output::new(HSE_CLOCK, hse, TRAITS, cx),
             ],
             trim_nets: TRIM.map(|signal| cx.signal(signal)),
             trim: MIDDLE,
@@ -96,10 +99,12 @@ impl Rcc {
         };
         let lse = self.ready_at(LSERDYF, shared);
         let lse = lse.map(|ready| Source::from_ready((LSE_HZ.into(), 1), ready));
+        let hse = self.ready_at(HSERDYF, shared);
+        let hse = hse.map(|ready| Source::from_ready((self.hse_hz().into(), 1), ready));
         let (Some(calibration), Some(waker)) = (&mut self.calibration, &self.waker) else {
             return Ok(());
         };
-        for (output, source) in calibration.outputs.iter_mut().zip([pll, lse]) {
+        for (output, source) in calibration.outputs.iter_mut().zip([pll, lse, hse]) {
             output.follow(source, Some(waker), cx);
         }
         for (id, &net) in (TRIM_WAITS..).zip(&calibration.trim_nets) {

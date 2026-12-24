@@ -1,8 +1,10 @@
 # CAN, the controller of the PY32F072. PY32F07X Reference Manual V0.2, cited as
 # RM, section 33.4.
 #
-# CAN_RBUF from 0x94, section 33.4.16, and CAN_TBUF from 0x70, section 33.4.17,
-# are buffers of several words, and are not here.
+# CAN_RBUF from 0x70, section 33.4.16, and CAN_TBUF from 0x94, section 33.4.17,
+# are buffers of several words, and are not here. The offsets are those of
+# version V0.7 of the manual and of Puya's header, as RM has the two sections
+# garbled. CAN_ACFC and CAN_ACFM are the first of three words each.
 
 # RM section 13.1.3.
 interrupts = ["global"]

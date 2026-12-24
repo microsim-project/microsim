@@ -12,9 +12,9 @@ What changes for users of `microsim-py32`.
   Puya's application note AN1034E names, or as `pre-C`, as it is by default.
 - Adds the PY32F071 and the PY32F072, in `py32f071` and `py32f072`, with the
   models of the PY32F040, of the third comparator and operational amplifier, of
-  the DAC, of the CTC, which trims the HSI against a reference, and of the USB
+  the DAC, of the CTC, which trims the HSI against a reference, of the USB
   device, with its control, bulk and interrupt endpoints on the pads PA11 and
-  PA12. The PY32F072's CAN controller has none.
+  PA12, and of the PY32F072's CAN controller, without its time-triggered mode.
 - Breaking: `Description` is that of `microsim-stm32` 0.2.0, of which `name` and
   `chip` are public.
 - Breaking: the models of the peripherals, such as `timer` and `usart`, are no

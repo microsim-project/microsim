@@ -108,7 +108,8 @@
 //! COMP1SEL and COMP2SEL at bits 10 and 11, not 8 and 9. Puya's HAL writes them
 //! at both places at once there, which the model takes if both agree. RCC
 //! refuses to change a clock or to stop it while its peripheral is enabled. It
-//! refuses to stop the RTC's clock too, but by BDRST.
+//! refuses to stop the RTC's clock too, but by BDRST. On the PY32F072, CANSEL
+//! selects the clock of the CAN controller.
 //!
 //! The PY32F040 has no pin LSCO. There RCC_BDCR's LSCOEN gives the LSC to the
 //! LCD controller (PY32F040 Reference Manual V0.2 section 15.4).
@@ -244,6 +245,9 @@ pub(crate) const LPTIM_LSE: u32 = 0b11 << 18;
 pub(crate) const COMPSEL: [u32; 3] = [1 << 8, 1 << 9, 1 << 10];
 /// The clock of the voltage detector's filter is the LSC and not PCLK.
 pub(crate) const PVDSEL: u32 = 1 << 7;
+/// The clock of the PY32F072's CAN controller is the HSE and not the PLL's:
+/// PY32F07X Reference Manual V0.2 section 8.5.17.
+pub(crate) const CANSEL: u32 = 1 << 6;
 
 // RCC_BDCR, section 8.6.18.
 const LSEON: u32 = 1 << 0;
@@ -782,6 +786,9 @@ pub struct Rcc {
     comparators: [Gate; 3],
     /// The bits of [`COMPSEL`] that the chip has.
     compsels: u32,
+    /// The CAN controller's gate, which it holds while it takes part, on a chip
+    /// with one.
+    can: Option<Gate>,
     lcd: Gate,
     /// RCC_BDCR's LSEON, RTCSEL, RTCEN and BDRST.
     bdcr: u32,
@@ -934,6 +941,7 @@ impl Rcc {
             lptim: cx.gate("LPTIM"),
             comparators: ["COMP1", "COMP2", "COMP3"].map(|name| cx.gate(name)),
             compsels: compsels(chip),
+            can: chip.peripheral("CAN").map(|can| cx.gate(&can.name)),
             lcd: cx.gate("LCD"),
             bdcr: 0,
             rtc: cx.gate("RTC"),
@@ -1798,6 +1806,42 @@ impl Rcc {
         Ok(())
     }
 
+    /// Select the clocks of peripherals: section 8.6.17.
+    fn write_ccipr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let (shift, compsels) = (self.traits.compsel_shift, self.compsels);
+        // Puya's HAL reads the bits and writes them back with a copy
+        // where the PY32F030 has them, which the manual reserves.
+        // TODO: check on hardware whether the manual's alone work.
+        let copy = new >> shift & compsels;
+        let new = if new & compsels == copy { new & !compsels | copy << shift } else { new };
+        let others = LPTIMSEL | PVDSEL | self.can.map_or(0, |_| CANSEL);
+        if new & !(others | compsels << shift) != 0 {
+            return refused(RESERVED);
+        }
+        let new = new & others | new >> shift & compsels;
+        if (new ^ self.ccipr) & LPTIMSEL != 0 && cx.shared::<Shared>().gates.is_held(self.lptim) {
+            return refused("a change of RCC_CCIPR's LPTIMSEL while the LPTIM is enabled");
+        }
+        let gates = &cx.shared::<Shared>().gates;
+        if std::iter::zip(COMPSEL, self.comparators)
+            .any(|(select, gate)| (new ^ self.ccipr) & select != 0 && gates.is_held(gate))
+        {
+            return refused("a change of a comparator's clock in RCC_CCIPR while it is on");
+        }
+        if (new ^ self.ccipr) & PVDSEL != 0 && cx.shared::<Shared>().detector_filters {
+            return refused("a change of RCC_CCIPR's PVDSEL while the detector's filter is on");
+        }
+        if let Some(can) = self.can
+            && (new ^ self.ccipr) & CANSEL != 0
+            && gates.is_held(can)
+        {
+            return refused("a change of RCC_CCIPR's CANSEL while CAN_MCR's RESET is clear");
+        }
+        self.ccipr = new;
+        cx.shared_mut::<Shared>().ccipr = new;
+        Ok(())
+    }
+
     fn write_register(
         &mut self,
         offset: u32,
@@ -1850,38 +1894,7 @@ impl Rcc {
                 self.cifr &= !value;
                 Ok(())
             }
-            CCIPR => {
-                let (shift, compsels) = (self.traits.compsel_shift, self.compsels);
-                // Puya's HAL reads the bits and writes them back with a copy
-                // where the PY32F030 has them, which the manual reserves.
-                // TODO: check on hardware whether the manual's alone work.
-                let copy = new >> shift & compsels;
-                let new =
-                    if new & compsels == copy { new & !compsels | copy << shift } else { new };
-                if new & !(LPTIMSEL | compsels << shift | PVDSEL) != 0 {
-                    return refused(RESERVED);
-                }
-                let new = new & (LPTIMSEL | PVDSEL) | new >> shift & compsels;
-                if (new ^ self.ccipr) & LPTIMSEL != 0
-                    && cx.shared::<Shared>().gates.is_held(self.lptim)
-                {
-                    return refused("a change of RCC_CCIPR's LPTIMSEL while the LPTIM is enabled");
-                }
-                let gates = &cx.shared::<Shared>().gates;
-                if std::iter::zip(COMPSEL, self.comparators)
-                    .any(|(select, gate)| (new ^ self.ccipr) & select != 0 && gates.is_held(gate))
-                {
-                    return refused("a change of a comparator's clock in RCC_CCIPR while it is on");
-                }
-                if (new ^ self.ccipr) & PVDSEL != 0 && cx.shared::<Shared>().detector_filters {
-                    return refused(
-                        "a change of RCC_CCIPR's PVDSEL while the detector's filter is on",
-                    );
-                }
-                self.ccipr = new;
-                cx.shared_mut::<Shared>().ccipr = new;
-                Ok(())
-            }
+            CCIPR => self.write_ccipr(new, cx),
             BDCR => self.write_bdcr(new, cx),
             CSR => self.write_csr(mask, value, cx),
             IOPRSTR..=APBRSTR2 => self.write_resets(offset, new, cx),

@@ -49,9 +49,18 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     add_with(description, cx, BITS, None);
 }
 
-/// Add the PY32F040's DBG.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(description, cx, F040_BITS, None);
+/// DBG_CAN_STOP in DBG_APB_FZ1: PY32F07X Reference Manual V0.2, "Control CAN
+/// stop when CPU core is in halt state".
+const DBG_CAN_STOP: u32 = 1 << 19;
+
+/// Add the PY32F040's DBG, or the PY32F072's, which has a bit for its CAN
+/// controller.
+pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let mut bits = F040_BITS;
+    if chip.peripheral("CAN").is_some() {
+        bits.fz[0] |= DBG_CAN_STOP;
+    }
+    add_with(description, cx, bits, None);
 }
 
 /// Add the PY32F002B-C's DBG, with the DBG_IDCODE of its description:
