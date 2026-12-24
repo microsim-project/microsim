@@ -2,25 +2,26 @@
 # 6.6.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual. Those of SRAM3, SRAM5 and SRAM6, memories 3, 6 and 7, are unchecked
+# until a chip has them.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
 [register]
-M1CR = { offset = 0x00, reset = "0x0000_000X" }
-M1ISR = { offset = 0x08, reset = 0x0000_0000 }
-M1ERKEYR = { offset = 0x28, reset = 0x0000_0000 }
-M2CR = { offset = 0x40, reset = "0x0000_000X" }
-M2IER = { offset = 0x44, reset = 0x0000_0000 }
-M2ISR = { offset = 0x48, reset = 0x0000_0000 }
-M2SEAR = { offset = 0x4C, reset = 0x0000_0000 }
-M2DEAR = { offset = 0x50, reset = 0x0000_0000 }
-M2ICR = { offset = 0x54, reset = 0x0000_0000 }
-M2WPR1 = { offset = 0x58, reset = 0x0000_0000 }
-M2WPR2 = { offset = 0x5C, reset = 0x0000_0000 }
-M2ECCKEYR = { offset = 0x64, reset = 0x0000_0000 }
-M2ERKEYR = { offset = 0x68, reset = 0x0000_0000 }
+M1CR = { offset = 0x00, reset = "0x0000_000X", checked = true }
+M1ISR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+M1ERKEYR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+M2CR = { offset = 0x40, reset = "0x0000_000X", checked = true }
+M2IER = { offset = 0x44, reset = 0x0000_0000, checked = true }
+M2ISR = { offset = 0x48, reset = 0x0000_0000, checked = true }
+M2SEAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+M2DEAR = { offset = 0x50, reset = 0x0000_0000, checked = true }
+M2ICR = { offset = 0x54, reset = 0x0000_0000, checked = true }
+M2WPR1 = { offset = 0x58, reset = 0x0000_0000, checked = true }
+M2WPR2 = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+M2ECCKEYR = { offset = 0x64, reset = 0x0000_0000, checked = true }
+M2ERKEYR = { offset = 0x68, reset = 0x0000_0000, checked = true }
 M3CR = { offset = 0x80, reset = "0x0000_000X" }
 M3IER = { offset = 0x84, reset = 0x0000_0000 }
 M3ISR = { offset = 0x88, reset = 0x0000_0000 }
@@ -29,17 +30,17 @@ M3DEAR = { offset = 0x90, reset = 0x0000_0000 }
 M3ICR = { offset = 0x94, reset = 0x0000_0000 }
 M3ECCKEYR = { offset = 0xA4, reset = 0x0000_0000 }
 M3ERKEYR = { offset = 0xA8, reset = 0x0000_0000 }
-M4CR = { offset = 0xC0, reset = "0x0000_000X" }
-M4ISR = { offset = 0xC8, reset = 0x0000_0000 }
-M4ERKEYR = { offset = 0xE8, reset = 0x0000_0000 }
-M5CR = { offset = 0x100, reset = "0x0000_000X" }
-M5IER = { offset = 0x104, reset = 0x0000_0000 }
-M5ISR = { offset = 0x108, reset = 0x0000_0000 }
-M5SEAR = { offset = 0x10C, reset = 0x0000_0000 }
-M5DEAR = { offset = 0x110, reset = 0x0000_0000 }
-M5ICR = { offset = 0x114, reset = 0x0000_0000 }
-M5ECCKEYR = { offset = 0x124, reset = 0x0000_0000 }
-M5ERKEYR = { offset = 0x128, reset = 0x0000_0000 }
+M4CR = { offset = 0xC0, reset = "0x0000_000X", checked = true }
+M4ISR = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+M4ERKEYR = { offset = 0xE8, reset = 0x0000_0000, checked = true }
+M5CR = { offset = 0x100, reset = "0x0000_000X", checked = true }
+M5IER = { offset = 0x104, reset = 0x0000_0000, checked = true }
+M5ISR = { offset = 0x108, reset = 0x0000_0000, checked = true }
+M5SEAR = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+M5DEAR = { offset = 0x110, reset = 0x0000_0000, checked = true }
+M5ICR = { offset = 0x114, reset = 0x0000_0000, checked = true }
+M5ECCKEYR = { offset = 0x124, reset = 0x0000_0000, checked = true }
+M5ERKEYR = { offset = 0x128, reset = 0x0000_0000, checked = true }
 M6CR = { offset = 0x140, reset = "0x0000_000X" }
 M6ISR = { offset = 0x148, reset = 0x0000_0000 }
 M6ERKEYR = { offset = 0x168, reset = 0x0000_0000 }

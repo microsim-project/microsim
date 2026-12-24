@@ -56,7 +56,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
 
 /// The offsets of the registers.
 mod reg {
@@ -376,6 +376,7 @@ impl Pwr {
             None => Some(clocks.rises_until().unwrap_or(now) + regulator.step[0]),
         };
         self.vos = value & VOS;
+        ramcfg::check(cx);
         Ok(())
     }
 }

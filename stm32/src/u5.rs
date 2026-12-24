@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, dbg, exti, flash, gpio, icache, pwr, rcc, syscfg};
+use crate::{Constructor, Error, Model, dbg, exti, flash, gpio, icache, pwr, ramcfg, rcc, syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -97,11 +97,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     // (RM0456 rev 7 table 118), and those of EXTI lines without a model.
     //
     // PWR's is for the wake-up from Stop 3 mode, which has no model (table
-    // 110).
+    // 110), and RAMCFG's for ECC errors, of which there are none (table 49).
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
         "flash" | "rcc" => &["S"],
         "pwr" => &["S3WU"],
+        "ramcfg" => &["global"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
@@ -111,6 +112,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gpio" => (gpio::add, gpio::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
+        "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         _ => return None,

@@ -72,10 +72,15 @@ pub fn assert_khz(mcu: &mut Standalone, expected: u64) {
     assert!(khz.abs_diff(expected) <= 3, "{khz} kHz, not {expected}");
 }
 
-/// Give the flash the wait state that 25 MHz needs in range 4 (RM0456 rev 7
-/// table 54).
+/// Give the flash, SRAM1 and SRAM2 the wait state that 25 MHz needs in range 4
+/// (RM0456 rev 7 tables 54 and 47).
 fn one_wait_state(mcu: &mut Standalone) {
     mcu.write(FLASH_ACR, Size::Word, 1).unwrap();
+    // RAMCFGEN, section 11.8.29.
+    write(mcu, reg::AHB1ENR, 0xD000_0100 | 1 << 17).unwrap();
+    for control in [0x4002_6000, 0x4002_6040] {
+        mcu.write(control, Size::Word, 1 << 16).unwrap();
+    }
 }
 
 /// RCC_ICSCR1 with MSIRGSEL and the ranges `msis` and `msik`.

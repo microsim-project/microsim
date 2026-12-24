@@ -60,6 +60,7 @@ mod flash;
 mod icache;
 mod lptim;
 mod pwr;
+mod ramcfg;
 mod rtc;
 mod supply;
 mod tamp;
@@ -255,6 +256,8 @@ pub struct Shared {
     pub voltage_scale: u32,
     /// What PWR and RCC tell each other of the booster, on a chip that has one.
     pub booster: pwr::u5::Booster,
+    /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
+    pub srams_wait: bool,
     /// When the PLL locks, or did, while it is on, on a chip whose regulator
     /// changes its scale with it.
     pub pll_ready_at: Option<Time>,
@@ -360,6 +363,7 @@ impl Shared {
             standby: None,
             voltage_scale: 2,
             booster: pwr::u5::Booster::default(),
+            srams_wait: false,
             pll_ready_at: None,
             rails: None,
             woken_until: None,

@@ -96,7 +96,7 @@ use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
 
 mod backup;
 mod hse;
@@ -793,6 +793,7 @@ impl Rcc {
         }
         self.tree = tree;
         self.publish(cx);
+        ramcfg::check(cx);
         Ok(())
     }
 

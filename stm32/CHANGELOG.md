@@ -109,9 +109,10 @@ What changes for users of `microsim-stm32`.
   models DBGMCU, of revision Y or Z, RCC with the MSI, the HSI16, the HSE, the
   LSI, the LSE and PLL1 as clocks, up to 160 MHz, PWR without its low-power
   modes and voltage monitors, the GPIO ports, EXTI with the lines of the pins,
-  SYSCFG, and FLASH_ACR and the ICACHE, but for what these two do to the time of
-  an instruction. The other peripherals have no model: touching one stops the
-  run with a fault that names the register.
+  SYSCFG, RAMCFG with the wait states of the SRAMs, and FLASH_ACR and the
+  ICACHE, but for what these two do to the time of an instruction. The other
+  peripherals have no model: touching one stops the run with a fault that names
+  the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU,
