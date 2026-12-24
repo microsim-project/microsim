@@ -17,6 +17,11 @@
 //! input instead (section 15.3.5). An input whose voltage nobody knows is a
 //! finding, and the comparator is low.
 //!
+//! INMSEL 0101 selects the temperature sensor of the ADC (see [`crate::adc`]),
+//! which TSEN in ADC_CCR switches on, and which starts within tSTART(TS), 120
+//! µs. It follows the temperature that the test gives, and is a fault without
+//! one, outside the -40 °C to 110 °C of the junction, and while it is off.
+//!
 //! HYST switches the hysteresis of both comparators on, 20 mV: the output rises
 //! 10 mV above the negative input, and falls 10 mV below it.
 // TODO: measure on hardware: where the 20 mV lie. No document says.
@@ -67,7 +72,7 @@
 //! Not modelled, and a fault:
 //!
 //! - any other access with the clock off
-//! - the temperature sensor as an input, and reserved inputs and bits
+//! - reserved inputs and bits
 //! - a part of VREFINT without SCALER_EN, and WINMODE in both comparators,
 //!   which section 15.4.1 rules out
 //! - a change of COMPx_FR while the comparator is on (section 15.3.8)
@@ -121,7 +126,8 @@
 //!   within tstart_VREFBUF and tstart_VREFINT. VREFBUF at or above VCC is a
 //!   fault too.
 //! - It can be the output of an operational amplifier (see [`crate::opa`]),
-//!   OPA1 for COMP1 and OPA2 for COMP2. The temperature sensor is a fault.
+//!   OPA1 for COMP1 and OPA2 for COMP2.
+//! - The temperature sensor needs TSVREFE in ADC_CR2.
 //!
 //! The PY32F07x's COMP1 and COMP2 are those, and COMP3 ([`add_comp3`]) is but
 //! for this, by the PY32F07X Reference Manual V0.2 chapter 18:
@@ -151,7 +157,7 @@ use std::sync::Arc;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Measured, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::gate::{Gate, Hold};
@@ -159,6 +165,7 @@ use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
+use crate::adc::{JUNCTION, Sensor};
 use crate::kernel::Kernel;
 use crate::limits::{StartUp, Started};
 use crate::opa::output_of;
@@ -324,6 +331,9 @@ struct Traits {
     vrefbuf: &'static [(usize, &'static str)],
     /// The ADC's VREFINT and an operational amplifier are inputs.
     takes_internal: bool,
+    /// The bit of the ADC that switches the temperature sensor on, as its model
+    /// names the signal, if the sensor is an input.
+    sensor: Option<&'static str>,
     /// VREFBUF needs VREFEN in ADC_CCR.
     needs_vrefen: bool,
     /// COMP_OUT is the output before POLARITY, not after it.
@@ -344,6 +354,7 @@ const F030: Traits = Traits {
     needs_main_regulator: true,
     vrefbuf: &[],
     takes_internal: false,
+    sensor: Some("ADC_TSEN"),
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
@@ -360,6 +371,7 @@ const F002B: Traits = Traits {
     reference_start: "tstart_VREFCMP",
     needs_main_regulator: false,
     takes_internal: false,
+    sensor: None,
     vrefbuf: &[(0, "VREF15"), (1, "VREF20"), (2, "VREF25")],
     needs_vrefen: false,
     reads_before_polarity: false,
@@ -393,6 +405,8 @@ const F040: Traits = Traits {
     inputs: Regs::f040_inputs,
     vrefbuf: &[(1, "VREFBUF21"), (2, "VREFBUF26")],
     takes_internal: true,
+    // TSVREFE, which switches VREFINT on too.
+    sensor: Some("ADC_VREFEN"),
     own_hysteresis: Some([HYST, F040_COMP2_HYST, F040_COMP2_HYST]),
     ..F030
 };
@@ -558,6 +572,7 @@ struct Wiring {
     /// The signal that is high while the ADC's VREFINT is on, and
     /// tstart_VREFINT, if that is an input.
     vrefint_on: Option<(NetId, StartUp)>,
+    sensor: Option<SensorInput>,
     /// The output of the operational amplifier with its number, if that is.
     amplifier: Option<NetId>,
     /// The outputs of the DAC inside the chip, if it has one.
@@ -587,6 +602,7 @@ impl Wiring {
         let vrefint_on = traits
             .takes_internal
             .then(|| (cx.signal("ADC_VREFEN"), StartUp::of(chip, "tstart_VREFINT", cx)));
+        let sensor = traits.sensor.map(|on| SensorInput::new(on, which, chip, cx));
         let delay = traits.delay.map(|delays| delays.map(|symbol| cx.time(symbol)));
         let start = traits.start.map(|symbol| StartUp::of(chip, symbol, cx));
         let reference_start = StartUp::of(chip, traits.reference_start, cx);
@@ -602,6 +618,7 @@ impl Wiring {
             others,
             vrefbuf,
             vrefint_on,
+            sensor,
             amplifier,
             dac,
             delay,
@@ -610,6 +627,60 @@ impl Wiring {
             rails,
             vrefint: cx.voltages.get("VREFINT").expect("the chip has a VREFINT").as_volts(),
         }
+    }
+}
+
+/// The temperature sensor as an input.
+struct SensorInput {
+    /// The net with its voltage.
+    output: NetId,
+    /// The signal that is high while it is on.
+    on: NetId,
+    start: StartUp,
+    temperature: Option<Measured<f64>>,
+}
+
+impl SensorInput {
+    /// The comparators share a net, which the first has a task drive as the
+    /// temperature changes.
+    fn new(on: &str, which: usize, chip: &Description, cx: &mut Context) -> SensorInput {
+        let output = cx.signal("ADC_TS_VIN");
+        let temperature = cx.temperature.clone();
+        if let Some(temperature) = temperature.clone().filter(|_| which == 0) {
+            let (driver, sensor) = (cx.sim.add_driver(output, INTERNAL), Sensor::new(&cx.voltages));
+            cx.sim.spawn_powered(move |cx| {
+                let temperature = temperature.clone();
+                async move {
+                    loop {
+                        let celsius = temperature.now(&cx).filter(|now| JUNCTION.contains(now));
+                        let volts = celsius.map(|celsius| Voltage::from(sensor.volts(celsius)));
+                        cx.drive(driver, volts.map_or(Drive::Unknown, Drive::Voltage));
+                        temperature.changed(&cx).await;
+                    }
+                }
+            });
+        }
+        let start = StartUp::of(chip, "tSTART(TS)", cx);
+        SensorInput { output, on: cx.signal(on), start, temperature }
+    }
+
+    /// Its net, and when it has started.
+    fn get(&self, cx: &BusCx) -> Result<(NetId, Started), PeripheralFault> {
+        let (since, level) = cx.nets.stretch_at(self.on, cx.time());
+        if level != Level::High {
+            return undefined("a comparator on the temperature sensor, which the ADC has off");
+        }
+        let temperature = self.temperature.as_ref();
+        let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time())) else {
+            return refused(
+                "a comparator on the temperature sensor without a temperature for it to measure \
+                 (Config::temperature, or the Die of a part built by name)",
+            );
+        };
+        if !JUNCTION.contains(&celsius) {
+            return undefined("the temperature sensor outside -40 to 110 degrees C");
+        }
+        Ok((self.output, Started::after(since, self.start)))
     }
 }
 
@@ -623,10 +694,11 @@ fn resting(rails: Rails) -> Aim {
 
 /// Catch up, and again when something that matters changes.
 async fn behaviour(cx: Cx<Regs>) {
-    let (others, buffer, vcc) = cx.regs(|regs| {
+    let (others, buffer, vcc): (_, Vec<_>, _) = cx.regs(|regs| {
         let wiring = &regs.wiring;
         let buffer = wiring.vrefbuf.iter().flat_map(Vrefbuf::nets);
-        let buffer: Vec<_> = buffer.chain(wiring.vrefint_on.map(|(net, _)| net)).collect();
+        let sensor = wiring.sensor.iter().flat_map(|sensor| [sensor.on, sensor.output]);
+        let buffer = buffer.chain(wiring.vrefint_on.map(|(net, _)| net)).chain(sensor).collect();
         (wiring.others.clone(), buffer, wiring.rails.vcc)
     });
     loop {
@@ -910,7 +982,10 @@ impl Regs {
                 let (volts, started, vcc) = self.f040_divider(cx)?;
                 Ok(against_volts(volts, started, Some(vcc)))
             }
-            Minus::Sensor => refused("the temperature sensor as a comparator's input"),
+            Minus::Sensor => {
+                let (output, started) = self.sensor().get(cx)?;
+                Ok(Inputs { started: Some(started), ..net(output) })
+            }
             Minus::Vrefint => {
                 let (net, start) = self.wiring.vrefint_on.expect("the chip has it as an input");
                 if cx.nets.level(net) != Level::High {
@@ -958,6 +1033,10 @@ impl Regs {
         Ok((volts, Started::after(since, vrefbuf.start), vcc))
     }
 
+    fn sensor(&self) -> &SensorInput {
+        self.wiring.sensor.as_ref().expect("the chip has it as an input")
+    }
+
     fn inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let (which, select) = self.window(cx)?;
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
@@ -982,7 +1061,10 @@ impl Regs {
         let pin = |pad| Ok((pads(pad), 0.0, None));
         let quarters = match ((self.csr & INMSEL) >> 4, self.which) {
             (4, _) => return Ok((rails.vcc, 0.0, None)),
-            (5, _) => return refused("the temperature sensor as a comparator's input"),
+            (5, _) => {
+                let (output, started) = self.sensor().get(cx)?;
+                return Ok((output, 0.0, Some(started)));
+            }
             (6, 0) => return pin(('B', 1)),
             (6, _) => return pin(('B', 3)),
             (7, 0) => return refused("the reserved input 0111 of COMP1's INMSEL"),

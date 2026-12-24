@@ -206,7 +206,7 @@ fn inputs_that_are_not_modelled_are_refused() {
     let cases = [
         (0b1010 << 2, "the reserved input 1010"),
         (DIVIDER, "without COMP1_CSR's COMP_VCDIV_EN"),
-        (0b1100 << 2, "the temperature sensor"),
+        (0b1100 << 2, "the temperature sensor, which the ADC has off"),
         (0b1111 << 6, "the reserved input 1111"),
         (0b10 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
         (0b11 << 18, "a reserved value of COMPx_CSR's PWRMODE"),

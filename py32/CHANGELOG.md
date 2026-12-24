@@ -35,6 +35,8 @@ What changes for users of `microsim-py32`.
   chip's description. They took the datasheet's typical tD and longest start-up
   times before, and a random chip now has values between the datasheet's
   limits. Reading COMP_OUT before the longest start-up time is a finding still.
+- The comparators take the ADC's temperature sensor as an input, and follow the
+  chip's temperature. It was a fault before.
 - The start-up and sampling times that the ADC checks firmware against are
   parameters of the chip's description, with the same values.
 - Breaking: the methods of `Config` that set something of the chip, such as

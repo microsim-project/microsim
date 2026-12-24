@@ -179,7 +179,7 @@
 //!   [`calibration_f002b_c`].
 //!
 //! Signals named `<name>_VREFEN` and `<name>_VREFBUF_SEL0` and `1` have those
-//! bits for the comparators.
+//! bits for the comparators, as `<name>_TSEN` has TSEN on every chip.
 // TODO: check on hardware on the PY32F002B-C: whether VREFBUF needs VREFEN for
 // the ADC too, as section 14.3.8 of the manual has it for the comparators, how
 // long it takes to change its voltage, and how far below VCC it has to be.
@@ -346,7 +346,7 @@ const AFTER_CALIBRATION: u64 = 8;
 const VREFINT_CONVERSION: Time = Time::from_us(20);
 
 /// TJ of the x7 parts. DS table 5-4. The x6 parts end at 90 °C.
-const JUNCTION: RangeInclusive<f64> = -40.0..=110.0;
+pub(crate) const JUNCTION: RangeInclusive<f64> = -40.0..=110.0;
 
 /// The code of a full-scale input. Section 14.8.
 const FULL_SCALE: f64 = 4095.0;
@@ -483,7 +483,7 @@ impl Traits {
 
 /// The temperature sensor of a chip.
 #[derive(Clone, Copy, Debug)]
-struct Sensor {
+pub(crate) struct Sensor {
     /// V30, in volts.
     v30: f64,
     /// Avg_Slope, in volts for each degree.
@@ -491,13 +491,13 @@ struct Sensor {
 }
 
 impl Sensor {
-    fn new(voltages: &Voltages) -> Sensor {
+    pub fn new(voltages: &Voltages) -> Sensor {
         let volts = |symbol| voltages.get(symbol).expect("the chip has a sensor").as_volts();
         Sensor { v30: volts("V30"), slope: volts("Avg_Slope") }
     }
 
     /// Its voltage at a temperature in °C.
-    fn volts(self, celsius: f64) -> f64 {
+    pub fn volts(self, celsius: f64) -> f64 {
         self.v30 + self.slope * (celsius - 30.0)
     }
 }
@@ -645,6 +645,10 @@ fn add_with(
         vrefbuf,
         request: cx.sim.add_driver(request, INTERNAL),
         watchdog: cx.sim.add_driver(watchdog, INTERNAL),
+        sensor_on: {
+            let net = cx.signal(&format!("{name}_TSEN"));
+            cx.sim.add_driver(net, INTERNAL)
+        },
         ready: cx.signal(&ready_of(&signal)),
         triggers,
         rails: cx.sim.rails(cx.sim.component()),
@@ -692,6 +696,8 @@ struct Wiring {
     /// This chip's internal reference, in volts.
     vrefint: f64,
     vrefbuf: Option<Vrefbuf>,
+    /// The driver of `<name>_TSEN`, which has TSEN for the comparators.
+    sensor_on: DriverId,
     sensor: Sensor,
     /// The least sampling time of the sensor.
     ts_temp: Time,
@@ -1652,6 +1658,7 @@ impl Regs {
                 };
                 self.vrefint_since = since(VREFEN, self.vrefint_since);
                 self.sensor_since = since(TSEN, self.sensor_since);
+                cx.drive(self.wiring.sensor_on, drive(value & TSEN != 0));
                 if let Some(vrefbuf) = &self.wiring.vrefbuf {
                     cx.drive(vrefbuf.vrefen, drive(value & VREFEN != 0));
                 }

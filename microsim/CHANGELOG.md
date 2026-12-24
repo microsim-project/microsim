@@ -63,6 +63,7 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
+- PY32: the comparators take the ADC's temperature sensor as an input.
 - STM32F303: runs on after an instruction that takes no cycles of its own, such as
   a store that follows a load. Before, the run stopped there as `Halted`, or
   skipped to the next event.

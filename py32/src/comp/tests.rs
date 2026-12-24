@@ -20,6 +20,7 @@ mod f002b_c;
 mod f040;
 mod f07x;
 mod gate;
+mod sensor;
 
 const RCC_APBENR2: u32 = 0x4002_1040;
 const RCC_APBRSTR2: u32 = 0x4002_1030;
@@ -590,7 +591,7 @@ fn inputs_that_the_manual_rules_out_are_refused_once_the_comparator_is_on() {
     for (first, second, what) in [
         (0b11 << 8, 0, "INPSEL"),
         (7 << 4, 0, "INMSEL"),
-        (5 << 4, 0, "the temperature sensor"),
+        (5 << 4, 0, "the temperature sensor, which the ADC has off"),
         (0, 0, "without COMP1_CSR's SCALER_EN"),
         (WINMODE, WINMODE, "WINMODE set in both"),
     ] {

@@ -89,7 +89,7 @@ fn comp3_compares_with_the_third_operational_amplifier() {
 #[test]
 fn inputs_of_comp3_that_are_not_modelled_are_refused() {
     let mut cases = vec![
-        (7 << 2, "the temperature sensor"),
+        (7 << 2, "the temperature sensor, which the ADC has off"),
         (0b10 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
     ];
     cases.extend((7..16).map(|inpsel| (inpsel << 6, "a reserved input of COMP3_CSR's INPSEL")));
