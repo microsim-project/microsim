@@ -85,14 +85,14 @@ pub enum TimerClock {
     #[default]
     System,
     /// PLLTM is not 0: the asynchronous mode, on PCK. `None` while the PLL
-    /// is disabled, as PCK does not run then.
+    /// is disabled or stopped by a sleep mode, as PCK does not run then.
     Pll(Option<Pck>),
 }
 
 /// The clock that the PLL gives the USB controller, Atmel-7766J figure 6-6.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UsbClock {
-    /// The PLL is disabled.
+    /// The PLL is disabled, or a sleep mode has stopped it.
     #[default]
     Stopped,
     /// It is at 48 MHz, at `hz` in truth, with its edge 0 at `from`, when the
@@ -166,6 +166,8 @@ pub(crate) struct Pll {
     from_rc: bool,
     /// When PLLTM was last changed, which starts the postscaler.
     postscaled_from: Time,
+    /// The chip is in a sleep mode that stops the PLL's input.
+    halted: bool,
 }
 
 impl Pll {
@@ -199,6 +201,7 @@ impl Pll {
             input: INPUT_HZ.into(),
             from_rc: false,
             postscaled_from: Time::ZERO,
+            halted: false,
         }
     }
 
@@ -210,6 +213,48 @@ impl Pll {
     /// Whether PLLE is set.
     pub fn enabled(&self) -> bool {
         self.pllcsr & PLLCSR_PLLE != 0
+    }
+
+    /// The chip enters a sleep mode that stops the main clock, in which the
+    /// oscillator keeps running if it `is_standby`. Returns whether that stops
+    /// the PLL: whether it was enabled.
+    ///
+    /// Section 6.11.5: "The PLL must be disabled before entering Power down
+    /// mode in order to stop Internal RC Oscillator and avoid
+    /// extra-consumption." So with PINMUX set the RC oscillator runs on, and
+    /// the text does not say what else does. That faults. From the clock
+    /// switch's source, which the mode stops (section 7.3), the PLL has no
+    /// input. The model has it lose its lock.
+    ///
+    /// Standby mode keeps "the Oscillator" running (section 7.5), and the
+    /// datasheets do not say whether the PLL runs from it: a fault.
+    // TODO: measure on hardware what PLOCK reads after each mode.
+    pub fn halt(&mut self, is_standby: bool) -> Result<bool, PeripheralFault> {
+        if !self.enabled() {
+            return Ok(false);
+        }
+        let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
+        if self.pllfrq & PLLFRQ_PINMUX != 0 {
+            return unmodelled(
+                "a sleep mode that stops the main clock with the PLL on the RC oscillator, which \
+                 it keeps running (PLLCSR PLLE, PLLFRQ PINMUX)",
+            );
+        }
+        if is_standby {
+            return unmodelled("a standby mode with the PLL enabled (PLLCSR PLLE)");
+        }
+        (self.halted, self.lock) = (true, None);
+        Ok(true)
+    }
+
+    /// The chip wakes at `now`. A PLL that was halted locks to its input anew,
+    /// as after PLLE is set. Returns whether it was.
+    pub fn resume(&mut self, now: Time) -> bool {
+        let halted = std::mem::take(&mut self.halted);
+        if halted {
+            self.lock = Some(now + LOCK_TIME);
+        }
+        halted
     }
 
     /// The frequency of the PLL's input, from what `switch` runs, after

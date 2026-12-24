@@ -534,7 +534,8 @@ impl Usb {
         if went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High) {
             self.raise(UDINT_WAKEUPI, cx.cycle);
             self.udint &= !UDINT_SUSPI;
-            if let Some(fault) = cx.shared::<Shared>().usb.missing_clock() {
+            let missing = cx.shared::<Shared>().usb.missing_clock();
+            if let Some(fault) = missing.filter(|_| !self.halted) {
                 self.fault = Some(fault);
             }
         }
@@ -922,8 +923,15 @@ impl Registers for Usb {
         if halted == self.halted {
             return Ok(false);
         }
-        // What the bus did until now, it did before the change.
-        self.catch_up(cx);
+        if halted && self.clocked() && cx.shared::<Shared>().usb.sending {
+            return Err(PeripheralFault::Undefined {
+                what: "a sleep mode that stops the USB controller's clock while it sends a packet",
+            });
+        }
+        if !halted {
+            // What the bus did in the sleep needs no clock.
+            self.catch_up(cx);
+        }
         self.halted = halted;
         self.catch_up(cx);
         Ok(true)

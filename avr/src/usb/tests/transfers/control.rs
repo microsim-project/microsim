@@ -2,6 +2,7 @@
 
 use super::DataPid::{Data0, Data1};
 use super::*;
+use crate::system;
 
 /// GET_DESCRIPTOR of the device descriptor, 18 bytes (USB 2.0 section 9.4.3).
 const READ: [u8; 8] = [0x80, 6, 0, 1, 0, 0, 18, 0];
@@ -444,5 +445,20 @@ fn freezing_the_clock_in_the_middle_of_a_packet_faults() {
         let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
         let frozen = u32::from(awake(kind) | USBCON_FRZCLK);
         assert_eq!(mcu.write(USBCON.into(), Size::Byte, frozen), expected, "{kind:?}");
+    }
+}
+
+/// Nor what becomes of it as a sleep mode stops the clock.
+#[test]
+fn a_sleep_that_stops_the_clock_in_the_middle_of_a_packet_faults() {
+    for kind in KINDS {
+        let mut mcu = sending(kind);
+        mcu.sim.allow(FindingKind::ClockStopped);
+        // SM2:0 of 010, power-down, and SE.
+        set(&mut mcu, system::SMCR, 0b0101);
+        mcu.cpu.pc = 1;
+        let what = "a sleep mode that stops the USB controller's clock while it sends a packet";
+        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
+        assert_eq!(to(&mut mcu, Time::from_us(3_022)), expected);
     }
 }

@@ -14,10 +14,10 @@
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Square};
 use microsim_core::sim::{Rate, Time};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::{Shared, Vectors};
 use crate::clock_switch::{self, ClockSwitch, Fused};
@@ -684,13 +684,7 @@ impl MemoryMapped for System {
                     self.switch.as_mut().expect("only a chip with a PLL has a clock switch");
                 let pll = self.pll.as_mut().expect("only a chip with a PLL has its registers");
                 pll.write(addr, value, cx.time(), switch)?;
-                // Timer/Counter4 hears of a change to its clock through what
-                // the peripherals share.
-                let (timer_clock, usb_clock) = (pll.timer_clock(), pll.usb_clock());
-                if cx.shared::<Shared>().timer_clock != timer_clock {
-                    cx.shared_mut::<Shared>().timer_clock = timer_clock;
-                }
-                bus::clock_from_pll(cx, usb_clock);
+                share_pll(pll, cx);
             }
             _ => unreachable!("not a system register: {addr:#x}"),
         }
@@ -709,18 +703,24 @@ impl Peripheral for System {
     /// Every sleep mode but idle, which the core does not tell of, stops
     /// clkI/O. See `sleep.rs`.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if mode.and_then(Mode::of).is_some_and(Mode::stops_main_clock) {
-            if self.pll.as_ref().is_some_and(Pll::enabled) {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a sleep mode that stops the main clock with the PLL enabled (PLLCSR)",
-                });
+        let stops = mode.and_then(Mode::of).filter(|mode| mode.stops_main_clock());
+        if let Some(pll) = &mut self.pll {
+            let changed = match stops {
+                Some(mode) => pll.halt(mode.is_standby())?,
+                None => pll.resume(cx.time()),
+            };
+            if changed {
+                if stops.is_some() {
+                    cx.report(Finding::clock_stopped(cx.time(), "an enabled PLL"));
+                }
+                share_pll(pll, cx);
             }
-            if self.switch.as_ref().is_some_and(ClockSwitch::runs_both) {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a sleep mode that stops the main clock with two clock sources enabled \
-                           (CLKSEL0)",
-                });
-            }
+        }
+        if stops.is_some() && self.switch.as_ref().is_some_and(ClockSwitch::runs_both) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a sleep mode that stops the main clock with two clock sources enabled \
+                       (CLKSEL0)",
+            });
         }
         if let Some(io) = cx.shared::<Shared>().io_clock {
             cx.gate(io, !sleep::stops_io(mode));
@@ -806,6 +806,16 @@ impl Peripheral for System {
         self.share_wdrf(cx);
         Ok(())
     }
+}
+
+/// Tell Timer/Counter4 and the USB controller, through what the peripherals
+/// share, of the clocks that `pll` gives them.
+fn share_pll(pll: &Pll, cx: &mut BusCx) {
+    let timer_clock = pll.timer_clock();
+    if cx.shared::<Shared>().timer_clock != timer_clock {
+        cx.shared_mut::<Shared>().timer_clock = timer_clock;
+    }
+    bus::clock_from_pll(cx, pll.usb_clock());
 }
 
 /// The flags that MCUSR has on the chip.

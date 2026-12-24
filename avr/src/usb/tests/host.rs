@@ -75,7 +75,8 @@ pub(super) fn attached<F: Future<Output = ()> + Send + 'static>(
 ) -> Standalone {
     let mut mcu = on_a_bus(
         kind,
-        |a| _ = a.halt(),
+        // SLEEP is for a test that has the CPU go on there.
+        |a| _ = a.halt().sleep().halt(),
         move |cx, host| async move {
             cx.until(ms(3)).await;
             script(cx, host).await;
@@ -488,5 +489,41 @@ fn with_frzclk_clear_the_controller_sleeps_and_wakes_the_chip_too() {
         set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
         to(&mut mcu, ms(29)).unwrap();
         assert_ne!(get(&mut mcu, UDINT) & UDINT_EORSMI, 0, "{kind:?}, {sm:#b}");
+    }
+}
+
+/// Leaving the PLL on in power-down mode is against section 6.11.5: a finding.
+/// The PLL loses its input in power-down and power-save mode, and locks anew
+/// after the wake, from when on the device hears the bus again: the end of the
+/// resume that wakes the chip, and a frame at 30 ms. Atmel-7799E section 8.11.6
+/// says the same of the PLL.
+#[test]
+fn a_device_that_sleeps_with_the_pll_on_hears_the_bus_once_it_has_locked_again() {
+    for (kind, sm) in KINDS.into_iter().flat_map(|kind| [(kind, POWER_DOWN), (kind, 0b011)]) {
+        let program = move |a: &mut Asm| {
+            sleeper(a, sm, |a| {
+                a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
+                let pllcsr = if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 };
+                a.ldi(16, pllcsr).sts(PLLCSR, 16);
+                a.ldi(16, awake(kind)).sts(USBCON, 16);
+                a.ldi(16, 0).sts(UDCON, 16);
+            });
+        };
+        let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+            cx.until(ms(30)).await;
+            host.sof(7).await;
+        });
+        mcu.sim.allow(FindingKind::ClockStopped);
+        to(&mut mcu, ms(7)).unwrap();
+        assert!(mcu.cpu.sleeping, "{kind:?}, {sm:#b}");
+        let found: Vec<_> = mcu.sim.findings().iter().map(|found| found.by).collect();
+        assert_eq!(found, ["an enabled PLL"], "{kind:?}, {sm:#b}");
+        to(&mut mcu, ms(29)).unwrap();
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}, {sm:#b}");
+        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI | UDINT_EORSMI);
+        to(&mut mcu, ms(31)).unwrap();
+        assert_eq!(get(&mut mcu, UDFNUML), 7, "{kind:?}, {sm:#b}");
     }
 }

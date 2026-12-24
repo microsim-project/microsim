@@ -692,19 +692,66 @@ fn an_edge_that_needs_clkio_wakes_the_chip_from_idle_mode() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1));
 }
 
-/// Atmel-7766J table 7-1 has power-down mode stop the main clock source,
-/// which the PLL runs from.
+/// PLLCSR's PINDIV and PLLE, for the PLL on a 16 MHz crystal.
+const PLL_ON: u8 = 1 << 4 | 1 << 1;
+
+/// What of the ATmega32U4's clocks the datasheet leaves open in the modes that
+/// stop the main clock: whether the PLL runs in standby mode, from an
+/// oscillator that does, or in power-down mode from the RC oscillator, which it
+/// keeps running (Atmel-7766J section 6.11.5).
 #[test]
 fn what_still_needs_the_main_clock_of_the_atmega32u4_as_it_stops_is_unmodelled() {
+    let what = "a standby mode with the PLL enabled (PLLCSR PLLE)";
+    for mode in [Mode::Standby, Mode::ExtendedStandby] {
+        assert_faults(mega32u4(), smcr(mode), unmodelled("SYSTEM", what), |a| {
+            a.ldi(16, PLL_ON).sts(pll::PLLCSR, 16);
+        });
+    }
     let down = smcr(Mode::PowerDown);
-    let what = "a sleep mode that stops the main clock with the PLL enabled (PLLCSR)";
+    let what = "a sleep mode that stops the main clock with the PLL on the RC oscillator, which \
+                it keeps running (PLLCSR PLLE, PLLFRQ PINMUX)";
     assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
-        a.ldi(16, 1 << 4 | 1 << 1).sts(pll::PLLCSR, 16);
+        a.ldi(16, 1 << 7 | 0b0100).sts(pll::PLLFRQ, 16);
+        a.ldi(16, 1 << 1).sts(pll::PLLCSR, 16);
     });
     let what = "a sleep mode that stops the main clock with two clock sources enabled (CLKSEL0)";
     assert_faults(mega32u4(), down, unmodelled("SYSTEM", what), |a| {
         a.ldi(16, 0b0001_1101).sts(clock_switch::CLKSEL0, 16);
     });
+}
+
+/// Atmel-7766J section 6.11.5: "The PLL must be disabled before entering Power
+/// down mode". One that is not is a finding, and as the mode stops the crystal
+/// (table 7-1), the PLL has to lock again after the wake: PLOCK is clear until
+/// 1 ms later. Timer/Counter4, stopped, takes the PLL's clock up again.
+#[test]
+fn a_pll_left_on_in_power_down_mode_is_a_finding_and_locks_again() {
+    for mode in [Mode::PowerDown, Mode::PowerSave] {
+        let (_, config) = mega32u4();
+        let mut mcu = sleeper(config, smcr(mode), |a| {
+            a.ldi(16, 0b0001_0100).sts(pll::PLLFRQ, 16).ldi(16, PLL_ON).sts(pll::PLLCSR, 16);
+            int0(a, 0);
+        });
+        mcu.sim.allow(FindingKind::ClockStopped);
+        let pin = held_high(&mut mcu, "PD0");
+        assert_eq!(mcu.advance_to(Time::from_ms(5)), Ok(Stop::Deadline));
+        assert!(mcu.cpu.sleeping);
+        let found: Vec<_> = mcu.sim.findings().iter().map(|found| (found.kind, found.by)).collect();
+        assert_eq!(found, [(FindingKind::ClockStopped, "an enabled PLL")], "{mode:?}");
+        mcu.drive(pin, Drive::Low);
+        step_to(&mut mcu, HANDLER);
+        mcu.drive(pin, Drive::High);
+        let woken = mcu.now();
+        let pllcsr = |mcu: &mut Standalone, us| {
+            assert_eq!(mcu.advance_to(woken + Time::from_us(us)), Ok(Stop::Deadline));
+            mcu.read(pll::PLLCSR.into(), Size::Byte)
+        };
+        assert_eq!(pllcsr(&mut mcu, 990), Ok(PLL_ON.into()), "{mode:?}");
+        assert_eq!(pllcsr(&mut mcu, 1_000), Ok(u32::from(PLL_ON | 1)), "{mode:?}");
+        mcu.write(timer10::TCCR4B.into(), Size::Byte, 1).unwrap();
+        assert_eq!(mcu.advance_to(woken + Time::from_us(1_010)), Ok(Stop::Deadline));
+        assert_ne!(mcu.read(timer10::TCNT4.into(), Size::Byte), Ok(0), "{mode:?}");
+    }
 }
 
 /// Timer/Counter4 on the PLL's clock is not on clkI/O.
