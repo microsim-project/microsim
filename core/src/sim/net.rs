@@ -526,6 +526,9 @@ struct Net {
     own_rail: OwnRail,
     /// Driven in the batch being applied: it is in [`Nets::touched`].
     touched: bool,
+    /// A driver has started or stopped driving it in that batch while its
+    /// level is that of an element that is not solved.
+    redriven: bool,
     /// Someone wants to be told when this net changes.
     watched: bool,
     /// What the net has carried, from time zero on.
@@ -537,7 +540,9 @@ struct Net {
     /// instant are, although they leave no trace in the history.
     ///
     /// A change of what an input on the net reads counts too, as it may come
-    /// without one of the level, when a supply changes.
+    /// without one of the level, when a supply changes. So does a driver that
+    /// starts or stops on a net whose level is not solved, such as a crystal's,
+    /// which does not show it.
     waves: u64,
     /// The same, with the edges of its clocks that are over: see
     /// [`Nets::changes`].
@@ -972,6 +977,7 @@ impl Nets {
             clocking: None,
             own_rail: OwnRail::default(),
             touched: false,
+            redriven: false,
             watched: false,
             track: Track::new(Time::ZERO, Wave::Steady(Level::Floating)),
             waves: 0,
@@ -1302,6 +1308,7 @@ impl Nets {
         for (net_id, before, batch) in touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
             net.touched = false;
+            let redriven = std::mem::take(&mut net.redriven);
             net.since = batch;
             net.contended = net.contender().map(|_| net.contended.unwrap_or(batch));
             if !std::mem::replace(&mut net.unsettled, true) {
@@ -1310,6 +1317,9 @@ impl Nets {
             let (_, wave) = net.track.last();
             if wave != before.1 {
                 self.count_change(net_id, before, wave);
+                self.report(net_id);
+            } else if redriven {
+                self.nets[net_id.index()].waves += 1;
                 self.report(net_id);
             }
         }
@@ -1432,6 +1442,7 @@ impl Nets {
         if before == drive {
             return;
         }
+        net.redriven |= net.is_unsolved() && (before == Drive::HighZ) != (drive == Drive::HighZ);
         let [stops, starts] = [before, drive].map(|drive| matches!(drive, Drive::Clock(_)));
         if stops || starts {
             self.clocks += u32::from(starts);
@@ -1648,7 +1659,9 @@ impl Nets {
     }
 
     /// How often what the net carries, or what an input on it reads, has
-    /// changed, other than by the edges of a clock: see [`Nets::wave`].
+    /// changed, other than by the edges of a clock: see [`Nets::wave`]. On a
+    /// net whose level is not solved, such as a crystal's, a driver that starts
+    /// or stops counts too.
     pub fn wave_changes(&self, net: NetId) -> u64 {
         self.nets[net.index()].waves
     }

@@ -113,6 +113,24 @@ fn an_analog_output_on_a_capacitor_has_no_known_voltage() {
     assert_eq!(nets.unsolved(net), [ComponentId(1)]);
 }
 
+/// The level is unknown before and after, and [`Nets::changes`] does not count
+/// it.
+#[test]
+fn a_driver_that_starts_on_an_unsolved_net_is_a_change_of_its_wave() {
+    let (mut nets, rails, net, driver) = output();
+    let element =
+        Element::Capacitor { ends: [net, rails.gnd], capacitance: Capacitance::from_pf(10) };
+    nets.add_element(ComponentId(1), element, Time::ZERO);
+    let (waves, changes) = (nets.wave_changes(net), nets.changes(net));
+    for (ns, drive, more) in
+        [(1, Drive::Low, 1), (2, Drive::High, 1), (3, Drive::HighZ, 2), (4, Drive::HighZ, 2)]
+    {
+        nets.drive(driver, drive, NS(ns));
+        assert_eq!(nets.level(net), Level::Unknown);
+        assert_eq!((nets.wave_changes(net), nets.changes(net)), (waves + more, changes));
+    }
+}
+
 /// Two of 1 kΩ, at 1 V and at 2 V.
 #[test]
 fn two_analog_outputs_meet_between_their_voltages() {
