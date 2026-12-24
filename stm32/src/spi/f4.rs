@@ -473,7 +473,7 @@ fn fastest(on: Conditions) -> u64 {
     match on.apb {
         Apb::Two if !on.receives || vdd >= VDD_3V0 => 50_000_000,
         Apb::Two if vdd >= VDD_2V7 => 42_000_000,
-        Apb::One | Apb::Two => 25_000_000,
+        _ => 25_000_000,
     }
 }
 
@@ -482,7 +482,7 @@ fn target_fastest(on: Conditions) -> u64 {
     match on.apb {
         Apb::Two if !on.sends => 50_000_000,
         Apb::Two if on.vdd.is_none_or(|vdd| vdd >= VDD_2V7) => 38_000_000,
-        Apb::One | Apb::Two => 25_000_000,
+        _ => 25_000_000,
     }
 }
 

@@ -6,7 +6,7 @@
 //! An APB peripheral runs on PCLK, HCLK divided by the APB prescaler, so a
 //! PCLK cycle is that many HCLK cycles. The F3 has two APBs, each with its
 //! own prescaler: APB1 with PCLK1, and APB2 with PCLK2 (RM0316 rev 10
-//! section 9.2).
+//! section 9.2). The U5 has a third, APB3 with PCLK3.
 // TODO: on hardware, which HCLK edges the PCLK edges fall on after the
 // prescaler changes. The model counts PCLK cycles from wherever a
 // peripheral starts counting.
@@ -21,8 +21,10 @@ use crate::Description;
 pub enum Apb {
     /// APB1, or the only APB of a chip that has one.
     One,
-    /// APB2, on a chip with two.
+    /// APB2, on a chip with two or three.
     Two,
+    /// APB3, on a chip with three.
+    Three,
 }
 
 /// The APB that `peripheral` is on, as the RCC register with its clock enable
@@ -31,7 +33,8 @@ pub enum Apb {
 /// RM0316 rev 10 sections 9.4.7 and 9.4.8 give the STM32F3 RCC_APB2ENR for
 /// APB2 and RCC_APB1ENR for APB1. RM0490 rev 6 sections 6.4.14 and 6.4.15 give
 /// the STM32C0 RCC_APBENR1 and RCC_APBENR2, both for its one APB, as RM0444
-/// does the STM32G0.
+/// does the STM32G0. RM0456 rev 7 sections 11.8.33 to 11.8.36 give the STM32U5
+/// RCC_APB1ENR1 and RCC_APB1ENR2, RCC_APB2ENR and RCC_APB3ENR.
 pub fn apb_of(chip: &Description, peripheral: &str) -> Option<Apb> {
     let gate = chip.gates.iter().find(|gate| gate.peripheral == peripheral)?;
     let rcc = chip.peripherals.iter().find(|rcc| rcc.name == "RCC")?;
@@ -39,6 +42,7 @@ pub fn apb_of(chip: &Description, peripheral: &str) -> Option<Apb> {
         rcc.registers.iter().find(|register| register.address - rcc.base == gate.register)?;
     match register.name.as_str() {
         "APB2ENR" => Some(Apb::Two),
+        "APB3ENR" => Some(Apb::Three),
         name if name.starts_with("APB") => Some(Apb::One),
         _ => None,
     }
@@ -50,6 +54,8 @@ pub struct Clocks {
     apb_divider: u64,
     /// APB2's, on a chip with two APBs. It is 1 on the others.
     apb2_divider: u64,
+    /// APB3's, on a chip with three APBs. It is 1 on the others.
+    apb3_divider: u64,
     /// RCC_DCKCFGR's TIMPRE, on a chip that has it.
     fast_timers: bool,
     /// FLASH_ACR LATENCY: wait states on a flash read.
@@ -200,6 +206,7 @@ impl Clocks {
             hclk,
             apb_divider: 1,
             apb2_divider: 1,
+            apb3_divider: 1,
             fast_timers: false,
             flash_latency: 0,
             limits,
@@ -254,11 +261,17 @@ impl Clocks {
         self.apb2_divider
     }
 
+    /// HCLK cycles per PCLK3 cycle, on a chip with three APBs.
+    pub fn apb3_divider(&self) -> u64 {
+        self.apb3_divider
+    }
+
     /// HCLK cycles per cycle of the PCLK of `apb`.
     pub fn divider(&self, apb: Apb) -> u64 {
         match apb {
             Apb::One => self.apb_divider,
             Apb::Two => self.apb2_divider,
+            Apb::Three => self.apb3_divider,
         }
     }
 
@@ -327,6 +340,14 @@ impl Clocks {
     pub fn set_apb2_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
         self.check_pclk(divider, self.apb2_divider)?;
         self.apb2_divider = divider;
+        Ok(())
+    }
+
+    /// Change PCLK3's prescaler, on a chip with three APBs, unless a peripheral
+    /// is counting PCLK cycles.
+    pub fn set_apb3_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
+        self.check_pclk(divider, self.apb3_divider)?;
+        self.apb3_divider = divider;
         Ok(())
     }
 
@@ -439,6 +460,29 @@ mod tests {
         };
         assert_eq!(clocks.set_apb2_divider(1), Err(refusal));
         assert_eq!(clocks.set_apb2_divider(4), Ok(()), "keeping it is fine");
+    }
+
+    /// On the U5, PCLK3 has a prescaler of its own too, which stays while a
+    /// peripheral counts PCLK cycles.
+    ///
+    /// RM0456 rev 7 section 11.8.8.
+    #[test]
+    fn the_u5_has_a_prescaler_for_apb3() {
+        let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
+        assert_eq!(clocks.set_apb3_divider(8), Ok(()));
+        let dividers = [Apb::One, Apb::Two, Apb::Three].map(|apb| clocks.divider(apb));
+        assert_eq!(dividers, [1, 1, 8]);
+        clocks.hold_pclk(true);
+        assert!(clocks.set_apb3_divider(1).is_err());
+    }
+
+    /// RM0456 rev 7 sections 11.8.33 to 11.8.36.
+    #[test]
+    fn the_u5_has_peripherals_on_three_apbs() {
+        let apb = |peripheral| apb_of(crate::stm32u545::device(), peripheral);
+        assert_eq!((apb("USART3"), apb("LPTIM2")), (Some(Apb::One), Some(Apb::One)));
+        assert_eq!((apb("USART1"), apb("LPUART1")), (Some(Apb::Two), Some(Apb::Three)));
+        assert_eq!(apb("GPIOA"), None);
     }
 
     /// On the F4, the wait states allow less the lower the supply is.

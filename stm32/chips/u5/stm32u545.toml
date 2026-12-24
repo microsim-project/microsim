@@ -1016,14 +1016,38 @@ minimum = "330 ns"
 conditions = "1.71 V <= VDD <= 3.6 V"
 checked = true
 
-# DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to.
-# The other ranges are for a model of the RCC to add.
+# DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to, and
+# in the first range of its other oscillators. The other ranges divide these.
 [parameter.fMSI]
 type = "frequency"
 minimum = "3.98 MHz"
 typical = "4 MHz"
 maximum = "4.06 MHz"
 conditions = "range 4, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(0)"]
+type = "frequency"
+minimum = "47.74 MHz"
+typical = "48 MHz"
+maximum = "48.70 MHz"
+conditions = "range 0, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(8)"]
+type = "frequency"
+minimum = "3.05 MHz"
+typical = "3.08 MHz"
+maximum = "3.12 MHz"
+conditions = "range 8, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(12)"]
+type = "frequency"
+minimum = "397.68 kHz"
+typical = "400 kHz"
+maximum = "405.71 kHz"
+conditions = "range 12, MSI mode, VDD = 3 V, TJ = 30 C"
 checked = true
 
 # DS14216 rev 5 table 82: the HSI16's frequency.

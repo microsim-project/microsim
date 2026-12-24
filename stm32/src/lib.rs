@@ -938,6 +938,10 @@ pub type Voltages = BTreeMap<String, Voltage>;
 #[doc(hidden)]
 pub type Times = BTreeMap<String, Time>;
 
+/// A chip's checked parameters that are frequencies, by their symbols.
+#[doc(hidden)]
+pub type Frequencies = BTreeMap<String, Frequency>;
+
 /// Gives factory words of a chip, by address, from its parameters.
 #[doc(hidden)]
 pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
@@ -1745,6 +1749,9 @@ pub struct Context<'a, 'b> {
     /// This chip's value of each checked parameter that is a time, by its
     /// symbol: see [`Context::time`].
     pub times: Times,
+    /// This chip's value of each checked parameter that is a frequency, by its
+    /// symbol: see [`Context::frequency`].
+    pub frequencies: Frequencies,
     /// What this chip's pads pull through.
     pub pad_drivers: PadDrivers,
     /// The temperature of the chip's die in °C, if it is given: see
@@ -1790,6 +1797,7 @@ impl<'a, 'b> Context<'a, 'b> {
             factory: family.factory.to_vec(),
             voltages: BTreeMap::new(),
             times: BTreeMap::new(),
+            frequencies: BTreeMap::new(),
             pad_drivers: PadDrivers::default(),
             temperature: None,
             options: Vec::new(),
@@ -1807,6 +1815,18 @@ impl<'a, 'b> Context<'a, 'b> {
         match self.times.get(symbol) {
             Some(&time) => time,
             None => panic!("the description needs a checked parameter {symbol}, a time"),
+        }
+    }
+
+    /// This chip's value of its checked parameter `symbol`, a frequency.
+    ///
+    /// # Panics
+    ///
+    /// If the chip's description lacks it.
+    pub fn frequency(&self, symbol: &str) -> Frequency {
+        match self.frequencies.get(symbol) {
+            Some(&frequency) => frequency,
+            None => panic!("the description needs a checked parameter {symbol}, a frequency"),
         }
     }
 
@@ -2360,20 +2380,9 @@ impl Config {
         };
         let shortest_pulse = time(device.family.nrst_pulse, &device.nrst_pulse)?;
         let reset_times = reset::Times { temporization, shortest_pulse };
-        let times = device.parameters.iter().filter_map(|parameter| {
-            let (symbol, limits) = (&parameter.symbol, parameter.time()?);
-            Some(time(symbol, &limits).map(|value| (symbol.clone(), value)))
-        });
-        let times = times.collect::<Result<_, _>>()?;
-        let voltages = device.parameters.iter().filter_map(|parameter| {
-            let (symbol, limits) = (&parameter.symbol, parameter.voltage()?);
-            let value = params.value(symbol, &limits, sim, component);
-            let refused = |error| refused(format!("parameter {symbol}: {error}"));
-            Some(value.map(|value| (symbol.clone(), value)).map_err(refused))
-        });
-        let voltages = voltages.collect::<Result<_, _>>()?;
+        let values = Values::of(device, &params, sim, component).map_err(refused)?;
         let family = device.family;
-        let calibration = (family.calibration)(device, &voltages);
+        let calibration = (family.calibration)(device, &values.voltages);
         let unique_id = family.unique_id.map_or(Vec::new(), |id| id.words(id.default));
         let factory = factory::words(&[family.factory, &calibration, &unique_id, &chosen]);
         let hsi = Hsi::of(device, &params, sim, component).map_err(refused)?;
@@ -2389,8 +2398,7 @@ impl Config {
             lsi,
             rails: wiring.rails,
             factory,
-            voltages,
-            times,
+            values,
             pad_drivers,
             temperature,
             words,
@@ -2517,10 +2525,7 @@ struct Options {
     /// The nets of the board's supply and ground.
     rails: Option<Rails>,
     factory: Vec<(u32, u32)>,
-    /// See [`Context::voltages`].
-    voltages: Voltages,
-    /// See [`Context::times`].
-    times: Times,
+    values: Values,
     /// See [`Context::pad_drivers`], and what the driver of NRST is like.
     pad_drivers: (PadDrivers, Electricals),
     /// See [`Context::temperature`].
@@ -2529,6 +2534,40 @@ struct Options {
     words: Vec<u32>,
     /// See [`Context::revision`].
     revision: Option<Revision>,
+}
+
+/// A chip's value of each of its checked parameters, by its symbol: see
+/// [`Context::voltages`], [`Context::times`] and [`Context::frequencies`].
+#[derive(Clone)]
+struct Values {
+    voltages: Voltages,
+    times: Times,
+    frequencies: Frequencies,
+}
+
+impl Values {
+    /// Those of `device`, the component `component` of `sim`, as `params`
+    /// choose them, or why one is refused.
+    fn of(
+        device: &Description,
+        params: &Params,
+        sim: &sim::Sim,
+        component: ComponentId,
+    ) -> Result<Values, String> {
+        let (mut voltages, mut times, mut frequencies) =
+            (Voltages::new(), Times::new(), Frequencies::new());
+        for parameter in &device.parameters {
+            let symbol = parameter.symbol.clone();
+            if parameter.voltage().is_some() {
+                voltages.insert(symbol, parameter.voltage_in(params, sim, component)?);
+            } else if parameter.time().is_some() {
+                times.insert(symbol, parameter.time_in(params, sim, component)?);
+            } else if parameter.frequency().is_some() {
+                frequencies.insert(symbol, parameter.frequency_in(params, sim, component)?);
+            }
+        }
+        Ok(Values { voltages, times, frequencies })
+    }
 }
 
 fn describe<K>(
@@ -2548,8 +2587,7 @@ fn describe<K>(
         lsi,
         rails,
         factory,
-        voltages,
-        times,
+        values,
         pad_drivers: (pad_drivers, nrst_electricals),
         temperature,
         words,
@@ -2587,8 +2625,7 @@ fn describe<K>(
     factory::add(&factory, &mut cx);
     memory_map::add(&chip.family.memory_map, &mut cx);
     cx.factory = factory;
-    cx.voltages = voltages;
-    cx.times = times;
+    (cx.voltages, cx.times, cx.frequencies) = (values.voltages, values.times, values.frequencies);
     cx.pad_drivers = pad_drivers;
     cx.temperature = temperature;
     cx.options = words;

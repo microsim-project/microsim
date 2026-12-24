@@ -1,0 +1,998 @@
+//! Reset and clock control on the STM32U5: RM0456 rev 7 chapter 11, as on the
+//! STM32U545, with the limits of DS14216 rev 5, its datasheet.
+//!
+//! The system clock after reset is the MSIS at 4 MHz (section 11.4.9).
+//! RCC_CFGR1's SW asks for another, and SWS shows the one in use, which follows
+//! SW once the clock asked for is ready. HCLK is SYSCLK divided by the AHB
+//! prescaler, and PCLK1 to PCLK3 are HCLK divided by the APB prescalers. The
+//! regulator's voltage range and the flash's wait states limit HCLK: see
+//! [`crate::clocks::FlashLimits::U5`].
+//!
+//! The MSI has four RC oscillators, each divided by 1 to 4, which makes sixteen
+//! ranges (section 11.4.3). MSIS and MSIK each take one: range 4, 4 MHz, until
+//! RCC_ICSCR1's MSIRGSEL is set, and then the one that register has. A range
+//! may change only while its clock is off or ready. The frequencies that are no
+//! whole number of hertz, such as a third of 4 MHz, are rounded, by far less
+//! than the oscillators are off.
+// TODO: measure on hardware a change of range, for which DS14216 rev 5 table 83
+// has three cycles of the new clock. The model changes it at once, and keeps
+// the ready flag set.
+//!
+//! A clock may not be switched off while it is the system clock or is asked for
+//! as one: "When a clock source is used directly or through the PLL as a system
+//! clock, it is not possible to stop it" (section 11.4.9). Ready flags drop six
+//! cycles after their clock is switched off (section 11.8.1).
+//!
+//! RCC_CIER enables the clock ready interrupts, RCC_CIFR has their flags and
+//! RCC_CICR clears them. A flag rises when its clock becomes ready while its
+//! enable is set.
+//!
+//! The enable registers switch the clock gates of the peripherals, from
+//! [`Description::gates`], and the reset registers hold peripherals in reset
+//! (see [`crate::peripheral_reset`]). The clocks of the SRAMs may not be
+//! switched off, nor that of the flash, whose power-down mode has no model. The
+//! registers for the clocks in Sleep and Stop mode keep their reset values, as
+//! the model does not stop a clock there: changing one is a fault.
+// TODO: section 11.4.24 has the software wait two cycles of the bus clock after
+// it enables a peripheral's clock, before it accesses the peripheral. The model
+// allows it at once. Measure on hardware what an access sooner does.
+//!
+//! The registers RCC_CCIPR1 to RCC_CCIPR3 are kept. They select the kernel
+//! clocks of peripherals, whose models read them. SysTick's stays HCLK / 8.
+//!
+//! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
+//! reset sources "act on the NRST pin" (section 11.3.2), so each sets PINRSTF
+//! too.
+// TODO: measure on hardware which flags each reset sets.
+//!
+//! TrustZone is off, so RCC_SECCFGR reads as 0 and ignores writes (section
+//! 11.8.51), as SPRIV in RCC_PRIVCFGR does.
+//!
+//! Not modelled, and a fault: the HSE, the PLLs, the HSI48, the SHSI, the MSI's
+//! PLL mode, its bias mode and its trimming, that of the HSI16, the clock
+//! output MCO, SysTick on another clock, switching off the clock of a whole
+//! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
+//! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
+//! values, and setting reserved bits. RCC_BDCR ignores writes, as PWR_DBPR's
+//! DBP is clear.
+// TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
+// switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
+// 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
+//!
+//! The factory calibration of the oscillators, such as MSICAL and HSICAL,
+//! differs from chip to chip. The model reads it as 0.
+
+use std::task::Waker;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
+use microsim_core::sim::{Rate, Time};
+
+use super::lanes;
+use crate::gate::{self, Gate};
+use crate::hsi::Hsi;
+use crate::oscillator::{Oscillator, Requester};
+use crate::peripheral_reset::{self, PeripheralResets};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod reg {
+    pub const CR: u32 = 0x00;
+    pub const ICSCR1: u32 = 0x08;
+    pub const ICSCR2: u32 = 0x0C;
+    pub const ICSCR3: u32 = 0x10;
+    pub const CRRCR: u32 = 0x14;
+    pub const CFGR1: u32 = 0x1C;
+    pub const CFGR2: u32 = 0x20;
+    pub const CFGR3: u32 = 0x24;
+    pub const PLL1CFGR: u32 = 0x28;
+    pub const PLL2CFGR: u32 = 0x2C;
+    pub const PLL3CFGR: u32 = 0x30;
+    pub const PLL1DIVR: u32 = 0x34;
+    pub const PLL1FRACR: u32 = 0x38;
+    pub const PLL2DIVR: u32 = 0x3C;
+    pub const PLL2FRACR: u32 = 0x40;
+    pub const PLL3DIVR: u32 = 0x44;
+    pub const PLL3FRACR: u32 = 0x48;
+    pub const CIER: u32 = 0x50;
+    pub const CIFR: u32 = 0x54;
+    pub const CICR: u32 = 0x58;
+    pub const AHB1ENR: u32 = 0x88;
+    pub const AHB2ENR1: u32 = 0x8C;
+    pub const AHB3ENR: u32 = 0x94;
+    pub const AHB1SMENR: u32 = 0xB0;
+    pub const AHB2SMENR1: u32 = 0xB4;
+    pub const AHB2SMENR2: u32 = 0xB8;
+    pub const AHB3SMENR: u32 = 0xBC;
+    pub const APB1SMENR1: u32 = 0xC4;
+    pub const APB1SMENR2: u32 = 0xC8;
+    pub const APB2SMENR: u32 = 0xCC;
+    pub const APB3SMENR: u32 = 0xD0;
+    pub const SRDAMR: u32 = 0xD8;
+    pub const CCIPR1: u32 = 0xE0;
+    pub const CCIPR2: u32 = 0xE4;
+    pub const CCIPR3: u32 = 0xE8;
+    pub const BDCR: u32 = 0xF0;
+    pub const CSR: u32 = 0xF4;
+    pub const SECCFGR: u32 = 0x110;
+    pub const PRIVCFGR: u32 = 0x114;
+}
+
+// RCC_CR, section 11.8.1.
+pub const MSISON: u32 = 1 << 0;
+pub const MSIKERON: u32 = 1 << 1;
+pub const MSISRDY: u32 = 1 << 2;
+pub const MSIPLLEN: u32 = 1 << 3;
+pub const MSIKON: u32 = 1 << 4;
+pub const MSIKRDY: u32 = 1 << 5;
+pub const MSIPLLSEL: u32 = 1 << 6;
+pub const MSIPLLFAST: u32 = 1 << 7;
+pub const HSION: u32 = 1 << 8;
+pub const HSIKERON: u32 = 1 << 9;
+pub const HSIRDY: u32 = 1 << 10;
+/// HSI48ON and SHSION.
+const HSI48_SHSI: u32 = 1 << 12 | 1 << 14;
+/// HSEON, HSEBYP, CSSON and HSEEXT.
+const HSE_BITS: u32 = 1 << 16 | 0b111 << 18;
+/// PLL1ON, PLL2ON and PLL3ON.
+const PLLS: u32 = 1 << 24 | 1 << 26 | 1 << 28;
+/// The ready flags, which are read-only.
+const CR_READY: u32 =
+    MSISRDY | MSIKRDY | HSIRDY | 1 << 13 | 1 << 15 | 1 << 17 | 1 << 25 | 1 << 27 | 1 << 29;
+/// The bits that the model keeps. HSIKERON and MSIKERON matter in Stop mode
+/// only, and MSIPLLSEL and MSIPLLFAST with MSIPLLEN only.
+const CR_KEPT: u32 = MSISON | MSIKERON | MSIKON | MSIPLLSEL | MSIPLLFAST | HSION | HSIKERON;
+const CR_RESET: u32 = MSISON | MSIKON;
+
+// RCC_ICSCR1, section 11.8.2.
+pub const MSISRANGE: u32 = 0b1111 << 28;
+pub const MSIKRANGE: u32 = 0b1111 << 24;
+pub const MSIRGSEL: u32 = 1 << 23;
+const MSIBIAS: u32 = 1 << 22;
+const MSICAL: u32 = 0xF_FFFF;
+/// Both in range 4.
+const ICSCR1_RESET: u32 = 0x4400_0000;
+
+/// MSITRIM0 to MSITRIM3 after reset, 0x10 each (section 11.8.3).
+const ICSCR2_RESET: u32 = 0x0008_4210;
+/// HSITRIM after reset, 0x10 (section 11.8.4).
+const ICSCR3_RESET: u32 = 0x0010_0000;
+const HSICAL: u32 = 0xFFF;
+
+// RCC_CFGR1, section 11.8.6.
+pub const SW: u32 = 0b11;
+pub const SWS: u32 = 0b11 << 2;
+const STOP_WAKE_UP: u32 = 0b11 << 4;
+const MCO: u32 = 0b1111 << 24 | 0b111 << 28;
+
+/// SW's and SWS's values.
+pub const MSIS: u32 = 0b00;
+pub const HSI16: u32 = 0b01;
+pub const HSE: u32 = 0b10;
+pub const PLL1: u32 = 0b11;
+
+// RCC_CFGR2, section 11.8.7, and RCC_CFGR3, section 11.8.8.
+const HPRE: u32 = 0b1111;
+const PPRE1: u32 = 0b111 << 4;
+const PPRE2: u32 = 0b111 << 8;
+/// AHB1DIS, AHB2DIS1, AHB2DIS2, APB1DIS and APB2DIS.
+const CFGR2_DIS: u32 = 0b1_1111 << 16;
+const PPRE3: u32 = 0b111 << 4;
+/// AHB3DIS and APB3DIS.
+const CFGR3_DIS: u32 = 0b11 << 16;
+
+// RCC_CIER, RCC_CIFR and RCC_CICR, sections 11.8.18 to 11.8.20.
+pub const LSIRDYF: u32 = 1 << 0;
+pub const MSISRDYF: u32 = 1 << 2;
+pub const HSIRDYF: u32 = 1 << 3;
+pub const MSIKRDYF: u32 = 1 << 11;
+/// Those of every clock, of which some have no model.
+const READY_FLAGS: u32 = 0b1_1001_1111_1111;
+/// CSSC, which clears a flag that the model never sets.
+const CSSC: u32 = 1 << 10;
+/// The clock ready flags that the model sets.
+const FLAGS: [u32; 4] = [LSIRDYF, MSISRDYF, HSIRDYF, MSIKRDYF];
+
+/// A clock enable bit that is not a peripheral's gate.
+struct MemoryClock {
+    offset: u32,
+    bit: u32,
+}
+
+/// The clocks of the memories, which run after reset: BKPSRAMEN and SRAM1EN,
+/// SRAM2EN, and SRAM4EN (sections 11.8.29, 11.8.30 and 11.8.32).
+const MEMORY_CLOCKS: [MemoryClock; 4] = [
+    MemoryClock { offset: reg::AHB1ENR, bit: BKPSRAMEN },
+    MemoryClock { offset: reg::AHB1ENR, bit: 1 << 31 },
+    MemoryClock { offset: reg::AHB2ENR1, bit: 1 << 30 },
+    MemoryClock { offset: reg::AHB3ENR, bit: 1 << 31 },
+];
+
+/// The clock of the backup SRAM, which has no model, so that it may stop.
+const BKPSRAMEN: u32 = 1 << 28;
+/// FLASHEN, which "can be disabled only when the flash memory is in power-down
+/// mode" (section 11.8.29).
+const FLASHEN: u32 = 1 << 8;
+
+/// The registers that keep their values from reset, with what changing one
+/// asks for.
+const FIXED: [(u32, u32, &str); 21] = [
+    (reg::ICSCR2, ICSCR2_RESET, "trimming the MSI (RCC_ICSCR2)"),
+    (reg::PLL1CFGR, 0, "PLL1"),
+    (reg::PLL1DIVR, PLL_DIVR_RESET, "PLL1"),
+    (reg::PLL1FRACR, 0, "PLL1"),
+    (reg::PLL2CFGR, 0, "PLL2"),
+    (reg::PLL2DIVR, PLL_DIVR_RESET, "PLL2"),
+    (reg::PLL2FRACR, 0, "PLL2"),
+    (reg::PLL3CFGR, 0, "PLL3"),
+    (reg::PLL3DIVR, PLL_DIVR_RESET, "PLL3"),
+    (reg::PLL3FRACR, 0, "PLL3"),
+    (reg::AHB1SMENR, u32::MAX, SLEEP_CLOCKS),
+    (reg::AHB2SMENR1, u32::MAX, SLEEP_CLOCKS),
+    (reg::AHB2SMENR2, u32::MAX, SLEEP_CLOCKS),
+    (reg::AHB3SMENR, u32::MAX, SLEEP_CLOCKS),
+    (reg::APB1SMENR1, u32::MAX, SLEEP_CLOCKS),
+    (reg::APB1SMENR2, u32::MAX, SLEEP_CLOCKS),
+    (reg::APB2SMENR, u32::MAX, SLEEP_CLOCKS),
+    (reg::APB3SMENR, u32::MAX, SLEEP_CLOCKS),
+    (reg::SRDAMR, 0, "the autonomous mode of a peripheral in Stop mode (RCC_SRDAMR)"),
+    (reg::PRIVCFGR, 0, "RCC for privileged accesses only (RCC_PRIVCFGR NSPRIV)"),
+    // Read-only: its HSI48CAL reads as 0.
+    (reg::CRRCR, 0, "setting a reserved bit in RCC_CRRCR"),
+];
+
+/// Section 11.8.12: N at 129, and the dividers at 2.
+const PLL_DIVR_RESET: u32 = 0x0101_0280;
+
+const SLEEP_CLOCKS: &str =
+    "a change of a peripheral's clock in Sleep and Stop mode (an RCC SMENR register)";
+
+/// The bits of RCC_CCIPR1 to RCC_CCIPR3 that the STM32U545 has (sections
+/// 11.8.46 to 11.8.48).
+const CCIPR: [(u32, u32); 3] =
+    [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
+/// SYSTICKSEL in RCC_CCIPR1.
+const SYSTICKSEL: u32 = 0b11 << 22;
+
+// RCC_CSR, section 11.8.50.
+const MSIKSRANGE: u32 = 0b1111 << 8;
+const MSISSRANGE: u32 = 0b1111 << 12;
+pub const RMVF: u32 = 1 << 23;
+const OBLRSTF: u32 = 1 << 25;
+const PINRSTF: u32 = 1 << 26;
+const BORRSTF: u32 = 1 << 27;
+const SFTRSTF: u32 = 1 << 28;
+const IWDGRSTF: u32 = 1 << 29;
+const WWDGRSTF: u32 = 1 << 30;
+const RESET_FLAGS: u32 = 0b111_1111 << 25;
+/// Both ranges after Standby mode at 4.
+const CSR_RESET: u32 = 0x4400;
+
+/// SPRIV in RCC_PRIVCFGR, section 11.8.52.
+const SPRIV: u32 = 1 << 0;
+
+/// The registers the model implements, but the enable and reset registers of
+/// the peripherals, which are the gates'.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR", offset: reg::CR, reset: Some(CR_RESET | MSISRDY | MSIKRDY) },
+    ModelledRegister { name: "ICSCR1", offset: reg::ICSCR1, reset: Some(ICSCR1_RESET) },
+    ModelledRegister { name: "ICSCR2", offset: reg::ICSCR2, reset: Some(ICSCR2_RESET) },
+    ModelledRegister { name: "ICSCR3", offset: reg::ICSCR3, reset: Some(ICSCR3_RESET) },
+    ModelledRegister { name: "CRRCR", offset: reg::CRRCR, reset: Some(0) },
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
+    ModelledRegister { name: "CIER", offset: reg::CIER, reset: Some(0) },
+    ModelledRegister { name: "CIFR", offset: reg::CIFR, reset: Some(0) },
+    ModelledRegister { name: "CICR", offset: reg::CICR, reset: Some(0) },
+    // The enable registers with clocks of memories, besides the gates.
+    ModelledRegister { name: "AHB1ENR", offset: reg::AHB1ENR, reset: Some(0xD000_0100) },
+    ModelledRegister { name: "AHB2ENR1", offset: reg::AHB2ENR1, reset: Some(0x4000_0000) },
+    ModelledRegister { name: "AHB3ENR", offset: reg::AHB3ENR, reset: Some(0x8000_0000) },
+    ModelledRegister { name: "CCIPR1", offset: reg::CCIPR1, reset: Some(0) },
+    ModelledRegister { name: "CCIPR2", offset: reg::CCIPR2, reset: Some(0) },
+    ModelledRegister { name: "CCIPR3", offset: reg::CCIPR3, reset: Some(0) },
+    ModelledRegister { name: "BDCR", offset: reg::BDCR, reset: Some(0) },
+    ModelledRegister { name: "CSR", offset: reg::CSR, reset: Some(POWER_ON_FLAGS | CSR_RESET) },
+    ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: Some(0) },
+    ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
+];
+
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+const RESERVED: &str = "setting a reserved bit in an RCC register";
+
+/// The AHB prescaler's division factor.
+fn hpre(cfgr2: u32) -> u64 {
+    match cfgr2 & HPRE {
+        0..=7 => 1,
+        n @ 8..=11 => 1 << (n - 7),
+        n => 1 << (n - 6),
+    }
+}
+
+/// The division factor of the APB prescaler `field` of `register`.
+fn ppre(register: u32, field: u32) -> u64 {
+    match (register & field) >> field.trailing_zeros() {
+        0..=3 => 1,
+        n => 1 << (n - 3),
+    }
+}
+
+/// The reset flags that a power-on reset sets.
+const POWER_ON_FLAGS: u32 = BORRSTF | PINRSTF;
+
+/// The reset flags that a reset after `cause` sets.
+fn flags(cause: Reset) -> u32 {
+    match cause {
+        Reset::PowerOn | Reset::Shutdown => POWER_ON_FLAGS,
+        Reset::External => PINRSTF,
+        Reset::Software => SFTRSTF | PINRSTF,
+        Reset::Watchdog => IWDGRSTF | PINRSTF,
+        Reset::WindowWatchdog => WWDGRSTF | PINRSTF,
+        Reset::OptionBytes => OBLRSTF | PINRSTF,
+        // No peripheral of the U5 asks for another, and a brown-out is a
+        // power-on reset there.
+        _ => 0,
+    }
+}
+
+/// The MSI's four RC oscillators, MSIRC0 to MSIRC3, on one chip.
+#[derive(Clone, Copy, Debug)]
+struct Msi([Rate; 4]);
+
+impl Msi {
+    /// Section 11.4.3 has the third at 3.072 MHz, and DS14216 rev 5 table 83 at
+    /// 3.05 to 3.12 MHz. The nominal frequency is the manual's.
+    fn of(cx: &Context) -> Msi {
+        let rate = |symbol, nominal_hz| Rate { hz: cx.frequency(symbol).as_hz(), nominal_hz };
+        Msi([
+            rate("fMSI(0)", 48_000_000),
+            rate("fMSI", 4_000_000),
+            rate("fMSI(8)", 3_072_000),
+            rate("fMSI(12)", 400_000),
+        ])
+    }
+
+    /// The oscillator of `range`, and what it is divided by (section 11.4.3).
+    fn range(self, range: u32) -> (Rate, u64) {
+        (self.0[range as usize / 4], u64::from(range % 4) + 1)
+    }
+
+    /// MSIS or MSIK in `range`, off.
+    ///
+    /// DS14216 rev 5 table 83, note 5 of which has the time from switching it
+    /// on to its ready flag: 13 cycles of MSIRC0, or 4 of another oscillator,
+    /// and 11 of the clock.
+    fn oscillator(self, range: u32) -> Oscillator {
+        let (Rate { hz, .. }, divider) = self.range(range);
+        let cycles = if range < 4 { 13 } else { 4 } + 11 * divider;
+        let start_up = Time::from_ps(cycles * 1_000_000_000_000 / hz);
+        Oscillator::new(hz / divider, start_up, STOP_CYCLES)
+    }
+
+    /// MSIS or MSIK in `range`, which has been ready since `since`.
+    fn running(self, range: u32, since: Time) -> Oscillator {
+        let (Rate { hz, .. }, divider) = self.range(range);
+        let mut oscillator = Oscillator::new(hz / divider, Time::ZERO, STOP_CYCLES);
+        oscillator.request(Requester::Rcc, true, since);
+        oscillator
+    }
+}
+
+/// The cycles for which a ready flag stays set after its clock is switched off
+/// (section 11.8.1).
+const STOP_CYCLES: u64 = 6;
+
+/// A clock enable register and the gates behind its bits.
+struct Enable {
+    offset: u32,
+    value: u32,
+    /// The value after reset.
+    reset: u32,
+    /// The bits of the memories' clocks, which have no gate.
+    memories: u32,
+    /// Some bits have several gates.
+    gates: Vec<(u32, Gate)>,
+}
+
+/// The registers that choose the system clock and its frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tree {
+    /// RCC_CR but its ready flags.
+    cr: u32,
+    icscr1: u32,
+    cfgr2: u32,
+    cfgr3: u32,
+    /// The system clock in use, as SWS shows it.
+    sws: u32,
+}
+
+impl Tree {
+    const RESET: Tree = Tree { cr: CR_RESET, icscr1: ICSCR1_RESET, cfgr2: 0, cfgr3: 0, sws: MSIS };
+
+    /// The ranges of MSIS and MSIK. RCC_CSR's, which they have until MSIRGSEL
+    /// is set, are both 4 after a reset, and only change after it is set.
+    fn msi_ranges(self) -> [u32; 2] {
+        match self.icscr1 & MSIRGSEL {
+            0 => [4; 2],
+            _ => [self.icscr1 >> 28, self.icscr1 >> 24 & 0b1111],
+        }
+    }
+
+    /// The division factors of the APB prescalers.
+    fn apb_dividers(self) -> [u64; 3] {
+        [ppre(self.cfgr2, PPRE1), ppre(self.cfgr2, PPRE2), ppre(self.cfgr3, PPRE3)]
+    }
+}
+
+/// Add the U5's RCC.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let rcc = Rcc::new(description, chip, cx);
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, rcc);
+}
+
+/// RCC's registers and oscillators.
+pub struct Rcc {
+    base: u32,
+    names: Names,
+    msi: Msi,
+    hsi: Hsi,
+    tree: Tree,
+    /// RCC_CFGR1's SW: the system clock asked for.
+    sw: u32,
+    /// RCC_CFGR1's STOPWUCK and STOPKERWUCK.
+    stop_wake_up: u32,
+    msis: Oscillator,
+    msik: Oscillator,
+    hsi16: Oscillator,
+    cier: u32,
+    cifr: u32,
+    /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
+    enabled_at: [Time; FLAGS.len()],
+    /// The time each clock was last ready at that set its flag, so that
+    /// clearing the flag does not set it again.
+    flagged: [Option<Time>; FLAGS.len()],
+    /// The cycle RCC waits for to set the next flag, if it waits.
+    flag_wait: Option<u64>,
+    enables: Vec<Enable>,
+    resets: PeripheralResets,
+    /// RCC_CCIPR1 to RCC_CCIPR3.
+    ccipr: [u32; 3],
+    csr: u32,
+    /// The interrupt line.
+    irq: u32,
+    waker: Option<Waker>,
+}
+
+impl Rcc {
+    /// RCC as after power-on.
+    fn new(description: &PeripheralDescription, chip: &Description, cx: &Context) -> Rcc {
+        let mut enables: Vec<Enable> = vec![];
+        for gate in &chip.gates {
+            let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
+            let reset = if gate.reset { bit.0 } else { 0 };
+            match enables.iter_mut().find(|enable| enable.offset == gate.register) {
+                Some(enable) => {
+                    enable.gates.push(bit);
+                    enable.reset |= reset;
+                }
+                None => {
+                    let offset = gate.register;
+                    let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
+                    let memories = memories.fold(0, |bits, clock| bits | clock.bit);
+                    let reset = reset | memories;
+                    enables.push(Enable { offset, value: 0, reset, memories, gates: vec![bit] });
+                }
+            }
+        }
+        let msi = Msi::of(cx);
+        let mut rcc = Rcc {
+            base: description.base,
+            names: Names::new(description),
+            msi,
+            hsi: cx.hsi,
+            tree: Tree::RESET,
+            sw: MSIS,
+            stop_wake_up: 0,
+            msis: msi.running(4, Time::ZERO),
+            msik: msi.running(4, Time::ZERO),
+            hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
+            cier: 0,
+            cifr: 0,
+            enabled_at: [Time::ZERO; FLAGS.len()],
+            flagged: [None; FLAGS.len()],
+            flag_wait: None,
+            enables,
+            resets: PeripheralResets::with(chip, &peripheral_reset::U5),
+            ccipr: [0; 3],
+            csr: CSR_RESET | flags(Reset::PowerOn),
+            // The other interrupt, RCC_S, is secure code's.
+            irq: description.interrupts[0],
+            waker: None,
+        };
+        rcc.reset_enables();
+        assert_eq!(rcc.hclk(rcc.tree).nominal_hz, chip.reset_hz, "the chip starts on MSIS");
+        rcc
+    }
+
+    fn reset_enables(&mut self) {
+        for enable in &mut self.enables {
+            enable.value = enable.reset;
+        }
+    }
+
+    /// HCLK's rate, to a hertz: SYSCLK comes from an RC oscillator.
+    fn hclk(&self, tree: Tree) -> Rate {
+        let (rate, divider) = match tree.sws {
+            HSI16 => (self.hsi.rate, 1),
+            _ => self.msi.range(tree.msi_ranges()[0]),
+        };
+        let divider = divider * hpre(tree.cfgr2);
+        rate.derived((rate.nominal_hz + divider / 2) / divider)
+    }
+
+    /// The oscillator that `sw` asks for as the system clock, if it is one that
+    /// the model runs.
+    fn source(&self, sw: u32) -> Option<&Oscillator> {
+        match sw {
+            MSIS => Some(&self.msis),
+            HSI16 => Some(&self.hsi16),
+            _ => None,
+        }
+    }
+
+    /// When the clock of RCC_CIFR's flag `flag` is, or was, ready, while it
+    /// runs.
+    fn ready_at(&self, flag: u32, shared: &Shared) -> Option<Time> {
+        match flag {
+            LSIRDYF => shared.lsi.ready_at(),
+            MSISRDYF => self.msis.ready_at(),
+            HSIRDYF => self.hsi16.ready_at(),
+            _ => self.msik.ready_at(),
+        }
+    }
+
+    fn register(&self, offset: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
+        Ok(match offset {
+            reg::CR => {
+                let now = cx.clock.time_of_edge(cx.cycle);
+                let clocks = [(&self.msis, MSISRDY), (&self.msik, MSIKRDY), (&self.hsi16, HSIRDY)];
+                let ready = clocks.iter().filter(|(clock, _)| clock.ready(now));
+                self.tree.cr | ready.fold(0, |flags, (_, flag)| flags | flag)
+            }
+            reg::ICSCR1 => self.tree.icscr1,
+            reg::ICSCR3 => ICSCR3_RESET,
+            reg::CFGR1 => self.stop_wake_up | self.tree.sws << 2 | self.sw,
+            reg::CFGR2 => self.tree.cfgr2,
+            reg::CFGR3 => self.tree.cfgr3,
+            reg::CIER => self.cier,
+            reg::CIFR => self.cifr,
+            reg::CCIPR1 => self.ccipr[0],
+            reg::CCIPR2 => self.ccipr[1],
+            reg::CCIPR3 => self.ccipr[2],
+            reg::CSR => self.csr,
+            // Write-only, the backup domain as after its reset, and RAZ without
+            // TrustZone.
+            reg::CICR | reg::BDCR | reg::SECCFGR => 0,
+            _ => {
+                let enable = self.enables.iter().find(|enable| enable.offset == offset);
+                let fixed = FIXED.iter().find(|register| register.0 == offset);
+                let value = enable.map(|enable| enable.value).or(self.resets.read(offset));
+                let value = value.or(fixed.map(|register| register.1));
+                return value.ok_or_else(|| self.names.no_model(offset));
+            }
+        })
+    }
+
+    /// Take a new clock tree, or refuse it and change nothing.
+    fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let rate = self.hclk(tree);
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        // Section 11.4.10: in range 4, MSIS and MSIK are "up to 24 MHz range".
+        let [msis, msik] = tree.msi_ranges();
+        let fast = tree.cr & MSISON != 0 && msis == 0 || tree.cr & MSIKON != 0 && msik == 0;
+        if fast && clocks.range() == 4 {
+            return refused(
+                "the MSI at 48 MHz in voltage range 4, which allows 24 MHz (RM0456 rev 7 table 115)",
+            );
+        }
+        let changed = rate != clocks.rate();
+        let old = [clocks.apb_divider(), clocks.apb2_divider(), clocks.apb3_divider()];
+        let new = tree.apb_dividers();
+        let set = |clocks: &mut crate::clocks::Clocks, [pclk1, pclk2, pclk3]: [u64; 3]| {
+            clocks.set_apb_divider(pclk1)?;
+            clocks.set_apb2_divider(pclk2)?;
+            clocks.set_apb3_divider(pclk3)
+        };
+        let result = set(clocks, new);
+        if let Err(fault) =
+            result.and_then(|()| if changed { clocks.set_hclk(rate) } else { Ok(()) })
+        {
+            set(clocks, old).expect("it was allowed a moment ago");
+            return Err(fault);
+        }
+        if new != old {
+            cx.shared_mut::<Shared>().gates.pclk_changed();
+        }
+        if changed {
+            cx.set_frequency(cx.cycle, rate);
+        }
+        self.tree = tree;
+        Ok(())
+    }
+
+    /// Switch the system clock to the one SW asks for, if it is ready, or
+    /// have the chip poll RCC when it will be.
+    fn follow_sw(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.sw == self.tree.sws {
+            return Ok(());
+        }
+        let Some(at) = self.source(self.sw).and_then(Oscillator::ready_at) else { return Ok(()) };
+        if cx.clock.time_of_edge(cx.cycle) >= at {
+            return self.switch(Tree { sws: self.sw, ..self.tree }, cx);
+        }
+        if let Some(waker) = &self.waker {
+            let cycle = cx.clock.edge_at_or_after(at);
+            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
+            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
+        }
+        Ok(())
+    }
+
+    /// Set the flags of the clocks that have become ready since their enable
+    /// was set, and have the chip poll RCC when the next will.
+    fn update_flags(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let mut next: Option<Time> = None;
+        for (index, flag) in FLAGS.into_iter().enumerate() {
+            let Some(at) = self.ready_at(flag, cx.shared::<Shared>()) else { continue };
+            let enabled = self.cier & flag != 0 && at > self.enabled_at[index];
+            if !enabled || self.flagged[index] == Some(at) {
+                continue;
+            }
+            if at <= now {
+                self.cifr |= flag;
+                self.flagged[index] = Some(at);
+            } else {
+                next = Some(next.map_or(at, |next| next.min(at)));
+            }
+        }
+        let cycle = next.map(|at| cx.clock.edge_at_or_after(at));
+        if cycle != self.flag_wait {
+            if let Some(old) = self.flag_wait {
+                cx.wait(WaitRequest::Cancel(1, WaitFor::Cycle(old)));
+            }
+            if let (Some(cycle), Some(waker)) = (cycle, &self.waker) {
+                cx.wait(WaitRequest::Wait(1, WaitFor::Cycle(cycle), waker.clone()));
+            }
+            self.flag_wait = cycle;
+        }
+    }
+
+    /// Take a new RCC_CR, section 11.8.1.
+    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        for (bits, what) in [
+            (MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
+            (HSI48_SHSI, "the HSI48 or the SHSI (RCC_CR HSI48ON or SHSION)"),
+            (HSE_BITS, "the HSE (RCC_CR HSEON, HSEBYP, HSEEXT or CSSON)"),
+            (PLLS, "a PLL (RCC_CR PLL1ON, PLL2ON or PLL3ON)"),
+            (!(CR_KEPT | CR_READY), RESERVED),
+        ] {
+            if value & bits != 0 {
+                return refused(what);
+            }
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let tree = Tree { cr: value & CR_KEPT, ..self.tree };
+        let (starts, stops) = (tree.cr & !self.tree.cr, self.tree.cr & !tree.cr);
+        let clocks_system = |sw| self.sw == sw || self.tree.sws == sw;
+        if stops & MSISON != 0 && clocks_system(MSIS) || stops & HSION != 0 && clocks_system(HSI16)
+        {
+            return refused("switching a clock off that is SYSCLK or is asked to be");
+        }
+        let clocks = [(MSISON, &self.msis), (MSIKON, &self.msik), (HSION, &self.hsi16)];
+        if clocks.iter().any(|(on, clock)| starts & on != 0 && clock.ready(now)) {
+            // TODO: measure on hardware: whether an oscillator starts again
+            // from the beginning when it is switched on before its ready flag
+            // drops.
+            return refused("switching a clock on again before its ready flag in RCC_CR drops");
+        }
+        self.switch(tree, cx)?;
+        let [msis, msik] = tree.msi_ranges().map(|range| self.msi.oscillator(range));
+        let hsi16 = self.hsi16_off();
+        for (on, clock, off) in [
+            (MSISON, &mut self.msis, msis),
+            (MSIKON, &mut self.msik, msik),
+            (HSION, &mut self.hsi16, hsi16),
+        ] {
+            if starts & on != 0 {
+                *clock = off;
+                clock.request(Requester::Rcc, true, now);
+            } else if stops & on != 0 {
+                clock.request(Requester::Rcc, false, now);
+            }
+        }
+        self.follow_sw(cx)
+    }
+
+    /// The HSI16, off.
+    fn hsi16_off(&self) -> Oscillator {
+        Oscillator::new(self.hsi.rate.hz, self.hsi.start_up, STOP_CYCLES)
+    }
+
+    /// Take a new RCC_ICSCR1, section 11.8.2. MSICAL is read-only, and writing
+    /// 0 to MSIRGSEL "has no effect".
+    fn write_icscr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & MSIBIAS != 0 {
+            return refused("the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)");
+        }
+        if value & !(MSISRANGE | MSIKRANGE | MSIRGSEL | MSICAL) != 0 {
+            return refused(RESERVED);
+        }
+        let value = value & !MSICAL | self.tree.icscr1 & MSIRGSEL;
+        let tree = Tree { icscr1: value, ..self.tree };
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let (old, new) = (self.tree.msi_ranges(), tree.msi_ranges());
+        let starting = |clock: &Oscillator| clock.ready_at().is_some_and(|at| now < at);
+        let clocks = [&self.msis, &self.msik];
+        if (0..2).any(|index| old[index] != new[index] && starting(clocks[index])) {
+            return refused(
+                "a change of the range of MSIS or MSIK before it is ready (RM0456 rev 7 section \
+                 11.8.2)",
+            );
+        }
+        self.switch(tree, cx)?;
+        let msi = self.msi;
+        for (index, clock) in [&mut self.msis, &mut self.msik].into_iter().enumerate() {
+            if let (true, Some(at)) = (old[index] != new[index], clock.ready_at()) {
+                *clock = msi.running(new[index], at);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a new RCC_CFGR1, section 11.8.6.
+    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & MCO != 0 {
+            return refused("the clock output MCO (RCC_CFGR1 MCOSEL and MCOPRE)");
+        }
+        if value & !(SW | SWS | STOP_WAKE_UP) != 0 {
+            return refused(RESERVED);
+        }
+        let old = self.sw;
+        self.sw = value & SW;
+        if let Err(fault) = self.follow_sw(cx) {
+            self.sw = old;
+            return Err(fault);
+        }
+        self.stop_wake_up = value & STOP_WAKE_UP;
+        Ok(())
+    }
+
+    /// Take a new RCC_CFGR2 or RCC_CFGR3, sections 11.8.7 and 11.8.8, which
+    /// `tree` has.
+    fn write_prescalers(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if tree.cfgr2 & CFGR2_DIS != 0 || tree.cfgr3 & CFGR3_DIS != 0 {
+            return refused("switching off the clock of a whole bus (RCC_CFGR2 or RCC_CFGR3)");
+        }
+        if tree.cfgr2 & !(HPRE | PPRE1 | PPRE2) != 0 || tree.cfgr3 & !PPRE3 != 0 {
+            return refused(RESERVED);
+        }
+        self.switch(tree, cx)
+    }
+
+    /// Take a new RCC_CIER, section 11.8.18.
+    fn write_cier(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !READY_FLAGS != 0 {
+            return refused(RESERVED);
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        for (index, flag) in FLAGS.into_iter().enumerate() {
+            if value & !self.cier & flag != 0 {
+                self.enabled_at[index] = now;
+            }
+        }
+        self.cier = value;
+        Ok(())
+    }
+
+    /// Take the bits `mask` covers of a write of `value` to RCC_CSR, section
+    /// 11.8.50. The reset flags are read-only.
+    fn write_csr(&mut self, mask: u32, value: u32) -> Result<(), PeripheralFault> {
+        let ranges = MSISSRANGE | MSIKSRANGE;
+        if value & !(RESET_FLAGS | RMVF | ranges) != 0 {
+            return refused(RESERVED);
+        }
+        let new = self.csr & !mask | value;
+        if (new ^ self.csr) & ranges != 0 {
+            if self.tree.icscr1 & MSIRGSEL == 0 {
+                return refused(
+                    "changing RCC_CSR's MSISSRANGE or MSIKSRANGE with RCC_ICSCR1's MSIRGSEL clear",
+                );
+            }
+            if [new >> 12, new >> 8].iter().any(|range| !(4..=8).contains(&(range & 0b1111))) {
+                return refused("a reserved value of RCC_CSR's MSISSRANGE or MSIKSRANGE");
+            }
+            self.csr = self.csr & !ranges | new & ranges;
+        }
+        if value & RMVF != 0 {
+            self.csr &= !RESET_FLAGS;
+        }
+        Ok(())
+    }
+
+    /// Take a new value of the enable register at `offset`.
+    fn write_enable(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == offset) else {
+            return Err(self.names.no_model(offset));
+        };
+        let mask = enable.gates.iter().fold(enable.memories, |mask, (bit, _)| mask | bit);
+        if value & !mask != 0 {
+            return refused("setting a reserved bit in an RCC clock enable register");
+        }
+        if !value & enable.memories & !BKPSRAMEN != 0 {
+            return refused("switching off the clock of an SRAM");
+        }
+        if offset == reg::AHB1ENR && value & FLASHEN == 0 {
+            return refused("switching off the clock of the flash (RCC_AHB1ENR FLASHEN)");
+        }
+        let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
+        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
+        enable.value = value;
+        Ok(())
+    }
+
+    /// Write `value`, the bits that `mask` covers, to the register at `offset`.
+    fn write_register(
+        &mut self,
+        offset: u32,
+        mask: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::CSR => return self.write_csr(mask, value),
+            reg::CICR if value & !(READY_FLAGS | CSSC) != 0 => return refused(RESERVED),
+            reg::CICR => {
+                self.update_flags(cx);
+                self.cifr &= !value;
+                return Ok(());
+            }
+            // Read-only, protected while PWR_DBPR's DBP is clear, and ignored
+            // without TrustZone.
+            reg::CIFR | reg::BDCR | reg::SECCFGR => return Ok(()),
+            _ => {}
+        }
+        // A narrow write keeps the other bytes as they read.
+        let old = self.register(offset, cx)?;
+        let new = old & !mask | value;
+        match offset {
+            reg::CR => self.write_cr(new, cx),
+            reg::ICSCR1 => self.write_icscr1(new, cx),
+            reg::ICSCR3 if new & !HSICAL != ICSCR3_RESET => {
+                refused("trimming the HSI16 (RCC_ICSCR3 HSITRIM)")
+            }
+            reg::ICSCR3 => Ok(()),
+            reg::CFGR1 => self.write_cfgr1(new, cx),
+            reg::CFGR2 => self.write_prescalers(Tree { cfgr2: new, ..self.tree }, cx),
+            reg::CFGR3 => self.write_prescalers(Tree { cfgr3: new, ..self.tree }, cx),
+            reg::CIER => self.write_cier(new, cx),
+            reg::CCIPR1 if new & SYSTICKSEL != 0 => {
+                refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
+            }
+            // SPRIV is secure code's to write.
+            reg::PRIVCFGR if new == SPRIV => Ok(()),
+            _ => {
+                if let Some(index) = CCIPR.iter().position(|register| register.0 == offset) {
+                    if new & !CCIPR[index].1 != 0 {
+                        return refused(RESERVED);
+                    }
+                    self.ccipr[index] = new;
+                    return Ok(());
+                }
+                if self.resets.read(offset).is_some() {
+                    return self.resets.write(offset, new, cx);
+                }
+                match FIXED.iter().find(|register| register.0 == offset) {
+                    Some(&(.., what)) if new != old => refused(what),
+                    Some(_) => Ok(()),
+                    None => self.write_enable(offset, new, cx),
+                }
+            }
+        }
+    }
+}
+
+/// RCC takes words, half-words and bytes, but bytes for the fractional parts of
+/// the PLLs (section 11.8).
+impl MemoryMapped for Rcc {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let offset = addr - self.base;
+        self.update_flags(cx);
+        let (mask, shift) = lanes(offset, size);
+        Ok((self.register(offset & !3, cx)? & mask) >> shift)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let offset = addr - self.base;
+        let (mask, shift) = lanes(offset, size);
+        self.write_register(offset & !3, mask, value << shift & mask, cx)?;
+        // The write may have started a clock whose flag RCC waits for.
+        self.update_flags(cx);
+        Ok(())
+    }
+}
+
+/// The system clock switches when the clock SW asks for becomes ready.
+impl Peripheral for Rcc {
+    fn poll(&mut self, cx: &mut BusCx) {
+        if let Err(fault) = self.follow_sw(cx) {
+            cx.fault(fault);
+        }
+        self.update_flags(cx);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => refused(
+                "Stop, Standby or Shutdown mode, whose clocks RCC of the STM32U5 does not model",
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// The clock ready interrupt, while a flag is set.
+    // TODO: measure on hardware whether clearing an enable of RCC_CIER
+    // withdraws the request of a flag that is set. The model requests the
+    // interrupt while any flag is set.
+    fn interrupts(&self, _: u64) -> u64 {
+        if self.cifr != 0 { 1 << self.irq } else { 0 }
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// The registers go back to their reset values, but for the reset flags.
+    /// The clock tree and the gates are shared, and the chip puts those back
+    /// itself.
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if matches!(cause, Reset::Standby | Reset::Shutdown) {
+            return refused("a reset out of Standby or Shutdown mode, which RCC does not model");
+        }
+        if cause == Reset::PowerOn {
+            self.csr = 0;
+        }
+        self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
+        (self.tree, self.sw, self.stop_wake_up) = (Tree::RESET, MSIS, 0);
+        self.msis = self.msi.running(4, Time::ZERO);
+        self.msik = self.msis.clone();
+        self.hsi16 = self.hsi16_off();
+        (self.cier, self.cifr) = (0, 0);
+        // The chip has forgotten RCC's waits.
+        (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
+        self.ccipr = [0; 3];
+        self.reset_enables();
+        self.resets.reset();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

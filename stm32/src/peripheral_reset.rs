@@ -5,7 +5,7 @@
 //! 5.4.9 to 5.4.12), and RCC_APB2RSTR, RCC_APB1RSTR and RCC_AHBRSTR on the F3
 //! (RM0316 rev 10 sections 9.4.4, 9.4.5 and 9.4.11). The F4 has
 //! RCC_AHB1RSTR, RCC_AHB2RSTR, RCC_APB1RSTR and RCC_APB2RSTR (RM0383 rev 4
-//! sections 6.3.5 to 6.3.8).
+//! sections 6.3.5 to 6.3.8), and the U5 the eight of [`U5`].
 //!
 //! A bit that is set holds a peripheral in reset: its registers at their reset
 //! values, and its pins and requests released. The manuals do not say what an
@@ -75,6 +75,20 @@ pub const F4: [ResetRegister; 4] = [
     ResetRegister { offset: 0x14, enables: 0x34, without: 0, ignored: 0 },
     ResetRegister { offset: 0x20, enables: 0x40, without: 0, ignored: 0 },
     ResetRegister { offset: 0x24, enables: 0x44, without: 0, ignored: 0 },
+];
+
+/// The U5's, RM0456 rev 7 sections 11.8.21 to 11.8.36: each 0x28 before its
+/// enable register. FLASH, GTZC1 and DCACHE1 have no reset, nor do PWR, GTZC2,
+/// the WWDG and the RTC.
+pub const U5: [ResetRegister; 8] = [
+    ResetRegister { offset: 0x60, enables: 0x88, without: 1 << 8 | 1 << 24 | 1 << 30, ignored: 0 },
+    ResetRegister { offset: 0x64, enables: 0x8C, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x68, enables: 0x90, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x6C, enables: 0x94, without: 1 << 2 | 1 << 12, ignored: 0 },
+    ResetRegister { offset: 0x74, enables: 0x9C, without: 1 << 11, ignored: 0 },
+    ResetRegister { offset: 0x78, enables: 0xA0, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x7C, enables: 0xA4, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x80, enables: 0xA8, without: 1 << 21, ignored: 0 },
 ];
 
 /// The peripheral reset registers of a chip.
