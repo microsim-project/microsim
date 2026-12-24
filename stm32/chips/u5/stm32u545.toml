@@ -39,15 +39,15 @@ reset_hz = 4_000_000
 checked = true
 
 # RM0456 table 45 and section 2.3.3: the flash from 0x0800_0000, and SRAM1 of
-# 192 Kbytes from 0x2000_0000 with SRAM2 of 64 Kbytes right after it. DS14216
-# table 2: 512 Kbytes of flash.
+# 192 Kbytes from 0x2000_0000 with SRAM2 of 64 Kbytes right after it, and SRAM4
+# of 16 Kbytes from 0x2800_0000. DS14216 table 2: 512 Kbytes of flash.
 #
-# Not described: SRAM4 at 0x2800_0000, the BKPSRAM at 0x4003_6400, the aliases
-# on the C-bus, the system memory at 0x0BF9_0000 and the OTP area at
-# 0x0BFA_0000, which ENG-1549 is to add.
+# Not described: the BKPSRAM at 0x4003_6400, the system memory at 0x0BF9_0000
+# and the OTP area at 0x0BFA_0000, which stop the run when touched.
 [memory]
 flash = { start = 0x0800_0000, checked = true }
 sram = { start = 0x2000_0000, size = 0x4_0000, checked = true }
+sram4 = { start = 0x2800_0000, size = 0x4000, checked = true }
 
 # DS14216 table 2 and section 7: the RET6Q of the NUCLEO-U545RE-Q, E being 512
 # Kbytes and Q the pinout with the SMPS. A part name leaves out the temperature

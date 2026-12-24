@@ -12,6 +12,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::hsi::Symbols;
+use microsim_stm32::memory_map::MemoryMap;
 use microsim_stm32::reset::NrstMode;
 use microsim_stm32::{
     Config, Context, Description, Family, Model, ModelledRegister, Names, PeripheralDescription,
@@ -41,6 +42,7 @@ const OTHER: Family = Family {
     factory: &[],
     calibration: |_, _| Vec::new(),
     unique_id: None,
+    memory_map: MemoryMap::PLAIN,
     temperature_sensor: false,
 };
 

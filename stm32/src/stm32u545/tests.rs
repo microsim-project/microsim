@@ -1,5 +1,6 @@
 use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
+use microsim_core::peripheral::Size;
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -103,6 +104,54 @@ fn the_core_starts_in_the_flash_and_nothing_is_at_address_0() {
     mcu.cpu.r[0] = 0;
     let fault = ComponentFault::BadDataAddress { addr: 0 };
     assert_eq!(mcu.step(), Err(in_u1(fault)));
+}
+
+/// RM0456 rev 7 section 2.3.3: the core reaches SRAM1 and SRAM2 "through the
+/// system bus, or through the C-bus depending on the selected address", at
+/// 0x0A00_0000 by figure 3, and SRAM4 "through the system bus only", at
+/// 0x2800_0000.
+#[test]
+fn sram1_and_sram2_are_on_the_c_bus_too_and_sram4_is_apart() {
+    let mut mcu = running(LOAD);
+    for (written, read, value) in [
+        (0x2000_0100, 0x0A00_0100, 1),
+        (0x2003_FFFC, 0x0A03_FFFC, 2),
+        (0x0A03_0000, 0x2003_0000, 3),
+        (0x2800_0000, 0x2800_0000, 4),
+        (0x2800_3FFC, 0x2800_3FFC, 5),
+    ] {
+        mcu.write(written, Size::Word, value).unwrap();
+        assert_eq!(mcu.read(read, Size::Word), Ok(value), "{read:#x}");
+    }
+    for addr in [0x0A04_0000, 0x2004_0000, 0x2800_4000] {
+        let nothing = Err(in_u1(ComponentFault::BadDataAddress { addr }));
+        assert_eq!(mcu.read(addr, Size::Word), nothing);
+    }
+}
+
+/// RM0456 rev 7 tables 6 and 51 and figure 3 have more memories. With TZEN = 0
+/// no document says what an access to a secure alias does.
+#[test]
+fn a_memory_without_a_model_and_a_secure_alias_fault_by_name() {
+    let secure = ("secure alias", "an address for secure code, with TrustZone off");
+    let mut mcu = running(LOAD);
+    for (addr, (peripheral, what)) in [
+        (0x0BF9_0000, ("system memory", "the bootloader in the system memory")),
+        (0x0BFA_01FC, ("OTP", "the one-time programmable area")),
+        (0x4000_AC00, ("FDCAN1 RAM", "the message RAM of the FDCAN1")),
+        (0x4001_6BFC, ("USB RAM", "the packet memory of the USB")),
+        (0x4003_6400, ("BKPSRAM", "the backup SRAM")),
+        (0x0C00_0000, secure),
+        (0x0E00_0000, secure),
+        (0x3000_0000, secure),
+        (0x3800_0000, secure),
+        (0x5202_0000, secure),
+    ] {
+        let fault = PeripheralFault::Unmodelled { what };
+        let refused = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
+        assert_eq!(mcu.read(addr, Size::Word), Err(in_u1(refused.clone())), "{addr:#x}");
+        assert_eq!(mcu.write(addr, Size::Word, 0), Err(in_u1(refused)), "{addr:#x}");
+    }
 }
 
 /// TrustZone and other boot addresses are not modelled.

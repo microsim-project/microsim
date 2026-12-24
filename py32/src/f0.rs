@@ -12,6 +12,7 @@
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::hsi::Symbols;
+use microsim_stm32::memory_map::MemoryMap;
 use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegister};
@@ -58,6 +59,7 @@ pub const FAMILY: Family = Family {
     factory: &FACTORY,
     calibration: adc::calibration,
     unique_id: Some(UNIQUE_ID),
+    memory_map: MemoryMap::PLAIN,
     temperature_sensor: true,
 };
 

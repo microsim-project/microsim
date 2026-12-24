@@ -1,7 +1,8 @@
 //! The STM32U545, built from its description in `chips/u5`.
 //!
 //! None of its peripherals has a model yet. Each stops the run when touched,
-//! naming the register.
+//! naming the register. So do the backup SRAM, the OTP area, the bootloader and
+//! the addresses for secure code.
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
 //! TrustZone is off, as TZEN is 0 in the option bytes as shipped, and another

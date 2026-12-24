@@ -104,8 +104,9 @@ What changes for users of `microsim-stm32`.
   requests. With PE set, HCLK has to be a multiple of 8 MHz and stays as it
   is, and RCC refuses to clear HSION. A START with ERRIE set is a finding, by
   ES0261 section 2.6.6. Firmware that used the I2Cs faulted before.
-- Adds the STM32U545, in `stm32u545`, with its Cortex-M33 core. None of its
-  peripherals has a model: touching one stops the run with a fault that names
+- Adds the STM32U545, in `stm32u545`, with its Cortex-M33 core, its flash and its
+  SRAMs but for the backup SRAM, the unique ID and the size of the flash. None of
+  its peripherals has a model: touching one stops the run with a fault that names
   the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,

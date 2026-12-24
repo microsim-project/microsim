@@ -108,6 +108,8 @@ pub mod lsi;
 #[doc(hidden)]
 pub mod mco;
 #[doc(hidden)]
+pub mod memory_map;
+#[doc(hidden)]
 pub mod oscillator;
 #[doc(hidden)]
 pub mod peripheral_reset;
@@ -151,6 +153,7 @@ use crystal::CrystalPins;
 use gate::{Gate, Gates};
 use hsi::Hsi;
 use lsi::Lsi;
+use memory_map::MemoryMap;
 pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
@@ -590,6 +593,9 @@ pub struct Description {
     /// only the core reaches.
     #[doc(hidden)]
     pub ccm: Option<(u32, u32)>,
+    /// SRAM4, a memory apart from the others, on a chip that has it.
+    #[doc(hidden)]
+    pub sram4: Option<(u32, u32)>,
     #[doc(hidden)]
     pub peripherals: Vec<PeripheralDescription>,
     /// Every clock enable bit in RCC, whether or not its peripheral has a
@@ -916,6 +922,8 @@ pub struct Family {
     pub calibration: Calibration,
     /// The unique ID of each chip, if the family has one: see [`signature`].
     pub unique_id: Option<UniqueId>,
+    /// The other memories of its chips: see [`memory_map`].
+    pub memory_map: MemoryMap,
     /// Whether its models have the chip's temperature sensor, which measures
     /// [`Context::temperature`].
     pub temperature_sensor: bool,
@@ -962,6 +970,7 @@ impl Family {
         factory: &[],
         calibration: signature::c0,
         unique_id: Some(signature::C0),
+        memory_map: MemoryMap::PLAIN,
         temperature_sensor: false,
     };
 
@@ -995,6 +1004,7 @@ impl Family {
         factory: &[],
         calibration: signature::g0,
         unique_id: Some(signature::G0),
+        memory_map: MemoryMap::PLAIN,
         temperature_sensor: false,
     };
 
@@ -1028,6 +1038,7 @@ impl Family {
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
+        memory_map: MemoryMap::PLAIN,
         temperature_sensor: false,
     };
 
@@ -1061,6 +1072,7 @@ impl Family {
         factory: &[],
         calibration: signature::f4,
         unique_id: Some(signature::F4),
+        memory_map: MemoryMap::PLAIN,
         temperature_sensor: false,
     };
 
@@ -1095,8 +1107,9 @@ impl Family {
         lsco_over_port: false,
         rtc_domain_output: None,
         factory: &[],
-        calibration: |_, _| Vec::new(),
-        unique_id: None,
+        calibration: signature::u5,
+        unique_id: Some(signature::U5),
+        memory_map: MemoryMap::U5,
         temperature_sensor: false,
     };
 }
@@ -1283,6 +1296,7 @@ impl Description {
             }
         };
         let flash = memory("flash")?;
+        let has_sram4 = chip.memories.iter().any(|memory| memory.name == "sram4");
         let (config, reset_hz) = core_config(chip, stops.is_some(), flash.0)?;
         let peripherals = peripherals(family, chip)?;
         let (pins, bonds) = pins(chip, &part.package)?;
@@ -1297,6 +1311,7 @@ impl Description {
                 true => Some(memory("ccm")?),
                 false => None,
             },
+            sram4: has_sram4.then(|| memory("sram4")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
@@ -2558,11 +2573,18 @@ fn describe<K>(
     if !matches!(chip.core, CoreConfig::Armv8m(_)) {
         builder.alias(0, "flash");
     }
+    if let Some(base) = chip.family.memory_map.sram_alias {
+        builder.alias(base, "ram");
+    }
+    if let Some((base, size)) = chip.sram4 {
+        builder.memory("sram4", base, size, true, 0);
+    }
     let board = bond(chip, board)?;
     let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, (hsi, lsi));
     cx.board = board;
     cx.bonds = chip.bonds.clone();
     factory::add(&factory, &mut cx);
+    memory_map::add(&chip.family.memory_map, &mut cx);
     cx.factory = factory;
     cx.voltages = voltages;
     cx.times = times;

@@ -3,7 +3,8 @@
 //!
 //! RM0490 rev 6 chapter 31 has the STM32C0's, RM0444 rev 6 chapter 41 the
 //! STM32G0's, RM0316 rev 10 chapter 34 the STM32F3's and RM0383 rev 4 chapter
-//! 24 the STM32F4's. The last two have no code of the package.
+//! 24 the STM32F4's. These two have no code of the package. RM0456 rev 7
+//! chapter 76 has the STM32U5's.
 //!
 //! The size and the package are those of the part. The unique ID differs from
 //! chip to chip. A test chooses it with
@@ -44,6 +45,9 @@ pub(crate) const G0: UniqueId = UniqueId { address: 0x1FFF_7590, default: DEFAUL
 pub(crate) const F3: UniqueId = UniqueId { address: 0x1FFF_F7AC, default: DEFAULT };
 /// RM0383 rev 4 section 24.1.
 pub(crate) const F4: UniqueId = UniqueId { address: 0x1FFF_7A10, default: DEFAULT };
+
+/// RM0456 rev 7 section 76.1.
+pub(crate) const U5: UniqueId = UniqueId { address: 0x0BFA_0700, default: DEFAULT };
 
 /// The registers of the size and the package, which have 16 bits, are read as
 /// words by ST's drivers.
@@ -99,6 +103,19 @@ pub(crate) fn f4(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
     vec![(0x1FFF_7A20, (device.flash.1 / 1024) << 16)]
 }
 
+/// The size of the flash and the package, from RM0456 rev 7 sections 76.2 and
+/// 76.3. Both have 16 bits.
+// TODO: check on hardware what the upper half of each word reads. No document
+// says. It is 0 here.
+pub(crate) fn u5(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
+    let package = match device.package.as_str() {
+        "LQFP64_SMPS" => Some(0b01000),
+        _ => None,
+    };
+    let package = package.map(|code| (0x0BFA_0500, code));
+    package.into_iter().chain([(0x0BFA_07A0, device.flash.1 / 1024)]).collect()
+}
+
 /// The size of the flash in Kbytes at `size`, and the code of the package if
 /// there is one.
 fn size_and_package(device: &Description, size: u32, package: Option<u32>) -> Vec<(u32, u32)> {
@@ -110,7 +127,7 @@ fn size_and_package(device: &Description, size: u32, package: Option<u32>) -> Ve
 mod tests {
     use microsim_core::peripheral::Size;
 
-    use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071};
+    use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
 
     /// A chip of the part `part`.
     fn chip(part: Description) -> Standalone {
@@ -224,5 +241,21 @@ mod tests {
             assert_eq!(mcu.read(0x1FFF_F7AC + offset, Size::Word), Ok(0x0707_0707));
         }
         assert_eq!(mcu.read(0x1FFF_F7CC, Size::Half), Ok(512));
+    }
+
+    /// RM0456 rev 7 sections 76.1 to 76.3: the unique ID, the size of the flash
+    /// in Kbytes and the package's code, "01000: LQFP64 SMPS".
+    #[test]
+    fn the_stm32u545_has_a_unique_id_its_flash_size_and_its_package() {
+        let id: Vec<u8> = (1..=12).collect();
+        let config = Config::new(stm32u545::device()).unique_id(&id).unwrap();
+        let mut mcu = stm32u545::Standalone::new(config).unwrap();
+        let words = [0, 4, 8].map(|offset| mcu.read(0x0BFA_0700 + offset, Size::Word).unwrap());
+        assert_eq!(words, [0x0403_0201, 0x0807_0605, 0x0C0B_0A09]);
+        assert_eq!(mcu.read(0x0BFA_07A0, Size::Half), Ok(512));
+        assert_eq!(mcu.read(0x0BFA_0500, Size::Half), Ok(0b01000));
+        // The calibration of the temperature sensor (DS14216 rev 5 table 16)
+        // is for a model of the ADC to add.
+        assert!(mcu.read(0x0BFA_0710, Size::Half).is_err());
     }
 }
