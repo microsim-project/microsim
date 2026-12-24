@@ -136,7 +136,8 @@
 //!   last clock period". The model has that at the period's start. It has a
 //!   target clear SPE and set it again "before sending each frame", without
 //!   saying what fails, so a second frame without is a finding.
-//! - The CRC and I2S are not modelled.
+//! - It has a CRC, which the module `crc` describes.
+//! - I2S is not modelled.
 // TODO: check on hardware on the PY32F040: how many frames of 16 bits a FIFO
 // holds, what a half-word access does with frames of 8 bits, when in the last
 // period of SCK BSY clears, and what a target sends without SPE toggled.
@@ -161,11 +162,13 @@
 //! byte access to SPI_DR with frames of 16 bits or to another register (section
 //! 27.4).
 
+mod crc;
 mod target;
 
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 
+use crc::Crc;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
@@ -192,6 +195,10 @@ pub mod reg {
     pub const CR2: u32 = 0x04;
     pub const SR: u32 = 0x08;
     pub const DR: u32 = 0x0C;
+    /// This and the next two are the PY32F040's alone.
+    pub const CRCPR: u32 = 0x10;
+    pub const RXCRCR: u32 = 0x14;
+    pub const TXCRCR: u32 = 0x18;
 }
 
 // SPI_CR1, section 27.4.1.
@@ -207,6 +214,10 @@ pub const RXONLY: u32 = 1 << 10;
 /// Frames of 16 bits, on the PY32F002B: its reference manual V1.0 section
 /// 21.4.1. The others have DS.
 pub const DFF: u32 = 1 << 11;
+/// This and CRCEN are the PY32F040's alone: its reference manual V0.2 section
+/// 29.5.1.
+pub const CRCNEXT: u32 = 1 << 12;
+pub const CRCEN: u32 = 1 << 13;
 pub const BIDIOE: u32 = 1 << 14;
 pub const BIDIMODE: u32 = 1 << 15;
 
@@ -230,6 +241,8 @@ pub const SLVFM: u32 = 1 << 15;
 // SPI_SR, section 27.4.3.
 pub const RXNE: u32 = 1 << 0;
 pub const TXE: u32 = 1 << 1;
+/// The PY32F040's alone.
+pub const CRCERR: u32 = 1 << 4;
 pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const BSY: u32 = 1 << 7;
@@ -258,6 +271,17 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXE) },
     ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+];
+
+/// Those of the PY32F040: its reference manual V0.2 section 29.5.
+pub const F040_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXE) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(7) },
+    ModelledRegister { name: "RXCRCR", offset: reg::RXCRCR, reset: Some(0) },
+    ModelledRegister { name: "TXCRCR", offset: reg::TXCRCR, reset: Some(0) },
 ];
 
 /// The signals of an SPI interface that the model has.
@@ -311,6 +335,10 @@ struct Traits {
     target_limit: (u64, bool),
     /// The periods of PCLK that NSS has to be low before SCK, tsu(NSS).
     nss_setup: u64,
+    /// It has the CRC.
+    has_crc: bool,
+    /// The number of a request in SYSCFG_CFGR3.
+    request: fn(&str, &str) -> u32,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
     has_an1034: bool,
 }
@@ -326,6 +354,8 @@ const F030: Traits = Traits {
     fastest: 12_000_000,
     target_limit: (4, false),
     nss_setup: 4,
+    has_crc: false,
+    request: dma::request,
     has_an1034: false,
 };
 const F002B: Traits = Traits { has_dff: true, ..F030 };
@@ -340,6 +370,8 @@ const F040: Traits = Traits {
     fastest: 24_000_000,
     target_limit: (4, true),
     nss_setup: 2,
+    has_crc: true,
+    request: dma::f040_request_number,
     has_an1034: true,
     ..F002B
 };
@@ -360,7 +392,11 @@ fn add_with(description: &PeripheralDescription, traits: &'static Traits, cx: &m
     };
     let pins = Pins { sck, mosi, miso, nss, sck_net, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
-    let regs = Regs { traits, ..Regs::new(description, cx.gate(name), irq, pins, requests) };
+    let regs = Regs {
+        traits,
+        lines: ["TX", "RX"].map(|of| (traits.request)(name, of)),
+        ..Regs::new(description, cx.gate(name), irq, pins, requests)
+    };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -633,6 +669,7 @@ pub struct Regs {
     /// SPI_SR was accessed since MODF was set: a write to SPI_CR1 clears
     /// it.
     modf_seen: bool,
+    crc: Crc,
     /// HCLK cycles per PCLK period, from when SPE was set.
     pclk: u64,
     /// Counts SPE being set or cleared, so that a run of frames can tell
@@ -660,7 +697,7 @@ impl Regs {
             irq,
             pins,
             requests,
-            lines: ["TX", "RX"].map(|of| dma::request(&description.name, of)),
+            lines: [0; 2],
             traits: &F030,
             cr1: 0,
             cr2: 0,
@@ -676,6 +713,7 @@ impl Regs {
             ovr_read: false,
             modf: false,
             modf_seen: false,
+            crc: Crc::RESET,
             pclk: 1,
             enabled: 0,
             requested_before: false,
@@ -722,7 +760,33 @@ impl Regs {
     /// Whether the controller has a frame to shift: one in TXFIFO, or in a
     /// receive-only mode always.
     fn has_frame(&self) -> bool {
-        self.running() && (!self.sends() || self.tx.len() >= self.frame_bytes())
+        self.running() && (!self.sends() || self.has_out())
+    }
+
+    /// Whether there is a frame to send: one in TXFIFO, or the CRC.
+    fn has_out(&self) -> bool {
+        self.tx.len() >= self.frame_bytes() || self.crc_waits()
+    }
+
+    /// Whether the CRC is to go out after the frames in TXFIFO.
+    fn crc_waits(&self) -> bool {
+        self.cr1 & CRCNEXT != 0 || self.crc.after_dma
+    }
+
+    /// Take the next frame that goes out, of which there is one, from TXFIFO or
+    /// the CRC.
+    fn next_out(&mut self) -> u16 {
+        self.crc.in_frame = self.tx.is_empty();
+        if self.crc.in_frame {
+            self.cr1 &= !CRCNEXT;
+            self.crc.after_dma = false;
+            return self.crc.sent;
+        }
+        let frame = self.pop_frame();
+        if self.cr1 & CRCEN != 0 {
+            self.crc.send(frame, self.bits());
+        }
+        frame
     }
 
     /// Take the next frame, if there is one, from TXFIFO to the shift
@@ -733,7 +797,7 @@ impl Regs {
             return None;
         }
         self.shifting = true;
-        let out = self.sends().then(|| self.pop_frame());
+        let out = self.sends().then(|| self.next_out());
         Some(Frame { out, input: self.input() })
     }
 
@@ -748,6 +812,9 @@ impl Regs {
     /// Put a received frame in RXFIFO, or lose it with OVR set (section
     /// 27.3.11.2).
     fn receive(&mut self, frame: u16) {
+        if self.cr1 & CRCEN != 0 {
+            self.crc.receive(frame, self.bits());
+        }
         let bytes = frame.to_le_bytes();
         let bytes = &bytes[..self.frame_bytes()];
         if self.ovr || self.rx.len() + bytes.len() > self.capacity() {
@@ -777,7 +844,7 @@ impl Regs {
     fn busy(&self) -> bool {
         self.shifting
             || self.target.in_frame()
-            || (self.running() && (!self.sends() || !self.tx.is_empty()))
+            || (self.running() && (!self.sends() || !self.tx.is_empty() || self.crc_waits()))
     }
 
     /// BSY, which is low "in the bidirectional receive mode of master mode"
@@ -786,7 +853,7 @@ impl Regs {
         if self.is_target() {
             return self.target_busy();
         }
-        let ends = if self.sends() { self.tx.is_empty() } else { self.stopping };
+        let ends = if self.sends() { !self.has_out() } else { self.stopping };
         if self.traits.has_an1034 && self.last_bit && ends {
             return false;
         }
@@ -804,6 +871,7 @@ impl Regs {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         bit(self.rxne(), RXNE)
             | bit(self.txe(), TXE)
+            | bit(self.crc.error, CRCERR)
             | bit(self.modf, MODF)
             | bit(self.ovr, OVR)
             | bit(self.bsy(), BSY)
@@ -817,7 +885,7 @@ impl Regs {
         let on = |bits: u32| self.cr2 & bits != 0;
         (self.txe() && on(TXEIE))
             || (self.rxne() && on(RXNEIE))
-            || ((self.ovr || self.modf) && on(ERRIE))
+            || ((self.ovr || self.modf || self.crc.error) && on(ERRIE))
     }
 
     /// Change something at `cx.cycle`, keeping the interrupt request from
@@ -979,6 +1047,15 @@ impl Regs {
                 sr
             }
             reg::DR => self.read_dr(size, cx)?,
+            reg::CRCPR if self.traits.has_crc => u32::from(self.crc.polynomial),
+            reg::RXCRCR | reg::TXCRCR if self.traits.has_crc => {
+                if self.bsy() {
+                    let by = "SPI_RXCRCR or SPI_TXCRCR with BSY set";
+                    cx.report(Finding::undefined_register(cx.time(), by));
+                }
+                let received = offset == reg::RXCRCR;
+                u32::from(if received { self.crc.received } else { self.crc.sent })
+            }
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1021,6 +1098,15 @@ impl Regs {
             });
         }
         self.tx.extend(&(value as u16).to_le_bytes()[..bytes]);
+        let routes = &cx.shared::<Shared>().dma;
+        let channel = routes.channel(self.lines[0]);
+        if self.cr1 & CRCEN != 0
+            && routes
+                .serving
+                .is_some_and(|serving| serving.last && Some(serving.channel) == channel)
+        {
+            self.crc.after_dma = true;
+        }
         Ok(())
     }
 
@@ -1040,11 +1126,28 @@ impl Regs {
         Ok(())
     }
 
+    /// A fault if SPI_CR1 cannot have `value` whatever the interface does.
+    fn check_cr1(&self, value: u32) -> Result<(), PeripheralFault> {
+        let dff = if self.traits.has_dff { DFF } else { 0 };
+        let crc = if self.traits.has_crc { CRCEN | CRCNEXT } else { 0 };
+        let what = if value & CR1_RESERVED & !(dff | crc) != 0 {
+            "a reserved bit of SPI_CR1"
+        } else if value & (CRCNEXT | CRCEN) == CRCNEXT {
+            "CRCNEXT without CRCEN"
+        } else if value & CRCEN != 0 && value & (BIDIMODE | RXONLY) != 0 {
+            // PY32F040 Reference Manual V0.2 section 29.5.1: "This bit can only
+            // be used in full duplex mode."
+            "an SPI's CRC (CRCEN) with BIDIMODE or RXONLY set"
+        } else if value & (CRCEN | LSBFIRST) == CRCEN | LSBFIRST {
+            "an SPI's CRC (CRCEN) with LSBFIRST set"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let reserved = if self.traits.has_dff { CR1_RESERVED & !DFF } else { CR1_RESERVED };
-        if value & reserved != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR1" });
-        }
+        self.check_cr1(value)?;
         if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
             // Section 27.3.7: they "cannot be active at the same time".
             return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
@@ -1053,6 +1156,8 @@ impl Regs {
         // PY32F002B Reference Manual V1.0 section 21.4.1: "This bit can only be
         // written if SPI disables (SPE=0), otherwise an error occurs."
         self.while_disabled(changed & DFF, "changing DFF while SPE is set")?;
+        // PY32F040 Reference Manual V0.2 section 29.5.1 has the same of CRCEN.
+        self.while_disabled(changed & CRCEN, "changing CRCEN while SPE is set")?;
         // Section 27.3.6.1: "SPI must be disabled (SPE = 0) before CPOL/CPHA
         // is changed."
         self.while_disabled(changed & (CPOL | CPHA), "changing CPOL or CPHA while SPE is set")?;
@@ -1072,7 +1177,7 @@ impl Regs {
             });
         }
         let unfinished = match self.is_target() {
-            true => self.target_busy() || !self.tx.is_empty(),
+            true => self.target_busy() || !self.tx.is_empty() || self.crc_waits(),
             false => self.sends() && self.busy(),
         };
         if changed & SPE != 0 && value & SPE == 0 && unfinished {
@@ -1097,6 +1202,9 @@ impl Regs {
         }
         let was_on = self.cr1 & SPE != 0;
         self.cr1 = value;
+        if changed & value & CRCEN != 0 {
+            self.crc.restart();
+        }
         if value & (SPE | MSTR | SSM) == SPE | MSTR | SSM && value & SSI == 0 {
             self.mode_fault();
         }
@@ -1176,9 +1284,25 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => self.write_cr2(value)?,
-            // The flags are read-only.
-            reg::SR => self.modf_seen |= self.modf,
+            // The flags are read-only, but for CRCERR, which writing 0 clears.
+            reg::SR => {
+                self.modf_seen |= self.modf;
+                self.crc.error &= value & CRCERR != 0;
+            }
             reg::DR => self.write_dr(value, size, cx)?,
+            reg::CRCPR if self.traits.has_crc => {
+                let changed = value ^ u32::from(self.crc.polynomial);
+                self.while_disabled(changed, "changing SPI_CRCPR while SPE is set")?;
+                if value & 1 == 0 {
+                    // PY32F040 Reference Manual V0.2 section 29.5.5.
+                    return Err(PeripheralFault::Unmodelled { what: "an even SPI_CRCPR" });
+                }
+                self.crc.polynomial = value as u16;
+            }
+            reg::RXCRCR | reg::TXCRCR if self.traits.has_crc => {
+                let what = "writing SPI_RXCRCR or SPI_TXCRCR, which are read-only";
+                return Err(PeripheralFault::Unmodelled { what });
+            }
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())

@@ -275,3 +275,137 @@ fn the_dma_serves_both_interfaces() {
         assert!(b.at(next).requests(irq));
     }
 }
+
+// ---- the CRC ----
+
+/// A controller with the CRC, whose MISO is MOSI.
+const CHECKED: u32 = CONTROLLER | CRCEN;
+
+/// RM section 29.3.13.2 and section 29.5.7: "123456789" and its CRC. With the
+/// polynomial 07h of reset that is CRC-8/SMBUS, whose check value is F4h.
+/// SPI_RXCRCR gets the same from the loop, so that the CRC fits.
+#[test]
+fn crcnext_sends_the_crc_after_the_data() {
+    let mut b = looped();
+    b.set(reg::CR1, CHECKED).set(reg::CR1, CHECKED | SPE);
+    for (index, byte) in b"123456789".iter().enumerate() {
+        send(&mut b, Size::Byte, u32::from(*byte));
+        if index == 8 {
+            b.set(reg::CR1, CHECKED | SPE | CRCNEXT);
+        }
+        wait(&mut b, 1, 8);
+        assert_eq!(b.mcu.read(SPI1 + reg::DR, Size::Byte), Ok(u32::from(*byte)));
+    }
+    wait(&mut b, 1, 8);
+    assert_eq!((b.read(reg::TXCRCR), b.read(reg::RXCRCR)), (0xF4, 0xF4));
+    assert_eq!(b.read(reg::SR) & (RXNE | CRCERR), RXNE);
+    assert_eq!(b.mcu.read(SPI1 + reg::DR, Size::Byte), Ok(0xF4));
+    assert_eq!(b.read(reg::CR1), CHECKED | SPE);
+}
+
+/// RM sections 29.5.5 to 29.5.7: with frames of 16 bits the CRC has 16 bits.
+/// 1021h is the polynomial of CRC-16/XMODEM, whose CRC of the bytes 31h 32h is
+/// 20B5h.
+#[test]
+fn sixteen_bit_frames_have_a_crc_of_16_bits() {
+    let mut b = looped();
+    b.set(reg::CRCPR, 0x1021).set(reg::CR1, CHECKED | DFF).set(reg::CR1, CHECKED | DFF | SPE);
+    send(&mut b, Size::Half, 0x3132);
+    wait(&mut b, 1, 16);
+    assert_eq!((b.read(reg::TXCRCR), b.read(reg::RXCRCR)), (0x20B5, 0x20B5));
+    // CRCEN set again starts afresh.
+    b.set(reg::CR1, CHECKED | DFF).set(reg::CR1, CONTROLLER | DFF);
+    b.set(reg::CR1, CHECKED | DFF);
+    assert_eq!((b.read(reg::TXCRCR), b.read(reg::RXCRCR)), (0, 0));
+}
+
+/// RM section 29.3.13.2 and section 29.5.3, CRCERR: set if the frame that comes
+/// in with the CRC does not match SPI_RXCRCR, and cleared by writing 0. Section
+/// 29.5.2, ERRIE: it requests the interrupt.
+#[test]
+fn a_crc_that_does_not_match_sets_crcerr() {
+    let mut b = controller();
+    b.set(reg::CR2, ERRIE).set(reg::CR1, CHECKED).set(reg::CR1, CHECKED | SPE);
+    send(&mut b, Size::Byte, 0x12);
+    b.set(reg::CR1, CHECKED | SPE | CRCNEXT);
+    wait(&mut b, 1, 8);
+    assert_eq!(b.read(reg::SR) & CRCERR, 0);
+    wait(&mut b, 1, 8);
+    // MISO is high, and the CRC-8 of FFh is F3h.
+    assert_eq!((b.read(reg::RXCRCR), b.read(reg::SR) & CRCERR), (0xF3, CRCERR));
+    assert!(b.requests(IRQ));
+    b.set(reg::SR, 0);
+    assert_eq!(b.read(reg::SR) & CRCERR, 0);
+    let next = b.mcu.cycles() + 1;
+    assert!(!b.at(next).requests(IRQ));
+}
+
+/// RM section 29.3.13.3: with the DMA "the sending and receiving of CRC at the
+/// end of communication is done automatically". The receiver's channel may
+/// count the CRC.
+#[test]
+fn the_dma_has_the_crc_sent_after_its_last_item() {
+    let mut b = looped();
+    b.or(RCC_APBENR2, 1).or(RCC_AHBENR, 1);
+    for (address, value) in [
+        (0x4001_0008, 3 | 4 << 8),
+        (0x2000_0100, 0x3433_3231),
+        (0x4002_000C, 5),
+        (0x4002_0010, SPI1 + reg::DR),
+        (0x4002_0014, 0x2000_0200),
+        (0x4002_0008, 1 << 7 | 1),
+        (0x4002_0020, 4),
+        (0x4002_0024, SPI1 + reg::DR),
+        (0x4002_0028, 0x2000_0100),
+        (0x4002_001C, 1 << 7 | 1 << 4 | 1),
+    ] {
+        b.mcu.write(address, Size::Word, value).unwrap();
+    }
+    b.set(reg::CR2, RXDMAEN | TXDMAEN).set(reg::CR1, CHECKED).set(reg::CR1, CHECKED | SPE);
+    wait(&mut b, 6, 8);
+    assert_eq!(b.mcu.read(0x2000_0200, Size::Word), Ok(0x3433_3231));
+    let crc = b.read(reg::TXCRCR);
+    assert_eq!(b.mcu.read(0x2000_0204, Size::Byte), Ok(crc));
+    assert_eq!(b.read(reg::SR), TXE);
+}
+
+/// RM section 29.3.13.2, with a target: it sends its CRC once CRCNEXT is set
+/// and TXFIFO is empty.
+#[test]
+fn a_target_sends_its_crc_too() {
+    let mut b = target(CRCEN, 4, 2);
+    send(&mut b, Size::Byte, 0x31);
+    b.at(290).set(reg::CR1, CRCEN | CRCNEXT | SSM | SPE);
+    let miso = b.mcu.pad(PINS[1]).unwrap();
+    let mut out = 0;
+    for bit in 0..8 {
+        b.at(300 + 8 * bit + 5);
+        out = out << 1 | u32::from(b.mcu.nets().level(miso) == Level::High);
+    }
+    b.at(400);
+    assert_eq!(out, b.read(reg::TXCRCR));
+    // MOSI is high, as in `a_crc_that_does_not_match_sets_crcerr`.
+    assert_eq!((b.read(reg::RXCRCR), b.read(reg::SR) & CRCERR), (0xF3, CRCERR));
+}
+
+/// RM section 29.5.1: CRCEN "can only be written when SPI is disabled" and
+/// "only be used in full duplex mode". Section 29.5.5: "even values are not
+/// supported". Section 29.5.6: a CRC read with BSY set is likely wrong.
+#[test]
+fn what_the_crc_excludes_is_refused() {
+    let refused = |cr1, what| {
+        let text = chip().refused(reg::CR1, cr1);
+        assert!(text.contains(what), "{text}");
+    };
+    refused(CRCEN | RXONLY, "RXONLY");
+    refused(CRCEN | BIDIMODE, "BIDIMODE");
+    refused(CRCEN | LSBFIRST, "LSBFIRST");
+    refused(CRCNEXT, "without CRCEN");
+    assert!(chip().refused(reg::CRCPR, 0x1020).contains("even"));
+    assert!(chip().refused(reg::TXCRCR, 0).contains("read-only"));
+    let mut b = controller();
+    b.set(reg::CR1, CONTROLLER | SPE);
+    assert!(b.refused(reg::CR1, CHECKED | SPE).contains("changing CRCEN"));
+    send(&mut b, Size::Byte, 0);
+    assert!(b.unreadable(reg::TXCRCR).contains("BSY"));
+}

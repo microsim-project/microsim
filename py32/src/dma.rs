@@ -150,6 +150,12 @@ pub(crate) fn request(peripheral: &str, request: &str) -> u32 {
     number.expect("the peripheral has the request") as u32
 }
 
+/// The same for the PY32F040.
+pub(crate) fn f040_request_number(peripheral: &str, request: &str) -> u32 {
+    let number = F040_REQUESTS.iter().position(|&known| known == Some((peripheral, request)));
+    number.expect("the peripheral has the request") as u32
+}
+
 /// The requests that SYSCFG_CFGR3 has on `chip`, one bit each. The numbers of
 /// peripherals that it lacks are reserved.
 pub(crate) fn requests(chip: &Description) -> u32 {

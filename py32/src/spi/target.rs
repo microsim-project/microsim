@@ -267,6 +267,9 @@ impl Regs {
 
     /// The first bit of the next frame in TXFIFO.
     fn first_out(&self) -> Drive {
+        if self.tx.is_empty() && self.crc_waits() {
+            return self.bit(Some(self.crc.sent), 0);
+        }
         let mut bytes = self.tx.iter().copied();
         let low = bytes.next();
         let high = if self.frame_bytes() == 2 { bytes.next() } else { Some(0) };
@@ -339,13 +342,14 @@ impl Regs {
             // Datasheet V1.1.
             cx.report(Finding::setup_time(self.pins.nss_in, time, BY));
         }
-        let sends = self.sends() && self.tx.len() >= self.frame_bytes();
+        let sends = self.sends() && self.has_out();
         if sends && self.traits.has_an1034 && self.target.has_sent {
             let by = "an SPI target that sends a frame without SPE toggled since the last";
             cx.report(Finding::erratum(cx.time(), by));
         }
         self.target.has_sent |= sends;
-        self.target.out = sends.then(|| self.pop_frame());
+        self.crc.in_frame = false;
+        self.target.out = sends.then(|| self.next_out());
         if self.cr1 & CPHA == 0 {
             // It has been there since before the edge.
             self.target.miso = self.bit(self.target.out, 0);
