@@ -27,18 +27,20 @@ interrupts = [
   "LSECSS",
 ]
 
+# bits gives the lines of the STM32U535 and U545, 0 to 17 and 19 to 25 (table
+# 189).
 [register]
-RTSR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }     # 23.6.1
-FTSR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }     # 23.6.2
-SWIER1 = { offset = 0x08, reset = 0x0000_0000, checked = true }    # 23.6.3
-RPR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }      # 23.6.4
-FPR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }      # 23.6.5
-SECCFGR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }  # 23.6.6
-PRIVCFGR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 23.6.7
-EXTICR1 = { offset = 0x60, reset = 0x0000_0000, checked = true }   # 23.6.8
-EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }   # 23.6.8
-EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }   # 23.6.8
-EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }   # 23.6.8
-LOCKR = { offset = 0x70, reset = 0x0000_0000, checked = true }     # 23.6.9
-IMR1 = { offset = 0x80, reset = 0x0000_0000, checked = true }      # 23.6.10
-EMR1 = { offset = 0x84, reset = 0x0000_0000, checked = true }      # 23.6.11
+RTSR1 = { offset = 0x00, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }     # 23.6.1
+FTSR1 = { offset = 0x04, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }     # 23.6.2
+SWIER1 = { offset = 0x08, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }    # 23.6.3
+RPR1 = { offset = 0x0C, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }      # 23.6.4
+FPR1 = { offset = 0x10, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }      # 23.6.5
+SECCFGR1 = { offset = 0x14, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }  # 23.6.6
+PRIVCFGR1 = { offset = 0x18, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true } # 23.6.7
+EXTICR1 = { offset = 0x60, reset = 0x0000_0000, checked = true }                       # 23.6.8
+EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }                       # 23.6.8
+EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }                       # 23.6.8
+EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }                       # 23.6.8
+LOCKR = { offset = 0x70, reset = 0x0000_0000, checked = true }                         # 23.6.9
+IMR1 = { offset = 0x80, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }      # 23.6.10
+EMR1 = { offset = 0x84, reset = 0x0000_0000, bits = 0x03FB_FFFF, checked = true }      # 23.6.11

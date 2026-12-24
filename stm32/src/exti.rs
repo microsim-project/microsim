@@ -1,7 +1,8 @@
 //! EXTI, the extended interrupt and event controller, as on the STM32C0 and G0.
 //!
 //! The STM32F3's, with a pending bit per line and its ports in SYSCFG, is
-//! [`f3`], and the STM32F4's [`f4`].
+//! [`f3`], and the STM32F4's [`f4`]. The STM32U5's works as this one, but for
+//! what [`u5`] says.
 //!
 //! Its configurable lines turn edges into interrupts, those of GPIO pins on
 //! lines 0 to 15. The sections cited are those of RM0490 rev 6, for the C0. The
@@ -75,6 +76,9 @@ use crate::{
 
 pub mod f3;
 pub mod f4;
+pub mod u5;
+
+use f3::WithoutModel;
 
 pub mod reg {
     pub const RTSR1: u32 = 0x00;
@@ -82,8 +86,11 @@ pub mod reg {
     pub const SWIER1: u32 = 0x08;
     pub const RPR1: u32 = 0x0C;
     pub const FPR1: u32 = 0x10;
+    pub const SECCFGR1: u32 = 0x14;
+    pub const PRIVCFGR1: u32 = 0x18;
     pub const EXTICR1: u32 = 0x60;
     pub const EXTICR4: u32 = 0x6C;
+    pub const LOCKR: u32 = 0x70;
     pub const IMR1: u32 = 0x80;
     pub const EMR1: u32 = 0x84;
     pub const IMR2: u32 = 0x90;
@@ -113,15 +120,57 @@ const IMR_RESET: u32 = 0xFFF8_0000;
 /// 0xFFFF_FFFF. The hardware decides.
 const IMR2_RESET: u32 = 0x3;
 
-/// The configurable lines of each interrupt, by the name the descriptions
-/// give it. RM0490 rev 6 table 56 and RM0444 rev 6 table 61.
-const GROUPS: [(&str, u32); 5] = [
-    ("PVD", PVD_LINE),
-    ("EXTI0_1", 0b11),
-    ("EXTI2_3", 0b1100),
-    ("EXTI4_15", 0xFFF0),
-    ("COMP", COMP_LINES),
-];
+/// What the EXTI of a series has of its own.
+struct Traits {
+    /// The configurable lines of each interrupt, by the name the descriptions
+    /// give it. One that the model never requests has none.
+    groups: &'static [(&'static str, u32)],
+    without_model: &'static [WithoutModel],
+    /// EXTI_IMR1's reset value.
+    imr_reset: u32,
+    /// The direct lines whose sources send events.
+    event_lines: u32,
+    /// The port that a value of EXTI_EXTICRx selects, if it is not reserved.
+    port: fn(u32) -> Option<char>,
+}
+
+/// The STM32C0's and G0's.
+const TRAITS: Traits = Traits {
+    // RM0490 rev 6 table 56 and RM0444 rev 6 table 61.
+    groups: &[
+        ("PVD", PVD_LINE),
+        ("EXTI0_1", 0b11),
+        ("EXTI2_3", 0b1100),
+        ("EXTI4_15", 0xFFF0),
+        ("COMP", COMP_LINES),
+    ],
+    without_model: &[
+        WithoutModel {
+            lines: PVD_LINE as u64,
+            edge: "an edge of the PVD's output, on EXTI line 16",
+            trigger: None,
+        },
+        WithoutModel {
+            lines: COMP_LINES as u64,
+            edge: "an edge of a comparator's output, on EXTI line 17 or 18",
+            trigger: None,
+        },
+    ],
+    imr_reset: IMR_RESET,
+    event_lines: EVENT_LINES,
+    port,
+};
+
+/// Section 14.5.11: 0x00 to 0x03 select ports A to D, 0x05 port F, and the rest
+/// are reserved. RM0444 rev 6 section 13.5.11 has port E at 0x04, which only
+/// the G0B1 and G0C1 have (its table 1).
+fn port(value: u32) -> Option<char> {
+    match value {
+        0..=3 => Some(char::from(b'A' + value as u8)),
+        5 => Some('F'),
+        _ => None,
+    }
+}
 
 /// Why a direct line's event cannot be unmasked.
 const NO_EVENTS: &str = "the events of a direct EXTI line whose source sends none in the model";
@@ -164,9 +213,19 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
 
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&TRAITS, description, chip, cx);
+}
+
+/// Add the EXTI of a series with `traits`.
+fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let remaps = syscfg::remaps(chip).iter().map(|remap| cx.signal(&remap.signal())).collect();
-    let regs = Regs::new(description, remaps);
-    cx.shared.exti_lines = IMR_RESET;
+    let regs = Regs::new(traits, description, remaps);
+    cx.shared.exti_lines = traits.imr_reset;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -310,6 +369,7 @@ impl Seen {
 pub struct Regs {
     base: u32,
     names: Names,
+    traits: &'static Traits,
     /// The configurable lines, one bit each.
     lines: u32,
     /// The lines with a bit in EXTI_IMR1, configurable and direct.
@@ -318,6 +378,8 @@ pub struct Regs {
     emr_bits: u32,
     /// The bits of EXTI_IMR2 and EXTI_EMR2, on a chip that has them.
     imr2_bits: Option<u32>,
+    /// Whether EXTI has the registers of TrustZone and of the privilege levels.
+    protects: bool,
     /// Each interrupt's number and its lines.
     groups: Vec<(u32, u32)>,
     rtsr: u32,
@@ -345,7 +407,11 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, remaps: Vec<NetId>) -> Self {
+    fn new(
+        traits: &'static Traits,
+        description: &PeripheralDescription,
+        remaps: Vec<NetId>,
+    ) -> Self {
         let lines = bits(description, "RTSR1");
         for name in ["FTSR1", "SWIER1", "RPR1", "FPR1"] {
             assert_eq!(bits(description, name), lines, "EXTI_{name}'s lines are not RTSR1's");
@@ -355,26 +421,34 @@ impl Regs {
             .iter()
             .zip(&description.interrupt_names)
             .map(|(&irq, name)| {
-                let group = GROUPS.iter().find(|(group, _)| group == name);
+                let group = traits.groups.iter().find(|(group, _)| group == name);
                 (irq, group.unwrap_or_else(|| panic!("no EXTI lines for the interrupt {name}")).1)
             })
             .collect();
         let grouped = groups.iter().fold(0, |lines, (_, group)| lines | group);
-        assert_eq!(grouped, lines, "EXTI's configurable lines are not those of its interrupts");
+        let foreign = traits.without_model.iter().filter(|source| source.trigger.is_some());
+        let foreign = foreign.fold(0, |lines, source| lines | source.lines as u32);
+        assert_eq!(
+            grouped | foreign,
+            lines,
+            "EXTI's configurable lines are not those of its interrupts"
+        );
         Regs {
             base: description.base,
             names: Names::new(description),
+            traits,
             lines,
             imr_bits: bits(description, "IMR1"),
             emr_bits: bits(description, "EMR1"),
             imr2_bits: description.register("IMR2").map(|_| bits(description, "IMR2")),
+            protects: description.register("SECCFGR1").is_some(),
             groups,
             rtsr: 0,
             ftsr: 0,
             rpr: 0,
             fpr: 0,
             exticr: [0; 4],
-            imr: IMR_RESET,
+            imr: traits.imr_reset,
             imr2: IMR2_RESET,
             emr: 0,
             seen: Time::ZERO,
@@ -399,10 +473,7 @@ impl Regs {
 
     /// The port of `line`, and its inputs, if the chip has it.
     fn source<'a>(&self, line: usize, shared: &'a Shared) -> Option<&'a PortInputs> {
-        // Section 14.5.11: 0x04 and above 0x05 are reserved, and checked on
-        // writing.
-        let letter = ['A', 'B', 'C', 'D', 'E', 'F'][self.port_value(line) as usize];
-        shared.inputs.get(&letter)
+        shared.inputs.get(&(self.traits.port)(self.port_value(line))?)
     }
 
     /// The nets of the active lines' pins.
@@ -515,6 +586,16 @@ impl Regs {
         Ok(())
     }
 
+    /// Refuse to select an edge of the lines whose sources have no model, among
+    /// the `lines` to select.
+    fn check_sources(&self, lines: u32) -> Result<(), PeripheralFault> {
+        let mut sources = self.traits.without_model.iter();
+        match sources.find(|source| lines & source.lines as u32 != 0) {
+            Some(source) => Err(PeripheralFault::Unmodelled { what: source.edge }),
+            None => Ok(()),
+        }
+    }
+
     // ---- registers ----
 
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
@@ -530,6 +611,7 @@ impl Regs {
             }
             reg::IMR1 => self.imr,
             reg::EMR1 => self.emr,
+            reg::SECCFGR1 | reg::PRIVCFGR1 | reg::LOCKR if self.protects => 0,
             reg::IMR2 if self.imr2_bits.is_some() => self.imr2,
             reg::EMR2 if self.imr2_bits.is_some() => 0,
             offset => return Err(self.names.no_model(offset)),
@@ -554,16 +636,21 @@ impl Regs {
         match offset {
             reg::RTSR1 => {
                 reserved(self.lines, "a reserved bit of EXTI_RTSR1")?;
-                check_sources(value)?;
+                self.check_sources(value)?;
                 self.rtsr = merge(self.rtsr);
             }
             reg::FTSR1 => {
                 reserved(self.lines, "a reserved bit of EXTI_FTSR1")?;
-                check_sources(value)?;
+                self.check_sources(value)?;
                 self.ftsr = merge(self.ftsr);
             }
             reg::SWIER1 => {
                 reserved(self.lines, "a reserved bit of EXTI_SWIER1")?;
+                let mut sources = self.traits.without_model.iter();
+                let foreign = sources.find(|source| value & source.lines as u32 != 0);
+                if let Some(what) = foreign.and_then(|source| source.trigger) {
+                    return Err(PeripheralFault::Unmodelled { what });
+                }
                 // Section 14.4: a rising edge, "irrespective of the EXTI_RTSR1
                 // register setting".
                 for line in each(value) {
@@ -579,12 +666,8 @@ impl Regs {
                 self.fpr &= !value;
             }
             reg::EXTICR1..=reg::EXTICR4 if offset.is_multiple_of(4) => {
-                // Section 14.5.11: 0x00 to 0x03 select ports A to D, 0x05
-                // port F, and the rest are reserved. RM0444 rev 6 section
-                // 13.5.11 has port E at 0x04, which only the G0B1 and G0C1
-                // have (its table 1).
                 let ports = (0..4).map(|byte| value >> (8 * byte) & 0xFF);
-                if ports.into_iter().any(|port| port == 4 || port > 5) {
+                if ports.into_iter().any(|port| (self.traits.port)(port).is_none()) {
                     return Err(PeripheralFault::Unmodelled {
                         what: "an EXTI_EXTICRx value of no port of the chip",
                     });
@@ -595,7 +678,7 @@ impl Regs {
             reg::IMR1 => {
                 // Section 14.5.12: the reserved bits "must be kept at reset
                 // value", which is 1 for those from 20.
-                if (value ^ IMR_RESET) & mask & !self.imr_bits != 0 {
+                if (value ^ self.traits.imr_reset) & mask & !self.imr_bits != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a reserved bit of EXTI_IMR1",
                     });
@@ -604,8 +687,12 @@ impl Regs {
             }
             reg::EMR1 => {
                 reserved(self.emr_bits, "a reserved bit of EXTI_EMR1")?;
-                reserved(self.lines | EVENT_LINES, NO_EVENTS)?;
+                reserved(self.lines | self.traits.event_lines, NO_EVENTS)?;
                 self.emr = merge(self.emr);
+            }
+            reg::SECCFGR1 | reg::LOCKR if self.protects => {}
+            reg::PRIVCFGR1 if self.protects => {
+                reserved(0, "a privileged EXTI line (EXTI_PRIVCFGR1)")?;
             }
             offset if self.imr2_bits.is_some() && matches!(offset, reg::IMR2 | reg::EMR2) => {
                 self.write_masks_2(offset, value, mask)?;
@@ -672,19 +759,6 @@ impl Regs {
         let group = self.groups.iter().find(|&&(irq, _)| irq == line);
         group.map_or(0, |&(_, group)| (self.requesting(cycle) & group) >> group.trailing_zeros())
     }
-}
-
-/// Refuse to select an edge of the lines whose sources have no model, among
-/// the `lines` to select.
-fn check_sources(lines: u32) -> Result<(), PeripheralFault> {
-    let what = if lines & PVD_LINE != 0 {
-        "an edge of the PVD's output, on EXTI line 16"
-    } else if lines & COMP_LINES != 0 {
-        "an edge of a comparator's output, on EXTI line 17 or 18"
-    } else {
-        return Ok(());
-    };
-    Err(PeripheralFault::Unmodelled { what })
 }
 
 /// The bits of a word that an access of `size` covers, before the shift to
