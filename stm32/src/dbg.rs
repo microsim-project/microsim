@@ -1,6 +1,6 @@
 //! The MCU debug component, DBG, of the STM32C0 and G0: RM0490 rev 6 section
 //! 30.10 and RM0444 rev 6 section 40.10. The sections cited are RM0490's. That
-//! of the STM32F4, DBGMCU, is in the module [`f4`].
+//! of the STM32F3 and STM32F4, DBGMCU, is in the modules [`f3`] and [`f4`].
 //!
 //! DBG identifies the device and its revision, and sets what the chip does
 //! for a debugger in the low-power modes and while the core is halted.
@@ -29,6 +29,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
+pub mod f3;
 pub mod f4;
 
 pub mod reg {

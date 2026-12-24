@@ -133,9 +133,6 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 /// Where the description and the SVD differ, and why the description is
 /// right.
 const DIFFERENCES: &[&str] = &[
-    // RM0316 rev 10 section 33.16.3: DBGMCU is "mapped on the external PPB
-    // bus", which the chip file does not describe yet (ENG-1215).
-    "DBGMCU: only in the SVD",
     // RM0316 rev 10 table 82: vector 18 is ADC1 and ADC2's, whose ISRs flag it.
     // The SVD gives it to their common registers.
     "ADC1: interrupts [18], SVD []",
@@ -184,6 +181,9 @@ const DIFFERENCES: &[&str] = &[
     // and timestamp, and 19 and 20 the USB's and the bxCAN's. The SVD gives a
     // shared vector to one peripheral.
     "DAC1: interrupts [54], SVD []",
+    // RM0316 rev 10 section 33.6.1: DEV_ID 0x446 for the STM32F303xD/E, and
+    // REV_ID 0x1003 for revision Y.
+    "DBGMCU.IDCODE: reset 0x10030446/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // RM0316 rev 10 section 13.1: "a DMA2 with 5 channels".
     "DMA2: SVD has CCR6 at 0x6C",
     "DMA2: SVD has CNDTR6 at 0x70",

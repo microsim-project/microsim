@@ -10,8 +10,8 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dma,
-    exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
+    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -25,6 +25,7 @@ const KINDS: &[(&str, &str)] = &[
     ("comp", include_str!("../chips/f3/comp.toml")),
     ("crc", include_str!("../chips/f3/crc.toml")),
     ("dac", include_str!("../chips/f3/dac.toml")),
+    ("dbgmcu", include_str!("../chips/f3/dbgmcu.toml")),
     ("dma1", include_str!("../chips/f3/dma1.toml")),
     ("dma2", include_str!("../chips/f3/dma2.toml")),
     ("exti", include_str!("../chips/f3/exti.toml")),
@@ -32,7 +33,6 @@ const KINDS: &[(&str, &str)] = &[
     ("fmc", include_str!("../chips/f3/fmc.toml")),
     ("gpio", include_str!("../chips/f3/gpio.toml")),
     ("i2c", include_str!("../chips/f3/i2c.toml")),
-    ("i2c3", include_str!("../chips/f3/i2c3.toml")),
     ("i2sext", include_str!("../chips/f3/i2sext.toml")),
     ("iwdg", include_str!("../chips/f3/iwdg.toml")),
     ("opamp", include_str!("../chips/f3/opamp.toml")),
@@ -40,7 +40,6 @@ const KINDS: &[(&str, &str)] = &[
     ("rcc", include_str!("../chips/f3/rcc.toml")),
     ("rtc", include_str!("../chips/f3/rtc.toml")),
     ("spi", include_str!("../chips/f3/spi.toml")),
-    ("spi4", include_str!("../chips/f3/spi4.toml")),
     ("syscfg", include_str!("../chips/f3/syscfg.toml")),
     ("tim1", include_str!("../chips/f3/tim1.toml")),
     ("tim15", include_str!("../chips/f3/tim15.toml")),
@@ -75,6 +74,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     let mut optional: &[_] = &[];
     let (add, registers, unraised): (Constructor, _, &[_]) = match kind {
         "crc" => (crc::add_f3, crc::REGISTERS, &[]),
+        "dbgmcu" => (dbg::f3::add, dbg::f3::REGISTERS, &[]),
         "dma1" | "dma2" => {
             optional = dma::F3_CHANNELS;
             (dma::add_f3, dma::REGISTERS, &[])

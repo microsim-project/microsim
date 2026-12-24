@@ -9,9 +9,8 @@
 # described for every part (ENG-1214).
 #
 # Not described: the USB and CAN packet memory at 0x4000_6000 (table 3),
-# which is for models of the USB and the bxCAN to add, and DBGMCU, which is on
-# the core's private peripheral bus at 0xE004_2000 (ENG-1215). The FMC's
-# banks from 0x6000_0000 are left to a model of the FMC.
+# which is for models of the USB and the bxCAN to add. The FMC's banks from
+# 0x6000_0000 are left to a model of the FMC.
 
 name = "STM32F303xE"
 
@@ -43,6 +42,11 @@ signals = [
   "TRACED2",
   "TRACED3",
 ]
+
+# ES0261 rev 5 covers revision Y alone, whose REV_ID RM0316 rev 10 section
+# 33.6.1 gives as 0x1003.
+[revisions]
+Y = 0x1003
 
 # ES0261 rev 5 section 1: the core is a Cortex-M4 r0p1, whose CPUID PM0214
 # rev 10 section 4.4.2 gives as 0x410F_C241. RM0316 section 14.1.1: "4 bits of
@@ -1128,6 +1132,15 @@ interrupts = { global = 8 }
 gate = { register = "RCC.AHBENR", bit = 24 }
 checked = true
 
+# RM0316 rev 10 section 33.16: on the core's private peripheral bus. Section
+# 33.6.1: DEV_ID is 0x446, and REV_ID 0x1003 for revision Y.
+[peripheral.DBGMCU]
+kind = "dbgmcu"
+base = 0xE004_2000
+size = 0x400
+reset = { IDCODE = 0x1003_0446 }
+checked = true
+
 [peripheral.CRC]
 kind = "crc"
 base = 0x4002_3000
@@ -1296,7 +1309,8 @@ gate = { register = "RCC.APB2ENR", bit = 14 }
 checked = true
 
 [peripheral.SPI4]
-kind = "spi4"
+kind = "spi"
+variant = "spi"
 base = 0x4001_3C00
 size = 0x400
 interrupts = { global = 84 }
@@ -1520,7 +1534,7 @@ gate = { register = "RCC.APB1ENR", bit = 29 }
 checked = true
 
 [peripheral.I2C3]
-kind = "i2c3"
+kind = "i2c"
 base = 0x4000_7800
 size = 0x400
 interrupts = { EV = 72, ER = 73 }

@@ -44,6 +44,16 @@ fn the_core_is_a_cortex_m4_with_85_interrupts_and_16_priorities() {
     assert_eq!(device().peripheral("SPI4").unwrap().interrupts, [84]);
 }
 
+/// ES0261 rev 5 covers revision Y alone, which is what the description is of,
+/// and the one revision that a chip can be built as.
+#[test]
+fn the_chip_is_revision_y() {
+    let revision = device().revision.as_ref().map(|revision| revision.name.as_str());
+    assert_eq!(revision, Some("Y"));
+    assert!(Config::new(device()).revision("Y").is_ok());
+    assert!(Config::new(device()).revision("Z").is_err());
+}
+
 /// RM0316 rev 10 section 4.5.7: read protection level 0, RDP 0xAA with its
 /// complement 0x55, is the "ST production set up".
 #[test]
@@ -389,12 +399,12 @@ fn a_peripheral_without_a_block_answers_only_at_its_registers() {
     assert_eq!(load_from(0x4001_004C), Err(Fault::Component { component, fault }));
 }
 
-/// RM0316 rev 10 table 3: SPI4 at 0x4001_3C00, whose vector is 84 in table
-/// 82. The chip builds without a model of it, and SPI_CR1 is at offset 0
-/// (section 30.9.1).
+/// RM0316 rev 10 table 3: TIM20 at 0x4001_5000, whose vectors are 77 to 80 in
+/// table 82. The chip builds without a model of it, and TIMx_CR1 is at offset
+/// 0 (section 20.4.1).
 #[test]
 fn a_peripheral_past_irq63_without_a_model_names_the_register() {
-    assert_eq!(load_from(0x4001_3C00), no_model("SPI4", "CR1", 0));
+    assert_eq!(load_from(0x4001_5000), no_model("TIM20", "CR1", 0));
 }
 
 /// A chip that sleeps in a WFI loop, built with the typical parameters.
@@ -692,6 +702,89 @@ fn the_crc_computes_crc_32_after_reset() {
     mcu.write(CRC, Size::Word, 0x1234_5678).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(CRC, Size::Word), Ok(0xDF8A_8A2B));
+}
+
+/// DBGMCU, on the core's private peripheral bus: RM0316 rev 10 section 33.16.
+const DBGMCU: u32 = 0xE004_2000;
+
+/// DBGMCU_IDCODE reads the F303xD/E's DEV_ID, 0x446, and revision Y's REV_ID,
+/// 0x1003 (RM0316 rev 10 section 33.6.1), and ignores writes, as it is
+/// read-only.
+#[test]
+fn dbgmcu_idcode_gives_the_device_and_its_revision() {
+    let mut mcu = sleeping();
+    assert_eq!(mcu.read(DBGMCU, Size::Word), Ok(0x1003_0446));
+    mcu.write(DBGMCU, Size::Word, 0).unwrap();
+    assert_eq!(mcu.read(DBGMCU, Size::Word), Ok(0x1003_0446));
+}
+
+/// Firmware reads DBGMCU_IDCODE and writes DBGMCU_APB1_FZ through the core's
+/// private peripheral bus: RM0316 rev 10 section 33.16.3, "it is still
+/// possible for the user software to write to these registers".
+#[test]
+fn firmware_reaches_dbgmcu() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0xE0042000
+            ldr r1, [r0]
+            movs r2, #1
+            str r2, [r0, #8]
+            ldr r3, [r0, #8]
+            b .
+        "
+    );
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.reg(1), mcu.cpu.reg(3)), (0x1003_0446, 1));
+}
+
+/// RM0316 rev 10 sections 33.16.3 to 33.16.5: the bits that DBGMCU_CR,
+/// DBGMCU_APB1_FZ and DBGMCU_APB2_FZ have, but for TRACE_IOEN, are kept. They
+/// are reset "by the PORESET (and not the system reset)", such as the IWDG's.
+#[test]
+fn a_system_reset_leaves_the_settings_of_dbgmcu() {
+    let settings = [(0x04, 0xC7), (0x08, 0x4260_1C37), (0x0C, 0x3F)];
+    let mut mcu = sleeping();
+    for (offset, value) in settings {
+        assert_eq!(mcu.read(DBGMCU + offset, Size::Word), Ok(0));
+        mcu.write(DBGMCU + offset, Size::Word, value).unwrap();
+    }
+    for key in [0xCCCC, 0x5555] {
+        mcu.write(IWDG, Size::Word, key).unwrap();
+    }
+    mcu.write(IWDG + 0x08, Size::Word, 0x10).unwrap();
+    assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
+    mcu.write(IWDG, Size::Word, 0xAAAA).unwrap();
+    assert_eq!(mcu.advance_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(CSR, Size::Word).map(|csr| csr & 1 << 29), Ok(1 << 29));
+    for (offset, value) in settings {
+        assert_eq!(mcu.read(DBGMCU + offset, Size::Word), Ok(value), "{offset:#x}");
+    }
+}
+
+/// RM0316 rev 10 sections 33.16.3 to 33.16.5: "Only 32-bit access supported",
+/// and reserved bits "must be kept at reset value". The trace port has no
+/// model.
+#[test]
+fn what_dbgmcu_does_not_take_is_refused() {
+    let mut mcu = sleeping();
+    for (offset, bit, what) in [
+        (0x04, 5, "the trace port's pins, with DBGMCU_CR's TRACE_IOEN"),
+        (0x04, 3, "a reserved bit of DBGMCU_CR"),
+        (0x08, 3, "a reserved bit of DBGMCU_APB1_FZ"),
+        (0x08, 31, "a reserved bit of DBGMCU_APB1_FZ"),
+        (0x0C, 6, "a reserved bit of DBGMCU_APB2_FZ"),
+    ] {
+        let written = mcu.write(DBGMCU + offset, Size::Word, 1 << bit);
+        assert_eq!(written, Err(unmodelled("DBGMCU", what)), "{offset:#x} bit {bit}");
+    }
+    let what = "an access to DBGMCU narrower than a word";
+    assert_eq!(mcu.write(DBGMCU + 4, Size::Half, 1), Err(unmodelled("DBGMCU", what)));
 }
 
 /// DMA1 and DMA2, RM0316 rev 10 table 3, and their enables in RCC_AHBENR,
@@ -1449,8 +1542,8 @@ fn advanced_timers_count_the_updates_of_their_itr2() {
     }
 }
 
-/// TIM20 has no model, and TIMx_CR1 is at offset 0 (RM0316 rev 10 section
-/// 20.4.1).
+/// TIM20 has no model, as DocID026415 rev 5 table 2 gives it to the V and Z
+/// parts only, and TIMx_CR1 is at offset 0 (RM0316 rev 10 section 20.4.1).
 #[test]
 fn tim20_has_no_model() {
     assert_eq!(load_from(TIM20), no_model("TIM20", "CR1", 0));
@@ -1465,6 +1558,7 @@ const SPI4: u32 = 0x4001_3C00;
 const SPI1EN: u32 = 1 << 12;
 const SPI2EN: u32 = 1 << 14;
 const SPI3EN: u32 = 1 << 15;
+const SPI4EN: u32 = 1 << 15;
 
 /// The offsets of an SPI's registers and their bits, RM0316 rev 10 section
 /// 30.9.
@@ -1613,17 +1707,14 @@ fn spi2_txe_requests_irq_36() {
     assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << 36);
 }
 
-/// A model is given its interrupts from the first of its peripheral's lines,
-/// and the chip requests that line. No modelled peripheral of the F303 has a
-/// vector past IRQ63 yet, so the test moves SPI2's to SPI4's, 84.
+/// SPI4's TXE requests IRQ 84 with TXEIE: RM0316 rev 10 table 82 and section
+/// 30.9.2. TXE is set from reset (section 30.9.3), and SPI4EN is bit 15 of
+/// RCC_APB2ENR (section 9.4.7).
 #[test]
-fn a_modelled_peripheral_requests_its_line_past_irq63() {
-    let mut description = device().clone();
-    let spi2 = description.peripherals.iter_mut().find(|peripheral| peripheral.name == "SPI2");
-    spi2.unwrap().interrupts = vec![84];
-    let mut mcu = sleeping_as(Config::new(Box::leak(Box::new(description))));
-    mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
-    mcu.write(SPI2 + SPI_CR2, Size::Half, SPI_BYTES | SPI_TXEIE).unwrap();
+fn spi4_txe_requests_irq_84() {
+    let mut mcu = sleeping();
+    mcu.write(APB2ENR, Size::Word, SPI4EN).unwrap();
+    mcu.write(SPI4 + SPI_CR2, Size::Half, SPI_BYTES | SPI_TXEIE).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(84));
 }
@@ -1659,13 +1750,6 @@ fn i2scfgr_has_no_astrten() {
     assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 0x0FBF & !(1 << 11)), Ok(()));
     let fault = unmodelled("SPI2", "a reserved bit of SPIx_I2SCFGR");
     assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 1 << 12), Err(fault));
-}
-
-/// SPI4 has no model, and SPIx_CR1 is at offset 0 (RM0316 rev 10 section
-/// 30.9.1).
-#[test]
-fn spi4_has_no_model() {
-    assert_eq!(load_from(SPI4), no_model("SPI4", "CR1", 0));
 }
 
 /// Clearing SPE right after RXNE rises in receive-only mode ends the frame
@@ -1860,11 +1944,32 @@ fn a_start_with_errie_set_is_a_finding() {
     assert!(matches!(&ran, Err(Fault::Component { fault, .. }) if erratum(fault)), "{ran:?}");
 }
 
-/// I2C3 has no model, and I2C_CR1 is at offset 0 (RM0316 rev 10 section
-/// 28.9.1).
+/// I2C3 writes to an address that nothing answers, on PA8 and PC9 pulled up,
+/// and its NACKF requests IRQ 72 with NACKIE: RM0316 rev 10 table 82 and
+/// table 158. I2C3EN is bit 30 of RCC_APB1ENR (section 9.4.8). DocID026415
+/// rev 5 table 14: PA8's AF3 is I2C3_SCL and PC9's I2C3_SDA.
 #[test]
-fn i2c3_has_no_model() {
-    assert_eq!(load_from(0x4000_7800), no_model("I2C3", "CR1", 0));
+fn i2c3_nackf_requests_irq_72() {
+    const I2C3: u32 = 0x4000_7800;
+    let mut mcu = sleeping();
+    let pins = [mcu.pad("PA8").unwrap(), mcu.pad("PC9").unwrap()];
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    for net in pins {
+        let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.drive(driver, Drive::PullUp);
+    }
+    mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPCEN).unwrap();
+    mcu.write(APB1ENR, Size::Word, 1 << 30).unwrap();
+    alternate(&mut mcu, "PA8", 3);
+    alternate(&mut mcu, "PC9", 3);
+    mcu.write(0x4800_0004, Size::Word, 1 << 8).unwrap();
+    mcu.write(0x4800_0804, Size::Word, 1 << 9).unwrap();
+    mcu.write(I2C3 + I2C_TIMINGR, Size::Word, I2C_10_KHZ).unwrap();
+    mcu.write(I2C3, Size::Word, I2C_PE | crate::i2c::NACKIE).unwrap();
+    mcu.write(I2C3 + I2C_CR2, Size::Word, I2C_WRITE_ONE).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_ms(2)), Ok(Stop::Deadline));
+    assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(72));
 }
 
 /// RCC refuses to stop the clock of a busy I2C whose I2CCLK, the HSI, is slower

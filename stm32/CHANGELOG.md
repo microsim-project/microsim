@@ -7,6 +7,9 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32F303: models DBGMCU on the core's private peripheral bus, with
+  DBGMCU_IDCODE 0x1003_0446 for revision Y, the one silicon revision of the
+  description. Firmware that touched DBGMCU faulted before.
 - STM32G071: the RTC's wakeup timer restarts its divider at the RTCCLK edge
   that takes WUTE, and WUTF rises 1.5 periods after (WUT + 1) of its cycles,
   on a falling edge. Counting ck_spre, it counts the seconds from 1.5 periods
@@ -67,16 +70,15 @@ What changes for users of `microsim-stm32`.
   vectors. TIMx_OR, which remaps the ADCs' watchdogs, faults. TIM20 is a kind
   of its own, `tim20`, without a model. Firmware that used TIM1 or TIM8
   faulted before.
-- STM32F303: models SPI1 to SPI3, SPI1 on PCLK2 and the others on PCLK1, with
-  their DMA requests. An SCK above DocID026415 table 74's 18 MHz is a finding,
-  or a fault on SPI1, where it is allowed up to 24 MHz with VDD at 2.7 V or
-  more. SPI1 has no I2S registers. SPI4 is a kind of its own, `spi4`, without
-  a model. Firmware that used the SPIs faulted before.
-- STM32F303: models I2C1 and I2C2 as controllers, on the HSI, with their DMA
+- STM32F303: models SPI1 to SPI4, SPI1 and SPI4 on PCLK2 and the others on
+  PCLK1, with their DMA requests. An SCK above DocID026415 table 74's 18 MHz
+  is a finding, or a fault on SPI1 and SPI4, where it is allowed up to 24 MHz
+  with VDD at 2.7 V or more. SPI1 and SPI4 have no I2S registers. Firmware
+  that used the SPIs faulted before.
+- STM32F303: models I2C1 to I2C3 as controllers, on the HSI, with their DMA
   requests. With PE set, HCLK has to be a multiple of 8 MHz and stays as it
   is, and RCC refuses to clear HSION. A START with ERRIE set is a finding, by
-  ES0261 section 2.6.6. I2C3 is a kind of its own, `i2c3`, without a model.
-  Firmware that used the I2Cs faulted before.
+  ES0261 section 2.6.6. Firmware that used the I2Cs faulted before.
 - Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
   exceptions yet. None of its peripherals has a model: touching one stops the
   run with a fault that names the register.

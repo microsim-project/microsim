@@ -19,8 +19,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - MSP430G2553 and MSP430FR2433: the watchdog and Timer_A count on across a
   change of their clock, where that faulted before.
 - STM32F303: models the U(S)ARTs, the WWDG, the CRC, the DMAs, the basic
-  timers, TIM1 to TIM4, TIM8, TIM15 to TIM17, SPI1 to SPI3, I2C1 and I2C2,
-  and describes the pads' alternate functions.
+  timers, TIM1 to TIM4, TIM8, TIM15 to TIM17, SPI1 to SPI4, I2C1 to I2C3 and
+  DBGMCU, and describes the pads' alternate functions.
 - MSP430G2553 and MSP430FR2433: the serial ports go on with a new clock after
   a change of it between characters, and Timer_A's capture of ACLK and the
   MSP430FR2433's RTC counter across one, where that faulted before.
