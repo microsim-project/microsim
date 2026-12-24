@@ -79,3 +79,25 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o triggered.elf t
 # receives, on the ATmega32U4 and the ATmega16U2.
 avr-gcc -mmcu=atmega32u4 -Os -Wall -Wextra -o usb-device-32u4.elf usb-device.c
 avr-gcc -mmcu=atmega16u2 -Os -Wall -Wextra -o usb-device-16u2.elf usb-device.c
+
+# The USB to serial firmware of the Arduino Uno R3's ATmega16U2, built as its
+# makefile does: see usb-serial/README.md.
+usb=LUFA/Drivers/USB
+(
+    cd usb-serial
+    avr-gcc -mmcu=atmega16u2 -w -Os -std=gnu99 \
+        -funsigned-char -funsigned-bitfields -ffunction-sections -fno-inline-small-functions \
+        -fpack-struct -fshort-enums -fno-strict-aliasing -Wl,--relax -Wl,--gc-sections \
+        -DF_CPU=16000000UL -DF_CLOCK=16000000UL -DBOARD=BOARD_USER -DARDUINO_MODEL_PID=0x0001 \
+        -DUSB_DEVICE_ONLY -DFIXED_CONTROL_ENDPOINT_SIZE=8 -DFIXED_NUM_CONFIGURATIONS=1 \
+        -DUSE_FLASH_DESCRIPTORS -DINTERRUPT_CONTROL_ENDPOINT -DDEVICE_STATE_AS_GPIOR=0 \
+        "-DUSE_STATIC_OPTIONS=(USB_DEVICE_OPT_FULLSPEED | USB_OPT_REG_ENABLED | USB_OPT_AUTO_PLL)" \
+        -DAVR_RESET_LINE_PORT=PORTD -DAVR_RESET_LINE_DDR=DDRD "-DAVR_RESET_LINE_MASK=(1 << 7)" \
+        -DTX_RX_LED_PULSE_MS=3 -DPING_PONG_LED_PULSE_MS=100 \
+        -I. -Iarduino-usbserial -o ../usb-serial.elf \
+        arduino-usbserial/Arduino-usbserial.c arduino-usbserial/Descriptors.c \
+        $usb/LowLevel/Device.c $usb/LowLevel/Endpoint.c $usb/LowLevel/USBController.c \
+        $usb/LowLevel/USBInterrupt.c $usb/HighLevel/Events.c $usb/HighLevel/USBTask.c \
+        $usb/HighLevel/DeviceStandardReq.c $usb/HighLevel/ConfigDescriptor.c \
+        $usb/Class/Device/CDC.c
+)

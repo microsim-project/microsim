@@ -10,7 +10,7 @@ use microsim_avr::mega::{Config, Standalone};
 use microsim_avr::{Device, atmega16u2, atmega32u4};
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Electrical};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Builder, Stop, Time};
 use microsim_devices::usb::descriptor::TransferType;
 use microsim_devices::usb::{ControlError, Host, Recipient, RequestError, Stage, TransferError};
 use microsim_loader::{EM_AVR, parse_elf};
@@ -54,6 +54,16 @@ const TARGETS: [Target; 2] = [
     },
 ];
 
+/// A host at the socket `J1`, whose bus is `pins`.
+///
+/// Nets take no side between two pulls, so the host leaves out its pull-down on
+/// D+.
+pub fn host_on(socket: &mut Builder<'_>, pins: Pins) -> Host {
+    let pull_down = socket.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    socket.drive(pull_down, Drive::PullDown);
+    Host::new(socket, pins, "a USB host")
+}
+
 /// Run the device on `target` for as long as `script` does, which the host
 /// starts once the device has attached, and return what that does.
 fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
@@ -66,15 +76,11 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let vbus = mcu.pad("VBUS").ok();
     let mut socket = mcu.sim.build_component("J1", None).on(mcu.rails);
-    // Nets take no side between two pulls, so the host leaves out its pull-down
-    // on D+.
-    let pull_down = socket.add_driver(pins.dm, Electrical::PLACEHOLDER);
-    socket.drive(pull_down, Drive::PullDown);
     if let Some(vbus) = vbus {
         let driver = socket.add_driver(vbus, Electrical::PLACEHOLDER);
         socket.drive(driver, Drive::High);
     }
-    let host = Host::new(&mut socket, pins, "a USB host");
+    let host = host_on(&mut socket, pins);
     let task = socket.spawn(|cx| async move {
         cx.until(Time::from_ms(5)).await;
         let result = script(host).await;
