@@ -562,6 +562,19 @@ impl<C: Context> Transceiver<C> {
     ///
     /// If the transceiver has sent or received no packet.
     pub async fn receive_response(&mut self) -> Option<Result<Packet, PacketError>> {
+        let bytes = self.receive_response_bytes().await?;
+        Some(bytes.and_then(|bytes| Packet::from_bytes(&bytes).map_err(|error| self.reject(error))))
+    }
+
+    /// Wait for the response as [`Transceiver::receive_response`] does, and
+    /// take its bytes as [`Transceiver::receive_bytes`] does, for a receiver
+    /// that also takes data whose CRC finds an error, as one of isochronous
+    /// data may.
+    ///
+    /// # Panics
+    ///
+    /// If the transceiver has sent or received no packet.
+    pub async fn receive_response_bytes(&mut self) -> Option<Result<Vec<u8>, PacketError>> {
         let end = self.last_end.expect("a response follows a packet");
         let deadline = end + bit_span(TIMEOUT);
         let now = self.cx.now();
@@ -574,7 +587,7 @@ impl<C: Context> Transceiver<C> {
         if start - end > Clock::new(2 * BIT_RATE).time_of_edge(half_bits) {
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
-        Some(self.packet(start).await)
+        Some(self.rest_of_packet(start).await)
     }
 
     /// Take the packet that started at `start`.

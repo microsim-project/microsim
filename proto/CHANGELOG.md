@@ -20,6 +20,8 @@ What changes for users of `microsim-proto`.
   resume for a packet with an error before.
 - USB: `transaction::Host` and `Function` have isochronous OUT and IN
   transactions, `isochronous_out` and `isochronous_in`.
+- USB: `Transceiver::receive_response_bytes` takes a response without looking at
+  its CRC.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

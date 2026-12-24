@@ -1,5 +1,5 @@
-//! Endpoints 1 to 5: RM sections 34.4.5, 34.4.6, 34.4.9, 34.4.10 and 34.5.6 to
-//! 34.5.8.
+//! Endpoints 1 to 5: RM sections 34.4.5, 34.4.6, 34.4.8 to 34.4.10 and 34.5.6
+//! to 34.5.8.
 //!
 //! An endpoint has one FIFO, which IN and OUT share, so it is an IN or an OUT
 //! endpoint as Mode says. The FIFO holds two packets if the maximum packet size
@@ -12,10 +12,26 @@
 //! wait. The second of two received packets requests the interrupt once
 //! firmware has cleared OutPktRdy for the first, which sets it again (section
 //! 34.4.6.1).
+//!
+//! An isochronous endpoint has neither handshakes nor toggles, and ignores
+//! SendStall (section 34.4.8). An IN without a packet to send gets an empty one
+//! and sets UnderRun. An OUT without room is lost and sets OverRun. One whose
+//! CRC finds an error is taken, with DataError.
+//!
+//! An IN endpoint requests DMA while its FIFO has room for more of a packet,
+//! and an OUT endpoint while the first received packet has bytes left to read.
+//! The packets for which DMAMode has no interrupt are those of OUTMAXP. The
+//! others then do not request DMA.
 // TODO: check on hardware: both of those, whether FlushFIFO requests the
 // interrupt (the model: no), what a partly read packet leaves in OUTCOUNT (the
 // model: its whole length), and what the endpoint answers without a maximum
-// packet size or the other way (the model: a fault).
+// packet size or the other way (the model: a fault). Of isochronous endpoints:
+// whether an IN before the SOF that ISO Update waits for sets UnderRun (the
+// model: no, as InPktRdy is set), whether the packets that wait stay so when
+// ISO Update is cleared (the model: yes), whether OverRun requests the
+// interrupt (the model: no), and what a bit stuffing error leaves in the FIFO
+// (the model: a fault). Of the DMA requests: when the request falls (the model:
+// with the access to the last byte).
 
 use std::collections::VecDeque;
 
@@ -45,19 +61,21 @@ pub const OUT_CLR_DATA_TOG: u8 = 1 << 7;
 pub const OUT_SENT_STALL: u8 = 1 << 6;
 pub const OUT_SEND_STALL: u8 = 1 << 5;
 pub const OUT_FLUSH_FIFO: u8 = 1 << 4;
+pub const DATA_ERROR: u8 = 1 << 3;
+pub const OVER_RUN: u8 = 1 << 2;
 pub const FIFO_FULL: u8 = 1 << 1;
 pub const OUT_PKT_RDY: u8 = 1 << 0;
 
 // The byte at 0x18, with ISO as above.
 pub const AUTO_CLEAR: u8 = 1 << 7;
 pub const OUT_DMAE: u8 = 1 << 5;
+pub const DMA_MODE: u8 = 1 << 4;
 
 /// The unit of INMAXP and OUTMAXP. RM section 34.5.6 has INMAXP in 8 bytes, and
 /// Puya's driver writes both so.
 const UNIT: usize = 8;
 
-const ISOCHRONOUS: &str = "an isochronous endpoint of the USB device (ISO)";
-const DMA: &str = "the DMA requests of the USB device (DMAE)";
+const TOO_LONG: &str = "a USB packet longer than its endpoint's OUTMAXP";
 
 /// One way through an endpoint.
 #[derive(Clone, Debug, Default)]
@@ -78,6 +96,16 @@ impl Way {
     }
 }
 
+/// A packet in the FIFO.
+#[derive(Clone, Debug)]
+struct Loaded {
+    data: Vec<u8>,
+    /// Its CRC found an error.
+    error: bool,
+    /// It waits for a SOF, as ISO Update had it when it was loaded.
+    waits: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pipe {
     /// The size of its FIFO.
@@ -85,8 +113,11 @@ pub struct Pipe {
     r#in: Way,
     out: Way,
     under_run: bool,
+    over_run: bool,
+    /// USB_CR's ISO Update.
+    pub iso_update: bool,
     /// The packets in the FIFO, which wait for the host or for firmware.
-    packets: VecDeque<Vec<u8>>,
+    packets: VecDeque<Loaded>,
     /// What was written since the last packet.
     filling: Vec<u8>,
     /// How much of the first received packet was read.
@@ -104,6 +135,8 @@ impl Pipe {
             r#in: Way::default(),
             out: Way::default(),
             under_run: false,
+            over_run: false,
+            iso_update: false,
             packets: VecDeque::new(),
             filling: Vec::new(),
             read: 0,
@@ -119,6 +152,30 @@ impl Pipe {
     /// The way that Mode selects.
     fn way(&self) -> &Way {
         if self.is_in() { &self.r#in } else { &self.out }
+    }
+
+    pub fn is_isochronous(&self) -> bool {
+        self.way().settings & ISO != 0
+    }
+
+    /// Whether it requests DMA.
+    pub fn requests_dma(&self) -> bool {
+        if self.is_in() {
+            let is_enabled = self.r#in.settings & IN_DMAE != 0;
+            is_enabled && !self.is_full() && self.filling.len() < self.r#in.max()
+        } else {
+            let first = self.packets.front();
+            self.out.settings & OUT_DMAE != 0
+                && first.is_some_and(|first| {
+                    let is_served = self.out.settings & DMA_MODE == 0 || !self.interrupts(first);
+                    is_served && self.read < first.data.len()
+                })
+        }
+    }
+
+    /// Whether a received packet requests the interrupt.
+    fn interrupts(&self, packet: &Loaded) -> bool {
+        self.out.settings & DMA_MODE == 0 || packet.data.len() != self.out.max()
     }
 
     /// The most packets that the FIFO holds.
@@ -154,7 +211,7 @@ impl Pipe {
         } else if self.is_full() {
             OutAnswer::Nak
         } else if length > self.out.max() {
-            return undefined("a USB packet longer than its endpoint's OUTMAXP");
+            return undefined(TOO_LONG);
         } else {
             OutAnswer::Take
         })
@@ -164,9 +221,8 @@ impl Pipe {
     pub fn answered_out(&mut self, answer: OutAnswer, data: Vec<u8>) {
         match answer {
             OutAnswer::Take => {
-                self.packets.push_back(data);
+                self.receive(data, false);
                 self.out.toggle = !self.out.toggle;
-                self.raised[1] |= self.packets.len() == 1;
             }
             OutAnswer::Stall => {
                 self.out.sent_stall = true;
@@ -176,19 +232,54 @@ impl Pipe {
         }
     }
 
+    /// Take a packet from the host.
+    fn receive(&mut self, data: Vec<u8>, error: bool) {
+        let packet = Loaded { data, error, waits: false };
+        self.raised[1] |= self.packets.is_empty() && self.interrupts(&packet);
+        self.packets.push_back(packet);
+    }
+
+    /// Take the data of an isochronous OUT, whose CRC found an error or not.
+    pub fn isochronous_out(&mut self, data: Vec<u8>, error: bool) -> Result<(), PeripheralFault> {
+        self.check(false)?;
+        if data.len() > self.out.max() {
+            return undefined(TOO_LONG);
+        }
+        if self.is_full() {
+            self.over_run = true;
+        } else {
+            self.receive(data, error);
+        }
+        Ok(())
+    }
+
+    /// A frame starts, for which packets may have waited.
+    pub fn start_of_frame(&mut self) {
+        self.packets.iter_mut().for_each(|packet| packet.waits = false);
+    }
+
     /// What it answers to an IN. A NAK sets UnderRun, by the Chinese manual
     /// V0.7. V0.2 can be read as clearing it.
     pub fn answer_in(&mut self) -> Result<InAnswer, PeripheralFault> {
         self.check(true)?;
+        if self.is_isochronous() {
+            if self.r#in.settings & FRC_DATA_TOG != 0 {
+                return undefined("FrcDataTog of an isochronous USB endpoint");
+            }
+            self.under_run |= self.packets.is_empty();
+            let packet = self.packets.front().filter(|packet| !packet.waits);
+            self.sent = packet.is_some();
+            return Ok(InAnswer::Once(packet.map_or(Vec::new(), |packet| packet.data.clone())));
+        }
         if self.r#in.send_stall {
             return Ok(InAnswer::Stall);
         }
-        let Some(data) = self.packets.front() else {
+        let Some(packet) = self.packets.front() else {
             self.under_run = true;
             return Ok(InAnswer::Nak);
         };
         self.sent = true;
-        Ok(InAnswer::Data(super::pid(self.r#in.toggle), data.clone()))
+        Ok(InAnswer::Data(super::pid(self.r#in.toggle), packet.data.clone()))
     }
 
     /// Whether the packet that was sent needs no ACK: section 34.4.10.1.
@@ -196,13 +287,13 @@ impl Pipe {
         self.r#in.settings & FRC_DATA_TOG != 0
     }
 
-    /// The host has acknowledged the packet that was sent, which leaves the
-    /// FIFO unless that was flushed meanwhile.
+    /// The host has acknowledged the packet that was sent, or it needs no ACK.
+    /// It leaves the FIFO unless that was flushed meanwhile.
     pub fn acknowledged(&mut self) {
         if std::mem::take(&mut self.sent) {
             self.raised[0] = true;
             self.packets.pop_front();
-            self.r#in.toggle = !self.r#in.toggle;
+            self.r#in.toggle ^= !self.is_isochronous();
         }
     }
 
@@ -237,12 +328,6 @@ impl Pipe {
     pub fn write_in_settings(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & 0b111 != 0 {
             return Err(RESERVED);
-        }
-        if value & ISO != 0 {
-            return Err(PeripheralFault::Unmodelled { what: ISOCHRONOUS });
-        }
-        if value & IN_DMAE != 0 {
-            return Err(PeripheralFault::Unmodelled { what: DMA });
         }
         if (value ^ self.r#in.settings) & MODE != 0 && !self.is_empty() {
             return undefined("a change of a USB endpoint's Mode with data in its FIFO");
@@ -303,7 +388,8 @@ impl Pipe {
         if !self.is_in() || self.r#in.max == 0 {
             return undefined("InPktRdy of a USB endpoint without Mode or INMAXP");
         }
-        self.packets.push_back(std::mem::take(&mut self.filling));
+        let (data, waits) = (std::mem::take(&mut self.filling), self.iso_update);
+        self.packets.push_back(Loaded { data, error: false, waits });
         self.raised[0] |= !self.is_full();
         Ok(())
     }
@@ -322,6 +408,11 @@ impl Pipe {
         let flag = |set: bool, bit: u8| if set { bit } else { 0 };
         flag(self.out.sent_stall, OUT_SENT_STALL)
             | flag(self.out.send_stall, OUT_SEND_STALL)
+            | flag(
+                !self.is_in() && self.packets.front().is_some_and(|first| first.error),
+                DATA_ERROR,
+            )
+            | flag(self.over_run, OVER_RUN)
             | flag(!self.is_in() && self.is_full(), FIFO_FULL)
             | flag(!self.is_in() && !self.packets.is_empty(), OUT_PKT_RDY)
     }
@@ -330,11 +421,8 @@ impl Pipe {
         if value & 0b1111 != 0 {
             return Err(RESERVED);
         }
-        if value & ISO != 0 {
-            return Err(PeripheralFault::Unmodelled { what: ISOCHRONOUS });
-        }
-        if value & OUT_DMAE != 0 {
-            return Err(PeripheralFault::Unmodelled { what: DMA });
+        if value & (OUT_DMAE | DMA_MODE) == DMA_MODE {
+            return undefined("DMAMode of a USB endpoint without DMAE");
         }
         self.out.settings = value;
         Ok(())
@@ -346,9 +434,10 @@ impl Pipe {
         Ok(())
     }
 
-    /// Write the byte with OutPktRdy, which writing 0 clears. DataError and
-    /// OverRun are only for isochronous endpoints, and never set.
+    /// Write the byte with OutPktRdy, which writing 0 clears. DataError goes
+    /// with its packet.
     pub fn write_out_status(&mut self, value: u8) {
+        self.over_run &= value & OVER_RUN != 0;
         self.out.sent_stall &= value & OUT_SENT_STALL != 0;
         self.out.send_stall = value & OUT_SEND_STALL != 0;
         if value & OUT_CLR_DATA_TOG != 0 {
@@ -362,12 +451,14 @@ impl Pipe {
     /// OutPktRdy is cleared, by firmware or by AutoClear.
     fn packet_taken(&mut self) {
         self.read = 0;
-        self.raised[1] |= self.packets.pop_front().is_some() && !self.packets.is_empty();
+        if self.packets.pop_front().is_some() {
+            self.raised[1] |= self.packets.front().is_some_and(|next| self.interrupts(next));
+        }
     }
 
     pub fn count(&self) -> Result<u16, PeripheralFault> {
         match self.packets.front() {
-            Some(data) if !self.is_in() => Ok(data.len() as u16),
+            Some(packet) if !self.is_in() => Ok(packet.data.len() as u16),
             _ => undefined("USB_OUTCOUNT with OutPktRdy clear"),
         }
     }
@@ -376,7 +467,7 @@ impl Pipe {
 
     pub fn pop(&mut self) -> Result<u8, PeripheralFault> {
         let packet = self.packets.front().filter(|_| !self.is_in());
-        let Some(&byte) = packet.and_then(|data| data.get(self.read)) else {
+        let Some(&byte) = packet.and_then(|packet| packet.data.get(self.read)) else {
             return undefined(EMPTY);
         };
         self.read += 1;

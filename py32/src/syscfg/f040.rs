@@ -124,9 +124,10 @@ struct Syscfg {
     inputs: [Selected; 6],
     /// TIM3 has its ETR.
     has_tim3_etr: bool,
-    /// The chip has COMP3, and a DAC.
+    /// The chip has COMP3, a DAC and a USB device.
     has_comp3: bool,
     has_dac: bool,
+    has_usb: bool,
 }
 
 /// An input of a timer, and its sources by a field of SYSCFG_CFGR1.
@@ -196,6 +197,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         has_tim3_etr: cx.is_revision(&["C"]),
         has_comp3: chip.peripheral("COMP3").is_some(),
         has_dac: chip.peripheral("DAC").is_some(),
+        has_usb: chip.peripheral("USB").is_some(),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
@@ -246,11 +248,9 @@ impl Syscfg {
         let mut requests = [None; 4];
         let channels = [4, 3][index];
         for (request, number) in requests.iter_mut().zip(value.to_le_bytes()).take(channels) {
-            *request = dma::f040_request(number.into(), self.has_dac).map_err(|()| {
-                PeripheralFault::Unmodelled {
-                    what: "a reserved DMA request in SYSCFG_CFGR3 or SYSCFG_CFGR4",
-                }
-            })?;
+            let what = "a reserved DMA request in SYSCFG_CFGR3 or SYSCFG_CFGR4";
+            *request = dma::f040_request(number.into(), self.has_dac, self.has_usb)
+                .map_err(|()| PeripheralFault::Unmodelled { what })?;
         }
         let what = "a change of a DMA channel's request in SYSCFG_CFGR3 or SYSCFG_CFGR4 while it \
                     is enabled";

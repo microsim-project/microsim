@@ -78,8 +78,9 @@ const REQUESTS: [Option<(&str, &str)>; 28] = [
 ];
 
 /// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
-/// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's are the
-/// PY32F07x's: PY32F07X Reference Manual V0.2 section 11.1.3.
+/// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's and the
+/// USB device's are the PY32F07x's: PY32F07X Reference Manual V0.2 section
+/// 11.1.3.
 const F040_REQUESTS: [Option<(&str, &str)>; 51] = [
     Some(("ADC", "")),
     Some(("DAC1", "")),
@@ -130,17 +131,18 @@ const F040_REQUESTS: [Option<(&str, &str)>; 51] = [
     Some(("TIM16", "UP")),
     Some(("TIM17", "CH1")),
     Some(("TIM17", "UP")),
-    None,
+    Some(("USB", "")),
     Some(("LCD", "")),
 ];
 
 /// The request that the number `number` in the PY32F040's SYSCFG_CFGR3 and
 /// SYSCFG_CFGR4 selects: None for the 0x3F after reset, which selects none.
-/// Other numbers without a request are an error, and so are the DAC's without
-/// `has_dac`.
-pub(crate) fn f040_request(number: u32, has_dac: bool) -> Result<Option<u32>, ()> {
+/// Other numbers without a request are an error, and so are those of the DAC
+/// and the USB device without `has_dac` and `has_usb`.
+pub(crate) fn f040_request(number: u32, has_dac: bool, has_usb: bool) -> Result<Option<u32>, ()> {
     match F040_REQUESTS.get(number as usize) {
         Some(Some(("DAC1" | "DAC2", _))) if !has_dac => Err(()),
+        Some(Some(("USB", _))) if !has_usb => Err(()),
         Some(Some(_)) => Ok(Some(number)),
         None if number == 0x3F => Ok(None),
         _ => Err(()),

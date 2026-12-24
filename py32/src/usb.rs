@@ -41,10 +41,15 @@
 //! Resume in USB_CR wakes the host, with K on the bus for as long as it is set.
 //! It is a fault unless the bus is suspended.
 //!
+//! The endpoints share the one DMA request that SYSCFG has for the USB device
+//! (section 11.1.3). Section 34.4 does not say how. The model requests while
+//! any endpoint does, so a channel of the DMA also hears the request of an
+//! endpoint that it does not serve, and its access to the wrong FIFO is then a
+//! fault.
+//!
 //! Not modelled, and a fault:
 //!
-//! - isochronous endpoints
-//! - the DMA requests
+//! - a packet with a bit stuffing error to an isochronous endpoint
 //! - stopping the USB device's clock in RCC while it is attached and not
 //!   suspended
 //! - the USB SRAM at 0x4000_6000, which the manuals only name
@@ -55,8 +60,8 @@
 // whether it enables the SOF interrupt, which is off after a reset of the chip
 // (the model: yes), whether USB_EP0CSR needs INDEX at 0 (the model: a fault
 // otherwise), what a read of USB_INEPxCSR with INDEX at 0 gives, which Puya's
-// driver makes (the model: 0), and how far from 48 MHz the PLL can be for the
-// device to hear the host.
+// driver makes (the model: 0), how the endpoints share the DMA request, and how
+// far from 48 MHz the PLL can be for the device to hear the host.
 
 use microsim_core::PeripheralFault;
 use microsim_core::chip::OscillatorSource;
@@ -66,6 +71,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_proto::usb::packet::DataPid;
 use microsim_proto::usb::{Connection, Pins};
+use microsim_stm32::dmamux::request_of;
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -181,6 +187,8 @@ enum OutAnswer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InAnswer {
     Data(DataPid, Vec<u8>),
+    /// DATA0, which the host does not acknowledge, of an isochronous endpoint.
+    Once(Vec<u8>),
     Nak,
     Stall,
 }
@@ -237,6 +245,9 @@ pub struct Regs {
     frame: u16,
     control: Control,
     pipes: [Pipe; 5],
+    /// The driver of the DMA request, and what it last drove.
+    request: DriverId,
+    requested: Option<bool>,
     /// The interrupt request before its last change, and the cycle of that.
     interrupted_before: bool,
     changed_at: u64,
@@ -261,6 +272,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     };
     let now = cx.sim.now();
     cx.sim.nets_mut().drive(wires.sof, Drive::Low, now);
+    let request = cx.signal(&request_of(name, ""));
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -284,6 +296,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         frame: 0,
         control: Control::default(),
         pipes: FIFOS.map(Pipe::new),
+        request: cx.sim.add_driver(request, Electrical::PLACEHOLDER),
+        requested: None,
         interrupted_before: false,
         changed_at: 0,
     };
@@ -352,6 +366,15 @@ impl Regs {
         }
     }
 
+    /// Request DMA, or no longer.
+    fn request_dma(&mut self, cx: &mut BusCx) {
+        let requests = self.pipes.iter().any(Pipe::requests_dma);
+        if self.requested != Some(requests) {
+            self.requested = Some(requests);
+            cx.drive(self.request, if requests { Drive::High } else { Drive::Low });
+        }
+    }
+
     // ---- the bus ----
 
     fn pipe(&mut self, n: usize) -> Option<&mut Pipe> {
@@ -364,6 +387,7 @@ impl Regs {
         (self.suspend_mode, self.suspended, self.resume) = (false, false, false);
         self.control = Control::default();
         self.pipes = FIFOS.map(Pipe::new);
+        self.update_pipes();
         self.in_reset = true;
         self.intr = RESET_INTERRUPT;
         // "Enable all interrupts except suspend". It leaves that one alone, as
@@ -387,7 +411,14 @@ impl Regs {
         }
     }
 
+    /// Tell the endpoints of ISO Update.
+    fn update_pipes(&mut self) {
+        let iso_update = self.iso_update;
+        self.pipes.iter_mut().for_each(|pipe| pipe.iso_update = iso_update);
+    }
+
     fn start_of_frame(&mut self, frame: u16) {
+        self.pipes.iter_mut().for_each(Pipe::start_of_frame);
         self.frame = frame;
         self.intr |= SOF;
     }
@@ -540,6 +571,7 @@ impl Regs {
         self.resume = resume;
         self.enable_suspend = value & ENABLE_SUSPEND != 0;
         self.iso_update = value & ISO_UPDATE != 0;
+        self.update_pipes();
         Ok(())
     }
 
@@ -606,11 +638,13 @@ impl MemoryMapped for Regs {
             (Size::Word, reg::FIFO..) => 4,
             _ => return undefined("a read of more than a byte of a USB register"),
         };
-        self.noting(cx.cycle, |regs| {
+        let value = self.noting(cx.cycle, |regs| {
             (0..bytes).try_fold(0, |value, byte| {
                 Ok(value | u32::from(regs.read_byte(offset + byte)?) << (8 * byte))
             })
-        })
+        });
+        self.request_dma(cx);
+        value
     }
 
     fn write(
@@ -633,7 +667,9 @@ impl MemoryMapped for Regs {
         self.noting(cx.cycle, |regs| {
             let mut bytes = order.iter();
             bytes.try_for_each(|&byte| regs.write_byte(offset + byte, (value >> (8 * byte)) as u8))
-        })
+        })?;
+        self.request_dma(cx);
+        Ok(())
     }
 }
 

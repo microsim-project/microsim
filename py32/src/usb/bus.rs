@@ -7,12 +7,16 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::Context;
-use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::{ANSWERS, InAnswer, OutAnswer, Regs, Wires};
 
 type Bus = Transceiver<Cx<Regs>>;
+
+/// The PIDs of data with their check fields (USB 2.0 section 8.3.1, table 8-1).
+const DATA0: u8 = 0xC3;
+const DATA1: u8 = 0x4B;
 
 /// Take part in what happens on the bus, once the device has attached to it.
 ///
@@ -146,6 +150,9 @@ async fn setup(cx: Cx<Regs>, bus: &mut Bus) {
 /// Answer the data of an OUT. Data with an error gets no answer (USB 2.0
 /// section 8.4.6.3).
 async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFault> {
+    if cx.regs(|regs| regs.pipe(n).is_some_and(|pipe| pipe.is_isochronous())) {
+        return isochronous_out(cx, bus, n).await;
+    }
     let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return Ok(()) };
     let answer = cx.regs(|regs| match regs.pipe(n) {
         Some(pipe) => pipe.answer_out(pid, data.len()),
@@ -162,6 +169,39 @@ async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFaul
         None => regs.control.answered_out(answer, data),
     });
     Ok(())
+}
+
+/// Take the data of an OUT to an isochronous endpoint, whether DATA0 or DATA1,
+/// without a handshake (USB 2.0 section 8.5.5), and also if its CRC finds an
+/// error.
+async fn isochronous_out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFault> {
+    let bytes = match bus.receive_response_bytes().await {
+        None => return Ok(()),
+        Some(Ok(bytes)) => bytes,
+        Some(Err(_)) => {
+            let what = "DataError of USB_OUTEPxCSR for a packet with other than a CRC error";
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+    };
+    let (data, error) = match Packet::from_bytes(&bytes) {
+        Ok(Packet::Data { data, .. }) => (data, false),
+        Ok(_) => return Ok(()),
+        Err(PacketError::Unmodelled(what)) => return Err(PeripheralFault::Unmodelled { what }),
+        Err(error) => {
+            report(cx, error.describe());
+            let is_data = bytes.first().is_some_and(|&pid| pid == DATA0 || pid == DATA1);
+            if error != PacketError::Crc || !is_data {
+                return Ok(());
+            }
+            (bytes[1..bytes.len() - 2].to_vec(), true)
+        }
+    };
+    let mut result = Ok(());
+    act(cx, |regs| {
+        let pipe = regs.pipe(n).expect("an isochronous endpoint is one of the pipes");
+        result = pipe.isochronous_out(data, error);
+    });
+    result
 }
 
 /// Answer an IN, and wait for the host to acknowledge data. Without that the
@@ -187,6 +227,14 @@ async fn r#in(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFau
                 _ => {}
             });
         }
+        InAnswer::Once(data) => {
+            bus.send_next(&Packet::Data { pid: DataPid::Data0, data }).await;
+            act(cx, |regs| {
+                if let Some(pipe) = regs.pipe(n) {
+                    pipe.acknowledged();
+                }
+            });
+        }
         InAnswer::Nak => handshake(bus, HandshakePid::Nak).await,
         InAnswer::Stall => {
             handshake(bus, HandshakePid::Stall).await;
@@ -208,6 +256,7 @@ fn act(cx: Cx<Regs>, change: impl FnOnce(&mut Regs)) {
     cx.access(|regs, bus| {
         regs.noting(bus.cycle, change);
         regs.hold(bus);
+        regs.request_dma(bus);
     });
 }
 

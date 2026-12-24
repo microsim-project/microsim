@@ -135,6 +135,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   and the break of the timers, and the bypass of the LSE.
 - The USB host has isochronous transactions, and takes the longer endpoint
   descriptors of audio devices.
+- PY32F071 and PY32F072: the USB device has isochronous endpoints and DMA
+  requests.
 
 ## 0.1.0
 

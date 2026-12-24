@@ -52,6 +52,8 @@ What changes for users of `microsim-py32`.
   stops without LSECSSON is a fault. It went unnoticed before.
 - The bypass of the LSE, RCC_BDCR's LSEBYP, which takes a clock of up to 1 MHz on
   OSC32_IN.
+- PY32F071 and PY32F072: the USB device has isochronous endpoints, with ISO
+  Update, UnderRun, OverRun and DataError, and the DMA requests of its endpoints.
 
 ## 0.1.0
 

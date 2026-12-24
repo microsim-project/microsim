@@ -13,6 +13,8 @@ use crate::py32f072::{Config, device};
 use crate::testing::{Bench, RCC_APBENR1};
 
 mod control;
+mod dma;
+mod isochronous;
 mod pipe;
 
 const USB: u32 = 0x4000_5C00;
@@ -450,10 +452,7 @@ fn what_the_device_does_not_do_is_refused() {
     assert_eq!(bus.get(IN_CSR1), 0);
     bus.set(INDEX, 1);
     refused(bus.unreadable(CSR0), "INDEX at another endpoint");
-    refused(bus.refused(IN_CSR2, 1 << 6), "isochronous");
-    refused(bus.refused(OUT_CSR2, 1 << 6), "isochronous");
-    refused(bus.refused(IN_CSR2, 1 << 4), "DMA");
-    refused(bus.refused(OUT_CSR2, 1 << 5), "DMA");
+    refused(bus.refused(OUT_CSR2, 1 << 4), "DMAMode");
     refused(bus.refused(MAX_OUT, 9), "longer than the FIFO");
     refused(bus.unreadable(reg::FIFO + 4 * 6), "no register");
 }

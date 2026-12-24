@@ -320,16 +320,17 @@ fn a_transfer_error_locks_the_py32f040s_channel_until_teif_is_cleared() {
 }
 
 /// PY32F040 Reference Manual V0.2 section 10.1.3: 49 and those above 50 are
-/// reserved, and 1 and 2 in table 11-3 too, which are the DAC's on the PY32F07x
-/// (PY32F07X Reference Manual V0.2 section 11.1.3). 0x3F is there after reset.
+/// reserved, and 1 and 2 in table 11-3 too. On the PY32F07x those two are the
+/// DAC's and 49 is the USB device's (PY32F07X Reference Manual V0.2 section
+/// 11.1.3). 0x3F is there after reset.
 #[test]
 fn the_py32f040s_requests_are_those_of_syscfg_cfgr3() {
-    for (has_dac, reserved) in [(false, &[1, 2, 49][..]), (true, &[49])] {
+    for (has, reserved) in [(false, &[1, 2, 49][..]), (true, &[])] {
         let known: Vec<_> =
-            (0..64).filter(|&number| f040_request(number, has_dac) == Ok(Some(number))).collect();
+            (0..64).filter(|&number| f040_request(number, has, has) == Ok(Some(number))).collect();
         let expected: Vec<_> = (0..=50).filter(|number| !reserved.contains(number)).collect();
         assert_eq!(known, expected);
-        assert_eq!(f040_request(0x3F, has_dac), Ok(None));
+        assert_eq!(f040_request(0x3F, has, has), Ok(None));
     }
     // The first and last of runs that the table lists in order.
     for (number, request) in [(3, ("SPI1", "RX")), (8, ("USART1", "TX")), (25, ("TIM1", "UP"))]
