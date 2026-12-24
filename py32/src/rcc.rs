@@ -94,12 +94,12 @@
 //! RCC_CFGR puts a clock out on the pin MCO: see [`outputs`].
 //!
 //! Not modelled, and a fault: the bypass of the LSE, the clock security
-//! systems, the clock output LSCO, MCO of the HSI_10M, HSE/128 for the RTC, the
-//! LSI's trim and the start-up times of the LSI and the PY32F002B's LSE
-//! (RCC_ICSCR and RCC_ECSCR), the NRST filter's switch, the
-//! clock of the flash and the SRAM in sleep mode, an oscillator that the board
-//! or RCC_ECSCR does not provide for, reserved values, and an HCLK that is not
-//! a whole number of hertz.
+//! systems, the clock output LSCO of the chips before the PY32F040, MCO of the
+//! HSI_10M, HSE/128 for the RTC, the LSI's trim and the start-up times of the
+//! LSI and the PY32F002B's LSE (RCC_ICSCR and RCC_ECSCR), the NRST filter's
+//! switch, the clock of the flash and the SRAM in sleep mode, an oscillator
+//! that the board or RCC_ECSCR does not provide for, reserved values, and an
+//! HCLK that is not a whole number of hertz.
 //!
 //! RCC_CCIPR selects the clocks of the LPTIM, the comparators and the filter of
 //! the voltage detector: see [`crate::lptim`], [`crate::comp`] and
@@ -109,6 +109,9 @@
 //! at both places at once there, which the model takes if both agree. RCC
 //! refuses to change a clock or to stop it while its peripheral is enabled. It
 //! refuses to stop the RTC's clock too, but by BDRST.
+//!
+//! The PY32F040 has no pin LSCO. There RCC_BDCR's LSCOEN gives the LSC to the
+//! LCD controller (PY32F040 Reference Manual V0.2 section 15.4).
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -773,6 +776,7 @@ pub struct Rcc {
     /// The LPTIM's gate, which it holds while it is enabled.
     lptim: Gate,
     comparators: [Gate; 2],
+    lcd: Gate,
     /// RCC_BDCR's LSEON, RTCSEL, RTCEN and BDRST.
     bdcr: u32,
     /// The RTC's gate, which it holds while it runs.
@@ -910,6 +914,7 @@ impl Rcc {
             ccipr: 0,
             lptim: cx.gate("LPTIM"),
             comparators: [cx.gate("COMP1"), cx.gate("COMP2")],
+            lcd: cx.gate("LCD"),
             bdcr: 0,
             rtc: cx.gate("RTC"),
             rtc_reset_at: Time::ZERO,
@@ -941,15 +946,16 @@ impl Rcc {
         self.ccipr & LPTIMSEL == clock && cx.shared::<Shared>().gates.is_held(self.lptim)
     }
 
-    /// Whether an enabled comparator or the voltage detector's filter runs from
-    /// the low-speed clock LSC.
+    /// Whether an enabled comparator, the voltage detector's filter or the LCD
+    /// controller runs from the low-speed clock LSC.
     fn lsc_clocks(&self, cx: &mut BusCx) -> bool {
         if self.ccipr & PVDSEL != 0 && cx.shared::<Shared>().detector_filters {
             return true;
         }
         let gates = &cx.shared::<Shared>().gates;
-        std::iter::zip(COMPSEL, self.comparators)
-            .any(|(select, gate)| self.ccipr & select != 0 && gates.is_held(gate))
+        gates.is_held(self.lcd)
+            || std::iter::zip(COMPSEL, self.comparators)
+                .any(|(select, gate)| self.ccipr & select != 0 && gates.is_held(gate))
     }
 
     fn reset_enables(&mut self) {
@@ -1542,13 +1548,17 @@ impl Rcc {
         if value & LSECSSON != 0 {
             return refused("the clock security system on the LSE (RCC_BDCR LSECSSON)");
         }
-        if value & LSCOEN != 0 {
+        if value & LSCOEN != 0 && !self.traits.f040 {
             return refused("the output of the low-speed clock LSC (RCC_BDCR LSCOEN)");
         }
         if (value ^ self.bdcr) & LSCOSEL != 0 && self.lsc_clocks(cx) {
             return refused(
-                "a change of RCC_BDCR's LSCOSEL while the LSC clocks a comparator or the voltage detector",
+                "a change of RCC_BDCR's LSCOSEL while the LSC clocks a comparator, the voltage \
+                 detector or the LCD controller",
             );
+        }
+        if self.bdcr & !value & LSCOEN != 0 && cx.shared::<Shared>().gates.is_held(self.lcd) {
+            return refused("clearing RCC_BDCR's LSCOEN while the LSC clocks the LCD controller");
         }
         if value & BDRST != 0 && (value | self.bdcr) & LSEON != 0 {
             return refused("a reset of the RTC domain while the LSE runs (RCC_BDCR BDRST)");
@@ -1568,7 +1578,8 @@ impl Rcc {
             }
             if self.bdcr & LSCOSEL != 0 && self.lsc_clocks(cx) {
                 return refused(
-                    "clearing LSEON while the LSE clocks a comparator or the voltage detector",
+                    "clearing LSEON while the LSE clocks a comparator, the voltage detector or \
+                     the LCD controller",
                 );
             }
             if self.ecscr & LSE_DRIVER == 0 {
@@ -1597,8 +1608,10 @@ impl Rcc {
         if changed & value & RTCEN != 0 {
             self.rtc_enabled_at = now;
         }
-        self.bdcr = value & (LSEON | RTCSEL | RTCEN | BDRST | LSCOSEL);
-        cx.shared_mut::<Shared>().lsc_is_lse = value & LSCOSEL != 0;
+        self.bdcr = value & (LSEON | RTCSEL | RTCEN | BDRST | LSCOSEL | LSCOEN);
+        let shared = cx.shared_mut::<Shared>();
+        shared.lsc_is_lse = value & LSCOSEL != 0;
+        shared.lsc_is_on = value & LSCOEN != 0;
         self.publish_rtc(cx);
         self.follow_sw(cx)
     }
@@ -1682,7 +1695,8 @@ impl Rcc {
             }
             if self.csr & !value & LSION != 0 && self.bdcr & LSCOSEL == 0 && self.lsc_clocks(cx) {
                 return refused(
-                    "clearing LSION while the LSI clocks a comparator or the voltage detector",
+                    "clearing LSION while the LSI clocks a comparator, the voltage detector or \
+                     the LCD controller",
                 );
             }
             if self.csr & !value & LSION != 0 && Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lsi) {
@@ -1932,6 +1946,7 @@ impl Peripheral for Rcc {
         let shared = cx.shared_mut::<Shared>();
         shared.rtc = self.rtc_domain();
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
+        shared.lsc_is_on = self.bdcr & LSCOEN != 0;
         shared.lse_without_hse = self.lse_without_hse;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.mco.reset(cx);

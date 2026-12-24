@@ -7,7 +7,7 @@ What changes for users of `microsim-py32`.
 - Adds the PY32F040, in `py32f040`. Of its peripherals, RCC, PWR, SYSCFG, DBG,
   the flash, the ports, EXTI, the DMA, the CRC, the watchdogs, the RTC, the
   timers, the LPTIM, the USARTs, the SPIs, the I2Cs, the ADC, the comparators,
-  the operational amplifiers and the divider have models.
+  the operational amplifiers, the divider and the LCD controller have models.
 - Breaking: `Family` and `Description` are those of `microsim-stm32` 0.2.0.
 - PY32F002A, PY32F002B and PY32F002B-C: a break of TIM1 turns its outputs off
   also while its clock is stopped, as in Stop mode.
