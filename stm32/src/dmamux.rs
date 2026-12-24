@@ -19,6 +19,8 @@
 //! clock disabled in RCC. Without them the overrun flags in DMAMUX_CSR and
 //! DMAMUX_RGSR never rise, so the DMAMUX requests no interrupt.
 
+use std::collections::BTreeMap;
+
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
@@ -207,6 +209,18 @@ pub struct Routes {
     pub left: Vec<u32>,
     /// The item that is under way, from when the DMA grants the request.
     pub serving: Option<Serving>,
+    /// What the DMAs without a DMAMUX, whose channels serve fixed requests,
+    /// have done: for each request signal that an enabled channel serves.
+    pub fixed: BTreeMap<String, Progress>,
+}
+
+/// What the DMA channel that serves a peripheral's request has done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// The items that the channel has left to move.
+    pub left: u32,
+    /// The channel's item that is under way, if one is.
+    pub serving: Option<Serving>,
 }
 
 /// An item that a DMA channel is moving.
@@ -227,6 +241,17 @@ impl Routes {
     pub fn channel(&self, line: u32) -> Option<usize> {
         let serves = |x: usize| self.enabled >> x & 1 != 0 && self.lines[x] == Some(line);
         (0..self.lines.len()).find(|&x| serves(x))
+    }
+
+    /// What the enabled channel that serves the request on `signal` has done.
+    /// On a chip with a DMAMUX, the request is the DMAMUX's line `line`.
+    pub fn progress(&self, signal: &str, line: Option<u32>) -> Option<Progress> {
+        if let Some(&progress) = self.fixed.get(signal) {
+            return Some(progress);
+        }
+        let channel = self.channel(line?)?;
+        let left = self.left.get(channel).copied()?;
+        Some(Progress { left, serving: self.serving.filter(|serving| serving.channel == channel) })
     }
 }
 

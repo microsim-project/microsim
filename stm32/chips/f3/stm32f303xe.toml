@@ -1269,6 +1269,7 @@ checked = true
 
 [peripheral.SPI1]
 kind = "spi"
+variant = "spi"
 base = 0x4001_3000
 size = 0x400
 interrupts = { global = 35 }
@@ -1293,7 +1294,7 @@ gate = { register = "RCC.APB2ENR", bit = 14 }
 checked = true
 
 [peripheral.SPI4]
-kind = "spi"
+kind = "spi4"
 base = 0x4001_3C00
 size = 0x400
 interrupts = { global = 84 }
@@ -1408,6 +1409,7 @@ checked = true
 
 [peripheral.SPI2]
 kind = "spi"
+variant = "i2s"
 base = 0x4000_3800
 size = 0x400
 interrupts = { global = 36 }
@@ -1416,6 +1418,7 @@ checked = true
 
 [peripheral.SPI3]
 kind = "spi"
+variant = "i2s"
 base = 0x4000_3C00
 size = 0x400
 interrupts = { global = 51 }

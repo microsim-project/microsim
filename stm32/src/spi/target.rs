@@ -50,6 +50,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::{BIDIMODE, CPHA, CPOL, LSBFIRST, MSTR, Regs, SPE, SSI, SSM};
+use crate::Shared;
 
 /// What reads of the inputs are reported as.
 pub(super) const BY: &str = "an SPI target";
@@ -406,10 +407,18 @@ impl Regs {
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`: "Slave mode frequency up to fPCLK/2" (section 27.2), which is as
     /// fast as tables 62 and 72 allow at the fastest PCLK.
+    ///
+    /// On the STM32F3 the frequency is checked against DocID026415 rev 5 table
+    /// 74 too (see [`Regs::check_sck`]).
     pub(super) fn check_speed(&self, time: Time, cx: &mut BusCx) {
         let taken = cycles(self.target.first_edge, time, cx);
-        if taken < u64::from(self.bits() - 1) * 2 * self.pclk {
+        let periods = u64::from(self.bits() - 1);
+        if taken < periods * 2 * self.pclk {
             cx.report(Finding::clock_frequency(self.pins.sck_in, time, BY));
+        } else if let Some(hz) = (cx.shared::<Shared>().clocks.hclk() * periods).checked_div(taken)
+            && let Err(fault) = self.check_sck(hz, BY, cx)
+        {
+            cx.fault(fault);
         }
     }
 }

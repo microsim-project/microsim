@@ -1,0 +1,32 @@
+# SPI4, the serial peripheral interface of the STM32F303xD/E. RM0316 rev 10
+# chapter 30. It has a kind of its own, as its vector, 84 in table 82, is past
+# IRQ63.
+
+# Section 30.9: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit). SPI_DR in addition can be accessed by 8-bit
+# access." Each register is 16 bits, four bytes from the next (table 174), so
+# a word at its offset covers it and the 16 bits after it.
+widths = [16, 32]
+
+# Table 170: SPI4 has no I2S. A revision Y STM32F303RET6 on a NUCLEO-F303RE
+# reads its I2SCFGR and I2SPR as 0 and ignores writes to them.
+
+# RM0316 rev 10 table 82.
+interrupts = ["global"]
+
+# DocID026415 rev 5 table 14 names the signals that pads carry.
+[signals]
+NSS = "inout"
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000, checked = true } # 30.9.1
+CR2 = { offset = 0x04, reset = 0x0700, checked = true } # 30.9.2
+SR = { offset = 0x08, reset = 0x0002, checked = true }  # 30.9.3
+# 30.9.4, which takes bytes too.
+DR = { offset = 0x0C, widths = [8, 16, 32], reset = 0, checked = true }
+CRCPR = { offset = 0x10, reset = 0x0007, checked = true }           # 30.9.5
+RXCRCR = { offset = 0x14, reset = 0x0000, checked = true }          # 30.9.6
+TXCRCR = { offset = 0x18, reset = 0x0000, checked = true }          # 30.9.7

@@ -266,11 +266,16 @@ const DIFFERENCES: &[&str] = &[
     "RTC: SVD has BKP29R at 0xC4",
     "RTC: SVD has BKP30R at 0xC8",
     "RTC: SVD has BKP31R at 0xCC",
+    // Table 170: SPI1 and SPI4 have no I2S, and a revision Y STM32F303RET6 on a
+    // NUCLEO-F303RE reads their SPIx_I2SCFGR and SPIx_I2SPR as 0 and ignores
+    // writes to them.
+    "SPI1: SVD has I2SCFGR at 0x1C",
+    "SPI1: SVD has I2SPR at 0x20",
     // Section 30.9.9, as for I2S2ext.
-    "SPI1.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x00000010/0xFFFFFFFF",
     "SPI2.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x00000010/0xFFFFFFFF",
     "SPI3.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x00000010/0xFFFFFFFF",
-    "SPI4.I2SPR: reset 0x00000002/0xFFFFFFFF, SVD 0x00000010/0xFFFFFFFF",
+    "SPI4: SVD has I2SCFGR at 0x1C",
+    "SPI4: SVD has I2SPR at 0x20",
     "SYSCFG: size None, SVD Some(400)",
     "SYSCFG: interrupts [81], SVD [64, 65, 66]",
     // Section 12.1.1: "Reset value: 0x7C00 000X", FPU_IE[4:0] set.

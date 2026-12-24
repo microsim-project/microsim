@@ -43,10 +43,19 @@ What changes for users of `microsim-stm32`.
   vectors. TIMx_OR, which remaps the ADCs' watchdogs, faults. TIM20 is a kind
   of its own, `tim20`, without a model, as its vectors are past IRQ63.
   Firmware that used TIM1 or TIM8 faulted before.
+- STM32F303: models SPI1 to SPI3, SPI1 on PCLK2 and the others on PCLK1, with
+  their DMA requests. An SCK above DocID026415 table 74's 18 MHz is a finding,
+  or a fault on SPI1, where it is allowed up to 24 MHz with VDD at 2.7 V or
+  more. SPI1 has no I2S registers. SPI4 is a kind of its own, `spi4`, without
+  a model, as its vector is past IRQ63. Firmware that used the SPIs faulted
+  before.
 - `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
   `dma::Traits::STM32F3` its traits.
 - `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's
   timers.
+- `spi::add_f3` is the STM32F3's SPI.
+- `dmamux::Routes::progress` gives what the DMA channel that serves a request
+  signal has done, with a DMAMUX or without, as `dmamux::Progress`.
 - `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.
 - `wwdg::add_f3` and `wwdg::F3_WDGTB` are the STM32F3's WWDG.
 - `usart::add_f3` and `usart::F3_REGISTERS` are the STM32F3's USART.
@@ -80,6 +89,8 @@ What changes for users of `microsim-stm32`.
 - STM32F303: the PLL locks after this chip's tLOCK, a parameter of the chip's
   description, and HSIRDY rises this chip's tSU(HSI) after HSION. The HSI took
   2 µs on every chip before, and a random chip now takes 1 to 2 µs.
+- Breaking: `dmamux::Routes` has a new field, `fixed`, where the DMAs of the
+  STM32F3 tell what they do.
 - Breaking: `timer::Capabilities` has a new field, `reload`: TIMx_ARR after
   reset.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.

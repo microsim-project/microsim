@@ -1,6 +1,9 @@
-//! SPI, the serial peripheral interface of the STM32C0 and G0, as a
-//! controller and as a target: RM0490 rev 6 chapter 27 and RM0444 rev 6 chapter
-//! 35. The sections cited are RM0490's.
+//! SPI, the serial peripheral interface of the STM32C0, G0 and F3, as a
+//! controller and as a target.
+//!
+//! RM0490 rev 6 chapter 27, RM0444 rev 6 chapter 35 and RM0316 rev 10 chapter
+//! 30 describe it. The sections cited are RM0490's. The F3's differences are
+//! at [`add_f3`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function shifts frames over the signals
@@ -81,7 +84,8 @@
 //!
 //! DMA (section 27.5.9): TXE with TXDMAEN requests a write of SPIx_DR on the
 //! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read on `<name>_RX_DMA`,
-//! which the DMAMUX routes to the DMA (see [`crate::dmamux`]). The DMA's
+//! which the DMAMUX routes to the DMA (see [`crate::dmamux`]), or on the F3
+//! the DMA's fixed rows (see [`crate::dma`]). The DMA's
 //! access has the size of its channel's PSIZE, so a half-word packs two
 //! frames of up to 8 bits, as it does from the CPU. For an odd number of those,
 //! LDMA_TX has the last half-word that the DMA writes send its low byte alone,
@@ -123,7 +127,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 use target::Target;
 
-use crate::dmamux::{Requests, Serving, request_line};
+use crate::clocks::{Apb, apb_of};
+use crate::dmamux::{Progress, Requests, request_line, request_of};
 use crate::gate::{Gate, Hold};
 use crate::{
     Context, Description, Direction, Model, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -236,8 +241,36 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 
 pub type Spi = Async<Regs>;
 
-/// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
+/// Add an SPI interface of the STM32C0 or G0, with its SCK, MOSI, MISO and NSS
+/// signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_variant(description, Variant::C0G0, Apb::One, cx);
+}
+
+/// Add an SPI interface of the STM32F3, on its APB.
+///
+/// RM0316 rev 10 chapter 30 has the C0's SPI, with SPIx_I2SCFGR bit 12
+/// reserved. DocID026415 rev 5 table 74 allows a slower SCK than fPCLK / 2,
+/// and ES0261 rev 5 does not have BSY stay set as SPE is cleared after RXNE
+/// rises.
+pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let apb = apb_of(chip, name).expect("an SPI is on an APB");
+    let fast = matches!(name.as_str(), "SPI1" | "SPI4");
+    add_variant(description, Variant::F3 { fast }, apb, cx);
+}
+
+/// The SPIs that share this model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Variant {
+    /// The STM32C0's and G0's.
+    C0G0,
+    /// The STM32F3's: SPI1 and SPI4, which `fast` marks, may have an SCK up to
+    /// 24 MHz, and SPI2 and SPI3 up to 18 MHz (DocID026415 rev 5 table 74).
+    F3 { fast: bool },
+}
+
+fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, cx: &mut Context) {
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
@@ -251,7 +284,8 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     };
     let pins = Pins { sck, mosi, miso, nss, sck_in, mosi_in, miso_in, nss_in };
     let requests = Requests::add(name, cx);
-    let regs = Regs::new(description, cx.gate(name), irq, pins, requests);
+    let mut regs = Regs::new(description, cx.gate(name), irq, pins, requests, variant);
+    regs.apb = apb;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -528,8 +562,12 @@ pub struct Regs {
     irq: u32,
     pins: Pins,
     requests: Requests,
-    /// The DMAMUX's lines of its DMA requests, TX first.
-    lines: [u32; 2],
+    variant: Variant,
+    apb: Apb,
+    /// The signals of its DMA requests, TX first.
+    request_signals: [String; 2],
+    /// The DMAMUX's lines of its DMA requests, on a chip with a DMAMUX.
+    lines: [Option<u32>; 2],
     cr1: u32,
     cr2: u32,
     crcpr: u32,
@@ -586,6 +624,7 @@ impl Regs {
         irq: u32,
         pins: Pins,
         requests: Requests,
+        variant: Variant,
     ) -> Self {
         Regs {
             base: description.base,
@@ -595,8 +634,15 @@ impl Regs {
             irq,
             pins,
             requests,
-            lines: ["TX", "RX"].map(|request| {
-                request_line(&description.name, request).expect("an SPI has two request lines")
+            variant,
+            apb: Apb::One,
+            request_signals: ["TX", "RX"].map(|request| request_of(&description.name, request)),
+            lines: ["TX", "RX"].map(|request| match variant {
+                Variant::C0G0 => {
+                    let line = request_line(&description.name, request);
+                    Some(line.expect("an SPI has two request lines"))
+                }
+                Variant::F3 { .. } => None,
             }),
             cr1: 0,
             cr2: 0x0700,
@@ -816,21 +862,27 @@ impl Regs {
     /// Whether the DMA channel that reads SPIx_DR has one item left, besides
     /// one that it is moving.
     fn last_to_receive(&self, cx: &BusCx) -> bool {
-        let routes = &cx.shared::<Shared>().dma;
-        let Some(channel) = routes.channel(self.lines[1]) else { return false };
-        match routes.serving {
-            Some(serving) if serving.channel == channel => serving.left == 1,
-            _ => routes.left.get(channel) == Some(&1),
+        let Some(progress) = self.progress(1, cx) else { return false };
+        match progress.serving {
+            Some(serving) => serving.left == 1,
+            None => progress.left == 1,
         }
     }
 
-    /// The bytes of an access to SPIx_DR: one for a half-word that is the last
-    /// of the DMA channel that serves the request `line`, if `bits` say that it
-    /// moves an odd number of frames (section 27.5.9, "Packing with DMA").
-    fn access_bytes(&self, size: Size, line: u32, bits: u32, cx: &BusCx) -> usize {
+    /// What the DMA channel that serves request `request`, 0 for TX and 1
+    /// for RX, has done.
+    fn progress(&self, request: usize, cx: &BusCx) -> Option<Progress> {
         let routes = &cx.shared::<Shared>().dma;
-        let last = |Serving { channel, last, .. }| last && routes.channel(line) == Some(channel);
-        let odd = self.packs_odd(bits) && routes.serving.is_some_and(last);
+        routes.progress(&self.request_signals[request], self.lines[request])
+    }
+
+    /// The bytes of an access to SPIx_DR: one for a half-word that is the last
+    /// of the DMA channel that serves request `request`, 0 for TX and 1 for
+    /// RX, if `bits` say that it moves an odd number of frames (section
+    /// 27.5.9, "Packing with DMA").
+    fn access_bytes(&self, size: Size, request: usize, bits: u32, cx: &BusCx) -> usize {
+        let serving = self.progress(request, cx).and_then(|progress| progress.serving);
+        let odd = self.packs_odd(bits) && serving.is_some_and(|serving| serving.last);
         if size == Size::Byte || odd { 1 } else { 2 }
     }
 
@@ -931,7 +983,7 @@ impl Regs {
     /// have is a finding, and reads as 0. ST's HAL makes such a read at the end
     /// of HAL_SPI_Transmit, to clear OVR, and ignores the value.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
+        let bytes = self.access_bytes(size, 1, LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte read of SPIx_DR with frames of more than 8 bits",
@@ -948,7 +1000,7 @@ impl Regs {
 
     /// Put a byte in TXFIFO, or two for a half-word.
     fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
+        let bytes = self.access_bytes(size, 0, LDMA_TX | TXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte write to SPIx_DR with frames of more than 8 bits",
@@ -1071,6 +1123,27 @@ impl Regs {
             self.switch(on, cx);
         }
         self.check_nss(cx);
+        if changed & (SPE | MSTR | BR) != 0 && self.running() {
+            let hz = cx.shared::<Shared>().clocks.hclk() / (2 * self.half());
+            self.check_sck(hz, BY, cx)?;
+        }
+        Ok(())
+    }
+
+    /// Check an SCK of `hz` against DocID026415 rev 5 table 74 on the
+    /// STM32F3, whose fastest PCLK / 2 is faster than it allows: up to 18 MHz,
+    /// and on SPI1 and SPI4 up to 24 MHz with VDD at 2.7 V or more. The model
+    /// does not know VDD, so that range is a fault there.
+    fn check_sck(&self, hz: u64, by: &'static str, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Variant::F3 { fast } = self.variant else { return Ok(()) };
+        if hz > 24_000_000 || (hz > 18_000_000 && !fast) {
+            cx.report(Finding::clock_frequency(self.pins.sck_in, cx.time(), by));
+        } else if hz > 18_000_000 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an SCK above 18 MHz on SPI1 or SPI4, which DocID026415 table 74 allows \
+                       only with VDD at 2.7 V or more",
+            });
+        }
         Ok(())
     }
 
@@ -1094,7 +1167,8 @@ impl Regs {
         let first = self.frame_start + if self.format() & CPHA != 0 { bit } else { bit / 2 };
         // With no edge that samples since.
         let rose = self.rxne_rose.is_some_and(|cycle| cycle >= self.sampled);
-        if cleared & SPE != 0 && cx.cycle < first && rose {
+        // ES0261 rev 5 has no such erratum for the STM32F3.
+        if cleared & SPE != 0 && cx.cycle < first && rose && self.variant == Variant::C0G0 {
             cx.report(Finding::erratum(
                 cx.time(),
                 "BSY may stay set as SPE is cleared after RXNE rises and before SCK samples the \
@@ -1117,7 +1191,7 @@ impl Regs {
     fn switch(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.hold_pclk(on);
-        self.pclk = shared.clocks.apb_divider();
+        self.pclk = shared.clocks.divider(self.apb);
         self.enabled += 1;
         self.shifting = false;
         self.stopping = false;
@@ -1165,6 +1239,12 @@ impl Regs {
             reg::CRCPR => self.crcpr = value,
             reg::RXCRCR | reg::TXCRCR => {}
             reg::I2SCFGR if self.i2s => {
+                if matches!(self.variant, Variant::F3 { .. }) && value & 0xF << 12 != 0 {
+                    // RM0316 rev 10 section 30.9.8.
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of SPIx_I2SCFGR",
+                    });
+                }
                 if value & I2SMOD != 0 {
                     return Err(PeripheralFault::Unmodelled { what: "I2S mode (I2SMOD)" });
                 }

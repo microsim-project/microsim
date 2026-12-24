@@ -3,7 +3,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -1035,14 +1035,22 @@ fn alternate(mcu: &mut Standalone, pin: &str, af: u32) {
 /// A sleeping chip on the PLL at 72 MHz, as [`run_at_72_mhz`] has it: two wait
 /// states, the HSI through PREDIV times 9, and APB1 at HCLK / 2.
 fn sleeping_at_72_mhz() -> Standalone {
+    sleeping_on_pll(9, 2)
+}
+
+/// A sleeping chip on the PLL at 8 MHz × `mul`, from the HSI through PREDIV
+/// (RM0316 rev 10 section 9.4.2), with `latency` wait states and APB1 at HCLK
+/// / 2.
+fn sleeping_on_pll(mul: u32, latency: u32) -> Standalone {
     let mut mcu = sleeping();
-    mcu.write(0x4002_2000, Size::Word, 0x12).unwrap();
-    mcu.write(CFGR, Size::Word, 0x001C_8400).unwrap();
+    mcu.write(0x4002_2000, Size::Word, 0x10 | latency).unwrap();
+    let cfgr = 0x8400 | (mul - 2) << 18;
+    mcu.write(CFGR, Size::Word, cfgr).unwrap();
     let cr = mcu.read(0x4002_1000, Size::Word).unwrap();
     mcu.write(0x4002_1000, Size::Word, cr | 1 << 24).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(200)), Ok(Stop::Deadline));
     assert_ne!(mcu.read(0x4002_1000, Size::Word).unwrap() & 1 << 25, 0, "PLLRDY");
-    mcu.write(CFGR, Size::Word, 0x001C_8402).unwrap();
+    mcu.write(CFGR, Size::Word, cfgr | 2).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
     mcu
 }
@@ -1443,4 +1451,227 @@ fn advanced_timers_count_the_updates_of_their_itr2() {
 #[test]
 fn tim20_has_no_model() {
     assert_eq!(load_from(TIM20), no_model("TIM20", "CR1", 0));
+}
+
+/// The SPIs, RM0316 rev 10 table 3, with their enables in RCC_APB2ENR and
+/// RCC_APB1ENR, sections 9.4.7 and 9.4.8.
+const SPI1: u32 = 0x4001_3000;
+const SPI2: u32 = 0x4000_3800;
+const SPI3: u32 = 0x4000_3C00;
+const SPI4: u32 = 0x4001_3C00;
+const SPI1EN: u32 = 1 << 12;
+const SPI2EN: u32 = 1 << 14;
+const SPI3EN: u32 = 1 << 15;
+
+/// The offsets of an SPI's registers and their bits, RM0316 rev 10 section
+/// 30.9.
+const SPI_CR2: u32 = 0x04;
+const SPI_SR: u32 = 0x08;
+const SPI_DR: u32 = 0x0C;
+const SPI_MSTR: u32 = 1 << 2;
+const SPI_SPE: u32 = 1 << 6;
+const SPI_SSI: u32 = 1 << 8;
+const SPI_SSM: u32 = 1 << 9;
+const SPI_RXONLY: u32 = 1 << 10;
+const SPI_RXNE: u32 = 1 << 0;
+const SPI_TXDMAEN: u32 = 1 << 1;
+const SPI_TXEIE: u32 = 1 << 7;
+const SPI_FRXTH: u32 = 1 << 12;
+const SPI_LDMA_TX: u32 = 1 << 14;
+/// 8-bit frames, DS = 0111.
+const SPI_BYTES: u32 = 0b0111 << 8;
+/// A controller with the internal NSS high, so that it does not see a mode
+/// fault (section 30.5.5).
+const SPI_CONTROLLER: u32 = SPI_MSTR | SPI_SSM | SPI_SSI;
+
+/// Put `sck`, `miso` and `mosi` in alternate-function mode with `af`, with
+/// MISO pulled down, so that a controller does not read it floating.
+fn spi_pins(mcu: &mut Standalone, [sck, miso, mosi]: [&str; 3], af: u32) {
+    for pin in [sck, miso, mosi] {
+        alternate(mcu, pin, af);
+    }
+    let port = 0x4800_0000 + 0x400 * u32::from(miso.as_bytes()[1] - b'A');
+    let index = miso[2..].parse::<u32>().unwrap();
+    let pupdr = mcu.read(port + 0x0C, Size::Word).unwrap();
+    mcu.write(port + 0x0C, Size::Word, pupdr & !(0b11 << (2 * index)) | 0b10 << (2 * index))
+        .unwrap();
+}
+
+/// The bytes on `mosi` from `from`, MSB first, sampled at the rising edges of
+/// `sck`, which capture them with CPOL and CPHA clear (section 30.5.6).
+fn spi_bytes(mcu: &Standalone, [sck, mosi]: [&str; 2], from: Time) -> Vec<u8> {
+    let (sck, mosi) = (mcu.pad(sck).unwrap(), mcu.pad(mosi).unwrap());
+    let history = mcu.nets().history(sck);
+    let rises = history.iter().filter(|&&(time, level)| time >= from && level == Level::High);
+    let bits: Vec<bool> =
+        rises.map(|&(time, _)| mcu.nets().level_at(mosi, time) == Level::High).collect();
+    let byte = |chunk: &[bool]| chunk.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit));
+    bits.chunks(8).map(byte).collect()
+}
+
+/// SPI1 counts PCLK2, and SPI2 and SPI3 PCLK1, so that at 72 MHz with APB1 at
+/// HCLK / 2 each has an SCK of 18 MHz, 4 cycles of HCLK, with BR at 001 for
+/// SPI1 and 000 for the others.
+///
+/// RM0316 rev 10 section 30.9.1: BR gives fPCLK / 2^(BR + 1). Sections 9.4.7
+/// and 9.4.8 put SPI1 on APB2 and SPI2 and SPI3 on APB1. DocID026415 rev 5
+/// table 14: SPI1's SCK, MISO and MOSI are PA5 to PA7 at AF5, SPI2's PB13 to
+/// PB15 at AF5, and SPI3's PC10 to PC12 at AF6.
+#[test]
+fn spis_count_the_pclk_of_their_apb() {
+    let spis = [
+        (SPI1, APB2ENR, SPI1EN, ["PA5", "PA6", "PA7"], 5, 1),
+        (SPI2, APB1ENR, SPI2EN, ["PB13", "PB14", "PB15"], 5, 0),
+        (SPI3, APB1ENR, SPI3EN, ["PC10", "PC11", "PC12"], 6, 0),
+    ];
+    for (spi, enable_register, enable, pins, af, br) in spis {
+        let mut mcu = sleeping_at_72_mhz();
+        mcu.write(enable_register, Size::Word, enable).unwrap();
+        mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPBEN | IOPCEN).unwrap();
+        spi_pins(&mut mcu, pins, af);
+        mcu.write(spi, Size::Half, SPI_CONTROLLER | br << 3).unwrap();
+        mcu.write(spi, Size::Half, SPI_CONTROLLER | br << 3 | SPI_SPE).unwrap();
+        let from = mcu.sim.now();
+        mcu.write(spi + SPI_DR, Size::Byte, 0xA5).unwrap();
+        assert_eq!(mcu.advance_to(from + Time::from_us(2)), Ok(Stop::Deadline));
+        let edges = edges_in_cycles(&mcu, pins[0], from);
+        let rises: Vec<_> = edges.iter().filter(|(_, level)| *level == Level::High).collect();
+        assert_eq!(rises.len(), 8, "{spi:#x}: {edges:?}");
+        assert!(rises.windows(2).all(|pair| pair[1].0 - pair[0].0 == 4), "{spi:#x}: {rises:?}");
+        assert_eq!(spi_bytes(&mcu, [pins[0], pins[2]], from), [0xA5], "{spi:#x}");
+    }
+}
+
+/// An SCK above 24 MHz is a finding: DocID026415 rev 5 table 74 gives fSCK at
+/// most 24 MHz, on SPI1 and SPI4, and 18 MHz on the others. At 72 MHz with
+/// BR at 000, SPI1's is 36 MHz (RM0316 rev 10 section 30.9.1).
+#[test]
+fn an_sck_above_table_74_is_a_finding() {
+    let mut mcu = sleeping_at_72_mhz();
+    mcu.write(APB2ENR, Size::Word, SPI1EN).unwrap();
+    mcu.write(SPI1, Size::Half, SPI_CONTROLLER).unwrap();
+    let written = mcu.write(SPI1, Size::Half, SPI_CONTROLLER | SPI_SPE);
+    let finding = |fault: &ComponentFault| {
+        matches!(fault, ComponentFault::Finding { kind: FindingKind::ClockFrequency, .. })
+    };
+    assert!(
+        matches!(&written, Err(Fault::Component { fault, .. }) if finding(fault)),
+        "{written:?}"
+    );
+}
+
+/// SPI1's SCK above 18 MHz and up to 24 MHz is refused: DocID026415 rev 5
+/// table 74 allows it only with VDD at 2.7 V or more, which the model does not
+/// know. At 48 MHz with BR at 000, SPI1's is 24 MHz (RM0316 rev 10 section
+/// 30.9.1), and with BR at 001 12 MHz.
+#[test]
+fn spi1_refuses_an_sck_that_needs_vdd_at_2v7() {
+    let mut mcu = sleeping_on_pll(6, 1);
+    mcu.write(APB2ENR, Size::Word, SPI1EN).unwrap();
+    mcu.write(SPI1, Size::Half, SPI_CONTROLLER | 1 << 3).unwrap();
+    assert_eq!(mcu.write(SPI1, Size::Half, SPI_CONTROLLER | 1 << 3 | SPI_SPE), Ok(()));
+    mcu.write(SPI1, Size::Half, SPI_CONTROLLER).unwrap();
+    let fault = unmodelled(
+        "SPI1",
+        "an SCK above 18 MHz on SPI1 or SPI4, which DocID026415 table 74 allows only with VDD \
+         at 2.7 V or more",
+    );
+    assert_eq!(mcu.write(SPI1, Size::Half, SPI_CONTROLLER | SPI_SPE), Err(fault));
+}
+
+/// SPI1's TX requests DMA1's channel 3 (RM0316 rev 10 table 76), and with
+/// LDMA_TX the last half-word that the DMA writes sends its low byte alone
+/// ("Packing with DMA", section 30.5.9): two half-words send three bytes.
+#[test]
+fn spi1_sends_an_odd_number_of_bytes_by_dma1_channel_3() {
+    let mut mcu = sleeping();
+    mcu.write(AHBENR, Size::Word, 0x14 | DMA1EN | IOPAEN).unwrap();
+    mcu.write(APB2ENR, Size::Word, SPI1EN).unwrap();
+    spi_pins(&mut mcu, ["PA5", "PA6", "PA7"], 5);
+    mcu.write(SOURCE, Size::Word, 0x0033_2211).unwrap();
+    mcu.write(SPI1 + SPI_CR2, Size::Half, SPI_BYTES | SPI_LDMA_TX | SPI_TXDMAEN).unwrap();
+    mcu.write(SPI1, Size::Half, SPI_CONTROLLER | 1 << 3).unwrap();
+    // PSIZE and MSIZE 01, 16 bits (section 13.6.3).
+    dma_start(&mut mcu, DMA1, 3, SPI1 + SPI_DR, SOURCE, 2, DIR | MINC | 0b01 << 8 | 0b01 << 10);
+    let from = mcu.sim.now();
+    mcu.write(SPI1, Size::Half, SPI_CONTROLLER | 1 << 3 | SPI_SPE).unwrap();
+    assert_eq!(mcu.advance_to(from + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(spi_bytes(&mcu, ["PA5", "PA7"], from), [0x11, 0x22, 0x33]);
+}
+
+/// SPI2's TXE requests IRQ 36 with TXEIE: RM0316 rev 10 table 82 and section
+/// 30.9.2. TXE is set from reset (section 30.9.3).
+#[test]
+fn spi2_txe_requests_irq_36() {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
+    mcu.write(SPI2 + SPI_CR2, Size::Half, SPI_BYTES | SPI_TXEIE).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 36);
+}
+
+/// SPI2 and SPI3 have I2S, and SPI1 not: RM0316 rev 10 table 170. Section
+/// 30.9.9 gives SPIx_I2SPR the reset value 0x0002. A revision Y STM32F303RET6
+/// on a NUCLEO-F303RE reads it so on SPI2, and reads SPI1's SPIx_I2SCFGR and
+/// SPIx_I2SPR as 0 and ignores writes to them. The model faults on SPI1's, as
+/// it has no register there.
+#[test]
+fn spi1_has_no_i2s_registers() {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, SPI2EN | SPI3EN).unwrap();
+    mcu.write(APB2ENR, Size::Word, SPI1EN).unwrap();
+    assert_eq!(mcu.read(SPI2 + 0x20, Size::Half), Ok(0x0002));
+    assert_eq!(mcu.read(SPI3 + 0x20, Size::Half), Ok(0x0002));
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    for offset in [0x1C, 0x20] {
+        let fault = PeripheralFault::NoModel { register: None, offset };
+        let fault = ComponentFault::Peripheral { peripheral: "SPI1".into(), fault };
+        let fault = Fault::Component { component: component.clone(), fault };
+        assert_eq!(mcu.read(SPI1 + offset, Size::Half), Err(fault.clone()));
+        assert_eq!(mcu.write(SPI1 + offset, Size::Half, 0), Err(fault));
+    }
+}
+
+/// SPIx_I2SCFGR has bits 15:12 reserved: RM0316 rev 10 section 30.9.8, where
+/// the C0's and G0's have ASTRTEN in bit 12.
+#[test]
+fn i2scfgr_has_no_astrten() {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
+    assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 0x0FBF & !(1 << 11)), Ok(()));
+    let fault = unmodelled("SPI2", "a reserved bit of SPIx_I2SCFGR");
+    assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 1 << 12), Err(fault));
+}
+
+/// SPI4's vector, 84 in RM0316 rev 10 table 82, is past the lines a chip
+/// reaches, so it has no model, and SPIx_CR1 is at offset 0 (section 30.9.1).
+#[test]
+fn spi4_has_no_model() {
+    assert_eq!(load_from(SPI4), no_model("SPI4", "CR1", 0));
+}
+
+/// Clearing SPE right after RXNE rises in receive-only mode ends the frame
+/// under way, with no finding: ES0261 rev 5 does not have BSY stay set then,
+/// as ES0568 rev 4 section 2.10.1 has it on the STM32C0. RM0316 rev 10 section
+/// 30.5.9: with RXONLY the controller receives from SPE on, and the frame that
+/// is under way as SPE is cleared still comes in.
+#[test]
+fn clearing_spe_right_after_rxne_rises_is_no_finding() {
+    let mut mcu = sleeping();
+    mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN).unwrap();
+    mcu.write(APB2ENR, Size::Word, SPI1EN).unwrap();
+    spi_pins(&mut mcu, ["PA5", "PA6", "PA7"], 5);
+    mcu.write(SPI1 + SPI_CR2, Size::Half, SPI_BYTES | SPI_FRXTH).unwrap();
+    let cr1 = SPI_CONTROLLER | 2 << 3 | SPI_RXONLY;
+    mcu.write(SPI1, Size::Half, cr1).unwrap();
+    mcu.write(SPI1, Size::Half, cr1 | SPI_SPE).unwrap();
+    let start = mcu.sim.now();
+    while mcu.read(SPI1 + SPI_SR, Size::Half).unwrap() & SPI_RXNE == 0 {
+        assert!(mcu.sim.now() < start + Time::from_us(20), "RXNE");
+        assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_ns(125)), Ok(Stop::Deadline));
+    }
+    assert_eq!(mcu.write(SPI1, Size::Half, cr1), Ok(()));
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(20)), Ok(Stop::Deadline));
+    // BSY, bit 7 of SPIx_SR, is clear with the last frame in.
+    assert_eq!(mcu.read(SPI1 + SPI_SR, Size::Half).map(|sr| sr & 1 << 7), Ok(0));
 }

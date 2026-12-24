@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dma,
-    exti, flash, gpio, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
+    exti, flash, gpio, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -39,6 +39,7 @@ const KINDS: &[(&str, &str)] = &[
     ("rcc", include_str!("../chips/f3/rcc.toml")),
     ("rtc", include_str!("../chips/f3/rtc.toml")),
     ("spi", include_str!("../chips/f3/spi.toml")),
+    ("spi4", include_str!("../chips/f3/spi4.toml")),
     ("syscfg", include_str!("../chips/f3/syscfg.toml")),
     ("tim1", include_str!("../chips/f3/tim1.toml")),
     ("tim15", include_str!("../chips/f3/tim15.toml")),
@@ -85,6 +86,11 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         // The FPU's interrupt is not modelled.
+        "spi" => {
+            signals = spi::SIGNALS;
+            optional = spi::I2S_REGISTERS;
+            (spi::add_f3, spi::REGISTERS, &[])
+        }
         "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &["FPU"]),
         "tim1" => {
             signals = timer::F3_TIM1_SIGNALS;

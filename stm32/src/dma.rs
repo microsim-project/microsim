@@ -82,12 +82,12 @@
 //! 5 (table 75), each with an interrupt of its own, and the C0's registers and
 //! behaviour. There is no DMAMUX: the requests of each channel's row in tables
 //! 76 and 78 are ORed into it (section 13.3.2), and [`add_f3`] serves those
-//! of the U(S)ARTs and the timers. Two of them at once on a channel are a
-//! fault, as "only one request must be enabled at a time". SYSCFG refuses the
-//! remaps that move some to other channels. With no DMAMUX, [`dmamux::Routes`]
-//! does not see what the F3's DMAs do, so the F3's SPIs and I2Cs need another
-//! way to see it once they are modelled. A transfer to or from GPIO, which is
-//! on the AHB, is a fault as one to any peripheral off the APB.
+//! of the SPIs, the U(S)ARTs and the timers. Two of them at once on a channel
+//! are a fault, as "only one request must be enabled at a time". SYSCFG
+//! refuses the remaps that move some to other channels. With no DMAMUX, the
+//! DMAs tell the peripherals what the channels that serve them have done by
+//! request signal, in [`dmamux::Routes::fixed`]. A transfer to or from GPIO,
+//! which is on the AHB, is a fault as one to any peripheral off the APB.
 // TODO: route the requests of the other peripherals of tables 76 and 78 when
 // they are modelled.
 
@@ -100,7 +100,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
 use crate::clocks::{Apb, apb_of};
-use crate::dmamux::Serving;
+use crate::dmamux::{Progress, Serving};
 use crate::gate::{Gate, Hold};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
@@ -203,14 +203,15 @@ pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
 /// 13.6.
 pub const F3_CHANNELS: &[ModelledRegister] = SEVEN_CHANNELS.split_at(2 + 4 * 3).1;
 
-/// The requests of the U(S)ARTs and the timers that each channel of the
-/// STM32F303xB/C/D/E's DMA1 ORs, from channel 1, as SYSCFG_CFGR1 is after
+/// The requests of the SPIs, the U(S)ARTs and the timers that each channel of
+/// the STM32F303xB/C/D/E's DMA1 ORs, from channel 1, as SYSCFG_CFGR1 is after
 /// reset (RM0316 rev 10 table 76). A timer's trigger and commutation requests
 /// are one, TRGI_COM, or TRGI without commutation.
 const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
     &[("TIM2", "CH3"), ("TIM4", "CH1"), ("TIM17", "CH1"), ("TIM17", "UP")],
-    &[("USART3", "TX"), ("TIM1", "CH1"), ("TIM2", "UP"), ("TIM3", "CH3")],
+    &[("SPI1", "RX"), ("USART3", "TX"), ("TIM1", "CH1"), ("TIM2", "UP"), ("TIM3", "CH3")],
     &[
+        ("SPI1", "TX"),
         ("USART3", "RX"),
         ("TIM1", "CH2"),
         ("TIM3", "CH4"),
@@ -218,8 +219,9 @@ const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
         ("TIM16", "CH1"),
         ("TIM16", "UP"),
     ],
-    &[("USART1", "TX"), ("TIM1", "CH4"), ("TIM1", "TRGI_COM"), ("TIM4", "CH2")],
+    &[("SPI2", "RX"), ("USART1", "TX"), ("TIM1", "CH4"), ("TIM1", "TRGI_COM"), ("TIM4", "CH2")],
     &[
+        ("SPI2", "TX"),
         ("USART1", "RX"),
         ("TIM1", "UP"),
         ("TIM2", "CH1"),
@@ -234,11 +236,11 @@ const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
 
 /// Those of its DMA2 (table 78).
 const F3_DMA2_REQUESTS: [&[(&str, &str)]; 5] = [
-    &[("TIM8", "CH3"), ("TIM8", "UP"), ("TIM20", "CH1")],
-    &[("TIM8", "CH4"), ("TIM8", "TRGI_COM"), ("TIM20", "CH2")],
+    &[("SPI3", "RX"), ("TIM8", "CH3"), ("TIM8", "UP"), ("TIM20", "CH1")],
+    &[("SPI3", "TX"), ("TIM8", "CH4"), ("TIM8", "TRGI_COM"), ("TIM20", "CH2")],
     &[("UART4", "RX"), ("TIM6", "UP"), ("TIM8", "CH1"), ("TIM20", "CH3"), ("TIM20", "UP")],
-    &[("TIM7", "UP"), ("TIM20", "CH4"), ("TIM20", "TRGI_COM")],
-    &[("UART4", "TX"), ("TIM8", "CH2")],
+    &[("SPI4", "RX"), ("TIM7", "UP"), ("TIM20", "CH4"), ("TIM20", "TRGI_COM")],
+    &[("SPI4", "TX"), ("UART4", "TX"), ("TIM8", "CH2")],
 ];
 
 pub type Dma = Async<Regs>;
@@ -343,7 +345,8 @@ fn add_routed(
         let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
         let ready = cx.signal(&dmamux::ready_of(&signal));
         let ready = cx.sim.add_driver(ready, INTERNAL);
-        Line { id, request: cx.signal(&signal), acknowledge, level: false, ready, waiting: None }
+        let request = cx.signal(&signal);
+        Line { id, signal, request, acknowledge, level: false, ready, waiting: None }
     });
     let lines = lines.collect();
     let gate = cx.gate(&description.name);
@@ -399,6 +402,8 @@ async fn behaviour(cx: Cx<Regs>) {
             }
             regs.serving = Some(x);
             let serving = regs.item_under_way(x);
+            regs.under_way = Some(serving);
+            regs.publish_progress(bus);
             if let Some(routes) = regs.routes(bus) {
                 routes.serving = Some(serving);
             }
@@ -424,6 +429,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let done = write_at + write_cycles - 1;
         cx.access(|regs, bus| {
             regs.transferred(x, bus.cycle, done);
+            regs.under_way = None;
             regs.drive_ready(bus);
             regs.tell_gate(bus);
             if let Some(routes) = regs.routes(bus) {
@@ -634,6 +640,8 @@ pub struct Regs {
     /// The channel whose item is under way, from its arbitration to its
     /// last cycle.
     serving: Option<usize>,
+    /// That item, for the peripherals.
+    under_way: Option<Serving>,
     /// The chip's peripherals as the DMA reaches them.
     peripherals: Vec<Target>,
     /// The request lines that the chip's peripherals drive.
@@ -646,6 +654,8 @@ struct Line {
     /// Its DMAREQ_ID (RM0490 rev 6 table 49), or where the requests are fixed,
     /// the channel that serves it, from 0.
     id: u32,
+    /// The name of its request's signal.
+    signal: String,
     request: NetId,
     /// The driver of its acknowledge, and the level it last drove. Each
     /// acknowledge changes the level, so that a peripheral sees each one in
@@ -685,6 +695,7 @@ impl Regs {
             fixed: false,
             after_memory: None,
             serving: None,
+            under_way: None,
             peripherals: peripherals.collect(),
             lines,
         }
@@ -749,6 +760,8 @@ impl Regs {
     /// The bus refused channel `x`'s item.
     fn fail(&mut self, x: usize, cx: &mut BusCx) {
         self.transfer_error(x, cx.cycle);
+        self.under_way = None;
+        self.publish_progress(cx);
         if let Some(routes) = self.routes(cx) {
             routes.serving = None;
         }
@@ -963,6 +976,32 @@ impl Regs {
             if line.waiting != Some(waiting) {
                 line.waiting = Some(waiting);
                 cx.drive(line.ready, if waiting { Drive::High } else { Drive::Low });
+            }
+        }
+        self.publish_progress(cx);
+    }
+
+    /// Tell the peripherals what the channels that serve their requests have
+    /// done, where the requests are fixed: see [`dmamux::Routes::fixed`].
+    fn publish_progress(&self, cx: &mut BusCx) {
+        if !self.fixed {
+            return;
+        }
+        let fixed = &mut cx.shared_mut::<Shared>().dma.fixed;
+        for (y, line) in self.lines.iter().enumerate() {
+            let channels = self.channels.iter().enumerate();
+            let serving = channels.clone().find(|(_, c)| c.enabled() && c.lines.contains(&y));
+            let Some((x, channel)) = serving else {
+                fixed.remove(&line.signal);
+                continue;
+            };
+            let under_way = self.under_way.filter(|serving| serving.channel == x);
+            let progress = Progress { left: channel.ndt, serving: under_way };
+            match fixed.get_mut(&line.signal) {
+                Some(known) => *known = progress,
+                None => {
+                    fixed.insert(line.signal.clone(), progress);
+                }
             }
         }
     }
