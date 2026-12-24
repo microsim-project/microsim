@@ -234,6 +234,9 @@ pub struct Shared {
     /// The clock domain of what Stop mode stops, on a chip whose PWR has a
     /// model: see [`pwr`].
     pub stopped: Option<DomainId>,
+    /// The domains of the clocks that [`Context::own_clock`] gave out, by its
+    /// numbers.
+    pub own_clocks: Vec<DomainId>,
     /// The mode that PWR_CR1's LPMS selects for deep sleep if it is Standby or
     /// Shutdown.
     ///
@@ -345,6 +348,7 @@ impl Shared {
             detector_filters: false,
             detector_locked: false,
             stopped: None,
+            own_clocks: Vec::new(),
             standby: None,
             voltage_scale: 2,
             pll_ready_at: None,
@@ -1721,6 +1725,9 @@ pub struct Context<'a, 'b> {
     pub options: Vec<u32>,
     /// The chip's silicon revision, if its description lists any.
     pub revision: Option<Revision>,
+    /// The peripherals with a clock of their own, and its frequency: see
+    /// [`Context::own_clock`].
+    own_clocks: Vec<(String, u64)>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -1757,6 +1764,7 @@ impl<'a, 'b> Context<'a, 'b> {
             temperature: None,
             options: Vec::new(),
             revision: None,
+            own_clocks: Vec::new(),
         }
     }
 
@@ -1792,6 +1800,16 @@ impl<'a, 'b> Context<'a, 'b> {
             self.builder.claim(id, first, last);
         }
         id
+    }
+
+    /// Have the peripheral `name`, which its model adds, count an oscillator of
+    /// `hz` instead of the chip's clock. It is stopped until the peripheral
+    /// starts it. Returns the place of its domain in [`Shared::own_clocks`].
+    ///
+    /// Neither the peripheral's gate nor Stop mode stops it.
+    pub fn own_clock(&mut self, name: &str, hz: u64) -> usize {
+        self.own_clocks.push((name.into(), hz));
+        self.own_clocks.len() - 1
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -2585,6 +2603,8 @@ struct Clocked {
     /// Those with a clock domain behind their gate, and whether that is open at
     /// reset.
     gated: Vec<(PeripheralId, Gate, bool)>,
+    /// Those in an oscillator, and its frequency.
+    own: Vec<(PeripheralId, u64)>,
 }
 
 impl Clocked {
@@ -2601,7 +2621,8 @@ impl Clocked {
             let freezes = (chip.family.freezes)(&chip.peripheral(name)?.kind);
             freezes.then(|| (id(name), cx.gate(name), gate.reset))
         });
-        Clocked { stopped, gated: gated.collect() }
+        let own = cx.own_clocks.iter().map(|(name, hz)| (id(name), *hz)).collect();
+        Clocked { stopped, gated: gated.collect(), own }
     }
 
     /// Give `chip` the domains, and put the peripherals in them. A gate's is
@@ -2622,6 +2643,11 @@ impl Clocked {
             shared.gates.set_domain(gate, domain);
         }
         shared.stopped = stopped.map(|(domain, _)| domain);
+        for (id, hz) in self.own {
+            let domain = chip.add_oscillator(hz, false);
+            chip.place(id, domain);
+            shared.own_clocks.push(domain);
+        }
     }
 }
 
