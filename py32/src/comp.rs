@@ -122,6 +122,15 @@
 //!   fault too.
 //! - It can be the output of an operational amplifier (see [`crate::opa`]),
 //!   OPA1 for COMP1 and OPA2 for COMP2. The temperature sensor is a fault.
+//!
+//! The PY32F07x's COMP1 and COMP2 are those, and COMP3 ([`add_comp3`]) is but
+//! for this, by the PY32F07X Reference Manual V0.2 chapter 18:
+//!
+//! - INPSEL and INNSEL select five pins each, and the latter OPA3.
+//! - It has no window mode, and no divider for its negative input.
+//! - Its clock is COMP3SEL's in RCC_CCIPR.
+//!
+//! The DAC as an input of any of the three is a fault.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -280,13 +289,17 @@ const F040_MINUS: [[(char, usize); 10]; 2] = [
     ],
 ];
 
+/// The pins of COMP3 of the PY32F07x, by its INPSEL and its INNSEL: PY32F07X
+/// Reference Manual V0.2 section 18.4.5.
+const COMP3_PINS: [(char, usize); 5] = [('A', 5), ('B', 1), ('B', 11), ('B', 14), ('C', 7)];
+
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
 
 /// What the comparators of the chips differ in.
 struct Traits {
-    /// The bits of COMP1_CSR and COMP2_CSR.
-    bits: [u32; 2],
+    /// The bits of COMP1_CSR to COMP3_CSR.
+    bits: [u32; 3],
     /// The bits that the other comparator looks at: what selects the positive
     /// input, for the window mode, and for COMP2, what only COMP1 has.
     wired: &'static [u32],
@@ -316,11 +329,11 @@ struct Traits {
     reads_before_polarity: bool,
     /// The bit of each comparator that switches its hysteresis on, unless
     /// COMP1_CSR's HYST does for both.
-    own_hysteresis: Option<[u32; 2]>,
+    own_hysteresis: Option<[u32; 3]>,
 }
 
 const F030: Traits = Traits {
-    bits: [BOTH_HAVE | HYST | SCALER_EN, BOTH_HAVE],
+    bits: [BOTH_HAVE | HYST | SCALER_EN, BOTH_HAVE, 0],
     wired: &[1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN],
     reference: SCALER_EN,
     inputs: Regs::inputs,
@@ -337,7 +350,7 @@ const F030: Traits = Traits {
 
 /// The PY32F002B has no medium speed mode.
 const F002B: Traits = Traits {
-    bits: [F002B_BOTH_HAVE | WINMODE | VCDIV | VCDIV_EN | VCSEL, F002B_BOTH_HAVE | F002B_INPSEL],
+    bits: [F002B_BOTH_HAVE | WINMODE | VCDIV | VCDIV_EN | VCSEL, F002B_BOTH_HAVE | F002B_INPSEL, 0],
     wired: &[F002B_INPSEL, 1 << 22, 1 << 23, 1 << 24, 1 << 25, VCDIV_EN, VCSEL],
     reference: VCDIV_EN,
     inputs: Regs::f002b_inputs,
@@ -355,7 +368,11 @@ const F002B: Traits = Traits {
 const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
 
 const F040: Traits = Traits {
-    bits: [F040_BOTH_HAVE | HYST | F040_VCDIV | VCDIV_EN | VCSEL, F040_BOTH_HAVE | F040_COMP2_HYST],
+    bits: [
+        F040_BOTH_HAVE | HYST | F040_VCDIV | VCDIV_EN | VCSEL,
+        F040_BOTH_HAVE | F040_COMP2_HYST,
+        0,
+    ],
     wired: &[
         1 << 6,
         1 << 7,
@@ -375,8 +392,16 @@ const F040: Traits = Traits {
     inputs: Regs::f040_inputs,
     vrefbuf: &[(1, "VREFBUF21"), (2, "VREFBUF26")],
     takes_internal: true,
-    own_hysteresis: Some([HYST, F040_COMP2_HYST]),
+    own_hysteresis: Some([HYST, F040_COMP2_HYST, F040_COMP2_HYST]),
     ..F030
+};
+
+/// COMP3 looks at no other comparator, and none looks at it.
+const COMP3: Traits = Traits {
+    bits: [0, 0, F040_BOTH_HAVE & !WINMODE | F040_COMP2_HYST],
+    wired: &[],
+    inputs: Regs::comp3_inputs,
+    ..F040
 };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -408,6 +433,11 @@ pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mu
     add_with(&F040, description, chip, cx);
 }
 
+/// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
+pub fn add_comp3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&COMP3, description, chip, cx);
+}
+
 fn add_with(
     traits: &'static Traits,
     description: &PeripheralDescription,
@@ -417,7 +447,8 @@ fn add_with(
     let which = match description.name.as_str() {
         "COMP1" => 0,
         "COMP2" => 1,
-        name => panic!("{name} is neither COMP1 nor COMP2"),
+        "COMP3" => 2,
+        name => panic!("{name} is not COMP1, COMP2 or COMP3"),
     };
     let wiring = Wiring::new(traits, which, chip, cx);
     let regs = Regs {
@@ -542,7 +573,8 @@ impl Wiring {
             let name = |bit: &u32| format!("COMP{}_CSR{}", which + 1, bit.trailing_zeros());
             traits.wired.iter().map(|bit| cx.signal(&name(bit))).collect()
         };
-        let (own, others) = (wires(which), wires(1 - which));
+        // COMP3 has none, and no other either.
+        let (own, others) = (wires(which), wires(which ^ 1));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
@@ -621,6 +653,21 @@ struct Enabled {
     since: Time,
 }
 
+/// The negative input of a comparator of the PY32F040 or the PY32F07x.
+#[derive(Clone, Copy)]
+enum Minus {
+    Pin((char, usize)),
+    /// A part of VCC or VREFBUF.
+    Divider,
+    /// The temperature sensor.
+    Sensor,
+    /// VREF1P2.
+    Vrefint,
+    Vrefbuf,
+    /// The operational amplifier with the comparator's number.
+    Amplifier,
+}
+
 /// The inputs that the registers select.
 struct Inputs {
     plus: NetId,
@@ -640,7 +687,7 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
-    /// 0 for COMP1, 1 for COMP2.
+    /// 0 for COMP1, 1 for COMP2 and 2 for COMP3.
     which: usize,
     wiring: Arc<Wiring>,
     /// COMPx_CSR, but for COMP_OUT.
@@ -787,9 +834,50 @@ impl Regs {
         let (which, select) = self.window(cx)?;
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let Some(&plus) = F040_PLUS[which].get(((select & F040_INPSEL) >> 6) as usize) else {
-            return refused("the reserved input 1111 of COMPx_CSR's INPSEL");
+            return refused("the DAC or a reserved input, 1111 of COMPx_CSR's INPSEL");
         };
         let plus = pads(plus);
+        let innsel = (self.csr & F040_INNSEL) >> 2;
+        let minus = match F040_MINUS[self.which].get(innsel as usize) {
+            Some(&pad) => Minus::Pin(pad),
+            None => match innsel {
+                0b1011 => Minus::Divider,
+                0b1100 => Minus::Sensor,
+                0b1101 => Minus::Vrefint,
+                0b1110 => Minus::Vrefbuf,
+                0b1111 => Minus::Amplifier,
+                _ => return refused("the DAC or a reserved input, 1010 of COMPx_CSR's INNSEL"),
+            },
+        };
+        self.against(plus, minus, cx)
+    }
+
+    /// The inputs of the PY32F07x's COMP3: PY32F07X Reference Manual V0.2
+    /// section 18.4.5.
+    fn comp3_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        if self.csr & PWRMODE > MEDIUM_SPEED {
+            return refused("a reserved value of COMPx_CSR's PWRMODE");
+        }
+        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        let plus = match (self.csr & F040_INPSEL) >> 6 {
+            pin @ 0..5 => pads(COMP3_PINS[pin as usize]),
+            5 | 6 => return refused("the DAC as a comparator's input"),
+            _ => return refused("a reserved input of COMP3_CSR's INPSEL"),
+        };
+        let minus = match (self.csr & F040_INNSEL) >> 2 {
+            pin @ 0..5 => Minus::Pin(COMP3_PINS[pin as usize]),
+            5 | 6 => return refused("the DAC as a comparator's input"),
+            7 => Minus::Sensor,
+            8 => Minus::Vrefint,
+            9 => Minus::Vrefbuf,
+            10 => Minus::Amplifier,
+            _ => return refused("a reserved input of COMP3_CSR's INNSEL"),
+        };
+        self.against(plus, minus, cx)
+    }
+
+    /// The inputs with `plus` as the positive one and `minus` as the negative.
+    fn against(&self, plus: NetId, minus: Minus, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let against_volts = |volts, started, vcc: Option<f64>| Inputs {
             plus,
             against: self.wiring.rails.gnd,
@@ -797,31 +885,35 @@ impl Regs {
             started: Some(started),
             vcc: vcc.map(Voltage::from),
         };
-        let innsel = (self.csr & F040_INNSEL) >> 2;
-        if let Some(&minus) = F040_MINUS[self.which].get(innsel as usize) {
-            return Ok(Inputs { plus, against: pads(minus), volts: 0.0, started: None, vcc: None });
-        }
-        match innsel {
-            0b1011 => {}
-            0b1100 => return refused("the temperature sensor as a comparator's input"),
-            0b1101 => {
+        let net = |against| Inputs { plus, against, volts: 0.0, started: None, vcc: None };
+        match minus {
+            Minus::Pin((port, pin)) => Ok(net(cx.shared::<Shared>().inputs[&port].pads[pin].net)),
+            Minus::Divider => {
+                let (volts, started, vcc) = self.f040_divider(cx)?;
+                Ok(against_volts(volts, started, Some(vcc)))
+            }
+            Minus::Sensor => refused("the temperature sensor as a comparator's input"),
+            Minus::Vrefint => {
                 let (net, start) = self.wiring.vrefint_on.expect("the chip has it as an input");
                 if cx.nets.level(net) != Level::High {
                     return undefined("a comparator on VREF1P2 with TSVREFE in ADC_CR2 clear");
                 }
                 let started = Started::after(cx.nets.stretch_at(net, cx.time()).0, start);
-                return Ok(against_volts(self.wiring.vrefint, started, None));
+                Ok(against_volts(self.wiring.vrefint, started, None))
             }
-            0b1110 => {
+            Minus::Vrefbuf => {
                 let (volts, started, vcc) = self.f040_vrefbuf(cx)?;
-                return Ok(against_volts(volts, started, Some(vcc)));
+                Ok(against_volts(volts, started, Some(vcc)))
             }
-            0b1111 => {
-                let against = self.wiring.amplifier.expect("the chip has it as an input");
-                return Ok(Inputs { plus, against, volts: 0.0, started: None, vcc: None });
+            Minus::Amplifier => {
+                Ok(net(self.wiring.amplifier.expect("the chip has it as an input")))
             }
-            _ => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
         }
+    }
+
+    /// The PY32F040's divider, in volts, when it has started, and VCC, which it
+    /// depends on.
+    fn f040_divider(&self, cx: &BusCx) -> Result<(f64, Started, f64), PeripheralFault> {
         let csr = self.common(cx);
         if csr & VCDIV_EN == 0 {
             return undefined("a comparator on the divider without COMP1_CSR's COMP_VCDIV_EN");
@@ -830,10 +922,10 @@ impl Regs {
         let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
         if csr & VCSEL != 0 {
             let (volts, buffer, vcc) = self.f040_vrefbuf(cx)?;
-            return Ok(against_volts(volts * part, started.max(buffer), Some(vcc)));
+            return Ok((volts * part, started.max(buffer), vcc));
         }
         let vcc = self.vcc(cx)?;
-        Ok(against_volts(vcc * part, started, Some(vcc)))
+        Ok((vcc * part, started, vcc))
     }
 
     /// The PY32F040's VREFBUF, in volts, when it has started, and VCC, which

@@ -237,11 +237,12 @@ pub(crate) const LPTIMSEL: u32 = 0b11 << 18;
 /// LPTIMSEL for the LSI and for the LSE. 0 is PCLK.
 pub(crate) const LPTIM_LSI: u32 = 0b01 << 18;
 pub(crate) const LPTIM_LSE: u32 = 0b11 << 18;
-/// COMP1SEL and COMP2SEL: the comparators' clocks are the LSC and not PCLK.
-pub(crate) const COMPSEL: [u32; 2] = [1 << 8, 1 << 9];
+/// COMP1SEL and COMP2SEL, and the PY32F07x's COMP3SEL (PY32F07X Reference
+/// Manual V0.2 section 8.5.17): the comparators' clocks are the LSC and not
+/// PCLK.
+pub(crate) const COMPSEL: [u32; 3] = [1 << 8, 1 << 9, 1 << 10];
 /// The clock of the voltage detector's filter is the LSC and not PCLK.
 pub(crate) const PVDSEL: u32 = 1 << 7;
-const COMPSELS: u32 = COMPSEL[1] | COMPSEL[0];
 
 // RCC_BDCR, section 8.6.18.
 const LSEON: u32 = 1 << 0;
@@ -775,7 +776,9 @@ pub struct Rcc {
     ccipr: u32,
     /// The LPTIM's gate, which it holds while it is enabled.
     lptim: Gate,
-    comparators: [Gate; 2],
+    comparators: [Gate; 3],
+    /// The bits of [`COMPSEL`] that the chip has.
+    compsels: u32,
     lcd: Gate,
     /// RCC_BDCR's LSEON, RTCSEL, RTCEN and BDRST.
     bdcr: u32,
@@ -838,6 +841,25 @@ fn add_with(
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
 
+/// The bits of [`COMPSEL`] that `chip` has.
+fn compsels(chip: &Description) -> u32 {
+    let third = if chip.peripheral("COMP3").is_some() { COMPSEL[2] } else { 0 };
+    COMPSEL[0] | COMPSEL[1] | third
+}
+
+/// The registers with the clock enables of `chip`.
+fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
+    let mut enables: Vec<Enable> = vec![];
+    for gate in &chip.gates {
+        let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
+        match enables.iter_mut().find(|enable| enable.offset == gate.register) {
+            Some(enable) => enable.gates.push(bit),
+            None => enables.push(Enable { offset: gate.register, value: 0, gates: vec![bit] }),
+        }
+    }
+    enables
+}
+
 impl Rcc {
     /// RCC as after power-on.
     fn new(
@@ -847,14 +869,7 @@ impl Rcc {
         cx: &mut Context,
     ) -> Rcc {
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
-        let mut enables: Vec<Enable> = vec![];
-        for gate in &chip.gates {
-            let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
-            match enables.iter_mut().find(|enable| enable.offset == gate.register) {
-                Some(enable) => enable.gates.push(bit),
-                None => enables.push(Enable { offset: gate.register, value: 0, gates: vec![bit] }),
-            }
-        }
+        let enables = enables(chip, cx);
         let word = |address: u32| {
             let word = cx.factory.iter().find(|&&(at, _)| at == address);
             word.map(|&(_, word)| word)
@@ -913,7 +928,8 @@ impl Rcc {
             flag_wait: None,
             ccipr: 0,
             lptim: cx.gate("LPTIM"),
-            comparators: [cx.gate("COMP1"), cx.gate("COMP2")],
+            comparators: ["COMP1", "COMP2", "COMP3"].map(|name| cx.gate(name)),
+            compsels: compsels(chip),
             lcd: cx.gate("LCD"),
             bdcr: 0,
             rtc: cx.gate("RTC"),
@@ -1134,7 +1150,10 @@ impl Rcc {
             CIFR => self.cifr,
             // Write-only.
             CICR => 0,
-            CCIPR => self.ccipr & !COMPSELS | (self.ccipr & COMPSELS) << self.traits.compsel_shift,
+            CCIPR => {
+                let compsels = self.ccipr & self.compsels;
+                self.ccipr & !self.compsels | compsels << self.traits.compsel_shift
+            }
             BDCR => self.bdcr | self.ready(LSERDYF, LSERDY, cx),
             CSR => self.csr | self.ready(LSIRDYF, LSIRDY, cx),
             _ => {
@@ -1818,17 +1837,17 @@ impl Rcc {
                 Ok(())
             }
             CCIPR => {
-                let shift = self.traits.compsel_shift;
+                let (shift, compsels) = (self.traits.compsel_shift, self.compsels);
                 // Puya's HAL reads the bits and writes them back with a copy
                 // where the PY32F030 has them, which the manual reserves.
                 // TODO: check on hardware whether the manual's alone work.
-                let copy = new >> shift & COMPSELS;
+                let copy = new >> shift & compsels;
                 let new =
-                    if new & COMPSELS == copy { new & !COMPSELS | copy << shift } else { new };
-                if new & !(LPTIMSEL | COMPSELS << shift | PVDSEL) != 0 {
+                    if new & compsels == copy { new & !compsels | copy << shift } else { new };
+                if new & !(LPTIMSEL | compsels << shift | PVDSEL) != 0 {
                     return refused(RESERVED);
                 }
-                let new = new & (LPTIMSEL | PVDSEL) | new >> shift & COMPSELS;
+                let new = new & (LPTIMSEL | PVDSEL) | new >> shift & compsels;
                 if (new ^ self.ccipr) & LPTIMSEL != 0
                     && cx.shared::<Shared>().gates.is_held(self.lptim)
                 {

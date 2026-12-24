@@ -11,6 +11,7 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::py32f040::{Config, device};
+use crate::py32f072;
 use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR};
 
 const OPA: u32 = 0x4001_0300;
@@ -25,7 +26,11 @@ const START: u64 = 160;
 const SETTLED: u64 = 40;
 
 fn bench() -> Bench {
-    let mut b = Bench::with(Config::new(device()), OPA).enable(RCC_APBENR1, OPAEN);
+    bench_of(Config::new(device()))
+}
+
+fn bench_of(config: Config) -> Bench {
+    let mut b = Bench::with(config, OPA).enable(RCC_APBENR1, OPAEN);
     b.mcu.set_volts(VCC);
     b.at(100);
     b
@@ -89,13 +94,18 @@ impl Bench {
 }
 
 /// Figure 17-1 and DS table 3-1: the pins of the positive input, the negative
-/// input and the output.
-const AT: [[&str; 3]; 2] = [["PA9", "PA10", "PA8"], ["PA7", "PA6", "PA5"]];
+/// input and the output, and for the PY32F07x's OPA3 figure 19-1 of its
+/// reference manual.
+const AT: [[&str; 3]; 3] =
+    [["PA9", "PA10", "PA8"], ["PA7", "PA6", "PA5"], ["PB13", "PB12", "PB14"]];
 
 /// The bench with the output of amplifier `which` at its negative input, and a
 /// source of `volts` at the positive one.
 fn follower(which: usize, volts: f64) -> (Bench, SourceId) {
-    let mut b = bench();
+    follower_on(bench(), which, volts)
+}
+
+fn follower_on(mut b: Bench, which: usize, volts: f64) -> (Bench, SourceId) {
     let [plus, minus, out] = AT[which];
     let ends = [b.net(minus), b.net(out)];
     let source = b.source(plus, volts);
@@ -248,12 +258,14 @@ fn an_output_reaches_its_pin_only_with_its_bit_in_opa_cr0() {
     assert_eq!(b.seen(), []);
 }
 
-/// RM section 14.3.5: OPA1_VIN and OPA2_VIN are channels 21 and 22.
+/// RM section 14.3.5: OPA1_VIN and OPA2_VIN are channels 21 and 22. OPA3_VIN is
+/// channel 23 of the PY32F07x (PY32F07X Reference Manual V0.2 section 16.3.5).
 #[test]
 fn the_adc_converts_the_outputs() {
     const ADC: u32 = 0x4001_2400;
-    for which in [0, 1] {
-        let (mut b, _) = follower(which, 1.65);
+    for which in [0, 1, 2] {
+        let device = if which == 2 { py32f072::device() } else { device() };
+        let (mut b, _) = follower_on(bench_of(Config::new(device)), which, 1.65);
         b.or(RCC_APBENR2, 1 << 9).later(START + SETTLED);
         // 239.5 cycles of sampling, more than tsamp_int, and a start by
         // software.
@@ -378,5 +390,30 @@ fn stop_mode_with_an_amplifier_on_is_refused() {
         let refused =
             result.is_err_and(|fault| fault.contains("Stop mode with an operational amplifier"));
         assert_eq!(refused, on);
+    }
+}
+
+/// PY32F07X Reference Manual V0.2 chapter 19: OPA3 has bit 11 of OPA_CR0 and
+/// bit 7 of OPA_CR1.
+#[test]
+fn the_py32f07x_has_a_third_amplifier() {
+    let (mut b, source) = follower_on(bench_of(Config::new(py32f072::device())), 2, 1.0);
+    assert_eq!((b.read(reg::CR0), b.read(reg::CR1)), (1 << 11, 1 << 7));
+    b.later(START + SETTLED).assert_volts("PB14", 1.0);
+    b.turn(source, 2.5).later(SETTLED).assert_volts("PB14", 2.5);
+    assert!(b.refused(reg::CR0, 1 << 12).contains("reserved"));
+    assert!(b.refused(reg::CR1, 1 << 8).contains("reserved"));
+    assert_eq!(b.seen(), []);
+}
+
+/// PY32F072 Datasheet V1.3 table 5-28, SR: 8 V/µs. A step of 2 V takes 0.25 µs,
+/// two cycles, where the PY32F040's needs three.
+#[test]
+fn an_output_of_the_py32f07x_moves_at_8_volts_a_microsecond() {
+    for (device, there) in [(device(), false), (py32f072::device(), true)] {
+        let (mut b, source) = follower_on(bench_of(Config::new(device)), 1, 0.5);
+        b.later(START + SETTLED).turn(source, 2.5).later(2);
+        let out = b.net("PA5");
+        assert_eq!(b.volts_of(out).is_some_and(|volts| volts > 2.4), there);
     }
 }

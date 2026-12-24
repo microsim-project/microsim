@@ -2,9 +2,12 @@
 //! Reference Manual V0.2 ("RM") chapter 17, and PY32F040 Datasheet V1.1 ("DS")
 //! table 5-29.
 //!
+//! The PY32F07x's have OPA3 as well: PY32F07X Reference Manual V0.2 chapter 19,
+//! and table 5-28 of its chips' datasheets, which has a slew rate of 8 V/µs.
+//!
 //! OPA_CR1 switches each on. Its inputs are pins, whatever the mode of their
-//! GPIO. Its output is an input of the ADC (channels 21 and 22) and of the
-//! comparator with its number, as the signal `<name>1_VIN` or `<name>2_VIN`,
+//! GPIO. Its output is an input of the ADC (channels 21 to 23) and of the
+//! comparator with its number, as the signal `<name>1_VIN` to `<name>3_VIN`,
 //! and with its bit in OPA_CR0 it drives a pin (figure 17-1).
 //!
 //! There is no feedback in the chip. What the output does to the inputs follows
@@ -36,7 +39,8 @@
 //! - stopping the clock of the amplifiers with one on. No document says what
 //!   that does.
 //! - Stop mode with one on, which RM table 6-2 does not have them work in
-//! - OPA3, of which RM has pins and bits: the chip has two (DS section 2.12)
+//! - OPA3 of the PY32F040, of which RM has pins and bits: the chip has two (DS
+//!   section 2.12)
 // TODO: measure on hardware: the resistance of the output, which no document
 // gives, and what an amplifier does in Stop mode and with OPAEN clear.
 
@@ -59,12 +63,10 @@ pub mod reg {
     pub const CR1: u32 = 0x34;
 }
 
-/// OP1OEN1 and OP2OEN1 in OPA_CR0, section 17.4.1.
-pub const OEN: [u32; 2] = [1 << 1, 1 << 6];
-/// EN1 and EN2 in OPA_CR1, section 17.4.2.
-pub const EN: [u32; 2] = [1 << 5, 1 << 6];
-/// OP3OEN1 and EN3, of the amplifier that the chip lacks.
-const OPA3: [u32; 2] = [1 << 11, 1 << 7];
+/// OP1OEN1 to OP3OEN1 in OPA_CR0, section 17.4.1.
+pub const OEN: [u32; 3] = [1 << 1, 1 << 6, 1 << 11];
+/// EN1 to EN3 in OPA_CR1, section 17.4.2.
+pub const EN: [u32; 3] = [1 << 5, 1 << 6, 1 << 7];
 
 /// The registers, with the reset values of section 17.4.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -73,9 +75,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 /// The pins of the positive input, the negative input and the output. Figure
-/// 17-1 and DS table 3-1.
-const PINS: [[(char, usize); 3]; 2] =
-    [[('A', 9), ('A', 10), ('A', 8)], [('A', 7), ('A', 6), ('A', 5)]];
+/// 17-1 and DS table 3-1, and for OPA3 PY32F07X Reference Manual V0.2 figure
+/// 19-1.
+const PINS: [[(char, usize); 3]; 3] = [
+    [('A', 9), ('A', 10), ('A', 8)],
+    [('A', 7), ('A', 6), ('A', 5)],
+    [('B', 13), ('B', 12), ('B', 14)],
+];
 
 /// tstart, at most.
 const START_UP: Time = Time::from_us(20);
@@ -83,8 +89,10 @@ const START_UP: Time = Time::from_us(20);
 const LEAST_VCC: f64 = 2.2;
 /// How near the output gets to GND and to VCC, in microvolts.
 const HEADROOM: [i64; 2] = [100_000, 200_000];
-/// SR, typical: 7 V/µs, in picoseconds for a microvolt.
+/// SR, typical: 7 V/µs, and 8 V/µs on the PY32F07x, in picoseconds for a
+/// microvolt.
 const SLEW: f64 = 1.0 / 7.0;
+const F07X_SLEW: f64 = 1.0 / 8.0;
 
 /// The first step of an output, in microvolts, and the least that tells what a
 /// step does to the inputs.
@@ -104,8 +112,8 @@ const OUTPUT: Electrical = Electrical {
 /// What reads of the inputs are reported as.
 const BY: &str = "an operational amplifier's input";
 
-/// The signal with the output of amplifier `which`, 0 or 1, of the peripheral
-/// `name`.
+/// The signal with the output of amplifier `which`, from 0 on, of the
+/// peripheral `name`.
 pub fn output_of(name: &str, which: usize) -> String {
     format!("{name}{}_VIN", which + 1)
 }
@@ -113,8 +121,17 @@ pub fn output_of(name: &str, which: usize) -> String {
 /// Add the operational amplifiers, with their outputs, the signals of
 /// [`output_of`].
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(2, SLEW, description, cx);
+}
+
+/// Add those of the PY32F07x, which has three.
+pub fn add_f07x(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(3, F07X_SLEW, description, cx);
+}
+
+fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &mut Context) {
     let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
-    let wiring = [0, 1].map(|which| {
+    let wiring = (0..count).map(|which| {
         let [plus, minus, pin] =
             PINS[which].map(|(port, pin)| cx.shared.inputs[&port].pads[pin].net);
         let inside = cx.signal(&output_of(&description.name, which));
@@ -129,13 +146,15 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
             pin: cx.sim.add_driver(pin, OUTPUT),
         }
     });
+    let wiring: Vec<Wiring> = wiring.collect();
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
         rails,
-        wiring: Arc::new(wiring),
-        amplifiers: [Amplifier::default(); 2],
+        wiring: wiring.into(),
+        slew,
+        amplifiers: vec![Amplifier::default(); count],
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -156,12 +175,14 @@ struct Wiring {
 
 /// Move the outputs, and again when something that matters changes.
 async fn behaviour(cx: Cx<Regs>) {
-    let (inputs, vcc) =
-        cx.regs(|regs| ([0, 1].map(|which| regs.wiring[which].plus), regs.rails.vcc));
+    let (inputs, vcc) = cx.regs(|regs| {
+        let inputs: Vec<NetId> = regs.wiring.iter().map(|wiring| wiring.plus).collect();
+        (inputs, regs.rails.vcc)
+    });
     loop {
         let wake = cx.access(|regs, bus| {
             let mut wake = None;
-            for which in [0, 1] {
+            for which in 0..regs.amplifiers.len() {
                 let next = regs.step(which, bus).unwrap_or_else(|fault| {
                     bus.fault(fault);
                     None
@@ -172,7 +193,7 @@ async fn behaviour(cx: Cx<Regs>) {
             wake
         });
         if cx.regs(|regs| regs.is_on()) {
-            let nets = inputs.into_iter().chain([vcc]).map(|net| cx.changed(net));
+            let nets = inputs.iter().copied().chain([vcc]).map(|net| cx.changed(net));
             first(
                 [cx.written(), cx.clock_changed()]
                     .into_iter()
@@ -252,8 +273,10 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     rails: Rails,
-    wiring: Arc<[Wiring; 2]>,
-    amplifiers: [Amplifier; 2],
+    wiring: Arc<[Wiring]>,
+    /// The time that the output takes for a microvolt, in picoseconds.
+    slew: f64,
+    amplifiers: Vec<Amplifier>,
 }
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -322,7 +345,7 @@ impl Regs {
         if (target - volts).abs() <= 1 {
             return Ok(None);
         }
-        let lasting = Time::from_ps(((target - volts).abs() as f64 * SLEW).ceil() as u64);
+        let lasting = Time::from_ps(((target - volts).abs() as f64 * self.slew).ceil() as u64);
         let at = cx.time() + lasting;
         self.amplifiers[which].moving = Some((at, target));
         Ok(Some(cx.clock.edge_at_or_after(at)))
@@ -414,15 +437,15 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let (bits, opa3) = match offset {
-            reg::CR0 => (OEN, OPA3[0]),
-            reg::CR1 => (EN, OPA3[1]),
+        let bits = match offset {
+            reg::CR0 => OEN,
+            reg::CR1 => EN,
             _ => return Err(self.names.no_model(offset)),
         };
-        if value & opa3 != 0 {
+        if self.amplifiers.len() < 3 && value & bits[2] != 0 {
             return refused("OPA3, which the chip lacks");
         }
-        if value & !(bits[0] | bits[1]) != 0 {
+        if value & !(bits[0] | bits[1] | bits[2]) != 0 {
             return refused("a reserved bit of an OPA register");
         }
         for (amplifier, bit) in iter::zip(&mut self.amplifiers, bits) {
@@ -445,7 +468,7 @@ impl Regs {
             Hold::Idle
         };
         cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
-        for which in [0, 1] {
+        for which in 0..self.amplifiers.len() {
             self.drive(which, cx);
         }
         Ok(())
@@ -469,7 +492,7 @@ fn microvolts(volts: f64) -> i64 {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let bits = |bits: [u32; 2], is_set: fn(&Amplifier) -> bool| {
+        let bits = |bits: [u32; 3], is_set: fn(&Amplifier) -> bool| {
             let set = iter::zip(&self.amplifiers, bits).filter(|(amplifier, _)| is_set(amplifier));
             set.fold(0, |all, (_, bit)| all | bit)
         };

@@ -37,7 +37,8 @@
 //! On the PY32F040 every line on a pin selects among the ports A, B, C and F,
 //! in four registers (PY32F040 Reference Manual V0.2 sections 12.3.5 to
 //! 12.3.8). Its registers have a bit for a configurable line 20, which section
-//! 12.2.6 reserves. The model refuses it.
+//! 12.2.6 reserves. The model refuses it. On the PY32F07x the line is on COMP3
+//! (PY32F07X Reference Manual V0.2 section 13.2.6).
 //!
 //! Not modelled, and a fault when selected: reserved ports, and a line on a pin
 //! that the option bytes or a crystal take.
@@ -86,15 +87,19 @@ const LINES: u32 = 0x7_FFFF;
 const RTC_LINE: u32 = 1 << 19;
 /// The lines on GPIO pins.
 const PINS: usize = 16;
-/// The lines on the outputs of the voltage detector and the comparators, one
-/// bit each, from line 16 on.
-const OUTPUTS: u32 = 0b111 << PINS;
+/// The lines on the outputs of the voltage detector and of COMP1 to COMP3, one
+/// bit each.
+const OUTPUTS: u32 = 0b1_0111 << PINS;
+/// The configurable lines are below this one.
+const CONFIGURABLE: usize = 21;
+/// The line of COMP3.
+const COMP3_LINE: usize = 20;
 /// EXTI_IMR's reset value, with the direct lines 19 and 29 unmasked.
 const IMR_RESET: u32 = 1 << 29 | 1 << 19;
 
 /// The lines of each interrupt, in the order of the description's. The
 /// PY32F002A and the PY32F002B lack the first.
-const GROUPS: [u32; 5] = [1 << 16, 0b11, 0b1100, 0xFFF0, 0b11 << 17];
+const GROUPS: [u32; 5] = [1 << 16, 0b11, 0b1100, 0xFFF0, 0b1011 << 17];
 
 /// The bits of EXTI_EXTICR1 to EXTI_EXTICR4: two for lines 0 to 4, which port F
 /// has too, and one for lines 5 to 8.
@@ -193,9 +198,10 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     add_with(F030, description, cx);
 }
 
-/// Add the PY32F040's EXTI.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F040, description, cx);
+/// Add the PY32F040's EXTI, or the PY32F07x's, which has a line for COMP3.
+pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let third = u32::from(chip.peripheral("COMP3").is_some()) << COMP3_LINE;
+    add_with(Traits { lines: F040.lines | third, ..F040 }, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes
@@ -209,7 +215,8 @@ fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Contex
     let groups = &GROUPS[GROUPS.len() - irqs.len()..];
     let irqs = iter::zip(groups, irqs).map(|(&group, &irq)| (group, irq)).collect();
     let last = description.base + description.size - 1;
-    let outputs = ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal));
+    let outputs =
+        ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal));
     let regs = Regs::new(traits, description, irqs, outputs);
     cx.shared.exti_lines = traits.direct;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -242,8 +249,8 @@ pub struct Regs {
     names: Names,
     /// The lines of each interrupt, one bit each, and its number.
     irqs: Vec<(u32, u32)>,
-    /// What lines 16 to 18 are on.
-    outputs: [NetId; 3],
+    /// What lines 16 to 18 and line 20 are on.
+    outputs: [NetId; 4],
     rtsr: u32,
     ftsr: u32,
     pr: u32,
@@ -253,12 +260,12 @@ pub struct Regs {
     /// The pins' changes up to this time have been looked at.
     seen: Time,
     /// What each line that can raise an interrupt has seen by then.
-    last: [Option<Seen>; 19],
+    last: [Option<Seen>; CONFIGURABLE],
     /// Edges found but not yet synchronised: the cycle at which each sets its
     /// pending bit, and its line.
     arriving: Vec<(u64, usize)>,
     /// The cycle at which each configurable line last became pending.
-    raised_at: [u64; 19],
+    raised_at: [u64; CONFIGURABLE],
 }
 
 impl Regs {
@@ -266,7 +273,7 @@ impl Regs {
         traits: Traits,
         description: &PeripheralDescription,
         irqs: Vec<(u32, u32)>,
-        outputs: [NetId; 3],
+        outputs: [NetId; 4],
     ) -> Self {
         Regs {
             traits,
@@ -281,9 +288,9 @@ impl Regs {
             imr: traits.direct,
             emr: 0,
             seen: Time::ZERO,
-            last: [None; 19],
+            last: [None; CONFIGURABLE],
             arriving: Vec::new(),
-            raised_at: [0; 19],
+            raised_at: [0; CONFIGURABLE],
         }
     }
 
@@ -298,7 +305,8 @@ impl Regs {
         if line < PINS {
             Source::Pin(self.port(line, shared).pins[line])
         } else {
-            Source::Signal(self.outputs[line - PINS])
+            let index = if line == COMP3_LINE { 3 } else { line - PINS };
+            Source::Signal(self.outputs[index])
         }
     }
 

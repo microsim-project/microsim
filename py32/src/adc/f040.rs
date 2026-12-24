@@ -53,11 +53,12 @@
 //!
 //! Channels 16 to 18 are the temperature sensor, VREFINT and a third of VCC.
 //! TSVREFE switches the first two on. Channels 21 and 22 are the outputs of the
-//! operational amplifiers (see [`crate::opa`]). A sample of one of them shorter
-//! than tsamp_int, 20 µs, is a finding, and so is a conversion within the
-//! longest that the sensor, VREFINT or VREFBUF takes to start. The test gives
-//! the temperature, as [`Config::temperature`](crate::Config::temperature).
-//! Production measures the sensor and VREFINT: see [`calibration`].
+//! operational amplifiers (see [`crate::opa`]), and channel 23 that of the
+//! PY32F07x's OPA3. A sample of one of them shorter than tsamp_int, 20 µs, is a
+//! finding, and so is a conversion within the longest that the sensor, VREFINT
+//! or VREFBUF takes to start. The test gives the temperature, as
+//! [`Config::temperature`](crate::Config::temperature). Production measures the
+//! sensor and VREFINT: see [`calibration`].
 //!
 //! DMA (section 14.8): with the bit DMA, each result requests a read of ADC_DR
 //! on the signal `<name>_DMA`.
@@ -248,7 +249,8 @@ const PINS: [(char, usize); 16] = [
 const TEMPERATURE: usize = 16;
 const VREFINT: usize = 17;
 const SUPPLY: usize = 18;
-const AMPLIFIERS: [usize; 2] = [21, 22];
+/// Those of the operational amplifiers. The PY32F040 has the first two.
+const AMPLIFIERS: [usize; 3] = [21, 22, 23];
 
 /// tSTAB. Section 14.3.3: "not less than 20 us".
 const START_UP: Time = Time::from_us(20);
@@ -336,7 +338,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             let net = cx.signal(&format!("{name}_{signal}"));
             cx.sim.add_driver(net, INTERNAL)
         }),
-        amplifiers: [0, 1].map(|which| cx.signal(&output_of("OPA", which))),
+        // The PY32F07x has a third: PY32F07X Reference Manual V0.2 section
+        // 16.3.5.
+        amplifiers: (0..if chip.peripheral("COMP3").is_some() { 3 } else { 2 })
+            .map(|which| cx.signal(&output_of("OPA", which)))
+            .collect(),
         divider: ADC_DIVIDER.map(|signal| cx.signal(signal)),
         triggers: ["TIM3", "TIM15"].map(|timer| cx.signal(&trigger_output_of(timer))),
         rails: cx.sim.rails(cx.sim.component()),
@@ -393,7 +399,7 @@ struct Wiring {
     /// RCC_CR's ADC_DIV.
     divider: [NetId; 2],
     /// The outputs of the operational amplifiers.
-    amplifiers: [NetId; 2],
+    amplifiers: Vec<NetId>,
     /// TRGO of TIM3 and of TIM15.
     triggers: [NetId; 2],
     rails: Option<Rails>,
@@ -725,11 +731,17 @@ impl Regs {
         (0..self.length()).try_for_each(|position| self.check_channel(self.listed_at(position)))
     }
 
+    /// The operational amplifier that `channel` is on.
+    fn amplifier(&self, channel: usize) -> Option<NetId> {
+        let which = AMPLIFIERS.iter().position(|&amplifier| amplifier == channel)?;
+        self.wiring.amplifiers.get(which).copied()
+    }
+
     /// Refuse a channel that the chip does not have, or that has no model.
     fn check_channel(&self, channel: usize) -> Result<(), PeripheralFault> {
         match channel {
             0..=SUPPLY => Ok(()),
-            channel if AMPLIFIERS.contains(&channel) => Ok(()),
+            _ if self.amplifier(channel).is_some() => Ok(()),
             _ => refused("a reserved channel of the ADC"),
         }
     }
@@ -765,8 +777,8 @@ impl Regs {
 
     /// The net of a channel that is on a pin, or an amplifier's output.
     fn net(&self, channel: usize, cx: &BusCx) -> NetId {
-        if let Some(which) = AMPLIFIERS.iter().position(|&amplifier| amplifier == channel) {
-            return self.wiring.amplifiers[which];
+        if let Some(output) = self.amplifier(channel) {
+            return output;
         }
         let (port, pin) = PINS[channel];
         cx.shared::<Shared>().inputs[&port].pads[pin].net

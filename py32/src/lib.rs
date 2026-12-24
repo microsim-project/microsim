@@ -34,8 +34,8 @@
 //!
 //! [`py32f071`] and [`py32f072`] have those chips', which are the PY32F040 with
 //! more peripherals: a third comparator and operational amplifier, a DAC and a
-//! USB device, and the PY32F072 a CAN controller. None of those has a model
-//! yet, and neither has the CTC.
+//! USB device, and the PY32F072 a CAN controller. The DAC, the USB device, the
+//! CAN controller and the CTC have no model.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the

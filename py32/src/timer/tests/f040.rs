@@ -9,7 +9,7 @@ use crate::py32f040;
 use crate::testing::Bench as Chip;
 use crate::timer::f040 as model;
 
-const TIM2_BASE: u32 = 0x4000_0000;
+pub(super) const TIM2_BASE: u32 = 0x4000_0000;
 const TIM6_BASE: u32 = 0x4000_1000;
 const TIM7_BASE: u32 = 0x4000_1400;
 const TIM15_BASE: u32 = 0x4001_4000;
@@ -34,7 +34,10 @@ fn chip(base: u32) -> Chip {
 
 /// The same of version `version`.
 fn chip_of(version: &str, base: u32) -> Chip {
-    let config = Config::new(py32f040::device()).revision(version).unwrap();
+    clocked(Config::new(py32f040::device()).revision(version).unwrap(), base)
+}
+
+pub(super) fn clocked(config: Config, base: u32) -> Chip {
     let mut b = Chip::with(config, base);
     b.mcu.set_volts(3.3);
     b.or(0x4002_1034, 0b10_0111) // RCC_IOPENR
@@ -45,7 +48,7 @@ fn chip_of(version: &str, base: u32) -> Chip {
 }
 
 /// Put `pin`, such as PA8, on alternate function `af`.
-fn alternate(b: &mut Chip, pin: &str, af: u32) {
+pub(super) fn alternate(b: &mut Chip, pin: &str, af: u32) {
     let port = u32::from(pin.as_bytes()[1] - b'A');
     let number: u32 = pin[2..].parse().unwrap();
     let gpio = 0x5000_0000 + 0x400 * port;
@@ -56,7 +59,7 @@ fn alternate(b: &mut Chip, pin: &str, af: u32) {
 }
 
 /// A driver outside the chip on `pin`, which holds it low.
-fn drive(b: &mut Chip, pin: &str) -> DriverId {
+pub(super) fn drive(b: &mut Chip, pin: &str) -> DriverId {
     let net = b.mcu.pad(pin).unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
@@ -250,7 +253,7 @@ fn the_output_of_a_timer_without_trgo_starts_another() {
 }
 
 /// The timers with a break, and a pin with BKIN of each.
-const BREAKS: [(u32, &str, u32); 4] = [
+pub(super) const BREAKS: [(u32, &str, u32); 4] = [
     (TIM1_BASE, "PA6", 2),
     (TIM15_BASE, "PA9", 0),
     (TIM16_BASE, "PB5", 2),
@@ -526,7 +529,7 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
 
 // ---- the comparators ----
 
-const SYSCFG: u32 = 0x4001_0000;
+pub(super) const SYSCFG: u32 = 0x4001_0000;
 
 /// The chip with both comparators low from cycle 200 on: PC0 and PB12 at 1 V
 /// against PC4 and PC1 at 2 V. RM sections 16.4.1 and 16.4.3 have them as

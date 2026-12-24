@@ -307,6 +307,7 @@ fn model(kind: &str) -> Option<Model> {
 fn f040_model(kind: &str) -> Option<Parts> {
     Some(match kind {
         "adc_f040" => (adc::f040::add, adc::f040::REGISTERS, &[]),
+        "comp3" => (comp::add_comp3, comp::REGISTERS, comp::SIGNALS),
         "comp_f040" => (comp::add_f040, comp::REGISTERS, comp::SIGNALS),
         "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
@@ -318,6 +319,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "lcd" => (lcd::add, lcd::REGISTERS, &[]),
         "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
         "opa" => (opa::add, opa::REGISTERS, &[]),
+        "opa_f07x" => (opa::add_f07x, opa::REGISTERS, &[]),
         "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
         "spi_f040" => (spi::add_f040, spi::F040_REGISTERS, spi::SIGNALS),
@@ -396,6 +398,7 @@ const KINDS: &[(&str, &str)] = &[
     ("lptim_f002b_c", include_str!("../chips/f0/lptim.toml")),
     ("lptim_f040", include_str!("../chips/f0/lptim.toml")),
     ("opa", include_str!("../chips/f0/opa.toml")),
+    ("opa_f07x", include_str!("../chips/f0/opa.toml")),
     ("pwr", include_str!("../chips/f0/pwr.toml")),
     ("pwr_f002a", include_str!("../chips/f0/pwr_f002a.toml")),
     ("pwr_f002b", include_str!("../chips/f0/pwr_f002b.toml")),
