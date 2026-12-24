@@ -15,6 +15,9 @@ What changes for users of `microsim-avr`.
   the trigger does not reset, as on an ATmega2560. It was timed as one that
   ADSC starts before.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Timer/Counter2 counts asynchronously from TOSC1, with a watch crystal or,
+  with EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR
+  has their busy flags. ASSR faulted before.
 
 ## 0.1.0
 

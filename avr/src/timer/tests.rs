@@ -34,6 +34,7 @@ fn skipping_ahead_matches_counting_tick_by_tick() {
             mode,
             down: mode.slope == Slope::Dual && random().is_multiple_of(2),
             block_compare: random().is_multiple_of(4),
+            compares_off: 0,
         };
         let ticks = u64::from(random() % 1000);
         let mut want = counter;

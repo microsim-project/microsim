@@ -7,6 +7,8 @@ use microsim_core::{Finding, FindingKind};
 
 use super::*;
 
+mod asynchronous;
+
 /// Timer/Counter0 as on the ATmega328P at 16 MHz, with a driver on T0 and a
 /// net for each compare output.
 struct Bench {
@@ -293,8 +295,15 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
     use microsim_core::sim::net::Nets;
 
     let vectors = Vectors::as_on_the_atmega328p();
-    let mut timer =
-        placed(Layout::as_on_the_atmega328p(), vectors, false, None, [None; 2], Vec::new());
+    let mut timer = placed(
+        Layout::as_on_the_atmega328p(),
+        vectors,
+        false,
+        None,
+        [None; 2],
+        Vec::new(),
+        OscillatorPins::Absent,
+    );
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
     let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
     let mut waits = Waits::default();
@@ -583,11 +592,11 @@ fn changing_timer2s_division_while_it_runs_is_undefined() {
 
 /// Section 18.11.8: ASSR's update busy flags are set by writes "when
 /// Timer/Counter2 operates asynchronously", so they read 0 here, and they
-/// are read only. EXCLK and AS2, which clock the timer from TOSC1, are not
-/// modelled.
+/// are read only. EXCLK and AS2 clock the timer from TOSC1, which a timer
+/// without its pins does not have.
 #[test]
-fn timer2_has_assr_without_its_asynchronous_operation() {
-    let what = "Timer/Counter2's asynchronous operation from TOSC1 (EXCLK, AS2)";
+fn timer2_without_its_tosc_pins_faults_on_exclk_and_as2() {
+    let what = "Timer/Counter2's asynchronous operation from TOSC1 without its pins (EXCLK, AS2)";
     let mut bench = tc2();
     bench.write(ASSR, 0x9F, 0).unwrap();
     assert_eq!(bench.read(ASSR, 0), 0);

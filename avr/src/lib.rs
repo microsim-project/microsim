@@ -102,6 +102,10 @@ use microsim_core::sim::net::Square;
 pub struct Shared {
     /// The clock domain of clkI/O, which sleep modes other than idle stop.
     pub io_clock: Option<DomainId>,
+    /// The clock domain of Timer/Counter2, which the timer itself stops and
+    /// starts: it runs from clkI/O or from its oscillator (DS40002211A section
+    /// 20.9).
+    pub timer2_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.

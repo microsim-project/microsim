@@ -60,18 +60,22 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((*comparator, *ain), (23, [pd(6), pd(7)]));
             }
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
-            Model::Timer8 { layout, vectors, asynchronous: false, t, outputs } => {
+            Model::Timer8 { layout, vectors, asynchronous: false, t, outputs, tosc } => {
+                assert_eq!(*tosc, None, "only Timer/Counter2 has TOSC1 and TOSC2");
                 let expected = timer8::Vectors::as_on_the_atmega328p();
                 assert_eq!((layout, vectors), (&Layout::default(), &expected));
                 let pd = |bit| Some(Pin { port: 'D', bit });
                 assert_eq!((*t, *outputs), (pd(4), [pd(6), pd(5)]));
             }
             // Table 12-6 has the vectors, and tables 14-3 and 14-9 OC2A on
-            // PB3 and OC2B on PD3. Timer/Counter2 has no T pin.
-            Model::Timer8 { vectors, asynchronous: true, t, outputs, .. } => {
+            // PB3 and OC2B on PD3. Timer/Counter2 has no T pin. Table 14-3:
+            // TOSC1 on PB6 and TOSC2 on PB7.
+            Model::Timer8 { vectors, asynchronous: true, t, outputs, tosc, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (7, 8, 9));
                 let pin = |port, bit| Some(Pin { port, bit });
                 assert_eq!((*t, *outputs), (None, [pin('B', 3), pin('D', 3)]));
+                let pb = |bit| Pin { port: 'B', bit };
+                assert_eq!(*tosc, Some([pb(6), pb(7)]));
             }
             // DS40002061B table 12-6 has the vectors, table 14-3 ICP1 on
             // PB0, OC1A on PB1 and OC1B on PB2, and table 14-9 T1 on PD5.

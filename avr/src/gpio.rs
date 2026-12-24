@@ -48,11 +48,13 @@ pub enum Takeover {
     /// output, and PORTx still whether an input has its pull-up. This is
     /// the port value override, PVOE and PVOV, of DS40002061B table 14-2.
     PortValue(NetId),
-    /// While this net is high, the pin is the JTAG interface's: the port
-    /// neither drives it nor reads it, and its bit of PINx reads 0. The pin
-    /// has a pull-up if `pull_up`, whatever PORTx and PUD say. Atmel-7766J
-    /// table 10-14.
-    Jtag { enabled: NetId, pull_up: bool },
+    /// While `enabled` is high, the pin is detached from the port: the port
+    /// does not drive it, and the pin has a pull-up if `pull_up`, whatever
+    /// PORTx and PUD say. Its bit of PINx reads 0 unless the port still
+    /// `reads` it. This is the JTAG interface's (Atmel-7766J table 10-14), and
+    /// the timer oscillator's of TOSC1 and TOSC2 (DS40002211A tables 13-22 and
+    /// 13-23).
+    Detached { enabled: NetId, pull_up: bool, reads: bool },
     /// While `enabled` is high, the pin is the peripheral's whatever DDRx
     /// says: it follows `value` while the peripheral drives that, and is an
     /// input otherwise, with its pull-up if PORTx says so. This is the
@@ -68,7 +70,7 @@ impl Takeover {
             Takeover::Output(net)
             | Takeover::Input(net)
             | Takeover::PortValue(net)
-            | Takeover::Jtag { enabled: net, .. } => (net, None),
+            | Takeover::Detached { enabled: net, .. } => (net, None),
             Takeover::Bus { enabled, value } => (enabled, Some(value)),
         };
         iter::once(first).chain(second)
@@ -87,9 +89,9 @@ pub struct Regs {
     nets: [NetId; 8],
     /// Each pin's input, which reads its net against the chip's rails.
     inputs: [Option<InputId>; 8],
-    /// For each pin the JTAG interface can take, the net that is high while
-    /// it does.
-    jtag: [Option<NetId>; 8],
+    /// For each pin that can be detached from the port without the port
+    /// reading it, the net that is high while it is.
+    unread: [Option<NetId>; 8],
 }
 
 /// A port's side of its pins.
@@ -118,14 +120,21 @@ pub type Port = Async<Regs>;
 
 /// A port with its registers at `base`, driving `pins`.
 pub fn port(pins: Pins, base: u16) -> Port {
-    let jtag = pins.takeovers.each_ref().map(|takeovers| {
+    let unread = pins.takeovers.each_ref().map(|takeovers| {
         takeovers.iter().find_map(|&takeover| match takeover {
-            Takeover::Jtag { enabled, .. } => Some(enabled),
+            Takeover::Detached { enabled, reads: false, .. } => Some(enabled),
             _ => None,
         })
     });
-    let regs =
-        Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets, inputs: pins.inputs, jtag };
+    let regs = Regs {
+        base,
+        mask: pins.mask,
+        ddr: 0,
+        port: 0,
+        nets: pins.nets,
+        inputs: pins.inputs,
+        unread,
+    };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
@@ -258,10 +267,10 @@ impl Pins {
                 for &takeover in &self.takeovers[bit] {
                     match takeover {
                         Takeover::Input(net) => output &= nets.level(net) != Level::High,
-                        Takeover::Jtag { enabled, pull_up: jtag }
+                        Takeover::Detached { enabled, pull_up: detached, .. }
                             if nets.level(enabled) == Level::High =>
                         {
-                            (output, pull_up) = (false, jtag);
+                            (output, pull_up) = (false, detached);
                         }
                         Takeover::Bus { enabled, value } if nets.level(enabled) == Level::High => {
                             match nets.level(value) {
@@ -332,8 +341,9 @@ impl Regs {
                 let sample = sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
                 for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
-                    let jtag = self.jtag[bit];
-                    if jtag.is_some_and(|enabled| cx.nets.level_at(enabled, sample) == Level::High)
+                    let unread = self.unread[bit];
+                    if unread
+                        .is_some_and(|enabled| cx.nets.level_at(enabled, sample) == Level::High)
                     {
                         continue;
                     }

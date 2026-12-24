@@ -11,8 +11,13 @@
 //!
 //! Timer/Counter2 is the same timer, with a prescaler of its own that has
 //! other divisions (table 18-9), no Tn, and ASSR for its asynchronous
-//! operation from TOSC1 (section 18.9). Not modelled, and a fault when
-//! selected: that asynchronous operation.
+//! operation from TOSC1 (section 18.9): from a watch crystal between TOSC1
+//! and TOSC2, or with EXCLK from a clock on TOSC1. It then counts in a clock
+//! domain of its own, which the CPU's clock samples. Writes of TCNT2, OCR2x
+//! and TCCR2x wait for TOSC1, and the CPU sees counts and flags late. Not
+//! modelled, and a fault when used: the asynchronous timer in a sleep mode
+//! other than idle, PSRASY and TSM with it, and a clock on TOSC1 that changes
+//! while the timer counts it.
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx connects it and leaves alone
@@ -21,16 +26,19 @@
 use std::iter;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::{self, crystal_circuit, external_clock};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
-use microsim_core::sim::first;
-use microsim_core::sim::net::{DriverId, InputId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, NetId, Square};
+use microsim_core::sim::{Time, first};
 
 use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
-use crate::sleep;
-use crate::timer::{CS, Mode, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer};
+use crate::timer::{
+    CS, HOLD_PRESCALER, Mode, RESET_PRESCALER, SYNCHRONOUS_CLOCKS, TIMER2_CLOCKS, Timer, Tosc,
+};
 pub use crate::timer::{OCFA, OCFB, TOV};
+use crate::{Shared, power, sleep};
 
 // Data-space addresses, of Timer/Counter0 on the ATmega328P.
 pub const TIFR0: u16 = 0x35;
@@ -46,6 +54,48 @@ pub const ASSR: u16 = 0xB6;
 // Bits of TCCRnA and TCCRnB, sections 15.9.1 and 15.9.2.
 const COMB: u8 = 0b11 << 4;
 const WGM2: u8 = 1 << 3;
+
+// Bits of ASSR, DS40002211A section 20.10.6. Each busy flag is that of a
+// register that waits for TOSC1, in this order from bit 4 down.
+const EXCLK: u8 = 1 << 6;
+const AS2: u8 = 1 << 5;
+const BUSY: [u16; 5] = [TCCR0B, TCCR0A, OCR0B, OCR0A, TCNT0];
+
+/// What findings call TOSC1.
+const BY_TOSC1: &str = "TOSC1";
+
+/// Timer/Counter2's oscillator on the chip.
+#[derive(Clone, Copy, Debug)]
+pub struct Oscillator {
+    /// TOSC1, TOSC2 and the chip's ground.
+    pub nets: oscillator::Pins,
+    /// What reads TOSC1, for a clock with EXCLK.
+    pub tosc1: InputId,
+    /// The driver of the net that detaches TOSC1 and TOSC2 from their port for
+    /// a crystal, and that of the one that detaches TOSC1 for a clock.
+    pub crystal: DriverId,
+    pub external: DriverId,
+}
+
+/// What a timer has for asynchronous operation.
+#[derive(Clone, Copy, Debug)]
+pub enum OscillatorPins {
+    /// Nothing: Timer/Counter0, or a timer on its own.
+    Absent,
+    /// TOSC1 and TOSC2 are XTAL1 and XTAL2, which the chip's clock uses.
+    Clock,
+    Free(Oscillator),
+}
+
+/// A write that waits for TOSC1.
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    value: u8,
+    /// The edge that sees the rising edge of TOSC1 that latches it, and the
+    /// time of that edge.
+    at: u64,
+    time: Time,
+}
 
 /// The registers the model implements, and ASSR for a timer that has it.
 pub const REGISTERS: [ModelledRegister; 8] = [
@@ -100,6 +150,26 @@ pub struct Timer8 {
     asynchronous: bool,
     layout: Layout,
     vectors: Vectors,
+    /// What Timer/Counter2 has for its oscillator.
+    oscillator: OscillatorPins,
+    /// EXCLK and AS2.
+    assr: u8,
+    /// The writes that wait for TOSC1, by their busy flag's bit in ASSR.
+    pending: [Option<Pending>; 5],
+    /// The registers that a switch of AS2 may have corrupted and that have not
+    /// been written since, by their busy flag's bit.
+    corrupt: u8,
+    /// The flags that a switch of AS2 may have set and that have not been
+    /// cleared since.
+    unsure: u8,
+    /// The clock on TOSC1 that the timer counts with EXCLK.
+    external: Option<Square>,
+    /// Whether PRTIM2 stops the timer's clock.
+    reduced: bool,
+    /// The sleep mode the chip is in.
+    asleep: Option<sleep::Mode>,
+    /// Whether the timer's own clock domain was last opened, where it has one.
+    running: bool,
 }
 
 impl Timer8 {
@@ -120,7 +190,70 @@ impl Timer8 {
         let clocks = if asynchronous { &TIMER2_CLOCKS } else { &SYNCHRONOUS_CLOCKS };
         let base = Timer::new(0xFF, clocks, 2, false, tn, [a, b, None]);
         let base = if asynchronous { base.with_own_prescaler() } else { base };
-        Timer8 { base, tccrb: 0, asynchronous, layout, vectors }
+        Timer8 {
+            base,
+            tccrb: 0,
+            asynchronous,
+            layout,
+            vectors,
+            oscillator: OscillatorPins::Absent,
+            assr: 0,
+            pending: [None; 5],
+            corrupt: 0,
+            unsure: 0,
+            external: None,
+            reduced: false,
+            asleep: None,
+            running: true,
+        }
+    }
+
+    /// The timer with `oscillator` for its asynchronous operation.
+    #[must_use]
+    pub fn with_oscillator(mut self, oscillator: OscillatorPins) -> Self {
+        self.oscillator = oscillator;
+        self
+    }
+
+    /// Whether AS2 clocks the timer from TOSC1.
+    fn counts_tosc1(&self) -> bool {
+        self.assr & AS2 != 0
+    }
+
+    /// The bit of the busy flag in ASSR of the register at its model's address
+    /// `reg`, if it has one.
+    fn busy_bit(reg: u16) -> Option<usize> {
+        BUSY.iter().position(|&busy| busy == reg)
+    }
+
+    /// Open or close the timer's own clock domain, where it has one, as it runs
+    /// or stops: Timer/Counter2's, which PRTIM2 stops, and a sleep mode that
+    /// stops clkI/O.
+    fn gate(&mut self, cx: &mut BusCx) {
+        let Some(domain) = cx.shared::<Shared>().timer2_clock.filter(|_| self.asynchronous) else {
+            return;
+        };
+        let runs = !self.reduced && !self.asleep.is_some_and(sleep::Mode::stops_io);
+        if runs != self.running {
+            self.running = runs;
+            cx.gate(domain, runs);
+        }
+    }
+
+    /// TOSC1's net, while the timer counts a clock on it with EXCLK.
+    fn external_net(&self) -> Option<NetId> {
+        match self.oscillator {
+            OscillatorPins::Free(oscillator) if self.external.is_some() => {
+                Some(oscillator.nets.input)
+            }
+            _ => None,
+        }
+    }
+
+    /// The busy flags that are set.
+    fn busy(&self) -> u8 {
+        let bits = self.pending.iter().enumerate().filter(|(_, pending)| pending.is_some());
+        bits.fold(0, |busy, (bit, _)| busy | 1 << bit)
     }
 
     /// Catch up with every count at or before `cycle`.
@@ -129,6 +262,16 @@ impl Timer8 {
     /// timers: a PWM counter that is past TOP, as after a write to TCNTn,
     /// and wraps from MAX, and a dual-slope counter with TOP at 0.
     pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.follow_external(cx)?;
+        while let Some((at, bit)) = self.latched_by(cycle) {
+            self.base.count(at, cx.clock);
+            let pending = self.pending[bit].take().expect("the write waits");
+            self.switch_compares();
+            self.apply(BUSY[bit], pending.value, Some(pending.time), cx)?;
+            if let Some(fault) = self.base.undefined.take() {
+                return Err(fault);
+            }
+        }
         self.base.detect_tn(cycle, cx);
         self.base.count(cycle, cx.clock);
         self.base.drive_outputs(cx);
@@ -147,7 +290,46 @@ impl Timer8 {
     /// change still to reach the counter. The timer must have caught up to
     /// `cycle`.
     fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
-        self.base.wakes(cycle, cx).into_iter().min()
+        let latches = self.pending.iter().flatten().map(|pending| pending.at);
+        self.base.wakes(cycle, cx).into_iter().chain(latches.filter(|&at| at > cycle)).min()
+    }
+
+    /// The first write that waits for TOSC1 and is latched at or before
+    /// `cycle`, by the edge that latches it and its busy flag's bit.
+    fn latched_by(&self, cycle: u64) -> Option<(u64, usize)> {
+        let pending = self.pending.iter().enumerate();
+        let latched = pending.filter_map(|(bit, pending)| Some((pending.as_ref()?.at, bit)));
+        latched.filter(|&(at, _)| at <= cycle).min()
+    }
+
+    /// Switch the compare function of each unit off while a write of its
+    /// OCR2x or of TCNT2 waits for TOSC1, and on again after.
+    ///
+    /// DS40002211A section 20.8 and DS40002061B section 18.9: "the Output
+    /// Compare function is disabled during writing to OCR2x or TCNT2". Which
+    /// units a write of TCNT2 disables they do not say. The model has it
+    /// disable both.
+    fn switch_compares(&mut self) {
+        let waits = |reg| Self::busy_bit(reg).is_some_and(|bit| self.pending[bit].is_some());
+        let tcnt = if waits(TCNT0) { 0b11 } else { 0 };
+        let a = u8::from(waits(OCR0A));
+        let b = u8::from(waits(OCR0B)) << 1;
+        self.base.counter.compares_off = tcnt | a | b;
+    }
+
+    /// Fault if the clock on TOSC1 that the timer counts with EXCLK has
+    /// changed or gone.
+    fn follow_external(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let (Some(clock), OscillatorPins::Free(oscillator)) = (self.external, self.oscillator)
+        else {
+            return Ok(());
+        };
+        if external_clock(cx.nets, oscillator.tosc1).map(|found| found.clock) != Some(clock) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of the clock on TOSC1 while Timer/Counter2 counts it (ASSR EXCLK)",
+            });
+        }
+        Ok(())
     }
 
     /// The CPU has started the handler for `vector`, which clears its flag.
@@ -158,21 +340,37 @@ impl Timer8 {
     }
 
     /// Read the register at `addr` during `cx.cycle`.
+    ///
+    /// DS40002211A section 20.10.6: with AS2 set, the CPU reads TCNT2 "the
+    /// actual timer value", which it sees 3 cycles late, and OCR2x and TCCR2x
+    /// from their temporary registers, which hold what was last written.
     pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
-        Ok(match self.layout.model(addr) {
-            TIFR0 => self.base.tifr,
+        let reg = self.layout.model(addr);
+        if Self::busy_bit(reg).is_some_and(|bit| self.corrupt & 1 << bit != 0) {
+            return Err(PeripheralFault::Undefined {
+                what: "a read of a register of Timer/Counter2 that a switch of AS2 may have \
+                       corrupted, before it is written (ASSR)",
+            });
+        }
+        if reg == TIFR0 && self.unsure != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a read of TIFR2 after a switch of AS2, before its flags are cleared (ASSR)",
+            });
+        }
+        let waiting = Self::busy_bit(reg).and_then(|bit| self.pending[bit]);
+        Ok(match reg {
+            _ if reg != TCNT0 && waiting.is_some() => waiting.expect("it waits").value,
+            TIFR0 => self.base.tifr_read(cx.cycle),
             TCCR0A => self.base.tccra,
             // FOCnA and FOCnB always read as 0 (section 15.9.2).
             TCCR0B => self.tccrb,
-            TCNT0 => self.base.counter.tcnt as u8,
+            TCNT0 => self.base.tcnt_read(cx.cycle) as u8,
             // In a PWM mode the CPU reads OCRnx's buffer (section 15.5.2).
             OCR0A => self.base.ocr(0) as u8,
             OCR0B => self.base.ocr(1) as u8,
             TIMSK0 => self.base.timsk,
-            // In synchronous operation the update busy flags are clear: no
-            // write waits to cross to TOSC1's clock (section 18.11.8).
-            ASSR => 0,
+            ASSR => self.assr | self.busy(),
             _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
         })
     }
@@ -180,12 +378,66 @@ impl Timer8 {
     /// Write a register. The new value takes effect at the clock edge
     /// `cx.cycle`. A count at that same edge still sees the old value, and a
     /// write to TCNTn wins over it.
+    ///
+    /// DS40002211A section 20.8: with AS2 set, a write of TCNT2, OCR2x or
+    /// TCCR2x goes to a temporary register, "latched after two positive edges
+    /// on TOSC1", until which its busy flag in ASSR is set. It takes effect at
+    /// the edge of the CPU's clock that sees the second, and FOC2x then. A
+    /// write while the flag is set "might get corrupted and cause an
+    /// unintentional interrupt to occur" (section 20.10.6), which faults.
     pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
-        match self.layout.model(addr) {
+        let reg = self.layout.model(addr);
+        let bit = Self::busy_bit(reg);
+        if let Some(bit) = bit {
+            self.corrupt &= !(1 << bit);
+        }
+        match (reg, bit) {
+            (ASSR, _) => self.write_assr(value, cx)?,
+            (_, Some(bit)) if self.counts_tosc1() => {
+                if self.pending[bit].is_some() {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a write of a register of Timer/Counter2 while its update busy flag \
+                               is set (ASSR)",
+                    });
+                }
+                let rises = self.base.tosc.expect("the timer counts TOSC1").rises;
+                let time = rises.nth_after(cx.time(), 2).expect("an edge before the end of time");
+                let at = crate::timer::edge_seeing(cx.clock, time);
+                self.pending[bit] = Some(Pending { value, at, time });
+                self.switch_compares();
+            }
+            _ => self.apply(reg, value, None, cx)?,
+        }
+        self.base.drive_outputs(cx);
+        self.base.drive_triggers(cx);
+        Ok(())
+    }
+
+    /// Write the register at its model's address `reg` now, or as TOSC1's edge
+    /// at `latched` latches it.
+    fn apply(
+        &mut self,
+        reg: u16,
+        value: u8,
+        latched: Option<Time>,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match reg {
             // Flags are cleared by writing 1 to them (section 15.9.7).
-            TIFR0 => self.base.tifr &= !(value & self.base.flags),
-            TIMSK0 => self.base.timsk = value & self.base.flags,
+            TIFR0 => {
+                self.base.tifr &= !(value & self.base.flags);
+                self.unsure &= !value;
+            }
+            TIMSK0 => {
+                if value & self.unsure != 0 {
+                    return Err(PeripheralFault::Undefined {
+                        what: "enabling an interrupt of Timer/Counter2 after a switch of AS2, \
+                               before its flag is cleared (ASSR, TIMSK2)",
+                    });
+                }
+                self.base.timsk = value & self.base.flags;
+            }
             // Bits 3 and 2 are reserved and read as 0.
             TCCR0A => {
                 let tccra = value & !0b1100;
@@ -196,8 +448,18 @@ impl Timer8 {
                 // Bits 5 and 4 are reserved and read as 0. FOCnA and FOCnB,
                 // in bits 7 and 6, are strobes that act in the new mode.
                 let tccrb = value & (WGM2 | CS);
+                if tccrb & CS != 0 && self.corrupt != 0 {
+                    return Err(PeripheralFault::Undefined {
+                        what: "starting Timer/Counter2 after a switch of AS2 before TCNT2, OCR2x \
+                               and TCCR2x are written (ASSR)",
+                    });
+                }
                 let mode = Self::mode(self.base.tccra, tccrb)?;
+                let starts = self.base.cs & CS == 0 && tccrb & CS != 0;
                 self.base.select_clock(tccrb & CS, cx)?;
+                if let Some(time) = latched.filter(|_| starts) {
+                    self.base.start_tosc_prescaler(time);
+                }
                 self.base.set_mode(mode, self.base.tccra);
                 self.tccrb = tccrb;
                 self.base.force(value.reverse_bits() & 0b11);
@@ -205,19 +467,133 @@ impl Timer8 {
             TCNT0 => self.base.write_tcnt(u16::from(value)),
             OCR0A => self.base.write_ocr(0, u16::from(value)),
             OCR0B => self.base.write_ocr(1, u16::from(value)),
-            // EXCLK and AS2 select TOSC1 (section 18.11.8). The rest read
-            // only.
-            ASSR if value & 0x60 != 0 => {
+            _ => unreachable!("not an 8-bit timer register: {reg:#x}"),
+        }
+        Ok(())
+    }
+
+    /// Write ASSR: EXCLK and AS2 select TOSC1 (section 20.10.6). The rest read
+    /// only.
+    ///
+    /// Section 20.8: switching AS2 may corrupt TCNT2, OCR2x and TCCR2x, so
+    /// reading one of them before it is written faults, and so does starting
+    /// the timer before all are. The timer stands until then. It may set the
+    /// interrupt flags too: reading TIFR2 or enabling an interrupt faults until
+    /// they are cleared. The safe procedure there has the interrupts disabled
+    /// first, so a switch with one enabled faults, and so does one while a
+    /// write waits for TOSC1. EXCLK "should be done before asynchronous
+    /// operation is selected": a change of it with AS2 set, or in the write
+    /// that sets AS2, faults.
+    fn write_assr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let assr = value & (EXCLK | AS2);
+        let oscillator = match self.oscillator {
+            _ if assr == 0 && self.assr == 0 => return Ok(()),
+            OscillatorPins::Free(oscillator) => oscillator,
+            OscillatorPins::Absent => {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "Timer/Counter2's asynchronous operation from TOSC1 (EXCLK, AS2)",
+                    what: "Timer/Counter2's asynchronous operation from TOSC1 without its pins \
+                           (EXCLK, AS2)",
                 });
             }
-            ASSR => {}
-            _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
+            OscillatorPins::Clock => {
+                return Err(PeripheralFault::Undefined {
+                    what: "Timer/Counter2's asynchronous operation on a chip that runs from \
+                           XTAL1 and XTAL2, which are TOSC1 and TOSC2 (ASSR, CKSEL)",
+                });
+            }
+        };
+        let changed = assr ^ self.assr;
+        if changed & EXCLK != 0 && (assr | self.assr) & AS2 != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of EXCLK with AS2 set, or as it is set (ASSR)",
+            });
         }
-        self.base.drive_outputs(cx);
-        self.base.drive_triggers(cx);
+        if changed & AS2 != 0 {
+            if self.base.timsk != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "a switch of Timer/Counter2's clock with its interrupts enabled \
+                           (ASSR AS2, TIMSK2)",
+                });
+            }
+            if self.busy() != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "a switch of Timer/Counter2's clock while a write waits for TOSC1 \
+                           (ASSR AS2)",
+                });
+            }
+            self.base.select_clock(0, cx)?;
+            self.tccrb &= !CS;
+            self.external = None;
+            self.base.tosc = None;
+            if assr & AS2 != 0 {
+                let clock = self.tosc1_clock(oscillator, assr & EXCLK != 0, cx)?;
+                self.base.tosc = Some(Tosc { rises: clock.rises(), prescaler_from: cx.time() });
+            }
+            self.corrupt = (1 << BUSY.len()) - 1;
+            self.unsure = self.base.flags;
+        }
+        self.assr = assr;
+        let detached = |exclk: bool| assr & AS2 != 0 && (assr & EXCLK != 0) == exclk;
+        let level = |on: bool| if on { Drive::High } else { Drive::Low };
+        cx.drive(oscillator.crystal, level(detached(false)));
+        cx.drive(oscillator.external, level(detached(true)));
         Ok(())
+    }
+
+    /// The clock that AS2 selects: a clock on TOSC1 with EXCLK, and the
+    /// oscillator of the crystal between TOSC1 and TOSC2 otherwise.
+    ///
+    /// The crystal oscillates from its start-up time on, where it gives one,
+    /// and at once otherwise, as the chip's own crystal oscillator does.
+    /// Sections 10.11 and 20.8 have "a 32.768kHz watch crystal or a external
+    /// clock source", and "the CPU main clock frequency must be more than four
+    /// times the Oscillator frequency": a clock that is not faults.
+    // TODO: measure on hardware how long a watch crystal takes to start.
+    fn tosc1_clock(
+        &mut self,
+        oscillator: Oscillator,
+        exclk: bool,
+        cx: &mut BusCx,
+    ) -> Result<Square, PeripheralFault> {
+        let clock = if exclk {
+            let Some(found) = external_clock(cx.nets, oscillator.tosc1) else {
+                return Err(PeripheralFault::Undefined {
+                    what: "Timer/Counter2's asynchronous operation without a clock on TOSC1 \
+                           (ASSR EXCLK)",
+                });
+            };
+            if let Some(finding) = found.check_levels(oscillator.nets.input, cx.time(), BY_TOSC1) {
+                cx.report(finding);
+            }
+            self.external = Some(found.clock);
+            found.clock
+        } else {
+            let circuit = match crystal_circuit(cx.nets, oscillator.nets) {
+                Ok(Some(circuit)) => circuit,
+                Ok(None) => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "Timer/Counter2's asynchronous operation without a crystal between \
+                               TOSC1 and TOSC2 (ASSR AS2)",
+                    });
+                }
+                Err(_) => {
+                    return Err(PeripheralFault::Undefined {
+                        what: "Timer/Counter2's asynchronous operation with TOSC1 and TOSC2 in a \
+                               circuit that is not a crystal oscillator's (ASSR AS2)",
+                    });
+                }
+            };
+            let start_up = circuit.crystal.start_up.unwrap_or(Time::ZERO);
+            Square::new(circuit.crystal.frequency, cx.time() + start_up)
+        };
+        let fast_enough = clock.hz().is_some_and(|hz| cx.clock.nominal_hz() > 4 * hz);
+        if !fast_enough {
+            return Err(PeripheralFault::Undefined {
+                what: "Timer/Counter2's oscillator with the CPU's clock not above four times its \
+                       frequency (ASSR AS2)",
+            });
+        }
+        Ok(clock)
     }
 
     /// SBI or CBI, which reach TIFRn only. There only setting a bit does
@@ -249,7 +625,8 @@ impl Timer8 {
 }
 
 /// An 8-bit timer placed where a device has it, as [`Timer8::placed`] says,
-/// whose flags in `triggers` trigger the ADC through their drivers.
+/// whose flags in `triggers` trigger the ADC through their drivers, and which
+/// has `oscillator` for its asynchronous operation.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
@@ -257,10 +634,11 @@ pub fn placed(
     tn: Option<InputId>,
     outputs: [Option<DriverId>; 2],
     triggers: Vec<(u8, Trigger)>,
+    oscillator: OscillatorPins,
 ) -> Async<Timer8> {
     let mut timer = Timer8::placed(layout, vectors, asynchronous, tn, outputs);
     timer.base = timer.base.with_triggers(triggers);
-    Async::new(timer, behaviour)
+    Async::new(timer.with_oscillator(oscillator), behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
@@ -268,7 +646,8 @@ pub fn placed(
 /// that changes a connected output, after a write or a handler entry, which
 /// can move those cycles, and while the counter counts Tn's edges, when Tn
 /// changes. A clock on Tn does so when it starts, ends or becomes another, and
-/// its counts come at other cycles once the CPU's clock changes.
+/// its counts come at other cycles once the CPU's clock changes. So does one on
+/// TOSC1 that the timer counts with EXCLK.
 ///
 /// The work itself is in [`Timer8::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
@@ -280,7 +659,8 @@ async fn behaviour(cx: Cx<Timer8>) {
                 bus.fault(fault);
             }
             let selects: Vec<NetId> = timer.base.trigger_selects().collect();
-            (timer.next_wake(cycle, bus), timer.base.tn_net(bus), selects)
+            let tn = timer.base.tn_net(bus).or_else(|| timer.external_net());
+            (timer.next_wake(cycle, bus), tn, selects)
         });
         let waits = iter::once(cx.written())
             .chain(selects.into_iter().map(|net| cx.changed(net)))
@@ -336,23 +716,67 @@ impl Registers for Timer8 {
     /// DS40002061B section 10.6: Timer/Counter2 keeps running in power-save
     /// mode, and "even if the synchronous clock is running in Power-save, this
     /// clock is only available for Timer/Counter2".
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+    ///
+    /// Timer/Counter2 stops its clock domain itself in a sleep mode that stops
+    /// clkI/O, as the others' stops with clkI/O.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let runs = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::runs_timer2);
         if runs && self.asynchronous && self.base.cs != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "Timer/Counter2 running in power-save or extended standby mode",
             });
         }
+        if self.counts_tosc1() && sleep::stops_io(mode) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer/Counter2's asynchronous operation in a sleep mode other than idle \
+                       (ASSR AS2)",
+            });
+        }
+        self.asleep = mode.and_then(sleep::Mode::of);
+        self.gate(cx);
         self.base.sleep(mode)
     }
 
+    /// The registers as after a reset, which clears AS2 (DS40002211A section
+    /// 20.10.6) and starts the timer's clock again.
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
         let base = self.base.after_reset(&initial.base, cx);
-        *self = Timer8 { base, ..initial.clone() };
+        let running = self.running;
+        *self = Timer8 { base, running, ..initial.clone() };
+        if let OscillatorPins::Free(oscillator) = self.oscillator {
+            cx.drive(oscillator.crystal, Drive::Low);
+            cx.drive(oscillator.external, Drive::Low);
+        }
+        self.gate(cx);
     }
 
+    /// PRR's signals stop and start Timer/Counter2's clock, as the chip's
+    /// gates stop and start the others'. DS40002211A section 11.10.2: PRTIM2
+    /// "shuts down the Timer/Counter2 module in synchronous mode (AS2 is 0)".
+    /// What it does with AS2 set the datasheet does not say, so that faults.
+    ///
+    /// GTCCR's PSRASY with AS2 set waits for TOSC1: "the bit will remain one
+    /// until the prescaler has been reset" (section 21.4.1). When that is the
+    /// datasheet does not say, so that faults, and TSM's hold too.
+    // TODO: measure on hardware when PSRASY resets an asynchronous prescaler.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        let async_only = self.asynchronous && self.counts_tosc1();
+        if async_only && [power::STOP, power::START].contains(&signal) {
+            return Err(PeripheralFault::Undefined {
+                what: "PRTIM2 with Timer/Counter2 asynchronous (PRR, ASSR AS2)",
+            });
+        }
+        if async_only && [HOLD_PRESCALER, RESET_PRESCALER].contains(&signal) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "PSRASY or TSM with Timer/Counter2 asynchronous, whose prescaler they \
+                       reset after edges of TOSC1 (GTCCR, ASSR AS2)",
+            });
+        }
+        if self.asynchronous && [power::STOP, power::START].contains(&signal) {
+            self.reduced = signal == power::STOP;
+            self.gate(cx);
+        }
         self.base.signal(signal, cx)
     }
 }

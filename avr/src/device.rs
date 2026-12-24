@@ -285,6 +285,8 @@ pub(crate) enum Model {
         /// The pins of the compare units' outputs, OCnA and OCnB, where
         /// they have one.
         outputs: [Option<Pin>; 2],
+        /// TOSC1 and TOSC2, the pins of Timer/Counter2's oscillator.
+        tosc: Option<[Pin; 2]>,
     },
     Timer16 {
         layout: Layout,
@@ -751,7 +753,15 @@ fn plan_8_bits(
     let t = planner.optional_pin(peripheral, "T")?;
     let outputs =
         [planner.optional_pin(peripheral, "OCA")?, planner.optional_pin(peripheral, "OCB")?];
-    let model = Model::Timer8 { layout, vectors, asynchronous, t, outputs };
+    let tosc = match [
+        planner.optional_pin(peripheral, "TOSC1")?,
+        planner.optional_pin(peripheral, "TOSC2")?,
+    ] {
+        [Some(tosc1), Some(tosc2)] => Some([tosc1, tosc2]),
+        [None, None] => None,
+        _ => return unsupported(format!("{name} has one of TOSC1 and TOSC2 without the other")),
+    };
+    let model = Model::Timer8 { layout, vectors, asynchronous, t, outputs, tosc };
     planner.add(name, addresses, model);
     Ok(())
 }

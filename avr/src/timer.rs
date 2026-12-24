@@ -106,6 +106,26 @@ pub(crate) const HOLD_PRESCALER: Signal = Signal { number: 2, data: [0; 2] };
 /// is held no longer.
 pub(crate) const RESET_PRESCALER: Signal = Signal { number: 3, data: [0; 2] };
 
+/// The cycles of the CPU's clock from the first edge that sees a count of an
+/// asynchronous timer to the one from which the CPU reads what the count did,
+/// in TIFRn and TCNTn. Its interrupt logic sees a flag from the edge after.
+///
+/// DS40002211A section 20.8 and DS40002061B section 18.9: "the
+/// synchronization of the Interrupt Flags for the asynchronous timer takes
+/// three processor cycles plus one timer cycle". The timer cycle is that of the
+/// count after the one that matches, which raises a compare flag in any timer.
+/// That TCNTn takes as long is the model's: the datasheets say only that it is
+/// read "through a register synchronized to the internal I/O clock domain".
+pub const SYNCHRONISED_AFTER: u64 = 3;
+
+/// The clock that an asynchronous timer counts, clkT2S from TOSC1, and the
+/// time after which its prescaler counts the rising edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tosc {
+    pub rises: Edges,
+    pub prescaler_from: Time,
+}
+
 /// The edges from the one at which the synchroniser sees an edge on Tn to
 /// the count it makes.
 ///
@@ -262,6 +282,8 @@ const DOWN: u16 = 1 << 9;
 const WRAPPED: u16 = 1 << 10;
 /// The counter of a dual-slope mode is at BOTTOM where TOP is 0 too.
 const TOP_AT_BOTTOM: u16 = 1 << 11;
+/// The counter reaches TOP in OCRnA while compare unit A is off.
+const TOP_UNCOMPARED: u16 = 1 << 12;
 
 /// The counter itself, separate from the bookkeeping, so that the same code
 /// advances the real timer and predicts its future.
@@ -284,6 +306,10 @@ pub struct Counter {
     /// compare matches. It does not ignore BOTTOM, as in Microchip's
     /// simulator.
     pub block_compare: bool,
+    /// The compare units whose compare function is off, one bit each, as
+    /// Timer/Counter2's are while a write of OCR2x or TCNT2 waits for TOSC1
+    /// (DS40002211A section 20.8).
+    pub compares_off: u8,
 }
 
 impl Counter {
@@ -305,12 +331,15 @@ impl Counter {
         let mut events = 0;
         if compare {
             for (x, &ocr) in self.ocr[..self.channels].iter().enumerate() {
-                if value == ocr {
+                if value == ocr && self.compares_off & 1 << x == 0 {
                     events |= u16::from(OCFA << x);
                 }
             }
         }
         let at_top = compare && self.top() == Some(value);
+        if at_top && self.mode.top == Top::OcrA && self.compares_off & 1 != 0 {
+            events |= TOP_UNCOMPARED;
+        }
         if at_top && self.mode.top == Top::Icr {
             events |= u16::from(ICF);
         }
@@ -516,6 +545,12 @@ pub struct Timer {
     triggers: Vec<(u8, Trigger)>,
     /// The flags whose trigger is driven high.
     triggering: u8,
+    /// The clock of an asynchronous timer, Timer/Counter2 with AS2 set, while
+    /// it has one.
+    pub tosc: Option<Tosc>,
+    /// For an asynchronous timer, the edge from which the CPU reads the last
+    /// count in TCNTn, and what it read before it.
+    shown: Option<(u64, u16)>,
 }
 
 impl Timer {
@@ -541,6 +576,7 @@ impl Timer {
             mode: Mode::NORMAL,
             down: false,
             block_compare: true,
+            compares_off: 0,
         };
         let compare_flags = (0..channels).fold(0, |flags, x| flags | OCFA << x);
         Timer {
@@ -568,6 +604,8 @@ impl Timer {
             tn_counts: VecDeque::new(),
             triggers: Vec::new(),
             triggering: 0,
+            tosc: None,
+            shown: None,
         }
     }
 
@@ -671,12 +709,58 @@ impl Timer {
         wave.edges_to(level).filter(|_| settled && sampled)
     }
 
-    /// CPU cycles per count, or `None` while the timer is stopped, halted or
-    /// counts Tn.
+    /// CPU cycles per count, or `None` while the timer is stopped, halted,
+    /// counts Tn or counts TOSC1.
     fn division(&self) -> Option<u64> {
         match self.clock() {
-            ClockSelect::Divided(division) if !self.held => Some(division),
+            ClockSelect::Divided(division) if !self.held && self.tosc.is_none() => Some(division),
             _ => None,
+        }
+    }
+
+    /// The rising edges of TOSC1 per count and the clock, while an
+    /// asynchronous timer counts them.
+    fn tosc_division(&self) -> Option<(u64, Tosc)> {
+        match self.clock() {
+            ClockSelect::Divided(division) => self.tosc.map(|tosc| (division, tosc)),
+            _ => None,
+        }
+    }
+
+    /// The counts of an asynchronous timer, `division` rising edges of TOSC1
+    /// each, that the edge `cycle` has seen.
+    fn tosc_counts(tosc: Tosc, division: u64, cycle: u64, clock: &Clock) -> u64 {
+        tosc.rises.between(tosc.prescaler_from, sample_time(clock, cycle)) / division
+    }
+
+    /// The edge that sees the `n`-th count of an asynchronous timer, counting
+    /// from 1, at which it changes the outputs.
+    fn tosc_count_at(tosc: Tosc, division: u64, n: u64, clock: &Clock) -> u64 {
+        let time = tosc.rises.nth_after(tosc.prescaler_from, n * division);
+        edge_seeing(clock, time.expect("a count before the end of time"))
+    }
+
+    /// TCNTn as the CPU reads it at the edge `cycle`: for an asynchronous
+    /// timer, without a count that it does not see yet.
+    pub fn tcnt_read(&self, cycle: u64) -> u16 {
+        match self.shown {
+            Some((from, before)) if cycle < from => before,
+            _ => self.counter.tcnt,
+        }
+    }
+
+    /// TIFRn as the CPU reads it at the edge `cycle`: for an asynchronous
+    /// timer, without the flags that it does not see yet.
+    pub fn tifr_read(&self, cycle: u64) -> u8 {
+        let unseen = (0..6).filter(|&bit| self.tifr & 1 << bit != 0 && self.raised_at[bit] > cycle);
+        self.tifr & !unseen.fold(0, |all, bit| all | 1 << bit)
+    }
+
+    /// Start the prescaler of an asynchronous timer from `time`, an edge of
+    /// TOSC1, after which it counts the rising ones.
+    pub fn start_tosc_prescaler(&mut self, time: Time) {
+        if let Some(tosc) = &mut self.tosc {
+            tosc.prescaler_from = time;
         }
     }
 
@@ -694,6 +778,17 @@ impl Timer {
             let first = self.prescaled(self.synced) / division;
             let ticks = self.prescaled(cycle) / division - first;
             self.advance(ticks, |n| from + (first + n) * division - lead);
+        }
+        if let Some((division, tosc)) = self.tosc_division() {
+            let first = Self::tosc_counts(tosc, division, self.synced, clock);
+            let ticks = Self::tosc_counts(tosc, division, cycle, clock) - first;
+            let seen = |n| Self::tosc_count_at(tosc, division, first + n, clock);
+            if ticks > 0 {
+                self.advance(ticks - 1, |n| seen(n) + SYNCHRONISED_AFTER);
+                let before = self.counter.tcnt;
+                self.advance(1, |_| seen(ticks) + SYNCHRONISED_AFTER);
+                self.shown = Some((seen(ticks) + SYNCHRONISED_AFTER, before));
+            }
         }
         while let Some(counts) = self.tn_counts.pop_front() {
             let due = counts.due(cycle, clock);
@@ -730,6 +825,12 @@ impl Timer {
             if events & TOP_AT_BOTTOM != 0 {
                 undefined.get_or_insert(PeripheralFault::Undefined {
                     what: "a timer counting up and down with TOP at 0",
+                });
+            }
+            if events & TOP_UNCOMPARED != 0 {
+                undefined.get_or_insert(PeripheralFault::Undefined {
+                    what: "Timer/Counter2 reaching TOP in OCR2A while a write of OCR2A or TCNT2 \
+                           waits for TOSC1 (ASSR)",
                 });
             }
             true
@@ -971,6 +1072,7 @@ impl Timer {
     /// Write TCNTn, which blocks a compare match on the next count.
     pub fn write_tcnt(&mut self, value: u16) {
         self.counter.tcnt = value;
+        self.shown = None;
         self.counter.block_compare = true;
     }
 
@@ -1056,7 +1158,8 @@ impl Timer {
         let mode = self.counter.mode;
         let bottom = if matches != 0 && mode.slope == Slope::Single { BOTTOM } else { 0 };
         let undefined = if mode.pwm() { WRAPPED | TOP_AT_BOTTOM } else { 0 };
-        matches | bottom | undefined
+        let uncompared = if self.counter.compares_off & 1 != 0 { TOP_UNCOMPARED } else { 0 };
+        matches | bottom | undefined | uncompared
     }
 
     /// The cycle at which a count next does one of the `wanted` events,
@@ -1082,6 +1185,10 @@ impl Timer {
 
     /// The cycle of the `n`-th count from now, counting from 1, if it is known.
     fn cycle_of(&self, mut n: u64, cx: &BusCx) -> Option<u64> {
+        if let Some((division, tosc)) = self.tosc_division() {
+            let counted = Self::tosc_counts(tosc, division, self.synced, cx.clock);
+            return Some(Self::tosc_count_at(tosc, division, counted + n, cx.clock));
+        }
         if let Some(division) = self.division() {
             let (from, lead) = (self.prescaler_from, self.prescaler_lead);
             let counts = self.prescaled(self.synced) / division + n;
@@ -1120,8 +1227,10 @@ impl Timer {
         let pending = (0..6)
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
+        // An asynchronous timer's CPU sees a flag later than the count.
+        let seen = if self.tosc.is_some() { SYNCHRONISED_AFTER } else { 0 };
         let upcoming =
-            self.next_raise(u16::from(enabled & !self.tifr), cx).map(|raised| raised + 1);
+            self.next_raise(u16::from(enabled & !self.tifr), cx).map(|raised| raised + seen + 1);
         // A match changes a connected output at the count itself, and a flag
         // that triggers the ADC does so as it is raised.
         let output = self.next_raise(self.watched(), cx);

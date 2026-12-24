@@ -1990,11 +1990,50 @@ fn jtag_pins(
         let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
         for (pin, pull_up) in pull_ups {
             let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-            port.take_over(pin.bit, Takeover::Jtag { enabled, pull_up });
+            port.take_over(pin.bit, Takeover::Detached { enabled, pull_up, reads: false });
         }
         let net = |pin: Pin| pins[&pin.port].net(pin.bit);
         (enabled, driver, net(on.tck), net(on.tms))
     })
+}
+
+/// Timer/Counter2's oscillator pins, where the chip has them, with nets of the
+/// chip's own that the timer drives to detach them from their port.
+///
+/// DS40002211A tables 13-22 and 13-23: AS2 detaches TOSC1 from the port,
+/// without its pull-up, and TOSC2 too unless EXCLK is set. With EXCLK, PINx
+/// still reads TOSC1: DIEOV is EXCLK. The extract of the tables has lost the
+/// bar over EXCLK in TOSC2's "AS2 • EXCLK", which the clock on TOSC1 alone
+/// needs. DS40002061B section 9.10: on a chip whose TOSC1 and TOSC2 are XTAL1
+/// and XTAL2 they are the timer's only while the chip runs from its internal
+/// RC oscillator.
+fn tosc_pins(
+    device: &Device,
+    clock_pins: &[Pin],
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<Tosc> {
+    let tosc = device.models.iter().find_map(|planned| match &planned.model {
+        Model::Timer8 { tosc, .. } => *tosc,
+        _ => None,
+    })?;
+    if tosc.iter().any(|pin| clock_pins.contains(pin)) {
+        return Some(Tosc::Clock);
+    }
+    let crystal = sim.add_net("TOSC CRYSTAL");
+    let external = sim.add_net("TOSC EXCLK");
+    let net = |pin: Pin| pins[&pin.port].net(pin.bit);
+    let ground = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
+    let nets = oscillator::Pins { input: net(tosc[0]), output: net(tosc[1]), ground };
+    let [tosc1, tosc2] = tosc;
+    let detach = |enabled, reads| Takeover::Detached { enabled, pull_up: false, reads };
+    let port = pins.get_mut(&tosc1.port).expect("a pin is on a port");
+    port.take_over(tosc1.bit, detach(crystal, false));
+    port.take_over(tosc1.bit, detach(external, true));
+    let port = pins.get_mut(&tosc2.port).expect("a pin is on a port");
+    port.take_over(tosc2.bit, detach(crystal, false));
+    let [crystal, external] = [crystal, external].map(|net| sim.add_driver(net, INTERNAL));
+    Some(Tosc::Free { pins: tosc, nets, crystal, external })
 }
 
 /// The external memory interface's wires, if the chip has one, and the
@@ -2108,6 +2147,16 @@ struct Wiring<'a> {
     comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
     /// See [`comparator_capture`].
     capture: Option<(comparator::Capture, timer16::Comparator)>,
+    /// See [`tosc_pins`].
+    tosc: Option<Tosc>,
+}
+
+/// Timer/Counter2's oscillator pins, TOSC1 and TOSC2, before their inputs.
+enum Tosc {
+    /// The pins, and the drivers of the nets that detach them from the port.
+    Free { pins: [Pin; 2], nets: oscillator::Pins, crystal: DriverId, external: DriverId },
+    /// They are XTAL1 and XTAL2, which the chip's clock uses.
+    Clock,
 }
 
 impl Wiring<'_> {
@@ -2309,10 +2358,17 @@ fn clocked(
     let mut chip = chip(Io::new(peripherals, map));
     let io_clock = chip.add_domain(DomainId::CHIP, true);
     let mut gates = Vec::new();
+    let mut timer2_clock = None;
     for Planned { name, addresses, model } in &device.models {
         let gated = device.power.gated.iter().find(|gated| gated.name == *name);
         let mut domain = None;
-        if on_io_clock(model) {
+        if let Model::Timer8 { asynchronous: true, .. } = model {
+            // It gates its clock itself, for PRR too.
+            let own = chip.add_domain(DomainId::CHIP, true);
+            let id = chip.io.peripherals.find(name).expect("the models were added");
+            chip.place(id, own);
+            timer2_clock = Some(own);
+        } else if on_io_clock(model) {
             domain = gated.map(|_| chip.add_domain(io_clock, true));
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, domain.unwrap_or(io_clock));
@@ -2324,7 +2380,7 @@ fn clocked(
     let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
     let power = Reduction::new(device.power.bits(), gates);
     chip.io.peripherals.typed_mut::<System>(system).reduce_power(power);
-    let shared = Shared { io_clock: Some(io_clock), ..Shared::default() };
+    let shared = Shared { io_clock: Some(io_clock), timer2_clock, ..Shared::default() };
     chip.with_shared(SharedState::new(shared))
 }
 
@@ -2344,8 +2400,29 @@ fn add_model(
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
             let triggers = Triggers::of_timer(wiring.triggers, name);
-            let timer =
-                timer8::placed(layout.clone(), *vectors, *asynchronous, tn, outputs, triggers);
+            let oscillator = match wiring.tosc {
+                _ if !*asynchronous => timer8::OscillatorPins::Absent,
+                None => timer8::OscillatorPins::Absent,
+                Some(Tosc::Clock) => timer8::OscillatorPins::Clock,
+                Some(Tosc::Free { pins, nets, crystal, external }) => {
+                    let tosc1 = wiring.input(&pins[0]);
+                    timer8::OscillatorPins::Free(timer8::Oscillator {
+                        nets,
+                        tosc1,
+                        crystal,
+                        external,
+                    })
+                }
+            };
+            let timer = timer8::placed(
+                layout.clone(),
+                *vectors,
+                *asynchronous,
+                tn,
+                outputs,
+                triggers,
+                oscillator,
+            );
             peripherals.push(name, timer)
         }
         Model::Timer16 { layout, vectors, channels, icp, t, .. } => {
@@ -2530,6 +2607,7 @@ impl Core for Cpu {
         pins.values_mut().for_each(|port| port.disable_pull_ups_by(pull_ups_disabled));
         let brown_out = brown_out.map(|levels| (levels, sim.add_net("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
+        let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
         let capture = comparator_capture(device, sim);
@@ -2579,6 +2657,7 @@ impl Core for Cpu {
             comparator: comparator
                 .map(|parameters| (comparator_wires(device, &names, sim), parameters)),
             capture,
+            tosc,
         };
         let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
