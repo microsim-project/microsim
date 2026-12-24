@@ -31,17 +31,31 @@
 //! typically 128 kHz (figure 11-7). It times the start-up delay after a reset
 //! too.
 //!
-//! The datasheets leave some things open. In these the model does as
-//! Microchip's simulator core for the ATmega168P:
+//! The datasheets leave some things open. An ATmega2560 on an Elegoo Mega 2560
+//! board (`tests/firmware/watchdog.c`, `tests/atmega2560_watchdog.rs`) settles
+//! these, and the model does as it does:
 //!
-//! - The watchdog starts from zero when it is enabled, without a WDR.
+//! - The watchdog starts from zero when it is enabled, without a WDR, as in
+//!   Microchip's simulator core for the ATmega168P. It counts from the
+//!   oscillator's next edge, a cycle of it later than after WDR, which counts
+//!   from its last. After a WDR while it was stopped it counts from the last
+//!   too (`tests/firmware/sleep.c`).
+//! - A time-out that resets the chip does so three cycles of the oscillator
+//!   later.
+//! - Any write while WDCE is set changes WDE and WDP3:0, also one with WDCE
+//!   set, and one with WDCE and WDE set starts the timed sequence again. One
+//!   that does not start it ends it.
+//!
+//! In these the model does as that simulator core does:
+//!
 //! - A change of WDP3:0 to a time-out shorter than what has been counted times
 //!   out at once. Section 11.8.2 says only that it "can result in a time-out".
+//!   The board times out next where the model does, but the firmware cannot
+//!   tell whether it did at once too.
 //! - The interrupt's vector clears WDIE only while WDE is set, as section
 //!   11.9.2 has it for the interrupt and system reset mode alone.
 //!
-//! Changing the settings with WDCE still set, which that core allows and
-//! section 11.8.2 does not, faults, as does a reserved time-out.
+//! A reserved time-out faults.
 //!
 //! No simulator core has the ATmega16U2's watchdog. Where its datasheet leaves
 //! something open, the model does this:
@@ -56,9 +70,8 @@
 //!   but the time-outs of tables 10-7 to 10-10 are half as long as that makes
 //!   them, and section 10.4.2, figure 10-8 and Microchip's ATDF know none above
 //!   7.
-// TODO: measure on hardware what the datasheets leave open, and how many of
-// the chip's cycles after a time-out the interrupt is requested and the chip
-// reset. The ATmega16U2's own open points need an ATmega16U2.
+// TODO: measure on hardware whether a change of WDP3:0 to a shorter time-out
+// times out at once. The ATmega16U2's own open points need an ATmega16U2.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -122,6 +135,19 @@ impl Kind {
         match self {
             Kind::Single => &[CONTROL],
             Kind::EarlyWarning => &[CONTROL, DIVIDER],
+        }
+    }
+
+    /// The oscillator's edges by which a write that enables the watchdog
+    /// starts its count later than WDR, and those from a time-out to the reset
+    /// it causes. An ATmega2560 on an Elegoo Mega 2560 board has them
+    /// (`tests/firmware/watchdog.c`), and a write after a WDR that came while
+    /// the watchdog was stopped starts it without the delay
+    /// (`tests/firmware/sleep.c`). The ATmega16U2's have not been measured.
+    fn delays(self) -> (u64, u64) {
+        match self {
+            Kind::Single => (1, 3),
+            Kind::EarlyWarning => (0, 0),
         }
     }
 
@@ -190,6 +216,10 @@ pub struct Regs {
     unsettled: bool,
     /// While the watchdog runs.
     count: Option<Count>,
+    /// The cycle at which a time-out resets the chip.
+    reset_at: Option<u64>,
+    /// A WDR came while the watchdog was stopped.
+    restarted_stopped: bool,
 }
 
 pub type Wdt = Async<Regs>;
@@ -217,6 +247,8 @@ pub fn placed(layout: Layout, kind: Kind, vector: u32, hz: u64, always_on: bool)
         halfway: false,
         unsettled: false,
         count: None,
+        reset_at: None,
+        restarted_stopped: false,
     };
     Async::new(regs, behaviour)
 }
@@ -227,7 +259,7 @@ async fn behaviour(cx: Cx<Regs>) {
     cx.running().await;
     cx.access(|regs, bus| {
         regs.wde |= bus.shared::<Shared>().wdrf;
-        regs.start_or_stop(bus);
+        regs.start_or_stop(0, bus);
     });
     loop {
         let wake = cx.access(|regs, bus| {
@@ -271,11 +303,16 @@ impl Regs {
     /// runs.
     fn counted(&self, cx: &BusCx) -> Option<u64> {
         let Count { ticks, edge } = self.count?;
-        Some(ticks + (self.edge(cx) - edge) / self.divider())
+        Some(ticks + self.edge(cx).saturating_sub(edge) / self.divider())
     }
 
     /// Time out if the count is over: table 11-1.
     fn time_out(&mut self, cx: &mut BusCx) {
+        if self.reset_at.is_some_and(|at| at <= cx.cycle) {
+            self.reset_at = None;
+            cx.hold_in_reset(Reset::Watchdog);
+            return;
+        }
         let (Some(count), Some(counted)) = (self.count, self.counted(cx)) else { return };
         let over = counted / self.period() * self.period();
         let halfway = counted - over >= self.ticks();
@@ -293,33 +330,39 @@ impl Regs {
         // "If the interrupt is not executed before the next time-out, a
         // System Reset will be applied": section 11.9.2.
         if self.wde && (!self.wdie || self.wdif) {
-            cx.hold_in_reset(Reset::Watchdog);
+            let at = self.oscillator.time_of_edge(edge + self.kind.delays().1);
+            self.reset_at.get_or_insert(cx.clock.edge_at_or_after(cx.powered_at() + at));
         } else if !self.wdif {
             self.wdif = true;
             self.raised_at = cx.cycle;
         }
     }
 
-    /// The cycle of the next time-out.
+    /// The cycle of the next time-out, or of the reset that one causes.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
+        if self.reset_at.is_some() {
+            return self.reset_at;
+        }
         let Count { ticks, edge } = self.count?;
         let next = if self.halfway { self.period() } else { self.ticks() };
         let over = self.oscillator.time_of_edge(edge + (next - ticks) * self.divider());
         Some(cx.clock.edge_at_or_after(cx.powered_at() + over))
     }
 
-    /// Count from zero.
-    fn restart(&mut self, cx: &BusCx) {
-        self.count = Some(Count { ticks: 0, edge: self.edge(cx) });
+    /// Count from zero, from the oscillator's edge `late` edges after its last.
+    fn restart(&mut self, late: u64, cx: &BusCx) {
+        self.count = Some(Count { ticks: 0, edge: self.edge(cx) + late });
         self.halfway = false;
     }
 
-    /// Run while WDE or WDIE is set, from zero if it did not.
-    fn start_or_stop(&mut self, cx: &BusCx) {
+    /// Run while WDE or WDIE is set, from zero if it did not, from the
+    /// oscillator's edge `late` edges after its last.
+    fn start_or_stop(&mut self, late: u64, cx: &BusCx) {
         if !self.wde && !self.wdie {
             self.count = None;
         } else if self.count.is_none() {
-            self.restart(cx);
+            self.restart(late, cx);
+            self.restarted_stopped = false;
         }
     }
 
@@ -340,16 +383,7 @@ impl Regs {
 
     fn write_wdtcsr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let wdp = value & WDP2_0 | if value & WDP3 != 0 { 0b1000 } else { 0 };
-        let open = self.change_enabled(cx.cycle);
-        let changes = value & WDE == 0 && self.wde || wdp != self.wdp;
-        if open && value & WDCE != 0 && changes {
-            return Err(PeripheralFault::Unmodelled {
-                what: "changing WDE or WDP3:0 with WDCE set (WDTCSR)",
-            });
-        }
-        if value & (WDCE | WDE) == WDCE | WDE {
-            self.wdce_until = Some(cx.cycle + WDCE_CYCLES);
-        } else if open {
+        if self.change_enabled(cx.cycle) {
             if wdp > LAST_WDP {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reserved watchdog time-out (WDTCSR WDP3:0)",
@@ -359,10 +393,14 @@ impl Regs {
             self.wde = self.always_on || cx.shared::<Shared>().wdrf;
             self.wdce_until = None;
         }
+        if value & (WDCE | WDE) == WDCE | WDE {
+            self.wdce_until = Some(cx.cycle + WDCE_CYCLES);
+        }
         self.wde |= value & WDE != 0;
         self.wdie = value & WDIE != 0 && !self.always_on;
         self.wdif &= value & WDIF == 0;
-        self.start_or_stop(cx);
+        let late = if self.restarted_stopped { 0 } else { self.kind.delays().0 };
+        self.start_or_stop(late, cx);
         Ok(())
     }
 
@@ -456,7 +494,9 @@ impl Registers for Regs {
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         debug_assert_eq!(signal, RESTART, "the core has no other signal for the watchdog");
         if self.count.is_some() {
-            self.restart(cx);
+            self.restart(0, cx);
+        } else {
+            self.restarted_stopped = true;
         }
         Ok(())
     }

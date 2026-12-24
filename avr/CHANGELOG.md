@@ -26,6 +26,13 @@ What changes for users of `microsim-avr`.
   with EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR
   has their busy flags. ASSR faulted before. It runs in ADC noise reduction,
   power-save and extended standby mode, and wakes the chip from them.
+- Watchdog: a write that enables it counts from the oscillator's next edge, a
+  cycle of it later than before, unless a WDR came while it was stopped. A
+  time-out resets the chip three cycles of the oscillator later. Both are as
+  on an ATmega2560. The ATmega16U2's watchdog is as before.
+- Watchdog: a write with WDCE set while the timed sequence is open changes the
+  settings, and one with WDCE and WDE set starts the sequence again, as on an
+  ATmega2560. They faulted before.
 - Breaking: uses `microsim-core` 0.2.0.
 >>>>>>> 734a3f9 (avr: Run the asynchronous Timer/Counter2 in the sleep modes)
 

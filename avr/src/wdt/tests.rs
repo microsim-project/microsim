@@ -20,6 +20,15 @@ const MS_16: Time = Time::from_ms(16);
 /// A cycle of the chip, at 16 MHz.
 const CYCLE: Time = Time::from_ps(62_500);
 
+/// A cycle of the oscillator at 128 kHz, by which a write that enables the
+/// watchdog starts its count later than WDR does, as on an ATmega2560 on an
+/// Elegoo Mega 2560 board (`tests/firmware/watchdog.c`).
+const ENABLED: Time = Time::from_ps(7_812_500);
+
+/// Three cycles of the oscillator at 128 kHz, by which the reset comes after
+/// its time-out on that board.
+const RESET: Time = Time::from_ps(3 * 7_812_500);
+
 /// More than an instruction takes, by which a run may go past its deadline.
 const MARGIN: Time = Time::from_ps(62_500 * 4);
 
@@ -92,7 +101,8 @@ fn the_time_outs_are_those_of_table_11_2() {
     for wdp in 0..=9 {
         let bits = if wdp & 8 != 0 { WDP3 } else { 0 } | wdp & 7;
         let mut mcu = chip(|a| set(a, WDIE | bits));
-        assert_eq!(wdif_around(&mut mcu, MS_16 * (1 << wdp)), [false, true], "WDP = {wdp}");
+        let time_out = MS_16 * (1 << wdp) + ENABLED;
+        assert_eq!(wdif_around(&mut mcu, time_out), [false, true], "WDP = {wdp}");
         assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE | bits);
     }
 }
@@ -123,13 +133,15 @@ fn the_watchdog_is_stopped_after_power_on() {
 #[test]
 fn a_time_out_with_wde_set_resets_the_chip() {
     let mut mcu = chip(|a| set(a, WDE | 1));
-    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    let reset = MS_16 * 2 + ENABLED + RESET;
+    run_to(&mut mcu, reset - MARGIN);
     assert_eq!((mcu.cpu.r[21], mcusr(&mut mcu)), (1, MCUSR_PORF));
-    run_to(&mut mcu, MS_16 * 2 + CYCLE * 14);
+    run_to(&mut mcu, reset + CYCLE * 14);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
-    run_to(&mut mcu, MS_16 * 2 + CYCLE * 30);
-    assert_eq!(mcu.chip.running_since(), Some(2 * 256_000 + 15));
+    run_to(&mut mcu, reset + CYCLE * 30);
+    // Four cycles of the oscillator are 500 of the chip.
+    assert_eq!(mcu.chip.running_since(), Some(2 * 256_000 + 500 + 15));
     assert_eq!(mcu.cpu.r[21], 2);
 }
 
@@ -146,13 +158,14 @@ fn the_watchdog_goes_on_with_the_shortest_time_out_after_its_reset() {
         a.brne(skip);
         set(a, WDE | 1);
     });
-    run_to(&mut mcu, MS_16 * 2 + CYCLE * 100);
+    run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET + CYCLE * 100);
     assert_eq!((mcu.cpu.r[21], wdtcsr(&mut mcu)), (2, WDE));
     // The count starts at the oscillator's last edge as the chip leaves
     // reset.
-    run_to(&mut mcu, MS_16 * 3 - MARGIN);
+    let reset = MS_16 * 3 + ENABLED + RESET * 2;
+    run_to(&mut mcu, reset - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, MS_16 * 3 + MARGIN);
+    run_to(&mut mcu, reset + MARGIN);
     assert!(mcu.chip.held_in_reset());
 }
 
@@ -205,9 +218,9 @@ fn with_wdton_programmed_the_watchdog_always_resets_the_chip() {
     let config = || crystal(16_000_000).fuse("SUT", 0b01).program("WDTON");
     let mut mcu = build_for(config(), |a| program(a, |_| {}));
     assert_eq!(wdtcsr(&mut mcu), WDE);
-    run_to(&mut mcu, MS_16 - MARGIN);
+    run_to(&mut mcu, MS_16 + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, MS_16 + MARGIN);
+    run_to(&mut mcu, MS_16 + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
 
@@ -218,9 +231,9 @@ fn with_wdton_programmed_the_watchdog_always_resets_the_chip() {
             a.sei();
         });
     });
-    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    run_to(&mut mcu, MS_16 * 2 + RESET - MARGIN);
     assert_eq!((wdtcsr(&mut mcu), mcu.cpu.r[20]), (WDE | 1, 0));
-    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    run_to(&mut mcu, MS_16 * 2 + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
 }
 
@@ -235,9 +248,9 @@ fn the_interrupt_mode_interrupts_at_every_time_out() {
         a.sei();
     });
     for count in 1..=5 {
-        run_to(&mut mcu, MS_16 * u64::from(count) - MARGIN);
+        run_to(&mut mcu, MS_16 * u64::from(count) + ENABLED - MARGIN);
         assert_eq!(mcu.cpu.r[20], count - 1);
-        run_to(&mut mcu, MS_16 * u64::from(count) + CYCLE * 20);
+        run_to(&mut mcu, MS_16 * u64::from(count) + ENABLED + CYCLE * 20);
         assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (count, WDIE));
     }
     assert_eq!((mcu.cpu.r[21], mcusr(&mut mcu)), (1, MCUSR_PORF));
@@ -253,11 +266,11 @@ fn the_interrupt_and_system_reset_mode_interrupts_and_then_resets() {
         set(a, WDE | WDIE);
         a.sei();
     });
-    run_to(&mut mcu, MS_16 + CYCLE * 20);
+    run_to(&mut mcu, MS_16 + ENABLED + CYCLE * 20);
     assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (1, WDE));
-    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
 }
@@ -289,7 +302,7 @@ fn setting_wdie_after_each_interrupt_puts_the_reset_off() {
         a.sei();
     });
     for count in 1..=4 {
-        run_to(&mut mcu, MS_16 * count + CYCLE * 20);
+        run_to(&mut mcu, MS_16 * count + ENABLED + CYCLE * 20);
         assert_eq!((u64::from(mcu.cpu.r[20]), wdtcsr(&mut mcu)), (count, WDE));
         mcu.write(u32::from(WDTCSR), Size::Byte, (WDE | WDIE).into()).unwrap();
     }
@@ -301,10 +314,10 @@ fn setting_wdie_after_each_interrupt_puts_the_reset_off() {
 #[test]
 fn an_interrupt_not_taken_before_the_next_time_out_resets_the_chip() {
     let mut mcu = chip(|a| set(a, WDE | WDIE));
-    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
-    run_to(&mut mcu, MS_16 * 2 - MARGIN);
+    assert_eq!(wdif_around(&mut mcu, MS_16 + ENABLED), [false, true]);
+    run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, MS_16 * 2 + MARGIN);
+    run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
 }
 
@@ -313,7 +326,7 @@ fn an_interrupt_not_taken_before_the_next_time_out_resets_the_chip() {
 #[test]
 fn wdif_is_cleared_by_writing_a_one() {
     let mut mcu = chip(|a| set(a, WDIE));
-    run_to(&mut mcu, MS_16 + MARGIN);
+    run_to(&mut mcu, MS_16 + ENABLED + MARGIN);
     let addr = u32::from(WDTCSR);
     mcu.write(addr, Size::Byte, WDIE.into()).unwrap();
     assert_eq!(wdtcsr(&mut mcu), WDIF | WDIE);
@@ -334,9 +347,54 @@ fn wdr_starts_the_count_again() {
     });
     // The WDR is a few cycles after 10 ms, which is an edge of the
     // oscillator.
-    run_to(&mut mcu, Time::from_ms(26) - MARGIN);
+    run_to(&mut mcu, Time::from_ms(26) + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, Time::from_ms(26) + MARGIN);
+    run_to(&mut mcu, Time::from_ms(26) + RESET + MARGIN);
+    assert!(mcu.chip.held_in_reset());
+}
+
+/// On an ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/watchdog.c`)
+/// the first time-out after a write enables the watchdog comes a cycle of the
+/// oscillator later than one after WDR, which counts from the oscillator's
+/// last edge.
+#[test]
+fn an_enabling_write_counts_from_an_edge_of_the_oscillator_later_than_wdr() {
+    let mut mcu = chip(|a| set(a, WDIE));
+    assert_eq!(wdif_around(&mut mcu, MS_16 + ENABLED), [false, true]);
+    let mut mcu = chip(|a| {
+        set(a, WDIE);
+        a.wdr();
+    });
+    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
+}
+
+/// On that board a WDR just before the write that enables the watchdog has it
+/// count from the oscillator's last edge (`tests/firmware/sleep.c`), as after
+/// a WDR while it runs.
+// TODO: measure on hardware whether a WDR long before the write does so too.
+#[test]
+fn a_wdr_while_stopped_has_the_enabling_write_count_from_the_last_edge() {
+    let mut mcu = chip(|a| {
+        a.wdr();
+        set(a, WDIE);
+    });
+    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
+}
+
+/// On an ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/watchdog.c`)
+/// the chip runs for three cycles of the oscillator after the time-out that
+/// resets it.
+#[test]
+fn the_reset_comes_three_cycles_of_the_oscillator_after_its_time_out() {
+    let mut mcu = chip(|a| {
+        set(a, WDE);
+        a.wdr();
+    });
+    run_to(&mut mcu, MS_16 + MARGIN);
+    assert_eq!((mcu.chip.held_in_reset(), mcusr(&mut mcu)), (false, MCUSR_PORF));
+    run_to(&mut mcu, MS_16 + RESET - MARGIN);
+    assert!(!mcu.chip.held_in_reset());
+    run_to(&mut mcu, MS_16 + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
 }
 
@@ -415,23 +473,32 @@ fn without_the_sequence_wde_is_only_set_and_the_time_out_kept() {
 }
 
 /// Section 11.8.2 has the second write of the sequence "with the WDCE bit
-/// cleared". What it changes with WDCE set is not modelled: Microchip's
-/// simulator core for the ATmega168P changes the time-out.
+/// cleared". On an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/watchdog.c`) one with WDCE set changes the settings too,
+/// and one with WDCE and WDE set starts the sequence again besides. A write
+/// that changes them and does not start it ends it.
 #[test]
-fn changing_the_settings_with_wdce_set_is_not_modelled() {
-    let what = "changing WDE or WDP3:0 with WDCE set (WDTCSR)";
-    let fault = in_atmega328p(in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
-    for value in [WDCE | WDE | 1, WDCE] {
-        let mut mcu = chip(|a| set(a, value));
-        assert_eq!(mcu.run(1_000), Err(fault.clone()));
-    }
-    // The first write again starts the sequence again.
-    let mut mcu = chip(|a| {
-        a.ldi(16, WDCE | WDE).ldi(17, WDIE).sts(WDTCSR, 16).nop().sts(WDTCSR, 16);
-        a.nop().nop().sts(WDTCSR, 17);
-    });
-    run_to_spin(&mut mcu);
-    assert_eq!(wdtcsr(&mut mcu), WDIE);
+fn a_write_with_wdce_set_changes_the_settings_too() {
+    // Three writes, two cycles apart, and WDTCSR just after them and 10 cycles
+    // later, as the firmware has them.
+    let writes = |values: [u8; 3]| {
+        let mut mcu = chip(|a| {
+            a.ldi(16, values[0]).ldi(17, values[1]).ldi(18, values[2]);
+            a.sts(WDTCSR, 16).sts(WDTCSR, 17).sts(WDTCSR, 18).lds(19, WDTCSR);
+            for _ in 0..8 {
+                a.nop();
+            }
+            a.lds(20, WDTCSR);
+        });
+        run_to_spin(&mut mcu);
+        [mcu.cpu.r[19], mcu.cpu.r[20]]
+    };
+    assert_eq!(writes([0x19, 0x19, 0x19]), [0x19, 0x09]);
+    assert_eq!(writes([0x18, 0x18, 0x41]), [0x41, 0x41]);
+    assert_eq!(writes([0x18, 0x11, 0x11]), [0x01, 0x01]);
+    assert_eq!(writes([0x18, 0x19, 0x08]), [0x08, 0x08]);
+    assert_eq!(writes([0x18, 0x10, 0x10]), [0x00, 0x00]);
+    assert_eq!(writes([0x18, 0x11, 0x42]), [0x41, 0x41]);
 }
 
 /// Section 11.8.2: "a change in the WDP bits can result in a time-out when
@@ -453,11 +520,13 @@ fn a_shorter_time_out_that_has_passed_already_times_out_at_once() {
     let mut mcu = chip(|a| set(a, WDIE | 1));
     run_to(&mut mcu, Time::from_ms(8));
     shorten(&mut mcu);
-    assert_eq!(wdif_around(&mut mcu, MS_16), [false, true]);
+    assert_eq!(wdif_around(&mut mcu, MS_16 + ENABLED), [false, true]);
 }
 
 /// Enabled again, the watchdog counts from zero without a WDR, as in
-/// Microchip's simulator core for the ATmega168P. The datasheet does not say.
+/// Microchip's simulator core for the ATmega168P, and from the oscillator's
+/// next edge, as on an ATmega2560 on an Elegoo Mega 2560 board
+/// (`tests/firmware/watchdog.c`). The datasheet does not say.
 #[test]
 fn the_count_starts_from_zero_when_the_watchdog_is_enabled() {
     let mut mcu = chip(|a| set(a, WDIE));
@@ -467,7 +536,7 @@ fn the_count_starts_from_zero_when_the_watchdog_is_enabled() {
     run_to(&mut mcu, Time::from_ms(30));
     assert_eq!(wdtcsr(&mut mcu), 0);
     mcu.write(addr, Size::Byte, WDIE.into()).unwrap();
-    assert_eq!(wdif_around(&mut mcu, Time::from_ms(46)), [false, true]);
+    assert_eq!(wdif_around(&mut mcu, Time::from_ms(46) + ENABLED), [false, true]);
 }
 
 /// Section 11.8.2: the watchdog counts "cycles of a separate on-chip 128kHz
@@ -492,8 +561,9 @@ fn the_time_out_does_not_follow_the_chips_clock() {
 fn the_time_out_follows_the_oscillators_frequency() {
     let config = crystal(16_000_000).fuse("SUT", 0b01).param("fWDT", "100 kHz").unwrap();
     let mut mcu = build_for(config, |a| program(a, |a| set(a, WDIE)));
-    assert_eq!(wdif_around(&mut mcu, Time::from_us(20_480)), [false, true]);
-    assert_eq!(wdif_around(&mut mcu, Time::from_us(40_960)), [true, true]);
+    // A cycle of the oscillator is 10 µs.
+    assert_eq!(wdif_around(&mut mcu, Time::from_us(20_490)), [false, true]);
+    assert_eq!(wdif_around(&mut mcu, Time::from_us(40_970)), [true, true]);
 }
 
 /// SMCR for power-down mode, with SE: DS40002061B table 10-2.
@@ -511,9 +581,9 @@ fn the_interrupt_wakes_the_chip_from_power_down_mode() {
     run_to(&mut mcu, MS_16 - MARGIN);
     assert!(mcu.cpu.sleeping);
     // 16K CK of start-up time from power-down: table 9-6.
-    run_to(&mut mcu, MS_16 + CYCLE * (16 * 1024));
+    run_to(&mut mcu, MS_16 + ENABLED + CYCLE * (16 * 1024));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[22]), (0, 0));
-    run_to(&mut mcu, MS_16 + CYCLE * (16 * 1024 + 30));
+    run_to(&mut mcu, MS_16 + ENABLED + CYCLE * (16 * 1024 + 30));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[22], mcu.cpu.r[21]), (1, 1, 1));
 }
 
@@ -528,9 +598,9 @@ fn a_reset_by_the_watchdog_ends_power_down_mode() {
         set(a, WDE);
         a.ldi(16, POWER_DOWN).sts(SMCR, 16).sei().sleep().nop();
     });
-    run_to(&mut mcu, MS_16 - MARGIN);
+    run_to(&mut mcu, MS_16 + ENABLED + RESET - MARGIN);
     assert!(mcu.cpu.sleeping);
-    run_to(&mut mcu, MS_16 + CYCLE * 30);
+    run_to(&mut mcu, MS_16 + ENABLED + RESET + CYCLE * 30);
     assert_eq!((mcu.cpu.sleeping, mcu.cpu.r[21]), (false, 2));
 }
 
@@ -551,9 +621,9 @@ fn the_other_chips_have_the_same_watchdog() {
                 a.sei();
             });
         });
-        run_to(&mut mcu, MS_16 + CYCLE * 20);
+        run_to(&mut mcu, MS_16 + ENABLED + CYCLE * 20);
         assert_eq!((mcu.cpu.r[20], wdtcsr(&mut mcu)), (1, WDE), "{name}");
-        run_to(&mut mcu, MS_16 * 2 + MARGIN);
+        run_to(&mut mcu, MS_16 * 2 + ENABLED + RESET + MARGIN);
         assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF, "{name}");
     }
 }
@@ -580,8 +650,8 @@ fn the_watchdog_does_not_run_while_the_chip_is_in_reset() {
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
     mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(100));
-    run_to(&mut mcu, Time::from_ms(116) - MARGIN);
+    run_to(&mut mcu, Time::from_ms(116) + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
-    run_to(&mut mcu, Time::from_ms(116) + MARGIN);
+    run_to(&mut mcu, Time::from_ms(116) + RESET + MARGIN);
     assert!(mcu.chip.held_in_reset());
 }
