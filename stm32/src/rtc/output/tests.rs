@@ -93,7 +93,8 @@ impl Pins {
     }
 
     /// Start the wakeup timer, with `cr` in RTC_CR besides, so that WUTF rises
-    /// at RTCCLK edges 36, 40, 44 and on.
+    /// half a period before RTCCLK edges 40, 44 and on. A revision B STM32G071
+    /// on a NUCLEO-G071RB drove TAMPALRM high at that falling edge.
     fn waking(&mut self, cr: u32) -> &mut Self {
         self.b.set(reg::WUTR, 1);
         let cycle = self.b.edge(33) + 10;
@@ -101,13 +102,18 @@ impl Pins {
         self.cr(WUTE | HALVED | cr)
     }
 
-    /// The level of `pin` before WUTF rises at edge 36, with it, and after
-    /// RTC_SCR clears it.
+    /// The cycle at which WUTF first rises after [`Pins::waking`].
+    fn rise(&self) -> u64 {
+        self.b.edge(40) - self.b.period / 2
+    }
+
+    /// The level of `pin` before WUTF first rises, with it, and after RTC_SCR
+    /// clears it.
     fn levels(&mut self, pin: &str) -> [Level; 3] {
-        let before = self.b.edge(36) - 20;
+        let before = self.rise() - 20;
         self.b.at(before);
         let before = self.level(pin);
-        let with = self.b.edge(36) + 20;
+        let with = self.rise() + 20;
         self.b.at(with);
         let with = self.level(pin);
         self.set(RTC + reg::SCR, WUTF);
@@ -269,7 +275,7 @@ fn idr_reads_0_for_a_pin_that_the_rtc_drives() {
 fn a_system_reset_leaves_the_outputs_on() {
     let mut p = pins();
     p.waking(WAKES | OUT2EN);
-    let cycle = p.b.edge(36) + 20;
+    let cycle = p.rise() + 20;
     p.b.at(cycle);
     assert_eq!(p.level("PA4"), Level::High);
     p.b.mcu.reset(Reset::External).unwrap();
@@ -338,7 +344,7 @@ fn exti_sees_nothing_of_a_pin_that_the_rtc_drives() {
             p.drive("PC13", Drive::PullUp);
         } else {
             p.waking(cr);
-            let cycle = p.b.edge(36) + 20;
+            let cycle = p.rise() + 20;
             p.b.at(cycle);
             assert_eq!(p.level("PC13"), Level::High);
         }

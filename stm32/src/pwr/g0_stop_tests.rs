@@ -241,15 +241,15 @@ fn the_rtc_wakes_the_chip() {
         for key in [rtc::KEY1, rtc::KEY2] {
             b.set(RTC + rtc::reg::WPR, key);
         }
-        // 256 periods of RTCCLK, less one: 7.97 ms after the LSI's start.
+        // The LSI's first edge takes WUTE, and WUTF rises 257.5 periods of
+        // RTCCLK later: 8.05 ms after the LSI's start.
         b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
-        b.stop().after(Time::from_ms(7));
+        b.stop().after(Time::from_ms(8));
         assert!(b.stopped());
         b.after(Time::from_ms(1));
         assert!(!b.stopped(), "LPMS {lpms}");
-        // The LSI starts in 80 µs (DS12232 rev 5 table 42), and WUTF rises at
-        // its edge 240.
-        let rose = began + Time::from_us(80) + Time::from_us(240 * 125 / 4);
+        // The LSI starts in 80 µs (DS12232 rev 5 table 42).
+        let rose = began + Time::from_us(80) + Time::from_ns(2575 * 31_250 / 10);
         let took = b.went(Level::Low) - rose;
         assert!((Time::from_ns(typical)..=Time::from_ns(most)).contains(&took), "{took:?}");
         assert_eq!(b.read(RTC + rtc::reg::SR), rtc::WUTF);

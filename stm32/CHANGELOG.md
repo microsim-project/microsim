@@ -7,6 +7,12 @@ What changes for users of `microsim-stm32`.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.
+- STM32G071: the RTC's wakeup timer restarts its divider at the RTCCLK edge
+  that takes WUTE, and WUTF rises 1.5 periods after (WUT + 1) of its cycles,
+  on a falling edge. Counting ck_spre, it counts the seconds from 1.5 periods
+  after that edge. WUTWF falls and rises one edge after that edge, and stays
+  set in initialisation mode. RTC_WUTR ignores a write while WUTE is set, where
+  it faulted. All as a revision B chip has them.
 - STM32G071: the RTC's calendar ticks on RTCCLK's falling edges, and counts
   from the second edge after INIT is cleared, where it counted from the
   fourth, as a revision B chip does. Reads of RTC_TR, RTC_DR and RTC_SSR, and

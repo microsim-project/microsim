@@ -334,15 +334,18 @@ fn since_edge(began: Time, woke: Time) -> Time {
 /// the wakeup timer. DS12232 rev 5 table 34, tWUSTBY.
 #[test]
 fn an_rtc_interrupt_wakes_the_chip() {
-    for (cr, flag) in [
-        (rtc::ALRAE | rtc::ALRAIE, rtc::ALRAF),
-        (rtc::ALRBE | rtc::ALRBIE, rtc::ALRBF),
-        (rtc::WUTE | rtc::WUTIE, rtc::WUTF),
+    // The wakeup timer's flag rises on a falling edge of RTCCLK, half a
+    // period after the rising one.
+    let half = Time::from_ns(15_625);
+    for (cr, flag, after_edge) in [
+        (rtc::ALRAE | rtc::ALRAIE, rtc::ALRAF, Time::ZERO),
+        (rtc::ALRBE | rtc::ALRBIE, rtc::ALRBF, Time::ZERO),
+        (rtc::WUTE | rtc::WUTIE, rtc::WUTF, half),
     ] {
         let mut b = bench();
-        let began = b.mcu.sim.now();
-        // The alarms at 00:01:00, 7.5 ms on, and the wakeup timer after 256
-        // edges, 8 ms.
+        let began = b.mcu.sim.now() + after_edge;
+        // The alarms at 00:01:00, 7.5 ms on, and the wakeup timer after 257.5
+        // periods, 8.05 ms.
         let alarm = rtc::MSK4 | 1 << 8;
         b.start_rtc().set(RTC + rtc::reg::ALRMAR, alarm).set(RTC + rtc::reg::ALRMBR, alarm);
         b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, cr);
@@ -369,8 +372,9 @@ fn the_wakeup_timer_wakes_the_chip_at_regular_intervals() {
     let mut b = bench();
     b.start_rtc().set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
     let mut woke = Vec::new();
+    // The first time 257.5 periods of RTCCLK after WUTE, 8.05 ms.
     for _ in 0..3 {
-        b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).standby().after(Time::from_ms(8));
+        b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).standby().after(Time::from_ms(9));
         assert!(!b.off());
         woke.push(b.went("PA5", Level::High));
         b.set(RCC_APBENR1, APB1).set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
@@ -468,7 +472,7 @@ fn an_rtc_interrupt_as_the_chip_goes_into_standby_is_not_missed() {
         b
     };
     let mut b = ready();
-    b.standby().after(Time::from_ms(8));
+    b.standby().after(Time::from_ms(9));
     let rise = b.went("PA5", Level::High) - Time::from_us(16);
     let (mut woken, mut refusals) = (0, 0);
     for cycle in 0..80 {

@@ -97,7 +97,7 @@ fn registers_read_their_reset_values_after_an_rtc_domain_reset() {
     b.start(FAST, 0, 0, DR_RESET);
     b.set(reg::ALRMBR, MSK4).set(reg::ALRMBSSR, 1 << 24).set(reg::WUTR, 1);
     b.set(reg::CR, ALRBE | ALRBIE | WUTE | WUTIE | HALVED);
-    b.at(b.mcu.cycles() + 6 * b.period);
+    b.at(b.mcu.cycles() + 7 * b.period);
     assert_eq!(b.read(reg::SR), Ok(ALRBF | WUTF));
     b.mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
     b.mcu.write(RCC_BDCR, Size::Word, 0).unwrap();
@@ -237,14 +237,14 @@ fn an_alarms_registers_take_writes_in_initialisation_mode() {
     assert_eq!((b.read(reg::ALRMAR), b.read(reg::ALRMASSR)), (Ok(MSK4), Ok(1 << 24)));
 }
 
-/// WUTWF is "cleared by hardware in initialization mode".
-///
-/// RM0444 rev 6 section 30.6.4.
+/// WUTWF is "cleared by hardware in initialization mode" (RM0444 rev 6
+/// section 30.6.4). On a revision B STM32G071 on a NUCLEO-G071RB it read 1
+/// there, sampled eight times per RTCCLK period.
 #[test]
-fn wutwf_is_clear_in_initialisation_mode() {
+fn wutwf_stays_set_in_initialisation_mode() {
     let mut b = bench();
     b.enter_init();
-    assert_eq!(b.icsr() & WUTWF, 0);
+    assert_eq!(b.icsr() & WUTWF, WUTWF);
     b.set(reg::ICSR, 0);
     assert_eq!(b.icsr() & WUTWF, WUTWF);
 }
@@ -435,30 +435,63 @@ fn wutf_rises_at(b: &mut Bench, edges: &[u64]) {
     }
 }
 
+/// Run to the falling RTCCLK edges half a period before the edges `edges` in
+/// turn, and check that WUTF rises at each. Clear it after each.
+fn wutf_rises_before(b: &mut Bench, edges: &[u64]) {
+    for &edge in edges {
+        let falling = b.edge(edge) - b.period / 2;
+        b.at(falling - 1);
+        assert_eq!(b.read(reg::SR), Ok(0), "before edge {edge} - 0.5");
+        b.at(falling);
+        assert_eq!(b.read(reg::SR), Ok(WUTF), "at edge {edge} - 0.5");
+        b.set(reg::SCR, WUTF);
+    }
+}
+
 /// WUTF rises every WUT + 1 cycles of RTCCLK divided by 16, 8, 4 or 2.
 ///
-/// RM0444 rev 6 sections 30.6.6 and 30.6.7: the first time "between WUT and
-/// (WUT + 1) ck_wut cycles after WUTE is set".
+/// RM0444 rev 6 sections 30.6.6 and 30.6.7 have the first "between WUT and
+/// (WUT + 1) ck_wut cycles after WUTE is set". On a revision B STM32G071 on a
+/// NUCLEO-G071RB, with the edge s taking the write, the divider restarted at
+/// s, and WUTF rose at the falling edge s + (WUT + 1) div + 1.5, and every
+/// (WUT + 1) div from there on. Measured for each divider, with WUT from 0 to
+/// 5. Here s is 34.
 #[test]
 fn the_wakeup_timer_counts_rtcclk_divided() {
     for (wucksel, wut, edges) in [
-        (0b000, 2, [80, 128, 176]),
-        (0b001, 2, [56, 80, 104]),
-        (0b010, 2, [44, 56, 68]),
-        (0b011, 2, [38, 44, 50]),
-        (0b000, 0, [48, 64, 80]),
-        (0b011, 1, [36, 40, 44]),
+        (0b000, 2, [84, 132, 180]),
+        (0b001, 2, [60, 84, 108]),
+        (0b010, 2, [48, 60, 72]),
+        (0b011, 2, [42, 48, 54]),
+        (0b000, 0, [52, 68, 84]),
+        (0b011, 1, [40, 44, 48]),
     ] {
         let mut b = bench();
         b.unlock().set(reg::WUTR, wut);
         b.at(b.edge(33) + 10).set(reg::CR, WUTE | wucksel);
-        wutf_rises_at(&mut b, &edges);
+        wutf_rises_before(&mut b, &edges);
+    }
+}
+
+/// On a revision B STM32G071 on a NUCLEO-G071RB, WUTE was taken at the first
+/// RTCCLK edge at least about 15 cycles after the write, as INIT and ALRAE
+/// were.
+#[test]
+fn wute_is_taken_at_the_first_edge_at_least_15_cycles_after_the_write() {
+    for (before, first) in [(15, 16), (14, 17)] {
+        let mut b = bench();
+        b.unlock().set(reg::WUTR, 1);
+        b.at(b.edge(10) - before).set(reg::CR, WUTE | HALVED);
+        wutf_rises_before(&mut b, &[first, first + 4]);
     }
 }
 
 /// With WUCKSEL at 10x the wakeup timer counts the calendar's seconds.
 ///
-/// RM0444 rev 6 sections 30.3.7 and 30.6.7.
+/// RM0444 rev 6 sections 30.3.7 and 30.6.7. On a revision B STM32G071 on a
+/// NUCLEO-G071RB, with the edge s taking the write, it counted the seconds
+/// that rolled over from s + 1.5 on, and WUTF rose at the rising edge after
+/// the (WUT + 1)th, then every WUT + 1 seconds.
 #[test]
 fn the_wakeup_timer_counts_seconds() {
     for wucksel in [CK_SPRE, CK_SPRE | 1] {
@@ -475,6 +508,22 @@ fn the_wakeup_timer_counts_seconds() {
     }
 }
 
+/// On a revision B STM32G071 on a NUCLEO-G071RB, with the edge s taking WUTE,
+/// the wakeup timer counted ck_spre's seconds that rolled over at s + 1.5 or
+/// later, that one included.
+#[test]
+fn ck_spre_counts_the_seconds_from_one_and_a_half_periods_after_wute() {
+    // A second every eight edges, rolling over at `from` + 7.5 and 15.5. With
+    // s at `from` + 6 the first counts, with s at `from` + 7 it does not.
+    for (taken, wutf) in [(6, 8), (7, 16)] {
+        let mut b = bench();
+        let from = b.start(0x0001_0003, 0, 0, DR_RESET);
+        b.set(reg::WUTR, 0);
+        b.at(b.edge(from + taken - 1) + 10).set(reg::CR, WUTE | CK_SPRE);
+        wutf_rises_at(&mut b, &[from + wutf, from + wutf + 8]);
+    }
+}
+
 /// With WUCKSEL at 11x, 2^16 is added to WUT.
 ///
 /// RM0444 rev 6 sections 30.6.6 and 30.6.7.
@@ -485,8 +534,10 @@ fn the_wakeup_timer_counts_seconds_with_17_bits() {
         // A second at each edge.
         let from = b.start(0, 0, 0, DR_RESET);
         b.set(reg::WUTR, 1);
+        // s is `from` + 6, and the first second counted rolls over at
+        // `from` + 7.5.
         b.at(b.edge(from + 5)).set(reg::CR, WUTE | wucksel);
-        wutf_rises_at(&mut b, &[from + 5 + 0x1_0002, from + 5 + 2 * 0x1_0002]);
+        wutf_rises_at(&mut b, &[from + 7 + 0x1_0002, from + 7 + 2 * 0x1_0002]);
     }
 }
 
@@ -497,16 +548,17 @@ fn the_wakeup_timer_counts_seconds_with_17_bits() {
 fn wutf_requests_the_interrupt_with_wutie() {
     let mut b = bench();
     b.unlock().set(reg::WUTR, 9);
+    // Edge 2 takes WUTE: WUTF at edges 2 + 160 + 1.5 and 2 + 320 + 1.5.
     b.at(b.edge(1)).set(reg::CR, WUTE);
-    b.at(b.edge(16 * 10));
+    b.at(b.edge(164));
     assert_eq!((b.read(reg::SR), b.read(reg::MISR), b.requested()), (Ok(WUTF), Ok(0), false));
     b.set(reg::CR, WUTE | WUTIE);
     assert_eq!((b.read(reg::MISR), b.requested()), (Ok(WUTF), true));
     b.set(reg::SCR, WUTF);
     assert_eq!((b.read(reg::SR), b.read(reg::MISR), b.requested()), (Ok(0), Ok(0), false));
-    b.at(b.edge(16 * 20) - 1);
+    b.at(b.edge(324) - b.period / 2 - 1);
     assert!(!b.requested());
-    b.at(b.edge(16 * 20));
+    b.at(b.edge(324) - b.period / 2);
     assert!(b.requested());
 }
 
@@ -514,16 +566,26 @@ fn wutf_requests_the_interrupt_with_wutie() {
 /// edge after WUTE is cleared.
 ///
 /// RM0444 rev 6 sections 30.3.8, 30.6.4, 30.6.6 and 30.6.7: "When the wake-up
-/// timer is disabled, wait for WUTWF=1 before enabling it again."
+/// timer is disabled, wait for WUTWF=1 before enabling it again." On a
+/// revision B STM32G071 on a NUCLEO-G071RB, with the edge s taking the write,
+/// WUTWF fell at s + 1 after WUTE was set and rose at s + 1 after it was
+/// cleared, and RTC_WUTR ignored a write while WUTE was set. Not measured: a
+/// write of it while WUTE is set and WUTWF still reads 1, which the model
+/// refuses.
 #[test]
 fn the_wakeup_timer_takes_a_setting_only_while_wutwf_is_set() {
     let wutr = refused("a write to RTC_WUTR while WUTE is set or WUTWF clear");
     let wucksel = refused("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
     let mut b = bench();
-    b.unlock().set(reg::WUTR, 100).set(reg::CR, WUTE);
-    assert_eq!(b.read(reg::WUTR), Ok(100));
+    b.unlock();
+    b.at(b.edge(10) + 10).set(reg::WUTR, 100).set(reg::CR, WUTE);
+    assert_eq!(b.icsr() & WUTWF, WUTWF, "until edge 12");
+    let early = refused("a write to RTC_WUTR after WUTE is set, while WUTWF still reads 1");
+    assert_eq!(b.write(reg::WUTR, 5), early);
+    b.at(b.edge(12));
     assert_eq!(b.icsr() & WUTWF, 0);
-    assert_eq!(b.write(reg::WUTR, 5), wutr);
+    b.set(reg::WUTR, 5);
+    assert_eq!(b.read(reg::WUTR), Ok(100), "ignored");
     assert_eq!(b.write(reg::CR, WUTE | 1), wucksel);
     assert_eq!(b.write(reg::CR, 1), wucksel);
     b.at(b.edge(20) + 10).set(reg::CR, 0);
@@ -535,27 +597,27 @@ fn the_wakeup_timer_takes_a_setting_only_while_wutwf_is_set() {
     assert_eq!(b.write(reg::CR, WUTE), again);
     b.at(b.edge(22));
     assert_eq!(b.icsr() & WUTWF, WUTWF);
+    // Edge 23 takes WUTE. The former count is gone.
     b.set(reg::WUTR, 0).set(reg::CR, WUTE | 1);
-    // The former count is gone.
-    wutf_rises_at(&mut b, &[24, 32]);
+    wutf_rises_before(&mut b, &[33, 41]);
 }
 
 /// In initialisation mode the wakeup timer takes a setting whatever WUTWF is,
 /// once WUTE is clear, and counts RTCCLK there.
 ///
 /// RM0444 rev 6 section 30.3.8: "This step must be skipped in calendar
-/// initialization mode."
+/// initialization mode." RTC_WUTR ignores a write while WUTE is set, as on a
+/// revision B STM32G071.
 #[test]
 fn the_wakeup_timer_takes_a_setting_in_initialisation_mode() {
     let mut b = bench();
     b.unlock().set(reg::CR, WUTE);
     b.enter_init();
-    assert_eq!(
-        b.write(reg::WUTR, 0),
-        refused("a write to RTC_WUTR while WUTE is set or WUTWF clear")
-    );
+    b.set(reg::WUTR, 0);
+    assert_eq!(b.read(reg::WUTR), Ok(WUTR_RESET));
+    // Edge 11 takes WUTE.
     b.at(b.edge(10)).set(reg::CR, 0).set(reg::WUTR, 1).set(reg::CR, WUTE | HALVED);
-    wutf_rises_at(&mut b, &[14, 18]);
+    wutf_rises_before(&mut b, &[17, 21]);
 }
 
 /// The wakeup timer counts RTCCLK on through initialisation mode.
@@ -565,11 +627,12 @@ fn the_wakeup_timer_takes_a_setting_in_initialisation_mode() {
 fn the_wakeup_timer_counts_through_initialisation_mode() {
     let mut b = bench();
     b.unlock().set(reg::WUTR, 1);
+    // Edge 2 takes WUTE.
     b.at(b.edge(1)).set(reg::CR, WUTE);
     b.enter_init();
-    wutf_rises_at(&mut b, &[32, 64]);
+    wutf_rises_before(&mut b, &[36, 68]);
     b.set(reg::ICSR, 0);
-    wutf_rises_at(&mut b, &[96]);
+    wutf_rises_before(&mut b, &[100]);
 }
 
 /// The settings that the manual rules out, and those whose edges the model does
@@ -610,12 +673,14 @@ fn a_wakeup_timer_the_model_cannot_follow_is_refused() {
 #[test]
 fn wutf_is_not_to_be_cleared_as_it_rises_again() {
     let mut b = bench();
+    // Edge 0 takes WUTE: WUTF rises half a period before edges 18, 34 and on.
     b.unlock().set(reg::WUTR, 0).set(reg::CR, WUTE);
-    b.at(b.edge(64) - 751).set(reg::SCR, WUTF);
-    b.at(b.edge(64) - 10).set(reg::SCR, WUTF);
-    b.at(b.edge(80));
+    let rise = |b: &Bench, k| b.edge(k) - b.period / 2;
+    b.at(rise(&b, 66) - 751).set(reg::SCR, WUTF);
+    b.at(rise(&b, 66) - 10).set(reg::SCR, WUTF);
+    b.at(b.edge(82));
     assert_eq!(b.read(reg::SR), Ok(WUTF));
-    b.at(b.edge(96) - 749);
+    b.at(rise(&b, 98) - 749);
     let refusal =
         refused("clearing the RTC's WUTF less than 1.5 RTCCLK periods before it rises again");
     assert_eq!(b.write(reg::SCR, WUTF), refusal);
@@ -636,7 +701,8 @@ fn a_system_reset_leaves_the_wakeup_timer_counting() {
     b.mcu.reset(Reset::External).unwrap();
     enable(&mut b);
     assert_eq!((b.read(reg::WUTR), b.read(reg::CR)), (Ok(2), Ok(WUTE | WUTIE)));
-    wutf_rises_at(&mut b, &[48, 96]);
+    // Edge 2 took WUTE.
+    wutf_rises_before(&mut b, &[52, 100]);
 }
 
 /// RCC refuses to stop RTCCLK while the wakeup timer counts, and until WUTWF is
@@ -668,7 +734,7 @@ fn wufi_is_set_while_the_rtc_requests_its_interrupt() {
         enable(b);
         b.mcu.write(RCC_BDCR, Size::Word, FROM_LSI).unwrap();
         b.unlock().set(reg::WUTR, 7).set(reg::CR, WUTE | HALVED);
-        b.at(b.mcu.cycles() + READY + 17 * b.period);
+        b.at(b.mcu.cycles() + READY + 18 * b.period);
         assert!(!wufi(b), "without WUTIE");
         b.set(reg::CR, WUTE | WUTIE | HALVED);
         assert!(wufi(b));

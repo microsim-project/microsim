@@ -141,22 +141,27 @@
 //! and 30.4).
 //!
 //! The wakeup timer counts edges of ck_wut, which is RTCCLK divided by 2, 4, 8
-//! or 16, or ck_spre, the calendar's seconds (RM0444 section 30.3.7). WUTF
-//! rises at the edge that is number WUT + 1 after WUTE is set, and every
-//! WUT + 1 edges from there on. A WUTF that firmware has not cleared by then
-//! stays set. RTC_WUTR and WUCKSEL take writes while WUTE is clear and WUTWF
-//! set, which rises at the second RTCCLK edge after WUTE is cleared, or in
-//! initialisation mode.
-// TODO: measure on hardware: the phase of RTCCLK divided. The manual has the
-// first WUTF "between WUT and (WUT + 1) ck_wut cycles after WUTE is set", so
-// that the divider seems to run on its own. The model has it start with
-// RTCCLK. And whether WUTE takes effect only "after around 2 RTCCLK clock
-// cycles" (section 30.3.8): the model takes it at once.
+//! or 16, or ck_spre, the calendar's seconds (RM0444 section 30.3.7). The
+//! manual has the first WUTF "between WUT and (WUT + 1) ck_wut cycles after
+//! WUTE is set" (section 30.6.6), and WUTWF clear in initialisation mode
+//! (section 30.6.4). The model follows a revision B STM32G071 on a
+//! NUCLEO-G071RB instead. With the edge s taking WUTE, as INIT is taken, the
+//! divider restarts at s, and WUTF rises at the falling edge s + (WUT + 1)
+//! div + 1.5, and every (WUT + 1) div from there on. Counting ck_spre, it
+//! counts the seconds that roll over from s + 1.5 on, and WUTF rises at the
+//! rising edge after the (WUT + 1)th, then every WUT + 1 seconds. A WUTF that
+//! firmware has not cleared by then stays set. WUTWF falls at s + 1 after WUTE
+//! is set and rises at s + 1 after it is cleared, and stays set in
+//! initialisation mode. RTC_WUTR and WUCKSEL take writes while WUTE is clear
+//! and WUTWF set, or in initialisation mode, and RTC_WUTR ignores them while
+//! WUTWF is clear and WUTE set.
 //!
 //! Not modelled, and a fault: the wakeup timer counting ck_spre while the
 //! calendar does not count, WUT 0 with RTCCLK divided by 2, which is forbidden,
-//! and clearing WUTF less than 1.5 RTCCLK periods before it rises again, which
-//! the manual rules out. So is the timestamp of the switch to VBAT (ITSE).
+//! clearing WUTF less than 1.5 RTCCLK periods before it rises again, which the
+//! manual rules out, and a write of RTC_WUTR after WUTE is set while WUTWF
+//! still reads 1, which was not measured. So is the timestamp of the switch to
+//! VBAT (ITSE).
 //!
 //! The outputs RTC_OUT1 and RTC_OUT2 carry TAMPALRM, the output of the alarms,
 //! the wakeup timer and the tamper flags, and the calibration clock CALIB:
@@ -365,8 +370,8 @@ pub struct Layout {
     /// mode, as the manuals have them. Otherwise they always read 1.
     alarm_write_flags: bool,
     /// How many cycles of the bus clock before an RTCCLK edge a write of
-    /// INIT or ALRxE must come for that edge to take it. Otherwise the first
-    /// edge after the write takes it, whenever it comes.
+    /// INIT, ALRxE or WUTE must come for that edge to take it. Otherwise the
+    /// first edge after the write takes it, whenever it comes.
     write_cutoff: Option<u64>,
     /// Its calendar ticks on RTCCLK's falling edges: the tick the model counts
     /// at an edge comes half a period before it. And it counts from the edge
@@ -830,6 +835,9 @@ struct Event {
     /// The edge from which its write flag is set, while it is disabled: 0 once
     /// it is.
     write_from: u64,
+    /// The edge from which the wakeup timer's write flag is clear, after it is
+    /// enabled: 0 once it is.
+    write_until: u64,
     /// The next edge at which its flag rises.
     next: Option<u64>,
 }
@@ -1020,9 +1028,9 @@ impl Regs {
         Regs::edge(cx).map_or(0, |edge| edge + 1)
     }
 
-    /// The RTCCLK edge that takes a write of INIT or ALRxE at the cycle being
-    /// processed: the first after it, or with [`Layout::write_cutoff`] the
-    /// first at least that many cycles after it.
+    /// The RTCCLK edge that takes a write of INIT, ALRxE or WUTE at the cycle
+    /// being processed: the first after it, or with [`Layout::write_cutoff`]
+    /// the first at least that many cycles after it.
     fn taking_edge(&self, cx: &BusCx) -> u64 {
         let Some(cycles) = self.layout.write_cutoff else { return Regs::next_edge(cx) };
         let time = cx.clock.time_of_edge(cx.cycle + cycles);
@@ -1150,12 +1158,19 @@ impl Regs {
     }
 
     /// Event `i`'s write flag: ALRAWF, ALRBWF or WUTWF.
+    ///
+    /// WUTWF stays set until the edge after the one that takes the setting of
+    /// WUTE, and in initialisation mode too, as on a revision B STM32G071.
     fn writable(&self, i: usize, cx: &BusCx) -> bool {
-        if self.cr & ALRAE << i != 0 || self.init.is_some() {
+        let passed = |at: u64| at == 0 || Regs::edge(cx).is_some_and(|edge| edge >= at);
+        if i == WAKEUP && self.cr & WUTE != 0 {
+            let until = self.events[WAKEUP].write_until;
+            return until != 0 && !passed(until);
+        }
+        if self.cr & ALRAE << i != 0 || i != WAKEUP && self.init.is_some() {
             return false;
         }
-        let from = self.events[i].write_from;
-        from == 0 || Regs::edge(cx).is_some_and(|edge| edge >= from)
+        passed(self.events[i].write_from)
     }
 
     /// Alarm `i`'s write flag, ALRAWF or ALRBWF.
@@ -1271,11 +1286,14 @@ impl Regs {
         u64::from(high | self.wutr) + 1
     }
 
-    /// Start the wakeup timer: its flag rises at the edge of ck_wut that is
-    /// number WUT + 1 after now.
+    /// Start the wakeup timer, as on a revision B STM32G071, with the edge s
+    /// taking the write.
     ///
-    /// So it does "between WUT and (WUT + 1) ck_wut cycles after WUTE is set"
-    /// (RM0444 rev 6 section 30.6.6).
+    /// RTCCLK divided by `div` restarts at s, and WUTF rises at the falling
+    /// edge s + (WUT + 1) div + 1.5. That is later than "between WUT and
+    /// (WUT + 1) ck_wut cycles after WUTE is set" (RM0444 rev 6 section
+    /// 30.6.6). Counting ck_spre, it counts the seconds that roll over from
+    /// s + 1.5 on, and WUTF rises at the rising edge after the (WUT + 1)th.
     fn start_wakeup(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if Regs::rtcclk(cx).is_none() {
@@ -1284,7 +1302,7 @@ impl Regs {
         if self.wutr == 0 && self.cr & WUCKSEL == 0b011 {
             return refuse("the RTC's wakeup timer with WUT 0 and WUCKSEL 011, which is forbidden");
         }
-        let (next, divider) = (Regs::next_edge(cx), self.wakeup_divider());
+        let (s, divider) = (self.taking_edge(cx), self.wakeup_divider());
         let first = if self.wakeup_counts_seconds() {
             let from = self.counter.and_then(|c| Some((c, c.from?)));
             let Some((counter, from)) = from else {
@@ -1293,14 +1311,30 @@ impl Regs {
                 );
             };
             // The edge that begins the calendar's first second, and those that
-            // begin the others.
+            // begin the others. Each rolls over half a period before its edge.
             let first = from + (u64::from(counter.ss) + 1) * self.prediv_a();
-            first + next.saturating_sub(first).next_multiple_of(divider)
+            first + (s + 2).saturating_sub(first).next_multiple_of(divider)
         } else {
-            next.next_multiple_of(divider)
+            // The flag comes half a period before this edge: see
+            // `Regs::wakeup_lead`.
+            s + divider + 2
         };
         self.events[WAKEUP].next = Some(first + (self.wakeup_count() - 1) * divider);
         Ok(())
+    }
+
+    /// How long before its edge WUTF rises: half a period while the wakeup
+    /// timer counts RTCCLK divided, as it rises on a falling edge.
+    fn wakeup_lead(&self, cx: &BusCx) -> Time {
+        match self.wakeup_counts_seconds() {
+            true => Time::ZERO,
+            false => self.half_period(cx),
+        }
+    }
+
+    /// When the wakeup timer's flag rises at its edge `edge`.
+    fn wakeup_at(&self, edge: u64, cx: &BusCx) -> Option<Time> {
+        Some(Regs::rtcclk(cx)?.edge(edge)? - self.wakeup_lead(cx))
     }
 
     /// Whether RTC_WUTR and WUCKSEL take writes: while WUTWF is set, or WUTE
@@ -1320,7 +1354,7 @@ impl Regs {
             return Ok(());
         };
         let Some(clock) = Regs::rtcclk(cx) else { return Ok(()) };
-        let Some(rise) = clock.edge(next) else { return Ok(()) };
+        let Some(rise) = self.wakeup_at(next, cx) else { return Ok(()) };
         let left = u128::from((rise - Regs::now(cx)).as_ps()) * u128::from(clock.hz());
         if 2 * left < 3 * u128::from(Time::from_secs(1).as_ps()) {
             return Err(PeripheralFault::Unmodelled {
@@ -1468,8 +1502,12 @@ impl Regs {
             });
         }
         for i in 0..self.layout.events {
+            let at = |edge| match i {
+                WAKEUP => self.wakeup_at(edge, cx),
+                _ => Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)),
+            };
             if let Some(edge) = self.events[i].next
-                && let Some(time) = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge))
+                && let Some(time) = at(edge)
                 && time <= Regs::now(cx)
             {
                 self.events[i].flag = Some(cx.clock.edge_at_or_after(time));
@@ -1523,6 +1561,9 @@ impl Regs {
         for event in &mut self.events {
             if edge >= event.write_from {
                 event.write_from = 0;
+            }
+            if edge >= event.write_until {
+                event.write_until = 0;
             }
         }
     }
@@ -1642,10 +1683,11 @@ impl Regs {
         let [a, b, wakeup] = self.events.map(|event| event.next);
         let due = self.due.first().map(|due| due.flags_at);
         let calib = self.calib.filter(|&at| Regs::edge(cx).is_none_or(|edge| edge < at));
-        let edges = [a, b, wakeup, stop, initf, self.write_flag_to_rise(), due, calib];
+        let edges = [a, b, stop, initf, self.write_flag_to_rise(), due, calib];
         let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
+        let wakeup = wakeup.and_then(|edge| self.wakeup_at(edge, cx));
         let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
-        let time = event.into_iter().chain(overflow).min()?;
+        let time = event.into_iter().chain(wakeup).chain(overflow).min()?;
         Some(cx.clock.edge_at_or_after(time))
     }
 
@@ -1954,7 +1996,9 @@ impl Regs {
         if (value ^ self.cr) & FMT != 0 && !self.initf(cx) {
             return refuse("a change of RTC_CR's FMT outside initialisation mode");
         }
-        if (value ^ self.cr) & WUCKSEL != 0 && !self.wakeup_configurable(cx) {
+        if (value ^ self.cr) & WUCKSEL != 0
+            && (self.cr & WUTE != 0 || !self.wakeup_configurable(cx))
+        {
             return refuse("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
         }
         if value & !self.cr & WUTE != 0 && !self.wakeup_configurable(cx) {
@@ -1975,8 +2019,15 @@ impl Regs {
         for i in 0..self.layout.events {
             let on = ALRAE << i;
             if old & !value & on != 0 {
+                // WUTWF rises at the edge after the one that takes the write.
+                let taken = if i == WAKEUP { self.taking_edge(cx) } else { Regs::next_edge(cx) };
                 self.events[i].next = None;
-                self.events[i].write_from = Regs::next_edge(cx) + 1;
+                self.events[i].write_from = taken + 1;
+                self.events[i].write_until = 0;
+            }
+            if i == WAKEUP && value & !old & on != 0 {
+                self.events[i].write_from = 0;
+                self.events[i].write_until = self.taking_edge(cx) + 1;
             }
             if value & !old & on != 0
                 && let Err(fault) = self.enable(i, cx)
@@ -2113,9 +2164,20 @@ impl Regs {
     }
 
     /// Write RTC_WUTR.
+    ///
+    /// It ignores a write while WUTE is set and WUTWF clear, as on a revision B
+    /// STM32G071.
     fn write_wutr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !0xFFFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
+        }
+        if self.cr & WUTE != 0 {
+            if self.writable(WAKEUP, cx) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write to RTC_WUTR after WUTE is set, while WUTWF still reads 1",
+                });
+            }
+            return Ok(());
         }
         if !self.wakeup_configurable(cx) {
             return Err(PeripheralFault::Unmodelled {
