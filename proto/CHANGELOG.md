@@ -9,6 +9,8 @@ What changes for users of `microsim-proto`.
   `Context` is what they need of the task or peripheral.
 - USB: `Connection::release` lets go of the bus after a `Transceiver` was dropped
   while it sent something.
+- USB: `Transceiver::send_resume_until` drives resume signalling until a future
+  is done, for a device whose firmware ends it.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

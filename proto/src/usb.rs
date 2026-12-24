@@ -463,13 +463,22 @@ impl<C: Context> Transceiver<C> {
     /// checks the host's resume signalling as if it had sent it. A device
     /// that drives it for less than 1 ms or more than 15 ms is a finding.
     pub async fn send_resume(&mut self, span: Time) {
+        let cx = self.cx;
+        self.send_resume_until(cx.delay(span)).await;
+    }
+
+    /// Drive resume signalling, K, until `done`, as
+    /// [`Transceiver::send_resume`] does for a span: for a device whose
+    /// firmware ends it.
+    pub async fn send_resume_until(&mut self, done: impl Future<Output = ()>) {
         let start = self.cx.now();
+        self.drive_resume(LineState::K);
+        done.await;
+        let span = self.cx.now() - start;
         if self.role == Role::Device && !(REMOTE_WAKEUP.0..=REMOTE_WAKEUP.1).contains(&span) {
             let by = "USB TDRSMUP, the duration of remote wakeup signalling";
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
-        self.drive_resume(LineState::K);
-        self.cx.delay(span).await;
         if self.role == Role::Host {
             let clock = Clock::starting(LOW_SPEED_BIT_RATE, self.cx.now());
             self.drive_resume(LineState::Se0);

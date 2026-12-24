@@ -1042,6 +1042,33 @@ fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
 
 // USB 2.0 section 7.1.7.7, table 7-14.
 #[test]
+fn a_device_can_end_remote_wakeup_by_an_event_of_its_own() {
+    for (end, is_long) in [(Time::from_ms(7), false), (Time::from_ms(21), true)] {
+        let mut sim = Sim::new();
+        let rails = sim.add_rails("VCC", "GND");
+        let (pins, bench) = bus(&mut sim, rails);
+        let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
+        sim.build(bench).spawn(move |cx| async move {
+            cx.until(Time::from_ms(5)).await;
+            device.send_resume_until(cx.until(end)).await;
+        });
+        let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
+        sim.build(bench).spawn(move |_| async move {
+            assert_eq!(host.next_event().await, Event::Suspend);
+            assert_eq!(host.next_event().await, Event::Resume);
+            host.send_resume(Time::from_ms(20)).await;
+        });
+        if is_long {
+            let by = "USB TDRSMUP, the duration of remote wakeup signalling";
+            assert_eq!(found_by(&mut sim), by);
+        } else {
+            assert_eq!(sim.run_until(RESUME_END), Ok(Stop::Deadline));
+        }
+    }
+}
+
+// USB 2.0 section 7.1.7.7, table 7-14.
+#[test]
 fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
