@@ -68,7 +68,7 @@ impl Bench {
         if let Some(&source) = self.sources.get(pin) {
             self.mcu.nets_mut().set_source(source, volts, now);
         } else {
-            let (net, gnd) = (self.mcu.pin(pin).unwrap(), self.mcu.rails.gnd);
+            let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
             let source = self.mcu.sim.add_source(net, gnd, volts);
             self.sources.insert(pin, source);
         }
@@ -269,7 +269,7 @@ fn caout_on_p1_7(caf: u8) -> Time {
     let stop = b.mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     b.volts("P1.0", 1.0).run_us(10);
-    assert_eq!(b.mcu.nets().level(b.mcu.pin("P1.7").unwrap()), Level::High);
+    assert_eq!(b.mcu.nets().level(b.mcu.pad("P1.7").unwrap()), Level::High);
     *transitions(&b.mcu, "P1.7").last().unwrap()
 }
 

@@ -54,7 +54,7 @@ fn bench() -> Bench {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = |mcu: &mut Standalone, pin: &str| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
@@ -432,7 +432,7 @@ const BUTTON: &[u8] = thumb_asm!(
 fn a_button_wakes_firmware_through_exti() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
-    let (pa0, pa5) = (mcu.pin("PA0").unwrap(), mcu.pin("PA5").unwrap());
+    let (pa0, pa5) = (mcu.pad("PA0").unwrap(), mcu.pad("PA5").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pa0, bench, Electrical::PLACEHOLDER);

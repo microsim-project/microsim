@@ -75,7 +75,7 @@ fn board(spcr: u8) -> (Standalone, Pins) {
     let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(FIRMWARE, EM_AVR).unwrap()).unwrap();
     mcu.cpu.r[20] = spcr;
-    let [cs, si, so, sck] = ["PB2", "PB3", "PB4", "PB5"].map(|name| mcu.pin(name).unwrap());
+    let [cs, si, so, sck] = ["PB2", "PB3", "PB4", "PB5"].map(|name| mcu.pad(name).unwrap());
 
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
@@ -148,7 +148,7 @@ fn the_spi_writes_and_reads_the_expander_in_modes_0_and_3() {
 fn crystal_16mhz() -> Standalone {
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pad(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
     let mut y1 = mcu.sim.build_component("Y1", None);

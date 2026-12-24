@@ -59,18 +59,18 @@ fn count(mcu: &Standalone) -> Option<u8> {
 }
 
 fn level(mcu: &Standalone) -> Level {
-    mcu.nets().level(mcu.pin("NRST").unwrap())
+    mcu.nets().level(mcu.pad("NRST").unwrap())
 }
 
 /// The changes of NRST, from `from` on.
 fn nrst_changes(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
-    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    let history = mcu.nets().history(mcu.pad("NRST").unwrap());
     history.iter().copied().filter(|&(time, _)| time >= from).collect()
 }
 
 /// A driver on NRST, as a reset button would be.
 fn button(mcu: &mut Standalone) -> DriverId {
-    let nrst = mcu.pin("NRST").unwrap();
+    let nrst = mcu.pad("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER)
@@ -96,7 +96,7 @@ fn nrst_is_pulled_up() {
 fn nrst_held_at(volts: f64) -> (Standalone, Result<Stop, microsim_core::Fault>) {
     let mut mcu = chip(COUNTS);
     mcu.set_volts(5.0);
-    let (nrst, gnd) = (mcu.pin("NRST").unwrap(), mcu.rails.gnd);
+    let (nrst, gnd) = (mcu.pad("NRST").unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(nrst, gnd, volts);
     let stop = mcu.advance_to(Time::from_us(100));
     (mcu, stop)

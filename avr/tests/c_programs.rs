@@ -94,7 +94,7 @@ fn run_blink(name: &str) -> Vec<u64> {
     assert!(mcu.now() >= Time::from_secs(5));
 
     let nets = mcu.nets();
-    let history = nets.history(mcu.pin("PB5").unwrap());
+    let history = nets.history(mcu.pad("PB5").unwrap());
     // Floating until main() makes the pin an output, then five toggles.
     assert_eq!(history.len(), 7, "{name}: {history:?}");
     assert_eq!(history[0], (Time::ZERO, Level::Floating));
@@ -117,7 +117,7 @@ fn run_blink(name: &str) -> Vec<u64> {
     assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
     // Every other pin stays untouched. Anything the firmware used without a
     // model would have been a fault.
-    assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert_eq!(mcu.nets().history(mcu.pad("PB4").unwrap()).len(), 1);
     delays
 }
 
@@ -150,12 +150,12 @@ fn blink_waveform_is_valid_vcd() {
     let mut mcu = load("blink-sleep.elf");
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
-    microsim_core::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    microsim_core::vcd::write(&mut vcd, mcu.nets(), &[mcu.pad("PB5").unwrap()], mcu.now()).unwrap();
     let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
          $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",
-        mcu.nets().history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
+        mcu.nets().history(mcu.pad("PB5").unwrap())[1].0.as_ps(),
     );
     assert!(vcd.starts_with(&expected_start), "{vcd}");
     assert!(vcd.ends_with(&format!("#{}\n", mcu.now().as_ps())));

@@ -43,7 +43,7 @@ impl Bench {
         let on = sim.add_supply("+5V", "0V", 5.0);
         let mut bench = sim.build_component("bench", None).on(on);
         let mut hold = |pin, drive| {
-            let driver = bench.add_driver(u1.pin(pin).unwrap(), Electrical::PLACEHOLDER);
+            let driver = bench.add_driver(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
             bench.drive(driver, drive);
             driver
         };
@@ -70,7 +70,7 @@ impl Bench {
     }
 
     fn level(&self, pin: &str) -> Level {
-        self.sim.nets().level(self.u1.pin(pin).unwrap())
+        self.sim.nets().level(self.u1.pad(pin).unwrap())
     }
 
     /// The findings so far: of which kind, when and about what.
@@ -133,7 +133,7 @@ fn storage_delay(volts: f64) -> Time {
     let mut bench = Bench::new(volts);
     bench.clock();
     // The clocks move at 200, 400, 600 and 800 ns, RCLK up at 600 ns.
-    let qa = bench.u1.pin("QA").unwrap();
+    let qa = bench.u1.pad("QA").unwrap();
     let rose = bench.sim.nets().history(qa).iter().find(|(_, level)| *level == Level::High);
     rose.unwrap().0 - NS(600)
 }
@@ -253,14 +253,14 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
     let mut place = |pins: &[&str], supplies: &[(&str, _)]| {
         let pins = pins.iter().map(|&pin| (pin.to_owned(), vcc)).collect();
         let supplies = supplies.iter().map(|&(pin, net)| (pin.to_owned(), net)).collect();
-        let wiring = Wiring { pins, supplies, rails: None };
+        let wiring = Wiring { pads: pins, supplies, rails: None };
         let parameters = Parameters::new(SN74HC595.parameters(&SN74HC595.columns[1]));
         SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None)
     };
     let powered = [("16", vcc), ("8", gnd)];
     assert!(place(&["OE"], &powered).is_ok());
-    assert!(matches!(place(&["PB5"], &powered), Err(BuildError::NoSuchPin(_))));
-    assert!(matches!(place(&["VCC"], &powered), Err(BuildError::NoSuchPin(_))));
+    assert!(matches!(place(&["PB5"], &powered), Err(BuildError::NoSuchPad(_))));
+    assert!(matches!(place(&["VCC"], &powered), Err(BuildError::NoSuchPad(_))));
     assert_eq!(
         place(&[], &powered[..1]).unwrap_err().to_string(),
         "cannot build U1: its pin 8, GND, is not connected"
@@ -287,7 +287,7 @@ fn every_description_places_a_part_that_stops_without_power() {
                 sim.allow(kind);
             }
             let driven = |sim: &Sim| {
-                let nets = description.signals().map(|pin| part.pin(pin).unwrap());
+                let nets = description.signals().map(|pin| part.pad(pin).unwrap());
                 nets.filter(|&net| sim.nets().level(net) != Level::Floating).count()
             };
             sim.run_until(Time::from_us(1)).unwrap();
@@ -297,7 +297,7 @@ fn every_description_places_a_part_that_stops_without_power() {
             sim.set_source(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();
             let at_0_v = |&net: &NetId| sim.nets().level(net) == Level::Low;
-            let made = part.pin("3V3").into_iter().filter(at_0_v).count();
+            let made = part.pad("3V3").into_iter().filter(at_0_v).count();
             assert_eq!(driven(&sim), made, "{name}");
         }
     }
@@ -329,7 +329,7 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
         sim.run_until(NS(2000)).unwrap();
         let shown: Vec<Time> = description
             .signals()
-            .filter_map(|pin| sim.nets().history(part.pin(pin).unwrap()).last())
+            .filter_map(|pin| sim.nets().history(part.pad(pin).unwrap()).last())
             .filter(|(_, level)| *level != Level::Floating)
             .map(|&(at, _)| at)
             .collect();

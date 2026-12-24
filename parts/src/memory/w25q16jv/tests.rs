@@ -874,7 +874,7 @@ fn the_pinout_follows_the_datasheet() {
     for part in [&W25Q16JV_Q, &W25Q16JV_M] {
         let package = part.package();
         let wiring = part.wiring(package_nets(package.pins));
-        let Pins { cs, clk, di, r#do, wp, hold } = pinout(&|pin| wiring.pins[pin]);
+        let Pins { cs, clk, di, r#do, wp, hold } = pinout(&|pin| wiring.pads[pin]);
         let pins = [cs, r#do, wp, di, clk, hold];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 5, 6, 7]);
         check_pinout(package, pins);
@@ -974,11 +974,11 @@ fn described_unique_id(seed: u64, reference: &str, id: Option<&str>) -> Vec<Opti
     let part =
         W25Q16JV_Q.place(&mut sim, reference, "W25Q16JVSNIQ", &wiring, &parameters, Some(&erased));
     let part = part.unwrap();
-    let [cs, clk, di, r#do] = ["CS", "CLK", "DI", "DO"].map(|name| part.pin(name).unwrap());
+    let [cs, clk, di, r#do] = ["CS", "CLK", "DI", "DO"].map(|name| part.pad(name).unwrap());
     let bench = sim.add_component("bench", None);
     sim.set_rails(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), spi::Pins { cs, clk, di, r#do });
-    let hold = part.pin("HOLD").unwrap();
+    let hold = part.pad("HOLD").unwrap();
     let hold = sim.build(bench).add_driver(hold, Electrical::PLACEHOLDER);
     sim.drive(hold, Drive::High);
     let task = sim

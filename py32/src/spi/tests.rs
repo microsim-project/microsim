@@ -68,7 +68,7 @@ struct Bench {
 fn board(firmware: &[u8]) -> Bench {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
-    let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
+    let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     Bench { mcu, bench, nss, sck, miso, mosi }

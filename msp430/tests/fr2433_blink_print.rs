@@ -20,7 +20,7 @@ const RUN: Time = Time::from_ms(640);
 /// RST/NMI on VCC as the LaunchPad's pull-up holds it.
 fn chip(name: &str) -> Standalone {
     let config = Config::new(device()).part("MSP430FR2433IRGE").params(Param::Typical);
-    let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.connect("RST", rails.vcc);
+    let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.pad("RST", rails.vcc);
     let mut mcu = Standalone::wired(config, wire).unwrap();
     let path = format!("{}/tests/firmware/msp430fr2433/{name}", env!("CARGO_MANIFEST_DIR"));
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_MSP430).unwrap()).unwrap();
@@ -32,7 +32,7 @@ fn chip(name: &str) -> Standalone {
 /// the first [`RUN`].
 fn run(name: &str, baud: u64) -> (Vec<u8>, Vec<(Time, Level)>) {
     let mut mcu = chip(name);
-    let (rxd, txd) = (mcu.pin("P1.5").unwrap(), mcu.pin("P1.4").unwrap());
+    let (rxd, txd) = (mcu.pad("P1.5").unwrap(), mcu.pad("P1.4").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
@@ -40,7 +40,7 @@ fn run(name: &str, baud: u64) -> (Vec<u8>, Vec<(Time, Level)>) {
     let script = bench.spawn(|_| async move { port.receive_bytes(7).await });
     assert_eq!(mcu.run_until(RUN), Ok(Stop::Deadline));
     let printed = mcu.sim.take_result(&script).expect("seven bytes printed");
-    let p1_0 = mcu.pin("P1.0").unwrap();
+    let p1_0 = mcu.pad("P1.0").unwrap();
     let history = mcu.nets().history(p1_0).iter();
     (printed, history.copied().filter(|&(time, _)| time > Time::ZERO).collect())
 }

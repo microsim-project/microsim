@@ -36,7 +36,7 @@ fn chip(elf: &[u8]) -> Standalone {
 
 /// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
 fn divider(mcu: &mut Standalone, pin: &str, up: u64, down: u64) {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let mut resistor = |reference: String, ends: [NetId; 2], ohms| {
         let mut part = mcu.sim.build_component(&reference, Some("resistor")).on(rails);
         part.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });

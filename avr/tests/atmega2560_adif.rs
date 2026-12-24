@@ -35,7 +35,7 @@ fn run() -> (String, Result<(), Fault>) {
     // The differential channel is of a pin that nothing is on.
     mcu.sim.allow(FindingKind::FloatingInput);
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
-    let (rxd, txd) = (mcu.pin("PE0").unwrap(), mcu.pin("PE1").unwrap());
+    let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 4800);

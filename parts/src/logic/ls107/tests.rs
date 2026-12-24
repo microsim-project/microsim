@@ -513,7 +513,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS107A.wiring(package_nets(SN74LS107A.package().pins));
-    let flip_flops = pinout(&|pin| wiring.pins[pin]);
+    let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let numbers = flip_flops.map(|f| [f.j, f.k, f.clk, f.clr, f.q, f.q_bar].map(pin_number));
     assert_eq!(numbers, [[1, 4, 12, 13, 3, 2], [8, 11, 9, 10, 5, 6]]);
     check_pinout(

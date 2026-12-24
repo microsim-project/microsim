@@ -67,7 +67,7 @@ fn pin(pc13: Drive) -> Pin {
     let mut b = bench();
     let part = b.mcu.sim.add_component("bench", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
-    let net = b.mcu.pin("PC13").unwrap();
+    let net = b.mcu.pad("PC13").unwrap();
     let driver = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
     let mut p = Pin { b, driver };
     p.drive(pc13);
@@ -224,7 +224,7 @@ fn the_rtc_has_the_pin_of_rtc_ts_while_tse_is_set() {
     p.b.mcu.write(GPIOC + MODER, Size::Word, moder & !(0b11 << 26) | 0b01 << 26).unwrap();
     p.b.mcu.write(GPIOC + BSRR, Size::Word, 1 << 13).unwrap();
     p.run();
-    let pc13 = p.b.mcu.pin("PC13").unwrap();
+    let pc13 = p.b.mcu.pad("PC13").unwrap();
     assert_eq!(p.b.mcu.nets().level(pc13), Level::High);
     p.set(reg::CR, TSE);
     assert_eq!(p.b.mcu.nets().level(pc13), Level::Floating);

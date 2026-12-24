@@ -15,7 +15,7 @@ fn the_firmware_says_hello_and_echoes_in_upper_case() {
     let path = format!("{}/tests/firmware/echo.elf", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
-    let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
+    let (pa2, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);

@@ -46,7 +46,7 @@ pub use microsim_arm as arm;
 ///
 /// // An ATmega328P on its own, on its internal RC oscillator, undivided.
 /// let mcu = Standalone::new(Config::new(device()).unprogram("CKDIV8")).unwrap();
-/// assert!(mcu.pin("PB5").is_ok());
+/// assert!(mcu.pad("PB5").is_ok());
 /// ```
 #[cfg(feature = "avr")]
 pub use microsim_avr as avr;
@@ -83,7 +83,7 @@ pub use microsim_proto as proto;
 ///
 /// // A PY32F030 as it comes out of reset.
 /// let mcu = py32f030::Standalone::new(py32f030::device()).unwrap();
-/// assert!(mcu.pin("PA5").is_ok());
+/// assert!(mcu.pad("PA5").is_ok());
 /// ```
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;
@@ -106,7 +106,7 @@ pub use microsim_stm8 as stm8;
 ///
 /// // An STM32C031 as it comes out of reset.
 /// let mcu = stm32c031::Standalone::new(stm32c031::device()).unwrap();
-/// assert!(mcu.pin("PA5").is_ok());
+/// assert!(mcu.pad("PA5").is_ok());
 /// ```
 #[cfg(feature = "stm32")]
 pub use microsim_stm32 as stm32;
@@ -119,7 +119,7 @@ pub use microsim_stm32 as stm32;
 ///
 /// // The board of `sbc.toml`, clocked at 1 MHz.
 /// let board = Standalone::<Processor>::new(Config::new(sbc::sbc().unwrap(), 1_000_000)).unwrap();
-/// assert!(board.pin("VIA.PB0").is_ok());
+/// assert!(board.pad("VIA.PB0").is_ok());
 /// ```
 #[cfg(feature = "wdc")]
 pub use microsim_wdc as wdc;

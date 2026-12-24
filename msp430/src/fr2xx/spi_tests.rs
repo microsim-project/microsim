@@ -35,7 +35,7 @@ fn run_to(mcu: &mut Standalone, time: Time) {
 /// A driver on the chip's pin `name`, as something on the board, which
 /// holds it high.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -45,13 +45,13 @@ fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
 
 /// The level of the chip's pin `name` at `time`.
 fn level_at(mcu: &Standalone, name: &str, time: Time) -> Level {
-    mcu.nets().level_at(mcu.pin(name).unwrap(), time)
+    mcu.nets().level_at(mcu.pad(name).unwrap(), time)
 }
 
 /// The spans between the changes of the chip's pin `name` from high to low
 /// or back, in half periods of SMCLK at 1048576 Hz.
 fn half_brclks(mcu: &Standalone, name: &str) -> Vec<u64> {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     let changes = history.windows(2).filter(|pair| {
         matches!((pair[0].1, pair[1].1), (Level::High, Level::Low) | (Level::Low, Level::High))
     });
@@ -84,7 +84,7 @@ fn unmodelled(elf: &[u8], peripheral: &str) -> bool {
 /// from QH′, with P2.3 to RCLK and P2.2 to SRCLR, and OE held low. Also the
 /// nets of QA to QH. The programs clear it with SRCLR first.
 fn with_hc595(mcu: &mut Standalone) -> [NetId; 8] {
-    let pin = |name| mcu.pin(name).unwrap();
+    let pin = |name| mcu.pad(name).unwrap();
     let (ser, srclk, qh_serial) = (pin("P1.2"), pin("P1.1"), pin("P1.3"));
     let (rclk, srclr) = (pin("P2.3"), pin("P2.2"));
     let oe = mcu.sim.add_net("OE");
@@ -203,7 +203,7 @@ fn eusci_a0s_master_sends_on_its_simo_pin() {
          jmp ."
     ));
     run_to(&mut mcu, Time::from_ms(2));
-    let history = mcu.nets().history(mcu.pin("P1.6").unwrap());
+    let history = mcu.nets().history(mcu.pad("P1.6").unwrap());
     let falling =
         history.windows(2).filter(|pair| (pair[0].1, pair[1].1) == (Level::High, Level::Low));
     let falling: Vec<Time> = falling.map(|pair| pair[1].0).collect();

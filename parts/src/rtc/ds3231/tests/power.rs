@@ -47,7 +47,7 @@ impl Board {
         let bench = sim.add_component("bench", None);
         sim.set_rails(bench, Rails { vcc: on, gnd: rails.gnd });
         let [scl, sda, int_sqw, out_32khz] =
-            ["SCL", "SDA", "INT/SQW", "32kHz"].map(|pin| u1.pin(pin).unwrap());
+            ["SCL", "SDA", "INT/SQW", "32kHz"].map(|pin| u1.pad(pin).unwrap());
         let controller = Controller::on(&mut sim.build(bench), i2c::Pins { scl, sda });
         for net in [int_sqw, out_32khz] {
             let pull_up = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
@@ -85,7 +85,7 @@ impl Board {
     }
 
     fn level(&self, pin: &str) -> Level {
-        self.sim.nets().level(self.u1.pin(pin).unwrap())
+        self.sim.nets().level(self.u1.pad(pin).unwrap())
     }
 
     fn time(&mut self) -> DateTime {
@@ -265,7 +265,7 @@ fn the_square_wave_goes_on_below_vpf_only_with_bbsqw_set() {
         });
         board.run(MS(600));
         board.vcc(0.0, SECS(2));
-        let int = board.u1.pin("INT/SQW").unwrap();
+        let int = board.u1.pad("INT/SQW").unwrap();
         let since = super::changes(&board.sim, int, MS(602), MS(2601));
         assert_eq!(since.len(), changes, "{since:?}");
         assert_eq!(board.sim.nets().level_at(int, MS(700)), Level::High);

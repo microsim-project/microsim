@@ -49,7 +49,7 @@ fn bench() -> Bench {
     ] {
         mcu.write(addr, Size::Word, value).unwrap();
     }
-    let (tx, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
+    let (tx, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
@@ -587,7 +587,7 @@ fn a_line_that_stays_low_is_not_idle() {
 /// PA1 (AF1).
 fn flow_bench() -> (Bench, DriverId) {
     let mut b = bench();
-    let pa0 = b.mcu.pin("PA0").unwrap();
+    let pa0 = b.mcu.pad("PA0").unwrap();
     let peer = b.mcu.sim.add_component("peer", None);
     b.mcu.sim.set_rails(peer, b.mcu.rails);
     let cts = b.mcu.nets_mut().add_driver(pa0, peer, Electrical::PLACEHOLDER);
@@ -662,7 +662,7 @@ fn a_cts_that_floats_is_a_finding() {
 #[test]
 fn with_rtse_rts_is_low_while_the_receiver_can_take_data() {
     let (mut b, _) = flow_bench();
-    let pa1 = b.mcu.pin("PA1").unwrap();
+    let pa1 = b.mcu.pad("PA1").unwrap();
     b.set(reg::CR3, RTSE);
     let rts = |b: &Bench| b.mcu.nets().level(pa1);
     assert_eq!(rts(&b), Level::Floating);

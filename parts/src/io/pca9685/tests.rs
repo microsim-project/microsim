@@ -1082,7 +1082,7 @@ fn in_u1(fault: ComponentFault) -> Fault {
 fn the_pinout_follows_the_datasheet() {
     let package = PCA9685.package();
     let wiring = PCA9685.wiring(package_nets(package.pins));
-    let Pins { address, scl, sda, oe, extclk, led } = pinout(&|pin| wiring.pins[pin]);
+    let Pins { address, scl, sda, oe, extclk, led } = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(address.map(pin_number), [1, 2, 3, 4, 5, 24]);
     assert_eq!([oe, extclk, scl, sda].map(pin_number), [23, 25, 26, 27]);
     assert_eq!(

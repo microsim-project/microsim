@@ -20,7 +20,7 @@ fn board(timing: Timing) -> (Standalone, Pins) {
     let elf = include_bytes!("firmware/shift.elf");
     let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
-    let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pin(name).unwrap());
+    let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pad(name).unwrap());
 
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
@@ -103,7 +103,7 @@ fn the_firmware_meets_the_worst_case_timing_requirements() {
 fn crystal_16mhz() -> Standalone {
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pad(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
     let mut y1 = mcu.sim.build_component("Y1", None);

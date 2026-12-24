@@ -230,13 +230,13 @@ fn the_dco_has_no_wake_up_time_off_figure_15() {
 /// rises at 100 µs.
 fn handled_at(elf: &[u8]) -> Time {
     let mut mcu = built(config(), elf);
-    let (rails, net) = (mcu.rails, mcu.pin("P1.3").unwrap());
+    let (rails, net) = (mcu.rails, mcu.pad("P1.3").unwrap());
     let button =
         mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::High, Time::from_us(100));
     mcu.advance_to(Time::from_us(200)).unwrap();
-    let history = mcu.nets().history(mcu.pin("P1.0").unwrap());
+    let history = mcu.nets().history(mcu.pad("P1.0").unwrap());
     let rose = history.iter().find(|&&(_, level)| level == Level::High);
     rose.expect("the handler ran").0
 }
@@ -296,7 +296,7 @@ fn too_fast_around_sleep(elf: &[u8]) -> Vec<u64> {
     let mut mcu = built(config, elf);
     mcu.set_volts(3.3);
     mcu.sim.allow(FindingKind::SpeedGrade);
-    let (rails, net) = (mcu.rails, mcu.pin("P1.3").unwrap());
+    let (rails, net) = (mcu.rails, mcu.pad("P1.3").unwrap());
     let button =
         mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
@@ -791,7 +791,7 @@ fn a_crystal_that_does_not_give_its_start_up_time_faults() {
 fn a_crystal_may_have_capacitors_but_no_second_crystal() {
     let on_board = |second: bool| {
         let mut mcu = on_crystal(Time::from_ms(1), idle());
-        let ends = ["P2.6", "P2.7"].map(|pin| mcu.pin(pin).unwrap());
+        let ends = ["P2.6", "P2.7"].map(|pin| mcu.pad(pin).unwrap());
         let ground = mcu.rails.gnd;
         for (reference, net) in ["C1", "C2"].into_iter().zip(ends) {
             let capacitance = Capacitance::from_pf(10);

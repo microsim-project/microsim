@@ -137,7 +137,7 @@ fn running(elf: &[u8], config: Config) -> Bench {
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
-    let net = mcu.pin("PA0").unwrap();
+    let net = mcu.pad("PA0").unwrap();
     let pa0 = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     let mut b = Bench { mcu, pa0 };
@@ -191,17 +191,17 @@ impl Bench {
 
     /// Whether PA5 is high: the firmware is in deep sleep.
     fn stopped(&self) -> bool {
-        self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+        self.mcu.nets().level(self.mcu.pad("PA5").unwrap()) == Level::High
     }
 
     /// The levels of PA8, PA7 and PA11, TIM1's outputs in [`breaking`].
     fn levels(&self) -> [Level; 3] {
-        ["PA8", "PA7", "PA11"].map(|pin| self.mcu.nets().level(self.mcu.pin(pin).unwrap()))
+        ["PA8", "PA7", "PA11"].map(|pin| self.mcu.nets().level(self.mcu.pad(pin).unwrap()))
     }
 
     /// When a pin last went to `level`.
     fn went(&self, pin: &str, level: Level) -> Time {
-        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap());
+        let history = self.mcu.nets().history(self.mcu.pad(pin).unwrap());
         history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
     }
 
@@ -670,7 +670,7 @@ fn breaking(bdtr: u32) -> (Bench, DriverId) {
     let mut b = bench();
     let part = b.mcu.sim.add_component("break", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
-    let net = b.mcu.pin("PA6").unwrap();
+    let net = b.mcu.pad("PA6").unwrap();
     let bkin = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
     b.mcu.drive(bkin, Drive::Low);
     // PA6, PA7, PA8 and PA11 on AF2.
@@ -745,7 +745,7 @@ fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
     const GPIOB: u32 = 0x5000_0400;
     let mut b = bench();
     // PB3 is SCK (AF0), and SSM without SSI selects the target.
-    let sck = b.mcu.pin("PB3").unwrap();
+    let sck = b.mcu.pad("PB3").unwrap();
     let part = b.mcu.sim.add_component("controller", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);

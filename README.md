@@ -19,7 +19,7 @@ let mcu = microsim::part("STM32C031C6T")
 
 // A serial port on its USART pins, and a script that talks to it.
 let mut bench = sim.build_component("bench", None).on(rails);
-let (rx, tx) = (mcu.pin("PA3").unwrap(), mcu.pin("PA2").unwrap());
+let (rx, tx) = (mcu.pad("PA3").unwrap(), mcu.pad("PA2").unwrap());
 let mut port = SerialPort::new(&mut bench, rx, tx, 115_200);
 let cx = bench.cx();
 let script = bench.spawn(|_| async move {

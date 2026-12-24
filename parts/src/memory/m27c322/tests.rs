@@ -246,7 +246,7 @@ fn the_pinout_follows_the_datasheet() {
 
     let package = M27C322_80.package();
     let wiring = M27C322_80.wiring(package_nets(package.pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(
         pins.address.map(pin_number),
         [10, 9, 8, 7, 6, 5, 4, 3, 41, 40, 39, 38, 37, 36, 35, 34, 33, 2, 1, 42, 32]

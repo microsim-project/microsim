@@ -320,7 +320,7 @@ fn firmware_can_free_pc0_but_not_move_swdio() {
     let mut rig = ready();
     rig.load_options(reg::OPTR, 0xBEAA & !(1 << 13) | 1 << 14).unwrap();
     rig.or(0x4002_1034, 1 << 2); // RCC_IOPENR
-    let pc0 = rig.mcu.pin("PC0").unwrap();
+    let pc0 = rig.mcu.pad("PC0").unwrap();
     rig.mcu.write(0x5000_0800, Size::Word, 0b1101).unwrap(); // GPIOC_MODER
     rig.wait_us(1).unwrap();
     assert_eq!(rig.mcu.nets().level(pc0), Level::Low);

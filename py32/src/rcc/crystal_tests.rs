@@ -19,7 +19,7 @@ const GPIOF: u32 = 0x5000_1400;
 /// ports A and F clocked, DBP set, and HSE_FREQ set for `hz`.
 fn bench(pads: [&str; 2], hz: u64) -> Bench {
     let mut b = bare();
-    let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+    let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
     add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, None);
     let freq = if hz > 16_000_000 { 0b11 } else { 0b01 };
     b.set(ECSCR, ECSCR_RESET | freq << 2);
@@ -53,7 +53,7 @@ fn an_oscillator_without_load_capacitors_is_a_finding() {
         (LSE_PADS, 32_768, BDCR, LSEON, "the LSE started without a load capacitor on PA10"),
     ] {
         let mut b = bare();
-        let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+        let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
         let crystal = Crystal::new(Frequency::from_hz(hz));
         b.mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
         b.set(ECSCR, ECSCR_RESET | 0b01 << 2);
@@ -103,7 +103,7 @@ fn the_py32f002as_hse_starts_in_3_ms_at_24_mhz() {
     let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
-    let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
+    let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
     add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 24_000_000, None);
     mcu.write(BASE + ECSCR, Size::Word, ECSCR_RESET | 0b11 << 2).unwrap();
     mcu.write(BASE + CR, Size::Word, HSION | HSEON).unwrap();

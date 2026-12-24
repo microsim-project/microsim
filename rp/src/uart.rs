@@ -732,7 +732,7 @@ mod tests {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let id = Mcu::builder("U1", config(&rom))
-            .connect("GPIO1", wire)
+            .pad("GPIO1", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
@@ -783,7 +783,7 @@ mod tests {
     /// The levels a pin took from `cycle` on, with the cycles they began
     /// at, counted from `cycle`.
     fn levels_from(chip: &Standalone, pin: &str, cycle: u64) -> Vec<(u64, Level)> {
-        let net = chip.pin(pin).unwrap();
+        let net = chip.pad(pin).unwrap();
         let since = |time: Time| (0..).find(|&ahead| chip.time_of_cycle(cycle + ahead) >= time);
         let history = chip.nets().history(net).iter();
         let later = history.filter(|&&(time, _)| time >= chip.time_of_cycle(cycle));
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn a_character_is_sent_as_a_start_bit_eight_data_bits_and_a_stop_bit() {
         let (mut chip, _) = enabled();
-        assert_eq!(chip.nets().level(chip.pin("GPIO0").unwrap()), Level::High, "marking");
+        assert_eq!(chip.nets().level(chip.pad("GPIO0").unwrap()), Level::High, "marking");
         let start = chip.cycles();
         write(&mut chip, DR, 0x35);
         run(&mut chip, 11 * BIT);
@@ -1263,7 +1263,7 @@ mod tests {
         }
         for pin in ["GPIO0", "GPIO12", "GPIO16", "GPIO28"] {
             assert_eq!(levels_from(&chip, pin, start), [], "{pin}");
-            assert_eq!(chip.nets().level(chip.pin(pin).unwrap()), Level::High, "{pin}");
+            assert_eq!(chip.nets().level(chip.pad(pin).unwrap()), Level::High, "{pin}");
         }
         assert!(chip.cpu.scs.is_pending(IRQ0 + 21));
         assert!(!chip.cpu.scs.is_pending(IRQ0 + 20));
@@ -1392,7 +1392,7 @@ mod tests {
 
     /// The changes of GPIO0 from `from` on.
     fn changes(chip: &Standalone, from: Time) -> Vec<(Time, Level)> {
-        let history = chip.nets().history(chip.pin("GPIO0").unwrap());
+        let history = chip.nets().history(chip.pad("GPIO0").unwrap());
         history.iter().copied().filter(|&(time, _)| time >= from).collect()
     }
 

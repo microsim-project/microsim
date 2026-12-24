@@ -941,7 +941,7 @@ mod at_the_pins {
     #[test]
     fn a_rising_edge_on_pb0_runs_the_capture_handler() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
-        let pb0 = mcu.pin("PB0").unwrap();
+        let pb0 = mcu.pad("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
@@ -978,7 +978,7 @@ mod at_the_pins {
             "
         );
         let mut mcu = load_elf_for(crystal(16_000_000), program);
-        let pb0 = mcu.pin("PB0").unwrap();
+        let pb0 = mcu.pad("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let pull_down = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
@@ -994,7 +994,7 @@ mod at_the_pins {
     #[test]
     fn a_floating_icp1_with_its_interrupt_enabled_is_a_finding() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
-        let pb0 = mcu.pin("PB0").unwrap();
+        let pb0 = mcu.pad("PB0").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
@@ -1041,7 +1041,7 @@ mod at_the_pins {
 
     /// The changes of a pin from `from` on, in cycles.
     fn changes(mcu: &crate::atmega328p::Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let history = mcu.nets().history(net);
         let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();
         history

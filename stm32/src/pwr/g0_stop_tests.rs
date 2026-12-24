@@ -91,7 +91,7 @@ fn running(elf: &[u8], config: Config) -> Bench {
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
-    let net = mcu.pin("PA0").unwrap();
+    let net = mcu.pad("PA0").unwrap();
     let pa0 = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     let mut b = Bench { mcu, pa0 };
@@ -163,12 +163,12 @@ impl Bench {
 
     /// Whether PA5 is high: the firmware is in deep sleep.
     fn stopped(&self) -> bool {
-        self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+        self.mcu.nets().level(self.mcu.pad("PA5").unwrap()) == Level::High
     }
 
     /// When PA5 last went to `level`.
     fn went(&self, level: Level) -> Time {
-        let history = self.mcu.nets().history(self.mcu.pin("PA5").unwrap());
+        let history = self.mcu.nets().history(self.mcu.pad("PA5").unwrap());
         history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
     }
 }
@@ -337,7 +337,7 @@ fn rtc_ts_wakes_the_chip() {
     let mut b = bench();
     let part = b.mcu.sim.add_component("bench", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
-    let net = b.mcu.pin("PC13").unwrap();
+    let net = b.mcu.pad("PC13").unwrap();
     let pc13 = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
     b.mcu.drive(pc13, Drive::Low);
     b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);

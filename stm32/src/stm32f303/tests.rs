@@ -192,7 +192,7 @@ const IOPCEN: u32 = 1 << 19;
 #[test]
 fn a_port_drives_its_pins() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN).unwrap();
     mcu.write(0x4800_0014, Size::Word, 1 << 5).unwrap();
     mcu.write(0x4800_0000, Size::Word, 0xA800_0400).unwrap();
@@ -207,7 +207,7 @@ fn a_port_reads_its_pins() {
     mcu.write(AHBENR, Size::Word, 0x14 | IOPCEN).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let pc13 = mcu.pin("PC13").unwrap();
+    let pc13 = mcu.pad("PC13").unwrap();
     let button = mcu.nets_mut().add_driver(pc13, bench, Electrical::PLACEHOLDER);
     for (drive, idr) in [(Drive::High, 1 << 13), (Drive::Low, 0)] {
         mcu.drive(button, drive);

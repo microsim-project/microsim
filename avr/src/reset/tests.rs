@@ -45,7 +45,7 @@ impl Start {
 /// did after power-on.
 fn chip(config: Board) -> (Standalone, NetId, DriverId, Start) {
     let mut mcu = load_elf_for(config, PB5_ON);
-    let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
+    let (pb5, pc6) = (mcu.pad("PB5").unwrap(), mcu.pad("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
@@ -100,7 +100,7 @@ fn pc6_is_the_reset_pin_with_its_pull_up_and_reads_as_0_in_port_c() {
     let mut mcu = load_elf_for(crystal(16_000_000), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x3F; 3]);
-    assert_eq!(mcu.nets().level(mcu.pin("PC6").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PC6").unwrap()), Level::High);
 }
 
 /// RESET, driven by a part whose low is `low` volts and high `high` volts
@@ -147,7 +147,7 @@ fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
 #[test]
 fn with_rstdisbl_programmed_pc6_resets_nothing() {
     let mut mcu = load_elf_for(quick().program("RSTDISBL"), PB5_ON);
-    let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
+    let (pb5, pc6) = (mcu.pad("PB5").unwrap(), mcu.pad("PC6").unwrap());
     assert_eq!(mcu.nets().level(pc6), Level::Floating);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
@@ -231,7 +231,7 @@ fn reset_low_again_during_the_start_up_time_starts_it_over() {
 fn a_reset_pulse_shorter_than_trst_is_a_finding() {
     let (mut mcu, _, button, _) = chip(quick());
     press(&mut mcu, button, us(20), us(20) + Time::from_ns(2_437));
-    let finding = Finding::pulse_duration(mcu.pin("PC6").unwrap(), Time::from_ns(22_437), BY);
+    let finding = Finding::pulse_duration(mcu.pad("PC6").unwrap(), Time::from_ns(22_437), BY);
     let fault = ComponentFault::Finding {
         kind: FindingKind::PulseDuration,
         net: Some("PC6".into()),
@@ -284,7 +284,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     mcu.sim.allow(FindingKind::PulseDuration);
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
-    let pc6 = mcu.pin("PC6").unwrap();
+    let pc6 = mcu.pad("PC6").unwrap();
     let component = mcu.sim.component_of(mcu.id.device());
     let finding = Finding::pulse_duration(pc6, Time::from_ns(20_300), BY);
     assert_eq!(mcu.sim.findings(), [finding.of(component)]);
@@ -319,7 +319,7 @@ fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
 fn the_start_up_time_follows_a_reset_by_the_watchdog() {
     for config in [quick(), quick().program("RSTDISBL")] {
         let mut mcu = load_elf_for(config, PB5_ON);
-        let pb5 = mcu.pin("PB5").unwrap();
+        let pb5 = mcu.pad("PB5").unwrap();
         assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
         assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
         assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
@@ -406,7 +406,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
         "
     );
     let mut mcu = load_elf_for(quick(), program);
-    let pc6 = mcu.pin("PC6").unwrap();
+    let pc6 = mcu.pad("PC6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
@@ -422,7 +422,7 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
 /// still be in reset at 100 ms.
 fn pb5_starts(config: Board) -> Option<Time> {
     let mut mcu = load_elf_for(config, PB5_ON);
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(100)), Ok(Stop::Deadline));
     mcu.nets().history(pb5).get(1).map(|&(time, _)| time)
 }
@@ -460,7 +460,7 @@ fn ns(ns: u64) -> Time {
 #[test]
 fn a_shipped_chip_runs_64_ms_after_power_on() {
     let mut mcu = load_elf_for(Board::new(atmega328p::device()), PB5_ON);
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(64)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(pb5), [(Time::ZERO, Level::Floating)]);
@@ -597,7 +597,7 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let config = || undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b10);
     let at_once = pb5_starts(config().skip_start_up()).unwrap();
     let mut mcu = load_elf_for(config(), PB5_ON);
-    let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
+    let (pb5, pc6) = (mcu.pad("PB5").unwrap(), mcu.pad("PC6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
@@ -652,7 +652,7 @@ fn power_cycle(mcu: &mut Standalone) {
 #[test]
 fn a_chip_whose_supply_returns_starts_after_the_start_up_time_again() {
     let mut mcu = load_elf_for(undivided().fuse("SUT", 0b01), PB5_ON);
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     let first = start_up(undivided().fuse("SUT", 0b01));
     power_cycle(&mut mcu);
     assert_eq!(mcu.nets().level(pb5), Level::Floating);
@@ -698,7 +698,7 @@ fn a_reset_may_fall_in_any_part_of_an_instruction() {
     );
     for offset in (0..500).step_by(20) {
         let mut mcu = load_elf_for(quick(), STORES);
-        let pc6 = mcu.pin("PC6").unwrap();
+        let pc6 = mcu.pad("PC6").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);

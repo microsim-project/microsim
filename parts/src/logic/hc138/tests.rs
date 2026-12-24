@@ -109,7 +109,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC138.wiring(package_nets(SN74HC138.package().pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.select.map(pin_number), [1, 2, 3]);
     let enables = [pins.g1, pins.g2a, pins.g2b];
     assert_eq!(enables.map(pin_number), [6, 4, 5]);

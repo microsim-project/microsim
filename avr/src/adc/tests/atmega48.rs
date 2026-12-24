@@ -79,7 +79,7 @@ fn each_channel_converts_its_own_pin() {
 fn a_channel_without_a_pin_on_the_package_floats() {
     let device: &'static Device = Box::leak(Box::new(atmega328p::part("ATmega328P-PU").unwrap()));
     let mut mcu = chip(on(device), CONVERT, START, AVCC | 6, 0);
-    assert!(mcu.pin("ADC6").is_err());
+    assert!(mcu.pad("ADC6").is_err());
     mcu.sim.allow(FindingKind::FloatingInput);
     step_to(&mut mcu, CONVERT, "read");
     // The reads of ADCL and ADCH.

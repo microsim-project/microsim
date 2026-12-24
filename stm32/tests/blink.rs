@@ -16,7 +16,7 @@ fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.nets().history(pa5).to_vec()
 }
 

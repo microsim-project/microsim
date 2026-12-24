@@ -285,5 +285,5 @@ fn ir_mod_10_selects_usart4_on_the_g071() {
     b.set(TIM17 + TIM_CCMR1, FORCED_ACTIVE).set(TIM17 + TIM_CCER, CC1E).set(TIM17 + TIM_BDTR, MOE);
     b.set(USART4 + USART_BRR, 0x10).set(USART4 + USART_CR1, UE | TE);
     b.set(SYSCFG + reg::CFGR1, ENVELOPE_USART4);
-    assert_eq!(b.mcu.nets().level(b.mcu.pin("PB9").unwrap()), Level::Low);
+    assert_eq!(b.mcu.nets().level(b.mcu.pad("PB9").unwrap()), Level::Low);
 }

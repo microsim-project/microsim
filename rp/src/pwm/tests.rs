@@ -91,7 +91,7 @@ fn run_to(chip: &mut Standalone, cycle: u64) {
 
 /// GPIO `pin` at each edge of `cycles` from `from` on: H or L.
 fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
-    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
     let clock = chip.chip.clock();
     let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
     (from..from + cycles)
@@ -473,8 +473,7 @@ fn chip_with_host() -> (Standalone, DriverId) {
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = config(&rom);
-    let id =
-        Mcu::builder("U1", config).connect("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
+    let id = Mcu::builder("U1", config).pad("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);

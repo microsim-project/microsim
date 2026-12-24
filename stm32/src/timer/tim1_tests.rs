@@ -73,13 +73,13 @@ pub(super) fn bench() -> Bench {
     w(&mut mcu, 0x5000_0000, moder & !(0xFFF << 12) | 0b1010_1010_1010 << 12);
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0400, moder & !(0b11 << 24 | 0xF) | 0b10 << 24 | 0b1010);
-    let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pin(pin).unwrap());
-    let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pad(pin).unwrap());
+    let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pad(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER));
     let breaks = ["PA6", "PB12"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
     });
     Bench { mcu, pins, complements, drivers, breaks }
@@ -600,7 +600,7 @@ const CENTRE_ALIGNED_WITH_TWO_INTERRUPTS: &[u8] = thumb_asm!(
 fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
-    let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa5, pa6, pa8] = pins.map(|net| history(&mcu, net));
     // PA8 goes high as MOE is set, and falls first 50 steps after the counter
@@ -677,7 +677,7 @@ const COMPLEMENTARY_PWM_WITH_DEAD_TIME: &[u8] = thumb_asm!(
 fn firmware_drives_complementary_pwm_with_a_dead_time() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
-    let pins = ["PA8", "PA7"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA8", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa8, pa7] = pins.map(|net| history(&mcu, net));
     // OC1REF falls at CNT = 30 and rises at the overflow, 100 steps apart.

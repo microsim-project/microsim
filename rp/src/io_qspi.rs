@@ -102,7 +102,7 @@ mod tests {
     }
 
     fn level(chip: &Standalone, pin: &str) -> Level {
-        chip.nets().level(chip.pin(pin).unwrap())
+        chip.nets().level(chip.pad(pin).unwrap())
     }
 
     fn unmodelled(what: &'static str) -> Fault {

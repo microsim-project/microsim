@@ -2097,13 +2097,13 @@ fn a_peek_asks_the_peripheral_at_the_address() {
 }
 
 #[test]
-fn a_pin_a_chip_does_not_have_names_those_it_has() {
-    let error = NoSuchPin {
+fn a_pad_a_chip_does_not_have_names_those_it_has() {
+    let error = NoSuchPad {
         chip: "ATmega328P".into(),
-        pin: "PB9".into(),
-        pins: vec!["PB0".into(), "PB1".into()],
+        pad: "PB9".into(),
+        pads: vec!["PB0".into(), "PB1".into()],
     };
-    let message = "the ATmega328P has no pin PB9. Its pins are PB0, PB1";
+    let message = "the ATmega328P has no pad PB9. Its pads are PB0, PB1";
     assert_eq!(error.to_string(), message);
     assert_eq!(BuildError::from(error).to_string(), message);
 }

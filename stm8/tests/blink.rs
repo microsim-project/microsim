@@ -18,7 +18,7 @@ fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     let led = mcu
         .sim
         .build_component("bench", None)

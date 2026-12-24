@@ -176,7 +176,7 @@ fn lsco_goes_on_in_standby() {
     b.start_rtc();
     let bdcr = b.read(RCC_BDCR);
     b.set(RCC_BDCR, bdcr | LSCOEN).after(Time::from_us(100));
-    let hz = |b: &Bench| b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock();
+    let hz = |b: &Bench| b.mcu.nets().wave(b.mcu.pad("PA2").unwrap()).clock();
     let clock = hz(&b).unwrap();
     assert_eq!(clock.frequency().as_hz(), 32_000);
     b.standby().after(SHORTEST);
@@ -197,7 +197,7 @@ fn lsco_goes_on_in_standby_on_the_lsi_that_lsion_keeps_on() {
     b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).set(PWR + reg::CR3, EIWUL | 1);
     b.set(RCC_CSR2, 1).after(Time::from_us(200)).set(RCC_BDCR, LSCOEN);
     b.after(Time::from_us(100));
-    let pin = b.mcu.pin("PA2").unwrap();
+    let pin = b.mcu.pad("PA2").unwrap();
     let hz = |b: &Bench| b.mcu.nets().wave(pin).clock().map(|clock| clock.frequency().as_hz());
     b.standby().after(SHORTEST);
     assert!(b.off());
@@ -219,7 +219,7 @@ fn lsco_goes_on_in_shutdown_on_the_lse() {
     b.after(Time::from_us(100));
     b.standby().after(SHORTEST);
     assert!(b.off());
-    let clock = b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock();
+    let clock = b.mcu.nets().wave(b.mcu.pad("PA2").unwrap()).clock();
     assert_eq!(clock.map(|clock| clock.frequency().as_hz()), Some(32_768));
 }
 

@@ -378,7 +378,7 @@ mod tests {
 
     /// How often the flash was selected: the transfers there were.
     fn transfers(chip: &Standalone) -> usize {
-        let history = chip.nets().history(chip.pin("QSPI_SS").unwrap());
+        let history = chip.nets().history(chip.pad("QSPI_SS").unwrap());
         history.iter().filter(|&&(_, level)| level == Level::Low).count()
     }
 
@@ -420,7 +420,7 @@ mod tests {
         let addresses = [0x1000_0000, 0x1000_0124, 0x1000_7FFC, 0x1000_2468];
         let mut chip = chip(READS, addresses);
         assert_eq!(chip.run(10_000), Ok(Stop::Halted));
-        let history = chip.nets().history(chip.pin("QSPI_SS").unwrap());
+        let history = chip.nets().history(chip.pad("QSPI_SS").unwrap());
         // In cycles of the system clock of 6.5 MHz, rounded.
         let highs: Vec<_> = history
             .windows(2)
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_read_during_a_flush_waits_for_its_end_and_then_for_the_transfer() {
         let mut chip = chip(READS, [0x1000_0000; 4]);
-        let select = chip.pin("QSPI_SS").unwrap();
+        let select = chip.pad("QSPI_SS").unwrap();
         chip.cpu.r[4] = 0xDEAD_BEEF;
         while chip.cpu.r[4] == 0xDEAD_BEEF {
             chip.step().unwrap();
@@ -641,7 +641,7 @@ mod tests {
         set_up(&mut chip, CONTINUED);
         chip.cpu.r[..4].copy_from_slice(&[0x1012_3454, SRAM, SRAM, SRAM]);
         assert_eq!(chip.run(10_000), Ok(Stop::Halted));
-        let net = |pin| chip.nets().history(chip.pin(pin).unwrap());
+        let net = |pin| chip.nets().history(chip.pad(pin).unwrap());
         let level_at = |pin, time| {
             let history = net(pin);
             history.iter().rev().find(|&&(since, _)| since <= time).expect("a level").1

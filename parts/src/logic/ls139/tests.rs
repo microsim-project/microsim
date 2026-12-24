@@ -174,7 +174,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS139A.wiring(package_nets(SN74LS139A.package().pins));
-    let decoders = pinout(&|pin| wiring.pins[pin]);
+    let decoders = pinout(&|pin| wiring.pads[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.g), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);

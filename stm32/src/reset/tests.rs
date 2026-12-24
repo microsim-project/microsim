@@ -131,7 +131,7 @@ const RESET_FLAGS_ON_PA: &[u8] = thumb_asm!(
 /// LPWRRSTF down to OBLRSTF.
 fn flags_on_pa(mcu: &Standalone) -> u32 {
     (0..7)
-        .map(|n| mcu.pin(&format!("PA{n}")).unwrap())
+        .map(|n| mcu.pad(&format!("PA{n}")).unwrap())
         .map(|pin| mcu.nets().level(pin))
         .enumerate()
         .map(|(n, level)| match level {
@@ -165,7 +165,7 @@ fn chip(config: Config) -> Standalone {
 /// When PA5 first went high, running `mcu` for a millisecond.
 fn pa5_high(mut mcu: Standalone) -> Time {
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     let history = mcu.nets().history(pa5);
     let high = history.iter().find(|&&(_, level)| level == Level::High);
     high.expect("PA5 went high").0
@@ -182,7 +182,7 @@ fn pa5_start() -> [(u64, Level); 2] {
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
     assert_eq!(mcu.advance_to(us(10)), Ok(Stop::Deadline));
     let clock = mcu.chip.clock();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     let history = mcu.nets().history(pa5);
     let [_, low, high] = history else { panic!("PA5 did {history:?}") };
     [low, high].map(|&(time, level)| (clock.edge_at_or_after(time), level))
@@ -210,7 +210,7 @@ fn held_until(mut mcu: Standalone, release: Time) {
     let before = release - Time::from_ns(10);
     assert_eq!(mcu.advance_to(before), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset(), "held at {before}");
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::Floating, "PA5 in its reset state");
     assert_eq!(mcu.advance_to(release), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset(), "let go at {release}");
@@ -218,7 +218,7 @@ fn held_until(mut mcu: Standalone, release: Time) {
 
 /// A driver of the board's on NRST, which is PF2's pin.
 fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
-    let nrst = mcu.pin("PF2").unwrap();
+    let nrst = mcu.pad("PF2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     (nrst, mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER))
@@ -232,7 +232,7 @@ fn press(mcu: &mut Standalone, button: DriverId, from: Time, to: Time) {
 
 /// PA5's changes after `from`.
 fn pa5_since(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.nets().history(pa5).iter().copied().filter(|&(time, _)| time > from).collect()
 }
 
@@ -342,7 +342,7 @@ fn a_reset_after_power_on_does_not_wait_again() {
     let reset = Time::from_ms(1);
     assert_eq!(mcu.advance_to(reset), Ok(Stop::Deadline));
     mcu.reset(Reset::External).unwrap();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::Floating);
     assert_eq!(mcu.advance_to(reset + us(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().history(pa5).last(), Some(&(reset + at_once, Level::High)));
@@ -361,7 +361,7 @@ fn nrst_is_driven_low_after_power_on_and_pulled_up_after() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical));
     let release = loaded(&mcu, TYPICAL);
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
-    let nrst = mcu.pin("PF2").unwrap();
+    let nrst = mcu.pad("PF2").unwrap();
     assert_eq!(mcu.nets().history(nrst), [(Time::ZERO, Level::Low), (release, Level::High)]);
 }
 
@@ -456,7 +456,7 @@ fn in_gpio_mode_pf2_is_a_gpio_pin() {
         with(Config::new(device()).option("NRST_MODE", 0b10).params(Param::Typical), PA5_ON);
     let release = loaded(&mcu, TYPICAL);
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
-    let pf2 = mcu.pin("PF2").unwrap();
+    let pf2 = mcu.pad("PF2").unwrap();
     assert_eq!(mcu.nets().history(pf2), [(Time::ZERO, Level::Low), (release, Level::Floating)]);
 
     let mut mcu = with(Config::new(device()).option("NRST_MODE", 0b10), PF2_ON);
@@ -589,7 +589,7 @@ fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
 fn reset_by_firmware(config: Config) -> (Standalone, Time) {
     let mut mcu = with(config.params(Param::Typical).skip_start_up(), PA5_ON_THEN_RESET);
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     let history = mcu.nets().history(pa5);
     let [_, _, _, (reset, Level::Floating), ..] = history[..] else {
         panic!("PA5 did {history:?}")
@@ -624,7 +624,7 @@ fn firmware_resets_the_chip_through_sysresetreq() {
 fn in_the_bidirectional_mode_a_software_reset_pulses_nrst_for_20_us() {
     let (mcu, reset) = reset_by_firmware(Config::new(device()));
     let rose = mcu.time_of_cycle(cycle(&mcu, reset + PULSE));
-    let nrst = mcu.pin("PF2").unwrap();
+    let nrst = mcu.pad("PF2").unwrap();
     let pulse = [(Time::ZERO, Level::High), (reset, Level::Low), (rose, Level::High)];
     assert_eq!(mcu.nets().history(nrst), pulse);
     let [low, high] = pa5_from(&mcu, cycle(&mcu, rose));
@@ -642,7 +642,7 @@ fn in_the_bidirectional_mode_a_software_reset_pulses_nrst_for_20_us() {
 fn in_the_other_modes_a_software_reset_does_not_show_on_nrst() {
     for (mode, level) in [(0b01, Level::High), (0b10, Level::Floating)] {
         let (mcu, reset) = reset_by_firmware(Config::new(device()).option("NRST_MODE", mode));
-        let nrst = mcu.pin("PF2").unwrap();
+        let nrst = mcu.pad("PF2").unwrap();
         assert_eq!(mcu.nets().history(nrst), [(Time::ZERO, level)], "NRST_MODE {mode:#04b}");
         let [low, high] = pa5_from(&mcu, cycle(&mcu, reset) + 1);
         assert_eq!(pa5_since(&mcu, us(2)), [(reset, Level::Floating), low, high]);
@@ -670,7 +670,7 @@ fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
         mcu.drive(board, Drive::Unknown);
         mcu.schedule_drive(board, Drive::HighZ, let_go);
         assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
-        let pa5 = mcu.pin("PA5").unwrap();
+        let pa5 = mcu.pad("PA5").unwrap();
         let history = mcu.nets().history(pa5);
         let [_, _, _, (reset, Level::Floating), (low, _), _] = history[..] else {
             panic!("IRHEN {irhen}: PA5 did {history:?}")
@@ -708,14 +708,14 @@ fn firmware_reads_the_cause_of_each_reset_in_rcc_csr2() {
 fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     const STARTS: u32 = 0x2000_0800;
     let mut mcu = with(Config::new(device()).params(Param::Typical), PA5_ON);
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.sim.allow(FindingKind::Unpowered);
     assert_eq!(mcu.advance_to(us(1_000)), Ok(Stop::Deadline));
     mcu.write(STARTS, Size::Word, 5).unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::High);
     mcu.set_volts(0.0);
     assert_eq!(mcu.advance_to(us(2_000)), Ok(Stop::Deadline));
-    let nrst = mcu.pin("PF2").unwrap();
+    let nrst = mcu.pad("PF2").unwrap();
     assert_eq!([pa5, nrst].map(|net| mcu.nets().level(net)), [Level::Floating; 2]);
     mcu.set_volts(3.3);
     let release = loaded(&mcu, us(2_000) + TYPICAL);

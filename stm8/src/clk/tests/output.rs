@@ -45,13 +45,13 @@ fn wait(mcu: &mut Standalone, time: Time) {
 
 /// The clock on `pin`, if it carries one, as its frequency over its divider.
 fn clock_on(mcu: &Standalone, pin: &str) -> Option<(u64, u32)> {
-    let clock = mcu.nets().wave(mcu.pin(pin).unwrap()).clock()?;
+    let clock = mcu.nets().wave(mcu.pad(pin).unwrap()).clock()?;
     Some((clock.frequency().as_hz(), clock.divider()))
 }
 
 /// The rising edges of PC4 from `from` to `to`.
 fn rises(mcu: &Standalone, from: Time, to: Time) -> Vec<Time> {
-    let changes = mcu.nets().changes_in(mcu.pin("PC4").unwrap(), from..to);
+    let changes = mcu.nets().changes_in(mcu.pad("PC4").unwrap(), from..to);
     changes.filter(|change| change.to == Level::High).map(|change| change.time).collect()
 }
 
@@ -190,7 +190,7 @@ fn the_output_ends_its_high_half_before_it_is_off() {
     assert_eq!(read(&mut mcu, CCOR_ADDR), 0b1010 << 1);
     // The port has its pin again, an input that is pulled up, which it takes at
     // the end of the high half that began at `next`.
-    let pc4 = mcu.pin("PC4").unwrap();
+    let pc4 = mcu.pad("PC4").unwrap();
     assert_eq!(mcu.nets().wave(pc4), Wave::Steady(Level::High));
     assert_eq!(mcu.nets().stretch_at(pc4, next + us(18)).0, next);
 }
@@ -240,7 +240,7 @@ fn the_output_follows_hsidiv_without_a_short_pulse() {
         wait(&mut mcu, us(10));
         let slower = clock_on(&mcu, "PC4").unwrap();
         assert_eq!(slower.0 / u64::from(slower.1), 2 * MHZ, "{select:#06b}");
-        let changes = mcu.nets().changes_in(mcu.pin("PC4").unwrap(), us(12)..us(38));
+        let changes = mcu.nets().changes_in(mcu.pad("PC4").unwrap(), us(12)..us(38));
         let times: Vec<_> = changes.map(|change| change.time).collect();
         let shortest = times.windows(2).map(|pair| pair[1] - pair[0]).min();
         assert_eq!(shortest, Some(Time::from_ps(31_250)), "{select:#06b}");
@@ -326,9 +326,9 @@ fn one_chip_runs_from_the_clock_output_of_another() {
         let mut mcu = output_chip();
         write(&mut mcu, CCOR_ADDR, on(select));
         wait(&mut mcu, us(10));
-        let (u1, wire, rails) = (mcu.id, mcu.pin("PC4").unwrap(), mcu.rails);
+        let (u1, wire, rails) = (mcu.id, mcu.pad("PC4").unwrap(), mcu.rails);
         let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
-        let u2 = Mcu::builder("U2", config).connect("PA1", wire).rails(rails);
+        let u2 = Mcu::builder("U2", config).pad("PA1", wire).rails(rails);
         let u2 = u2.load(&parse_ihex(AUTOMATIC).unwrap());
         mcu.id = u2.build(&mut mcu.sim).unwrap();
         program_option(&mut mcu, 0x4807, 0x08);

@@ -24,7 +24,7 @@ fn loaded(board: Board, volts: f64, high: bool, load: u64) -> Standalone {
     // The ATmega2560-16AU is for 4.5 V and up, but the datasheet gives VOL and
     // VOH at 3 V for all its parts together.
     mcu.sim.allow(FindingKind::SupplyRange);
-    let (net, rails) = (mcu.pin("PD2").unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad("PD2").unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);
@@ -39,7 +39,7 @@ fn measured(board: &Board, volts: f64) -> [f64; 2] {
         run_to_halt(&mut mcu);
         let rails = mcu.rails;
         let above = |net| mcu.sim.voltage(net, rails.gnd).unwrap();
-        let (pin, vcc) = (above(mcu.pin("PD2").unwrap()), above(rails.vcc));
+        let (pin, vcc) = (above(mcu.pad("PD2").unwrap()), above(rails.vcc));
         let across_pin = if high { vcc - pin } else { pin };
         (1_000.0 * across_pin / (vcc - across_pin)).round()
     })

@@ -58,7 +58,7 @@ fn route(b: &mut Bench) {
 fn shown(b: &Bench) -> (u32, u32) {
     let levels = |pins: &[&str]| {
         pins.iter().enumerate().fold(0, |bits, (bit, pin)| {
-            bits | u32::from(b.mcu.nets().level(b.mcu.pin(pin).unwrap()) == Level::High) << bit
+            bits | u32::from(b.mcu.nets().level(b.mcu.pad(pin).unwrap()) == Level::High) << bit
         })
     };
     (levels(&COM_PINS), levels(&SEGMENT_PINS))
@@ -211,7 +211,7 @@ fn what_is_not_modelled_is_refused() {
 /// GPIO_OSPEEDR.
 fn com0(cr: u32, speed: u32) -> f64 {
     let mut b = bench();
-    let (pin, rails) = (b.mcu.pin("PA15").unwrap(), b.mcu.rails);
+    let (pin, rails) = (b.mcu.pad("PA15").unwrap(), b.mcu.rails);
     let resistance = Resistance::from_ohms(100);
     let mut r1 = b.mcu.sim.build_component("R1", None).on(rails);
     r1.add_element(Element::Resistor { ends: [rails.vcc, pin], resistance });

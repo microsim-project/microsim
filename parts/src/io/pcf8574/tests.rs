@@ -609,7 +609,7 @@ fn the_pinout_follows_the_datasheet() {
     for part in [&PCF8574, &PCF8574A] {
         let package = part.package();
         let wiring = part.wiring(package_nets(package.pins));
-        let Pins { a0, a1, a2, scl, sda, int, p } = pinout(&|pin| wiring.pins[pin]);
+        let Pins { a0, a1, a2, scl, sda, int, p } = pinout(&|pin| wiring.pads[pin]);
         let pins = [a0, a1, a2, int, scl, sda];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 13, 14, 15]);
         assert_eq!(p.map(pin_number), [4, 5, 6, 7, 9, 10, 11, 12]);

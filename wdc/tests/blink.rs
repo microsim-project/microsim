@@ -35,7 +35,7 @@ fn pb0_toggles_every_50000_cycles() {
     let mut mcu = blink();
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Deadline));
 
-    let history = mcu.nets().history(mcu.pin("VIA.PB0").unwrap());
+    let history = mcu.nets().history(mcu.pad("VIA.PB0").unwrap());
     assert_eq!(history[0], (Time::ZERO, Level::Floating));
     assert_eq!(history[1], (Time::from_ps(19 * CYCLE_PS), Level::Low));
     let toggles: Vec<_> = history[2..].iter().map(|&(time, _)| time.as_ps() / CYCLE_PS).collect();

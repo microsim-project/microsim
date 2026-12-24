@@ -42,7 +42,7 @@ fn below(b: &mut Bench, volts: f64) -> bool {
     b.mcu.set_volts(volts);
     let deadline = b.mcu.now() + Time::from_us(1);
     while b.mcu.advance_to(deadline) != Ok(Stop::Deadline) {}
-    let nrst = b.mcu.pin("PF2").unwrap();
+    let nrst = b.mcu.pad("PF2").unwrap();
     assert!(b.mcu.sim.findings().iter().all(|found| match found.kind {
         FindingKind::SupplyRange => true,
         FindingKind::UnknownInput => found.net == Some(nrst),
@@ -100,7 +100,7 @@ fn the_thresholds_are_parameters_of_the_chip() {
 #[test]
 fn srcsel_compares_pb7_with_vrefint() {
     let mut b = bench();
-    let (pb7, gnd) = (b.mcu.pin("PB7").unwrap(), b.mcu.rails.gnd);
+    let (pb7, gnd) = (b.mcu.pad("PB7").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.sim.add_source(pb7, gnd, 1.21);
     b.set(CR2, 0b111 << 4 | SRCSEL | PVDE);
     for (volts, pvdo) in [(1.21, 0), (1.19, PVDO), (1.21, 0)] {

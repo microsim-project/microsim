@@ -30,7 +30,7 @@ fn board() -> Board {
 }
 
 fn net(mcu: &Standalone, name: &str) -> NetId {
-    mcu.pin(name).unwrap()
+    mcu.pad(name).unwrap()
 }
 
 /// The nets of eight pins, such as `PA0` to `PA7` for `"PA"`.

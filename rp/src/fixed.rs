@@ -131,7 +131,7 @@ mod tests {
         // nop, and a branch back to it.
         let mut chip = Mcu::builder("U1", config(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
         for (pin, net) in pins {
-            chip = chip.connect(pin, net);
+            chip = chip.pad(pin, net);
         }
         let id = chip.rails(rails).build(&mut sim).unwrap();
         Standalone { sim, id, rails }
@@ -139,7 +139,7 @@ mod tests {
 
     /// A test bench's driver on the pin `name`, which does nothing yet.
     fn bench(chip: &mut Standalone, name: &str) -> DriverId {
-        let (net, rails) = (chip.pin(name).unwrap(), chip.rails);
+        let (net, rails) = (chip.pad(name).unwrap(), chip.rails);
         let mut bench = chip.sim.build_component("bench", None).on(rails);
         bench.add_driver(net, Electrical::PLACEHOLDER)
     }
@@ -156,7 +156,7 @@ mod tests {
     fn the_open_pins_have_their_pulls() {
         let mut chip = board(|_, _| Vec::new());
         chip.advance_to(Time::from_us(10)).unwrap();
-        let level = |pin| chip.sim.nets().level(chip.pin(pin).unwrap());
+        let level = |pin| chip.sim.nets().level(chip.pad(pin).unwrap());
         assert_eq!(level("TESTEN"), Level::Low);
         assert_eq!(level("SWCLK"), Level::High);
         assert_eq!(level("SWD"), Level::High);

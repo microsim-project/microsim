@@ -36,7 +36,7 @@ fn chip_of(device: &'static Description, hex: &str) -> Standalone {
 
 /// A driver on the chip's pin `name`, as something on the board.
 pub(crate) fn driver(mcu: &mut Standalone, bench: ComponentId, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn fall_at_edge(mcu: &mut Standalone, bench: ComponentId) -> DriverId
 
 /// When the pin `name` went high, if it did.
 pub(crate) fn marked(mcu: &Standalone, name: &str) -> Option<Time> {
-    let pin = mcu.pin(name).unwrap();
+    let pin = mcu.pad(name).unwrap();
     let history = mcu.nets().history(pin);
     history.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time)
 }
@@ -339,7 +339,7 @@ fn halt_mode_holds_a_frame_being_sent_until_the_chip_wakes() {
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(4));
     assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
-    let pd5 = mcu.pin("PD5").unwrap();
+    let pd5 = mcu.pad("PD5").unwrap();
     let changes: Vec<_> = mcu
         .nets()
         .history(pd5)
@@ -471,7 +471,7 @@ fn halt_during_an_i2c_transfer_is_a_finding_and_freezes_it() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!((findings[0].kind, findings[0].by), (FindingKind::ClockStopped, "I2C"));
     let (halted, woken) = (marked(&mcu, "PD4").unwrap(), marked(&mcu, "PD2").unwrap());
-    let scl = mcu.nets().history(mcu.pin("PB4").unwrap());
+    let scl = mcu.nets().history(mcu.pad("PB4").unwrap());
     let edges = |from: Time, to: Time| scl.iter().filter(|&&(t, _)| t > from && t < to).count();
     assert_eq!(edges(halted + Time::from_us(20), woken - SLACK), 0, "frozen");
     assert!(edges(woken, Time::from_ms(2)) > 0, "the address goes on");

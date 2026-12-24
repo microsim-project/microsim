@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::chip::NoSuchPin;
+use microsim_core::chip::NoSuchPad;
 use microsim_core::param::Params;
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Electrical, NetId, Rails};
@@ -65,14 +65,14 @@ pub(crate) fn pin_nets(
     board: &BTreeMap<String, NetId>,
     rails: Rails,
     sim: &mut Builder,
-) -> Result<Pins, NoSuchPin> {
+) -> Result<Pins, NoSuchPad> {
     let bonded = |pad: &String| package.iter().any(|(_, pads)| pads.contains(pad));
     let wired = |pad: &&Pad| pad.port.is_some() || rst && is_rst(pad);
     let pads = device.every_pad().filter(|pad| wired(pad) && bonded(&pad.name));
     let names: Vec<String> = pads.map(|pad| pad.name.clone()).collect();
     if let Some(pin) = board.keys().find(|pin| !names.contains(pin)) {
         let (chip, pin, pins) = (device.name.clone(), pin.clone(), names);
-        return Err(NoSuchPin { chip, pin, pins });
+        return Err(NoSuchPad { chip, pad: pin, pads: pins });
     }
     let thresholds: Vec<_> = device.thresholds.iter().map(Thresholds::by_supply).collect();
     let mut pins = Pins::new();

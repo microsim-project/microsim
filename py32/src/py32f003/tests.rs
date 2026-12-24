@@ -16,7 +16,7 @@ const ECSCR: u32 = RCC + 0x10;
 fn chip() -> Standalone {
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
+    let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
     add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 32_000_000, None);
     mcu.write(RCC + 0x3C, Size::Word, 1 << 28).unwrap(); // RCC_APBENR1: PWREN
     let cr1 = mcu.read(0x4000_7000, Size::Word).unwrap();

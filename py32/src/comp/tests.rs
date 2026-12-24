@@ -91,7 +91,7 @@ impl Bench {
             let now = self.mcu.now();
             self.mcu.nets_mut().set_source(source, volts, now);
         } else {
-            let (net, gnd) = (self.mcu.pin(pin).unwrap(), self.mcu.rails.gnd);
+            let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
             let source = self.mcu.sim.add_source(net, gnd, volts);
             self.sources.insert(pin, source);
         }
@@ -451,7 +451,7 @@ fn the_outputs_go_to_the_pins() {
     b.put(0x5000_0000, moder & !(0b1111 << 12) | 0b1010 << 12);
     b.volts("PB4", 1.0).volts("PB3", 2.0).put(COMP2, PB4 | PB3 | POLARITY | EN);
     b.pair(0);
-    let level = |b: &Bench, pin| b.mcu.nets().level(b.mcu.pin(pin).unwrap());
+    let level = |b: &Bench, pin| b.mcu.nets().level(b.mcu.pad(pin).unwrap());
     assert_eq!((level(&b, "PA6"), level(&b, "PA7")), (Level::Low, Level::High));
     b.volts("PA1", 3.0).volts("PB4", 3.0).wait(3);
     assert_eq!((level(&b, "PA6"), level(&b, "PA7")), (Level::High, Level::Low));

@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use microsim_core::chip::{
-    self, BoardClock, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPin, Request,
+    self, BoardClock, BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, NoSuchPad, Request,
     SharedState, StartCx, Step, oscillator,
 };
 use microsim_core::param::{Param, Parameter, Params};
@@ -95,7 +95,7 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
 /// let mut mcu = Standalone::new(config)?;
-/// let (input, output, ground) = (mcu.pin("PB6")?, mcu.pin("PB7")?, mcu.rails.gnd);
+/// let (input, output, ground) = (mcu.pad("PB6")?, mcu.pad("PB7")?, mcu.rails.gnd);
 /// let crystal = Crystal::new(Frequency::from_mhz(16));
 /// let mut y1 = mcu.sim.build_component("Y1", None);
 /// add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
@@ -1632,10 +1632,10 @@ fn chip_pins(
         net
     });
     if let Some(name) = board.keys().next() {
-        return Err(BuildError::NoSuchPin(NoSuchPin {
+        return Err(BuildError::NoSuchPad(NoSuchPad {
             chip: device.name.clone(),
-            pin: name.clone(),
-            pins: names.keys().cloned().collect(),
+            pad: name.clone(),
+            pads: names.keys().cloned().collect(),
         }));
     }
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, vbus })
@@ -2587,7 +2587,7 @@ impl Core for Cpu {
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
         let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, vbus: vbus_net } =
-            chip_pins(device, reset_pin, &taken.concat(), wiring.pins, &pad_drivers, sim)?;
+            chip_pins(device, reset_pin, &taken.concat(), wiring.pads, &pad_drivers, sim)?;
         let fused = Fused {
             cksel: fuses::value(device, &fuses, "CKSEL"),
             sut: fuses::value(device, &fuses, "SUT"),

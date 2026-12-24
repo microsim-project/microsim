@@ -360,7 +360,7 @@ mod pin_tests {
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         let id = Mcu::builder("U1", config(&rom()))
-            .connect(name, wire)
+            .pad(name, wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
@@ -560,19 +560,19 @@ mod pin_tests {
     /// Building the chip fails for a board that wires a pin the chip lacks, and
     /// the error lists the pins it has.
     #[test]
-    fn a_board_cannot_wire_a_pin_the_chip_lacks() {
+    fn a_board_cannot_wire_a_pad_the_chip_lacks() {
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
-        let chip = Mcu::builder("U1", config(&rom())).connect("QSPI_SD4", wire);
-        let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {
+        let chip = Mcu::builder("U1", config(&rom())).pad("QSPI_SD4", wire);
+        let Err(BuildError::NoSuchPad(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");
         };
-        assert_eq!((&error.chip[..], &error.pin[..]), ("RP2040", "QSPI_SD4"));
-        assert_eq!(error.pins.len(), 44);
-        assert_eq!(error.pins[..6], rp2040::PINS);
-        assert_eq!(error.pins[6..36], rp2040::GPIOS);
+        assert_eq!((&error.chip[..], &error.pad[..]), ("RP2040", "QSPI_SD4"));
+        assert_eq!(error.pads.len(), 44);
+        assert_eq!(error.pads[..6], rp2040::PINS);
+        assert_eq!(error.pads[6..36], rp2040::GPIOS);
         let others = ["RUN", "TESTEN", "SWCLK", "SWD", "USB_DP", "USB_DM", "XIN", "XOUT"];
-        assert_eq!(error.pins[36..], others);
+        assert_eq!(error.pads[36..], others);
     }
 }

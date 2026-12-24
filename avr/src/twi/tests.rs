@@ -131,7 +131,7 @@ static LABELS: Labels = Labels {
 };
 
 fn bus(mcu: &Standalone) -> i2c::Pins {
-    i2c::Pins { scl: mcu.pin("PC5").unwrap(), sda: mcu.pin("PC4").unwrap() }
+    i2c::Pins { scl: mcu.pad("PC5").unwrap(), sda: mcu.pad("PC4").unwrap() }
 }
 
 /// A Standard-mode target at [`ADDRESS`] that acknowledges each byte

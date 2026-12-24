@@ -7,6 +7,7 @@ What changes for users of `microsim-arm`.
 - `Layout::place_sources` has a peripheral's sources of an interrupt line start
   at another bit than 0.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
+- Breaking: `mcu::Layout::pad` replaces `pin`.
 
 ## 0.1.0
 

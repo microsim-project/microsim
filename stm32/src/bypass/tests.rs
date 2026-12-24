@@ -48,7 +48,7 @@ fn on(device: &'static Description, pad: &str) -> (Standalone, DriverId) {
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
     mcu.write(RCC_IOPENR, Size::Word, 1 << 5).unwrap();
-    let (rails, net) = (mcu.rails, mcu.pin(pad).unwrap());
+    let (rails, net) = (mcu.rails, mcu.pad(pad).unwrap());
     let mut u2 = mcu.sim.build_component("U2", None).on(rails);
     let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
     (mcu, driver)
@@ -276,7 +276,7 @@ fn a_clock_that_does_not_reach_vhseh_is_a_finding() {
     let findings = |volts| {
         let (mut mcu, _) = on(stm32g071::device(), "PF0");
         mcu.set_volts(3.3);
-        let (net, gnd) = (mcu.pin("PF0").unwrap(), mcu.rails.gnd);
+        let (net, gnd) = (mcu.pad("PF0").unwrap(), mcu.rails.gnd);
         let vcc = mcu.sim.add_net("VX");
         mcu.sim.add_source(vcc, gnd, volts);
         let mut u3 = mcu.sim.build_component("U3", None).on(Rails { vcc, gnd });

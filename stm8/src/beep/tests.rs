@@ -37,7 +37,7 @@ fn beeping(device: &'static Description, csr: u8) -> Standalone {
 
 /// When the pin `name` went to `level`.
 fn times(mcu: &Standalone, name: &str, level: Level) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     history.iter().filter(|&&(_, at)| at == level).map(|&(time, _)| time).collect()
 }
 
@@ -78,7 +78,7 @@ fn the_beeper_drives_1_2_and_4_khz_from_a_128_khz_lsi() {
 fn the_output_changes_at_the_lsis_edges_between_those_of_fmaster() {
     let mut mcu = beeping(stm8s103::device(), 0xE0);
     run(&mut mcu, Time::from_us(200));
-    let history = mcu.nets().history(mcu.pin("PD4").unwrap());
+    let history = mcu.nets().history(mcu.pad("PD4").unwrap());
     let changes: Vec<_> = history.iter().skip_while(|&&(_, at)| at != Level::Low).collect();
     let (started, _) = *changes[0];
     let ready = started + LSI_START_UP;
@@ -118,7 +118,7 @@ fn clearing_beepen_stops_the_beeper() {
     let rises = times(&mcu, "PD4", Level::High);
     assert!(rises.len() >= 2, "{rises:?}");
     assert!(rises.iter().all(|&rise| rise < Time::from_ms(5)), "{rises:?}");
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::High);
 }
 
 /// A write of BEEPSEL while the beeper runs changes its frequency, from

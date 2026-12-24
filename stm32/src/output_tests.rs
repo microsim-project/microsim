@@ -22,7 +22,7 @@ fn loaded(config: Config, volts: f64, pin: &str, high: bool, load: u64) -> Stand
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.set_volts(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);
@@ -43,7 +43,7 @@ fn measured(config: &Config, volts: f64, pin: &str) -> [f64; 2] {
     [false, true].map(|high| {
         let mcu = loaded(config.clone(), volts, pin, high, 1_000);
         let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
-        let (at, vdd) = (above(mcu.pin(pin).unwrap()), above(mcu.rails.vcc));
+        let (at, vdd) = (above(mcu.pad(pin).unwrap()), above(mcu.rails.vcc));
         let across_pin = if high { vdd - at } else { at };
         (10_000.0 * across_pin / (vdd - across_pin)).round() / 10.0
     })
@@ -145,7 +145,7 @@ fn fast_mode_plus_of(device: &'static Description, volts: f64, pin: &str, cfgr1:
     mcu.write(APBENR2, Size::Word, 1).unwrap(); // SYSCFG
     mcu.write(CFGR1, Size::Word, cfgr1).unwrap();
     let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
-    let (at, vdd) = (above(mcu.pin(pin).unwrap()), above(mcu.rails.vcc));
+    let (at, vdd) = (above(mcu.pad(pin).unwrap()), above(mcu.rails.vcc));
     (1_000.0 * at / (vdd - at)).round()
 }
 
@@ -198,7 +198,7 @@ fn f303_fast_mode_plus(volts: f64, pin: &str, fmp: u32) -> f64 {
     let mut mcu = stm32f303::Standalone::new(config).unwrap();
     mcu.set_volts(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(1_000);
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);
     r1.add_element(Element::Resistor { ends: [net, rails.vcc], resistance });

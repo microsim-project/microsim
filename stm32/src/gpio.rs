@@ -258,7 +258,7 @@ fn parts(
             return cx.input(net, thresholds);
         }
         let net = cx.pin(&name);
-        cx.builder.pin(name, net);
+        cx.builder.pad(name, net);
         cx.input(net, thresholds)
     });
     let drivers = std::array::from_fn(|pin| {

@@ -65,7 +65,7 @@ fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 
 /// The times between the changes of PD3.
 fn marks(mcu: &Standalone) -> Vec<Time> {
-    let pd3 = mcu.pin("PD3").unwrap();
+    let pd3 = mcu.pad("PD3").unwrap();
     let history = mcu.nets().history(pd3);
     let changes: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
     changes.windows(2).map(|pair| pair[1].0 - pair[0].0).collect()
@@ -506,9 +506,9 @@ const STORE_AND_RESET: &str = stm8_asm!(
 fn firmware_writes_the_eeprom_and_reads_it_back_after_a_reset() {
     let mut mcu = chip_of(stm8s103::device(), STORE_AND_RESET);
     run(&mut mcu, HALF);
-    assert_eq!(mcu.nets().level(mcu.pin("PD3").unwrap()), Level::Floating);
+    assert_eq!(mcu.nets().level(mcu.pad("PD3").unwrap()), Level::Floating);
     run(&mut mcu, HALF + Time::from_us(100));
-    assert_eq!(mcu.nets().level(mcu.pin("PD3").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD3").unwrap()), Level::High);
     assert_eq!(mcu.mem.peek(0x4000), Some(0x42));
 }
 
@@ -803,7 +803,7 @@ fn interrupts_wait_while_a_block_is_programmed() {
     let mut mcu = chip_with_routine(stm8s105::device(), TICKING, BLOCK_128);
     run(&mut mcu, Time::from_ms(8));
     let level = |pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let history = mcu.nets().history(net);
         history.iter().filter(|&&(_, level)| level != Level::Floating).copied().collect::<Vec<_>>()
     };

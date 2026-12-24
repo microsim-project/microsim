@@ -1148,8 +1148,8 @@ const MASTER: &str = "a bus master's access to memory";
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BuildError {
-    /// The board puts a pin the chip does not have on one of its nets.
-    NoSuchPin(NoSuchPin),
+    /// The board puts a pad the chip does not have on one of its nets.
+    NoSuchPad(NoSuchPad),
     /// The chip would not run as it is configured, such as with fuses that
     /// select a clock the board does not give.
     Config { chip: String, why: String },
@@ -1166,7 +1166,7 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            BuildError::NoSuchPin(error) => error.fmt(f),
+            BuildError::NoSuchPad(error) => error.fmt(f),
             BuildError::Config { chip, why } => write!(f, "cannot build the {chip}: {why}"),
             BuildError::NoRails { reference } => {
                 write!(f, "cannot build {reference}: it has no rails")
@@ -1185,31 +1185,31 @@ impl From<LoadError> for BuildError {
     }
 }
 
-impl From<NoSuchPin> for BuildError {
-    fn from(error: NoSuchPin) -> Self {
-        BuildError::NoSuchPin(error)
+impl From<NoSuchPad> for BuildError {
+    fn from(error: NoSuchPad) -> Self {
+        BuildError::NoSuchPad(error)
     }
 }
 
-/// A pin that a chip does not have, asked for by name.
+/// A pad that a chip does not have, asked for by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoSuchPin {
+pub struct NoSuchPad {
     /// The chip's name, such as `"ATmega328P"`.
     pub chip: String,
     /// The name asked for.
-    pub pin: String,
-    /// The pins the chip has.
-    pub pins: Vec<String>,
+    pub pad: String,
+    /// The pads the chip has.
+    pub pads: Vec<String>,
 }
 
-impl fmt::Display for NoSuchPin {
+impl fmt::Display for NoSuchPad {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let NoSuchPin { chip, pin, pins } = self;
-        write!(f, "the {chip} has no pin {pin}. Its pins are {}", pins.join(", "))
+        let NoSuchPad { chip, pad, pads } = self;
+        write!(f, "the {chip} has no pad {pad}. Its pads are {}", pads.join(", "))
     }
 }
 
-impl std::error::Error for NoSuchPin {}
+impl std::error::Error for NoSuchPad {}
 
 #[cfg(test)]
 mod tests;

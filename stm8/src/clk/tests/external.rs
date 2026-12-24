@@ -25,7 +25,7 @@ fn driven_at(device: &'static Description, volts: f64, hex: &str) -> (Standalone
     let vcc = mcu.sim.add_net("VX");
     let rails = Rails { vcc, gnd: mcu.rails.gnd };
     mcu.sim.add_source(vcc, rails.gnd, volts);
-    let pa1 = mcu.pin("PA1").unwrap();
+    let pa1 = mcu.pad("PA1").unwrap();
     let mut u2 = mcu.sim.build_component("U2", None).on(rails);
     let driver = u2.add_driver(pa1, Electrical::PLACEHOLDER);
     (mcu, driver)

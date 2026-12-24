@@ -30,7 +30,7 @@ fn usci_fault(elf: &[u8]) -> PeripheralFault {
 
 /// The level of the chip's pin `name` at `time`.
 fn level_at(mcu: &Standalone, name: &str, time: Time) -> Level {
-    mcu.nets().level_at(mcu.pin(name).unwrap(), time)
+    mcu.nets().level_at(mcu.pad(name).unwrap(), time)
 }
 
 // ---- master ----
@@ -39,7 +39,7 @@ fn level_at(mcu: &Standalone, name: &str, time: Time) -> Level {
 /// from QH′, with P2.0 to RCLK and P2.1 to SRCLR, and OE held low. Also the
 /// nets of QA to QH.
 fn with_hc595(mcu: &mut Standalone) -> [NetId; 8] {
-    let pin = |name| mcu.pin(name).unwrap();
+    let pin = |name| mcu.pad(name).unwrap();
     let (ser, srclk, qh_serial) = (pin("P1.7"), pin("P1.5"), pin("P1.6"));
     let (rclk, srclr) = (pin("P2.0"), pin("P2.1"));
     let oe = mcu.sim.add_net("OE");
@@ -125,7 +125,7 @@ fn the_master_clock_makes_a_cycle_of_ucbr_brclks_for_each_bit() {
     let clk = transitions(&mcu, "P1.5");
     assert_eq!(spans(&clk), [2; 15]);
     assert_eq!(level_at(&mcu, "P1.5", clk[0]), Level::Low, "from high");
-    assert_eq!(mcu.nets().level(mcu.pin("P1.5").unwrap()), Level::High, "resting high");
+    assert_eq!(mcu.nets().level(mcu.pad("P1.5").unwrap()), Level::High, "resting high");
 }
 
 /// With UCCKPH clear, data "is changed on the first UCLK edge and captured
@@ -294,7 +294,7 @@ fn ste_turning_master_inactive_sets_ucfe_and_lets_go_of_the_bus() {
     run_to(&mut mcu, Time::from_ms(2));
     assert_eq!(read(&mut mcu, UCB0STAT), 0x40, "UCFE, and no longer busy");
     for pin in ["P1.5", "P1.7"] {
-        assert_eq!(mcu.nets().level(mcu.pin(pin).unwrap()), Level::Floating, "{pin}");
+        assert_eq!(mcu.nets().level(mcu.pad(pin).unwrap()), Level::Floating, "{pin}");
     }
 }
 

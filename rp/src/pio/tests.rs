@@ -87,11 +87,8 @@ fn chip() -> (Standalone, DriverId) {
     sim.drive(host, Drive::Low);
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let id = Mcu::builder("U1", config(&rom))
-        .connect("GPIO3", wire)
-        .rails(rails)
-        .build(&mut sim)
-        .unwrap();
+    let id =
+        Mcu::builder("U1", config(&rom)).pad("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     for name in ["IO_BANK0", "PADS_BANK0", "PIO0", "PIO1"] {
         release(&mut chip, name);
@@ -189,7 +186,7 @@ fn run_for(chip: &mut Standalone, cycles: u64) {
 /// GPIO `pin` in each cycle of `cycles` from `from` on: H, L or Z for a
 /// pin that floats.
 fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
-    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
     let clock = chip.chip.clock();
     let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
     (from..from + cycles)
@@ -428,7 +425,7 @@ fn a_pin_changes_at_an_edge_whatever_changes_between_two() {
     // High in cycle 2, and in every third from there.
     assert_eq!(wave(&chip, OUT, start + 11, 12), "HLLHLLHLLHLL");
     let clock = chip.chip.clock();
-    let net = chip.pin("GPIO2").unwrap();
+    let net = chip.pad("GPIO2").unwrap();
     for &(time, level) in chip.nets().history(net).iter() {
         let at = clock.time_of_edge(clock.edge_at_or_after(time));
         assert_eq!(time, at, "GPIO2 is {level:?}");
@@ -449,14 +446,14 @@ fn wait_follows_a_pin_by_its_voltage() {
         "
     );
     let (mut chip, host) = chip();
-    let (wire, rails) = (chip.pin("GPIO3").unwrap(), chip.rails);
+    let (wire, rails) = (chip.pad("GPIO3").unwrap(), chip.rails);
     chip.sim.drive(host, Drive::HighZ);
     let source = chip.sim.add_source(wire, rails.gnd, 0.8);
     load(&mut chip, &program.instructions);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     enable(&mut chip, 1);
     run_for(&mut chip, 20);
-    let out = chip.pin("GPIO2").unwrap();
+    let out = chip.pad("GPIO2").unwrap();
     assert_eq!(chip.nets().level(out), Level::Low);
     chip.sim.set_source(source, 2.0);
     run_for(&mut chip, 10);

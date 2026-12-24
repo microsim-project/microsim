@@ -78,7 +78,7 @@ fn chip_and_u2(volts: f64) -> (Standalone, DriverId) {
     release(&mut chip, "PADS_BANK0");
     write(&mut chip, GPIO20_CTRL, 8);
     write(&mut chip, GPIO22_CTRL, 8);
-    let (net, gnd) = (chip.pin("GPIO20").unwrap(), chip.rails.gnd);
+    let (net, gnd) = (chip.pad("GPIO20").unwrap(), chip.rails.gnd);
     let vcc = chip.sim.add_net("VX");
     chip.sim.add_source(vcc, gnd, volts);
     let mut u2 = chip.sim.build_component("U2", None).on(Rails { vcc, gnd });
@@ -113,7 +113,7 @@ fn rises(chip: &mut Standalone, net: NetId, time: Time) -> Vec<Time> {
 fn the_system_clock_runs_at_the_edges_of_the_clock_on_either_input() {
     for (index, pin) in ["GPIO20", "GPIO22"].into_iter().enumerate() {
         let (mut chip, _) = chip_and_u2(3.3);
-        let (rails, net) = (chip.rails, chip.pin(pin).unwrap());
+        let (rails, net) = (chip.rails, chip.pad(pin).unwrap());
         let mut u3 = chip.sim.build_component("U3", None).on(rails);
         let driver = u3.add_driver(net, Electrical::PLACEHOLDER);
         chip.sim.drive(driver, clock(12_500_000, ns(7)));
@@ -206,7 +206,7 @@ fn a_uart_shifts_at_the_edges_of_the_clock_on_the_pin() {
     // The line goes high before the first character.
     wait(&mut chip, ns(1_000)).unwrap();
     write(&mut chip, UART0, 0x55);
-    let tx = chip.pin("GPIO0").unwrap();
+    let tx = chip.pad("GPIO0").unwrap();
     let rises = rises(&mut chip, tx, Time::from_us(40));
     assert_eq!(rises.len(), 5);
     assert!(rises.iter().all(|time| time.as_ps() % 200_000 == 37_000), "{rises:?}");
@@ -218,7 +218,7 @@ fn a_uart_shifts_at_the_edges_of_the_clock_on_the_pin() {
 #[test]
 fn a_clock_output_has_the_edges_of_the_clock_on_the_pin() {
     let (mut chip, _) = chip(10 * MHZ, ns(7));
-    let out = chip.pin("GPIO21").unwrap();
+    let out = chip.pad("GPIO21").unwrap();
     write(&mut chip, GPIO21_CTRL, 8);
     write(&mut chip, CLK_GPOUT0_CTRL, ENABLE | 1 << 5);
     let times = rises(&mut chip, out, ns(2_000));

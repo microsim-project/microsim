@@ -55,7 +55,7 @@ use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 pub use microsim_arm::mcu::{Mcu, Standalone};
-use microsim_core::chip::{BuildError, NoSuchPin, SupplyPin, Wiring, oscillator};
+use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::peripheral::PeripheralId;
@@ -668,10 +668,10 @@ impl Describe for Config {
         let Context { mut builder, sim, on_clk_peri, .. } = cx;
         let Some(rails) = wiring.rails else { return error("it is on no rails") };
         // A pin is on the board's net, if the board gives one.
-        let mut pins = wiring.pins;
+        let mut pins = wiring.pads;
         let mut net = |name| {
             let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
-            builder.pin(name, net);
+            builder.pad(name, net);
             net
         };
         let (nets, gpios, run) = (PINS.map(&mut net), GPIOS.map(&mut net), net(RUN));
@@ -683,7 +683,11 @@ impl Describe for Config {
         let crystal = oscillator::Pins { input, output, ground: rails.gnd };
         if let Some(pin) = pins.into_keys().next() {
             let pins = self::pins().map(Into::into).collect();
-            return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name.clone(), pin, pins }));
+            return Err(BuildError::NoSuchPad(NoSuchPad {
+                chip: chip.name.clone(),
+                pad: pin,
+                pads: pins,
+            }));
         }
         let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c, clocks };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
@@ -1139,7 +1143,7 @@ mod tests {
         let crystal = Crystal::new(Frequency::from_mhz(12));
         add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
         let chip = Mcu::builder("U1", config(&rom())).rails(rails);
-        let chip = chip.connect("XIN", ends[0]).connect("XOUT", ends[1]);
+        let chip = chip.pad("XIN", ends[0]).pad("XOUT", ends[1]);
         let id = chip.build(&mut sim).unwrap();
         let mut chip = Standalone { sim, id, rails };
         // XOSC's STARTUP and CTRL, tables 260 and 263.

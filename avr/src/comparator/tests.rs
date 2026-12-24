@@ -71,7 +71,7 @@ fn comparing(board: Board, acmux: u8, acsr: u8, volts: [f64; 7]) -> (Standalone,
     (mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]) = (acmux, 0, acsr);
     let gnd = mcu.rails.gnd;
     let sources = std::array::from_fn(|input| {
-        let net = mcu.pin(PINS[input]).unwrap();
+        let net = mcu.pad(PINS[input]).unwrap();
         mcu.sim.add_source(net, gnd, volts[input])
     });
     (mcu, sources)
@@ -221,7 +221,7 @@ fn pins_with_their_digital_inputs_disabled_are_still_compared() {
 fn acic_has_timer_counter1_capture_the_comparator() {
     let volts = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let (mut mcu, _) = comparing(board(0b100), 0, ACIC, volts);
-    let (pc7, gnd) = (mcu.pin("PC7").unwrap(), mcu.rails.gnd);
+    let (pc7, gnd) = (mcu.pad("PC7").unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(pc7, gnd, 5.0);
     settle(&mut mcu);
     assert_eq!(mcu.cpu.r[24] & ACIC, ACIC, "ACIC reads as written");

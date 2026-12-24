@@ -74,11 +74,11 @@ fn external_accesses_take_as_long_as_on_an_arduino_mega_2560() {
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     // Nothing is on the bus, so what LDS and POP read floats, as on the
     // Arduino. The firmware does not use it.
-    let ad: Vec<_> = (0..8).map(|bit| mcu.pin(&format!("PA{bit}")).unwrap()).collect();
+    let ad: Vec<_> = (0..8).map(|bit| mcu.pad(&format!("PA{bit}")).unwrap()).collect();
     for &net in &ad {
         mcu.sim.allow_on(FindingKind::FloatingInput, net);
     }
-    let (rxd, txd) = (mcu.pin("PE0").unwrap(), mcu.pin("PE1").unwrap());
+    let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 9600);
@@ -148,18 +148,18 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let ale = sim.nets_mut().add("ALE");
     let id = Mcu::builder("U1", config())
-        .connect("PG2", ale)
-        .connect("PL2", ale)
+        .pad("PG2", ale)
+        .pad("PL2", ale)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
-    let ends = XTAL.map(|name| sim.get(id).pin(name).unwrap());
+    let ends = XTAL.map(|name| sim.get(id).pad(name).unwrap());
     crystal::place_16_mhz(&mut sim, ends, rails.gnd);
     let firmware =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-internal.elf"))
             .unwrap();
     sim.get_mut(id).load(&parse_elf(&firmware, EM_AVR).unwrap()).unwrap();
-    let pin = |name: &str| sim.get(id).pin(name).unwrap();
+    let pin = |name: &str| sim.get(id).pad(name).unwrap();
     let (rxd, txd) = (pin("PE0"), pin("PE1"));
     // The bus keeper holds AD7:0 once SRE has driven them, but they float
     // before.

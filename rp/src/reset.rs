@@ -188,7 +188,7 @@ mod tests {
         sim.drive(bench, run);
         let program: Vec<u8> = GPIO25_ON.iter().flat_map(|word| word.to_le_bytes()).collect();
         let id = Mcu::builder("U1", config(&rom_with(&program)))
-            .connect("RUN", net)
+            .pad("RUN", net)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
@@ -196,7 +196,7 @@ mod tests {
     }
 
     fn gpio25(chip: &Standalone) -> Level {
-        chip.sim.nets().level(chip.pin("GPIO25").unwrap())
+        chip.sim.nets().level(chip.pad("GPIO25").unwrap())
     }
 
     /// A chip whose RUN is open runs, as the pin has a pull-up. Table 640.

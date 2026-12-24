@@ -641,7 +641,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74LS593.wiring(package_nets(SN74LS593.package().pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.io.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8]);
     let others = [
         pins.cload,

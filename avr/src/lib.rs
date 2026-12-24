@@ -21,7 +21,7 @@
 //! use microsim_avr::atmega328p::*;
 //!
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
-//! assert!(mcu.pin("PB5").is_ok());
+//! assert!(mcu.pad("PB5").is_ok());
 //! ```
 
 pub mod adc;

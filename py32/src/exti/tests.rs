@@ -57,7 +57,7 @@ fn bench() -> Bench {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = ["PA0", "PB0", "PF0", "PA12"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
@@ -308,7 +308,7 @@ fn f040() -> (Standalone, [DriverId; 6]) {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = F040_PINS.map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
@@ -421,7 +421,7 @@ const BUTTON: &[u8] = thumb_asm!(
 fn a_button_wakes_firmware_through_exti() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
-    let (pb0, pa5) = (mcu.pin("PB0").unwrap(), mcu.pin("PA5").unwrap());
+    let (pb0, pa5) = (mcu.pad("PB0").unwrap(), mcu.pad("PA5").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
@@ -445,7 +445,7 @@ fn a_line_sees_an_edge_as_the_voltage_of_its_pin_passes_vih() {
     b.mcu.set_volts(3.0);
     b.mcu.write(0x5000_000C, Size::Word, 0x2400_0008).unwrap(); // GPIOA_PUPDR: PA1 down
     b.mcu.write(0x5000_0000, Size::Word, 0xE8FF_FFF0).unwrap(); // GPIOA_MODER: PA1 an input
-    let (net, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.sim.add_source(net, gnd, 0.9);
     b.lines(0b10, 0b10, 0).at(100);
     assert_eq!(b.read(reg::PR), 0);

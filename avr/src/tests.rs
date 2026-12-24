@@ -974,7 +974,7 @@ fn io_writes_take_effect_at_the_end_of_their_cycle() {
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[17], 0x22);
     let history = |name| {
-        let net = mcu.pin(name).unwrap();
+        let net = mcu.pad(name).unwrap();
         let edge = |time: Time| time.as_ps() / 62_500; // 16 MHz
         mcu.nets().history(net).iter().map(|&(time, level)| (edge(time), level)).collect::<Vec<_>>()
     };
@@ -1473,7 +1473,7 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
         "
     ));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     assert_eq!(mcu.nets().name(pb5), "PB5");
     assert_eq!(
         mcu.nets().history(pb5),
@@ -1487,9 +1487,9 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
         ]
     );
     // No other pin moved.
-    assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert!(mcu.pin("PA0").is_err());
-    assert!(mcu.pin("PB8").is_err());
+    assert_eq!(mcu.nets().history(mcu.pad("PB4").unwrap()).len(), 1);
+    assert!(mcu.pad("PA0").is_err());
+    assert!(mcu.pad("PB8").is_err());
 }
 
 /// Reading a pin right after writing it gives the old level, and one
@@ -1571,7 +1571,7 @@ fn a_pin_driven_from_rails_that_nothing_connects_to_the_chips_floats() {
         a.input(20, 0x09).halt();
     });
     let part = mcu.sim.add_rails("PART VCC", "PART GND");
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let output =
         mcu.sim.build_component("U2", None).on(part).add_driver(pd2, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::High);
@@ -1588,7 +1588,7 @@ fn a_pin_with_a_resistor_to_a_floating_net_is_a_finding() {
     let mut mcu = build(|a| {
         a.input(20, 0x09).halt();
     });
-    let ends = [mcu.pin("PD2").unwrap(), mcu.sim.add_net("OPEN")];
+    let ends = [mcu.pad("PD2").unwrap(), mcu.sim.add_net("OPEN")];
     let resistance = Resistance::from_ohms(1_000);
     let mut r1 = mcu.sim.build_component("R1", None);
     r1.add_element(Element::Resistor { ends, resistance });
@@ -1614,7 +1614,7 @@ fn external_drivers_are_read_through_the_synchroniser() {
             rjmp done
         "
     ));
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
@@ -1649,8 +1649,8 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
             rjmp done
         "
     ));
-    let pd2 = mcu.pin("PD2").unwrap();
-    let pd3 = mcu.pin("PD3").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
+    let pd3 = mcu.pad("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
@@ -1690,7 +1690,7 @@ fn reading_a_floating_button_is_a_finding() {
         "
     );
     let mut mcu = load_elf(program);
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER); // the open button
@@ -1802,8 +1802,8 @@ fn a_chip_runs_from_a_crystal_that_was_on_the_board_first() {
     let crystal_16mhz = Crystal::new(Frequency::from_mhz(16));
     add_crystal(&mut y1, pins, crystal_16mhz, Capacitance::from_pf(22));
     let id = Mcu::builder("U1", crystal(16_000_000).config)
-        .connect("PB7", ends[0])
-        .connect("PB6", ends[1])
+        .pad("PB7", ends[0])
+        .pad("PB6", ends[1])
         .rails(rails)
         .build(&mut sim)
         .unwrap();
@@ -1817,7 +1817,7 @@ fn a_chip_runs_from_a_crystal_that_was_on_the_board_first() {
 #[test]
 fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
     let mut mcu = crystal(16_000_000).build().unwrap();
-    let xtal1 = mcu.pin("PB6").unwrap();
+    let xtal1 = mcu.pad("PB6").unwrap();
     let rails = mcu.rails;
     let mut bench = mcu.sim.build_component("U2", None).on(rails);
     let driver = bench.add_driver(xtal1, Electrical::PLACEHOLDER);
@@ -1862,7 +1862,7 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
     // Edges up to 7 are 62.5 ns apart, later ones 500 ns.
     let edge = |n: u64| Time::from_ps(7 * PS_PER_CYCLE + (n - 7) * 8 * PS_PER_CYCLE);
     assert_eq!(
-        mcu.nets().history(mcu.pin("PB5").unwrap()),
+        mcu.nets().history(mcu.pad("PB5").unwrap()),
         [(Time::ZERO, Level::Floating), (edge(8), Level::Low), (edge(9), Level::High)]
     );
     assert_eq!(mcu.now(), edge(mcu.cycles()));
@@ -2013,7 +2013,7 @@ fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
     assert_eq!(mcu.run_until(Time::from_ms(2)), Ok(Stop::Deadline));
     let nets = mcu.nets();
     let toggles =
-        nets.history(mcu.pin("PB5").unwrap())[2..].iter().map(|&(time, _)| time).collect();
+        nets.history(mcu.pad("PB5").unwrap())[2..].iter().map(|&(time, _)| time).collect();
     (toggles, mcu.chip.clock().clone())
 }
 
@@ -2076,7 +2076,7 @@ fn a_chip_added_later_starts_then() {
     sim.advance_to(Time::from_us(3)).unwrap();
 
     let id = Mcu::builder("U1", crystal(16_000_000).config)
-        .connect("PD5", wire)
+        .pad("PD5", wire)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
@@ -2109,12 +2109,12 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let driver = Mcu::builder("U1", crystal(16_000_000).config)
-        .connect("PD5", wire)
+        .pad("PD5", wire)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
     let reader = Mcu::builder("U2", crystal(16_000_000).config)
-        .connect("PC0", wire)
+        .pad("PC0", wire)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
@@ -2148,8 +2148,8 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     );
 
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
-    assert_eq!(sim.get(driver).pin("PD5"), Ok(wire));
-    assert_eq!(sim.get(reader).pin("PC0"), Ok(wire));
+    assert_eq!(sim.get(driver).pad("PD5"), Ok(wire));
+    assert_eq!(sim.get(reader).pad("PC0"), Ok(wire));
     assert_eq!(sim.get(reader).cpu.r[20] & 1, 1, "the reader sees the driver's pin");
 }
 
@@ -2179,23 +2179,23 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
 
 /// A board can only wire the pins the chip has. Port C has no PC7.
 #[test]
-fn a_board_cannot_wire_a_pin_the_chip_lacks() {
+fn a_board_cannot_wire_a_pad_the_chip_lacks() {
     let mut sim = Sim::new();
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
-    let Err(BuildError::NoSuchPin(error)) = Mcu::builder("U1", crystal(16_000_000).config)
-        .connect("PC7", wire)
+    let Err(BuildError::NoSuchPad(error)) = Mcu::builder("U1", crystal(16_000_000).config)
+        .pad("PC7", wire)
         .rails(rails)
         .build(&mut sim)
     else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pin[..]), ("ATmega328P", "PC7"));
-    assert!(error.pins.iter().any(|pin| pin == "PC6"));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("ATmega328P", "PC7"));
+    assert!(error.pads.iter().any(|pin| pin == "PC6"));
     assert!(
         error
             .to_string()
-            .starts_with("the ATmega328P has no pin PC7. Its pins are ADC6, ADC7, PB0, ")
+            .starts_with("the ATmega328P has no pad PC7. Its pads are ADC6, ADC7, PB0, ")
     );
 }
 
@@ -2306,7 +2306,7 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
         let id = Mcu::builder(reference, crystal(hz).config)
-            .connect("PD5", wire)
+            .pad("PD5", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();

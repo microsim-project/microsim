@@ -176,7 +176,7 @@ fn a_reset_stops_a_running_peripheral() {
 #[test]
 fn a_port_lets_go_of_its_pins() {
     let mut b = bench();
-    let pa4 = b.mcu.pin("PA4").unwrap();
+    let pa4 = b.mcu.pad("PA4").unwrap();
     let moder = b.get(0x5000_0000);
     b.put(0x5000_0014, 1 << 4).put(0x5000_0000, moder & !(0b11 << 8) | 0b01 << 8);
     b.at(b.mcu.cycles() + 10);

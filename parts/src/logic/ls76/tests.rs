@@ -558,7 +558,7 @@ fn the_pinout_follows_the_datasheet() {
     let wiring = SN74LS76A.wiring(package_nets(SN74LS76A.package().pins));
     let package = SN74LS76A.package();
     assert_eq!((package.pins, package.vcc, package.gnd), (16, Some(5), Some(13)));
-    let flip_flops = pinout(&|pin| wiring.pins[pin]);
+    let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let pins = |f: Pins| [f.j, f.k, f.clk, f.pre, f.clr, f.q, f.q_bar];
     assert_eq!(
         flip_flops.map(|f| pins(f).map(pin_number)),

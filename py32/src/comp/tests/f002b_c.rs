@@ -135,7 +135,7 @@ fn polarity_reverses_the_pin_and_not_comp_out() {
         for (volts, high) in [(2.0, true), (0.5, false)] {
             b.volts("PB1", volts).wait(COMPARATOR_START + 10);
             assert_eq!(b.out(COMP1), high);
-            let pin = b.mcu.nets().level(b.mcu.pin("PB3").unwrap());
+            let pin = b.mcu.nets().level(b.mcu.pad("PB3").unwrap());
             assert_eq!(pin == Level::High, high == (polarity == 0));
         }
     }

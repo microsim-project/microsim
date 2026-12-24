@@ -203,7 +203,7 @@ fn a_reset_of_syscfg_ends_the_remaps() {
     let moder = b.get(0x5000_0000) & !(0b11 << 18) | 0b01 << 18;
     b.put(0x5000_0014, 1 << 9).put(0x5000_0000, moder); // PA9, high
     b.put(0x4001_0000, 1 << 3).run(Time::from_us(1)); // PA11_RMP
-    let levels = |b: &Bench| ["PA9", "PA11"].map(|pin| b.mcu.nets().level(b.mcu.pin(pin).unwrap()));
+    let levels = |b: &Bench| ["PA9", "PA11"].map(|pin| b.mcu.nets().level(b.mcu.pad(pin).unwrap()));
     assert_eq!(levels(&b), [Level::Floating, Level::High]);
     b.pulse(APBRSTR2, 1).run(Time::from_us(1));
     assert_eq!(levels(&b), [Level::High, Level::Floating]);

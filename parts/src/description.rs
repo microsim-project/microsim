@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, NoSuchPin, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
+    BuildError, NoSuchPad, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
     watch_supplies,
 };
 use microsim_core::package::Package;
@@ -156,7 +156,7 @@ impl Description {
         let mut wiring = Wiring::default();
         for (number, &name) in (1..).zip(self.pins) {
             if self.is_signal(name) {
-                wiring.pins.insert(name.to_owned(), net(number));
+                wiring.pads.insert(name.to_owned(), net(number));
             } else if name != UNCONNECTED {
                 wiring.supplies.insert(number.to_string(), net(number));
             }
@@ -242,9 +242,9 @@ impl Description {
         parameters: &Parameters,
         contents: Option<&[u8]>,
     ) -> Result<Part, BuildError> {
-        if let Some(pin) = wiring.pins.keys().find(|pin| !self.is_signal(pin)) {
+        if let Some(pin) = wiring.pads.keys().find(|pin| !self.is_signal(pin)) {
             let pins = self.signals().map(str::to_owned).collect();
-            return Err(NoSuchPin { chip: name.to_owned(), pin: pin.clone(), pins }.into());
+            return Err(NoSuchPad { chip: name.to_owned(), pad: pin.clone(), pads: pins }.into());
         }
         let column = self.column(reference, wiring, sim)?;
         assert_eq!(parameters.rows(), self.parameters(column), "{reference} has another column's");
@@ -254,7 +254,7 @@ impl Description {
         let pins: BTreeMap<String, NetId> = self
             .signals()
             .map(|pin| {
-                let net = wiring.pins.get(pin).copied();
+                let net = wiring.pads.get(pin).copied();
                 (pin.to_owned(), net.unwrap_or_else(|| sim.add_net(format!("{reference} {pin}"))))
             })
             .collect();

@@ -286,6 +286,6 @@ fn a_break_is_immediate_after_another_change_in_its_cycle() {
     assert_eq!(b.at(100).read(reg::SR) & (BIF | B2IF | ccif(4)), BIF | B2IF | ccif(4));
     assert_eq!(pair(&mut b, 105), (L, L));
     assert_eq!(pair(&mut b, 106), (L, H), "BKIN brings the idle levels");
-    let main = b.mcu.nets().history(b.mcu.pin("PA8").unwrap());
+    let main = b.mcu.nets().history(b.mcu.pad("PA8").unwrap());
     assert_eq!(main.last(), Some(&(time + Time::from_ns(10), L)), "off by BKIN2");
 }

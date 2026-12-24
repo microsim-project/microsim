@@ -37,7 +37,7 @@ fn measured(config: Config, volts: f64, high: bool) -> [f64; 4] {
     let mut chip = Standalone::new(config).unwrap();
     drive(&mut chip, high);
     chip.set_volts(volts);
-    let (net, rails) = (chip.pin("GPIO4").unwrap(), chip.rails);
+    let (net, rails) = (chip.pad("GPIO4").unwrap(), chip.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(1_000);
     let mut r1 = chip.sim.build_component("R1", None).on(rails);

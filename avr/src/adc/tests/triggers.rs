@@ -78,7 +78,7 @@ fn triggers_within(mcu: &mut Standalone, cycles: u64) -> bool {
 
 /// A driver on `pin`, low.
 fn driven_low(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);

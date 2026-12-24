@@ -607,7 +607,7 @@ mod tests {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let id = Mcu::builder("U1", config(&rom))
-            .connect(pin, net)
+            .pad(pin, net)
             .supply("48", usb)
             .rails(rails)
             .build(&mut sim)

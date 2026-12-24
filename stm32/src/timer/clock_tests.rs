@@ -198,7 +198,7 @@ fn captured(settings: [u32; 3], times: &[Time], as_clock: bool) -> Vec<[u32; 3]>
     write(&mut mcu, 0x5000_0000, moder & !(0b11 << 14) | 0b10 << 14);
     let outside = mcu.sim.add_component("outside", None);
     mcu.sim.set_rails(outside, mcu.rails);
-    let pa7 = mcu.pin("PA7").unwrap();
+    let pa7 = mcu.pad("PA7").unwrap();
     let driver = mcu.nets_mut().add_driver(pa7, outside, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     // The HSE over 8, 1 MHz: high and low for 6 cycles each.

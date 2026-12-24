@@ -52,7 +52,7 @@ fn int0(a: &mut Asm, sense: u8) {
 
 /// A driver on `pin`, high.
 fn held_high(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let mut part = mcu.sim.build_component("SW1", None).on(mcu.rails);
     let driver = part.add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
@@ -264,7 +264,7 @@ fn a_usart_goes_on_with_its_frame_after_the_sleep() {
             a.sei().sleep().halt();
         });
         let pin = held_high(&mut mcu, "PD2");
-        let txd = mcu.pin("PD1").unwrap();
+        let txd = mcu.pad("PD1").unwrap();
         mcu.start().unwrap();
         assert_eq!(mcu.advance_to(mcu.time_of_cycle(asleep)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(u32::from(usart::UCSR0A), Size::Byte), Ok(0x20), "TXC0 is clear");

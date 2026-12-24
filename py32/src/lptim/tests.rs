@@ -242,7 +242,7 @@ fn the_lse_started_without_the_hse_is_a_finding_for_the_lptim() {
         let chip = Box::leak(Box::new(part(name).unwrap()));
         let mut b = Bench::with(Config::new(chip), LPTIM);
         for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
-            let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+            let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
             add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_ms(1)));
         }
         b.mcu.sim.allow(FindingKind::Erratum);

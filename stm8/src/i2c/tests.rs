@@ -117,7 +117,7 @@ fn board_with(param: Param, hex: &str, pcf: bool) -> Bench {
     let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
-    let (scl, sda) = (mcu.pin("PB4").unwrap(), mcu.pin("PB5").unwrap());
+    let (scl, sda) = (mcu.pad("PB4").unwrap(), mcu.pad("PB5").unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
@@ -808,7 +808,7 @@ where
     let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
-    let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };
+    let pins = i2c::Pins { scl: mcu.pad("PB4").unwrap(), sda: mcu.pad("PB5").unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     let future = script(controller);
@@ -856,7 +856,7 @@ fn freqr_is_for_the_nominal_frequency_of_the_hsi() {
 
 /// The longest time that SCL, PB4, stayed low.
 fn longest_low(mcu: &Standalone) -> Time {
-    let history = mcu.nets().history(mcu.pin("PB4").unwrap());
+    let history = mcu.nets().history(mcu.pad("PB4").unwrap());
     let lows = history.windows(2).filter(|pair| pair[0].1 == Level::Low);
     lows.map(|pair| pair[1].0 - pair[0].0).max().unwrap_or(Time::ZERO)
 }
@@ -1151,7 +1151,7 @@ fn a_start_in_the_middle_of_a_byte_to_the_slave_faults() {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(firmware).unwrap()).unwrap();
-    let pins = i2c::Pins { scl: mcu.pin("PB4").unwrap(), sda: mcu.pin("PB5").unwrap() };
+    let pins = i2c::Pins { scl: mcu.pad("PB4").unwrap(), sda: mcu.pad("PB5").unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let bus = Controller::on(&mut bench, pins);
     bench.spawn(|cx| async move {

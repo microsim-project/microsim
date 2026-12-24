@@ -50,7 +50,7 @@ fn tim14s_status_shows_which_edge_it_captured() {
     b.or(GPIOA + 0x20, 5 << 20);
     let moder = b.mcu.read(GPIOA, Size::Word).unwrap();
     b.mcu.write(GPIOA, Size::Word, moder & !(0b11 << 10) | 0b10 << 10).unwrap();
-    let net = b.mcu.pin("PA5").unwrap();
+    let net = b.mcu.pad("PA5").unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
@@ -77,7 +77,7 @@ fn chip_with_comparators() -> Chip {
     b.mcu.set_volts(3.3);
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PB1", 1.0), ("PB0", 2.0), ("PA3", 1.0), ("PA4", 2.0)] {
-        let net = b.mcu.pin(pin).unwrap();
+        let net = b.mcu.pad(pin).unwrap();
         b.mcu.sim.add_source(net, gnd, volts);
     }
     b.or(RCC_APBENR2, 0b11 << 21).or(0x4001_0200, 1).or(0x4001_0210, 1);
@@ -90,7 +90,7 @@ fn chip_with_comparators() -> Chip {
 
 /// Put the positive input of COMP1 or COMP2 at `volts`.
 fn compare(b: &mut Chip, comparator: usize, volts: f64) {
-    let (net, gnd) = (b.mcu.pin(["PB1", "PA3"][comparator - 1]).unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad(["PB1", "PA3"][comparator - 1]).unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
     b.mcu.sim.set_source(source, volts);
 }
@@ -102,7 +102,7 @@ fn syscfg_selects_what_tim1s_channel_1_captures() {
     for (select, source) in [(0b00, 0), (0b01, 1), (0b10, 2), (0b11, 0)] {
         let mut b = chip_with_comparators();
         b.or(SYSCFG, select << 2);
-        let net = b.mcu.pin("PA5").unwrap();
+        let net = b.mcu.pad("PA5").unwrap();
         let outside = b.mcu.sim.add_component("outside", None);
         b.mcu.sim.set_rails(outside, b.mcu.rails);
         let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
@@ -151,7 +151,7 @@ fn a_comparator_that_syscfg_connects_clears_ocxref() {
         b.set(reg::ARR, 99).set(reg::CCR1, 80).set(reg::CCMR1, CLEARED_PWM);
         b.set(reg::SMCR, occs).set(reg::CCER, CC1E).set(reg::BDTR, MOE | OSSI);
         b.at(300).set(reg::CR1, CEN).at(320);
-        let net = b.mcu.pin("PA5").unwrap();
+        let net = b.mcu.pad("PA5").unwrap();
         let high = |b: &Chip| b.mcu.nets().level(net) == Level::High;
         assert!(high(&b));
         compare(&mut b, comparator, 3.0);
@@ -175,5 +175,5 @@ fn a_comparator_does_not_clear_ocxref_without_ocxce() {
     b.set(reg::CCER, CC1E).set(reg::BDTR, MOE | OSSI).at(300).set(reg::CR1, CEN);
     compare(&mut b, 1, 3.0);
     b.at(330);
-    assert_eq!(b.mcu.nets().level(b.mcu.pin("PA5").unwrap()), Level::High);
+    assert_eq!(b.mcu.nets().level(b.mcu.pad("PA5").unwrap()), Level::High);
 }

@@ -205,7 +205,7 @@ fn the_update_interrupt_comes_every_arr_plus_1_ticks() {
     ));
     let deadline = mcu.time_of_cycle(0) + microsim_core::sim::Time::from_ms(50);
     assert_eq!(mcu.run_until(deadline), Ok(Stop::Deadline));
-    let pd5 = mcu.pin("PD5").unwrap();
+    let pd5 = mcu.pad("PD5").unwrap();
     let changes = mcu.nets().history(pd5).to_vec();
     // Low as an output, then the toggles.
     assert_eq!(changes[1].1, Level::Low, "{changes:?}");

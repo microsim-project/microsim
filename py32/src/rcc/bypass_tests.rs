@@ -28,7 +28,7 @@ fn bench_of(mut b: Bench, hz: u64) -> (Bench, DriverId) {
 /// `b` with port F clocked, and a clock of `hz` on PF0.
 fn with_clock(mut b: Bench, hz: u64) -> (Bench, DriverId) {
     b.set(0x34, 1 << 5);
-    let (rails, net) = (b.mcu.rails, b.mcu.pin("PF0").unwrap());
+    let (rails, net) = (b.mcu.rails, b.mcu.pad("PF0").unwrap());
     let mut u2 = b.mcu.sim.build_component("U2", None).on(rails);
     let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
     b.mcu.sim.drive(driver, clock(hz, Time::ZERO));

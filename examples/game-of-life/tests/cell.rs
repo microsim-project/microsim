@@ -48,7 +48,7 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let mut driver = |pin: &str, drive: Drive| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         mcu.drive(driver, drive);
         driver
@@ -58,7 +58,7 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let init = driver(pins::INIT, Drive::Low);
     let reset = driver(pins::RESET, Drive::HighZ);
     driver(pins::BUSY, Drive::PullUp);
-    let (live, busy) = (mcu.pin(pins::LIVE).unwrap(), mcu.pin(pins::BUSY).unwrap());
+    let (live, busy) = (mcu.pad(pins::LIVE).unwrap(), mcu.pad(pins::BUSY).unwrap());
     (mcu, Lines { bench, neighbours, step, init, reset, live, busy })
 }
 

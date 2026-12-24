@@ -25,7 +25,7 @@ fn chip_with(pin: &str) -> (Bench, DriverId) {
 
 /// A driver outside the chip on `pin`.
 fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
-    let net = b.mcu.pin(pin).unwrap();
+    let net = b.mcu.pad(pin).unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);

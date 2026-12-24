@@ -409,7 +409,7 @@ fn output(b: &mut Bench) -> NetId {
     let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
     b.mcu.write(0x5000_0000, Size::Word, moder & !(0b11 << 8) | 0b10 << 8).unwrap();
     b.or(0x5000_0020, 0xF << 16);
-    b.mcu.pin("PA4").unwrap()
+    b.mcu.pad("PA4").unwrap()
 }
 
 /// The changes of `net` after the cycle `start`, in cycles.
@@ -464,7 +464,7 @@ fn asoe_puts_the_pulse_of_the_second_or_the_alarm_on_rtc_out() {
 #[test]
 fn the_rtc_counts_the_hse_divided_by_128() {
     let mut b = Bench::new(RTC).enable(RCC_APBENR1, CLOCKS).enable(PWR_CR1, DBP);
-    let ends = HSE_PADS.map(|pad| b.mcu.pin(pad).unwrap());
+    let ends = HSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
     let ground = b.mcu.rails.gnd;
     add_crystal(&mut b.mcu.sim, ends, ground, 16_000_000, Some(Time::from_us(100)));
     b.or(0x4002_1034, 1 << 5).or(RCC_ECSCR, 0b11 << 2).or(RCC_CR, HSEON);

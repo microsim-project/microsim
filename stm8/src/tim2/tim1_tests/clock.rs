@@ -153,7 +153,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
         }
     }
     for pin in ["PC4", "PB0"] {
-        let changes = mcu.nets().history(mcu.pin(pin).unwrap()).iter();
+        let changes = mcu.nets().history(mcu.pad(pin).unwrap()).iter();
         seen.extend(changes.map(|(time, level)| format!("{pin} is {level:?} from {time:?}")));
     }
     let findings = mcu.sim.findings().iter();

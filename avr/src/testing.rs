@@ -204,7 +204,7 @@ const LOAD: Capacitance = Capacitance::from_pf(22);
 fn crystal_pins(sim: &Sim, id: Id<Mcu>, device: &Device) -> Pins {
     let net = |pin: SignalPin, signal: &str| {
         let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
-        sim.get(id).pin(on_port.as_deref().unwrap_or(signal)).unwrap()
+        sim.get(id).pad(on_port.as_deref().unwrap_or(signal)).unwrap()
     };
     let (input, output) = (net(device.xtal[0], "XTAL1"), net(device.xtal[1], "XTAL2"));
     let ground = sim.rails(sim.component_of(id.device())).unwrap().gnd;
@@ -254,7 +254,7 @@ pub fn read_pd2(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<F
     let mut mcu = build_for(config.into().fuse("BODLEVEL", 0b111), |a| {
         a.input(20, 0x09).halt();
     });
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let (output, _) = part_on(&mut mcu, supply, pin, "PD2");
     mcu.drive(output, Drive::High);
     mcu.sim.allow(FindingKind::UnknownInput);
@@ -276,7 +276,7 @@ pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (Driv
     mcu.set_volts(supply);
     let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
     let source = mcu.sim.add_source(on.vcc, on.gnd, part);
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let output =
         mcu.sim.build_component("U2", None).on(on).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::Low);
@@ -292,7 +292,7 @@ pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin:
     let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: mcu.sim.add_net("PART GND") };
     mcu.sim.add_source(on.gnd, rails.gnd, low);
     mcu.sim.add_source(on.vcc, rails.gnd, high);
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let output =
         mcu.sim.build_component("U2", None).on(on).add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::High);

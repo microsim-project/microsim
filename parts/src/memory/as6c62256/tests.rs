@@ -472,7 +472,7 @@ fn the_pinout_follows_the_datasheet() {
 
     let package = AS6C62256_55.package();
     let wiring = AS6C62256_55.wiring(package_nets(package.pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1]);
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);

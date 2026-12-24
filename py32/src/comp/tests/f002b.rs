@@ -263,7 +263,7 @@ fn the_outputs_go_to_the_pins() {
     }
     b.volts("PB1", 2.0).volts("PB0", 1.0).volts("PA3", 1.0).volts("PA4", 2.0);
     b.put(COMP1, EN).put(COMP2, EN).wait(COMPARATOR_START + 10);
-    let level = |b: &Bench, pin| b.mcu.nets().level(b.mcu.pin(pin).unwrap());
+    let level = |b: &Bench, pin| b.mcu.nets().level(b.mcu.pad(pin).unwrap());
     assert_eq!((level(&b, "PB3"), level(&b, "PA2")), (Level::High, Level::Low));
     b.volts("PB1", 0.5).volts("PA3", 2.5).wait(10);
     assert_eq!((level(&b, "PB3"), level(&b, "PA2")), (Level::Low, Level::High));

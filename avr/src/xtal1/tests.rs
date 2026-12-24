@@ -34,7 +34,7 @@ fn driven(
     program: impl FnOnce(&mut Asm),
 ) -> (Standalone, DriverId) {
     let mut mcu = build_for(board, program);
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let vcc = mcu.sim.add_net("VX");
     let rails = Rails { vcc, gnd: mcu.rails.gnd };
     mcu.sim.add_source(vcc, rails.gnd, volts);
@@ -128,7 +128,7 @@ fn a_chip_waits_for_its_clock() {
         p.sbi(0x04, 5).sbi(0x05, 5).halt();
     });
     mcu.sim.allow(FindingKind::NoClock);
-    let led = mcu.pin("PB5").unwrap();
+    let led = mcu.pad("PB5").unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     assert!(!mcu.chip.started());
     assert_eq!(mcu.sim.findings().len(), 1, "reported once");
@@ -172,7 +172,7 @@ fn a_change_of_more_than_2_percent_is_a_fault() {
 fn a_change_during_a_reset_is_not_modelled() {
     let (mut mcu, driver) = looping(board());
     mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
-    let (reset, rails) = (mcu.pin("PC6").unwrap(), mcu.rails);
+    let (reset, rails) = (mcu.pad("PC6").unwrap(), mcu.rails);
     let mut s1 = mcu.sim.build_component("S1", None).on(rails);
     let button = s1.add_driver(reset, Electrical::PLACEHOLDER);
     mcu.schedule_drive(button, Drive::Low, ns(1_000));
@@ -227,7 +227,7 @@ fn a_clock_that_no_longer_reaches_vih1_is_a_finding() {
 #[test]
 fn two_clocks_on_xtal1_are_no_clock() {
     let (mut mcu, driver) = looping(board());
-    let (net, rails) = (mcu.pin("PB6").unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad("PB6").unwrap(), mcu.rails);
     let mut x2 = mcu.sim.build_component("X2", None).on(rails);
     let other = x2.add_driver(net, Electrical::PLACEHOLDER);
     mcu.drive(driver, clock(8 * MHZ, Time::ZERO));

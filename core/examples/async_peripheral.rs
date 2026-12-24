@@ -121,7 +121,7 @@ fn main() {
     for (cycle, count) in &chip.cpu.reads {
         println!("cycle {cycle}: the timer has run out {count} times");
     }
-    let out = chip.pin("OUT").expect("the chip has the pin");
+    let out = chip.pad("OUT").expect("the chip has the pin");
     for &(time, level) in chip.nets().history(out) {
         println!("{time}: OUT is {level:?}");
     }

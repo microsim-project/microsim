@@ -288,7 +288,7 @@ mod tests {
     /// Put `crystal` on the board as Y1, between XIN and XOUT, with load
     /// capacitors of 15 pF.
     pub(crate) fn add_crystal(chip: &mut Standalone, crystal: Crystal) {
-        let [input, output] = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let [input, output] = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
         let pins = Pins { input, output, ground: chip.rails.gnd };
         let mut y1 = chip.sim.build_component("Y1", None);
         oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
@@ -336,7 +336,7 @@ mod tests {
         sim.allow_on(FindingKind::FloatingInput, r#do);
         let mut chip = Mcu::builder("U1", config(&rom_with(program)));
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
-            chip = chip.connect(name, net);
+            chip = chip.pad(name, net);
         }
         let id = chip.rails(rails).build(&mut sim).unwrap();
         Standalone { sim, id, rails }

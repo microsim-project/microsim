@@ -126,7 +126,7 @@ fn counter(mcu: &mut Standalone) -> (u32, u32) {
 
 /// The changes of `pin` after cycle `from`, by cycle after it.
 fn changes(mcu: &Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let clock = mcu.chip.clock();
     let start = mcu.time_of_cycle(from);
     let history = mcu.nets().history(net).iter().filter(|&&(time, _)| time > start);
@@ -140,7 +140,7 @@ fn step(mcu: &mut Standalone) {
 }
 
 fn level(mcu: &Standalone, pin: &str) -> Level {
-    mcu.nets().level(mcu.pin(pin).unwrap())
+    mcu.nets().level(mcu.pad(pin).unwrap())
 }
 
 /// RM0016 rev 14 section 17.3.3: "fCK_CNT = fCK_PSC/(PSCR[15:0]+1)", and
@@ -363,7 +363,7 @@ fn ccri_above_arr_sets_cciif_at_the_overflow() {
 #[test]
 fn channel_4_captures_from_channel_3s_input() {
     let mut mcu = idle();
-    let pc3 = mcu.pin("PC3").unwrap();
+    let pc3 = mcu.pad("PC3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pc3, bench, Electrical::PLACEHOLDER);
@@ -459,7 +459,7 @@ fn encoder(smcr: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = ["PC1", "PC2"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
         driver
@@ -901,7 +901,7 @@ fn external_trigger(etr: u32, smcr: u32) -> (Standalone, [DriverId; 2]) {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = ["PB3", "PC1"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
         driver

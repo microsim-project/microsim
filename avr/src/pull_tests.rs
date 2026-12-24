@@ -15,7 +15,7 @@ use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 /// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor
 /// to GND makes a divider with it.
 fn measured(mcu: &mut Standalone, pin: &str) -> f64 {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);
     let ends = [net, rails.gnd];
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);
@@ -109,7 +109,7 @@ const PUD: &[u8] = avr_asm!(
 
 /// The levels of PB0 to PB3.
 fn port_b(mcu: &Standalone) -> [Level; 4] {
-    ["PB0", "PB1", "PB2", "PB3"].map(|name| mcu.nets().level(mcu.pin(name).unwrap()))
+    ["PB0", "PB1", "PB2", "PB3"].map(|name| mcu.nets().level(mcu.pad(name).unwrap()))
 }
 
 fn steps(mcu: &mut Standalone, steps: u32) {
@@ -163,7 +163,7 @@ fn pud_reaches_every_port_until_a_reset() {
         "
     ));
     let pins = |mcu: &Standalone| {
-        ["PB0", "PC0", "PD0"].map(|name| mcu.nets().level(mcu.pin(name).unwrap()))
+        ["PB0", "PC0", "PD0"].map(|name| mcu.nets().level(mcu.pad(name).unwrap()))
     };
     run_to_halt(&mut mcu);
     assert_eq!(pins(&mcu), [Level::Floating; 3]);
@@ -198,7 +198,7 @@ fn pud_disables_the_pull_ups_of_pins_that_the_twi_and_the_usart_have_taken() {
         mcu.cpu.r[17] = mcucr;
         run_to_halt(&mut mcu);
         for pin in ["PC5", "PC4", "PD0"] {
-            let level = mcu.nets().level(mcu.pin(pin).unwrap());
+            let level = mcu.nets().level(mcu.pad(pin).unwrap());
             assert_eq!(level, expected, "{pin} with MCUCR at {mcucr:#04x}");
         }
     }
@@ -229,7 +229,7 @@ fn pud_leaves_the_pull_ups_of_the_jtag_interface() {
     );
     run_to_halt(&mut mcu);
     let levels =
-        ["PF4", "PF5", "PF7", "PF6", "PF0"].map(|name| mcu.nets().level(mcu.pin(name).unwrap()));
+        ["PF4", "PF5", "PF7", "PF6", "PF0"].map(|name| mcu.nets().level(mcu.pad(name).unwrap()));
     let (high, floating) = (Level::High, Level::Floating);
     assert_eq!(levels, [high, high, high, floating, floating], "TCK, TMS, TDI, TDO and PF0");
 }
@@ -247,5 +247,5 @@ fn pud_leaves_the_pull_up_of_reset() {
         "
     ));
     run_to_halt(&mut mcu);
-    assert_eq!(mcu.nets().level(mcu.pin("PC6").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PC6").unwrap()), Level::High);
 }

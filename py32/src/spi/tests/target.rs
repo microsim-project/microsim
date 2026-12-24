@@ -409,7 +409,7 @@ fn a_target_becomes_a_controller_with_mstr() {
 fn spi1_and_spi2_talk_to_each_other() {
     const SPI2: u32 = 0x4000_3800;
     let mut b = board(SLEEP);
-    let pin = |b: &Bench, name| b.mcu.pin(name).unwrap();
+    let pin = |b: &Bench, name| b.mcu.pad(name).unwrap();
     let [sck, nss, miso, mosi] = ["PA0", "PA8", "PA9", "PA10"].map(|name| pin(&b, name));
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
     for (from, to) in [(b.sck, sck), (b.nss, nss), (b.mosi, mosi), (miso, b.miso)] {

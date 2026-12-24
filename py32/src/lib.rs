@@ -17,7 +17,7 @@
 //! use microsim_py32::py32f030::*;
 //!
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
-//! assert!(mcu.pin("PA5").is_ok());
+//! assert!(mcu.pad("PA5").is_ok());
 //! ```
 //!
 //! [`py32f003`] and [`py32f002a`] have those chips', which have a part of the

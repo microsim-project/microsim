@@ -37,7 +37,7 @@ fn board(elf: &[u8]) -> Standalone {
     let bench = mcu.sim.add_component("pull-ups", None);
     mcu.sim.set_rails(bench, mcu.rails);
     for name in [LINES.0, LINES.1] {
-        let net = mcu.pin(name).unwrap();
+        let net = mcu.pad(name).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::PullUp);
     }

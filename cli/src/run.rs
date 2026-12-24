@@ -82,7 +82,7 @@ pub fn run(args: &Args) -> Result<(), String> {
     let rails = sim.add_supply("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     if listing.family == Family::Avr {
-        let net = |signal| part.pin(pad(chip, signal)).map_err(|error| error.to_string());
+        let net = |signal| part.pad(pad(chip, signal)).map_err(|error| error.to_string());
         let (input, output, ground) = (net("XTAL1")?, net("XTAL2")?, rails.gnd);
         let crystal = Crystal::new(Frequency::from_hz(AVR_CLOCK_HZ));
         let mut y1 = sim.build_component("Y1", None);
@@ -250,13 +250,13 @@ fn new_seed() -> u64 {
 
 /// The net of the pin called `name`.
 fn pin(part: &Part, name: &str) -> Result<NetId, String> {
-    part.pin(name).map_err(|error| error.to_string())
+    part.pad(name).map_err(|error| error.to_string())
 }
 
 /// The nets of the pins to write to the VCD file: those named, or all.
 fn traced_pins(part: &Part, names: &[String]) -> Result<Vec<NetId>, String> {
     if names.is_empty() {
-        return Ok(part.pins().map(|(_, net)| net).collect());
+        return Ok(part.pads().map(|(_, net)| net).collect());
     }
     names.iter().map(|name| pin(part, name)).collect()
 }

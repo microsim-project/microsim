@@ -65,7 +65,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", config(&rom));
-    let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
+    let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.pad(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(4)));
@@ -143,7 +143,7 @@ fn run_to(chip: &mut Standalone, cycle: u64) {
 
 /// GPIO `pin` at each edge of `cycles` from `from` on: H or L.
 fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
-    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
     let clock = chip.chip.clock();
     let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
     (from..from + cycles)
@@ -722,7 +722,7 @@ fn findings(chip: &Standalone) -> Vec<(FindingKind, &'static str)> {
 
 /// The times at which GPIO `pin` changed from `from` on.
 fn changes(chip: &Standalone, pin: u32, from: Time) -> Vec<Time> {
-    let history = chip.nets().history(chip.pin(&format!("GPIO{pin}")).unwrap());
+    let history = chip.nets().history(chip.pad(&format!("GPIO{pin}")).unwrap());
     history.iter().map(|&(time, _)| time).filter(|&time| time >= from).collect()
 }
 

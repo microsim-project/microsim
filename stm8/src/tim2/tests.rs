@@ -126,14 +126,14 @@ fn start(mcu: &mut Standalone, cr1: u32) -> u64 {
 
 /// The changes of `pin` from `from` on.
 fn changes(mcu: &Standalone, pin: &str, from: Time) -> Vec<(Time, Level)> {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     mcu.nets().history(net).iter().copied().filter(|&(time, _)| time >= from).collect()
 }
 
 /// A driver on `pin` from the board, which holds it low from the next
 /// cycle on.
 fn board(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -308,7 +308,7 @@ fn pwm_mode_2_and_the_polarity_invert_the_output() {
     write16(&mut mcu, CCR1H, 10);
     let held = mcu.time_of_cycle(mcu.cycles()) + CYCLE;
     run_to(&mut mcu, cen, 70);
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::High);
     assert_eq!(changes(&mcu, "PD4", held), [], "held high");
 }
 
@@ -334,10 +334,10 @@ fn output_compare_toggles_at_each_match_and_sets_cc1if() {
     );
     write(&mut mcu, CCMR1, FORCE_INACTIVE);
     run_to(&mut mcu, cen, 31);
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::Low);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::Low);
     write(&mut mcu, CCMR1, FORCE_ACTIVE);
     run_to(&mut mcu, cen, 32);
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::High);
 }
 
 /// RM0016 rev 14 section 18.6.11: with CC1E clear, OC1 is not on its pin,
@@ -350,11 +350,11 @@ fn clearing_ccie_gives_the_pin_back_to_its_port() {
     write(&mut mcu, CCER1, 0x01);
     let now = mcu.cycles();
     run_to(&mut mcu, now, 1);
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::High);
     write(&mut mcu, CCER1, 0x00);
     let now = mcu.cycles();
     run_to(&mut mcu, now, 1);
-    assert_eq!(mcu.nets().level(mcu.pin("PD4").unwrap()), Level::Low);
+    assert_eq!(mcu.nets().level(mcu.pad("PD4").unwrap()), Level::Low);
 }
 
 /// RM0016 rev 14 section 17.5.3: in input capture mode, "The TIM1_CCR1
@@ -661,7 +661,7 @@ fn capturing_from_a_floating_pin_is_a_finding() {
 fn capturing_from_a_pin_between_the_thresholds_is_a_finding() {
     let mut mcu = idle();
     mcu.set_volts(5.0);
-    let (pd3, gnd) = (mcu.pin("PD3").unwrap(), mcu.rails.gnd);
+    let (pd3, gnd) = (mcu.pad("PD3").unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(pd3, gnd, 2.5);
     mcu.sim.allow(FindingKind::UnknownInput);
     write(&mut mcu, CCMR2, 0x01);
@@ -834,7 +834,7 @@ fn the_stm8s105s_tim2_is_compact_and_its_tim3_drives_pd2() {
     write(&mut mcu, 0x5327, 0x01);
     let now = mcu.cycles();
     run_to(&mut mcu, now, 1);
-    assert_eq!(mcu.nets().level(mcu.pin("PD2").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD2").unwrap()), Level::High);
     write(&mut mcu, 0x532B, 0);
     write(&mut mcu, 0x532C, 9);
     write(&mut mcu, 0x532D, 0);

@@ -40,7 +40,7 @@ counted:
 /// the board, which drives it as `rst`.
 fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
     let mut mcu = load(config, elf);
-    let net = mcu.pin("RST").unwrap();
+    let net = mcu.pad("RST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -56,7 +56,7 @@ fn run_to(mcu: &mut Standalone, us: u64) {
 
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
-    mcu.nets().level(mcu.pin(name).unwrap())
+    mcu.nets().level(mcu.pad(name).unwrap())
 }
 
 /// The finding that the run to `us` microseconds stops with: its kind, net

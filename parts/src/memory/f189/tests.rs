@@ -539,7 +539,7 @@ fn the_pinout_follows_the_datasheet() {
 
     let package = F189.package();
     let wiring = F189.wiring(package_nets(package.pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.a.map(pin_number), [1, 15, 14, 13]);
     assert_eq!([pins.cs, pins.we].map(pin_number), [2, 3]);
     assert_eq!(pins.d.map(pin_number), [4, 6, 10, 12]);

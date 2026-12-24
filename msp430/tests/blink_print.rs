@@ -22,7 +22,7 @@ const RUN: Time = Time::from_ms(400);
 fn chip(name: &str, (at, bcsctl1, dcoctl, hz): (Calibrated, u8, u8, u64)) -> Standalone {
     let config = Config::new(device()).part("MSP430G2553IN20").params(Param::Typical);
     let config = config.calibrated(at, bcsctl1, dcoctl, hz);
-    let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.connect("RST", rails.vcc);
+    let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.pad("RST", rails.vcc);
     let mut mcu = Standalone::wired(config, wire).unwrap();
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_MSP430).unwrap()).unwrap();
@@ -34,7 +34,7 @@ fn chip(name: &str, (at, bcsctl1, dcoctl, hz): (Calibrated, u8, u8, u64)) -> Sta
 /// the first [`RUN`].
 fn run(name: &str, calibrated: (Calibrated, u8, u8, u64)) -> (Vec<u8>, Vec<(Time, Level)>) {
     let mut mcu = chip(name, calibrated);
-    let (rxd, txd) = (mcu.pin("P1.1").unwrap(), mcu.pin("P1.2").unwrap());
+    let (rxd, txd) = (mcu.pad("P1.1").unwrap(), mcu.pad("P1.2").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 9600);
@@ -42,7 +42,7 @@ fn run(name: &str, calibrated: (Calibrated, u8, u8, u64)) -> (Vec<u8>, Vec<(Time
     let script = bench.spawn(|_| async move { port.receive_bytes(7).await });
     assert_eq!(mcu.run_until(RUN), Ok(Stop::Deadline));
     let printed = mcu.sim.take_result(&script).expect("seven bytes printed");
-    let p1_0 = mcu.pin("P1.0").unwrap();
+    let p1_0 = mcu.pad("P1.0").unwrap();
     let history = mcu.nets().history(p1_0).iter();
     (printed, history.copied().filter(|&(time, _)| time > Time::ZERO).collect())
 }

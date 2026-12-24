@@ -37,7 +37,7 @@ fn alternate(b: &mut Chip, pin: u32, af: u32) {
 
 /// A driver outside the chip on PAx, `pin`, which holds it low.
 fn drive(b: &mut Chip, pin: u32) -> DriverId {
-    let net = b.mcu.pin(&format!("PA{pin}")).unwrap();
+    let net = b.mcu.pad(&format!("PA{pin}")).unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
@@ -159,7 +159,7 @@ fn tim14_makes_one_pulse() {
     assert_eq!((b.at(109).read(reg::CNT), b.read(reg::CR1)), (9, OPM | CEN));
     assert_eq!((b.at(150).read(reg::CNT), b.read(reg::CR1)), (0, OPM));
     let clock = b.mcu.chip.clock();
-    let history = b.mcu.nets().history(b.mcu.pin("PA5").unwrap()).iter();
+    let history = b.mcu.nets().history(b.mcu.pad("PA5").unwrap()).iter();
     let changes = history.map(|&(time, level)| (clock.edge_at_or_after(time), level));
     let changes: Vec<_> = changes.filter(|&(cycle, _)| cycle > 100).collect();
     assert_eq!(changes, [(104, Level::High), (110, Level::Low)]);
@@ -202,7 +202,7 @@ fn a_comparator_breaks_tim1() {
     for connected in [true, false] {
         let mut b = chip(TIM1_BASE);
         let gnd = b.mcu.rails.gnd;
-        let [plus, minus, bkin] = ["PB1", "PB0", "PB4"].map(|pin| b.mcu.pin(pin).unwrap());
+        let [plus, minus, bkin] = ["PB1", "PB0", "PB4"].map(|pin| b.mcu.pad(pin).unwrap());
         b.mcu.sim.add_source(bkin, gnd, 0.0);
         b.or(GPIOB + 0x20, 2 << 16);
         let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
@@ -228,7 +228,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
     let mut b = chip(TIM1_BASE);
     b.mcu.sim.allow(FindingKind::ClockStopped);
     let gnd = b.mcu.rails.gnd;
-    let bkin = b.mcu.pin("PB4").unwrap();
+    let bkin = b.mcu.pad("PB4").unwrap();
     let bkin = b.mcu.sim.add_source(bkin, gnd, 3.3);
     b.or(GPIOB + 0x20, 2 << 16);
     let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
@@ -237,7 +237,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
     b.set(reg::CCMR1, oc1m(0b101)).set(reg::CCER, CC1E).set(reg::BDTR, MOE | OSSI | BKE);
     let clocks = b.mcu.read(RCC_APBENR2, Size::Word).unwrap();
     assert_eq!(b.clocks(RCC_APBENR2, clocks & !(1 << 11), 1000), Ok(()));
-    let output = b.mcu.pin("PA0").unwrap();
+    let output = b.mcu.pad("PA0").unwrap();
     assert_eq!(b.at(1100).mcu.nets().level(output), Level::High);
     b.mcu.sim.set_source(bkin, 0.0);
     assert_eq!(b.at(1200).mcu.nets().level(output), Level::Low);
@@ -247,7 +247,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
 #[test]
 fn tim1s_trigger_output_starts_the_adc() {
     let mut b = chip(TIM1_BASE);
-    let (net, gnd) = (b.mcu.pin("PB1").unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad("PB1").unwrap(), b.mcu.rails.gnd);
     b.mcu.sim.add_source(net, gnd, 1.0);
     for (offset, value) in [
         (0x10, 0b0010 << 28), // ADC_CFGR2: PCLK / 4

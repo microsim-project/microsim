@@ -376,9 +376,9 @@ fn a_chip_tells_its_name_and_its_pins() {
         .expect("the chip builds");
     let chip = sim.get(id);
     assert_eq!(chip.name(), "toy");
-    assert_eq!(chip.pins().collect::<Vec<_>>(), [("PB0", pb0), ("PB1", pb1)]);
-    assert_eq!(chip.pin("PB1"), Ok(pb1));
-    assert_eq!(chip.pin("PB9").expect_err("the chip has no PB9").pins, ["PB0", "PB1"]);
+    assert_eq!(chip.pads().collect::<Vec<_>>(), [("PB0", pb0), ("PB1", pb1)]);
+    assert_eq!(chip.pad("PB1"), Ok(pb1));
+    assert_eq!(chip.pad("PB9").expect_err("the chip has no PB9").pads, ["PB0", "PB1"]);
 }
 
 /// A chip built as a part tells what the machine does, whatever its core:
@@ -398,9 +398,9 @@ fn a_chip_built_as_a_part_tells_its_component_name_pins_and_cycles() {
     let component = sim.component(part.component());
     assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("toy")));
     assert_eq!(part.name(), "toy");
-    assert_eq!(part.pins().collect::<Vec<_>>(), [("PB0", pb0)]);
-    assert_eq!(part.pin("PB0"), Ok(pb0));
-    assert_eq!(part.pin("PB9").expect_err("the part has no PB9").pins, ["PB0"]);
+    assert_eq!(part.pads().collect::<Vec<_>>(), [("PB0", pb0)]);
+    assert_eq!(part.pad("PB0"), Ok(pb0));
+    assert_eq!(part.pad("PB9").expect_err("the part has no PB9").pads, ["PB0"]);
 
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     let cpu = sim.cpu(part.cpu().expect("a chip runs code"));
@@ -408,7 +408,7 @@ fn a_chip_built_as_a_part_tells_its_component_name_pins_and_cycles() {
     assert_eq!(cpu.local_time(), Time::from_us(3));
 }
 
-/// A pin that the builder connects is on the board's net once the chip is
+/// A pad that the builder connects is on the board's net once the chip is
 /// built. The toy core takes its pins from its config, and leaves the
 /// wiring out: a core that does so must not have a connection go missing
 /// without anyone noticing.
@@ -422,26 +422,26 @@ fn a_chip_is_built_only_with_every_connection_made() {
         config.pins = BTreeMap::from([("PB0".into(), pb0)]);
         Machine::<Toy>::builder("U1", config).rails(rails)
     };
-    let id = toy().connect("PB0", pb0).build(&mut sim).expect("the chip builds");
-    assert_eq!(sim.get(id).pin("PB0"), Ok(pb0));
+    let id = toy().pad("PB0", pb0).build(&mut sim).expect("the chip builds");
+    assert_eq!(sim.get(id).pad("PB0"), Ok(pb0));
 
-    let Err(BuildError::Config { chip, why }) = toy().connect("PB0", other).build(&mut sim) else {
+    let Err(BuildError::Config { chip, why }) = toy().pad("PB0", other).build(&mut sim) else {
         panic!("the chip was built");
     };
-    assert_eq!((&chip[..], &why[..]), ("toy", "its pin PB0 cannot be put on a net of the board"));
+    assert_eq!((&chip[..], &why[..]), ("toy", "its pad PB0 cannot be put on a net of the board"));
 }
 
 /// Building a chip fails if the builder connects a pin it does not have.
 #[test]
-fn a_connection_to_a_pin_the_chip_lacks_is_refused() {
+fn a_connection_to_a_pad_the_chip_lacks_is_refused() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let net = sim.add_net("NET");
-    let toy = Machine::<Toy>::builder("U1", config(&[], &[], None)).connect("PB9", net);
-    let Err(BuildError::NoSuchPin(error)) = toy.rails(rails).build(&mut sim) else {
+    let toy = Machine::<Toy>::builder("U1", config(&[], &[], None)).pad("PB9", net);
+    let Err(BuildError::NoSuchPad(error)) = toy.rails(rails).build(&mut sim) else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pin[..]), ("toy", "PB9"));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("toy", "PB9"));
 }
 
 /// The toy has no memory to put firmware in.

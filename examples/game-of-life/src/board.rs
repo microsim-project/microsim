@@ -37,7 +37,7 @@ pub fn cell_chip() -> Config {
 pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, reference: impl Into<String>) {
     let chip = sim.get(id);
     let [input, output] =
-        ["PB6", "PB7"].map(|pin| chip.pin(pin).expect("the ATmega328P has the pin"));
+        ["PB6", "PB7"].map(|pin| chip.pad(pin).expect("the ATmega328P has the pin"));
     let rails = sim.rails(sim.component_of(id.device())).expect("the chip is on its rails");
     let pins = Pins { input, output, ground: rails.gnd };
     let mut part = sim.build_component(reference, None);
@@ -133,15 +133,15 @@ impl Board {
         for (x, y) in grid.positions() {
             let index = |(x, y): (u8, u8)| usize::from(y) * usize::from(width) + usize::from(x);
             let mut cell = Mcu::builder(format!("U{x}_{y}"), cell_chip())
-                .connect(pins::LIVE, live[index((x, y))])
-                .connect(pins::STEP, step_net)
-                .connect(pins::INIT, init_net)
-                .connect(pins::RESET, reset_net)
-                .connect(pins::BUSY, busy)
+                .pad(pins::LIVE, live[index((x, y))])
+                .pad(pins::STEP, step_net)
+                .pad(pins::INIT, init_net)
+                .pad(pins::RESET, reset_net)
+                .pad(pins::BUSY, busy)
                 .rails(rails);
             for (pin, &offset) in pins::NEIGHBOURS.iter().zip(&NEIGHBOURS) {
                 let net = grid.neighbour(x, y, offset).map_or(dead, |at| live[index(at)]);
-                cell = cell.connect(*pin, net);
+                cell = cell.pad(*pin, net);
             }
             let id = cell.build(&mut sim).expect("a cell's pins are the ATmega328P's");
             place_crystal(&mut sim, id, format!("Y{x}_{y}"));

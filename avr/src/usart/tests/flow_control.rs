@@ -50,7 +50,7 @@ impl Bench {
         });
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        let [rts, cts, txd, rxd] = [rts, cts, "PD3", "PD2"].map(|pin| mcu.pin(pin).unwrap());
+        let [rts, cts, txd, rxd] = [rts, cts, "PD3", "PD2"].map(|pin| mcu.pad(pin).unwrap());
         let [cts, rxd] =
             [cts, rxd].map(|net| mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
         mcu.drive(cts, Drive::Low);
@@ -274,7 +274,7 @@ fn without_ctsen_cts_does_not_matter() {
 fn cts_is_an_input_on_the_atmega16u2_while_ctsen_is_set() {
     let mut bench = Bench::new("ATmega16U2", 0);
     bench.mcu.drive(bench.cts, Drive::HighZ);
-    let pin = bench.mcu.pin("PD7").unwrap();
+    let pin = bench.mcu.pad("PD7").unwrap();
     bench.write(DDRD, 1 << 7);
     bench.run_to(20);
     assert_eq!(bench.level(pin), Level::Low);

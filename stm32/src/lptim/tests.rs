@@ -61,7 +61,7 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0020, 5);
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !0b11 | 0b10);
-    let out = mcu.pin("PA0").unwrap();
+    let out = mcu.pad("PA0").unwrap();
     Bench { mcu, out, base: LPTIM1 }
 }
 

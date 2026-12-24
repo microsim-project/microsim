@@ -449,7 +449,7 @@ mod tests {
     fn the_oscillator_starts_with_load_capacitors_and_a_damping_resistor() {
         let mut chip = crate::tests::chip();
         let gnd = chip.rails.gnd;
-        let [xin, xout] = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let [xin, xout] = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
         let far = chip.sim.add_net("Y1.3");
         let mut place = |reference: &str, element| {
             chip.sim.build_component(reference, None).add_element(element);
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_crystal_without_load_capacitors_is_a_finding() {
         let mut chip = crate::tests::chip();
-        let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pin(pin).unwrap());
+        let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
         let crystal = Crystal::new(Frequency::from_mhz(12));
         chip.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
         let fault = enable(&mut chip).unwrap_err().to_string();
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn a_part_that_does_not_belong_on_the_oscillators_pins_is_a_fault() {
         let mut chip = chip();
-        let ends = [chip.pin("XIN").unwrap(), chip.rails.vcc];
+        let ends = [chip.pad("XIN").unwrap(), chip.rails.vcc];
         let resistance = Resistance::from_ohms(10_000);
         let element = Element::Resistor { ends, resistance };
         chip.sim.build_component("R1", None).add_element(element);

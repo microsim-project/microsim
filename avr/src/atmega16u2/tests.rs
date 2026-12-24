@@ -239,7 +239,7 @@ const BLINK: &[u8] = avr_asm!(
 #[test]
 fn a_program_toggles_pb7() {
     let mut mcu = load_elf_for(board(), BLINK);
-    let pb7 = mcu.pin("PB7").unwrap();
+    let pb7 = mcu.pad("PB7").unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
     let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
@@ -275,7 +275,7 @@ fn a_change_on_pd5_raises_pin_change_interrupt_1() {
         "
     );
     let mut mcu = load_elf_for(board(), program);
-    let pd5 = mcu.pin("PD5").unwrap();
+    let pd5 = mcu.pad("PD5").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pd5, bench, Electrical::PLACEHOLDER);
@@ -320,9 +320,9 @@ fn firmware_enables_the_pll_for_a_16_mhz_crystal_and_waits_for_the_lock() {
 fn port_c_has_no_pc3() {
     let mcu = board().build().unwrap();
     for name in ["PC0", "PC2", "PC4", "PC5", "PC6", "PC7"] {
-        assert!(mcu.pin(name).is_ok(), "{name}");
+        assert!(mcu.pad(name).is_ok(), "{name}");
     }
-    assert!(mcu.pin("PC3").is_err());
+    assert!(mcu.pad("PC3").is_err());
 }
 
 /// What the model does not have faults, naming the register: here

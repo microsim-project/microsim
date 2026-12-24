@@ -31,7 +31,7 @@
 use std::collections::BTreeMap;
 
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPad, Request,
     Step as CoreStep, Wiring, oscillator,
 };
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
@@ -404,7 +404,7 @@ impl Core for Processor {
     /// checked.
     fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Board, BuildError> {
         let Config { description, hz } = config;
-        let mut board = wiring.pins;
+        let mut board = wiring.pads;
         let name = description.name.clone();
         let refuse = |why: String| BuildError::Config { chip: name.clone(), why };
         if !matches!(description.core, microsim_desc::Core::W65c02s(_)) {
@@ -471,10 +471,10 @@ impl Core for Processor {
             map.claim(base, base + size - 1, id);
         }
         if let Some(pin) = board.keys().next() {
-            return Err(BuildError::NoSuchPin(NoSuchPin {
+            return Err(BuildError::NoSuchPad(NoSuchPad {
                 chip: description.name.clone(),
-                pin: pin.clone(),
-                pins: pins.keys().cloned().collect(),
+                pad: pin.clone(),
+                pads: pins.keys().cloned().collect(),
             }));
         }
 

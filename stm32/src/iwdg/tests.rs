@@ -480,7 +480,7 @@ fn firmware_that_starves_the_watchdog_is_reset() {
     mcu.load(&parse_elf(STARVED, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let shown = (0..7).fold(0, |flags, n| {
-        let pin = mcu.pin(&format!("PA{n}")).unwrap();
+        let pin = mcu.pad(&format!("PA{n}")).unwrap();
         match mcu.nets().level(pin) {
             Level::High => flags | 1 << n,
             Level::Low => flags,
@@ -488,7 +488,7 @@ fn firmware_that_starves_the_watchdog_is_reset() {
         }
     });
     assert_eq!(shown << 25, IWDGRSTF | PINRSTF);
-    let nrst = mcu.pin("PF2").unwrap();
+    let nrst = mcu.pad("PF2").unwrap();
     let [(_, Level::High), (fell, Level::Low), (rose, Level::High)] = mcu.nets().history(nrst)[..]
     else {
         panic!("NRST did {:?}", mcu.nets().history(nrst))

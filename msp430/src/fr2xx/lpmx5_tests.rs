@@ -40,7 +40,7 @@ fn fault_by(mcu: &mut Standalone, us: u64) -> ComponentFault {
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
@@ -48,12 +48,12 @@ fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
 
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
-    mcu.nets().level(mcu.pin(name).unwrap())
+    mcu.nets().level(mcu.pad(name).unwrap())
 }
 
 /// When P1.0 first went high, if it has.
 fn rose(mcu: &Standalone) -> Option<Time> {
-    let history = mcu.nets().history(mcu.pin("P1.0").unwrap());
+    let history = mcu.nets().history(mcu.pad("P1.0").unwrap());
     history.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time)
 }
 

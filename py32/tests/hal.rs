@@ -69,7 +69,7 @@ impl Board {
     }
 
     fn pin(&self, name: &str) -> NetId {
-        self.mcu.pin(name).unwrap()
+        self.mcu.pad(name).unwrap()
     }
 
     /// Drive `net` from the bench.

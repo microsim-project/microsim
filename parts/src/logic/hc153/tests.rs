@@ -151,7 +151,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC153.wiring(package_nets(SN74HC153.package().pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.a, pins.b].map(pin_number), [14, 2]);
     let section = |s: Section| [s.g, s.c[0], s.c[1], s.c[2], s.c[3], s.y];
     assert_eq!(

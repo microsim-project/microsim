@@ -39,7 +39,7 @@ fn board() -> Standalone {
     let config = Config::new(device()).fuses(&[0xFF, 0xD9, 0xFD]).skip_start_up();
     let config = config.param("fWDT", Frequency::from_hz(WATCHDOG_HZ)).unwrap();
     let mut mcu = Standalone::new(config).unwrap();
-    let [input, output] = XTAL.map(|pin| mcu.pin(pin).unwrap());
+    let [input, output] = XTAL.map(|pin| mcu.pad(pin).unwrap());
     let ground = mcu.rails.gnd;
     let crystal =
         Crystal { start_up: Some(CRYSTAL_START), ..Crystal::new(Frequency::from_mhz(16)) };
@@ -52,7 +52,7 @@ fn board() -> Standalone {
 fn run() -> (String, Result<(), Fault>) {
     let mut mcu = board();
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
-    let (rxd, txd) = (mcu.pin("PE0").unwrap(), mcu.pin("PE1").unwrap());
+    let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 4800);

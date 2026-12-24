@@ -388,14 +388,14 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         if reset_logic {
             builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
         }
-        builder.pin("LED", net);
+        builder.pad("LED", net);
         builder.shared(0u32);
         builder
     });
     let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id, rails };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let net = mcu.pin("LED").unwrap();
+    let net = mcu.pad("LED").unwrap();
     (mcu, net)
 }
 
@@ -1210,14 +1210,14 @@ fn a_chip_without_memory_at_address_0_is_refused() {
     );
 }
 
-/// A pin is found by its name, and a name the chip has no pin for is an
-/// error that lists the pins it has.
+/// A pad is found by its name, and a name the chip has no pad for is an
+/// error that lists the pads it has.
 #[test]
-fn an_unknown_pin_is_named_with_the_pins_there_are() {
+fn an_unknown_pad_is_named_with_the_pads_there_are() {
     let (mcu, net) = chip(B_SELF);
-    assert_eq!(mcu.pin("LED"), Ok(net));
-    let error = mcu.pin("LDE").unwrap_err();
-    assert_eq!(error.to_string(), "the TEST has no pin LDE. Its pins are LED");
+    assert_eq!(mcu.pad("LED"), Ok(net));
+    let error = mcu.pad("LDE").unwrap_err();
+    assert_eq!(error.to_string(), "the TEST has no pad LDE. Its pads are LED");
 }
 
 // ---- chips that share a net ----
@@ -1759,13 +1759,13 @@ fn m4_chip(elf: &[u8], reset_logic: bool) -> (v7m::Standalone, NetId) {
         if reset_logic {
             builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
         }
-        builder.pin("LED", net);
+        builder.pad("LED", net);
         builder
     });
     let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v7m::Standalone { sim, id, rails };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let net = mcu.pin("LED").unwrap();
+    let net = mcu.pad("LED").unwrap();
     (mcu, net)
 }
 

@@ -360,7 +360,7 @@ fn pulse(p: &mut crate::asm::Asm) {
 
 /// When PB0 went high and how long it stayed so.
 fn pulses(mcu: &Standalone) -> Vec<(Time, Time)> {
-    let history = mcu.nets().history(mcu.pin("PB0").unwrap());
+    let history = mcu.nets().history(mcu.pad("PB0").unwrap());
     let rises = history.iter().filter(|(_, level)| *level == Level::High);
     rises
         .map(|&(rise, _)| {

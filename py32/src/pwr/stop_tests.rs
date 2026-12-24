@@ -165,7 +165,7 @@ fn with_cr1(config: Config, cr1: u32) -> Bench {
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
     let [pa0, pa3] = ["PA0", "PA3"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
     });
     mcu.drive(pa0, Drive::Low);
@@ -242,12 +242,12 @@ impl Bench {
 
     /// Whether PA5 is high: the firmware is in deep sleep.
     fn stopped(&self) -> bool {
-        self.mcu.nets().level(self.mcu.pin("PA5").unwrap()) == Level::High
+        self.mcu.nets().level(self.mcu.pad("PA5").unwrap()) == Level::High
     }
 
     /// When a pin last went to `level`.
     fn went(&self, pin: &str, level: Level) -> Time {
-        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap());
+        let history = self.mcu.nets().history(self.mcu.pad(pin).unwrap());
         history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
     }
 
@@ -272,7 +272,7 @@ impl Bench {
 /// A chip with a crystal of `hz` on `pads` that starts in `start_up`.
 fn with_crystal(pads: [&str; 2], hz: u64, start_up: Time) -> Bench {
     let mut b = bench();
-    let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+    let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
     add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(start_up));
     b
 }
@@ -521,7 +521,7 @@ fn rtc_out_goes_on_in_stop_mode() {
     let start = b.mcu.sim.now();
     b.after(periods(40));
     assert!(b.stopped());
-    let history = b.mcu.nets().history(b.mcu.pin("PA4").unwrap());
+    let history = b.mcu.nets().history(b.mcu.pad("PA4").unwrap());
     let rises = history.iter().filter(|&&(time, to)| time > start && to == Level::High);
     let rises: Vec<Time> = rises.map(|&(time, _)| time).collect();
     assert_eq!(rises.len(), 10);
@@ -541,7 +541,7 @@ fn rtc_out_goes_on_in_stop_mode() {
 fn the_lptim_wakes_the_chip_from_stop() {
     for source in [LPTIM_ON_LSI, LPTIM_ON_LSE] {
         let mut b = with_lse();
-        let ends = HSE_PADS.map(|pad| b.mcu.pin(pad).unwrap());
+        let ends = HSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
         add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24_000_000, Some(Time::from_us(100)));
         // AN1065 V1.6 section 16: the HSE has to be on before the LSE.
         b.set(RCC_ECSCR, 0x0001_000C).modify(RCC_CR, 0, 1 << 16).lptim(source);
@@ -982,7 +982,7 @@ fn an_i2c_target_misses_a_transfer_in_stop_mode() {
     let part = b.mcu.sim.add_component("controller", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let [scl, sda] = ["PA9", "PA10"].map(|pin| {
-        let pin = b.mcu.pin(pin).unwrap();
+        let pin = b.mcu.pad(pin).unwrap();
         b.mcu.nets_mut().add_driver(pin, part, Electrical::PLACEHOLDER)
     });
     b.set(I2C + 0x04, 8).set(I2C + 0x08, 0x42);
@@ -1012,7 +1012,7 @@ fn an_i2c_target_misses_a_transfer_in_stop_mode() {
 fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
     let mut b = bench();
     // PB3 is SCK (AF0), and SSM without SSI selects the target.
-    let sck = b.mcu.pin("PB3").unwrap();
+    let sck = b.mcu.pad("PB3").unwrap();
     let part = b.mcu.sim.add_component("controller", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);
@@ -1039,7 +1039,7 @@ fn stop_during_an_adc_conversion_is_refused() {
     let on = || {
         let mut b = bench();
         b.modify(RCC_APBENR2, 0, 1 << 20);
-        let (pa1, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+        let (pa1, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
         b.mcu.sim.add_source(pa1, gnd, 1.0);
         // ADC_SMPR for the longest sampling, ADC_CHSELR, and ADEN in ADC_CR.
         b.set(ADC + 0x14, 7).set(ADC + 0x28, 1 << 1).set(ADC + 0x08, 1);
@@ -1060,7 +1060,7 @@ const MEDIUM_SPEED: u32 = 0b01 << 18;
 /// clock that RCC_BDCR `source` selects as the LSC, or PCLK. PA1's source.
 fn with_comparator(b: &mut Bench, mode: u32, source: Option<u32>) -> SourceId {
     let gnd = b.mcu.rails.gnd;
-    let [pa1, pb1] = ["PA1", "PB1"].map(|pin| b.mcu.pin(pin).unwrap());
+    let [pa1, pb1] = ["PA1", "PB1"].map(|pin| b.mcu.pad(pin).unwrap());
     let input = b.mcu.sim.add_source(pa1, gnd, 1.0);
     b.mcu.sim.add_source(pb1, gnd, 2.0);
     b.modify(RCC_APBENR2, 0, 1 << 21);
@@ -1125,7 +1125,7 @@ fn a_comparator_breaks_a_timer_in_stop() {
     b.after(Time::from_us(1));
     b.set(TIM1 + 0x18, oc1m(0b101)).set(TIM1 + 0x20, CC1E);
     b.set(TIM1 + 0x44, MOE | OSSI | BKE).stop().after(Time::from_ms(1));
-    let level = |b: &Bench| b.mcu.nets().level(b.mcu.pin("PA8").unwrap());
+    let level = |b: &Bench| b.mcu.nets().level(b.mcu.pad("PA8").unwrap());
     assert_eq!(level(&b), Level::High);
     b.mcu.sim.set_source(input, 2.5);
     b.after(Time::from_ms(1));

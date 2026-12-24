@@ -67,19 +67,19 @@ fn chip(config: Config, firmware: &[u8]) -> Standalone {
 
 /// The board's driver on `pin`.
 fn bench(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
 }
 
 fn level(mcu: &Standalone, pin: &str) -> Level {
-    mcu.nets().level(mcu.pin(pin).unwrap())
+    mcu.nets().level(mcu.pad(pin).unwrap())
 }
 
 /// When PA5 went high, oldest first.
 fn starts(mcu: &Standalone) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin("PA5").unwrap());
+    let history = mcu.nets().history(mcu.pad("PA5").unwrap());
     history.iter().filter(|&&(_, level)| level == Level::High).map(|&(time, _)| time).collect()
 }
 
@@ -175,7 +175,7 @@ fn nrst_shows_neither_the_power_on_reset_nor_a_software_reset() {
     let starts = starts(&mcu);
     assert_eq!(starts.len(), 2, "{starts:?}");
     assert!(starts[0] > TYPICAL && starts[0] < TYPICAL + us(10), "{starts:?}");
-    let nrst = mcu.nets().history(mcu.pin("PF2").unwrap());
+    let nrst = mcu.nets().history(mcu.pad("PF2").unwrap());
     assert!(nrst.iter().all(|&(_, level)| level == Level::High), "{nrst:?}");
 }
 
@@ -212,7 +212,7 @@ fn as_a_gpio_pf2_does_not_reset_the_chip() {
 fn held(pin: &str, volts: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(Config::new(device()).skip_start_up(), IDLE);
     mcu.set_volts(3.0);
-    let (net, gnd) = (mcu.pin(pin).unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, volts);
     (mcu, source)
 }

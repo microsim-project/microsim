@@ -22,7 +22,7 @@ fn bench() -> (Board, SerialPort) {
     let hex = include_str!("firmware/echo.hex");
     let mut mcu = Standalone::new(Config::new(sbc::sbc().unwrap(), 1_000_000)).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
-    let (rxd, txd) = (mcu.pin("ACIA.RxD").unwrap(), mcu.pin("ACIA.TxD").unwrap());
+    let (rxd, txd) = (mcu.pad("ACIA.RxD").unwrap(), mcu.pad("ACIA.TxD").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, BAUD);

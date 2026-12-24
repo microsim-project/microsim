@@ -148,7 +148,7 @@ impl Pair {
             .unprogram("CKDIV8")
             .skip_start_up();
         let mut ours = Standalone::new(config).unwrap();
-        let [input, output] = ["PB6", "PB7"].map(|pin| ours.pin(pin).unwrap());
+        let [input, output] = ["PB6", "PB7"].map(|pin| ours.pad(pin).unwrap());
         let crystal = Crystal::new(Frequency::from_mhz(16));
         let pins = Pins { input, output, ground: ours.rails.gnd };
         let mut y1 = ours.sim.build_component("Y1", None);
@@ -187,7 +187,7 @@ impl Pair {
                 let driven =
                     self.drivers.iter().any(|&(port, b, _)| (port, b) == (stimulus.port, bit));
                 if stimulus.value & 1 << bit != 0 && !driven {
-                    let net = self.ours.pin(&format!("P{}{bit}", stimulus.port)).unwrap();
+                    let net = self.ours.pad(&format!("P{}{bit}", stimulus.port)).unwrap();
                     let driver =
                         self.ours.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
                     self.ours.drive(driver, Drive::Low);

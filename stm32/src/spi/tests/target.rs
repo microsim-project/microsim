@@ -448,7 +448,7 @@ fn a_target_becomes_a_controller_with_mstr() {
 /// with AF4 and on PA10 with AF0.
 pub(super) fn two_spis() -> (Bench, u32) {
     let mut b = board(Config::new(stm32g071::device()).skip_start_up(), SLEEP);
-    let pin = |b: &Bench, name| b.mcu.pin(name).unwrap();
+    let pin = |b: &Bench, name| b.mcu.pad(name).unwrap();
     let [sck, nss, miso, mosi] = ["PA0", "PA8", "PA9", "PA10"].map(|name| pin(&b, name));
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
     for (from, to) in [(b.sck, sck), (b.nss, nss), (b.mosi, mosi), (miso, b.miso)] {

@@ -64,7 +64,7 @@ use std::ops::Range;
 
 use halt::{Halted, Mode};
 use microsim_core::chip::{
-    BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin,
+    BuildError, Chip, Core, DomainId, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPad,
     Request, SharedState, Step as CoreStep, Supply, SupplyPin, Wiring, oscillator,
 };
 use microsim_core::finding::FindingKind;
@@ -1185,15 +1185,15 @@ impl Core for Processor {
         let (mut clk, mut awu) = (None, None);
         // The part's pins: its pads, and NRST.
         let names = || device.pads.iter().map(|pad| &pad.name).chain(&device.nrst);
-        if let Some(pin) = wiring.pins.keys().find(|&pin| names().all(|name| name != pin)) {
+        if let Some(pin) = wiring.pads.keys().find(|&pin| names().all(|name| name != pin)) {
             let mut pins: Vec<String> = names().cloned().collect();
             pins.sort();
             let (chip, pin) = (device.name.clone(), pin.clone());
-            return Err(BuildError::NoSuchPin(NoSuchPin { chip, pin, pins }));
+            return Err(BuildError::NoSuchPad(NoSuchPad { chip, pad: pin, pads: pins }));
         }
         // The pins on the board's nets. Each of the others gets a net of
         // its own as its port, or the reset, is built.
-        let mut pins = wiring.pins;
+        let mut pins = wiring.pads;
         // The line of each port that EXTI has an interrupt for, from the port
         // to EXTI.
         let exti = device.peripherals.iter().find(|peripheral| peripheral.kind == "exti");

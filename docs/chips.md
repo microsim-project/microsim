@@ -104,7 +104,7 @@ let u1 = microsim::part("ATmega328P-PU")?
     .firmware(&elf)?
     .memory("eeprom", &settings)?
     .build("U1", &mut sim)?;
-let xtal = Pins { input: u1.pin("PB6")?, output: u1.pin("PB7")?, ground: rails.gnd };
+let xtal = Pins { input: u1.pad("PB6")?, output: u1.pad("PB7")?, ground: rails.gnd };
 let crystal = Crystal::new(Frequency::from_mhz(16));
 let mut y1 = sim.build_component("Y1", None);
 add_crystal(&mut y1, xtal, crystal, Capacitance::from_pf(22));

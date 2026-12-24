@@ -64,6 +64,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Breaking: `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as
   they always get to the given time, while `run_until` stops once nothing more
   can happen.
+- Breaking: `Part` and `Standalone` have `pad("PB5")` and `pads()`, in place of
+  `pin` and `pins`. A pin is one of the package now, such as `"19"`, as it was
+  for `PartBuilder` already.
 
 ## 0.1.0
 

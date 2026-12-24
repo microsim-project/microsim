@@ -114,7 +114,7 @@ mod tests {
 
     /// The levels of SCLK, SS and SD0 to SD3.
     fn levels(chip: &Standalone) -> [Level; 6] {
-        crate::pad::QSPI.map(|pin| chip.nets().level(chip.pin(pin).unwrap()))
+        crate::pad::QSPI.map(|pin| chip.nets().level(chip.pad(pin).unwrap()))
     }
 
     /// The levels with the pulls of reset.

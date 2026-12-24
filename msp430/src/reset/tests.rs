@@ -36,7 +36,7 @@ fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
         let driver = component.add_driver(net, Electrical::PLACEHOLDER);
         sim.drive(driver, rst);
         bench = Some(driver);
-        chip.connect("RST", net)
+        chip.pad("RST", net)
     })
     .unwrap();
     mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
@@ -44,7 +44,7 @@ fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
 }
 
 fn p10(mcu: &Standalone) -> Level {
-    mcu.nets().level(mcu.pin("P1.0").unwrap())
+    mcu.nets().level(mcu.pad("P1.0").unwrap())
 }
 
 /// IFG1's reset flags in r5, as the program read them.

@@ -722,7 +722,7 @@ fn the_pinout_follows_the_datasheet() {
     let package = MCP23S17.package();
     let wiring = MCP23S17.wiring(package_nets(package.pins));
     let Pins { cs, sck, si, so, a0, a1, a2, reset, int_a, int_b, gpa, gpb } =
-        pinout(&|pin| wiring.pins[pin]);
+        pinout(&|pin| wiring.pads[pin]);
     let pins = [cs, sck, si, so, a0, a1, a2, reset, int_b, int_a];
     assert_eq!(pins.map(pin_number), [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     assert_eq!(gpa.map(pin_number), [21, 22, 23, 24, 25, 26, 27, 28]);

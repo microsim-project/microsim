@@ -134,7 +134,7 @@ fn rom(elf: &[u8]) -> Vec<u8> {
 fn run(rom: &[u8], pin: &str) -> (u64, usize) {
     let mut chip = Standalone::new(Config::new(device(), rom)).unwrap();
     assert_eq!(chip.run_until(TIME), Ok(Stop::Deadline));
-    (chip.cycles(), chip.nets().history(chip.pin(pin).unwrap()).len())
+    (chip.cycles(), chip.nets().history(chip.pad(pin).unwrap()).len())
 }
 
 fn main() {

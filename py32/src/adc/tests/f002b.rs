@@ -33,7 +33,7 @@ fn chip() -> Bench {
 
 /// The bench with a pin at `volts`.
 fn put(b: &mut Bench, pin: &str, volts: f64) {
-    let (net, gnd) = (b.mcu.pin(pin).unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
     b.mcu.sim.add_source(net, gnd, volts);
 }
 
@@ -236,7 +236,7 @@ fn a_clock_outside_the_datasheets_range_is_a_finding() {
         if mhz != 24 {
             // The clock comes in on PA6: HSEEN, and SW for the HSE.
             let outside = b.mcu.sim.add_component("clock", None);
-            let (net, rails) = (b.mcu.pin("PA6").unwrap(), b.mcu.rails);
+            let (net, rails) = (b.mcu.pad("PA6").unwrap(), b.mcu.rails);
             b.mcu.sim.set_rails(outside, rails);
             let driver = b.mcu.sim.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
             let clock = Square::new(Frequency::from_hz(mhz * 1_000_000), Time::ZERO);

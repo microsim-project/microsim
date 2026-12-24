@@ -63,7 +63,7 @@ pub(super) fn bench() -> Bench {
     w(&mut mcu, 0x5000_0000, moder & !(0xF << 12) | 0b1010 << 12);
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
-    let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pad(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER));
@@ -667,7 +667,7 @@ const CENTRE_ALIGNED_PWM: &[u8] = thumb_asm!(
 fn firmware_drives_centre_aligned_pwm_and_takes_the_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_PWM, EM_ARM).unwrap()).unwrap();
-    let pins = ["PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     assert!(mcu.run_until(Time::from_ms(8)).is_ok());
     let [pa5, pa6, pa7] = pins.map(|net| history(&mcu, net));
     // A step is 12 cycles, a period 2000 steps. The first change on each
@@ -974,7 +974,7 @@ const PERIOD_ON_PORT_B: &[u8] = thumb_asm!(
 fn firmware_measures_a_period_by_input_capture() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
-    let pa6 = mcu.pin("PA6").unwrap();
+    let pa6 = mcu.pad("PA6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let wave = mcu.nets_mut().add_driver(pa6, bench, Electrical::PLACEHOLDER);
@@ -987,7 +987,7 @@ fn firmware_measures_a_period_by_input_capture() {
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(8000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let shown = (0..16).fold(0u32, |word, bit| {
-        let pin = mcu.pin(&format!("PB{bit}")).unwrap();
+        let pin = mcu.pad(&format!("PB{bit}")).unwrap();
         match mcu.nets().level(pin) {
             Level::High => word | 1 << bit,
             Level::Low => word,

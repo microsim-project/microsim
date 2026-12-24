@@ -84,7 +84,7 @@ fn bench_running(hex: &str, volts: f64) -> Bench {
 
 /// [`bench`], on the chip `mcu`.
 fn bench_on(mut mcu: Standalone, volts: f64) -> Bench {
-    let pin = mcu.pin("PD2").unwrap();
+    let pin = mcu.pad("PD2").unwrap();
     let gnd = mcu.rails.gnd;
     let source = mcu.sim.add_source(pin, gnd, volts);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -295,7 +295,7 @@ fn clearing_cont_lets_the_conversion_under_way_end_and_stops() {
 #[test]
 fn changing_the_channel_during_a_conversion_starts_it_again() {
     let mut b = bench(2.5);
-    let pd3 = b.mcu.pin("PD3").unwrap();
+    let pd3 = b.mcu.pad("PD3").unwrap();
     let gnd = b.mcu.rails.gnd;
     b.mcu.sim.add_source(pd3, gnd, 1.0);
     b.power_up(ADON);
@@ -400,7 +400,7 @@ fn converting_a_floating_pin_is_a_finding_and_leaves_dr_undefined() {
     b.until_eoc();
     assert_eq!(b.findings(), [FindingKind::FloatingInput]);
     b.left();
-    assert_eq!(b.mcu.sim.findings()[0].net, b.mcu.pin("PD3").ok());
+    assert_eq!(b.mcu.sim.findings()[0].net, b.mcu.pad("PD3").ok());
     assert_eq!(b.findings()[1..], [FindingKind::UndefinedRegister]);
 }
 
@@ -573,7 +573,7 @@ fn stm8s207(vref: Option<f64>, volts: f64) -> Bench {
     .unwrap();
     mcu.set_volts(5.0);
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
-    let pin = mcu.pin("PB0").unwrap();
+    let pin = mcu.pad("PB0").unwrap();
     let gnd = mcu.rails.gnd;
     let source = mcu.sim.add_source(pin, gnd, volts);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -697,7 +697,7 @@ fn halt_mode_switches_adc1_off() {
              mov 0x5401, #1\n halt"
         ),
     );
-    let pin = mcu.pin("PD2").unwrap();
+    let pin = mcu.pad("PD2").unwrap();
     let gnd = mcu.rails.gnd;
     mcu.sim.add_source(pin, gnd, 2.5);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));

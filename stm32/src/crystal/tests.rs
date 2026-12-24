@@ -78,7 +78,7 @@ fn try_modify(mcu: &mut Standalone, address: u32, clear: u32, set: u32) -> Resul
 
 /// A crystal of `hz` without a start-up time.
 fn plain(mcu: &mut Standalone, pads: [&str; 2], hz: u64) {
-    let [input, output] = pads.map(|pad| mcu.pin(pad).unwrap());
+    let [input, output] = pads.map(|pad| mcu.pad(pad).unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(hz));
     add_crystal(&mut mcu.sim.build_component("Y1", None), pins, crystal, LOAD);
@@ -180,7 +180,7 @@ fn the_hse_starts_in_its_crystals_time_or_the_typical_one() {
 #[test]
 fn an_oscillator_without_load_capacitors_is_a_finding() {
     let started = |mut mcu: Standalone, pads: [&str; 2], hz, register, on| {
-        let ends = pads.map(|pad| mcu.pin(pad).unwrap());
+        let ends = pads.map(|pad| mcu.pad(pad).unwrap());
         let crystal = Crystal::new(Frequency::from_hz(hz));
         mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
         mcu.sim.allow_on(FindingKind::LoadCapacitor, ends[0]);
@@ -202,7 +202,7 @@ fn an_oscillator_without_load_capacitors_is_a_finding() {
 fn a_part_that_a_crystal_does_not_have_is_named() {
     let mut mcu = g071();
     plain(&mut mcu, OSC, 8_000_000);
-    let [input, output] = OSC.map(|pad| mcu.pin(pad).unwrap());
+    let [input, output] = OSC.map(|pad| mcu.pad(pad).unwrap());
     let capacitance = Capacitance::from_pf(20);
     for (name, net) in [("C1", input), ("C2", output)] {
         let ends = [net, mcu.rails.gnd];
@@ -213,7 +213,7 @@ fn a_part_that_a_crystal_does_not_have_is_named() {
 
     let mut mcu = g071();
     plain(&mut mcu, OSC, 8_000_000);
-    let (rails, output) = (mcu.rails, mcu.pin(OSC[1]).unwrap());
+    let (rails, output) = (mcu.rails, mcu.pad(OSC[1]).unwrap());
     let driver =
         mcu.sim.build_component("U2", None).on(rails).add_driver(output, Electrical::PLACEHOLDER);
     mcu.sim.drive(driver, Drive::Low);
@@ -278,7 +278,7 @@ fn a_48_pin_c0_runs_both_oscillators() {
 #[test]
 fn the_pins_are_gpio_pins_while_the_oscillators_are_off() {
     let mut mcu = c031();
-    let net = mcu.pin("PC14").unwrap();
+    let net = mcu.pad("PC14").unwrap();
     modify(&mut mcu, GPIOC, 0b11 << 28, 0b01 << 28);
     mcu.write(GPIOC_BSRR, Size::Word, 1 << 14).unwrap();
     wait(&mut mcu, Time::from_us(1));

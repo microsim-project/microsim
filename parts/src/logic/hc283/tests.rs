@@ -227,7 +227,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD74HC283.wiring(package_nets(CD74HC283.package().pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.a.map(pin_number), [5, 3, 14, 12]);
     assert_eq!(pins.b.map(pin_number), [6, 2, 15, 11]);
     assert_eq!(pins.s.map(pin_number), [4, 1, 13, 10]);

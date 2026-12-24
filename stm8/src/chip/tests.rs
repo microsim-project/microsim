@@ -441,12 +441,12 @@ fn a_reset_resets_the_registers_and_keeps_ram() {
 
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
-    mcu.nets().level(mcu.pin(name).unwrap())
+    mcu.nets().level(mcu.pad(name).unwrap())
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
@@ -457,7 +457,7 @@ fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
 #[test]
 fn the_chip_has_a_pin_for_each_bonded_pad_of_a_port_and_nrst() {
     let mcu = chip(stm8_asm!("jra ."));
-    let pins: Vec<_> = mcu.pins().map(|(name, _)| name).collect();
+    let pins: Vec<_> = mcu.pads().map(|(name, _)| name).collect();
     assert_eq!(
         pins,
         [
@@ -558,7 +558,7 @@ fn reading_a_floating_pin_that_something_is_connected_to_is_a_finding() {
 fn pd3_held_at(hex: &str, volts: f64) -> Standalone {
     let mut mcu = chip(hex);
     mcu.set_volts(5.0);
-    let (net, gnd) = (mcu.pin("PD3").unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad("PD3").unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(net, gnd, volts);
     mcu
 }
@@ -1405,16 +1405,16 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let rails = sim.add_supply("VCC", "GND", 5.0);
     let (led, reset) = (sim.add_net("LED"), sim.add_net("RESET"));
     let chip = || Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
-    let id = chip().connect("PB5", led).connect("NRST", reset).build(&mut sim).unwrap();
+    let id = chip().pad("PB5", led).pad("NRST", reset).build(&mut sim).unwrap();
     let mcu = sim.get(id);
-    assert_eq!((mcu.pin("PB5"), mcu.pin("NRST")), (Ok(led), Ok(reset)));
-    assert!(mcu.pin("PB4").is_ok_and(|net| net != led && net != reset));
+    assert_eq!((mcu.pad("PB5"), mcu.pad("NRST")), (Ok(led), Ok(reset)));
+    assert!(mcu.pad("PB4").is_ok_and(|net| net != led && net != reset));
 
-    let Err(BuildError::NoSuchPin(error)) = chip().connect("PB9", led).build(&mut sim) else {
+    let Err(BuildError::NoSuchPad(error)) = chip().pad("PB9", led).build(&mut sim) else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pin[..]), ("STM8S103F3P", "PB9"));
-    assert!(error.pins.contains(&"NRST".to_owned()) && error.pins.contains(&"PB5".to_owned()));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("STM8S103F3P", "PB9"));
+    assert!(error.pads.contains(&"NRST".to_owned()) && error.pads.contains(&"PB5".to_owned()));
 }
 
 /// A chip is built only with its supply and its ground connected, by the
@@ -1567,7 +1567,7 @@ fn halt_mode_stops_fmaster_until_the_chip_wakes() {
     let uart1 = domain_of(&mcu, "UART1");
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let pin = mcu.pin("PD3").unwrap();
+    let pin = mcu.pad("PD3").unwrap();
     let pd3 = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(1));
     assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));

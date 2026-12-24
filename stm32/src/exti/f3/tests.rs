@@ -84,7 +84,7 @@ fn bench_running(elf: &[u8]) -> Bench {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = |mcu: &mut Standalone, pin: &str| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::High);
         driver

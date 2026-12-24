@@ -128,7 +128,7 @@ impl Bench {
     }
 
     fn pin(&self, name: &str) -> NetId {
-        self.mcu.pin(name).unwrap()
+        self.mcu.pad(name).unwrap()
     }
 
     fn level(&self, name: &str) -> Level {

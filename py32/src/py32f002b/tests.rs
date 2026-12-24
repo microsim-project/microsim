@@ -85,7 +85,7 @@ fn wait(mcu: &mut Standalone, time: Time) {
 
 /// The board's driver on `pin`.
 fn bench(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
@@ -209,7 +209,7 @@ fn the_external_clock_has_1_to_32_mhz_and_hclk_24_at_most() {
 fn the_lse_starts_as_fast_as_its_drive_says_and_needs_no_dbp() {
     for (driver, ms) in [(0b01, 280), (0b10, 420), (0b11, 300)] {
         let mut mcu = chip();
-        let ends = ["PC1", "PB7"].map(|pad| mcu.pin(pad).unwrap());
+        let ends = ["PC1", "PB7"].map(|pad| mcu.pad(pad).unwrap());
         add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 32_768, None);
         set(&mut mcu, CR, HSION | 7 << 11); // The core need not run fast.
         set(&mut mcu, ECSCR, driver << 16);
@@ -294,7 +294,7 @@ fn mco_puts_the_system_clock_on_pa7() {
     set(&mut mcu, GPIOA, moder & !(0b11 << 14) | 0b10 << 14);
     let start = mcu.now();
     wait(&mut mcu, Time::from_us(128));
-    let changes = mcu.nets().changes_in(mcu.pin("PA7").unwrap(), start..=mcu.now());
+    let changes = mcu.nets().changes_in(mcu.pad("PA7").unwrap(), start..=mcu.now());
     let rises = changes.filter(|change| change.to == Level::High).count();
     assert!((23..=25).contains(&rises), "{rises}");
 }
@@ -309,7 +309,7 @@ fn the_ports_start_with_the_debug_port_on_pa2_and_pb6() {
     assert_eq!(modes(GPIOA), [0xFFEF, 0, 0x20]);
     assert_eq!(modes(GPIOB), [0xEFFF, 0x3000, 0x1000]);
     assert_eq!(modes(GPIOC), [0xF, 0, 0]);
-    let level = |pin| mcu.nets().level(mcu.pin(pin).unwrap());
+    let level = |pin| mcu.nets().level(mcu.pad(pin).unwrap());
     let levels = ["PA2", "PB6", "PC0", "PB3"].map(level);
     assert_eq!(levels, [Level::Low, Level::High, Level::High, Level::Floating]);
 }
@@ -467,7 +467,7 @@ fn an_exti_line_wakes_the_chip_from_stop_mode_in_the_datasheets_time() {
         let pressed = mcu.now();
         mcu.drive(button, Drive::High);
         wait(&mut mcu, Time::from_us(20));
-        let history = mcu.nets().history(mcu.pin("PA5").unwrap());
+        let history = mcu.nets().history(mcu.pad("PA5").unwrap());
         let &(woken, level) = history.iter().next_back().unwrap();
         assert_eq!(level, Level::High);
         let took = (woken - pressed).as_ps() as f64 / 1e6;
@@ -484,7 +484,7 @@ fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
     for lpr in [0b00, 0b01] {
         let mut mcu = chip();
         mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
-        let [plus, minus] = ["PB1", "PB0"].map(|pin| mcu.pin(pin).unwrap());
+        let [plus, minus] = ["PB1", "PB0"].map(|pin| mcu.pad(pin).unwrap());
         let gnd = mcu.rails.gnd;
         let input = mcu.sim.add_source(plus, gnd, 1.0);
         mcu.sim.add_source(minus, gnd, 2.0);
@@ -498,7 +498,7 @@ fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
         set(&mut mcu, EXTI + 0x80, 1 << 29 | 1 << 17);
         set(&mut mcu, PWR, 0x0007_0000 | lpr << 14);
         wait(&mut mcu, Time::from_ms(1));
-        let led = mcu.pin("PA5").unwrap();
+        let led = mcu.pad("PA5").unwrap();
         assert_eq!(mcu.nets().level(led), Level::Low, "LPR {lpr:02b}: asleep");
         mcu.sim.set_source(input, 3.0);
         wait(&mut mcu, Time::from_us(100));
@@ -530,7 +530,7 @@ fn the_lptim_wakes_the_chip_from_stop_mode() {
         // The core has not run far enough to sleep yet.
         let period = |count: u64| Time::from_ps(count * 1_000_000_000_000 / 32_768);
         // The LSI takes up to 150 us to start.
-        let led = mcu.pin("PA5").unwrap();
+        let led = mcu.pad("PA5").unwrap();
         wait(&mut mcu, period(from));
         assert_eq!(mcu.nets().level(led), Level::Low, "{flag:#x}: asleep");
         wait(&mut mcu, period(to - from) + Time::from_us(200));
@@ -582,7 +582,7 @@ fn usart1_sends_a_frame_on_pa3() {
     let start = mcu.now();
     set(&mut mcu, 0x4001_3804, 0x53);
     wait(&mut mcu, Time::from_us(200));
-    let tx = mcu.pin("PA3").unwrap();
+    let tx = mcu.pad("PA3").unwrap();
     let bits: Vec<bool> = (0..10)
         .map(|bit| mcu.nets().level_at(tx, start + Time::from_us(16 * bit + 9)) == Level::High)
         .collect();

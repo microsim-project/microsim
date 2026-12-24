@@ -385,7 +385,7 @@ impl Build<'_> {
     fn name_pins(&mut self, reference: &str, placement: &Placement, placed: &Placed) {
         let pinout = placement.listing.pinout;
         for (number, pads) in &pinout.pins {
-            let own = pads.iter().find_map(|pad| placed.pin(pad).ok());
+            let own = pads.iter().find_map(|pad| placed.pad(pad).ok());
             let number = within(reference, number);
             let Some(net) = self.board.nets.get(&number).copied().or(own) else { continue };
             self.board.nets.insert(number, net);

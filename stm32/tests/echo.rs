@@ -84,7 +84,7 @@ fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {
 /// Send a line to the firmware and check what comes back, and that every
 /// bit on PA2 is `bit_cycles` core cycles long.
 fn echo(mcu: &mut Standalone, bit_cycles: u64) {
-    let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
+    let (pa2, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);

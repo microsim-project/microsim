@@ -52,7 +52,7 @@ fn resistor(mcu: &mut Standalone, reference: &str, ends: [NetId; 2], ohms: u64) 
 
 /// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
 fn divider(mcu: &mut Standalone, pin: &str, up: u64, down: u64) {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     resistor(mcu, &format!("R{pin}+"), [rails.vcc, net], up);
     resistor(mcu, &format!("R{pin}-"), [net, rails.gnd], down);
 }
@@ -295,7 +295,7 @@ fn trefburst_follows_the_buffers_slew_rate() {
 
 /// The voltage and the level of P1.4, which carries VREF+.
 fn vref_pin(mcu: &Standalone) -> (Option<f64>, Level) {
-    let net = mcu.pin("P1.4").unwrap();
+    let net = mcu.pad("P1.4").unwrap();
     (mcu.sim.voltage(net, mcu.rails.gnd), mcu.sim.nets().level(net))
 }
 
@@ -469,7 +469,7 @@ fn a_load_on_vref_may_draw_1_ma() {
     );
     let load = |ohms| {
         let mut mcu = chip(elf);
-        let ends = [mcu.pin("P1.4").unwrap(), mcu.rails.gnd];
+        let ends = [mcu.pad("P1.4").unwrap(), mcu.rails.gnd];
         resistor(&mut mcu, "RL", ends, ohms);
         mcu
     };
@@ -737,7 +737,7 @@ fn sampled_with_mclk_slow(step: Option<Time>) -> (u16, Time) {
         mcu.schedule_drive(input, Drive::High, Time::from_us(SHI_US) + step);
     }
     run_to(&mut mcu, 2_000);
-    let rising = mcu.nets().history(mcu.pin("P1.2").unwrap());
+    let rising = mcu.nets().history(mcu.pad("P1.2").unwrap());
     let rising = rising.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time);
     (r(&mcu, 5), rising.expect("SHI rose"))
 }
@@ -1107,7 +1107,7 @@ fn an_analog_enable_takes_the_pin_from_its_port() {
          jmp ."
     ));
     mcu.write(0x0200, Size::Half, 0).unwrap();
-    let net = mcu.pin("P1.0").unwrap();
+    let net = mcu.pad("P1.0").unwrap();
     finish(&mut mcu);
     assert_eq!(mcu.nets().level(net), Level::High);
     let mut mcu = chip(msp430_asm!(

@@ -24,7 +24,7 @@ const TIM16: u32 = 0x4001_4400;
 fn chip_with(hse: u64) -> Standalone {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    let ends = HSE_PADS.map(|pad| mcu.pin(pad).unwrap());
+    let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
     add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, hse, None);
     let looping = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = looping.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -314,7 +314,7 @@ fn an_exti_line_wakes_the_chip_from_stop_mode() {
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFFC).unwrap(); // PA0: input
     let button = mcu.sim.add_component("SW1", None);
     mcu.sim.set_rails(button, mcu.rails);
-    let pa0 = mcu.pin("PA0").unwrap();
+    let pa0 = mcu.pad("PA0").unwrap();
     let pa0 = mcu.nets_mut().add_driver(pa0, button, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     mcu.write(EXTI, Size::Word, 1).unwrap(); // RTSR

@@ -22,7 +22,7 @@ use crate::sfr::{IFG1, Shared, ifg1};
 
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
-    mcu.nets().level(mcu.pin(name).unwrap())
+    mcu.nets().level(mcu.pad(name).unwrap())
 }
 
 /// The chip with `elf` loaded, and a watch crystal between P2.6 and P2.7 that
@@ -35,7 +35,7 @@ fn on_crystal(elf: &[u8]) -> Standalone {
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
@@ -58,14 +58,14 @@ fn port_fault(elf: &[u8]) -> PeripheralFault {
 #[test]
 fn the_chip_has_a_pin_for_each_pad_its_package_bonds() {
     let mcu = chip(msp430_asm!("jmp ."));
-    let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
+    let pins: Vec<_> = mcu.pads().map(|(name, _)| name.to_owned()).collect();
     let ports = |ports: &[u8]| -> Vec<String> {
         let bits = ports.iter().flat_map(|port| (0..8).map(move |bit| format!("P{port}.{bit}")));
         bits.chain(["RST".to_owned()]).collect()
     };
     assert_eq!(pins, ports(&[1, 2]));
     let mcu = standalone(config().part("MSP430G2553IPW28")).unwrap();
-    let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
+    let pins: Vec<_> = mcu.pads().map(|(name, _)| name.to_owned()).collect();
     assert_eq!(pins, ports(&[1, 2, 3]));
 }
 
@@ -505,7 +505,7 @@ fn a_word_access_to_a_port_faults() {
 fn held(elf: &[u8], volts: f64, pin: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(elf);
     mcu.set_volts(volts);
-    let (net, gnd) = (mcu.pin("P1.0").unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, pin);
     (mcu, source)
 }

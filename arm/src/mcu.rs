@@ -598,8 +598,8 @@ impl Layout {
         self
     }
 
-    /// Give a pin's net a name, such as `"PA5"`.
-    pub fn pin(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
+    /// Name the pad that a net is on, such as `"PA5"`.
+    pub fn pad(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
         self.pins.insert(name.into(), net);
         self
     }

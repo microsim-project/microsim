@@ -76,7 +76,7 @@ fn chip(program: &[u8], ddrb: u8, spsr: u8, spcr: u8, spdr: u8) -> Standalone {
 
 /// A driver of the bench on the pin `name`, driving `drive` from the start.
 fn bench(mcu: &mut Standalone, name: &str, drive: Drive) -> DriverId {
-    let pin = mcu.pin(name).unwrap();
+    let pin = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component(format!("bench on {name}"), None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
@@ -85,7 +85,7 @@ fn bench(mcu: &mut Standalone, name: &str, drive: Drive) -> DriverId {
 }
 
 fn net(mcu: &Standalone, name: &str) -> NetId {
-    mcu.pin(name).unwrap()
+    mcu.pad(name).unwrap()
 }
 
 /// The changes of `sck` between low and high, as (time, leading) where a

@@ -66,7 +66,7 @@ fn a_reset_without_the_clock_puts_the_outputs_back() {
     // Pins that float read as neither.
     for (pins, level) in [(&COM_PINS[..], Level::High), (&SEGMENT_PINS[..], Level::Low)] {
         for pin in pins {
-            assert_eq!(b.mcu.nets().level(b.mcu.pin(pin).unwrap()), level, "{pin}");
+            assert_eq!(b.mcu.nets().level(b.mcu.pad(pin).unwrap()), level, "{pin}");
         }
     }
 }

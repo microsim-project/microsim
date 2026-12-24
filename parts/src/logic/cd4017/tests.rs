@@ -533,7 +533,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = CD4017B.wiring(package_nets(CD4017B.package().pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.outputs.map(pin_number), [3, 2, 4, 7, 10, 1, 5, 6, 9, 11]);
     let others = [pins.carry_out, pins.clock_inhibit, pins.clock, pins.reset];
     assert_eq!(others.map(pin_number), [12, 13, 14, 15]);

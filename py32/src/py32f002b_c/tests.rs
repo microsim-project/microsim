@@ -212,7 +212,7 @@ fn dbg_has_its_identity_code_and_the_bits_of_four_counters() {
 /// EXTI line 0 with PWR_CR1 at `cr1`.
 fn asleep(mcu: &mut Standalone, cr1: u32) -> DriverId {
     mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
-    let net = mcu.pin("PA0").unwrap();
+    let net = mcu.pad("PA0").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -243,7 +243,7 @@ fn the_chip_wakes_from_stop_mode_in_the_datasheets_time() {
         let pressed = mcu.now();
         mcu.drive(button, Drive::High);
         wait(&mut mcu, Time::from_us(20));
-        let history = mcu.nets().history(mcu.pin("PA5").unwrap());
+        let history = mcu.nets().history(mcu.pad("PA5").unwrap());
         let &(woken, level) = history.iter().next_back().unwrap();
         assert_eq!(level, Level::High);
         let took = (woken - pressed).as_ps() as f64 / 1e6;
@@ -288,7 +288,7 @@ fn iwdg_stop_at_0_freezes_the_watchdog_in_stop_mode() {
     mcu.drive(button, Drive::High);
     wait(&mut mcu, Time::from_ms(9));
     assert_eq!(read(&mut mcu, CSR) & IWDGRSTF, 0);
-    let led = mcu.pin("PA5").unwrap();
+    let led = mcu.pad("PA5").unwrap();
     assert_eq!(mcu.nets().level(led), Level::High, "awake");
     // The reset takes 4 ms.
     wait(&mut mcu, Time::from_ms(5));

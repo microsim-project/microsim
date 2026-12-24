@@ -297,7 +297,7 @@ fn a_chip_that_powers_on_too_low_waits_for_vcc() {
 #[test]
 fn a_low_reset_pin_holds_the_chip_after_a_brown_out() {
     let mut mcu = atmega328p(AT_2V7);
-    let pc6 = mcu.pin("PC6").unwrap();
+    let pc6 = mcu.pad("PC6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
@@ -382,7 +382,7 @@ fn sleeper(board: Board, smcr: u8, nops: Option<u32>) -> Standalone {
 
 /// A driver on PD2, INT0, which it holds high.
 fn int0(mcu: &mut Standalone) -> DriverId {
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let mut switch = mcu.sim.build_component("SW1", None).on(mcu.rails);
     let driver = switch.add_driver(pd2, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);

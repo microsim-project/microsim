@@ -102,7 +102,7 @@ pub(super) fn on(config: Config) -> Bench {
     let part = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(part, mcu.rails);
     let [pa0, nrst] = ["PA0", "PF2"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
     });
     mcu.drive(pa0, Drive::Low);
@@ -145,7 +145,7 @@ impl Bench {
     }
 
     pub fn level(&self, pin: &str) -> Level {
-        self.mcu.nets().level(self.mcu.pin(pin).unwrap())
+        self.mcu.nets().level(self.mcu.pad(pin).unwrap())
     }
 
     /// Whether PA5 is let go: the firmware does not run.
@@ -161,7 +161,7 @@ impl Bench {
 
     /// When a pin last went to `level`.
     pub fn went(&self, pin: &str, level: Level) -> Time {
-        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap());
+        let history = self.mcu.nets().history(self.mcu.pad(pin).unwrap());
         history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
     }
 
@@ -295,7 +295,7 @@ fn standby_switches_lsco_off() {
     let mut b = bench();
     b.set(RCC_CSR2, 1).after(Time::from_us(200)).set(RCC_CSR1, LSCOEN);
     b.after(Time::from_us(100));
-    assert!(b.mcu.nets().wave(b.mcu.pin("PA2").unwrap()).clock().is_some());
+    assert!(b.mcu.nets().wave(b.mcu.pad("PA2").unwrap()).clock().is_some());
     b.standby().after(Time::from_us(100));
     assert_eq!(b.level("PA2"), Level::Floating);
     b.press();
@@ -415,7 +415,7 @@ fn nrst_held_low_as_the_chip_wakes_holds_it() {
 #[test]
 fn nrst_pulled_down_as_the_chip_wakes_holds_it() {
     let mut b = on(Config::new(device()).option("NRST_MODE", 0b10));
-    let ends = [b.mcu.pin("PF2").unwrap(), b.mcu.rails.gnd];
+    let ends = [b.mcu.pad("PF2").unwrap(), b.mcu.rails.gnd];
     let resistance = Resistance::from_ohms(1_000);
     let mut r1 = b.mcu.sim.build_component("R1", None);
     r1.add_element(Element::Resistor { ends, resistance });

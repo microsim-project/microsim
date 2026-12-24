@@ -501,7 +501,7 @@ pub(super) fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
     write(&mut b, 0x5000_0020, 3 << 8 | 1 << 24 | 1 << 28); // GPIOA_AFRL: PA2, PA6, PA7
     let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
     write(&mut b, 0x5000_0000, moder & !(0b11 << 4) | 0b10 << 4);
-    let etr = b.mcu.pin("PA2").unwrap();
+    let etr = b.mcu.pad("PA2").unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let etr = b.mcu.nets_mut().add_driver(etr, outside, Electrical::PLACEHOLDER);

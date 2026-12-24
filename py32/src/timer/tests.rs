@@ -106,7 +106,7 @@ impl Bench {
     fn drive(&mut self, pin: &'static str, drive: Drive, cycle: u64) -> &mut Self {
         let known = self.drivers.iter().find(|&&(name, _)| name == pin).map(|&(_, driver)| driver);
         let driver = known.unwrap_or_else(|| {
-            let net = self.mcu.pin(pin).unwrap();
+            let net = self.mcu.pad(pin).unwrap();
             let outside = self.mcu.sim.add_component("outside", None);
             self.mcu.sim.set_rails(outside, self.mcu.rails);
             let driver = self.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
@@ -127,7 +127,7 @@ impl Bench {
     /// The changes on a pin from cycle 100 on.
     fn history(&self, pin: &str) -> Vec<(u64, Level)> {
         let clock = self.mcu.chip.clock();
-        let history = self.mcu.nets().history(self.mcu.pin(pin).unwrap()).iter();
+        let history = self.mcu.nets().history(self.mcu.pad(pin).unwrap()).iter();
         let changes = history.map(|&(time, level)| (clock.edge_at_or_after(time), level));
         changes.filter(|&(cycle, _)| cycle >= 100).collect()
     }
@@ -224,8 +224,8 @@ fn bkin_breaks_tim1() {
 #[test]
 fn a_break_brings_the_idle_levels_after_a_dead_time() {
     let mut b = bench(TIM1_BASE);
-    let main = b.alternate(8, 2).alternate(7, 2).mcu.pin("PA8").unwrap();
-    let complement = b.mcu.pin("PA7").unwrap();
+    let main = b.alternate(8, 2).alternate(7, 2).mcu.pad("PA8").unwrap();
+    let complement = b.mcu.pad("PA7").unwrap();
     b.set(reg::CR2, oisn(1)).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
     b.set(reg::CCER, CC1E | CC1NE).set(reg::BDTR, MOE | OSSI | 4);
     b.at(1000).set(reg::EGR, BG);
@@ -265,7 +265,7 @@ fn with_break_sources(base: u32, bkp: u32) -> Bench {
     b.mcu.set_volts(3.3);
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PA1", 1.0), ("PB1", 2.0), ("PA3", 1.0), ("PA2", 2.0)] {
-        let net = b.mcu.pin(pin).unwrap();
+        let net = b.mcu.pad(pin).unwrap();
         b.mcu.sim.add_source(net, gnd, volts);
     }
     let apbenr2 = b.mcu.read(0x4002_1040, Size::Word).unwrap();
@@ -301,7 +301,7 @@ fn raise(b: &mut Bench, source: usize) {
         b.mcu.set_volts(3.0);
         return;
     }
-    let (net, gnd) = (b.mcu.pin(["PA1", "PA3"][source - 1]).unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad(["PA1", "PA3"][source - 1]).unwrap(), b.mcu.rails.gnd);
     let of_pin = b.mcu.nets().source_between(net, gnd).unwrap();
     b.mcu.sim.set_source(of_pin, 2.5);
 }
@@ -344,7 +344,7 @@ fn an_internal_break_holds_moe_clear_while_it_is_high() {
     b.set(reg::BDTR, MOE | BKE | BKP | OSSI).at(130);
     b.set(reg::BDTR, MOE | BKE | BKP | OSSI).set(reg::SR, !BIF).at(140);
     assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
-    let (net, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
     b.mcu.sim.set_source(source, 1.0);
     b.at(150).set(reg::BDTR, MOE | BKE | BKP | OSSI).set(reg::SR, !BIF).at(160);
@@ -434,7 +434,7 @@ fn tim14_captures_the_clocks_of_rcc() {
         let mut b = Chip::new(TIM14_BASE).enable(0x4002_1040, 1 << 15);
         let us = Time::from_us;
         for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
-            let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+            let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
             add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
         }
         // PWREN and DBP, RCC_ECSCR's HSE_FREQ and HSEON.

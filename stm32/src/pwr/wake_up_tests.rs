@@ -79,7 +79,7 @@ impl Bench {
     fn drive(&mut self, pin: &str, level: Drive) -> DriverId {
         let part = self.mcu.sim.add_component("bench", None);
         self.mcu.sim.set_rails(part, self.mcu.rails);
-        let net = self.mcu.pin(pin).unwrap();
+        let net = self.mcu.pad(pin).unwrap();
         let driver = self.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
         self.set(driver, level);
         driver

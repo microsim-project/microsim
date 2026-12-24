@@ -460,7 +460,7 @@ const IOPENR: u32 = 0x4002_1034;
 fn a_port_drives_its_pins() {
     use microsim_core::sim::net::Level;
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     mcu.write(0x5000_0014, Size::Word, 1 << 5).unwrap();
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_F7FF).unwrap();
@@ -475,8 +475,8 @@ fn bonded_pads_drive_one_pin() {
     use microsim_core::sim::net::Level;
     let ufqfpn28: &'static Description = Box::leak(Box::new(part("STM32G071GBU").unwrap()));
     let mut mcu = Standalone::new(Config::new(ufqfpn28).skip_start_up()).unwrap();
-    let pin = mcu.pin("PA4").unwrap();
-    assert_eq!(mcu.pin("PC13"), Ok(pin));
+    let pin = mcu.pad("PA4").unwrap();
+    assert_eq!(mcu.pad("PC13"), Ok(pin));
     mcu.write(IOPENR, Size::Word, 1 << 2).unwrap();
     mcu.write(0x5000_0814, Size::Word, 1 << 13).unwrap();
     mcu.write(0x5000_0800, Size::Word, 0xF7FF_FFFF).unwrap();
@@ -588,7 +588,7 @@ fn tim14_drives_pwm_on_its_pin() {
     use microsim_core::sim::net::Level;
     const TIM14: u32 = 0x4000_2000;
     let mut mcu = sleeping();
-    let pa4 = mcu.pin("PA4").unwrap();
+    let pa4 = mcu.pad("PA4").unwrap();
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 15).unwrap();
     mcu.write(0x5000_0020, Size::Word, 4 << 16).unwrap();
@@ -620,7 +620,7 @@ fn spi1_sends_a_byte_on_its_pins() {
     use microsim_core::sim::net::Level;
     const SPI1: u32 = 0x4001_3000;
     let mut mcu = sleeping();
-    let (sck, mosi) = (mcu.pin("PA5").unwrap(), mcu.pin("PA7").unwrap());
+    let (sck, mosi) = (mcu.pad("PA5").unwrap(), mcu.pad("PA7").unwrap());
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 12).unwrap();
     // PA5 to PA7 in alternate-function mode, AF0, and MISO pulled down.

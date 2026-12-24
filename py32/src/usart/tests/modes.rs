@@ -10,7 +10,7 @@ fn with_ck() -> (Bench, NetId) {
     let mut b = bench();
     b.mcu.write(0x5000_0020, Size::Word, 0x1_1100).unwrap();
     b.mcu.write(0x5000_0000, Size::Word, 0xEBFF_FEAF).unwrap();
-    let ck = b.mcu.pin("PA4").unwrap();
+    let ck = b.mcu.pad("PA4").unwrap();
     (b, ck)
 }
 

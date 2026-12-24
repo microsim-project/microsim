@@ -129,14 +129,14 @@ fn wait(mcu: &mut Standalone, time: Time) {
 
 /// The clock on `pad`, if it carries one, as its frequency over its divider.
 fn clock_on(mcu: &Standalone, pad: &str) -> Option<(u64, u32)> {
-    let clock = mcu.nets().wave(mcu.pin(pad).unwrap()).clock()?;
+    let clock = mcu.nets().wave(mcu.pad(pad).unwrap()).clock()?;
     Some((clock.frequency().as_hz(), clock.divider()))
 }
 
 /// The stretches of PA8 from `from` to `to`, but the first: when each begins,
 /// and its level.
 fn changes(mcu: &Standalone, from: Time, to: Time) -> Vec<(Time, Level)> {
-    let changes = mcu.nets().changes_in(mcu.pin("PA8").unwrap(), from..to);
+    let changes = mcu.nets().changes_in(mcu.pad("PA8").unwrap(), from..to);
     changes.map(|change| (change.time, change.to)).collect()
 }
 
@@ -204,7 +204,7 @@ fn the_g0_puts_out_its_pll() {
     assert_eq!(rises(&mcu, from, from + us(10)).len(), 80, "64 MHz over 8");
     modify(&mut mcu, RCC_PLLCFGR, pllren, 0);
     wait(&mut mcu, us(1));
-    assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), Wave::Steady(Level::Low));
+    assert_eq!(mcu.nets().wave(mcu.pad("PA8").unwrap()), Wave::Steady(Level::Low));
 }
 
 /// RM0490 rev 6 section 6.4.3: MCOPRE divides by 1 to 128, a power of two.
@@ -293,7 +293,7 @@ fn an_output_of_a_clock_that_is_off_is_refused_on_the_c0() {
 #[test]
 fn the_g0s_output_is_low_with_no_clock() {
     let mut mcu = chip(stm32g071::device());
-    let pin = mcu.pin("PA8").unwrap();
+    let pin = mcu.pad("PA8").unwrap();
     assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Low));
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b111));
     wait(&mut mcu, us(100));
@@ -320,7 +320,7 @@ fn the_g0s_output_of_a_clock_that_is_off_is_low() {
         let mut mcu = chip(stm32g071::device());
         modify(&mut mcu, RCC_CFGR, 0, mco(select, 0));
         wait(&mut mcu, us(1_000));
-        assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), low, "{select:#06b}");
+        assert_eq!(mcu.nets().wave(mcu.pad("PA8").unwrap()), low, "{select:#06b}");
         let ready = (read(&mut mcu, RCC_CR), read(&mut mcu, RCC_CSR2) & 0b11);
         assert_eq!(ready, (0x0000_0500, 0), "{select:#06b}");
         if select == LSI {
@@ -340,7 +340,7 @@ fn the_g0s_output_of_a_clock_that_is_off_is_low() {
         assert!(clock_on(&mcu, "PA8").is_some(), "{select:#06b}");
         modify(&mut mcu, address, bit, 0);
         wait(&mut mcu, us(100));
-        assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), low, "{select:#06b}");
+        assert_eq!(mcu.nets().wave(mcu.pad("PA8").unwrap()), low, "{select:#06b}");
     }
 }
 
@@ -420,7 +420,7 @@ fn a_change_of_the_clock_cuts_the_half_it_is_in_short() {
         [(0, None), (mco(LSI, 0), Some((32_000, 1))), (mco(SYSCLK, 0b110), Some((16 * MHZ, 64)))];
     for (value, clock) in to {
         let mut mcu = with_all_clocks(stm32g071::device());
-        let pin = mcu.pin("PA8").unwrap();
+        let pin = mcu.pad("PA8").unwrap();
         modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b111));
         wait(&mut mcu, us(20));
         while mcu.nets().level(pin) != Level::High {
@@ -443,7 +443,7 @@ fn a_change_of_the_clock_cuts_the_half_it_is_in_short() {
 fn a_bypassed_hse_passes_through_with_its_edges() {
     for select in [SYSCLK, HSE] {
         let mut mcu = c031();
-        let (rails, net) = (mcu.rails, mcu.pin("PF0").unwrap());
+        let (rails, net) = (mcu.rails, mcu.pad("PF0").unwrap());
         let mut u2 = mcu.sim.build_component("U2", None).on(rails);
         let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
         let clock = Square::new(Frequency::from_hz(12_500_000), Time::from_ns(7));
@@ -465,7 +465,7 @@ fn a_bypassed_hse_passes_through_with_its_edges() {
 #[test]
 fn a_pin_without_a_clock_is_at_a_level_nobody_knows() {
     let mut mcu = c031();
-    let pin = mcu.pin("PA8").unwrap();
+    let pin = mcu.pad("PA8").unwrap();
     assert_eq!(mcu.nets().wave(pin), Wave::Steady(Level::Unknown));
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b111));
     wait(&mut mcu, us(100));
@@ -549,7 +549,7 @@ fn standby_takes_the_clock_off_the_pin() {
     modify(&mut mcu, PWR_CR1, 0b111, 0b011);
     assert_eq!(clock_on(&mcu, "PA8"), Some((48 * MHZ, 4)));
     wait(&mut mcu, us(100));
-    assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), Wave::Steady(Level::Floating));
+    assert_eq!(mcu.nets().wave(mcu.pad("PA8").unwrap()), Wave::Steady(Level::Floating));
 }
 
 /// RM0490 rev 6 section 6.4.3: RCC_CFGR resets to 0, "no clock".
@@ -564,7 +564,7 @@ fn a_reset_stops_the_output() {
     // It starts again as after power-on.
     modify(&mut mcu, RCC_IOPENR, 0, 1);
     modify(&mut mcu, GPIOA_MODER, 0b11 << 16, 0b10 << 16);
-    assert_eq!(mcu.nets().wave(mcu.pin("PA8").unwrap()), Wave::Steady(Level::Unknown));
+    assert_eq!(mcu.nets().wave(mcu.pad("PA8").unwrap()), Wave::Steady(Level::Unknown));
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0));
     wait(&mut mcu, us(1));
     assert_eq!(clock_on(&mcu, "PA8"), Some((48 * MHZ, 4)));
@@ -576,11 +576,11 @@ fn one_chip_runs_from_the_clock_output_of_another() {
     let mut mcu = c031();
     modify(&mut mcu, RCC_CFGR, 0, mco(SYSCLK, 0b001));
     wait(&mut mcu, us(10));
-    let (u1, wire, rails) = (mcu.id, mcu.pin("PA8").unwrap(), mcu.rails);
+    let (u1, wire, rails) = (mcu.id, mcu.pad("PA8").unwrap(), mcu.rails);
     let words = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let config = Config::new(stm32c031::device()).params(Param::Typical).skip_start_up();
-    let u2 = Mcu::builder("U2", config).connect("PF0", wire).rails(rails);
+    let u2 = Mcu::builder("U2", config).pad("PF0", wire).rails(rails);
     let u2 = u2.load(&[Segment { addr: 0x0800_0000, data }]);
     mcu.id = u2.build(&mut mcu.sim).unwrap();
     wait(&mut mcu, us(1));
@@ -610,7 +610,7 @@ fn a_clock_goes_on_while_its_pin_enters_and_leaves_fast_mode_plus() {
         wait(&mut mcu, us(5));
         assert_eq!(clock_on(&mcu, "PA10"), Some((48 * MHZ, 4)));
     }
-    let changes = mcu.nets().changes_in(mcu.pin("PA10").unwrap(), from..mcu.now());
+    let changes = mcu.nets().changes_in(mcu.pad("PA10").unwrap(), from..mcu.now());
     let changes: Vec<_> = changes.skip(1).map(|change| (change.time, change.to)).collect();
     assert!(changes.iter().all(|(_, level)| matches!(level, Level::High | Level::Low)));
     // Two edges in each of 12 cycles per microsecond.

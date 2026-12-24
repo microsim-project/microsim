@@ -47,7 +47,7 @@ fn the_firmware_runs_above_128_kb_and_says_so_on_txd() {
     let mut mcu = board();
     mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd, pl0) =
-        (mcu.pin("PE0").unwrap(), mcu.pin("PE1").unwrap(), mcu.pin("PL0").unwrap());
+        (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap(), mcu.pad("PL0").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 38_400);

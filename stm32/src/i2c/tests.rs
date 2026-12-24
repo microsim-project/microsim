@@ -73,7 +73,7 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
-    let (scl, sda) = (mcu.pin("PB6").unwrap(), mcu.pin("PB7").unwrap());
+    let (scl, sda) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
@@ -690,7 +690,7 @@ fn firmware_writes_and_reads_the_expander() {
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
     assert_eq!(b.port(), 0xA5);
     let shown = (0..8).fold(0u8, |byte, bit| {
-        let pin = b.mcu.pin(&format!("PA{bit}")).unwrap();
+        let pin = b.mcu.pad(&format!("PA{bit}")).unwrap();
         match b.mcu.nets().level(pin) {
             Level::High => byte | 1 << bit,
             Level::Low => byte,
@@ -909,7 +909,7 @@ fn another_controllers_start_is_a_fault_while_an_own_address_is_on() {
         b.mcu.run_until(Time::from_us(300)).unwrap();
         assert_eq!(b.read(reg::ISR) & (STOPF | NACKF | BUSY), STOPF);
         assert_eq!(b.read(reg::CR2) & NACK, 0, "cleared by the STOP");
-        let sda = b.mcu.pin("PB7").unwrap();
+        let sda = b.mcu.pad("PB7").unwrap();
         let other = b.mcu.sim.add_component("other", None);
         b.mcu.sim.set_rails(other, b.mcu.rails);
         let driver = b.mcu.sim.build(other).add_driver(sda, Electrical::PLACEHOLDER);

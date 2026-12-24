@@ -338,7 +338,7 @@ const UBC_AND_RESET: &str = stm8_asm!(
 fn firmware_programs_ubc_which_takes_effect_after_a_reset() {
     let mut mcu = chip_of(stm8s105::device(), UBC_AND_RESET);
     run(&mut mcu, Time::from_ms(14));
-    assert_eq!(mcu.nets().level(mcu.pin("PD3").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PD3").unwrap()), Level::High);
     assert_eq!((read(&mut mcu, FPR), read(&mut mcu, NFPR)), (0x02, 0xFD));
 }
 

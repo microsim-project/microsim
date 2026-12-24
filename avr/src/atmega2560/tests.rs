@@ -37,7 +37,7 @@ fn pin(port: char, bit: u8) -> Pin {
 
 /// A driver on the pad `name`, from a bench of its own.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let pad = mcu.pin(name).unwrap();
+    let pad = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER)
@@ -201,7 +201,7 @@ fn reset_is_a_pin_of_its_own() {
 fn xtal1_and_xtal2_are_pins_of_their_own() {
     assert_eq!(device().xtal, [SignalPin::Dedicated; 2]);
     let mcu = board().build().unwrap();
-    let names = ["XTAL1", "XTAL2"].map(|pin| mcu.nets().name(mcu.pin(pin).unwrap()));
+    let names = ["XTAL1", "XTAL2"].map(|pin| mcu.nets().name(mcu.pad(pin).unwrap()));
     assert_eq!(names, ["XTAL1", "XTAL2"]);
 }
 
@@ -296,7 +296,7 @@ const BLINK: &[u8] = avr_asm!(
 #[test]
 fn a_program_blinks_pb7() {
     let mut mcu = load_elf_for(board(), BLINK);
-    let pb7 = mcu.pin("PB7").unwrap();
+    let pb7 = mcu.pad("PB7").unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
     let toggles: Vec<_> = history.iter().filter(|&&(_, level)| level != Level::Floating).collect();
@@ -328,7 +328,7 @@ fn ports_h_to_l_are_driven_through_the_extended_io_space() {
     );
     let mut mcu = load_elf_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    let level = |mcu: &Standalone, name| mcu.nets().level(mcu.pin(name).unwrap());
+    let level = |mcu: &Standalone, name| mcu.nets().level(mcu.pad(name).unwrap());
     assert_eq!(
         [level(&mcu, "PH0"), level(&mcu, "PH1"), level(&mcu, "PH7")],
         [Level::High, Level::Low, Level::High]
@@ -344,8 +344,8 @@ fn ports_h_to_l_are_driven_through_the_extended_io_space() {
 #[test]
 fn port_g_has_six_pins() {
     let mcu = board().build().unwrap();
-    assert!(mcu.pin("PG0").is_ok() && mcu.pin("PG5").is_ok());
-    assert!(mcu.pin("PG6").is_err());
+    assert!(mcu.pad("PG0").is_ok() && mcu.pad("PG5").is_ok());
+    assert!(mcu.pad("PG6").is_err());
 }
 
 /// Section 15.2.2: INT7 to INT4 sense the edges EICRB selects. Table 14-1
@@ -580,7 +580,7 @@ fn timer2_drives_phase_correct_pwm_on_pb4() {
     );
     let mut mcu = load_elf_for(board(), program);
     assert_eq!(mcu.run(200_000), Ok(Stop::Deadline));
-    let pb4 = mcu.pin("PB4").unwrap();
+    let pb4 = mcu.pad("PB4").unwrap();
     let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();
     let history = mcu.nets().history(pb4);
     let changes: Vec<(u64, Level)> = history

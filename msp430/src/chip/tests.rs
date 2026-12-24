@@ -48,7 +48,7 @@ pub(crate) fn standalone(config: Config) -> Result<Standalone, BuildError> {
 
 /// The same in `sim`, for a config with something of it.
 pub(crate) fn standalone_in(sim: Sim, config: Config) -> Result<Standalone, BuildError> {
-    Standalone::within(sim, config, |_, rails, chip| chip.connect("RST", rails.vcc))
+    Standalone::within(sim, config, |_, rails, chip| chip.pad("RST", rails.vcc))
 }
 
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
@@ -67,7 +67,7 @@ pub(crate) fn watch_crystal(start_up: Time) -> Crystal {
 /// Put `crystal` on the board as Y1, between XIN and XOUT, P2.6 and P2.7.
 /// SLAS735J table 2.
 pub(crate) fn place_crystal(mcu: &mut Standalone, crystal: Crystal) {
-    let ends = ["P2.6", "P2.7"].map(|pin| mcu.pin(pin).unwrap());
+    let ends = ["P2.6", "P2.7"].map(|pin| mcu.pad(pin).unwrap());
     crystal::add(&mut mcu.sim.build_component("Y1", None), ends, crystal);
 }
 
@@ -571,16 +571,16 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let rails = sim.add_supply("VCC", "GND", 3.3);
     let (led, xin) = (sim.add_net("LED"), sim.add_net("XIN"));
     let chip = || Mcu::builder("U1", config()).rails(rails);
-    let id = chip().connect("P1.0", led).connect("P2.6", xin).build(&mut sim).unwrap();
+    let id = chip().pad("P1.0", led).pad("P2.6", xin).build(&mut sim).unwrap();
     let mcu = sim.get(id);
-    assert_eq!((mcu.pin("P1.0"), mcu.pin("P2.6")), (Ok(led), Ok(xin)));
-    assert!(mcu.pin("P1.1").is_ok_and(|net| net != led && net != xin));
+    assert_eq!((mcu.pad("P1.0"), mcu.pad("P2.6")), (Ok(led), Ok(xin)));
+    assert!(mcu.pad("P1.1").is_ok_and(|net| net != led && net != xin));
 
-    let Err(BuildError::NoSuchPin(error)) = chip().connect("P3.0", led).build(&mut sim) else {
+    let Err(BuildError::NoSuchPad(error)) = chip().pad("P3.0", led).build(&mut sim) else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pin[..]), ("MSP430G2553", "P3.0"));
-    assert!(error.pins.contains(&"P1.0".to_owned()) && error.pins.contains(&"P2.7".to_owned()));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("MSP430G2553", "P3.0"));
+    assert!(error.pads.contains(&"P1.0".to_owned()) && error.pads.contains(&"P2.7".to_owned()));
 }
 
 /// SLAS735J table 2: the N20 package has DVCC on pin 1 and DVSS on pin 20.

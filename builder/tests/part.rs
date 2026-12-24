@@ -33,7 +33,7 @@ fn refused(built: Result<PartBuilder, PartError>) -> PartError {
 
 /// Put Y1 between the pads `pads` of `part`, with its load capacitors.
 fn place_crystal(sim: &mut Sim, part: &Part, pads: [&str; 2], crystal: Crystal) {
-    let [input, output] = pads.map(|pad| part.pin(pad).unwrap());
+    let [input, output] = pads.map(|pad| part.pad(pad).unwrap());
     let ground = sim.rails(part.component()).unwrap().gnd;
     let mut y1 = sim.build_component("Y1", None);
     add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(20));
@@ -58,7 +58,7 @@ fn an_avr_built_by_name_runs_its_firmware_on_the_boards_net() {
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(u1.name(), "ATmega328P");
-    assert_eq!(u1.pin("PB5"), Ok(led));
+    assert_eq!(u1.pad("PB5"), Ok(led));
     let component = sim.component(u1.component());
     assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("ATmega328P")));
 
@@ -80,7 +80,7 @@ fn an_stm32_wired_by_pin_number_runs_its_firmware() {
         .and_then(|part| part.firmware(&firmware("stm32/tests/firmware/blink.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(u1.pin("PA5"), Ok(led));
+    assert_eq!(u1.pad("PA5"), Ok(led));
 
     assert_eq!(sim.run_until(Time::from_ms(250)), Ok(Stop::Deadline));
     assert_eq!(levels(&sim, led), [Level::Low, Level::High, Level::Low]);
@@ -312,7 +312,7 @@ fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(u1.name(), "MSP430G2553");
-    assert_eq!(u1.pin("P1.0"), Ok(led));
+    assert_eq!(u1.pad("P1.0"), Ok(led));
 
     assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
     let levels = levels(&sim, led);
@@ -422,7 +422,7 @@ fn an_rp2040_built_by_name_runs_its_boot_rom() {
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(u1.name(), "RP2040");
-    assert_eq!(u1.pin("GPIO25"), Ok(led));
+    assert_eq!(u1.pad("GPIO25"), Ok(led));
 
     // The program ends in a branch to itself, where nothing can happen any
     // more.
@@ -446,7 +446,7 @@ fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
         .unwrap();
     sim.add_source(core, rails.gnd, 1.1);
     sim.run_until(Time::from_ms(1)).unwrap();
-    let gpio25 = u1.pin("GPIO25").unwrap();
+    let gpio25 = u1.pad("GPIO25").unwrap();
     assert_eq!(sim.voltage(gpio25, rails.gnd), Some(3.3), "GPIO25 is high at IOVDD's level");
 }
 
@@ -650,7 +650,7 @@ fn a_ball_grid_part_is_wired_by_ball() {
         .and_then(|part| part.pin("G4", led))
         .and_then(|part| part.build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(u1.pin("PA5"), Ok(led));
+    assert_eq!(u1.pad("PA5"), Ok(led));
     let error = refused(ufbga64().pin("J1", led));
     assert_eq!(error.to_string(), "the STM32G071RBI's package, UFBGA64, has no pin J1");
 }
@@ -941,10 +941,10 @@ fn a_logic_chip_built_by_name_runs_with_its_parameters() {
         .and_then(|part| part.param("tPHL", "30 ns"))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!((u1.name(), u1.pin("QH'")), ("SN74HC595N", Ok(serial)));
+    assert_eq!((u1.name(), u1.pad("QH'")), ("SN74HC595N", Ok(serial)));
     assert!(u1.cpu().is_none());
     let mut bench = sim.build_component("bench", None).on(rails);
-    for (net, drive) in [(clear, Drive::High), (u1.pin("OE").unwrap(), Drive::High)] {
+    for (net, drive) in [(clear, Drive::High), (u1.pad("OE").unwrap(), Drive::High)] {
         let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
         bench.drive(driver, drive);
         if net == clear {
@@ -991,12 +991,12 @@ fn an_eeprom_built_by_name_holds_its_contents_and_gives_its_handle() {
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
     let mut bench = sim.build_component("bench", None).on(rails);
-    for pin in u1.pins().map(|(pin, _)| pin).filter(|pin| !pin.starts_with("I/O")) {
-        let driver = bench.add_driver(u1.pin(pin).unwrap(), Electrical::PLACEHOLDER);
+    for pin in u1.pads().map(|(pin, _)| pin).filter(|pin| !pin.starts_with("I/O")) {
+        let driver = bench.add_driver(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
         bench.drive(driver, if pin == "WE" { Drive::High } else { Drive::Low });
     }
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
-    let shown = |bit| sim.nets().level(u1.pin(&format!("I/O{bit}")).unwrap());
+    let shown = |bit| sim.nets().level(u1.pad(&format!("I/O{bit}")).unwrap());
     let byte = (0..8).map(|bit| u8::from(shown(bit) == Level::High) << bit).sum::<u8>();
     assert_eq!(byte, 0x5a);
     let eeprom = u1.handle::<at28c16::Eeprom>().unwrap().clone();
@@ -1077,7 +1077,7 @@ fn a_part_with_a_second_supply_is_on_the_one_it_is_wired_to() {
         }
         let u1 = module.build("U1", &mut sim).unwrap();
         assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
-        sim.nets().voltage(u1.pin("RXF").unwrap(), rails.gnd).unwrap()
+        sim.nets().voltage(u1.pad("RXF").unwrap(), rails.gnd).unwrap()
     };
     assert!((high(false) - 5.0).abs() < 1e-3);
     assert!((high(true) - 3.3).abs() < 1e-3);

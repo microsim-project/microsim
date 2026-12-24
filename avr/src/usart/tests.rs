@@ -61,7 +61,7 @@ fn decode(mcu: &Standalone, net: NetId, bit: Time) -> Vec<(Time, u8)> {
 
 /// A sender outside the chip: hold RXD high from now on.
 fn attach_sender(mcu: &mut Standalone) -> DriverId {
-    let rxd = mcu.pin("PD0").unwrap();
+    let rxd = mcu.pad("PD0").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(rxd, bench, Electrical::PLACEHOLDER);
@@ -119,7 +119,7 @@ fn a_frame_goes_out_on_the_bit_clock() {
 
     // The bit clock ticks at 3 + 32k. The first tick after the write is
     // 35: start bit, then 0x55 least significant bit first, then stop.
-    let txd = mcu.pin("PD1").unwrap();
+    let txd = mcu.pad("PD1").unwrap();
     use Level::{High, Low};
     let expected = [
         (0, Level::Floating),
@@ -169,7 +169,7 @@ fn double_speed_halves_the_bit_time() {
         "
     ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    let txd = mcu.pin("PD1").unwrap();
+    let txd = mcu.pad("PD1").unwrap();
     // Written at edge 12; the bit clock ticks at 6 + 64k.
     assert_eq!(decode(&mcu, txd, cycle(64)), [(cycle(70), 0xC3)]);
 }
@@ -196,7 +196,7 @@ fn the_transmitter_takes_its_pin_from_the_port() {
         "
     ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
-    let txd = mcu.pin("PD1").unwrap();
+    let txd = mcu.pad("PD1").unwrap();
     // No short circuit while both want the pin: the port lets go.
     assert_eq!(
         mcu.nets().history(txd),
@@ -229,7 +229,7 @@ fn the_receiver_makes_its_pin_an_input() {
         "
     ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
-    let rxd = mcu.pin("PD0").unwrap();
+    let rxd = mcu.pad("PD0").unwrap();
     assert_eq!(
         mcu.nets().history(rxd),
         [
@@ -276,7 +276,7 @@ fn interrupt_driven_bytes_go_out_back_to_back() {
     ));
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
 
-    let frames = decode(&mcu, mcu.pin("PD1").unwrap(), BIT);
+    let frames = decode(&mcu, mcu.pad("PD1").unwrap(), BIT);
     let bytes: Vec<u8> = frames.iter().map(|&(_, byte)| byte).collect();
     assert_eq!(bytes, b"ABC");
     let first = frames[0].0.as_ps() / CYCLE_PS;
@@ -587,7 +587,7 @@ fn run_echo() -> Standalone {
 #[test]
 fn an_echo_answers_each_byte() {
     let mcu = run_echo();
-    let frames = decode(&mcu, mcu.pin("PD1").unwrap(), BIT);
+    let frames = decode(&mcu, mcu.pad("PD1").unwrap(), BIT);
     let bytes: Vec<u8> = frames.iter().map(|&(_, byte)| byte).collect();
     assert_eq!(bytes, b"Ij\"");
     // Each answer starts after its byte has fully arrived: 9 bits and
@@ -685,7 +685,7 @@ fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
     assert_eq!(clock.hz(), 8_000_000);
 
     // The frame is the same as at full speed when counted in cycles...
-    let txd = mcu.pin("PD1").unwrap();
+    let txd = mcu.pad("PD1").unwrap();
     let edges: Vec<u64> = mcu.nets().history(txd)[1..]
         .iter()
         .map(|&(time, _)| clock.edge_at_or_after(time))

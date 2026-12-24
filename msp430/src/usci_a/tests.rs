@@ -39,7 +39,7 @@ fn built(config: Config, elf: &[u8]) -> Standalone {
 
 /// A USB serial adapter at `baud` wired to P1.1 and P1.2.
 fn adapter(mcu: &mut Standalone, baud: u64) -> SerialPort {
-    let (rxd, txd) = (mcu.pin("P1.1").unwrap(), mcu.pin("P1.2").unwrap());
+    let (rxd, txd) = (mcu.pad("P1.1").unwrap(), mcu.pad("P1.2").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud)
@@ -67,7 +67,7 @@ fn exchange(mcu: &mut Standalone, mut port: SerialPort, bytes: &[u8], count: usi
 /// A driver on the chip's pin `name`, as something on the board, which
 /// holds it high.
 pub(crate) fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -112,7 +112,7 @@ pub(crate) fn transitions<C: microsim_core::chip::Core>(
     mcu: &microsim_core::chip::Standalone<C>,
     name: &str,
 ) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     let changes = history.iter().zip(&history[1..]);
     let edge = |(&(_, before), &(time, level)): (&(Time, Level), &(Time, Level))| {
         matches!((before, level), (Level::High, Level::Low) | (Level::Low, Level::High))

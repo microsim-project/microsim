@@ -29,7 +29,7 @@ fn bidirectional(bdtr: u32) -> Bench {
 }
 
 fn bkin(b: &Bench) -> Level {
-    b.mcu.nets().level(b.mcu.pin("PB5").unwrap())
+    b.mcu.nets().level(b.mcu.pad("PB5").unwrap())
 }
 
 /// RM0490 rev 6 section 20.4.14: "Any break request [...] from break inputs
@@ -135,7 +135,7 @@ fn each_break_of_tim1_signals_on_its_own_pin() {
         write(&mut b.mcu, GPIOB + 0x04, 1 << 12); // OTYPER: PB12, BKIN2
         write(&mut b.mcu, GPIOB + 0x0C, 1 << 24); // PUPDR
         let levels = |b: &tim1_tests::Bench| {
-            ["PA6", "PB12"].map(|pin| b.mcu.nets().level(b.mcu.pin(pin).unwrap()))
+            ["PA6", "PB12"].map(|pin| b.mcu.nets().level(b.mcu.pad(pin).unwrap()))
         };
         let on = OSSI | OSSR | BKE | BK2E | BKBID | BK2BID;
         b.at(50).set(reg::BDTR, on).at(100).set(reg::EGR, event).at(110);
@@ -159,7 +159,7 @@ fn g071(length: u64) -> Standalone {
     write(&mut mcu, 0x4001_4400 + reg::BDTR, ON);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
-    let pin = mcu.pin("PB5").unwrap();
+    let pin = mcu.pad("PB5").unwrap();
     let driver = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
     for (drive, cycle) in [(Drive::Low, 100), (Drive::HighZ, 100 + length)] {
         let time = mcu.time_of_cycle(cycle);
@@ -187,7 +187,7 @@ fn a_short_break_does_not_reach_the_pin_of_a_g071() {
         let mut mcu = g071(length);
         mcu.sim.allow(FindingKind::Erratum);
         mcu.advance_to(end).unwrap();
-        assert_eq!(mcu.nets().level(mcu.pin("PB5").unwrap()), expected, "{length} cycles");
+        assert_eq!(mcu.nets().level(mcu.pad("PB5").unwrap()), expected, "{length} cycles");
         let sr = mcu.read(0x4001_4400 + reg::SR, Size::Word).unwrap();
         assert_eq!(sr & BIF, BIF);
     }
@@ -205,6 +205,6 @@ fn a_software_break_does_not_reach_the_pin_of_a_g071() {
     write(&mut mcu, 0x4001_4400 + reg::EGR, BG);
     let time = mcu.time_of_cycle(60);
     mcu.advance_to(time).unwrap();
-    assert_eq!(mcu.nets().level(mcu.pin("PB5").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PB5").unwrap()), Level::High);
     assert_eq!(mcu.read(0x4001_4400 + reg::BDTR, Size::Word).unwrap() & MOE, 0);
 }

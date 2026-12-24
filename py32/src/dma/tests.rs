@@ -49,7 +49,7 @@ fn bench() -> Bench {
         "
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let pa3 = mcu.pin("PA3").unwrap();
+    let pa3 = mcu.pad("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
@@ -121,7 +121,7 @@ impl Bench {
 
     /// The bytes that USART1 sent on PA2 from cycle `start` on, back to back.
     fn sent(&self, start: u64, count: u64) -> Vec<u8> {
-        let history = self.mcu.nets().history(self.mcu.pin("PA2").unwrap());
+        let history = self.mcu.nets().history(self.mcu.pad("PA2").unwrap());
         let high = |cycle: u64| {
             let time = self.mcu.time_of_cycle(cycle);
             let index = history.partition_point(|&(changed, _)| changed <= time);

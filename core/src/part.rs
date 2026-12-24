@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use microsim_loader::Segment;
 
-use crate::chip::{BuildError, Core, Machine, NoSuchPin, Wiring};
+use crate::chip::{BuildError, Core, Machine, NoSuchPad, Wiring};
 use crate::finding::ComponentId;
 use crate::param::{Param, Parameter};
 use crate::sim::net::NetId;
@@ -92,28 +92,28 @@ pub fn place<C: Core>(
 /// logic chip or a memory.
 ///
 /// It is the outside view of the part, the same for every kind: which
-/// component it is, its name, and the nets its pins are on. A part that
+/// component it is, its name, and the nets its pads are on. A part that
 /// runs code also has its CPU, to ask how far it has run. One that holds more
 /// than its pins show, such as a memory, has a [`Part::handle`].
 #[derive(Clone, Debug)]
 pub struct Part {
     component: ComponentId,
     name: String,
-    pins: BTreeMap<String, NetId>,
+    pads: BTreeMap<String, NetId>,
     cpu: Option<Id<dyn Cpu>>,
     handle: Option<Handle>,
 }
 
 impl Part {
     /// A part built in `component`, called `name`, such as `"ATmega328P"`,
-    /// with its pins on the nets `pins` names.
+    /// with its pads on the nets `pads` names.
     pub fn new(
         component: ComponentId,
         name: impl Into<String>,
-        pins: BTreeMap<String, NetId>,
+        pads: BTreeMap<String, NetId>,
         cpu: Option<Id<dyn Cpu>>,
     ) -> Part {
-        Part { component, name: name.into(), pins, cpu, handle: None }
+        Part { component, name: name.into(), pads, cpu, handle: None }
     }
 
     /// The part with `handle`, for a test to look into it.
@@ -133,18 +133,18 @@ impl Part {
         &self.name
     }
 
-    /// The net of a pin, by name, such as `"PB5"`.
-    pub fn pin(&self, name: &str) -> Result<NetId, NoSuchPin> {
-        self.pins.get(name).copied().ok_or_else(|| NoSuchPin {
+    /// The net of a pad, by name, such as `"PB5"`.
+    pub fn pad(&self, name: &str) -> Result<NetId, NoSuchPad> {
+        self.pads.get(name).copied().ok_or_else(|| NoSuchPad {
             chip: self.name.clone(),
-            pin: name.to_owned(),
-            pins: self.pins.keys().cloned().collect(),
+            pad: name.to_owned(),
+            pads: self.pads.keys().cloned().collect(),
         })
     }
 
-    /// The part's pins and their nets, by name.
-    pub fn pins(&self) -> impl Iterator<Item = (&str, NetId)> {
-        self.pins.iter().map(|(name, &net)| (&name[..], net))
+    /// The part's pads and their nets, by name.
+    pub fn pads(&self) -> impl Iterator<Item = (&str, NetId)> {
+        self.pads.iter().map(|(name, &net)| (&name[..], net))
     }
 
     /// Its CPU, if it runs code.

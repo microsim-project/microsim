@@ -19,14 +19,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A 16 MHz crystal on the full swing oscillator, undivided.
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let pins = Pins { input: mcu.pin("PB6")?, output: mcu.pin("PB7")?, ground: mcu.rails.gnd };
+    let pins = Pins { input: mcu.pad("PB6")?, output: mcu.pad("PB7")?, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let mut y1 = mcu.sim.build_component("Y1", None);
     add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 
-    let led = mcu.pin("PB5").expect("PB5 exists");
+    let led = mcu.pad("PB5").expect("PB5 exists");
     let mut vcd = String::new();
     microsim_core::vcd::write(&mut vcd, mcu.nets(), &[led], mcu.now())?;
     std::fs::write(&output, vcd)?;

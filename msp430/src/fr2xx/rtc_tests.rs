@@ -43,7 +43,7 @@ fn undefined(fault: &ComponentFault, what: &'static str) {
 
 /// The times at which P1.0 changed between low and high.
 fn toggles(mcu: &Standalone) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin("P1.0").unwrap());
+    let history = mcu.nets().history(mcu.pad("P1.0").unwrap());
     let driven = history.iter().filter(|(_, level)| matches!(level, Level::Low | Level::High));
     let mut changes: Vec<(Time, Level)> = Vec::new();
     for &(time, level) in driven {

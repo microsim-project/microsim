@@ -74,7 +74,7 @@ fn blink(segments: &[Segment]) -> u64 {
 /// A line sent to the firmware and echoed back.
 fn echo(segments: &[Segment]) -> u64 {
     let mut mcu = chip(segments);
-    let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
+    let (pa2, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);

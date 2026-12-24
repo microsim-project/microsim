@@ -864,7 +864,7 @@ mod tests {
 
     /// The level of a pin at a time.
     fn level_at(chip: &Standalone, pin: &str, time: Time) -> Level {
-        let history = chip.nets().history(chip.pin(pin).unwrap());
+        let history = chip.nets().history(chip.pad(pin).unwrap());
         history.iter().rev().find(|&&(since, _)| since <= time).expect("it has a level").1
     }
 
@@ -879,12 +879,12 @@ mod tests {
     }
 
     fn level(chip: &Standalone, pin: &str) -> Level {
-        chip.nets().level(chip.pin(pin).unwrap())
+        chip.nets().level(chip.pad(pin).unwrap())
     }
 
     /// When a pin changed, and to what, from `from` on.
     fn changes(chip: &Standalone, pin: &str, from: Time) -> Vec<(Time, Level)> {
-        let history = chip.nets().history(chip.pin(pin).unwrap());
+        let history = chip.nets().history(chip.pad(pin).unwrap());
         history.iter().copied().filter(|&(time, _)| time >= from).collect()
     }
 
@@ -1426,7 +1426,7 @@ mod tests {
     fn the_sample_delay_moves_the_capture_by_cycles_of_the_system_clock() {
         let received = |delay: u32, high_after: Option<Time>| {
             let mut chip = crate::tests::chip();
-            let sd1 = chip.pin("QSPI_SD1").unwrap();
+            let sd1 = chip.pad("QSPI_SD1").unwrap();
             let driver = chip
                 .sim
                 .build_component("bench", None)

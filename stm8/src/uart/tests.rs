@@ -132,7 +132,7 @@ fn uart(cr2: u32) -> (Standalone, u64) {
 /// The changes of `pin` from cycle `from` on, as the cycles after it at
 /// which they happened, with the levels.
 fn changes(mcu: &Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let clock = mcu.chip.clock();
     let start = mcu.time_of_cycle(from);
     let history = mcu.nets().history(net).iter().filter(|&&(time, _)| time >= start);
@@ -148,7 +148,7 @@ fn frame_of_0x55(div: u64) -> Vec<(u64, Level)> {
 
 /// A driver on PD6, idle high, as a serial adapter's TX would be.
 fn line(mcu: &mut Standalone) -> DriverId {
-    let pd6 = mcu.pin("PD6").unwrap();
+    let pd6 = mcu.pad("PD6").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pd6, bench, Electrical::PLACEHOLDER);
@@ -306,7 +306,7 @@ fn tx_takes_pd5_from_the_port_while_ten_is_set() {
     let mut mcu = idle();
     write(&mut mcu, PD_CR1, 0x22);
     write(&mut mcu, PD_DDR, 0x20);
-    let pd5 = mcu.pin("PD5").unwrap();
+    let pd5 = mcu.pad("PD5").unwrap();
     assert_eq!(mcu.nets().level(pd5), Level::Low);
     write(&mut mcu, BRR1, 0x02);
     write(&mut mcu, CR2, TEN);
@@ -1106,7 +1106,7 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     write(&mut mcu, DR, 0x55);
     run_to(&mut mcu, write_cycle, 10 * DIV + 1);
     assert_eq!(changes(&mcu, "PA5", write_cycle), frame_of_0x55(DIV));
-    let pa4 = mcu.pin("PA4").unwrap();
+    let pa4 = mcu.pad("PA4").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pa4, bench, Electrical::PLACEHOLDER);
@@ -1428,7 +1428,7 @@ fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
 fn a_data_bit_between_the_thresholds_is_a_finding() {
     let (mut mcu, ren) = uart(REN);
     mcu.set_volts(5.0);
-    let (pd6, gnd) = (mcu.pin("PD6").unwrap(), mcu.rails.gnd);
+    let (pd6, gnd) = (mcu.pad("PD6").unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(pd6, gnd, 5.0);
     run_to(&mut mcu, ren, 10);
     mcu.sim.set_source(source, 0.0);

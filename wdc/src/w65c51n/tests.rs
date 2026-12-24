@@ -44,7 +44,7 @@ fn run_to(mcu: &mut Board, cycle: u64) -> Result<(), ComponentFault> {
 }
 
 fn level(mcu: &Board, pin: &str) -> Level {
-    mcu.nets().level(mcu.pin(pin).unwrap())
+    mcu.nets().level(mcu.pad(pin).unwrap())
 }
 
 fn peek(mcu: &Board, addr: u16) -> u8 {
@@ -53,7 +53,7 @@ fn peek(mcu: &Board, addr: u16) -> u8 {
 
 /// The times at which `pin` changed, and to what.
 fn edges(mcu: &Board, pin: &str) -> Vec<(Time, Level)> {
-    mcu.nets().history(mcu.pin(pin).unwrap()).to_vec()
+    mcu.nets().history(mcu.pad(pin).unwrap()).to_vec()
 }
 
 /// The crystal on XTLI.
@@ -76,7 +76,7 @@ fn after_crystal(time: Time, crystal: u64) -> Time {
 /// Put `bits` on RxD from `cycle`, each `1 / baud` long, and then leave
 /// RxD to the board's pull-up.
 fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
-    let net = mcu.pin("ACIA.RxD").unwrap();
+    let net = mcu.pad("ACIA.RxD").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -114,7 +114,7 @@ fn place(mcu: &mut Board, reference: &str, element: Element) {
 
 /// The nets of XTLI and XTLO.
 fn xtl(mcu: &Board) -> [NetId; 2] {
-    ["ACIA.XTLI", "ACIA.XTLO"].map(|pin| mcu.pin(pin).unwrap())
+    ["ACIA.XTLI", "ACIA.XTLO"].map(|pin| mcu.pad(pin).unwrap())
 }
 
 /// A crystal of `hz` between XTLI and XTLO.
@@ -564,7 +564,7 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
         ),
         &[],
     );
-    let net = mcu.pin("ACIA.CTSB").unwrap();
+    let net = mcu.pad("ACIA.CTSB").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -835,7 +835,7 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
     // Tenths of a cycle for which DCDB is high.
     for high in [1_000, 3] {
         let mut mcu = board(program, &[]);
-        let net = mcu.pin("ACIA.DCDB").unwrap();
+        let net = mcu.pad("ACIA.DCDB").unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -977,7 +977,7 @@ fn a_loaded_pin_is_off_its_rail_as_far_as_the_datasheet_allows() {
             ),
             &[command],
         );
-        let (net, rails) = (mcu.pin("ACIA.RTSB").unwrap(), mcu.rails);
+        let (net, rails) = (mcu.pad("ACIA.RTSB").unwrap(), mcu.rails);
         mcu.sim.add_source(rails.vcc, rails.gnd, 5.0);
         let ends = [net, if high { rails.gnd } else { rails.vcc }];
         let resistance = Resistance::from_ohms(10_000);

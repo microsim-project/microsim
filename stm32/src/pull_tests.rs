@@ -19,7 +19,7 @@ const PULL_DOWN: u32 = 2;
 /// The resistance in ohms, rounded, that `pin` of `mcu` has to VDD, if `up`, or
 /// to VSS.
 fn measured(mcu: &mut Standalone, pin: &str, up: bool) -> f64 {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);
     let ends = [net, if up { rails.gnd } else { rails.vcc }];
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);

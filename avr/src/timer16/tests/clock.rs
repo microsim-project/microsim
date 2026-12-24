@@ -96,7 +96,7 @@ fn chip(setup: Setup) -> (Standalone, DriverId) {
         let top = a.here();
         a.nop().rjmp(top);
     });
-    let net = mcu.pin("PD5").unwrap();
+    let net = mcu.pad("PD5").unwrap();
     let mut part = mcu.sim.build_component("X1", None).on(mcu.rails);
     let driver = part.add_driver(net, Electrical::PLACEHOLDER);
     (mcu, driver)
@@ -123,7 +123,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)], end: Time) -> Vec<String> {
         }
     }
     for pin in ["PB1", "PB2", "PB5"] {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let changes = mcu.nets().history(net).iter();
         seen.extend(changes.map(|(time, level)| format!("{pin} is {level:?} from {time:?}")));
     }
@@ -349,7 +349,7 @@ fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
     let run = |icp: bool| {
         let (mut mcu, t1) = chip(Setup { timsk: ICF, ..CTC });
         mcu.sim.allow(FindingKind::FloatingInput);
-        let net = mcu.pin("PB0").unwrap();
+        let net = mcu.pad("PB0").unwrap();
         let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
         let button = part.add_driver(net, Electrical::PLACEHOLDER);
         mcu.schedule_drive(button, Drive::Low, Time::ZERO);
@@ -369,7 +369,7 @@ fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
         assert_eq!(mcu.advance_to(mcu.time_of_cycle(2400)), Ok(Stop::Deadline));
         let count = mcu.read(u32::from(TCNT1L), Size::Byte).unwrap();
         let outputs = ["PB1", "PB2"].map(|pin| {
-            let net = mcu.pin(pin).unwrap();
+            let net = mcu.pad(pin).unwrap();
             mcu.nets().history(net).to_vec()
         });
         (count, outputs)

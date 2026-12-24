@@ -58,7 +58,7 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0020, 4 << 28); // AFRL: PA7 AF4
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(3 << 14) | 2 << 14);
-    let ch1 = mcu.pin("PA7").unwrap();
+    let ch1 = mcu.pad("PA7").unwrap();
     Bench { mcu, ch1 }
 }
 
@@ -620,7 +620,7 @@ const PWM_AND_UPDATE_INTERRUPT: &[u8] = thumb_asm!(
 fn firmware_drives_pwm_and_takes_the_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_AND_UPDATE_INTERRUPT, EM_ARM).unwrap()).unwrap();
-    let (pa5, pa7) = (mcu.pin("PA5").unwrap(), mcu.pin("PA7").unwrap());
+    let (pa5, pa7) = (mcu.pad("PA5").unwrap(), mcu.pad("PA7").unwrap());
     assert!(mcu.run_until(Time::from_ms(5)).is_ok());
     let clock = mcu.chip.clock();
     let changes = |mcu: &Standalone, net: NetId| -> Vec<(u64, Level)> {

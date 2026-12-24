@@ -615,7 +615,7 @@ mod at_the_pins {
 
     /// The cycles at which a pin changed, with its level, from `from` on.
     fn changes(mcu: &crate::atmega328p::Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let history = mcu.nets().history(net);
         let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();
         history

@@ -150,7 +150,7 @@ fn tisel_names_the_comparators_on_tim1_and_tim3() {
 #[test]
 fn tim3_drives_pwm_on_its_pin() {
     let mut mcu = chip();
-    let pa6 = mcu.pin("PA6").unwrap();
+    let pa6 = mcu.pad("PA6").unwrap();
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     // GPIOA_AFRL's AF1 on PA6, and MODER's alternate function mode.
     mcu.write(0x5000_0020, Size::Word, 1 << 24).unwrap();
@@ -202,7 +202,7 @@ fn tim2_counts_compares_and_overflows_across_32_bits() {
 #[test]
 fn tim2_captures_all_32_bits() {
     let mut mcu = chip();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pa5, bench, Electrical::PLACEHOLDER);
@@ -391,7 +391,7 @@ fn the_core_may_not_use_dmar_in_the_middle_of_a_dma_burst() {
 #[test]
 fn tim2_drives_pwm_with_a_32_bit_period() {
     let mut mcu = chip();
-    let pa5 = mcu.pin("PA5").unwrap();
+    let pa5 = mcu.pad("PA5").unwrap();
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     // GPIOA_AFRL's AF2 on PA5, and MODER's alternate function mode.
     mcu.write(0x5000_0020, Size::Word, 2 << 20).unwrap();
@@ -515,7 +515,7 @@ fn edges(mcu: &Standalone, net: NetId, start: Time) -> (Vec<Time>, Vec<Time>) {
 #[test]
 fn tim15_drives_pwm_on_both_channels_and_the_complementary_output() {
     let mut mcu = chip();
-    let [ch1n, ch1, ch2] = ["PA1", "PA2", "PA3"].map(|pin| mcu.pin(pin).unwrap());
+    let [ch1n, ch1, ch2] = ["PA1", "PA2", "PA3"].map(|pin| mcu.pad(pin).unwrap());
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     // GPIOA_AFRL's AF5 on PA1 to PA3, and MODER's alternate function mode.
     mcu.write(0x5000_0020, Size::Word, 0x5550).unwrap();
@@ -743,7 +743,7 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let [first, second] = ["PA2", "PA3"].map(|pin| {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.schedule_drive(driver, Drive::Low, Time::from_us(1));
         driver
@@ -773,7 +773,7 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
 /// every 100 cycles (PSC = 99), stopped.
 fn toggling(ccmr1: u32) -> (Standalone, NetId) {
     let mut mcu = chip();
-    let pa6 = mcu.pin("PA6").unwrap();
+    let pa6 = mcu.pad("PA6").unwrap();
     write(&mut mcu, IOPENR, 1).unwrap();
     write(&mut mcu, 0x5000_0020, 1 << 24).unwrap(); // GPIOA_AFRL
     write(&mut mcu, 0x5000_0000, 0xEBFF_EFFF).unwrap(); // GPIOA_MODER
@@ -884,7 +884,7 @@ fn a_match_at_arr_right_after_one_at_0_counting_down_is_missed() {
 #[test]
 fn a_match_at_the_valley_is_missed_with_rcr_1_too() {
     let mut mcu = chip();
-    let pa8 = mcu.pin("PA8").unwrap();
+    let pa8 = mcu.pad("PA8").unwrap();
     write(&mut mcu, IOPENR, 1).unwrap();
     write(&mut mcu, 0x5000_0024, 2).unwrap(); // GPIOA_AFRH
     write(&mut mcu, 0x5000_0000, 0xEBFE_FFFF).unwrap(); // GPIOA_MODER

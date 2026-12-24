@@ -49,7 +49,7 @@ fn pins_on(mut b: Bench) -> Pins {
     let part = b.mcu.sim.add_component("bench", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let drivers = PINS.map(|pin| {
-        let net = b.mcu.pin(pin).unwrap();
+        let net = b.mcu.pad(pin).unwrap();
         b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
     });
     let mut p = Pins { b, drivers };
@@ -73,7 +73,7 @@ impl Pins {
     }
 
     fn level(&self, pin: &str) -> Level {
-        self.b.mcu.nets().level(self.b.mcu.pin(pin).unwrap())
+        self.b.mcu.nets().level(self.b.mcu.pad(pin).unwrap())
     }
 
     fn write(&mut self, addr: u32, value: u32) -> Result<(), Fault> {

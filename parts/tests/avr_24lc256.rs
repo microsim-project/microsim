@@ -92,7 +92,7 @@ const FIRMWARE: &[u8] = avr_asm!(
 fn board() -> (Standalone, Eeprom) {
     let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(FIRMWARE, EM_AVR).unwrap()).unwrap();
-    let [scl, sda] = ["PC5", "PC4"].map(|name| mcu.pin(name).unwrap());
+    let [scl, sda] = ["PC5", "PC4"].map(|name| mcu.pad(name).unwrap());
 
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
@@ -139,7 +139,7 @@ fn the_twi_writes_the_eeprom_and_reads_it_back() {
 fn crystal_16mhz() -> Standalone {
     let config = Config::new(device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
     let mut mcu = Standalone::new(config).unwrap();
-    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pin(name).unwrap());
+    let [input, output] = ["PB6", "PB7"].map(|name| mcu.pad(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
     let mut y1 = mcu.sim.build_component("Y1", None);

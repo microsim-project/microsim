@@ -29,7 +29,7 @@ const TA0R: u32 = 0x0170;
 /// The times at which the chip's pin `name` went high and low, after it
 /// first was either.
 fn edges(mcu: &Standalone, name: &str) -> (Vec<Time>, Vec<Time>) {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     let changes = history.iter().zip(&history[1..]);
     let (mut rising, mut falling) = (Vec::new(), Vec::new());
     for (&(_, before), &(time, level)) in changes {
@@ -331,7 +331,7 @@ fn output_mode_0_drives_the_out_bit() {
     ));
     let (rising, _) = edges(&mcu, "P1.2");
     assert_eq!(rising.len(), 1);
-    assert_eq!(mcu.nets().level(mcu.pin("P1.2").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("P1.2").unwrap()), Level::High);
 }
 
 /// In set/reset mode, OUTx is set at TACCRx and reset at TACCR0: with
@@ -499,7 +499,7 @@ fn a_capture_input_between_the_thresholds_is_a_finding() {
          jmp ."
     ));
     mcu.set_volts(3.0);
-    let (net, gnd) = (mcu.pin("P2.1").unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad("P2.1").unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, 0.0);
     let stop = mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
@@ -730,7 +730,7 @@ fn a_pin_given_to_a_capture_input_is_named() {
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)

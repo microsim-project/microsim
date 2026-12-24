@@ -527,7 +527,7 @@ mod tests {
     }
 
     fn level(chip: &Standalone, pin: &str) -> Level {
-        chip.nets().level(chip.pin(pin).unwrap())
+        chip.nets().level(chip.pad(pin).unwrap())
     }
 
     fn unmodelled(what: &'static str) -> Fault {
@@ -895,7 +895,7 @@ mod interrupt_tests {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let id = Mcu::builder("U1", config(&rom))
-            .connect("GPIO15", wire)
+            .pad("GPIO15", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();

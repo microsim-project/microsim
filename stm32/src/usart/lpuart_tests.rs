@@ -68,8 +68,8 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0020, 0x0000_6600);
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(0xF << 4) | 0xA << 4);
-    let tx = mcu.pin("PA2").unwrap();
-    let pa3 = mcu.pin("PA3").unwrap();
+    let tx = mcu.pad("PA2").unwrap();
+    let pa3 = mcu.pad("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);

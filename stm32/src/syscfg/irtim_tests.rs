@@ -130,7 +130,7 @@ impl Bench {
     }
 
     fn ir_out(&self) -> Level {
-        self.mcu.nets().level(self.mcu.pin("PB9").unwrap())
+        self.mcu.nets().level(self.mcu.pad("PB9").unwrap())
     }
 }
 

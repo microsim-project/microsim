@@ -1204,8 +1204,8 @@ impl Core for Processor {
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
         let package = package(device, part.as_deref()).map_err(refuse)?;
-        let pins = pin_nets(device, (package, true), &wiring.pins, rails, sim)
-            .map_err(BuildError::NoSuchPin)?;
+        let pins = pin_nets(device, (package, true), &wiring.pads, rails, sim)
+            .map_err(BuildError::NoSuchPad)?;
         let oscillator = oscillator_pins(device, &pins, rails.gnd);
         let rst = rst_pin(device, &pins);
         // fDCO(7,3) is the DCO's frequency after a PUC: BCSCTL1 resets to 87h

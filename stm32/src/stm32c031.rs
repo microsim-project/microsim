@@ -38,11 +38,11 @@ mod tests {
     fn a_part_has_only_the_pins_of_its_package() {
         let tssop20: &'static Description = Box::leak(Box::new(part("STM32C031F6P").unwrap()));
         let tssop20 = Standalone::new(tssop20).unwrap();
-        assert!(tssop20.pin("PB7").is_ok());
-        assert!(tssop20.pin("PB10").is_err());
+        assert!(tssop20.pad("PB7").is_ok());
+        assert!(tssop20.pad("PB10").is_err());
         let lqfp48 = Standalone::new(device()).unwrap();
-        assert!(lqfp48.pin("PB10").is_ok());
-        assert!(lqfp48.pin("PC0").is_err());
+        assert!(lqfp48.pad("PB10").is_ok());
+        assert!(lqfp48.pad("PC0").is_err());
     }
 
     /// DS13867 rev 4 table 2: 16 Kbytes of flash on the x4 parts, 32 on the
@@ -145,7 +145,7 @@ mod tests {
     fn a_reset_starts_the_firmware_again() {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
-        let pa5 = mcu.pin("PA5").unwrap();
+        let pa5 = mcu.pad("PA5").unwrap();
         assert_eq!(mcu.advance_to(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(mcu.nets().level(pa5), Level::High);
         mcu.reset(Reset::External).unwrap();

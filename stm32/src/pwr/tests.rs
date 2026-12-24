@@ -291,7 +291,7 @@ fn pads(mcu: &Standalone) -> Vec<(String, Level)> {
         let pins = (0..16).filter(move |pin| bits >> pin & 1 != 0);
         pins.map(move |pin| format!("P{port}{pin}"))
     });
-    pads.map(|pad| (pad.clone(), mcu.nets().level(mcu.pin(&pad).unwrap()))).collect()
+    pads.map(|pad| (pad.clone(), mcu.nets().level(mcu.pad(&pad).unwrap()))).collect()
 }
 
 /// While APC is set, each bit of PWR_PUCRx and PWR_PDCRx pulls its own pad, in
@@ -337,7 +337,7 @@ fn each_pull_bit_pulls_its_pad_while_apc_is_set() {
 fn the_pull_down_wins_over_the_pull_up() {
     let mut mcu = bench();
     write(&mut mcu, reg::CR3, APC).unwrap();
-    let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PB3").unwrap());
+    let level = |mcu: &Standalone| mcu.nets().level(mcu.pad("PB3").unwrap());
     write(&mut mcu, reg::PUCRB, 1 << 3).unwrap();
     assert_eq!(level(&mcu), Level::High);
     write(&mut mcu, reg::PDCRB, 1 << 3).unwrap();
@@ -355,7 +355,7 @@ fn the_pull_down_wins_over_the_pull_up() {
 fn opposite_pulls_of_pwr_and_the_port_cancel_out() {
     let mut mcu = bench();
     write(&mut mcu, reg::CR3, APC).unwrap();
-    let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PA13").unwrap());
+    let level = |mcu: &Standalone| mcu.nets().level(mcu.pad("PA13").unwrap());
     assert_eq!(level(&mcu), Level::High);
     write(&mut mcu, reg::PDCRA, 1 << 13).unwrap();
     assert_eq!(level(&mcu), Level::Unknown);
@@ -383,7 +383,7 @@ fn every_reset_ends_the_pulls() {
         let mut mcu = bench();
         write(&mut mcu, reg::PUCRB, 1).unwrap();
         write(&mut mcu, reg::CR3, APC).unwrap();
-        let level = |mcu: &Standalone| mcu.nets().level(mcu.pin("PB0").unwrap());
+        let level = |mcu: &Standalone| mcu.nets().level(mcu.pad("PB0").unwrap());
         assert_eq!(level(&mcu), Level::High);
         mcu.reset(cause).unwrap();
         assert_eq!(level(&mcu), Level::Floating, "{cause:?}");

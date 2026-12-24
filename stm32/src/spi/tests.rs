@@ -75,7 +75,7 @@ fn on_c031() -> Config {
 fn board(config: Config, firmware: &[u8]) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
-    let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
+    let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     Bench { mcu, bench, nss, sck, miso, mosi }
@@ -1044,7 +1044,7 @@ fn firmware_reads_the_flash_jedec_id() {
     assert_eq!(b.mcu.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
     let shown = (0..16).fold(0u16, |word, bit| {
-        let pin = b.mcu.pin(&format!("PB{bit}")).unwrap();
+        let pin = b.mcu.pad(&format!("PB{bit}")).unwrap();
         match b.mcu.nets().level(pin) {
             Level::High => word | 1 << bit,
             Level::Low => word,

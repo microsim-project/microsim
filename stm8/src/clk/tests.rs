@@ -41,7 +41,7 @@ fn bare_chip(device: &'static Description, hex: &str) -> Standalone {
 
 /// The nets of OSCIN and OSCOUT, PA1 and PA2. DS6120 rev 15 table 6.
 fn oscillator_pins(mcu: &Standalone) -> [NetId; 2] {
-    ["PA1", "PA2"].map(|pin| mcu.pin(pin).unwrap())
+    ["PA1", "PA2"].map(|pin| mcu.pad(pin).unwrap())
 }
 
 /// Put `element` on the board as the part `reference`.
@@ -211,7 +211,7 @@ fn the_hse_runs_from_a_crystal_with_its_load_capacitors() {
         let (ends, gnd) = (oscillator_pins(&mcu), mcu.rails.gnd);
         place(&mut mcu, "Y1", Element::Crystal { ends, crystal: CRYSTAL });
         for &(reference, pin) in capacitors {
-            let ends = [mcu.pin(pin).unwrap(), gnd];
+            let ends = [mcu.pad(pin).unwrap(), gnd];
             let capacitance = Capacitance::from_pf(20);
             place(&mut mcu, reference, Element::Capacitor { ends, capacitance });
         }
@@ -233,7 +233,7 @@ fn the_hse_with_a_part_that_does_not_belong_on_its_pins_faults() {
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), over("Y2", Why::SecondCrystal.what()));
 
     let mut mcu = chip(START);
-    let ends = [mcu.pin("PA1").unwrap(), mcu.rails.vcc];
+    let ends = [mcu.pad("PA1").unwrap(), mcu.rails.vcc];
     let resistance = Resistance::from_ohms(10_000);
     place(&mut mcu, "R1", Element::Resistor { ends, resistance });
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), over("R1", Why::Element.what()));
@@ -495,7 +495,7 @@ fn a_uart_keeps_the_baud_rate_of_the_crystal_after_a_switch() {
     );
     let mut mcu = chip(hex);
     run(&mut mcu, Time::from_ms(5));
-    let pd5 = mcu.pin("PD5").unwrap();
+    let pd5 = mcu.pad("PD5").unwrap();
     let history = mcu.nets().history(pd5);
     let start = history.iter().position(|&(_, level)| level == Level::Low).unwrap();
     let edges: Vec<Time> = history[start..].iter().map(|&(time, _)| time).collect();
@@ -736,7 +736,7 @@ fn fcpu_counts_its_edges_across_a_change_of_divider() {
 fn toggles(hex: &str) -> (Time, Time) {
     let mut mcu = chip(hex);
     run(&mut mcu, Time::from_ms(10));
-    let pin = mcu.pin("PD2").unwrap();
+    let pin = mcu.pad("PD2").unwrap();
     let history = mcu.nets().history(pin);
     let times: Vec<Time> = history.iter().map(|&(time, _)| time).collect();
     let n = times.len();

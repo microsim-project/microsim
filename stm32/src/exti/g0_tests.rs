@@ -128,7 +128,7 @@ fn an_edge_on_a_pin_requests_its_lines_interrupt() {
     mcu.write(RCC_IOPENR, Size::Word, 1 << 2).unwrap();
     let driver = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(driver, mcu.rails);
-    let net = mcu.pin("PC13").unwrap();
+    let net = mcu.pad("PC13").unwrap();
     let button = mcu.nets_mut().add_driver(net, driver, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::High);
     let moder = mcu.read(GPIOC, Size::Word).unwrap();

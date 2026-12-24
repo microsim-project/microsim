@@ -83,7 +83,7 @@ fn run_to(mcu: &mut Standalone, time: Time) {
 
 /// When NRST first fell after `from`: when the chip was reset.
 fn reset_at(mcu: &Standalone, from: Time) -> Option<Time> {
-    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    let history = mcu.nets().history(mcu.pad("NRST").unwrap());
     history.iter().find(|&&(time, level)| time > from && level == Level::Low).map(|&(t, _)| t)
 }
 
@@ -154,7 +154,7 @@ fn iwdg_hw_starts_the_watchdog_as_the_chip_leaves_reset() {
     assert_reset_after(&mcu, Time::ZERO, 128_000, 4, 256, true);
     assert_eq!((runs(&mcu), mcu.read(RST_SR, Size::Byte)), (Some(2), Ok(IWDGF.into())));
     let reset = reset_at(&mcu, Time::ZERO).unwrap();
-    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    let history = mcu.nets().history(mcu.pad("NRST").unwrap());
     let rose = history.iter().find(|&&(time, level)| time > reset && level == Level::High);
     let released = rose.expect("the chip left reset").0;
     run_to(&mut mcu, released + Time::from_ms(17));

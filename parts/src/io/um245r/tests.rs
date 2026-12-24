@@ -479,7 +479,7 @@ impl Powered {
         wiring.supplies.insert("4".into(), io);
         match vio {
             Vio::Volts(volts) => _ = sim.add_source(io, rails.gnd, volts),
-            Vio::Regulator => _ = wiring.pins.insert("3V3".into(), io),
+            Vio::Regulator => _ = wiring.pads.insert("3V3".into(), io),
         }
         let column = UM245R.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(UM245R.parameters(column)).params(Param::Maximum);
@@ -490,7 +490,7 @@ impl Powered {
     /// The voltage of a pin above GND.
     fn volts(&self, pin: &str) -> Option<f64> {
         let Rails { gnd, .. } = self.sim.rails(self.part.component()).unwrap();
-        self.sim.nets().voltage(self.part.pin(pin).unwrap(), gnd)
+        self.sim.nets().voltage(self.part.pad(pin).unwrap(), gnd)
     }
 }
 
@@ -539,7 +539,7 @@ fn a_module_without_power_releases_its_pins_and_leaves_bytes_with_the_host() {
         let usb = module.part.handle::<Usb>().unwrap().clone();
         usb.send(&mut module.sim, &[1]);
         assert_eq!(module.sim.run_until(ns(200)), OK);
-        let level = |module: &Powered, pin| module.sim.nets().level(module.part.pin(pin).unwrap());
+        let level = |module: &Powered, pin| module.sim.nets().level(module.part.pad(pin).unwrap());
         for pin in ["RXF", "TXE", "PWE", "DB0", "WR"] {
             assert_eq!(level(&module, pin), Level::Floating, "{pin}");
         }

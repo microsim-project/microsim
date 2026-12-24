@@ -20,7 +20,7 @@
 //! use microsim_stm32::stm32c031::*;
 //!
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
-//! assert!(mcu.pin("PA5").is_ok());
+//! assert!(mcu.pad("PA5").is_ok());
 //! ```
 //!
 //! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
@@ -35,7 +35,7 @@ use std::fmt;
 use microsim_arm::mcu::{Builder, Describe, Layout};
 use microsim_arm::v7m;
 use microsim_core::chip::oscillator::Pins;
-use microsim_core::chip::{BuildError, DomainId, NoSuchPin, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::net::{
@@ -2046,7 +2046,7 @@ impl Config {
             words,
             revision,
         };
-        describe(sim, device, core, wiring.pins, reset_times, options)
+        describe(sim, device, core, wiring.pads, reset_times, options)
     }
 }
 
@@ -2216,10 +2216,10 @@ fn describe<K>(
     // NRST is a pin whether or not a model of its port takes it.
     let nrst = chip.nrst.as_ref().map(|pad| (cx.nrst(pad, &chip.inputs.nrst), nrst_electricals));
     if let Some(pin) = cx.board.keys().next() {
-        return Err(BuildError::NoSuchPin(NoSuchPin {
+        return Err(BuildError::NoSuchPad(NoSuchPad {
             chip: chip.name.clone(),
-            pin: pin.clone(),
-            pins: chip.pins.clone(),
+            pad: pin.clone(),
+            pads: chip.pins.clone(),
         }));
     }
     let woken = cx.signal(reset::WOKEN);
@@ -2864,12 +2864,12 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         let other =
             sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
         let id = Mcu::builder("U1", Config::new(stm32c031::device()))
-            .connect("PA0", wire)
+            .pad("PA0", wire)
             .rails(rails)
             .build(&mut sim)
             .unwrap();
         let mut mcu = Standalone { sim, id, rails };
-        assert_eq!(mcu.pin("PA0"), Ok(wire));
+        assert_eq!(mcu.pad("PA0"), Ok(wire));
         mcu.write(IOPENR, Size::Word, 1).unwrap();
 
         // PA0 as an output, driving 1.
@@ -2904,7 +2904,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         sim.advance_to(Time::from_us(3)).unwrap();
 
         let config = Config::new(stm32c031::device());
-        Mcu::builder("U1", config).connect("PA14", wire).rails(rails).build(&mut sim).unwrap();
+        Mcu::builder("U1", config).pad("PA14", wire).rails(rails).build(&mut sim).unwrap();
         assert_eq!(
             sim.nets().history(wire),
             [
@@ -2955,8 +2955,8 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     fn pads_bonded_to_one_pin_share_its_net() {
         use microsim_core::sim::net::Level;
         let mut mcu = Standalone::new(skip(bonded())).unwrap();
-        let pin = mcu.pin("PB7").unwrap();
-        assert_eq!(mcu.pin("PB8"), Ok(pin));
+        let pin = mcu.pad("PB7").unwrap();
+        assert_eq!(mcu.pad("PB8"), Ok(pin));
         mcu.write(0x4002_1034, Size::Word, 0b10).unwrap();
         mcu.write(0x5000_0414, Size::Word, 1 << 8).unwrap();
         mcu.write(0x5000_0400, Size::Word, 0xFFFD_FFFF).unwrap();
@@ -2968,10 +2968,10 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
-        let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", wire);
+        let chip = Mcu::builder("U1", Config::new(bonded())).pad("PB8", wire);
         let id = chip.rails(rails).build(&mut sim).unwrap();
         let mcu = Standalone { sim, id, rails };
-        assert_eq!((mcu.pin("PB7"), mcu.pin("PB8")), (Ok(wire), Ok(wire)));
+        assert_eq!((mcu.pad("PB7"), mcu.pad("PB8")), (Ok(wire), Ok(wire)));
     }
 
     #[test]
@@ -2979,9 +2979,9 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let (one, other) = (sim.add_net("ONE"), sim.add_net("OTHER"));
-        let chip = Mcu::builder("U1", Config::new(bonded())).connect("PB8", one);
+        let chip = Mcu::builder("U1", Config::new(bonded())).pad("PB8", one);
         let Err(BuildError::Config { why, .. }) =
-            chip.connect("PB7", other).rails(rails).build(&mut sim)
+            chip.pad("PB7", other).rails(rails).build(&mut sim)
         else {
             panic!("the chip was built");
         };
@@ -2994,12 +2994,12 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         let mut sim = Sim::new();
         let rails = sim.add_supply("VCC", "GND", 3.3);
         let wire = sim.add_net("WIRE");
-        let chip = Mcu::builder("U1", Config::new(stm32c031::device())).connect("PC0", wire);
-        let Err(BuildError::NoSuchPin(error)) = chip.rails(rails).build(&mut sim) else {
+        let chip = Mcu::builder("U1", Config::new(stm32c031::device())).pad("PC0", wire);
+        let Err(BuildError::NoSuchPad(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");
         };
-        assert_eq!((&error.chip[..], &error.pin[..]), ("STM32C031C6T", "PC0"));
-        assert!(error.pins.iter().any(|pin| pin == "PA0"));
+        assert_eq!((&error.chip[..], &error.pad[..]), ("STM32C031C6T", "PC0"));
+        assert!(error.pads.iter().any(|pin| pin == "PA0"));
     }
 
     #[test]

@@ -202,7 +202,7 @@ fn the_atmega168p_has_half_the_memory() {
 #[test]
 fn the_atmega328p_has_the_pins_of_its_package() {
     let mcu = crystal(16_000_000).build().unwrap();
-    let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
+    let pins: Vec<&str> = mcu.pads().map(|(name, _)| name).collect();
     let mut expected = vec!["ADC6".to_owned(), "ADC7".to_owned()];
     for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {
         expected.extend(bits.map(|bit| format!("P{port}{bit}")));
@@ -567,7 +567,7 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
         let mut mcu = load_elf_for(rc(device), avr_asm!("rjmp .-2"));
         change_every_register(&mut mcu, device);
         assert_eq!(mcu.reset(Reset::External), Ok(()));
-        let pins: Vec<_> = mcu.pins().map(|(name, net)| (name.to_owned(), net)).collect();
+        let pins: Vec<_> = mcu.pads().map(|(name, net)| (name.to_owned(), net)).collect();
         for (name, net) in pins {
             let level = if name == "PC6" { Level::High } else { Level::Floating };
             assert_eq!(mcu.nets().level(net), level, "{} {name}", device.name);

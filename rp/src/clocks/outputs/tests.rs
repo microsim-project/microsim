@@ -108,13 +108,13 @@ fn without_pins() -> Standalone {
 
 /// The clock on `pin`, if it carries one, as its frequency over its divider.
 fn clock_on(chip: &Standalone, pin: &str) -> Option<(u64, u32)> {
-    let clock = chip.nets().wave(chip.pin(pin).unwrap()).clock()?;
+    let clock = chip.nets().wave(chip.pad(pin).unwrap()).clock()?;
     Some((clock.frequency().as_hz(), clock.divider()))
 }
 
 /// The changes of GPIO21 from `from` until now.
 fn changes(chip: &Standalone, from: Time) -> Vec<(Time, Level)> {
-    let changes = chip.nets().changes_in(chip.pin("GPIO21").unwrap(), from..chip.now());
+    let changes = chip.nets().changes_in(chip.pad("GPIO21").unwrap(), from..chip.now());
     changes.map(|change| (change.time, change.to)).collect()
 }
 
@@ -221,7 +221,7 @@ fn an_output_starts_two_cycles_of_its_source_after_the_write() {
     }
     assert!(edges.len() > 25);
     write(&mut chip, ctrl(1), ENABLE | FROM_XOSC << 5);
-    let net = chip.pin("GPIO23").unwrap();
+    let net = chip.pad("GPIO23").unwrap();
     let start = chip.nets().wave(net).clock().map(Square::from);
     assert_eq!(start, Some(chip.now() + Time::from_ps(2 * 1_000_000 / 12)));
 }
@@ -232,7 +232,7 @@ fn an_output_starts_two_cycles_of_its_source_after_the_write() {
 #[test]
 fn a_disabled_output_ends_its_high_half_and_is_low() {
     let mut chip = chip();
-    let net = chip.pin("GPIO21").unwrap();
+    let net = chip.pad("GPIO21").unwrap();
     assert_eq!(chip.nets().wave(net), Wave::Steady(Level::Low), "disabled from the start");
     write(&mut chip, div(0), 120 << 8);
     write(&mut chip, ctrl(0), ENABLE | FROM_XOSC << 5);
@@ -433,7 +433,7 @@ fn what_makes_an_output_glitch_is_refused() {
 #[test]
 fn a_pins_overrides_hold_for_a_clock_but_for_the_inversion() {
     let mut chip = chip();
-    let net = chip.pin("GPIO21").unwrap();
+    let net = chip.pad("GPIO21").unwrap();
     write(&mut chip, ctrl(0), ENABLE | FROM_XOSC << 5);
     wait(&mut chip, us(1));
     for (io, level) in [(2 << 8, Level::Low), (3 << 8, Level::High), (2 << 12, Level::Low)] {
@@ -460,7 +460,7 @@ fn the_edges_of_a_clock_are_in_intr() {
     for _ in 0..2 {
         let intr = gpio21(&mut chip);
         assert_eq!(intr & 0b1100, 0b1100);
-        let high = chip.nets().level(chip.pin("GPIO21").unwrap()) == Level::High;
+        let high = chip.nets().level(chip.pad("GPIO21").unwrap()) == Level::High;
         assert_eq!(intr & 0b0011, if high { 0b10 } else { 0b01 });
         write(&mut chip, INTR2, 0b1100 << 20);
         wait(&mut chip, us(1));
@@ -500,7 +500,7 @@ fn a_reset_of_the_chip_stops_the_outputs() {
     release(&mut chip, "IO_BANK0");
     write(&mut chip, gpio(21), 8);
     wait(&mut chip, us(1));
-    let net = chip.pin("GPIO21").unwrap();
+    let net = chip.pad("GPIO21").unwrap();
     assert_eq!(chip.nets().wave(net), Wave::Steady(Level::Low));
     // And it can be enabled again.
     write(&mut chip, ctrl(0), ENABLE | FROM_ROSC << 5);

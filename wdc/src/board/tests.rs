@@ -31,7 +31,7 @@ fn build_error(old: &str, new: &str) -> BuildError {
 
 /// Drive the net of the board's pin `pin` with `drive` from `cycle` on.
 fn drive_at(mcu: &mut Standalone<Processor>, pin: &str, drive: Drive, cycle: u64) {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -132,12 +132,12 @@ fn a_pin_the_board_lacks_is_refused() {
     let mut sim = Sim::new();
     let rails = sim.add_rails("VCC", "GND");
     let net = sim.nets_mut().add("PA0");
-    let board = Board::builder("U1", Config::new(sbc::sbc().unwrap(), HZ)).connect("PA0", net);
-    let Err(BuildError::NoSuchPin(error)) = board.rails(rails).build(&mut sim) else {
+    let board = Board::builder("U1", Config::new(sbc::sbc().unwrap(), HZ)).pad("PA0", net);
+    let Err(BuildError::NoSuchPad(error)) = board.rails(rails).build(&mut sim) else {
         panic!("the board was built")
     };
-    assert_eq!(error.pin, "PA0");
-    assert!(error.pins.contains(&"IRQB".to_owned()) && error.pins.contains(&"VIA.PA0".to_owned()));
+    assert_eq!(error.pad, "PA0");
+    assert!(error.pads.contains(&"IRQB".to_owned()) && error.pads.contains(&"VIA.PA0".to_owned()));
 }
 
 #[test]

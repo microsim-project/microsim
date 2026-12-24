@@ -1327,8 +1327,8 @@ impl Core for Processor {
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
         let package = package(device, part.as_deref()).map_err(refuse)?;
-        let pins = pin_nets(device, (package, true), &wiring.pins, rails, sim)
-            .map_err(BuildError::NoSuchPin)?;
+        let pins = pin_nets(device, (package, true), &wiring.pads, rails, sim)
+            .map_err(BuildError::NoSuchPad)?;
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
         let rst = rst(device, (&pins, &pad_drivers), sim).map_err(refuse)?;
         let functions = functions(device, sim);

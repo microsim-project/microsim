@@ -23,7 +23,7 @@ use crate::testing::{build, label, load_elf, part_on, step_to};
 
 /// A driver of `bench` on a pin, low from the start.
 fn driver(mcu: &mut Standalone, bench: ComponentId, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     driver
@@ -527,7 +527,7 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
             rjmp done
         "
     ));
-    let pd2 = mcu.pin("PD2").unwrap();
+    let pd2 = mcu.pad("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);

@@ -43,6 +43,10 @@ What changes for users of `microsim-core`.
 - Breaking: `Sim::run_to` and `Standalone::run_to` are called `advance_to`, as
   they always get to the given time, while `run_until` stops once nothing more
   can happen.
+- Breaking: what has a name such as `"PB5"` is a pad, and a pin is one of the
+  package. `Part::pad` and `Machine::pad` replace `pin`, `pads` replaces `pins`,
+  and `MachineBuilder::pad` replaces `connect`. `Wiring` has `pads`, and the
+  error is `NoSuchPad`.
 
 ## 0.1.0
 

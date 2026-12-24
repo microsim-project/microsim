@@ -50,7 +50,7 @@ fn alternate(b: &mut Chip, pin: &str, af: u32) {
 
 /// A driver outside the chip on `pin`, which holds it low.
 fn drive(b: &mut Chip, pin: &str) -> DriverId {
-    let net = b.mcu.pin(pin).unwrap();
+    let net = b.mcu.pad(pin).unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
@@ -61,7 +61,7 @@ fn drive(b: &mut Chip, pin: &str) -> DriverId {
 /// The changes on `pin` from cycle 100 on.
 fn history(b: &Chip, pin: &str) -> Vec<(u64, Level)> {
     let clock = b.mcu.chip.clock();
-    let history = b.mcu.nets().history(b.mcu.pin(pin).unwrap()).iter();
+    let history = b.mcu.nets().history(b.mcu.pad(pin).unwrap()).iter();
     let changes = history.map(|&(time, level)| (clock.edge_at_or_after(time), level));
     changes.filter(|&(cycle, _)| cycle >= 100).collect()
 }
@@ -395,7 +395,7 @@ fn tim14_captures_the_clocks_of_rcc() {
     const RCC_BDCR: u32 = 0x4002_105C;
     let mut b = chip(TIM14_BASE);
     for (pads, hz) in [(HSE_PADS, 24_000_000), (["PC14", "PC15"], 32_768)] {
-        let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+        let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
         add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_us(100)));
     }
     // PWR_CR1's DBP and RCC_CR's HSEON.

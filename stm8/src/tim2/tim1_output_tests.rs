@@ -107,7 +107,7 @@ fn run_to(mcu: &mut Standalone, from: u64, cycles: u64) {
 
 /// The changes of `pin` after cycle `from`, by cycle after it.
 fn changes(mcu: &Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let clock = mcu.chip.clock();
     let start = mcu.time_of_cycle(from);
     let history = mcu.nets().history(net).iter().filter(|&&(time, _)| time > start);
@@ -116,7 +116,7 @@ fn changes(mcu: &Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
 
 /// The levels of OC1 and OC1N's pins, PC1 and PH7.
 fn outputs(mcu: &Standalone) -> (Level, Level) {
-    let level = |pin| mcu.nets().level(mcu.pin(pin).unwrap());
+    let level = |pin| mcu.nets().level(mcu.pad(pin).unwrap());
     (level("PC1"), level("PH7"))
 }
 
@@ -129,7 +129,7 @@ fn step(mcu: &mut Standalone) -> (Level, Level) {
 
 /// A driver on BKIN's pin, PE3, which it drives high from now.
 fn break_input(mcu: &mut Standalone) -> DriverId {
-    let pe3 = mcu.pin("PE3").unwrap();
+    let pe3 = mcu.pad("PE3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
@@ -446,7 +446,7 @@ fn firmware_drives_complementary_pwm_that_a_break_stops() {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COMPLEMENTARY_PWM).unwrap()).unwrap();
-    let pe3 = mcu.pin("PE3").unwrap();
+    let pe3 = mcu.pad("PE3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let bkin = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);

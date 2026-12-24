@@ -61,7 +61,7 @@ impl Bench {
         let mut bench = sim.build(component).on(on);
         let pins = description
             .signals()
-            .map(|pin| (pin, bench.add_driver(part.pin(pin).unwrap(), Electrical::PLACEHOLDER)))
+            .map(|pin| (pin, bench.add_driver(part.pad(pin).unwrap(), Electrical::PLACEHOLDER)))
             .collect();
         Bench { sim, part, component, supply, volts, pins }
     }
@@ -87,7 +87,7 @@ impl Bench {
 
     /// The net of a pin.
     pub fn pin(&self, pin: &str) -> NetId {
-        self.part.pin(pin).unwrap()
+        self.part.pad(pin).unwrap()
     }
 
     /// Drive each of `pins` low or high.

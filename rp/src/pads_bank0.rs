@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn a_pad_pulls_its_pin_as_its_control_says() {
         let mut chip = chip();
-        let level = |chip: &Standalone, pin| chip.nets().level(chip.pin(pin).unwrap());
+        let level = |chip: &Standalone, pin| chip.nets().level(chip.pad(pin).unwrap());
         for pin in crate::rp2040::GPIOS {
             assert_eq!(level(&chip, pin), Level::Low, "{pin}");
         }
@@ -166,7 +166,7 @@ mod tests {
     fn the_pads_come_back_from_reset_with_their_reset_values() {
         let mut chip = chip();
         chip.write(GPIO26, Size::Word, 0).unwrap();
-        let pin = chip.pin("GPIO26").unwrap();
+        let pin = chip.pad("GPIO26").unwrap();
         assert_eq!(chip.nets().level(pin), Level::Floating);
         chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 8).unwrap();
         assert_eq!(chip.nets().level(pin), Level::Low);

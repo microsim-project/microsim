@@ -1321,7 +1321,7 @@ fn wrap(bottom: u8, top: u8) -> u32 {
 /// sampled in the middle of its bits. A frame whose stop bit is not high
 /// gives `?`.
 fn uart(chip: &Standalone, pin: u32, from: u64, to: u64) -> String {
-    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
     let clock = chip.chip.clock();
     let high = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle)) == Level::High;
     let (mut text, mut cycle) = (String::new(), from + 1);

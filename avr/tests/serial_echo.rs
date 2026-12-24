@@ -23,7 +23,7 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
     let mut mcu = crystal_16mhz();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
-    let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
+    let (rxd, txd) = (mcu.pad("PD0").unwrap(), mcu.pad("PD1").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
@@ -81,7 +81,7 @@ fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
 
     // 'A' is 0x41: start, 1 0 0 0 0 0 1 0, stop. On the wire every bit
     // is exactly 416 CPU cycles long.
-    let history = mcu.nets().history(mcu.pin("PD1").unwrap());
+    let history = mcu.nets().history(mcu.pad("PD1").unwrap());
     let frame = &history[history.len() - 6..];
     let expected = [
         (0, Level::Low),

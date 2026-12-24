@@ -183,7 +183,7 @@ mod tests {
         chip.write(GPIO_HI_OE, Size::Word, 1 << 5).unwrap();
         chip.write(GPIO_OUT, Size::Word, 1 << 25).unwrap();
         chip.write(GPIO_OE, Size::Word, 1 << 25).unwrap();
-        let sd3 = chip.pin("QSPI_SD3").unwrap();
+        let sd3 = chip.pad("QSPI_SD3").unwrap();
         chip.run(2).unwrap();
         assert_eq!(chip.nets().level(sd3), Level::High);
 

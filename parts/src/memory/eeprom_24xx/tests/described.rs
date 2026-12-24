@@ -41,7 +41,7 @@ fn the_pinout_follows_the_datasheet() {
     for part in described() {
         let package = part.package();
         let wiring = part.wiring(package_nets(package.pins));
-        let Pins { a0, a1, a2, scl, sda, wp } = pinout(&|pin| wiring.pins[pin]);
+        let Pins { a0, a1, a2, scl, sda, wp } = pinout(&|pin| wiring.pads[pin]);
         let pins = [a0, a1, a2, sda, scl, wp];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 5, 6, 7]);
         check_pinout(package, pins);

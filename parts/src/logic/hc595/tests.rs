@@ -609,7 +609,7 @@ fn the_pinout_follows_the_datasheet() {
     let supplies: Vec<_> = wiring.supplies.keys().map(String::as_str).collect();
     assert_eq!(supplies, ["16", "8"]);
     assert_eq!((SN74HC595.pins[15], SN74HC595.pins[7]), ("VCC", "GND"));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.q.map(pin_number), [15, 1, 2, 3, 4, 5, 6, 7]);
     let inputs = [pins.ser, pins.srclk, pins.srclr, pins.rclk, pins.oe];
     assert_eq!(inputs.map(pin_number), [14, 11, 10, 12, 13]);

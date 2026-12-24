@@ -507,7 +507,7 @@ fn a_change_of_clk_rtc_while_enabled_is_not_modelled() {
 fn the_rtc_counts_the_pulses_of_a_gps_on_gpin0() {
     let ms = Time::from_ms;
     let mut chip = bare();
-    let (rails, net) = (chip.rails, chip.pin("GPIO20").unwrap());
+    let (rails, net) = (chip.rails, chip.pad("GPIO20").unwrap());
     let mut u2 = chip.sim.build_component("U2", None).on(rails);
     let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
     chip.sim.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(1), ms(250))));

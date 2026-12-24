@@ -17,7 +17,7 @@ fn check(name: &str, start_up: Time) {
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(Time::from_ms(1_050)).unwrap(), Stop::Deadline);
     // PA5 starts in analog mode, undriven.
-    let [_, (start, Level::Low), toggles @ ..] = mcu.nets().history(mcu.pin("PA5").unwrap()) else {
+    let [_, (start, Level::Low), toggles @ ..] = mcu.nets().history(mcu.pad("PA5").unwrap()) else {
         panic!("PA5 did not become a low output");
     };
     assert!(*start > TYPICAL && *start < TYPICAL + start_up, "PA5 became an output at {start}");

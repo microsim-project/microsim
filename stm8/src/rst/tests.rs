@@ -71,7 +71,7 @@ fn writing_1_clears_a_flag() {
 #[test]
 fn a_reset_on_nrst_keeps_the_flags() {
     let mut mcu = after_illegal_opcode();
-    let nrst = mcu.pin("NRST").unwrap();
+    let nrst = mcu.pad("NRST").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER);

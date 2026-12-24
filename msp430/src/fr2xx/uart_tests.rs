@@ -40,7 +40,7 @@ fn run_to(mcu: &mut Standalone, time: Time) {
 
 /// A USB serial adapter at `baud` wired to the chip's pins `rxd` and `txd`.
 fn adapter(mcu: &mut Standalone, (rxd, txd): (&str, &str), baud: u64) -> SerialPort {
-    let (rxd, txd) = (mcu.pin(rxd).unwrap(), mcu.pin(txd).unwrap());
+    let (rxd, txd) = (mcu.pad(rxd).unwrap(), mcu.pad(txd).unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud)
@@ -68,7 +68,7 @@ fn exchange(mcu: &mut Standalone, mut port: SerialPort, bytes: &[u8], count: usi
 /// A driver on the chip's pin `name`, as something on the board, which
 /// holds it high.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
@@ -78,7 +78,7 @@ fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
 
 /// The times at which the chip's pin `name` went from high to low or back.
 fn transitions(mcu: &Standalone, name: &str) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     let changes = history.windows(2).filter(|pair| {
         matches!((pair[0].1, pair[1].1), (Level::High, Level::Low) | (Level::Low, Level::High))
     });

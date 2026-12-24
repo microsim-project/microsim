@@ -52,7 +52,7 @@ fn board_with(pulled_up: bool) -> Board {
     ] {
         b.mcu.write(address, Size::Word, value).unwrap();
     }
-    let (scl, sda) = (b.mcu.pin("PB6").unwrap(), b.mcu.pin("PB7").unwrap());
+    let (scl, sda) = (b.mcu.pad("PB6").unwrap(), b.mcu.pad("PB7").unwrap());
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
     let bench = sim.add_component("bench", None);

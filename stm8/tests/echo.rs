@@ -60,7 +60,7 @@ fn echoes_with(config: Config, firmware: &str) {
     let path = format!("{}/tests/firmware/{firmware}.ihx", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
-    let (pd5, pd6) = (mcu.pin("PD5").unwrap(), mcu.pin("PD6").unwrap());
+    let (pd5, pd6) = (mcu.pad("PD5").unwrap(), mcu.pad("PD6").unwrap());
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pd6, pd5, 115_200);

@@ -687,7 +687,7 @@ fn the_pinout_follows_the_datasheet() {
     use crate::testing::{check_pinout, package_nets, pin_number};
 
     let wiring = SN74HC74.wiring(package_nets(SN74HC74.package().pins));
-    let flip_flops = pinout(&|pin| wiring.pins[pin]);
+    let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let pins = |pins: Pins| [pins.clr, pins.d, pins.clk, pins.pre, pins.q, pins.q_bar];
     assert_eq!(
         flip_flops.map(|flip_flop| pins(flip_flop).map(pin_number)),

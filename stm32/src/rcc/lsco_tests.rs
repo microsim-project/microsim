@@ -122,7 +122,7 @@ fn wait(mcu: &mut Standalone, time: Time) {
 }
 
 fn wave(mcu: &Standalone) -> Wave {
-    mcu.nets().wave(mcu.pin("PA2").unwrap())
+    mcu.nets().wave(mcu.pad("PA2").unwrap())
 }
 
 /// The frequency on PA2, if it carries a clock.
@@ -226,7 +226,7 @@ fn the_c0s_pin_reads_as_0() {
     let mut was_high = false;
     for _ in 0..20 {
         wait(&mut mcu, us(7));
-        was_high |= mcu.nets().level_at(mcu.pin("PA2").unwrap(), mcu.now()) == Level::High;
+        was_high |= mcu.nets().level_at(mcu.pad("PA2").unwrap(), mcu.now()) == Level::High;
         assert_eq!(read(&mut mcu, GPIOA_IDR) & 1 << 2, 0);
     }
     assert!(was_high, "the pin was high at some of them");
@@ -243,7 +243,7 @@ fn the_g0s_pin_reads_the_clock() {
     let mut read_high = false;
     for _ in 0..20 {
         wait(&mut mcu, us(7));
-        let high = mcu.nets().level_at(mcu.pin("PA2").unwrap(), mcu.now()) == Level::High;
+        let high = mcu.nets().level_at(mcu.pad("PA2").unwrap(), mcu.now()) == Level::High;
         assert_eq!(read(&mut mcu, GPIOA_IDR) & 1 << 2 != 0, high);
         read_high |= high;
     }
@@ -346,7 +346,7 @@ fn a_change_of_the_c0s_clock_cuts_no_high_pulse_short() {
         wait(&mut mcu, us(303));
         modify(&mut mcu, RCC_CSR1, LSCOSEL, (change % 2) * LSCOSEL).unwrap();
     }
-    let pin = mcu.pin("PA2").unwrap();
+    let pin = mcu.pad("PA2").unwrap();
     let changes: Vec<_> = mcu.nets().changes_in(pin, from..mcu.now()).collect();
     let highs = changes.windows(2).filter(|pair| pair[0].to == Level::High);
     let lengths: Vec<_> = highs.map(|pair| pair[1].time - pair[0].time).collect();
@@ -362,7 +362,7 @@ fn a_change_of_the_c0s_clock_cuts_no_high_pulse_short() {
 #[test]
 fn the_g0s_lsco_changes_to_the_lse_at_once_and_waits_for_the_lsi() {
     let mut mcu = with_both(stm32g071::device());
-    let pin = mcu.pin("PA2").unwrap();
+    let pin = mcu.pad("PA2").unwrap();
     set(&mut mcu, RCC_CSR1, LSCOEN);
     wait(&mut mcu, us(100));
     while mcu.nets().level(pin) != Level::High {
@@ -402,7 +402,7 @@ fn lsco_goes_on_in_stop_mode() {
         let gated = mcu.chip.shared::<Shared>().stopped.unwrap();
         assert!(!mcu.chip.domains().running(gated), "the chip is in Stop mode");
         assert_eq!(hz(&mcu), LSI, "{}", device.name);
-        let changes = mcu.nets().changes_in(mcu.pin("PA2").unwrap(), from..mcu.now());
+        let changes = mcu.nets().changes_in(mcu.pad("PA2").unwrap(), from..mcu.now());
         assert!((63..=65).contains(&changes.count()), "32 periods in 1 ms");
     }
 }

@@ -28,7 +28,7 @@ fn board(elf: &[u8]) -> Standalone {
     let bench = mcu.sim.add_component("pull-ups", None);
     mcu.sim.set_rails(bench, mcu.rails);
     for name in ["P1.6", "P1.7"] {
-        let net = mcu.pin(name).unwrap();
+        let net = mcu.pad(name).unwrap();
         let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::PullUp);
     }
@@ -47,7 +47,7 @@ fn with_pcf8574(mcu: &mut Standalone) -> [NetId; 8] {
 /// A PCF8574 at address 20h on the bus on the pins `lines`, SCL and SDA,
 /// with INT pulled up. The nets of P0 to P7.
 pub(crate) fn with_pcf8574_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) -> [NetId; 8] {
-    let (scl, sda) = (mcu.pin(lines.0).unwrap(), mcu.pin(lines.1).unwrap());
+    let (scl, sda) = (mcu.pad(lines.0).unwrap(), mcu.pad(lines.1).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let bench = sim.add_component("bench", None);
@@ -89,7 +89,7 @@ fn with_acknowledger(mcu: &mut Standalone) {
 /// A target on the bus on the pins `lines` that acknowledges every byte,
 /// whatever the address.
 pub(crate) fn with_acknowledger_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) {
-    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
+    let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("acknowledger", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
@@ -109,7 +109,7 @@ fn decoded(mcu: &Standalone) -> Vec<String> {
 
 /// What went over the bus on the pins `lines`, as [`decoded`] gives it.
 pub(crate) fn decoded_on<C: Core>(mcu: &Chip<C>, lines: (&str, &str)) -> Vec<String> {
-    let (scl, sda) = (mcu.pin(lines.0).unwrap(), mcu.pin(lines.1).unwrap());
+    let (scl, sda) = (mcu.pad(lines.0).unwrap(), mcu.pad(lines.1).unwrap());
     let history = |net, line| mcu.nets().history(net).iter().map(move |&(t, l)| (t, line, l));
     let mut events: Vec<_> = history(scl, 0).chain(history(sda, 1)).collect();
     events.sort_by_key(|&(time, line, _)| (time, line));
@@ -159,7 +159,7 @@ pub(crate) fn controlled_on<C: Core, T: Send + 'static, F>(
 where
     F: Future<Output = T> + Send + 'static,
 {
-    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
+    let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     let future = script(controller);
@@ -454,7 +454,7 @@ fn a_master_that_finds_sda_low_for_a_1_loses_arbitration() {
          mov.b &0x006d, r6
          jmp ."
     ));
-    let (scl, sda) = (mcu.pin("P1.6").unwrap(), mcu.pin("P1.7").unwrap());
+    let (scl, sda) = (mcu.pad("P1.6").unwrap(), mcu.pad("P1.7").unwrap());
     let mut bench = mcu.sim.build_component("other master", None).on(mcu.rails);
     let other = bench.add_driver(sda, Electrical::PLACEHOLDER);
     bench.spawn(move |cx| async move {
@@ -486,7 +486,7 @@ fn a_slave_that_holds_scl_low_stretches_the_masters_clock() {
          bis.b #0x12, &0x0069
          jmp ."
     ));
-    let scl = mcu.pin("P1.6").unwrap();
+    let scl = mcu.pad("P1.6").unwrap();
     let mut bench = mcu.sim.build_component("slow slave", None).on(mcu.rails);
     let holder = bench.add_driver(scl, Electrical::PLACEHOLDER);
     bench.spawn(move |cx| async move {
@@ -742,7 +742,7 @@ fn reading_ucsttifg_after_a_slave_transmitter_acknowledged_is_a_finding() {
          mov.b &0x006d, r5
          jmp ."
     ));
-    let pins = bus::Pins { scl: mcu.pin("P1.6").unwrap(), sda: mcu.pin("P1.7").unwrap() };
+    let pins = bus::Pins { scl: mcu.pad("P1.6").unwrap(), sda: mcu.pad("P1.7").unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     bench.spawn(move |cx| async move {
@@ -849,7 +849,7 @@ pub(crate) fn with_target_on<C: Core>(
     lines: (&str, &str),
     acks: &'static [bool],
 ) {
-    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
+    let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("target", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
@@ -880,7 +880,7 @@ pub(crate) fn with_controller_on<C: Core, F>(
 ) where
     F: Future<Output = ()> + Send + 'static,
 {
-    let pins = bus::Pins { scl: mcu.pin(lines.0).unwrap(), sda: mcu.pin(lines.1).unwrap() };
+    let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
     let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
     let future = script(Controller::on(&mut bench, pins));
     bench.spawn(move |cx| async move {
@@ -1124,7 +1124,7 @@ fn late_ack(ctl0: u8) -> Standalone {
         ),
     };
     let mut mcu = board(program);
-    let (scl, sda) = (mcu.pin("P1.6").unwrap(), mcu.pin("P1.7").unwrap());
+    let (scl, sda) = (mcu.pad("P1.6").unwrap(), mcu.pad("P1.7").unwrap());
     let mut bench = mcu.sim.build_component("stretching slave", None).on(mcu.rails);
     let hold = bench.add_driver(scl, Electrical::PLACEHOLDER);
     let answer = bench.add_driver(sda, Electrical::PLACEHOLDER);
@@ -1178,7 +1178,7 @@ fn a_late_ack_without_ucmm_is_a_stretched_acknowledge() {
     let mut mcu = late_ack(0x0f);
     run_to(&mut mcu, Time::from_ms(1));
     assert_eq!(decoded(&mcu), ["S", "FE+"]);
-    assert_eq!(mcu.nets().level(mcu.pin("P1.6").unwrap()), Level::Low);
+    assert_eq!(mcu.nets().level(mcu.pad("P1.6").unwrap()), Level::Low);
 }
 
 /// A slave at 48h with UCSTPIE and GIE set, whose handler clears

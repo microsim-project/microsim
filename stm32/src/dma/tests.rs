@@ -819,7 +819,7 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let shown = (0..8).fold(0u32, |byte, bit| {
-        let pin = mcu.pin(&format!("PA{bit}")).unwrap();
+        let pin = mcu.pad(&format!("PA{bit}")).unwrap();
         match mcu.nets().level(pin) {
             Level::High => byte | 1 << bit,
             Level::Low => byte,

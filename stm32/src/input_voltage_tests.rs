@@ -35,7 +35,7 @@ fn chip(device: &'static Description, vcc: f64, pin: &str) -> (Standalone, Sourc
     );
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     mcu.set_volts(vcc);
-    let (net, gnd) = (mcu.pin(pin).unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, 0.0);
     mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // IOPENR: GPIOA
     (mcu, source)
@@ -154,7 +154,7 @@ fn an_output_of_a_1_8_v_part_into_a_chip_at_3_3_v_is_a_finding() {
     mcu.set_volts(3.3);
     mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // IOPENR: GPIOA
     input(&mut mcu, 0);
-    let (net, gnd) = (mcu.pin("PA0").unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad("PA0").unwrap(), mcu.rails.gnd);
     let vcc = mcu.sim.add_net("1V8");
     mcu.sim.add_source(vcc, gnd, 1.8);
     let part = mcu.sim.add_component("U2", None);

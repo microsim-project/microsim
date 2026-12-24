@@ -71,7 +71,7 @@ fn bench() -> Bench {
     w(&mut mcu, 0x4002_1040, 1 << 12); // APBENR2: SPI1
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(0xFF << 8) | 0xAA << 8); // PA4 to PA7: AF0
-    let (mosi, miso) = (mcu.pin("PA7").unwrap(), mcu.pin("PA6").unwrap());
+    let (mosi, miso) = (mcu.pad("PA7").unwrap(), mcu.pad("PA6").unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let mut bench = mcu.sim.build(bench);
@@ -277,8 +277,8 @@ fn ldma_goes_for_each_block_of_a_circular_channel() {
     let mut b = bench();
     b.fill(SOURCE, &[0x11, 0x22, 0x33, 0x44]);
     b.at(100).exchange(7 << 8 | spi::LDMA_TX | spi::LDMA_RX, 2, HALVES | CIRC);
-    let mosi = b.mcu.pin("PA7").unwrap();
-    let sck = b.mcu.pin("PA5").unwrap();
+    let mosi = b.mcu.pad("PA7").unwrap();
+    let sck = b.mcu.pad("PA5").unwrap();
     b.at(1000);
     let nets = b.mcu.nets();
     let rising = nets.history(sck).iter().filter(|&&(_, level)| level == Level::High);

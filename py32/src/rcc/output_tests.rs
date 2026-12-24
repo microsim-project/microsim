@@ -43,7 +43,7 @@ fn bench() -> Bench {
 fn with_all_clocks() -> Bench {
     let mut b = bench();
     for (pads, hz) in [(HSE_PADS, 24 * MHZ), (LSE_PADS, 32_768)] {
-        let ends = pads.map(|pad| b.mcu.pin(pad).unwrap());
+        let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
         add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
     }
     // PWREN and DBP.
@@ -61,14 +61,14 @@ fn wait(b: &mut Bench, time: Time) {
 
 /// The clock on PA1, if it carries one, as its frequency over its divider.
 fn clock(b: &Bench) -> Option<(u64, u32)> {
-    let clock = b.mcu.nets().wave(b.mcu.pin("PA1").unwrap()).clock()?;
+    let clock = b.mcu.nets().wave(b.mcu.pad("PA1").unwrap()).clock()?;
     Some((clock.frequency().as_hz(), clock.divider()))
 }
 
 /// The rising edges of PA1 in the last `time`.
 fn rises(b: &Bench, time: Time) -> Vec<Time> {
     let now = b.mcu.now();
-    let changes = b.mcu.nets().changes_in(b.mcu.pin("PA1").unwrap(), now - time..now);
+    let changes = b.mcu.nets().changes_in(b.mcu.pad("PA1").unwrap(), now - time..now);
     changes.filter(|change| change.to == Level::High).map(|change| change.time).collect()
 }
 
@@ -111,7 +111,7 @@ fn hclk_and_pclk_are_output_by_the_py32f040() {
     for (value, hz) in [(0b1000, 4 * MHZ), (0b1001, MHZ), (0b0001, 8 * MHZ)] {
         b.set(CFGR, value << 24 | 0b101 << 12 | 0b1000 << 8);
         wait(&mut b, us(20));
-        let wave = b.mcu.nets().wave(b.mcu.pin("PA8").unwrap()).clock().unwrap();
+        let wave = b.mcu.nets().wave(b.mcu.pad("PA8").unwrap()).clock().unwrap();
         assert_eq!(wave.frequency().as_hz() / u64::from(wave.divider()), hz, "{value:#06b}");
     }
 }
@@ -159,7 +159,7 @@ fn the_output_follows_a_change_of_the_hsi() {
         wait(&mut b, us(2));
         assert_eq!(clock(&b), Some((16 * MHZ, 1)));
         let now = b.mcu.now();
-        let pin = b.mcu.pin("PA1").unwrap();
+        let pin = b.mcu.pad("PA1").unwrap();
         let changes: Vec<_> = b.mcu.nets().changes_in(pin, now - us(4)..now).collect();
         let shortest = changes.windows(2).map(|pair| pair[1].time - pair[0].time).min();
         assert!(shortest >= Some(Time::from_ns(31)), "{shortest:?}");
@@ -214,7 +214,7 @@ fn mco_of_a_clock_that_is_off_is_refused() {
 fn a_pin_without_a_clock_is_at_a_level_nobody_knows() {
     let mut b = bench();
     let unknown = Wave::Steady(Level::Unknown);
-    let pin = b.mcu.pin("PA1").unwrap();
+    let pin = b.mcu.pad("PA1").unwrap();
     assert_eq!(b.mcu.nets().wave(pin), unknown);
     b.set(CFGR, select(0b001, 0));
     wait(&mut b, us(20));

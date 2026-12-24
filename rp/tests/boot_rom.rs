@@ -106,10 +106,10 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
     oscillator::add_crystal(&mut y1, on, crystal, Capacitance::from_pf(15));
     let crystal = rp2040::CRYSTAL.into_iter().zip(ends);
     for (name, net) in rp2040::PINS.into_iter().zip(nets).chain(crystal) {
-        chip = chip.connect(name, net);
+        chip = chip.pad(name, net);
     }
     for &(name, net) in wired {
-        chip = chip.connect(name, net);
+        chip = chip.pad(name, net);
     }
     let id = chip.rails(rails).build(&mut sim).unwrap();
     Standalone { sim, id, rails }
@@ -146,7 +146,7 @@ fn flash_image(elf: &[u8]) -> Vec<u8> {
 fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
     let image = second_stage(&DRIVES_SD3_LOW);
     let mut chip = pico(&image);
-    let sd3 = chip.pin("QSPI_SD3").unwrap();
+    let sd3 = chip.pad("QSPI_SD3").unwrap();
     assert_eq!(chip.run(200_000), Ok(Stop::Halted));
     // The last 256 bytes of the SRAM.
     let loaded: Vec<u8> =
@@ -179,7 +179,7 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     sim.drive(button, Drive::Low);
     let config = Config::new(device(), &boot_rom());
     let id = Mcu::builder("U1", config)
-        .connect("QSPI_SS", chip_select)
+        .pad("QSPI_SS", chip_select)
         .rails(rails)
         .build(&mut sim)
         .unwrap();
@@ -239,7 +239,7 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
     let mut image = second_stage(&stage);
     image.extend(DRIVES_SD3_LOW);
     let mut chip = pico(&image);
-    let sd3 = chip.pin("QSPI_SD3").unwrap();
+    let sd3 = chip.pad("QSPI_SD3").unwrap();
     // The loop at the end is in the cache, so nothing happens any more.
     assert_eq!(chip.run(200_000), Ok(Stop::Halted));
     assert_eq!(chip.cpu.pc, 0x1000_0106);
@@ -263,7 +263,7 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_blinks_the_picos_led() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/blink.elf")));
-    let led = chip.pin("GPIO25").unwrap();
+    let led = chip.pad("GPIO25").unwrap();
     chip.sim.advance_to(Time::from_ms(700)).unwrap();
     // Nothing but the reads of floating pins that the board allows.
     let findings = chip.sim.findings();
@@ -299,7 +299,7 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/echo.elf")));
-    let (tx, rx) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
     let adapter = chip.sim.add_component("adapter", None);
     chip.sim.set_rails(adapter, chip.rails);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
@@ -339,7 +339,7 @@ fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button
         sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
     let image = flash_image(include_bytes!("firmware/button.elf"));
     let mut chip = pico_with(sim, &image, &[("GPIO15", wire)], rails);
-    let led = chip.pin("GPIO25").unwrap();
+    let led = chip.pad("GPIO25").unwrap();
     // The firmware needs 128 ms for the crystal oscillator alone.
     let presses = [150, 160, 170].map(Time::from_ms);
     for press in presses {

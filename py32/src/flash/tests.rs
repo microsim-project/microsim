@@ -221,7 +221,7 @@ impl Rig {
     }
 
     fn pf2(&self) -> Level {
-        self.mcu.nets().level(self.mcu.pin("PF2").unwrap())
+        self.mcu.nets().level(self.mcu.pad("PF2").unwrap())
     }
 
     /// Make PF2 an output, which drives low. RM section 9.4.1.
@@ -1019,7 +1019,7 @@ fn an_nrst_mode_that_firmware_changes_makes_pf2_a_gpio_pin_once_loaded() {
 #[test]
 fn an_nrst_mode_that_firmware_changes_makes_pf2_the_reset_pin_once_loaded() {
     let mut rig = with(Config::new(device()).option("NRST_MODE", 1).params(Param::Typical));
-    let net = rig.mcu.pin("PF2").unwrap();
+    let net = rig.mcu.pad("PF2").unwrap();
     let bench = rig.mcu.sim.add_component("bench", None);
     rig.mcu.sim.set_rails(bench, rig.mcu.rails);
     let button = rig.mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);

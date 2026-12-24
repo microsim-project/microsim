@@ -58,7 +58,7 @@ fn compare(name: &str) -> u64 {
         .unprogram("JTAGEN")
         .skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    let [input, output] = ["XTAL1", "XTAL2"].map(|pin| mcu.pin(pin).unwrap());
+    let [input, output] = ["XTAL1", "XTAL2"].map(|pin| mcu.pad(pin).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let mut y1 = mcu.sim.build_component("Y1", None);

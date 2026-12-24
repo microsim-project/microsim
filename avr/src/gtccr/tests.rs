@@ -245,7 +245,7 @@ fn a_prescaler_reset_moves_the_output_that_is_to_come() {
             a.sts(GTCCR, 17).halt();
         });
         assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
-        let history = mcu.nets().history(mcu.pin("PD6").unwrap()).iter();
+        let history = mcu.nets().history(mcu.pad("PD6").unwrap()).iter();
         let driven = history.filter(|(_, level)| [Level::High, Level::Low].contains(level));
         let changes: Vec<u64> = driven.map(|(time, _)| time.as_ps() / 62_500).skip(1).collect();
         // The three LDI and STS before the timer starts take 9 cycles, the LDI
@@ -303,7 +303,7 @@ fn halting_a_timer_that_counts_tn_is_undefined() {
         });
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
-        let t0 = mcu.pin("PD4").unwrap();
+        let t0 = mcu.pad("PD4").unwrap();
         let driver = mcu.nets_mut().add_driver(t0, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         mcu.run(1000)

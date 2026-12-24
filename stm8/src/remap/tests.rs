@@ -98,7 +98,7 @@ fn chip_with_afr(device: &'static Description, hex: &str, afr: u8) -> Standalone
 }
 
 fn level(mcu: &Standalone, pin: &str) -> Level {
-    mcu.nets().level(mcu.pin(pin).unwrap())
+    mcu.nets().level(mcu.pad(pin).unwrap())
 }
 
 /// Forces TIM2's channel 3 inactive, low: OC3M = 100 in TIM2_CCMR3, with
@@ -171,7 +171,7 @@ fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     for pin in ["PB4", "PB5", "PE1", "PE2"] {
-        let net = mcu.pin(pin).unwrap();
+        let net = mcu.pad(pin).unwrap();
         let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
         mcu.sim.drive(driver, Drive::PullUp);
     }
@@ -216,7 +216,7 @@ fn afr4_gives_tim1s_break_input_pb5() {
         Err(in_u1(named("TIM1", PeripheralFault::Unmodelled { what })))
     );
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
-    let net = remapped.pin("PB5").unwrap();
+    let net = remapped.pad("PB5").unwrap();
     let driver = remapped
         .sim
         .build_component("bench", None)

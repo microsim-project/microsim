@@ -32,7 +32,7 @@ use crate::registry::{self, Listing, NoSuchPart, Source};
 ///     .rails(rails)
 ///     .fuse("CKDIV8", 1)?
 ///     .build("U1", &mut sim)?;
-/// assert_eq!(u1.pin("PB5"), Ok(led));
+/// assert_eq!(u1.pad("PB5"), Ok(led));
 /// # Ok(())
 /// # }
 /// # #[cfg(not(feature = "avr"))]
@@ -162,7 +162,7 @@ impl PartBuilder {
     }
 
     fn connect(&mut self, pad: &str, net: NetId) -> Result<(), PartError> {
-        match self.wiring.pins.insert(pad.to_owned(), net) {
+        match self.wiring.pads.insert(pad.to_owned(), net) {
             Some(other) if other != net => {
                 Err(PartError::Connected { part: self.name().into(), pad: pad.into() })
             }

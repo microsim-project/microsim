@@ -87,9 +87,9 @@ fn bench_of(base: u32) -> Bench {
         "PA10"
     };
     w(&mut mcu, 0x5000_0000, moder & !mask | af);
-    let pin = mcu.pin(&format!("PA{pin}")).unwrap();
-    let complement = mcu.pin(&format!("PA{complement}")).unwrap();
-    let brk = mcu.pin(brk).unwrap();
+    let pin = mcu.pad(&format!("PA{pin}")).unwrap();
+    let complement = mcu.pad(&format!("PA{complement}")).unwrap();
+    let brk = mcu.pad(brk).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
@@ -941,7 +941,7 @@ const PWM_WITH_REPETITIONS: &[u8] = thumb_asm!(
 fn firmware_drives_pwm_and_takes_every_third_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_WITH_REPETITIONS, EM_ARM).unwrap()).unwrap();
-    let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA5", "PA6"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa5, pa6] = pins.map(|net| history(&mcu, net));
     // The pin goes high as MOE is set and falls first 50 cycles after the
@@ -1040,14 +1040,14 @@ const PWM_WITH_A_BREAK: &[u8] = thumb_asm!(
 fn firmware_takes_a_break_and_resumes_after_it() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_WITH_A_BREAK, EM_ARM).unwrap()).unwrap();
-    let pb5 = mcu.pin("PB5").unwrap();
+    let pb5 = mcu.pad("PB5").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let fault = mcu.nets_mut().add_driver(pb5, bench, Electrical::PLACEHOLDER);
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(0));
     mcu.schedule_drive(fault, Drive::Low, mcu.time_of_cycle(6_000));
     mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(7_000));
-    let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
+    let pins = ["PA5", "PA6"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let [pa5, pa6] = pins.map(|net| history(&mcu, net));

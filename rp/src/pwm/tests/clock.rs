@@ -95,7 +95,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
             write(&mut chip, address, value);
         }
     }
-    let changes = chip.nets().history(chip.pin("GPIO2").unwrap()).iter();
+    let changes = chip.nets().history(chip.pad("GPIO2").unwrap()).iter();
     seen.extend(changes.map(|(time, level)| format!("A is {level:?} from {time:?}")));
     seen
 }
@@ -204,7 +204,7 @@ fn count_two(drives: [Drive; 2]) -> u32 {
     let hosts = wires.map(|wire| bench.add_driver(wire, Electrical::PLACEHOLDER));
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", Config::new(device(), &rom));
-    let chip = chip.connect("GPIO3", wires[0]).connect("GPIO19", wires[1]).rails(rails);
+    let chip = chip.pad("GPIO3", wires[0]).pad("GPIO19", wires[1]).rails(rails);
     let id = chip.build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {

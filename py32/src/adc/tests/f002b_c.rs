@@ -36,7 +36,7 @@ fn chip() -> Bench {
 
 /// The bench with a pin at `volts`.
 fn put(b: &mut Bench, pin: &str, volts: f64) {
-    let (net, gnd) = (b.mcu.pin(pin).unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
     b.mcu.sim.add_source(net, gnd, volts);
 }
 

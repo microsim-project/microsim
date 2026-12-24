@@ -670,7 +670,7 @@ fn the_pinout_follows_the_datasheet() {
 
     let package = AT28C16_15.package();
     let wiring = AT28C16_15.wiring(package_nets(package.pins));
-    let pins = pinout(&|pin| wiring.pins[pin]);
+    let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19]);
     assert_eq!(pins.data.map(pin_number), [9, 10, 11, 13, 14, 15, 16, 17]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [18, 20, 21]);

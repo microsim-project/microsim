@@ -47,7 +47,7 @@ fn with_inputs(volts: &[(&str, f64)]) -> Bench {
     let mut b = bench();
     let mut channels = 0;
     for &(pin, volts) in volts {
-        let (net, gnd) = (b.mcu.pin(pin).unwrap(), b.mcu.rails.gnd);
+        let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
         b.mcu.sim.add_source(net, gnd, volts);
         let number: u32 = pin[2..].parse().unwrap();
         channels |= 1 << if pin.starts_with("PB") { 8 + number } else { number };
@@ -167,7 +167,7 @@ fn a_result_has_the_upper_bits_of_the_resolution() {
 #[test]
 fn a_conversion_takes_the_voltage_at_the_end_of_its_sampling() {
     let mut b = with_inputs(&[("PA1", 1.0)]);
-    let (net, gnd) = (b.mcu.pin("PA1").unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.sim.nets().source_between(net, gnd).unwrap();
     b.set(reg::SMPR, 3); // 13.5 cycles
     let start = b.start();
@@ -209,7 +209,7 @@ fn a_pin_above_the_supply_is_a_fault() {
     }
     // A pin without a channel does not matter to the ADC.
     let mut b = with_inputs(&[("PA0", 1.0)]);
-    let (net, gnd) = (b.mcu.pin("PB2").unwrap(), b.mcu.rails.gnd);
+    let (net, gnd) = (b.mcu.pad("PB2").unwrap(), b.mcu.rails.gnd);
     b.mcu.sim.add_source(net, gnd, VCC + 0.25);
     b.start();
     b.result();
@@ -1027,7 +1027,7 @@ fn a_part_built_by_name_measures_the_temperature_of_its_die() {
     let mut sim = Sim::new();
     let (rails, pa0) = (sim.add_supply("VCC", "GND", VCC), sim.add_net("PA0"));
     let pins = [("PA0".to_owned(), pa0)].into();
-    let wiring = Wiring { rails: Some(rails), pins, ..Wiring::default() };
+    let wiring = Wiring { rails: Some(rails), pads: pins, ..Wiring::default() };
     let firmware = parse_elf(THERMOSTAT, EM_ARM).unwrap();
     let blueprint = crate::blueprint::blueprint(&chip, "PY32F030K28T6").unwrap();
     let part = blueprint.build("U1", wiring, &firmware, &mut sim).unwrap();

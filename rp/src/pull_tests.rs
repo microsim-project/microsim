@@ -25,7 +25,7 @@ fn config() -> Config {
 /// The resistance in ohms, rounded, that `pin` of `chip` has to the rail that
 /// it pulls to: a resistor to the other rail makes a divider with it.
 fn measured(chip: &mut Standalone, pin: &str, up: bool) -> f64 {
-    let (net, rails) = (chip.pin(pin).unwrap(), chip.rails);
+    let (net, rails) = (chip.pad(pin).unwrap(), chip.rails);
     let (to, other) = if up { (rails.vcc, rails.gnd) } else { (rails.gnd, rails.vcc) };
     let resistance = Resistance::from_ohms(40_000);
     let mut r1 = chip.sim.build_component("R1", None).on(rails);

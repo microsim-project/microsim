@@ -37,7 +37,7 @@ fn resistor(mcu: &mut Standalone, reference: &str, ends: [NetId; 2], ohms: u64) 
 
 /// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
 fn divider(mcu: &mut Standalone, pin: &str, up: u64, down: u64) {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     resistor(mcu, &format!("R{pin}+"), [rails.vcc, net], up);
     resistor(mcu, &format!("R{pin}-"), [net, rails.gnd], down);
 }
@@ -421,7 +421,7 @@ fn a_sequence_converts_from_adcinchx_down_to_a0() {
          mov &0x071c, r9
          jmp ."
     ));
-    let (gnd, p10) = (mcu.rails.gnd, mcu.pin("P1.0").unwrap());
+    let (gnd, p10) = (mcu.rails.gnd, mcu.pad("P1.0").unwrap());
     resistor(&mut mcu, "RP1.0", [p10, gnd], 1);
     finish(&mut mcu);
     assert_eq!([r(&mcu, 5), r(&mcu, 6)], [768, 0]);

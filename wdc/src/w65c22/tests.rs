@@ -53,7 +53,7 @@ fn board(hex: &str) -> Board {
 
 /// A driver on the board's pin `pin`.
 fn driver(mcu: &mut Board, pin: &str) -> DriverId {
-    let net = mcu.pin(pin).unwrap();
+    let net = mcu.pad(pin).unwrap();
     let bench = mcu.bench;
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
 }
@@ -68,7 +68,7 @@ fn drive_port(mcu: &mut Board, port: &str, value: u8) {
 }
 
 fn level(mcu: &Board, pin: &str) -> Level {
-    mcu.nets().level(mcu.pin(pin).unwrap())
+    mcu.nets().level(mcu.pad(pin).unwrap())
 }
 
 /// The levels of the eight pins of `port`, as a byte, or `None` if one is
@@ -89,7 +89,7 @@ fn run_and_peek(mcu: &mut Board, addr: u16) -> u8 {
 
 /// The cycles at which the core's IRQB fell.
 fn irqb_falls(mcu: &Board) -> Vec<u64> {
-    let history = mcu.nets().history(mcu.pin("IRQB").unwrap());
+    let history = mcu.nets().history(mcu.pad("IRQB").unwrap());
     let falls =
         history.windows(2).filter(|pair| pair[1].1 == Level::Low && pair[0].1 != Level::Low);
     falls.map(|pair| pair[1].0.as_ps() / (1_000_000_000_000 / HZ)).collect()
@@ -97,7 +97,7 @@ fn irqb_falls(mcu: &Board) -> Vec<u64> {
 
 /// The cycles at which `pin` changed, and to what, after its first level.
 fn changes(mcu: &Board, pin: &str) -> Vec<(u64, Level)> {
-    let history = mcu.nets().history(mcu.pin(pin).unwrap());
+    let history = mcu.nets().history(mcu.pad(pin).unwrap());
     let cycle = |time: Time| time.as_ps() / (1_000_000_000_000 / HZ);
     history.iter().skip(1).map(|&(time, level)| (cycle(time), level)).collect()
 }
@@ -1911,7 +1911,7 @@ fn a_description_with_the_registers_elsewhere_is_refused() {
 
 /// The volts of `pin` with 1 kΩ to VCC, or to GND if `to_gnd`, at 5 V.
 fn loaded(mcu: &mut Board, pin: &str, to_gnd: bool) -> f64 {
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     mcu.sim.add_source(rails.vcc, rails.gnd, 5.0);
     let ends = [net, if to_gnd { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(1_000);

@@ -25,7 +25,7 @@ fn loaded(
     let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
     mcu.set_volts(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
-    let (net, rails) = (mcu.pin(pin).unwrap(), mcu.rails);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
     let mut r1 = mcu.sim.build_component("R1", None).on(rails);
@@ -44,7 +44,7 @@ fn loaded(
 fn measured(device: &'static Description, volts: f64, pin: &str, high: bool) -> f64 {
     let mcu = loaded(device, volts, pin, high, 1_000);
     let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
-    let (at, vdd) = (above(mcu.pin(pin).unwrap()), above(mcu.rails.vcc));
+    let (at, vdd) = (above(mcu.pad(pin).unwrap()), above(mcu.rails.vcc));
     let across_pin = if high { vdd - at } else { at };
     (1_000.0 * across_pin / (vdd - across_pin)).round()
 }

@@ -17,7 +17,7 @@ fn chip() -> Bench {
         let moder = b.mcu.read(port, Size::Word).unwrap();
         b.mcu.write(port, Size::Word, moder & !pins | 0b1010 & pins).unwrap();
     }
-    let miso = b.mcu.pin("PA1").unwrap();
+    let miso = b.mcu.pad("PA1").unwrap();
     let outside = b.mcu.sim.add_component("outside", None);
     b.mcu.sim.set_rails(outside, b.mcu.rails);
     let driver = b.mcu.nets_mut().add_driver(miso, outside, Electrical::PLACEHOLDER);
@@ -39,7 +39,7 @@ fn received(b: &mut Bench) -> u64 {
 /// The bits that went out on MOSI since `cycle`, by the rising edges of SCK.
 fn sent(b: &Bench, cycle: u64) -> Vec<u8> {
     let (nets, clock) = (b.mcu.nets(), b.mcu.chip.clock());
-    let [sck, mosi] = ["PB0", "PA0"].map(|pin| b.mcu.pin(pin).unwrap());
+    let [sck, mosi] = ["PB0", "PA0"].map(|pin| b.mcu.pad(pin).unwrap());
     let from = clock.time_of_edge(cycle);
     let rises = nets.history(sck).iter().filter(|&&(at, to)| at > from && to == Level::High);
     rises.map(|&(at, _)| u8::from(nets.level_at(mosi, at) == Level::High)).collect()

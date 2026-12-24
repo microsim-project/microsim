@@ -90,8 +90,8 @@ fn bench_with(apb: u32) -> Bench {
     w(&mut mcu, 0x5000_0020, 0x0000_1100); // GPIOA_AFRL: PA2, PA3 AF1
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(0xF << 4) | 0xA << 4);
-    let tx = mcu.pin("PA2").unwrap();
-    let pa3 = mcu.pin("PA3").unwrap();
+    let tx = mcu.pad("PA2").unwrap();
+    let pa3 = mcu.pad("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
@@ -546,7 +546,7 @@ fn firmware_sends_a_string_with_the_dma() {
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let tx = mcu.pin("PA2").unwrap();
+    let tx = mcu.pad("PA2").unwrap();
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     // Decode the frames on PA2, from each falling edge after the line went

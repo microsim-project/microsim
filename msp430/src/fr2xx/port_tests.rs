@@ -43,12 +43,12 @@ fn run_to(mcu: &mut Standalone, us: u64) {
 
 /// The level of the chip's pin `name`.
 fn level(mcu: &Standalone, name: &str) -> Level {
-    mcu.nets().level(mcu.pin(name).unwrap())
+    mcu.nets().level(mcu.pad(name).unwrap())
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
@@ -73,7 +73,7 @@ fn port_fault(elf: &[u8]) -> PeripheralFault {
 #[test]
 fn the_chip_has_a_pin_for_each_pad_of_a_port_its_package_bonds_and_rst() {
     let mcu = chip(msp430_asm!(cpu = "msp430x", base = "0xc400", "jmp ."));
-    let pins: Vec<_> = mcu.pins().map(|(name, _)| name.to_owned()).collect();
+    let pins: Vec<_> = mcu.pads().map(|(name, _)| name.to_owned()).collect();
     let bits = |port: u8, count: u8| (0..count).map(move |bit| format!("P{port}.{bit}"));
     let ports = bits(1, 8).chain(bits(2, 8)).chain(bits(3, 3));
     let expected: Vec<_> = ports.chain(["RST".to_owned()]).collect();
@@ -331,7 +331,7 @@ fn a_word_access_to_a_port_s_byte_register_faults() {
 fn held(elf: &[u8], volts: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(elf);
     mcu.set_volts(3.0);
-    let (net, gnd) = (mcu.pin("P1.0").unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
     let source = mcu.sim.add_source(net, gnd, volts);
     (mcu, source)
 }

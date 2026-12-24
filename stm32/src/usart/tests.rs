@@ -68,13 +68,13 @@ pub(super) fn bench() -> Bench {
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     let moder = (moder & !(0xF << 4) & !(0xF << 18)) | 0xA << 4 | 0xA << 18;
     w(&mut mcu, 0x5000_0000, moder);
-    let tx = mcu.pin("PA2").unwrap();
-    let pa3 = mcu.pin("PA3").unwrap();
+    let tx = mcu.pad("PA2").unwrap();
+    let pa3 = mcu.pad("PA3").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
-    let pa10 = mcu.pin("PA10").unwrap();
+    let pa10 = mcu.pad("PA10").unwrap();
     let other = mcu.nets_mut().add_driver(pa10, bench, Electrical::PLACEHOLDER);
     mcu.drive(other, Drive::High);
     Bench { mcu, tx, sender, usart: USART2 }
@@ -556,7 +556,7 @@ fn usart1_has_a_prescaler_and_reack() {
     // The idle frame takes 10 * 32 cycles, to 420.
     b.at(500).set(reg::TDR, 0x0F);
     b.at(1000);
-    let pa9 = b.mcu.pin("PA9").unwrap();
+    let pa9 = b.mcu.pad("PA9").unwrap();
     // 0x0F: four high bits from 532, four low from 660, stop at 788.
     assert_eq!(
         b.history(pa9),

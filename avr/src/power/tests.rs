@@ -203,7 +203,7 @@ fn toggle(a: &mut Asm, tccra: u16, ddr: u16, pin: u8) {
 
 /// The cycles at which the pin `pin` changed, after it was first driven.
 fn changes(mcu: &Standalone, pin: &str) -> Vec<u64> {
-    let history = mcu.nets().history(mcu.pin(pin).unwrap()).iter();
+    let history = mcu.nets().history(mcu.pad(pin).unwrap()).iter();
     let driven = history.filter(|(_, level)| [Level::High, Level::Low].contains(level));
     driven.map(|(time, _)| time.as_ps() / 62_500).skip(1).collect()
 }
@@ -389,7 +389,7 @@ fn a_stopped_timer_stays_stopped_in_sleep_and_after() {
             a.halt();
         });
         // The low level of INT0 wakes the chip.
-        let pd2 = mcu.pin("PD2").unwrap();
+        let pd2 = mcu.pad("PD2").unwrap();
         let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
         let button = button.add_driver(pd2, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::High);
@@ -413,7 +413,7 @@ fn stopping_a_timer_that_counts_tn_is_undefined() {
             a.halt();
         });
         for pin in ["PD4", "PD5"] {
-            let net = mcu.pin(pin).unwrap();
+            let net = mcu.pad(pin).unwrap();
             let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
             let driver = part.add_driver(net, Electrical::PLACEHOLDER);
             mcu.drive(driver, Drive::Low);
@@ -451,7 +451,7 @@ fn frozen(
         a.halt();
     });
     // What the SPI reads.
-    let miso = mcu.pin("PB4").unwrap();
+    let miso = mcu.pad("PB4").unwrap();
     let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
     let driver = part.add_driver(miso, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
@@ -590,7 +590,7 @@ fn the_comparator_works_without_the_adc_but_for_its_multiplexer() {
             a.lds(20, comparator::ACSR).halt();
         });
         for (pin, high) in [("PD6", above), ("PD7", !above)] {
-            let net = mcu.pin(pin).unwrap();
+            let net = mcu.pad(pin).unwrap();
             let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
             let driver = part.add_driver(net, Electrical::PLACEHOLDER);
             mcu.drive(driver, if high { Drive::High } else { Drive::Low });

@@ -8,7 +8,7 @@ use microsim_loader::{LoadError, Segment};
 use super::outage::PowerSwitch;
 use super::power::{power, watch_supplies, wire_own_supplies};
 use super::speed::SpeedCheck;
-use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPin, Request, Step};
+use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPad, Request, Step};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::part::Part;
@@ -28,9 +28,9 @@ struct Parked {
 /// How a chip is wired on its board.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wiring {
-    /// The nets of the board that pins are on, by pin name, such as
-    /// `"PB5"`. A pin that is not named gets a net of its own.
-    pub pins: BTreeMap<String, NetId>,
+    /// The nets of the board that pads are on, by name, such as `"PB5"`. A
+    /// pad that is not named gets a net of its own.
+    pub pads: BTreeMap<String, NetId>,
     /// The nets of the board that supply pins are on, by the pin's name in
     /// the package, such as `"7"`.
     pub supplies: BTreeMap<String, NetId>,
@@ -48,12 +48,12 @@ pub struct MachineBuilder<C: Core> {
 }
 
 impl<C: Core> MachineBuilder<C> {
-    /// Put the pin called `pin`, such as `"PB5"`, on a net of the board,
+    /// Put the pad called `pad`, such as `"PB5"`, on a net of the board,
     /// where wiring connects it to other parts. Building the chip fails if
-    /// it has no such pin.
+    /// it has no such pad.
     #[must_use]
-    pub fn connect(mut self, pin: impl Into<String>, net: NetId) -> Self {
-        self.wiring.pins.insert(pin.into(), net);
+    pub fn pad(mut self, pad: impl Into<String>, net: NetId) -> Self {
+        self.wiring.pads.insert(pad.into(), net);
         self
     }
 
@@ -119,11 +119,11 @@ impl<C: Core> MachineBuilder<C> {
         sim.set_rails(component, power.rails);
         let mut b = sim.build(component);
         let mut machine = C::build(&mut b, config, wiring.clone())?;
-        // A core that does not take its pins from the wiring must not
+        // A core that does not take its pads from the wiring must not
         // leave a connection out without saying so.
-        for (pin, &net) in &wiring.pins {
-            if machine.pin(pin)? != net {
-                let why = format!("its pin {pin} cannot be put on a net of the board");
+        for (pad, &net) in &wiring.pads {
+            if machine.pad(pad)? != net {
+                let why = format!("its pad {pad} cannot be put on a net of the board");
                 return Err(BuildError::Config { chip: machine.name, why });
             }
         }
@@ -154,8 +154,8 @@ impl<C: Core> MachineBuilder<C> {
     pub fn build_part(self, sim: &mut Sim) -> Result<Part, BuildError> {
         let id = self.build(sim)?;
         let machine = sim.get(id);
-        let pins = machine.pins.clone();
-        let part = Part::new(sim.component_of(id.device()), machine.name(), pins, Some(id.into()));
+        let pads = machine.pads.clone();
+        let part = Part::new(sim.component_of(id.device()), machine.name(), pads, Some(id.into()));
         Ok(part)
     }
 }
@@ -178,20 +178,20 @@ pub struct Machine<C: Core> {
     /// The time to which the chip has stood still, until it starts. That may be
     /// before the edge that the core has reached.
     stood: Option<Time>,
-    pins: BTreeMap<String, NetId>,
+    pads: BTreeMap<String, NetId>,
     /// The nets of its supply pins, by the pin's name in the package.
     supplies: BTreeMap<String, NetId>,
 }
 
 impl<C: Core> Machine<C> {
     /// Put the parts together. `name` is the chip's, such as
-    /// `"ATmega328P"`, and `pins` names the nets of its pins.
+    /// `"ATmega328P"`, and `pads` names the nets of its pads.
     pub fn new(
         name: impl Into<String>,
         cpu: C,
         mem: C::Memory,
         chip: Chip,
-        pins: BTreeMap<String, NetId>,
+        pads: BTreeMap<String, NetId>,
     ) -> Self {
         Machine {
             name: name.into(),
@@ -202,7 +202,7 @@ impl<C: Core> Machine<C> {
             waiting: None,
             parked: None,
             stood: None,
-            pins,
+            pads,
             supplies: BTreeMap::new(),
         }
     }
@@ -298,12 +298,12 @@ impl<C: Core> Machine<C> {
         true
     }
 
-    /// The net of a pin, by name, such as `"PB5"`.
-    pub fn pin(&self, name: &str) -> Result<NetId, NoSuchPin> {
-        self.pins.get(name).copied().ok_or_else(|| NoSuchPin {
+    /// The net of a pad, by name, such as `"PB5"`.
+    pub fn pad(&self, name: &str) -> Result<NetId, NoSuchPad> {
+        self.pads.get(name).copied().ok_or_else(|| NoSuchPad {
             chip: self.name.clone(),
-            pin: name.to_owned(),
-            pins: self.pins.keys().cloned().collect(),
+            pad: name.to_owned(),
+            pads: self.pads.keys().cloned().collect(),
         })
     }
 
@@ -313,9 +313,9 @@ impl<C: Core> Machine<C> {
         self.supplies.get(pin).copied()
     }
 
-    /// The chip's pins and their nets, by name.
-    pub fn pins(&self) -> impl Iterator<Item = (&str, NetId)> {
-        self.pins.iter().map(|(name, &net)| (&name[..], net))
+    /// The chip's pads and their nets, by name.
+    pub fn pads(&self) -> impl Iterator<Item = (&str, NetId)> {
+        self.pads.iter().map(|(name, &net)| (&name[..], net))
     }
 
     /// Core clock cycles since power-on.

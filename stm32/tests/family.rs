@@ -238,7 +238,7 @@ fn a_family_of_another_crate_uses_the_models_of_this_one_beside_its_own() {
         "
     ));
     assert_eq!(stop, Ok(Stop::Deadline));
-    assert_eq!(mcu.nets().level(mcu.pin("PA5").unwrap()), Level::High);
+    assert_eq!(mcu.nets().level(mcu.pad("PA5").unwrap()), Level::High);
 }
 
 /// What the other crate's model does not implement faults by the name that
@@ -267,6 +267,6 @@ fn a_family_of_another_crate_has_its_own_nrst_mode_and_no_irhen() {
     for (mode, level) in [(0, Level::High), (1, Level::Floating)] {
         let config = Config::new(device()).option("NRST_MODE", mode).skip_start_up();
         let mcu = Standalone::new(config).unwrap();
-        assert_eq!(mcu.nets().level(mcu.pin("PF2").unwrap()), level, "NRST_MODE {mode}");
+        assert_eq!(mcu.nets().level(mcu.pad("PF2").unwrap()), level, "NRST_MODE {mode}");
     }
 }

@@ -238,7 +238,7 @@ fn chip(board: Board, program: &[u8], adcsra: u8, admux: u8, adcsrb: u8) -> Stan
 
 /// A source that holds `pin` at `volts` above GND.
 fn hold(mcu: &mut Standalone, pin: &str, volts: f64) -> SourceId {
-    let (net, gnd) = (mcu.pin(pin).unwrap(), mcu.rails.gnd);
+    let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
     mcu.sim.add_source(net, gnd, volts)
 }
 

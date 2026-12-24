@@ -99,7 +99,7 @@ fn board_running(device: &'static Description, hex: &str) -> Bench {
     let mut mcu = chip_of(device, hex);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu.write(PC_CR1, Size::Byte, 0xE0).unwrap();
-    let [sck, mosi, miso] = ["PC5", "PC6", "PC7"].map(|pin| mcu.pin(pin).unwrap());
+    let [sck, mosi, miso] = ["PC5", "PC6", "PC7"].map(|pin| mcu.pad(pin).unwrap());
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     Bench { mcu, sck, mosi, miso, bench }
@@ -468,7 +468,7 @@ fn a_master_whose_ssi_clears_sets_modf_and_stops() {
 #[test]
 fn a_master_with_hardware_nss_sets_modf_when_nss_goes_low() {
     let mut b = board_of(stm8s105::device());
-    let nss = b.mcu.pin("PE5").unwrap();
+    let nss = b.mcu.pad("PE5").unwrap();
     let driver = b.driver(nss, Drive::High);
     b.set(SPI_CR1, MASTER | SPE);
     assert_eq!(b.read(SPI_CR1) & SPE, SPE);
@@ -565,7 +565,7 @@ fn a_slave_drives_miso_only_when_selected_and_written() {
 #[test]
 fn a_slave_deselected_in_the_middle_of_a_byte_faults() {
     let mut b = board_of(stm8s105::device());
-    let nss = b.mcu.pin("PE5").unwrap();
+    let nss = b.mcu.pad("PE5").unwrap();
     let nss = b.driver(nss, Drive::Low);
     let sck = b.driver(b.sck, Drive::Low);
     b.driver(b.mosi, Drive::Low);
@@ -793,7 +793,7 @@ const JEDEC_ID: &str = stm8_asm!(
 #[test]
 fn firmware_reads_the_flash_jedec_id() {
     let mut mcu = chip_of(stm8s105::device(), JEDEC_ID);
-    let [cs, clk, di, r#do] = ["PA4", "PC5", "PC6", "PC7"].map(|pin| mcu.pin(pin).unwrap());
+    let [cs, clk, di, r#do] = ["PA4", "PC5", "PC6", "PC7"].map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let wp = sim.add_net("WP");
@@ -812,7 +812,7 @@ fn firmware_reads_the_flash_jedec_id() {
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let port = |port: char| {
         (0..8).filter(|&bit| !(port == 'D' && bit == 1)).fold(0u8, |byte, bit| {
-            let pin = mcu.pin(&format!("P{port}{bit}")).unwrap();
+            let pin = mcu.pad(&format!("P{port}{bit}")).unwrap();
             match mcu.nets().level(pin) {
                 Level::High => byte | 1 << bit,
                 Level::Low => byte,

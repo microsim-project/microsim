@@ -53,7 +53,7 @@ fn undefined(elf: &[u8]) -> bool {
 /// The times at which the chip's pin `name` changed from a level other than
 /// `to` but floating to `to`.
 fn edges(mcu: &Standalone, name: &str, to: Level) -> Vec<Time> {
-    let history = mcu.nets().history(mcu.pin(name).unwrap());
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
     let changes = history.windows(2).filter(|pair| {
         let (before, level) = (pair[0].1, pair[1].1);
         level == to && before != to && before != Level::Floating
@@ -83,7 +83,7 @@ fn spans(times: &[Time]) -> Vec<u64> {
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
-    let net = mcu.pin(name).unwrap();
+    let net = mcu.pad(name).unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)

@@ -145,7 +145,7 @@ fn firmware_for_another_architecture_is_refused() {
 }
 
 #[test]
-fn an_unknown_pin_is_named_with_the_pins_there_are() {
+fn an_unknown_pad_is_named_with_the_pads_there_are() {
     let output = microsim(&[
         "run",
         "--chip",
@@ -158,7 +158,7 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
     ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        stderr(&output).contains("no pin PZ9. Its pins are ADC6, ADC7, PB0, PB1,"),
+        stderr(&output).contains("no pad PZ9. Its pads are ADC6, ADC7, PB0, PB1,"),
         "{}",
         stderr(&output)
     );

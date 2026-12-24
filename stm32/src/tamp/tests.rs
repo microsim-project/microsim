@@ -85,7 +85,7 @@ fn pins_on(mut b: Bench, pc13: Drive, pa0: Drive) -> Pins {
     let part = b.mcu.sim.add_component("bench", None);
     b.mcu.sim.set_rails(part, b.mcu.rails);
     let drivers = ["PC13", "PA0"].map(|pin| {
-        let net = b.mcu.pin(pin).unwrap();
+        let net = b.mcu.pad(pin).unwrap();
         b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
     });
     let mut pins = Pins { b, drivers };
@@ -547,7 +547,7 @@ fn tamp_has_the_pin_of_an_enabled_input() {
     write_at(&mut p.b, GPIOA + MODER, moder & !0b11 | 0b01);
     write_at(&mut p.b, GPIOA + BSRR, 1);
     p.run();
-    let pa0 = p.b.mcu.pin("PA0").unwrap();
+    let pa0 = p.b.mcu.pad("PA0").unwrap();
     assert_eq!(p.b.mcu.nets().level(pa0), Level::High);
     p.set(reg::CR1, IN2);
     assert_eq!(p.b.mcu.nets().level(pa0), Level::Floating);
@@ -558,7 +558,7 @@ fn tamp_has_the_pin_of_an_enabled_input() {
     let moder = read_at(&mut p.b, GPIOC + MODER);
     write_at(&mut p.b, GPIOC + MODER, moder & !(0b11 << 26) | 0b01 << 26);
     p.drive(0, Drive::HighZ).set(reg::CR1, IN1);
-    let pc13 = p.b.mcu.pin("PC13").unwrap();
+    let pc13 = p.b.mcu.pad("PC13").unwrap();
     assert_eq!(p.b.mcu.nets().level(pc13), Level::Floating);
 }
 
@@ -694,7 +694,7 @@ fn the_precharge_pulls_the_pin_up_before_each_sample() {
     p.set(reg::FLTCR, 7 | 1 << 3 | 2 << 5).set(reg::CR2, TRG2);
     let from = p.b.next_edge() + 1;
     p.after_edge(from).set(reg::CR1, IN2);
-    let pa0 = p.b.mcu.pin("PA0").unwrap();
+    let pa0 = p.b.mcu.pad("PA0").unwrap();
     for (edge, level) in
         [(from + 25, Level::Floating), (from + 27, Level::High), (from + 31, Level::Floating)]
     {

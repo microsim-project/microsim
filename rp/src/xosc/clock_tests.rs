@@ -41,7 +41,7 @@ fn chip_and_u2(volts: f64) -> (Standalone, DriverId) {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let mut chip = Standalone::new(config(&rom)).unwrap();
-    let (net, gnd) = (chip.pin("XIN").unwrap(), chip.rails.gnd);
+    let (net, gnd) = (chip.pad("XIN").unwrap(), chip.rails.gnd);
     let vcc = chip.sim.add_net("VX");
     chip.sim.add_source(vcc, gnd, volts);
     let mut u2 = chip.sim.build_component("U2", None).on(Rails { vcc, gnd });
@@ -185,7 +185,7 @@ fn enabling_or_disabling_the_oscillator_under_a_clock_is_a_fault() {
 #[test]
 fn xout_has_to_be_left_open() {
     let (mut chip, _) = chip(12 * MHZ, ns(0));
-    let (rails, xout) = (chip.rails, chip.pin("XOUT").unwrap());
+    let (rails, xout) = (chip.rails, chip.pad("XOUT").unwrap());
     let driver = {
         let mut u3 = chip.sim.build_component("U3", None).on(rails);
         u3.add_driver(xout, Electrical::PLACEHOLDER)

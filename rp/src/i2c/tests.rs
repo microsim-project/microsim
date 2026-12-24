@@ -112,7 +112,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", config(&rom));
-    let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.connect(pin, net));
+    let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.pad(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     for name in ["I2C0", "I2C1", "IO_BANK0", "PADS_BANK0"] {
@@ -214,7 +214,7 @@ fn finish(chip: &mut Standalone) {
 
 /// GPIO `pin` at each edge of `cycles` from `from` on: H, L or ?.
 fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> Vec<char> {
-    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
     let clock = chip.chip.clock();
     let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
     (from..from + cycles)
@@ -307,7 +307,7 @@ fn chip_with_bench() -> (Standalone, DriverId) {
 impl Bench {
     /// Run the chip one edge at a time for `cycles`, as the target.
     fn run(&self, chip: &mut Standalone, cycles: u64) {
-        let (sda_net, scl_net) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
+        let (sda_net, scl_net) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
         let level = |chip: &Standalone, net| chip.nets().level(net);
         let (mut scl, mut sda) = (level(chip, scl_net), level(chip, sda_net));
         // A START at the edge of the write is on the bus already.

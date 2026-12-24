@@ -22,7 +22,7 @@ fn the_firmware_says_hello_and_blinks() {
     let path = format!("{}/tests/firmware/g071/hello.elf", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
-    let (pa2, pa5) = (mcu.pin("PA2").unwrap(), mcu.pin("PA5").unwrap());
+    let (pa2, pa5) = (mcu.pad("PA2").unwrap(), mcu.pad("PA5").unwrap());
     let unused = mcu.sim.add_net("adapter TX");
     let adapter = mcu.sim.add_component("adapter", None);
     mcu.sim.set_rails(adapter, mcu.rails);
