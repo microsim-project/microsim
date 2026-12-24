@@ -98,7 +98,7 @@ jobs:
           echo "38f61940c6fe09e92ed9fc25124bd1705500d6f0db4af494fa5470de53a67570  $RUNNER_TEMP/support.zip" | sha256sum -c
           unzip -q "$RUNNER_TEMP/support.zip" -d "$RUNNER_TEMP"
           echo "MSP430_SUPPORT_FILES=$RUNNER_TEMP/msp430-gcc-support-files/include" >> "$GITHUB_ENV"
-      - run: cargo test -p microsim-msp430 --locked --test tests -- --ignored ti_support_files::
+      - run: 'cargo test -p microsim-msp430 --locked --test tests -- --ignored ti_support_files::'
       - run: cargo test -p msp430gcc2chipdesc --locked -- --ignored
 
   msrv:
