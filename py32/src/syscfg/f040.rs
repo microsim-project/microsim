@@ -6,11 +6,18 @@
 //! that each DMA channel serves (see [`crate::dma`]).
 //!
 //! PVD_LOCK also has the voltage detector break TIM1, TIM15, TIM16 and TIM17,
-//! whose BKE enables it.
+//! whose BKE enables it, and SYSCFG_CFGR2 a comparator. The register also
+//! connects the comparators to the OCREF clear of TIM1, TIM2 and TIM3.
 //!
-//! Not modelled, and a fault: the timers' sources in SYSCFG_CFGR1 and
-//! SYSCFG_CFGR2, a change of an enabled channel's request, and GPIO_AHB_SEL,
-//! which moves the core's accesses to the ports from its I/O port to the AHB.
+//! SYSCFG_CFGR1 selects a pin or a comparator for channel 1 of TIM1 and TIM3,
+//! and for ETR of TIM1 and TIM2.
+//!
+//! Not modelled, and a fault: a comparator on channel 4 of TIM2 (TIM2_IC4_SRC),
+//! another source than the pin for TIM3's ETR, the ADC as an ETR, a change of
+//! an enabled channel's request, and GPIO_AHB_SEL, which moves the core's
+//! accesses to the ports from its I/O port to the AHB.
+
+use std::iter;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -19,9 +26,11 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
-use microsim_stm32::timer::internal_break_of;
+use microsim_stm32::timer::{
+    clear_input_of, external_trigger_of, first_input_of, internal_break_of,
+};
 use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
 
 use super::{LOCKUP_LOCK, MEM_MODE, Mapping, Output, PVD_LOCK, check_clock, refuse, route};
@@ -42,11 +51,27 @@ const GPIO_AHB_SEL: u32 = 1 << 24;
 /// TIMx_IC1_SRC and TIM2_IC4_SRC, and ETR_SRC_TIMx.
 const TIMERS: u32 = 0xFC | 0b111 << 8 | 0b111 << 12 | 0b111 << 16;
 
+const TIM2_IC4_SRC: u32 = 0b11 << 4;
+const ETR_SRC_TIM3: u32 = 0b111 << 16;
+
 /// COMPx_BRK_TIMx and COMPx_Ocref_CLR_TIMx of SYSCFG_CFGR2, section 10.1.2.
 const COMPARATORS: u32 = 0b11 << 3 | 0b11 << 6 | 0b11 << 9 | 0b11 << 12 | 0x3F << 15;
 
-/// The timers with a break.
-const BREAKS: [&str; 4] = ["TIM1", "TIM15", "TIM16", "TIM17"];
+/// The timers with a break, and the bits that connect the voltage detector,
+/// COMP1 and COMP2 to it.
+const BREAKS: [(&str, [u32; 3]); 4] = [
+    ("TIM1", [PVD_LOCK, 1 << 3, 1 << 4]),
+    ("TIM15", [PVD_LOCK, 1 << 6, 1 << 7]),
+    ("TIM16", [PVD_LOCK, 1 << 9, 1 << 10]),
+    ("TIM17", [PVD_LOCK, 1 << 12, 1 << 13]),
+];
+
+/// The timers with an OCREF clear, and the bits that connect the same to it.
+const CLEARS: [(&str, [u32; 3]); 3] = [
+    ("TIM1", [0, 1 << 15, 1 << 18]),
+    ("TIM2", [0, 1 << 16, 1 << 19]),
+    ("TIM3", [0, 1 << 17, 1 << 20]),
+];
 
 /// SYSCFG_CFGR3 with DMA1_MAP to DMA4_MAP and SYSCFG_CFGR4 with DMA5_MAP to
 /// DMA7_MAP, after reset: sections 10.1.3 and 10.1.4.
@@ -76,15 +101,42 @@ struct Syscfg {
     names: Names,
     gate: Gate,
     mapping: Mapping,
+    /// SYSCFG_CFGR1 but for MEM_MODE.
+    cfgr1: u32,
     cfgr2: u32,
     /// SYSCFG_CFGR3 and SYSCFG_CFGR4.
     requests: [u32; 2],
     /// The registers of [`FILTERS`].
     filters: [u32; 5],
-    /// The output of the voltage detector.
-    detector: NetId,
+    /// The outputs of the voltage detector, COMP1 and COMP2.
+    sources: [NetId; 3],
     /// The internal breaks of [`BREAKS`].
     breaks: [Output; 4],
+    /// The OCREF clears of [`CLEARS`].
+    clears: [Output; 3],
+    /// The timers' inputs that SYSCFG_CFGR1 selects a source for.
+    inputs: [Selected; 4],
+}
+
+/// An input of a timer, and its sources by a field of SYSCFG_CFGR1.
+#[derive(Clone)]
+struct Selected {
+    shift: u32,
+    /// The pin, COMP1 and COMP2.
+    sources: [NetId; 3],
+    output: Output,
+}
+
+impl Selected {
+    fn new(shift: u32, pin: &str, input: &str, cx: &mut Context) -> Self {
+        let sources = [pin, "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal));
+        Selected { shift, sources, output: Output::new(input, cx) }
+    }
+
+    /// The source with SYSCFG_CFGR1 at `cfgr1`, which has no other selected.
+    fn source(&self, cfgr1: u32) -> NetId {
+        self.sources[(cfgr1 >> self.shift & 0b11) as usize]
+    }
 }
 
 /// Add SYSCFG.
@@ -94,36 +146,51 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         names: Names::new(description),
         gate: cx.gate(&description.name),
         mapping: Mapping::new(chip),
+        cfgr1: 0,
         cfgr2: 0,
         requests: REQUESTS,
         filters: [0; 5],
-        detector: cx.signal("PVD_OUT"),
-        breaks: BREAKS.map(|timer| Output::new(&internal_break_of(timer), cx)),
+        sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT"].map(|signal| cx.signal(signal)),
+        breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
+        clears: CLEARS.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)),
+        inputs: [
+            Selected::new(2, &input_signal("TIM1_CH1"), &first_input_of("TIM1"), cx),
+            Selected::new(6, &input_signal("TIM3_CH1"), &first_input_of("TIM3"), cx),
+            Selected::new(8, "TIM1_ETR", &external_trigger_of("TIM1"), cx),
+            Selected::new(12, "TIM2_ETR", &external_trigger_of("TIM2"), cx),
+        ],
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(syscfg, behaviour));
 }
 
-/// Drive the timers' breaks, again when a register or the voltage detector
+/// Drive the timers' breaks and inputs, again when a register or a source
 /// changes.
 async fn behaviour(cx: Cx<Syscfg>) {
     loop {
-        let detector = cx.access(|syscfg, bus| {
+        let nets = cx.access(|syscfg, bus| {
             syscfg.drive_breaks(bus);
-            syscfg.detector
+            let cfgr1 = syscfg.cfgr1;
+            let inputs = syscfg.inputs.each_mut().map(|input| {
+                let source = input.source(cfgr1);
+                input.output.follow(source, bus);
+                source
+            });
+            syscfg.sources.into_iter().chain(inputs)
         });
-        first([cx.written(), cx.changed(detector)]).await;
+        first(iter::once(cx.written()).chain(nets.map(|net| cx.changed(net)))).await;
     }
 }
 
 impl Syscfg {
-    /// Section 10.1.2, PVD_LOCK: "1: PVD interrupt is connected to
-    /// TIM1/15/16/17 break input".
+    /// Section 10.1.2: PVD_LOCK connects the voltage detector to the breaks,
+    /// and the other bits a comparator to a break or an OCREF clear.
     fn drive_breaks(&mut self, cx: &mut BusCx) {
-        let detected = cx.nets.level(self.detector) == Level::High;
-        let breaks = detected && self.cfgr2 & PVD_LOCK != 0;
-        for output in &mut self.breaks {
-            output.set(if breaks { Drive::High } else { Drive::Low }, cx);
+        let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
+        let breaks = iter::zip(BREAKS, &mut self.breaks);
+        for ((_, bits), output) in breaks.chain(iter::zip(CLEARS, &mut self.clears)) {
+            let any = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
+            output.set(if any { Drive::High } else { Drive::Low }, cx);
         }
     }
 
@@ -160,20 +227,29 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
-                refuse(value & TIMERS != 0, "a source of a timer in SYSCFG_CFGR1")?;
+                refuse(value & TIM2_IC4_SRC != 0, "SYSCFG_CFGR1's TIM2_IC4_SRC")?;
+                refuse(value & ETR_SRC_TIM3 != 0, "SYSCFG_CFGR1's ETR_SRC_TIM3")?;
+                for shift in [2, 6] {
+                    let what = "COMP3, which the chip does not have, in SYSCFG_CFGR1";
+                    refuse(value >> shift & 0b11 == 0b11, what)?;
+                }
+                for shift in [8, 12] {
+                    let source = value >> shift & 0b111;
+                    refuse(source == 0b011, "the ADC as a timer's ETR in SYSCFG_CFGR1")?;
+                    refuse(source > 0b011, "a reserved ETR_SRC_TIMx in SYSCFG_CFGR1")?;
+                }
                 let what = "the ports on the AHB (SYSCFG_CFGR1 GPIO_AHB_SEL)";
                 refuse(value & GPIO_AHB_SEL != 0, what)?;
-                refuse(value & !MEM_MODE != 0, "a reserved bit of SYSCFG_CFGR1")?;
+                refuse(value & !(MEM_MODE | TIMERS) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 self.mapping.select(value, cx)?;
+                self.cfgr1 = value & TIMERS;
             }
             reg::CFGR2 => {
-                let what = "a comparator on a timer's break or OCREF in SYSCFG_CFGR2";
-                refuse(value & COMPARATORS != 0, what)?;
                 let locks = LOCKUP_LOCK | PVD_LOCK;
-                refuse(value & !locks != 0, "a reserved bit of SYSCFG_CFGR2")?;
-                // As on the PY32F030, whose manual has software set them and a
-                // system reset clear them. This one says nothing.
-                self.cfgr2 |= value;
+                refuse(value & !(COMPARATORS | locks) != 0, "a reserved bit of SYSCFG_CFGR2")?;
+                // The locks as on the PY32F030, whose manual has software set
+                // them and a system reset clear them. This one says nothing.
+                self.cfgr2 = value | self.cfgr2 & locks;
                 if self.cfgr2 & PVD_LOCK != 0 {
                     cx.shared_mut::<Shared>().detector_locked = true;
                 }
@@ -197,7 +273,7 @@ impl MemoryMapped for Syscfg {
         check_clock(self.gate, cx)?;
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
-            reg::CFGR1 => self.mapping.mode(cx),
+            reg::CFGR1 => self.mapping.mode(cx) | self.cfgr1,
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => self.requests[0],
             reg::CFGR4 => self.requests[1],
@@ -302,6 +378,19 @@ mod tests {
         assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(1));
     }
 
+    /// Sections 10.1.1 and 10.1.2: the bits for the timers' sources read back,
+    /// and software clears them.
+    #[test]
+    fn software_sets_and_clears_the_comparators_connections() {
+        let mut mcu = chip();
+        for (at, value) in [(reg::CFGR1, 0x1184), (reg::CFGR1, 0x2248), (reg::CFGR2, 0x1F_B6D8)] {
+            for value in [value, 0] {
+                mcu.write(SYSCFG + at, Size::Word, value).unwrap();
+                assert_eq!(mcu.read(SYSCFG + at, Size::Word), Ok(value));
+            }
+        }
+    }
+
     /// Sections 10.1.3 and 10.1.4: a field of 6 bits for each of the seven
     /// channels, 0x3F after reset.
     #[test]
@@ -344,10 +433,15 @@ mod tests {
     fn what_is_not_modelled_is_refused() {
         for (offset, value, what) in [
             (reg::CFGR1, 0b01, "MEM_MODE"),
-            (reg::CFGR1, 0b01 << 2, "a source of a timer"),
+            (reg::CFGR1, 0b11 << 2, "COMP3"),
+            (reg::CFGR1, 0b01 << 4, "TIM2_IC4_SRC"),
+            (reg::CFGR1, 0b11 << 6, "COMP3"),
+            (reg::CFGR1, 0b011 << 8, "the ADC as a timer's ETR"),
+            (reg::CFGR1, 0b100 << 12, "a reserved ETR_SRC_TIMx"),
+            (reg::CFGR1, 0b001 << 16, "ETR_SRC_TIM3"),
             (reg::CFGR1, GPIO_AHB_SEL, "GPIO_AHB_SEL"),
             (reg::CFGR1, 1 << 20, "a reserved bit of SYSCFG_CFGR1"),
-            (reg::CFGR2, 1 << 20, "a comparator on a timer's break"),
+            (reg::CFGR2, 1 << 21, "a reserved bit of SYSCFG_CFGR2"),
             (reg::CFGR2, 1 << 5, "a reserved bit of SYSCFG_CFGR2"),
             (reg::CFGR3, 0x3F3F_3F01, "a reserved DMA request"),
             (reg::CFGR4, 0x0033_3F3F, "a reserved DMA request"),

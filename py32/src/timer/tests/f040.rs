@@ -455,3 +455,141 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         lists(&caps, registers);
     }
 }
+
+// ---- the comparators ----
+
+const SYSCFG: u32 = 0x4001_0000;
+
+/// The chip with both comparators low from cycle 200 on: PC0 and PB12 at 1 V
+/// against PC4 and PC1 at 2 V. RM sections 16.4.1 and 16.4.3 have them as
+/// COMP1's INPSEL 0 and INNSEL 8, and COMP2's INPSEL 9 and INNSEL 1.
+fn chip_with_comparators(base: u32) -> Chip {
+    let mut b = chip(base);
+    let gnd = b.mcu.rails.gnd;
+    for (pin, volts) in [("PC0", 1.0), ("PC4", 2.0), ("PB12", 1.0), ("PC1", 2.0)] {
+        let net = b.mcu.pad(pin).unwrap();
+        b.mcu.sim.add_source(net, gnd, volts);
+    }
+    b.or(0x4002_1040, 0b11 << 20); // RCC_APBENR2: COMP1 and COMP2
+    b.or(0x4001_0200, 8 << 2 | 1).or(0x4001_0210, 9 << 6 | 1 << 2 | 1);
+    b.at(200);
+    b
+}
+
+/// Put the positive input of COMP1 or COMP2 at `volts`.
+fn compare(b: &mut Chip, comparator: usize, volts: f64) {
+    let (net, gnd) = (b.mcu.pad(["PC0", "PB12"][comparator - 1]).unwrap(), b.mcu.rails.gnd);
+    let source = b.mcu.nets().source_between(net, gnd).unwrap();
+    b.mcu.sim.set_source(source, volts);
+}
+
+/// RM section 10.1.2, COMPx_BRK_TIMy: "COMP1 output is used as TIM1 break
+/// input", and the same for COMP2, TIM15, TIM16 and TIM17. The table has TIM1
+/// for bit 12, whose name is COMP1_BRK_TIM17.
+#[test]
+fn a_comparator_that_syscfg_connects_breaks_its_timer() {
+    let bits = [[3, 4], [6, 7], [9, 10], [12, 13]];
+    for (index, (base, pin, af)) in BREAKS.into_iter().enumerate() {
+        for comparator in [1, 2] {
+            for (connected, &bit) in bits.iter().flatten().enumerate() {
+                let mut b = chip_with_comparators(base);
+                alternate(&mut b, pin, af);
+                drive(&mut b, pin);
+                b.or(SYSCFG + 4, 1 << bit);
+                b.set(reg::BDTR, MOE | BKE | BKP).at(300);
+                assert_eq!(b.read(reg::BDTR) & MOE, MOE);
+                compare(&mut b, comparator, 3.0);
+                b.at(320);
+                let broken = connected == 2 * index + comparator - 1;
+                let expected = if broken { (0, BIF) } else { (MOE, 0) };
+                let found = (b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF);
+                assert_eq!(found, expected, "{base:#x}, COMP{comparator}, bit {bit}");
+            }
+        }
+    }
+}
+
+/// RM section 10.1.2, COMPx_Ocref_CLR_TIMy: "COMP1 output is used as the TIM1
+/// ocref_clr input", and the same for COMP2, TIM2 and TIM3.
+#[test]
+fn a_comparator_that_syscfg_connects_clears_ocxref() {
+    let timers = [(TIM1_BASE, "PA8", 2), (TIM2_BASE, "PA0", 2), (TIM3_BASE, "PA6", 1)];
+    for (index, (base, pin, af)) in timers.into_iter().enumerate() {
+        for comparator in [1, 2] {
+            for bit in 15..=20 {
+                let mut b = chip_with_comparators(base);
+                alternate(&mut b, pin, af);
+                b.or(SYSCFG + 4, 1 << bit);
+                b.set(reg::ARR, 99).set(reg::CCR1, 80);
+                b.set(reg::CCMR1, oc1m(mode::PWM1) | timer::OC1CE).set(reg::CCER, CC1E);
+                if base == TIM1_BASE {
+                    b.set(reg::BDTR, MOE);
+                }
+                b.at(300).set(reg::CR1, CEN).at(320);
+                let net = b.mcu.pad(pin).unwrap();
+                assert_eq!(b.mcu.nets().level(net), Level::High);
+                compare(&mut b, comparator, 3.0);
+                b.at(330);
+                let clears = bit as usize == 15 + index + 3 * (comparator - 1);
+                let expected = if clears { Level::Low } else { Level::High };
+                assert_eq!(b.mcu.nets().level(net), expected, "{base:#x} {comparator} {bit}");
+                // Until the next period, once the comparator is low.
+                compare(&mut b, comparator, 1.0);
+                b.at(410);
+                assert_eq!(b.mcu.nets().level(net), Level::High);
+            }
+        }
+    }
+}
+
+/// RM section 10.1.1, TIM1_IC1_SRC and TIM3_IC1_SRC: "00: from TIM1_CH1 IO",
+/// "01: from comp 1", "10: from comp 2". The table calls TIM3 "TIM13".
+#[test]
+fn syscfg_selects_what_channel_1_captures() {
+    for (base, pin, af, shift) in [(TIM1_BASE, "PA8", 2, 2), (TIM3_BASE, "PA6", 1, 6)] {
+        for select in 0..3 {
+            let mut b = chip_with_comparators(base);
+            alternate(&mut b, pin, af);
+            let driver = drive(&mut b, pin);
+            b.or(SYSCFG, select << shift);
+            b.at(250).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(300).set(reg::CR1, CEN);
+            for raised in 0..3 {
+                match raised {
+                    0 => b.mcu.drive(driver, Drive::High),
+                    comparator => compare(&mut b, comparator, 3.0),
+                }
+                let now = b.mcu.cycles();
+                b.at(now + 10);
+                let captured = b.read(reg::SR) & ccif(1) != 0;
+                assert_eq!(captured, raised == select as usize, "{base:#x} {select} {raised}");
+                b.read(reg::CCR1);
+            }
+        }
+    }
+}
+
+/// RM section 10.1.1, ETR_SRC_TIM1 and ETR_SRC_TIM2: "000: ETR sourced from
+/// GPIO", "001: ETR originated from COMP1" and "010: ETR derived from COMP2".
+#[test]
+fn syscfg_selects_the_source_of_etr() {
+    for (base, pin, shift) in [(TIM1_BASE, "PA12", 8), (TIM2_BASE, "PA0", 12)] {
+        for select in 0..3 {
+            let mut b = chip_with_comparators(base);
+            alternate(&mut b, pin, 2);
+            let driver = drive(&mut b, pin);
+            b.or(SYSCFG, select << shift);
+            b.at(250).set(reg::SMCR, ECE).at(300).set(reg::CR1, CEN);
+            let mut counts = Vec::new();
+            for raised in 0..3 {
+                match raised {
+                    0 => b.mcu.drive(driver, Drive::High),
+                    comparator => compare(&mut b, comparator, 3.0),
+                }
+                let now = b.mcu.cycles();
+                counts.push(b.at(now + 10).read(reg::CNT));
+            }
+            let expected = [[1, 1, 1], [0, 1, 1], [0, 0, 1]][select as usize];
+            assert_eq!(counts, expected, "{base:#x}, {select}");
+        }
+    }
+}

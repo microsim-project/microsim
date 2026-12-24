@@ -11,8 +11,9 @@
 //! after reset. The model takes the width from the former, and TIM2's reset
 //! value from the latter.
 //!
-//! The voltage detector breaks TIM1, TIM15, TIM16 and TIM17 through
-//! SYSCFG_CFGR2 (see [`crate::syscfg::f040`]).
+//! The voltage detector and the comparators break TIM1, TIM15, TIM16 and TIM17
+//! through SYSCFG, which also gives other timers a comparator as an input, as
+//! ETR or as OCREF clear (see [`crate::syscfg::f040`]).
 //!
 //! Not modelled, and a fault: TIM3's ETR, which application note AN1034E V1.7
 //! section 13 has disabled in chips before version C, and what the PY32F030's
@@ -40,11 +41,11 @@ pub const TIM1: Capabilities = Capabilities {
     // reserves ITR1, and in the Chinese manual V0.4 ITR0 too, but the tables
     // of both have all four.
     triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
-    // ETR_SRC_TIM1 in SYSCFG_CFGR1 selects the pin.
-    external_trigger: false,
-    // Section 10.1.2: only a comparator that SYSCFG_CFGR2 connects drives
-    // OCREF_CLR.
-    clear_input: ClearInput::Unconnected,
+    // Section 10.1.1: ETR_SRC_TIM1 and TIM1_IC1_SRC in SYSCFG_CFGR1.
+    external_trigger: true,
+    first_input: true,
+    // Section 10.1.2: SYSCFG_CFGR2 connects the comparators to OCREF_CLR.
+    clear_input: ClearInput::Signal,
     // Section 19.4.5.
     shows_edges: true,
     ..super::TIM1
@@ -54,7 +55,10 @@ pub const TIM1: Capabilities = Capabilities {
 pub const TIM3: Capabilities = Capabilities {
     // Table 20-2.
     triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
-    clear_input: ClearInput::Unconnected,
+    // Section 10.1.1: TIM3_IC1_SRC in SYSCFG_CFGR1.
+    first_input: true,
+    // Section 10.1.2.
+    clear_input: ClearInput::Signal,
     // Section 20.4.5.
     shows_edges: true,
     ..super::TIM3
@@ -68,6 +72,10 @@ pub const TIM2: Capabilities = Capabilities {
     // Section 20.4.3. TS 111 is ETRF in the Chinese manual V0.4 and reserved in
     // the English one, whose section 20.3.13 has ETR as a trigger.
     smcr: 0xFFFF,
+    // Section 10.1.1: ETR_SRC_TIM2 in SYSCFG_CFGR1. TIM2_IC4_SRC there is for
+    // channel 4.
+    external_trigger: true,
+    first_input: false,
     // Table 20-2.
     triggers: [Some("TIM1_TRGO"), Some("TIM15_TRGO"), Some("TIM3_TRGO"), Some("TIM14_CH1")],
     ..TIM3
