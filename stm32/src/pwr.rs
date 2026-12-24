@@ -222,7 +222,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Change, Cursor, Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::gate::Gate;
+use crate::gate::{self, Gate};
 use crate::rcc::lanes;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, reset,
@@ -1142,6 +1142,7 @@ impl Pwr {
         }
         self.entered = cx.clock.time_of_edge(cx.cycle);
         cx.gate(Pwr::stopped(cx), false);
+        gate::stop_sysclk(true, cx);
         Ok(())
     }
 
@@ -1237,6 +1238,7 @@ impl Peripheral for Pwr {
         if cx.cycle >= cycle {
             self.starts = None;
             cx.gate(Pwr::stopped(cx), true);
+            gate::stop_sysclk(false, cx);
         } else if let Some(waker) = &self.waker {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));

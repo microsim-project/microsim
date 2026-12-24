@@ -44,10 +44,12 @@
 //! [`Clocks::timer_divider`](crate::clocks::Clocks::timer_divider).
 //!
 //! On the G071's revision B, "TIM16 and TIM17 are unduly clocked by SYSCLK"
-//! whatever the prescalers (ES0418 rev 6 section 2.8.6). RCC refuses to have
-//! either clocked with an AHB prescaler above 1, as the model counts HCLK
-//! cycles. Counting with an APB prescaler above 4, where the timers are no
-//! longer "fully functional", is a finding.
+//! whatever the prescalers (ES0418 rev 6 section 2.8.6), as a revision B
+//! STM32G071 on a NUCLEO-G071RB does with HPRE 2 and 4. Each counts in a clock
+//! domain of its own, which RCC runs at SYSCLK while its gate is open and Stop
+//! mode does not stop SYSCLK (see [`crate::gate`]). Counting with SYSCLK above
+//! four times PCLK, where the timers are no longer "fully functional", is a
+//! finding.
 //!
 //! The counter starts one CK_PSC cycle after CEN is set (section 18.3.1,
 //! figures 168 and 169) and steps once every PSC + 1 CK_PSC cycles, the
@@ -3180,10 +3182,10 @@ impl Regs {
 
     // ---- the trigger outputs ----
 
-    /// HCLK cycles per cycle of the timer clock: see
+    /// The timer's domain's cycles per cycle of the timer clock: see
     /// [`Clocks::timer_divider`](crate::clocks::Clocks::timer_divider).
     ///
-    /// SYSCLK is HCLK, as RCC refuses an AHB prescaler above 1 for a timer on
+    /// A timer on SYSCLK counts each cycle of its domain, which runs at
     /// SYSCLK.
     fn timer_clock(&self, cx: &BusCx) -> u64 {
         if self.caps.on_sysclk {

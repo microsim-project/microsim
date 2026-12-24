@@ -685,38 +685,87 @@ fn tim16_and_tim17_count_sysclk_on_revision_b_only() {
 /// SYSCLK-to-PCLK frequency ratio remains smaller than or equal to four".
 #[test]
 fn a_ratio_of_sysclk_to_pclk_above_4_is_a_finding_for_tim16_on_revision_b() {
-    let start = |name: &str| {
+    let start = |name: &str, cfgr: u32| {
         let mut mcu = revision(name);
-        write(&mut mcu, CFGR, PPRE_8).unwrap();
+        write(&mut mcu, CFGR, cfgr).unwrap();
         write(&mut mcu, TIM16, 1)?;
         let end = mcu.now() + Time::from_us(1);
         mcu.advance_to(end)
     };
-    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = start("B")
-    else {
-        panic!("no finding")
-    };
-    assert_eq!(kind, FindingKind::Erratum);
-    assert!(by.contains("ES0418 rev 6 section 2.8.6"), "{by}");
-    assert_eq!(start("Y"), Ok(Stop::Deadline));
+    // SYSCLK at 8 times PCLK, by the APB prescaler alone or by both.
+    for cfgr in [PPRE_8, HPRE_2 | PPRE_4] {
+        let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+            start("B", cfgr)
+        else {
+            panic!("no finding with {cfgr:#x}")
+        };
+        assert_eq!(kind, FindingKind::Erratum);
+        assert!(by.contains("ES0418 rev 6 section 2.8.6"), "{by}");
+        assert_eq!(start("Y", cfgr), Ok(Stop::Deadline));
+    }
+    assert_eq!(start("B", HPRE_2 | 0b100 << 12), Ok(Stop::Deadline), "4 times PCLK");
 }
 
-/// On revision B the model refuses an AHB prescaler with TIM16 or TIM17
-/// clocked, as it counts HCLK cycles, not SYSCLK's: ES0418 rev 6 section 2.8.6.
+/// What the counters of TIM15 and TIM16 count in 10 µs after RCC_CFGR is
+/// written with `cfgr`.
+fn counted_with(mcu: &mut Standalone, cfgr: u32) -> [u32; 2] {
+    write(mcu, CFGR, cfgr).unwrap();
+    for timer in [TIM15, TIM16] {
+        write(mcu, timer + 0x24, 0).unwrap();
+        write(mcu, timer, 1).unwrap();
+    }
+    let start = mcu.now();
+    assert_eq!(mcu.advance_to(start + Time::from_us(10)), Ok(Stop::Deadline));
+    [TIM15, TIM16].map(|timer| mcu.read(timer + 0x24, Size::Word).unwrap())
+}
+
+/// On revision B, TIM16 and TIM17 count SYSCLK with the AHB prescaler above
+/// 1 too, where TIM15 counts TIMPCLK. On revision Y all count TIMPCLK.
+///
+/// ES0418 rev 6 section 2.8.6. A revision B STM32G071 on a NUCLEO-G071RB,
+/// with SYSCLK at 16 MHz, counted 0x7DF on TIM2 and 0xFBE on TIM16 with HPRE
+/// 2, 0x1F7C on TIM16 with HPRE 4, and 0x7E2 and 0xFC4 with HPRE 2 and PPRE 2
+/// (ENG-1147, 2026-12-24).
 #[test]
-fn an_ahb_prescaler_is_refused_with_tim16_or_tim17_clocked_on_revision_b() {
-    let what = "an AHB prescaler (RCC_CFGR HPRE) above 1 while TIM16 or TIM17 is clocked, which \
-                are on SYSCLK on revision B (ES0418 rev 6 section 2.8.6)";
-    let mut mcu = revision("B");
-    assert_eq!(write(&mut mcu, CFGR, HPRE_2), refused("RCC", what));
+fn tim16_counts_sysclk_with_an_ahb_prescaler_on_revision_b() {
+    const HPRE_4: u32 = 0b1001 << 8;
+    const PPRE_2: u32 = 0b100 << 12;
+    // 10 µs, but for a cycle or two of the accesses.
+    let near = |[tim15, tim16]: [u32; 2], [hz15, hz16]: [u32; 2]| {
+        tim15.abs_diff(hz15 / 100_000) <= 2 && tim16.abs_diff(hz16 / 100_000) <= 2
+    };
+    for (cfgr, b, y) in [
+        (HPRE_2, [8_000_000, 16_000_000], [8_000_000; 2]),
+        (HPRE_4, [4_000_000, 16_000_000], [4_000_000; 2]),
+        (HPRE_2 | PPRE_2, [8_000_000, 16_000_000], [8_000_000; 2]),
+        (0, [16_000_000; 2], [16_000_000; 2]),
+    ] {
+        let found = counted_with(&mut revision("B"), cfgr);
+        assert!(near(found, b), "revision B, {cfgr:#x}: {found:?}");
+        let found = counted_with(&mut revision("Y"), cfgr);
+        assert!(near(found, y), "revision Y, {cfgr:#x}: {found:?}");
+    }
+}
 
+/// On revision B, TIM16 counts on at SYSCLK as the AHB prescaler changes
+/// under it, and stands still while its clock is off.
+#[test]
+fn tim16_follows_sysclk_as_hpre_changes_and_holds_without_its_clock() {
     let mut mcu = revision("B");
-    write(&mut mcu, APBENR2, 0).unwrap();
+    write(&mut mcu, TIM16, 1).unwrap();
+    let start = mcu.now();
+    mcu.advance_to(start + Time::from_us(10)).unwrap();
     write(&mut mcu, CFGR, HPRE_2).unwrap();
-    write(&mut mcu, APBENR2, 1 << 16).unwrap();
-    assert_eq!(write(&mut mcu, APBENR2, 1 << 18), refused("RCC", what));
-
-    assert_eq!(write(&mut revision("Y"), CFGR, HPRE_2), Ok(()));
+    mcu.advance_to(start + Time::from_us(20)).unwrap();
+    let count = mcu.read(TIM16 + 0x24, Size::Word).unwrap();
+    assert!(count.abs_diff(320) <= 2, "{count}");
+    // TIM16EN cleared, with the counter stopped first.
+    write(&mut mcu, TIM16, 0).unwrap();
+    let held = mcu.read(TIM16 + 0x24, Size::Word).unwrap();
+    write(&mut mcu, APBENR2, 1 << 11 | 1 << 16 | 1 << 18).unwrap();
+    mcu.advance_to(start + Time::from_us(30)).unwrap();
+    write(&mut mcu, APBENR2, 1 << 11 | 0b111 << 16).unwrap();
+    assert_eq!(mcu.read(TIM16 + 0x24, Size::Word), Ok(held));
 }
 
 /// RM0444 rev 6 section 22.4.3: with OCCS clear, OCREF clear is by the

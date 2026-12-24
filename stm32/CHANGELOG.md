@@ -4,6 +4,10 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071 revision B: TIM16 and TIM17 count SYSCLK with the AHB prescaler
+  above 1 too, as the chip does, where RCC refused the prescaler while either
+  was clocked. A SYSCLK above four times PCLK, from both prescalers, is the
+  erratum's finding.
 - STM32G071: TIM16's TI1SEL selects the RTC's wakeup timer, which rises
   with WUTF whether WUTIE is set or not, as on a revision B chip. It faulted
   before.

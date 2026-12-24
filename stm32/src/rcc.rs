@@ -46,8 +46,8 @@
 //!
 //! The peripheral clock enable registers switch the clock gates of the
 //! peripherals, from [`Description::gates`] (see [`crate::gate`]). On the
-//! G071's revision B, TIM16's and TIM17's refuse to open with an AHB prescaler
-//! above 1: see [`crate::timer`].
+//! G071's revision B, TIM16's and TIM17's run their timers at SYSCLK, which
+//! RCC keeps up as SYSCLK and the AHB prescaler change: see [`crate::timer`].
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
 //! reset, and which only a power reset clears (section 6.4.23), on the G0 but
@@ -493,13 +493,6 @@ fn ppre(cfgr: u32) -> u64 {
         n => 1 << (n - 3),
     }
 }
-
-/// An AHB prescaler above 1 with a timer clocked that is on SYSCLK: the model
-/// counts HCLK cycles.
-const TIMER_ON_SYSCLK: PeripheralFault = PeripheralFault::Unmodelled {
-    what: "an AHB prescaler (RCC_CFGR HPRE) above 1 while TIM16 or TIM17 is clocked, which are on \
-           SYSCLK on revision B (ES0418 rev 6 section 2.8.6)",
-};
 
 /// HCLK's rate, from SYSCLK at `numerator / denominator`.
 fn hclk((numerator, denominator): (Rate, u64), cfgr: u32) -> Result<Rate, PeripheralFault> {
@@ -1403,10 +1396,6 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(cr, source, cfgr)?;
-        let shared = cx.shared::<Shared>();
-        if hpre(cfgr) > 1 && shared.on_sysclk.iter().any(|&gate| shared.gates.is_on(gate)) {
-            return Err(TIMER_ON_SYSCLK);
-        }
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
         let phase = self.hse_edges(source);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
@@ -1426,6 +1415,12 @@ impl Rcc {
             }
             None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
+        }
+        if changed || source != self.sws || hpre(cfgr) != hpre(self.cfgr) {
+            let edge = phase.unwrap_or_else(|| cx.time());
+            let sysclk = gate::sysclk(hpre(cfgr), rate.hz, edge);
+            cx.shared_mut::<Shared>().hpre = hpre(cfgr);
+            gate::follow_sysclk(sysclk, cx);
         }
         if source != self.sws {
             let now = cx.clock.time_of_edge(cx.cycle);
@@ -1789,11 +1784,8 @@ impl Rcc {
         }
         // TODO: check on hardware how many cycles pass before a newly
         // clocked peripheral can be accessed. The model allows it at once.
-        for (bit, peripheral, gate) in &enable.gates {
+        for (bit, peripheral, _) in &enable.gates {
             let on = new >> bit & 1 != 0;
-            if on && hpre(self.cfgr) > 1 && cx.shared::<Shared>().on_sysclk.contains(gate) {
-                return Err(TIMER_ON_SYSCLK);
-            }
             if *peripheral == "FLASH" && !on {
                 // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared
                 // when the flash memory is in power down mode".
@@ -2047,6 +2039,10 @@ impl Peripheral for Rcc {
         self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
             enable.value = enable.reset;
+        }
+        // The gates close, and the timers on SYSCLK follow the chip again.
+        for (domain, _) in cx.shared::<Shared>().gates.sysclk_domains() {
+            cx.stop_oscillator(domain);
         }
         self.resets.reset();
         Ok(())

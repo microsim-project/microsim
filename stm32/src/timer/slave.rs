@@ -334,8 +334,8 @@ impl Regs {
         shared.clocks.hold_pclk(on);
         // ES0418 rev 6 section 2.8.6: the timer is "fully functional as long as
         // the SYSCLK-to-PCLK frequency ratio remains smaller than or equal to
-        // four". SYSCLK is HCLK here.
-        if on && self.caps.on_sysclk && shared.clocks.apb_divider() > 4 {
+        // four".
+        if on && self.caps.on_sysclk && shared.hpre * shared.clocks.apb_divider() > 4 {
             cx.report(Finding::erratum(cx.time(), TOO_SLOW_A_PCLK));
         }
     }

@@ -596,3 +596,29 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
         assert_eq!(b.read(RCC_CSR) & 1 << 29, 1 << 29, "IWDGRSTF");
     }
 }
+
+/// TIM16 holds its count in Stop mode, on revision B, where SYSCLK clocks it,
+/// as on the others.
+///
+/// RM0444 rev 6 table 31: in Stop mode "all clocks in the VCORE domain are
+/// stopped". ES0418 rev 6 section 2.8.6: on revision B, "TIM16 and TIM17 are
+/// unduly clocked by SYSCLK".
+#[test]
+fn tim16_stands_still_in_stop_on_every_revision() {
+    const TIM16: u32 = 0x4001_4400;
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    for revision in ["B", "Y"] {
+        let mut b = bench_as(Config::new(device()).revision(revision).unwrap());
+        // TIM16EN, and the counter at 1 MHz: PSC 15, with an update to load it.
+        b.set(RCC_APBENR2, 1 << 17).set(TIM16 + 0x28, 15).set(TIM16 + 0x14, 1);
+        b.set(TIM16 + 0x2C, 0xFFFF).set(TIM16, 1);
+        let start = b.mcu.sim.now();
+        b.stop().after(Time::from_ms(20));
+        assert!(b.stopped());
+        b.wake();
+        let asleep = b.went(Level::Low) - b.went(Level::High);
+        let awake = (b.mcu.sim.now() - start - asleep).as_ps() / 1_000_000;
+        let count = u64::from(b.read(TIM16 + 0x24));
+        assert!(count.abs_diff(awake) <= 2, "revision {revision}: {count} in {awake} µs awake");
+    }
+}

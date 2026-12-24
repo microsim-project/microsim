@@ -6,12 +6,17 @@
 //! peripheral holds where it was behind a closed gate, and says what that does
 //! to it with a [`Hold`]. Any other peripheral keeps its gate open while it
 //! runs.
+//!
+//! A timer that SYSCLK clocks, by an erratum of the G071's revision B, has an
+//! oscillator domain instead, which follows SYSCLK: see [`sysclk`]. RCC starts
+//! and stops it as the gate opens and closes, and as Stop mode stops SYSCLK.
 // TODO: give the other peripherals a domain too.
 
 use microsim_core::PeripheralFault;
-use microsim_core::chip::DomainId;
+use microsim_core::chip::{DomainId, OscillatorSource};
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
 
 use crate::Shared;
 
@@ -62,7 +67,16 @@ struct State {
     /// How often it opened.
     openings: u64,
     hold: Hold,
-    domain: Option<DomainId>,
+    domain: Option<Domain>,
+}
+
+/// The clock domain behind a gate.
+#[derive(Clone, Copy, Debug)]
+enum Domain {
+    /// Gated from the chip's clock.
+    Gated(DomainId),
+    /// An oscillator that runs at SYSCLK while the gate is open.
+    Sysclk(DomainId),
 }
 
 /// The state of every gate of a chip.
@@ -90,7 +104,23 @@ impl Gates {
     /// Have `gate` stop and start the clock of `domain`. Panics for
     /// [`Gate::ALWAYS_ON`].
     pub fn set_domain(&mut self, gate: Gate, domain: DomainId) {
-        self.0[Gates::index(gate)].domain = Some(domain);
+        self.0[Gates::index(gate)].domain = Some(Domain::Gated(domain));
+    }
+
+    /// Have `gate` start and stop the oscillator `domain`, which runs at
+    /// SYSCLK: see [`sysclk`]. Panics for [`Gate::ALWAYS_ON`].
+    pub fn set_sysclk_domain(&mut self, gate: Gate, domain: DomainId) {
+        self.0[Gates::index(gate)].domain = Some(Domain::Sysclk(domain));
+    }
+
+    /// The oscillators that run at SYSCLK, by their gates, and whether those
+    /// are open.
+    pub fn sysclk_domains(&self) -> Vec<(DomainId, bool)> {
+        let domains = self.0.iter().filter_map(|state| match state.domain {
+            Some(Domain::Sysclk(domain)) => Some((domain, state.on)),
+            _ => None,
+        });
+        domains.collect()
     }
 
     fn index(gate: Gate) -> usize {
@@ -166,9 +196,61 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         let state = &mut cx.shared_mut::<Shared>().gates.0[index];
         (state.on, state.opened) = (on, opened);
         state.openings += u64::from(on);
-        if let Some(domain) = state.domain {
-            cx.gate(domain, on);
+        let domain = state.domain;
+        match domain {
+            Some(Domain::Gated(domain)) => cx.gate(domain, on),
+            Some(Domain::Sysclk(_)) if cx.shared::<Shared>().sysclk_stopped => {}
+            Some(Domain::Sysclk(domain)) if on => {
+                let source = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
+                cx.switch_oscillator(domain, source);
+            }
+            Some(Domain::Sysclk(domain)) => cx.stop_oscillator(domain),
+            None => {}
         }
     }
     Ok(())
+}
+
+/// Run the oscillators at SYSCLK whose gates are open from `source`, unless
+/// Stop mode stops them.
+pub fn follow_sysclk(source: OscillatorSource, cx: &mut BusCx) {
+    if cx.shared::<Shared>().sysclk_stopped {
+        return;
+    }
+    for (domain, on) in cx.shared::<Shared>().gates.sysclk_domains() {
+        if on {
+            cx.switch_oscillator(domain, source);
+        }
+    }
+}
+
+/// Stop the oscillators at SYSCLK as Stop mode stops SYSCLK, or start those
+/// whose gates are open as it starts again, from the chip's edge being
+/// processed.
+pub fn stop_sysclk(stopped: bool, cx: &mut BusCx) {
+    if stopped {
+        for (domain, on) in cx.shared::<Shared>().gates.sysclk_domains() {
+            if on {
+                cx.stop_oscillator(domain);
+            }
+        }
+    }
+    cx.shared_mut::<Shared>().sysclk_stopped = stopped;
+    if !stopped {
+        let source = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
+        follow_sysclk(source, cx);
+    }
+}
+
+/// SYSCLK, as the source of an oscillator domain.
+///
+/// With an AHB prescaler of `hpre` and HCLK at `hclk_hz` with an edge at
+/// `edge`, that is the chip's own clock if they are the same, and a clock of
+/// `hpre` edges for each of HCLK's otherwise.
+pub fn sysclk(hpre: u64, hclk_hz: u64, edge: Time) -> OscillatorSource {
+    if hpre == 1 {
+        OscillatorSource::Chip
+    } else {
+        OscillatorSource::Phased { hz: hclk_hz * hpre, phase: edge, lead: None }
+    }
 }
