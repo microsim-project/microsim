@@ -580,6 +580,10 @@ pub struct Description {
     pub flash: (u32, u32),
     #[doc(hidden)]
     pub ram: (u32, u32),
+    /// The CCM SRAM, its address and size, on a chip that has it: RAM that
+    /// only the core reaches.
+    #[doc(hidden)]
+    pub ccm: Option<(u32, u32)>,
     #[doc(hidden)]
     pub peripherals: Vec<PeripheralDescription>,
     /// Every clock enable bit in RCC, whether or not its peripheral has a
@@ -1283,6 +1287,10 @@ impl Description {
             reset_hz,
             flash,
             ram: memory("sram")?,
+            ccm: match chip.memories.iter().any(|memory| memory.name == "ccm") {
+                true => Some(memory("ccm")?),
+                false => None,
+            },
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
@@ -2512,6 +2520,9 @@ fn describe<K>(
     // refuses other values.
     // TODO: the other boot modes (system memory, SRAM).
     builder.memory("flash", flash, flash_size, false, 0xFF).memory("ram", ram, ram_size, true, 0);
+    if let Some((ccm, ccm_size)) = chip.ccm {
+        builder.core_ram("ccm", ccm, ccm_size, 0);
+    }
     if !matches!(chip.core, CoreConfig::Armv8m(_)) {
         builder.alias(0, "flash");
     }

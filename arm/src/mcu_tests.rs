@@ -770,11 +770,14 @@ const BX_R4: &[u8] = thumb_asm!(
 struct GuardRegs {
     guard: Guard,
     read: Option<u32>,
+    /// The last read of a bus master found nothing there.
+    bus_error: bool,
 }
 
+/// Reads 1 if the last read of the bus master found nothing there.
 impl MemoryMapped for GuardRegs {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(0)
+        Ok(u32::from(self.bus_error))
     }
 
     fn write(
@@ -802,7 +805,8 @@ async fn guarding(cx: Cx<GuardRegs>) {
     loop {
         cx.written().await;
         if let Some(addr) = cx.regs(|regs| regs.read.take()) {
-            cx.bus_read(addr, Size::Word).await.unwrap();
+            let answer = cx.bus_read(addr, Size::Word).await;
+            cx.regs(|regs| regs.bus_error = answer.is_err());
         }
     }
 }
@@ -813,13 +817,23 @@ const GUARDED: &str = "an access that the guard stops";
 /// then write to it if `writes`, or has a bus master read it for `None`.
 /// Whether that went through.
 fn reach(guard: (Option<(u32, u32)>, bool), code: Option<u32>, addr: u32, writes: bool) -> bool {
-    let guard = Guard { private: guard.0, own_code: guard.1, what: GUARDED };
+    let (private, own_code) = guard;
+    reach_with(
+        Guard { private, own_code, read_only: Vec::new(), what: GUARDED },
+        code,
+        addr,
+        writes,
+    )
+}
+
+/// As [`reach`], with the guard `guard`.
+fn reach_with(guard: Guard, code: Option<u32>, addr: u32, writes: bool) -> bool {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
-    let regs = GuardRegs { guard, read: None };
+    let regs = GuardRegs { guard, read: None, bus_error: false };
     let id = builder.peripheral("GUARD", LED, LED + 3, Async::new(regs, guarding));
     builder.programs(id, "flash");
     let mut mcu = Standalone::new(builder).unwrap();
@@ -879,6 +893,55 @@ fn only_its_own_code_reaches_a_memory_whose_guard_says_so() {
     }
     assert!(!reach(guard, None, FLASH + 0x800, false));
     assert!(reach(guard, None, RAM + 0x100, false));
+}
+
+/// An area that takes no writes is read by the core and the bus masters,
+/// whatever code reads it, and a write to any of its bytes faults.
+#[test]
+fn nothing_writes_to_a_read_only_area() {
+    let read_only = vec![(FLASH + 0x800, FLASH + 0x803), (FLASH + 0xC00, FLASH + 0xFFF)];
+    let guard = Guard { private: None, own_code: false, read_only, what: GUARDED };
+    let reaches = |code, addr, writes| reach_with(guard.clone(), code, addr, writes);
+    for code in [Some(FLASH + 0x400), Some(RAM), Some(FLASH + 0x900)] {
+        for addr in [FLASH + 0x800, 0xC00, FLASH + 0xFFC] {
+            assert!(reaches(code, addr, false), "{code:x?} {addr:#x}");
+            assert!(!reaches(code, addr, true), "{code:x?} {addr:#x}");
+        }
+        assert!(reaches(code, FLASH + 0x804, true));
+        assert!(reaches(code, FLASH + 0xBFC, true));
+    }
+    assert!(reaches(None, FLASH + 0x800, false));
+}
+
+/// RAM that only the core reaches holds what the core writes, and a bus
+/// master that reads it finds nothing there, an access that faults.
+#[test]
+fn a_bus_master_finds_nothing_in_ram_that_only_the_core_reaches() {
+    const CORE_RAM: u32 = 0x1000_0000;
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0)
+        .core_ram("core", CORE_RAM, 0x400, 0);
+    let guard = Guard { private: None, own_code: false, read_only: Vec::new(), what: GUARDED };
+    let regs = GuardRegs { guard, read: None, bus_error: false };
+    let id = builder.peripheral("GUARD", LED, LED + 3, Async::new(regs, guarding));
+    builder.programs(id, "flash");
+    let mut mcu = Standalone::new(builder).unwrap();
+    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    // STR R1, [R0] and B . after it, from RAM.
+    let data: Vec<u8> = [0x6001_u16, 0xE7FE].iter().flat_map(|half| half.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: RAM, data }]).unwrap();
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4]) = (CORE_RAM + 0x10, 0x1234_5678, RAM | 1);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.read(CORE_RAM + 0x10, Size::Word), Ok(0x1234_5678));
+    mcu.write(LED, Size::Word, CORE_RAM + 0x10).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.read(LED, Size::Word), Ok(1));
+    mcu.write(LED, Size::Word, RAM).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.read(LED, Size::Word), Ok(0));
 }
 
 #[test]

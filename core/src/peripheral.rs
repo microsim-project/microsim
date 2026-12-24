@@ -153,7 +153,8 @@ pub enum MemoryRequest {
     /// holds. What it holds then is what it held at power-on.
     PowerOff(u32),
     /// Have the guard of the memory at this address be `guard`, in place of
-    /// the one it has. `None` lets every access through.
+    /// the one it has. `None` lets every access through. Any peripheral may
+    /// ask it, of any memory.
     Guard { addr: u32, guard: Option<Guard> },
     /// Have the address range that starts at `at`, and shows a memory besides
     /// that memory's own range, show the memory from `addr` to its end from now
@@ -161,8 +162,8 @@ pub enum MemoryRequest {
     Show { at: u32, addr: u32 },
 }
 
-/// Who may reach a memory, by where the code runs that asks: see
-/// [`MemoryRequest::Guard`].
+/// Who may reach a memory, by where the code runs that asks, and which of it
+/// takes no writes: see [`MemoryRequest::Guard`].
 ///
 /// It covers the data that the core and the bus masters read and write, also
 /// while the memory is closed. It leaves alone the core's fetches, the reads
@@ -174,6 +175,8 @@ pub struct Guard {
     pub private: Option<(u32, u32)>,
     /// Only code in the memory reaches any of it.
     pub own_code: bool,
+    /// Areas, by their first and last addresses, that nothing writes to.
+    pub read_only: Vec<(u32, u32)>,
     /// What an access that the guard stops faults with.
     pub what: &'static str,
 }

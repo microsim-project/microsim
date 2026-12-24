@@ -19,13 +19,14 @@
 //! SYSCFG never requests it.
 // TODO: model the FPU interrupt, from FPSCR's flags and FPU_IE.
 //!
-//! SYSCFG_RCR's bits write-protect the pages of the CCM SRAM (section 12.1.2).
-//! The CCM SRAM is not modelled, so an access to it faults whatever they say.
-//! Software sets them, and ES0261 rev 5 section 2.1.4 has only a power-on reset
-//! clear them. SYSCFG_CFGR2's lock bits are set by software and cleared by a
-//! system reset (section 12.1.7). A lockup ends the run with a fault in the
-//! model, and there are no parity errors, so LOCKUP_LOCK, SRAM_PARITY_LOCK and
-//! BYP_ADDR_PAR are kept, and SRAM_PEF reads 0.
+//! SYSCFG_RCR's bits write-protect the pages of 1 Kbyte of the CCM SRAM
+//! (section 12.1.2). Software sets them, and ES0261 rev 5 section 2.1.4 has
+//! only a power-on reset clear them. RM0316 does not say what a write to a
+//! protected page does, so it faults. SYSCFG_CFGR2's lock bits are set by
+//! software and cleared by a system reset (section 12.1.7). A lockup ends the
+//! run with a fault in the model, and there are no parity errors, so
+//! LOCKUP_LOCK, SRAM_PARITY_LOCK and BYP_ADDR_PAR are kept, and SRAM_PEF reads
+//! 0.
 // TODO: check on hardware whether RCC's SYSCFGRST clears SYSCFG_RCR (the
 // model: it does not).
 //!
@@ -39,7 +40,9 @@
 //! values of EXTIx; and reserved bits.
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{
+    BusCx, Guard, MemoryMapped, MemoryRequest, Peripheral, Reset, Size,
+};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::gate::Gate;
@@ -122,10 +125,17 @@ pub struct Syscfg {
     cfgr1: u32,
     rcr: u32,
     cfgr2: u32,
+    /// The address of the CCM SRAM, whose pages SYSCFG_RCR protects.
+    ccm: u32,
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let syscfg = Syscfg::new(description, cx);
+/// The size of a page of the CCM SRAM that SYSCFG_RCR protects: RM0316 rev 10
+/// section 3.3.2, table 5.
+const CCM_PAGE: u32 = 0x400;
+
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let (ccm, _) = chip.ccm.expect("the STM32F3 has CCM SRAM");
+    let syscfg = Syscfg::new(description, ccm, cx);
     cx.add(description, syscfg);
 }
 
@@ -149,7 +159,7 @@ pub fn port(value: u32, line: usize) -> Option<char> {
 }
 
 impl Syscfg {
-    fn new(description: &PeripheralDescription, cx: &mut Context) -> Self {
+    fn new(description: &PeripheralDescription, ccm: u32, cx: &mut Context) -> Self {
         let mut fast = Vec::new();
         for strength in FAST_MODE_PLUS {
             let net = cx.signal(strength.signal);
@@ -166,7 +176,22 @@ impl Syscfg {
             cfgr1: CFGR1_RESET,
             rcr: 0,
             cfgr2: 0,
+            ccm,
         }
+    }
+
+    /// Have the CCM SRAM take no writes to the pages that SYSCFG_RCR protects.
+    fn protect_ccm(&self, cx: &mut BusCx) {
+        let pages = (0..16).filter(|page| self.rcr & 1 << page != 0);
+        let page = |page: u32| (self.ccm + page * CCM_PAGE, self.ccm + (page + 1) * CCM_PAGE - 1);
+        let read_only: Vec<_> = pages.map(page).collect();
+        let guard = (!read_only.is_empty()).then_some(Guard {
+            private: None,
+            own_code: false,
+            read_only,
+            what: "a write to a page of the CCM SRAM that SYSCFG_RCR protects",
+        });
+        cx.memory(MemoryRequest::Guard { addr: self.ccm, guard });
     }
 
     fn check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -297,6 +322,7 @@ impl MemoryMapped for Syscfg {
                 }
                 // Section 12.1.2: "They can be cleared only by system reset."
                 self.rcr |= value;
+                self.protect_ccm(cx);
                 Ok(())
             }
             offset @ EXTICR1..=EXTICR4 => {
@@ -322,6 +348,7 @@ impl Peripheral for Syscfg {
         if cause == Reset::PowerOn {
             self.rcr = 0;
         }
+        self.protect_ccm(cx);
         self.drive_fmp(cx);
         Ok(())
     }

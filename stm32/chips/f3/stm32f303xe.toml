@@ -69,14 +69,14 @@ systick = { divider = 8, calibration = 9000 }
 reset_hz = 8_000_000
 checked = true
 
-# Table 3: main flash memory from 0x0800_0000, and 64 Kbytes of SRAM from
-# 0x2000_0000. DocID026415 table 2: 384 or 512 Kbytes of flash by part.
-#
-# Not described: the 16 Kbytes of CCM SRAM at 0x1000_0000 and the boot
-# aliases, which ENG-1216 is to add.
+# Table 3: main flash memory from 0x0800_0000, 64 Kbytes of SRAM from
+# 0x2000_0000 and 16 Kbytes of CCM SRAM from 0x1000_0000. DocID026415 table 2:
+# 384 or 512 Kbytes of flash by part. Section 3.3: the CCM SRAM "can be
+# accessed by the CPU only. No DMA accesses are allowed."
 [memory]
 flash = { start = 0x0800_0000, checked = true }
 sram = { start = 0x2000_0000, size = 0x1_0000, checked = true }
+ccm = { start = 0x1000_0000, size = 0x4000, checked = true }
 
 # DocID026415 table 2 and section 7: the RET6 of the NUCLEO-F303RE, E being
 # 512 Kbytes. A part name leaves out the temperature range. The other parts

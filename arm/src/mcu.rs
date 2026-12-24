@@ -49,6 +49,8 @@ struct Region {
     writes: Writes,
     /// A peripheral that programs the region keeps the core from reading it.
     closed: bool,
+    /// Bus masters reach the region, and not only the core.
+    masters: bool,
     /// What a writable region is filled with at power-on.
     fill: u8,
 }
@@ -92,8 +94,15 @@ pub struct Memory {
 
 impl Memory {
     /// Whether the guard of the memory at `addr` lets an access through that
-    /// code at `code` makes, or a bus master, which runs none.
-    fn check(&self, addr: u32, size: Size, code: Option<u32>) -> Result<(), ComponentFault> {
+    /// code at `code` makes, or a bus master, which runs none. It `writes`, or
+    /// reads.
+    fn check(
+        &self,
+        addr: u32,
+        size: Size,
+        code: Option<u32>,
+        writes: bool,
+    ) -> Result<(), ComponentFault> {
         if self.guards.is_empty() {
             return Ok(());
         }
@@ -109,10 +118,21 @@ impl Memory {
             let reaches = offset <= *area.end() && offset + size.bytes() as usize > *area.start();
             reaches && !code.is_some_and(|code| area.contains(&code))
         });
-        if private || guard.own_code && code.is_none() {
+        let read_only = writes
+            && guard.read_only.iter().any(|&(first, last)| {
+                offset <= (last - base) as usize
+                    && offset + size.bytes() as usize > (first - base) as usize
+            });
+        if private || guard.own_code && code.is_none() || read_only {
             return Err(ComponentFault::Unmodelled { what: guard.what });
         }
         Ok(())
+    }
+
+    /// Whether an access of a bus master at `addr` reaches memory, if there is
+    /// any.
+    fn masters_reach(&self, addr: u32, size: Size) -> bool {
+        self.locate(addr, size).is_none_or(|(region, _)| self.regions[region].masters)
     }
 
     /// The region and offset an access of `size` at `addr` lands in.
@@ -216,22 +236,30 @@ impl chip::Memory for Memory {
         ram.for_each(|region| region.data.fill(region.fill));
     }
 
-    /// A bus master reads as the core does.
+    /// A bus master reads as the core does, but finds nothing in a region
+    /// that only the core reaches.
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
-        if let Err(fault) = self.check(addr, size, None) {
+        if !self.masters_reach(addr, size) {
+            return None;
+        }
+        if let Err(fault) = self.check(addr, size, None, false) {
             return Some(Err(fault));
         }
         self.fetch(addr, size).map(Ok)
     }
 
-    /// A bus master writes as the core does.
+    /// A bus master writes as the core does, but finds nothing in a region
+    /// that only the core reaches.
     fn master_write(
         &mut self,
         addr: u32,
         size: Size,
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
-        if let Err(fault) = self.check(addr, size, None) {
+        if !self.masters_reach(addr, size) {
+            return None;
+        }
+        if let Err(fault) = self.check(addr, size, None, true) {
             return Some(Err(fault));
         }
         self.store(addr, size, value)
@@ -242,9 +270,16 @@ impl chip::Memory for Memory {
     }
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
-    /// requests, but that a writable one can lose its supply, and any can be
-    /// shown where [`Layout::alias`] shows one.
+    /// requests, but that a writable one can lose its supply, any can have a
+    /// guard, and any can be shown where [`Layout::alias`] shows one.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        if let MemoryRequest::Guard { addr, guard } = request {
+            let (index, _) =
+                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
+            self.guards.retain(|&(guarded, _)| guarded != index);
+            self.guards.extend(guard.map(|guard| (index, guard)));
+            return Ok(());
+        }
         if let MemoryRequest::PowerOff(addr) = request {
             let stored = |region: &Region| region.writes == Writes::Stored;
             let found = self.locate(addr, Size::Byte).map(|(region, _)| &mut self.regions[region]);
@@ -288,11 +323,9 @@ impl chip::Memory for Memory {
                 .get_mut(offset..offset + len as usize)
                 .ok_or(ComponentFault::BadDataAddress { addr })?
                 .fill(0xFF),
-            MemoryRequest::Guard { guard, .. } => {
-                self.guards.retain(|&(guarded, _)| guarded != index);
-                self.guards.extend(guard.map(|guard| (index, guard)));
-            }
-            MemoryRequest::PowerOff(_) | MemoryRequest::Show { .. } => {
+            MemoryRequest::PowerOff(_)
+            | MemoryRequest::Show { .. }
+            | MemoryRequest::Guard { .. } => {
                 unreachable!("they are served above")
             }
         }
@@ -340,7 +373,7 @@ impl Bus for InstructionBus<'_> {
         size: Size,
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
-        self.mem.check(addr, size, Some(self.mem.code))?;
+        self.mem.check(addr, size, Some(self.mem.code), false)?;
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
@@ -358,7 +391,7 @@ impl Bus for InstructionBus<'_> {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), IoRequest>, ComponentFault> {
-        self.mem.check(addr, size, Some(self.mem.code))?;
+        self.mem.check(addr, size, Some(self.mem.code), true)?;
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
@@ -495,7 +528,18 @@ impl Layout {
     ) -> &mut Self {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
         let data = vec![fill; size as usize];
-        self.mem.regions.push(Region { name, base, data, writes, closed: false, fill });
+        let region = Region { name, base, data, writes, closed: false, masters: true, fill };
+        self.mem.regions.push(region);
+        self
+    }
+
+    /// Add RAM of `size` bytes that only the core reaches, filled with `fill`,
+    /// such as the CCM SRAM of an STM32F3. A bus master finds nothing there.
+    pub fn core_ram(&mut self, name: &'static str, base: u32, size: u32, fill: u8) -> &mut Self {
+        let data = vec![fill; size as usize];
+        let writes = Writes::Stored;
+        let region = Region { name, base, data, writes, closed: false, masters: false, fill };
+        self.mem.regions.push(region);
         self
     }
 
@@ -509,6 +553,7 @@ impl Layout {
             data: contents,
             writes,
             closed: false,
+            masters: true,
             fill: 0,
         });
         self

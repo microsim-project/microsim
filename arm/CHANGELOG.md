@@ -4,6 +4,9 @@ What changes for users of `microsim-arm`.
 
 ## 0.2.0 (unreleased)
 
+- `mcu::Layout::core_ram` adds RAM that only the core reaches, where a bus
+  master finds nothing. A memory's guard can have areas that take no writes,
+  and any memory can have a guard, not only one that a peripheral programs.
 - Has the ARMv8-M core of the Cortex-M33 in `v8m`, and a bare machine with it,
   `Machine::cortex_m33()`. It has no exceptions, NVIC, SysTick, MPU or
   floating-point arithmetic yet, and no Security Extension. Each stops the run

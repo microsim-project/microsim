@@ -4,6 +4,8 @@ What changes for users of `microsim-core`.
 
 ## 0.2.0 (unreleased)
 
+- Breaking: `Guard` has `read_only`, areas of a memory that nothing writes to,
+  and any peripheral may ask for a guard of any memory.
 - A peripheral's wait for its clock to change, `Cx::clock_changed`, is no longer
   lost when the clock of another domain changes first.
 - `Clock::change` replaces a change from the same edge altogether. Before, the

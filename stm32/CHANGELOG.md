@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32F303: has the 16 Kbytes of CCM SRAM at 0x1000_0000, which only the
+  core reaches, and whose pages SYSCFG_RCR protects from writes. A write to a
+  protected page faults. An access to the CCM SRAM faulted before.
 - A modelled peripheral may request interrupts past IRQ63, from the first of
   its lines, where building the chip refused it. One whose interrupts span
   more than 64 lines is refused.

@@ -30,7 +30,8 @@ fn bench() -> Bench {
     let mut chip = sim.build_component("U1", None).on(rails);
     let oscillators = (crate::hsi::TEST, crate::lsi::TEST);
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);
-    let mut syscfg = Syscfg::new(device.peripheral("SYSCFG").unwrap(), &mut cx);
+    let ccm = device.ccm.unwrap().0;
+    let mut syscfg = Syscfg::new(device.peripheral("SYSCFG").unwrap(), ccm, &mut cx);
     syscfg.gate = Gate::ALWAYS_ON;
     let shared = cx.shared;
     Bench { sim, syscfg, clock: Clock::new(device.reset_hz), shared }

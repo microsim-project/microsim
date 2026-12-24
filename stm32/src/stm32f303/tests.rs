@@ -346,6 +346,79 @@ fn chip_loading_from(addr: u32) -> Standalone {
     mcu
 }
 
+/// The CCM SRAM, RM0316 rev 10 table 3.
+const CCM: u32 = 0x1000_0000;
+
+/// The core reads and writes the 16 Kbytes of CCM SRAM, and runs code from
+/// them: RM0316 rev 10 sections 3.1.1 and 3.1.2 make it a target of the I-bus
+/// and the D-bus. Its last word is at 0x1000_3FFC (table 3), and nothing is
+/// after it.
+#[test]
+fn the_core_reads_writes_and_runs_from_ccm_sram() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x10003FFC
+            ldr r1, =0xA5A55A5A
+            str r1, [r0]
+            ldr r2, [r0]
+            @ MOVS R3, #7 and BX LR, run from the CCM SRAM.
+            ldr r0, =0x10000000
+            ldr r1, =0x47702307
+            str r1, [r0]
+            orr r0, r0, #1
+            blx r0
+            b .
+        "
+    );
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.reg(2), mcu.cpu.reg(3)), (0xA5A5_5A5A, 7));
+    assert_eq!(mcu.read(CCM + 0x3FFC, Size::Word), Ok(0xA5A5_5A5A));
+    assert!(mcu.read(CCM + 0x4000, Size::Word).is_err());
+}
+
+/// RM0316 rev 10 sections 3.3.2 and 12.1.2: PAGEx_WP in SYSCFG_RCR protects
+/// page x of the CCM SRAM, of 1 Kbyte, from writes. The manual does not say
+/// what a write to it does, so the model refuses it. The page before is
+/// written.
+#[test]
+fn a_write_to_a_page_of_ccm_sram_that_syscfg_rcr_protects_is_refused() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m4",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            @ SYSCFGEN in RCC_APB2ENR, and PAGE1_WP in SYSCFG_RCR.
+            ldr r0, =0x40021018
+            movs r1, #1
+            str r1, [r0]
+            ldr r0, =0x40010004
+            movs r1, #2
+            str r1, [r0]
+            ldr r0, =0x10000000
+            movs r1, #9
+            str r1, [r0, #0x3FC]
+            ldr r2, [r0, #0x400]
+            str r1, [r0, #0x400]
+            b .
+        "
+    );
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    let what = "a write to a page of the CCM SRAM that SYSCFG_RCR protects";
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = ComponentFault::Unmodelled { what };
+    assert_eq!(mcu.run(1_000), Err(Fault::Component { component, fault }));
+    assert_eq!(mcu.read(CCM + 0x3FC, Size::Word), Ok(9));
+    assert_eq!(mcu.read(CCM + 0x400, Size::Word), Ok(0));
+}
+
 /// The fault of `peripheral`, which has no model, at `register`.
 fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> {
     let fault = PeripheralFault::NoModel { register: Some(register.into()), offset };

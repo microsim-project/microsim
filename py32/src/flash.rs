@@ -968,6 +968,7 @@ impl Regs {
         let guard = (on && (private.is_some() || own_code)).then_some(Guard {
             private,
             own_code,
+            read_only: Vec::new(),
             what: "an access to the flash that its read protection or its SDK area forbids \
                    (FLASH_OPTR RDP, FLASH_SDKR)",
         });
