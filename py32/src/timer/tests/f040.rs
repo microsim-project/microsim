@@ -440,6 +440,29 @@ fn what_the_timers_lack_is_refused() {
     }
 }
 
+/// RM section 20.4.19 has no TIMx_RCR for TIM2 and TIM3, which Puya's HAL
+/// writes 0 to all the same (`TIM_Base_SetConfig` and
+/// `IS_TIM_REPETITION_COUNTER_INSTANCE`).
+#[test]
+fn the_place_of_rcr_takes_only_0_on_tim2_and_tim3() {
+    for base in [TIM2_BASE, TIM3_BASE] {
+        let mut b = chip(base);
+        assert_eq!(b.set(reg::RCR, 0).read(reg::RCR), 0);
+        assert!(b.refused(reg::RCR, 1).contains("reserved bit of TIMx_RCR"));
+    }
+}
+
+/// TIM6 and TIM7 have no TIMx_SMCR (RM section 21.4), which Puya's HAL reads as
+/// it starts a timer.
+#[test]
+fn the_place_of_smcr_takes_only_0_on_tim6_and_tim7() {
+    for base in [TIM6_BASE, TIM7_BASE] {
+        let mut b = chip(base);
+        assert_eq!(b.set(reg::SMCR, 0).read(reg::SMCR), 0);
+        assert!(b.refused(reg::SMCR, 1).contains("reserved bit of TIMx_SMCR"));
+    }
+}
+
 /// RM sections 19.4, 20.4, 21.4, 22.4, 23.7 and 23.8.
 #[test]
 fn a_timer_lists_the_registers_its_capabilities_name() {

@@ -783,6 +783,9 @@ pub struct Capabilities {
     /// Whether the place of TIMx_SMCR, on a timer without it, reads as 0 and
     /// takes a write of 0.
     pub null_smcr: bool,
+    /// Whether the place of TIMx_RCR, on a timer without it, reads as 0 and
+    /// takes a write of 0.
+    pub null_rcr: bool,
     /// The signals of the internal triggers ITR0 to ITR3, on a timer with the
     /// slave mode controller: `None` for one that is reserved.
     pub triggers: [Option<&'static str>; 4],
@@ -895,6 +898,7 @@ pub mod c0 {
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
         null_smcr: false,
+        null_rcr: false,
         // Table 81. TIM15 and TIM2 are on larger chips than the STM32C031.
         triggers: [None, None, Some("TIM3_TRGO"), Some("TIM17_CH1")],
         external_trigger: false,
@@ -998,6 +1002,7 @@ pub mod c0 {
         // SMS, TS, MSM and the ETR settings: all but bits 31:22 and 19:17.
         smcr: 0xFFFF | TS | SMS_3,
         null_smcr: false,
+        null_rcr: false,
         // Table 85. TIM2 and TIM15 are on larger chips than the STM32C031.
         triggers: [Some("TIM1_TRGO"), None, None, Some("TIM14_CH1")],
         external_trigger: false,
@@ -1063,6 +1068,7 @@ pub mod c0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        null_rcr: false,
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
@@ -1119,6 +1125,7 @@ pub mod c0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        null_rcr: false,
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
@@ -1274,6 +1281,7 @@ pub mod g0 {
         cr1: CEN | UDIS | URS | OPM | ARPE | UIFREMAP,
         smcr: 0,
         null_smcr: false,
+        null_rcr: false,
         triggers: [None; 4],
         external_trigger: false,
         ocref_clear: false,
@@ -1331,6 +1339,7 @@ pub mod g0 {
         // Section 25.5.3.
         smcr: SMS | SMS_3 | TS | MSM,
         null_smcr: false,
+        null_rcr: false,
         // Table 130.
         triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
         // Section 25.5.8: no OCxCE, and OCxM 1110 and 1111 are reserved.
@@ -3974,7 +3983,7 @@ impl Regs {
             reg::AF1 if caps.af1.is_some() => self.af1,
             reg::OR1 if caps.or1 || caps.remapped() => self.or1,
             reg::AF2 if caps.af2 != 0 => self.af2,
-            reg::RCR if caps.rcr != 0 => self.rcr,
+            reg::RCR if caps.rcr != 0 || caps.null_rcr => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
             reg::DIER => self.dier,
             reg::SR => self.sr,
@@ -4051,7 +4060,7 @@ impl Regs {
             offset if self.channel_of(offset).is_some() => {
                 self.write_ccr(self.channel_of(offset).unwrap(), value, cx.cycle)?;
             }
-            reg::RCR if caps.rcr != 0 => {
+            reg::RCR if caps.rcr != 0 || caps.null_rcr => {
                 reserved(value, caps.rcr, "a reserved bit of TIMx_RCR")?;
                 // Section 20.6.12: the repetition counter takes the value at
                 // the next update event that it makes.

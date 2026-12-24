@@ -15,10 +15,15 @@
 //! through SYSCFG, which also gives other timers a comparator as an input, as
 //! ETR or as OCREF clear (see [`crate::syscfg::f040`]).
 //!
+//! TIM2 and TIM3 have no TIMx_RCR, but Puya's HAL writes it as it sets up a
+//! timer. Its place reads as 0 and takes only 0, as TIMx_SMCR's does on TIM6
+//! and TIM7 too.
+//!
 //! Not modelled, and a fault: TIM3's ETR, which application note AN1034E V1.7
 //! section 13 has disabled in chips before version C, and what the PY32F030's
 //! timers lack too.
-// TODO: measure on hardware what TIM2's TIMx_ARR is after reset.
+// TODO: measure on hardware what TIM2's TIMx_ARR is after reset, and what the
+// place of TIM2's and TIM3's TIMx_RCR reads.
 // TODO: check on hardware whether TIM1's and TIM15's CC1IF rises as CEN is set:
 // "When CEN is turned on, this bit is also set" in sections 19.4.5 and 23.7.5,
 // but in none of the other timers', nor in the PY32F030's manual. The model
@@ -61,6 +66,7 @@ pub const TIM3: Capabilities = Capabilities {
     clear_input: ClearInput::Signal,
     // Section 20.4.5.
     shows_edges: true,
+    null_rcr: true,
     ..super::TIM3
 };
 
@@ -86,6 +92,7 @@ pub const TIM6: Capabilities = Capabilities {
     // Section 21.4.1.
     cr1: CEN | UDIS | URS | OPM | ARPE,
     misses_matches: false,
+    null_smcr: true,
     ..g0::TIM6
 };
 
