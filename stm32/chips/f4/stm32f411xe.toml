@@ -1131,6 +1131,61 @@ typical = "2 us"
 maximum = "3 us"
 checked = true
 
+# DS10314 rev 8 table 71: the temperature sensor's voltage at 25 C, and how much
+# that rises for each degree. RM0383 rev 4 section 11.9 has the offset vary by up
+# to 45 C from one chip to another, for which the table has no limits.
+[parameter.V25]
+type = "voltage"
+typical = "0.76 V"
+conditions = "TJ = 25 C"
+checked = true
+
+[parameter.Avg_Slope]
+type = "voltage"
+typical = "2.5 mV"
+conditions = "for each degree C"
+checked = true
+
+# DS10314 rev 8 table 71: the sensor's tSTART, here tSTART(TS) apart from
+# VREFINT's, and its least sampling time.
+[parameter."tSTART(TS)"]
+type = "time"
+typical = "6 us"
+maximum = "10 us"
+checked = true
+
+[parameter.TS_temp]
+type = "time"
+minimum = "10 us"
+checked = true
+
+# DS10314 rev 8 table 73: the least sampling time of VBAT.
+[parameter.TS_vbat]
+type = "time"
+minimum = "5 us"
+checked = true
+
+# DS10314 rev 8 table 74: the internal reference voltage, its tSTART and its
+# least sampling time.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.18 V"
+typical = "1.21 V"
+maximum = "1.24 V"
+conditions = "TA = -40 to 125 C"
+checked = true
+
+[parameter."tSTART(VREFINT)"]
+type = "time"
+typical = "6 us"
+maximum = "10 us"
+checked = true
+
+[parameter.TS_vrefint]
+type = "time"
+minimum = "10 us"
+checked = true
+
 # DS10314 rev 8 table 54: VOL and VOH of the I/Os at 0.4 V, by supply. The row
 # for 20 mA from 2.7 V, which allows 1.3 V, is left out. Table 12: 25 mA for any I/O and control pin.
 # NRST drives low as the I/Os do, as the table gives it nothing of its own.

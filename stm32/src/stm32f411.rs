@@ -1,10 +1,9 @@
 //! The STM32F411xE, built from its description in `chips/f4`.
 //!
 //! RCC, PWR, the flash interface's FLASH_ACR, the GPIO ports, SYSCFG, EXTI, the
-//! timers, the ADC's regular conversions of its pins, the RTC, the watchdogs,
-//! the CRC, DBGMCU, the USARTs, the SPIs, the I2Cs and the DMA controllers have
-//! models. The other peripherals have none, and stop the run when touched,
-//! naming the register.
+//! timers, the ADC, the RTC, the watchdogs, the CRC, DBGMCU, the USARTs, the
+//! SPIs, the I2Cs and the DMA controllers have models. The other peripherals
+//! have none, and stop the run when touched, naming the register.
 //!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 

@@ -128,12 +128,13 @@ What changes for users of `microsim-stm32`.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,
   EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC, DBGMCU, the
-  RTC without its calibrations, the ADC's regular conversions of its pins,
-  started by software or by TRGO of TIM2 or TIM3, USART1, USART2, USART6, SPI1
-  to SPI5 without I2S and TI modes, I2C1 to I2C3 without SMBus mode and packet
-  error checking, and DMA1 and DMA2, with their FIFOs, bursts and double-buffer
-  mode, for the ADC, the USARTs, the SPIs, the I2Cs and the timers. Its other
-  peripherals have no models yet.
+  RTC without its calibrations, the ADC with its temperature sensor, VREFINT
+  and VBAT, started by software or by TRGO of a timer, USART1, USART2, USART6,
+  SPI1 to SPI5 without I2S and TI modes, I2C1 to I2C3 without SMBus mode and
+  packet error checking, and DMA1 and DMA2, with their FIFOs, bursts and
+  double-buffer mode, for the ADC, the USARTs, the SPIs, the I2Cs and the
+  timers. The factory's calibration values of the ADC follow from the chip's
+  parameters. Its other peripherals have no models yet.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.
 - STM32G071: models SYSCFG, with SYSCFG_CFGR1, SYSCFG_CFGR2, the interrupt

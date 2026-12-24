@@ -1,5 +1,5 @@
 //! The ADC of the STM32F4: RM0383 rev 4 ("RM") chapter 11. Its limits are in
-//! DS10314 rev 8 ("DS") section 6.3.20.
+//! DS10314 rev 8 ("DS") sections 6.3.20 to 6.3.23.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function waits for the triggers and for the
@@ -64,28 +64,59 @@
 //! but by ES0287 rev 6 section 2.4.1 it waits for the next trigger. That is a
 //! finding if software started the conversion.
 //!
+//! Injected conversions (section 11.3.9): JSWSTART, or with JEXTEN an edge of
+//! TRGO of TIM1, TIM2, TIM4 or TIM5, as JEXTSEL selects, has the group of
+//! ADC_JSQR converted, up to JSQ4, or one channel for each start with JDISCEN.
+//! That resets a regular conversion under way, which starts again after the
+//! group. A regular start in the meantime waits for the group's end. With
+//! JAUTO, the group follows each regular sequence instead. The results go to
+//! ADC_JDR1 and on, each less its ADC_JOFRx, as signed values, and JEOC rises
+//! after the last. JSTRT rises as the group starts.
+//!
+//! The analog watchdog (section 11.3.7) sets AWD for a result below LT or above
+//! HT, of the channels that table 40 has it guard.
+//!
+//! Channel 17 is VREFINT, and channel 18 the temperature sensor, which gives
+//! V25 at 25 °C and Avg_Slope more for each degree, or with VBATE a quarter of
+//! VBAT (sections 11.3.3, 11.9 and 11.10). TSVREFE switches the first two on. A
+//! sample of one of the three that is shorter than DS tables 71, 73 and 74 have
+//! it is a finding, and so is one within the sensor's or VREFINT's tSTART. The
+//! test gives the temperature, as
+//! [`Config::temperature`](crate::Config::temperature). Production measures the
+//! sensor and VREFINT: see [`calibration`].
+//!
 //! RCC may stop the ADC's clock. In a conversion, that is a finding, and the
 //! ADC stands still until the clock is back.
 //!
 //! Not modelled, and a fault:
 //!
-//! - injected conversions, the analog watchdog, and the channels inside the
-//!   chip: the temperature sensor, VREFINT and VBAT
-//! - a channel of a timer, and EXTI's line 11, as the trigger
+//! - a channel of a timer, and EXTI's lines 11 and 15, as the trigger
+//! - channel 16. Sections 11.3.3 and 11.9 have the sensor on it as well as on
+//!   channel 18, but the note of figure 38 and section 11.10 only on 18.
+//! - the watchdog with results of fewer than 12 bits, or on injected channels
+//!   with an offset. The manual does not say which bits it compares, nor
+//!   whether before the offset.
+//! - the temperature sensor without a temperature for it to measure
 // TODO: measure on hardware what a timer's "CCx event" of section 11.12.3 is: a
 // pulse as the channel matches or captures, or an edge of OCxREF or of the
-// output. And what of EXTI's line 11 starts a conversion: the pin, or the edges
-// that EXTI's registers select.
+// output. And what of EXTI's lines 11 and 15 starts a conversion: the pin, or
+// the edges that EXTI's registers select. And what channel 16 is, and what the
+// watchdog compares.
 //!
 //! What the documents rule out or leave open is a fault too:
 //!
 //! - a trigger or SWSTART during a conversion, and SWSTART in the write that
 //!   sets ADON
 //! - a start with VDDA below the 1.7 V of DS table 65
-//! - DISCEN with CONT, or with a longer sequence but without SCAN
+//! - DISCEN with CONT, and DISCEN or JDISCEN with a longer sequence but without
+//!   SCAN
+//! - DISCEN with JDISCEN, and JAUTO with either, or with a start of its own for
+//!   the injected group (sections 11.3.9 and 11.3.10)
 //! - during a conversion, a change of the prescaler, of the resolution, of the
 //!   alignment, of EOCS or of the kind of sequence, and of the sampling time of
 //!   the channel being sampled (section 11.12.4)
+//! - channel 17 with TSVREFE clear, and channel 18 with VBATE clear too
+//! - the temperature sensor outside its range, -40 °C to 125 °C (section 11.9)
 //! - the reserved triggers and channels, and writes by bytes or half-words
 //!   (section 11.12)
 
@@ -94,15 +125,17 @@ use std::sync::Arc;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
-use microsim_core::sim::{Time, first};
+use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::clocks::Apb;
 use crate::gate::{Gate, Hold};
-use crate::limits::longest;
+use crate::limits::{least, longest};
 use crate::rcc::lanes;
 use crate::timer::trigger_output_of;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages, dmamux,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -174,6 +207,8 @@ const CR2_FIXED: u32 = EOCS | ALIGN;
 
 /// L in ADC_SQR1, section 11.12.9.
 pub const L: u32 = 0xF << 20;
+/// JL in ADC_JSQR, section 11.12.12.
+pub const JL: u32 = 0b11 << 20;
 
 // ADC_CCR, section 11.12.15.
 pub const ADCPRE: u32 = 0b11 << 16;
@@ -203,6 +238,55 @@ pub const PINS: [(char, usize); 16] = [
 
 /// The cycles of ADCCLK for which SMPx has a channel sampled. Section 11.12.4.
 const SAMPLING: [u64; 8] = [3, 15, 28, 56, 84, 112, 144, 480];
+
+/// The channels inside the chip: VREFINT, and the temperature sensor or VBAT.
+const VREFINT: usize = 17;
+const SENSOR: usize = 18;
+
+/// The temperatures that the sensor measures, in °C. Section 11.9.
+const SENSED: std::ops::RangeInclusive<f64> = -40.0..=125.0;
+
+/// The words with what production measures: VREFIN_CAL is the upper half of the
+/// first, and TS_CAL1 and TS_CAL2 are the second. DS tables 72 and 75.
+const VREFIN_CAL: u32 = 0x1FFF_7A28;
+const TS_CAL: u32 = 0x1FFF_7A2C;
+
+/// What production measures of a chip with the parameters `voltages`: the ADC's
+/// results for VREFINT at 30 °C, and for the temperature sensor at 30 °C and
+/// 110 °C, with VDDA at 3.3 V. DS tables 72 and 75.
+// TODO: check on hardware what the half-word before VREFIN_CAL reads. No
+// document says. It is 0 here.
+pub fn calibration(voltages: &Voltages) -> [(u32, u32); 2] {
+    let result = |volts| u32::from(code(volts, 3.3, 12));
+    let sensor = Sensor::new(voltages);
+    let [cold, hot] = [30.0, 110.0].map(|celsius| result(sensor.volts(celsius)));
+    [(VREFIN_CAL, result(volts(voltages, "VREFINT")) << 16), (TS_CAL, hot << 16 | cold)]
+}
+
+/// The parameter `symbol`, in volts.
+fn volts(voltages: &Voltages, symbol: &str) -> f64 {
+    voltages.get(symbol).expect("the description has the ADC's voltages").as_volts()
+}
+
+/// The temperature sensor. DS table 71.
+#[derive(Clone, Copy, Debug)]
+struct Sensor {
+    /// V25, in volts.
+    v25: f64,
+    /// Avg_Slope, in volts for each degree.
+    slope: f64,
+}
+
+impl Sensor {
+    fn new(voltages: &Voltages) -> Sensor {
+        Sensor { v25: volts(voltages, "V25"), slope: volts(voltages, "Avg_Slope") }
+    }
+
+    /// Its voltage at a temperature in °C.
+    fn volts(self, celsius: f64) -> f64 {
+        self.v25 + self.slope * (celsius - 25.0)
+    }
+}
 
 /// What reads the pins, for the findings.
 const BY: &str = "an ADC input";
@@ -250,7 +334,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             cx.signal(&trigger_output_of(&format!("TIM{}", index + 1)))
         }),
         rails: cx.sim.rails(cx.sim.component()),
+        vbat: cx.vbat,
+        vrefint: volts(&cx.voltages, "VREFINT"),
+        sensor: Sensor::new(&cx.voltages),
+        temperature: cx.temperature.clone(),
         stabilisation: longest(chip, "tSTAB"),
+        vrefint_start: longest(chip, "tSTART(VREFINT)"),
+        sensor_start: longest(chip, "tSTART(TS)"),
+        vrefint_sampling: least(chip, "TS_vrefint"),
+        sensor_sampling: least(chip, "TS_temp"),
+        vbat_sampling: least(chip, "TS_vbat"),
     };
     let regs = Regs {
         base: description.base,
@@ -265,13 +358,19 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         htr: 0xFFF,
         ltr: 0,
         sqr: [0; 3],
+        jofr: [0; 4],
+        jsqr: 0,
+        jdr: [Some(0); 4],
         ccr: 0,
         dr: Some(0),
         unread: false,
         requesting: false,
         requests_over: false,
         stable_at: Time::ZERO,
+        internal_since: Time::ZERO,
         regular: Group::default(),
+        injected: Group::default(),
+        waiting: false,
         job: None,
         busy: false,
         requested: None,
@@ -291,26 +390,46 @@ struct Wiring {
     /// TRGO of TIM1 to TIM5.
     triggers: [NetId; 5],
     rails: Option<Rails>,
-    /// The longest tSTAB, which firmware has to allow for.
+    vbat: Option<NetId>,
+    /// This chip's VREFINT, in volts.
+    vrefint: f64,
+    sensor: Sensor,
+    /// The temperature of the die, in °C, if the test gives it.
+    temperature: Option<Measured<f64>>,
+    /// The longest tSTAB, and the longest start-up times, which firmware has to
+    /// allow for.
     stabilisation: Time,
+    vrefint_start: Time,
+    sensor_start: Time,
+    /// The least sampling times of the channels inside the chip.
+    vrefint_sampling: Time,
+    sensor_sampling: Time,
+    vbat_sampling: Time,
 }
 
 /// Convert as the starts and the triggers ask.
 async fn behaviour(cx: Cx<Regs>) {
-    let mut trigger = Trigger::default();
+    let mut triggers = [Trigger::default(), Trigger::default()];
     loop {
-        let (due, selected) = cx.regs(|regs| (regs.due(), regs.trigger()));
-        trigger.select(selected, &cx);
+        let (due, selected) = cx.regs(|regs| (regs.due(), regs.triggers()));
+        for (trigger, selected) in triggers.iter_mut().zip(selected) {
+            trigger.select(selected, &cx);
+        }
         let due = due.map(|cycle| cx.until(cycle));
-        let changed = selected.map(|(net, _)| cx.changed(net));
+        let changed = selected.into_iter().flatten().map(|(net, _)| cx.changed(net));
         first([cx.written()].into_iter().chain(due).chain(changed)).await;
         // A write may have selected another trigger.
-        let triggered = trigger.fired(&cx) && cx.regs(|regs| regs.trigger()) == selected;
+        let now = cx.regs(|regs| regs.triggers());
+        let [regular, injected]: [bool; 2] =
+            std::array::from_fn(|i| triggers[i].fired(&cx) && now[i] == selected[i]);
         cx.access(|regs, bus| {
             let cycle = bus.cycle;
             let result = regs.noting(cycle, |regs| {
                 regs.catch_up(bus)?;
-                if triggered { regs.start(false, bus) } else { Ok(()) }
+                if injected {
+                    regs.inject(false, bus)?;
+                }
+                if regular { regs.start(false, bus) } else { Ok(()) }
             });
             regs.drive_outputs(bus);
             if let Err(fault) = result {
@@ -365,6 +484,7 @@ struct Group {
 /// A conversion under way.
 #[derive(Clone, Copy, Debug)]
 struct Job {
+    injected: bool,
     channel: usize,
     /// The cycles at which its sampling and the conversion end.
     sampled_at: u64,
@@ -389,6 +509,10 @@ pub struct Regs {
     htr: u32,
     ltr: u32,
     sqr: [u32; 3],
+    jofr: [u32; 4],
+    jsqr: u32,
+    /// ADC_JDRx, for those that hold a defined value.
+    jdr: [Option<u16>; 4],
     ccr: u32,
     /// ADC_DR, if it holds a defined value.
     dr: Option<u16>,
@@ -400,7 +524,12 @@ pub struct Regs {
     requests_over: bool,
     /// When tSTAB has passed, with ADON set.
     stable_at: Time,
+    /// When TSVREFE was set, while it is.
+    internal_since: Time,
     regular: Group,
+    injected: Group,
+    /// SWSTART waits for the injected group's end.
+    waiting: bool,
     job: Option<Job>,
     /// RCC knows that the ADC is at work.
     busy: bool,
@@ -474,14 +603,20 @@ impl Regs {
 
     // ---- starts ----
 
-    /// The signal whose edges start the regular sequence, if one's do.
-    fn trigger(&self) -> Option<(NetId, Edges)> {
+    /// The signals whose edges start the regular sequence and the injected
+    /// group, if any do.
+    fn triggers(&self) -> [Option<(NetId, Edges)>; 2] {
         if self.cr2 & ADON == 0 {
-            return None;
+            return [None; 2];
         }
-        let timer = regular_trigger(self.cr2).ok()??;
-        let edges = (self.cr2 & EXTEN) >> 28;
-        Some((self.wiring.triggers[timer - 1], [edges & 0b01 != 0, edges & 0b10 != 0]))
+        let selected = |timer: Result<Option<usize>, _>, edges: u32| {
+            let timer = timer.ok()??;
+            Some((self.wiring.triggers[timer - 1], [edges & 0b01 != 0, edges & 0b10 != 0]))
+        };
+        [
+            selected(regular_trigger(self.cr2), (self.cr2 & EXTEN) >> 28),
+            selected(injected_trigger(self.cr2), (self.cr2 & JEXTEN) >> 20),
+        ]
     }
 
     /// Start converting the regular sequence, or the next part of it.
@@ -496,12 +631,71 @@ impl Regs {
         self.check_sequence()?;
         self.check_supply(cx)?;
         (self.regular.running, self.regular.by_software) = (true, by_software);
+        if self.injected.running {
+            // Section 11.3.9: "the regular sequence is executed at the end of
+            // the injected sequence".
+            self.waiting = by_software;
+        } else {
+            self.begin(cx.cycle, cx);
+        }
+        Ok(())
+    }
+
+    /// Start converting the injected group, or its next channel.
+    fn inject(&mut self, by_software: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.injected.running {
+            return undefined("a start of the ADC's injected conversions during one");
+        }
+        if self.cr1 & JAUTO != 0 {
+            return undefined("a start of the ADC's injected conversions with JAUTO in ADC_CR1");
+        }
+        self.check_injected()?;
+        self.check_supply(cx)?;
+        (self.injected.running, self.injected.by_software) = (true, by_software);
+        // A regular conversion under way is reset, and starts again.
         self.begin(cx.cycle, cx);
         Ok(())
     }
 
-    /// Refuse a start with settings that no document gives a meaning.
+    /// Refuse modes of both groups that no document gives a meaning together.
+    fn check_modes(&self) -> Result<(), PeripheralFault> {
+        let set = |bit| self.cr1 & bit != 0;
+        if set(DISCEN) && set(JDISCEN) {
+            return undefined("DISCEN together with JDISCEN in ADC_CR1");
+        }
+        if set(JAUTO) && (set(DISCEN) || set(JDISCEN)) {
+            return undefined("JAUTO together with DISCEN or JDISCEN in ADC_CR1");
+        }
+        if set(JAUTO) && self.cr2 & JEXTEN != 0 {
+            return undefined("JAUTO in ADC_CR1 together with a trigger (JEXTEN in ADC_CR2)");
+        }
+        if set(AWDEN | JAWDEN) && set(RES) {
+            return refused("the ADC's watchdog with results of 10, 8 or 6 bits (ADC_CR1 RES)");
+        }
+        Ok(())
+    }
+
+    /// Refuse a start of the injected group with settings that no document
+    /// gives a meaning.
+    fn check_injected(&self) -> Result<(), PeripheralFault> {
+        self.check_modes()?;
+        if self.cr1 & JDISCEN != 0 && self.cr1 & SCAN == 0 && self.jsqr & JL != 0 {
+            return undefined("JDISCEN with several injected channels but without SCAN in ADC_CR1");
+        }
+        if self.cr1 & JAWDEN != 0 && self.jofr != [0; 4] {
+            return refused("the ADC's watchdog on injected channels with an offset (ADC_JOFRx)");
+        }
+        (0..self.injected_length())
+            .try_for_each(|position| check_channel(self.injected_at(position)))
+    }
+
+    /// Refuse a start of the regular sequence with settings that no document
+    /// gives a meaning.
     fn check_sequence(&self) -> Result<(), PeripheralFault> {
+        self.check_modes()?;
+        if self.cr1 & JAUTO != 0 {
+            self.check_injected()?;
+        }
         if self.cr1 & DISCEN != 0 {
             if self.cr2 & CONT != 0 {
                 return undefined("DISCEN in ADC_CR1 together with CONT in ADC_CR2");
@@ -547,6 +741,23 @@ impl Regs {
         (self.sqr[2 - position / 6] >> (position % 6 * 5) & 0x1F) as usize
     }
 
+    /// How many channels the injected group has.
+    fn injected_length(&self) -> usize {
+        if self.cr1 & SCAN == 0 { 1 } else { self.injected_listed() }
+    }
+
+    /// The number of conversions that JL gives.
+    fn injected_listed(&self) -> usize {
+        ((self.jsqr & JL) >> 20) as usize + 1
+    }
+
+    /// The channel at `position` of the injected group, from 0 on. Section
+    /// 11.12.12: the last is JSQ4's, so a shorter group starts at a later one.
+    fn injected_at(&self, position: usize) -> usize {
+        let field = 4 - self.injected_listed() + position;
+        (self.jsqr >> (5 * field) & 0x1F) as usize
+    }
+
     /// SMPx of `channel`.
     fn smp(&self, channel: usize) -> usize {
         (self.smpr[1 - channel / 10] >> (channel % 10 * 3) & 0b111) as usize
@@ -556,15 +767,23 @@ impl Regs {
 
     /// Begin the next conversion at `cycle`, if there is one to do.
     fn begin(&mut self, cycle: u64, cx: &BusCx) {
-        if !self.regular.running {
+        let injected = self.injected.running;
+        let channel = if injected {
+            if self.injected.position == 0 || self.cr1 & JDISCEN != 0 {
+                self.sr |= JSTRT;
+            }
+            self.injected_at(self.injected.position)
+        } else if self.regular.running {
+            self.sr |= STRT;
+            self.waiting = false;
+            self.listed_at(self.regular.position)
+        } else {
             return;
-        }
-        self.sr |= STRT;
-        let channel = self.listed_at(self.regular.position);
+        };
         let adcclk = self.adcclk(cx);
         let sampled_at = cycle + SAMPLING[self.smp(channel)] * adcclk;
         let done_at = sampled_at + u64::from(self.bits()) * adcclk;
-        self.job = Some(Job { channel, sampled_at, done_at, code: None });
+        self.job = Some(Job { injected, channel, sampled_at, done_at, code: None });
     }
 
     /// The cycle of the next step of the conversion under way.
@@ -579,7 +798,12 @@ impl Regs {
         {
             if let Some(code) = job.code {
                 self.job = None;
-                self.done(code);
+                self.watch(job, code, cx);
+                if job.injected {
+                    self.done_injected(code);
+                } else {
+                    self.done(code);
+                }
                 self.begin(job.done_at, cx);
             } else {
                 // One that faults is over, or its sample stays due for ever.
@@ -594,7 +818,70 @@ impl Regs {
     /// Sample `channel`. The code, if the voltage is known.
     fn sample(&self, channel: usize, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
         let vdda = self.vdda(cx)?;
-        Ok(self.outside(channel, cx).map(|volts| code(volts, vdda, self.bits())))
+        let volts = match channel {
+            VREFINT => Some(self.reference(cx)?),
+            SENSOR if self.ccr & VBATE != 0 => Some(self.vbat(cx)? / 4.0),
+            SENSOR => Some(self.sensor(cx)?),
+            _ => self.outside(channel, cx),
+        };
+        Ok(volts.map(|volts| code(volts, vdda, self.bits())))
+    }
+
+    /// Report a sample of `channel`, one inside the chip, that takes less than
+    /// `least`.
+    fn check_sampling(&self, channel: usize, least: Time, by: &'static str, cx: &mut BusCx) {
+        let cycles = SAMPLING[self.smp(channel)] * self.adcclk(cx);
+        let hclk = cx.shared::<Shared>().clocks.hclk();
+        if Time::from_ps(cycles * 1_000_000_000_000 / hclk) < least {
+            hasty(by, cx);
+        }
+    }
+
+    /// VREFINT.
+    fn reference(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+        if self.ccr & TSVREFE == 0 {
+            return undefined("a conversion of VREFINT with TSVREFE in ADC_CCR clear");
+        }
+        if cx.time() < self.internal_since + self.wiring.vrefint_start {
+            hasty("an ADC conversion of VREFINT within its tSTART (10 us) of TSVREFE", cx);
+        }
+        let by = "an ADC sample of VREFINT shorter than TS_vrefint (10 us)";
+        self.check_sampling(VREFINT, self.wiring.vrefint_sampling, by, cx);
+        Ok(self.wiring.vrefint)
+    }
+
+    /// VBAT.
+    fn vbat(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+        let by = "an ADC sample of VBAT shorter than TS_vbat (5 us)";
+        self.check_sampling(SENSOR, self.wiring.vbat_sampling, by, cx);
+        let nets = self.wiring.vbat.zip(self.wiring.rails);
+        let volts = nets.and_then(|(vbat, rails)| cx.nets.voltage(vbat, rails.gnd));
+        volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for VBAT" })
+    }
+
+    /// The voltage of the temperature sensor.
+    fn sensor(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+        if self.ccr & TSVREFE == 0 {
+            return undefined(
+                "a conversion of the ADC's channel 18 with TSVREFE and VBATE in ADC_CCR clear",
+            );
+        }
+        let temperature = self.wiring.temperature.as_ref();
+        let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time())) else {
+            return refused(
+                "the ADC's temperature sensor without a temperature for it to measure \
+                 (Config::temperature, or the Die of a part built by name)",
+            );
+        };
+        if !SENSED.contains(&celsius) {
+            return undefined("the ADC's temperature sensor outside -40 to 125 degrees C");
+        }
+        if cx.time() < self.internal_since + self.wiring.sensor_start {
+            hasty("an ADC conversion of the temperature sensor within its tSTART (10 us)", cx);
+        }
+        let by = "an ADC sample of the temperature sensor shorter than TS_temp (10 us)";
+        self.check_sampling(SENSOR, self.wiring.sensor_sampling, by, cx);
+        Ok(self.wiring.sensor.volts(celsius))
     }
 
     /// The voltage of the pin of `channel`, if it is known.
@@ -609,6 +896,37 @@ impl Regs {
             });
         }
         volts
+    }
+
+    /// Set AWD if the watchdog guards the channel of `job` and its result is
+    /// outside the window. Table 40.
+    fn watch(&mut self, job: Job, code: Option<u16>, cx: &mut BusCx) {
+        let enable = if job.injected { JAWDEN } else { AWDEN };
+        let guarded = self.cr1 & AWDSGL == 0 || self.cr1 & AWDCH == job.channel as u32;
+        if self.cr1 & enable == 0 || !guarded {
+            return;
+        }
+        match code {
+            Some(code) if !(self.ltr..=self.htr).contains(&code.into()) => self.sr |= AWD,
+            Some(_) => {}
+            None => {
+                let by = "the ADC's watchdog after a conversion of an unknown voltage";
+                cx.report(Finding::undefined_register(cx.time(), by));
+            }
+        }
+    }
+
+    /// An injected conversion ends, with `code` if it is known.
+    fn done_injected(&mut self, code: Option<u16>) {
+        let position = self.injected.position;
+        let offset = self.jofr[position] as i32;
+        self.jdr[position] = code.map(|code| self.aligned_signed(i32::from(code) - offset));
+        let last = position + 1 == self.injected_length();
+        if last {
+            self.sr |= JEOC;
+        }
+        self.injected.position = if last { 0 } else { position + 1 };
+        self.injected.running = !last && self.cr1 & JDISCEN == 0;
     }
 
     /// A conversion of the regular sequence ends, with `code` if it is known.
@@ -633,6 +951,10 @@ impl Regs {
             self.regular.position = 0;
         }
         self.regular.running = !parted && (!last || self.cr2 & CONT != 0);
+        if last && self.cr1 & JAUTO != 0 {
+            let by_software = self.regular.by_software;
+            self.injected = Group { running: true, by_software, position: 0 };
+        }
     }
 
     /// `code` as ADC_DR has it. Figures 35 to 37.
@@ -644,9 +966,20 @@ impl Regs {
         }
     }
 
-    /// End the conversions, and start the sequence over.
+    /// `value`, a result less its offset, as ADC_JDRx has it. Figures 35 to 37.
+    fn aligned_signed(&self, value: i32) -> u16 {
+        let shifted = match self.bits() {
+            _ if self.cr2 & ALIGN == 0 => value,
+            6 => value << 1,
+            bits => value << (15 - bits),
+        };
+        shifted as u16
+    }
+
+    /// End the conversions, and start both groups over.
     fn stop(&mut self) {
-        self.regular = Group::default();
+        (self.regular, self.injected) = (Group::default(), Group::default());
+        self.waiting = false;
         self.job = None;
     }
 
@@ -695,11 +1028,7 @@ impl Regs {
         }
         self.sr &= !EOC;
         (self.unread, self.requesting) = (false, false);
-        if self.dr.is_none() {
-            let by = "ADC_DR after a conversion of an unknown voltage";
-            cx.report(Finding::undefined_register(cx.time(), by));
-        }
-        self.dr.unwrap_or(0).into()
+        defined(self.dr, cx)
     }
 
     fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -709,15 +1038,21 @@ impl Regs {
         if let Some(index) = reg::SQR.iter().position(|&at| at == offset) {
             return Ok(self.sqr[index]);
         }
+        if let Some(index) = reg::JOFR.iter().position(|&at| at == offset) {
+            return Ok(self.jofr[index]);
+        }
+        if let Some(index) = reg::JDR.iter().position(|&at| at == offset) {
+            return Ok(defined(self.jdr[index], cx));
+        }
         Ok(match offset {
             reg::SR => self.sr,
             reg::CR1 => self.cr1,
-            reg::CR2 => self.cr2,
+            reg::CR2 => self.cr2 | if self.waiting { SWSTART } else { 0 },
+            reg::JSQR => self.jsqr,
             reg::HTR => self.htr,
             reg::LTR => self.ltr,
             reg::DR => self.take_result(cx),
             reg::CCR => self.ccr,
-            offset if is_injected(offset) => 0,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -734,11 +1069,9 @@ impl Regs {
         if value & !CR1_BITS != 0 {
             return refused(RESERVED);
         }
-        if value & (JAUTO | JDISCEN) != 0 {
-            return refused(INJECTED);
-        }
-        if value & (AWDEN | JAWDEN) != 0 {
-            return refused("the ADC's analog watchdog");
+        // Section 11.12.2: "Other values reserved".
+        if value & (AWDEN | JAWDEN) != 0 && value & AWDSGL != 0 && value & AWDCH > 16 {
+            return refused("a reserved channel of the ADC's watchdog (ADC_CR1 AWDCH)");
         }
         let changed = self.cr1 ^ value;
         if self.job.is_some() && changed & CR1_FIXED != 0 {
@@ -746,6 +1079,9 @@ impl Regs {
         }
         if changed & (SCAN | DISCEN | DISCNUM) != 0 {
             self.regular.position = 0;
+        }
+        if changed & (SCAN | JDISCEN | JAUTO) != 0 {
+            self.injected.position = 0;
         }
         self.cr1 = value;
         Ok(())
@@ -755,17 +1091,16 @@ impl Regs {
         if value & !CR2_BITS != 0 {
             return refused(RESERVED);
         }
-        if value & (JSWSTART | JEXTEN) != 0 {
-            return refused(INJECTED);
-        }
         regular_trigger(value)?;
-        let new = value & !SWSTART;
+        injected_trigger(value)?;
+        let starts = SWSTART | JSWSTART;
+        let new = value & !starts;
         let changed = self.cr2 ^ new;
         if self.job.is_some() && new & ADON != 0 && changed & CR2_FIXED != 0 {
             return undefined(IN_CONVERSION);
         }
-        if value & SWSTART != 0 && changed & new & ADON != 0 {
-            return undefined("SWSTART in ADC_CR2 in the write that sets ADON");
+        if value & starts != 0 && changed & new & ADON != 0 {
+            return undefined("SWSTART or JSWSTART in ADC_CR2 in the write that sets ADON");
         }
         if changed & ADON != 0 {
             self.stop();
@@ -778,8 +1113,14 @@ impl Regs {
         if (self.cr2 ^ changed) & DMA != 0 && new & DMA == 0 || new & ADON == 0 {
             self.unread = self.requesting;
         }
-        if value & SWSTART != 0 && new & ADON != 0 {
-            self.start(true, cx)?;
+        if new & ADON != 0 {
+            if value & JSWSTART != 0 {
+                self.inject(true, cx)?;
+            }
+            // A write that keeps a waiting SWSTART starts nothing more.
+            if value & SWSTART != 0 && !self.waiting {
+                self.start(true, cx)?;
+            }
         }
         Ok(())
     }
@@ -815,7 +1156,10 @@ impl Regs {
 
     /// The sequence changed: see the module's documentation.
     fn restart(&mut self, cx: &mut BusCx) {
-        if self.job.is_some() && self.regular.by_software {
+        let by_software = |job: Job| {
+            if job.injected { self.injected.by_software } else { self.regular.by_software }
+        };
+        if self.job.is_some_and(by_software) {
             let by = "a write to the ADC's sequence during a conversion that software started, \
                       which ends it";
             cx.report(Finding::erratum(cx.time(), by));
@@ -835,19 +1179,26 @@ impl Regs {
         if let Some(index) = reg::SMPR.iter().position(|&at| at == offset) {
             return self.write_smpr(index, value);
         }
+        if let Some(index) = reg::JOFR.iter().position(|&at| at == offset) {
+            self.jofr[index] = twelve_bits(value)?;
+            return Ok(());
+        }
         match offset {
             // Writing 1 does nothing.
             reg::SR => self.write_sr(value),
             reg::CR1 => self.write_cr1(value)?,
             reg::CR2 => self.write_cr2(value, cx)?,
-            reg::HTR | reg::LTR => {
-                if value & !0xFFF != 0 {
+            reg::HTR => self.htr = twelve_bits(value)?,
+            reg::LTR => self.ltr = twelve_bits(value)?,
+            reg::JSQR => {
+                if value & !(JL | 0xF_FFFF) != 0 {
                     return refused(RESERVED);
                 }
-                *(if offset == reg::HTR { &mut self.htr } else { &mut self.ltr }) = value;
+                self.jsqr = value;
+                self.restart(cx);
             }
-            // ADC_DR is read-only.
-            reg::DR => {}
+            // ADC_DR and ADC_JDRx are read-only.
+            offset if offset == reg::DR || reg::JDR.contains(&offset) => {}
             reg::CCR => {
                 if value & !CCR_BITS != 0 {
                     return refused(RESERVED);
@@ -855,12 +1206,10 @@ impl Regs {
                 if self.job.is_some() && (self.ccr ^ value) & ADCPRE != 0 {
                     return undefined(IN_CONVERSION);
                 }
-                self.ccr = value;
-            }
-            offset if is_injected(offset) => {
-                if value != 0 {
-                    return refused(INJECTED);
+                if !self.ccr & value & TSVREFE != 0 {
+                    self.internal_since = cx.time();
                 }
+                self.ccr = value;
             }
             offset => return Err(self.names.no_model(offset)),
         }
@@ -891,22 +1240,48 @@ fn regular_trigger(cr2: u32) -> Result<Option<usize>, PeripheralFault> {
     }
 }
 
+/// The timer whose TRGO JEXTSEL selects in `cr2`, ADC_CR2, if JEXTEN enables
+/// the trigger. Table 43.
+fn injected_trigger(cr2: u32) -> Result<Option<usize>, PeripheralFault> {
+    if cr2 & JEXTEN == 0 {
+        return Ok(None);
+    }
+    match (cr2 & JEXTSEL) >> 16 {
+        0b0001 => Ok(Some(1)),
+        0b0011 => Ok(Some(2)),
+        0b1001 => Ok(Some(4)),
+        0b1011 => Ok(Some(5)),
+        0b1100..=0b1110 => refused("a reserved trigger of the ADC (ADC_CR2 JEXTSEL)"),
+        0b1111 => refused("EXTI's line 15 as the ADC's trigger (ADC_CR2 JEXTSEL)"),
+        _ => refused("a timer's channel as the ADC's trigger (ADC_CR2 JEXTSEL)"),
+    }
+}
+
+/// `value`, for a register of 12 bits.
+fn twelve_bits(value: u32) -> Result<u32, PeripheralFault> {
+    if value & !0xFFF != 0 { refused(RESERVED) } else { Ok(value) }
+}
+
+/// What a data register with `data` reads as.
+fn defined(data: Option<u16>, cx: &mut BusCx) -> u32 {
+    if data.is_none() {
+        let by = "the ADC's result of a conversion of an unknown voltage";
+        cx.report(Finding::undefined_register(cx.time(), by));
+    }
+    data.unwrap_or(0).into()
+}
+
 /// Refuse a channel that the chip does not have, or that has no model.
 fn check_channel(channel: usize) -> Result<(), PeripheralFault> {
     match channel {
-        0..=15 => Ok(()),
-        16..=18 => refused("a channel of the ADC inside the chip"),
+        0..=15 | VREFINT | SENSOR => Ok(()),
+        16 => refused("the ADC's channel 16, of which the manual does not agree what it is"),
         _ => refused("a reserved channel of the ADC"),
     }
 }
 
 const RESERVED: &str = "a reserved bit of an ADC register";
-const INJECTED: &str = "the ADC's injected conversions";
 const IN_CONVERSION: &str = "a change of the ADC's settings during a conversion";
-
-fn is_injected(offset: u32) -> bool {
-    offset == reg::JSQR || reg::JOFR.contains(&offset) || reg::JDR.contains(&offset)
-}
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {

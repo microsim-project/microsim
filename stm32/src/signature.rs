@@ -12,7 +12,7 @@
 //! of a family has the family's ([`Family::unique_id`](crate::Family::unique_id)).
 //! See `crate::factory` for how firmware reads them.
 
-use crate::{Description, Voltages};
+use crate::{Description, Voltages, adc};
 
 /// The place of a family's unique ID, and that of a chip whose test chooses
 /// none.
@@ -96,11 +96,12 @@ pub(crate) fn f3(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
 }
 
 /// The size of the flash, from RM0383 rev 4 section 24.2: the half-word at
-/// 0x1FFF_7A22.
+/// 0x1FFF_7A22. The ADC's calibration follows it.
 // TODO: check on hardware what the half-word before it reads. No document says.
 // It is 0 here.
-pub(crate) fn f4(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
-    vec![(0x1FFF_7A20, (device.flash.1 / 1024) << 16)]
+pub(crate) fn f4(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
+    let size = (0x1FFF_7A20, (device.flash.1 / 1024) << 16);
+    [size].into_iter().chain(adc::f4::calibration(voltages)).collect()
 }
 
 /// The size of the flash and the package, from RM0456 rev 7 sections 76.2 and

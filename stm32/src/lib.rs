@@ -33,7 +33,7 @@ use microsim_arm::mcu::{Builder, Describe, Layout};
 use microsim_arm::nvic::MAX_IRQS;
 use microsim_arm::{v7m, v8m};
 use microsim_core::chip::oscillator::Pins;
-use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, DomainId, NoSuchPad, Supply, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
 use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
@@ -1103,7 +1103,7 @@ impl Family {
         calibration: signature::f4,
         unique_id: Some(signature::F4),
         memory_map: MemoryMap::PLAIN,
-        temperature_sensor: false,
+        temperature_sensor: true,
     };
 
     pub const U5: Family = Family {
@@ -1796,6 +1796,8 @@ pub struct Context<'a, 'b> {
     /// The temperature of the chip's die in °C, if it is given: see
     /// [`Config::temperature`].
     pub temperature: Option<Measured<f64>>,
+    /// The net of VBAT, on a chip with a pin for it.
+    pub vbat: Option<NetId>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1839,6 +1841,7 @@ impl<'a, 'b> Context<'a, 'b> {
             frequencies: BTreeMap::new(),
             pad_drivers: PadDrivers::default(),
             temperature: None,
+            vbat: None,
             options: Vec::new(),
             revision: None,
             own_clocks: Vec::new(),
@@ -2428,6 +2431,12 @@ impl Config {
         let msi = msi(device, &params, sim, component).map_err(refused)?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let pad_drivers = pad_drivers(device, &params, sim, component).map_err(refused)?;
+        // A backup supply that the board gives no net is on the rails.
+        let backup = device.supplies.iter().find(|pin| pin.kind == Supply::Backup);
+        let vbat = backup.and_then(|supply| {
+            let net = wiring.supplies.get(&supply.pin).copied();
+            net.or(wiring.rails.map(|rails| rails.vcc))
+        });
         let options = Options {
             nrst_mode,
             irhen,
@@ -2440,6 +2449,7 @@ impl Config {
             values,
             pad_drivers,
             temperature,
+            vbat,
             words,
             revision,
         };
@@ -2569,6 +2579,8 @@ struct Options {
     pad_drivers: (PadDrivers, Electricals),
     /// See [`Context::temperature`].
     temperature: Option<Measured<f64>>,
+    /// See [`Context::vbat`].
+    vbat: Option<NetId>,
     /// See [`Context::options`].
     words: Vec<u32>,
     /// See [`Context::revision`].
@@ -2629,34 +2641,13 @@ fn describe<K>(
         values,
         pad_drivers: (pad_drivers, nrst_electricals),
         temperature,
+        vbat,
         words,
         revision,
     } = options;
     let mut builder =
         Builder::new(&chip.name, core, msi.unwrap_or(hsi.rate).derived(chip.reset_hz));
-    let (flash, flash_size) = chip.flash;
-    let (ram, ram_size) = chip.ram;
-    // Booting from main flash shows it at address 0 too, but on a chip whose
-    // core has its vector table in the flash itself. On the U5, address 0 is
-    // for external memories (RM0456 rev 7 table 3).
-    //
-    // The option bytes as shipped, nBOOT_SEL and nBOOT0 at 1, boot from
-    // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
-    // refuses other values.
-    // TODO: the other boot modes (system memory, SRAM).
-    builder.memory("flash", flash, flash_size, false, 0xFF).memory("ram", ram, ram_size, true, 0);
-    if let Some((ccm, ccm_size)) = chip.ccm {
-        builder.core_ram("ccm", ccm, ccm_size, 0);
-    }
-    if !matches!(chip.core, CoreConfig::Armv8m(_)) {
-        builder.alias(0, "flash");
-    }
-    if let Some(base) = chip.family.memory_map.sram_alias {
-        builder.alias(base, "ram");
-    }
-    if let Some((base, size)) = chip.sram4 {
-        builder.memory("sram4", base, size, true, 0);
-    }
+    memories(chip, &mut builder);
     let board = bond(chip, board)?;
     let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, (hsi, lsi));
     cx.board = board;
@@ -2666,7 +2657,7 @@ fn describe<K>(
     cx.factory = factory;
     (cx.voltages, cx.times, cx.frequencies) = (values.voltages, values.times, values.frequencies);
     cx.pad_drivers = pad_drivers;
-    cx.temperature = temperature;
+    (cx.temperature, cx.vbat) = (temperature, vbat);
     cx.options = words;
     cx.revision = revision;
     for peripheral in &chip.peripherals {
@@ -2707,6 +2698,33 @@ fn describe<K>(
     let from = reset::Sources { nrst, woken };
     reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, reset_times);
     Ok(builder)
+}
+
+/// Add the flash and the RAMs of `chip`, and their aliases.
+fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
+    let (flash, flash_size) = chip.flash;
+    let (ram, ram_size) = chip.ram;
+    // Booting from main flash shows it at address 0 too, but on a chip whose
+    // core has its vector table in the flash itself. On the U5, address 0 is
+    // for external memories (RM0456 rev 7 table 3).
+    //
+    // The option bytes as shipped, nBOOT_SEL and nBOOT0 at 1, boot from
+    // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
+    // refuses other values.
+    // TODO: the other boot modes (system memory, SRAM).
+    builder.memory("flash", flash, flash_size, false, 0xFF).memory("ram", ram, ram_size, true, 0);
+    if let Some((ccm, ccm_size)) = chip.ccm {
+        builder.core_ram("ccm", ccm, ccm_size, 0);
+    }
+    if !matches!(chip.core, CoreConfig::Armv8m(_)) {
+        builder.alias(0, "flash");
+    }
+    if let Some(base) = chip.family.memory_map.sram_alias {
+        builder.alias(base, "ram");
+    }
+    if let Some((base, size)) = chip.sram4 {
+        builder.memory("sram4", base, size, true, 0);
+    }
 }
 
 /// The peripherals of a chip whose clock stops while the chip's runs on.

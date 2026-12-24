@@ -18,7 +18,7 @@ use crate::stm32f411::{Config, Param, Standalone, device};
 const ADC: u32 = 0x4001_2000;
 const RCC: u32 = 0x4002_3800;
 const DMA2: u32 = 0x4002_6400;
-const TIM: [u32; 3] = [0x4001_0000, 0x4000_0000, 0x4000_0400];
+const TIM: [u32; 5] = [0x4001_0000, 0x4000_0000, 0x4000_0400, 0x4000_0800, 0x4000_0C00];
 /// RCC_CFGR, RCC_APB2RSTR, RCC_AHB1ENR, RCC_APB1ENR and RCC_APB2ENR: RM table
 /// 22.
 const RCC_CFGR: u32 = RCC + 0x08;
@@ -48,6 +48,14 @@ impl Bench {
     /// The chip with its core asleep, and the ADC, the GPIO ports, DMA2 and
     /// TIM1 to TIM5 clocked.
     fn new() -> Self {
+        Bench::of(Config::new(device()).params(Param::Typical))
+    }
+
+    fn of(config: Config) -> Self {
+        Bench::on(Standalone::new(config.skip_start_up()).unwrap())
+    }
+
+    fn on(mut mcu: Standalone) -> Self {
         let elf = thumb_asm!(
             "
                 .word 0x20001000, main
@@ -57,8 +65,6 @@ impl Bench {
                 b main
             "
         );
-        let config = Config::new(device()).skip_start_up().params(Param::Typical);
-        let mut mcu = Standalone::new(config).unwrap();
         mcu.set_volts(VDDA);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         let mut b = Bench { mcu };
@@ -131,6 +137,19 @@ impl Bench {
         self
     }
 
+    /// Have the injected group convert `channels`: RM section 11.12.12, which
+    /// has the last of them in JSQ4.
+    #[track_caller]
+    fn list_injected(&mut self, channels: &[usize]) -> &mut Self {
+        let fields = (4 - channels.len()..).zip(channels);
+        let listed = fields.fold(0, |jsqr, (field, &channel)| jsqr | channel << (5 * field));
+        self.set(reg::JSQR, listed as u32 | (channels.len() as u32 - 1) << 20)
+    }
+
+    fn injected<const N: usize>(&mut self) -> [u32; N] {
+        std::array::from_fn(|i| self.get(reg::JDR[i]))
+    }
+
     /// Set ADON with `extra` in ADC_CR2, and wait for tSTAB.
     #[track_caller]
     fn power_up(&mut self, extra: u32) -> &mut Self {
@@ -181,7 +200,7 @@ impl Bench {
         *self.mcu.chip.io.interrupts(self.cycle())
     }
 
-    /// A pulse on TRGO of TIM1 to TIM3 by an update that UG makes: RM section
+    /// A pulse on TRGO of TIM1 to TIM5 by an update that UG makes: RM section
     /// 13.4.2, MMS 000.
     #[track_caller]
     fn trigger(&mut self, timer: usize) -> &mut Self {
@@ -672,12 +691,387 @@ fn with_dds_a_circular_stream_takes_results_without_end() {
     assert_eq!(b.get(reg::SR) & OVR, 0);
 }
 
+// ---- injected conversions ----
+
+/// RM section 11.3.4: an injected conversion stores its result in ADC_JDR1 and
+/// sets JEOC. Section 11.12.1: JSTRT rises as it starts. Neither regular flag
+/// does.
+#[test]
+fn jswstart_converts_the_injected_group() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list_injected(&[4]).power_up(0).set(reg::CR2, ADON | JSWSTART);
+    let start = b.cycle();
+    assert_eq!((b.get(reg::SR), b.get(reg::CR2)), (JSTRT, ADON));
+    assert_eq!(b.until_flag(JEOC) - start, CONVERSION);
+    assert_eq!((b.get(reg::SR), b.injected()), (JSTRT | JEOC, codes([1.0])));
+    b.pass(100);
+    assert_eq!(b.get(reg::SR), JSTRT | JEOC, "reading ADC_JDR1 clears nothing");
+}
+
+/// RM section 11.12.12: a group of JL + 1 channels ends with JSQ4. The results
+/// go to ADC_JDR1 and on, and JEOC rises after the last (section 11.12.1).
+#[test]
+fn a_shorter_injected_group_starts_at_a_later_field() {
+    let channels = [9, 1, 4, 9];
+    let volts = [2.0, 0.5, 1.0, 2.0];
+    for count in 1..=4 {
+        let mut b = Bench::with_inputs(&THREE);
+        b.list_injected(&channels[4 - count..]).set(reg::CR1, SCAN).power_up(0);
+        b.set(reg::CR2, ADON | JSWSTART);
+        let start = b.cycle();
+        assert_eq!(b.until_flag(JEOC) - start, count as u64 * CONVERSION);
+        let mut expected = [0; 4];
+        expected[..count].copy_from_slice(&codes(volts)[4 - count..]);
+        assert_eq!(b.injected(), expected, "{count} channels");
+    }
+}
+
+/// RM figures 35 to 37: a result less its offset is signed, and with ALIGN one
+/// bit lower than a regular one.
+#[test]
+fn an_injected_result_has_its_offset_subtracted_and_a_sign() {
+    // 1.65 V is 0x800.
+    for (res, align, offset, expected) in [
+        (0, 0, 0x7FF, 1),
+        (0, 0, 0x801, 0xFFFF),
+        (0, ALIGN, 0x7FF, 1 << 3),
+        (0, ALIGN, 0x801, 0xFFF8),
+        (1, 0, 0x201, 0xFFFF),
+        (1, ALIGN, 0x1FF, 1 << 5),
+        (2, ALIGN, 0x7F, 1 << 7),
+        (3, 0, 0x21, 0xFFFF),
+        (3, ALIGN, 0x1F, 1 << 1),
+        (3, ALIGN, 0x21, 0xFFFE),
+    ] {
+        let mut b = Bench::with_inputs(&[(1, 1.65)]);
+        b.list_injected(&[1]).set(reg::JOFR[0], offset).set(reg::CR1, res << 24);
+        b.power_up(align).set(reg::CR2, ADON | align | JSWSTART);
+        b.until_flag(JEOC);
+        assert_eq!(b.injected(), [expected], "RES {res} {align:#x} {offset:#x}");
+    }
+}
+
+/// Each of ADC_JOFR1 to ADC_JOFR4 is for the result in the ADC_JDRx of its
+/// number: RM section 11.12.6.
+#[test]
+fn each_injected_channel_has_its_own_offset() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list_injected(&[1, 1, 1, 1]).set(reg::CR1, SCAN);
+    for (offset, register) in (1..).zip(reg::JOFR) {
+        b.set(register, offset);
+    }
+    b.power_up(0).set(reg::CR2, ADON | JSWSTART).until_flag(JEOC);
+    let code = scaled(0.5);
+    assert_eq!(b.injected(), [code - 1, code - 2, code - 3, code - 4]);
+}
+
+/// RM section 11.3.9: an injected start during a regular conversion resets it,
+/// and "the regular conversion of the regular group of channels is resumed from
+/// the last interrupted regular conversion".
+#[test]
+fn an_injected_group_interrupts_the_regular_sequence() {
+    let mut b = Bench::with_inputs(&THREE);
+    let start = b.list_injected(&[9]).set(reg::CR1, SCAN).convert(EOCS);
+    assert_eq!(b.data(), scaled(0.5));
+    // In the second conversion.
+    b.pass(20).set(reg::CR2, ADON | EOCS | JSWSTART);
+    assert_eq!(b.until_flag(JEOC) - start, 50 + CONVERSION);
+    assert_eq!((b.injected(), b.get(reg::SR) & EOC), (codes([2.0]), 0));
+    assert_eq!(b.until_flag(EOC) - start, 50 + 2 * CONVERSION);
+    assert_eq!(b.get(reg::DR), scaled(1.0));
+    assert_eq!(b.data(), scaled(2.0));
+}
+
+/// The same section: a regular event during an injected conversion does not
+/// interrupt it, "but the regular sequence is executed at the end of the
+/// injected sequence". Section 11.12.3: SWSTART is cleared as that starts.
+#[test]
+fn a_regular_start_waits_for_the_injected_group() {
+    for by_software in [true, false] {
+        let mut b = Bench::with_inputs(&THREE);
+        let trigger = if by_software { 0 } else { TIM2_TRGO };
+        b.list_injected(&[9]).power_up(trigger).set(reg::CR2, ADON | trigger | JSWSTART);
+        let start = b.cycle();
+        b.pass(10);
+        if by_software {
+            b.set(reg::CR2, ADON | SWSTART);
+            assert_eq!(b.get(reg::CR2), ADON | SWSTART);
+            // As firmware that changes another bit does.
+            b.set(reg::CR2, ADON | SWSTART | DDS);
+        } else {
+            b.trigger(2);
+        }
+        assert_eq!(b.get(reg::SR), JSTRT);
+        b.until_flag(JEOC);
+        assert_eq!((b.get(reg::SR), b.get(reg::CR2) & SWSTART), (JSTRT | JEOC | STRT, 0));
+        assert_eq!(b.until_flag(EOC) - start, 2 * CONVERSION);
+        assert_eq!(b.get(reg::DR), scaled(0.5));
+    }
+}
+
+/// RM tables 41 and 43: TRGO of TIM1, TIM2, TIM4 and TIM5 start the injected
+/// group, at the edges that JEXTEN selects.
+#[test]
+fn an_edge_of_a_timers_trgo_starts_the_injected_group() {
+    for (timer, jextsel) in [(1, 0b0001), (2, 0b0011), (4, 0b1001), (5, 0b1011)] {
+        for (jexten, delay) in [(0b01, 0), (0b10, 1)] {
+            let mut b = Bench::with_inputs(&THREE);
+            b.list_injected(&[4]).power_up(jextsel << 16 | jexten << 20).trigger(timer);
+            let start = b.cycle();
+            assert_eq!(b.until_flag(JEOC) - start, delay + CONVERSION, "TIM{timer} {jexten}");
+            assert_eq!(b.injected(), codes([1.0]));
+            b.pass(5).set(reg::SR, 0).trigger(3).pass(100);
+            assert_eq!(b.get(reg::SR), 0, "TIM3 starts nothing");
+        }
+    }
+}
+
+/// RM section 11.3.9: with JAUTO, the injected group is converted after the
+/// regular one, and with CONT both "are continuously converted".
+#[test]
+fn jauto_converts_the_injected_group_after_the_regular_one() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list(&[1, 4]).list_injected(&[9, 1]).set(reg::CR1, SCAN | JAUTO);
+    let start = b.convert(CONT);
+    for round in 0..3 {
+        let from = start + round * 4 * CONVERSION;
+        assert_eq!(b.until_flag(EOC) - from, 2 * CONVERSION);
+        assert_eq!(b.get(reg::DR), scaled(1.0));
+        assert_eq!(b.until_flag(JEOC) - from, 4 * CONVERSION);
+        assert_eq!(b.injected(), codes([2.0, 0.5]));
+        b.set(reg::SR, !JEOC);
+    }
+    b.set(reg::CR2, ADON).pass(200).set(reg::SR, 0).pass(200);
+    assert_eq!(b.get(reg::SR), 0);
+}
+
+/// RM section 11.3.10: with JDISCEN each start converts one channel of the
+/// injected group. The last sets JEOC, and the next start is of the first.
+#[test]
+fn with_jdiscen_each_start_converts_one_injected_channel() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list_injected(&[1, 4, 9]).set(reg::CR1, SCAN | JDISCEN).power_up(0);
+    let [one, two, three] = codes(THREE_VOLTS);
+    for (flags, results) in
+        [(0, [one, 0, 0]), (0, [one, two, 0]), (JEOC, [one, two, three]), (JEOC, [one, two, three])]
+    {
+        b.set(reg::CR2, ADON | JSWSTART).pass(100);
+        assert_eq!((b.get(reg::SR), b.injected()), (JSTRT | flags, results));
+    }
+}
+
+/// RM section 11.8.1: "Injected channel conversions are not impacted by overrun
+/// errors."
+#[test]
+fn an_overrun_does_not_stop_the_injected_group() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list_injected(&[9]).set(reg::CR1, SCAN).convert(EOCS);
+    b.until_flag(OVR);
+    b.set(reg::CR2, ADON | EOCS | JSWSTART).until_flag(JEOC);
+    assert_eq!(b.injected(), codes([2.0]));
+}
+
+/// ES0287 section 2.4.1 is about ADC_JSQR as well.
+#[test]
+fn a_change_of_the_injected_group_ends_its_conversion() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b.list_injected(&[1]).power_up(0).set(reg::CR2, ADON | JSWSTART).pass(10);
+    b.list_injected(&[4]).pass(200);
+    assert_eq!((b.get(reg::SR), b.found()), (JSTRT, vec![FindingKind::Erratum]));
+    b.set(reg::CR2, ADON | JSWSTART).until_flag(JEOC);
+    assert_eq!(b.injected(), codes([1.0]));
+}
+
+/// RM section 11.3.9 has firmware keep the interval of the triggers longer than
+/// the group.
+#[test]
+fn an_injected_start_during_the_injected_group_is_a_fault() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.list_injected(&[1]).power_up(0).set(reg::CR2, ADON | JSWSTART).pass(10);
+    assert!(b.refused(reg::CR2, ADON | JSWSTART).contains("during one"));
+}
+
+// ---- watchdog ----
+
+/// RM section 11.3.7: AWD rises for a result "below a lower threshold or above
+/// a higher threshold", and compares it before the alignment.
+#[test]
+fn the_watchdog_flags_a_result_outside_its_window() {
+    let code = scaled(1.0);
+    for (low, high, flagged) in
+        [(code, code, false), (code + 1, 0xFFF, true), (0, code - 1, true), (0, 0xFFF, false)]
+    {
+        for align in [0, ALIGN] {
+            let mut b = Bench::with_inputs(&[(1, 1.0)]);
+            b.set(reg::LTR, low).set(reg::HTR, high).set(reg::CR1, AWDEN).convert(align);
+            b.until_flag(EOC);
+            assert_eq!(b.get(reg::SR) & AWD != 0, flagged, "{low} to {high}, {align:#x}");
+        }
+    }
+}
+
+/// RM table 40: AWDEN and JAWDEN have it guard the regular and the injected
+/// channels, and AWDSGL only the one of AWDCH.
+#[test]
+fn the_watchdog_guards_the_channels_of_table_40() {
+    // Channel 1 is regular, and channel 4 injected.
+    for (cr1, regular, injected) in [
+        (0, false, false),
+        (JAWDEN, false, true),
+        (AWDEN, true, false),
+        (AWDEN | JAWDEN, true, true),
+        (AWDSGL | JAWDEN | 4, false, true),
+        (AWDSGL | JAWDEN | 1, false, false),
+        (AWDSGL | AWDEN | 1, true, false),
+        (AWDSGL | AWDEN | 4, false, false),
+        (AWDSGL | AWDEN | JAWDEN | 1, true, false),
+        (AWDSGL | AWDEN | JAWDEN | 4, false, true),
+    ] {
+        let mut b = Bench::with_inputs(&THREE);
+        b.list_injected(&[4]).set(reg::HTR, 0).set(reg::CR1, cr1).convert(0);
+        b.until_flag(EOC);
+        assert_eq!(b.get(reg::SR) & AWD != 0, regular, "{cr1:#x}, regular");
+        b.set(reg::SR, 0).set(reg::CR2, ADON | JSWSTART).until_flag(JEOC);
+        assert_eq!(b.get(reg::SR) & AWD != 0, injected, "{cr1:#x}, injected");
+    }
+}
+
+// ---- the channels inside the chip ----
+
+/// `b` ready to convert `channel`, one inside the chip, with 480 cycles of
+/// sampling, 60 µs, and `ccr` in ADC_CCR for long enough.
+fn inside(channel: usize, mut b: Bench, ccr: u32) -> Bench {
+    b.list(&[channel]).set(reg::SMPR[0], 0o777_000_000).set(reg::CCR, ccr);
+    b.power_up(0).pass(160);
+    b
+}
+
+fn typical() -> Config {
+    Config::new(device()).params(Param::Typical)
+}
+
+/// DS tables 71 and 74: VREFINT is 1.21 V typically, V25 0.76 V and Avg_Slope
+/// 2.5 mV/°C. RM section 11.9: "Temperature (in °C) = {(VSENSE - V25) /
+/// Avg_Slope} + 25".
+#[test]
+fn channels_17_and_18_are_vrefint_and_the_temperature_sensor() {
+    for (channel, celsius, volts) in
+        [(17, 25.0, 1.21), (18, 25.0, 0.76), (18, 85.0, 0.91), (18, -40.0, 0.5975)]
+    {
+        let mut b = inside(channel, Bench::of(typical().temperature(celsius)), TSVREFE);
+        b.set(reg::CR2, ADON | SWSTART);
+        assert_eq!(b.data(), scaled(volts), "channel {channel} at {celsius} °C");
+        assert_eq!(b.found(), []);
+    }
+}
+
+/// RM section 11.10: VBATE connects "VBAT/4 to the ADC1_IN18 input channel",
+/// and with TSVREFE set too "only the VBAT conversion is performed". The
+/// board's VBAT is on VDD here, and on a battery in the next test.
+#[test]
+fn channel_18_is_a_quarter_of_vbat_with_vbate() {
+    for ccr in [VBATE, VBATE | TSVREFE] {
+        let mut b = inside(18, Bench::new(), ccr);
+        b.set(reg::CR2, ADON | SWSTART);
+        assert_eq!((b.data(), b.found()), (1024, vec![]));
+    }
+}
+
+/// The same with VBAT, pin 1 by DS table 8, on a battery.
+#[test]
+fn channel_18_measures_a_battery_on_vbat() {
+    let mcu = Standalone::wired(typical().skip_start_up(), |sim, rails, chip| {
+        let battery = sim.add_net("BAT");
+        sim.add_source(battery, rails.gnd, 2.8);
+        chip.supply("1", battery)
+    });
+    let mut b = inside(18, Bench::on(mcu.unwrap()), VBATE);
+    b.set(reg::CR2, ADON | SWSTART);
+    assert_eq!(b.data(), scaled(0.7));
+}
+
+/// DS tables 71, 73 and 74: the sampling takes 10 µs at least for the sensor
+/// and VREFINT, and 5 µs for VBAT, and the first two start within 10 µs.
+#[test]
+fn a_hasty_conversion_inside_the_chip_is_a_finding() {
+    // 84 cycles of 8 MHz are 10.5 µs, 56 are 7 µs and 28 are 3.5 µs. The
+    // sampling ends 208 cycles, 13 µs, after TSVREFE at least.
+    for (channel, ccr, smp, wait, fine) in [
+        (17, TSVREFE, 4, 160, true),
+        (17, TSVREFE, 3, 160, false),
+        (18, TSVREFE, 4, 160, true),
+        (18, TSVREFE, 3, 160, false),
+        (18, VBATE, 3, 0, true),
+        (18, VBATE, 2, 160, false),
+    ] {
+        let mut b = Bench::of(typical().temperature(25.0));
+        b.mcu.sim.allow(FindingKind::SetupTime);
+        b.list(&[channel]).set(reg::SMPR[0], (smp * 0o11) << 21).power_up(0);
+        b.set(reg::CCR, ccr).pass(wait).set(reg::CR2, ADON | SWSTART);
+        b.data();
+        assert_eq!(b.found().is_empty(), fine, "channel {channel}, SMP {smp}");
+    }
+    // With ADCCLK at 8 MHz, no sampling is long enough and yet ends within the
+    // start-up time, so both are found.
+    for channel in [17, 18] {
+        let mut b = Bench::of(typical().temperature(25.0));
+        b.mcu.sim.allow(FindingKind::SetupTime);
+        b.list(&[channel]).set(reg::SMPR[0], 0o33 << 21).power_up(0);
+        b.set(reg::CCR, TSVREFE).set(reg::CR2, ADON | SWSTART);
+        b.data();
+        assert_eq!(b.found(), [FindingKind::SetupTime; 2], "channel {channel}");
+    }
+}
+
+/// RM section 11.9: "The TSVREFE bit must be set to enable the conversion of
+/// both internal channels", and the sensor's range is -40 to 125 °C.
+#[test]
+fn a_channel_inside_the_chip_that_is_off_or_has_nothing_to_measure_is_a_fault() {
+    for (channel, config, ccr, what) in [
+        (17, typical(), 0, "VREFINT with TSVREFE"),
+        (18, typical().temperature(25.0), 0, "TSVREFE and VBATE"),
+        (18, typical(), TSVREFE, "without a temperature"),
+        (18, typical().temperature(126.0), TSVREFE, "outside -40 to 125"),
+    ] {
+        let mut b = inside(channel, Bench::of(config), ccr);
+        b.set(reg::CR2, ADON | SWSTART);
+        let text = b.stops_within(1000);
+        assert!(text.contains(what), "{text}");
+    }
+}
+
+/// DS tables 72 and 75: the half-words at 0x1FFF_7A2A, 0x1FFF_7A2C and
+/// 0x1FFF_7A2E have the results for VREFINT, and for the sensor at 30 °C and
+/// 110 °C, with VDDA at 3.3 V.
+#[test]
+fn the_factory_words_measure_the_chip() {
+    for (param, vrefint) in [(Param::Minimum, 1.18), (Param::Typical, 1.21), (Param::Maximum, 1.24)]
+    {
+        let mut b = Bench::of(typical().param("VREFINT", param).unwrap());
+        let words = [0x1FFF_7A2A, 0x1FFF_7A2C, 0x1FFF_7A2E]
+            .map(|address| b.mcu.read(address, Size::Half).unwrap());
+        assert_eq!(words, codes([vrefint, 0.7725, 0.9725]));
+    }
+}
+
 // ---- interrupts, clock and reset ----
 
-/// RM table 44: EOC and OVR request the interrupt with EOCIE and OVRIE, and
-/// STRT has none. Table 37: it is IRQ18.
+/// RM table 44: EOC, JEOC, AWD and OVR request the interrupt, each with its own
+/// enable, and STRT and JSTRT have none. Table 37: it is IRQ18.
 #[test]
-fn eoc_and_ovr_request_the_interrupt() {
+fn each_flag_with_an_enable_requests_the_interrupt() {
+    for (enable, flag) in [(JEOCIE, JEOC), (AWDIE, AWD)] {
+        for enabled in [0, enable] {
+            let mut b = Bench::with_inputs(&THREE);
+            b.list_injected(&[4]).set(reg::HTR, 0).set(reg::CR1, JAWDEN | enabled);
+            b.power_up(0).set(reg::CR2, ADON | JSWSTART).pass(CONVERSION + 5);
+            let requested = if enabled == 0 { Lines::NONE } else { Lines::line(18) };
+            assert_eq!(b.requests(), requested, "{enabled:#x}");
+            b.set(reg::SR, !flag).pass(1);
+            assert_eq!(b.requests(), Lines::NONE);
+        }
+    }
     let irq = Lines::line(18);
     for (enable, requested) in [(0, Lines::NONE), (EOCIE, irq), (OVRIE, Lines::NONE)] {
         let mut b = Bench::with_inputs(&[(1, 1.0)]);
@@ -753,14 +1147,17 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
     let cases = [
         (on(ADON | SWSTART), "in the write that sets ADON"),
         (on(1 << 2), "a reserved bit"),
-        (on(JSWSTART), "injected"),
+        (on(ADON | JSWSTART), "in the write that sets ADON"),
+        (on(0b01 << 20), "a timer's channel"),
+        (on(0b1100 << 16 | JEXTEN), "a reserved trigger"),
+        (on(0xF << 16 | JEXTEN), "EXTI's line 15"),
         (on(0b01 << 28), "a timer's channel"),
         (on(0b1101 << 24 | EXTEN), "a reserved trigger"),
         (on(0xF << 24 | EXTEN), "EXTI's line 11"),
         ((reg::CR1, 1 << 27), "a reserved bit"),
-        ((reg::CR1, AWDEN), "watchdog"),
-        ((reg::CR1, JAUTO), "injected"),
-        ((reg::JSQR, 1), "injected"),
+        ((reg::CR1, AWDEN | AWDSGL | 17), "a reserved channel"),
+        ((reg::JSQR, 1 << 22), "a reserved bit"),
+        ((reg::JOFR[3], 1 << 12), "a reserved bit"),
         ((reg::SQR[0], 1 << 24), "a reserved bit"),
         ((reg::SMPR[0], 1 << 27), "a reserved bit"),
         ((reg::HTR, 1 << 12), "a reserved bit"),
@@ -773,7 +1170,11 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
     }
     for (cr1, cr2, channel, what) in [
         (DISCEN | SCAN, CONT, 1, "DISCEN in ADC_CR1 together with CONT"),
-        (0, 0, 17, "inside the chip"),
+        (DISCEN | JDISCEN, 0, 1, "DISCEN together with JDISCEN"),
+        (DISCEN | JAUTO, 0, 1, "JAUTO together with DISCEN"),
+        (JAUTO, 0b1001 << 16 | JEXTEN, 1, "JAUTO in ADC_CR1 together with a trigger"),
+        (AWDEN | RES, 0, 1, "the ADC's watchdog with results of 10"),
+        (0, 0, 16, "channel 16"),
         (0, 0, 19, "a reserved channel"),
     ] {
         let mut b = Bench::new();
@@ -784,6 +1185,17 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
     let mut b = Bench::with_inputs(&THREE);
     b.set(reg::CR1, DISCEN).power_up(0);
     assert!(b.refused(reg::CR2, ADON | SWSTART).contains("without SCAN"));
+    for (cr1, jofr, jsqr, what) in [
+        (JAUTO, 0, 0, "with JAUTO"),
+        (JDISCEN, 0, JL, "without SCAN"),
+        (JAWDEN, 1, 0, "with an offset"),
+        (0, 0, 19 << 15, "a reserved channel"),
+    ] {
+        let mut b = Bench::new();
+        b.set(reg::JSQR, jsqr).set(reg::JOFR[0], jofr).set(reg::CR1, cr1).power_up(0);
+        let text = b.refused(reg::CR2, ADON | JSWSTART);
+        assert!(text.contains(what), "{text}");
+    }
 }
 
 /// RM section 11.12.4: "During sampling cycles, the channel selection bits must
