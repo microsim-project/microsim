@@ -9,16 +9,16 @@
 //! domain in the modes that stop it. The ADC starts a conversion in idle and
 //! ADC noise reduction mode (DS40002211A section 26.6). The timers, the USARTs
 //! and the SPI are on it, and hold where they were until the chip wakes: a
-//! frame that comes and goes meanwhile is lost.
+//! frame that comes and goes meanwhile is lost, and so is a pulse on a Tn that
+//! a timer counts, which is a finding (`timer.rs`).
 //!
-//! What a mode does that the model does not cover faults: a timer that
-//! counts Tn, the SPI as a slave, the TWI at work (`twi.rs`),
-//! Timer/Counter2 running synchronously in power-save and extended standby
-//! mode, which do not stop it, and Timer/Counter4 running from the PLL. The
-//! PLL is to be disabled before those modes: one that is not is a finding in
-//! power-down and power-save mode, and locks anew as the chip wakes (`pll.rs`).
-//! So do the standby modes without a crystal or resonator, for which they are
-//! "only recommended".
+//! What a mode does that the model does not cover faults: the SPI as a slave,
+//! the TWI at work (`twi.rs`), Timer/Counter2 running synchronously in
+//! power-save and extended standby mode, which do not stop it, and
+//! Timer/Counter4 running from the PLL. The PLL is to be disabled before those
+//! modes: one that is not is a finding in power-down and power-save mode, and
+//! locks anew as the chip wakes (`pll.rs`). So do the standby modes without a
+//! crystal or resonator, for which they are "only recommended".
 //!
 //! Any interrupt wakes the chip from idle mode. From the others only those of
 //! the datasheets' tables wake it, as the description gives them. An

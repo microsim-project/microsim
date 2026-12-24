@@ -3,7 +3,8 @@
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level, Square};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use super::*;
@@ -12,7 +13,7 @@ use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
-    timer10, usart,
+    timer10, timer16, usart,
 };
 
 /// SE in SMCR, DS40002061B section 10.11.1, with SM2:0 above it.
@@ -624,17 +625,132 @@ fn timer2_running_through_power_save_mode_is_unmodelled() {
     }
 }
 
+/// The chip of `config` counting the rising edges of T0, which starts at
+/// `level`, asleep in `mode` from before cycle 1000. A low level of `int0`
+/// wakes it, and its handler reads TCNT0 into r22. The drivers are those of T0
+/// and of INT0.
+fn counting_t0(
+    config: Board,
+    [t0, int0]: [&str; 2],
+    mode: Mode,
+    level: Drive,
+) -> (Standalone, [DriverId; 2]) {
+    let mut mcu = sleeper(config, smcr(mode), |a| {
+        a.ldi(16, 0b111).sts(timer8::TCCR0B, 16).ldi(16, 0).sts(exint::EICRA, 16);
+        a.ldi(16, 1).sts(exint::EIMSK, 16);
+        (0..8).for_each(|_| _ = a.nop());
+    });
+    let drivers = [held_high(&mut mcu, t0), held_high(&mut mcu, int0)];
+    mcu.drive(drivers[0], level);
+    mcu.start().unwrap();
+    assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
+    assert!(mcu.cpu.sleeping);
+    (mcu, drivers)
+}
+
+/// Wake `mcu` with `int0`, and return TCNT0 well after, once the edge detector
+/// has seen Tn.
+fn tcnt0_after_the_wake(mcu: &mut Standalone, int0: DriverId) -> u32 {
+    mcu.drive(int0, Drive::Low);
+    step_to(mcu, HANDLER);
+    mcu.drive(int0, Drive::High);
+    mcu.run(100).unwrap();
+    mcu.read(timer8::TCNT0.into(), Size::Byte).unwrap()
+}
+
+/// DS40002061B section 17.3: Tn "is sampled once every system clock cycle by
+/// the pin synchronization logic", whose registers, and the edge detector's,
+/// "are clocked at the positive edge of the internal system clock (clkI/O)". In
+/// the modes that stop clkI/O (table 10-1) no edge counts, and the first sample
+/// after the wake is compared with the last one before the sleep. DS40002211A
+/// section 18.3, Atmel-7766J section 12.3 and Atmel-7799E section 14.4 say the
+/// same.
 #[test]
-fn a_timer_that_counts_tn_in_a_sleep_mode_that_stops_clkio_is_undefined() {
-    let what = "a sleep mode that stops clkI/O while a timer counts Tn (TCCRnB CSn)";
-    for (name, tccrb) in [("TC0", timer8::TCCR0B), ("TC1", crate::timer16::TCCR1B)] {
-        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::AdcNoiseReduction), |a| {
-            a.ldi(16, 0b111).sts(tccrb, 16);
-        });
-        held_high(&mut mcu, "PD4");
-        held_high(&mut mcu, "PD5");
-        assert_eq!(mcu.run(1000), Err(in_u1("ATmega328P", undefined(name, what))));
+fn a_timer_sees_tn_again_as_the_chip_wakes() {
+    let levels = [Drive::Low, Drive::High];
+    for mode in Mode::ALL {
+        for (before, after) in levels.into_iter().flat_map(|b| levels.map(|a| (b, a))) {
+            let pins = ["PD4", "PD2"];
+            let (mut mcu, [t0, int0]) = counting_t0(crystal(16_000_000), pins, mode, before);
+            mcu.drive(t0, after);
+            assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
+            let rose = (before, after) == (Drive::Low, Drive::High);
+            let count = tcnt0_after_the_wake(&mut mcu, int0);
+            assert_eq!(count, u32::from(rose), "{mode:?}, {before:?} to {after:?}");
+            assert_eq!(mcu.sim.findings(), [], "{mode:?}, {before:?} to {after:?}");
+        }
     }
+}
+
+/// A pulse on Tn that comes and goes while clkI/O is stopped is shorter than
+/// the "one system clock cycle" that section 17.3 asks for, and is not counted.
+/// However many come in a sleep, they are one finding. The next edge counts.
+#[test]
+fn pulses_on_tn_while_clkio_is_stopped_are_lost_and_a_finding() {
+    let (mut mcu, [t0, int0]) =
+        counting_t0(crystal(16_000_000), ["PD4", "PD2"], Mode::PowerDown, Drive::Low);
+    mcu.sim.allow(FindingKind::PulseDuration);
+    let net = mcu.pad("PD4").unwrap();
+    let from = mcu.time_of_cycle(1000);
+    for pulse in 1..=3 {
+        for (us, level) in [(0, Drive::High), (5, Drive::Low)] {
+            let time = from + Time::from_us(pulse * 10 + us);
+            assert_eq!(mcu.advance_to(time), Ok(Stop::Deadline));
+            mcu.drive(t0, level);
+        }
+    }
+    assert_eq!(tcnt0_after_the_wake(&mut mcu, int0), 0);
+    let found: Vec<_> = mcu.sim.findings().iter().map(|f| (f.kind, f.net, f.time)).collect();
+    let lost = from + Time::from_us(15);
+    assert_eq!(found, [(FindingKind::PulseDuration, Some(net), lost)]);
+    mcu.drive(t0, Drive::High);
+    mcu.run(100).unwrap();
+    assert_eq!(mcu.read(timer8::TCNT0.into(), Size::Byte), Ok(1));
+    assert_eq!(mcu.sim.findings().len(), 1);
+}
+
+/// A clock on T1 counts again after the wake, as if each of its edges were
+/// driven on its own, and the edges lost in the sleep are one finding.
+#[test]
+fn a_clock_on_tn_counts_on_after_the_wake() {
+    let counted = |whole: bool| {
+        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
+            a.ldi(16, 0b111).sts(timer16::TCCR1B, 16);
+            int0(a, 0);
+        });
+        mcu.sim.allow(FindingKind::PulseDuration);
+        let (t1, int0) = (held_high(&mut mcu, "PD5"), held_high(&mut mcu, "PD2"));
+        mcu.start().unwrap();
+        // 500 kHz, with a rise at 1 us, once the chip sleeps.
+        let rise = Time::from_us(1);
+        if whole {
+            let clock = Square::new(Frequency::from_khz(500), rise);
+            mcu.schedule_drive(t1, Drive::Clock(clock), Time::from_ps(1));
+        } else {
+            mcu.schedule_drive(t1, Drive::Low, Time::from_ps(1));
+            for edge in 0..3000 {
+                let level = if edge % 2 == 0 { Drive::High } else { Drive::Low };
+                mcu.schedule_drive(t1, level, rise + Time::from_us(edge));
+            }
+        }
+        mcu.schedule_drive(int0, Drive::Low, Time::from_us(500));
+        mcu.schedule_drive(int0, Drive::High, Time::from_us(1524) + Time::from_ns(700));
+        let mut counts = Vec::new();
+        for us in [1600, 1700, 2500] {
+            mcu.advance_to(Time::from_us(us)).unwrap();
+            // Reading TCNT1L latches TCNT1H.
+            let count = [timer16::TCNT1L, timer16::TCNT1H]
+                .map(|addr| mcu.read(addr.into(), Size::Byte).unwrap());
+            counts.push(count[1] << 8 | count[0]);
+        }
+        let findings: Vec<_> = mcu.sim.findings().iter().map(|f| (f.kind, f.time)).collect();
+        (counts, findings)
+    };
+    let (counts, findings) = counted(true);
+    assert_eq!((counts.clone(), findings.clone()), counted(false));
+    assert_eq!([counts[1] - counts[0], counts[2] - counts[1]], [50, 400]);
+    assert!(counts[0] < 50, "{counts:?}");
+    assert_eq!(findings.len(), 1, "{findings:?}");
 }
 
 /// The SPI as a slave, with SS high.

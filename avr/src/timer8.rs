@@ -846,7 +846,8 @@ impl Registers for Timer8 {
         }
         self.asleep = entered;
         self.gate(cx);
-        self.base.sleep(mode)
+        self.base.sleep(mode, cx);
+        Ok(false)
     }
 
     /// The registers as after a reset, which clears AS2 (DS40002211A section

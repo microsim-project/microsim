@@ -537,6 +537,11 @@ pub struct Timer {
     tn: Option<InputId>,
     /// Tn's level as its edge detector last saw it, at edge `tn_detected`.
     tn_high: bool,
+    /// When the chip went into a sleep mode that stops clkI/O, while it is in
+    /// one.
+    slept: Option<Time>,
+    /// When it last woke from one.
+    woken: Time,
     /// The edge up to which Tn's edge detector has run.
     tn_detected: u64,
     /// The counts from Tn that are due, in order.
@@ -600,6 +605,8 @@ impl Timer {
             com: (0..channels).fold(0, |com, x| com | 0b11 << (6 - 2 * x)),
             raised_at: [0; 6],
             synced: 0,
+            slept: None,
+            woken: Time::ZERO,
             oc: 0,
             outputs,
             driven: [Drive::HighZ; 3],
@@ -912,7 +919,8 @@ impl Timer {
             let edge = cx.clock.edge_at_or_after(time);
             let period =
                 cx.clock.time_of_edge(edge + 1).as_ps() - cx.clock.time_of_edge(edge).as_ps();
-            if time.as_ps() - before.as_ps() <= period {
+            // `Timer::sleep` reports the pulses that a sleep mode loses.
+            if time > self.woken && time.as_ps() - before.as_ps() <= period {
                 cx.report(Finding::pulse_duration(net, time, BY_TN));
             }
             before = time;
@@ -978,16 +986,33 @@ impl Timer {
         Ok(())
     }
 
-    /// The chip enters a sleep mode that stops clkI/O, or wakes with `None`.
-    /// The counter stops with it, but what becomes of Tn's edges meanwhile
-    /// the datasheets do not say.
-    pub fn sleep(&self, mode: Option<u32>) -> Result<bool, PeripheralFault> {
-        if crate::sleep::stops_io(mode) && self.external() {
-            return Err(PeripheralFault::Undefined {
-                what: "a sleep mode that stops clkI/O while a timer counts Tn (TCCRnB CSn)",
-            });
+    /// The chip enters a sleep mode at `cx.cycle`, up to which the timer has
+    /// caught up, or wakes with `None`.
+    ///
+    /// A mode that stops clkI/O stops the synchroniser and the edge detector of
+    /// Tn, whose registers it clocks (section 17.3, figure 17-1). So they see
+    /// Tn as it is once clkI/O runs again: a level other than the last is one
+    /// edge, and a pulse that came and went is lost, which is a finding. The
+    /// model does not have the clamping of the inputs in the modes that stop
+    /// the main clock (section 14.2.5) make an edge, as for the edges of INTn
+    /// that clkI/O detects.
+    // TODO: measure on hardware whether Tn counts once if it is high throughout
+    // power-down mode, as its input is clamped to ground.
+    pub fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) {
+        let now = cx.time();
+        if let Some(slept) = self.slept.take() {
+            self.woken = now;
+            if let Some(tn) = self.tn.filter(|_| self.external()) {
+                let asleep = (Bound::Excluded(slept), Bound::Included(now));
+                let lost = cx.nets.reading_changes_in(tn, asleep).nth(1).map(|change| change.time);
+                if let Some(time) = lost {
+                    cx.report(Finding::pulse_duration(cx.nets.input_net(tn), time, BY_TN));
+                }
+            }
         }
-        Ok(false)
+        if crate::sleep::stops_io(mode) {
+            self.slept = Some(now);
+        }
     }
 
     /// Take a signal at `cx.cycle`, up to which the timer has caught up.
@@ -1305,9 +1330,13 @@ fn sampled_between(cx: &BusCx, after: u64, to: u64) -> (Bound<Time>, Bound<Time>
 /// The edges after `after`, up to `to`, that see the changes at `times`, in
 /// order.
 fn edges_of(cx: &BusCx, times: impl Iterator<Item = Time>, after: u64, to: u64) -> Vec<u64> {
-    let mut edges: Vec<u64> = times.map(|time| edge_seeing(cx.clock, time)).collect();
-    edges.dedup();
-    edges.retain(|&edge| edge > after && edge <= to);
+    let mut edges = Vec::new();
+    for time in times {
+        let edge = edge_seeing(cx.clock, time);
+        if edge > after && edge <= to && edges.last() != Some(&edge) {
+            edges.push(edge);
+        }
+    }
     edges
 }
 

@@ -44,6 +44,9 @@ What changes for users of `microsim-avr`.
 - ATmega32U4 and ATmega16U2: a sleep mode that stops the main clock with both
   clock sources of the clock switch enabled stops both. The one that is not
   selected shows in CLKSTA again after its own start-up time. It faulted before.
+- A timer that counts Tn can sleep in the modes that stop clkI/O. It sees Tn
+  again as the chip wakes, and pulses that came and went meanwhile are a
+  `FindingKind::PulseDuration`. It faulted before.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.

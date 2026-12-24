@@ -562,8 +562,10 @@ impl Registers for Timer16 {
         self.base.tifr != before
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        self.base.sleep(mode)
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        self.base.sleep(mode, cx);
+        Ok(false)
     }
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
