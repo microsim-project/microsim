@@ -6,8 +6,9 @@
 //!
 //! The PY32F040's USARTs work the same: PY32F040 Reference Manual V0.2 chapter
 //! 30, which says the same of these modes. Its USART1 and USART2 have LIN,
-//! IrDA and smartcard mode as well, of which LIN mode alone is modelled.
+//! IrDA and smartcard mode as well. Smartcard mode is not modelled.
 
+use microsim_stm32::usart::f4;
 pub use microsim_stm32::usart::f4::*;
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
 
@@ -23,6 +24,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
 ];
+
+/// Those of the PY32F040's USART1 and USART2.
+pub const F040_REGISTERS: &[ModelledRegister] = f4::REGISTERS;
 
 /// The PY32F030's, and the PY32F040's USART3 and USART4: "does not support lin,
 /// scen, irda" (PY32F040 Reference Manual V0.2 section 30.2).
@@ -57,10 +61,10 @@ const F040: Traits = Traits {
     ],
     cr3: &[
         (0b11 << 4, "USART smartcard mode (SCEN and NACK)"),
-        (0b11 << 1, "USART IrDA mode (IREN and IRLP)"),
         (1 << 14, "a reserved ABRMOD of USART_CR3"),
         (!0x7FFF, "a reserved bit of USART_CR3"),
     ],
+    gtpr: true,
     modes: true,
     ..F030
 };

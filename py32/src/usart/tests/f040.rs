@@ -7,7 +7,6 @@ use crate::testing;
 const APBENR1: u32 = 0x4002_103C;
 const APBENR2: u32 = 0x4002_1040;
 const GPIOA: u32 = 0x5000_0000;
-const GTPR: u32 = 0x18;
 
 /// A USART and two pads of port A that it has: PY32F040 Datasheet V1.1 table
 /// 3-3.
@@ -309,6 +308,136 @@ fn lin_mode_is_refused_with_the_settings_that_it_excludes() {
     }
 }
 
+// ---- IrDA mode ----
+
+/// USART1 in IrDA mode at 64 cycles per bit, from cycle 100. Its idle frame
+/// ends at 740.
+fn irda(cr3: u32, psc: u32) -> Wired {
+    let mut w = wired(&USART1);
+    w.bench.at(100).set(reg::BRR, 64).set(reg::GTPR, psc).set(reg::CR3, IREN | cr3);
+    w.bench.set(reg::CR1, UE | TE | RE);
+    w
+}
+
+impl Wired {
+    /// Pulses of low on RX, `width` cycles long, from each of `starts`.
+    fn pulses(&mut self, starts: impl IntoIterator<Item = u64>, width: u64) {
+        for start in starts {
+            for (cycle, drive) in [(start, Drive::Low), (start + width, Drive::High)] {
+                let time = self.bench.mcu.time_of_cycle(cycle);
+                self.bench.mcu.schedule_drive(self.sender, drive, time);
+            }
+        }
+    }
+}
+
+/// The starts of the bits that are 0 in a frame from cycle `start`.
+fn zeros(start: u64, data: u8) -> Vec<u64> {
+    let bits = levels(data).into_iter().zip((start..).step_by(64));
+    bits.filter(|&(high, _)| !high).map(|(_, start)| start).collect()
+}
+
+/// RM section 30.3.12.1: a 0 is "a high pulse", 3/16 of a bit long, and "When
+/// idle, the SIR output is in the low state". Section 30.3.12.2: with IRLP the
+/// pulse is "3 times the low power baud rate", PSC cycles of PCLK.
+///
+/// Figure 30-19 has the pulse a quarter into the start bit, and closer to the
+/// start of data bit 2.
+#[test]
+fn in_irda_mode_each_0_is_a_pulse() {
+    for (cr3, psc, width) in [(0, 1, 12), (IRLP, 4, 12), (IRLP, 7, 21)] {
+        let mut w = irda(cr3, psc);
+        assert_eq!(w.bench.mcu.nets().level(w.tx), Level::Low);
+        w.bench.at(800).set(reg::DR, 0x35).at(1500);
+        let pulses = zeros(800, 0x35).into_iter().map(|bit| bit + 16);
+        let expected: Vec<_> =
+            pulses.flat_map(|at| [(at, Level::High), (at + width, Level::Low)]).collect();
+        assert_eq!(w.changes(w.tx, 101), expected, "PSC {psc}");
+        assert_eq!(w.bench.read(reg::SR) & TC, TC);
+    }
+}
+
+/// RM section 30.3.12.1: "The SIR receive logic interprets the high state as a
+/// '1' and the low pulse as a '0'", and figure 30-19.
+#[test]
+fn a_pulse_on_rx_is_received_as_a_0() {
+    for data in [0x35, 0x00, 0xFF, 0xA6] {
+        let mut w = irda(0, 1);
+        w.pulses(zeros(1000, data), 12);
+        w.bench.at(1000 + 10 * 64);
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), RXNE, "{data:#x}");
+        assert_eq!(w.bench.read(reg::DR), u32::from(data));
+        w.pulses(zeros(1640, !data), 12);
+        w.bench.at(1640 + 10 * 64);
+        assert_eq!(w.bench.read(reg::DR), u32::from(!data));
+    }
+}
+
+/// RM section 30.3.12.1: "Pulses with a width of less than 1 PSC period must be
+/// filtered out ... those with a width greater than 2 periods will be treated
+/// as a valid pulse." In between they "may be received or filtered out", which
+/// is a fault.
+#[test]
+fn a_short_pulse_is_filtered_out() {
+    let start_bit = |width| {
+        let mut w = irda(IRLP, 8);
+        w.pulses([1000], width);
+        let time = w.bench.mcu.time_of_cycle(1700);
+        let stop = w.bench.mcu.advance_to(time);
+        (stop, w)
+    };
+    let (_, mut w) = start_bit(7);
+    assert_eq!(w.bench.read(reg::SR) & RXNE, 0);
+    let (_, mut w) = start_bit(18);
+    assert_eq!(w.bench.read(reg::SR) & RXNE, RXNE);
+    let (stop, _) = start_bit(12);
+    assert!(format!("{stop:?}").contains("IrDA pulse"), "{stop:?}");
+}
+
+/// RM section 30.3.12.1: "If the transmitter is busy ... any data on the IrDA
+/// receive line will be ignored by the IrDA decoder."
+#[test]
+fn pulses_during_a_transmission_are_ignored() {
+    let mut w = irda(0, 1);
+    w.pulses(zeros(816, 0x35), 12);
+    w.bench.at(800).set(reg::DR, 0x35).at(1600);
+    assert_eq!(w.bench.read(reg::SR) & RXNE, 0);
+}
+
+/// The same section: "If the receiver is busy ... the data on the TX from the
+/// USART to the IrDA will not be encoded".
+#[test]
+fn an_irda_transmission_during_a_reception_is_a_fault() {
+    let mut w = irda(0, 1);
+    w.pulses(zeros(1000, 0x35), 12);
+    w.bench.at(1200).set(reg::DR, 0x35);
+    let time = w.bench.mcu.time_of_cycle(1210);
+    let stop = w.bench.mcu.advance_to(time).unwrap_err();
+    assert!(format!("{stop:?}").contains("IrDA transmission"), "{stop:?}");
+}
+
+/// RM section 30.3.12: LINEN, STOP, CLKEN and HDSEL "must remain clear".
+/// Section 30.5.7: PSC "can only be set to 00000001" in normal mode, and is not
+/// 0 in low-power mode.
+#[test]
+fn irda_mode_is_refused_with_the_settings_that_it_excludes() {
+    for (cr2, cr3, psc) in [
+        (LINEN, 0, 1),
+        (STOP, 0, 1),
+        (CLKEN, 0, 1),
+        (0, HDSEL, 1),
+        (0, 0, 0),
+        (0, 0, 2),
+        (0, IRLP, 0),
+    ] {
+        let mut w = wired(&USART1);
+        w.bench.at(100).set(reg::BRR, 64).set(reg::GTPR, psc);
+        w.bench.set(reg::CR2, cr2).set(reg::CR3, IREN | cr3);
+        let text = w.bench.refused(reg::CR1, UE | TE);
+        assert!(text.contains("IREN"), "{text}");
+    }
+}
+
 /// RM section 30.2: USART1 and USART2 support all functions. Those without a
 /// model are refused by name.
 #[test]
@@ -318,9 +447,7 @@ fn what_usart1_has_more_is_refused() {
         (reg::CR2, 1 << 12, "smartcard"),
         (reg::CR2, 1 << 7, "reserved"),
         (reg::CR3, 1 << 5, "smartcard"),
-        (reg::CR3, 1 << 1, "IrDA"),
         (reg::CR3, 1 << 14, "ABRMOD"),
-        (GTPR, 1, "GTPR"),
     ] {
         let text = w.bench.refused(offset, value);
         assert!(text.contains("USART1") && text.contains(what), "{text}");
@@ -335,4 +462,5 @@ fn usart4_has_no_more_modes_than_the_py32f030s() {
         let text = w.bench.refused(offset, 1 << bit);
         assert!(text.contains("USART4") && text.contains("reserved"), "{text}");
     }
+    assert!(w.bench.refused(reg::GTPR, 1).contains("GTPR"));
 }

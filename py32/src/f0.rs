@@ -320,7 +320,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "tim3_f040" => (f040::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
         "usart3_f040" => (usart::add, usart::REGISTERS, usart::SIGNALS),
-        "usart_f040" => (usart::add_f040, usart::REGISTERS, usart::SIGNALS),
+        "usart_f040" => (usart::add_f040, usart::F040_REGISTERS, usart::SIGNALS),
         _ => return None,
     })
 }

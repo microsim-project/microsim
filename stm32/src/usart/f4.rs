@@ -42,6 +42,12 @@
 //! bits, or 11 with LBDL, or more. The receiver makes a character with a
 //! framing error of it, as it does without LINEN.
 //!
+//! IrDA mode (section 30.3.12 of that manual), likewise: with IREN, TX is low,
+//! but for a pulse in each bit that is 0. It lasts 3/16 of the bit, or three
+//! periods of PCLK / PSC with IRLP. RX is high, and a pulse of low that is
+//! longer than two of those periods makes the receiver's input low for a bit.
+//! TX and RX work in turns: pulses on RX during a transmission are not heard.
+//!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter, a
 //! receiver and a watch on CTS side by side. Its pins are the signals
@@ -212,6 +218,7 @@ use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use self::auto_baud::{Detected, detect};
+use self::irda::{Pulse, decode};
 use self::lin::detect_breaks;
 use self::sync::Sync;
 use crate::apb::Word;
@@ -223,6 +230,7 @@ use crate::{
 };
 
 mod auto_baud;
+mod irda;
 mod lin;
 mod sync;
 
@@ -303,6 +311,8 @@ const CR2_REFUSED: &[(u32, &str)] = &[
 
 // USART_CR3.
 pub const EIE: u32 = 1 << 0;
+pub const IREN: u32 = 1 << 1;
+pub const IRLP: u32 = 1 << 2;
 pub const HDSEL: u32 = 1 << 3;
 pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
@@ -317,9 +327,12 @@ pub const ABREN: u32 = 1 << 12;
 pub const ABRMOD: u32 = 1 << 13;
 const CR3_REFUSED: &[(u32, &str)] = &[
     (0b11 << 4, "USART smartcard mode (USART_CR3 SCEN and NACK)"),
-    (0b11 << 1, "USART IrDA mode (USART_CR3 IREN and IRLP)"),
+    (IREN | IRLP, "USART IrDA mode (USART_CR3 IREN and IRLP)"),
     (!0x0FFF, "a reserved bit of USART_CR3"),
 ];
+
+// USART_GTPR.
+const PSC: u32 = 0xFF;
 
 /// Bits of a register, and the fault of setting one.
 pub type Refused = &'static [(u32, &'static str)];
@@ -356,8 +369,8 @@ pub struct Traits {
     /// Whether the control registers read as 0 without the clock while they are
     /// 0, and take 0.
     pub without_clock: bool,
-    /// Whether its LIN mode has a model. The bits of modes without one belong
-    /// in `cr2` and `cr3`.
+    /// Whether its LIN and IrDA mode have a model. The bits of modes without
+    /// one belong in `cr2` and `cr3`.
     pub modes: bool,
 }
 
@@ -414,7 +427,11 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
     let [tx, rts, ck] = [tx, rts, ck].map(|signal| cx.sim.add_driver(signal, INTERNAL));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let requests = Requests::add(name, cx);
-    let pins = Pins { tx, tx_in, rx, cts, rts, ck };
+    let decoded = traits.modes.then(|| {
+        let net = cx.signal(&format!("{name}_IR"));
+        (cx.sim.add_driver(net, INTERNAL), net)
+    });
+    let pins = Pins { tx, tx_in, rx, decoded, cts, rts, ck };
     let regs = Regs::new(traits, description, cx.gate(name), irq, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -422,10 +439,13 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
 
 async fn behaviour(cx: Cx<Regs>) {
     let usart = join(join(transmit(&cx), receive(&cx)), watch_cts(&cx));
-    if cx.regs(|regs| regs.traits.modes) {
-        join(usart, detect_breaks(&cx)).await;
-    } else {
-        usart.await;
+    match cx.regs(|regs| regs.pins.decoded) {
+        Some((decoded, _)) => {
+            join(usart, join(detect_breaks(&cx), decode(&cx, decoded))).await;
+        }
+        None => {
+            usart.await;
+        }
     }
 }
 
@@ -451,17 +471,22 @@ async fn transmit(cx: &Cx<Regs>) {
             let now = cx.now();
             let Some((data, frame)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
             drive_outputs(cx);
-            cx.drive(tx, Drive::Low);
-            cx.clocks(frame.bit()).await;
+            if cx.regs(|regs| regs.cr3 & IREN != 0 && regs.receiving) {
+                // PY32F040 Reference Manual V0.2 section 30.3.12.1: such data
+                // "will not be encoded by the IrDA".
+                cx.fault(unmodelled("a USART's IrDA transmission during a frame it receives"));
+                return std::future::pending().await;
+            }
+            send_bit(cx, tx, false, frame).await;
             if let Some(sync) = cx.regs(|regs| Sync::of(regs)) {
                 sync.exchange(cx, tx, data, frame).await;
             } else {
                 for index in 0..frame.data_bits {
-                    cx.drive(tx, if data >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                    cx.clocks(frame.bit()).await;
+                    send_bit(cx, tx, data >> index & 1 != 0, frame).await;
                 }
-                cx.drive(tx, Drive::High);
-                cx.clocks(frame.stop_bits * frame.bit()).await;
+                for _ in 0..frame.stop_bits {
+                    send_bit(cx, tx, true, frame).await;
+                }
             }
             let now = cx.now();
             cx.nets(|nets, clock| cx.regs(|regs| regs.frame_sent(nets, clock, now)));
@@ -471,6 +496,16 @@ async fn transmit(cx: &Cx<Regs>) {
             regs.sending = false;
             regs.tell_gate(bus);
         });
+    }
+}
+
+/// Send one bit of a frame.
+async fn send_bit(cx: &Cx<Regs>, tx: DriverId, high: bool, frame: Frame) {
+    if let Some(pulse) = frame.pulse {
+        pulse.send(cx, tx, high, frame.bit()).await;
+    } else {
+        cx.drive(tx, if high { Drive::High } else { Drive::Low });
+        cx.clocks(frame.bit()).await;
     }
 }
 
@@ -717,6 +752,8 @@ struct Frame {
     /// The bits between the start and the stop bit, 8 or 9.
     data_bits: u64,
     stop_bits: u64,
+    /// What the transmitter makes of a 0 in IrDA mode.
+    pulse: Option<Pulse>,
 }
 
 impl Frame {
@@ -777,6 +814,8 @@ struct Pins {
     /// The level of TX's pin.
     tx_in: NetId,
     rx: NetId,
+    /// What the IrDA decoder makes of RX, on a USART that has one.
+    decoded: Option<(DriverId, NetId)>,
     cts: NetId,
     rts: DriverId,
     ck: DriverId,
@@ -848,12 +887,26 @@ pub struct Regs {
 impl Regs {
     /// What the receiver listens to.
     fn rx(&self) -> NetId {
+        match self.pins.decoded {
+            Some((_, decoded)) if self.cr3 & IREN != 0 => decoded,
+            _ => self.rx_pin(),
+        }
+    }
+
+    /// The pin that the receiver's input comes from.
+    fn rx_pin(&self) -> NetId {
         if self.cr3 & HDSEL != 0 { self.pins.tx_in } else { self.pins.rx }
     }
 
     /// What the transmitter drives TX with between frames.
     fn tx_at_rest(&self) -> Drive {
-        if self.transmitter_on() && self.cr3 & HDSEL == 0 { Drive::High } else { Drive::HighZ }
+        if !self.transmitter_on() || self.cr3 & HDSEL != 0 {
+            Drive::HighZ
+        } else if self.cr3 & IREN != 0 {
+            Drive::Low
+        } else {
+            Drive::High
+        }
     }
 
     /// What CK is driven with between frames.
@@ -942,6 +995,7 @@ impl Regs {
         let brr = u64::from(self.brr);
         let over8 = self.over8();
         Frame {
+            pulse: Pulse::of(self),
             period: if over8 { (brr >> 4) * 8 + (brr & 0x7) } else { brr },
             over8,
             one_bit: self.cr3 & self.traits.one_bit != 0,
@@ -1078,7 +1132,7 @@ impl Regs {
         };
         let stop = (Bound::Excluded(clock.time_of_edge(last)), end);
         let changed = |net| nets.changes_in(net, stop).next().is_some();
-        if self.listens() && changed(self.rx()) {
+        if self.listens() && changed(self.rx_pin()) {
             return Some(unmodelled("a change of RX in Stop mode with a USART's receiver on"));
         }
         if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 && changed(self.pins.cts) {
@@ -1242,8 +1296,8 @@ impl Regs {
             (self.over8() && self.brr & 1 << 3 != 0, "bit 3 of USART_BRR with OVER8 set"),
             // PY32F040 Reference Manual V0.2 section 30.3.8.
             (
-                cr2(LINEN) && (cr2(CLKEN | STOP) || cr3(HDSEL)),
-                "USART LIN mode (LINEN) with CLKEN, STOP or HDSEL set",
+                cr2(LINEN) && (cr2(CLKEN | STOP) || cr3(HDSEL | IREN)),
+                "USART LIN mode (LINEN) with CLKEN, STOP, HDSEL or IREN set",
             ),
             (cr2(LINEN) && cr1(M), "USART LIN mode (LINEN) with M set"),
             (
@@ -1253,6 +1307,7 @@ impl Regs {
         ];
         match refused.iter().find(|&&(is_so, _)| is_so && self.cr1 & UE != 0) {
             Some(&(_, what)) => Err(unmodelled(what)),
+            None if self.cr1 & UE != 0 => irda::check_settings(self),
             None => Ok(()),
         }
     }
@@ -1343,6 +1398,10 @@ impl Regs {
                 "changing USART_CR3's ONEBIT during a frame",
             ),
             (on && changed & HDSEL != 0, "changing USART_CR3's HDSEL while UE is set"),
+            (
+                on && changed & (IREN | IRLP) != 0,
+                "changing USART_CR3's IREN or IRLP while UE is set",
+            ),
             // Section 26.5.6: it "can only be written when UE = 0".
             (on && changed & over8 != 0, "changing USART_CR3's OVER8 while UE is set"),
             // The same section has ABRMOD writable with ABREN or UE at 0.
@@ -1371,6 +1430,7 @@ impl Regs {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
             reg::CR3 => self.cr3,
+            reg::GTPR if self.traits.gtpr => self.gtpr,
             _ => return false,
         };
         !self.gate.is_on(cx) && register == 0 && value == 0
@@ -1481,7 +1541,13 @@ impl Regs {
                 self.cr3 = value;
                 self.check_settings()?;
             }
-            reg::GTPR if self.traits.gtpr => self.gtpr = value & 0xFFFF,
+            reg::GTPR if self.traits.gtpr => {
+                let value = value & 0xFFFF;
+                if self.traits.modes && value != self.gtpr && self.cr1 & UE != 0 {
+                    return Err(unmodelled("changing USART_GTPR while UE is set"));
+                }
+                self.gtpr = value;
+            }
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
