@@ -101,8 +101,8 @@ use microsim_core::sim::{Time, first};
 
 use crate::rcc::lanes;
 use crate::{
-    Context, Description, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
-    supply,
+    BootMemory, Context, Description, LoadedOptions, ModelledRegister, Names,
+    PeripheralDescription, Shared, supply,
 };
 
 pub mod reg {
@@ -291,7 +291,8 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         return;
     }
     let access = cx.deferred().await;
-    let answer = if cx.regs(|regs| regs.is_flash(access.addr)) && access.write.is_none() {
+    let answer = if cx.access(|regs, bus| regs.is_flash(access.addr, bus)) && access.write.is_none()
+    {
         Ok(cx.bus_read(access.addr, access.size).await.expect("the flash is open"))
     } else {
         cx.access(|regs, bus| regs.perform(&access, bus))
@@ -400,9 +401,16 @@ fn sector_at(offset: u32) -> u32 {
 
 impl Regs {
     /// Whether `addr` is in the main flash, or where it shows at 0.
-    fn is_flash(&self, addr: u32) -> bool {
+    fn is_flash(&self, addr: u32, cx: &BusCx) -> bool {
         let (start, size) = self.flash;
-        addr < size || (start..start + size).contains(&addr)
+        let shows = cx.shared::<Shared>().at_zero == BootMemory::Flash;
+        shows && addr < size || (start..start + size).contains(&addr)
+    }
+
+    /// The SRAM is smaller than the flash, whose addresses from 0 are this
+    /// peripheral's, also while the SRAM shows there.
+    fn check_address(&self, addr: u32) -> Result<(), PeripheralFault> {
+        if addr < self.flash.1 { Err(PeripheralFault::BadDataAddress { addr }) } else { Ok(()) }
     }
 
     /// Where `addr` is in the OTP area, if it is there.
@@ -767,9 +775,10 @@ impl MemoryMapped for Regs {
     /// The flash's memory answers itself, but not while an operation has it
     /// closed.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        if self.is_flash(addr) {
+        if self.is_flash(addr, cx) {
             return self.defer(cx);
         }
+        self.check_address(addr)?;
         if let Some(word) = self.otp_word(addr, size) {
             return if self.busy { self.defer(cx) } else { Ok(word) };
         }
@@ -800,9 +809,10 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if self.is_flash(addr) || Regs::in_otp(addr).is_some() {
+        if self.is_flash(addr, cx) || Regs::in_otp(addr).is_some() {
             return self.write_flash(addr, size, value, cx);
         }
+        self.check_address(addr)?;
         if (OPTION_BYTES..OPTION_BYTES + 16).contains(&addr) {
             return refused("a write to the option bytes other than through FLASH_OPTCR");
         }

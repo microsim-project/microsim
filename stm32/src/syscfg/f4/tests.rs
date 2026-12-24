@@ -1,7 +1,9 @@
 //! Tests of SYSCFG on the STM32F411xE, on a whole chip whose registers the test
 //! reads and writes, as a debugger would: RM0383 rev 4 chapter 7.
 
+use microsim_core::sim::Time;
 use microsim_core::{ComponentFault, Fault};
+use microsim_loader::Segment;
 
 use super::*;
 use crate::stm32f411::{Config, Standalone, device};
@@ -130,15 +132,66 @@ fn a_line_that_exti_watches_may_not_move() {
     assert_eq!(write(&mut mcu, 0x14, 0x1121), Ok(()), "lines 12, 14 and 15 move");
 }
 
-/// Section 7.2.1: 01 is the system flash memory and 11 the embedded SRAM.
+/// Table 3 and section 7.2.1: MEM_MODE 11 has address 0 show the 128 KB of the
+/// SRAM, and 00 the main flash. Each is at its own address too.
+#[test]
+fn mem_mode_shows_the_sram_or_the_flash_at_address_0() {
+    const FLASH: u32 = 0x0800_0000;
+    const SRAM: u32 = 0x2000_0000;
+    let mut mcu = chip();
+    mcu.load(&[Segment { addr: FLASH, data: 0x1234_5678_u32.to_le_bytes().to_vec() }]).unwrap();
+    // movs r0, #42; b .
+    mcu.write(SRAM, Size::Word, 0xE7FE_202A).unwrap();
+    let word = |mcu: &mut Standalone, at| mcu.read(at, Size::Word).unwrap();
+    assert_eq!((read(&mut mcu, 0x00), word(&mut mcu, 0)), (0b00, 0x1234_5678));
+    write(&mut mcu, 0x00, 0b11).unwrap();
+    assert_eq!((read(&mut mcu, 0x00), word(&mut mcu, 0)), (0b11, 0xE7FE_202A));
+    assert_eq!((word(&mut mcu, FLASH), word(&mut mcu, SRAM)), (0x1234_5678, 0xE7FE_202A));
+    mcu.write(0x1_FFFC, Size::Word, 7).unwrap();
+    assert_eq!(word(&mut mcu, SRAM + 0x1_FFFC), 7);
+    assert!(mcu.read(0x2_0000, Size::Word).is_err(), "nothing is behind the SRAM");
+    assert!(mcu.write(0x2_0000, Size::Word, 0).is_err(), "nothing is behind the SRAM");
+    // The core runs the code there.
+    mcu.cpu.pc = 0;
+    mcu.advance_to(mcu.now() + Time::from_us(5)).unwrap();
+    assert_eq!((mcu.cpu.r[0], mcu.cpu.pc), (42, 2));
+    write(&mut mcu, 0x00, 0b00).unwrap();
+    assert_eq!((read(&mut mcu, 0x00), word(&mut mcu, 0)), (0b00, 0x1234_5678));
+}
+
+/// Section 7.2.1: "After reset these bits take the value selected by the Boot
+/// pins", main flash in the model.
+#[test]
+fn a_reset_shows_the_flash_at_address_0() {
+    let reset_alone = |mcu: &mut Standalone| {
+        for value in [SYSCFG_BIT, 0] {
+            mcu.write(RCC_APB2RSTR, Size::Word, value).unwrap();
+        }
+    };
+    let reset = |mcu: &mut Standalone| {
+        mcu.reset(Reset::External).unwrap();
+        mcu.write(RCC_APB2ENR, Size::Word, SYSCFG_BIT).unwrap();
+    };
+    for reset in [&reset_alone as &dyn Fn(&mut Standalone), &reset] {
+        let mut mcu = chip();
+        mcu.write(0x2000_0000, Size::Word, 7).unwrap();
+        write(&mut mcu, 0x00, 0b11).unwrap();
+        assert_eq!(mcu.read(0, Size::Word).unwrap(), 7);
+        reset(&mut mcu);
+        assert_eq!((read(&mut mcu, 0x00), mcu.read(0, Size::Word).unwrap()), (0, u32::MAX));
+    }
+}
+
+/// Section 7.2.1: 01 is the system flash memory. 10 is not in the list.
 /// Section 7.2.2: ADC1DC2. Section 7.2.7: CMP_PD.
 #[test]
 fn what_has_no_model_is_refused() {
     let mut mcu = chip();
-    let memory = refused("a memory other than the main flash at address 0 (SYSCFG_MEMRMP)");
-    assert_eq!(write(&mut mcu, 0x00, 0b01), memory);
-    assert_eq!(write(&mut mcu, 0x00, 0b11), memory);
-    let what = "the ADC's accuracy option, as the ADC has no model (SYSCFG_PMC ADC1DC2)";
+    let what = "the system memory at address 0 (SYSCFG_MEMRMP MEM_MODE)";
+    assert_eq!(write(&mut mcu, 0x00, 0b01), refused(what));
+    let what = "the reserved value 10 of SYSCFG_MEMRMP's MEM_MODE";
+    assert_eq!(write(&mut mcu, 0x00, 0b10), refused(what));
+    let what = "the ADC's accuracy option (SYSCFG_PMC ADC1DC2)";
     assert_eq!(write(&mut mcu, 0x04, 1 << 16), refused(what));
     let what = "the I/O compensation cell (SYSCFG_CMPCR CMP_PD)";
     assert_eq!(write(&mut mcu, 0x20, 1), refused(what));

@@ -5,19 +5,25 @@
 //! [`crate::exti::f4`]. Moving a line that EXTI watches to another port is a
 //! fault, as the manual does not say whether the move is an edge.
 //!
-//! Not modelled, and a fault: a memory other than the main flash at address 0
-//! (SYSCFG_MEMRMP), SYSCFG_PMC's ADC1DC2, as the ADC has no model, the I/O
-//! compensation cell (SYSCFG_CMPCR), accesses narrower than a word, of which
-//! section 7.2 says nothing, reserved values and setting reserved bits.
+//! SYSCFG_MEMRMP has address 0 show the main flash or the SRAM (section 2.4,
+//! table 3). A reset puts the main flash back there, which the chip boots from.
+// TODO: the boot modes that BOOT0 and BOOT1 select.
+//!
+//! Not modelled, and a fault: the system memory at address 0, SYSCFG_PMC's
+//! ADC1DC2, which trades noise of the ADC for speed, the I/O compensation cell
+//! (SYSCFG_CMPCR), accesses narrower than a word, of which section 7.2 says
+//! nothing, reserved values and setting reserved bits.
 // TODO: measure on hardware how long the compensation cell takes until READY.
 // Neither RM0383 nor DS10314 says.
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size};
 
 use super::f3::{port_value, set_exticr};
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+};
 
 const MEMRMP: u32 = 0x00;
 const PMC: u32 = 0x04;
@@ -25,8 +31,6 @@ const EXTICR1: u32 = 0x08;
 const EXTICR4: u32 = 0x14;
 const CMPCR: u32 = 0x20;
 
-/// SYSCFG_MEMRMP's MEM_MODE, section 7.2.1.
-const MEM_MODE: u32 = 0b11;
 /// Section 7.2.2.
 const ADC1DC2: u32 = 1 << 16;
 /// Section 7.2.7.
@@ -46,18 +50,22 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// The system configuration controller of the STM32F4.
 ///
-/// Every register but SYSCFG_EXTICRx, which EXTI reads from [`Shared`], can
-/// only be 0.
+/// SYSCFG_EXTICRx and SYSCFG_MEMRMP are in [`Shared`], for EXTI and the flash.
+/// The other registers can only be 0.
 pub struct Syscfg {
     base: u32,
     names: Names,
     gate: Gate,
+    /// Where the main flash and the SRAM are.
+    flash: u32,
+    sram: u32,
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
-    cx.add(description, Syscfg { base: description.base, names, gate });
+    let (flash, sram) = (chip.flash.0, chip.ram.0);
+    cx.add(description, Syscfg { base: description.base, names, gate, flash, sram });
 }
 
 /// SYSCFG refusing something it does not model.
@@ -89,6 +97,25 @@ impl Syscfg {
         }
         Ok(offset)
     }
+
+    /// Have address 0 show `memory`.
+    fn show(&self, memory: BootMemory, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().at_zero = memory;
+        let addr = if memory == BootMemory::Sram { self.sram } else { self.flash };
+        cx.memory(MemoryRequest::Show { at: 0, addr });
+    }
+
+    /// Write SYSCFG_MEMRMP, section 7.2.1.
+    fn write_memrmp(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match value {
+            0b00 => self.show(BootMemory::Flash, cx),
+            0b11 => self.show(BootMemory::Sram, cx),
+            0b01 => return refused("the system memory at address 0 (SYSCFG_MEMRMP MEM_MODE)"),
+            0b10 => return refused("the reserved value 10 of SYSCFG_MEMRMP's MEM_MODE"),
+            _ => return refused("setting a reserved bit of SYSCFG"),
+        }
+        Ok(())
+    }
 }
 
 /// Set the port of each line of SYSCFG_EXTICRx `index`.
@@ -111,6 +138,7 @@ impl MemoryMapped for Syscfg {
             offset @ EXTICR1..=EXTICR4 => {
                 cx.shared::<Shared>().exticr[((offset - EXTICR1) / 4) as usize]
             }
+            MEMRMP if cx.shared::<Shared>().at_zero == BootMemory::Sram => 0b11,
             _ => 0,
         })
     }
@@ -126,12 +154,8 @@ impl MemoryMapped for Syscfg {
             offset @ EXTICR1..=EXTICR4 => {
                 write_exticr(((offset - EXTICR1) / 4) as usize, value, cx)
             }
-            MEMRMP if value & !MEM_MODE == 0 && value != 0 => {
-                refused("a memory other than the main flash at address 0 (SYSCFG_MEMRMP)")
-            }
-            PMC if value == ADC1DC2 => {
-                refused("the ADC's accuracy option, as the ADC has no model (SYSCFG_PMC ADC1DC2)")
-            }
+            MEMRMP => self.write_memrmp(value, cx),
+            PMC if value == ADC1DC2 => refused("the ADC's accuracy option (SYSCFG_PMC ADC1DC2)"),
             CMPCR if value == CMP_PD => refused("the I/O compensation cell (SYSCFG_CMPCR CMP_PD)"),
             _ if value != 0 => refused("setting a reserved bit of SYSCFG"),
             _ => Ok(()),
@@ -143,14 +167,16 @@ impl MemoryMapped for Syscfg {
 impl Peripheral for Syscfg {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    /// The chip puts back what is shared.
-    fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// The chip puts back what else is shared.
+    fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.show(BootMemory::Flash, cx);
         Ok(())
     }
 
-    /// RCC's SYSCFGRST puts back the ports of the EXTI lines, unless that moves
-    /// one that EXTI watches.
+    /// RCC's SYSCFGRST puts back the memory at address 0 and the ports of the
+    /// EXTI lines, unless that moves one that EXTI watches.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.show(BootMemory::Flash, cx);
         set_exticr(cx.shared::<Shared>().exticr, [0; 4], cx)
     }
 }
