@@ -24,47 +24,48 @@
 //! assert!(mcu.pad("PB5").is_ok());
 //! ```
 
-pub mod adc;
+mod adc;
 pub mod atmega168p;
 pub mod atmega16u2;
-pub mod atmega16u4;
+mod atmega16u4;
 pub mod atmega2560;
 pub mod atmega328p;
 pub mod atmega32u4;
-pub mod atmega48;
-pub mod atmega640;
-pub mod atmega8u2;
+mod atmega48;
+mod atmega640;
+mod atmega8u2;
 pub mod blueprint;
-pub mod clock_switch;
-pub mod comparator;
+mod clock_switch;
+mod comparator;
 pub mod cpu;
-pub mod device;
-pub mod didr;
-pub mod eeprom;
-pub mod exint;
-pub mod fuses;
-pub mod gpio;
-pub mod gpior;
+mod device;
+mod didr;
+mod eeprom;
+mod exint;
+mod fuses;
+mod gpio;
+mod gpior;
 mod gtccr;
-pub mod jtag;
-pub mod layout;
+mod jtag;
+mod layout;
 pub mod mega;
-pub mod pll;
-pub mod power;
-pub mod reset;
+mod pll;
+mod power;
+mod reset;
+mod shared;
 mod sleep;
-pub mod spi;
-pub mod spm;
-pub mod system;
+mod spi;
+mod spm;
+mod system;
 mod timer;
-pub mod timer10;
-pub mod timer16;
-pub mod timer8;
-pub mod twi;
-pub mod usart;
-pub mod usb;
-pub mod wdt;
-pub mod xmem;
+mod timer10;
+mod timer16;
+mod timer8;
+mod twi;
+mod usart;
+mod usb;
+mod wdt;
+mod xmem;
 mod xtal1;
 
 #[cfg(test)]
@@ -91,55 +92,10 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
 ];
 
 pub use cpu::{Cpu, Cycles};
+pub use device::{Device, Error};
 pub use microsim_core::ComponentFault;
 use microsim_core::FindingKind;
-use microsim_core::chip::DomainId;
-use microsim_core::sim::net::Square;
-
-/// What an AVR chip's peripherals share, through
-/// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Shared {
-    /// The clock domain of clkI/O, which sleep modes other than idle stop.
-    pub io_clock: Option<DomainId>,
-    /// The clock domain of Timer/Counter2, which the timer itself stops and
-    /// starts: it runs from clkI/O or from its oscillator (DS40002211A section
-    /// 20.9).
-    pub timer2_clock: Option<DomainId>,
-    /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
-    pub timer_clock: pll::TimerClock,
-    /// What the USB controller's registers and its side of the bus tell each
-    /// other, with its clock from the PLL.
-    pub usb: usb::bus::Link,
-    /// WDRF in MCUSR, which keeps the watchdog's WDE set.
-    pub wdrf: bool,
-    /// The clock on XTAL1, while the chip uses one.
-    pub external_clock: Option<Square>,
-    /// The EEPROM is being written, which blocks SPM.
-    pub eeprom_busy: bool,
-    /// The writes of the EEPROM so far, each of which can lose what SPM's
-    /// page buffer holds.
-    pub eeprom_writes: u32,
-    /// EERIE in EECR, which enables the EEPROM Ready interrupt.
-    pub eeprom_ready_enabled: bool,
-    /// SPM is erasing or writing the flash or the lock bits, during which the
-    /// EEPROM cannot be written.
-    pub flash_busy: bool,
-    /// Where interrupts find their vectors, and when they are held.
-    pub vectors: Vectors,
-    /// The pins whose digital inputs are disabled, and those of interrupts.
-    pub inputs: didr::Inputs,
-}
-
-/// What the interrupt vector bits of MCUCR, IVSEL and IVCE, say to the CPU.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Vectors {
-    /// IVSEL: the vectors are at the start of the boot loader section.
-    pub in_boot: bool,
-    /// The first cycle in which an interrupt can be taken again, after a
-    /// write of IVCE or IVSEL.
-    pub held_until: u64,
-}
+use shared::{Shared, Vectors};
 
 /// What the CPU core needs from the rest of the chip.
 ///

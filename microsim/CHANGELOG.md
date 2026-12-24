@@ -54,9 +54,9 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Breaking: the RP2040 is built like the other chips, with
   `Standalone::new(Config::new(device(), &rom))`. `rp2040::standalone` and
   `rp2040::description` are gone.
-- Breaking: the models of the peripherals of the STM8 and MSP430, such as
-  `stm8::uart` and `msp430::timer_a`, are no longer public. The chips and the
-  cores are.
+- Breaking: the models of the peripherals of the STM8, MSP430 and AVR, such as
+  `stm8::uart`, `msp430::timer_a` and `avr::usart`, are no longer public. The
+  chips and the cores are.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
   `microsim-netlist`.
 - PY32: the comparators start and follow their inputs after the chip's own

@@ -6,12 +6,12 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 
 use crate::witness::{
-    atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
+    atdf, atdf_boot_words, atdf_signature, avr_core, description, differences, fuse_differences,
     lock_differences, speed_grade, supply_pins,
 };
 
 fn atmega32u4() -> Chip {
-    microsim_avr::atmega16u4::atmega32u4().unwrap_or_else(|error| panic!("{error}"))
+    description("ATmega32U4")
 }
 
 /// The ATmega32U4 as the part `name` is shipped: with its own fuse and lock

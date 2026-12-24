@@ -157,6 +157,7 @@ pub struct Vectors {
 
 impl Vectors {
     /// The vectors on the ATmega32U4, table 9-1, counted from 0.
+    #[cfg(test)]
     pub fn as_on_the_atmega32u4() -> Self {
         Vectors { compa: 38, compb: 39, compd: 40, ovf: 41 }
     }

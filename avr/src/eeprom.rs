@@ -193,7 +193,7 @@ pub(crate) async fn until_time<R: Registers>(cx: &Cx<R>, end: Time) {
 impl Eeprom {
     /// The registers the model implements. EEAR has no value until it is
     /// written: reading it before is a fault.
-    pub const REGISTERS: [ModelledRegister; 3] = [
+    pub(crate) const REGISTERS: [ModelledRegister; 3] = [
         ModelledRegister { name: "EEAR", bytes: &[EEARL, EEARH], reset: None },
         ModelledRegister { name: "EEDR", bytes: &[EEDR], reset: Some(0) },
         ModelledRegister { name: "EECR", bytes: &[EECR], reset: Some(0) },
@@ -202,7 +202,7 @@ impl Eeprom {
     /// An erased EEPROM of `size` bytes, a power of two that EEAR's 16 bits
     /// address, with its registers where a device has them, the EEPROM Ready
     /// interrupt at `vector`, and writes that take `times`.
-    pub fn new(size: usize, layout: Layout, vector: u32, times: Times) -> Self {
+    pub(crate) fn new(size: usize, layout: Layout, vector: u32, times: Times) -> Self {
         assert!(size.is_power_of_two() && size <= 0x1_0000, "an EEPROM of {size} bytes");
         Eeprom {
             contents: vec![0xFF; size],
@@ -228,7 +228,7 @@ impl Eeprom {
     /// (Atmel-7766J section 5.3.2).
     ///
     /// Panics if `bits` do not cover the EEPROM's addresses.
-    pub fn with_eear_bits(mut self, bits: u16) -> Self {
+    pub(crate) fn with_eear_bits(mut self, bits: u16) -> Self {
         let size = self.contents.len();
         assert_eq!(bits & self.mask(), self.mask(), "EEAR bits {bits:#x} for {size} bytes");
         self.eear_bits = bits;

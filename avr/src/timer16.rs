@@ -105,6 +105,7 @@ pub struct Vectors {
 impl Vectors {
     /// The vectors on the ATmega328P, DS40002061B table 12-6, counted from
     /// 0.
+    #[cfg(test)]
     pub fn as_on_the_atmega328p() -> Self {
         Vectors { capt: 10, compa: 11, compb: 12, compc: None, ovf: 13 }
     }

@@ -75,38 +75,38 @@ pub struct Device {
     /// The part's name, such as `"ATmega328P-AU"`.
     pub part: String,
     /// The supply pins of the part's package.
-    pub supplies: Vec<SupplyPin>,
+    pub(crate) supplies: Vec<SupplyPin>,
     /// Flash size in 16-bit words.
-    pub flash_words: u32,
+    pub(crate) flash_words: u32,
     /// Whether the core has the multiply instructions: AVRe+ does, AVRe does
     /// not.
-    pub multiply: bool,
+    pub(crate) multiply: bool,
     /// The first address of SRAM. Everything below is registers and I/O.
-    pub ram_start: u16,
+    pub(crate) ram_start: u16,
     /// The last address of SRAM.
-    pub ram_end: u16,
+    pub(crate) ram_end: u16,
     /// The name of each I/O register, by address from 0x20 up to SRAM.
     io_names: Vec<Option<String>>,
     /// The fuse bytes, by their addresses from 0.
-    pub fuses: Vec<FuseByte>,
+    pub(crate) fuses: Vec<FuseByte>,
     /// The lock bit bytes, by their addresses from 0.
-    pub locks: Vec<FuseByte>,
+    pub(crate) locks: Vec<FuseByte>,
     /// The signature bytes, from the one at address 0.
-    pub signature: Vec<u8>,
+    pub(crate) signature: Vec<u8>,
     /// The first and the last address of the unique serial number in the
     /// signature row, where the chip has one.
-    pub serial_number: Option<(u32, u32)>,
+    pub(crate) serial_number: Option<(u32, u32)>,
     /// The parameters of the chip's datasheet that are checked.
-    pub parameters: Vec<desc::Parameter>,
+    pub(crate) parameters: Vec<desc::Parameter>,
     /// What the pads drive through.
-    pub outputs: desc::Outputs,
+    pub(crate) outputs: desc::Outputs,
     /// The size of the boot loader section in words, by the value of the BOOTSZ
     /// fuses.
-    pub boot_words: Vec<u32>,
+    pub(crate) boot_words: Vec<u32>,
     /// The bits of EIND that exist, or 0 where the chip has no EIND.
-    pub eind_mask: u8,
+    pub(crate) eind_mask: u8,
     /// The bits of RAMPZ that exist, or 0 where the chip has no RAMPZ.
-    pub rampz_mask: u8,
+    pub(crate) rampz_mask: u8,
     pub(crate) ports: Vec<PlannedPort>,
     /// The thresholds of the ports' inputs, by supply, as
     /// [`Nets::read`](microsim_core::sim::net::Nets::read) takes them.
@@ -479,7 +479,7 @@ impl Device {
     /// three bytes: the flash is larger than a 16-bit program counter
     /// reaches. DS40002211A section 7.6: two bytes on the ATmega1280's 64K
     /// words, three on the ATmega2560's 128K.
-    pub fn three_byte_pc(&self) -> bool {
+    pub(crate) fn three_byte_pc(&self) -> bool {
         self.flash_words > PC16_WORDS
     }
 
@@ -496,7 +496,7 @@ impl Device {
     /// The name of the I/O register at a data-space address, if there is
     /// one. A register of two bytes is named by its bytes, as in the
     /// datasheet's register summary: `UBRR0L` and `UBRR0H`.
-    pub fn io_name(&self, addr: u16) -> Option<&str> {
+    pub(crate) fn io_name(&self, addr: u16) -> Option<&str> {
         let index = usize::from(addr.checked_sub(IO_START)?);
         self.io_names.get(index)?.as_deref()
     }

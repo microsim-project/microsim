@@ -7,19 +7,9 @@ use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
 
 use crate::witness::{
-    atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
+    atdf, atdf_boot_words, atdf_signature, avr_core, description, differences, fuse_differences,
     lock_differences, speed_grade, supply_pins,
 };
-
-/// A chip's description, as the crate builds it, such as `"atmega328p"`'s.
-fn description(chip: &str) -> Chip {
-    let chip = match chip {
-        "atmega328p" => microsim_avr::atmega48::atmega328p(),
-        "atmega168p" => microsim_avr::atmega48::atmega168p(),
-        _ => panic!("no description of {chip}"),
-    };
-    chip.unwrap_or_else(|error| panic!("{error}"))
-}
 
 /// Where a description and its ATDF differ, and why the description is
 /// right. The 328P and 168P differ from their ATDFs in the same ways, and
@@ -43,7 +33,7 @@ const DIFFERENCES: &[&str] = &[
 
 #[test]
 fn the_328p_differs_from_its_atdf_only_where_the_datasheet_says_so() {
-    assert_eq!(differences(&description("atmega328p"), &atdf("ATmega328P")), DIFFERENCES);
+    assert_eq!(differences(&description("ATmega328P"), &atdf("ATmega328P")), DIFFERENCES);
 }
 
 #[test]
@@ -52,7 +42,7 @@ fn the_168p_differs_from_its_atdf_only_where_the_datasheet_says_so() {
     // DS40002065A section 33.3: no 168P part comes in the 28-pad package,
     // which figure 1-1 gives the 48P and 88P.
     expected.push("ATDF has package QFN28");
-    assert_eq!(differences(&description("atmega168p"), &atdf("ATmega168P")), expected);
+    assert_eq!(differences(&description("ATmega168P"), &atdf("ATmega168P")), expected);
 }
 
 #[test]
@@ -64,8 +54,8 @@ fn the_fuses_differ_from_the_atdfs_only_where_the_datasheets_say_so() {
         "fuse LOW: SUT, not in the ATDF",
         "fuse LOW: the ATDF's SUT_CKSEL, not ours",
     ];
-    assert_eq!(fuse_differences(&description("atmega328p"), &atdf("ATmega328P")), expected);
-    assert_eq!(fuse_differences(&description("atmega168p"), &atdf("ATmega168P")), expected);
+    assert_eq!(fuse_differences(&description("ATmega328P"), &atdf("ATmega328P")), expected);
+    assert_eq!(fuse_differences(&description("ATmega168P"), &atdf("ATmega168P")), expected);
 }
 
 /// The value of a fuse, such as `"CKSEL"`, as the chip is shipped.
@@ -88,7 +78,7 @@ fn byte_of<'a>(chip: &'a Chip, name: &str) -> &'a str {
 /// default values, low, high and extended.
 #[test]
 fn the_fuses_are_shipped_as_section_28_2_gives() {
-    for (chip, values) in [("atmega328p", [0x62, 0xD9, 0xFF]), ("atmega168p", [0x62, 0xDF, 0xF9])] {
+    for (chip, values) in [("ATmega328P", [0x62, 0xD9, 0xFF]), ("ATmega168P", [0x62, 0xDF, 0xF9])] {
         let chip = description(chip);
         let fuses: Vec<_> = chip.fuses.iter().map(|fuse| (&fuse.name[..], fuse.shipped)).collect();
         let expected = [("LOW", values[0]), ("HIGH", values[1]), ("EXTENDED", values[2])];
@@ -99,8 +89,8 @@ fn the_fuses_are_shipped_as_section_28_2_gives() {
 /// DS40002061B tables 28-6 and 28-8, and DS40002065A tables 28-5 and 28-6.
 #[test]
 fn the_boot_fuses_are_in_the_high_byte_of_the_328p_and_the_extended_byte_of_the_168p() {
-    let atmega328p = description("atmega328p");
-    let atmega168p = description("atmega168p");
+    let atmega328p = description("ATmega328P");
+    let atmega168p = description("ATmega168P");
     for name in ["BOOTSZ", "BOOTRST"] {
         assert_eq!(byte_of(&atmega328p, name), "HIGH");
         assert_eq!(byte_of(&atmega168p, name), "EXTENDED");
@@ -114,7 +104,7 @@ fn the_boot_fuses_are_in_the_high_byte_of_the_328p_and_the_extended_byte_of_the_
 /// time: CKSEL = 0010, SUT = 10 and CKDIV8 programmed.
 #[test]
 fn the_shipped_clock_is_the_internal_rc_oscillator_divided_by_8() {
-    for chip in ["atmega328p", "atmega168p"] {
+    for chip in ["ATmega328P", "ATmega168P"] {
         let chip = description(chip);
         assert_eq!(shipped(&chip, "CKSEL"), 0b0010);
         assert_eq!(shipped(&chip, "SUT"), 0b10);
@@ -132,7 +122,7 @@ fn pads_of(chip: &Chip, package: &str) -> Vec<String> {
 /// ADC7 among them, and the 28-pin ones all but those two.
 #[test]
 fn the_32_pin_packages_carry_every_pad() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     let mut every: Vec<_> = chip.pads.iter().map(|pad| pad.name.clone()).collect();
     every.sort();
     for package in ["32A", "32M1-A"] {
@@ -150,7 +140,7 @@ fn the_32_pin_packages_carry_every_pad() {
 /// DS40002061B figure 1-1: where some pads are, from pin 1.
 #[test]
 fn pins_carry_the_pads_figure_1_1_gives_them() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     let pin = |package: &str, number: u32| {
         let package = chip.packages.iter().find(|p| p.name == package).unwrap();
         package.pin(&number.to_string()).map(|pads| pads[0].clone())
@@ -171,13 +161,13 @@ fn pins_carry_the_pads_figure_1_1_gives_them() {
 fn supply_pins_are_those_of_figure_1_1() {
     let quad = ["3 GND", "4 VCC", "5 GND", "6 VCC", "18 AVCC", "20 AREF", "21 GND"];
     let dip = ["7 VCC", "8 GND", "20 AVCC", "21 AREF", "22 GND"];
-    let m328p = description("atmega328p");
+    let m328p = description("ATmega328P");
     assert_eq!(supply_pins(&m328p, "32A"), (quad.map(String::from).to_vec(), 32));
     assert_eq!(supply_pins(&m328p, "32M1-A"), (quad.map(String::from).to_vec(), 32));
     let vqfn = ["3 VCC", "4 GND", "16 AVCC", "17 AREF", "18 GND"];
     assert_eq!(supply_pins(&m328p, "28M1"), (vqfn.map(String::from).to_vec(), 28));
     assert_eq!(supply_pins(&m328p, "28P3"), (dip.map(String::from).to_vec(), 28));
-    let m168p = description("atmega168p");
+    let m168p = description("ATmega168P");
     assert_eq!(supply_pins(&m168p, "32A"), (quad.map(String::from).to_vec(), 32));
     assert_eq!(supply_pins(&m168p, "32M1-A"), (quad.map(String::from).to_vec(), 32));
     assert_eq!(supply_pins(&m168p, "28P3"), (dip.map(String::from).to_vec(), 28));
@@ -198,11 +188,11 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
         vcc.range.map(|range| (range.minimum, range.maximum)).unwrap()
     };
     let volts = |mv| Some(Voltage::from_mv(mv));
-    assert_eq!(range("atmega328p", "ATmega328P-PU"), (volts(1800), volts(5500)));
+    assert_eq!(range("ATmega328P", "ATmega328P-PU"), (volts(1800), volts(5500)));
     for package in ["AU", "MU", "PU"] {
         let part = |speed| format!("ATmega168P{speed}{package}");
-        assert_eq!(range("atmega168p", &part("V-10")), (volts(1800), volts(5500)));
-        assert_eq!(range("atmega168p", &part("-20")), (volts(2700), volts(5500)));
+        assert_eq!(range("ATmega168P", &part("V-10")), (volts(1800), volts(5500)));
+        assert_eq!(range("ATmega168P", &part("-20")), (volts(2700), volts(5500)));
     }
 }
 
@@ -211,8 +201,8 @@ fn vcc_is_in_the_range_of_the_ordering_information() {
 #[test]
 fn the_speed_grades_are_those_of_section_29_3() {
     let m328p = [(1800, 4), (2700, 10), (4500, 20)];
-    assert_eq!(speed_grade(&description("atmega328p"), "ATmega328P-PU"), m328p);
-    let m168p = description("atmega168p");
+    assert_eq!(speed_grade(&description("ATmega328P"), "ATmega328P-PU"), m328p);
+    let m168p = description("ATmega168P");
     for package in ["AU", "MU", "PU"] {
         let part = |speed| format!("ATmega168P{speed}{package}");
         assert_eq!(speed_grade(&m168p, &part("V-10")), [(1800, 4), (2700, 10)]);
@@ -223,7 +213,7 @@ fn the_speed_grades_are_those_of_section_29_3() {
 /// DS40002061B section 1.1.9: ADC6 and ADC7 are pins of no port.
 #[test]
 fn adc6_and_adc7_belong_to_no_port() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     for name in ["ADC6", "ADC7"] {
         let pad = chip.pad(name).unwrap();
         assert_eq!(pad.port, None);
@@ -239,11 +229,11 @@ fn parts_come_in_the_packages_of_the_ordering_information() {
         let chip = description(chip);
         chip.parts.iter().map(|p| (p.name.clone(), p.package.clone())).collect()
     };
-    let m328p = parts("atmega328p");
+    let m328p = parts("ATmega328P");
     assert_eq!(m328p.len(), 7);
     assert!(m328p.contains(&("ATmega328P-MMH".into(), "28M1".into())));
     assert!(m328p.contains(&("ATmega328P-PU".into(), "28P3".into())));
-    let m168p = parts("atmega168p");
+    let m168p = parts("ATmega168P");
     assert_eq!(m168p.len(), 6);
     assert!(m168p.contains(&("ATmega168PV-10MU".into(), "32M1-A".into())));
     assert!(!m168p.iter().any(|(_, package)| package == "28M1"));
@@ -251,7 +241,7 @@ fn parts_come_in_the_packages_of_the_ordering_information() {
 
 #[test]
 fn everything_in_the_descriptions_is_checked() {
-    for chip in ["atmega328p", "atmega168p"] {
+    for chip in ["ATmega328P", "ATmega168P"] {
         let unchecked = description(chip).unchecked();
         assert!(unchecked.is_empty(), "{chip}: {unchecked:?}");
     }
@@ -262,7 +252,7 @@ fn everything_in_the_descriptions_is_checked() {
 #[test]
 fn the_memories_are_those_of_table_2_1() {
     for (chip, flash, sram, eeprom) in
-        [("atmega328p", 0x8000, 0x0800, 0x0400), ("atmega168p", 0x4000, 0x0400, 0x0200)]
+        [("ATmega328P", 0x8000, 0x0800, 0x0400), ("ATmega168P", 0x4000, 0x0400, 0x0200)]
     {
         let chip = description(chip);
         let size = |name: &str| {
@@ -285,7 +275,7 @@ fn register(chip: &Chip, peripheral: &str, name: &str) -> microsim_desc::Registe
 /// for the 328P and 0x04FF for the 168P.
 #[test]
 fn the_stack_pointer_starts_at_the_end_of_sram() {
-    for (chip, ramend) in [("atmega328p", 0x08FF), ("atmega168p", 0x04FF)] {
+    for (chip, ramend) in [("ATmega328P", 0x08FF), ("ATmega168P", 0x04FF)] {
         let chip = description(chip);
         let sp = register(&chip, "CPU", "SP");
         assert_eq!(sp.reset, Reset { value: ramend, defined: 0xFFFF }, "{}", chip.name);
@@ -299,7 +289,7 @@ fn the_stack_pointer_starts_at_the_end_of_sram() {
 /// cause of the reset or a pin decides is undefined.
 #[test]
 fn bits_that_depend_on_fuses_resets_or_pins_are_undefined() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     assert_eq!(register(&chip, "CPU", "CLKPR").reset.defined, 0xF0);
     assert_eq!(register(&chip, "CPU", "MCUSR").reset.defined, 0xF0);
     assert_eq!(register(&chip, "CPU", "OSCCAL").reset.defined, 0x00);
@@ -311,7 +301,7 @@ fn bits_that_depend_on_fuses_resets_or_pins_are_undefined() {
 /// and PINC's bit 7, which has no pin, reads as 0.
 #[test]
 fn pin_registers_follow_the_pins_but_for_pinc_bit_7() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     assert_eq!(register(&chip, "PORTB", "PINB").reset.defined, 0x00);
     assert_eq!(register(&chip, "PORTC", "PINC").reset, Reset { value: 0, defined: 0x80 });
     assert_eq!(register(&chip, "PORTD", "PIND").reset.defined, 0x00);
@@ -322,11 +312,11 @@ fn pin_registers_follow_the_pins_but_for_pinc_bit_7() {
 /// and bits 15 to 9 read as zero, as its EEPROM has 512 bytes.
 #[test]
 fn the_eeprom_address_is_undefined_after_reset() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     let eear = register(&chip, "EEPROM", "EEAR");
     assert_eq!(eear.reset, Reset { value: 0, defined: 0xFC00 });
     assert_eq!(eear.byte_names, ["EEARL", "EEARH"]);
-    let chip = description("atmega168p");
+    let chip = description("ATmega168P");
     let eear = register(&chip, "EEPROM", "EEAR");
     assert_eq!(eear.reset, Reset { value: 0, defined: 0xFE00 });
 }
@@ -335,7 +325,7 @@ fn the_eeprom_address_is_undefined_after_reset() {
 /// register summary, chapter 31, places it at 0x54, as DS40002061B does.
 #[test]
 fn the_168ps_mcusr_is_where_the_register_summary_places_it() {
-    let chip = description("atmega168p");
+    let chip = description("ATmega168P");
     assert_eq!(register(&chip, "CPU", "MCUSR").address, 0x54);
     assert_eq!(register(&chip, "CPU", "MCUCR").address, 0x55);
 }
@@ -344,7 +334,7 @@ fn the_168ps_mcusr_is_where_the_register_summary_places_it() {
 /// whose reset value is not 0.
 #[test]
 fn registers_that_reset_to_other_than_zero() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     assert_eq!(register(&chip, "USART0", "UCSR0A").reset.value, 0x20);
     assert_eq!(register(&chip, "USART0", "UCSR0C").reset.value, 0x06);
     assert_eq!(register(&chip, "TWI", "TWSR").reset.value, 0xF8);
@@ -356,7 +346,7 @@ fn registers_that_reset_to_other_than_zero() {
 /// when set, and PRR is 0 after reset. The ATDF names the same bits.
 #[test]
 fn power_reduction_bits_gate_their_peripherals() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     let atdf = atdf("ATmega328P");
     let prr = atdf.module("CPU").unwrap().register_groups[0]
         .registers
@@ -388,7 +378,7 @@ fn power_reduction_bits_gate_their_peripherals() {
 /// The family file takes 1 away, so they are the vectors' indices.
 #[test]
 fn interrupts_are_the_vectors_of_table_12_6() {
-    let chip = description("atmega328p");
+    let chip = description("ATmega328P");
     let number = |peripheral: &str, name: &str| {
         let peripheral = chip.peripheral(peripheral).unwrap();
         peripheral.interrupts.iter().find(|i| i.name == name).unwrap().number + 1
@@ -405,15 +395,15 @@ fn interrupts_are_the_vectors_of_table_12_6() {
 
 #[test]
 fn the_lock_bits_agree_with_the_atdfs() {
-    assert_eq!(lock_differences(&description("atmega328p"), &atdf("ATmega328P")), [""; 0]);
-    assert_eq!(lock_differences(&description("atmega168p"), &atdf("ATmega168P")), [""; 0]);
+    assert_eq!(lock_differences(&description("ATmega328P"), &atdf("ATmega328P")), [""; 0]);
+    assert_eq!(lock_differences(&description("ATmega168P"), &atdf("ATmega168P")), [""; 0]);
 }
 
 #[test]
 fn the_signatures_agree_with_the_atdfs() {
-    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
-        let theirs = atdf_signature(&atdf(name));
-        assert_eq!(avr_core(&description(chip)).signature, theirs, "{name}");
+    for chip in ["ATmega328P", "ATmega168P"] {
+        let theirs = atdf_signature(&atdf(chip));
+        assert_eq!(avr_core(&description(chip)).signature, theirs, "{chip}");
     }
 }
 
@@ -421,11 +411,11 @@ fn the_signatures_agree_with_the_atdfs() {
 /// ATDFs give the page in bytes.
 #[test]
 fn a_flash_page_has_64_words() {
-    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
-        assert_eq!(avr_core(&description(chip)).page_words, Some(64), "{name}");
-        let atdf = atdf(name);
+    for chip in ["ATmega328P", "ATmega168P"] {
+        assert_eq!(avr_core(&description(chip)).page_words, Some(64), "{chip}");
+        let atdf = atdf(chip);
         let flash = atdf.address_space("prog").unwrap().segment("FLASH").unwrap();
-        assert_eq!(flash.page_size, Some(128), "{name}");
+        assert_eq!(flash.page_size, Some(128), "{chip}");
     }
 }
 
@@ -435,14 +425,14 @@ fn a_flash_page_has_64_words() {
 /// it.
 #[test]
 fn the_no_read_while_write_sections_are_those_of_tables_27_14_and_27_11() {
-    assert_eq!(avr_core(&description("atmega328p")).nrww_words, Some(0x3FFF - 0x3800 + 1));
-    assert_eq!(avr_core(&description("atmega168p")).nrww_words, Some(0x1FFF - 0x1C00 + 1));
+    assert_eq!(avr_core(&description("ATmega328P")).nrww_words, Some(0x3FFF - 0x3800 + 1));
+    assert_eq!(avr_core(&description("ATmega168P")).nrww_words, Some(0x1FFF - 0x1C00 + 1));
 }
 
 #[test]
 fn the_boot_sizes_agree_with_the_atdfs() {
-    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
-        let chip = description(chip);
+    for name in ["ATmega328P", "ATmega168P"] {
+        let chip = description(name);
         assert_eq!(avr_core(&chip).boot_words, atdf_boot_words(&chip, &atdf(name)), "{name}");
     }
 }
@@ -450,22 +440,22 @@ fn the_boot_sizes_agree_with_the_atdfs() {
 /// DS40002061B table 28-10 and DS40002065A table 28-8.
 #[test]
 fn the_signatures_are_those_of_the_device_id_tables() {
-    assert_eq!(avr_core(&description("atmega328p")).signature, [0x1E, 0x95, 0x0F]);
-    assert_eq!(avr_core(&description("atmega168p")).signature, [0x1E, 0x94, 0x0B]);
+    assert_eq!(avr_core(&description("ATmega328P")).signature, [0x1E, 0x95, 0x0F]);
+    assert_eq!(avr_core(&description("ATmega168P")).signature, [0x1E, 0x94, 0x0B]);
 }
 
 /// DS40002061B table 27-13 and DS40002065A table 27-10, by BOOTSZ from 00.
 #[test]
 fn the_boot_sizes_are_those_of_the_boot_size_tables() {
-    assert_eq!(avr_core(&description("atmega328p")).boot_words, [2048, 1024, 512, 256]);
-    assert_eq!(avr_core(&description("atmega168p")).boot_words, [1024, 512, 256, 128]);
+    assert_eq!(avr_core(&description("ATmega328P")).boot_words, [2048, 1024, 512, 256]);
+    assert_eq!(avr_core(&description("ATmega168P")).boot_words, [1024, 512, 256, 128]);
 }
 
 /// DS40002061B and DS40002065A table 28-1: every lock bit is shipped
 /// unprogrammed.
 #[test]
 fn the_lock_bits_are_shipped_unprogrammed() {
-    for chip in ["atmega328p", "atmega168p"] {
+    for chip in ["ATmega328P", "ATmega168P"] {
         let chip = description(chip);
         let locks: Vec<_> = chip.locks.iter().map(|lock| (&lock.name[..], lock.shipped)).collect();
         assert_eq!(locks, [("LOCKBIT", 0xFF)], "{}", chip.name);

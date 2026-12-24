@@ -37,7 +37,7 @@ use microsim_proto::usb::{Connection, Pins as UsbPins};
 
 use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, SignalPin};
-use super::eeprom::{self, Eeprom};
+pub use super::eeprom::Eeprom;
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
@@ -45,8 +45,8 @@ use super::gtccr::Gtccr;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
-    Bus, ComponentFault, Cycles, adc, comparator, exint, jtag, reset, spi, spm, timer, timer8,
-    timer10, timer16, twi, usart, usb, wdt, xmem, xtal1,
+    Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, jtag, reset, spi, spm, timer,
+    timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
 use crate::power::{self, Gate, Reduction};
@@ -159,8 +159,8 @@ impl Config {
     }
 
     /// The temperature that the ADC's temperature sensor reads, in °C, its
-    /// errors included: see [`crate::adc`]. It is one value for the whole run,
-    /// or a [`Quantity`](microsim_core::sim::Quantity) that changes. Without it,
+    /// errors included. It is one value for the whole run, or a
+    /// [`Quantity`](microsim_core::sim::Quantity) that changes. Without it,
     /// converting the sensor faults.
     pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Self {
         self.temperature = Some(celsius.into());

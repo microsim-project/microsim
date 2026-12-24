@@ -174,12 +174,7 @@ pub struct FlowWires {
     pub cts: InputId,
 }
 
-/// Create USART0.
-pub fn usart0(wires: Wires) -> Usart0 {
-    placed(wires, Layout::as_on_the_atmega328p(), Vectors::default())
-}
-
-/// Like [`usart0`], with the registers and vectors where a device has them.
+/// Create a USART, with the registers and vectors where a device has them.
 pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usart0 {
     Async::new(Regs::new(wires, layout, vectors), behaviour)
 }

@@ -4,6 +4,13 @@
 
 use microsim_desc::{Chip, Core, Fuse, Reset};
 
+/// The description of the chip `name`, such as `"ATmega328P"`, as the crate has
+/// it.
+pub fn description(name: &str) -> Chip {
+    let chips = microsim_avr::CHIPS.iter().map(|chip| chip().unwrap());
+    chips.into_iter().find(|chip| chip.name == name).unwrap()
+}
+
 /// Microchip's ATDF of a chip, such as `"ATmega328P"`.
 pub fn atdf(chip: &str) -> microsim_atdf::Device {
     let path = format!("{}/atdf/{chip}.atdf", env!("CARGO_MANIFEST_DIR"));

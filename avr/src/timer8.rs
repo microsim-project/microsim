@@ -131,6 +131,7 @@ impl Vectors {
 
     /// The vectors of Timer/Counter0 on the ATmega328P, DS40002061B table
     /// 12-6, counted from 0.
+    #[cfg(test)]
     pub fn as_on_the_atmega328p() -> Self {
         Vectors { compa: 14, compb: 15, ovf: 16 }
     }

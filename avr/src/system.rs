@@ -212,15 +212,6 @@ pub struct Jtd {
 }
 
 impl System {
-    /// The registers as on the ATmega328P, with the prescaler at a division
-    /// by 1, as with the CKDIV8 fuse unprogrammed.
-    pub fn new(source_hz: u64) -> Self {
-        System::placed(
-            SystemClock { source: source_hz.into(), clkps: 0 },
-            Layout::as_on_the_atmega328p(),
-        )
-    }
-
     /// The registers where a device has them, for the clock the fuses
     /// select, as after the power-on reset that a chip starts with.
     pub(crate) fn placed(clock: SystemClock, layout: Layout) -> Self {

@@ -243,11 +243,6 @@ fn selected(mode: u8) -> u8 {
 }
 
 impl Exint {
-    /// The external interrupts as on the ATmega328P, on the given pins.
-    pub fn new(pins: Pins) -> Self {
-        Exint::placed(pins, Layout::as_on_the_atmega328p(), Vectors::default())
-    }
-
     /// The external interrupts with their registers and vectors where a
     /// device has them.
     ///

@@ -21,8 +21,12 @@ What changes for users of `microsim-avr`.
   the device faults.
 - ATmega32U4 and ATmega16U2: with RSTCPU set, the end of a reset of the USB bus
   resets the chip but for its USB controller, and sets USBRF in MCUSR.
-- Breaking: `usb::placed` and `Usb::placed` take the controller's `usb::Pads` in
-  place of its VBUS pad.
+- Breaking: the models of the peripherals, such as `timer8` and `usart`, are no
+  longer public, nor are the modules of the chips' families, such as `atmega48`.
+  `CHIPS` has the descriptions. `Device` and its `Error` are at the root of the
+  crate, and of its fields `name` and `part` are public. `Eeprom` is in `mega`.
+  The chips, their `Config`, `Mcu` and `Standalone`, and the core in `cpu` stay
+  as they were.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Timer/Counter2 counts asynchronously from TOSC1, with a watch crystal or,
   with EXCLK, a clock. Writes of its registers then wait for TOSC1, and ASSR
@@ -35,8 +39,6 @@ What changes for users of `microsim-avr`.
 - Watchdog: a write with WDCE set while the timed sequence is open changes the
   settings, and one with WDCE and WDE set starts the sequence again, as on an
   ATmega2560. They faulted before.
-- Breaking: uses `microsim-core` 0.2.0.
->>>>>>> 734a3f9 (avr: Run the asynchronous Timer/Counter2 in the sleep modes)
 
 ## 0.1.0
 
