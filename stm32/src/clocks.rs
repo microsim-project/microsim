@@ -12,7 +12,7 @@
 // peripheral starts counting.
 
 use microsim_core::PeripheralFault;
-use microsim_core::sim::Rate;
+use microsim_core::sim::{Rate, Time};
 
 use crate::Description;
 
@@ -59,6 +59,11 @@ pub struct Clocks {
     pub not_in_range_2: Option<PeripheralFault>,
     /// Peripherals running now whose timing counts PCLK cycles.
     on_pclk: u32,
+    /// Peripherals running now that count the HSI's periods in HCLK cycles.
+    on_hsi: u32,
+    /// When the HSI is ready, while it is on, for the peripherals that it
+    /// clocks besides SYSCLK. RCC keeps it, on chips where it can clock them.
+    pub hsi_ready_at: Option<Time>,
 }
 
 /// The highest HCLK frequency for each number of flash wait states, a list
@@ -130,6 +135,8 @@ impl Clocks {
             range: 1,
             not_in_range_2: None,
             on_pclk: 0,
+            on_hsi: 0,
+            hsi_ready_at: Some(Time::ZERO),
         }
     }
 
@@ -188,9 +195,17 @@ impl Clocks {
         self.flash_latency
     }
 
-    /// Change HCLK, if the flash keeps up with it.
+    /// Change HCLK, if the flash keeps up with it, and no peripheral counts the
+    /// HSI's periods in its cycles.
     pub fn set_hclk(&mut self, rate: impl Into<Rate>) -> Result<(), PeripheralFault> {
         let rate = rate.into();
+        if rate.nominal_hz != self.hclk.nominal_hz && self.on_hsi > 0 {
+            // The I2C of the STM32F3 works out its timing in HCLK cycles from
+            // HCLK when it starts, so a change would go unnoticed.
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing HCLK while a peripheral counts the HSI's periods in HCLK cycles",
+            });
+        }
         if rate.nominal_hz > self.limits.max_hclk(self.range, self.flash_latency) {
             return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
@@ -235,6 +250,23 @@ impl Clocks {
             });
         }
         Ok(())
+    }
+
+    /// A peripheral that counts the HSI's periods in HCLK cycles starts or
+    /// stops running: while any does, HCLK stays as it is, and RCC keeps the
+    /// HSI on.
+    pub fn hold_hsi(&mut self, running: bool) {
+        if running {
+            self.on_hsi += 1;
+        } else {
+            self.on_hsi =
+                self.on_hsi.checked_sub(1).expect("a peripheral stops only after it started");
+        }
+    }
+
+    /// Whether a peripheral runs on the HSI: see [`Clocks::hold_hsi`].
+    pub fn hsi_held(&self) -> bool {
+        self.on_hsi > 0
     }
 
     /// A peripheral on PCLK starts or stops running: while any does, the

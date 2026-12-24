@@ -1,0 +1,26 @@
+# I2C3, the inter-integrated circuit interface of the STM32F303xD/E. RM0316
+# rev 10 chapter 28. It has a kind of its own, as its vectors, 72 and 73 in
+# table 82, are past IRQ63.
+
+# Section 28.9: "The registers are accessed by words (32-bit)."
+widths = [32]
+
+# RM0316 rev 10 table 82.
+interrupts = ["EV", "ER"]
+
+# DocID026415 rev 5 table 14 names the signals that pads carry. It writes
+# SMBAL, once SMBAl, for RM0316's SMBA.
+signals = { SCL = "inout", SDA = "inout", SMBA = "inout" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 28.9.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 28.9.2
+OAR1 = { offset = 0x08, reset = 0x0000_0000, checked = true } # 28.9.3
+OAR2 = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 28.9.4
+TIMINGR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 28.9.5
+TIMEOUTR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 28.9.6
+ISR = { offset = 0x18, reset = 0x0000_0001, checked = true } # 28.9.7
+ICR = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 28.9.8
+PECR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 28.9.9
+RXDR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 28.9.10
+TXDR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 28.9.11

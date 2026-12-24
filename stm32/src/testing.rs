@@ -1,7 +1,7 @@
 //! Helpers for the crate's tests.
 
-use microsim_arm::mcu::Standalone;
 use microsim_core::chip::oscillator::{Pins, add_crystal as crystal_with_load};
+use microsim_core::chip::{self, Core};
 use microsim_core::sim::net::Crystal;
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Capacitance, Frequency};
@@ -26,7 +26,12 @@ pub(crate) const LOAD: Capacitance = Capacitance::from_pf(10);
 
 /// Put Y1 between the pads `pads` of `mcu`: a crystal of `hz` that starts in
 /// `start_up`, with its load capacitors.
-pub(crate) fn place_crystal(mcu: &mut Standalone, pads: [&str; 2], hz: u64, start_up: Time) {
+pub(crate) fn place_crystal<C: Core>(
+    mcu: &mut chip::Standalone<C>,
+    pads: [&str; 2],
+    hz: u64,
+    start_up: Time,
+) {
     let [input, output] = pads.map(|pad| mcu.pad(pad).unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(hz)) };

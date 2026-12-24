@@ -49,11 +49,19 @@ What changes for users of `microsim-stm32`.
   more. SPI1 has no I2S registers. SPI4 is a kind of its own, `spi4`, without
   a model, as its vector is past IRQ63. Firmware that used the SPIs faulted
   before.
+- STM32F303: models I2C1 and I2C2 as controllers, on the HSI, with their DMA
+  requests. With PE set, HCLK has to be a multiple of 8 MHz and stays as it
+  is, and RCC refuses to clear HSION. A START with ERRIE set is a finding, by
+  ES0261 section 2.6.6. I2C3 is a kind of its own, `i2c3`, without a model,
+  as its vectors are past IRQ63. Firmware that used the I2Cs faulted before.
 - `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
   `dma::Traits::STM32F3` its traits.
 - `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's
   timers.
-- `spi::add_f3` is the STM32F3's SPI.
+- `spi::add_f3` is the STM32F3's SPI, and `i2c::add_f3` its I2C.
+- `Clocks::hold_hsi` and `Clocks::hsi_held` keep HCLK and the HSI for a
+  peripheral that counts the HSI's periods, and `Clocks::hsi_ready_at` says
+  when the HSI is ready.
 - `dmamux::Routes::progress` gives what the DMA channel that serves a request
   signal has done, with a DMAMUX or without, as `dmamux::Progress`.
 - `crc::add_f3` and `crc::F3_IDR` are the STM32F3's CRC.

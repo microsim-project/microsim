@@ -82,8 +82,8 @@
 //! 5 (table 75), each with an interrupt of its own, and the C0's registers and
 //! behaviour. There is no DMAMUX: the requests of each channel's row in tables
 //! 76 and 78 are ORed into it (section 13.3.2), and [`add_f3`] serves those
-//! of the SPIs, the U(S)ARTs and the timers. Two of them at once on a channel
-//! are a fault, as "only one request must be enabled at a time". SYSCFG
+//! of the SPIs, the U(S)ARTs, the I2Cs and the timers. Two of them at once on a
+//! channel are a fault, as "only one request must be enabled at a time". SYSCFG
 //! refuses the remaps that move some to other channels. With no DMAMUX, the
 //! DMAs tell the peripherals what the channels that serve them have done by
 //! request signal, in [`dmamux::Routes::fixed`]. A transfer to or from GPIO,
@@ -203,13 +203,20 @@ pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
 /// 13.6.
 pub const F3_CHANNELS: &[ModelledRegister] = SEVEN_CHANNELS.split_at(2 + 4 * 3).1;
 
-/// The requests of the SPIs, the U(S)ARTs and the timers that each channel of
-/// the STM32F303xB/C/D/E's DMA1 ORs, from channel 1, as SYSCFG_CFGR1 is after
-/// reset (RM0316 rev 10 table 76). A timer's trigger and commutation requests
-/// are one, TRGI_COM, or TRGI without commutation.
+/// The requests of the SPIs, the U(S)ARTs, the I2Cs and the timers that each
+/// channel of the STM32F303xB/C/D/E's DMA1 ORs, from channel 1, as SYSCFG_CFGR1
+/// is after reset (RM0316 rev 10 table 76). A timer's trigger and commutation
+/// requests are one, TRGI_COM, or TRGI without commutation.
 const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
-    &[("TIM2", "CH3"), ("TIM4", "CH1"), ("TIM17", "CH1"), ("TIM17", "UP")],
-    &[("SPI1", "RX"), ("USART3", "TX"), ("TIM1", "CH1"), ("TIM2", "UP"), ("TIM3", "CH3")],
+    &[("I2C3", "TX"), ("TIM2", "CH3"), ("TIM4", "CH1"), ("TIM17", "CH1"), ("TIM17", "UP")],
+    &[
+        ("SPI1", "RX"),
+        ("USART3", "TX"),
+        ("I2C3", "RX"),
+        ("TIM1", "CH1"),
+        ("TIM2", "UP"),
+        ("TIM3", "CH3"),
+    ],
     &[
         ("SPI1", "TX"),
         ("USART3", "RX"),
@@ -219,10 +226,18 @@ const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
         ("TIM16", "CH1"),
         ("TIM16", "UP"),
     ],
-    &[("SPI2", "RX"), ("USART1", "TX"), ("TIM1", "CH4"), ("TIM1", "TRGI_COM"), ("TIM4", "CH2")],
+    &[
+        ("SPI2", "RX"),
+        ("USART1", "TX"),
+        ("I2C2", "TX"),
+        ("TIM1", "CH4"),
+        ("TIM1", "TRGI_COM"),
+        ("TIM4", "CH2"),
+    ],
     &[
         ("SPI2", "TX"),
         ("USART1", "RX"),
+        ("I2C2", "RX"),
         ("TIM1", "UP"),
         ("TIM2", "CH1"),
         ("TIM4", "CH3"),
@@ -230,8 +245,8 @@ const F3_DMA1_REQUESTS: [&[(&str, &str)]; 7] = [
         ("TIM15", "UP"),
         ("TIM15", "TRGI_COM"),
     ],
-    &[("USART2", "RX"), ("TIM1", "CH3"), ("TIM3", "CH1"), ("TIM3", "TRGI")],
-    &[("USART2", "TX"), ("TIM2", "CH2"), ("TIM2", "CH4"), ("TIM4", "UP")],
+    &[("USART2", "RX"), ("I2C1", "TX"), ("TIM1", "CH3"), ("TIM3", "CH1"), ("TIM3", "TRGI")],
+    &[("USART2", "TX"), ("I2C1", "RX"), ("TIM2", "CH2"), ("TIM2", "CH4"), ("TIM4", "UP")],
 ];
 
 /// Those of its DMA2 (table 78).

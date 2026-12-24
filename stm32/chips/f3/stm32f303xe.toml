@@ -1518,7 +1518,7 @@ gate = { register = "RCC.APB1ENR", bit = 29 }
 checked = true
 
 [peripheral.I2C3]
-kind = "i2c"
+kind = "i2c3"
 base = 0x4000_7800
 size = 0x400
 interrupts = { EV = 72, ER = 73 }

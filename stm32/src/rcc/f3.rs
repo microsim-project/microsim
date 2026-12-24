@@ -23,10 +23,11 @@
 //!
 //! HSION, HSEON and PLLON may not be cleared while their clock is the system
 //! clock or is asked for as one, directly or through the PLL (sections 9.2.6
-//! and 9.4.1). Clearing HSION stops the HSI: HSIRDY drops six of its cycles
-//! later. HSEON runs the HSE from the crystal on OSC_IN and OSC_OUT, or with
-//! HSEBYP from a clock on OSC_IN (see [`crate::crystal`] and
-//! [`crate::bypass`]). HSERDY drops six of its cycles after HSEON is cleared.
+//! and 9.4.1), nor HSION while the HSI clocks an I2C (see [`crate::i2c`]).
+//! Clearing HSION stops the HSI: HSIRDY drops six of its cycles later. HSEON
+//! runs the HSE from the crystal on OSC_IN and OSC_OUT, or with HSEBYP from a
+//! clock on OSC_IN (see [`crate::crystal`] and [`crate::bypass`]). HSERDY drops
+//! six of its cycles after HSEON is cleared.
 //!
 //! RCC_CIR enables the clock ready interrupts, has their flags and clears
 //! them. A flag rises when its clock becomes ready while its enable is set, and
@@ -743,6 +744,9 @@ impl Rcc {
         if stops & HSION != 0 && self.clocks_system(HSI, pll) {
             return refused("clearing HSION while the HSI clocks SYSCLK or is asked to");
         }
+        if stops & HSION != 0 && cx.shared::<Shared>().clocks.hsi_held() {
+            return refused("clearing HSION while the HSI clocks an I2C with PE set");
+        }
         if stops & HSEON != 0 && self.clocks_system(HSE, pll) {
             return refused("clearing HSEON while the HSE clocks SYSCLK or is asked to");
         }
@@ -793,6 +797,7 @@ impl Rcc {
             }
             self.hsi_ready_at = None;
         }
+        cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
         if starts & PLLON != 0 {
             self.pll_since = Some(now);
         } else if stops & PLLON != 0 {
@@ -1244,6 +1249,7 @@ impl Peripheral for Rcc {
         (self.tree, self.sw, self.cfgr3) = (Tree::RESET, HSI, 0);
         (self.pll_since, self.hsi_ready_at, self.hsi_ready_until) =
             (None, Some(Time::ZERO), Time::ZERO);
+        cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
         self.pll_ready_until = Time::ZERO;
         (self.cier, self.cifr) = (0, 0);
         // The chip has forgotten RCC's waits.

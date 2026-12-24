@@ -1675,3 +1675,196 @@ fn clearing_spe_right_after_rxne_rises_is_no_finding() {
     // BSY, bit 7 of SPIx_SR, is clear with the last frame in.
     assert_eq!(mcu.read(SPI1 + SPI_SR, Size::Half).map(|sr| sr & 1 << 7), Ok(0));
 }
+
+/// I2C1, RM0316 rev 10 table 3, with its enable in RCC_APB1ENR, section
+/// 9.4.8, and the offsets and bits of its registers, section 28.9.
+const I2C1: u32 = 0x4000_5400;
+const I2C1EN: u32 = 1 << 21;
+const I2C_CR2: u32 = 0x04;
+const I2C_TIMINGR: u32 = 0x10;
+const I2C_TXDR: u32 = 0x28;
+const I2C_PE: u32 = 1 << 0;
+const I2C_STOPIE: u32 = 1 << 5;
+const I2C_ERRIE: u32 = 1 << 7;
+const I2C_TXDMAEN: u32 = 1 << 14;
+/// I2C_CR2 for a write of one byte to the 7-bit address 0x20, with AUTOEND
+/// and START.
+const I2C_WRITE_ONE: u32 = 1 << 25 | 1 << 16 | 1 << 13 | 0x20 << 1;
+/// Table 149: 10 kHz from an I2CCLK of 8 MHz, with tSCLL 50 µs and tSCLH 49
+/// µs.
+const I2C_10_KHZ: u32 = 0x1042_C3C7;
+
+/// A PCF8574 at the address 0x20 on PB6 and PB7, pulled up, with its P pins.
+/// DocID026415 rev 5 table 14: PB6's AF4 is I2C1_SCL and PB7's I2C1_SDA.
+fn expander_on_i2c1(mcu: &mut Standalone) -> [NetId; 8] {
+    use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
+    let (scl, sda) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
+    let rails = mcu.rails;
+    let sim = &mut mcu.sim;
+    let bench = sim.add_component("bench", None);
+    sim.set_rails(bench, rails);
+    let [a0, a1, a2, int] = ["A0", "A1", "A2", "INT"].map(|name| sim.add_net(name));
+    let drives = [(scl, Drive::PullUp), (sda, Drive::PullUp), (int, Drive::PullUp)];
+    let low = [a0, a1, a2].map(|net| (net, Drive::Low));
+    for (net, drive) in drives.into_iter().chain(low) {
+        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        sim.drive(driver, drive);
+    }
+    let p = std::array::from_fn(|bit| sim.add_net(format!("P{bit}")));
+    let u2 = sim.add_component("U2", Some("PCF8574"));
+    sim.set_rails(u2, rails);
+    let pins = Pins { a0, a1, a2, scl, sda, int, p };
+    pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
+    p
+}
+
+/// Clock GPIOB and I2C1, and put PB6 and PB7 in open-drain mode with AF4.
+fn i2c1_on_its_pins(mcu: &mut Standalone, ahbenr: u32) {
+    mcu.write(AHBENR, Size::Word, 0x14 | IOPBEN | ahbenr).unwrap();
+    mcu.write(APB1ENR, Size::Word, I2C1EN).unwrap();
+    alternate(mcu, "PB6", 4);
+    alternate(mcu, "PB7", 4);
+    mcu.write(0x4800_0404, Size::Word, 0b11 << 6).unwrap();
+}
+
+/// I2C1 writes a byte from DMA1's channel 6 to a PCF8574 at 10 kHz, on the
+/// HSI's 8 MHz with HCLK at 72 MHz, and its STOPF requests IRQ 31.
+///
+/// RM0316 rev 10 section 9.4.13: I2C1SW is clear after reset, which takes the
+/// HSI as I2CCLK. Table 149: TIMINGR 0x1042_C3C7 makes tSCLL 50 µs and tSCLH
+/// 49 µs, and tSCL ~100 µs with SCL's detection. Table 76: I2C1_TX is on
+/// DMA1's channel 6, with TXDMAEN (section 28.7.1). Table 82: I2C1_EV is
+/// vector 31, which STOPF with STOPIE requests (table 158).
+#[test]
+fn i2c1_writes_by_dma_on_the_hsi() {
+    let mut mcu = sleeping_at_72_mhz();
+    let p = expander_on_i2c1(&mut mcu);
+    i2c1_on_its_pins(&mut mcu, DMA1EN);
+    mcu.write(SOURCE, Size::Word, 0x5A).unwrap();
+    dma_start(&mut mcu, DMA1, 6, I2C1 + I2C_TXDR, SOURCE, 1, DIR);
+    mcu.write(I2C1 + I2C_TIMINGR, Size::Word, I2C_10_KHZ).unwrap();
+    mcu.write(I2C1, Size::Word, I2C_PE | I2C_STOPIE | I2C_TXDMAEN).unwrap();
+    let from = mcu.sim.now();
+    mcu.write(I2C1 + I2C_CR2, Size::Word, I2C_WRITE_ONE).unwrap();
+    assert_eq!(mcu.advance_to(from + Time::from_ms(3)), Ok(Stop::Deadline));
+    let port = p.iter().enumerate().fold(0u8, |byte, (bit, &net)| {
+        byte | u8::from(mcu.nets().level(net) == Level::High) << bit
+    });
+    assert_eq!(port, 0x5A);
+    let scl = mcu.pad("PB6").unwrap();
+    let falls: Vec<Time> = mcu
+        .nets()
+        .history(scl)
+        .iter()
+        .filter(|&&(time, level)| time > from && level == Level::Low)
+        .map(|&(time, _)| time)
+        .collect();
+    // The address byte's second and third clocks.
+    let period = falls[2] - falls[1];
+    assert!(period > Time::from_us(99) && period < Time::from_us(101), "{period:?}");
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 31);
+}
+
+/// An I2C on the HSI needs HCLK to be a multiple of the HSI's 8 MHz, as the
+/// model counts I2CCLK's periods in HCLK cycles. With HPRE at 1000, HCLK is
+/// SYSCLK / 2 (RM0316 rev 10 section 9.4.2), 4 MHz.
+#[test]
+fn an_i2c_on_the_hsi_refuses_an_hclk_that_is_not_a_multiple_of_8_mhz() {
+    let mut mcu = sleeping();
+    mcu.write(CFGR, Size::Word, 0b1000 << 4).unwrap();
+    mcu.write(APB1ENR, Size::Word, I2C1EN).unwrap();
+    let fault =
+        unmodelled("I2C1", "an I2C on the HSI with an HCLK that is not a multiple of its 8 MHz");
+    assert_eq!(mcu.write(I2C1, Size::Word, I2C_PE), Err(fault));
+}
+
+/// HCLK stays as it is while an I2C counts the HSI's periods in its cycles,
+/// from PE until PE is cleared.
+#[test]
+fn hclk_stays_while_an_i2c_runs_on_the_hsi() {
+    let mut mcu = sleeping();
+    mcu.write(APB1ENR, Size::Word, I2C1EN).unwrap();
+    mcu.write(I2C1, Size::Word, I2C_PE).unwrap();
+    let fault = unmodelled(
+        "RCC",
+        "changing HCLK while a peripheral counts the HSI's periods in HCLK cycles",
+    );
+    assert_eq!(mcu.write(CFGR, Size::Word, 0b1000 << 4), Err(fault));
+    mcu.write(I2C1, Size::Word, 0).unwrap();
+    assert_eq!(mcu.write(CFGR, Size::Word, 0b1000 << 4), Ok(()));
+}
+
+/// A chip that runs on an HSE crystal of 8 MHz on PF0 and PF1 (DocID026415
+/// rev 5 table 13), with SW at 01 (RM0316 rev 10 section 9.4.2).
+fn sleeping_on_the_hse() -> Standalone {
+    let mut mcu = sleeping();
+    crate::testing::place_crystal(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
+    let cr = mcu.read(0x4002_1000, Size::Word).unwrap();
+    mcu.write(0x4002_1000, Size::Word, cr | 1 << 16).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(500)), Ok(Stop::Deadline));
+    mcu.write(CFGR, Size::Word, 0b01).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+    mcu
+}
+
+/// RCC keeps the HSI on while it clocks an I2C, and an I2C does not start
+/// while the HSI is off: RM0316 rev 10 section 9.4.13 has the HSI as its
+/// I2CCLK after reset, and section 9.4.1 HSION stop the HSI.
+#[test]
+fn an_i2c_on_the_hsi_keeps_it_on() {
+    let mut mcu = sleeping_on_the_hse();
+    mcu.write(APB1ENR, Size::Word, I2C1EN).unwrap();
+    mcu.write(I2C1, Size::Word, I2C_PE).unwrap();
+    let cr = mcu.read(0x4002_1000, Size::Word).unwrap();
+    let fault = unmodelled("RCC", "clearing HSION while the HSI clocks an I2C with PE set");
+    assert_eq!(mcu.write(0x4002_1000, Size::Word, cr & !1), Err(fault));
+    mcu.write(I2C1, Size::Word, 0).unwrap();
+    assert_eq!(mcu.write(0x4002_1000, Size::Word, cr & !1), Ok(()));
+    let fault =
+        unmodelled("I2C1", "an I2C enabled (I2C_CR1 PE) while its I2CCLK, the HSI, is not ready");
+    assert_eq!(mcu.write(I2C1, Size::Word, I2C_PE), Err(fault));
+}
+
+/// A START with ERRIE set is a finding: ES0261 rev 5 section 2.6.6 has BERR
+/// rise spuriously in a controller's transfer, which with ERRIE requests
+/// I2C_ER, and the model cannot say when.
+#[test]
+fn a_start_with_errie_set_is_a_finding() {
+    let mut mcu = sleeping();
+    expander_on_i2c1(&mut mcu);
+    i2c1_on_its_pins(&mut mcu, 0);
+    mcu.write(I2C1 + I2C_TIMINGR, Size::Word, I2C_10_KHZ).unwrap();
+    mcu.write(I2C1, Size::Word, I2C_PE | I2C_ERRIE).unwrap();
+    let ran = mcu.write(I2C1 + I2C_CR2, Size::Word, I2C_WRITE_ONE);
+    let erratum = |fault: &ComponentFault| {
+        matches!(fault, ComponentFault::Finding { kind: FindingKind::Erratum, .. })
+    };
+    assert!(matches!(&ran, Err(Fault::Component { fault, .. }) if erratum(fault)), "{ran:?}");
+}
+
+/// I2C3's vectors, 72 and 73 in RM0316 rev 10 table 82, are past the lines a
+/// chip reaches, so it has no model, and I2C_CR1 is at offset 0 (section
+/// 28.9.1).
+#[test]
+fn i2c3_has_no_model() {
+    assert_eq!(load_from(0x4000_7800), no_model("I2C3", "CR1", 0));
+}
+
+/// RCC refuses to stop the clock of a busy I2C whose I2CCLK, the HSI, is slower
+/// than HCLK, as the I2C need not go on at an edge of HCLK when its clock is
+/// back.
+#[test]
+fn the_clock_of_a_busy_i2c_on_the_hsi_stays_on() {
+    let mut mcu = sleeping_at_72_mhz();
+    expander_on_i2c1(&mut mcu);
+    i2c1_on_its_pins(&mut mcu, 0);
+    mcu.write(I2C1 + I2C_TIMINGR, Size::Word, I2C_10_KHZ).unwrap();
+    mcu.write(I2C1, Size::Word, I2C_PE).unwrap();
+    mcu.write(I2C1 + I2C_CR2, Size::Word, I2C_WRITE_ONE).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(50)), Ok(Stop::Deadline));
+    let fault = unmodelled(
+        "RCC",
+        "stopping the clock of a busy I2C whose I2CCLK, the HSI, is slower than HCLK",
+    );
+    assert_eq!(mcu.write(APB1ENR, Size::Word, 0), Err(fault));
+}

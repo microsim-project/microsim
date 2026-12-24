@@ -1,9 +1,11 @@
-# The I2C of the STM32F3 series. RM0316 rev 10 chapter 28.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+# I2C, the inter-integrated circuit interface of the STM32F3 series. RM0316
+# rev 10 chapter 28.
 
 # Table 82: the event vectors of I2C1 and I2C2 are shared with EXTI lines 23
 # and 24.
+
+# Section 28.9: "The registers are accessed by words (32-bit)."
+widths = [32]
 
 # RM0316 rev 10 table 82.
 interrupts = ["EV", "ER"]
@@ -13,14 +15,14 @@ interrupts = ["EV", "ER"]
 signals = { SCL = "inout", SDA = "inout", SMBA = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-OAR1 = { offset = 0x08, reset = 0x0000_0000 }
-OAR2 = { offset = 0x0C, reset = 0x0000_0000 }
-TIMINGR = { offset = 0x10, reset = 0x0000_0000 }
-TIMEOUTR = { offset = 0x14, reset = 0x0000_0000 }
-ISR = { offset = 0x18, reset = 0x0000_0001 }
-ICR = { offset = 0x1C, reset = 0x0000_0000 }
-PECR = { offset = 0x20, reset = 0x0000_0000 }
-RXDR = { offset = 0x24, reset = 0x0000_0000 }
-TXDR = { offset = 0x28, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true } # 28.9.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 28.9.2
+OAR1 = { offset = 0x08, reset = 0x0000_0000, checked = true } # 28.9.3
+OAR2 = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 28.9.4
+TIMINGR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 28.9.5
+TIMEOUTR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 28.9.6
+ISR = { offset = 0x18, reset = 0x0000_0001, checked = true } # 28.9.7
+ICR = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 28.9.8
+PECR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 28.9.9
+RXDR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 28.9.10
+TXDR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 28.9.11

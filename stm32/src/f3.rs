@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dma,
-    exti, flash, gpio, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
+    exti, flash, gpio, i2c, iwdg, pwr, rcc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -32,6 +32,7 @@ const KINDS: &[(&str, &str)] = &[
     ("fmc", include_str!("../chips/f3/fmc.toml")),
     ("gpio", include_str!("../chips/f3/gpio.toml")),
     ("i2c", include_str!("../chips/f3/i2c.toml")),
+    ("i2c3", include_str!("../chips/f3/i2c3.toml")),
     ("i2sext", include_str!("../chips/f3/i2sext.toml")),
     ("iwdg", include_str!("../chips/f3/iwdg.toml")),
     ("opamp", include_str!("../chips/f3/opamp.toml")),
@@ -82,6 +83,10 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::f3::add, exti::f3::REGISTERS, &["COMP1_2_3", "COMP4_5_6", "COMP7"]),
         "flash" => (flash::f3::add, flash::f3::REGISTERS, &[]),
         "gpio" => (gpio::add, gpio::REGISTERS, &[]),
+        "i2c" => {
+            signals = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
+            (i2c::add_f3, i2c::REGISTERS, &[])
+        }
         "iwdg" => (iwdg::add_f3, iwdg::REGISTERS, &[]),
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),

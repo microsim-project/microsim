@@ -1,6 +1,8 @@
-//! I2C, the I²C interface of the STM32C0 and G0, as a controller: RM0490
-//! rev 6 chapter 25 and RM0444 rev 6 chapter 32. The sections cited are
-//! RM0490's.
+//! I2C, the I²C interface of the STM32C0, G0 and F3, as a controller.
+//!
+//! RM0490 rev 6 chapter 25, RM0444 rev 6 chapter 32 and RM0316 rev 10 chapter
+//! 28 describe it. The sections cited are RM0490's. The F3's differences are at
+//! [`add_f3`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function generates the bus's START and
@@ -12,7 +14,8 @@
 //! turns into the pull-up's level, and a pin in push-pull mode would
 //! drive high.
 //!
-//! Timing (section 25.4.9), in periods of I2CCLK, which is PCLK: the
+//! Timing (section 25.4.9), in periods of I2CCLK, which is PCLK, or the HSI on
+//! the F3: the
 //! controller detects its own edges of SCL `tSYNC` after them, and counts
 //! SCL low for tSCLL = (SCLL + 1) × tPRESC and high for tSCLH = (SCLH + 1)
 //! × tPRESC from there, with tPRESC = (PRESC + 1) × tI2CCLK. A target that
@@ -77,14 +80,14 @@
 //! Not modelled, and a fault: the rest of target mode (general call, byte
 //! control, NOSTRETCH), 10-bit addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
-//! other than PCLK, which RCC refuses, configuration that sections 25.4.5
-//! and 25.9 rule out while PE is set, I2C_TIMINGR that breaks the clock
-//! requirements of section 25.4.3, and setting STOP outside a transfer. So is
-//! Stop mode with PE set: without the wake-up from Stop, "the I2C peripheral
-//! must be disabled before entering Stop mode" (section 25.4.16). On the
-//! bus: another device that pulls SCL low in the high period, or SDA low while
-//! the controller sends a 1, which means arbitration with another controller,
-//! and a START or STOP from another device.
+//! other than PCLK or the F3's HSI, which RCC refuses, configuration that
+//! sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that breaks
+//! the clock requirements of section 25.4.3, and setting STOP outside a
+//! transfer. So is Stop mode with PE set: without the wake-up from Stop, "the
+//! I2C peripheral must be disabled before entering Stop mode" (section
+//! 25.4.16). On the bus: another device that pulls SCL low in the high period,
+//! or SDA low while the controller sends a 1, which means arbitration with
+//! another controller, and a START or STOP from another device.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -225,8 +228,43 @@ struct Line {
     input: NetId,
 }
 
-/// Add an I2C interface, with its SCL and SDA signals.
+/// Add an I2C interface of the STM32C0 or G0, with its SCL and SDA signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
+    add_variant(description, irq, Variant::C0G0, cx);
+}
+
+/// Add an I2C interface of the STM32F3.
+///
+/// RM0316 rev 10 chapter 28 has the C0's I2C, with two vectors. I2C_EV has
+/// the flags that the model raises, and I2C_ER the errors, which it does not
+/// (table 158). I2CCLK is the HSI, as RCC_CFGR3's I2CxSW is after reset
+/// (section 9.4.13), and RCC refuses SYSCLK. The model counts its periods in
+/// HCLK cycles, so with PE set HCLK has to be a multiple of 8 MHz and stay
+/// as it is, and the HSI on. ES0261 rev 5 section 2.6.6 has BERR rise
+/// spuriously in a controller's transfers, which the model cannot say when,
+/// so a START with ERRIE set is a finding.
+pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let &[ev, _er] = description.interrupts.as_slice() else {
+        panic!("an I2C of the STM32F3 has two interrupts")
+    };
+    add_variant(description, ev, Variant::F3, cx);
+}
+
+/// The I2Cs that share this model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Variant {
+    /// The STM32C0's and G0's, on PCLK.
+    C0G0,
+    /// The STM32F3's, on the HSI.
+    F3,
+}
+
+/// The HSI's frequency, which clocks the STM32F3's I2C: RM0316 rev 10 section
+/// 9.2.2.
+const HSI_HZ: u64 = 8_000_000;
+
+fn add_variant(description: &PeripheralDescription, irq: u32, variant: Variant, cx: &mut Context) {
     let name = &description.name;
     let mut line = |signal: &str| {
         let signal = format!("{name}_{signal}");
@@ -237,9 +275,9 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         }
     };
     let (scl, sda) = (line("SCL"), line("SDA"));
-    let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
     let requests = Requests::add(name, cx);
-    let regs = Regs::new(description, cx.gate(name), irq, scl, sda, requests);
+    let mut regs = Regs::new(description, cx.gate(name), irq, scl, sda, requests);
+    regs.variant = variant;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -266,6 +304,14 @@ async fn behaviour(cx: Cx<Regs>) {
                 std::future::pending::<()>().await;
             }
             before = after;
+        }
+        if cx.regs(|regs| regs.variant == Variant::F3 && regs.cr1 & ERRIE != 0) {
+            let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
+            cx.report(Finding::erratum(
+                time,
+                "BERR may rise spuriously in a controller's transfer, and with ERRIE request the \
+                 error interrupt (ES0261 rev 5 section 2.6.6)",
+            ));
         }
         let mut controller = Controller::new(&cx);
         // Clearing PE released the lines. A fault stops the machine.
@@ -694,6 +740,7 @@ pub struct Regs {
     to_load: u32,
     /// HCLK cycles per I2CCLK period, from when PE was set.
     i2cclk: u64,
+    variant: Variant,
     /// Counts PE being cleared, so that a run of the controller can tell that
     /// it was since the run began.
     enabled: u64,
@@ -704,6 +751,23 @@ pub struct Regs {
     /// change.
     requested_before: bool,
     changed_at: u64,
+}
+
+/// HCLK cycles per period of the HSI, as an I2C of the STM32F3 starts on it.
+fn hsi_periods(cx: &BusCx) -> Result<u64, PeripheralFault> {
+    let clocks = &cx.shared::<Shared>().clocks;
+    if !clocks.hsi_ready_at.is_some_and(|at| at <= cx.time()) {
+        return Err(PeripheralFault::Unmodelled {
+            what: "an I2C enabled (I2C_CR1 PE) while its I2CCLK, the HSI, is not ready",
+        });
+    }
+    let hclk = clocks.hclk();
+    if hclk < HSI_HZ || hclk % HSI_HZ != 0 {
+        return Err(PeripheralFault::Unmodelled {
+            what: "an I2C on the HSI with an HCLK that is not a multiple of its 8 MHz",
+        });
+    }
+    Ok(hclk / HSI_HZ)
 }
 
 impl Regs {
@@ -742,6 +806,7 @@ impl Regs {
             writing: false,
             to_load: 0,
             i2cclk: 1,
+            variant: Variant::C0G0,
             enabled: 0,
             free_at: 0,
             requested_before: false,
@@ -835,6 +900,10 @@ impl Regs {
     fn tell_gate(&mut self, cx: &mut BusCx) {
         let hold = if self.cr1 & PE == 0 || (self.cr2 & START == 0 && !self.busy) {
             Hold::Idle
+        } else if self.i2cclk > 1 && self.variant == Variant::F3 {
+            Hold::Unstoppable(
+                "stopping the clock of a busy I2C whose I2CCLK, the HSI, is slower than HCLK",
+            )
         } else if self.i2cclk > 1 {
             Hold::Unstoppable("stopping the clock of a busy I2C with an APB prescaler above 1")
         } else {
@@ -946,13 +1015,25 @@ impl Regs {
             value & filters,
             "changing the I2C noise filters while PE is set",
         )?;
+        let hsi = match self.variant {
+            Variant::F3 if value & !self.cr1 & PE != 0 => Some(hsi_periods(cx)?),
+            _ => None,
+        };
         let old = self.cr1;
         self.cr1 = value;
         if (old ^ value) & PE != 0 {
             let on = value & PE != 0;
             let shared = cx.shared_mut::<Shared>();
-            shared.clocks.hold_pclk(on);
-            self.i2cclk = shared.clocks.apb_divider();
+            match self.variant {
+                Variant::C0G0 => {
+                    shared.clocks.hold_pclk(on);
+                    self.i2cclk = shared.clocks.apb_divider();
+                }
+                Variant::F3 => {
+                    shared.clocks.hold_hsi(on);
+                    self.i2cclk = hsi.unwrap_or(self.i2cclk);
+                }
+            }
             if !on {
                 self.disable(cx);
             }
@@ -1141,7 +1222,10 @@ impl Registers for Regs {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.set_hold(self.gate, Hold::Idle);
         if self.cr1 & PE != 0 {
-            shared.clocks.hold_pclk(false);
+            match self.variant {
+                Variant::C0G0 => shared.clocks.hold_pclk(false),
+                Variant::F3 => shared.clocks.hold_hsi(false),
+            }
         }
         self.clone_from(initial);
         Ok(())
