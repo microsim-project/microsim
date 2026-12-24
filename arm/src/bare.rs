@@ -265,7 +265,8 @@ impl<C: BareCore> Machine<C> {
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
             let at = self.cpu.pc();
-            // An instruction may take no cycles too, such as one that pipelines.
+            // An instruction may take no cycles too, such as one that
+            // pipelines.
             if self.step()? == 0 && self.cpu.sleeping() {
                 match self.cpu.next_event() {
                     Some(cycle) => self.cpu.skip_until(cycle),

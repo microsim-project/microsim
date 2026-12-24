@@ -16,6 +16,7 @@ pub mod mcu;
 pub mod scs;
 mod step;
 mod systick;
+mod thumb2;
 pub mod v7m;
 
 #[cfg(test)]

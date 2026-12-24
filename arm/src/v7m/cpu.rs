@@ -36,17 +36,17 @@
 
 use std::convert::Infallible;
 
-mod dsp;
 mod fp;
 mod load_store;
 pub(super) mod pipeline;
-mod thumb2;
 
 use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
-use crate::alu::{add_with_carry, flag, sign_extend};
 use crate::deep_sleep::{self, DeepSleep};
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
+use crate::thumb2::it::ItState;
+use crate::thumb2::memory::{Access, Split};
+use crate::thumb2::{Effect, LR, PC, Raised, SP, Thumb2, basic, dsp, fetch, integer, it, memory};
 use crate::{Answer, Bus, ComponentFault, Cycles, Size};
 
 /// From the request to the first instruction of the handler, with no wait
@@ -174,11 +174,6 @@ mod sysm {
 /// extension, APSR has the GE bits too: [`dsp::GE`].
 const NZCVQ: u32 = 0xF800_0000;
 
-/// Register numbers with a special meaning.
-const SP: usize = 13;
-const LR: usize = 14;
-const PC: usize = 15;
-
 /// The private peripheral bus: the core's own address range, which the
 /// chip's bus never sees.
 const PPB_FIRST: u32 = 0xE000_0000;
@@ -186,7 +181,7 @@ const PPB_LAST: u32 = 0xE00F_FFFF;
 
 /// Why an instruction did not finish normally.
 #[derive(Clone, Debug)]
-enum Trap {
+pub(crate) enum Trap {
     /// Stop the run.
     Fault(ComponentFault),
     /// The architecture raises a fault, for the reason given.
@@ -233,9 +228,8 @@ pub struct Cpu {
     /// EPSR.T: clear after a branch to an address without bit 0, which
     /// makes the next instruction raise an INVSTATE UsageFault.
     thumb: bool,
-    /// ITSTATE: the condition and the length of the IT block being run, 0
-    /// outside one (DDI 0403E.e A7.3.3).
-    itstate: u8,
+    /// The IT block being run.
+    itstate: ItState,
     pub primask: bool,
     /// BASEPRI, with its unimplemented low bits clear.
     basepri: u8,
@@ -317,26 +311,6 @@ impl Stepping for Cpu {
     }
 }
 
-/// Whether the 16-bit instruction `op` sets the flags outside an IT block
-/// but not in one: data processing other than CMP, CMN and TST (DDI 0403E.e
-/// A7.7.38, `setflags = !InITBlock()`).
-fn sets_flags_outside_it_blocks(op: u16) -> bool {
-    match op >> 11 {
-        // Shifts by an immediate, ADDS and SUBS, MOVS and ADDS and SUBS with
-        // an 8-bit immediate, but not CMP.
-        0b00000..=0b00011 | 0b00100 | 0b00110 | 0b00111 => true,
-        // AND to MVN, but not TST, CMP and CMN.
-        0b01000 => op >> 10 & 1 == 0 && !matches!(op >> 6 & 0xF, 0x8 | 0xA | 0xB),
-        _ => false,
-    }
-}
-
-/// Whether `op` is the first halfword of a 32-bit instruction (DDI 0403E.e
-/// A5.1).
-fn wide(op: u16) -> bool {
-    op >> 11 >= 0b11101
-}
-
 /// Whether IT folds onto the 16-bit instruction `op` before it, and takes
 /// no cycle (100166 0001-04 table 3-1). On a revision Y STM32F303RET6 it
 /// folds onto the shifts, adds, subtracts, moves and compares by immediate,
@@ -384,77 +358,6 @@ fn check_fetch(addr: u32) -> Result<(), Trap> {
     Ok(())
 }
 
-/// The memory access of an instruction, or what is left of it.
-#[derive(Clone, Copy, Debug)]
-enum Access {
-    /// LDR and its byte and halfword forms, sign-extended from `sign` bits
-    /// if given.
-    /// `user` for LDRT and its kin, which access memory as unprivileged
-    /// code does. `then` is the writeback of the base register. An
-    /// unaligned access is done in aligned parts, as far as `split` says.
-    Load {
-        reg: usize,
-        addr: u32,
-        size: Size,
-        sign: Option<u32>,
-        user: bool,
-        then: Then,
-        split: Split,
-    },
-    Store {
-        addr: u32,
-        size: Size,
-        value: u32,
-        user: bool,
-        then: Then,
-        split: Split,
-    },
-    /// LDRD and STRD: `regs` as words from `addr` up. `second` once the
-    /// first word is moved.
-    Double {
-        load: bool,
-        regs: [usize; 2],
-        addr: u32,
-        second: bool,
-        then: Then,
-    },
-    /// TBB and TBH: read the entry at `addr`, and branch forward by twice
-    /// its value.
-    Table {
-        addr: u32,
-        size: Size,
-        split: Split,
-    },
-    /// LDM, STM, PUSH and POP: the registers in `list`, as words from
-    /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
-    /// As words are moved, they leave `list`.
-    Multiple {
-        load: bool,
-        list: u32,
-        addr: u32,
-        cycle: Cycles,
-        then: Then,
-    },
-    /// The loads and stores of the floating-point extension: the S
-    /// registers in `list`, as words from `addr` up, the first in cycle
-    /// `cycle`. As words are moved, they leave `list`.
-    Float {
-        load: bool,
-        list: u32,
-        addr: u32,
-        cycle: Cycles,
-        then: Then,
-    },
-    /// The lazy save of the floating-point state: S0 to S15 and FPSCR, as
-    /// words from `addr` up, of which `done` are stored. `user` if as
-    /// unprivileged code (DDI 0403E.e B1.6.3, PreserveFPState()).
-    Preserve {
-        addr: u32,
-        done: u32,
-        user: bool,
-    },
-}
-
 /// What exception entry stacks at `addr`: the first `len` of `words`. That
 /// is the basic frame, and with CONTROL.FPCA set and lazy stacking off,
 /// S0 to S15 and FPSCR after it (DDI 0403E.e B1.5.7 figure B1-4).
@@ -464,98 +367,59 @@ struct Frame {
     len: usize,
 }
 
-impl Access {
-    /// A plain load, without writeback.
-    fn load(reg: usize, addr: u32, size: Size, sign: Option<u32>) -> Access {
-        Access::Load {
-            reg,
-            addr,
-            size,
-            sign,
-            user: false,
-            then: Then::Nothing,
-            split: Split::default(),
-        }
+/// The cycles of SDIV and UDIV: "2 to 12", and the division "terminate[s]
+/// when the divide calculation completes, with the number of cycles required
+/// dependent on the values of the input operands" (100166 0001-04 table
+/// 3-1).
+///
+/// On a revision Y STM32F303RET6, 2 if either operand is 0. Otherwise the
+/// quotient has at most `bits` = clz(divisor) - clz(dividend) + 1 bits, up to
+/// 32, and the division takes 3 if that is 0 or less, else 4 and a cycle for
+/// each 4 bits. SDIV sizes the magnitude of the dividend, but the ones'
+/// complement of a negative divisor.
+fn divide_cycles(signed: bool, dividend: u32, divisor: u32) -> Cycles {
+    if dividend == 0 || divisor == 0 {
+        return 2;
     }
-
-    /// A plain store, without writeback.
-    fn store(addr: u32, size: Size, value: u32) -> Access {
-        Access::Store {
-            addr,
-            size,
-            value,
-            user: false,
-            then: Then::Nothing,
-            split: Split::default(),
-        }
-    }
-
-    /// The address and size of a single access, which may be unaligned.
-    fn single(&self) -> Option<(u32, Size)> {
-        match *self {
-            Access::Load { addr, size, .. }
-            | Access::Store { addr, size, .. }
-            | Access::Table { addr, size, .. } => Some((addr, size)),
-            _ => None,
-        }
-    }
+    let (dividend, divisor) = match signed {
+        true if (divisor as i32) < 0 => ((dividend as i32).unsigned_abs(), !divisor),
+        true => ((dividend as i32).unsigned_abs(), divisor),
+        false => (dividend, divisor),
+    };
+    let bits = (divisor.leading_zeros() as i32 - dividend.leading_zeros() as i32 + 1).min(32);
+    if bits <= 0 { 3 } else { 4 + (bits as Cycles).div_ceil(4) }
 }
 
-/// How far a single access, done in aligned parts, has got: the bytes
-/// moved, the parts moved, and the bytes read so far.
-#[derive(Clone, Copy, Debug, Default)]
-struct Split {
-    done: u32,
-    parts: Cycles,
-    value: u32,
-}
-
-impl Split {
-    /// The address and size of the next aligned part of an access of
-    /// `size` at `addr`. An unaligned halfword is two bytes, a word at a
-    /// halfword two halfwords, and a word at an odd address a byte, a
-    /// halfword and a byte (100166 0001-04 section 3.3.3).
-    fn next(&self, addr: u32, size: Size) -> (u32, Size) {
-        let at = addr.wrapping_add(self.done);
-        let left = size.bytes() - self.done;
-        let part = if at.is_multiple_of(4) && left >= 4 {
-            Size::Word
-        } else if at.is_multiple_of(2) && left >= 2 {
-            Size::Half
-        } else {
-            Size::Byte
-        };
-        (at, part)
-    }
-
-    /// Count the part just moved, with `value` read, or 0 for a write.
-    /// Returns everything read once the last part is moved.
-    fn advance(mut self, addr: u32, size: Size, value: u32) -> Result<u32, Split> {
-        let (_, part) = self.next(addr, size);
-        self.value |= value << (8 * self.done);
-        self.done += part.bytes();
-        self.parts += 1;
-        if self.done == size.bytes() { Ok(self.value) } else { Err(self) }
-    }
-
-    /// The number of aligned parts an access of `size` at `addr` takes.
-    fn count(addr: u32, size: Size) -> Cycles {
-        let mut split = Split::default();
-        loop {
-            match split.advance(addr, size, 0) {
-                Ok(_) => return split.parts + 1,
-                Err(rest) => split = rest,
-            }
+/// The cycles of an instruction that moves the words of `access`, all
+/// aligned, following 100166 0001-04 table 3-1 and section 3.3.3, and table
+/// 7-1 for the floating-point registers. A load takes 2, a dual access 1+N
+/// and a multiple one 1+N, and a load into the PC the refill more.
+///
+/// A store takes 2 too, but 1 if `immediate`, one with an immediate offset.
+/// Table 3-1 gives 2 for these, but section 3.3.3 says "STR Rx,[Ry,#imm] is
+/// always one cycle", as the data goes out while the next instruction runs.
+/// A revision Y STM32F303RET6 takes 1, for STR and VSTR of a word.
+///
+/// Table 3-1 gives 2+P for TBB and TBH, 5 cycles, but section 3.3.3 says "at
+/// least two cycles for the load, one cycle for the add, and three cycles
+/// for the pipeline reload. This means at least six cycles". A revision Y
+/// STM32F303RET6 takes 6.
+fn access_cycles(access: &Access, immediate: bool) -> Cycles {
+    let refill = |into_pc| if into_pc { LOAD_REFILL } else { 0 };
+    match *access {
+        Access::Load { reg, .. } => 2 + refill(reg == PC),
+        Access::Store { .. } => 2 - Cycles::from(immediate),
+        Access::Double { .. } => 3,
+        Access::Table { .. } => 3 + LOAD_REFILL,
+        Access::Multiple { load, list, .. } => {
+            1 + list.count_ones() + refill(load && list >> PC != 0)
         }
+        Access::Float { load, list, .. } => match list.count_ones() {
+            1 if immediate && !load => 1,
+            words => 1 + words,
+        },
+        Access::Preserve { .. } => PRESERVE_CYCLES,
     }
-}
-
-/// What an access does once its words are moved.
-#[derive(Clone, Copy, Debug)]
-enum Then {
-    Nothing,
-    SetReg(usize, u32),
-    SetSp(u32),
 }
 
 /// What is left of a step that [`Cpu::begin`] could not finish.
@@ -620,7 +484,7 @@ impl<Io> Cx<Cpu, Io> {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
             (Ok(cycles) | Err(Trap::Restart(cycles)), Some(access)) => {
-                self.perform(access).await.map(|()| cycles)
+                memory::perform(self, access).await.map(|()| cycles)
             }
             (result, _) => result,
         };
@@ -630,32 +494,8 @@ impl<Io> Cx<Cpu, Io> {
     /// Fetch the instruction, waiting where the bus leaves a halfword to
     /// whoever runs the core, and run it.
     async fn fetched(&self) -> Exec {
-        let at = self.with(|cpu, _| cpu.at);
-        check_fetch(at)?;
-        let op = self.fetch(at).await?;
-        let op2 = match wide(op) {
-            true => {
-                check_fetch(at.wrapping_add(2))?;
-                Some(self.fetch(at.wrapping_add(2)).await?)
-            }
-            false => None,
-        };
+        let (op, op2) = fetch::slowly(self).await?;
         self.with(|cpu, bus| cpu.execute(bus, op, op2))
-    }
-
-    /// Do what is left of an instruction's memory access, waiting where
-    /// the bus leaves a word to whoever runs the core.
-    async fn perform(&self, mut access: Access) -> Result<(), Trap> {
-        loop {
-            let value = match self.with(|cpu, bus| cpu.attempt(bus, &access))? {
-                Answer::Now(value) => value,
-                Answer::Io(io) => self.ask(io).await?,
-            };
-            match self.with(|cpu, _| cpu.completed(access, value)) {
-                Some(rest) => access = rest,
-                None => return Ok(()),
-            }
-        }
     }
 
     /// What an instruction's result comes to: an exception return, a
@@ -807,7 +647,7 @@ impl Cpu {
             apsr: 0,
             ipsr: 0,
             thumb: true,
-            itstate: 0,
+            itstate: ItState::default(),
             primask: false,
             basepri: 0,
             faultmask: false,
@@ -889,34 +729,13 @@ impl Cpu {
     /// xPSR as it is stacked: the flags, the exception number, the T bit,
     /// and ITSTATE in EPSR's IT bits (DDI 0403E.e B1.4.2 table B1-2).
     pub fn xpsr(&self) -> u32 {
-        let it = u32::from(self.itstate);
-        self.apsr | self.ipsr | u32::from(self.thumb) << 24 | (it & 3) << 25 | (it >> 2) << 10
+        self.apsr | self.ipsr | u32::from(self.thumb) << 24 | self.itstate.epsr()
     }
 
     /// The bits of APSR the core has: N, Z, C, V and Q, and with the DSP
     /// extension GE (DDI 0403E.e A2.3.2).
     fn apsr_bits(&self) -> u32 {
         if self.config.dsp { NZCVQ | dsp::GE } else { NZCVQ }
-    }
-
-    /// Whether the instruction being run is in an IT block (InITBlock()).
-    fn in_it_block(&self) -> bool {
-        self.itstate & 0xF != 0
-    }
-
-    /// Whether the instruction being run is the last of an IT block
-    /// (LastInITBlock()).
-    fn last_in_it_block(&self) -> bool {
-        self.itstate & 0xF == 0b1000
-    }
-
-    /// Move on to the next instruction of the IT block (ITAdvance()).
-    fn it_advance(&mut self) {
-        if self.itstate & 7 == 0 {
-            self.itstate = 0;
-        } else {
-            self.itstate = self.itstate & 0xE0 | (self.itstate << 1) & 0x1F;
-        }
     }
 
     fn uses_psp(&self) -> bool {
@@ -948,55 +767,8 @@ impl Cpu {
         }
     }
 
-    /// Write r0 to r14. PC is written by the branch functions.
-    fn set_reg(&mut self, n: usize, value: u32) {
-        self.written |= 1 << n;
-        match n {
-            0..=12 => self.r[n] = value,
-            SP => self.set_sp(value),
-            LR => self.lr = value,
-            _ => unreachable!("PC is written by branches"),
-        }
-    }
-
     pub fn flag(&self, bit: u32) -> bool {
         self.apsr >> bit & 1 != 0
-    }
-
-    fn set_flag(&mut self, bit: u32, value: bool) {
-        self.apsr = (self.apsr & !(1 << bit)) | u32::from(value) << bit;
-    }
-
-    fn set_nz(&mut self, result: u32) {
-        self.set_flag(flag::N, result >> 31 != 0);
-        self.set_flag(flag::Z, result == 0);
-    }
-
-    fn set_nzcv(&mut self, result: u32, carry: bool, overflow: bool) {
-        self.set_nz(result);
-        self.set_flag(flag::C, carry);
-        self.set_flag(flag::V, overflow);
-    }
-
-    // ---- branches ----
-
-    fn branch_to(&mut self, addr: u32) {
-        self.pc = addr & !1;
-        self.pipeline = Pipeline::Empty;
-        self.refilled = true;
-        self.folds = false;
-    }
-
-    /// BX, BLX and POP into PC. In Handler mode, an address starting with
-    /// 0xF returns from the exception. Bit 0 becomes the T bit: without it
-    /// the next instruction raises an INVSTATE UsageFault.
-    fn bx_write_pc(&mut self, addr: u32) {
-        if self.ipsr != 0 && addr >> 28 == 0xF {
-            self.exc_return = Some(addr);
-            return;
-        }
-        self.thumb = addr & 1 != 0;
-        self.branch_to(addr);
     }
 
     // ---- memory ----
@@ -1055,67 +827,6 @@ impl Cpu {
             ));
         }
         Ok(offset)
-    }
-
-    /// A data read by an instruction: from the core's own registers, or
-    /// through the bus. `user` if made as unprivileged code makes it.
-    fn load<B: Bus + ?Sized>(
-        &mut self,
-        bus: &mut B,
-        addr: u32,
-        size: Size,
-        cycle: Cycles,
-        user: bool,
-    ) -> Result<Answer<u32, B::Io>, Trap> {
-        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
-        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size, user)?;
-            let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
-            return Ok(Answer::Now(value));
-        }
-        Ok(bus.read(addr, size, cycle)?)
-    }
-
-    /// A data write by an instruction: to the core's own registers, or
-    /// through the bus. `user` if made as unprivileged code makes it.
-    fn store<B: Bus + ?Sized>(
-        &mut self,
-        bus: &mut B,
-        addr: u32,
-        size: Size,
-        value: u32,
-        cycle: Cycles,
-        user: bool,
-    ) -> Result<Answer<(), B::Io>, Trap> {
-        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
-        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size, user)?;
-            // "Software must not change the value of the ASPEN bit or LSPEN
-            // bit while" CONTROL.FPCA is set (DDI 0403E.e B3.2.21).
-            if offset == scs::FPCCR
-                && self.config.fpu
-                && self.fpca
-                && self.scs.changes_fpccr_mode(value)
-            {
-                return Err(
-                    self.unpredictable("changing FPCCR.ASPEN or LSPEN with CONTROL.FPCA set")
-                );
-            }
-            let requests =
-                self.scs.write(offset, size, value, self.now + u64::from(cycle), self.at)?;
-            self.event |= requests.event;
-            // The instruction completes, and the chip is asked for the reset
-            // before the next one. DDI 0403E.e B3.2.6: SYSRESETREQ "does not
-            // guarantee that the reset takes place immediately".
-            self.reset_requested |= requests.reset;
-            // The request comes in the cycle the store starts, a cycle
-            // before its data.
-            if !requests.pended.is_empty() {
-                self.requested = (requests.pended, self.now + u64::from(cycle) - 1);
-            }
-            return Ok(Answer::Now(()));
-        }
-        Ok(bus.write(addr, size, value, cycle)?)
     }
 
     // ---- exceptions ----
@@ -1195,7 +906,7 @@ impl Cpu {
         self.spsel = false;
         // ExceptionTaken(): "Mark Floating-point inactive".
         self.fpca = false;
-        self.itstate = 0;
+        self.itstate = ItState::default();
         self.scs.activate(number);
         self.event = true;
         self.sleep = None;
@@ -1324,7 +1035,7 @@ impl Cpu {
         self.pc = pc;
         self.apsr = xpsr & self.apsr_bits();
         self.thumb = xpsr >> 24 & 1 != 0;
-        self.itstate = itstate;
+        self.itstate = ItState(itstate);
         self.ipsr = ipsr;
         if extended {
             match fp {
@@ -1490,15 +1201,6 @@ impl Cpu {
 
     // ---- execution ----
 
-    fn unpredictable(&self, what: &'static str) -> Trap {
-        Trap::Fault(ComponentFault::Unpredictable { pc: self.at, what })
-    }
-
-    /// An instruction or feature that is not modelled yet.
-    fn unsupported(&self, what: &'static str) -> Trap {
-        Trap::Fault(ComponentFault::Unsupported { pc: self.at, what })
-    }
-
     /// The cycles since a store requested exception `number`, if it did
     /// so within the cycles the core runs on for: those count towards the
     /// entry. See [`RUN_ON_CYCLES`].
@@ -1596,187 +1298,15 @@ impl Cpu {
         }
     }
 
-    /// Start `access`, or its next word: the value read, 0 for a write, or
-    /// the bus's request.
-    fn attempt<B: Bus + ?Sized>(
-        &mut self,
-        bus: &mut B,
-        access: &Access,
-    ) -> Result<Answer<u32, B::Io>, Trap> {
-        let written = |answer: Answer<(), B::Io>| match answer {
-            Answer::Now(()) => Answer::Now(0),
-            Answer::Io(io) => Answer::Io(io),
-        };
-        match *access {
-            Access::Load { addr, size, user, split, .. } => {
-                let (at, part) = split.next(addr, size);
-                self.load(bus, at, part, 1 + split.parts, user)
-            }
-            Access::Store { addr, size, value, user, split, .. } => {
-                let (at, part) = split.next(addr, size);
-                let value = value >> (8 * split.done) & (u32::MAX >> (32 - 8 * part.bytes()));
-                self.store(bus, at, part, value, 1 + split.parts, user).map(written)
-            }
-            Access::Double { load, regs, addr, second, .. } => {
-                let (addr, cycle) = if second { (addr.wrapping_add(4), 2) } else { (addr, 1) };
-                if load {
-                    self.load(bus, addr, Size::Word, cycle, false)
-                } else {
-                    let value = self.reg(regs[usize::from(second)]);
-                    self.store(bus, addr, Size::Word, value, cycle, false).map(written)
-                }
-            }
-            Access::Table { addr, size, split } => {
-                let (at, part) = split.next(addr, size);
-                self.load(bus, at, part, 1 + split.parts, false)
-            }
-            Access::Multiple { load: true, addr, cycle, .. }
-            | Access::Float { load: true, addr, cycle, .. } => {
-                self.load(bus, addr, Size::Word, cycle, false)
-            }
-            Access::Multiple { load: false, list, addr, cycle, .. } => {
-                let value = self.reg(list.trailing_zeros() as usize);
-                self.store(bus, addr, Size::Word, value, cycle, false).map(written)
-            }
-            Access::Float { load: false, list, addr, cycle, .. } => {
-                let value = self.s[list.trailing_zeros() as usize];
-                self.store(bus, addr, Size::Word, value, cycle, false).map(written)
-            }
-            Access::Preserve { addr, done, user } => {
-                let value = if done < 16 { self.s[done as usize] } else { self.fpscr };
-                let addr = addr.wrapping_add(4 * done);
-                self.store(bus, addr, Size::Word, value, 1 + done, user).map(written)
-            }
-        }
-    }
-
-    /// Finish what [`Cpu::attempt`] started, with the value read, or 0 for
-    /// a write. Returns what is left of `access`, if anything.
-    fn completed(&mut self, access: Access, value: u32) -> Option<Access> {
-        match access {
-            Access::Load { reg, addr, size, sign, user, then, split } => {
-                let value = match split.advance(addr, size, value) {
-                    Ok(value) => value,
-                    Err(split) => {
-                        return Some(Access::Load { reg, addr, size, sign, user, then, split });
-                    }
-                };
-                if reg == PC {
-                    self.then(then, Some(value));
-                } else {
-                    self.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
-                    self.then(then, None);
-                }
-                None
-            }
-            Access::Store { addr, size, value: data, user, then, split } => {
-                if let Err(split) = split.advance(addr, size, value) {
-                    return Some(Access::Store { addr, size, value: data, user, then, split });
-                }
-                self.then(then, None);
-                None
-            }
-            Access::Double { load, regs, addr, second, then } => {
-                if load {
-                    self.set_reg(regs[usize::from(second)], value);
-                }
-                if second {
-                    self.then(then, None);
-                    return None;
-                }
-                Some(Access::Double { load, regs, addr, second: true, then })
-            }
-            Access::Table { addr, size, split } => match split.advance(addr, size, value) {
-                Ok(value) => {
-                    self.branch_to(self.pc.wrapping_add(2 * value));
-                    None
-                }
-                Err(split) => Some(Access::Table { addr, size, split }),
-            },
-            Access::Multiple { load, list, addr, cycle, then } => {
-                let reg = list.trailing_zeros() as usize;
-                let list = list & (list - 1);
-                // The PC is the last register of a list.
-                let new_pc = (load && reg == PC).then_some(value);
-                if load && reg != PC {
-                    self.set_reg(reg, value);
-                }
-                if list == 0 {
-                    self.then(then, new_pc);
-                    return None;
-                }
-                Some(Access::Multiple {
-                    load,
-                    list,
-                    addr: addr.wrapping_add(4),
-                    cycle: cycle + 1,
-                    then,
-                })
-            }
-            access @ (Access::Float { .. } | Access::Preserve { .. }) => {
-                self.completed_float(access, value)
-            }
-        }
-    }
-
-    /// Do as much of `access` as the bus can at once. Returns what is left,
-    /// starting with a word the bus left to whoever runs the core.
-    fn proceed(
-        &mut self,
-        bus: &mut (impl Bus + ?Sized),
-        mut access: Access,
-    ) -> Result<Option<Access>, Trap> {
-        loop {
-            match self.attempt(bus, &access)? {
-                Answer::Now(value) => match self.completed(access, value) {
-                    Some(rest) => access = rest,
-                    None => return Ok(None),
-                },
-                Answer::Io(_) => return Ok(Some(access)),
-            }
-        }
-    }
-
-    /// What an access does once its words are moved, and the PC it loaded,
-    /// if it loaded one.
-    fn then(&mut self, then: Then, new_pc: Option<u32>) {
-        match then {
-            Then::Nothing => {}
-            Then::SetReg(reg, value) => self.set_reg(reg, value),
-            Then::SetSp(value) => self.set_sp(value),
-        }
-        if let Some(target) = new_pc {
-            self.bx_write_pc(target);
-        }
-    }
-
     /// Fetch the instruction and run it.
     ///
     /// `None` if the bus leaves a halfword of it to whoever runs the
     /// core. Nothing has happened then.
     fn decode(&mut self, bus: &mut impl Bus) -> Option<Exec> {
-        let fetch = |bus: &mut _, addr| {
-            if let Err(trap) = check_fetch(addr) {
-                return Some(Err(trap));
-            }
-            match Bus::fetch(bus, addr) {
-                Ok(Answer::Now(half)) => Some(Ok(half)),
-                Ok(Answer::Io(_)) => None,
-                Err(fault) => Some(Err(Trap::from(fault))),
-            }
-        };
-        let op = match fetch(bus, self.at)? {
-            Ok(op) => op,
-            Err(trap) => return Some(Err(trap)),
-        };
-        let op2 = match wide(op) {
-            true => match fetch(bus, self.at.wrapping_add(2))? {
-                Ok(op2) => Some(op2),
-                Err(trap) => return Some(Err(trap)),
-            },
-            false => None,
-        };
-        Some(self.execute(bus, op, op2))
+        Some(match fetch::at_once(self, bus)? {
+            Ok((op, op2)) => self.execute(bus, op, op2),
+            Err(trap) => Err(trap),
+        })
     }
 
     /// Run the instruction `op`, with its second halfword if it has one.
@@ -1787,7 +1317,7 @@ impl Cpu {
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         self.landed = std::mem::take(&mut self.refilled);
         let split = self.landed && op2.is_some() && self.at & 2 != 0;
-        let in_block = self.in_it_block();
+        let in_block = self.itstate.in_block();
         let result = self.conditional(bus, op, op2);
         self.folds = !in_block && op2.is_none() && folds_onto(op);
         result.map(|cycles| cycles + Cycles::from(split))
@@ -1800,15 +1330,15 @@ impl Cpu {
         let before = (std::mem::take(&mut self.pipeline), std::mem::take(&mut self.written));
         self.wrote_before = before.1;
         self.pipeline = Pipeline::Wrote;
-        if !self.in_it_block() {
+        if !self.itstate.in_block() {
             let result = match op2 {
                 Some(op2) => self.execute32(bus, op, op2),
                 None => self.execute16(bus, op),
             };
             return self.timed(before, op, op2, result);
         }
-        self.check_in_it_block(op, op2)?;
-        let cond = u32::from(self.itstate >> 4);
+        it::check(self, self.itstate, op, op2)?;
+        let cond = self.itstate.condition();
         // BKPT "executes as such both inside and outside an IT instruction
         // block" (DDI 0403E.e A7.7.17).
         let bkpt = op2.is_none() && op >> 8 == 0xBE;
@@ -1826,7 +1356,7 @@ impl Cpu {
                     // block, apart from CMP, CMN and TST (A7.7.38).
                     let apsr = self.apsr;
                     let result = self.execute16(bus, op);
-                    if sets_flags_outside_it_blocks(op) {
+                    if it::sets_flags_outside_it_blocks(op) {
                         self.apsr = apsr;
                     }
                     result
@@ -1837,7 +1367,7 @@ impl Cpu {
         // An instruction that completes, or SVC, moves the block on. One that
         // faults is returned to with ITSTATE as it was (B1.5.6).
         if matches!(result, Ok(_) | Err(Trap::Svc)) {
-            self.it_advance();
+            self.itstate.advance();
         }
         result
     }
@@ -1859,51 +1389,6 @@ impl Cpu {
             Some(address) => pipeline::pipelined(before.0, before.1, address, port, cycles),
             None => cycles,
         })
-    }
-
-    /// Check the rules for an instruction in an IT block: some are not
-    /// allowed there, and a branch only as its last instruction. Breaking
-    /// them is UNPREDICTABLE, whether the condition passes or not.
-    fn check_in_it_block(&self, op: u16, op2: Option<u16>) -> Result<(), Trap> {
-        let not_allowed = match op2 {
-            None => {
-                op >> 6 == 0 // MOVS Rd, Rm
-                    || op >> 8 == 0xBF && op & 0xF != 0 // IT
-                    || op & 0xF500 == 0xB100 // CBZ, CBNZ
-                    || op & 0xFFEC == 0xB660 // CPS
-                    || op >> 12 == 0xD && op >> 9 & 7 != 7 // B<c>
-            }
-            // B<c>.W
-            Some(op2) => op >> 11 == 0b11110 && op2 & 0xD000 == 0x8000 && op >> 7 & 7 != 7,
-        };
-        if not_allowed {
-            return Err(self.unpredictable("an instruction not allowed in an IT block"));
-        }
-        let dn = (op >> 4 & 8) | (op & 7);
-        let branches = match op2 {
-            None => {
-                op >> 11 == 0b11100 // B
-                    || op >> 8 == 0x47 // BX, BLX
-                    || (op >> 8 == 0x44 || op >> 8 == 0x46) && dn == 15 // ADD PC, MOV PC
-                    || op >> 8 == 0xBD // POP with PC
-            }
-            Some(op2) => {
-                op >> 11 == 0b11110 && op2 & 0x9000 == 0x9000 // B.W, BL
-                    || op & 0xFF70 == 0xF850 && op2 >> 12 == 15 // LDR into PC
-                    || op & 0xFE50 == 0xE810 && matches!(op >> 7 & 3, 1 | 2) && op2 >> 15 != 0 // LDM with PC
-                    || op & 0xFFF0 == 0xE8D0 && op2 & 0xE0 == 0 // TBB, TBH
-            }
-        };
-        if branches && !self.last_in_it_block() {
-            return Err(self.unpredictable("a branch in an IT block, not as its last instruction"));
-        }
-        Ok(())
-    }
-
-    /// An UNDEFINED encoding raises an UNDEFINSTR UsageFault (DDI 0403E.e
-    /// B1.5.14).
-    fn undefined(&self) -> Trap {
-        Trap::Raise(Fault::Undefined, "an undefined instruction")
     }
 
     /// Do an instruction's memory access as far as the bus can at once,
@@ -1934,457 +1419,105 @@ impl Cpu {
             }
             None => 0,
         };
-        self.access = self.proceed(bus, access)?;
+        self.access = memory::proceed(self, bus, access)?;
         Ok(cycles + extra)
     }
 
+    /// The cycles of what an instruction left to do, which is done or
+    /// started here. `refill` is the P of the branch, if it is one, and
+    /// `immediate` as [`access_cycles`] takes it.
+    #[inline]
+    fn effect(
+        &mut self,
+        bus: &mut (impl Bus + ?Sized),
+        effect: Effect,
+        refill: impl FnOnce(&Cpu) -> Cycles,
+        immediate: bool,
+    ) -> Exec {
+        match effect {
+            Effect::Done => Ok(1),
+            Effect::Branched => Ok(1 + refill(self)),
+            Effect::Access(access) => {
+                let cycles = access_cycles(&access, immediate);
+                self.leave(bus, access, cycles)
+            }
+        }
+    }
+
     /// The 16-bit Thumb instructions (DDI 0403E.e A5.2).
-    #[expect(clippy::too_many_lines, reason = "one match over the 16-bit Thumb encodings")]
     fn execute16(&mut self, bus: &mut (impl Bus + ?Sized), op: u16) -> Exec {
         let op = u32::from(op);
-        let low = |shift: u32| (op >> shift & 7) as usize;
-        let (rd, rn) = (low(0), low(3));
-        match op >> 11 {
-            // LSLS, LSRS and ASRS by an immediate. LSLS #0 is MOVS.
-            0b00000..=0b00010 => {
-                let value = self.r[rn];
-                let imm = op >> 6 & 0x1F;
-                let (result, carry) = match op >> 11 {
-                    0 if imm == 0 => (value, self.flag(flag::C)),
-                    0 => (value << imm, value >> (32 - imm) & 1 != 0),
-                    1 => {
-                        let n = if imm == 0 { 32 } else { imm };
-                        (if n == 32 { 0 } else { value >> n }, value >> (n - 1) & 1 != 0)
-                    }
-                    _ => {
-                        let n = if imm == 0 { 32 } else { imm };
-                        (((value as i32) >> n.min(31)) as u32, ((value as i32) >> (n - 1)) & 1 != 0)
-                    }
-                };
-                self.set_reg(rd, result);
-                self.set_nz(result);
-                self.set_flag(flag::C, carry);
-                Ok(1)
-            }
-            // ADDS and SUBS with a register or a 3-bit immediate.
-            0b00011 => {
-                let x = self.r[rn];
-                let y = if op & (1 << 10) != 0 { op >> 6 & 7 } else { self.r[low(6)] };
-                let (result, c, v) = if op & (1 << 9) == 0 {
-                    add_with_carry(x, y, false)
-                } else {
-                    add_with_carry(x, !y, true)
-                };
-                self.set_reg(rd, result);
-                self.set_nzcv(result, c, v);
-                Ok(1)
-            }
-            // MOVS, CMP, ADDS and SUBS with an 8-bit immediate.
-            0b00100..=0b00111 => {
-                let d = low(8);
-                let imm = op & 0xFF;
-                match op >> 11 & 3 {
-                    0 => {
-                        self.set_reg(d, imm);
-                        self.set_nz(imm);
-                    }
-                    1 => {
-                        let (result, c, v) = add_with_carry(self.r[d], !imm, true);
-                        self.set_nzcv(result, c, v);
-                    }
-                    2 => {
-                        let (result, c, v) = add_with_carry(self.r[d], imm, false);
-                        self.set_reg(d, result);
-                        self.set_nzcv(result, c, v);
-                    }
-                    _ => {
-                        let (result, c, v) = add_with_carry(self.r[d], !imm, true);
-                        self.set_reg(d, result);
-                        self.set_nzcv(result, c, v);
-                    }
-                }
-                Ok(1)
-            }
-            0b01000 if op & (1 << 10) == 0 => self.data_processing(op, rd, rn),
-            0b01000 => self.special_data(op),
-            // LDR (literal).
-            0b01001 => {
-                let addr = (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4);
-                self.leave(bus, Access::load(low(8), addr, Size::Word, None), 2)
-            }
-            // Loads and stores with a register offset: 2 cycles (100166
-            // 0001-04 table 3-1).
-            0b01010 | 0b01011 => {
-                let addr = self.r[rn].wrapping_add(self.r[low(6)]);
-                let value = self.r[rd];
-                let load = |size, sign| Access::load(rd, addr, size, sign);
-                let access = match op >> 9 & 7 {
-                    0 => Access::store(addr, Size::Word, value),
-                    1 => Access::store(addr, Size::Half, value),
-                    2 => Access::store(addr, Size::Byte, value),
-                    3 => load(Size::Byte, Some(8)),
-                    4 => load(Size::Word, None),
-                    5 => load(Size::Half, None),
-                    6 => load(Size::Byte, None),
-                    _ => load(Size::Half, Some(16)),
-                };
-                self.leave(bus, access, 2)
-            }
-            // Loads and stores with an immediate offset. 100166 0001-04
-            // table 3-1 gives 2 cycles for a store, but section 3.3.3 says
-            // "STR Rx,[Ry,#imm] is always one cycle", as the data goes out
-            // while the next instruction runs. A revision Y STM32F303RET6
-            // takes 1.
-            0b01100..=0b10001 => {
-                let imm = op >> 6 & 0x1F;
-                let (size, scale) = match op >> 11 {
-                    0b01100 | 0b01101 => (Size::Word, 4),
-                    0b01110 | 0b01111 => (Size::Byte, 1),
-                    _ => (Size::Half, 2),
-                };
-                let addr = self.r[rn].wrapping_add(imm * scale);
-                let (access, cycles) = if op & (1 << 11) != 0 {
-                    (Access::load(rd, addr, size, None), 2)
-                } else {
-                    (Access::store(addr, size, self.r[rd]), 1)
-                };
-                self.leave(bus, access, cycles)
-            }
-            // LDR and STR relative to SP.
-            0b10010 | 0b10011 => {
-                let t = low(8);
-                let addr = self.sp().wrapping_add((op & 0xFF) * 4);
-                let (access, cycles) = if op & (1 << 11) != 0 {
-                    (Access::load(t, addr, Size::Word, None), 2)
-                } else {
-                    (Access::store(addr, Size::Word, self.r[t]), 1)
-                };
-                self.leave(bus, access, cycles)
-            }
-            // ADR, and ADD Rd, SP, #imm.
-            0b10100 => {
-                self.set_reg(low(8), (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4));
-                Ok(1)
-            }
-            0b10101 => {
-                self.set_reg(low(8), self.sp().wrapping_add((op & 0xFF) * 4));
-                Ok(1)
-            }
-            0b10110 | 0b10111 => self.miscellaneous(bus, op),
-            // STM and LDM, always incrementing after.
-            0b11000 | 0b11001 => {
-                let n = low(8);
-                let list = op & 0xFF;
-                if list == 0 {
-                    return Err(self.unpredictable("LDM or STM with no registers"));
-                }
-                let count = list.count_ones();
-                let base = self.r[n];
-                let load = op & (1 << 11) != 0;
-                if !load && list & (1 << n) != 0 && list & ((1 << n) - 1) != 0 {
-                    return Err(
-                        self.unpredictable("STM that stores its base register, not as the lowest")
-                    );
-                }
-                self.check_multiple(base)?;
-                let then = if !load || list & (1 << n) == 0 {
-                    Then::SetReg(n, base.wrapping_add(4 * count))
-                } else {
-                    Then::Nothing
-                };
-                self.leave(
-                    bus,
-                    Access::Multiple { load, list, addr: base, cycle: 1, then },
-                    1 + count,
-                )
-            }
-            // Conditional branch, UDF and SVC.
-            0b11010 | 0b11011 => match op >> 8 & 0xF {
-                0b1110 => Err(self.undefined()),
-                0b1111 => Err(Trap::Svc),
-                cond => {
-                    if crate::alu::condition(self.apsr, cond) {
-                        self.branch_to(self.reg(PC).wrapping_add(sign_extend(op & 0xFF, 8) << 1));
-                        Ok(1 + REFILL)
-                    } else {
-                        Ok(1)
-                    }
-                }
-            },
-            // B.
-            0b11100 => {
-                self.branch_to(self.reg(PC).wrapping_add(sign_extend(op & 0x7FF, 11) << 1));
-                Ok(1 + REFILL)
-            }
-            _ => unreachable!("32-bit instructions are decoded elsewhere"),
-        }
-    }
-
-    /// LDM, STM, PUSH, POP, LDRD and STRD must be word aligned, or raise
-    /// an UNALIGNED UsageFault (DDI 0403E.e A3.2.1).
-    fn check_multiple(&self, addr: u32) -> Result<(), Trap> {
-        if addr & 3 != 0 {
-            return Err(Trap::Raise(
-                Fault::Unaligned,
-                "an unaligned load or store multiple or dual",
-            ));
-        }
-        Ok(())
-    }
-
-    /// The sixteen operations of the form `OPS Rdn, Rm` (DDI 0403E.e A5.2.2).
-    fn data_processing(&mut self, op: u32, d: usize, m: usize) -> Exec {
-        let (x, y) = (self.r[d], self.r[m]);
-        let carry_in = self.flag(flag::C);
-        // Shifts by a register use its bottom byte.
-        let amount = y & 0xFF;
-        let shift = |result: u32, carry: bool, cpu: &mut Cpu| {
-            cpu.set_reg(d, result);
-            cpu.set_nz(result);
-            cpu.set_flag(flag::C, carry);
-        };
-        match op >> 6 & 0xF {
-            0x0 | 0x1 | 0xC | 0xE | 0xF => {
-                let result = match op >> 6 & 0xF {
-                    0x0 => x & y,
-                    0x1 => x ^ y,
-                    0xC => x | y,
-                    0xE => x & !y,
-                    _ => !y,
-                };
-                self.set_reg(d, result);
-                self.set_nz(result);
-            }
-            0x2 => match amount {
-                0 => shift(x, carry_in, self),
-                1..=31 => shift(x << amount, x >> (32 - amount) & 1 != 0, self),
-                32 => shift(0, x & 1 != 0, self),
-                _ => shift(0, false, self),
-            },
-            0x3 => match amount {
-                0 => shift(x, carry_in, self),
-                1..=31 => shift(x >> amount, x >> (amount - 1) & 1 != 0, self),
-                32 => shift(0, x >> 31 != 0, self),
-                _ => shift(0, false, self),
-            },
-            0x4 => match amount {
-                0 => shift(x, carry_in, self),
-                1..=31 => shift(
-                    ((x as i32) >> amount) as u32,
-                    ((x as i32) >> (amount - 1)) & 1 != 0,
-                    self,
-                ),
-                _ => shift(((x as i32) >> 31) as u32, x >> 31 != 0, self),
-            },
-            0x7 => {
-                if amount == 0 {
-                    shift(x, carry_in, self);
-                } else {
-                    let result = x.rotate_right(amount % 32);
-                    shift(result, result >> 31 != 0, self);
-                }
-            }
-            0x5 | 0x6 | 0x9 | 0xA | 0xB => {
-                let (a, b, c) = match op >> 6 & 0xF {
-                    0x5 => (x, y, carry_in),
-                    0x6 => (x, !y, carry_in),
-                    0x9 => (!y, 0, true), // RSBS Rd, Rn, #0, with Rn in the Rm field
-                    0xA => (x, !y, true),
-                    _ => (x, y, false),
-                };
-                let (result, c, v) = add_with_carry(a, b, c);
-                if !matches!(op >> 6 & 0xF, 0xA | 0xB) {
-                    self.set_reg(d, result);
-                }
-                self.set_nzcv(result, c, v);
-            }
-            0x8 => self.set_nz(x & y),
-            _ => {
-                // MULS Rdm, Rn, Rdm: C and V are left as they are. One cycle
-                // (100166 0001-04 table 3-1).
-                let result = x.wrapping_mul(y);
-                self.set_reg(d, result);
-                self.set_nz(result);
-            }
-        }
-        Ok(1)
-    }
-
-    /// ADD, CMP and MOV with high registers, BX and BLX (DDI 0403E.e A5.2.3).
-    fn special_data(&mut self, op: u32) -> Exec {
-        let dn = ((op >> 4 & 8) | (op & 7)) as usize;
-        let m = (op >> 3 & 0xF) as usize;
-        match op >> 8 & 3 {
-            0 => {
-                if dn == PC && m == PC {
-                    return Err(self.unpredictable("ADD PC, PC"));
-                }
-                let result = self.reg(dn).wrapping_add(self.reg(m));
-                if dn == PC {
-                    self.branch_to(result);
-                    return Ok(1 + REFILL);
-                }
-                self.set_reg(dn, result);
-                Ok(1)
-            }
-            1 => {
-                if (dn < 8 && m < 8) || dn == PC || m == PC {
-                    return Err(self.unpredictable("CMP with two low registers, or with PC"));
-                }
-                let (result, c, v) = add_with_carry(self.reg(dn), !self.reg(m), true);
-                self.set_nzcv(result, c, v);
-                Ok(1)
-            }
-            2 => {
-                let value = self.reg(m);
-                if dn == PC {
-                    self.branch_to(value);
-                    return Ok(1 + self.register_refill(m));
-                }
-                self.set_reg(dn, value);
-                Ok(1)
-            }
-            _ => {
-                if op & 7 != 0 {
-                    return Err(self.unpredictable("BX or BLX with nonzero low bits"));
-                }
-                let target = self.reg(m);
-                if op & (1 << 7) != 0 {
-                    if m == PC {
-                        return Err(self.unpredictable("BLX PC"));
-                    }
-                    self.set_reg(LR, self.at.wrapping_add(2) | 1);
-                }
-                self.bx_write_pc(target);
-                Ok(1 + self.register_refill(m))
-            }
-        }
-    }
-
-    /// The miscellaneous 16-bit instructions (DDI 0403E.e A5.2.5 table A5-6).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one match over the miscellaneous 16-bit Thumb encodings"
-    )]
-    fn miscellaneous(&mut self, bus: &mut (impl Bus + ?Sized), op: u32) -> Exec {
-        let (d, m) = ((op & 7) as usize, (op >> 3 & 7) as usize);
-        match op >> 8 & 0xF {
-            // ADD SP, SP, #imm and SUB SP, SP, #imm.
-            0b0000 => {
-                let imm = (op & 0x7F) * 4;
-                let sp = if op & 0x80 == 0 {
-                    self.sp().wrapping_add(imm)
-                } else {
-                    self.sp().wrapping_sub(imm)
-                };
-                self.set_sp(sp);
-                Ok(1)
-            }
-            // CBZ and CBNZ (DDI 0403E.e A7.7.21): 1 cycle, or 1+P taken
-            // (100166 0001-04 table 3-1), with the P of a branch through a
-            // register.
-            0b0001 | 0b0011 | 0b1001 | 0b1011 => {
-                let offset = (op >> 9 & 1) << 6 | (op >> 3 & 0x1F) << 1;
-                let nonzero = op & (1 << 11) != 0;
-                if nonzero == (self.r[d] != 0) {
-                    self.branch_to(self.reg(PC).wrapping_add(offset));
-                    Ok(1 + LATE_REFILL)
-                } else {
-                    Ok(1)
-                }
-            }
-            // SXTH, SXTB, UXTH, UXTB.
-            0b0010 => {
-                let value = self.r[m];
-                self.set_reg(
-                    d,
-                    match op >> 6 & 3 {
-                        0 => sign_extend(value & 0xFFFF, 16),
-                        1 => sign_extend(value & 0xFF, 8),
-                        2 => value & 0xFFFF,
-                        _ => value & 0xFF,
-                    },
-                );
-                Ok(1)
-            }
-            // PUSH.
-            0b0100 | 0b0101 => {
-                let list = (op & 0xFF) | (op >> 8 & 1) << LR;
-                if list == 0 {
-                    return Err(self.unpredictable("PUSH with no registers"));
-                }
-                let count = list.count_ones();
-                let start = self.sp().wrapping_sub(4 * count);
-                self.check_multiple(start)?;
-                let then = Then::SetSp(start);
-                self.leave(
-                    bus,
-                    Access::Multiple { load: false, list, addr: start, cycle: 1, then },
-                    1 + count,
-                )
-            }
-            // CPS (DDI 0403E.e B5.2.1). Unprivileged, it does nothing.
-            0b0110 if op & 0xEC == 0x60 && op & 3 != 0 => {
-                if !self.privileged() {
-                    return Ok(1);
-                }
-                let (disable, before) = (op & 0x10 != 0, self.masks());
-                if op & 1 != 0 {
-                    self.set_faultmask(disable);
-                }
-                if op & 2 != 0 {
-                    self.primask = disable;
-                }
-                Ok(self.mask_cycles(before))
-            }
-            // REV, REV16, REVSH.
-            0b1010 if op >> 6 & 3 != 2 => {
-                let value = self.r[m];
-                self.set_reg(
-                    d,
-                    match op >> 6 & 3 {
-                        0 => value.swap_bytes(),
-                        1 => (value & 0xFF00_FF00) >> 8 | (value & 0x00FF_00FF) << 8,
-                        _ => sign_extend((value & 0xFF) << 8 | (value >> 8 & 0xFF), 16),
-                    },
-                );
-                Ok(1)
-            }
-            // POP.
-            0b1100 | 0b1101 => {
-                let list = (op & 0xFF) | (op >> 8 & 1) << PC;
-                if list == 0 {
-                    return Err(self.unpredictable("POP with no registers"));
-                }
-                let count = list.count_ones();
-                let addr = self.sp();
-                self.check_multiple(addr)?;
-                let then = Then::SetSp(addr.wrapping_add(4 * count));
-                let refill = if list & (1 << PC) != 0 { LOAD_REFILL } else { 0 };
-                self.leave(
-                    bus,
-                    Access::Multiple { load: true, list, addr, cycle: 1, then },
-                    1 + count + refill,
-                )
-            }
+        match op >> 8 {
+            0x47 => self.branch_exchange(op),
+            0xB6 => self.change_state(op),
             // Without a debugger attached, BKPT escalates to a HardFault
             // (DDI 0403E.e B1.5.14 and C1.4).
-            0b1110 => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
-            // IT (DDI 0403E.e A7.7.38). One cycle, unless it folds onto the
-            // instruction before (100166 0001-04 table 3-1), as
-            // [`folds_onto`] says.
-            0b1111 if op & 0xF != 0 => {
-                let (firstcond, mask) = (op >> 4 & 0xF, op & 0xF);
-                if firstcond == 0xF || (firstcond == 0xE && mask.count_ones() != 1) {
-                    return Err(self.unpredictable("IT with an invalid condition"));
-                }
-                self.itstate = (op & 0xFF) as u8;
-                Ok(if self.folds { 0 } else { 1 })
+            0xBE => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
+            0xBF => self.it_or_hint(op),
+            0xDF => Err(Trap::Svc),
+            _ => {
+                let refill = |cpu: &Cpu| match op >> 8 {
+                    // MOV PC, Rm.
+                    0x46 => cpu.register_refill((op >> 3 & 0xF) as usize),
+                    // CBZ and CBNZ: 1 cycle, or 1+P taken (100166 0001-04
+                    // table 3-1).
+                    0xB0..=0xBF => LATE_REFILL,
+                    _ => REFILL,
+                };
+                // The loads and stores with a register offset are 0101.
+                let immediate = op >> 12 != 0b0101;
+                basic::execute(self, op, |cpu, effect| cpu.effect(bus, effect, refill, immediate))
             }
-            // Hints (table A5-7).
-            0b1111 => self.hint(op >> 4 & 0xF),
-            _ => Err(self.undefined()),
         }
+    }
+
+    /// BX and BLX (DDI 0403E.e A5.2.3).
+    fn branch_exchange(&mut self, op: u32) -> Exec {
+        let m = (op >> 3 & 0xF) as usize;
+        if op & 7 != 0 {
+            return Err(self.unpredictable("BX or BLX with nonzero low bits"));
+        }
+        let target = self.reg(m);
+        if op & (1 << 7) != 0 {
+            if m == PC {
+                return Err(self.unpredictable("BLX PC"));
+            }
+            self.set_reg(LR, self.at.wrapping_add(2) | 1);
+        }
+        self.bx_write_pc(target);
+        Ok(1 + self.register_refill(m))
+    }
+
+    /// CPS (DDI 0403E.e B5.2.1). Unprivileged, it does nothing.
+    fn change_state(&mut self, op: u32) -> Exec {
+        if op & 0xEC != 0x60 || op & 3 == 0 {
+            return Err(self.undefined());
+        }
+        if !self.privileged() {
+            return Ok(1);
+        }
+        let (disable, before) = (op & 0x10 != 0, self.masks());
+        if op & 1 != 0 {
+            self.set_faultmask(disable);
+        }
+        if op & 2 != 0 {
+            self.primask = disable;
+        }
+        Ok(self.mask_cycles(before))
+    }
+
+    /// IT, and the 16-bit hints (DDI 0403E.e table A5-7). IT takes one
+    /// cycle, unless it folds onto the instruction before (100166 0001-04
+    /// table 3-1), as [`folds_onto`] says.
+    fn it_or_hint(&mut self, op: u32) -> Exec {
+        if op & 0xF == 0 {
+            return self.hint(op >> 4 & 0xF);
+        }
+        let Some(state) = ItState::start(op) else {
+            return Err(self.unpredictable("IT with an invalid condition"));
+        };
+        self.itstate = state;
+        Ok(if self.folds { 0 } else { 1 })
     }
 
     /// The hint numbered `number`, of the 16-bit hints (DDI 0403E.e table
@@ -2448,44 +1581,58 @@ impl Cpu {
         let (op1, op2) = (u32::from(op1), u32::from(op2));
         let class = op1 >> 4 & 0x7F;
         match op1 >> 11 & 3 {
-            0b01 if class >> 5 == 0b01 => self.shifted_register(op1, op2),
-            0b01 if class & 0b110_0100 == 0 => self.multiple(bus, op1, op2),
+            0b01 if class >> 5 == 0b01 => integer::shifted_register(self, op1, op2).map(|()| 1),
+            0b01 if class & 0b110_0100 == 0 => {
+                let access = load_store::multiple(self, op1, op2)?;
+                self.leave(bus, access, access_cycles(&access, false))
+            }
             0b01 if class >> 5 == 0 => self.dual_or_table(bus, op1, op2),
             0b01 => self.coprocessor(bus, op1, op2),
             0b10 if op2 & 0x8000 != 0 => self.branch_or_control(op1, op2),
-            0b10 if class & 0b10_0000 == 0 => self.modified_immediate(op1, op2),
-            0b10 => self.plain_immediate(op1, op2),
+            0b10 if class & 0b10_0000 == 0 => {
+                integer::modified_immediate(self, op1, op2).map(|()| 1)
+            }
+            0b10 => integer::plain_immediate(self, op1, op2).map(|()| 1),
             _ => match class {
                 // Unallocated, or UNDEFINED.
                 0b001_0000..=0b001_1111 if class & 1 == 0 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 if class & 0b111 == 0b111 => Err(self.undefined()),
                 0b000_0000..=0b001_1111 => self.single(bus, op1, op2),
-                0b010_0000..=0b010_1111 => self.register(op1, op2),
-                0b011_0000..=0b011_0111 => self.multiply(op1, op2),
-                0b011_1000..=0b011_1111 => self.long_multiply_or_divide(op1, op2),
+                0b010_0000..=0b010_1111 => integer::register(self, op1, op2).map(|()| 1),
+                0b011_0000..=0b011_0111 => integer::multiply(self, op1, op2).map(|()| 1),
+                0b011_1000..=0b011_1111 => {
+                    let cycles = self.long_cycles(op1, op2);
+                    integer::long_multiply_or_divide(self, op1, op2).map(|()| cycles)
+                }
                 _ => self.coprocessor(bus, op1, op2),
             },
         }
+    }
+
+    /// The cycles of the long multiply or division about to run: 1, or
+    /// [`divide_cycles`] for the values it divides.
+    fn long_cycles(&self, op1: u32, op2: u32) -> Cycles {
+        let op = op1 >> 4 & 7;
+        if op2 >> 4 & 0xF != 0xF || op & 1 == 0 {
+            return 1;
+        }
+        divide_cycles(op == 1, self.reg((op1 & 0xF) as usize), self.reg((op2 & 0xF) as usize))
     }
 
     /// Branches and miscellaneous control (DDI 0403E.e A5.3.4 table A5-13).
     fn branch_or_control(&mut self, op1: u32, op2: u32) -> Exec {
         let op = op1 >> 4 & 0x7F;
         match op2 >> 12 & 0b101 {
-            // BL.
             0b101 => {
-                let s = op1 >> 10 & 1;
-                let i1 = !(op2 >> 13 ^ s) & 1;
-                let i2 = !(op2 >> 11 ^ s) & 1;
-                let imm = s << 24 | i1 << 23 | i2 << 22 | (op1 & 0x3FF) << 12 | (op2 & 0x7FF) << 1;
-                self.set_reg(LR, self.pc | 1);
-                self.branch_to(self.pc.wrapping_add(sign_extend(imm, 25)));
+                integer::branch_with_link(self, op1, op2);
                 Ok(1 + REFILL)
             }
-            0b001 => self.wide_branch(op1, op2),
+            0b001 => Ok(1 + if integer::wide_branch(self, op1, op2) { REFILL } else { 0 }),
             // UDF.W.
             _ if op2 >> 12 & 0b111 == 0b010 && op == 0b111_1111 => Err(self.undefined()),
-            0b000 if op & 0b011_1000 != 0b011_1000 => self.wide_branch(op1, op2),
+            0b000 if op & 0b011_1000 != 0b011_1000 => {
+                Ok(1 + if integer::wide_branch(self, op1, op2) { REFILL } else { 0 })
+            }
             0b000 => match op {
                 0b011_1000 | 0b011_1001 => self.msr(op1, op2),
                 0b011_1010 => self.hint32(op1, op2),
@@ -2632,5 +1779,157 @@ impl Cpu {
         };
         self.set_reg(d, value);
         Ok(1)
+    }
+}
+
+impl Thumb2 for Cpu {
+    type Trap = Trap;
+
+    fn reg(&self, n: usize) -> u32 {
+        Cpu::reg(self, n)
+    }
+
+    fn set_reg(&mut self, n: usize, value: u32) {
+        self.written |= 1 << n;
+        match n {
+            0..=12 => self.r[n] = value,
+            SP => self.set_sp(value),
+            LR => self.lr = value,
+            _ => unreachable!("PC is written by branches"),
+        }
+    }
+
+    fn at(&self) -> u32 {
+        self.at
+    }
+
+    fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    fn apsr(&self) -> u32 {
+        self.apsr
+    }
+
+    fn apsr_mut(&mut self) -> &mut u32 {
+        &mut self.apsr
+    }
+
+    fn s(&mut self) -> &mut [u32; 32] {
+        &mut self.s
+    }
+
+    fn fpscr(&mut self) -> &mut u32 {
+        &mut self.fpscr
+    }
+
+    fn has_dsp(&self) -> bool {
+        self.config.dsp
+    }
+
+    fn div_0_trp(&self) -> bool {
+        self.scs.div_0_trp
+    }
+
+    /// A UsageFault (DDI 0403E.e B1.5.14).
+    fn raise(&self, fault: Raised, why: &'static str) -> Trap {
+        let fault = match fault {
+            Raised::Undefined => Fault::Undefined,
+            Raised::Unaligned => Fault::Unaligned,
+            Raised::DivideByZero => Fault::DivideByZero,
+        };
+        Trap::Raise(fault, why)
+    }
+
+    fn fp_begin(&mut self) -> Result<(), Trap> {
+        self.begin_fp()
+    }
+
+    fn branch_to(&mut self, addr: u32) {
+        self.pc = addr & !1;
+        self.pipeline = Pipeline::Empty;
+        self.refilled = true;
+        self.folds = false;
+    }
+
+    /// BX, BLX and POP into PC. In Handler mode, an address starting with
+    /// 0xF returns from the exception. Bit 0 becomes the T bit: without it
+    /// the next instruction raises an INVSTATE UsageFault.
+    fn bx_write_pc(&mut self, addr: u32) {
+        if self.ipsr != 0 && addr >> 28 == 0xF {
+            self.exc_return = Some(addr);
+            return;
+        }
+        self.thumb = addr & 1 != 0;
+        self.branch_to(addr);
+    }
+
+    fn check_fetch(&self, addr: u32) -> Result<(), Trap> {
+        check_fetch(addr)
+    }
+
+    /// A data read by an instruction: from the core's own registers, or
+    /// through the bus. `user` if made as unprivileged code makes it.
+    fn load<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+        user: bool,
+    ) -> Result<Answer<u32, B::Io>, Trap> {
+        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
+        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            let offset = self.ppb_access(addr, size, user)?;
+            let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
+            return Ok(Answer::Now(value));
+        }
+        Ok(bus.read(addr, size, cycle)?)
+    }
+
+    /// A data write by an instruction: to the core's own registers, or
+    /// through the bus. `user` if made as unprivileged code makes it.
+    fn store<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+        user: bool,
+    ) -> Result<Answer<(), B::Io>, Trap> {
+        debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
+        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            let offset = self.ppb_access(addr, size, user)?;
+            // "Software must not change the value of the ASPEN bit or LSPEN
+            // bit while" CONTROL.FPCA is set (DDI 0403E.e B3.2.21).
+            if offset == scs::FPCCR
+                && self.config.fpu
+                && self.fpca
+                && self.scs.changes_fpccr_mode(value)
+            {
+                return Err(
+                    self.unpredictable("changing FPCCR.ASPEN or LSPEN with CONTROL.FPCA set")
+                );
+            }
+            let requests =
+                self.scs.write(offset, size, value, self.now + u64::from(cycle), self.at)?;
+            self.event |= requests.event;
+            // The instruction completes, and the chip is asked for the reset
+            // before the next one. DDI 0403E.e B3.2.6: SYSRESETREQ "does not
+            // guarantee that the reset takes place immediately".
+            self.reset_requested |= requests.reset;
+            // The request comes in the cycle the store starts, a cycle
+            // before its data.
+            if !requests.pended.is_empty() {
+                self.requested = (requests.pended, self.now + u64::from(cycle) - 1);
+            }
+            return Ok(Answer::Now(()));
+        }
+        Ok(bus.write(addr, size, value, cycle)?)
+    }
+
+    fn preserved(&mut self) {
+        self.scs.set_lspact(false);
     }
 }

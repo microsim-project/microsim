@@ -1,0 +1,364 @@
+//! The memory accesses of instructions: what is to be moved where, in
+//! aligned parts, and what happens once it is.
+//!
+//! An instruction decodes to an [`Access`]. The core does as much of it as
+//! its bus can at once, with [`proceed`], and the rest in the slow part of
+//! a step, with [`perform`].
+
+use super::{PC, Thumb2};
+use crate::alu::sign_extend;
+use crate::step::Cx;
+use crate::{Answer, Bus, Cycles, Size};
+
+/// The memory access of an instruction, or what is left of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Access {
+    /// LDR and its byte and halfword forms, sign-extended from `sign` bits
+    /// if given.
+    /// `user` for LDRT and its kin, which access memory as unprivileged
+    /// code does. `then` is the writeback of the base register. An
+    /// unaligned access is done in aligned parts, as far as `split` says.
+    Load {
+        reg: usize,
+        addr: u32,
+        size: Size,
+        sign: Option<u32>,
+        user: bool,
+        then: Then,
+        split: Split,
+    },
+    Store {
+        addr: u32,
+        size: Size,
+        value: u32,
+        user: bool,
+        then: Then,
+        split: Split,
+    },
+    /// LDRD and STRD: `regs` as words from `addr` up. `second` once the
+    /// first word is moved.
+    Double {
+        load: bool,
+        regs: [usize; 2],
+        addr: u32,
+        second: bool,
+        then: Then,
+    },
+    /// TBB and TBH: read the entry at `addr`, and branch forward by twice
+    /// its value.
+    Table {
+        addr: u32,
+        size: Size,
+        split: Split,
+    },
+    /// LDM, STM, PUSH and POP: the registers in `list`, as words from
+    /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
+    /// As words are moved, they leave `list`.
+    Multiple {
+        load: bool,
+        list: u32,
+        addr: u32,
+        cycle: Cycles,
+        then: Then,
+    },
+    /// The loads and stores of the floating-point extension: the S
+    /// registers in `list`, as words from `addr` up, the first in cycle
+    /// `cycle`. As words are moved, they leave `list`.
+    Float {
+        load: bool,
+        list: u32,
+        addr: u32,
+        cycle: Cycles,
+        then: Then,
+    },
+    /// The lazy save of the floating-point state: S0 to S15 and FPSCR, as
+    /// words from `addr` up, of which `done` are stored. `user` if as
+    /// unprivileged code (DDI 0403E.e B1.6.3, PreserveFPState()).
+    Preserve {
+        addr: u32,
+        done: u32,
+        user: bool,
+    },
+}
+
+impl Access {
+    /// A plain load, without writeback.
+    pub(crate) fn load(reg: usize, addr: u32, size: Size, sign: Option<u32>) -> Access {
+        Access::Load {
+            reg,
+            addr,
+            size,
+            sign,
+            user: false,
+            then: Then::Nothing,
+            split: Split::default(),
+        }
+    }
+
+    /// A plain store, without writeback.
+    pub(crate) fn store(addr: u32, size: Size, value: u32) -> Access {
+        Access::Store {
+            addr,
+            size,
+            value,
+            user: false,
+            then: Then::Nothing,
+            split: Split::default(),
+        }
+    }
+
+    /// The address and size of a single access, which may be unaligned.
+    pub(crate) fn single(&self) -> Option<(u32, Size)> {
+        match *self {
+            Access::Load { addr, size, .. }
+            | Access::Store { addr, size, .. }
+            | Access::Table { addr, size, .. } => Some((addr, size)),
+            _ => None,
+        }
+    }
+}
+
+/// How far a single access, done in aligned parts, has got: the bytes
+/// moved, the parts moved, and the bytes read so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Split {
+    done: u32,
+    parts: Cycles,
+    value: u32,
+}
+
+impl Split {
+    /// The address and size of the next aligned part of an access of
+    /// `size` at `addr`. An unaligned halfword is two bytes, a word at a
+    /// halfword two halfwords, and a word at an odd address a byte, a
+    /// halfword and a byte (100166 0001-04 section 3.3.3).
+    pub(crate) fn next(&self, addr: u32, size: Size) -> (u32, Size) {
+        let at = addr.wrapping_add(self.done);
+        let left = size.bytes() - self.done;
+        let part = if at.is_multiple_of(4) && left >= 4 {
+            Size::Word
+        } else if at.is_multiple_of(2) && left >= 2 {
+            Size::Half
+        } else {
+            Size::Byte
+        };
+        (at, part)
+    }
+
+    /// Count the part just moved, with `value` read, or 0 for a write.
+    /// Returns everything read once the last part is moved.
+    pub(crate) fn advance(mut self, addr: u32, size: Size, value: u32) -> Result<u32, Split> {
+        let (_, part) = self.next(addr, size);
+        self.value |= value << (8 * self.done);
+        self.done += part.bytes();
+        self.parts += 1;
+        if self.done == size.bytes() { Ok(self.value) } else { Err(self) }
+    }
+
+    /// The number of aligned parts an access of `size` at `addr` takes.
+    pub(crate) fn count(addr: u32, size: Size) -> Cycles {
+        let mut split = Split::default();
+        loop {
+            match split.advance(addr, size, 0) {
+                Ok(_) => return split.parts + 1,
+                Err(rest) => split = rest,
+            }
+        }
+    }
+}
+
+/// What an access does once its words are moved.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Then {
+    Nothing,
+    /// Write the base register back.
+    SetReg(usize, u32),
+}
+
+/// Start `access`, or its next word: the value read, 0 for a write, or
+/// the bus's request.
+pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
+    core: &mut C,
+    bus: &mut B,
+    access: &Access,
+) -> Result<Answer<u32, B::Io>, C::Trap> {
+    let written = |answer: Answer<(), B::Io>| match answer {
+        Answer::Now(()) => Answer::Now(0),
+        Answer::Io(io) => Answer::Io(io),
+    };
+    match *access {
+        Access::Load { addr, size, user, split, .. } => {
+            let (at, part) = split.next(addr, size);
+            core.load(bus, at, part, 1 + split.parts, user)
+        }
+        Access::Store { addr, size, value, user, split, .. } => {
+            let (at, part) = split.next(addr, size);
+            let value = value >> (8 * split.done) & (u32::MAX >> (32 - 8 * part.bytes()));
+            core.store(bus, at, part, value, 1 + split.parts, user).map(written)
+        }
+        Access::Double { load, regs, addr, second, .. } => {
+            let (addr, cycle) = if second { (addr.wrapping_add(4), 2) } else { (addr, 1) };
+            if load {
+                core.load(bus, addr, Size::Word, cycle, false)
+            } else {
+                let value = core.reg(regs[usize::from(second)]);
+                core.store(bus, addr, Size::Word, value, cycle, false).map(written)
+            }
+        }
+        Access::Table { addr, size, split } => {
+            let (at, part) = split.next(addr, size);
+            core.load(bus, at, part, 1 + split.parts, false)
+        }
+        Access::Multiple { load: true, addr, cycle, .. }
+        | Access::Float { load: true, addr, cycle, .. } => {
+            core.load(bus, addr, Size::Word, cycle, false)
+        }
+        Access::Multiple { load: false, list, addr, cycle, .. } => {
+            let value = core.reg(list.trailing_zeros() as usize);
+            core.store(bus, addr, Size::Word, value, cycle, false).map(written)
+        }
+        Access::Float { load: false, list, addr, cycle, .. } => {
+            let value = core.s()[list.trailing_zeros() as usize];
+            core.store(bus, addr, Size::Word, value, cycle, false).map(written)
+        }
+        Access::Preserve { addr, done, user } => {
+            let value = if done < 16 { core.s()[done as usize] } else { *core.fpscr() };
+            let addr = addr.wrapping_add(4 * done);
+            core.store(bus, addr, Size::Word, value, 1 + done, user).map(written)
+        }
+    }
+}
+
+/// Finish what [`attempt`] started, with the value read, or 0 for
+/// a write. Returns what is left of `access`, if anything.
+fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Access> {
+    match access {
+        Access::Load { reg, addr, size, sign, user, then, split } => {
+            let value = match split.advance(addr, size, value) {
+                Ok(value) => value,
+                Err(split) => {
+                    return Some(Access::Load { reg, addr, size, sign, user, then, split });
+                }
+            };
+            if reg == PC {
+                finish(core, then, Some(value));
+            } else {
+                core.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
+                finish(core, then, None);
+            }
+            None
+        }
+        Access::Store { addr, size, value: data, user, then, split } => {
+            if let Err(split) = split.advance(addr, size, value) {
+                return Some(Access::Store { addr, size, value: data, user, then, split });
+            }
+            finish(core, then, None);
+            None
+        }
+        Access::Double { load, regs, addr, second, then } => {
+            if load {
+                core.set_reg(regs[usize::from(second)], value);
+            }
+            if second {
+                finish(core, then, None);
+                return None;
+            }
+            Some(Access::Double { load, regs, addr, second: true, then })
+        }
+        Access::Table { addr, size, split } => match split.advance(addr, size, value) {
+            Ok(value) => {
+                core.branch_to(core.pc().wrapping_add(2 * value));
+                None
+            }
+            Err(split) => Some(Access::Table { addr, size, split }),
+        },
+        Access::Multiple { load, list, addr, cycle, then } => {
+            let reg = list.trailing_zeros() as usize;
+            let list = list & (list - 1);
+            // The PC is the last register of a list.
+            let new_pc = (load && reg == PC).then_some(value);
+            if load && reg != PC {
+                core.set_reg(reg, value);
+            }
+            if list == 0 {
+                finish(core, then, new_pc);
+                return None;
+            }
+            Some(Access::Multiple {
+                load,
+                list,
+                addr: addr.wrapping_add(4),
+                cycle: cycle + 1,
+                then,
+            })
+        }
+        Access::Float { load, list, addr, cycle, then } => {
+            if load {
+                core.s()[list.trailing_zeros() as usize] = value;
+            }
+            let list = list & (list - 1);
+            if list == 0 {
+                finish(core, then, None);
+                return None;
+            }
+            Some(Access::Float { load, list, addr: addr.wrapping_add(4), cycle: cycle + 1, then })
+        }
+        // S0 to S15 and FPSCR keep their values, which the architecture
+        // leaves unknown.
+        Access::Preserve { addr, done, user } => {
+            if done < 16 {
+                return Some(Access::Preserve { addr, done: done + 1, user });
+            }
+            core.preserved();
+            None
+        }
+    }
+}
+
+/// Do as much of `access` as the bus can at once. Returns what is left,
+/// starting with a word the bus left to whoever runs the core.
+pub(crate) fn proceed<C: Thumb2>(
+    core: &mut C,
+    bus: &mut (impl Bus + ?Sized),
+    mut access: Access,
+) -> Result<Option<Access>, C::Trap> {
+    loop {
+        match attempt(core, bus, &access)? {
+            Answer::Now(value) => match completed(core, access, value) {
+                Some(rest) => access = rest,
+                None => return Ok(None),
+            },
+            Answer::Io(_) => return Ok(Some(access)),
+        }
+    }
+}
+
+/// What an access does once its words are moved, and the PC it loaded,
+/// if it loaded one.
+fn finish<C: Thumb2>(core: &mut C, then: Then, new_pc: Option<u32>) {
+    match then {
+        Then::Nothing => {}
+        Then::SetReg(reg, value) => core.set_reg(reg, value),
+    }
+    if let Some(target) = new_pc {
+        core.bx_write_pc(target);
+    }
+}
+
+/// Do what is left of an instruction's memory access, waiting where the bus
+/// leaves a word to whoever runs the core.
+pub(crate) async fn perform<C: Thumb2, Io>(
+    cx: &Cx<C, Io>,
+    mut access: Access,
+) -> Result<(), C::Trap> {
+    loop {
+        let value = match cx.with(|core, bus| attempt(core, bus, &access))? {
+            Answer::Now(value) => value,
+            Answer::Io(io) => cx.ask(io).await?,
+        };
+        match cx.with(|core, _| completed(core, access, value)) {
+            Some(rest) => access = rest,
+            None => return Ok(()),
+        }
+    }
+}
