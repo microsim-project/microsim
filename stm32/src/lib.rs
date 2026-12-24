@@ -1792,9 +1792,12 @@ impl<'a, 'b> Context<'a, 'b> {
     }
 
     /// The net of a pin, such as `"PA5"`: the board's, if the wiring puts
-    /// the pin on one, else a net of its own. Pads that share a pin share
-    /// its net.
+    /// the pin on one, else a net of its own, made on first use. Pads that
+    /// share a pin share its net.
     pub fn pin(&mut self, name: &str) -> NetId {
+        if let Some(&net) = self.pins.get(name) {
+            return net;
+        }
         let group = self.bonds.iter().find(|group| group.iter().any(|pad| pad == name));
         let bonded = group.into_iter().flatten().find_map(|pad| self.pins.get(pad)).copied();
         let board = self.board.remove(name);
