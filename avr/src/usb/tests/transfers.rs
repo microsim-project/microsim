@@ -15,6 +15,7 @@ use crate::mega::Standalone;
 use crate::usb::endpoints::*;
 
 mod control;
+mod data_in;
 
 /// A transaction with an endpoint of the device.
 #[derive(Clone, Debug)]
@@ -64,17 +65,17 @@ impl Bus {
     /// and a host that runs `steps` with it.
     fn control(kind: Kind, size: u8, steps: Vec<Step>) -> Bus {
         let mut bus = Bus::at(kind, 0, steps.into_iter().map(|step| (0, step)).collect());
-        bus.activate(0, 0, (size / 8).trailing_zeros() as u8);
+        bus.activate(0, 0, (size / 8).trailing_zeros() as u8, 1);
         bus
     }
 
-    /// Activate endpoint `n` with `uecfg0`, and `epsize` as its EPSIZE.
-    fn activate(&mut self, n: u8, uecfg0: u8, epsize: u8) {
+    /// Activate endpoint `n` with `uecfg0`, `epsize` as its EPSIZE and `banks`.
+    fn activate(&mut self, n: u8, uecfg0: u8, epsize: u8, banks: u8) {
         for (addr, value) in [
             (UENUM, n),
             (UECONX, UECONX_EPEN),
             (UECFG0X, uecfg0),
-            (UECFG1X, epsize << 4 | UECFG1X_ALLOC),
+            (UECFG1X, epsize << 4 | (banks - 1) << 2 | UECFG1X_ALLOC),
         ] {
             self.set(addr, value);
         }

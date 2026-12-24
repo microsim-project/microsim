@@ -3,9 +3,8 @@
 //!
 //! Modelled at the registers: selecting, enabling, configuring and resetting
 //! endpoints, the allocation of their memory, and the CPU's side of their
-//! banks. [`transactions`] has the host's side. No packet is sent or received
-//! but by control endpoints: an OUT endpoint's banks stay empty, and an IN
-//! endpoint's banks stay busy once handed over.
+//! banks. [`transactions`] has the host's side. Only a control endpoint
+//! receives packets: an OUT endpoint's banks stay empty.
 //!
 //! A control endpoint has one bank for both directions. The model keeps what
 //! was received apart from what is to be sent, as the firmware can hand over

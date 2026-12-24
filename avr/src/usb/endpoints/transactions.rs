@@ -58,6 +58,10 @@ impl Endpoints {
         self.endpoints[n].is_control()
     }
 
+    pub fn is_in(&self, n: usize) -> bool {
+        self.endpoints[n].is_in()
+    }
+
     /// Control endpoint `n` has received a SETUP with `request` and
     /// acknowledged it.
     ///

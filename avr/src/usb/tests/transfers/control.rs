@@ -340,7 +340,7 @@ fn the_device_answers_at_uadd_once_adden_is_set() {
         for address in [0, 5] {
             let steps = vec![Step::Setup(SET_ADDRESS), Step::Setup(READ)];
             let mut bus = Bus::at(kind, address, steps.into_iter().map(|step| (0, step)).collect());
-            bus.activate(0, 0, 0);
+            bus.activate(0, 0, 0, 1);
             bus.set(UDADDR, 5);
             let answers = |yes| if yes { nothing() } else { Err(Failure::Timeout) };
             assert_eq!(bus.step(), answers(address == 0), "{kind:?}");
@@ -361,7 +361,7 @@ fn an_endpoint_that_is_not_active_does_not_answer() {
         for n in [0, 1, 7] {
             let mut bus = Bus::at(kind, 0, steps.iter().map(|step| (n, step.clone())).collect());
             if n == 0 {
-                bus.activate(0, 0, 0);
+                bus.activate(0, 0, 0, 1);
                 bus.set(UERST, 1);
             }
             for step in &steps {
@@ -447,13 +447,13 @@ fn freezing_the_clock_in_the_middle_of_a_packet_faults() {
     }
 }
 
-/// The transfers of the other kinds of endpoint are not modelled.
+/// Receiving on the other kinds of endpoint is not modelled.
 #[test]
-fn a_transaction_with_a_bulk_endpoint_faults() {
+fn an_out_to_a_bulk_endpoint_faults() {
     for kind in KINDS {
-        let mut bus = Bus::at(kind, 0, vec![(1, Step::In(Data0))]);
-        bus.activate(1, 0b10 << 6 | UECFG0X_EPDIR, 0);
-        let what = "a USB transaction with a bulk or interrupt endpoint";
+        let mut bus = Bus::at(kind, 0, vec![(1, Step::Out(Data0, vec![1]))]);
+        bus.activate(1, 0b10 << 6, 0, 1);
+        let what = "a USB OUT transaction with a bulk or interrupt endpoint";
         let expected = fault(kind, "USB BUS", PeripheralFault::Unmodelled { what });
         assert_eq!(bus.try_step().map(|_| ()), expected);
     }

@@ -18,8 +18,9 @@ What changes for users of `microsim-avr`.
   `DP` and `DM`, with the pull-up on D+, where clearing DETACH faulted.
 - ATmega32U4 and ATmega16U2: the USB device hears resets, suspends, resumes and
   start-of-frame packets, with its 48 MHz clock from the PLL.
-- ATmega32U4 and ATmega16U2: the control endpoints of the USB device take part
-  in the host's transactions. One with a bulk or interrupt endpoint faults.
+- ATmega32U4 and ATmega16U2: the control endpoints and the bulk and interrupt IN
+  endpoints of the USB device take part in the host's transactions. An OUT to a
+  bulk or interrupt endpoint faults.
 - ATmega32U4 and ATmega16U2: with RSTCPU set, the end of a reset of the USB bus
   resets the chip but for its USB controller, and sets USBRF in MCUSR.
 - Breaking: the models of the peripherals, such as `timer8` and `usart`, are no
