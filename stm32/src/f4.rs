@@ -42,9 +42,6 @@ const KINDS: &[(&str, &str)] = &[
     ("tim3", include_str!("../chips/f4/tim3.toml")),
     ("tim9", include_str!("../chips/f4/tim9.toml")),
     ("usart", include_str!("../chips/f4/usart.toml")),
-    // USART6 has the interrupt 71, past those that a chip's peripherals reach
-    // (ENG-1201), so it is of a kind without a model.
-    ("usart6", include_str!("../chips/f4/usart.toml")),
     ("wwdg", include_str!("../chips/f4/wwdg.toml")),
 ];
 

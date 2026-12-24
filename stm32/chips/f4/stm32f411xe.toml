@@ -791,7 +791,7 @@ gate = { register = "RCC.APB2ENR", bit = 4 }
 checked = true
 
 [peripheral.USART6]
-kind = "usart6"
+kind = "usart"
 base = 0x4001_1400
 size = 0x400
 interrupts = { global = 71 }

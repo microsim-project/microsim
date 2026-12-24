@@ -1,8 +1,8 @@
 //! The STM32F411xE, built from its description in `chips/f4`.
 //!
-//! RCC, PWR, the flash interface's FLASH_ACR, the GPIO ports, SYSCFG, EXTI,
-//! USART1 and USART2 have models. The other peripherals have none, and stop the
-//! run when touched, naming the register.
+//! RCC, PWR, the flash interface's FLASH_ACR, the GPIO ports, SYSCFG, EXTI, the
+//! timers, the watchdogs, the CRC and the USARTs have models. The other
+//! peripherals have none, and stop the run when touched, naming the register.
 //!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 
@@ -30,6 +30,9 @@ pub fn device() -> &'static Description {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod serial_tests;
 
 #[cfg(test)]
 mod system_tests;
