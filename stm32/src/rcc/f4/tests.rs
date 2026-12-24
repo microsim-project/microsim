@@ -689,7 +689,6 @@ fn the_settings_of_peripherals_without_a_model_are_kept() {
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     b.shared.dbp = true;
-    let mco = "the clock outputs MCO1 and MCO2 (RCC_CFGR MCO1, MCO2 and prescalers)";
     let cases = [
         (CR, 0x81 | CSSON, "the clock security system (RCC_CR CSSON)"),
         (CR, 0x81 | PLLI2SON, "the PLL of the I2S clock (RCC_CR PLLI2SON)"),
@@ -697,8 +696,7 @@ fn what_is_not_modelled_is_refused() {
         (CR, 0x81 | 1 << 2, RESERVED),
         (PLLCFGR, 1 << 15, RESERVED),
         (CFGR, 0b11, "SW = 11 in RCC_CFGR, which is not allowed"),
-        (CFGR, 0b10 << 21, mco),
-        (CFGR, 0b11 << 30, mco),
+        (CFGR, 0b01 << 30, "the PLL of the I2S clock on MCO2 (RCC_CFGR MCO2)"),
         (CFGR, 1 << 8, RESERVED),
         (BDCR, 0b11 << 8, "the HSE as the RTC clock (RCC_BDCR RTCSEL)"),
         (BDCR, LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),

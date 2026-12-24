@@ -12,8 +12,7 @@ name = "STM32F411xE"
 # Signals of no peripheral with registers. DS10314 rev 8 table 8: OSC_IN and
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.
 # BOOT0 selects the boot memory, RM0383 section 2.4. Table 9 gives the core's
-# EVENTOUT and the pins of the debug port and the trace. MCO_1 and MCO_2 are RCC's
-# clock outputs, which have no model.
+# EVENTOUT and the pins of the debug port and the trace.
 signals = [
   "OSC_IN",
   "OSC_OUT",
@@ -21,8 +20,6 @@ signals = [
   "OSC32_OUT",
   "BOOT0",
   "EVENTOUT",
-  "MCO_1",
-  "MCO_2",
   "SWDIO",
   "SWCLK",
   "SWO",
@@ -148,7 +145,7 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PA8]
-af.0 = "MCO_1"
+af.0 = "RCC.MCO_1"
 af.1 = "TIM1.CH1"
 af.4 = "I2C3.SCL"
 af.7 = "USART1.CK"
@@ -394,7 +391,7 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PC9]
-af.0 = "MCO_2"
+af.0 = "RCC.MCO_2"
 af.2 = "TIM3.CH4"
 af.4 = "I2C3.SDA"
 af.5 = "RCC.I2S_CKIN"

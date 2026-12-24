@@ -56,14 +56,15 @@
 //! PWR_CR's DBP allows them, and ignores them otherwise (section 5.4.1): see
 //! [`Shared::dbp`]. RTCSEL is kept once set, until the domain is reset.
 //!
+//! RCC_CFGR puts clocks out on the pins MCO1 and MCO2: see `outputs.rs`.
+//!
 //! Not modelled, and a fault: PLLI2S, the PLL's spread spectrum (RCC_SSCGR),
-//! the clock security system, the clock outputs MCO1 and MCO2, trimming the
-//! HSI, the LSE's bypass, the HSE as RTCCLK, Stop and Standby mode, the HSE or
-//! the LSE without a crystal that it takes on its pins or a clock for a
-//! bypassed HSE, setting HSEON, HSION or LSEON again before its ready flag
-//! drops, a backup domain reset while the LSE runs or LSERDY is set, an HCLK
-//! that is not a whole number of hertz, reserved values, and setting reserved
-//! bits.
+//! the clock security system, trimming the HSI, the LSE's bypass, the HSE as
+//! RTCCLK, Stop and Standby mode, the HSE or the LSE without a crystal that it
+//! takes on its pins or a clock for a bypassed HSE, setting HSEON, HSION or
+//! LSEON again before its ready flag drops, a backup domain reset while the LSE
+//! runs or LSERDY is set, an HCLK that is not a whole number of hertz, reserved
+//! values, and setting reserved bits.
 //! RTCPRE, I2SSRC and RCC_DCKCFGR's TIMPRE are kept, for when their users have
 //! models.
 // TODO: measure on hardware the wait states of RCC_CFGR during a switch, and
@@ -88,6 +89,7 @@ use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
 use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
+use crate::mco::Output;
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, supply};
@@ -164,7 +166,7 @@ const MCO2PRE: u32 = 0b111 << 27;
 const MCO2: u32 = 0b11 << 30;
 const MCO: u32 = MCO1 | MCO1PRE | MCO2 | MCO2PRE;
 /// The bits RCC_CFGR keeps but SW and SWS.
-const CFGR_KEPT: u32 = HPRE | PPRE1 | PPRE2 | RTCPRE | I2SSRC;
+const CFGR_KEPT: u32 = HPRE | PPRE1 | PPRE2 | RTCPRE | I2SSRC | MCO;
 
 /// SW's and SWS's values.
 const HSI: u32 = 0b00;
@@ -377,6 +379,10 @@ pub struct Rcc {
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     dckcfgr: u32,
+    /// How often SYSCLK has changed.
+    sysclk_changes: u32,
+    /// MCO1 and MCO2, once `add` has made them.
+    outputs: Vec<Output>,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
     /// When the HSI is ready, while HSION is set.
@@ -424,6 +430,7 @@ pub struct Rcc {
 /// Add the F4's RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let mut rcc = Rcc::new(description, chip, cx);
+    rcc.outputs = outputs::outputs(cx);
     let net = cx.signal(RTC_DOMAIN_RESET);
     rcc.rtc_reset = Some((cx.sim.add_driver(net, Electrical::PLACEHOLDER), false));
     let last = description.base + description.size - 1;
@@ -456,6 +463,8 @@ impl Rcc {
             tree: Tree::RESET,
             sw: HSI,
             dckcfgr: 0,
+            sysclk_changes: 0,
+            outputs: vec![],
             pll_since: None,
             hsi_ready_at: Some(Time::ZERO),
             hsi_ready_until: Time::ZERO,
@@ -646,6 +655,9 @@ impl Rcc {
             }
             None if changed => cx.set_frequency(cx.cycle, rate),
             _ => {}
+        }
+        if self.sysclk(tree) != self.sysclk(self.tree) || tree.sws != self.tree.sws {
+            self.sysclk_changes += 1;
         }
         self.tree = tree;
         Ok(())
@@ -915,12 +927,10 @@ impl Rcc {
 
     /// Take a new RCC_CFGR, section 6.3.3.
     fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(CFGR_KEPT | MCO | SW | SWS) != 0 {
+        if value & !(CFGR_KEPT | SW | SWS) != 0 {
             return refused(RESERVED);
         }
-        if value & MCO != 0 {
-            return refused("the clock outputs MCO1 and MCO2 (RCC_CFGR MCO1, MCO2 and prescalers)");
-        }
+        outputs::check(value)?;
         let sw = value & SW;
         if sw == SW {
             return refused("SW = 11 in RCC_CFGR, which is not allowed");
@@ -1186,6 +1196,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.check_bypass(cx).and_then(|()| self.follow_sw(cx)) {
             cx.fault(fault);
         }
+        self.follow_outputs(cx);
         self.watch_hse(cx);
         self.update_flags(cx);
     }
@@ -1246,11 +1257,14 @@ impl Peripheral for Rcc {
         (self.cier, self.cifr) = (0, 0);
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS], None);
+        self.outputs.iter_mut().for_each(|output| output.reset(cx));
         self.reset_enables();
         self.resets.reset();
         Ok(())
     }
 }
+
+mod outputs;
 
 #[cfg(test)]
 mod tests;

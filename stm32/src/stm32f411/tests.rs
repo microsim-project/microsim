@@ -9,6 +9,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::CoreConfig;
+use crate::testing::place_crystal;
 
 /// RM0383 rev 4 table 3: flash memory from 0x0800_0000, and section 2.3.1: 128
 /// Kbytes of SRAM from 0x2000_0000. DS10314 rev 8 table 2: 512 Kbytes of flash
@@ -307,20 +308,122 @@ fn a_port_has_no_brr() {
     assert_eq!(mcu.read(GPIOA + 0x28, Size::Word), Err(fault));
 }
 
+/// The chip with PA8 on MCO1 and PC9 on MCO2, an HSE of 8 MHz and an LSE, both
+/// on and ready.
+fn with_clock_outputs() -> Standalone {
+    let mut mcu = with_ports();
+    place_crystal(&mut mcu, ["PH0", "PH1"], 8_000_000, Time::from_us(100));
+    place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));
+    mcu.write(GPIOA, Size::Word, 0xA800_0000 | 0b10 << 16).unwrap();
+    mcu.write(GPIOC, Size::Word, 0b10 << 18).unwrap();
+    mcu.write(RCC_CR, Size::Word, CR_RESET | HSEON).unwrap();
+    // PWREN and DBP, for LSEON.
+    mcu.write(0x4002_3840, Size::Word, 1 << 28).unwrap();
+    mcu.write(0x4000_7000, Size::Word, 0x8000 | 1 << 8).unwrap();
+    mcu.write(0x4002_3870, Size::Word, 1).unwrap();
+    mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
+    mcu.run_until(Time::from_us(300)).unwrap();
+    mcu
+}
+
+/// A program that spins.
+const SPIN: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        b .
+    "
+);
+
+/// The clock on `pad`, if it carries one, in hertz.
+fn clock_on(mcu: &Standalone, pad: &str) -> Option<f64> {
+    let clock = mcu.nets().wave(mcu.pad(pad).unwrap()).clock()?;
+    Some(clock.frequency().as_hz() as f64 / f64::from(clock.divider()))
+}
+
+/// Write `cfgr` to RCC_CFGR, and give the outputs time to change.
+fn select_outputs(mcu: &mut Standalone, cfgr: u32) {
+    mcu.write(RCC_CFGR, Size::Word, cfgr).unwrap();
+    let until = mcu.now() + Time::from_us(100);
+    mcu.run_until(until).unwrap();
+}
+
 /// DS10314 rev 8 table 9: AF0 is MCO_1 on PA8 and MCO_2 on PC9. RM0383 rev 4
 /// section 6.3.3: MCO1 and MCO2 reset to 00, the HSI and SYSCLK, so either pin
-/// carries a clock as soon as its port selects it. The clock has no model.
+/// carries a clock as soon as its port selects it.
 #[test]
-fn a_pin_that_selects_a_clock_output_is_at_an_unknown_level() {
+fn a_pin_that_selects_a_clock_output_carries_the_16_mhz_of_reset() {
     let mut mcu = with_ports();
     for (pin, moder, value) in
         [("PA8", GPIOA, 0xA800_0000 | 0b10 << 16), ("PC9", GPIOC, 0b10 << 18)]
     {
-        let net = mcu.pad(pin).unwrap();
-        assert_eq!(mcu.nets().level(net), Level::Floating);
+        assert_eq!(mcu.nets().level(mcu.pad(pin).unwrap()), Level::Floating);
         mcu.write(moder, Size::Word, value).unwrap();
-        assert_eq!(mcu.nets().level(net), Level::Unknown, "{pin}");
+        let hz = mcu.chip.clock().hz() as f64;
+        assert_eq!(clock_on(&mcu, pin), Some(hz), "{pin}");
     }
+}
+
+/// RM0383 rev 4 section 6.3.3: MCO1's 00 is the HSI, 01 the LSE, 10 the HSE and
+/// 11 the PLL, here 8 MHz over 8 times 100 over 2.
+#[test]
+fn mco1_carries_the_clock_it_selects() {
+    let mut mcu = with_clock_outputs();
+    let hsi = mcu.chip.clock().hz() as f64;
+    mcu.write(RCC_CR + 4, Size::Word, 0x2440_1908).unwrap();
+    mcu.write(RCC_CR, Size::Word, CR_RESET | HSEON | 1 << 24).unwrap();
+    let until = mcu.now() + Time::from_us(400);
+    mcu.run_until(until).unwrap();
+    for (select, hz) in [(0b01, 32_768.0), (0b10, 8e6), (0b11, 50e6), (0b00, hsi)] {
+        select_outputs(&mut mcu, select << 21);
+        assert_eq!(clock_on(&mcu, "PA8"), Some(hz), "{select:#04b}");
+    }
+}
+
+/// RM0383 rev 4 section 6.3.3: MCO2's 00 is SYSCLK, whatever clocks it, 10 the
+/// HSE and 11 the PLL.
+#[test]
+fn mco2_carries_the_clock_it_selects() {
+    let mut mcu = with_clock_outputs();
+    let hsi = mcu.chip.clock().hz() as f64;
+    mcu.write(RCC_CR + 4, Size::Word, 0x2440_1908).unwrap();
+    mcu.write(RCC_CR, Size::Word, CR_RESET | HSEON | 1 << 24).unwrap();
+    let until = mcu.now() + Time::from_us(400);
+    mcu.run_until(until).unwrap();
+    // The HSI over 2 is HCLK in the first, and SYSCLK the HSE in the second.
+    for (cfgr, hz) in [(0b1000 << 4, hsi), (0b01, 8e6), (0b10 << 30, 8e6), (0b11 << 30, 50e6)] {
+        select_outputs(&mut mcu, cfgr);
+        assert_eq!(clock_on(&mcu, "PC9"), Some(hz), "{cfgr:#x}");
+    }
+}
+
+/// RM0383 rev 4 section 6.3.3: MCO1PRE and MCO2PRE divide by 1 for 0xx, and by
+/// 2 to 5 for 100 to 111.
+#[test]
+fn the_prescalers_divide_the_clock_outputs_by_1_to_5() {
+    let mut mcu = with_clock_outputs();
+    for (pre, divider) in [(0, 1.0), (3, 1.0), (4, 2.0), (5, 3.0), (6, 4.0), (7, 5.0)] {
+        select_outputs(&mut mcu, 0b10 << 21 | pre << 24);
+        assert_eq!(clock_on(&mcu, "PA8"), Some(8e6 / divider), "MCO1PRE {pre:#05b}");
+        select_outputs(&mut mcu, 0b10 << 30 | pre << 27);
+        assert_eq!(clock_on(&mcu, "PC9"), Some(8e6 / divider), "MCO2PRE {pre:#05b}");
+    }
+}
+
+/// RM0383 rev 4 does not say what an output of a clock that is off does, so its
+/// level is one that nobody knows.
+#[test]
+fn an_output_of_a_clock_that_is_off_is_at_an_unknown_level() {
+    let mut mcu = with_clock_outputs();
+    select_outputs(&mut mcu, 0b10 << 21);
+    mcu.write(RCC_CR, Size::Word, CR_RESET).unwrap();
+    let until = mcu.now() + Time::from_us(100);
+    mcu.run_until(until).unwrap();
+    let pa8 = mcu.pad("PA8").unwrap();
+    assert_eq!(mcu.nets().level(pa8), Level::Unknown);
+    select_outputs(&mut mcu, 0);
+    assert!(clock_on(&mcu, "PA8").is_some());
 }
 
 /// RCC_CR's HSEON and HSEBYP, RM0383 rev 4 section 6.3.1.
