@@ -1271,3 +1271,84 @@ typical = "40 kohm"
 maximum = "50 kohm"
 conditions = "VIN = VSS"
 checked = true
+
+# DS10314 rev 8 table 45: the times of the flash's operations, "evaluated by
+# characterization". Those of an erase depend on PSIZE, here in parentheses.
+[parameter.tprog]
+type = "time"
+typical = "16 us"
+maximum = "100 us"
+conditions = "PSIZE = x8/16/32"
+checked = true
+
+[parameter."tERASE16KB(x8)"]
+type = "time"
+typical = "400 ms"
+maximum = "800 ms"
+checked = true
+
+[parameter."tERASE16KB(x16)"]
+type = "time"
+typical = "300 ms"
+maximum = "600 ms"
+checked = true
+
+[parameter."tERASE16KB(x32)"]
+type = "time"
+typical = "250 ms"
+maximum = "500 ms"
+checked = true
+
+[parameter."tERASE64KB(x8)"]
+type = "time"
+typical = "1200 ms"
+maximum = "2400 ms"
+checked = true
+
+[parameter."tERASE64KB(x16)"]
+type = "time"
+typical = "700 ms"
+maximum = "1400 ms"
+checked = true
+
+[parameter."tERASE64KB(x32)"]
+type = "time"
+typical = "550 ms"
+maximum = "1100 ms"
+checked = true
+
+[parameter."tERASE128KB(x8)"]
+type = "time"
+typical = "2 s"
+maximum = "4 s"
+checked = true
+
+[parameter."tERASE128KB(x16)"]
+type = "time"
+typical = "1.3 s"
+maximum = "2.6 s"
+checked = true
+
+[parameter."tERASE128KB(x32)"]
+type = "time"
+typical = "1 s"
+maximum = "2 s"
+checked = true
+
+[parameter."tME(x8)"]
+type = "time"
+typical = "8 s"
+maximum = "16 s"
+checked = true
+
+[parameter."tME(x16)"]
+type = "time"
+typical = "5.5 s"
+maximum = "11 s"
+checked = true
+
+[parameter."tME(x32)"]
+type = "time"
+typical = "4 s"
+maximum = "8 s"
+checked = true
