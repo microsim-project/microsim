@@ -10,8 +10,8 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, exti,
-    flash, gpio, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
+    exti, flash, gpio, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -21,6 +21,7 @@ const FAMILY: &str = include_str!("../chips/f4/family.toml");
 const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/f4/adc.toml")),
     ("crc", include_str!("../chips/f4/crc.toml")),
+    ("dbgmcu", include_str!("../chips/f4/dbgmcu.toml")),
     ("dma", include_str!("../chips/f4/dma.toml")),
     ("exti", include_str!("../chips/f4/exti.toml")),
     ("flash", include_str!("../chips/f4/flash.toml")),
@@ -62,6 +63,7 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
         "crc" => (crc::fixed::add, crc::fixed::REGISTERS, &[]),
+        "dbgmcu" => (dbg::f4::add, dbg::f4::REGISTERS, &[]),
         "exti" => (exti::f4::add, exti::f4::REGISTERS, &[]),
         "flash" => (flash::f4::add, flash::f4::REGISTERS, &[]),
         "gpio" => (gpio::add, gpio::F4_REGISTERS, &[]),

@@ -55,6 +55,7 @@ fn merge_usb(device: &mut microsim_svd::Device) {
 fn svd_name(name: &str) -> &str {
     match name {
         "OTG_FS" => "OTG_FS_GLOBAL",
+        "DBGMCU" => "DBG",
         name => name,
     }
 }
@@ -135,14 +136,13 @@ const DIFFERENCES: &[&str] = &[
     // Sections 11.12.15 and 11.12.16: the chip has one ADC, whose common
     // register ADC_CCR is at 0x304 of its block.
     "ADC_Common: only in the SVD",
-    // Section 23.16.3: DBGMCU is on the core's private peripheral bus, which
-    // the chip file does not describe yet (ENG-1215).
-    "DBG: only in the SVD",
     // Table 1: the chip has no TIM8.
     "TIM8: only in the SVD",
     // Table 1: ADC1's block is 0x4001_2000 to 0x4001_23FF.
     "ADC1: size Some(400), SVD Some(51)",
     "ADC1.CCR: not in the SVD",
+    // Section 23.6.1: DEV_ID is 0x431.
+    "DBGMCU.IDCODE: reset 0x10006431/0xFFFFFFFF, SVD 0x10006411/0xFFFFFFFF",
     // Table 37: vector 3 is the RTC's wake-up.
     "DMA1: interrupts [11, 12, 13, 14, 15, 16, 17, 47], SVD [3, 11, 12, 13, 14, 15, 16, 17, 47]",
     // Table 37: vector 2 is the RTC's tamper and timestamp, which RTC_ISR

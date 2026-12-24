@@ -1,5 +1,5 @@
-//! Tests of the STM32F411's watchdogs and CRC, for what they do not share with
-//! those of the other series.
+//! Tests of the STM32F411's watchdogs, CRC and DBGMCU, for what they do not
+//! share with those of the other series.
 
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
@@ -14,6 +14,8 @@ use super::*;
 const IWDG: u32 = 0x4000_3000;
 const WWDG: u32 = 0x4000_2C00;
 const CRC: u32 = 0x4002_3000;
+/// RM0383 rev 4 section 23.16.
+const DBGMCU: u32 = 0xE004_2000;
 /// The registers of RCC, RM0383 rev 4 sections 6.3.3, 6.3.9, 6.3.11 and 6.3.18.
 const RCC_CR: u32 = 0x4002_3800;
 const RCC_CFGR: u32 = 0x4002_3808;
@@ -310,4 +312,79 @@ fn a_computation_of_the_crc_takes_4_cycles() {
         wait(&mut mcu, Time::from_ps(62_500) * cycles);
         assert_eq!(mcu.read(CRC, Size::Word).is_ok(), done, "{cycles} cycles");
     }
+}
+
+/// RM0383 rev 4 section 23.6.1: DEV_ID is 0x431, and REV_ID 0x1000, "Revision
+/// A", as in ES0287 rev 6 table 2. The
+/// manual leaves bits 15:12 open, which ST's SVD has as 0b0110. The SVD has
+/// DEV_ID as 0x411.
+// TODO: read on hardware.
+#[test]
+fn idcode_gives_the_device_and_its_revision() {
+    let mut mcu = sleeping(Config::new(device()));
+    assert_eq!(read(&mut mcu, DBGMCU), 0x1000_6431);
+    write(&mut mcu, DBGMCU, 0);
+    assert_eq!(read(&mut mcu, DBGMCU), 0x1000_6431);
+}
+
+/// Firmware reads DBGMCU_IDCODE through the core's private peripheral bus:
+/// RM0383 rev 4 section 23.16.3, "it is still possible for the user software to
+/// write to these registers".
+#[test]
+fn firmware_reaches_dbgmcu() {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let elf = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0xE0042000
+            ldr r1, [r0]
+            movs r2, #1
+            str r2, [r0, #8]
+            ldr r3, [r0, #8]
+            b .
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.reg(1), mcu.cpu.reg(3)), (0x1000_6431, 1));
+}
+
+/// RM0383 rev 4 sections 23.16.3 to 23.16.5: the bits that DBGMCU_CR,
+/// DBGMCU_APB1_FZ and DBGMCU_APB2_FZ have, but for TRACE_IOEN. They are reset
+/// "by the PORESET (and not the system reset)", such as the IWDG's.
+#[test]
+fn a_system_reset_leaves_the_settings_of_dbgmcu() {
+    let settings = [(0x04, 0xC7), (0x08, 0x00E0_1C0F), (0x0C, 0x0007_0001)];
+    let mut mcu = iwdg_started();
+    for (offset, value) in settings {
+        assert_eq!(read(&mut mcu, DBGMCU + offset), 0);
+        write(&mut mcu, DBGMCU + offset, value);
+    }
+    wait(&mut mcu, Time::from_ms(520));
+    assert_eq!(reset_flags(&mut mcu), IWDGRSTF | PINRSTF);
+    for (offset, value) in settings {
+        assert_eq!(read(&mut mcu, DBGMCU + offset), value);
+    }
+}
+
+/// RM0383 rev 4 sections 23.16.3 to 23.16.5: "Only 32-bit access supported".
+/// The trace port has no model.
+#[test]
+fn what_dbgmcu_does_not_take_is_refused() {
+    let mut mcu = sleeping(Config::new(device()));
+    for (offset, bit, what) in [
+        (0x04, 5, "the trace port's pins, with DBGMCU_CR's TRACE_IOEN"),
+        (0x04, 3, "a reserved bit of DBGMCU_CR"),
+        (0x08, 4, "a reserved bit of DBGMCU_APB1_FZ"),
+        (0x0C, 1, "a reserved bit of DBGMCU_APB2_FZ"),
+    ] {
+        let written = mcu.write(DBGMCU + offset, Size::Word, 1 << bit);
+        assert_eq!(written, refused("DBGMCU", what));
+    }
+    let what = "an access to DBGMCU narrower than a word";
+    assert_eq!(mcu.write(DBGMCU + 4, Size::Half, 1), refused("DBGMCU", what));
 }

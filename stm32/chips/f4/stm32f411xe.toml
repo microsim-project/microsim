@@ -4,8 +4,7 @@
 # interrupts from table 37, and its gate from sections 6.3.9 to 6.3.12.
 #
 # Not described: the FPU's vector, 81, which the exception flags of the core's
-# own FPSCR raise, and DBGMCU, which is on the core's private peripheral bus at
-# 0xE004_2000 (ENG-1215).
+# own FPSCR raise.
 
 name = "STM32F411xE"
 
@@ -732,6 +731,16 @@ kind = "crc"
 base = 0x4002_3000
 size = 0x400
 gate = { register = "RCC.AHB1ENR", bit = 12 }
+checked = true
+
+# Section 23.16: on the core's private peripheral bus. Section 23.6.1: DEV_ID is
+# 0x431, and REV_ID 0x1000. Bits 15:12 are reserved. ST's SVD has them as 0b0110,
+# as the boundary scan TAP's code, 0x06431041, has the four bits before 431.
+[peripheral.DBGMCU]
+kind = "dbgmcu"
+base = 0xE004_2000
+size = 0x400
+reset = { IDCODE = 0x1000_6431 }
 checked = true
 
 [peripheral.RCC]

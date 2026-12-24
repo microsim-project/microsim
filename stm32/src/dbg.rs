@@ -1,5 +1,6 @@
 //! The MCU debug component, DBG, of the STM32C0 and G0: RM0490 rev 6 section
-//! 30.10 and RM0444 rev 6 section 40.10. The sections cited are RM0490's.
+//! 30.10 and RM0444 rev 6 section 40.10. The sections cited are RM0490's. That
+//! of the STM32F4, DBGMCU, is in the module [`f4`].
 //!
 //! DBG identifies the device and its revision, and sets what the chip does
 //! for a debugger in the low-power modes and while the core is halted.
@@ -27,6 +28,8 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod f4;
 
 pub mod reg {
     pub const IDCODE: u32 = 0x00;
@@ -111,6 +114,24 @@ pub struct Bits {
     pub fz: [u32; 2],
 }
 
+/// How a chip's DBG names its registers in its faults.
+#[derive(Debug)]
+pub struct Wording {
+    narrow: &'static str,
+    cr: &'static str,
+    fz: [&'static str; 2],
+    /// The bit of DBG_CR that gives pins to the trace port, if there is one,
+    /// which the model refuses.
+    trace: (u32, &'static str),
+}
+
+const WORDING: Wording = Wording {
+    narrow: "an access to DBG narrower than a word",
+    cr: "a reserved bit of DBG_CR",
+    fz: ["a reserved bit of DBG_APB_FZ1", "a reserved bit of DBG_APB_FZ2"],
+    trace: (0, ""),
+};
+
 /// Add a DBG with the bits `bits`, whose DBG_IDCODE reads `idcode`. Reading
 /// it is a fault if that is not known.
 pub fn add_with(
@@ -119,7 +140,18 @@ pub fn add_with(
     bits: Bits,
     idcode: Option<u32>,
 ) {
+    add_worded(description, cx, bits, idcode, &WORDING);
+}
+
+fn add_worded(
+    description: &PeripheralDescription,
+    cx: &mut Context,
+    bits: Bits,
+    idcode: Option<u32>,
+    wording: &'static Wording,
+) {
     let dbg = Dbg {
+        wording,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -135,6 +167,7 @@ pub fn add_with(
 /// DBG's registers.
 #[derive(Clone, Debug)]
 pub struct Dbg {
+    wording: &'static Wording,
     base: u32,
     names: Names,
     gate: Gate,
@@ -152,9 +185,7 @@ impl Dbg {
             });
         }
         if size != Size::Word {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an access to DBG narrower than a word",
-            });
+            return Err(PeripheralFault::Unmodelled { what: self.wording.narrow });
         }
         Ok(())
     }
@@ -192,15 +223,17 @@ impl Dbg {
             // Read-only.
             reg::IDCODE => {}
             reg::CR => {
-                reserved(self.bits.cr, "a reserved bit of DBG_CR")?;
+                reserved(self.bits.cr, self.wording.cr)?;
+                let (trace, what) = self.wording.trace;
+                reserved(!trace, what)?;
                 self.cr = value;
             }
             reg::APB_FZ1 => {
-                reserved(self.bits.fz[0], "a reserved bit of DBG_APB_FZ1")?;
+                reserved(self.bits.fz[0], self.wording.fz[0])?;
                 self.fz[0] = value;
             }
             reg::APB_FZ2 => {
-                reserved(self.bits.fz[1], "a reserved bit of DBG_APB_FZ2")?;
+                reserved(self.bits.fz[1], self.wording.fz[1])?;
                 self.fz[1] = value;
             }
             offset => return Err(self.names.no_model(offset)),
