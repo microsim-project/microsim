@@ -403,16 +403,6 @@ fn fpccr_fpcar_and_fpdscr_keep_their_fields() {
     assert_eq!(write(FPDSCR, 1).err(), Some(ComponentFault::Unmodelled { what }));
 }
 
-/// The floating-point data-processing instructions are not modelled yet.
-///
-/// DDI 0403E.e A6.4 table A6-5.
-#[test]
-fn fp_data_processing_is_unsupported() {
-    let program = code(thumb_asm!(cpu = "cortex-m4", ".fpu fpv4-sp-d16\n vadd.f32 s0, s1, s2"));
-    let what = "floating-point data processing, which is not modelled yet";
-    assert_eq!(fault(&program, enable_fpu), ComponentFault::Unsupported { pc: CODE, what });
-}
-
 /// FPv4-SP has no encodings with T set, no D16 to D31, and nothing in the
 /// 64-bit transfers but VMOV.
 ///

@@ -17,6 +17,7 @@ mod faults;
 pub mod mcu;
 pub mod nvic;
 pub mod scs;
+mod softfloat;
 mod step;
 mod systick;
 mod thumb2;

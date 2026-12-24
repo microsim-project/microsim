@@ -849,7 +849,9 @@ fn random_dsp(rng: &mut Rng) -> Item {
 /// A random transfer between the core and the FPU's registers, or a load
 /// or store of them through r6 or the stack, of those in DDI 0403E.e
 /// tables A6-7 to A6-9.
-fn random_fp(rng: &mut Rng) -> Item {
+/// With `vmrs`, VMRS of FPSCR too, which only programs without the FPU's
+/// data processing can compare: see [`random_fp_data_processing`].
+fn random_fp(rng: &mut Rng, vmrs: bool) -> Item {
     let d = rng.dest();
     // Registers to move to the FPU: any but r6, which may be written back.
     let source = |rng: &mut Rng| [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12][rng.below(12) as usize];
@@ -881,7 +883,11 @@ fn random_fp(rng: &mut Rng) -> Item {
             vec![0xEC40 | to_core << 4 | t2, t << 12 | 0x0A10 | double << 8 | mbit << 5 | vm]
         }
         // VMRS of FPSCR into a core register, or of its flags into APSR.
-        3 => vec![0xEEF1, if rng.below(2) == 0 { 0xFA10 } else { d << 12 | 0x0A10 }],
+        3 if vmrs => vec![0xEEF1, if rng.below(2) == 0 { 0xFA10 } else { d << 12 | 0x0A10 }],
+        3 => {
+            let n = rng.below(32);
+            vec![0xEE10 | n >> 1, d << 12 | 0x0A10 | (n & 1) << 7]
+        }
         // VLDR and VSTR through r6.
         4 | 5 => {
             let (load, double) = (rng.below(2), rng.below(2));
@@ -929,6 +935,98 @@ fn random_fp(rng: &mut Rng) -> Item {
     Item::Code(instruction)
 }
 
+/// MOVW and MOVT of `value` into `d`.
+fn mov32(d: u16, value: u32) -> Vec<u16> {
+    let half = |op: u16, imm: u16| {
+        let (i, imm4, imm3, imm8) = (imm >> 11 & 1, imm >> 12, imm >> 8 & 7, imm & 0xFF);
+        [op | i << 10 | imm4, imm3 << 12 | d << 8 | imm8]
+    };
+    let mut code = half(0xF240, value as u16).to_vec();
+    code.extend(half(0xF2C0, (value >> 16) as u16));
+    code
+}
+
+/// A single-precision value that is often at an edge: a zero, a denormal,
+/// near the smallest or largest normal number, an infinity, a NaN, or a
+/// small number with few bits set.
+fn edge_value(rng: &mut Rng) -> u32 {
+    let sign = u32::from(rng.below(2)) << 31;
+    let exp = match rng.below(8) {
+        0 => 0,
+        1 => 0xFF,
+        2 => u32::from(rng.below(4)),
+        3 => 0xFB + u32::from(rng.below(4)),
+        _ => 0x70 + u32::from(rng.below(0x20)),
+    };
+    let frac = match rng.below(4) {
+        0 => u32::from(rng.below(4)),
+        1 => 0x7F_FFFF - u32::from(rng.below(4)),
+        2 => (rng.next() & 0x7F_FFFF) & !0xFFFF,
+        _ => rng.next() & 0x7F_FFFF,
+    };
+    sign | exp << 23 | frac
+}
+
+/// A data-processing instruction of FPv4-SP on random S registers, then a
+/// VMOV of its result to a core register (DDI 0403E.e A6.4 table A6-5), or
+/// a VMOV of an edge value into an S register.
+///
+/// Unicorn's FPSCR reads as zero whatever VMSR or an operation writes to
+/// it, so FPSCR keeps its controls from reset, and neither VCMP nor the
+/// flags can be compared. The unit tests cover them.
+fn random_fp_data_processing(rng: &mut Rng) -> Item {
+    let s = |rng: &mut Rng| rng.below(32);
+    let (sd, sn, sm) = (s(rng), s(rng), s(rng));
+    let (vd, d) = (sd >> 1, sd & 1);
+    let (vn, n) = (sn >> 1, sn & 1);
+    let (vm, m) = (sm >> 1, sm & 1);
+    let t = rng.dest();
+    let read_back = [0xEE10 | vd, t << 12 | 0x0A10 | d << 7];
+    let other = |opc2: u16, top: u16, low: u16, vm: u16| {
+        [0xEEB0 | d << 6 | opc2, vd << 12 | 0x0A40 | top << 7 | low << 5 | vm]
+    };
+    let mut code = match rng.below(11) {
+        // VMLA to VFMS: opc1 0x00 to 1x10, op either but for VDIV.
+        0..=4 => {
+            let opc1 =
+                [0b0000, 0b0001, 0b0010, 0b0011, 0b1000, 0b1001, 0b1010][rng.below(7) as usize];
+            let op = if opc1 == 0b1000 { 0 } else { rng.below(2) };
+            let op1 = 0xEE00 | (opc1 & 0b1000) << 4 | d << 6 | (opc1 & 3) << 4 | vn;
+            vec![op1, vd << 12 | 0x0A00 | n << 7 | op << 6 | m << 5 | vm]
+        }
+        // VMOV (immediate).
+        5 => {
+            let imm = rng.below(256);
+            vec![0xEEB0 | d << 6 | imm >> 4, vd << 12 | 0x0A00 | imm & 0xF]
+        }
+        // VMOV (register), VABS, VNEG and VSQRT.
+        6 => other(rng.below(2), rng.below(2), m, vm).to_vec(),
+        // VCVTB and VCVTT.
+        7 => other(0b0010 | rng.below(2), rng.below(2), m, vm).to_vec(),
+        // VCVT and VCVTR between floating point and 32-bit integers.
+        8 => {
+            let opc2 = [0b1000, 0b1100, 0b1101][rng.below(3) as usize];
+            other(opc2, rng.below(2), m, vm).to_vec()
+        }
+        // VCVT between floating point and fixed point, fraction bits within
+        // the size.
+        9 => {
+            let opc2 = [0b1010, 0b1011, 0b1110, 0b1111][rng.below(4) as usize];
+            let sx = rng.below(2);
+            let bits = if sx == 1 { rng.below(32) } else { rng.below(17) };
+            other(opc2, sx, bits & 1, bits >> 1).to_vec()
+        }
+        // A VMOV of an edge value into Sd.
+        _ => {
+            let mut code = mov32(t, edge_value(rng));
+            code.extend([0xEE00 | vd, t << 12 | 0x0A10 | d << 7]);
+            return Item::Code(code);
+        }
+    };
+    code.extend(read_back);
+    Item::Code(code)
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -942,10 +1040,23 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
 /// A random program as [`random_program`] makes, with ARMv7-M's IT blocks,
 /// CBZ and CBNZ, 32-bit data processing, loads and stores, exclusives,
-/// hints, the DSP extension, the FPU's transfers, loads and stores, and wide
-/// branches among the instructions.
+/// hints, the DSP extension, the FPU's data processing, transfers, loads and
+/// stores, and wide branches among the instructions.
 fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
-    random_program_with(seed, instructions, random_armv7m_item)
+    random_program_with(seed, instructions, |rng| match rng.below(16) {
+        0 => random_fp_data_processing(rng),
+        _ => random_armv7m_item(rng, false),
+    })
+}
+
+/// A random program of mostly the FPU's data processing, with its transfers,
+/// loads and stores, and some of everything else.
+fn random_fpv4_program(seed: u64, instructions: usize) -> Vec<u8> {
+    random_program_with(seed, instructions, |rng| match rng.below(8) {
+        0..=4 => random_fp_data_processing(rng),
+        5 => random_fp(rng, false),
+        _ => random_armv7m_item(rng, false),
+    })
 }
 
 /// A random program like [`random_armv7m_program`]'s, with the load-acquires
@@ -953,11 +1064,12 @@ fn random_armv7m_program(seed: u64, instructions: usize) -> Vec<u8> {
 fn random_armv8m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(12) {
         0 => random_acquire_or_release(rng),
-        _ => random_armv7m_item(rng),
+        _ => random_armv7m_item(rng, true),
     })
 }
 
-fn random_armv7m_item(rng: &mut Rng) -> Item {
+/// One random item of ARMv7-M's, VMRS of FPSCR among them with `vmrs`.
+fn random_armv7m_item(rng: &mut Rng, vmrs: bool) -> Item {
     match rng.below(32) {
         0 | 1 => random_it_block(rng),
         3..=7 => random_immediate(rng),
@@ -966,7 +1078,7 @@ fn random_armv7m_item(rng: &mut Rng) -> Item {
         14..=17 => random_load_store(rng),
         18 => random_exclusive_or_hint(rng),
         19 | 20 => random_dsp(rng),
-        21 | 22 => random_fp(rng),
+        21 | 22 => random_fp(rng, vmrs),
         8 => Item::WideBranch {
             cond: (rng.below(2) == 0).then(|| rng.below(14)),
             skip: 1 + rng.below(3) as usize,
@@ -1102,6 +1214,20 @@ fn random_armv7m_instruction_streams_run_as_on_unicorn() {
         let image = random_armv7m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
         let steps = compare::<v7m::Cpu>(&format!("random-m4-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
+        total += steps;
+    }
+    println!("compared {total} random instructions");
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
+fn random_floating_point_streams_run_on_armv7m_as_on_unicorn() {
+    let mut total = 0;
+    for seed in 1..=40u64 {
+        let image = random_fpv4_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 3_000);
+        let steps = compare::<v7m::Cpu>(&format!("random-fpv4-{seed}"), &image);
+        assert!(steps > 2_000, "seed {seed} ended after only {steps} instructions");
         total += steps;
     }
     println!("compared {total} random instructions");

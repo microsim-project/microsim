@@ -66,6 +66,15 @@ fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
     run_arith(Machine::new(), "arith-O2.elf");
 }
 
+/// Built for the Cortex-M4 with its FPU, at three optimisation levels, so
+/// that the floats are the FPU's arithmetic.
+#[test]
+fn the_arithmetic_program_computes_what_the_host_does_with_the_cortex_m4_s_fpu() {
+    for name in ["arith-m4f-O0.elf", "arith-m4f-Os.elf", "arith-m4f-O2.elf"] {
+        run_arith(Machine::cortex_m4(), name);
+    }
+}
+
 /// Built for `thumbv8m.main`, at three optimisation levels.
 #[test]
 fn the_arithmetic_program_computes_what_the_host_does_on_a_cortex_m33() {

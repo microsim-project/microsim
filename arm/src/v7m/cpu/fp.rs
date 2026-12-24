@@ -1,18 +1,17 @@
 //! The coprocessor space, where the floating-point extension, FPv4-SP,
-//! has its instructions: the loads and stores of its registers, and the
-//! transfers between them and the core registers (DDI 0403E.e A6.5 to
-//! A6.7). Its data processing (A6.4) is not modelled yet, and stops the
-//! run.
+//! has its instructions: its data processing, the loads and stores of its
+//! registers, and the transfers between them and the core registers (DDI
+//! 0403E.e A6.4 to A6.7).
 //!
 //! Cycles are those of 100166 0001-04 table 7-1.
 //
-// TODO: with the data processing, the cycle an instruction waits for the
-// result of the one before, and VDIV and VSQRT completing while later
-// instructions run (100166 0001-04 table 7-1 and section 7.2.3).
+// TODO: the cycle an instruction waits for the result of the one before,
+// and VDIV and VSQRT completing while later instructions run (100166
+// 0001-04 table 7-1 and section 7.2.3).
 
 use super::{Access, Cpu, Exec, PPB_FIRST, PPB_LAST, PRESERVE_CYCLES, Thumb2, Trap, access_cycles};
 use crate::Bus;
-use crate::thumb2::float;
+use crate::thumb2::float::{self, Timing};
 use crate::v7m::scs::{FPDSCR_FIELDS, Fault};
 
 impl Cpu {
@@ -52,9 +51,11 @@ impl Cpu {
                 let single = op1 & 0x120 == 0x100;
                 self.leave(bus, access, access_cycles(&access, single))
             }
-            _ if op2 & 0x10 == 0 => {
-                Err(self.unsupported("floating-point data processing, which is not modelled yet"))
-            }
+            _ if op2 & 0x10 == 0 => Ok(match float::data_processing(self, op1, op2)? {
+                Timing::Single => 1,
+                Timing::Accumulate => 3,
+                Timing::DivideOrRoot => 14,
+            }),
             _ => {
                 // VMOV from an S register takes 2 cycles, the rest 1 (table
                 // 7-1). The table gives 2 for VMOV to an S register too, but

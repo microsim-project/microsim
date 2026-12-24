@@ -13,6 +13,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Adds the STM32U545 with that core. It blinks a pin and
   echoes over a USART at up to 160 MHz. Only some of its peripherals have a
   model.
+- Cortex-M4: runs the FPU's arithmetic, so firmware built for hard floats runs
+  on the STM32F303. The Cortex-M33's still stops the run.
 - MSP430FR2433: models the ADC, the RTC counter, the CRC module, the 32-bit
   hardware multiplier, the device descriptors, LPM3.5 and LPM4.5, the internal
   reference, the temperature sensor and the DCO's software trim.

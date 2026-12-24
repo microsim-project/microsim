@@ -54,7 +54,16 @@ reset:
     str r2, [r0]
     adds r0, #4
     b 3b
-4:  bl main
+4:
+#ifdef __ARM_FP
+    @ Let the code use the FPU: CPACR's CP10 and CP11 permit any access.
+    ldr r0, =0xE000ED88
+    ldr r1, =0x00F00000
+    str r1, [r0]
+    dsb
+    isb
+#endif
+    bl main
 done:
     b done
 

@@ -17,6 +17,11 @@ What changes for users of `microsim-arm`.
   to the chip, and an unprivileged one is a BusFault.
 - `Layout::place_sources` has a peripheral's sources of an interrupt line start
   at another bit than 0.
+- An ARMv7-M core with the FPU runs FPv4-SP's data processing, with FPSCR's
+  rounding modes, flush-to-zero, default NaN, alternative half precision and
+  cumulative flags. It stopped the run before. The cycles are those of the
+  Cortex-M4 TRM's table 7-1, without the cycle an instruction waits for the
+  result of the one before.
 - An ARMv7-M core no longer counts as asleep after an instruction that takes no
   cycles, such as a store right after a load. A chip with one stopped, or skipped
   the time until its next event.

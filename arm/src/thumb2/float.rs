@@ -1,5 +1,6 @@
-//! The floating-point extension's loads and stores, and the transfers
-//! between its registers and the core registers (DDI 0403E.e A6.5 to A6.7).
+//! The floating-point extension's data processing, loads and stores, and
+//! the transfers between its registers and the core registers (DDI 0403E.e
+//! A6.4 to A6.7).
 //!
 //! The core checks first that it has the FPU and that CPACR permits it.
 
@@ -7,6 +8,7 @@ use microsim_core::ComponentFault;
 
 use super::memory::{Access, Then};
 use super::{PC, Raised, SP, Thumb2};
+use crate::softfloat::{self, Fp};
 
 /// FPSCR's fields: N, Z, C and V, AHP, DN, FZ and RMode, IDC, and the
 /// other cumulative exception flags (DDI 0403E.e A2.5.3). The rest is
@@ -208,4 +210,172 @@ pub(crate) fn transfer64<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<
         core.s()[first + 1] = core.reg(t2);
     }
     Ok(())
+}
+
+/// How long a data-processing instruction takes, in the classes of 100166
+/// 0001-04 table 7-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Timing {
+    /// One cycle: most of them.
+    Single,
+    /// The multiplies that accumulate, fused or not.
+    Accumulate,
+    /// VDIV and VSQRT.
+    DivideOrRoot,
+}
+
+/// A data-processing instruction of FPv4-SP, single precision only (DDI
+/// 0403E.e A6.4 table A6-5). Operands are S registers, `Sd` being Vd:D,
+/// `Sn` Vn:N and `Sm` Vm:M (A6.3 table A6-4). The flags that the
+/// arithmetic raises accumulate in FPSCR.
+pub(crate) fn data_processing<C: Thumb2>(
+    core: &mut C,
+    op1: u32,
+    op2: u32,
+) -> Result<Timing, C::Trap> {
+    // sz selects double precision, which FPv4-SP does not have.
+    if op2 & 0x100 != 0 {
+        return Err(core.undefined());
+    }
+    let d = ((op2 >> 12 & 0xF) << 1 | op1 >> 6 & 1) as usize;
+    let n = ((op1 & 0xF) << 1 | op2 >> 7 & 1) as usize;
+    let m = ((op2 & 0xF) << 1 | op2 >> 5 & 1) as usize;
+    let op = op2 >> 6 & 1 != 0;
+    // opc1 without D.
+    let opc1 = op1 >> 4 & 0b1011;
+    if opc1 == 0b1000 && op {
+        return Err(core.undefined());
+    }
+    if opc1 == 0b1011 {
+        return other(core, op1, op2, d, m);
+    }
+    core.fp_begin()?;
+    let (sd, sn, sm) = (core.s()[d], core.s()[n], core.s()[m]);
+    let mut fp = Fp::new(*core.fpscr());
+    let (result, timing) = match (opc1, op) {
+        // VMLA and VMLS (A7.7.238).
+        (0b0000, _) => {
+            let product = fp.mul(sn, sm);
+            let addend = if op { softfloat::neg(product) } else { product };
+            (fp.add(sd, addend), Timing::Accumulate)
+        }
+        // VNMLS and VNMLA (A7.7.250).
+        (0b0001, _) => {
+            let product = fp.mul(sn, sm);
+            let addend = if op { softfloat::neg(product) } else { product };
+            (fp.add(softfloat::neg(sd), addend), Timing::Accumulate)
+        }
+        // VMUL and VNMUL (A7.7.248 and A7.7.250).
+        (0b0010, false) => (fp.mul(sn, sm), Timing::Single),
+        (0b0010, true) => (softfloat::neg(fp.mul(sn, sm)), Timing::Single),
+        // VADD and VSUB (A7.7.225 and A7.7.260).
+        (0b0011, false) => (fp.add(sn, sm), Timing::Single),
+        (0b0011, true) => (fp.sub(sn, sm), Timing::Single),
+        // VDIV (A7.7.232).
+        (0b1000, _) => (fp.div(sn, sm), Timing::DivideOrRoot),
+        // VFNMS and VFNMA, and VFMA and VFMS (A7.7.233 and A7.7.234).
+        (0b1001 | 0b1010, _) => {
+            let addend = if opc1 == 0b1001 { softfloat::neg(sd) } else { sd };
+            let sn = if op { softfloat::neg(sn) } else { sn };
+            (fp.mul_add(addend, sn, sm), Timing::Accumulate)
+        }
+        _ => unreachable!("opc1 is one of the above"),
+    };
+    core.s()[d] = result;
+    *core.fpscr() |= fp.flags;
+    Ok(timing)
+}
+
+/// The data-processing instructions with opc1 1x11: VMOV of an immediate
+/// or a register, VABS, VNEG, VSQRT, VCMP and the conversions (DDI 0403E.e
+/// A6.4 table A6-5).
+fn other<C: Thumb2>(
+    core: &mut C,
+    op1: u32,
+    op2: u32,
+    d: usize,
+    m: usize,
+) -> Result<Timing, C::Trap> {
+    let opc2 = op1 & 0xF;
+    let opc3 = op2 >> 6 & 3;
+    // VMOV (immediate) (A7.7.239), with opc3 x0.
+    if opc3 & 1 == 0 {
+        if op2 & 0xA0 != 0 {
+            return Err(core.unpredictable("VMOV (immediate) with a (0) bit set"));
+        }
+        core.fp_begin()?;
+        core.s()[d] = softfloat::expand_imm(opc2 << 4 | op2 & 0xF);
+        return Ok(Timing::Single);
+    }
+    let top = op2 & 0x80 != 0;
+    match opc2 {
+        0b0000 | 0b0001 | 0b0010 | 0b0011 | 0b0100 | 0b0101 | 0b1000 | 0b1010..=0b1111 => {}
+        // VRINTR, VRINTZ, VRINTX and VCVT between double and single
+        // precision are FPv5's, and 0b1001 is unallocated.
+        _ => return Err(core.undefined()),
+    }
+    if opc2 == 0b0101 && op2 & 0x2F != 0 {
+        return Err(core.unpredictable("VCMP with #0.0 and a (0) bit set"));
+    }
+    let frac_bits = match opc2 {
+        0b1010 | 0b1011 | 0b1110 | 0b1111 => {
+            let size = if top { 32 } else { 16 };
+            let bits = (op2 & 0xF) << 1 | op2 >> 5 & 1;
+            if bits > size {
+                return Err(core.unpredictable("VCVT with more fraction bits than its size"));
+            }
+            size - bits
+        }
+        _ => 0,
+    };
+    core.fp_begin()?;
+    let mut fp = Fp::new(*core.fpscr());
+    let (sd, sm) = (core.s()[d], core.s()[m]);
+    let (result, timing) = match opc2 {
+        // VMOV (register) and VABS (A7.7.240 and A7.7.224).
+        0b0000 => (if top { softfloat::abs(sm) } else { sm }, Timing::Single),
+        // VNEG and VSQRT (A7.7.249 and A7.7.257).
+        0b0001 if !top => (softfloat::neg(sm), Timing::Single),
+        0b0001 => (fp.sqrt(sm), Timing::DivideOrRoot),
+        // VCVTB and VCVTT (A7.7.231), T selecting the top half.
+        0b0010 | 0b0011 => {
+            let low = if top { 16 } else { 0 };
+            let result = if opc2 & 1 == 0 {
+                fp.half_to_single(sm >> low & 0xFFFF)
+            } else {
+                sd & !(0xFFFF << low) | fp.single_to_half(sm) << low
+            };
+            (result, Timing::Single)
+        }
+        // VCMP and VCMPE (A7.7.226), E being bit 7.
+        0b0100 | 0b0101 => {
+            let operand = if opc2 & 1 == 0 { sm } else { 0 };
+            let flags = fp.compare(sd, operand, top);
+            let fpscr = core.fpscr();
+            *fpscr = *fpscr & !0xF000_0000 | flags | fp.flags;
+            return Ok(Timing::Single);
+        }
+        // VCVT from a 32-bit integer (A7.7.228), signed with op set.
+        0b1000 => (fp.fixed_to_fp(sm, 32, 0, !top, false), Timing::Single),
+        // VCVT and VCVTR to a 32-bit integer (A7.7.228), unsigned with
+        // opc2<0> clear, rounding towards zero with op set.
+        0b1100 | 0b1101 => (fp.fp_to_fixed(sm, 32, 0, opc2 & 1 == 0, top), Timing::Single),
+        // VCVT between floating point and fixed point (A7.7.229), op being
+        // opc2<2>, U opc2<0> and sx bit 7. The fixed-point value is Sd's
+        // own, sign- or zero-extended from its size.
+        _ => {
+            let size = if top { 32 } else { 16 };
+            let unsigned = opc2 & 1 != 0;
+            let result = if opc2 & 0b100 != 0 {
+                let fixed = fp.fp_to_fixed(sd, size, frac_bits, unsigned, true);
+                if unsigned || size == 32 { fixed } else { fixed as u16 as i16 as i32 as u32 }
+            } else {
+                fp.fixed_to_fp(sd, size, frac_bits, unsigned, true)
+            };
+            (result, Timing::Single)
+        }
+    };
+    core.s()[d] = result;
+    *core.fpscr() |= fp.flags;
+    Ok(timing)
 }

@@ -37,6 +37,7 @@ mod bit_band;
 mod dsp;
 mod faults;
 mod fp;
+mod fp_data_processing;
 mod mpu;
 mod pipeline;
 mod timing;
