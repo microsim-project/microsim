@@ -166,6 +166,26 @@ const NZCVQ: u32 = 0xF800_0000;
 const PPB_FIRST: u32 = 0xE000_0000;
 const PPB_LAST: u32 = 0xE00F_FFFF;
 
+/// Where the part of the private peripheral bus starts that is outside the
+/// core, and so the chip's: accesses there "Appear as APB transactions on the
+/// EPPB interface of the processor" (100230 0004-00 section B1.4). ST's DBGMCU
+/// is there.
+const EXTERNAL_PPB_FIRST: u32 = 0xE004_4000;
+
+/// The fault of an access to the private peripheral bus that nothing answers.
+const NOTHING_ON_THE_PPB: ComponentFault = ComponentFault::Unmodelled {
+    what: "the private peripheral bus outside the System Control Space",
+};
+
+/// What an access to the external private peripheral bus gave: where the chip
+/// has nothing, the fault says what the address is.
+fn external_answer<T>(answer: Result<T, ComponentFault>) -> Result<T, Trap> {
+    Ok(answer.map_err(|fault| match fault {
+        ComponentFault::BadDataAddress { .. } => NOTHING_ON_THE_PPB,
+        fault => fault,
+    })?)
+}
+
 /// Why an instruction or an exception entry raises an STKOF UsageFault.
 const BELOW_LIMIT: &str = "SP below its limit";
 
@@ -483,10 +503,7 @@ impl Cpu {
     /// unprivileged code makes it.
     fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<u32, Trap> {
         if !(scs::BASE..=scs::LAST).contains(&addr) {
-            return Err(ComponentFault::Unmodelled {
-                what: "the private peripheral bus outside the System Control Space",
-            }
-            .into());
+            return Err(NOTHING_ON_THE_PPB.into());
         }
         let offset = addr - scs::BASE;
         // CPACR, for one: "Privileged access permitted only. Unprivileged
@@ -504,6 +521,19 @@ impl Cpu {
             ));
         }
         Ok(offset)
+    }
+
+    /// Check an access to the external private peripheral bus, at `addr`:
+    /// "The PPB space is privileged access only" (100230 0004-00
+    /// section B1.4). `user` as [`Cpu::ppb_access`] takes it.
+    fn external_ppb_access(&self, addr: u32, user: bool) -> Result<(), Trap> {
+        if user || !self.privileged() {
+            return Err(Trap::Raise(
+                Fault::PreciseBusError(addr),
+                "an unprivileged access to the private peripheral bus",
+            ));
+        }
+        Ok(())
     }
 
     // ---- execution ----
@@ -1250,6 +1280,10 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<u32, B::Io>, Trap> {
+        if (EXTERNAL_PPB_FIRST..=PPB_LAST).contains(&addr) {
+            self.external_ppb_access(addr, user)?;
+            return external_answer(bus.read(addr, size, cycle));
+        }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
@@ -1267,6 +1301,10 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
+        if (EXTERNAL_PPB_FIRST..=PPB_LAST).contains(&addr) {
+            self.external_ppb_access(addr, user)?;
+            return external_answer(bus.write(addr, size, value, cycle));
+        }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let now = self.now + u64::from(cycle);

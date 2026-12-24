@@ -2191,6 +2191,44 @@ fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
     assert!(at > us(u64::from(mcu.cpu.r[2])), "the store came after the answer");
 }
 
+/// A chip with an ARMv8-M core can have a peripheral on the private peripheral
+/// bus from 0xE004_4000 on: 100230 0004-00 section B1.4 has accesses there on
+/// the EPPB, outside the core.
+#[test]
+fn an_armv8m_core_reaches_the_chips_peripheral_on_its_private_bus() {
+    const EXTERNAL: u32 = 0xE004_4000;
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0xE0044000
+            movs r1, #1
+            str r1, [r0]
+            ldr r3, [r0]
+            b .
+        "
+    );
+    let config = v8m::Config { init_vtor: FLASH, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let led = sim.add_net("LED");
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(led, Electrical::PLACEHOLDER);
+        builder.peripheral("LED", EXTERNAL, EXTERNAL + 3, Led { driver, value: 0 });
+        builder
+    });
+    let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v8m::Standalone { sim, id, rails };
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[3], 1);
+    assert_eq!(mcu.nets().level(led), Level::High);
+}
+
 /// A chip with an ARMv8-M core with 85 interrupts, with the timer of
 /// [`chip`] on IRQ 84, and [`ResetLogic`] if `reset_logic`.
 fn m33_chip(elf: &[u8], reset_logic: bool) -> v8m::Standalone {

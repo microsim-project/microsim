@@ -280,8 +280,11 @@ fn registers_without_a_model_fault_by_name() {
 /// Non-secure alias of the System Control Space, none of which has a model.
 #[test]
 fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
-    for addr in [0xE000_1000, 0xE002_ED00, 0xE004_4000] {
-        assert!(matches!(read(addr), Err(ComponentFault::Unmodelled { .. })), "{addr:#x}");
+    let what = "the private peripheral bus outside the System Control Space";
+    // From 0xE004_4000 on it is the chip's, which has nothing there.
+    for addr in [0xE000_1000, 0xE002_ED00, 0xE004_3FFC, 0xE004_4000, 0xE00F_FFFC] {
+        assert_eq!(read(addr), Err(ComponentFault::Unmodelled { what }), "{addr:#x}");
+        assert_eq!(write(addr, 0).err(), read(addr).err(), "{addr:#x}");
     }
 }
 

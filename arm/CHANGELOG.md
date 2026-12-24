@@ -12,6 +12,9 @@ What changes for users of `microsim-arm`.
   floating-point arithmetic or Security Extension yet. Each stops the run with
   a fault that names it. Its cycle counts are provisional, as they have not
   been measured.
+- An ARMv8-M chip can have a peripheral of its own on the private peripheral
+  bus, from 0xE004_4000 to 0xE00F_FFFF. The core passes privileged accesses there
+  to the chip, and an unprivileged one is a BusFault.
 - `Layout::place_sources` has a peripheral's sources of an interrupt line start
   at another bit than 0.
 - An ARMv7-M core no longer counts as asleep after an instruction that takes no

@@ -136,6 +136,19 @@ fn svc() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", "svc #0"))
 }
 
+/// 100230 0004-00 section B1.4: "The PPB space is privileged access only". An
+/// unprivileged access is a BusFault, in the chip's part of it as in the
+/// core's.
+#[test]
+fn an_unprivileged_access_to_the_external_ppb_is_a_precise_bus_fault() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "msr control, r2\n isb\n ldr r4, [r3]"));
+    let mut m = machine_with_handlers(&main, &[]);
+    poke(&mut m, SHCSR, BUSFAULTENA).unwrap();
+    (m.cpu.r[2], m.cpu.r[3]) = (1, 0xE004_4000);
+    run_to(&mut m, handler(BUS_FAULT));
+    assert_eq!((peek(&mut m, CFSR), peek(&mut m, BFAR)), (PRECISERR | BFARVALID, 0xE004_4000));
+}
+
 // ---- entry and return ----
 
 /// Section E2.1.335, PushStack(): r0 to r3, r12, LR, the return address and
