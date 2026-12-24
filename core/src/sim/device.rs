@@ -122,7 +122,8 @@ impl DeviceCx<'_> {
     /// Have a comparator that [`Nets::add_movable_crossing`] registered read
     /// against `volts` from this instant on. As with a driver, it reads so
     /// once the round is over.
-    pub fn move_crossing(&mut self, crossing: InputId, volts: Voltage) {
+    pub fn move_crossing(&mut self, crossing: InputId, volts: impl Into<Voltage>) {
+        let volts = volts.into();
         self.effects.push(Effect::MoveCrossing { crossing, volts, time: self.time });
     }
 

@@ -913,7 +913,13 @@ impl Nets {
     }
 
     /// Add a source that holds `positive` at `volts` above `negative`.
-    pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
+    pub fn add_source(
+        &mut self,
+        positive: NetId,
+        negative: NetId,
+        volts: impl Into<Voltage>,
+    ) -> SourceId {
+        let volts = volts.into().as_volts();
         self.sources.push(Source { positive, negative, volts });
         self.hold(positive, Side::Vcc);
         self.hold(negative, Side::Gnd);
@@ -928,9 +934,9 @@ impl Nets {
     }
 
     /// Change the voltage that a source holds, from `time` on.
-    pub fn set_source(&mut self, source: SourceId, volts: f64, time: Time) {
+    pub fn set_source(&mut self, source: SourceId, volts: impl Into<Voltage>, time: Time) {
         self.advance(time);
-        self.sources[source.0 as usize].volts = volts;
+        self.sources[source.0 as usize].volts = volts.into().as_volts();
         self.invalidate();
         self.recheck.get_or_insert(time);
         self.reread(time);
@@ -1026,7 +1032,7 @@ impl Nets {
     pub(crate) fn add_supply_crossing(&mut self, supply: NetId, gnd: NetId, time: Time) -> InputId {
         // The smallest voltage that is one.
         let on = Voltage::from_uv(1);
-        self.add_crossing(supply, gnd, on.as_volts(), time)
+        self.add_crossing(supply, gnd, on, time)
     }
 
     /// The nets that `component` has its power from, which are none if nothing

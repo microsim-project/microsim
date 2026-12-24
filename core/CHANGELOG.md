@@ -63,6 +63,10 @@ What changes for users of `microsim-core`.
 - Breaking: text that is no `Identifier` is refused with `ParseIdentifierError`,
   which was a `String`.
 - `SetError` and `BuildError` give the error that they wrap as their `source`.
+- The functions of `Sim`, `Nets` and `Standalone` that take a voltage, such as
+  `Sim::add_supply` and `Nets::crossing`, take a `Voltage` as well as an `f64`,
+  which is rounded to the nearest microvolt. `move_crossing` and `aim_crossing`
+  of a task or peripheral take an `f64` as well as a `Voltage`.
 
 ## 0.1.0
 

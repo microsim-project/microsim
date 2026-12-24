@@ -555,7 +555,7 @@ impl Wiring {
         let reference_start = StartUp::of(chip, traits.reference_start, cx);
         let mut crossing = || {
             let (net, against, volts) = resting(rails);
-            cx.sim.nets_mut().add_movable_crossing(net, against, volts.as_volts(), Time::ZERO)
+            cx.sim.nets_mut().add_movable_crossing(net, against, volts, Time::ZERO)
         };
         Wiring {
             crossing: crossing(),
@@ -753,7 +753,7 @@ impl Regs {
             (true, true) => undefined("a comparator on a part of VCC with VREFBUF on"),
             (true, false) => {
                 let vcc = self.vcc(cx)?;
-                Ok((vcc * part, started, Some(Voltage::from_uv((vcc * 1e6).round() as i64))))
+                Ok((vcc * part, started, Some(Voltage::from(vcc))))
             }
         }
     }
@@ -795,7 +795,7 @@ impl Regs {
             against: self.wiring.rails.gnd,
             volts,
             started: Some(started),
-            vcc: vcc.map(|vcc| Voltage::from_uv((vcc * 1e6).round() as i64)),
+            vcc: vcc.map(Voltage::from),
         };
         let innsel = (self.csr & F040_INNSEL) >> 2;
         if let Some(&minus) = F040_MINUS[self.which].get(innsel as usize) {
@@ -941,7 +941,7 @@ impl Regs {
     /// that nobody knows is a finding.
     fn compare(&mut self, inputs: &Inputs, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let (net, against, volts) = self.aim_at(inputs, cx);
-        let level = cx.nets.crossing(net, against, volts.as_volts());
+        let level = cx.nets.crossing(net, against, volts);
         let was_clear =
             std::mem::replace(&mut self.clear, matches!(level, Level::High | Level::Low));
         if self.clear || !was_clear {

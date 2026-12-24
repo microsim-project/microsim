@@ -82,6 +82,7 @@ use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault, PeripheralFault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
 use crate::param::{Param, Params};
+use crate::units::Voltage;
 
 /// Why a run returned without a fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,7 +408,7 @@ impl Sim {
         &mut self,
         vcc: impl Into<String>,
         gnd: impl Into<String>,
-        volts: f64,
+        volts: impl Into<Voltage>,
     ) -> Rails {
         let rails = self.add_rails(vcc, gnd);
         self.add_source(rails.vcc, rails.gnd, volts);
@@ -416,7 +417,13 @@ impl Sim {
 
     /// Add a source that holds `positive` at `volts` above `negative`, as a
     /// battery does.
-    pub fn add_source(&mut self, positive: NetId, negative: NetId, volts: f64) -> SourceId {
+    pub fn add_source(
+        &mut self,
+        positive: NetId,
+        negative: NetId,
+        volts: impl Into<Voltage>,
+    ) -> SourceId {
+        let volts = volts.into();
         let source = self.nets.add_source(positive, negative, volts);
         // Every input reads again, as when the voltage changes.
         self.set_source(source, volts);
@@ -424,7 +431,7 @@ impl Sim {
     }
 
     /// Change the voltage that a source holds, from now on.
-    pub fn set_source(&mut self, source: SourceId, volts: f64) {
+    pub fn set_source(&mut self, source: SourceId, volts: impl Into<Voltage>) {
         let now = self.now();
         self.nets.set_source(source, volts, now);
     }
@@ -432,7 +439,12 @@ impl Sim {
     /// Add a comparator that reads `net` against `volts` above `against`,
     /// from now on: for a task to wait on with
     /// [`TaskCx::crossed`](task::TaskCx::crossed). See [`Nets::add_crossing`].
-    pub fn add_crossing(&mut self, net: NetId, against: NetId, volts: f64) -> InputId {
+    pub fn add_crossing(
+        &mut self,
+        net: NetId,
+        against: NetId,
+        volts: impl Into<Voltage>,
+    ) -> InputId {
         let now = self.now();
         self.nets.add_crossing(net, against, volts, now)
     }

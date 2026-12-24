@@ -203,8 +203,7 @@ impl Description {
         sim: &Sim,
     ) -> Result<&'static Column, BuildError> {
         let Rails { vcc, gnd } = power(reference, &self.supply_pins(), wiring)?.rails;
-        let reaches =
-            |volts: Voltage| sim.nets().crossing(vcc, gnd, volts.as_volts()) == Level::High;
+        let reaches = |volts: Voltage| sim.nets().crossing(vcc, gnd, volts) == Level::High;
         let typical = self.supply.range.typical;
         let on = reaches(ON);
         let in_use = |column: &&Column| match (on, typical) {
@@ -336,7 +335,7 @@ impl Supply {
         }
         let now = sim.now();
         let [in_range, in_time] =
-            [least, from].map(|volts| sim.nets_mut().add_crossing(vcc, gnd, volts.as_volts(), now));
+            [least, from].map(|volts| sim.nets_mut().add_crossing(vcc, gnd, volts, now));
         sim.spawn(move |cx| async move {
             loop {
                 let slow = cx.nets(|nets| {

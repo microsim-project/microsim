@@ -55,7 +55,7 @@ impl Switch {
         nets.set_rails(component, Rails { vcc: active, gnd });
         let from = [vcc, vbat]
             .map(|vcc| nets.add_driver_on(active, component, Rails { vcc, gnd }, SWITCH));
-        let power_fail = POWER_FAIL.map(|volts| nets.add_crossing(vcc, gnd, volts.as_volts(), now));
+        let power_fail = POWER_FAIL.map(|volts| nets.add_crossing(vcc, gnd, volts, now));
         let above_battery = nets.add_crossing(vcc, vbat, 0.0, now);
         let switch = Switch { supplies, power_fail, above_battery, from };
         for (driver, drive) in switch.drives(switch.condition(nets)) {

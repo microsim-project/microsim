@@ -208,7 +208,7 @@ impl Pvd {
     /// knows is a finding, and below.
     fn compare(&mut self, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let ((net, volts), Rails { vcc, gnd, .. }) = (self.aim_at(cx), self.wiring.rails);
-        let level = cx.nets.crossing(net, gnd, volts.as_volts());
+        let level = cx.nets.crossing(net, gnd, volts);
         let clear = matches!(level, Level::High | Level::Low);
         if !clear && net == vcc {
             return refused("the voltage detector with no voltage known for VCC");

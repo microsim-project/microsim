@@ -923,7 +923,7 @@ impl Regs {
         if cx.time() < settled {
             return Ok((Drive::Unknown, Some(settled)));
         }
-        let volts = Voltage::from_uv((self.reference(cx)? * 1e6).round() as i64);
+        let volts = Voltage::from(self.reference(cx)?);
         let connected = self.enabled() & 1 << channel != 0;
         Ok((if connected { Drive::Voltage(volts) } else { Drive::Unknown }, None))
     }

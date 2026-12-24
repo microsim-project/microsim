@@ -343,7 +343,7 @@ impl Regs {
             [Side::Reference(volts), Side::Pin(_, Some(b))] => (b, gnd, volts - band, true),
             _ => return None,
         };
-        let volts = Voltage::from_uv((volts * 1e6).round() as i64);
+        let volts = Voltage::from(volts);
         Some(Aim { net, against, volts, inverted })
     }
 
@@ -366,7 +366,7 @@ impl Regs {
     fn watch_supply(&self, vcc: f64, cx: &mut BusCx) {
         let rails = self.wiring.rails;
         for (crossing, step) in self.wiring.supply.into_iter().zip([-SUPPLY_STEP, SUPPLY_STEP]) {
-            let volts = Voltage::from_uv(((vcc + step) * 1e6).round() as i64);
+            let volts = Voltage::from(vcc + step);
             cx.aim_crossing(crossing, rails.vcc, rails.gnd, volts);
         }
     }
@@ -404,7 +404,7 @@ impl Regs {
             self.aim(self.resting(), cx);
             return Ok(());
         };
-        let level = cx.nets.crossing(aim.net, aim.against, aim.volts.as_volts());
+        let level = cx.nets.crossing(aim.net, aim.against, aim.volts);
         let was_clear =
             std::mem::replace(&mut self.clear, matches!(level, Level::High | Level::Low));
         if !self.clear {

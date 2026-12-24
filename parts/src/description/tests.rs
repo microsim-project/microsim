@@ -277,7 +277,7 @@ fn every_description_places_a_part_that_stops_without_power() {
             let name = description.names[0].0;
             let mut sim = Sim::new();
             let rails = sim.add_rails("VCC", "GND");
-            let supply = sim.add_source(rails.vcc, rails.gnd, column.from.as_volts());
+            let supply = sim.add_source(rails.vcc, rails.gnd, column.from);
             let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
             let parameters = Parameters::new(description.parameters(column));
             let part = description

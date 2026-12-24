@@ -258,8 +258,8 @@ impl Nets {
     /// when nothing drives `net`, and [`Level::Unknown`] if what connects
     /// them is not known, as with a driver driving [`Drive::Unknown`],
     /// sources that disagree or elements that are not solved.
-    pub fn crossing(&self, net: NetId, against: NetId, volts: f64) -> Level {
-        self.crossing_when(net, against, volts, When::At(self.now))
+    pub fn crossing(&self, net: NetId, against: NetId, volts: impl Into<Voltage>) -> Level {
+        self.crossing_when(net, against, volts.into().as_volts(), When::At(self.now))
     }
 
     fn crossing_when(&self, net: NetId, against: NetId, volts: f64, when: When) -> Level {
@@ -284,7 +284,14 @@ impl Nets {
     ///
     /// A comparator like one already on the net is that one, as with
     /// [`Nets::add_input`].
-    pub fn add_crossing(&mut self, net: NetId, against: NetId, volts: f64, time: Time) -> InputId {
+    pub fn add_crossing(
+        &mut self,
+        net: NetId,
+        against: NetId,
+        volts: impl Into<Voltage>,
+        time: Time,
+    ) -> InputId {
+        let volts = volts.into().as_volts();
         self.register(net, Compare::Crossing { against, volts }, time)
     }
 
@@ -295,22 +302,23 @@ impl Nets {
         &mut self,
         net: NetId,
         against: NetId,
-        volts: f64,
+        volts: impl Into<Voltage>,
         time: Time,
     ) -> InputId {
+        let volts = volts.into().as_volts();
         self.register(net, Compare::Movable { against, volts }, time)
     }
 
     /// Have `crossing`, which [`Nets::add_movable_crossing`] registered, read
     /// against `volts` from `time` on. If that changes its reading, it counts
     /// as a change of its net.
-    pub fn move_crossing(&mut self, crossing: InputId, volts: f64, time: Time) {
+    pub fn move_crossing(&mut self, crossing: InputId, volts: impl Into<Voltage>, time: Time) {
         self.advance(time);
         let input = &mut self.inputs[crossing.0 as usize];
         let Compare::Movable { volts: at, .. } = &mut input.compare else {
             panic!("only a comparator that was registered as movable can be moved");
         };
-        *at = volts;
+        *at = volts.into().as_volts();
         // Not the others on the net, which may be a rail of thousands of
         // chips, each with a comparator of its own.
         self.reread_these(&[crossing.0 as usize], time);
@@ -325,7 +333,7 @@ impl Nets {
         crossing: InputId,
         net: NetId,
         against: NetId,
-        volts: f64,
+        volts: impl Into<Voltage>,
         time: Time,
     ) {
         self.advance(time);
@@ -347,7 +355,7 @@ impl Nets {
             self.starts_to_read_a_clock(net);
         }
         let input = &mut self.inputs[crossing.0 as usize];
-        input.compare = Compare::Movable { against, volts };
+        input.compare = Compare::Movable { against, volts: volts.into().as_volts() };
         self.nets[net.0 as usize].inputs.push(crossing.0);
         if against != net {
             self.nets[against.0 as usize].inputs.push(crossing.0);

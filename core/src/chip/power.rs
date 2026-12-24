@@ -95,8 +95,7 @@ impl Watched {
     /// Start to watch `supply` above `gnd`.
     fn new(sim: &mut Builder, supply: Supplied, gnd: NetId) -> Self {
         let now = sim.now();
-        let mut at =
-            |volts: Voltage| sim.nets_mut().add_crossing(supply.net, gnd, volts.as_volts(), now);
+        let mut at = |volts: Voltage| sim.nets_mut().add_crossing(supply.net, gnd, volts, now);
         let (forward, on) = (at(Voltage::from_uv(0)), at(STEP));
         let enough = supply.range.and_then(|range| range.minimum).map(&mut at);
         let maximum = supply.range.and_then(|range| range.maximum);

@@ -121,6 +121,26 @@ impl Voltage {
     }
 }
 
+/// A number of volts, to the nearest microvolt.
+///
+/// ```
+/// # use microsim_core::units::Voltage;
+/// assert_eq!(Voltage::from(3.3), Voltage::from_mv(3_300));
+/// ```
+///
+/// # Panics
+///
+/// If the number is not finite or too large for a [`Voltage`].
+impl From<f64> for Voltage {
+    #[expect(clippy::cast_possible_truncation, reason = "checked to be in range")]
+    #[expect(clippy::cast_precision_loss, reason = "a bound of the range")]
+    fn from(volts: f64) -> Voltage {
+        let uv = (volts * 1e6).round();
+        assert!(uv.abs() < i64::MAX as f64, "{volts} V is no voltage");
+        Voltage(uv as i64)
+    }
+}
+
 /// The units a voltage shows and parses in, with the microvolts in each
 /// and the decimal places of a microvolt.
 const VOLTAGE_UNITS: [(&str, u64, usize); 3] =
@@ -732,6 +752,20 @@ mod tests {
         assert_eq!(Voltage::from_mv(3_300).as_volts().to_bits(), 3.3_f64.to_bits());
         assert_eq!(Voltage::from_mv(1_800).as_volts().to_bits(), 1.8_f64.to_bits());
         assert_eq!(Voltage::from_mv(-300).as_volts().to_bits(), (-0.3_f64).to_bits());
+    }
+
+    #[test]
+    fn a_number_of_volts_is_a_voltage_to_the_nearest_microvolt() {
+        assert_eq!(Voltage::from(3.3), Voltage::from_mv(3_300));
+        assert_eq!(Voltage::from(-0.3), Voltage::from_mv(-300));
+        assert_eq!(Voltage::from(1.0 / 3.0), Voltage::from_uv(333_333));
+        assert_eq!(Voltage::from(2e-6 / 3.0), Voltage::from_uv(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "NaN V is no voltage")]
+    fn a_number_that_is_not_finite_is_no_voltage() {
+        let _ = Voltage::from(f64::NAN);
     }
 
     #[test]

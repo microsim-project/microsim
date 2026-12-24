@@ -940,7 +940,14 @@ impl<'a> BusCx<'a> {
     /// as a peripheral does whose registers select a comparator's inputs. It
     /// reads so once the poll or the access is over. If that changes its
     /// reading, it counts as a change of `net`.
-    pub fn aim_crossing(&mut self, crossing: InputId, net: NetId, against: NetId, volts: Voltage) {
+    pub fn aim_crossing(
+        &mut self,
+        crossing: InputId,
+        net: NetId,
+        against: NetId,
+        volts: impl Into<Voltage>,
+    ) {
+        let volts = volts.into();
         let time = self.moment();
         self.effects.push(Effect::AimCrossing { crossing, net, against, volts, time });
     }

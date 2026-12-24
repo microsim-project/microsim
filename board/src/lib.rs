@@ -89,7 +89,7 @@ use microsim_core::param::{Param, Parameter, Parameters, Row};
 use microsim_core::part::{Item, SetupError};
 use microsim_core::sim::net::{Drive, Electrical, NetId, Rails};
 use microsim_core::sim::{self, Sim};
-use microsim_core::units::Resistance;
+use microsim_core::units::{Resistance, Voltage};
 use microsim_netlist::Netlist;
 use microsim_parts::description::Description;
 use microsim_parts::passive::resistor::Resistor;
@@ -351,7 +351,7 @@ pub struct Builder<'a> {
     catalogue: &'a Catalogue,
     vcc: String,
     gnd: String,
-    volts: Option<f64>,
+    volts: Option<Voltage>,
     placed: BTreeMap<String, Part>,
     left_out: BTreeMap<String, String>,
     left_out_values: BTreeMap<String, String>,
@@ -397,8 +397,8 @@ impl<'a> Builder<'a> {
     /// Hold `volts` between the supply nets. A board needs this if it has a
     /// chip or a part that is [described](Part::described), as these check
     /// their supplies. The other parts run without.
-    pub fn volts(mut self, volts: f64) -> Self {
-        self.volts = Some(volts);
+    pub fn volts(mut self, volts: impl Into<Voltage>) -> Self {
+        self.volts = Some(volts.into());
         self
     }
 

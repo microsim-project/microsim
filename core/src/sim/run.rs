@@ -279,7 +279,6 @@ impl Sim {
         drives.sort_by_key(|&(_, _, time)| time);
         self.nets.drive_together(drives);
         for (crossing, nets, volts, time) in moves {
-            let volts = volts.as_volts();
             match nets {
                 None => self.nets.move_crossing(crossing, volts, time),
                 Some((net, against)) => {

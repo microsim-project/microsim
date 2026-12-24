@@ -102,6 +102,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   name is unknown, the message lists those the part has.
 - `PartError` gives the error that it wraps as its `source`, and `PartBuilder` is
   `Debug`.
+- A supply, such as that of `Sim::add_supply`, is set to a `Voltage` as well as
+  to an `f64`.
 
 ## 0.1.0
 

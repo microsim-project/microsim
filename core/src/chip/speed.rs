@@ -105,7 +105,7 @@ impl SpeedCheck {
     pub(super) fn new(sim: &mut Builder, supply: &Supplied, gnd: NetId) -> Option<SpeedCheck> {
         let speed = supply.speed.clone()?;
         let (clock, now) = (Frequency::from_hz(0), sim.now());
-        let volts = threshold(&speed, clock).as_volts();
+        let volts = threshold(&speed, clock);
         let enough = sim.nets_mut().add_movable_crossing(supply.net, gnd, volts, now);
         let supply = supply.clone();
         Some(SpeedCheck { speed, supply, gnd, clock, enough, seen: None, reported: false })
@@ -149,7 +149,7 @@ impl SpeedCheck {
     fn in_range(&self, cx: &DeviceCx) -> bool {
         let minimum = self.supply.range.and_then(|range| range.minimum);
         minimum.is_none_or(|minimum| {
-            cx.nets.crossing(self.supply.net, self.gnd, minimum.as_volts()) == Level::High
+            cx.nets.crossing(self.supply.net, self.gnd, minimum) == Level::High
         })
     }
 }

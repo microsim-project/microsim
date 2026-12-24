@@ -8,6 +8,7 @@ use crate::fault::Fault;
 use crate::peripheral::{Reset, Size};
 use crate::sim::net::{Drive, DriverId, Nets, Rails};
 use crate::sim::{Cpu, Id, Sim, Stop, Time};
+use crate::units::Voltage;
 
 /// A simulation with a single chip in it and nothing connected to its pins
 /// except what a test attaches. For anything more, build a [`Sim`].
@@ -54,7 +55,7 @@ impl<C: Core> Standalone<C> {
     ) -> Result<Self, BuildError> {
         let config = config.into();
         let rails = match nominal(&C::supplies(&config)) {
-            Some(volts) => sim.add_supply("VCC", "GND", volts.as_volts()),
+            Some(volts) => sim.add_supply("VCC", "GND", volts),
             None => sim.add_rails("VCC", "GND"),
         };
         let chip = wire(&mut sim, rails, Machine::builder("U1", config).rails(rails));
@@ -63,7 +64,7 @@ impl<C: Core> Standalone<C> {
     }
 
     /// Put the chip on a supply of `volts`, from now on.
-    pub fn set_volts(&mut self, volts: f64) {
+    pub fn set_volts(&mut self, volts: impl Into<Voltage>) {
         let Rails { vcc, gnd } = self.rails;
         match self.sim.nets().source_between(vcc, gnd) {
             Some(source) => self.sim.set_source(source, volts),

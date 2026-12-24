@@ -15,6 +15,7 @@ What changes for users of `microsim-board`.
 - Breaking: `Error::Parameter` has the `SetupError` of `microsim-core` in
   `error`, in place of the text `why`.
 - `Error` gives the error that it wraps as its `source`.
+- `Builder::volts` takes a `Voltage` as well as an `f64`.
 
 ## 0.1.0
 

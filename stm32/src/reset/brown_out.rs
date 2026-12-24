@@ -41,7 +41,7 @@ impl Detector {
     /// Whether VCC is above `volts`. A VCC without a known voltage is a fault.
     fn is_above(self, cx: &Cx<Logic>, volts: Voltage) -> bool {
         let Rails { vcc, gnd, .. } = self.rails;
-        let level = cx.nets(|nets, _| nets.crossing(vcc, gnd, volts.as_volts()));
+        let level = cx.nets(|nets, _| nets.crossing(vcc, gnd, volts));
         if !matches!(level, Level::High | Level::Low) {
             cx.fault(PeripheralFault::Unmodelled {
                 what: "the brown-out reset with no voltage known for VCC",
