@@ -76,6 +76,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - RP2040: the DMA sends and receives through the UARTs.
 - RP2040: models the SIO's interpolators.
 - RP2040: the DMA reads from flash.
+- RP2040: software can raise interrupts 26 to 31, from which the Pico SDK runs its
+  background tasks.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
 - PY32: the comparators take the ADC's temperature sensor as an input.

@@ -753,20 +753,36 @@ mod tests {
         assert_eq!(memory("sram"), (0x2000_0000, Some(264 * 1024), true));
     }
 
-    /// The core is a Cortex-M0+ with 26 interrupts, a single-cycle multiplier
+    /// The core is a Cortex-M0+ with 32 interrupts, a single-cycle multiplier
     /// and VTOR.
     ///
     /// Table 105: CPUID has implementer 0x41, variant 0, architecture 0xC, part
-    /// number 0xC60 and revision 1. Section 2.4.1.2: "26 interrupts", "Fast
-    /// multiplier (MULS 32×32 single cycle)" and "Vector Table Offset Register
-    /// (VTOR)".
+    /// number 0xC60 and revision 1. Section 2.4.1.2: "Fast multiplier (MULS
+    /// 32×32 single cycle)" and "Vector Table Offset Register (VTOR)". It also
+    /// says "26 interrupts", which are those with a source: section 2.3.2 has
+    /// an "NVIC" "which has 32 interrupt inputs".
     #[test]
-    fn the_core_is_a_cortex_m0_plus_with_26_interrupts_and_a_fast_multiplier() {
+    fn the_core_is_a_cortex_m0_plus_with_32_interrupts_and_a_fast_multiplier() {
         let Core::Arm(core) = &device().core else { panic!("not an ARM core") };
         assert_eq!(core.cpuid, 0x41 << 24 | 0xC << 16 | 0xC60 << 4 | 1);
-        assert_eq!(core.interrupts, 26);
+        assert_eq!(core.interrupts, 32);
         assert_eq!(core.multiply_cycles, 1);
         assert!(core.vtor);
+    }
+
+    /// Software can raise the interrupts that have no source, which the Pico
+    /// SDK does for its background tasks.
+    ///
+    /// Section 2.3.2: "IRQs 26 to 31 are tied to zero (never firing). The core
+    /// can still be forced to enter the relevant interrupt handler by writing
+    /// bits 26 to 31 in the NVIC ISPR register."
+    #[test]
+    fn software_can_raise_interrupts_26_to_31() {
+        const NVIC_ISPR: u32 = 0x200;
+        let mut chip = Standalone::new(config(&rom())).unwrap();
+        let cycle = chip.cycles();
+        chip.cpu.scs.write(NVIC_ISPR, 0xFC00_0000, cycle, 0).unwrap();
+        assert!((26..32).all(|irq| chip.cpu.scs.is_pending(16 + irq)));
     }
 
     /// Each peripheral is at its base in the address map, and there are no

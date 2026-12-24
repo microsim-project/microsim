@@ -8,9 +8,10 @@
 name = "RP2040"
 
 # Table 105 gives the CPUID register's reset value field by field. Section
-# 2.4.1.2 gives "26 interrupts", "Fast multiplier (MULS 32x32 single cycle)"
-# and "Vector Table Offset Register (VTOR)". Section 2.3.2: "only the lower 26
-# IRQ signals are connected on the NVIC". ARMv6-M has "2-bit priority
+# 2.4.1.2 gives "Fast multiplier (MULS 32x32 single cycle)"
+# and "Vector Table Offset Register (VTOR)". Section 2.3.2: the NVIC
+# "has 32 interrupt inputs". Of those "only the lower 26 IRQ signals are
+# connected", and software can pend the others. ARMv6-M has "2-bit priority
 # fields", DDI0419 E section B1.5.4.
 #
 # Not checked, for two reasons. The core clock after reset is the ring
@@ -22,7 +23,7 @@ name = "RP2040"
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
-interrupts = 26
+interrupts = 32
 vtor = true
 multiply_cycles = 1
 reset_hz = 6_500_000

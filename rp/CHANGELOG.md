@@ -28,6 +28,8 @@ What changes for users of `microsim-rp`.
 - RP2040: the DMA reads from flash through the XIP window, which was a fault
   unless the cache had the word. Until the flash answers, other accesses to it
   wait.
+- RP2040: software can raise interrupts 26 to 31, which have no source. The Pico
+  SDK runs its background tasks from them. Before, that did nothing.
 
 ## 0.1.0
 
