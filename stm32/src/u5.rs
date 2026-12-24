@@ -9,8 +9,8 @@
 use microsim_desc::Chip;
 
 use crate::{
-    Constructor, Direction, Error, Model, dbg, exti, flash, gpio, icache, pwr, ramcfg, rcc, syscfg,
-    usart,
+    Constructor, Direction, Error, Model, crc, dbg, exti, flash, gpio, icache, pwr, ramcfg, rcc,
+    syscfg, usart, wwdg,
 };
 
 /// The family file.
@@ -109,6 +109,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
+        "crc" => (crc::add, crc::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
@@ -120,6 +121,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
+        "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
     };
     let (optional, signals): (&[_], &[_]) = match kind {

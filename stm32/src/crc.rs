@@ -31,6 +31,8 @@
 //! write to it. That chip also keeps bit 1 of CRC_CR, which section 6.4.3 has
 //! reserved, and what it does is not known.
 //!
+//! The STM32U5's is that of the STM32C0 (RM0456 rev 7 chapter 24).
+//!
 //! The STM32F4's has a fixed polynomial: see [`fixed`].
 //!
 //! Not modelled, and a fault: accesses narrower than a word to registers
@@ -395,3 +397,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod u5_tests;

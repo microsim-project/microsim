@@ -57,6 +57,8 @@
 //! 0x7F, WDGTB at 0 and PCLK1 at 8 MHz: 64 steps of 4096 PCLK1 cycles. The
 //! STM32F4's is as the STM32F3's (RM0383 rev 4 chapter 16).
 //!
+//! The STM32U5's is that of the STM32C0, on PCLK1 (RM0456 rev 7 chapter 62).
+//!
 //! Not modelled, and a fault: byte accesses, which section 23.5 rules out, and
 //! reserved bits. The option WWDG_SW has to be as shipped, a software watchdog.
 //! The core never halts for a debugger in the model, so DBG_WWDG_STOP does not
@@ -413,3 +415,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod u5_tests;
