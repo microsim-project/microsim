@@ -341,13 +341,28 @@ fn killbk_kills_the_last_bank_handed_over() {
 }
 
 /// The abort flow of section 22.14.1.1 kills banks only while NBUSYBK is
-/// not 0. The datasheet does not say what KILLBK does with no busy bank: it
-/// faults.
+/// not 0. The datasheet does not say what KILLBK does to bytes that the CPU
+/// has written but not handed over, with no busy bank: it faults.
 #[test]
-fn killbk_with_no_busy_bank_faults() {
+fn killbk_with_only_the_cpus_bank_written_faults() {
     let mut bench = Bench::with_in_endpoint(1, 1);
+    bench.write(UEDATX, 0x55, 0).unwrap();
     let fault = undefined("killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)");
     assert_eq!(bench.write(UEINTX, UEINTX_FIFOCON | UEINTX_KILLBK | UEINTX_TXINI, 0), fault);
+}
+
+/// Section 22.18.2: KILLBK is set "to kill the last written bank". With none
+/// written there is nothing to kill. The USB core of the Arduino Leonardo
+/// writes 0xFE to UEINTX of such an endpoint each time the device is
+/// configured, and sends from it on hardware.
+#[test]
+fn killbk_with_nothing_written_does_nothing() {
+    let mut bench = Bench::with_in_endpoint(1, 1);
+    bench.write(UEINTX, !UEINTX_TXINI, 0).unwrap();
+    assert_eq!((bench.nbusybk(), bench.byte_count()), (0, 0));
+    bench.write(UEDATX, 0x55, 0).unwrap();
+    bench.write(UEINTX, !UEINTX_FIFOCON & !UEINTX_KILLBK, 0).unwrap();
+    assert_eq!(bench.nbusybk(), 1);
 }
 
 /// Section 22.3: setting EPRSTx resets the endpoint's state machine, clears

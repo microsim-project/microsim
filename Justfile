@@ -65,7 +65,7 @@ asm-cache:
 firmware dir:
   {{dir}}/build.sh
 
-# Fetch the submodules: the Microchip packs and the test suites by others
+# Fetch the submodules: the Microchip packs, the test suites by others, Arduino's core and LUFA
 submodules:
   git submodule update --init resources vendor
 

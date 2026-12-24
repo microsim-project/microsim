@@ -11,3 +11,11 @@
 [submodule "vendor/riscv-arch-test"]
 	path = vendor/riscv-arch-test
 	url = https://github.com/riscv-non-isa/riscv-arch-test
+[submodule "vendor/ArduinoCore-avr"]
+	path = vendor/ArduinoCore-avr
+	url = https://github.com/arduino/ArduinoCore-avr
+	shallow = true
+[submodule "vendor/lufa-111009"]
+	path = vendor/lufa-111009
+	url = https://github.com/abcminiuser/lufa
+	shallow = true

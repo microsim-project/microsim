@@ -27,6 +27,11 @@ What changes for users of `microsim-avr`.
   UDINT or UDIEN as it is does nothing while USBE is clear, the device misses the
   bus while the PLL locks, and endpoints whose memory overlaps work until one
   overwrites the data of the other. Each faulted before.
+- ATmega32U4 and ATmega16U2: selecting a USB endpoint and reading its registers,
+  but for UEDATX, with FRZCLK set is a `FindingKind::UndefinedRegister`, as the
+  Arduino Leonardo's boot loader does both. It faulted before.
+- ATmega32U4 and ATmega16U2: setting KILLBK on a USB endpoint with nothing
+  written to it does nothing, where it faulted before.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.

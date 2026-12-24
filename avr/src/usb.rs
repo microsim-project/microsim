@@ -317,6 +317,11 @@ const STOPPED_UDMFN: &str =
 const STOPPED_ENDPOINTS: &str =
     "UENUM to UEINT while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
 
+// What selecting an endpoint or reading its registers is a finding of with
+// FRZCLK set.
+const FROZEN_ENDPOINTS: &str =
+    "UENUM to UEINT while the USB controller's clock is frozen (USBCON FRZCLK)";
+
 // What writing a device register faults with while the device is in reset.
 const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
 const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
@@ -578,6 +583,27 @@ impl Usb {
         if self.clocked() { Ok(()) } else { Err(PeripheralFault::Undefined { what }) }
     }
 
+    /// As [`Self::needs_clock`], but a finding while only FRZCLK stops the
+    /// clock, after which the access is as with the clock running.
+    ///
+    /// Section 21.7.3 leaves the endpoints' registers out of those that are
+    /// accessible then. Caterina, the boot loader of the Arduino Leonardo,
+    /// which is built with LUFA, selects an endpoint and reads UEINTX in its
+    /// main loop also while the bus is suspended, with FRZCLK set, and works on
+    /// hardware. It would whatever it reads there, so that does not show what
+    /// the hardware does.
+    // TODO: measure on hardware what UENUM and the endpoints' registers read
+    // as with FRZCLK set, and whether UENUM takes a write.
+    fn frozen(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.usbcon & USBCON_USBE == 0 {
+            return self.needs_clock(STOPPED_ENDPOINTS);
+        }
+        if !self.clocked() {
+            cx.report(Finding::undefined_register(cx.time(), FROZEN_ENDPOINTS));
+        }
+        Ok(())
+    }
+
     /// Interrupt requests visible to the CPU at the instruction boundary at
     /// `cycle`, one bit per vector. VBUSTI requests the general interrupt
     /// with VBUSTE set, and the flags of UDINT with their enables in UDIEN
@@ -634,10 +660,11 @@ impl Usb {
             // Atmel-7766J does not list UEDATX. No hardware test settles
             // which: the model faults on UEDATX too.
             addr @ UEINTX..=UEINT => {
-                self.needs_clock(STOPPED_ENDPOINTS)?;
                 if addr == UEDATX {
+                    self.needs_clock(STOPPED_ENDPOINTS)?;
                     cx.shared_mut::<Shared>().usb_endpoints.take()?
                 } else {
+                    self.frozen(cx)?;
                     cx.shared::<Shared>().usb_endpoints.read(addr)
                 }
             }
@@ -712,7 +739,10 @@ impl Usb {
             UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
             UDMFN => self.needs_clock(STOPPED_UDMFN)?,
             addr @ UEINTX..=UEINT => {
-                self.needs_clock(STOPPED_ENDPOINTS)?;
+                match addr {
+                    UENUM => self.frozen(cx)?,
+                    _ => self.needs_clock(STOPPED_ENDPOINTS)?,
+                }
                 let cycle = cx.cycle;
                 cx.shared_mut::<Shared>().usb_endpoints.write(addr, value, cycle)?;
             }

@@ -262,7 +262,7 @@ fn udints_flags_cannot_be_set_by_software() {
 /// following registers: USBCON, USBSTA, USBINT, UDCON (detach, ..), UDINT,
 /// UDIEN". Section 21.13.1: clearing USBE disables "the USB controller
 /// clock inputs" too. The datasheet does not say what an access to the
-/// other registers does then: it faults.
+/// other registers does then: it faults, but for those of the next test.
 #[test]
 fn registers_that_need_the_clock_fault_while_it_is_stopped() {
     let fault = |what| Err(PeripheralFault::Undefined { what });
@@ -277,17 +277,41 @@ fn registers_that_need_the_clock_fault_while_it_is_stopped() {
         assert_eq!(bench.read(UDFNUML, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDFNUMH, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDMFN, 0), fault(STOPPED_UDMFN), "{usbcon:#x}");
+        let frozen = usbcon & USBCON_USBE != 0;
         for addr in UEINTX..=UEINT {
-            assert_eq!(bench.read(addr, 0), fault(STOPPED_ENDPOINTS), "{addr:#x}");
-            assert_eq!(
-                bench.write(addr, 0, 0),
-                Err(PeripheralFault::Undefined { what: STOPPED_ENDPOINTS })
-            );
+            if !frozen || addr == UEDATX {
+                assert_eq!(bench.read(addr, 0), fault(STOPPED_ENDPOINTS), "{addr:#x}");
+            }
+            if !frozen || addr != UENUM {
+                assert_eq!(
+                    bench.write(addr, 0, 0),
+                    Err(PeripheralFault::Undefined { what: STOPPED_ENDPOINTS })
+                );
+            }
         }
+        assert_eq!(bench.findings, []);
         for addr in [USBCON, USBSTA, USBINT, UDCON, UDINT, UDIEN] {
             assert!(bench.read(addr, 0).is_ok(), "{addr:#x}");
         }
     }
+}
+
+/// Section 21.7.3 leaves the endpoints' registers out of those accessible with
+/// FRZCLK set. Caterina, the Arduino Leonardo's boot loader, selects endpoints
+/// and reads their registers then: that is a finding, and goes on as with the
+/// clock running.
+#[test]
+fn selecting_and_reading_endpoints_while_the_clock_is_frozen_is_a_finding() {
+    let mut bench = bench();
+    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 0).unwrap();
+    bench.write(UENUM, 3, 0).unwrap();
+    assert_eq!(bench.read(UENUM, 0), Ok(3));
+    let reads: Vec<_> = (UEINTX..=UEINT).filter(|addr| *addr != UEDATX).collect();
+    for addr in &reads {
+        assert!(bench.read(*addr, 0).is_ok(), "{addr:#x}");
+    }
+    let finding = Finding::undefined_register(bench.findings[0].time, FROZEN_ENDPOINTS);
+    assert_eq!(bench.findings, vec![finding; 2 + reads.len()]);
 }
 
 /// Section 22.2: with USBE clear the device is held in reset. The datasheet

@@ -53,7 +53,9 @@ Only what the names do not say:
 - `vendor` has test suites by others as git submodules: those for the W65C02S
   core's ignored tests, and riscv-arch-test, from which
   `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
-  core's tests:
+  core's tests. It also has Arduino's core for AVR and LUFA, from which
+  `avr/tests/firmware/build.sh` builds the Leonardo's boot loader and two of
+  LUFA's demos:
 
   ```sh
   git submodule update --init vendor

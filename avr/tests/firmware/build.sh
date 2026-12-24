@@ -101,3 +101,55 @@ usb=LUFA/Drivers/USB
         $usb/HighLevel/DeviceStandardReq.c $usb/HighLevel/ConfigDescriptor.c \
         $usb/Class/Device/CDC.c
 )
+
+# What follows builds from Arduino's core for AVR and LUFA, which are submodules.
+vendor=$(cd ../../.. && pwd)/vendor
+arduino=$vendor/ArduinoCore-avr
+for module in ArduinoCore-avr/cores lufa-111009/LUFA; do
+    if [ ! -e "$vendor/$module" ]; then
+        echo "The rest needs: git submodule update --init vendor/${module%/*}" >&2
+        exit 1
+    fi
+done
+
+# The boot loader of the Arduino Leonardo and two of LUFA's demos: see
+# leonardo/README.md.
+#
+# GCC 16.2 makes the boot loader too big for its 4 kB without -flto. With it, it
+# clears r18 after restoring it in the handler of TIMER1_COMPA, unless
+# -mno-gas-isr-prologues is given.
+lufa=$vendor/lufa-111009
+usb=$lufa/LUFA/Drivers/USB
+demos=$lufa/Demos/Device/ClassDriver
+leonardo() {
+    out=$1
+    shift
+    avr-gcc -mmcu=atmega32u4 -w -Os -std=gnu99 -fcommon \
+        -funsigned-char -funsigned-bitfields -ffunction-sections -fno-inline-small-functions \
+        -fpack-struct -fshort-enums -fno-strict-aliasing -Wl,--relax -Wl,--gc-sections \
+        -mcall-prologues -DF_CPU=16000000UL -DF_USB=16000000UL -DARCH=ARCH_AVR8 \
+        -DBOARD=BOARD_USER -DUSB_DEVICE_ONLY \
+        -DFIXED_CONTROL_ENDPOINT_SIZE=8 -DFIXED_NUM_CONFIGURATIONS=1 \
+        "-DUSE_STATIC_OPTIONS=(USB_DEVICE_OPT_FULLSPEED | USB_OPT_REG_ENABLED | USB_OPT_AUTO_PLL)" \
+        -I. -I"$lufa" -o "../$out" "$@" \
+        "$usb/Core/AVR8/Device_AVR8.c" "$usb/Core/AVR8/Endpoint_AVR8.c" \
+        "$usb/Core/AVR8/EndpointStream_AVR8.c" "$usb/Core/AVR8/USBController_AVR8.c" \
+        "$usb/Core/AVR8/USBInterrupt_AVR8.c" "$usb/Core/Events.c" "$usb/Core/USBTask.c" \
+        "$usb/Core/DeviceStandardReq.c" "$usb/Core/ConfigDescriptor.c"
+}
+caterina=$arduino/bootloaders/caterina
+(
+    cd leonardo
+    leonardo caterina.elf -flto -mno-gas-isr-prologues -I"$caterina" \
+        -DDEVICE_VID=0x1209UL -DDEVICE_PID=0x0001UL \
+        -DBOOT_START_ADDR=0x7000UL -Wl,--section-start=.text=0x7000 \
+        -DDEVICE_STATE_AS_GPIOR=0 -DORDERED_EP_CONFIG -DUSE_RAM_DESCRIPTORS \
+        -DNO_INTERNAL_SERIAL -DNO_DEVICE_SELF_POWER -DNO_DEVICE_REMOTE_WAKEUP \
+        -DNO_SOF_EVENTS -DNO_LOCK_BYTE_WRITE_SUPPORT \
+        "$caterina/Caterina.c" "$caterina/Descriptors.c"
+    leonardo lufa-keyboard.elf -DUSE_FLASH_DESCRIPTORS -I"$demos/Keyboard" \
+        "$demos/Keyboard/Keyboard.c" "$demos/Keyboard/Descriptors.c" "$usb/Class/Device/HID.c"
+    leonardo lufa-virtual-serial.elf -DUSE_FLASH_DESCRIPTORS -I"$demos/VirtualSerial" \
+        "$demos/VirtualSerial/VirtualSerial.c" "$demos/VirtualSerial/Descriptors.c" \
+        "$usb/Class/Device/CDC.c"
+)

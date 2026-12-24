@@ -44,6 +44,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   it.
 - AVR: the ATmega16U2 runs the Arduino Uno's USB to serial firmware, and its
   unique serial number can be set.
+- AVR: the ATmega32U4 runs the Arduino Leonardo's boot loader over USB, with
+  `FindingKind::UndefinedRegister` allowed, up to where it has written a page.
 - Peripherals that wait for their clock to change, such as timers and flash
   controllers, no longer miss it after firmware switches another peripheral's
   clock on or off.

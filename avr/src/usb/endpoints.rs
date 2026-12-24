@@ -806,7 +806,12 @@ impl Endpoints {
                 what: "clearing FIFOCON before TXINI (UEINTX)",
             });
         }
-        let kill = value & UEINTX_KILLBK != 0;
+        // Section 22.18.2: KILLBK is set "to kill the last written bank". Where
+        // none is written there is nothing to kill: the USB core of the Arduino
+        // Leonardo sets it on an empty endpoint each time the host configures
+        // the device, and the endpoint works on hardware. The datasheet does
+        // not say what it does where the CPU has written to its bank alone.
+        let kill = value & UEINTX_KILLBK != 0 && endpoint.holds_data();
         if kill && endpoint.busy.is_empty() {
             return Err(PeripheralFault::Undefined {
                 what: "killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)",

@@ -19,6 +19,7 @@ mod atmega8u2_description;
 mod c_programs;
 #[path = "support/crystal.rs"]
 mod crystal;
+mod leonardo;
 mod serial_echo;
 mod simavr_diff;
 mod usb_device;
