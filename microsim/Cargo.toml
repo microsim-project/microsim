@@ -53,7 +53,7 @@ wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
 parts = ["dep:microsim-parts", "microsim-builder/parts"]
 proto = ["dep:microsim-proto"]
-# Boards built from their netlists. Brings `parts` along.
+# Boards built from board files or netlists. Brings `parts` along.
 board = ["parts", "dep:microsim-board"]
 
 [dependencies]

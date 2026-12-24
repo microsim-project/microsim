@@ -312,7 +312,9 @@ dependencies = [
 name = "microsim-board"
 version = "0.2.0"
 dependencies = [
+ "microsim-builder",
  "microsim-core",
+ "microsim-loader",
  "microsim-netlist",
  "microsim-parts",
  "serde",

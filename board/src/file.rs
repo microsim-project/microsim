@@ -12,8 +12,9 @@
 //! - A net with only one connection, as it is most often a misspelt name.
 //! - Supplies that form a loop.
 //!
-//! What takes the parts or the other files to know is not checked here, such
-//! as whether a part has a pin or a board's file exists.
+//! What takes the parts or the other files to know is checked when the board is
+//! built, such as whether a part has a pin or a board's file exists. [`load`]
+//! reads a file to build its board.
 //!
 //! ```
 //! use microsim_board::file::{File, Kind, On};
@@ -49,8 +50,13 @@ use std::str::FromStr;
 use microsim_core::param::Param;
 use microsim_core::units::{Capacitance, Frequency, Ratio, Resistance, Voltage};
 
+mod join;
+mod load;
 mod nets;
 mod raw;
+mod tree;
+
+pub use load::{Board, Loader, load};
 
 /// A board as its file describes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +128,8 @@ pub struct Part {
     pub name: String,
     /// The path of its firmware.
     pub firmware: Option<String>,
+    /// The path of what it holds, if it is a memory.
+    pub contents: Option<String>,
     /// The paths of the contents of its memories, by the memories' names.
     pub memories: BTreeMap<String, String>,
     pub fuses: BTreeMap<String, u32>,
@@ -164,8 +172,9 @@ pub enum On {
 /// Why a board file cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    /// The key it is about, such as `"component.U1.pins.VCC"`. Empty if the
-    /// message says where in the file it is.
+    /// The key it is about, such as `"component.U1.pins.VCC"`, or `"UNO:
+    /// component.U1.pins.VCC"` in the file of a board inside the one that is
+    /// loaded. Empty if the message says where in the file it is.
     pub key: String,
     pub message: String,
 }
@@ -212,6 +221,10 @@ impl File {
             check_name(&key, &net)?;
             check_name(&format!("{key}.reference"), &supply.reference)?;
             let voltage = quantity(&format!("{key}.voltage"), &supply.voltage)?;
+            if voltage <= Voltage::default() {
+                let why = "a supply holds its net above the reference, not at it or below";
+                return invalid(format!("{key}.voltage"), why);
+            }
             supplies.insert(net, Supply { voltage, reference: supply.reference });
         }
         for name in raw.pins.keys() {

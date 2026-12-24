@@ -10,6 +10,7 @@
 //!   enabled chip families, by name, in [`registry`].
 //! - [`part`](part()) builds a part by its name, such as `"ATmega328P-PU"`,
 //!   whatever its family.
+//! - [`load`](load()) reads a board file, to build the board that it describes.
 //! - Each architecture, chip family and part library is a module behind a
 //!   feature of the same name.
 //!
@@ -27,7 +28,7 @@
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
 //! | `proto`   | `proto`     | the I²C, SPI, 1-Wire and USB protocols at the pins |
-//! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
+//! | `board`   | `board`     | boards built from board files or KiCad netlists (turns on `parts`) |
 //!
 //! `devices`, `parts`, `proto` and `board` are on by default. The architectures
 //! are not, so a build compiles only the chips it needs. `full` turns
@@ -49,10 +50,12 @@ pub use microsim_arm as arm;
 /// ```
 #[cfg(feature = "avr")]
 pub use microsim_avr as avr;
-/// Boards built from their netlists, with parts from a catalogue. See
-/// [`microsim_board`].
+/// Boards built from board files, or from their netlists with parts from a
+/// catalogue. See [`microsim_board`].
 #[cfg(feature = "board")]
 pub use microsim_board as board;
+#[cfg(feature = "board")]
+pub use microsim_board::load;
 pub use microsim_builder::{PartBuilder, PartError, part, registry};
 pub use microsim_core::*;
 pub use microsim_desc as desc;

@@ -83,6 +83,7 @@ fn a_part_takes_every_key_of_a_part() {
     let kind = kind(
         r#"part = "RP2040"
            firmware = "app.elf"
+           contents = "flash.bin"
            memory = { rom = "bootrom.bin" }
            fuses = { LOW = 3 }
            revision = "B2"
@@ -90,6 +91,7 @@ fn a_part_takes_every_key_of_a_part() {
     );
     let Kind::Part(part) = kind else { panic!("U1 is a part") };
     assert_eq!(part.firmware.as_deref(), Some("app.elf"));
+    assert_eq!(part.contents.as_deref(), Some("flash.bin"));
     assert_eq!(part.memories["rom"], "bootrom.bin");
     assert_eq!(part.fuses["LOW"], 3);
     assert_eq!(part.revision.as_deref(), Some("B2"));
@@ -181,7 +183,8 @@ fn a_component_of_no_kind_or_of_two_is_refused() {
 
 #[test]
 fn a_key_of_another_kind_is_refused() {
-    let part_only = ["memory = {}", "fuses = {}", "revision = \"A\"", "params = {}"];
+    let part_only =
+        ["contents = \"a.bin\"", "memory = {}", "fuses = {}", "revision = \"A\"", "params = {}"];
     let board = part_only.map(|key| ("board = \"uno\"", key));
     let others = [
         ("board = \"uno\"", "tolerance = \"5 %\""),
@@ -216,6 +219,14 @@ fn a_value_that_is_no_quantity_or_is_zero_is_refused() {
 }
 
 #[test]
+fn a_supply_of_no_voltage_or_below_its_reference_is_refused() {
+    for voltage in ["0 V", "-12 V"] {
+        let text = format!("[power.A]\nvoltage = {voltage:?}\nreference = \"GND\"");
+        assert_eq!(refused(&text).0, "power.A.voltage");
+    }
+}
+
+#[test]
 fn a_tolerance_is_below_100_percent() {
     let with =
         |tolerance| format!("[component.R1]\nresistor = \"1 kohm\"\ntolerance = {tolerance:?}");
@@ -227,6 +238,7 @@ fn a_tolerance_is_below_100_percent() {
 fn an_empty_path_is_refused() {
     let part = "[component.U1]\npart = \"X\"\n";
     assert_eq!(refused(&format!("{part}firmware = \"\"")).0, "component.U1.firmware");
+    assert_eq!(refused(&format!("{part}contents = \"\"")).0, "component.U1.contents");
     assert_eq!(refused(&format!("{part}memory = {{ rom = \"\" }}")).0, "component.U1.memory.rom");
 }
 

@@ -51,6 +51,7 @@ pub struct Component {
     pins: BTreeMap<String, String>,
 
     firmware: Option<String>,
+    contents: Option<String>,
     memory: Option<BTreeMap<String, String>>,
     fuses: Option<BTreeMap<String, u32>>,
     revision: Option<String>,
@@ -117,6 +118,7 @@ impl Component {
         Ok(Part {
             name,
             firmware: self.firmware(key)?,
+            contents: self.contents(key)?,
             memories,
             fuses: self.fuses.take().unwrap_or_default(),
             revision: self.revision.take(),
@@ -132,6 +134,14 @@ impl Component {
         Ok(firmware)
     }
 
+    fn contents(&mut self, key: &str) -> Result<Option<String>, Error> {
+        let contents = self.contents.take();
+        if let Some(path) = &contents {
+            check_path(&format!("{key}.contents"), path)?;
+        }
+        Ok(contents)
+    }
+
     fn tolerance(&mut self, key: &str) -> Result<Option<Ratio>, Error> {
         let Some(text) = self.tolerance.take() else { return Ok(None) };
         let key = format!("{key}.tolerance");
@@ -145,6 +155,7 @@ impl Component {
     fn check_nothing_left(&self, key: &str) -> Result<(), Error> {
         let left = [
             ("firmware", self.firmware.is_some()),
+            ("contents", self.contents.is_some()),
             ("memory", self.memory.is_some()),
             ("fuses", self.fuses.is_some()),
             ("revision", self.revision.is_some()),

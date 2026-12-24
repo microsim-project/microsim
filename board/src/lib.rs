@@ -1,4 +1,9 @@
-//! Boards built from their netlists, with no code of their own.
+//! Boards built from board files or from their netlists, with no code of their
+//! own.
+//!
+//! [`load`] reads a board file, a TOML file that describes a board by its
+//! components and what connects them: see [`mod@file`]. The rest of this page
+//! is about netlists.
 //!
 //! A [`Builder`] takes a board's [`Netlist`] and a [`Catalogue`], which says
 //! how to put a part of each value, such as `74LS00`, on a board: its
@@ -91,6 +96,7 @@ use microsim_parts::passive::resistor::Resistor;
 pub mod catalogue;
 pub mod file;
 
+pub use file::load;
 pub use microsim_netlist as netlist;
 
 /// The electrical characteristics of the bench's drivers, which are no real

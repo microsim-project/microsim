@@ -46,6 +46,7 @@ flowchart TD
     cli["cli<br>the command line"] --> microsim["microsim<br>the façade"]
     microsim --> builder & chips & cores & board
     builder["builder<br>parts by name"] --> chips & parts
+    boards --> builder
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303"]
@@ -66,7 +67,7 @@ flowchart TD
         parts["parts<br>real parts"] --> proto["proto<br>I²C, SPI, 1-Wire, USB"]
         devices["devices<br>test equipment"] --> proto
         netlist["netlist<br>KiCad netlists"]
-        boards["board<br>boards from netlists"] --> parts & netlist
+        boards["board<br>boards from files<br>and netlists"] --> parts & netlist
     end
 
     py32 --> stm32
@@ -117,11 +118,19 @@ which components a board has and which of their pins each net connects. It
 reads the netlists that [KiCad][kicad] exports, and holds them as plain data,
 knowing nothing of what the components do.
 
-The `microsim-board` crate builds a board from its netlist, with no code of
-its own. A catalogue says which part of `microsim-parts` each component's value
-stands for, and the board's nets keep the netlist's names. A component the
-catalogue does not know, or a chip whose supply pins are not on the supply,
-is an error. Components such as LEDs are left out by name, with a reason.
+The `microsim-board` crate builds a board with no code of its own, from a board
+file or from its netlist.
+
+A board file is a TOML file that lists a board's components, by their ordering
+codes or their values, and what each of their pins is on. A board can be a
+component of another, so a test setup can use an Arduino as a part.
+`board/FORMAT.md` defines the format.
+
+For a board from a netlist, a catalogue says which part of `microsim-parts` each
+component's value stands for, and the board's nets keep the netlist's names. A
+component the catalogue does not know, or a chip whose supply pins are not on
+the supply, is an error. Components such as LEDs are left out by name, with a
+reason.
 
 The `microsim-devices` crate has test equipment, for example serial ports. It
 is idealised and designed to be driven by a test.

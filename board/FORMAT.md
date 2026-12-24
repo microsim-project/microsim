@@ -85,7 +85,8 @@ The other keys are optional:
 | ----------- | ----------------- | ----------------------------------------------- |
 | `pins`      | all               | what each pin is on                             |
 | `firmware`  | `part`, `board`   | the file with the firmware, ELF or Intel HEX    |
-| `memory`    | `part`            | files with the contents of memories, by name    |
+| `contents`  | `part`            | the file with all that a memory holds           |
+| `memory`    | `part`            | files with the contents of a chip's memories, by name |
 | `fuses`     | `part`            | the fuses that differ from those shipped        |
 | `revision`  | `part`            | the silicon revision                            |
 | `params`    | `part`            | parameters of the datasheet, by symbol          |
@@ -110,6 +111,9 @@ flash, has that component there, with the address at which the chip sees it:
 component = "U2"
 address = 0x1000_0000
 ```
+
+What the firmware does not write there is as in the component's `contents`, or
+erased.
 
 # Pins and nets
 
@@ -141,8 +145,9 @@ The connections are the pins of components, the board's own `[pins]` and
 # Power
 
 `[power.5V]` holds the net `5V` at `voltage` above the net `reference`, as an
-ideal source does. Both keys are required. It stands for whatever supplies the
-board, such as USB or a battery, and for a regulator that is not simulated.
+ideal source does. Both keys are required, and the voltage is above zero. It
+stands for whatever supplies the board, such as USB or a battery, and for a
+regulator that is not simulated.
 
 A board that is a component keeps its supplies, so `"UNO.5V"` can power what is
 around it. Supplies that form a loop are an error, whatever their voltages, as
