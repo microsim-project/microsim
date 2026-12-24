@@ -153,3 +153,30 @@ caterina=$arduino/bootloaders/caterina
         "$demos/VirtualSerial/VirtualSerial.c" "$demos/VirtualSerial/Descriptors.c" \
         "$usb/Class/Device/CDC.c"
 )
+
+# A sketch with Arduino's core for the Leonardo: see leonardo-sketch/README.md.
+# The options are those of its platform.txt, with -mno-gas-isr-prologues for the
+# bug above.
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+sketch() {
+    compiler=$1
+    source=$2
+    shift 2
+    "$compiler" -mmcu=atmega32u4 -w -Os -ffunction-sections -fdata-sections \
+        -flto -mno-gas-isr-prologues -DF_CPU=16000000L -DARDUINO=10819 \
+        -DARDUINO_AVR_LEONARDO -DARDUINO_ARCH_AVR -DUSB_VID=0x1209 -DUSB_PID=0x0001 \
+        '-DUSB_MANUFACTURER="Unknown"' '-DUSB_PRODUCT="USB IO board"' \
+        -I"$arduino/cores/arduino" -I"$arduino/variants/leonardo" \
+        "$@" -c "$source" -o "$objects/$(basename "$source").o"
+}
+for source in "$arduino"/cores/arduino/*.c; do
+    sketch avr-gcc "$source" -std=gnu11
+done
+for source in "$arduino"/cores/arduino/*.cpp leonardo-sketch/sketch.cpp; do
+    sketch avr-g++ "$source" -std=gnu++11 -fpermissive -fno-exceptions \
+        -fno-threadsafe-statics -Wno-error=narrowing
+done
+sketch avr-gcc "$arduino/cores/arduino/wiring_pulse.S" -x assembler-with-cpp
+avr-gcc -mmcu=atmega32u4 -w -Os -flto -fuse-linker-plugin -mno-gas-isr-prologues \
+    -Wl,--gc-sections -o leonardo-sketch.elf "$objects"/*.o -lm

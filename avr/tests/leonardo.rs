@@ -1,6 +1,6 @@
 //! Firmware of the Arduino Leonardo's ATmega32U4 on a USB host's bus,
 //! `tests/firmware/leonardo`: its boot loader Caterina, and two of LUFA's
-//! demos.
+//! demos. And a sketch with Arduino's core, `tests/firmware/leonardo-sketch`.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +9,7 @@ use microsim_avr::mega::{Config, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
+use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_devices::usb::{Enumerated, Host};
 use microsim_loader::{EM_AVR, parse_elf};
@@ -38,6 +39,11 @@ const KEYBOARD: Firmware = Firmware {
 
 const VIRTUAL_SERIAL: Firmware = Firmware {
     elf: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/lufa-virtual-serial.elf"),
+    high_fuse: 0xD9,
+};
+
+const SKETCH: Firmware = Firmware {
+    elf: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/leonardo-sketch.elf"),
     high_fuse: 0xD9,
 };
 
@@ -299,4 +305,107 @@ fn lufas_virtual_serial_port_reads_the_line_coding_before_it_has_come() {
     let fault = PeripheralFault::Undefined { what };
     let fault = ComponentFault::Peripheral { peripheral: "USB_DEVICE".into(), fault };
     assert_eq!(run(&VIRTUAL_SERIAL, open).err(), Some(in_u1(fault)));
+}
+
+/// The share of the time for which `history` is high, from its first rise to
+/// its last, which are whole periods of a PWM.
+fn duty(history: &[(Time, Level)]) -> f64 {
+    let rises = |(_, level): &(Time, Level)| *level == Level::High;
+    let first = history.iter().position(rises).unwrap();
+    let last = history.iter().rposition(rises).unwrap();
+    let high: Vec<Time> = history[first..=last]
+        .windows(2)
+        .filter(|pair| rises(&pair[0]))
+        .map(|pair| pair[1].0 - pair[0].0)
+        .collect();
+    assert!(high.len() > 3, "too few periods: {}", high.len());
+    let total = history[last].0 - history[first].0;
+    high.iter().map(|time| time.as_ps() as f64).sum::<f64>() / total.as_ps() as f64
+}
+
+/// Arduino's `init()` turns the ADC on, and its `analogRead` selects a channel
+/// with MUX5 too. The inputs are the Leonardo's A0 to A11, but for those that
+/// share a pin with a PWM output of the sketch. A result is VIN · 1024 / VCC
+/// (Atmel-7766J section 24.8, see `microsim_avr::adc`).
+#[test]
+fn a_sketch_reads_its_analog_inputs() {
+    let inputs = [
+        (0, "PF7"),
+        (1, "PF6"),
+        (2, "PF5"),
+        (3, "PF4"),
+        (4, "PF1"),
+        (5, "PF0"),
+        (6, "PD4"),
+        (8, "PB4"),
+        (11, "PD6"),
+    ];
+    let mut mcu = build(&SKETCH);
+    let rails = mcu.rails;
+    let vcc = mcu.nets().voltage(rails.vcc, rails.gnd).unwrap();
+    let mut expected = Vec::new();
+    for (input, pin) in inputs {
+        // Half a step above the code.
+        let code = 50 + 80 * u32::from(input);
+        let net = mcu.pad(pin).unwrap();
+        mcu.sim.add_source(net, rails.gnd, (f64::from(code) + 0.5) * vcc / 1024.0);
+        expected.push(format!("{code}\r\n"));
+    }
+    let lengths: Vec<usize> = expected.iter().map(String::len).collect();
+    let read = move |mut b: Bench| async move {
+        b.open().await;
+        let mut lines = Vec::new();
+        for ((input, _), length) in inputs.into_iter().zip(lengths) {
+            lines.push(String::from_utf8(b.ask(&[input], length).await).unwrap());
+        }
+        lines
+    };
+    let (lines, ran) = run_on(&mut mcu, read);
+    ran.unwrap();
+    assert_eq!(lines, Some(expected));
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `analogWrite` sets up a PWM on Timer/Counter0, 1, 3 and 4. That of
+/// Timer/Counter0 is a fast PWM, high for one count more than the value of 256.
+/// The others count up and down to 255, and are high for the value of 255
+/// (Atmel-7766J sections 13.6.3, 14.8.4 and 15.8.3).
+#[test]
+fn a_sketch_drives_its_pwm_outputs() {
+    let mut mcu = build(&SKETCH);
+    let (_, ran) = run_on(&mut mcu, |b| async move { b.cx.delay(Time::from_ms(10)).await });
+    ran.unwrap();
+    let fast = |value: f64| (value + 1.0) / 256.0;
+    let up_and_down = |value: f64| value / 255.0;
+    for (pin, expected) in [
+        ("PD0", fast(32.0)),
+        ("PC6", up_and_down(64.0)),
+        ("PD7", up_and_down(96.0)),
+        ("PB5", up_and_down(128.0)),
+        ("PB6", up_and_down(160.0)),
+        ("PB7", fast(192.0)),
+        ("PC7", up_and_down(224.0)),
+    ] {
+        let duty = duty(mcu.nets().history(mcu.pad(pin).unwrap()));
+        assert!((duty - expected).abs() < 1e-4, "{pin}: {duty}, not {expected}");
+    }
+}
+
+/// The sketch passes bytes between USB and the USART, on PD2 and PD3.
+#[test]
+fn a_sketch_passes_bytes_between_usb_and_serial1() {
+    let mut mcu = build(&SKETCH);
+    let [rxd, txd] = ["PD2", "PD3"].map(|pin| mcu.pad(pin).unwrap());
+    let mut adapter = mcu.sim.build_component("J2", None).on(mcu.rails);
+    let mut serial = SerialPort::new(&mut adapter, rxd, txd, 115_200);
+    let pass = move |mut b: Bench| async move {
+        b.open().await;
+        b.usb.send(b"to serial").await;
+        let out = serial.receive_bytes(9).await;
+        serial.send(b"to usb").await;
+        (out, b.usb.receive_bytes(6).await)
+    };
+    let (passed, ran) = run_on(&mut mcu, pass);
+    ran.unwrap();
+    assert_eq!(passed, Some((b"to serial".to_vec(), b"to usb".to_vec())));
 }

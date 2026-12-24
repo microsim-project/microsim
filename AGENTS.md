@@ -54,8 +54,8 @@ Only what the names do not say:
   core's ignored tests, and riscv-arch-test, from which
   `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
   core's tests. It also has Arduino's core for AVR and LUFA, from which
-  `avr/tests/firmware/build.sh` builds the Leonardo's boot loader and two of
-  LUFA's demos:
+  `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot loader and
+  two of LUFA's demos:
 
   ```sh
   git submodule update --init vendor
