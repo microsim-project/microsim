@@ -6,7 +6,7 @@
 //!
 //! The PY32F040's USARTs work the same: PY32F040 Reference Manual V0.2 chapter
 //! 30, which says the same of these modes. Its USART1 and USART2 have LIN,
-//! IrDA and smartcard mode as well, which are not modelled.
+//! IrDA and smartcard mode as well, of which LIN mode alone is modelled.
 
 pub use microsim_stm32::usart::f4::*;
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
@@ -44,6 +44,7 @@ const F030: Traits = Traits {
     rts_checks_receiver: true,
     bytes: true,
     without_clock: true,
+    modes: false,
 };
 
 /// The PY32F040's USART1 and USART2, which have all functions.
@@ -51,7 +52,6 @@ const F030: Traits = Traits {
 /// PY32F040 Reference Manual V0.2 sections 30.5.5 and 30.5.6.
 const F040: Traits = Traits {
     cr2: &[
-        (1 << 14 | 0b11 << 5, "USART LIN mode (LINEN, LBDIE and LBDL)"),
         (1 << 12, "a half stop bit in USART_CR2, for smartcard mode"),
         (!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2"),
     ],
@@ -61,6 +61,7 @@ const F040: Traits = Traits {
         (1 << 14, "a reserved ABRMOD of USART_CR3"),
         (!0x7FFF, "a reserved bit of USART_CR3"),
     ],
+    modes: true,
     ..F030
 };
 

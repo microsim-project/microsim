@@ -191,14 +191,130 @@ fn the_dma_serves_each_usart() {
     }
 }
 
+// ---- LIN mode ----
+
+/// USART1 in LIN mode with its receiver on, from cycle 100.
+fn lin(cr2: u32) -> Wired {
+    let mut w = wired(&USART1);
+    w.bench.at(100).set(reg::BRR, 16).set(reg::CR2, LINEN | cr2).set(reg::CR1, UE | TE | RE);
+    w
+}
+
+/// RM section 30.3.8.1: "13bit 0 will be sent as a break frame after setting
+/// SBK. A "1" is then sent to allow detection of the next start bit."
+#[test]
+fn in_lin_mode_a_break_is_13_bits_of_low_and_one_of_high() {
+    let mut w = lin(0);
+    w.bench.at(300).set(reg::CR1, UE | TE | RE | SBK).set(reg::DR, 0x55).at(800);
+    let mut expected = vec![(300, Level::Low), (300 + 13 * BIT, Level::High)];
+    expected.extend(frame(300 + 14 * BIT, 0x55, 8));
+    assert_eq!(w.changes(w.tx, 300), expected);
+    assert_eq!(w.bench.read(reg::CR1), UE | TE | RE);
+}
+
+/// RM section 30.3.8.2, figures 30-9 and 30-10, and section 30.5.5, LBDL: LBD
+/// is set after 10 or 11 bits of low "followed by a delimiter", for which the
+/// detector waits as long as it takes. A shorter run sets nothing.
+#[test]
+fn lbd_is_set_at_the_end_of_10_or_11_bits_of_low() {
+    for (lbdl, bits, is_break) in [
+        (0, 9, false),
+        (0, 10, true),
+        (0, 25, true),
+        (LBDL, 10, false),
+        (LBDL, 11, true),
+        (LBDL, 40, true),
+    ] {
+        let mut w = lin(lbdl);
+        w.send(300, vec![false; bits]);
+        let end = 300 + bits as u64 * BIT;
+        w.send(end, [true]);
+        w.bench.at(end - 1);
+        assert_eq!(w.bench.read(reg::SR) & LBD, 0, "{bits} bits, LBDL {lbdl:#x}");
+        w.bench.at(end + 2 * BIT);
+        assert_eq!(w.bench.read(reg::SR) & LBD != 0, is_break, "{bits} bits, LBDL {lbdl:#x}");
+    }
+}
+
+/// RM section 30.3.8.2: the detection "is completely independent of the USART
+/// receiver". Figure 30-11: a break during data 1, of which the receiver makes
+/// a character with a framing error, and data 2 after it is received.
+#[test]
+fn a_break_within_a_character_is_detected() {
+    let mut w = lin(0);
+    let data = [false, true, false, true].into_iter();
+    w.send(300, data.chain([false; 13]).chain([true]).chain(levels(0xA6)));
+    w.bench.at(300 + 10 * BIT);
+    assert_eq!(w.bench.read(reg::SR) & (RXNE | FE | LBD), RXNE | FE);
+    assert_eq!(w.bench.read(reg::DR), 0b101);
+    // The run of low goes from bit 4 to bit 16.
+    w.bench.at(300 + 17 * BIT + 1);
+    assert_eq!(w.bench.read(reg::SR) & (RXNE | FE | LBD), LBD);
+    w.bench.at(300 + 28 * BIT);
+    assert_eq!(w.bench.read(reg::SR) & (RXNE | FE), RXNE);
+    assert_eq!(w.bench.read(reg::DR), 0xA6);
+}
+
+/// RM section 30.5.5, LBDIE: "This controls the LBD in the USART_SR register".
+/// Section 30.5.1, LBD: cleared by writing 0.
+#[test]
+fn lbd_requests_the_interrupt_with_lbdie_until_0_is_written() {
+    let mut w = lin(0);
+    w.send(300, vec![false; 13]);
+    w.send(300 + 13 * BIT, [true]);
+    w.bench.at(520);
+    // Without the character that the receiver made of the break.
+    w.bench.read(reg::DR);
+    assert!(!w.bench.requests(w.irq));
+    w.bench.set(reg::CR2, LINEN | LBDIE);
+    assert!(w.bench.requests(w.irq));
+    w.bench.set(reg::SR, !LBD);
+    assert!(!w.bench.requests(w.irq));
+    assert_eq!(w.bench.read(reg::SR) & LBD, 0);
+}
+
+/// RM section 30.3.8.2: "If LIN mode is not activated (LINEN=0) ... no
+/// disconnect detection is performed", nor with the receiver off.
+#[test]
+fn a_break_sets_no_lbd_without_linen_or_re() {
+    for (cr2, cr1) in [(0, UE | RE), (LINEN, UE | TE)] {
+        let mut w = wired(&USART1);
+        w.bench.at(100).set(reg::BRR, 16).set(reg::CR2, cr2).set(reg::CR1, cr1);
+        w.send(300, vec![false; 13]);
+        w.send(300 + 13 * BIT, [true]);
+        w.bench.at(600);
+        assert_eq!(w.bench.read(reg::SR) & LBD, 0);
+    }
+}
+
+/// RM section 30.3.8: CLKEN, STOP and HDSEL "must remain bit 0", and section
+/// 30.3.8.1 has "M=0".
+#[test]
+fn lin_mode_is_refused_with_the_settings_that_it_excludes() {
+    for (offset, value) in [
+        (reg::CR1, UE | TE | RE | M),
+        (reg::CR2, LINEN | CLKEN),
+        (reg::CR2, LINEN | STOP),
+        (reg::CR3, HDSEL),
+        (reg::CR3, ABREN),
+    ] {
+        let mut w = wired(&USART1);
+        w.bench.at(100).set(reg::BRR, 16).set(reg::CR2, LINEN);
+        if offset == reg::CR1 {
+            assert!(w.bench.refused(offset, value).contains("LIN mode"));
+        } else {
+            let text = w.bench.set(offset, value).refused(reg::CR1, UE | TE | RE);
+            assert!(text.contains("LIN mode"), "{text}");
+        }
+    }
+}
+
 /// RM section 30.2: USART1 and USART2 support all functions. Those without a
 /// model are refused by name.
 #[test]
 fn what_usart1_has_more_is_refused() {
     let mut w = wired(&USART1);
     for (offset, value, what) in [
-        (reg::CR2, 1 << 14, "LIN"),
-        (reg::CR2, 1 << 6, "LIN"),
         (reg::CR2, 1 << 12, "smartcard"),
         (reg::CR2, 1 << 7, "reserved"),
         (reg::CR3, 1 << 5, "smartcard"),
