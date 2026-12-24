@@ -17,6 +17,7 @@ const RCC_IOPENR: u32 = 0x4002_1034;
 const RCC_APBENR1: u32 = 0x4002_103C;
 const RCC_APBENR2: u32 = 0x4002_1040;
 const GPIOB_MODER: u32 = 0x5000_0400;
+const TIM16: u32 = 0x4001_4400;
 const TIM17: u32 = 0x4001_4800;
 const USART3: u32 = 0x4000_4800;
 const USART4: u32 = 0x4000_4C00;
@@ -287,6 +288,36 @@ fn usart3_usart4_and_lpuart1_show_at_bits_0_to_2_of_itline29() {
     b.enable(RCC_APBENR1, 0b111 << 18);
     b.transmitting(USART4, 0x10).transmitting(LPUART1, 0x1000);
     assert_eq!(b.itline(29), Ok(0b110));
+}
+
+/// A timer channel whose CC1E is clear gives the IRTIM a low, so IR_OUT stays
+/// high, with SYSCFG clocked or not.
+///
+/// RM0444 rev 6 chapter 27 leaves both open. A revision B STM32G071 on a
+/// NUCLEO-G071RB keeps IR_OUT high with TIM17 in PWM mode and CC1E clear, or
+/// with TIM16 forced active and CC1E clear, where both set make IR_OUT follow
+/// the carrier. With SYSCFG's clock disabled in RCC_APBENR2, IR_OUT follows a
+/// PWM carrier as before (ENG-1147, 2026-12-24).
+#[test]
+fn a_channel_with_cc1e_clear_gives_the_irtim_a_low() {
+    // RM0444 rev 6 sections 5.4.13 and 5.4.16: GPIOBEN, SYSCFGEN, TIM16EN and
+    // TIM17EN. PB9 carries IR_OUT at AF0. Section 23.4: ARR, CCR1, PWM mode 1
+    // and CEN.
+    for (tim16, tim17) in [(CC1E, 0), (0, CC1E)] {
+        let mut b = bench();
+        b.set(RCC_IOPENR, 1 << 1).enable(RCC_APBENR2, 1 | 0b11 << 17);
+        let moder = b.mcu.read(GPIOB_MODER, Size::Word).unwrap();
+        b.set(GPIOB_MODER, moder & !(0b11 << 18) | 0b10 << 18);
+        b.set(TIM16 + TIM_CCMR1, FORCED_ACTIVE).set(TIM16 + TIM_CCER, tim16);
+        b.set(TIM16 + TIM_BDTR, MOE);
+        b.set(TIM17 + 0x2C, 9).set(TIM17 + 0x34, 5).set(TIM17 + TIM_CCMR1, 0b110 << 4);
+        b.set(TIM17 + TIM_CCER, tim17).set(TIM17 + TIM_BDTR, MOE).set(TIM17, 1);
+        let pb9 = b.mcu.pad("PB9").unwrap();
+        for _ in 0..20 {
+            b.settle();
+            assert_eq!(b.mcu.nets().level(pb9), Level::High, "{tim16} {tim17}");
+        }
+    }
 }
 
 /// IR_MOD's 10 selects USART4's TX as the envelope on the STM32G071, and

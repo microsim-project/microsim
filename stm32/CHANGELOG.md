@@ -4,6 +4,8 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: a timer channel whose output is disabled gives the IRTIM a low,
+  as a revision B chip's does, where IR_OUT was at an unknown level.
 - STM32G071: LPUART1's transmitter ends its fractional bits as a revision B
   chip does, ⌊(2n - 1) × LPUARTDIV / 512⌋ + ⌈⌊LPUARTDIV / 256⌋ / 2⌉ cycles
   after a run of frames begins, where it ended them at ⌊n × LPUARTDIV / 256⌋.

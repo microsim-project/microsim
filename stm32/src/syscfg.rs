@@ -30,13 +30,16 @@
 //! carrier, NANDed with the envelope that IR_MOD selects, TIM16's CH1,
 //! USART1's TX or USART2's TX, and inverted while IR_POL is set (figure 217).
 //! The inputs are the signals that the timers and USARTs give their pins. An
-//! input that is neither high nor low, such as a channel whose output is
-//! disabled, leaves IR_OUT at a level nobody knows, unless the other input is
-//! low. IR_OUT follows its inputs at the cycle they change, whether or not
-//! SYSCFG is clocked.
-// TODO: measure on hardware: whether IR_OUT follows its inputs with SYSCFG's
-// clock disabled in RCC_APBENR2, and what TIMx_OC1 gives the IRTIM while
-// CC1E is clear (the model: it follows, and the level is unknown).
+//! input that is neither high nor low, such as a USART's TX while its
+//! transmitter is off, leaves IR_OUT at a level nobody knows, unless the other
+//! input is low. So does a timer channel whose output is disabled on the C0.
+//! On the G0 it gives the IRTIM a low, as a revision B STM32G071 on a
+//! NUCLEO-G071RB does with CC1E clear. IR_OUT follows its inputs at the cycle
+//! they change, whether or not SYSCFG is clocked, as that chip's does with
+//! SYSCFG's clock disabled in RCC_APBENR2.
+// TODO: measure on hardware: what a disabled timer channel gives the C0's
+// IRTIM, and what the G071's makes of forced outputs, which it does not NAND
+// as RM0444 rev 6 figure 278 draws it.
 //!
 //! SYSCFG_ITLINEx shows the sources that request interrupt line x (sections
 //! 9.1.4 to 9.1.30). A source's bit is set while it requests the line, that
@@ -135,6 +138,9 @@ pub struct Layout {
     sram_pef: bool,
     /// The family has SYSCFG_CFGR3.
     cfgr3: bool,
+    /// A timer channel whose output is disabled gives the IRTIM a low, rather
+    /// than a level nobody knows.
+    disabled_channel_low: bool,
 }
 
 /// The STM32C0's: RM0490 rev 6 sections 9.1.1 and 9.1.2.
@@ -144,6 +150,7 @@ pub const C0: Layout = Layout {
     locks: LOCKUP_LOCK,
     sram_pef: false,
     cfgr3: true,
+    disabled_channel_low: false,
 };
 
 /// The STM32G0's: RM0444 rev 6 sections 8.1.1 and 8.1.2. The bits of the
@@ -163,6 +170,8 @@ pub const G0: Layout = Layout {
     locks: LOCKUP_LOCK | SRAM_PARITY_LOCK | PVD_LOCK | ECC_LOCK,
     sram_pef: true,
     cfgr3: false,
+    // As a revision B STM32G071 on a NUCLEO-G071RB has it.
+    disabled_channel_low: true,
 };
 
 /// The model of the STM32C0's SYSCFG.
@@ -416,7 +425,8 @@ pub fn add(
 /// an input in use.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let (cfgr1, irtim) = cx.regs(|regs| (regs.cfgr1, regs.irtim));
+        let (cfgr1, irtim, low) =
+            cx.regs(|regs| (regs.cfgr1, regs.irtim, regs.layout.disabled_channel_low));
         let (remaps, fast) = cx.regs(|regs| (regs.remaps.clone(), regs.fast.clone()));
         for (remap, driver) in remaps {
             cx.drive(driver, if cfgr1 & remap.bit != 0 { Drive::High } else { Drive::Low });
@@ -428,8 +438,16 @@ async fn behaviour(cx: Cx<Regs>) {
         let mut waits = vec![cx.written()];
         if let Some(irtim) = irtim {
             // The reserved value 11 is refused.
-            let envelope = irtim.envelopes[((cfgr1 & IR_MOD) >> IR_MOD.trailing_zeros()) as usize];
-            let level = ir_out(cx.level(irtim.carrier), cx.level(envelope), cfgr1 & IR_POL != 0);
+            let mode = ((cfgr1 & IR_MOD) >> IR_MOD.trailing_zeros()) as usize;
+            let envelope = irtim.envelopes[mode];
+            // A timer's channel that nothing drives, its output disabled,
+            // gives the G0's IRTIM a low.
+            let timer = |net| match cx.level(net) {
+                Level::Floating if low => Level::Low,
+                level => level,
+            };
+            let envelope_level = if mode == 0 { timer(envelope) } else { cx.level(envelope) };
+            let level = ir_out(timer(irtim.carrier), envelope_level, cfgr1 & IR_POL != 0);
             cx.drive(irtim.output, level);
             waits.extend([cx.changed(irtim.carrier), cx.changed(envelope)]);
         }
