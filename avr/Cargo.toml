@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["avr", "atmega328p", "arduino", "emulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-desc.workspace = true
@@ -21,6 +23,10 @@ microsim-asm.workspace = true
 microsim-atdf.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

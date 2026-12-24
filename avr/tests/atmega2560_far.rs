@@ -8,14 +8,13 @@
 //! the handler saw. UBRR0 = 25 makes a bit 416 cycles, 26 us at 16 MHz:
 //! 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::crystal;
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/far.elf");
 

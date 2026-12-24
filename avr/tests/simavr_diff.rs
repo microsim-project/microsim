@@ -6,9 +6,6 @@
 //! are ignored by default. Run them with
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,6 +14,8 @@ use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_avr::atmega2560;
 use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::crystal;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 

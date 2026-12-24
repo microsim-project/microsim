@@ -6,14 +6,13 @@
 //! 9600 Bd. Nothing is on the bus. On an Arduino Mega 2560 it wrote the
 //! table below, which the source records.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::crystal;
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-timing.elf");
 

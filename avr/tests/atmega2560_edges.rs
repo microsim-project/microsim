@@ -6,9 +6,6 @@
 //! and PCIF2 with DIDR2, PCMSK2 and PCICR. It writes them on USART0's TXD,
 //! PE1, at 4800 Bd.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
@@ -16,6 +13,8 @@ use microsim_core::sim::Time;
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::crystal;
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/analog-edges.elf");
 

@@ -1,7 +1,5 @@
 //! Parts built by name, with every family enabled.
 
-#![cfg(feature = "full")]
-
 use microsim_core::Part;
 use microsim_core::chip::oscillator::{Pins, add_crystal};
 use microsim_core::chip::{BuildError, Die};

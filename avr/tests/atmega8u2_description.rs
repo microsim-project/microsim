@@ -2,11 +2,10 @@
 //! Every difference is a mistake in one of the two, and is listed here with
 //! the section of Atmel-7799E, the datasheet, that decides which.
 
-mod witness;
-
 use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
-use witness::{
+
+use crate::witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
     lock_differences, speed_grade, supply_pins,
 };

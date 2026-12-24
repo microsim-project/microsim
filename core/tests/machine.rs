@@ -1,10 +1,6 @@
 //! What a `Machine` does with any core: when the core runs, sleeps and
 //! waits, timed in its clock's cycles.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::task::Waker;
@@ -24,7 +20,9 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, 
 use microsim_core::sim::{Builder, Cpu, Id, Rate, Sim, Stop, Time, join};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_loader::{LoadError, Segment};
-use toy::{Config, Done, Op, Toy};
+
+use crate::toy;
+use crate::toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
 const DEV: u32 = 0x4000_0000;

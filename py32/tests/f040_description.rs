@@ -5,7 +5,7 @@
 
 use microsim_desc::Chip;
 
-mod svd;
+use crate::svd;
 
 /// The PY32F040's description, as the crate's files give it.
 fn description() -> Chip {

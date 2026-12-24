@@ -1,10 +1,6 @@
 //! Tests of a USB function inside a chip, in a peripheral with a clock of its
 //! own. They cite the USB 2.0 specification of 27 April 2000.
 
-#[path = "../../core/tests/support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,7 +13,8 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_proto::usb::packet::{DataPid, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint, Failure, Function, Host, InReply, OutReply};
 use microsim_proto::usb::{Connection, Pins};
-use toy::{Config, Toy};
+
+use crate::toy::{Config, Toy};
 
 /// The frequency of the CPU's clock, whose edges are not those of the bits.
 const CPU_HZ: u64 = 16_000_000;

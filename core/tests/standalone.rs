@@ -1,10 +1,6 @@
 //! What a `Standalone` chip offers a test: its time, its nets, and the bus
 //! as a debugger reaches it.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 
 use microsim_core::chip::{SharedState, Standalone};
@@ -12,7 +8,9 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Builder, Time};
-use toy::{Config, Op, Toy};
+
+use crate::toy;
+use crate::toy::{Config, Op, Toy};
 
 /// Where [`Latch`] is on the bus.
 const LATCH: u32 = 0x4000_0000;

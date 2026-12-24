@@ -6,11 +6,11 @@
 //! `w65c02s` is a witness, not hardware. Where it disagrees with the
 //! W65C02S datasheet, [`DISAGREEMENTS`] says why.
 
-mod witness;
-
 use microsim_wdc::Registers;
 use w65c02s::{State, System, W65C02S};
-use witness::{Ram, run_core, state};
+
+use crate::witness;
+use crate::witness::{Ram, run_core, state};
 
 // Where the two disagree on the address of a cycle whose data is thrown away,
 // the core follows SingleStepTests, which says its generator "conforms to

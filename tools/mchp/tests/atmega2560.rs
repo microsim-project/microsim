@@ -3,7 +3,6 @@
 //! cycle count must agree. At the end, so must SRAM.
 //!
 //! A disagreement is a mistake on one side. The datasheet decides which.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::path::Path;
 

@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["pcb", "netlist", "electronics", "simulator", "microsim"]
 categories = ["embedded", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-core.workspace = true
@@ -26,6 +28,10 @@ toml.workspace = true
 
 [dev-dependencies]
 microsim-registry = { workspace = true, features = ["avr", "rp", "stm32"] }
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

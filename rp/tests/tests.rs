@@ -1,0 +1,4 @@
+//! The integration tests of `microsim-rp`, as one binary. A file next to this
+//! one runs only if it is a module here.
+
+mod boot_rom;

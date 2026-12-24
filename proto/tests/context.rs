@@ -1,9 +1,5 @@
 //! Tests of [`Context`] inside a chip's peripheral.
 
-#[path = "../../core/tests/support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -14,7 +10,8 @@ use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, PeripheralId, P
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Builder, Time};
 use microsim_proto::Context;
-use toy::{Config, Toy};
+
+use crate::toy::{Config, Toy};
 
 /// A peripheral without registers.
 #[derive(Clone)]

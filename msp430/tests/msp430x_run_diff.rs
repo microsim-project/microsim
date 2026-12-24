@@ -14,14 +14,13 @@
 //! on because the sources disagree, such as symbolic mode in an X-form
 //! instruction.
 
-mod trace;
-
 use microsim_asm::msp430_asm;
 use microsim_loader::{EM_MSP430, parse_elf};
 use microsim_msp430::bare::{Machine, Stepped};
 use microsim_msp430::cpux::{Cpux, Registers};
 use microsim_msp430::flag;
-use trace::{Record, disagreement, simulator_sr, trace};
+
+use crate::trace::{Record, disagreement, simulator_sr, trace};
 
 /// The most steps a program runs.
 const MAX_STEPS: u32 = 100_000;

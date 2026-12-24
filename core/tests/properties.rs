@@ -7,16 +7,14 @@
 //! The circuits come from a fixed seed, so every run of the tests checks the
 //! same ones. `PROPTEST_RNG_SEED` and `PROPTEST_CASES` ask for others.
 
-#[path = "support/circuit.rs"]
-mod circuit;
-
-use circuit::{END, Run, circuit, edgy, in_order, shuffled, time};
 use microsim_core::Fault;
 use microsim_core::finding::FindingKind;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
+
+use crate::circuit::{END, Run, circuit, edgy, in_order, shuffled, time};
 
 /// Proptest's configuration, with a fixed seed unless one is asked for.
 fn config() -> ProptestConfig {

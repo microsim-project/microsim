@@ -9,12 +9,18 @@ repository.workspace = true
 keywords = ["i2c", "spi", "onewire", "usb", "microsim"]
 categories = ["embedded", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-core.workspace = true
 
 [dev-dependencies]
 microsim-loader.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

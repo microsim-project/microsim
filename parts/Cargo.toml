@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["electronics", "simulator", "sensor", "flash", "microsim"]
 categories = ["embedded", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [features]
 default = ["clock", "io", "logic", "memory", "passive", "rtc", "sensor"]
@@ -40,16 +42,8 @@ microsim-asm.workspace = true
 microsim-avr = { path = "../avr" }
 
 [[test]]
-name = "avr_24lc256"
-required-features = ["memory"]
-
-[[test]]
-name = "avr_hc595"
-required-features = ["logic"]
-
-[[test]]
-name = "avr_mcp23s17"
-required-features = ["io"]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

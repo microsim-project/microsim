@@ -13,13 +13,12 @@
 //! are compared in their low 16 bits. It takes the words that are no
 //! instruction of the CPU as CPUX's, so illegal words are not compared.
 
-mod trace;
-
 use microsim_asm::msp430_asm;
 use microsim_loader::{EM_MSP430, parse_elf};
 use microsim_msp430::bare::{Machine, RAM_SIZE, Stepped};
 use microsim_msp430::{Registers, flag};
-use trace::{Record, disagreement, simulator_sr, trace};
+
+use crate::trace::{Record, disagreement, simulator_sr, trace};
 
 /// The most steps a program runs.
 const MAX_STEPS: u32 = 100_000;

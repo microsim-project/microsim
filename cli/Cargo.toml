@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["simulator", "emulator", "firmware", "microcontroller", "cli"]
 categories = ["command-line-utilities", "embedded", "emulators"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [[bin]]
 name = "microsim"
@@ -17,6 +19,10 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 microsim = { workspace = true, features = ["avr", "stm32", "devices"] }
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

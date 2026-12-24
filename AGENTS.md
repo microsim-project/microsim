@@ -95,6 +95,13 @@ model. Read what it says from the extract, never from memory.
 - Test against what the datasheet says, not against what the code does.
 - Name tests as sentences that state the behaviour:
   `erased_eeprom_reads_as_all_ones`.
+- The integration tests of a crate are one binary, `tests/tests.rs`, so that
+  they run in parallel. Add a `mod` line there for each new file in `tests`, or
+  it does not run. To run one file, name its module:
+
+  ```sh
+  cargo test -p microsim-stm32 --test tests blink::
+  ```
 - The differential tests against simavr, Unicorn, Hazard3's RTL, ucsim_stm8,
   GDB's MSP430 simulator and Microchip's simulator are `#[ignore]`d. `nix
   develop` sets `SIMAVR_TRACE`, `UNICORN_TRACE`, `HAZARD3_TRACE`, `UCSIM_TRACE`

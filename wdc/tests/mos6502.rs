@@ -6,13 +6,13 @@
 //! time, so the bus cycles are not compared. Where it disagrees with the
 //! W65C02S datasheet, [`DISAGREEMENTS`] says why.
 
-mod witness;
-
 use microsim_wdc::Registers;
 use mos6502::cpu::CPU;
 use mos6502::instruction::W65C02S;
 use mos6502::registers::{StackPointer, Status};
-use witness::{Ram, run_core, state};
+
+use crate::witness;
+use crate::witness::{Ram, run_core, state};
 
 /// BBR and BBS, which mos6502 gives five cycles whether they branch or not.
 const BIT_BRANCH: &str = "BBR and BBS take five cycles, one more if they branch and another if to \

@@ -2,10 +2,6 @@
 //! has reached, whether the reset comes from outside, from a peripheral that
 //! holds the chip in reset, or from the core.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 
 use microsim_core::FindingKind;
@@ -19,7 +15,9 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Stop, Time};
 use microsim_core::units::{Frequency, Voltage};
-use toy::{Config, Done, Op, RESET_REQUEST, Toy};
+
+use crate::toy;
+use crate::toy::{Config, Done, Op, RESET_REQUEST, Toy};
 
 /// Where the counter is on the bus.
 const CNT: u32 = 0x4000_0000;

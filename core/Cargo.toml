@@ -15,6 +15,8 @@ keywords = [
 ]
 categories = ["simulation", "embedded"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 futures-util.workspace = true
@@ -22,6 +24,10 @@ microsim-loader.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

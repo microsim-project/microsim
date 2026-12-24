@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["msp430", "ti", "emulator", "simulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-desc.workspace = true
@@ -21,6 +23,10 @@ microsim-devices.workspace = true
 microsim-msp430-gcc.workspace = true
 microsim-parts.workspace = true
 microsim-proto.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

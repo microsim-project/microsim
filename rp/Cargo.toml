@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["rp2040", "raspberry-pi", "pico", "emulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-arm.workspace = true
@@ -20,6 +22,10 @@ microsim-loader.workspace = true
 microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [[bench]]
 name = "rp2040"

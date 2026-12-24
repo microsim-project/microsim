@@ -2,10 +2,6 @@
 //! for it as it starts, and does not run without one. A clock on one of its
 //! pins may come later.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit, external_clock};
@@ -23,7 +19,8 @@ use microsim_core::sim::net::{
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Finding, FindingKind};
-use toy::{Config, Done, Op, Toy};
+
+use crate::toy::{Config, Done, Op, Toy};
 
 /// Where [`Tuned`] is on the bus. A read reads its `hz`.
 const TUNED: u32 = 0x4000_0000;

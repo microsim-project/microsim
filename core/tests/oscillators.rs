@@ -2,10 +2,6 @@
 //! counts the oscillator's edges, and acts at their times, between the
 //! chip's edges.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -17,7 +13,8 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time, join};
-use toy::{Config, Done, Op, Toy};
+
+use crate::toy::{Config, Done, Op, Toy};
 
 /// Where the peripheral is on the bus.
 const TOGGLER: u32 = 0x4000_0000;

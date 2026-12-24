@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 repository.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [lib]
 proc-macro = true
@@ -18,6 +20,10 @@ syn = "3"
 
 [dev-dependencies]
 microsim-loader.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

@@ -7,9 +7,6 @@
 //! set. It writes them on USART0's TXD, PE1, at 4800 Bd. Each is something the
 //! datasheet leaves open or gives only loosely, and the model takes a side on.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
@@ -17,6 +14,8 @@ use microsim_core::sim::Time;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::crystal;
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/analog.elf");
 

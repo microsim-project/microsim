@@ -5,9 +5,6 @@
 //! firmware with `tests/firmware/build.sh`, the expected results with
 //! `firmware/build.sh` in the repository root.
 
-#[path = "support/crystal.rs"]
-mod crystal;
-
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_loader::{EM_AVR, parse_elf};
 
@@ -73,6 +70,8 @@ fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
+
+use crate::crystal;
 
 const CYCLE_PS: u64 = 62_500;
 const OVERFLOW_CYCLES: u64 = 256 * 1024;

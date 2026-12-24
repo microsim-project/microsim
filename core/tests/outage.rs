@@ -1,10 +1,6 @@
 //! What a chip does while its supply is off and when it returns: nothing, and
 //! a start as at power-on.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 
 use microsim_core::FindingKind;
@@ -19,7 +15,9 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
-use toy::{Config, Done, Op, Toy};
+
+use crate::toy;
+use crate::toy::{Config, Done, Op, Toy};
 
 /// Where the [`Port`] is on the bus. Counts its reads.
 const COUNT: u32 = 0x4000_0000;

@@ -1,10 +1,6 @@
 //! What a chip does with a peripheral in a clock domain of its own: it
 //! counts its domain's cycles, and is frozen while the domain is stopped.
 
-#[path = "support/toy.rs"]
-#[expect(dead_code, reason = "these tests use only part of the toy core")]
-mod toy;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::task::Waker;
@@ -18,7 +14,8 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Builder, Time, join};
-use toy::{Config, Done, Op, Toy};
+
+use crate::toy::{Config, Done, Op, Toy};
 
 /// Where the peripherals are on the bus.
 const TICKER: u32 = 0x4000_0000;

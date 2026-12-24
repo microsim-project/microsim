@@ -3,11 +3,10 @@
 //! is listed here with the section of the datasheet that decides which:
 //! DS40002061B for the 328P and DS40002065A for the 168P.
 
-mod witness;
-
 use microsim_core::units::Voltage;
 use microsim_desc::{Chip, Reset};
-use witness::{
+
+use crate::witness::{
     atdf, atdf_boot_words, atdf_signature, avr_core, differences, fuse_differences,
     lock_differences, speed_grade, supply_pins,
 };

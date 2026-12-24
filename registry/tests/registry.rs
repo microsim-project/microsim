@@ -1,7 +1,5 @@
 //! The registry of parts, with every family enabled.
 
-#![cfg(feature = "full")]
-
 use microsim_registry::registry::{Family, find, parts};
 
 /// A part of each family is found by its ordering code, in any case, with

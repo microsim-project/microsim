@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["riscv", "hazard3", "rp2350", "emulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-core.workspace = true
@@ -16,6 +18,10 @@ microsim-loader.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

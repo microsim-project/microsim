@@ -7,9 +7,15 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 repository.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim = { workspace = true, features = ["avr"] }
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [[bench]]
 name = "board"

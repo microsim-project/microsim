@@ -6,9 +6,15 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 repository.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 roxmltree.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true

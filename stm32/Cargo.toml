@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["stm32", "arm", "cortex-m", "emulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [dependencies]
 microsim-desc.workspace = true
@@ -22,6 +24,10 @@ microsim-devices.workspace = true
 microsim-parts.workspace = true
 microsim-proto.workspace = true
 microsim-svd.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [[bench]]
 name = "cores"

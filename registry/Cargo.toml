@@ -9,6 +9,8 @@ repository.workspace = true
 keywords = ["simulator", "microcontroller", "firmware", "microsim"]
 categories = ["embedded", "simulation"]
 exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -35,6 +37,10 @@ microsim-py32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-stm32 = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [lints]
 workspace = true
