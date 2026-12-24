@@ -118,7 +118,7 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
 /// What a flash holds that firmware in `elf` was written to, from its
 /// start, where the XIP address window begins.
 fn flash_image(elf: &[u8]) -> Vec<u8> {
-    let mut image = vec![0xFF; 0x4000];
+    let mut image = vec![0xFF; 0x8000];
     for segment in parse_elf(elf, EM_ARM).unwrap() {
         let at = (segment.addr - 0x1000_0000) as usize;
         image[at..at + segment.data.len()].copy_from_slice(&segment.data);
@@ -361,4 +361,35 @@ fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button
     for (&(toggle, _), press) in history[3..].iter().zip(presses) {
         assert!(toggle > press && toggle - press < Time::from_us(50), "{:?}", toggle - press);
     }
+}
+
+/// Firmware written with the Pico SDK, unchanged, divides and prints the
+/// results on a Raspberry Pi Pico's UART0.
+///
+/// The firmware, `firmware/sdk/divide.c`, divides signed and unsigned numbers
+/// of 32 bits and unsigned ones of 64 with C's `/` and `%`. RP2040-datasheet
+/// build 4c5ccacb2c2f section 2.3.1.5: "the default divider AEABI support maps
+/// C level / and % to the hardware divider". The results expected are those of
+/// the same divisions here.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_divides_and_prints_on_the_picos_uart() {
+    let (a, b) = (-1_000_000_007i32, 12_345i32);
+    let (c, d) = (4_000_000_007u32, 12_345u32);
+    let (e, f) = (1_000_000_000_000_000_003u64, 1_000_003u64);
+    // The SDK sends a carriage return before each line feed.
+    let expected = format!("{} {}\r\n{} {}\r\n{} {}\r\n", a / b, a % b, c / d, c % d, e / f, e % f);
+    let mut chip = pico(&flash_image(include_bytes!("firmware/divide.elf")));
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.add_component("adapter", None);
+    chip.sim.set_rails(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
+    let length = expected.len();
+    let session = bench.spawn(|_| async move { adapter.receive_bytes(length).await });
+    chip.sim.advance_to(Time::from_ms(50)).unwrap();
+    let printed = chip.sim.take_result(&session).expect("the firmware printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+    let findings = chip.sim.findings();
+    assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
 }

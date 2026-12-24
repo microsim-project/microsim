@@ -55,7 +55,8 @@ Only what the names do not say:
   `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
   core's tests. It also has Arduino's core for AVR and two versions of LUFA,
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
-  loader, the Uno's USB to serial firmware and two of LUFA's demos:
+  loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
+  Pico SDK, with which `rp/tests/firmware/build.sh` builds a program:
 
   ```sh
   git submodule update --init vendor

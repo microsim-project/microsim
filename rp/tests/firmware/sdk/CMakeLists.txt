@@ -1,0 +1,14 @@
+# Test firmware for the RP2040 on a Raspberry Pi Pico, with the Pico SDK.
+# ../build.sh builds it.
+cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD pico)
+# It would be fetched to make files that the tests do not use.
+set(PICO_NO_PICOTOOL 1)
+include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
+project(sdk C CXX ASM)
+pico_sdk_init()
+
+add_executable(divide divide.c)
+target_link_libraries(divide pico_stdlib)
+# No debugging information, which has the paths of the machine that built it.
+target_link_options(divide PRIVATE -Wl,--strip-debug)

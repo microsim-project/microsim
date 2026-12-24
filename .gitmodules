@@ -23,3 +23,7 @@
 	path = vendor/lufa-100807
 	url = https://github.com/abcminiuser/lufa
 	shallow = true
+[submodule "vendor/pico-sdk"]
+	path = vendor/pico-sdk
+	url = https://github.com/raspberrypi/pico-sdk
+	shallow = true

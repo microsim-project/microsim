@@ -193,6 +193,9 @@
               pkgs.sdcc
               pkgs.pioasm
               pkgs.pkgsCross.msp430.buildPackages.gcc14
+              # What the Pico SDK builds with, apart from GCC.
+              pkgs.cmake
+              pkgs.python3
 
               # The differential tests' reference tracers, and what it
               # takes to rebuild them with the Makefiles in tools/.

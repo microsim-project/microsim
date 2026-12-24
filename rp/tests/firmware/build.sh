@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild the checked-in RP2040 test firmware.
-# Needs Rust with the thumbv6m-none-eabi target, and the network for the
-# crates that Cargo.lock names.
+# Needs Rust with the thumbv6m-none-eabi target, arm-none-eabi-g++ with newlib,
+# CMake, make and Python, and the network for the crates that Cargo.lock names.
 set -eu
 cd "$(dirname "$0")"
 
@@ -12,3 +12,15 @@ cd "$(dirname "$0")"
 for program in blink echo button; do
     cp "../../../target/rp-firmware/thumbv6m-none-eabi/release/$program" "$program.elf"
 done
+
+# A program for the same board with the Pico SDK, which divides and prints. The
+# SDK is a submodule: git submodule update --init vendor/pico-sdk
+sdk="$(cd ../../../vendor/pico-sdk && pwd)"
+if [ ! -f "$sdk/pico_sdk_init.cmake" ]; then
+    echo "fetch the Pico SDK: git submodule update --init vendor/pico-sdk" >&2
+    exit 1
+fi
+build=../../../target/rp-firmware/sdk
+PICO_SDK_PATH="$sdk" cmake -S sdk -B "$build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" --parallel
+cp "$build/divide.elf" divide.elf
