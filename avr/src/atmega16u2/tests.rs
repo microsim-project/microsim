@@ -8,7 +8,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
-use crate::testing::{Board, in_u1, load_elf_for, read_pd2};
+use crate::testing::{Board, in_u1, load_elf_for, pull_dm_down, read_pd2};
 use crate::{exint, usb, wdt};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
@@ -382,6 +382,7 @@ fn the_usb_device_attaches_at_d_plus_as_detach_is_cleared() {
     );
     let mut mcu = load_elf_for(board(), program);
     let dp = mcu.pad("DP").unwrap();
+    pull_dm_down(&mut mcu);
     assert_eq!(mcu.nets().level(dp), Level::Floating);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.nets().level(dp), Level::High);

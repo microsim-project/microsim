@@ -349,6 +349,14 @@ pub fn load_elf_for(config: impl Into<Board>, elf: &[u8]) -> Standalone {
     mcu
 }
 
+/// Pull D- of a USB device down, as the host on its bus does.
+pub fn pull_dm_down(mcu: &mut Standalone) {
+    let dm = mcu.pad("DM").unwrap();
+    let mut part = mcu.sim.build_component("J1", None).on(mcu.rails);
+    let driver = part.add_driver(dm, Electrical::PLACEHOLDER);
+    part.drive(driver, Drive::PullDown);
+}
+
 /// The bytes at the start of flash that the program of an ELF file holds.
 pub fn elf_flash(elf: &[u8]) -> Vec<u8> {
     let segments = parse_elf(elf, EM_AVR).unwrap();

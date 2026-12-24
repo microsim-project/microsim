@@ -1,0 +1,395 @@
+//! The USB device on a bus with a host, on the ATmega32U4 and the ATmega16U2,
+//! from Atmel-7766J chapters 21 and 22, and Atmel-7799E chapters 20 and 21.
+
+use microsim_core::Fault;
+use microsim_core::sim::TaskCx;
+use microsim_proto::usb::Pins;
+use microsim_proto::usb::packet::{Packet, TokenPid};
+use microsim_proto::usb::transaction::Host;
+
+use super::*;
+use crate::asm::Asm;
+use crate::mega::Standalone;
+use crate::pll::{PLLCSR, PLLFRQ};
+use crate::testing::{Board, build_for, in_peripheral, in_u1};
+use crate::{atmega16u2, atmega32u4, system};
+
+/// PLLCSR's PLLE with the prescaler that takes 16 MHz to 8 MHz: PINDIV on the
+/// ATmega32U4 and PLLP0 on the ATmega16U2.
+const PLL_32U4: u8 = 1 << 4 | 1 << 1;
+const PLL_16U2: u8 = 1 << 2 | 1 << 1;
+
+const KINDS: [Kind; 2] = [Kind::WithVbus, Kind::WithoutVbus];
+
+/// USBCON for a device that is awake, with the VBUS pad where there is one.
+fn awake(kind: Kind) -> u8 {
+    USBCON_USBE | if kind == Kind::WithVbus { USBCON_OTGPADE } else { 0 }
+}
+
+fn board(kind: Kind) -> Board {
+    let device = match kind {
+        Kind::WithVbus => atmega32u4::device(),
+        Kind::WithoutVbus => atmega16u2::device(),
+    };
+    let board = Board::new(device).crystal(16_000_000).unprogram("CKDIV8").unprogram("HWBE");
+    // The ATmega32U4 is shipped to start from its RC oscillator.
+    let board = if kind == Kind::WithVbus { board.fuse("CKSEL", 0b1111) } else { board };
+    board.skip_start_up()
+}
+
+fn ms(ms: u64) -> Time {
+    Time::from_ms(ms)
+}
+
+/// A chip with a device of `kind`, whose CPU runs `program`, on a bus with VBUS
+/// and a host that does `script`.
+fn on_a_bus<F: Future<Output = ()> + Send + 'static>(
+    kind: Kind,
+    program: impl FnOnce(&mut Asm),
+    script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
+) -> Standalone {
+    let mut mcu = build_for(board(kind), program);
+    let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
+    let vbus = mcu.pad("VBUS").ok();
+    let mut part = mcu.sim.build_component("J1", None).on(mcu.rails);
+    // The model's levels take no side between two pulls, so the host has only
+    // the pull-down of D-.
+    let pull_down = part.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    part.drive(pull_down, Drive::PullDown);
+    if let Some(vbus) = vbus {
+        let driver = part.add_driver(vbus, Electrical::PLACEHOLDER);
+        part.drive(driver, Drive::High);
+    }
+    let host = Host::new(&mut part, pins, "a USB host");
+    part.spawn(|cx| script(cx, host));
+    mcu
+}
+
+/// A device of `kind` that has attached to the bus at 2 ms, with its clock from
+/// the PLL, and a CPU that does nothing. The script runs from 3 ms on.
+fn attached<F: Future<Output = ()> + Send + 'static>(
+    kind: Kind,
+    script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
+) -> Standalone {
+    let mut mcu = on_a_bus(
+        kind,
+        |a| _ = a.halt(),
+        move |cx, host| async move {
+            cx.until(ms(3)).await;
+            script(cx, host).await;
+        },
+    );
+    set(&mut mcu, USBCON, USBCON_USBE | USBCON_FRZCLK);
+    set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
+    to(&mut mcu, ms(2)).unwrap();
+    set(&mut mcu, USBCON, awake(kind));
+    set(&mut mcu, UDCON, 0);
+    mcu
+}
+
+fn set(mcu: &mut Standalone, addr: u16, value: u8) {
+    mcu.write(addr.into(), Size::Byte, value.into()).unwrap();
+}
+
+fn get(mcu: &mut Standalone, addr: u16) -> u8 {
+    mcu.read(addr.into(), Size::Byte).unwrap() as u8
+}
+
+/// Read UDINT and clear its flags.
+fn take_udint(mcu: &mut Standalone) -> u8 {
+    let flags = get(mcu, UDINT);
+    set(mcu, UDINT, 0);
+    flags
+}
+
+fn to(mcu: &mut Standalone, time: Time) -> Result<(), Fault> {
+    mcu.advance_to(time).map(|_| ())
+}
+
+/// The fault that a chip of `kind` stops with as its peripheral `peripheral`
+/// faults with `fault`.
+fn fault(kind: Kind, peripheral: &str, fault: PeripheralFault) -> Result<(), Fault> {
+    let chip = if kind == Kind::WithVbus { "ATmega32U4" } else { "ATmega16U2" };
+    Err(in_u1(chip, in_peripheral(peripheral, fault)))
+}
+
+/// Section 22.18.1: EORSTI is "set by hardware when an "End Of Reset" has been
+/// detected by the USB controller", so not while the host still drives SE0.
+/// Section 22.4: "all the endpoints are disabled", and "the default control
+/// endpoint remains configured". Section 22.7: UADD "contains the default
+/// address 00h after a power-up or USB reset", and ADDEN is cleared "when an
+/// USB reset is received". Atmel-7799E sections 21.4, 21.7 and 21.18.2 say the
+/// same.
+#[test]
+fn a_reset_disables_the_endpoints_and_its_end_sets_eorsti() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |_, mut host| async move { host.reset().await });
+        // Endpoint 0 is a control endpoint and 1 a bulk IN one, of 8 bytes.
+        for (n, uecfg0) in [(0, 0), (1, 0b10 << 6 | 1)] {
+            set(&mut mcu, UENUM, n);
+            set(&mut mcu, UECONX, 1);
+            set(&mut mcu, UECFG0X, uecfg0);
+            set(&mut mcu, UECFG1X, 1 << 1);
+        }
+        set(&mut mcu, UDADDR, 5);
+        set(&mut mcu, UDADDR, UDADDR_ADDEN | 5);
+        to(&mut mcu, ms(3)).unwrap();
+        assert_eq!(get(&mut mcu, UDADDR), UDADDR_ADDEN | 5, "{kind:?}");
+
+        to(&mut mcu, ms(52)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSTI, 0, "{kind:?}: the reset goes on");
+        assert_eq!(get(&mut mcu, UDADDR), 0, "{kind:?}");
+        let enabled = [0, 1].map(|n| {
+            set(&mut mcu, UENUM, n);
+            (get(&mut mcu, UECONX), get(&mut mcu, UECFG1X), get(&mut mcu, UESTA0X) >> 7)
+        });
+        assert_eq!(enabled, [(1, 1 << 1, 1), (0, 1 << 1, 1)], "{kind:?}");
+
+        to(&mut mcu, ms(53) + Time::from_us(1)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_WAKEUPI | UDINT_EORSTI, "{kind:?}");
+    }
+}
+
+/// Section 22.4: a reset is "SE0 state with a minimum duration of 2.5µs", and
+/// Atmel-7799E section 21.4 "with a minimal duration of 100μs". One of 50 µs is
+/// too short for USB 2.0 section 7.1.7.5, which is a finding.
+#[test]
+fn the_atmega16u2_takes_se0_for_a_reset_after_100_us() {
+    let heard = |kind, us| {
+        let mut mcu = attached(kind, move |_, mut host| async move {
+            host.transceiver().send_reset(Time::from_us(us)).await;
+        });
+        mcu.sim.allow(FindingKind::Protocol);
+        to(&mut mcu, ms(4)).unwrap();
+        get(&mut mcu, UDINT) & UDINT_EORSTI != 0
+    };
+    assert!(heard(Kind::WithVbus, 50));
+    assert!(!heard(Kind::WithoutVbus, 99));
+    assert!(heard(Kind::WithoutVbus, 101));
+}
+
+/// Section 22.18.1: SOFI is "set by hardware when an USB "Start Of Frame" PID
+/// (SOF) has been detected", and FNUM is the "11-bits Frame Number", "provided
+/// in the last received SOF packet". Atmel-7799E sections 21.18.2, 21.18.5 and
+/// 21.18.6 say the same.
+#[test]
+fn a_start_of_frame_packet_sets_sofi_and_the_frame_number() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            host.sof(0x5A3).await;
+            cx.until(ms(4)).await;
+            host.sof(0x5A4).await;
+        });
+        for (time, frame) in [(4, 0x5A3), (5, 0x5A4)] {
+            to(&mut mcu, ms(time)).unwrap();
+            assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI | UDINT_SOFI, "{kind:?}");
+            let read = [UDFNUML, UDFNUMH].map(|addr| get(&mut mcu, addr));
+            assert_eq!(u16::from_le_bytes(read), frame, "{kind:?}");
+            assert_eq!(get(&mut mcu, UDMFN), 0, "{kind:?}");
+        }
+    }
+}
+
+/// Section 22.8: SUSPI is set "after a period of 3ms during which the USB line
+/// was inactive". Then WAKEUPI is "triggered as soon as there are non-idle
+/// patterns on the data lines", which clears SUSPI, and section 22.18.1 has
+/// EORSMI set by "a good "End Of Resume" signal initiated by the host". The bus
+/// is idle from 2 ms on, and the host resumes it for 20 ms from 8 ms on.
+/// Atmel-7799E sections 21.8 and 21.18.2 say the same.
+#[test]
+fn an_idle_bus_suspends_the_device_and_the_host_resumes_it() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, Time::from_us(4990)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}");
+        to(&mut mcu, Time::from_us(5010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_SUSPI, "{kind:?}");
+        to(&mut mcu, Time::from_us(8001)).unwrap();
+        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "{kind:?}");
+        to(&mut mcu, ms(28)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}: the resume goes on");
+        to(&mut mcu, Time::from_us(28_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI, "{kind:?}");
+    }
+}
+
+/// Section 21.7.3: with FRZCLK set, only WAKEUPI and VBUSTI may be triggered.
+/// Atmel-7799E section 20.4.3 has the others "detected only if the USB clock is
+/// enabled". A resume that goes on as the firmware lets the clock in again is
+/// heard to its end.
+#[test]
+fn with_frzclk_set_only_wakeupi_is_raised() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            host.sof(1).await;
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        to(&mut mcu, ms(4)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_WAKEUPI, "{kind:?}");
+        set(&mut mcu, UDINT, 0);
+        to(&mut mcu, ms(7)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}: no suspend is heard");
+        to(&mut mcu, ms(10)).unwrap();
+        set(&mut mcu, USBCON, awake(kind));
+        assert_eq!(get(&mut mcu, UDFNUML), 0, "{kind:?}: no frame was heard");
+    }
+}
+
+/// Section 21.12 has the firmware freeze the clock and disable the PLL during a
+/// suspend, and enable both again as WAKEUPI is set, while the host still
+/// resumes the bus.
+#[test]
+fn a_resume_is_heard_to_its_end_by_a_device_that_stopped_its_clock() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, ms(6)).unwrap();
+        assert_eq!(take_udint(&mut mcu), UDINT_SUSPI, "{kind:?}");
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        set(&mut mcu, PLLCSR, 0);
+        to(&mut mcu, ms(9)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_WAKEUPI, "{kind:?}");
+        set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
+        to(&mut mcu, ms(11)).unwrap();
+        set(&mut mcu, USBCON, awake(kind));
+        set(&mut mcu, UDINT, 0);
+        to(&mut mcu, Time::from_us(28_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI, "{kind:?}");
+    }
+}
+
+/// Section 21.2: "The USB controller requires a 48MHz ±0.25% reference clock".
+/// Without one the controller cannot hear the host, which it is told to by
+/// FRZCLK being clear: a fault once the host does something, and not before, as
+/// firmware may attach before its PLL has locked. Section 6.11.6: PLLUSB halves
+/// 96 MHz.
+#[test]
+fn a_host_that_signals_faults_without_a_48_mhz_clock() {
+    let started = |kind, pllfrq: Option<u8>, pllcsr| {
+        let script = |cx: TaskCx, mut host: Host| async move {
+            cx.until(ms(2)).await;
+            host.sof(1).await;
+        };
+        let mut mcu = on_a_bus(kind, |a| _ = a.halt(), script);
+        if let Some(pllfrq) = pllfrq {
+            set(&mut mcu, PLLFRQ, pllfrq);
+        }
+        set(&mut mcu, USBCON, awake(kind));
+        set(&mut mcu, UDCON, 0);
+        set(&mut mcu, PLLCSR, pllcsr);
+        to(&mut mcu, Time::from_us(1_999)).unwrap();
+        to(&mut mcu, ms(3))
+    };
+    let undefined = |kind, what| fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
+    let none = "a USB host signalling while the USB controller has no 48 MHz clock from the PLL \
+                (PLLCSR PLLE, PLOCK)";
+    for kind in KINDS {
+        assert_eq!(started(kind, None, 0), undefined(kind, none));
+    }
+    assert_eq!(started(Kind::WithoutVbus, None, PLL_16U2), Ok(()));
+    let with = |pllfrq| started(Kind::WithVbus, Some(pllfrq), PLL_32U4);
+    let wrong = "a USB clock that is not 48 MHz (PLLFRQ PDIV, PLLUSB)";
+    assert_eq!(with(0b0100), Ok(()));
+    assert_eq!(with(0b1010 | 1 << 6), Ok(()));
+    assert_eq!(with(0b1010), undefined(Kind::WithVbus, wrong));
+    assert_eq!(with(0b0100 | 1 << 6), undefined(Kind::WithVbus, wrong));
+}
+
+/// The transfers of the device's endpoints are not modelled: a token to its
+/// address faults, and one to another device does not. Section 22.7: the device
+/// answers to address 0 until ADDEN is set.
+#[test]
+fn a_token_to_the_device_faults() {
+    for kind in KINDS {
+        let token = |to_address, own: Option<u8>| {
+            let mut mcu = attached(kind, move |_, mut host| async move {
+                let (pid, address) = (TokenPid::In, to_address);
+                host.transceiver().send(&Packet::Token { pid, address, endpoint: 0 }).await;
+            });
+            if let Some(own) = own {
+                set(&mut mcu, UDADDR, own);
+                set(&mut mcu, UDADDR, UDADDR_ADDEN | own);
+            }
+            to(&mut mcu, ms(4))
+        };
+        let what = "a USB transaction with the device";
+        let transfer = fault(kind, "USB BUS", PeripheralFault::Unmodelled { what });
+        assert_eq!(token(0, None), transfer);
+        assert_eq!(token(5, None), Ok(()));
+        assert_eq!(token(5, Some(5)), transfer);
+        assert_eq!(token(0, Some(5)), Ok(()));
+    }
+}
+
+/// Section 22.18.1: FNCERR is set as "a corrupted Frame Number in start of
+/// frame packet is received", which is not modelled: a packet with an error
+/// faults, where the run goes on after its finding.
+#[test]
+fn a_packet_with_an_error_faults() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |_, mut host| async move {
+            let mut bytes = Packet::Sof { frame: 1 }.to_bytes();
+            bytes[1] ^= 1;
+            host.send_bytes(&bytes).await;
+        });
+        mcu.sim.allow(FindingKind::Protocol);
+        let what = "a USB packet with an error (UDMFN FNCERR)";
+        let expected = fault(kind, "USB BUS", PeripheralFault::Unmodelled { what });
+        assert_eq!(to(&mut mcu, ms(4)), expected);
+    }
+}
+
+/// Section 22.18.1: RSTCPU is "to reset the CPU on the detection of a USB End
+/// of Reset signal", which is not modelled.
+#[test]
+fn the_end_of_a_reset_faults_with_rstcpu_set() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |_, mut host| async move { host.reset().await });
+        set(&mut mcu, UDCON, kind.rstcpu());
+        assert_eq!(to(&mut mcu, ms(52)), Ok(()));
+        let what = "a reset of the CPU by the USB bus (UDCON RSTCPU)";
+        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Unmodelled { what });
+        assert_eq!(to(&mut mcu, ms(54)), expected);
+    }
+}
+
+/// Section 22.8: "enable the WAKEUPI interrupt (WAKEUPE set). Then, as soon as
+/// an non-idle signal is seen by the controller, the WAKEUPI interrupt is
+/// triggered." Table 7-1, and Atmel-7799E table 9-1, have the USB asynchronous
+/// interrupts wake the chip from power-down.
+#[test]
+fn a_resume_wakes_the_chip_from_power_down() {
+    const HANDLER: u16 = 128;
+    for kind in KINDS {
+        let program = |a: &mut Asm| {
+            a.jmp(HANDLER + 6);
+            while a.here() < HANDLER {
+                a.jmp(HANDLER);
+            }
+            a.ldi(16, 0).sts(UDIEN, 16).subi(20, 0xFF).reti().nop();
+            a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
+            a.ldi(16, awake(kind) | USBCON_FRZCLK).sts(USBCON, 16);
+            a.ldi(16, 0).sts(UDCON, 16);
+            a.ldi(16, UDINT_WAKEUPI).sts(UDIEN, 16);
+            // SM2:0 of 010, power-down, and SE.
+            a.ldi(16, 0b0101).sts(system::SMCR, 16);
+            a.sei().sleep().ldi(21, 1).halt();
+        };
+        let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, ms(8)).unwrap();
+        assert!(mcu.cpu.sleeping, "{kind:?}");
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 0), "{kind:?}");
+        to(&mut mcu, ms(20)).unwrap();
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}");
+    }
+}

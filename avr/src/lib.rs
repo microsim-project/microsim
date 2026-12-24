@@ -108,6 +108,9 @@ pub struct Shared {
     pub timer2_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
+    /// What the USB controller's registers and its side of the bus tell each
+    /// other, with its clock from the PLL.
+    pub usb: usb::bus::Link,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.
     pub wdrf: bool,
     /// The clock on XTAL1, while the chip uses one.

@@ -241,6 +241,21 @@ impl Endpoints {
         *self = Endpoints::new(self.dpram);
     }
 
+    /// A reset of the bus, as the controller hears it at `cycle`. Section 22.4:
+    /// "all the endpoints are disabled", and "the default control endpoint
+    /// remains configured (see "Endpoint Reset" ...)". Atmel-7799E section 21.4
+    /// adds that its data toggle is cleared, which is 0 in the model.
+    ///
+    /// The model takes "disabled" as clearing EPEN does, which keeps the
+    /// endpoints' configuration and memory (section 22.6).
+    pub fn bus_reset(&mut self, cycle: u64) {
+        self.endpoints[0].clear();
+        for n in 1..self.endpoints.len() {
+            self.endpoints[n].uecon &= !UECONX_EPEN;
+            self.settle(n, cycle);
+        }
+    }
+
     /// The selected endpoint's number.
     fn selected(&self) -> usize {
         usize::from(self.uenum)

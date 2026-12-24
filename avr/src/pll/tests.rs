@@ -225,6 +225,30 @@ fn plltm_divides_the_plls_output_for_timer_counter4() {
     }
 }
 
+/// Section 21.2 has the USB controller take 48 MHz, which the PLL gives it from
+/// its lock on. Section 6.11.6: PLLUSB divides the output by 2, for 96 MHz.
+/// Section 21.4: "For USB full-speed operation only external crystal oscillator
+/// or external source clock can be used", so not the RC oscillator.
+#[test]
+fn the_usb_controller_gets_48_mhz_from_the_lock_on() {
+    let clock = |pllfrq, pllcsr| {
+        let (mut pll, mut switch) = pll();
+        pll.write(PLLFRQ, pllfrq, Time::ZERO, &mut switch).unwrap();
+        assert_eq!(pll.usb_clock(), UsbClock::Stopped);
+        pll.write(PLLCSR, pllcsr, at_us(5), &mut switch).unwrap();
+        pll.usb_clock()
+    };
+    let enable = PLLCSR_PINDIV | PLLCSR_PLLE;
+    let runs = UsbClock::Runs { hz: 48_000_000, from: at_us(5) + LOCK_TIME };
+    assert_eq!(clock(0b0100, enable), runs);
+    assert_eq!(clock(PLLFRQ_PLLUSB | 0b1010, enable), runs);
+    let wrong = UsbClock::Unusable("a USB clock that is not 48 MHz (PLLFRQ PDIV, PLLUSB)");
+    assert_eq!(clock(0b1010, enable), wrong);
+    assert_eq!(clock(PLLFRQ_PLLUSB | 0b0100, enable), wrong);
+    let rc = "USB at full speed with the PLL on the RC oscillator (PLLFRQ PINMUX, CLKSEL0)";
+    assert_eq!(clock(PLLFRQ_PINMUX | 0b0100, PLLCSR_PLLE), UsbClock::Unusable(rc));
+}
+
 /// Section 6.11.5: the PLL takes time to lock, and section 15.3.1 has
 /// firmware poll PLOCK before it selects PCK. The datasheet does not say
 /// what PCK does before then. The model starts it at the lock.

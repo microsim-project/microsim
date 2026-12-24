@@ -11,20 +11,27 @@
 //! Modelled: the general registers, UHWCON, USBCON, USBSTA and USBINT, with
 //! the VBUS pad and its transition interrupt (section 21.11), the device's
 //! general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and UDMFN, and
-//! the endpoints at their registers, UENUM to UEINT, as they are while the
-//! device is detached from the bus. [`endpoints`] has what of the endpoints
-//! is modelled. Clearing USBE resets the device (section 21.6.2), and while
-//! USBE is clear or FRZCLK set only the registers of section 21.7.3 can be
-//! accessed.
+//! the endpoints at their registers, UENUM to UEINT, without transfers.
+//! [`endpoints`] has what of the endpoints is modelled. Clearing USBE resets
+//! the device (section 21.6.2), and while USBE is clear or FRZCLK set only the
+//! registers of section 21.7.3 can be accessed.
 //!
 //! The device attaches to the bus with the pull-up on D+, which UDCON's
 //! DETACH switches, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2).
 //! It pulls D+ to the chip's VCC: the regulator of the USB pads, UVREGE or
 //! REGDIS and the voltage at UCAP, is not modelled.
 //!
-//! Not modelled, and a fault when used: what a host does with the bus once
-//! the device is attached, low speed (LSM), remote wake-up (RMWKUP), and on
-//! the ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
+//! [`bus`] hears the bus with the clock from the PLL, at full speed: a reset,
+//! which disables the endpoints and clears UDADDR, its end, start-of-frame
+//! packets, a suspend and the end of a resume. Without that clock the
+//! controller still takes signalling for WAKEUPI. With FRZCLK set the rest is
+//! missed, as on the chip. With FRZCLK clear and no usable clock, a host that
+//! signals is a fault.
+//!
+//! Not modelled, and a fault when used: transactions with the device, packets
+//! with an error, and so FNCERR, the reset of the CPU by the bus (RSTCPU), low
+//! speed (LSM), remote wake-up (RMWKUP), and on the ATmega16U2 direct drive of
+//! D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -33,10 +40,12 @@
 //! The pad's level is that of its net: the 1.4 V of "Session_valid" is not
 //! modelled.
 
+pub mod bus;
 pub mod endpoints;
 
 use std::ops::Bound;
 
+use bus::Heard;
 use endpoints::{Dpram, Endpoints};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
@@ -45,7 +54,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, sleep};
+use crate::{Shared, power, sleep};
 
 // Data-space addresses, of the USB controller on the ATmega32U4. The
 // ATmega328P has none.
@@ -135,6 +144,11 @@ const UDCON_RESET: u8 = UDCON_DETACH;
 /// The flags of UDINT and their enables in UDIEN, section 22.18.1: UPRSMI,
 /// EORSMI, WAKEUPI, EORSTI, SOFI and SUSPI. Bits 7 and 1 are reserved.
 const UDINT_FLAGS: u8 = 0b0111_1101;
+const UDINT_EORSMI: u8 = 1 << 5;
+const UDINT_WAKEUPI: u8 = 1 << 4;
+const UDINT_EORSTI: u8 = 1 << 3;
+const UDINT_SOFI: u8 = 1 << 2;
+const UDINT_SUSPI: u8 = 1;
 
 /// UDADDR's ADDEN, the address enable, section 22.18.1. Bits 6 to 0 are
 /// UADD, the address.
@@ -234,6 +248,38 @@ impl Kind {
             Kind::WithoutVbus => UDCON_BITS_WITHOUT_VBUS,
         }
     }
+
+    fn rstcpu(self) -> u8 {
+        match self {
+            Kind::WithVbus => UDCON_RSTCPU,
+            Kind::WithoutVbus => UDCON_RSTCPU_WITHOUT_VBUS,
+        }
+    }
+
+    /// How long SE0 lasts before the controller takes it for a reset: "a
+    /// minimum duration of 2.5µs" (section 22.4), or "a minimal duration of
+    /// 100μs" (Atmel-7799E section 21.4).
+    pub fn reset_after(self) -> Time {
+        match self {
+            Kind::WithVbus => Time::from_ns(2500),
+            Kind::WithoutVbus => Time::from_us(100),
+        }
+    }
+
+    /// The flags of UDINT that can be cleared only while the controller has
+    /// its clock.
+    ///
+    /// Atmel-7799E section 21.18.2 says so of all but WAKEUPI: "USB clocks must
+    /// be enabled before". Atmel-7766J section 22.18.1 says so of UPRSMI, which
+    /// the model never sets, and WAKEUPI. But the algorithm of its section
+    /// 6.10.2 clears WAKEUPI before it enables the PLL, so the model allows
+    /// that.
+    fn clocked_flags(self) -> u8 {
+        match self {
+            Kind::WithVbus => 0,
+            Kind::WithoutVbus => UDINT_FLAGS & !UDINT_WAKEUPI,
+        }
+    }
 }
 
 /// The interrupt vector numbers of the controller on a device.
@@ -268,6 +314,9 @@ const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled
 const DISABLED_UDINT: &str = "writing UDINT while the USB controller is disabled (USBCON USBE)";
 const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
 
+const STOPPED_FLAG: &str = "clearing a flag of UDINT while the USB controller has no clock (USBCON \
+                            FRZCLK, PLLCSR PLLE)";
+
 /// What findings about the VBUS pad name it by.
 const BY: &str = "the USB controller's VBUS pad";
 
@@ -286,6 +335,11 @@ pub struct Pads {
     pub pull_up: DriverId,
     /// The VBUS pad, where the chip and its package have it.
     pub vbus: Option<NetId>,
+    /// Tells the controller's side of the bus, with a high level, that the
+    /// device is attached.
+    pub attached: DriverId,
+    /// Changes when that side has heard something.
+    pub heard: NetId,
 }
 
 #[derive(Clone, Debug)]
@@ -301,8 +355,12 @@ pub struct Usb {
     vbusti_at: u64,
     udcon: u8,
     udint: u8,
+    /// The flags of UDINT that were raised last, and the cycle of it.
+    raised: (u8, u64),
     udien: u8,
     udaddr: u8,
+    /// The frame number of the last start-of-frame packet.
+    udfnum: u16,
     endpoints: Endpoints,
     pads: Pads,
     /// The VBUS pad's level when last read while enabled, so that an unclear
@@ -330,8 +388,10 @@ impl Usb {
             vbusti_at: 0,
             udcon: UDCON_RESET,
             udint: 0,
+            raised: (0, 0),
             udien: 0,
             udaddr: 0,
+            udfnum: 0,
             endpoints: Endpoints::new(dpram),
             pads,
             level: None,
@@ -345,8 +405,59 @@ impl Usb {
     /// Take up what the pads have done by `cx.cycle`.
     fn catch_up(&mut self, cx: &mut BusCx) {
         self.follow_vbus(cx);
+        for heard in bus::take_heard(cx) {
+            self.take_up(heard, cx.cycle);
+        }
         self.listen(cx);
         self.follow_attachment(cx);
+        let enabled = self.udaddr & UDADDR_ADDEN != 0;
+        let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
+        bus::set(cx, self.clocked(), address);
+    }
+
+    /// Raise a flag of UDINT at `cycle`.
+    fn raise(&mut self, flag: u8, cycle: u64) {
+        if self.udint & flag == 0 {
+            let same = if self.raised.1 == cycle { self.raised.0 } else { 0 };
+            self.raised = (same | flag, cycle);
+            self.udint |= flag;
+        }
+    }
+
+    /// Take up at `cycle` what the controller has heard on the bus. One that
+    /// was heard before the device was detached is lost.
+    fn take_up(&mut self, heard: Heard, cycle: u64) {
+        if !self.attached() {
+            return;
+        }
+        match heard {
+            // Section 22.7: UADD "contains the default address 00h after a
+            // power-up or USB reset", and ADDEN is cleared "when an USB reset
+            // is received".
+            Heard::Reset => {
+                self.udaddr = 0;
+                self.endpoints.bus_reset(cycle);
+            }
+            Heard::EndOfReset => {
+                self.raise(UDINT_EORSTI, cycle);
+                if self.udcon & self.kind.rstcpu() != 0 {
+                    let what = "a reset of the CPU by the USB bus (UDCON RSTCPU)";
+                    self.fault = Some(PeripheralFault::Unmodelled { what });
+                }
+            }
+            Heard::StartOfFrame(frame) => {
+                self.udfnum = frame;
+                self.raise(UDINT_SOFI, cycle);
+            }
+            // Section 22.8: "When the SUSPI interrupt is triggered, if the
+            // WAKEUPI interrupt bit was already set, it is cleared by
+            // hardware."
+            Heard::Suspend => {
+                self.udint &= !UDINT_WAKEUPI;
+                self.raise(UDINT_SUSPI, cycle);
+            }
+            Heard::EndOfResume => self.raise(UDINT_EORSMI, cycle),
+        }
     }
 
     /// Whether the device is attached to the bus. Section 22.2: the pull-up
@@ -364,10 +475,15 @@ impl Usb {
         if attached != self.heard.is_some() {
             self.heard = attached.then(|| cx.time());
             cx.drive(self.pads.pull_up, if attached { Drive::PullUp } else { Drive::HighZ });
+            cx.drive(self.pads.attached, if attached { Drive::High } else { Drive::Low });
         }
     }
 
-    /// Hear what the bus has done by `cx.cycle` while the device is attached.
+    /// Hear what the bus has done by `cx.cycle` while the device is attached,
+    /// which needs no clock. Section 22.8: "the WAKEUPI interrupt is triggered
+    /// as soon as there are non-idle patterns on the data lines", also "if the
+    /// controller is not in the "suspend" mode", and "if the SUSPI interrupt
+    /// bit was already set, it is cleared by hardware".
     fn listen(&mut self, cx: &BusCx) {
         let Some(heard) = self.heard else { return };
         let now = cx.time();
@@ -378,8 +494,11 @@ impl Usb {
         };
         // At full speed the bus idles with D+ high and D- low.
         if went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High) {
-            let what = "what a host does with the USB bus";
-            self.fault = Some(PeripheralFault::Unmodelled { what });
+            self.raise(UDINT_WAKEUPI, cx.cycle);
+            self.udint &= !UDINT_SUSPI;
+            if let Some(fault) = cx.shared::<Shared>().usb.missing_clock(now) {
+                self.fault = Some(fault);
+            }
         }
     }
 
@@ -440,7 +559,9 @@ impl Usb {
         let vbus = self.usbint & USBINT_VBUSTI != 0
             && self.usbcon & USBCON_VBUSTE != 0
             && self.vbusti_at < cycle;
-        let device = self.udint & self.udien != 0;
+        let (raised, at) = self.raised;
+        let seen = if at < cycle { self.udint } else { self.udint & !raised };
+        let device = seen & self.udien != 0;
         let general = if vbus || device { 1 << self.vectors.general } else { 0 };
         let endpoint = if self.endpoints.interrupt(cycle) { 1 << self.vectors.endpoint } else { 0 };
         general | endpoint
@@ -468,12 +589,11 @@ impl Usb {
                 self.needs_clock(STOPPED_UDADDR)?;
                 self.udaddr
             }
-            // No SOF has come, as the device is detached: the frame number
-            // and FNCERR are 0.
-            UDFNUML | UDFNUMH => {
+            addr @ (UDFNUML | UDFNUMH) => {
                 self.needs_clock(STOPPED_UDFNUM)?;
-                0
+                self.udfnum.to_le_bytes()[usize::from(addr - UDFNUML)]
             }
+            // FNCERR is 0, as a packet with an error faults.
             UDMFN => {
                 self.needs_clock(STOPPED_UDMFN)?;
                 0
@@ -539,6 +659,11 @@ impl Usb {
             UDINT => {
                 reserved(UDINT_FLAGS, "setting a reserved bit of UDINT")?;
                 self.device_enabled(DISABLED_UDINT)?;
+                let cleared = self.udint & !value;
+                let clocked = cx.shared::<Shared>().usb.clocked(cx.time());
+                if cleared & self.kind.clocked_flags() != 0 && !clocked {
+                    return Err(PeripheralFault::Undefined { what: STOPPED_FLAG });
+                }
                 self.udint &= value;
             }
             UDIEN => {
@@ -580,6 +705,7 @@ impl Usb {
             self.udint = 0;
             self.udien = 0;
             self.udaddr = 0;
+            self.udfnum = 0;
             self.endpoints.reset();
         }
     }
@@ -596,7 +722,8 @@ impl Usb {
     }
 
     /// Write UDCON: what the model does not have faults, low speed and remote
-    /// wake-up. RSTCPU is kept: it acts on a USB reset, which faults.
+    /// wake-up. RSTCPU is kept: it acts on a USB reset, the end of which faults
+    /// then.
     fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.device_enabled(DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
@@ -681,7 +808,7 @@ async fn behaviour(cx: Cx<Usb>) {
         }
         let attached = cx.regs(|usb| usb.heard.is_some());
         let bus = [pads.dp, pads.dm].into_iter().filter(|_| attached);
-        let changed = bus.chain(pads.vbus).map(|net| cx.changed(net));
+        let changed = bus.chain([pads.heard]).chain(pads.vbus).map(|net| cx.changed(net));
         first(std::iter::once(cx.written()).chain(changed)).await;
     }
 }

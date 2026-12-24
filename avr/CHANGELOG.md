@@ -14,9 +14,11 @@ What changes for users of `microsim-avr`.
 - ADC: an auto triggered first differential conversion follows CKADC2, which
   the trigger does not reset, as on an ATmega2560. It was timed as one that
   ADSC starts before.
-- ATmega32U4 and ATmega16U2: the USB device attaches to its bus at the new pins
-  `DP` and `DM`, with the pull-up on D+, where clearing DETACH faulted. What a
-  host does with the bus then faults.
+- ATmega32U4 and ATmega16U2: the USB device attaches to its bus at the new pads
+  `DP` and `DM`, with the pull-up on D+, where clearing DETACH faulted.
+- ATmega32U4 and ATmega16U2: the USB device hears resets, suspends, resumes and
+  start-of-frame packets, with its 48 MHz clock from the PLL. A transaction with
+  the device faults.
 - Breaking: `usb::placed` and `Usb::placed` take the controller's `usb::Pads` in
   place of its VBUS pad.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.

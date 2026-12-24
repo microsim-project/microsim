@@ -33,6 +33,7 @@ use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, PeripheralFault};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
+use microsim_proto::usb::{Connection, Pins as UsbPins};
 
 use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, SignalPin};
@@ -1552,7 +1553,7 @@ struct ChipPins {
     /// What reads XTAL1 as the input of a clock, unless a port has the pin.
     xtal1: Option<InputId>,
     /// The USB controller's pads, if the chip has one.
-    usb: Option<usb::Pads>,
+    usb: Option<(usb::Pads, usb::bus::Wires)>,
 }
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
@@ -1614,14 +1615,14 @@ fn chip_pins(
     let reset = reset_pin.map(|pin| net_of(pin, "RESET"));
     // The USB controller's pads, which have no port (Atmel-7766J sections
     // 2.2.8, 2.2.9 and 2.2.13).
-    let has_vbus = device.models.iter().find_map(|planned| match planned.model {
-        Model::Usb { vbus, .. } => Some(vbus),
+    let usb = device.models.iter().find_map(|planned| match planned.model {
+        Model::Usb { kind, vbus, .. } => Some((kind, vbus)),
         _ => None,
     });
-    let usb = has_vbus.map(|has_vbus| {
+    let usb = usb.map(|(kind, has_vbus)| {
         let [dp, dm] = ["DP", "DM"].map(|name| net_of(SignalPin::Dedicated, name));
         let vbus = has_vbus.then(|| net_of(SignalPin::Dedicated, "VBUS"));
-        (dp, dm, vbus)
+        (kind, dp, dm, vbus)
     });
     let reset = reset.map(|net| {
         let now = sim.now();
@@ -1633,10 +1634,7 @@ fn chip_pins(
         let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
         sim.nets_mut().add_input(xtal.input, rails, thresholds, now)
     });
-    let usb = usb.map(|(dp, dm, vbus)| {
-        let pull_up = sim.add_driver(dp, usb::PULL_UP);
-        usb::Pads { dp, dm, pull_up, vbus }
-    });
+    let usb = usb.map(|(kind, dp, dm, vbus)| usb_wires(kind, dp, dm, vbus, sim));
     if let Some(name) = board.keys().next() {
         return Err(BuildError::NoSuchPad(NoSuchPad {
             chip: device.name.clone(),
@@ -1645,6 +1643,31 @@ fn chip_pins(
         }));
     }
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, usb })
+}
+
+/// Wire up the USB controller of `kind`, its registers and its side of the
+/// bus, whose pads are on the nets `dp`, `dm` and `vbus`.
+fn usb_wires(
+    kind: usb::Kind,
+    dp: NetId,
+    dm: NetId,
+    vbus: Option<NetId>,
+    sim: &mut Builder,
+) -> (usb::Pads, usb::bus::Wires) {
+    let pull_up = sim.add_driver(dp, usb::PULL_UP);
+    let pins = UsbPins { dp, dm };
+    let connection = Connection::new(sim, pins, "the USB controller");
+    let mut internal = |name| {
+        let net = sim.add_net(name);
+        let driver = sim.add_driver(net, INTERNAL);
+        sim.drive(driver, Drive::Low);
+        (net, driver)
+    };
+    let (attached_net, attached) = internal("USB ATTACHED");
+    let (heard_net, heard) = internal("USB HEARD");
+    let reset_after = kind.reset_after();
+    let pads = usb::Pads { dp, dm, pull_up, vbus, attached, heard: heard_net };
+    (pads, usb::bus::Wires { pins, connection, attached: attached_net, heard, reset_after })
 }
 
 /// The pins whose digital inputs DIDR0, DIDR1 and DIDR2 disable, by bit.
@@ -2115,7 +2138,7 @@ struct Wiring<'a> {
     /// See [`timer_outputs`].
     timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
     /// The USB controller's pads, if the chip has one.
-    usb: Option<usb::Pads>,
+    usb: Option<(usb::Pads, usb::bus::Wires)>,
     /// The driver of the net that is high while PUD is set.
     pud: DriverId,
     /// The driver of the net that is high while the brown-out detector is off
@@ -2252,6 +2275,9 @@ fn add_models(
     reached
 }
 
+/// The name of the USB controller's side of its bus.
+const USB_BUS: &str = "USB BUS";
+
 /// Whether the peripheral of `model` runs from clkI/O. DS40002061B section
 /// 9.1.2: it "is used by the majority of the I/O modules, like
 /// Timer/Counters, SPI, and USART". The others stay on the chip's clock: the
@@ -2363,6 +2389,11 @@ fn clocked(
 ) -> Chip {
     let mut chip = chip(Io::new(peripherals, map));
     let io_clock = chip.add_domain(DomainId::CHIP, true);
+    let usb = chip.io.peripherals.find(USB_BUS).map(|bus| {
+        let clock = chip.add_oscillator(usb::bus::CLOCK_HZ, false);
+        chip.place(bus, clock);
+        usb::bus::Link::new(clock)
+    });
     let mut gates = Vec::new();
     let mut timer2_clock = None;
     for Planned { name, addresses, model } in &device.models {
@@ -2386,7 +2417,8 @@ fn clocked(
     let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
     let power = Reduction::new(device.power.bits(), gates);
     chip.io.peripherals.typed_mut::<System>(system).reduce_power(power);
-    let shared = Shared { io_clock: Some(io_clock), timer2_clock, ..Shared::default() };
+    let usb = usb.unwrap_or_default();
+    let shared = Shared { io_clock: Some(io_clock), timer2_clock, usb, ..Shared::default() };
     chip.with_shared(SharedState::new(shared))
 }
 
@@ -2449,7 +2481,7 @@ fn add_model(
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
         }
         Model::Usb { kind, layout, vectors, dpram, .. } => {
-            let pads = wiring.usb.expect("the USB controller is wired");
+            let (pads, _) = wiring.usb.expect("the USB controller is wired");
             let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, pads);
             peripherals.push(name, usb)
         }
@@ -2685,6 +2717,9 @@ impl Core for Cpu {
             .any(|planned| matches!(planned.model, Model::System { clock_switch: true, .. }));
         if let Some(input) = xtal1.filter(|_| from_xtal1 || has_switch) {
             peripherals.push("XTAL1", xtal1::watch(input));
+        }
+        if let Some((_, wires)) = wiring.usb {
+            peripherals.push(USB_BUS, usb::bus::placed(wires));
         }
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));

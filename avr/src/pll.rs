@@ -36,6 +36,9 @@ pub const PLLFRQ: u16 = 0x52;
 /// PLL Input Multiplexer: the RC oscillator when set, the clock switch's
 /// source through the PLL prescaler when clear.
 const PLLFRQ_PINMUX: u8 = 1 << 7;
+/// PLL Postcaler for USB Peripheral: divides the output for the USB controller
+/// by 2 when set.
+const PLLFRQ_PLLUSB: u8 = 1 << 6;
 /// PLL Postcaler for High Speed Timer: Timer/Counter4's clock from the
 /// PLL, disconnected while 0.
 const PLLFRQ_PLLTM: u8 = 0b11 << 4;
@@ -84,6 +87,20 @@ pub enum TimerClock {
     /// PLLTM is not 0: the asynchronous mode, on PCK. `None` while the PLL
     /// is disabled, as PCK does not run then.
     Pll(Option<Pck>),
+}
+
+/// The clock that the PLL gives the USB controller, Atmel-7766J figure 6-6.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UsbClock {
+    /// The PLL is disabled.
+    #[default]
+    Stopped,
+    /// It is at 48 MHz, at `hz` in truth, with its edge 0 at `from`, when the
+    /// PLL locks.
+    Runs { hz: u64, from: Time },
+    /// The PLL runs, but not so that the controller can work at full speed.
+    /// This is what using it is a fault for.
+    Unusable(&'static str),
 }
 
 /// The fast peripheral clock PCK: the PLL's output, of which `halves`
@@ -145,6 +162,8 @@ pub(crate) struct Pll {
     /// The frequency of the input as PLLE was set, which does not change while
     /// it is.
     input: Rate,
+    /// Whether that input came from the RC oscillator.
+    from_rc: bool,
     /// When PLLTM was last changed, which starts the postscaler.
     postscaled_from: Time,
 }
@@ -178,6 +197,7 @@ impl Pll {
             pllfrq: PLLFRQ_RESET,
             lock: None,
             input: INPUT_HZ.into(),
+            from_rc: false,
             postscaled_from: Time::ZERO,
         }
     }
@@ -262,6 +282,7 @@ impl Pll {
         };
         if !self.enabled() {
             next.input = next.input(switch);
+            next.from_rc = next.pllfrq & PLLFRQ_PINMUX != 0 || switch.selects_rc();
         }
         match (self.enabled(), next.enabled()) {
             (true, true) if setup(self) != setup(&next) => {
@@ -338,6 +359,31 @@ impl Pll {
             halves,
             from: lock.max(self.postscaled_from),
         }))
+    }
+}
+
+/// The nominal frequency that the USB controller takes, Atmel-7766J section
+/// 21.2 and Atmel-7799E section 8.10.
+const USB_HZ: u64 = 48_000_000;
+
+impl Pll {
+    /// The clock the USB controller gets: the PLL's output, or half of it with
+    /// PLLUSB set (section 6.11.6).
+    pub fn usb_clock(&self) -> UsbClock {
+        let Some(from) = self.lock else { return UsbClock::Stopped };
+        // Section 21.4: "For USB full-speed operation only external crystal
+        // oscillator or external source clock can be used."
+        if self.from_rc {
+            return UsbClock::Unusable(
+                "USB at full speed with the PLL on the RC oscillator (PLLFRQ PINMUX, CLKSEL0)",
+            );
+        }
+        let output = output_hz(self.pllfrq & PLLFRQ_PDIV).expect("the PLL runs at an allowed PDIV");
+        let hz = if self.pllfrq & PLLFRQ_PLLUSB != 0 { output / 2 } else { output };
+        if hz != USB_HZ {
+            return UsbClock::Unusable("a USB clock that is not 48 MHz (PLLFRQ PDIV, PLLUSB)");
+        }
+        UsbClock::Runs { hz: self.input.derived(hz).hz, from }
     }
 }
 

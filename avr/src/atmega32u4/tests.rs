@@ -10,7 +10,7 @@ use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
-    Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, read_pd2,
+    Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, pull_dm_down, read_pd2,
 };
 use crate::{exint, timer10, timer16, usb};
 
@@ -422,6 +422,7 @@ fn the_usb_device_attaches_at_d_plus_as_vbus_arrives() {
     );
     let mut mcu = load_elf_for(board(), program);
     let [vbus, dp] = ["VBUS", "DP"].map(|name| mcu.pad(name).unwrap());
+    pull_dm_down(&mut mcu);
     let bench = mcu.sim.add_component("bench", None);
     mcu.sim.set_rails(bench, mcu.rails);
     let driver = mcu.nets_mut().add_driver(vbus, bench, Electrical::PLACEHOLDER);

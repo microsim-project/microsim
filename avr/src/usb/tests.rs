@@ -6,6 +6,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Clock, Effect, Sim};
 
 use super::*;
+use crate::pll::UsbClock;
 
 /// The controller as on the ATmega32U4 at 16 MHz, with a net for its VBUS
 /// pad that the bench drives.
@@ -13,6 +14,7 @@ struct Bench {
     sim: Sim,
     clock: Clock,
     usb: Usb,
+    shared: Shared,
     dp: DriverId,
     dm: DriverId,
     vbus: DriverId,
@@ -40,18 +42,22 @@ fn bench_of(kind: Kind) -> Bench {
         Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
         Kind::WithoutVbus => (VECTORS_WITHOUT_VBUS, None),
     };
-    let pads = Pads { dp, dm, pull_up, vbus: pad };
+    let [attached, heard] = ["ATTACHED", "HEARD"].map(|name| sim.nets_mut().add(name));
+    let attached = sim.nets_mut().add_driver(attached, bench, Electrical::PLACEHOLDER);
+    let pads = Pads { dp, dm, pull_up, vbus: pad, attached, heard };
     let usb = Usb::placed(kind, layout, vectors, kind.dpram(), pads);
     let [dp, dm] =
         [dp, dm].map(|net| sim.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
-    Bench { sim, clock: Clock::new(16_000_000), usb, dp, dm, vbus, findings: Vec::new() }
+    let (clock, shared) = (Clock::new(16_000_000), Shared::default());
+    Bench { sim, clock, usb, shared, dp, dm, vbus, findings: Vec::new() }
 }
 
 impl Bench {
     /// Act on the controller at `cycle`.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Usb, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
+        let cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
+        let mut cx = cx.with_shared(&mut self.shared);
         let result = act(&mut self.usb, &mut cx);
         for effect in effects {
             match effect {
@@ -77,6 +83,29 @@ impl Bench {
     /// then, as its `async` function does.
     fn vbus(&mut self, drive: Drive, cycle: u64) {
         self.sim.nets_mut().drive(self.vbus, drive, self.clock.time_of_edge(cycle));
+        self.at(cycle, Usb::catch_up);
+    }
+
+    /// The controller of `kind` with its clock from the PLL, attached to the
+    /// bus at cycle 3.
+    fn attached(kind: Kind) -> Bench {
+        let mut bench = Bench::enabled_of(kind);
+        bench.at(0, |_, cx| {
+            bus::clock_from_pll(cx, UsbClock::Runs { hz: 48_000_000, from: Time::ZERO });
+        });
+        if kind == Kind::WithVbus {
+            bench.write(USBCON, USBCON_USBE | USBCON_OTGPADE, 1).unwrap();
+            bench.vbus(Drive::High, 1);
+        }
+        bench.bus(Drive::HighZ, Drive::PullDown, 2);
+        bench.write(UDCON, 0, 3).unwrap();
+        bench
+    }
+
+    /// Have the controller's side of the bus have heard something by `cycle`,
+    /// and let the registers take it up then.
+    fn hear(&mut self, heard: Heard, cycle: u64) {
+        self.shared.usb.heard.push(heard);
         self.at(cycle, Usb::catch_up);
     }
 
@@ -404,19 +433,79 @@ fn clearing_usbe_detaches_and_frzclk_does_not() {
     assert_eq!(bench.pull_up(), Drive::HighZ);
 }
 
-/// What a host does with the bus is not modelled: it faults once the device is
-/// attached, and not before.
+/// Section 22.8: WAKEUPI is raised "as soon as there are non-idle patterns on
+/// the data lines", and SUSPI and WAKEUPI each clear the other. What the bus
+/// does while the device is detached raises neither.
 #[test]
-fn signalling_on_the_bus_faults_while_the_device_is_attached() {
-    let fault = PeripheralFault::Unmodelled { what: "what a host does with the USB bus" };
-    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
-    bench.bus(Drive::Low, Drive::Low, 1);
-    bench.bus(Drive::HighZ, Drive::PullDown, 2);
-    bench.write(UDCON, 0, 3).unwrap();
-    bench.at(4, Usb::catch_up);
-    assert_eq!(bench.usb.fault, None);
+fn suspi_and_wakeupi_clear_each_other() {
+    let mut bench = Bench::attached(Kind::WithoutVbus);
+    bench.hear(Heard::Suspend, 4);
+    assert_eq!(bench.read(UDINT, 4), Ok(UDINT_SUSPI));
     bench.bus(Drive::Low, Drive::High, 5);
-    assert_eq!(bench.usb.fault, Some(fault));
+    assert_eq!(bench.read(UDINT, 5), Ok(UDINT_WAKEUPI));
+    bench.bus(Drive::HighZ, Drive::PullDown, 6);
+    bench.hear(Heard::Suspend, 7);
+    assert_eq!(bench.read(UDINT, 7), Ok(UDINT_SUSPI));
+
+    let mut bench = Bench::enabled_of(Kind::WithoutVbus);
+    bench.bus(Drive::Low, Drive::High, 1);
+    bench.hear(Heard::EndOfReset, 2);
+    assert_eq!(bench.read(UDINT, 2), Ok(0));
+}
+
+/// Section 22.17, figure 22-4: a flag of UDINT requests the USB General
+/// interrupt while its enable in UDIEN is set. One raised at one clock edge is
+/// seen from the next on, as the timers' flags are.
+#[test]
+fn udints_flags_request_the_interrupt_from_the_edge_after() {
+    let general = 1 << VECTORS_WITHOUT_VBUS.general;
+    let flags = [
+        (Heard::EndOfReset, UDINT_EORSTI),
+        (Heard::StartOfFrame(7), UDINT_SOFI),
+        (Heard::Suspend, UDINT_SUSPI),
+        (Heard::EndOfResume, UDINT_EORSMI),
+    ];
+    for (heard, flag) in flags {
+        let mut bench = Bench::attached(Kind::WithoutVbus);
+        bench.write(UDIEN, UDINT_FLAGS & !flag, 3).unwrap();
+        bench.hear(heard, 4);
+        assert_eq!(bench.read(UDINT, 4), Ok(flag), "{heard:?}");
+        assert_eq!(bench.usb.interrupts(5), 0, "{heard:?} is not enabled");
+        bench.write(UDINT, 0, 5).unwrap();
+        bench.write(UDIEN, flag, 5).unwrap();
+        bench.hear(heard, 6);
+        assert_eq!([6, 7].map(|cycle| bench.usb.interrupts(cycle)), [0, general], "{heard:?}");
+    }
+}
+
+/// Atmel-7799E section 21.18.2: clearing each flag but WAKEUPI needs "USB
+/// clocks must be enabled before". It faults otherwise, where the flag is set.
+#[test]
+fn without_vbus_clearing_a_flag_needs_the_clock() {
+    let mut bench = Bench::attached(Kind::WithoutVbus);
+    bench.hear(Heard::EndOfReset, 4);
+    bench.bus(Drive::Low, Drive::High, 5);
+    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 6).unwrap();
+    bench.write(UDINT, UDINT_EORSTI, 7).unwrap();
+    assert_eq!(bench.read(UDINT, 7), Ok(UDINT_EORSTI));
+    let fault = PeripheralFault::Undefined { what: STOPPED_FLAG };
+    assert_eq!(bench.write(UDINT, 0, 8), Err(fault));
+    bench.write(USBCON, USBCON_USBE, 9).unwrap();
+    bench.write(UDINT, 0, 10).unwrap();
+    assert_eq!(bench.read(UDINT, 10), Ok(0));
+}
+
+/// Atmel-7766J section 22.18.1 says of WAKEUPI that "USB clock inputs must be
+/// enabled before" it is cleared. But the algorithm of section 6.10.2 clears it
+/// first and unfreezes the clock last, which the model allows.
+#[test]
+fn with_vbus_wakeupi_can_be_cleared_with_the_clock_frozen() {
+    let mut bench = Bench::attached(Kind::WithVbus);
+    bench.write(USBCON, USBCON_USBE | USBCON_OTGPADE | USBCON_FRZCLK, 4).unwrap();
+    bench.bus(Drive::Low, Drive::High, 5);
+    assert_eq!(bench.read(UDINT, 5), Ok(UDINT_WAKEUPI));
+    bench.write(UDINT, 0, 6).unwrap();
+    assert_eq!(bench.read(UDINT, 6), Ok(0));
 }
 
 /// Atmel-7799E sections 20.10.1, 20.10.3 and 21.18.1 give the registers of
@@ -531,3 +620,4 @@ fn direct_drive_and_reading_d_plus_and_d_minus_fault() {
 }
 
 mod endpoints;
+mod host;

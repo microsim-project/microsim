@@ -26,6 +26,7 @@ use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::power::{self, Reduction};
 use crate::sleep::{self, Mode, Slept};
+use crate::usb::bus;
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -687,10 +688,11 @@ impl MemoryMapped for System {
                 pll.write(addr, value, cx.time(), switch)?;
                 // Timer/Counter4 hears of a change to its clock through what
                 // the peripherals share.
-                let timer_clock = pll.timer_clock();
+                let (timer_clock, usb_clock) = (pll.timer_clock(), pll.usb_clock());
                 if cx.shared::<Shared>().timer_clock != timer_clock {
                     cx.shared_mut::<Shared>().timer_clock = timer_clock;
                 }
+                bus::clock_from_pll(cx, usb_clock);
             }
             _ => unreachable!("not a system register: {addr:#x}"),
         }
