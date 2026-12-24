@@ -589,3 +589,42 @@ fn every_reset_puts_the_registers_back() {
         assert_eq!(write(&mut mcu, reg::CR1, RANGE_2), refused(TOO_FAST), "{cause:?}");
     }
 }
+
+/// With PWREN clear, PWR's registers read their values, but PWR_SR2 reads
+/// REGLPF and REGLPS without FLASH_RDY, and writes are ignored.
+///
+/// RM0444 rev 6 section 5.4.15 does not say what an access to PWR does with
+/// PWREN clear. A revision B STM32G071 on a NUCLEO-G071RB, from SRAM and from
+/// flash, reads PWR_CR1 as 0x208, PWR_CR3 as 0x8000 and PWR_SR2 as 0x300 for
+/// as long as PWREN stays clear, and 0x180 from the first read after PWREN is
+/// set. Writes of DBP and PWR_PUCRA leave them as they were (ENG-1147,
+/// 2026-12-24). The debugger, reading with the core halted, sees 0x180 in
+/// PWR_SR2: the model's reads see what the core sees.
+#[test]
+fn without_its_clock_pwr_reads_its_registers_and_ignores_writes() {
+    let mut mcu = bench();
+    write(&mut mcu, reg::PUCRA, 1 << 5).unwrap();
+    mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR1), Ok(0x0000_0208));
+    assert_eq!(read(&mut mcu, reg::CR3), Ok(0x0000_8000));
+    assert_eq!(read(&mut mcu, reg::SR2), Ok(REGLPF | REGLPS));
+    assert_eq!(mcu.read(PWR + reg::SR2, Size::Half), Ok(REGLPF | REGLPS));
+    write(&mut mcu, reg::CR1, 0x0000_0208 | DBP).unwrap();
+    write(&mut mcu, reg::PUCRA, 0).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR1), Ok(0x0000_0208));
+    assert_eq!(read(&mut mcu, reg::PUCRA), Ok(1 << 5));
+    clock(&mut mcu);
+    assert_eq!(read(&mut mcu, reg::SR2), Ok(FLASH_RDY | REGLPS));
+}
+
+/// Not settled: what PWR_SR2 reads with PWREN clear while VOSF is set. The
+/// model refuses an access then.
+#[test]
+fn an_access_without_the_clock_while_vosf_is_set_is_refused() {
+    let mut mcu = bench();
+    latency(&mut mcu, 1).unwrap();
+    write(&mut mcu, reg::CR1, RANGE_2).unwrap();
+    mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
+    let refusal = refused("PWR with its clock disabled in RCC_APBENR1 while PWR_SR2's VOSF is set");
+    assert_eq!(read(&mut mcu, reg::SR2), refusal);
+}

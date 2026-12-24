@@ -132,10 +132,10 @@
 //!
 //! Not modelled, and a fault: byte accesses, which section 5.4 rules out
 //! ("accessed by half-words (16-bit) or words (32-bit)"),
-//! and accesses with the clock disabled in RCC. So are the reserved values of
-//! LPMS, the flash power-down in Sleep (FPD_SLP), which the core enters and
-//! whose wake-up the model does not delay, and a wake-up pin that the part's
-//! package has no pin for.
+//! and, on the C0, accesses with the clock disabled in RCC. So are the reserved
+//! values of LPMS, the flash power-down in Sleep (FPD_SLP), which the core
+//! enters and whose wake-up the model does not delay, and a wake-up pin that
+//! the part's package has no pin for.
 //!
 //! Sections 5.4.3 to 5.4.18 give accesses to most registers extra APB
 //! cycles, which [`extra_apb_cycles`] says. The DMA takes them. The core's
@@ -202,6 +202,15 @@
 //! on a NUCLEO-G071RB reads PWR_SR2 as 0x0000_0180 from its first instructions
 //! on, after a reset in range 2 and after Standby.
 // TODO: measure on hardware: REGLPS after a power-on reset.
+//!
+//! On the G0, PWR takes accesses with PWREN clear in RCC_APBENR1, which
+//! RM0444 section 5.4.15 leaves open. A revision B STM32G071 on a
+//! NUCLEO-G071RB reads the registers' values, but PWR_SR2 as 0x0000_0300,
+//! REGLPF and REGLPS, and ignores writes. The model does the same. Its reads
+//! see what the core sees, where the chip's debugger reads PWR_SR2 as
+//! 0x0000_0180. An access with PWREN clear while VOSF is set is a fault.
+// TODO: measure on hardware: the C0 with PWREN clear, and PWR_SR2 then while
+// VOSF is set.
 
 use std::task::Waker;
 
@@ -295,6 +304,7 @@ pub const WUFI: u32 = 1 << 15;
 pub const FLASH_RDY: u32 = 1 << 7;
 // On the G0, RM0444 rev 6 section 4.4.6.
 pub const REGLPS: u32 = 1 << 8;
+pub const REGLPF: u32 = 1 << 9;
 pub const VOSF: u32 = 1 << 10;
 
 // PWR_SCR, section 5.4.7. CWUF1 is bit 0, up to CWUF6 at bit 5.
@@ -477,6 +487,9 @@ pub struct Layout {
     cr4_refused: &'static [Refused],
     /// PWR_SR2, but for VOSF.
     sr2: u32,
+    /// What PWR_SR2 reads while RCC gates PWR's clock, if PWR takes accesses
+    /// then.
+    unclocked_sr2: Option<u32>,
     /// The regulator has two voltage ranges, and PWR_CR1 the bits VOS and DBP.
     voltage_scaling: bool,
     backup_registers: bool,
@@ -498,6 +511,7 @@ pub const C0: Layout = Layout {
     cr4_bits: 0,
     cr4_refused: &[],
     sr2: FLASH_RDY,
+    unclocked_sr2: None,
     voltage_scaling: false,
     backup_registers: true,
     line: &[],
@@ -520,6 +534,7 @@ pub const G0: Layout = Layout {
     cr4_bits: VBE | VBRS,
     cr4_refused: &[(VBE, "charging a battery on VBAT (PWR_CR4 VBE)")],
     sr2: FLASH_RDY | REGLPS,
+    unclocked_sr2: Some(REGLPF | REGLPS),
     voltage_scaling: true,
     backup_registers: false,
     line: &[RTC_WAKES, TAMP_WAKES],
@@ -745,8 +760,11 @@ fn range(cr1: u32) -> usize {
 }
 
 impl Pwr {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if !self.gate.is_on(cx) {
+    /// Refuse an access of `size` that the model does not take, and say
+    /// whether PWR's clock runs.
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let clocked = self.gate.is_on(cx);
+        if !clocked && self.layout.unclocked_sr2.is_none() {
             return Err(PeripheralFault::Unmodelled {
                 what: "PWR with its clock disabled in RCC_APBENR1",
             });
@@ -754,7 +772,12 @@ impl Pwr {
         if size == Size::Byte {
             return Err(PeripheralFault::Unmodelled { what: "a byte access to PWR" });
         }
-        Ok(())
+        if !clocked && self.settles.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "PWR with its clock disabled in RCC_APBENR1 while PWR_SR2's VOSF is set",
+            });
+        }
+        Ok(clocked)
     }
 
     /// The bits of the pull register at `offset`, if the chip has it.
@@ -1044,12 +1067,16 @@ impl Pwr {
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        self.check(size, cx)?;
         self.settle(cx);
+        let clocked = self.check(size, cx)?;
         self.read_pins(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        Ok((self.register(offset & !3, cx)? & mask) >> shift)
+        let value = match self.layout.unclocked_sr2 {
+            Some(sr2) if !clocked && offset & !3 == reg::SR2 => sr2,
+            _ => self.register(offset & !3, cx)?,
+        };
+        Ok((value & mask) >> shift)
     }
 
     /// A half-word write keeps the other half as it reads.
@@ -1060,13 +1087,16 @@ impl Pwr {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check(size, cx)?;
         self.settle(cx);
+        let clocked = self.check(size, cx)?;
         self.read_pins(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let register = offset & !3;
         let old = self.register(register, cx)?;
+        if !clocked {
+            return Ok(());
+        }
         self.write_register(register, (old & !mask) | (value << shift & mask), cx)
     }
 }

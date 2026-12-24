@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32G071: PWR takes accesses while RCC_APBENR1's PWREN is clear, as a
+  revision B chip does. Its registers read their values, but PWR_SR2 reads
+  0x0000_0300, and writes are ignored. Such accesses faulted before.
 - STM32C031 and STM32G071: GPIO PA11 and PA12 read 0 while PA11_RMP or
   PA12_RMP leaves them without their pin, and their outputs and pulls go
   nowhere, as on a revision B STM32G071. They kept their own levels before.
