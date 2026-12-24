@@ -14,7 +14,7 @@ fn description() -> Chip {
 
 /// Where the description and the SVD differ, and why the description is
 /// right.
-const DIFFERENCES: &[&str] = &[
+pub(crate) const DIFFERENCES: &[&str] = &[
     // Manual section 14.11.8.
     "ADC.HTR: reset 0x00000FFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Manual section 12.1.3: interrupt 12 is the ADC's and the comparators',

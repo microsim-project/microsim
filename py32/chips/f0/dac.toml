@@ -1,0 +1,21 @@
+# DAC, the digital-to-analogue converter of the PY32F07x. PY32F07X Reference
+# Manual V0.2, cited as RM, section 15.4.
+
+# RM section 13.1.3.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true }      # 15.4.1
+SWTRIGR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 15.4.2
+DHR12R1 = { offset = 0x08, reset = 0x0000_0000, checked = true } # 15.4.3
+DHR12L1 = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 15.4.4
+DHR8R1 = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 15.4.5
+DHR12R2 = { offset = 0x14, reset = 0x0000_0000, checked = true } # 15.4.6
+DHR12L2 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 15.4.7
+DHR8R2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }  # 15.4.8
+DHR12RD = { offset = 0x20, reset = 0x0000_0000, checked = true } # 15.4.9
+DHR12LD = { offset = 0x24, reset = 0x0000_0000, checked = true } # 15.4.10
+DHR8RD = { offset = 0x28, reset = 0x0000_0000, checked = true }  # 15.4.11
+DOR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }    # 15.4.12
+DOR2 = { offset = 0x30, reset = 0x0000_0000, checked = true }    # 15.4.13
+SR = { offset = 0x34, reset = 0x0000_0000, checked = true }      # 15.4.14

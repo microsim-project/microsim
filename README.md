@@ -67,7 +67,7 @@ assert_eq!(sim.take_result(&script).unwrap(), b"HELLO");
 | Crate | Core | Chips |
 |---|---|---|
 | `microsim-stm32` | Cortex-M0+, Cortex-M4, Cortex-M33 | STM32C031, STM32G071, STM32F303, STM32F411, STM32U545 (core only) |
-| `microsim-py32` | Cortex-M0+ | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F040 |
+| `microsim-py32` | Cortex-M0+ | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F040, PY32F071, PY32F072 |
 | `microsim-rp` | Cortex-M0+ | RP2040 |
 | `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2 |
 | `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |

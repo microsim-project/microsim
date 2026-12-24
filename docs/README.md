@@ -50,7 +50,7 @@ flowchart TD
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303, STM32F411,<br>STM32U545"]
-        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F040"]
+        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F040,<br>PY32F071, PY32F072"]
         rp["rp<br>RP2040"]
         avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         stm8["stm8<br>STM8S003, STM8S103,<br>STM8S105, STM8S207<br>and the STM8 core"]
@@ -175,8 +175,9 @@ The chips that are currently implemented are:
 - The Puya [PY32F002B][py32f0] and its wafer version C, the
   [PY32F002B-C][py32f0], in the same crate, without TIM1's channel 4 as the
   ADC's hardware trigger.
-- The Puya [PY32F040][py32f0], in the same crate, as a description with models
-  of some of its peripherals, which the crate's documentation lists.
+- The Puya [PY32F040][py32f0], [PY32F071][py32f0] and [PY32F072][py32f0], in the
+  same crate, as descriptions with models of some of their peripherals, which
+  the crate's documentation lists.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.

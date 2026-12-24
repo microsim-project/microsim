@@ -32,13 +32,19 @@
 //! the ADC, the comparators, the operational amplifiers, the divider and the
 //! LCD controller have models.
 //!
+//! [`py32f071`] and [`py32f072`] have those chips', which are the PY32F040 with
+//! more peripherals: a third comparator and operational amplifier, a DAC and a
+//! USB device, and the PY32F072 a CAN controller. None of those has a model
+//! yet, and neither has the CTC.
+//!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the
 //! PY32F002A Reference Manual V1.4, the PY32F002A Datasheet V0.2, the PY32F002B
 //! Reference Manual V1.0, the PY32F002B Datasheet V1.8, the PY32F002B-C
 //! Reference Manual V1.0, the PY32F002B-C Datasheet V1.1, the PY32F040
-//! Reference Manual V0.2 and the PY32F040 Datasheet V1.1. The models cite the
-//! PY32F030's where they do not name another.
+//! Reference Manual V0.2, the PY32F040 Datasheet V1.1, the PY32F07X Reference
+//! Manual V0.2, the PY32F071 Datasheet V0.8 and the PY32F072 Datasheet V1.3.
+//! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
 
@@ -71,6 +77,8 @@ pub mod py32f002b_c;
 pub mod py32f003;
 pub mod py32f030;
 pub mod py32f040;
+pub mod py32f071;
+pub mod py32f072;
 mod rcc;
 mod rtc;
 mod spi;
@@ -85,5 +93,13 @@ pub use microsim_stm32::{Config, Description, Error, Mcu, Param, Standalone, Sto
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
-pub const CHIPS: &[fn() -> Result<Chip, Error>] =
-    &[f0::py32f002a, f0::py32f002b, f0::py32f002b_c, f0::py32f003, f0::py32f030, f0::py32f040];
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
+    f0::py32f002a,
+    f0::py32f002b,
+    f0::py32f002b_c,
+    f0::py32f003,
+    f0::py32f030,
+    f0::py32f040,
+    f0::py32f071,
+    f0::py32f072,
+];

@@ -1,0 +1,15 @@
+# CTC, the clock calibration controller of the PY32F07x. PY32F07X Reference
+# Manual V0.2, cited as RM, section 9.4.
+
+# RM section 13.1.3.
+interrupts = ["global"]
+
+# PY32F072 Datasheet V1.3 table 3-2.
+[signals]
+SYNC = "in"
+
+[register]
+CTL0 = { offset = 0x00, reset = 0x0000_4000, checked = true } # 9.4.1
+CTL1 = { offset = 0x04, reset = 0x2022_BB7F, checked = true } # 9.4.2
+SR = { offset = 0x08, reset = 0x0000_8000, checked = true }   # 9.4.3
+INTC = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 9.4.4

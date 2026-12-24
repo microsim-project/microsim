@@ -5,7 +5,9 @@
 //! Datasheet V1.9, the PY32F002A Reference Manual V1.4, the PY32F002A
 //! Datasheet V0.2, the PY32F002B Reference Manual V1.0, the PY32F002B Datasheet
 //! V1.8, the PY32F002B-C Reference Manual V1.0 and the PY32F002B-C Datasheet
-//! V1.1, the PY32F040 Reference Manual V0.2 and the PY32F040 Datasheet V1.1.
+//! V1.1, the PY32F040 Reference Manual V0.2 and the PY32F040 Datasheet V1.1,
+//! the PY32F07X Reference Manual V0.2, the PY32F071 Datasheet V0.8 and the
+//! PY32F072 Datasheet V1.3.
 
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
@@ -136,7 +138,8 @@ pub const F002B_C_FAMILY: Family = Family {
     ..F002B_FAMILY
 };
 
-/// The PY32F040's family.
+/// The PY32F040's family, and that of the PY32F071 and PY32F072. PY32F07X
+/// Reference Manual V0.2 has the same in its sections 4.2.1, 4.7.1 and 4.7.6.
 pub const F040_FAMILY: Family = Family {
     // PY32F040 Reference Manual V0.2 section 4.7.1: LATENCY 0 is for a system
     // clock of up to 24 MHz, 1 for up to 48 MHz and 2 for up to 72 MHz.
@@ -352,12 +355,16 @@ const KINDS: &[(&str, &str)] = &[
     ("adc_f002b", include_str!("../chips/f0/adc.toml")),
     ("adc_f002b_c", include_str!("../chips/f0/adc.toml")),
     ("adc_f040", include_str!("../chips/f0/adc_f040.toml")),
+    ("can", include_str!("../chips/f0/can.toml")),
     ("comp", include_str!("../chips/f0/comp.toml")),
     ("comp_f002b", include_str!("../chips/f0/comp.toml")),
     ("comp_f002b_c", include_str!("../chips/f0/comp.toml")),
     ("comp_f040", include_str!("../chips/f0/comp.toml")),
+    ("comp3", include_str!("../chips/f0/comp.toml")),
     ("crc", include_str!("../chips/f0/crc.toml")),
     ("ctc", include_str!("../chips/f0/ctc.toml")),
+    ("ctc_f07x", include_str!("../chips/f0/ctc_f07x.toml")),
+    ("dac", include_str!("../chips/f0/dac.toml")),
     ("dbg", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002a", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002b", include_str!("../chips/f0/dbg.toml")),
@@ -433,6 +440,7 @@ const KINDS: &[(&str, &str)] = &[
     ("usart_f002a", include_str!("../chips/f0/usart.toml")),
     ("usart_f002b", include_str!("../chips/f0/usart.toml")),
     ("usart_f040", include_str!("../chips/f0/usart_f040.toml")),
+    ("usb", include_str!("../chips/f0/usb.toml")),
     ("wwdg", include_str!("../chips/f0/wwdg.toml")),
 ];
 
@@ -464,4 +472,14 @@ pub fn py32f002b_c() -> Result<Chip, Error> {
 /// The PY32F040, as its description files give it.
 pub fn py32f040() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f040.toml"))?)
+}
+
+/// The PY32F071, as its description files give it.
+pub fn py32f071() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f071.toml"))?)
+}
+
+/// The PY32F072, as its description files give it.
+pub fn py32f072() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f072.toml"))?)
 }

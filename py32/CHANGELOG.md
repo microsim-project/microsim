@@ -10,6 +10,10 @@ What changes for users of `microsim-py32`.
   the operational amplifiers, the divider and the LCD controller have models.
   `Config::revision` builds it as version `C`, which fixes three errata that
   Puya's application note AN1034E names, or as `pre-C`, as it is by default.
+- Adds the PY32F071 and the PY32F072, in `py32f071` and `py32f072`, with the
+  models of the PY32F040. What they have beyond it has none: the third
+  comparator and operational amplifier, the DAC, the USB device and the
+  PY32F072's CAN controller.
 - Breaking: `Description` is that of `microsim-stm32` 0.2.0, of which `name` and
   `chip` are public.
 - Breaking: the models of the peripherals, such as `timer` and `usart`, are no
