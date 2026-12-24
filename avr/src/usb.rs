@@ -11,10 +11,10 @@
 //! Modelled: the general registers, UHWCON, USBCON, USBSTA and USBINT, with
 //! the VBUS pad and its transition interrupt (section 21.11), the device's
 //! general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and UDMFN, and
-//! the endpoints at their registers, UENUM to UEINT, without transfers.
-//! [`endpoints`] has what of the endpoints is modelled. Clearing USBE resets
-//! the device (section 21.6.2), and while USBE is clear or FRZCLK set only the
-//! registers of section 21.7.3 can be accessed.
+//! the endpoints at their registers, UENUM to UEINT, with the transfers of
+//! control endpoints. [`endpoints`] has what of the endpoints is modelled.
+//! Clearing USBE resets the device (section 21.6.2), and while USBE is clear or
+//! FRZCLK set only the registers of section 21.7.3 can be accessed.
 //!
 //! The device attaches to the bus with the pull-up on D+, which UDCON's
 //! DETACH switches, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2).
@@ -35,9 +35,10 @@
 //! the rest of the chip, so the controller has no clock until the firmware
 //! starts the PLL again. The datasheets do not say so.
 //!
-//! Not modelled, and a fault when used: transactions with the device, packets
-//! with an error, and so FNCERR, low speed (LSM), remote wake-up (RMWKUP), and
-//! on the ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
+//! Not modelled, and a fault when used: transactions with a bulk or interrupt
+//! endpoint, packets with an error, and so FNCERR, low speed (LSM), remote
+//! wake-up (RMWKUP), and on the ATmega16U2 direct drive of D+ and D- and
+//! reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -368,7 +369,8 @@ pub struct Usb {
     udaddr: u8,
     /// The frame number of the last start-of-frame packet.
     udfnum: u16,
-    endpoints: Endpoints,
+    /// Since which cycle the endpoints request their interrupt.
+    endpoints_request: Option<u64>,
     pads: Pads,
     /// The VBUS pad's level when last read while enabled, so that an unclear
     /// level is reported once.
@@ -379,14 +381,16 @@ pub struct Usb {
     fault: Option<PeripheralFault>,
     /// The function is to reset the chip, by RSTCPU.
     resets_chip: bool,
+    /// The endpoints for after that reset, which leaves them as they are.
+    kept: Option<Endpoints>,
     layout: Layout,
     vectors: Vectors,
 }
 
 impl Usb {
     /// The controller of `kind` as after reset, with its registers and
-    /// vectors where a device has them, its endpoints' memory, and its pads.
-    pub fn placed(kind: Kind, layout: Layout, vectors: Vectors, dpram: Dpram, pads: Pads) -> Self {
+    /// vectors where a device has them, and its pads.
+    pub fn placed(kind: Kind, layout: Layout, vectors: Vectors, pads: Pads) -> Self {
         Usb {
             kind,
             regcr: 0,
@@ -401,12 +405,13 @@ impl Usb {
             udien: 0,
             udaddr: 0,
             udfnum: 0,
-            endpoints: Endpoints::new(dpram),
+            endpoints_request: None,
             pads,
             level: None,
             heard: None,
             fault: None,
             resets_chip: false,
+            kept: None,
             layout,
             vectors,
         }
@@ -416,13 +421,26 @@ impl Usb {
     fn catch_up(&mut self, cx: &mut BusCx) {
         self.follow_vbus(cx);
         for heard in bus::take_heard(cx) {
-            self.take_up(heard, cx.cycle);
+            self.take_up(heard, cx);
         }
+        self.follow_endpoints(cx);
         self.listen(cx);
         self.follow_attachment(cx);
         let enabled = self.udaddr & UDADDR_ADDEN != 0;
         let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
         bus::set(cx, self.clocked(), address);
+    }
+
+    /// Take up at `cx.cycle` the flags that transactions have raised.
+    fn follow_endpoints(&mut self, cx: &mut BusCx) {
+        if cx.shared::<Shared>().usb_endpoints.has_unseen() {
+            let cycle = cx.cycle;
+            cx.shared_mut::<Shared>().usb_endpoints.see(cycle);
+        }
+        let requested = cx.shared::<Shared>().usb_endpoints.requested_at();
+        // Another flag that is raised does not take the request back.
+        let since = |at: u64| self.endpoints_request.map_or(at, |before| before.min(at));
+        self.endpoints_request = requested.map(since);
     }
 
     /// Raise a flag of UDINT at `cycle`.
@@ -434,9 +452,10 @@ impl Usb {
         }
     }
 
-    /// Take up at `cycle` what the controller has heard on the bus. One that
+    /// Take up at `cx.cycle` what the controller has heard on the bus. One that
     /// was heard before the device was detached is lost.
-    fn take_up(&mut self, heard: Heard, cycle: u64) {
+    fn take_up(&mut self, heard: Heard, cx: &mut BusCx) {
+        let cycle = cx.cycle;
         if !self.attached() {
             return;
         }
@@ -446,7 +465,7 @@ impl Usb {
             // is received".
             Heard::Reset => {
                 self.udaddr = 0;
-                self.endpoints.bus_reset(cycle);
+                cx.shared_mut::<Shared>().usb_endpoints.bus_reset(cycle);
             }
             Heard::EndOfReset => {
                 self.raise(UDINT_EORSTI, cycle);
@@ -574,7 +593,8 @@ impl Usb {
         let seen = if at < cycle { self.udint } else { self.udint & !raised };
         let device = seen & self.udien != 0;
         let general = if vbus || device { 1 << self.vectors.general } else { 0 };
-        let endpoint = if self.endpoints.interrupt(cycle) { 1 << self.vectors.endpoint } else { 0 };
+        let endpoints = self.endpoints_request.is_some_and(|since| since < cycle);
+        let endpoint = if endpoints { 1 << self.vectors.endpoint } else { 0 };
         general | endpoint
     }
 
@@ -616,7 +636,11 @@ impl Usb {
             // which: the model faults on UEDATX too.
             addr @ UEINTX..=UEINT => {
                 self.needs_clock(STOPPED_ENDPOINTS)?;
-                self.endpoints.read(addr)?
+                if addr == UEDATX {
+                    cx.shared_mut::<Shared>().usb_endpoints.take()?
+                } else {
+                    cx.shared::<Shared>().usb_endpoints.read(addr)
+                }
             }
             addr => unreachable!("not a USB register: {addr:#x}"),
         })
@@ -650,7 +674,7 @@ impl Usb {
             }
             USBCON => {
                 reserved(self.kind.usbcon_bits(), "setting a reserved bit of USBCON")?;
-                self.write_usbcon(value);
+                self.write_usbcon(value, cx)?;
             }
             // Section 21.13.1: USBSTA is read-only.
             USBSTA => {}
@@ -691,7 +715,8 @@ impl Usb {
             UDMFN => self.needs_clock(STOPPED_UDMFN)?,
             addr @ UEINTX..=UEINT => {
                 self.needs_clock(STOPPED_ENDPOINTS)?;
-                self.endpoints.write(addr, value, cx.cycle)?;
+                let cycle = cx.cycle;
+                cx.shared_mut::<Shared>().usb_endpoints.write(addr, value, cycle)?;
             }
             addr => unreachable!("not a USB register: {addr:#x}"),
         }
@@ -709,7 +734,16 @@ impl Usb {
     /// The VBUS pad is not part of the reset: OTGPADE "can be set/cleared
     /// even if USBE=0. That allows the VBUS detection even if the USB macro
     /// is disable."
-    fn write_usbcon(&mut self, value: u8) {
+    ///
+    /// Freezing the clock in the middle of a packet that the device sends
+    /// faults, as the datasheets do not say what becomes of the packet.
+    fn write_usbcon(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let frozen = value & USBCON_USBE != 0 && value & USBCON_FRZCLK != 0;
+        if frozen && cx.shared::<Shared>().usb.sending {
+            return Err(PeripheralFault::Undefined {
+                what: "freezing the USB controller's clock while it sends a packet (USBCON FRZCLK)",
+            });
+        }
         self.usbcon = value;
         if value & USBCON_USBE == 0 {
             self.udcon = UDCON_RESET;
@@ -717,8 +751,9 @@ impl Usb {
             self.udien = 0;
             self.udaddr = 0;
             self.udfnum = 0;
-            self.endpoints.reset();
+            cx.shared_mut::<Shared>().usb_endpoints.reset();
         }
+        Ok(())
     }
 
     /// Fault with `what` where a device register is written while USBE
@@ -794,15 +829,9 @@ impl Usb {
 }
 
 /// The USB controller of `kind` with its registers and vectors where a
-/// device has them, its endpoints' memory, and its pads.
-pub fn placed(
-    kind: Kind,
-    layout: Layout,
-    vectors: Vectors,
-    dpram: Dpram,
-    pads: Pads,
-) -> Async<Usb> {
-    Async::new(Usb::placed(kind, layout, vectors, dpram, pads), behaviour)
+/// device has them, and its pads.
+pub fn placed(kind: Kind, layout: Layout, vectors: Vectors, pads: Pads) -> Async<Usb> {
+    Async::new(Usb::placed(kind, layout, vectors, pads), behaviour)
 }
 
 /// Take up what the pads do whenever one changes, and after a write, which can
@@ -813,6 +842,7 @@ async fn behaviour(cx: Cx<Usb>) {
         if let Some(fault) = cx.access(|usb, bus| {
             usb.catch_up(bus);
             if std::mem::take(&mut usb.resets_chip) {
+                usb.kept = Some(bus.shared::<Shared>().usb_endpoints.clone());
                 bus.hold_in_reset(Reset::Usb);
             }
             usb.fault.take()
@@ -870,6 +900,9 @@ impl Registers for Usb {
         if cause == Reset::Usb {
             // The pads are back as at power-on.
             self.drive(self.heard.is_some(), cx);
+            if let Some(endpoints) = self.kept.take() {
+                cx.shared_mut::<Shared>().usb_endpoints = endpoints;
+            }
         } else {
             self.clone_from(initial);
         }

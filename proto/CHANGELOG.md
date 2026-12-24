@@ -7,6 +7,8 @@ What changes for users of `microsim-proto`.
 - USB: a `Transceiver` and a `Function` also run inside a chip's peripheral that
   has a clock of its own, connected through a `Connection` with their `connect`.
   `Context` is what they need of the task or peripheral.
+- USB: `Connection::release` lets go of the bus after a `Transceiver` was dropped
+  while it sent something.
 - Breaking: uses `microsim-core` 0.2.0.
 
 ## 0.1.0

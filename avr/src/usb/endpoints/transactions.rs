@@ -1,0 +1,183 @@
+//! What the endpoints answer to the host's transactions, and what those do to
+//! them, Atmel-7766J sections 22.11 to 22.16.
+//!
+//! The controller's side of the bus asks for an answer as it needs one, sends
+//! it, and then says that it did: the flags of a transaction are raised at its
+//! end, as the figures of sections 22.12 to 22.14 show.
+
+use microsim_proto::usb::packet::DataPid;
+
+use super::{
+    Endpoints, PeripheralFault, UECONX_STALLRQ, UEINTX_NAKINI, UEINTX_NAKOUTI, UEINTX_RXOUTI,
+    UEINTX_RXSTPI, UEINTX_STALLEDI, UEINTX_TXINI, UNSEEN,
+};
+
+/// Bit 7 of a request's bmRequestType: its data goes to the host (USB 2.0 table
+/// 9-2).
+const DEVICE_TO_HOST: u8 = 1 << 7;
+
+/// What an endpoint answers to the data of an OUT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutAnswer {
+    /// ACK, and the data is taken.
+    Take,
+    /// ACK, and the data is dropped: the host sends it again as it did not see
+    /// the last ACK (USB 2.0 section 8.6.3).
+    Repeated,
+    Nak,
+    Stall,
+}
+
+/// What an endpoint answers to an IN.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InAnswer {
+    Data(DataPid, Vec<u8>),
+    Nak,
+    Stall,
+}
+
+/// The PID of a data packet whose toggle is DATA1 if `toggle`.
+fn pid(toggle: bool) -> DataPid {
+    if toggle { DataPid::Data1 } else { DataPid::Data0 }
+}
+
+impl Endpoints {
+    /// Whether endpoint `n` answers the host. Section 22.6: "As long as the
+    /// endpoint is not correctly configured (CFGOK cleared), the hardware does
+    /// not acknowledge the packets sent by the host." One whose memory overlaps
+    /// another's faults.
+    pub fn answers(&self, n: usize) -> Result<bool, PeripheralFault> {
+        if n >= self.endpoints.len() || !self.active(n) {
+            return Ok(false);
+        }
+        self.exclusive(n)?;
+        Ok(true)
+    }
+
+    pub fn is_control(&self, n: usize) -> bool {
+        self.endpoints[n].is_control()
+    }
+
+    /// Control endpoint `n` has received a SETUP with `request` and
+    /// acknowledged it.
+    ///
+    /// Section 22.12: "A SETUP request is always ACK'ed." Section 22.12.2: "any
+    /// other flag should be cleared and the fifo reset when a SETUP is
+    /// received". Section 22.11.1: "the STALLRQ request and STALLEDI sent flags
+    /// are automatically reset". Both toggles are DATA1 then (USB 2.0 section
+    /// 8.5.3).
+    pub fn take_setup(&mut self, n: usize, request: [u8; 8]) {
+        if !self.active(n) {
+            return;
+        }
+        let endpoint = &mut self.endpoints[n];
+        endpoint.clear();
+        endpoint.uecon &= !UECONX_STALLRQ;
+        (endpoint.in_toggle, endpoint.out_toggle) = (true, true);
+        endpoint.received_toggles = [false; 2];
+        endpoint.to_host = request[0] & DEVICE_TO_HOST != 0;
+        endpoint.received.push_back(request.into());
+        endpoint.raise(UEINTX_RXSTPI, UNSEEN);
+    }
+
+    /// What endpoint `n` answers to an OUT whose data has the toggle `data`.
+    ///
+    /// Section 22.11.2: "A STALL handshake is sent if the STALLRQ request bit
+    /// is set and if there is no retry required." The exception is the status
+    /// stage of a control read. Section 22.11.1 has firmware set STALLRQ once
+    /// it has received that, and "All extra status will be automatically
+    /// STALL'ed", which looks like a retry.
+    ///
+    /// Section 22.12.2: "A NAK handshake is always generated at the first
+    /// status stage command", and "When the controller detect the status stage,
+    /// all the data written by the CPU are erased".
+    pub fn answer_out(&mut self, n: usize, data: DataPid) -> OutAnswer {
+        let endpoint = &mut self.endpoints[n];
+        let repeated = data != pid(endpoint.out_toggle);
+        if endpoint.uecon & UECONX_STALLRQ != 0 && (!repeated || endpoint.status) {
+            return OutAnswer::Stall;
+        }
+        if repeated {
+            return OutAnswer::Repeated;
+        }
+        if endpoint.is_control() && endpoint.to_host && !endpoint.status {
+            endpoint.status = true;
+            endpoint.busy.clear();
+            endpoint.sent = false;
+            if let Some(bank) = &mut endpoint.filling {
+                bank.clear();
+            }
+            return OutAnswer::Nak;
+        }
+        if endpoint.received.len() < usize::from(endpoint.banks()) {
+            OutAnswer::Take
+        } else {
+            OutAnswer::Nak
+        }
+    }
+
+    /// Endpoint `n` has sent `answer` to an OUT with `data`.
+    ///
+    /// Section 22.16: a packet that is longer than the bank is acknowledged and
+    /// raises OVERFI, and "The bank is filled with the first bytes of the
+    /// packet." The register's description has OVERFI in isochronous endpoints
+    /// only, where that section names all. No hardware test settles which.
+    ///
+    /// Section 22.12.2: the status stage of a control read sets TXINI too.
+    pub fn answered_out(&mut self, n: usize, answer: OutAnswer, mut data: Vec<u8>) {
+        if !self.active(n) {
+            return;
+        }
+        let endpoint = &mut self.endpoints[n];
+        match answer {
+            OutAnswer::Take => {
+                let size = usize::from(endpoint.size());
+                endpoint.overflow |= data.len() > size;
+                data.truncate(size);
+                let bank = (endpoint.bank + endpoint.received.len() as u8) % endpoint.banks();
+                endpoint.received_toggles[usize::from(bank)] = endpoint.out_toggle;
+                endpoint.out_toggle = !endpoint.out_toggle;
+                endpoint.received.push_back(data.into());
+                endpoint.raise(UEINTX_RXOUTI, UNSEEN);
+                if endpoint.status {
+                    endpoint.filling = Some(Vec::new());
+                    endpoint.raise(UEINTX_TXINI, UNSEEN);
+                }
+            }
+            OutAnswer::Repeated => {}
+            OutAnswer::Nak => endpoint.raise(UEINTX_NAKOUTI, UNSEEN),
+            OutAnswer::Stall => endpoint.raise(UEINTX_STALLEDI, UNSEEN),
+        }
+    }
+
+    /// What endpoint `n` answers to an IN. Section 22.11.2: data that the host
+    /// has not acknowledged goes before a STALL.
+    pub fn answer_in(&mut self, n: usize) -> InAnswer {
+        let endpoint = &mut self.endpoints[n];
+        if endpoint.uecon & UECONX_STALLRQ != 0 && !endpoint.sent {
+            return InAnswer::Stall;
+        }
+        let Some(data) = endpoint.busy.first() else { return InAnswer::Nak };
+        endpoint.sent = true;
+        InAnswer::Data(pid(endpoint.in_toggle), data.clone())
+    }
+
+    /// Endpoint `n` has sent a NAK to an IN, or a STALL.
+    pub fn refused_in(&mut self, n: usize, stall: bool) {
+        if self.active(n) {
+            let flag = if stall { UEINTX_STALLEDI } else { UEINTX_NAKINI };
+            self.endpoints[n].raise(flag, UNSEEN);
+        }
+    }
+
+    /// The host has acknowledged the data that endpoint `n` sent, which frees
+    /// its bank. One that was reset meanwhile has none.
+    pub fn acknowledged(&mut self, n: usize) {
+        let endpoint = &mut self.endpoints[n];
+        if std::mem::take(&mut endpoint.sent) {
+            endpoint.busy.remove(0);
+            endpoint.in_toggle = !endpoint.in_toggle;
+            endpoint.offer(UNSEEN);
+        }
+    }
+}

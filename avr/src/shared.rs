@@ -20,6 +20,8 @@ pub struct Shared {
     /// What the USB controller's registers and its side of the bus tell each
     /// other, with its clock from the PLL.
     pub usb: usb::bus::Link,
+    /// The USB controller's endpoints, which the CPU and the host both change.
+    pub usb_endpoints: usb::endpoints::Endpoints,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.
     pub wdrf: bool,
     /// The clock on XTAL1, while the chip uses one.

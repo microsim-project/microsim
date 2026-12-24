@@ -85,6 +85,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   pull-up on D+, at the new pads `DP` and `DM`, and hears resets, suspends,
   resumes and start-of-frame packets. With RSTCPU set, a reset of the bus resets
   the chip. A transaction with the device faults.
+- ATmega32U4 and ATmega16U2: the control endpoints of the USB device answer a
+  host.
 - Breaking: the enums of faults, findings and errors, such as `Fault`,
   `FindingKind` and `PartError`, and that of the causes of a reset, `Reset`, are
   `#[non_exhaustive]`, so a `match` on them needs an arm for the rest.

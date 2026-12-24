@@ -2,13 +2,21 @@
 //! Atmel-7766J sections 21.9 and 22.3 to 22.18.
 //!
 //! Modelled at the registers: selecting, enabling, configuring and resetting
-//! endpoints, the allocation of their memory, and the CPU's side of an IN
-//! endpoint's banks, which it fills and hands over to be sent. No packet is
-//! sent or received: an OUT endpoint's banks stay empty, an IN endpoint's
-//! banks stay busy once handed over, and the data toggles stay 0.
+//! endpoints, the allocation of their memory, and the CPU's side of their
+//! banks. [`transactions`] has the host's side. No packet is sent or received
+//! but by control endpoints: an OUT endpoint's banks stay empty, and an IN
+//! endpoint's banks stay busy once handed over.
 //!
-//! Not modelled, and a fault when used: isochronous endpoints, and the
-//! transfers of a control endpoint, its UEINTX, UEDATX and byte count.
+//! A control endpoint has one bank for both directions. The model keeps what
+//! was received apart from what is to be sent, as the firmware can hand over
+//! the empty packet of a status stage before the host has sent the last of its
+//! data (section 22.12.1).
+//!
+//! Not modelled, and a fault when used: isochronous endpoints.
+
+pub mod transactions;
+
+use std::collections::VecDeque;
 
 use super::{
     PeripheralFault, UEBCHX, UEBCLX, UECFG0X, UECFG1X, UECONX, UEDATX, UEIENX, UEINT, UEINTX,
@@ -43,7 +51,12 @@ pub(super) const UECFG1X_BITS: u8 = UECFG1X_EPSIZE | UECFG1X_EPBK | UECFG1X_ALLO
 // Bits of UESTA0X, section 22.18.2: CFGOK, OVERFI and UNDERFI, bit 4
 // reserved, then DTSEQ and NBUSYBK.
 pub(super) const UESTA0X_CFGOK: u8 = 1 << 7;
+pub(super) const UESTA0X_OVERFI: u8 = 1 << 6;
 pub(super) const UESTA0X_RESERVED: u8 = 1 << 4;
+
+/// UESTA1X's CTRLDIR, section 22.18.2: 1 after a SETUP whose data goes to the
+/// host.
+pub(super) const UESTA1X_CTRLDIR: u8 = 1 << 2;
 
 // Bits of UEINTX, section 22.18.2. Bit 2 is RXOUTI on an OUT endpoint and
 // KILLBK on an IN endpoint.
@@ -62,19 +75,26 @@ pub(super) const UEINTX_TXINI: u8 = 1;
 pub(super) const UEINTX_INTERRUPTS: u8 =
     UEINTX_NAKINI | UEINTX_NAKOUTI | UEINTX_RXSTPI | UEINTX_RXOUTI | UEINTX_STALLEDI | UEINTX_TXINI;
 
+/// UEIENX's FLERRE, which enables OVERFI and UNDERFI.
+pub(super) const UEIENX_FLERRE: u8 = 1 << 7;
+
 /// UEIENX's bits, section 22.18.2: bit 5 is reserved.
 pub(super) const UEIENX_BITS: u8 = !(1 << 5);
 
-/// What accessing the transfers of a control endpoint faults with.
-pub(super) const CONTROL: &str = "the USB control endpoint's transfers (UEINTX, UEDATX, UEBCX)";
+/// What reading UEDATX faults with where there is nothing to read.
+pub(super) const NO_DATA: &str =
+    "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)";
 
 /// What accessing UEDATX of an endpoint that cannot be used faults with.
 pub(super) const INACTIVE: &str = "UEDATX of a USB endpoint that is not enabled, allocated and configured (UECONX EPEN, \
      UECFG1X ALLOC, UESTA0X CFGOK) or is held in reset (UERST)";
 
+/// When a flag was raised that the registers have yet to take up.
+const UNSEEN: u64 = u64::MAX;
+
 /// The DPRAM of a controller, and the endpoints that take their banks from
 /// it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dpram {
     /// In bytes.
     pub size: u16,
@@ -126,7 +146,7 @@ impl Dpram {
 }
 
 /// One of the controller's endpoints.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Endpoint {
     /// UECONX's EPEN and STALLRQ, the bits that read back.
     uecon: u8,
@@ -143,6 +163,23 @@ struct Endpoint {
     filling: Option<Vec<u8>>,
     /// The banks handed over to be sent, in the order they were written.
     busy: Vec<Vec<u8>>,
+    /// The first of `busy` was sent, and the host has not acknowledged it.
+    sent: bool,
+    /// The packets received, without the bytes that the CPU has read. The
+    /// first is in the CPU's bank.
+    received: VecDeque<VecDeque<u8>>,
+    /// Whether the next data packet to the host is DATA1.
+    in_toggle: bool,
+    /// Whether the next data packet from the host is DATA1.
+    out_toggle: bool,
+    /// Whether the last data packet received in each bank was DATA1.
+    received_toggles: [bool; 2],
+    /// UESTA0X's OVERFI.
+    overflow: bool,
+    /// UESTA1X's CTRLDIR.
+    to_host: bool,
+    /// The host has begun the status stage of a control read.
+    status: bool,
     /// UESTA1X's CURRBK.
     bank: u8,
     /// The cycle at which a flag was last raised.
@@ -179,7 +216,9 @@ impl Endpoint {
 
     /// Whether a bank holds bytes written by the CPU or received.
     fn holds_data(&self) -> bool {
-        self.filling.as_ref().is_some_and(|bank| !bank.is_empty()) || !self.busy.is_empty()
+        self.filling.as_ref().is_some_and(|bank| !bank.is_empty())
+            || !self.busy.is_empty()
+            || !self.received.is_empty()
     }
 
     /// Whether the CPU can write to the bank it has: RWAL of an IN endpoint.
@@ -189,13 +228,40 @@ impl Endpoint {
             && self.uecon & UECONX_STALLRQ == 0
     }
 
-    /// Reset the endpoint's banks, and the flags and status of UEINTX and
-    /// UESTA1X (section 22.3).
+    /// Whether the CPU can read from the bank it has: RWAL of an OUT endpoint,
+    /// which is "never set if STALLRQ is set, or in case of error" (section
+    /// 22.18.2).
+    fn readable(&self) -> bool {
+        self.received.front().is_some_and(|bank| !bank.is_empty())
+            && self.uecon & UECONX_STALLRQ == 0
+            && !self.overflow
+    }
+
+    /// Reset the endpoint's banks, and the flags and status of UEINTX, UESTA0X
+    /// and UESTA1X (section 22.3): "The data toggle field remains unchanged."
     fn clear(&mut self) {
         self.flags = 0;
         self.filling = None;
         self.busy.clear();
+        self.sent = false;
+        self.received.clear();
+        self.overflow = false;
+        self.to_host = false;
+        self.status = false;
         self.bank = 0;
+    }
+
+    /// Have the next data packet of either direction be DATA0.
+    fn clear_toggles(&mut self) {
+        self.in_toggle = false;
+        self.out_toggle = false;
+        self.received_toggles = [false; 2];
+    }
+
+    /// Raise `flags` of UEINTX at `cycle`.
+    fn raise(&mut self, flags: u8, cycle: u64) {
+        self.flags |= flags;
+        self.raised_at = cycle;
     }
 
     /// Give the CPU a free bank of an IN endpoint if it has none, raising
@@ -203,24 +269,44 @@ impl Endpoint {
     /// hardware when the current bank becomes free", and "The FIFOCON bit is
     /// set at the same time." A bank is free once the endpoint is
     /// configured: the model has TXINI set then.
+    ///
+    /// Section 22.12 has TXINI of a control endpoint "set when the bank is
+    /// ready to accept a new IN packet", so not while it holds a SETUP that the
+    /// firmware has yet to acknowledge, nor once the host has ended the data
+    /// stage. FIFOCON of one is "always 0".
     fn offer(&mut self, cycle: u64) {
-        if self.filling.is_none() && self.busy.len() < usize::from(self.banks()) {
+        let ready = !self.is_control() || self.received.is_empty() && !self.status;
+        if ready && self.filling.is_none() && self.busy.len() < usize::from(self.banks()) {
             self.filling = Some(Vec::new());
-            self.flags |= UEINTX_TXINI | UEINTX_FIFOCON;
-            self.raised_at = cycle;
+            let fifocon = if self.is_control() { 0 } else { UEINTX_FIFOCON };
+            self.raise(UEINTX_TXINI | fifocon, cycle);
         }
     }
 
     /// The endpoint's interrupt, EPINTx: a flag of UEINTX with its enable in
-    /// UEIENX (figure 22-5). OVERFI and UNDERFI, which FLERRE enables, are
-    /// of isochronous endpoints, which the model does not have.
+    /// UEIENX (figure 22-5). FLERRE enables OVERFI, and UNDERFI, which is of
+    /// isochronous endpoints, which the model does not have.
     fn interrupt(&self) -> bool {
         self.flags & self.ueien & UEINTX_INTERRUPTS != 0
+            || self.overflow && self.ueien & UEIENX_FLERRE != 0
+    }
+
+    /// UESTA0X's DTSEQ. Section 22.18.2: "For OUT transfer, this value
+    /// indicates the last data toggle received on the current bank. For IN
+    /// transfer, it indicates the Toggle that will be used for the next packet
+    /// to be sent." The model has a control endpoint follow CTRLDIR.
+    fn dtseq(&self) -> u8 {
+        let to_host = if self.is_control() { self.to_host } else { self.is_in() };
+        u8::from(if to_host {
+            self.in_toggle
+        } else {
+            self.received_toggles[usize::from(self.bank)]
+        })
     }
 }
 
 /// The endpoints of a controller.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Endpoints {
     dpram: Dpram,
     uenum: u8,
@@ -244,14 +330,17 @@ impl Endpoints {
     /// A reset of the bus, as the controller hears it at `cycle`. Section 22.4:
     /// "all the endpoints are disabled", and "the default control endpoint
     /// remains configured (see "Endpoint Reset" ...)". Atmel-7799E section 21.4
-    /// adds that its data toggle is cleared, which is 0 in the model.
+    /// adds that its data toggle is cleared.
     ///
     /// The model takes "disabled" as clearing EPEN does, which keeps the
     /// endpoints' configuration and memory (section 22.6).
     pub fn bus_reset(&mut self, cycle: u64) {
         self.endpoints[0].clear();
-        for n in 1..self.endpoints.len() {
-            self.endpoints[n].uecon &= !UECONX_EPEN;
+        for n in 0..self.endpoints.len() {
+            if n != 0 {
+                self.endpoints[n].uecon &= !UECONX_EPEN;
+            }
+            self.endpoints[n].clear_toggles();
             self.settle(n, cycle);
         }
     }
@@ -273,25 +362,15 @@ impl Endpoints {
             && self.uerst & 1 << n == 0
     }
 
-    /// Fault where the transfers of endpoint `n` are accessed while it
-    /// is an active control endpoint.
-    fn transfers(&self, n: usize) -> Result<(), PeripheralFault> {
-        if self.active(n) && self.endpoints[n].is_control() {
-            Err(PeripheralFault::Unmodelled { what: CONTROL })
-        } else {
-            Ok(())
-        }
-    }
-
     /// Bring endpoint `n`'s banks in line with whether it is active at
     /// `cycle`: an endpoint that is not loses its banks, and an active IN
-    /// endpoint has a free bank for the CPU where one is free.
+    /// or control endpoint has a free bank for the CPU where one is free.
     fn settle(&mut self, n: usize, cycle: u64) {
         let active = self.active(n);
         let endpoint = &mut self.endpoints[n];
         if !active {
             endpoint.clear();
-        } else if endpoint.is_in() && !endpoint.is_control() {
+        } else if endpoint.is_in() || endpoint.is_control() {
             endpoint.offer(cycle);
         }
     }
@@ -360,6 +439,16 @@ impl Endpoints {
         })
     }
 
+    /// Fault where endpoint `n`'s memory is used while it overlaps another's.
+    fn exclusive(&self, n: usize) -> Result<(), PeripheralFault> {
+        if self.conflicts(n) {
+            return Err(PeripheralFault::Undefined {
+                what: "using a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)",
+            });
+        }
+        Ok(())
+    }
+
     /// The endpoint interrupts, EPINT6 to EPINT0 of UEINT (section 22.18.2).
     fn epint(&self) -> u8 {
         let interrupts = self.endpoints.iter().enumerate();
@@ -368,67 +457,87 @@ impl Endpoints {
             .fold(0u8, |bits, (n, _)| bits | 1 << n)
     }
 
-    /// Whether the endpoints request the USB Endpoint interrupt at the
-    /// instruction boundary at `cycle`. A flag raised at one clock edge is
-    /// seen from the next edge on.
-    pub fn interrupt(&self, cycle: u64) -> bool {
-        self.endpoints.iter().any(|endpoint| endpoint.interrupt() && endpoint.raised_at < cycle)
+    /// Since which cycle the endpoints request the USB Endpoint interrupt.
+    pub fn requested_at(&self) -> Option<u64> {
+        let requests = self.endpoints.iter().filter(|endpoint| endpoint.interrupt());
+        requests.map(|endpoint| endpoint.raised_at).min()
     }
 
-    /// Read the register at `addr`, one of UEINTX to UEINT.
-    pub fn read(&self, addr: u16) -> Result<u8, PeripheralFault> {
+    /// Whether a transaction has raised a flag that the registers have yet to
+    /// take up.
+    pub fn has_unseen(&self) -> bool {
+        self.endpoints.iter().any(|endpoint| endpoint.raised_at == UNSEEN)
+    }
+
+    /// Have the registers take up at `cycle` the flags that transactions have
+    /// raised.
+    pub fn see(&mut self, cycle: u64) {
+        for endpoint in &mut self.endpoints {
+            if endpoint.raised_at == UNSEEN {
+                endpoint.raised_at = cycle;
+            }
+        }
+    }
+
+    /// Read UEDATX: take a byte from the bank the CPU has.
+    ///
+    /// The datasheet has the CPU write an IN endpoint's banks and read an OUT
+    /// endpoint's.
+    pub fn take(&mut self) -> Result<u8, PeripheralFault> {
+        let n = self.selected();
+        if !self.active(n) {
+            return Err(PeripheralFault::Undefined { what: INACTIVE });
+        }
+        self.exclusive(n)?;
+        let endpoint = &mut self.endpoints[n];
+        if endpoint.is_in() {
+            return Err(PeripheralFault::Undefined { what: "reading UEDATX of a USB IN endpoint" });
+        }
+        let byte = endpoint.received.front_mut().and_then(VecDeque::pop_front);
+        byte.ok_or(PeripheralFault::Undefined { what: NO_DATA })
+    }
+
+    /// Read the register at `addr`, one of UEINTX to UEINT but UEDATX.
+    pub fn read(&self, addr: u16) -> u8 {
         let n = self.selected();
         let endpoint = &self.endpoints[n];
-        Ok(match addr {
+        match addr {
             UENUM => self.uenum,
             UERST => self.uerst,
             UECONX => endpoint.uecon,
             UECFG0X => endpoint.uecfg0,
             UECFG1X => endpoint.uecfg1,
-            // DTSEQ is 0: no packet has been sent or received.
             UESTA0X => {
                 let cfgok = if endpoint.cfgok { UESTA0X_CFGOK } else { 0 };
-                cfgok | endpoint.busy.len() as u8
+                let overfi = if endpoint.overflow { UESTA0X_OVERFI } else { 0 };
+                let busy = endpoint.busy.len() + endpoint.received.len();
+                // A control endpoint has one bank.
+                let busy = busy.min(usize::from(endpoint.banks())) as u8;
+                cfgok | overfi | endpoint.dtseq() << 2 | busy
             }
-            // CTRLDIR is 0: no SETUP has been received. CURRBK is "all
-            // endpoints except Control endpoint".
+            // CURRBK is "all endpoints except Control endpoint".
             UESTA1X => {
                 if endpoint.is_control() {
-                    0
+                    if endpoint.to_host { UESTA1X_CTRLDIR } else { 0 }
                 } else {
                     endpoint.bank
                 }
             }
             UEIENX => endpoint.ueien,
+            // RWAL of a control endpoint is "always 0" (section 22.12).
             UEINTX => {
-                self.transfers(n)?;
-                let rwal = if endpoint.writable() { UEINTX_RWAL } else { 0 };
-                endpoint.flags | rwal
-            }
-            UEDATX => {
-                self.transfers(n)?;
-                if !self.active(n) {
-                    return Err(PeripheralFault::Undefined { what: INACTIVE });
-                }
-                // The datasheet has the CPU write an IN endpoint's banks and
-                // read an OUT endpoint's.
-                if endpoint.is_in() {
-                    return Err(PeripheralFault::Undefined {
-                        what: "reading UEDATX of a USB IN endpoint",
-                    });
-                }
-                return Err(PeripheralFault::Undefined {
-                    what: "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)",
-                });
+                let rwal = !endpoint.is_control() && (endpoint.writable() || endpoint.readable());
+                endpoint.flags | if rwal { UEINTX_RWAL } else { 0 }
             }
             UEBCLX | UEBCHX => {
-                self.transfers(n)?;
-                let count = endpoint.filling.as_ref().map_or(0, Vec::len) as u16;
+                let received = endpoint.received.front().map(VecDeque::len);
+                let filled = || endpoint.filling.as_ref().map_or(0, Vec::len);
+                let count = received.unwrap_or_else(filled) as u16;
                 if addr == UEBCLX { count as u8 } else { (count >> 8) as u8 }
             }
             UEINT => self.epint(),
             _ => unreachable!("not a USB endpoint register: {addr:#x}"),
-        })
+        }
     }
 
     /// Write the register at `addr`, one of UEINTX to UEINT, at `cycle`.
@@ -471,22 +580,21 @@ impl Endpoints {
                 reserved(UECFG1X_BITS, "setting a reserved bit of UECFG1X")?;
                 self.write_uecfg1(n, value, cycle)?;
             }
-            // OVERFI and UNDERFI, which software can only clear, are of
-            // isochronous endpoints, which the model does not have. The
-            // other bits are read-only.
-            UESTA0X => reserved(!UESTA0X_RESERVED, "setting a reserved bit of UESTA0X")?,
+            // OVERFI and UNDERFI, which is of isochronous endpoints, can only
+            // be cleared by software. The other bits are read-only.
+            UESTA0X => {
+                reserved(!UESTA0X_RESERVED, "setting a reserved bit of UESTA0X")?;
+                self.endpoints[n].overflow &= value & UESTA0X_OVERFI != 0;
+            }
             UEIENX => {
                 reserved(UEIENX_BITS, "setting a reserved bit of UEIENX")?;
                 self.endpoints[n].ueien = value;
             }
-            UEINTX => {
-                self.transfers(n)?;
-                self.write_ueint(n, value, cycle)?;
+            UEINTX if self.endpoints[n].is_control() => {
+                self.endpoints[n].write_control_ueint(value, cycle);
             }
-            UEDATX => {
-                self.transfers(n)?;
-                self.write_uedat(n, value)?;
-            }
+            UEINTX => self.write_ueint(n, value, cycle)?,
+            UEDATX => self.write_uedat(n, value)?,
             // Section 22.18.2: UESTA1X, the byte count and UEINT are
             // read-only.
             UESTA1X | UEBCLX | UEBCHX | UEINT => {}
@@ -499,9 +607,9 @@ impl Endpoints {
     ///
     /// Section 22.11: STALLRQ is set by writing 1, and "Setting STALLRQC
     /// automatically clears the STALLRQ bit", which reads as 0. So does
-    /// RSTDT, which resets the data toggle, 0 in the model. Section 22.6:
-    /// clearing EPEN "acts as an endpoint reset" that keeps the endpoint's
-    /// configuration and memory.
+    /// RSTDT, which resets the data toggle. Section 22.6: clearing EPEN "acts
+    /// as an endpoint reset" that keeps the endpoint's configuration and
+    /// memory, and "It resets the data toggle field".
     fn write_uecon(&mut self, n: usize, value: u8, cycle: u64) {
         let endpoint = &mut self.endpoints[n];
         let stallrq = if value & UECONX_STALLRQC != 0 {
@@ -510,6 +618,9 @@ impl Endpoints {
             (endpoint.uecon | value) & UECONX_STALLRQ
         };
         endpoint.uecon = stallrq | value & UECONX_EPEN;
+        if value & UECONX_RSTDT != 0 || value & UECONX_EPEN == 0 {
+            endpoint.clear_toggles();
+        }
         self.settle(n, cycle);
     }
 
@@ -606,6 +717,14 @@ impl Endpoints {
         let slide = self.slide(n, start + allocated.length())?;
         let limit = self.dpram.endpoints[n];
         allocated.cfgok = allocated.size() <= limit.size && allocated.banks() <= limit.banks;
+        // Atmel-7799E section 21.18.14: a "control endpoint can not be
+        // configured in dual bank mode". The datasheets do not say what trying
+        // to does where the endpoint can have two banks.
+        if allocated.cfgok && allocated.is_control() && allocated.banks() == 2 {
+            return Err(PeripheralFault::Undefined {
+                what: "a USB control endpoint with two banks (UECFG1X EPBK)",
+            });
+        }
         self.endpoints[n] = allocated;
         if let Some((next, start)) = slide {
             self.endpoints[next].start = start;
@@ -643,6 +762,11 @@ impl Endpoints {
                 what: "killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)",
             });
         }
+        if kill && endpoint.sent && endpoint.busy.len() == 1 {
+            return Err(PeripheralFault::Undefined {
+                what: "killing a bank of a USB IN endpoint that is being sent (UEINTX KILLBK)",
+            });
+        }
         endpoint.flags = flags;
         if release {
             endpoint.release(cycle);
@@ -658,15 +782,22 @@ impl Endpoints {
         if !self.active(n) {
             return Err(PeripheralFault::Undefined { what: INACTIVE });
         }
-        if self.conflicts(n) {
-            return Err(PeripheralFault::Undefined {
-                what: "using a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)",
-            });
-        }
+        self.exclusive(n)?;
         let endpoint = &mut self.endpoints[n];
-        if !endpoint.is_in() {
+        if !endpoint.is_in() && !endpoint.is_control() {
             return Err(PeripheralFault::Undefined {
                 what: "writing UEDATX of a USB OUT endpoint",
+            });
+        }
+        // Section 22.12.2: "When the controller detect the status stage, all
+        // the data written by the CPU are erased".
+        if endpoint.status {
+            return Ok(());
+        }
+        if endpoint.is_control() && !endpoint.received.is_empty() {
+            return Err(PeripheralFault::Undefined {
+                what: "writing UEDATX while the USB control endpoint's bank holds a packet \
+                       (UEINTX RXSTPI, RXOUTI)",
             });
         }
         // Section 22.18.2: RWAL is set when "the current bank is not full
@@ -685,6 +816,28 @@ impl Endpoints {
 }
 
 impl Endpoint {
+    /// Write UEINTX of a control endpoint at `cycle`, whose FIFOCON and RWAL
+    /// are "irrelevant" (section 22.12).
+    ///
+    /// Section 22.12: RXSTPI and RXOUTI are cleared "to acknowledge the packet
+    /// and to clear the endpoint bank", and TXINI "to send the packet". Section
+    /// 22.12.2: once the host has begun the status stage of a read, "clearing
+    /// TXINI has no effects", so nothing is sent.
+    fn write_control_ueint(&mut self, value: u8, cycle: u64) {
+        let cleared = self.flags & !value;
+        self.flags &= value;
+        if cleared & (UEINTX_RXSTPI | UEINTX_RXOUTI) != 0 {
+            self.received.clear();
+        }
+        if cleared & UEINTX_TXINI != 0
+            && let Some(bank) = self.filling.take()
+            && !self.status
+        {
+            self.busy.push(bank);
+        }
+        self.offer(cycle);
+    }
+
     /// Hand the bank the CPU has over to be sent, as clearing FIFOCON does,
     /// and move on to the next bank at `cycle` (section 22.14): "If the IN
     /// Endpoint is composed of multiple banks, this also switches to the

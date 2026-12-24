@@ -45,10 +45,12 @@ fn bench_of(kind: Kind) -> Bench {
     let [attached, heard] = ["ATTACHED", "HEARD"].map(|name| sim.nets_mut().add(name));
     let attached = sim.nets_mut().add_driver(attached, bench, Electrical::PLACEHOLDER);
     let pads = Pads { dp, dm, pull_up, vbus: pad, attached, heard };
-    let usb = Usb::placed(kind, layout, vectors, kind.dpram(), pads);
+    let usb = Usb::placed(kind, layout, vectors, pads);
     let [dp, dm] =
         [dp, dm].map(|net| sim.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
-    let (clock, shared) = (Clock::new(16_000_000), Shared::default());
+    let clock = Clock::new(16_000_000);
+    let usb_endpoints = Endpoints::new(kind.dpram());
+    let shared = Shared { usb_endpoints, ..Shared::default() };
     Bench { sim, clock, usb, shared, dp, dm, vbus, findings: Vec::new() }
 }
 
@@ -621,3 +623,4 @@ fn direct_drive_and_reading_d_plus_and_d_minus_fault() {
 
 mod endpoints;
 mod host;
+mod transfers;

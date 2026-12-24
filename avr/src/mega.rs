@@ -2428,8 +2428,17 @@ fn clocked(
     let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
     let power = Reduction::new(device.power.bits(), gates);
     chip.io.peripherals.typed_mut::<System>(system).reduce_power(power);
-    let usb = usb.unwrap_or_default();
-    let shared = Shared { io_clock: Some(io_clock), timer2_clock, usb, ..Shared::default() };
+    let dpram = device.models.iter().find_map(|planned| match planned.model {
+        Model::Usb { dpram, .. } => Some(dpram),
+        _ => None,
+    });
+    let shared = Shared {
+        io_clock: Some(io_clock),
+        timer2_clock,
+        usb: usb.unwrap_or_default(),
+        usb_endpoints: dpram.map(usb::endpoints::Endpoints::new).unwrap_or_default(),
+        ..Shared::default()
+    };
     chip.with_shared(SharedState::new(shared))
 }
 
@@ -2491,9 +2500,9 @@ fn add_model(
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
         }
-        Model::Usb { kind, layout, vectors, dpram, .. } => {
+        Model::Usb { kind, layout, vectors, .. } => {
             let (pads, _) = wiring.usb.expect("the USB controller is wired");
-            let usb = usb::placed(*kind, layout.clone(), *vectors, *dpram, pads);
+            let usb = usb::placed(*kind, layout.clone(), *vectors, pads);
             peripherals.push(name, usb)
         }
         Model::Spi { layout, vector, .. } => {

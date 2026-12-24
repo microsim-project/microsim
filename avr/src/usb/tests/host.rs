@@ -4,7 +4,7 @@
 use microsim_core::Fault;
 use microsim_core::sim::TaskCx;
 use microsim_proto::usb::Pins;
-use microsim_proto::usb::packet::{Packet, TokenPid};
+use microsim_proto::usb::packet::Packet;
 use microsim_proto::usb::transaction::Host;
 
 use super::*;
@@ -22,10 +22,10 @@ const PLL_16U2: u8 = 1 << 2 | 1 << 1;
 /// GPIOR0, section 5.4.4.
 const GPIOR0: u16 = 0x3E;
 
-const KINDS: [Kind; 2] = [Kind::WithVbus, Kind::WithoutVbus];
+pub(super) const KINDS: [Kind; 2] = [Kind::WithVbus, Kind::WithoutVbus];
 
 /// USBCON for a device that is awake, with the VBUS pad where there is one.
-fn awake(kind: Kind) -> u8 {
+pub(super) fn awake(kind: Kind) -> u8 {
     USBCON_USBE | if kind == Kind::WithVbus { USBCON_OTGPADE } else { 0 }
 }
 
@@ -39,7 +39,7 @@ fn board(kind: Kind) -> Board {
     board.fuse("CKSEL", 0b1111).fuse("SUT", 0b01).skip_start_up()
 }
 
-fn ms(ms: u64) -> Time {
+pub(super) fn ms(ms: u64) -> Time {
     Time::from_ms(ms)
 }
 
@@ -69,7 +69,7 @@ fn on_a_bus<F: Future<Output = ()> + Send + 'static>(
 
 /// A device of `kind` that has attached to the bus at 2 ms, with its clock from
 /// the PLL, and a CPU that does nothing. The script runs from 3 ms on.
-fn attached<F: Future<Output = ()> + Send + 'static>(
+pub(super) fn attached<F: Future<Output = ()> + Send + 'static>(
     kind: Kind,
     script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
 ) -> Standalone {
@@ -89,11 +89,11 @@ fn attached<F: Future<Output = ()> + Send + 'static>(
     mcu
 }
 
-fn set(mcu: &mut Standalone, addr: u16, value: u8) {
+pub(super) fn set(mcu: &mut Standalone, addr: u16, value: u8) {
     mcu.write(addr.into(), Size::Byte, value.into()).unwrap();
 }
 
-fn get(mcu: &mut Standalone, addr: u16) -> u8 {
+pub(super) fn get(mcu: &mut Standalone, addr: u16) -> u8 {
     mcu.read(addr.into(), Size::Byte).unwrap() as u8
 }
 
@@ -104,13 +104,13 @@ fn take_udint(mcu: &mut Standalone) -> u8 {
     flags
 }
 
-fn to(mcu: &mut Standalone, time: Time) -> Result<(), Fault> {
+pub(super) fn to(mcu: &mut Standalone, time: Time) -> Result<(), Fault> {
     mcu.advance_to(time).map(|_| ())
 }
 
 /// The fault that a chip of `kind` stops with as its peripheral `peripheral`
 /// faults with `fault`.
-fn fault(kind: Kind, peripheral: &str, fault: PeripheralFault) -> Result<(), Fault> {
+pub(super) fn fault(kind: Kind, peripheral: &str, fault: PeripheralFault) -> Result<(), Fault> {
     let chip = if kind == Kind::WithVbus { "ATmega32U4" } else { "ATmega16U2" };
     Err(in_u1(chip, in_peripheral(peripheral, fault)))
 }
@@ -302,32 +302,6 @@ fn a_host_that_signals_faults_without_a_48_mhz_clock() {
     assert_eq!(with(0b1010 | 1 << 6), Ok(()));
     assert_eq!(with(0b1010), undefined(Kind::WithVbus, wrong));
     assert_eq!(with(0b0100 | 1 << 6), undefined(Kind::WithVbus, wrong));
-}
-
-/// The transfers of the device's endpoints are not modelled: a token to its
-/// address faults, and one to another device does not. Section 22.7: the device
-/// answers to address 0 until ADDEN is set.
-#[test]
-fn a_token_to_the_device_faults() {
-    for kind in KINDS {
-        let token = |to_address, own: Option<u8>| {
-            let mut mcu = attached(kind, move |_, mut host| async move {
-                let (pid, address) = (TokenPid::In, to_address);
-                host.transceiver().send(&Packet::Token { pid, address, endpoint: 0 }).await;
-            });
-            if let Some(own) = own {
-                set(&mut mcu, UDADDR, own);
-                set(&mut mcu, UDADDR, UDADDR_ADDEN | own);
-            }
-            to(&mut mcu, ms(4))
-        };
-        let what = "a USB transaction with the device";
-        let transfer = fault(kind, "USB BUS", PeripheralFault::Unmodelled { what });
-        assert_eq!(token(0, None), transfer);
-        assert_eq!(token(5, None), Ok(()));
-        assert_eq!(token(5, Some(5)), transfer);
-        assert_eq!(token(0, Some(5)), Ok(()));
-    }
 }
 
 /// Section 22.18.1: FNCERR is set as "a corrupted Frame Number in start of

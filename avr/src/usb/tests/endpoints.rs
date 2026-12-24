@@ -539,22 +539,43 @@ fn an_in_control_endpoint_faults() {
     assert_eq!(bench.activate(0, IN, epsize(64), 0), fault);
 }
 
-/// What the model does not have faults, naming its register: isochronous
-/// endpoints (section 22.15) and the transfers of a control endpoint
-/// (section 22.12).
+/// Isochronous endpoints (section 22.15) are not modelled.
 #[test]
-fn isochronous_endpoints_and_control_transfers_fault() {
+fn isochronous_endpoints_fault() {
     let mut bench = Bench::enabled();
     let isochronous =
         PeripheralFault::Unmodelled { what: "USB isochronous endpoints (UECFG0X EPTYPE)" };
     assert_eq!(bench.activate(1, 0b01 << 6, epsize(64), 0), Err(isochronous));
-    bench.activate(0, 0, epsize(64), 0).unwrap();
-    let control = PeripheralFault::Unmodelled { what: CONTROL };
-    for addr in [UEINTX, UEDATX, UEBCLX, UEBCHX] {
-        assert_eq!(bench.read(addr, 0), Err(control.clone()), "{addr:#x}");
+}
+
+/// Section 22.12: TXINI "is set when the bank is ready to accept a new IN
+/// packet", and FIFOCON and RWAL of a control endpoint are "always 0". The
+/// datasheet does not say when the bank is ready first: the model has it so
+/// once the endpoint is configured.
+#[test]
+fn a_control_endpoint_offers_its_bank_without_fifocon_and_rwal() {
+    let mut bench = Bench::enabled();
+    bench.activate(0, 0, epsize(8), 0).unwrap();
+    assert_eq!(bench.ueintx(), UEINTX_TXINI);
+    bench.fill(3);
+    assert_eq!(bench.byte_count(), 3);
+    assert_eq!(bench.read(UEDATX, 0), Err(PeripheralFault::Undefined { what: NO_DATA }));
+    // Clearing FIFOCON, which is 0, does nothing.
+    bench.write(UEINTX, !UEINTX_FIFOCON, 0).unwrap();
+    assert_eq!((bench.ueintx(), bench.nbusybk()), (UEINTX_TXINI, 0));
+    bench.write(UEINTX, !UEINTX_TXINI, 0).unwrap();
+    assert_eq!((bench.ueintx(), bench.nbusybk()), (0, 1));
+}
+
+/// Atmel-7799E section 21.18.14: a "control endpoint can not be configured in
+/// dual bank mode". The datasheets do not say what trying to does: it faults.
+#[test]
+fn a_control_endpoint_with_two_banks_faults() {
+    for kind in [Kind::WithVbus, Kind::WithoutVbus] {
+        let mut bench = Bench::enabled_of(kind);
+        let fault = undefined("a USB control endpoint with two banks (UECFG1X EPBK)");
+        assert_eq!(bench.activate(3, 0, epsize(8) | DOUBLE, 0), fault);
     }
-    assert_eq!(bench.write(UEINTX, 0, 0), Err(control.clone()));
-    assert_eq!(bench.write(UEDATX, 0, 0), Err(control));
 }
 
 /// Section 22.2: clearing USBE resets the controller, its registers and

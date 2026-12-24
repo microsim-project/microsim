@@ -212,6 +212,14 @@ impl Connection {
         sim.push_pull(dm, by);
         Connection { pins, by, dp, dm, dp_resume, dm_resume }
     }
+
+    /// Let go of the bus, for when a [`Transceiver`] was dropped while it sent
+    /// something, as by a device that detaches in the middle of a packet.
+    pub fn release(&self, cx: &impl Context) {
+        for driver in [self.dp, self.dm, self.dp_resume, self.dm_resume] {
+            cx.drive(driver, Drive::HighZ);
+        }
+    }
 }
 
 /// Which end of the bus a transceiver is at.

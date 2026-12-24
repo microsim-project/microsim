@@ -4,8 +4,8 @@
 //! clock of their own, Atmel-7766J section 21.2. So the controller is two
 //! peripherals: the registers in [`usb`](super), and this one, in an
 //! oscillator that runs while the PLL gives it a clock and USBCON lets it in.
-//! What one tells the other goes through the [`Link`] that they share, and a
-//! net says that there is something new.
+//! What one tells the other goes through the [`Link`] that they share, as do
+//! the [`Endpoints`], and a net says that there is something new.
 //!
 //! The registers take up what this side hears at the CPU's next edge. The
 //! datasheets do not say how long the controller takes to set a flag.
@@ -13,16 +13,18 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use microsim_core::PeripheralFault;
 use microsim_core::chip::{DomainId, OscillatorSource};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Clock, Time, first};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::Context;
-use microsim_proto::usb::packet::Packet;
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Connection, Event, LineState, Pins, Role, Transceiver};
 
+use super::endpoints::Endpoints;
+use super::endpoints::transactions::{InAnswer, OutAnswer};
 use crate::Shared;
 use crate::pll::UsbClock;
 
@@ -39,7 +41,7 @@ const UNCLOCKED: PeripheralFault = PeripheralFault::Undefined {
 };
 
 const TRANSFER: PeripheralFault =
-    PeripheralFault::Unmodelled { what: "a USB transaction with the device" };
+    PeripheralFault::Unmodelled { what: "a USB transaction with a bulk or interrupt endpoint" };
 
 const CORRUPTED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a USB packet with an error (UDMFN FNCERR)" };
@@ -69,6 +71,8 @@ pub struct Link {
     open: bool,
     /// The address that the device answers to.
     address: u8,
+    /// The device is sending a packet.
+    pub(super) sending: bool,
     /// What was heard and the registers have yet to take up.
     pub(super) heard: Vec<Heard>,
 }
@@ -204,6 +208,11 @@ async fn behaviour(cx: Cx<Bus>) {
         }
         let detached: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(changed);
         first([detached, Box::pin(listen(cx, wires))]).await;
+        // It can have been in the middle of a packet.
+        if cx.access(|_, bus| bus.shared::<Shared>().usb.sending) {
+            wires.connection.release(&cx);
+            sending(cx, false);
+        }
     }
 }
 
@@ -216,10 +225,10 @@ async fn listen(cx: Cx<Bus>, wires: Wires) {
             Event::Suspend => hear(cx, Heard::Suspend),
             Event::Resume => resume(cx, &bus, wires.pins).await,
             Event::Packet(Ok(Packet::Sof { frame })) => hear(cx, Heard::StartOfFrame(frame)),
-            Event::Packet(Ok(Packet::Token { address, .. })) => {
+            Event::Packet(Ok(Packet::Token { pid, address, endpoint })) => {
                 let own = cx.access(|_, bus| bus.shared::<Shared>().usb.address);
                 if own == address && clocked(cx) {
-                    cx.fault(TRANSFER);
+                    transact(cx, &mut bus, pid, endpoint.into()).await;
                 }
             }
             // It can be a start-of-frame packet, which FNCERR and SOFI tell of,
@@ -229,6 +238,96 @@ async fn listen(cx: Cx<Bus>, wires: Wires) {
             Event::Packet(_) => {}
         }
     }
+}
+
+/// Take part in the transaction that a token to endpoint `n` starts. One that
+/// the endpoint does not take part in, such as an IN from an OUT endpoint, gets
+/// no answer.
+async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n: usize) {
+    match endpoints(cx, |endpoints| endpoints.answers(n)) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(fault) => return cx.fault(fault),
+    }
+    if !endpoints(cx, |endpoints| endpoints.is_control(n)) {
+        return cx.fault(TRANSFER);
+    }
+    match pid {
+        TokenPid::Setup => setup(cx, bus, n).await,
+        TokenPid::Out => out(cx, bus, n).await,
+        TokenPid::In => r#in(cx, bus, n).await,
+    }
+}
+
+/// Take the request of a SETUP. One that is not 8 bytes of DATA0 is none (USB
+/// 2.0 sections 8.5.3 and 9.3), and the datasheets do not say what the
+/// controller does with it: it is a finding, and gets no answer.
+async fn setup(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
+    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return };
+    let Some(request) = data.try_into().ok().filter(|_| pid == DataPid::Data0) else {
+        return report(cx, "USB, a SETUP whose data is not eight bytes of DATA0");
+    };
+    send(cx, bus, &Packet::Handshake(HandshakePid::Ack)).await;
+    endpoints(cx, |endpoints| endpoints.take_setup(n, request));
+    tell(cx);
+}
+
+/// Answer the data of an OUT. Data with an error gets no answer (USB 2.0
+/// section 8.4.6.3).
+async fn out(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
+    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return };
+    let answer = endpoints(cx, |endpoints| endpoints.answer_out(n, pid));
+    let handshake = match answer {
+        OutAnswer::Take | OutAnswer::Repeated => HandshakePid::Ack,
+        OutAnswer::Nak => HandshakePid::Nak,
+        OutAnswer::Stall => HandshakePid::Stall,
+    };
+    send(cx, bus, &Packet::Handshake(handshake)).await;
+    endpoints(cx, |endpoints| endpoints.answered_out(n, answer, data));
+    tell(cx);
+}
+
+/// Answer an IN, and wait for the host to acknowledge data. Without that the
+/// data goes again with the next IN (USB 2.0 section 8.6.4).
+async fn r#in(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
+    let refusal = match endpoints(cx, |endpoints| endpoints.answer_in(n)) {
+        InAnswer::Data(pid, data) => {
+            send(cx, bus, &Packet::Data { pid, data }).await;
+            match bus.receive_response().await {
+                Some(Ok(Packet::Handshake(HandshakePid::Ack))) => {
+                    endpoints(cx, |endpoints| endpoints.acknowledged(n));
+                    tell(cx);
+                }
+                Some(Ok(_)) => report(cx, "USB, a response from the host other than ACK"),
+                _ => {}
+            }
+            return;
+        }
+        InAnswer::Nak => HandshakePid::Nak,
+        InAnswer::Stall => HandshakePid::Stall,
+    };
+    send(cx, bus, &Packet::Handshake(refusal)).await;
+    endpoints(cx, |endpoints| endpoints.refused_in(n, refusal == HandshakePid::Stall));
+    tell(cx);
+}
+
+async fn send(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, packet: &Packet) {
+    sending(cx, true);
+    bus.send_next(packet).await;
+    sending(cx, false);
+}
+
+fn sending(cx: Cx<Bus>, sending: bool) {
+    cx.access(|_, bus| bus.shared_mut::<Shared>().usb.sending = sending);
+}
+
+fn endpoints<T>(cx: Cx<Bus>, access: impl FnOnce(&mut Endpoints) -> T) -> T {
+    cx.access(|_, bus| access(&mut bus.shared_mut::<Shared>().usb_endpoints))
+}
+
+fn report(cx: Cx<Bus>, by: &'static str) {
+    let dp = cx.regs(|bus| bus.wires.pins.dp);
+    Context::report(&cx, Finding::protocol(dp, Context::now(&cx), by));
 }
 
 /// See a reset through that the transceiver has heard. SE0 that ends before it
@@ -278,8 +377,13 @@ fn hear(cx: Cx<Bus>, heard: Heard) {
     if !clocked(cx) {
         return;
     }
+    cx.access(|_, bus| bus.shared_mut::<Shared>().usb.heard.push(heard));
+    tell(cx);
+}
+
+/// Tell the registers that there is something new.
+fn tell(cx: Cx<Bus>) {
     cx.access(|side, bus| {
-        bus.shared_mut::<Shared>().usb.heard.push(heard);
         side.level = if side.level == Drive::Low { Drive::High } else { Drive::Low };
         bus.pass_on(side.wires.heard, side.level);
     });
