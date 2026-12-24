@@ -143,7 +143,7 @@ pub const TIM1_F002B: Capabilities =
 /// The PY32F002B-C's TIM1: PY32F002B-C Reference Manual V1.0 section 10.1.1 has
 /// SYSCFG select what its channel 1 captures and what its OCREF_CLR input is.
 pub const TIM1_F002B_C: Capabilities =
-    Capabilities { first_input: true, clear_input: ClearInput::Signal, ..TIM1_F002B };
+    Capabilities { selected_input: Some(1), clear_input: ClearInput::Signal, ..TIM1_F002B };
 
 /// TIM3 (chapter 18): four channels, counting up, down or centre-aligned.
 pub const TIM3: Capabilities = Capabilities {

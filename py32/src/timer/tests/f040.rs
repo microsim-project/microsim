@@ -565,17 +565,25 @@ fn a_comparator_that_syscfg_connects_clears_ocxref() {
     }
 }
 
-/// RM section 10.1.1, TIM1_IC1_SRC and TIM3_IC1_SRC: "00: from TIM1_CH1 IO",
-/// "01: from comp 1", "10: from comp 2". The table calls TIM3 "TIM13".
+/// RM section 10.1.1, TIM1_IC1_SRC, TIM2_IC4_SRC and TIM3_IC1_SRC: "00: from
+/// TIM1_CH1 IO", "01: from comp 1", "10: from comp 2". The table calls TIM3
+/// "TIM13".
 #[test]
-fn syscfg_selects_what_channel_1_captures() {
-    for (base, pin, af, shift) in [(TIM1_BASE, "PA8", 2, 2), (TIM3_BASE, "PA6", 1, 6)] {
+fn syscfg_selects_what_a_channel_captures() {
+    let inputs =
+        [(TIM1_BASE, "PA8", 2, 2, 1), (TIM2_BASE, "PA3", 2, 4, 4), (TIM3_BASE, "PA6", 1, 6, 1)];
+    for (base, pin, af, shift, channel) in inputs {
+        // CC1S and CC1E, or CC4S and CC4E.
+        let (ccmr, input, enable) = match channel {
+            1 => (reg::CCMR1, 0b01, CC1E),
+            _ => (reg::CCMR2, 0b01 << 8, CC1E << 12),
+        };
         for select in 0..3 {
             let mut b = chip_with_comparators(base);
             alternate(&mut b, pin, af);
             let driver = drive(&mut b, pin);
             b.or(SYSCFG, select << shift);
-            b.at(250).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(300).set(reg::CR1, CEN);
+            b.at(250).set(ccmr, input).set(reg::CCER, enable).at(300).set(reg::CR1, CEN);
             for raised in 0..3 {
                 match raised {
                     0 => b.mcu.drive(driver, Drive::High),
@@ -583,9 +591,9 @@ fn syscfg_selects_what_channel_1_captures() {
                 }
                 let now = b.mcu.cycles();
                 b.at(now + 10);
-                let captured = b.read(reg::SR) & ccif(1) != 0;
+                let captured = b.read(reg::SR) & ccif(channel) != 0;
                 assert_eq!(captured, raised == select as usize, "{base:#x} {select} {raised}");
-                b.read(reg::CCR1);
+                b.read(reg::CCR1 + 4 * (channel as u32 - 1));
             }
         }
     }

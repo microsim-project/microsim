@@ -64,7 +64,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::timer::{
-    clear_input_of, external_trigger_of, first_input_of, internal_break_of,
+    clear_input_of, external_trigger_of, internal_break_of, selected_input_of,
 };
 use microsim_stm32::{
     BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -195,7 +195,7 @@ impl ToTim1 {
         let pin = input_signal("TIM1_CH1");
         ToTim1 {
             sources: [&pin, "COMP1_OUT", "COMP2_OUT", &pin].map(|signal| cx.signal(signal)),
-            input: Output::new(&first_input_of("TIM1"), cx),
+            input: Output::new(&selected_input_of("TIM1", 1), cx),
             clear: Output::new(&clear_input_of("TIM1"), cx),
         }
     }

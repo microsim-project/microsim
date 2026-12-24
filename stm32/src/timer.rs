@@ -797,10 +797,10 @@ pub struct Capabilities {
     pub ocref_clear: bool,
     /// The input of OCREF clear with OCCS clear.
     pub clear_input: ClearInput,
-    /// Whether the input of channel 1 is the signal `<TIMx>_CH1_SRC`, on which
-    /// the chip's own model puts the source that it selects, rather than the
-    /// pin's (see [`first_input_of`]).
-    pub first_input: bool,
+    /// The channel, from 1, whose input is the signal `<TIMx>_CHy_SRC`, on
+    /// which the chip's own model puts the source that it selects, rather than
+    /// the pin's (see [`selected_input_of`]).
+    pub selected_input: Option<usize>,
     /// Whether OCxM has the retriggerable one-pulse modes, 1000 and 1001.
     pub retriggerable: bool,
     /// Whether OCxM has the combined PWM modes, 1100 and 1101.
@@ -905,7 +905,7 @@ pub mod c0 {
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -1009,7 +1009,7 @@ pub mod c0 {
         ocref_clear: true,
         // Section 18.4.3: with OCCS clear, "OCREF_CLR_INT is unconnected".
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: true,
@@ -1073,7 +1073,7 @@ pub mod c0 {
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1130,7 +1130,7 @@ pub mod c0 {
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1227,7 +1227,7 @@ pub mod g0 {
         break_comparators: BKCMPE,
         or1: true,
         clear_input: COMPARATOR_CLEAR,
-        first_input: false,
+        selected_input: None,
         tisel: COMPARATOR_INPUTS,
         // Table 119.
         triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
@@ -1244,7 +1244,7 @@ pub mod g0 {
         etr_sources: &[(0b0001, COMP1_ETR), (0b0010, COMP2_ETR)],
         or1: true,
         clear_input: COMPARATOR_CLEAR,
-        first_input: false,
+        selected_input: None,
         tisel: COMPARATOR_INPUTS,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
@@ -1286,7 +1286,7 @@ pub mod g0 {
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: false,
         combined: false,
         asymmetric: false,
@@ -1346,7 +1346,7 @@ pub mod g0 {
         external_trigger: false,
         ocref_clear: false,
         clear_input: ClearInput::Unconnected,
-        first_input: false,
+        selected_input: None,
         retriggerable: true,
         combined: true,
         asymmetric: false,
@@ -2296,9 +2296,9 @@ pub fn add_on(
             })
         })
         .collect();
-    let input = |n| match n {
-        1 if caps.first_input => first_input_of(name),
-        n => input_signal(&format!("{name}_CH{n}")),
+    let input = |n| match caps.selected_input {
+        Some(channel) if channel == n => selected_input_of(name, n),
+        _ => input_signal(&format!("{name}_CH{n}")),
     };
     let inputs: Vec<_> = (1..=caps.pins).map(|n| cx.signal(&input(n))).collect();
     let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], ["BKIN", "BKIN2"])
@@ -2421,10 +2421,10 @@ pub fn external_trigger_of(name: &str) -> String {
     format!("{name}_ETR_SRC")
 }
 
-/// The signal of the selected source of channel 1 of the timer `name`: see
-/// [`Capabilities::first_input`].
-pub fn first_input_of(name: &str) -> String {
-    format!("{name}_CH1_SRC")
+/// The signal of the selected source of a channel, from 1, of the timer `name`:
+/// see [`Capabilities::selected_input`].
+pub fn selected_input_of(name: &str, channel: usize) -> String {
+    format!("{name}_CH{channel}_SRC")
 }
 
 /// The signal that clears OCxREF of the timer `name`: see

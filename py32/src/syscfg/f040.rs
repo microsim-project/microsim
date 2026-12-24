@@ -10,12 +10,11 @@
 //! connects the comparators to the OCREF clear of TIM1, TIM2 and TIM3.
 //!
 //! SYSCFG_CFGR1 selects a pin or a comparator for channel 1 of TIM1 and TIM3,
-//! and for ETR of TIM1 and TIM2.
+//! channel 4 of TIM2, and ETR of TIM1 and TIM2.
 //!
-//! Not modelled, and a fault: a comparator on channel 4 of TIM2 (TIM2_IC4_SRC),
-//! another source than the pin for TIM3's ETR, the ADC as an ETR, a change of
-//! an enabled channel's request, and GPIO_AHB_SEL, which moves the core's
-//! accesses to the ports from its I/O port to the AHB.
+//! Not modelled, and a fault: another source than the pin for TIM3's ETR, the
+//! ADC as an ETR, a change of an enabled channel's request, and GPIO_AHB_SEL,
+//! which moves the core's accesses to the ports from its I/O port to the AHB.
 
 use std::iter;
 
@@ -27,7 +26,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::timer::{
-    clear_input_of, external_trigger_of, first_input_of, internal_break_of,
+    clear_input_of, external_trigger_of, internal_break_of, selected_input_of,
 };
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
@@ -51,7 +50,6 @@ const GPIO_AHB_SEL: u32 = 1 << 24;
 /// TIMx_IC1_SRC and TIM2_IC4_SRC, and ETR_SRC_TIMx.
 const TIMERS: u32 = 0xFC | 0b111 << 8 | 0b111 << 12 | 0b111 << 16;
 
-const TIM2_IC4_SRC: u32 = 0b11 << 4;
 const ETR_SRC_TIM3: u32 = 0b111 << 16;
 
 /// COMPx_BRK_TIMx and COMPx_Ocref_CLR_TIMx of SYSCFG_CFGR2, section 10.1.2.
@@ -115,7 +113,7 @@ struct Syscfg {
     /// The OCREF clears of [`CLEARS`].
     clears: [Output; 3],
     /// The timers' inputs that SYSCFG_CFGR1 selects a source for.
-    inputs: [Selected; 4],
+    inputs: [Selected; 5],
 }
 
 /// An input of a timer, and its sources by a field of SYSCFG_CFGR1.
@@ -154,8 +152,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
         clears: CLEARS.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)),
         inputs: [
-            Selected::new(2, &input_signal("TIM1_CH1"), &first_input_of("TIM1"), cx),
-            Selected::new(6, &input_signal("TIM3_CH1"), &first_input_of("TIM3"), cx),
+            Selected::new(2, &input_signal("TIM1_CH1"), &selected_input_of("TIM1", 1), cx),
+            Selected::new(4, &input_signal("TIM2_CH4"), &selected_input_of("TIM2", 4), cx),
+            Selected::new(6, &input_signal("TIM3_CH1"), &selected_input_of("TIM3", 1), cx),
             Selected::new(8, "TIM1_ETR", &external_trigger_of("TIM1"), cx),
             Selected::new(12, "TIM2_ETR", &external_trigger_of("TIM2"), cx),
         ],
@@ -227,9 +226,8 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CFGR1 => {
-                refuse(value & TIM2_IC4_SRC != 0, "SYSCFG_CFGR1's TIM2_IC4_SRC")?;
                 refuse(value & ETR_SRC_TIM3 != 0, "SYSCFG_CFGR1's ETR_SRC_TIM3")?;
-                for shift in [2, 6] {
+                for shift in [2, 4, 6] {
                     let what = "COMP3, which the chip does not have, in SYSCFG_CFGR1";
                     refuse(value >> shift & 0b11 == 0b11, what)?;
                 }
@@ -383,7 +381,7 @@ mod tests {
     #[test]
     fn software_sets_and_clears_the_comparators_connections() {
         let mut mcu = chip();
-        for (at, value) in [(reg::CFGR1, 0x1184), (reg::CFGR1, 0x2248), (reg::CFGR2, 0x1F_B6D8)] {
+        for (at, value) in [(reg::CFGR1, 0x1194), (reg::CFGR1, 0x2268), (reg::CFGR2, 0x1F_B6D8)] {
             for value in [value, 0] {
                 mcu.write(SYSCFG + at, Size::Word, value).unwrap();
                 assert_eq!(mcu.read(SYSCFG + at, Size::Word), Ok(value));
@@ -434,7 +432,7 @@ mod tests {
         for (offset, value, what) in [
             (reg::CFGR1, 0b01, "MEM_MODE"),
             (reg::CFGR1, 0b11 << 2, "COMP3"),
-            (reg::CFGR1, 0b01 << 4, "TIM2_IC4_SRC"),
+            (reg::CFGR1, 0b11 << 4, "COMP3"),
             (reg::CFGR1, 0b11 << 6, "COMP3"),
             (reg::CFGR1, 0b011 << 8, "the ADC as a timer's ETR"),
             (reg::CFGR1, 0b100 << 12, "a reserved ETR_SRC_TIMx"),

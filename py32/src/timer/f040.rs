@@ -48,7 +48,7 @@ pub const TIM1: Capabilities = Capabilities {
     triggers: [Some("TIM15_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM17_CH1")],
     // Section 10.1.1: ETR_SRC_TIM1 and TIM1_IC1_SRC in SYSCFG_CFGR1.
     external_trigger: true,
-    first_input: true,
+    selected_input: Some(1),
     // Section 10.1.2: SYSCFG_CFGR2 connects the comparators to OCREF_CLR.
     clear_input: ClearInput::Signal,
     // Section 19.4.5.
@@ -61,7 +61,7 @@ pub const TIM3: Capabilities = Capabilities {
     // Table 20-2.
     triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
     // Section 10.1.1: TIM3_IC1_SRC in SYSCFG_CFGR1.
-    first_input: true,
+    selected_input: Some(1),
     // Section 10.1.2.
     clear_input: ClearInput::Signal,
     // Section 20.4.5.
@@ -78,10 +78,9 @@ pub const TIM2: Capabilities = Capabilities {
     // Section 20.4.3. TS 111 is ETRF in the Chinese manual V0.4 and reserved in
     // the English one, whose section 20.3.13 has ETR as a trigger.
     smcr: 0xFFFF,
-    // Section 10.1.1: ETR_SRC_TIM2 in SYSCFG_CFGR1. TIM2_IC4_SRC there is for
-    // channel 4.
+    // Section 10.1.1: ETR_SRC_TIM2 and TIM2_IC4_SRC in SYSCFG_CFGR1.
     external_trigger: true,
-    first_input: false,
+    selected_input: Some(4),
     // Table 20-2.
     triggers: [Some("TIM1_TRGO"), Some("TIM15_TRGO"), Some("TIM3_TRGO"), Some("TIM14_CH1")],
     ..TIM3
