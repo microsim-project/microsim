@@ -289,14 +289,12 @@ fn an_unbonded_input_floats_and_an_unbonded_output_reads_pxout() {
     assert_eq!(r(&mcu, 5), 0x5A);
 }
 
-/// P1SEL.0 gives P1.0 to Timer0_A3's TACLK as an input, which has no
-/// model, and with P1DIR.0 set to ACLK as an output, which has none
-/// either. P1SEL2.0 alone gives it to the pin oscillator. SLAS735J table
-/// 16.
+/// P1SEL.0 with P1DIR.0 set gives P1.0 to ACLK as an output, which has no
+/// model. P1SEL2.0 alone gives it to the pin oscillator, which has none
+/// either. SLAS735J table 16.
 #[test]
 fn selecting_a_function_without_a_model_faults() {
     let unmodelled = |elf| matches!(port_fault(elf), PeripheralFault::Unmodelled { .. });
-    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #1, &0x0026\n jmp .")));
     assert!(unmodelled(msp430_asm!(
         "mov #0x5a80, &0x0120\n bis.b #1, &0x0022\n bis.b #1, &0x0026\n jmp ."
     )));

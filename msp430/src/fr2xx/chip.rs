@@ -108,6 +108,7 @@ use super::sys::{Shared, Sys, syscfg0};
 use super::tlv::{Descriptors, Tlv};
 use super::vacant::{self, Vacant};
 use crate::cpux::{Cpux, Step};
+use crate::pin_clock::Limit;
 use crate::pins::{INTERNAL, is_rst, nets, package, pad_drivers, pads, pin_nets};
 use crate::port::{self, Functions, Pins};
 use crate::unmodelled::Unmodelled;
@@ -958,6 +959,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}A"));
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
+        functions.inputs.extend(["CLK", "INCLK"].map(|signal| format!("{name}.{signal}")));
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "adc") {
         let name = &peripheral.name;
@@ -1006,10 +1008,22 @@ fn adc_enables(
     inputs.into_iter().map(|(x, net)| (1 << x, sim.add_driver(net, INTERNAL))).collect()
 }
 
+/// The fastest clock that a peripheral of `device` may count at a pin: the
+/// maximum of its description's checked parameter `symbol`.
+fn pin_limit(device: &Description, symbol: &str) -> Result<Limit, String> {
+    let parameter = device.parameter(symbol).filter(|parameter| parameter.checked);
+    let maximum =
+        parameter.and_then(microsim_desc::Parameter::frequency).and_then(|limits| limits.maximum);
+    let needs = || {
+        format!("its description needs a checked parameter {symbol}, a frequency with a maximum")
+    };
+    maximum.map(Limit::Fixed).ok_or_else(needs)
+}
+
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
-/// `functions` and reads its capture inputs from `pins`. The inputs that
-/// SLASE59F tables 6-11 to 6-14 connect inside the chip, to the RTC and to
-/// another timer's outputs, have no model.
+/// `functions` and reads its capture inputs and TACLK from `pins`. The inputs
+/// that SLASE59F tables 6-11 to 6-14 connect inside the chip, to the RTC and
+/// to another timer's outputs, have no model.
 fn timer(
     device: &Description,
     peripheral: &PeripheralDescription,
@@ -1020,7 +1034,8 @@ fn timer(
     let outputs = (0..timer_a::blocks(peripheral))
         .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
         .collect();
-    timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), outputs)
+    let limit = pin_limit(device, "fTA")?;
+    timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), (outputs, limit))
 }
 
 /// Add the eUSCI `peripheral` of `device`, A or B, to `peripherals`: it

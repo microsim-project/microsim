@@ -13,8 +13,9 @@
 use microsim_asm::msp430_asm;
 use microsim_core::chip::Memory;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use crate::fr2xx::chip::Standalone;
@@ -553,4 +554,87 @@ fn a_puc_keeps_the_registers_and_a_por_clears_them() {
     };
     assert_eq!(after("puc"), 1234);
     assert_eq!(after("por"), 0);
+}
+
+// ---- TAxCLK ----
+
+/// The chip with `elf` loaded and a clock of `hz` from 0 s at the pin `pin`,
+/// from a driver on the board.
+fn clocked(elf: &[u8], pin: &str, hz: u64) -> Standalone {
+    let mut mcu = chip(elf);
+    let driver = bench(&mut mcu, pin);
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    mcu
+}
+
+/// The register at `addr` as the chip counts from `from` to `to`.
+fn counted(mcu: &mut Standalone, addr: u32, from: Time, to: Time) -> u32 {
+    assert_eq!(mcu.advance_to(from), Ok(Stop::Deadline));
+    let before = mcu.read(addr, Size::Half).unwrap();
+    assert_eq!(mcu.advance_to(to), Ok(Stop::Deadline));
+    mcu.read(addr, Size::Half).unwrap() - before
+}
+
+/// Counts TA0CLK at P1.0, which P1SEL1.0 gives Timer0_A3, SLASE59F tables
+/// 6-11 and 6-17, in continuous mode.
+const COUNTS_TA0CLK: &[u8] = msp430_asm!(
+    cpu = "msp430x",
+    base = "0xc400",
+    "mov #0x5a80, &0x01cc
+     bic #1, &0x0130
+     bis.b #0x01, &0x020c
+     mov #0x0020, &0x0380
+     jmp ."
+);
+
+/// TASSEL 00b counts TAxCLK, SLAU445I table 13-4: the rising edges of a
+/// 100 kHz clock at P1.0, 50 of them from 505 µs to 1005 µs.
+#[test]
+fn the_timer_counts_a_clock_at_taxclk() {
+    let mut mcu = clocked(COUNTS_TA0CLK, "P1.0", 100_000);
+    assert_eq!(counted(&mut mcu, 0x0390, Time::from_us(505), Time::from_us(1005)), 50);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// Timer1_A3's TA1CLK is P1.6, which P1SEL1.6 gives it, SLASE59F tables 6-12
+/// and 6-18.
+#[test]
+fn timer1_counts_a_clock_at_p16() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bic #1, &0x0130
+         bis.b #0x40, &0x020c
+         mov #0x0020, &0x03c0
+         jmp ."
+    );
+    let mut mcu = clocked(elf, "P1.6", 100_000);
+    assert_eq!(counted(&mut mcu, 0x03d0, Time::from_us(505), Time::from_us(1005)), 50);
+}
+
+/// SLASE59F table 5-13 gives fTA as 16 MHz at most for an external clock:
+/// 20 MHz at TA0CLK is a finding.
+#[test]
+fn a_clock_at_taxclk_above_fta_is_a_finding() {
+    let mut mcu = clocked(COUNTS_TA0CLK, "P1.0", 20_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::ClockFrequency);
+}
+
+/// INCLK has no source on the MSP430FR2433, SLASE59F tables 6-11 and 6-12:
+/// counting it has no model.
+#[test]
+fn counting_inclk_faults() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bic #1, &0x0130
+         mov #0x0320, &0x0380
+         jmp ."
+    );
+    let ComponentFault::Peripheral { fault, .. } = fault(elf) else { panic!("not a timer's") };
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
 }

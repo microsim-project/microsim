@@ -523,7 +523,8 @@ fn pxselc_reads_0() {
 }
 
 /// PxSEL1 alone selects a pin's secondary function, SLAU445I table 8-3,
-/// here P1.0's TA0.CLK, SLASE59F table 6-17, of a timer without a model.
+/// here P1.3's MCLK as an output, with P1DIR.3 set, SLASE59F table 6-17,
+/// which has no model.
 #[test]
 fn selecting_a_function_without_a_model_faults() {
     let fault = port_fault(msp430_asm!(
@@ -531,7 +532,8 @@ fn selecting_a_function_without_a_model_faults() {
         base = "0xc400",
         "mov #0x5a80, &0x01cc
          bic #1, &0x0130
-         bis.b #0x01, &0x020c
+         bis.b #0x08, &0x0204
+         bis.b #0x08, &0x020c
          jmp ."
     ));
     let PeripheralFault::Unmodelled { what } = fault else { panic!("{fault:?}") };

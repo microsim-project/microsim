@@ -241,8 +241,9 @@ checked = true
 af = { 1 = "TA0.OUT2" }
 checked = true
 
+# SLAS735J table 13: Timer1_A3 has INCLK at P3.7 too, as TACLK.
 [pad."P3.7"]
-af = { 1 = ["TA1.CLK", "COMP_A.CAOUT"] }
+af = { 1 = ["TA1.CLK", "TA1.INCLK", "COMP_A.CAOUT"] }
 checked = true
 
 [pad.RST]

@@ -92,6 +92,7 @@ use microsim_desc::{
 use microsim_loader::{LoadError, Segment};
 
 use crate::bcs::{Bcs, Calibrated, Clocks, Dco, bcsctl1, mode};
+use crate::pin_clock::Limit;
 use crate::pins::{INTERNAL, nets, package, pad_drivers, pads, pin_nets, rst_pin};
 use crate::port::{Functions, Pin, Pins};
 use crate::sfr::{Owner, Sfr, Shared};
@@ -589,6 +590,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             functions.inputs.insert(format!("{name}.CCI{x}A"));
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
+        functions.inputs.extend(["CLK", "INCLK"].map(|signal| format!("{name}.{signal}")));
     }
     for peripheral in device.peripherals.iter().filter(|&p| usci(p)) {
         let name = &peripheral.name;
@@ -829,7 +831,14 @@ fn new_timer(
     if peripheral.n.as_deref() == Some("0") {
         internal.insert("CCI0B".to_owned(), timer_a::Signal::Aclk);
     }
-    timer_a::new::<Shared>(device, peripheral, (pins, &internal), outputs)
+    // SLAS735J, "Timer_A": fTA is at most fSYSTEM, which DVCC's speed grade
+    // gives.
+    let dvcc = device.supplies.iter().find(|supply| supply.name == "DVCC");
+    let Some(speed) = dvcc.and_then(|supply| supply.speed.clone()) else {
+        return Err("its description gives DVCC no speed grade".to_owned());
+    };
+    let limit = Limit::Supply { speed, rails };
+    timer_a::new::<Shared>(device, peripheral, (pins, &internal), (outputs, limit))
 }
 
 /// What a memory is.

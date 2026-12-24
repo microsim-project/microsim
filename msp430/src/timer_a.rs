@@ -10,7 +10,8 @@
 //! # Counter
 //!
 //! TAR counts the rising edges of the clock that TASSELx selects, ACLK or
-//! SMCLK as the basic clock module gives them (see [`crate::bcs`]), divided
+//! SMCLK as the basic clock module gives them (see [`crate::bcs`]), or TACLK
+//! or INCLK at a pin that its port gives to the timer, divided
 //! by 1, 2, 4 or 8 as IDx selects (section 12.2.1). MCx selects the mode
 //! (section 12.2.3): up counts from 0 to TACCR0, continuous to 0FFFFh, and
 //! up/down to TACCR0 and back to 0. In up and up/down mode, TACCR0 = 0
@@ -25,6 +26,13 @@
 //! change of its clock, which the clock module signals: see
 //! [`crate::bcs::CLOCK_CHANGED`]. Only TASSELx and IDx have to be left alone
 //! while it counts, SLAU144K section 12.2.1 and SLAU445I section 13.2.7.
+//!
+//! A clock at TACLK or INCLK is one that the board drives, a square wave of a
+//! whole number of hertz (see [`crate::pin_clock`]). No low-power mode stops
+//! it. One faster than the datasheet allows is a finding: on the MSP430FR2433
+//! fTA, 16 MHz, SLASE59F table 5-13. SLAS735J gives fTA only with SMCLK as the
+//! condition, as fSYSTEM at most, so on the MSP430G2553 the limit is the
+//! fSYSTEM that the speed grade allows at VCC.
 //!
 //! # Capture/compare blocks
 //!
@@ -66,11 +74,14 @@
 //! leaves a byte write unsettled: it faults. They reset with a power-on
 //! reset only, table 12-3, and keep their values through a PUC.
 //!
-//! Not modelled, and a fault: the clocks TACLK and INCLK, another internal
-//! signal as a capture input, such as Timer0_A3's CCI2B, the pin oscillator,
-//! a capture of the falls of ACLK without a duty cycle, a switch of a
-//! capturing block to or from such an ACLK, a capture input whose pin its
-//! port does not give to the timer, captures that SCS
+//! Not modelled, and a fault: a pin at TACLK or INCLK that carries no clock,
+//! or whose clock changes while the timer counts it, such as to count events,
+//! a pin that its port does not give to the timer, an INCLK that no pin
+//! carries, such as the MSP430G2553's Timer0_A3's, from the pin oscillator,
+//! another internal signal as a capture input, such as Timer0_A3's CCI2B, the
+//! pin oscillator, a capture of the falls of ACLK without a duty cycle, a
+//! switch of a capturing block to or from such an ACLK, a capture input whose
+//! pin its port does not give to the timer, captures that SCS
 //! synchronises to the clock, TACCR0 capturing while it sets the period, a
 //! timer that counts through a PUC, and counting a clock whose crystal is
 //! starting. A change of ACLK while a block captures it faults in the clock
@@ -152,6 +163,7 @@ use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDe
 use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::fr2xx::cs::{self, csctl8};
 use crate::fr2xx::sys::{self, Depth, depth};
+use crate::pin_clock::{self, Limit};
 use crate::port::{self, Pin, Pins};
 use crate::{reset, sfr};
 
@@ -312,6 +324,9 @@ impl Family {
 
 /// What reads of the timer's inputs are reported as.
 const BY: &str = "a Timer_A capture input";
+
+/// What a finding of the clock at TACLK or INCLK names as having noticed it.
+const BY_CLOCK: &str = "Timer_A's TACLK or INCLK";
 
 /// ACLK's level at `cx`'s time, while it has a duty cycle: see
 /// [`crate::bcs`]. Low while it has no oscillator, or before its first edge.
@@ -497,6 +512,11 @@ pub struct Regs<S> {
     channels: Vec<Channel>,
     /// CCIxA and CCIxB of each block.
     inputs: Arc<Vec<[Input; 2]>>,
+    /// TACLK and INCLK, the clocks at pins that TASSELx selects with 00b and
+    /// 11b.
+    clock_inputs: Arc<[Input; 2]>,
+    /// The fastest clock that TACLK and INCLK may carry.
+    limit: Limit,
     /// The vectors of the interrupts `ccr0` and `taiv`.
     vectors: [u32; 2],
     /// The timer counted as a PUC came.
@@ -522,12 +542,14 @@ pub fn blocks(description: &Description) -> usize {
 /// each block.
 ///
 /// It reads its capture inputs from the pins in `pins`, or from the
-/// signals in `internal`, by the input's name, such as `CCI1B`.
+/// signals in `internal`, by the input's name, such as `CCI1B`, and so TACLK
+/// and INCLK, the pins' functions CLK and INCLK, which may carry a clock up to
+/// `limit`.
 pub fn new<S: Shared>(
     device: &Chip,
     description: &Description,
     (pins, internal): (&Pins, &BTreeMap<String, Signal>),
-    drivers: Vec<DriverId>,
+    (drivers, limit): (Vec<DriverId>, Limit),
 ) -> Result<Timer<S>, String> {
     let name = &description.name;
     let mut registers = Vec::new();
@@ -559,6 +581,7 @@ pub fn new<S: Shared>(
         Input { name: format!("{name}.{signal}"), source: Source::Pin(pin) }
     };
     let inputs = (0..blocks).map(|x| [input(format!("CCI{x}A")), input(format!("CCI{x}B"))]);
+    let clock_inputs = Arc::new([input("CLK".to_owned()), input("INCLK".to_owned())]);
     let Some(&(base, _)) = registers.first() else {
         return Err(format!("{name} has no registers"));
     };
@@ -583,6 +606,8 @@ pub fn new<S: Shared>(
         stopped_by_ccr0: false,
         channels: vec![Channel::default(); blocks],
         inputs: Arc::new(inputs.collect()),
+        clock_inputs,
+        limit,
         vectors,
         through_puc: false,
         counting: Counting::default(),
@@ -610,8 +635,9 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
             let wake = regs.next_count().into_iter().chain(regs.next_aclk_edge(bus.time())).min();
             let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
             let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
-            (wake, outputs, regs.capture_nets())
+            (wake, outputs, (regs.capture_nets(), regs.clock_pin().map(|pin| pin.net)))
         });
+        let (inputs, clock_pin) = inputs;
         for ((out, driven), &driver) in outputs.into_iter().zip(&mut driven).zip(&drivers) {
             if *driven != Some(out) {
                 *driven = Some(out);
@@ -620,6 +646,7 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
         }
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        let waits = waits.chain(clock_pin.map(|net| cx.wave_changed(net)));
         first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
@@ -683,22 +710,69 @@ impl<S: Shared> Regs<S> {
     fn follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let running = self.mode() != Mode::Stop;
         let line = self.line();
-        if running && line.is_none() {
-            return Err(PeripheralFault::Unmodelled { what: "Timer_A counting TACLK or INCLK" });
-        }
         let shared = cx.shared::<S>();
-        self.clock = line.and_then(|line| shared.clock(line));
         self.stopped = line.is_some_and(|line| shared.stops(line, self.mode));
+        let counted = line.filter(|_| running);
+        if shared.counted_by(&self.name) != counted {
+            cx.shared_mut::<S>().follow(&self.name, counted, self.base);
+        }
+        if running && line.is_none() {
+            return self.follow_pin(cx);
+        }
+        self.clock = line.and_then(|line| cx.shared::<S>().clock(line));
         if running && self.clock.is_some_and(|clock| clock.phase > cx.time()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Timer_A counting a clock whose crystal is starting",
             });
         }
-        let counted = line.filter(|_| running);
-        if shared.counted_by(&self.name) != counted {
-            cx.shared_mut::<S>().follow(&self.name, counted, self.base);
-        }
         Ok(())
+    }
+
+    /// The pin of TACLK or INCLK that TASSELx selects, while the timer
+    /// counts it.
+    fn clock_pin(&self) -> Option<Pin> {
+        let input = match self.ctl & ctl::TASSEL {
+            0 => &self.clock_inputs[0],
+            ctl::TASSEL => &self.clock_inputs[1],
+            _ => return None,
+        };
+        input.pin().filter(|_| self.mode() != Mode::Stop)
+    }
+
+    /// Take the clock at the pin of TACLK or INCLK that TASSELx selects, which
+    /// its port has to give to the timer. No low-power mode stops it.
+    fn follow_pin(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let input = &self.clock_inputs[usize::from(self.ctl & ctl::TASSEL != 0)];
+        let Some(pin) = input.pin() else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer_A counting TACLK or INCLK that no pin of the package carries, such \
+                       as the MSP430G2553's pin oscillator",
+            });
+        };
+        if !input.given::<S>(cx) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Timer_A counting TACLK or INCLK at a pin that its port does not give to \
+                       the timer",
+            });
+        }
+        let (tick, finding) = pin_clock::clock(cx.nets, pin, &self.limit, (cx.time(), BY_CLOCK))?;
+        if let Some(finding) = finding {
+            cx.report(finding);
+        }
+        self.clock = Some(tick);
+        Ok(())
+    }
+
+    /// Fault if the clock at TACLK or INCLK has changed while the timer
+    /// counts it, which the documents say nothing of.
+    fn check_pin(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some(pin) = self.clock_pin() else { return Ok(()) };
+        match pin_clock::carried(cx.nets, pin) == self.clock {
+            true => Ok(()),
+            false => Err(PeripheralFault::Unmodelled {
+                what: "a change of the clock at TACLK or INCLK while Timer_A counts it",
+            }),
+        }
     }
 
     // ---- counting ----
@@ -812,7 +886,7 @@ impl<S: Shared> Regs<S> {
             at = time;
         }
         self.advance(to);
-        Ok(())
+        self.check_pin(cx)
     }
 
     /// See to a count that does something, which has just been counted.
@@ -821,8 +895,8 @@ impl<S: Shared> Regs<S> {
     /// locked is a finding, as its time is not known: see
     /// [`crate::fr2xx::cs`].
     fn counted(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let line = self.line().expect("the timer counts ACLK or SMCLK");
-        if !cx.shared::<S>().known_at(line, cx.time()) {
+        let unknown = self.line().is_some_and(|line| !cx.shared::<S>().known_at(line, cx.time()));
+        if unknown {
             cx.report(Finding::unknown_frequency(cx.time(), "Timer_A"));
         }
         if std::mem::take(&mut self.taifg_on_restart) && self.mode() == Mode::Up {

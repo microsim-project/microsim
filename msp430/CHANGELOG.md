@@ -4,6 +4,10 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.0 (unreleased)
 
+- MSP430G2553 and MSP430FR2433: Timer_A counts a clock that the board drives
+  at TACLK or INCLK, TASSELx 00b and 11b, where it faulted before. One faster
+  than fTA is a finding, which on the MSP430G2553 is the fSYSTEM that VCC
+  allows. Timer1_A3 of the MSP430G2553 has INCLK at P3.7.
 - MSP430FR2433: eUSCI_A's UART and the SPI masters of eUSCI_A and eUSCI_B
   count MODCLK, UCSSELx 01b, at fMODOSC, where they faulted before. Each
   character an SPI master on MODCLK starts is a finding, by SLAZ664S USCI45.

@@ -11,8 +11,9 @@
 use microsim_asm::msp430_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_MSP430, parse_elf};
 
@@ -593,10 +594,16 @@ fn taiv_leaves_out_disabled_flags() {
 
 // ---- faults ----
 
-/// TACLK and INCLK are not modelled. SLAU144K table 12-4.
+/// TACLK at P1.0 reaches the timer only while P1SEL.0 gives the pin to it,
+/// SLAS735J table 16: counting it otherwise has no model, as SLAU144K does
+/// not say what the timer counts then.
 #[test]
-fn counting_taclk_faults() {
-    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0020, &0x0160\n jmp .")));
+fn counting_taclk_at_a_pin_its_port_keeps_faults() {
+    let elf = msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0020, &0x0160\n jmp .");
+    let (mut mcu, _) = clocked(config(), elf, "P1.0", 100_000);
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let what = "Timer_A counting TACLK or INCLK at a pin that its port does not give to the timer";
+    assert_eq!(fault, named("TA0", PeripheralFault::Unmodelled { what }));
 }
 
 /// "It is recommended to stop the timer before modifying its operation."
@@ -1141,4 +1148,121 @@ fn a_puc_keeps_a_capture_of_aclk() {
     let stop = mcu.advance_to(Time::from_us(1_100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 1);
+}
+
+// ---- TACLK and INCLK ----
+
+/// The chip of `config` with `elf` loaded, and a clock of `hz` from 0 s at
+/// the pin `pin`, from a driver on the board, which it gives too.
+fn clocked(config: Config, elf: &[u8], pin: &str, hz: u64) -> (Standalone, DriverId) {
+    let mut mcu = standalone(config).unwrap();
+    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    let net = mcu.pad(pin).unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    (mcu, driver)
+}
+
+/// Counts TACLK at P1.0, which P1SEL.0 gives to Timer0_A3, SLAS735J tables 12
+/// and 16, in continuous mode.
+const COUNTS_TACLK: &[u8] = msp430_asm!(
+    "mov #0x5a80, &0x0120
+     bis.b #0x01, &0x0026
+     mov #0x0020, &0x0160
+     jmp ."
+);
+
+/// TAR as the chip counts from `from` to `to`.
+fn counted(mcu: &mut Standalone, addr: u32, from: Time, to: Time) -> u32 {
+    assert_eq!(mcu.advance_to(from), Ok(Stop::Deadline));
+    let before = read(mcu, addr);
+    assert_eq!(mcu.advance_to(to), Ok(Stop::Deadline));
+    read(mcu, addr) - before
+}
+
+/// TASSELx = 00b counts TACLK, SLAU144K table 12-4: the rising edges of a
+/// 100 kHz clock at P1.0, one each 10 µs, 50 of them from 505 µs to 1005 µs.
+#[test]
+fn the_timer_counts_a_clock_at_taclk() {
+    let (mut mcu, _) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    assert_eq!(counted(&mut mcu, TA0R, Time::from_us(505), Time::from_us(1005)), 50);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// SLAS735J, "Timer_A", gives fTA as fSYSTEM at most, which is 6 MHz at
+/// 1.8 V by "Recommended Operating Conditions": 8 MHz at TACLK then is a
+/// finding.
+#[test]
+fn a_clock_at_taclk_above_fsystem_is_a_finding() {
+    let (mut mcu, _) = clocked(config(), COUNTS_TACLK, "P1.0", 8_000_000);
+    mcu.set_volts(1.8);
+    let Err(fault) = mcu.advance_to(Time::from_us(100)) else { panic!("no finding") };
+    let fault = of_u1(fault);
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::ClockFrequency);
+}
+
+/// VIT+ is up to 0.55 VCC, SLAS735J "Schmitt-Trigger Inputs": a clock from a
+/// part on 1.5 V into the chip on 3.3 V may not reach it.
+#[test]
+fn a_clock_at_taclk_that_may_not_reach_vit_is_a_finding() {
+    let mut mcu = standalone(config()).unwrap();
+    mcu.load(&parse_elf(COUNTS_TACLK, EM_MSP430).unwrap()).unwrap();
+    mcu.set_volts(3.3);
+    let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
+    let vcc = mcu.sim.add_net("VX");
+    mcu.sim.add_source(vcc, gnd, 1.5);
+    let mut u2 = mcu.sim.build_component("U2", None).on(Rails { vcc, gnd });
+    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(100_000), Time::ZERO)));
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::UnknownInput);
+}
+
+/// SLAU144K and SLAS735J do not say what the timer does when the clock at
+/// TACLK changes while it counts: a change from 100 kHz to 200 kHz faults.
+#[test]
+fn a_change_of_the_clock_at_taclk_while_counting_faults() {
+    let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    let faster = Drive::Clock(Square::new(Frequency::from_hz(200_000), Time::from_us(500)));
+    mcu.schedule_drive(driver, faster, Time::from_us(500));
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let ComponentFault::Peripheral { fault, .. } = fault else { panic!("{fault:?}") };
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+}
+
+/// A TACLK that carries no clock, only a level, has no model.
+#[test]
+fn counting_a_level_at_taclk_faults() {
+    let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    mcu.drive(driver, Drive::High);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let ComponentFault::Peripheral { fault, .. } = fault else { panic!("{fault:?}") };
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+}
+
+/// Timer1_A3's TACLK and INCLK are both at P3.7, SLAS735J table 13, which
+/// P3SEL.7 gives it on the 28-pin package, table 18: TASSELx = 11b counts the
+/// clock there too.
+#[test]
+fn timer1_counts_inclk_at_p37() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x80, &0x001b
+         mov #0x0320, &0x0180
+         jmp ."
+    );
+    let config = config().part("MSP430G2553IPW28");
+    let (mut mcu, _) = clocked(config, elf, "P3.7", 100_000);
+    assert_eq!(counted(&mut mcu, 0x0190, Time::from_us(505), Time::from_us(1005)), 50);
+}
+
+/// Timer0_A3's INCLK is the pin oscillator, SLAS735J table 12, which has no
+/// model.
+#[test]
+fn timer0s_inclk_faults() {
+    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0320, &0x0160\n jmp .")));
 }
