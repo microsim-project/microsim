@@ -6,6 +6,15 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+IN1 = "in"
+IN2 = "in"
+ETR = "in"
+CH1 = "inout"
+CH2 = "inout"
+OUT = "out"
+
 [register]
 ISR = { offset = 0x00, reset = 0x0000_0000 }
 ICR = { offset = 0x04, reset = 0x0000_0000 }

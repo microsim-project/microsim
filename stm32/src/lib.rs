@@ -806,13 +806,15 @@ const MODELLED_OUTPUTS: &[(&str, &str)] = &[("IR_OUT", "syscfg")];
 
 /// The signals of no peripheral with registers that drive a pin, but have
 /// no model: the core's EVENTOUT and the LSE's OSC32_EN, and the IRTIM's IR_OUT
-/// on a chip without the model that drives it.
+/// on a chip without the model that drives it. CSLEEP, CDSTOP and SRDSTOP tell
+/// of the U5's low-power modes.
 ///
 /// A pin that selects one is driven to an unknown level, so that what
 /// reads it learns as much, rather than a fault: firmware that sets MODER
 /// before AFRL/AFRH selects such a function on its way to another, as AF0
 /// is OSC32_EN on PC15 and EVENTOUT on PD0.
-const UNMODELLED_OUTPUTS: &[&str] = &["EVENTOUT", "IR_OUT", "OSC32_EN"];
+const UNMODELLED_OUTPUTS: &[&str] =
+    &["CDSTOP", "CSLEEP", "EVENTOUT", "IR_OUT", "OSC32_EN", "SRDSTOP"];
 
 /// The name of the signal through which a peripheral reads back a pin it
 /// drives through `signal`, a signal that goes [`Direction::Both`] ways.

@@ -6,6 +6,25 @@
 # Section 14.4: "written in word, half-word or byte mode".
 widths = [8, 16, 32]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+P0 = "inout"
+P1 = "inout"
+P2 = "inout"
+P3 = "inout"
+P4 = "inout"
+P5 = "inout"
+P6 = "inout"
+P7 = "inout"
+P8 = "inout"
+P9 = "inout"
+P10 = "inout"
+P11 = "inout"
+P12 = "inout"
+P13 = "inout"
+P14 = "inout"
+P15 = "inout"
+
 [register]
 MODER = { offset = 0x00, reset = 0x0000_0000 }
 IDR = { offset = 0x10, reset = 0x0000_0000 }

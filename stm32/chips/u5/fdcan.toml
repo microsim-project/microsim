@@ -6,6 +6,9 @@
 # RM0456 rev 7 table 186.
 interrupts = ["IT0", "IT1"]
 
+# DS14216 rev 5 tables 28 and 29.
+signals = { RX = "in", TX = "out" }
+
 [register]
 CREL = { offset = 0x00, reset = 0x3214_1218 }
 ENDN = { offset = 0x04, reset = 0x8765_4321 }

@@ -6,6 +6,9 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+signals = { DM = "inout", DP = "inout", NOE = "out", SOF = "out" }
+
 [register]
 CHEP0R = { offset = 0x00, reset = 0x0000_0000 }
 CHEP1R = { offset = 0x04, reset = 0x0000_0000 }

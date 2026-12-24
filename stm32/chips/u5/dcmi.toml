@@ -6,6 +6,26 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+D0 = "in"
+D1 = "in"
+D2 = "in"
+D3 = "in"
+D4 = "in"
+D5 = "in"
+D6 = "in"
+D7 = "in"
+D8 = "in"
+D9 = "in"
+D10 = "in"
+D11 = "in"
+D12 = "in"
+D13 = "in"
+HSYNC = "in"
+VSYNC = "in"
+PIXCLK = "in"
+
 [register]
 CR = { offset = 0x00, reset = 0x0000_0000 }
 SR = { offset = 0x04, reset = 0x0000_0000 }

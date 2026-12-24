@@ -108,8 +108,8 @@ What changes for users of `microsim-stm32`.
   its SRAMs but for the backup SRAM, the unique ID and the size of the flash. It
   models DBGMCU, of revision Y or Z, RCC with the MSI, the HSI16 and PLL1 as
   clocks, up to 160 MHz, PWR without its low-power modes and voltage monitors,
-  and FLASH_ACR and the ICACHE, but for what these two do to the time of an
-  instruction. The other peripherals have no model: touching one stops the run
+  the GPIO ports, and FLASH_ACR and the ICACHE, but for what these two do to the
+  time of an instruction. The other peripherals have no model: touching one stops the run
   with a fault that names the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs MCO1
   and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports, SYSCFG,

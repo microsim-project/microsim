@@ -1185,4 +1185,4 @@ impl Peripheral for Rcc {
 #[cfg(test)]
 mod pll_tests;
 #[cfg(test)]
-mod tests;
+pub mod tests;

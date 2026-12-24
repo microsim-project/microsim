@@ -50,7 +50,10 @@
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it.
 //!
-//! The STM32F4's ports have no BRR, which its descriptions leave out.
+//! The STM32F4's ports have no BRR, which its descriptions leave out. The
+//! STM32U5's have two registers more. HSLVR, the high-speed low-voltage mode,
+//! is a fault to set. SECCFGR reads 0 and ignores writes, as TrustZone is off
+//! (RM0456 rev 7 section 13.4.13).
 //!
 //! Not modelled: output speed, and as faults, a clock on an open-drain pin and
 //! locking the configuration (LCKR).
@@ -95,6 +98,8 @@ mod reg {
     pub const AFRL: u32 = 0x20;
     pub const AFRH: u32 = 0x24;
     pub const BRR: u32 = 0x28;
+    pub const HSLVR: u32 = 0x2C;
+    pub const SECCFGR: u32 = 0x30;
 }
 
 /// The registers of a port. MODER, OSPEEDR and PUPDR reset to the description's
@@ -111,6 +116,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AFRL", offset: reg::AFRL, reset: Some(0) },
     ModelledRegister { name: "AFRH", offset: reg::AFRH, reset: Some(0) },
     ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+];
+
+/// The registers that a port of the STM32U5 has besides (RM0456 rev 7 sections
+/// 13.4.12 and 13.4.13). SECCFGR's reset value is that with TrustZone on.
+pub const U5_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "HSLVR", offset: reg::HSLVR, reset: Some(0) },
+    ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: None },
 ];
 
 /// The registers of a port of the STM32F4, which has no BRR.
@@ -164,6 +176,8 @@ pub struct Regs {
     gate: Gate,
     /// Whether the port has BRR.
     brr: bool,
+    /// Whether the port has HSLVR and SECCFGR.
+    is_u5: bool,
     setup: Setup,
 }
 
@@ -322,6 +336,7 @@ fn parts(
         letter,
         gate: cx.gate(&description.name),
         brr: description.register("BRR").is_some(),
+        is_u5: description.register("SECCFGR").is_some(),
         setup,
     };
     (regs, pins)
@@ -680,6 +695,7 @@ impl Regs {
             reg::ODR => setup.odr,
             reg::BSRR | reg::LCKR => 0,
             reg::BRR if self.brr => 0,
+            reg::HSLVR | reg::SECCFGR if self.is_u5 => 0,
             reg::AFRL => setup.afr[0],
             reg::AFRH => setup.afr[1],
             _ => return Err(self.names.no_model(offset)),
@@ -715,6 +731,12 @@ impl Regs {
                     what: "locking the GPIO configuration (LCKR)",
                 });
             }
+            reg::HSLVR if self.is_u5 && value & mask != 0 => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the high-speed low-voltage mode of a pin (GPIO HSLVR)",
+                });
+            }
+            reg::HSLVR | reg::SECCFGR if self.is_u5 => {}
             reg::AFRL => setup.afr[0] = merge(setup.afr[0], value, mask),
             reg::AFRH => setup.afr[1] = merge(setup.afr[1], value, mask),
             _ => return Err(self.names.no_model(offset)),

@@ -6,6 +6,22 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+CK1 = "out"
+CK2 = "out"
+D1 = "in"
+D2 = "in"
+D3 = "in"
+FS_A = "inout"
+SCK_A = "inout"
+SD_A = "inout"
+MCLK_A = "out"
+FS_B = "inout"
+SCK_B = "inout"
+SD_B = "inout"
+MCLK_B = "out"
+
 [register]
 GCR = { offset = 0x00, reset = 0x0000_0000 }
 ACR1 = { offset = 0x04, reset = 0x0000_0040 }

@@ -6,6 +6,9 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+signals = { TX = "out", RX = "in", CTS = "in", RTS_DE = "out", CK = "out" }
+
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

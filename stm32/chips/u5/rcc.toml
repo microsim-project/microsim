@@ -74,5 +74,8 @@ PRIVCFGR = { offset = 0x114, reset = 0x0000_0000, checked = true } # 11.8.52
 
 # Section 11.3.2: the reset sources "act on the NRST pin", and the reset "is
 # output on the NRST pin".
+# MCO and AUDIOCLK are from DS14216 rev 5 tables 28 and 29.
 [signals]
 NRST = "inout"
+MCO = "out"
+AUDIOCLK = "in"

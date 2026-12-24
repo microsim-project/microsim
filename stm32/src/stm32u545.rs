@@ -31,4 +31,6 @@ pub fn device() -> &'static Description {
 }
 
 #[cfg(test)]
+mod gpio_tests;
+#[cfg(test)]
 mod tests;

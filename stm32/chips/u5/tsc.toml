@@ -6,6 +6,36 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+G1_IO1 = "inout"
+G1_IO2 = "inout"
+G1_IO3 = "inout"
+G2_IO1 = "inout"
+G2_IO2 = "inout"
+G2_IO3 = "inout"
+G2_IO4 = "inout"
+G3_IO2 = "inout"
+G3_IO3 = "inout"
+G3_IO4 = "inout"
+G4_IO1 = "inout"
+G4_IO2 = "inout"
+G4_IO3 = "inout"
+G4_IO4 = "inout"
+G5_IO1 = "inout"
+G5_IO2 = "inout"
+G5_IO3 = "inout"
+G5_IO4 = "inout"
+G6_IO1 = "inout"
+G6_IO2 = "inout"
+G6_IO3 = "inout"
+G6_IO4 = "inout"
+G7_IO1 = "inout"
+G7_IO2 = "inout"
+G7_IO3 = "inout"
+G7_IO4 = "inout"
+SYNC = "in"
+
 [register]
 CR = { offset = 0x00, reset = 0x0000_0000 }
 IER = { offset = 0x04, reset = 0x0000_0000 }

@@ -351,3 +351,57 @@ fn the_chip_is_shipped_with_trustzone_off() {
     let tzen = options.fields.iter().find(|field| field.name == "TZEN").unwrap();
     assert_eq!((options.shipped, tzen.mask()), (0x1FEF_F8AA, 0x8000_0000));
 }
+
+/// DS14216 rev 5 tables 28 and 29 give the pads of ports A to C, D, E, G and H
+/// their alternate functions. NRST is a pad of its own.
+#[test]
+fn the_chip_has_the_pads_of_the_alternate_function_tables() {
+    let chip = description();
+    let mut pads: Vec<_> =
+        "ABCDE".chars().flat_map(|port| (0..16).map(move |bit| format!("P{port}{bit}"))).collect();
+    pads.extend((2..16).map(|bit| format!("PG{bit}")));
+    pads.extend([0, 1, 3].map(|bit| format!("PH{bit}")));
+    pads.sort_unstable();
+    let mut names: Vec<_> =
+        chip.pads.iter().filter(|pad| pad.name != "NRST").map(|pad| pad.name.clone()).collect();
+    names.sort_unstable();
+    assert_eq!(names, pads);
+}
+
+/// The functions of `pad` at alternate function `af`, as `USART1.TX`.
+fn functions(chip: &Chip, pad: &str, af: u8) -> Vec<String> {
+    let functions = &chip.pad(pad).unwrap().functions;
+    let at_af = functions.iter().filter(|function| function.af == Some(af));
+    at_af
+        .map(|function| match &function.peripheral {
+            Some(peripheral) => format!("{peripheral}.{}", function.signal),
+            None => function.signal.clone(),
+        })
+        .collect()
+}
+
+/// DS14216 rev 5 tables 28 and 29.
+#[test]
+fn pads_carry_functions_by_alternate_function_number() {
+    let chip = description();
+    for (pad, af, expected) in [
+        ("PA5", 1, &["TIM2.CH1"] as &[_]),
+        ("PA8", 0, &["RCC.MCO"]),
+        ("PA9", 7, &["USART1.TX"]),
+        ("PA10", 7, &["USART1.RX"]),
+        ("PA13", 0, &["SWDIO"]),
+        ("PB4", 0, &["JTRST"]),
+        ("PC6", 10, &["DCMI.D0", "PSSI.D0"]),
+    ] {
+        assert_eq!(functions(&chip, pad, af), expected, "{pad} AF{af}");
+    }
+}
+
+/// DS14216 rev 5 tables 28 and 29: every pad has EVENTOUT at AF15.
+#[test]
+fn every_pad_carries_eventout_at_af15() {
+    let chip = description();
+    for pad in chip.pads.iter().filter(|pad| pad.name != "NRST") {
+        assert_eq!(functions(&chip, &pad.name, 15), ["EVENTOUT"], "{}", pad.name);
+    }
+}

@@ -8,6 +8,21 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+CLK = "out"
+NCLK = "out"
+NCS = "out"
+DQS = "inout"
+IO0 = "inout"
+IO1 = "inout"
+IO2 = "inout"
+IO3 = "inout"
+IO4 = "inout"
+IO5 = "inout"
+IO6 = "inout"
+IO7 = "inout"
+
 [register]
 CR = { offset = 0x00, reset = 0x0000_0000 }
 DCR1 = { offset = 0x08, reset = 0x0000_0000 }

@@ -14,6 +14,15 @@ widths = [16, 32]
 # RM0456 rev 7 table 186.
 interrupts = ["FLT0", "FLT1"]
 
+# DS14216 rev 5 tables 28 and 29.
+[signals]
+CCK0 = "inout"
+CCK1 = "inout"
+CKI0 = "in"
+CKI1 = "in"
+SDI0 = "in"
+SDI1 = "in"
+
 [register]
 GCR = { offset = 0x00, reset = 0x0000_0000 }
 CKGCR = { offset = 0x04, reset = 0x0000_0000 }

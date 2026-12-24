@@ -6,6 +6,9 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
+# DS14216 rev 5 tables 28 and 29.
+signals = { SYNC = "in" }
+
 [register]
 CR = { offset = 0x00, reset = 0x0000_4000 }
 CFGR = { offset = 0x04, reset = 0x2022_BB7F }

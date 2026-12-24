@@ -6,6 +6,9 @@
 # The registers, their offsets and their reset values are taken by script from
 # the manual, and unchecked until a model uses them.
 
+# DS14216 rev 5 tables 28 and 29.
+signals = { COMP1_OUT = "out" }
+
 [register]
 COMP1_CSR = { offset = 0x00, reset = 0x0000_0000 }
 COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }
