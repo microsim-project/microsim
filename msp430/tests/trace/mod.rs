@@ -4,6 +4,7 @@
 //! This needs the tracer in `tools/msp430-trace`. `nix develop` sets
 //! `MSP430_TRACE` to it.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -38,7 +39,12 @@ pub struct Trace {
 /// `upper`, it has memory up to 0FFFFFh, and RAM at the end is read from
 /// 10000h to 103FFh too.
 pub fn trace(name: &str, elf: &[u8], steps: u32, upper: bool) -> Trace {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("msp430-{name}.elf"));
+    // Named by its contents, as the tests of both cores, which run at once,
+    // share names.
+    let mut hasher = DefaultHasher::new();
+    elf.hash(&mut hasher);
+    let file = format!("msp430-{name}-{:016x}.elf", hasher.finish());
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(file);
     std::fs::write(&path, elf).unwrap();
     let mut command = Command::new(tracer());
     command.arg(&path).arg(steps.to_string());
