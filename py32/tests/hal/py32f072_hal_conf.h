@@ -11,6 +11,7 @@
 #define HAL_PWR_MODULE_ENABLED
 #define HAL_UART_MODULE_ENABLED
 #define HAL_EXTI_MODULE_ENABLED
+#define HAL_CAN_MODULE_ENABLED
 
 #define HSI_VALUE 8000000U
 #define HSE_VALUE 24000000U
@@ -38,3 +39,4 @@
 #include "py32f072_hal_flash.h"
 #include "py32f072_hal_pwr.h"
 #include "py32f072_hal_uart.h"
+#include "py32f072_hal_can.h"

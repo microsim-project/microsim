@@ -51,11 +51,11 @@
     handler USART1_IRQHandler
     handler USART2_IRQHandler
     handler USART3_4_IRQHandler
-    .word 0
 #ifdef PY32F072xB
+    handler CAN_IRQHandler
     handler USB_IRQHandler
 #else
-    .word 0
+    .word 0, 0
 #endif
 #else
     handler WWDG_IRQHandler                 @ 0

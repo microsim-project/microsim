@@ -8,12 +8,14 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level, NetId
 use microsim_core::sim::{Stop, Task, TaskCx, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
+use microsim_devices::can::CanNode;
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
-use microsim_proto::{i2c, spi, usb};
+use microsim_proto::can::{Frame, Id};
+use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
     py32f072,
@@ -764,5 +766,56 @@ fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
                 console.expect("woke the host").await;
             }
         }
+    });
+}
+
+/// Firmware that uses both transmit buffers, two filters and the interrupts, at
+/// 500 kbit/s. The node takes part in the bus with a transceiver between.
+#[test]
+fn the_py32f072s_can_controller_exchanges_messages_and_recovers_from_bus_off() {
+    let mut b = Board::new(py32f072::device(), "py32f072-can");
+    b.console = ["PA9", "PA10"];
+    let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
+    let bus = b.mcu.sim.add_net("CAN");
+    b.drive(bus, Drive::PullUp);
+    let noise = b.drive(bus, Drive::HighZ);
+    let mut bench = b.mcu.sim.build(b.bench);
+    can::transceiver(&mut bench, pins, bus, Time::from_ns(200));
+    let mut node = CanNode::new(&mut bench, bus, 500_000);
+    let standard = |id, data: &[u8]| Frame::data(Id::Standard(id), data);
+    let extended = |id, data: &[u8]| Frame::data(Id::Extended(id), data);
+    b.run(Time::from_ms(40), move |cx, mut console| async move {
+        assert_eq!(node.receive().await, extended(0x100 << 18, b"first"));
+        assert_eq!(node.receive().await, standard(0x200, b"second"));
+        assert_eq!(node.receive().await, standard(0x300, b"third"));
+        console.expect("sent").await;
+
+        // The filters drop the others.
+        for (frame, answer) in [
+            (standard(0x130, b"no"), None),
+            (standard(0x12A, b"Microsim"), Some(standard(0x12B, b"Microsim"))),
+            (extended(0x12A << 18, b"no"), None),
+            (extended(0x1234_5678, &[]), Some(extended(0x1234_5679, &[]))),
+            (standard(0x120, b"!"), Some(standard(0x121, b"!"))),
+        ] {
+            node.send(frame).await;
+            if let Some(answer) = answer {
+                assert_eq!(node.receive().await, answer);
+            }
+        }
+        console.expect("answered").await;
+
+        // Past the arbitration of the next frame.
+        cx.changed(bus).await;
+        cx.delay(Time::from_us(80)).await;
+        cx.drive(noise, Drive::Low);
+        console.expect("bus off").await;
+        cx.drive(noise, Drive::HighZ);
+        console.expect("recovered").await;
+        node.send(standard(0x121, b"back")).await;
+        assert_eq!(node.receive().await, standard(0x122, b"back"));
+        console.expect("heard itself").await;
+        let nothing = cx.within(Time::from_ms(1), node.receive()).await;
+        assert_eq!(nothing, None);
     });
 }

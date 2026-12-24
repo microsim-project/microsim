@@ -65,4 +65,4 @@ build py32f002a PY32F002Ax5 20K 3K $F0 tour
 build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour
 CHERRY=$SOURCE/PY32F072_Firmware/Middlewares/Third_Party/CherryUSB
 MIDDLEWARE="$CHERRY/common $CHERRY/core $CHERRY/port $CHERRY/class/cdc"
-build py32f072 PY32F072xB 128K 16K PY32F072_Firmware PY32F072_HAL_Driver usb
+build py32f072 PY32F072xB 128K 16K PY32F072_Firmware PY32F072_HAL_Driver usb can
