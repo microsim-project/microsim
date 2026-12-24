@@ -36,6 +36,8 @@ What changes for users of `microsim-msp430`.
 - Breaking: `adc10::Params` has new fields.
 - Breaking: `fr2xx::adc::new`, `fr2xx::pmm::Pmm::new` and `fr2xx::cs::Cs::new`
   take another parameter.
+- MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
+  MCLK resets the chip. Before, it went unnoticed.
 - Breaking: `fr2xx::sys::Sys::new` and `fr2xx::reset::new` take another
   parameter, and `fr2xx::sys::Shared` has new fields.
 - Breaking: `wdt::new` and `fr2xx::wdt::new` take the address of WDTCTL, and

@@ -293,6 +293,7 @@ async fn behaviour(cx: Cx<Logic>) {
     };
     // When the last edge of the pin came that the NMI has seen.
     let mut seen = started;
+    let mut seen_low = fall_seen(&cx, rst, by_pin);
     loop {
         let changed = cx.changed(rst.pin.net);
         let written = cx.written();
@@ -317,7 +318,7 @@ async fn behaviour(cx: Cx<Logic>) {
         if let Some((fell, rose)) = pulse {
             check_pulse(&cx, rst.pin, fell, rose);
         }
-        match level {
+        match seen_level(level, at, pulse, &mut seen_low) {
             Level::Low => {
                 match held {
                     None => cx.access(|_, bus| bus.hold_in_reset(Reset::External)),
@@ -428,6 +429,33 @@ fn drive_pull(cx: &Cx<Logic>, rst: Rst, value: u16) {
     if cx.regs(|logic| std::mem::replace(&mut logic.pulled, drive)) != drive {
         cx.drive(rst.pull, drive);
     }
+}
+
+/// When the pin last fell as the model, starting, has seen it low: that of a
+/// reset by the pin, `by_pin`, which started it again.
+fn fall_seen(cx: &Cx<Logic>, rst: Rst, by_pin: bool) -> Option<Time> {
+    let fell = cx.nets(|nets, _| {
+        let history = nets.readings(rst.pin.input);
+        history.iter().rev().find(|&&(_, level)| level == Level::Low).map(|&(at, _)| at)
+    });
+    fell.filter(|_| by_pin)
+}
+
+/// The pin's `level` since `at`, as the model takes it: low after a `pulse`
+/// that came and went between two edges unseen, which resets the chip as a
+/// low pin does. `seen_low` is when the pin last fell as the model saw it low.
+fn seen_level(
+    level: Level,
+    at: Time,
+    pulse: Option<(Time, Time)>,
+    seen_low: &mut Option<Time>,
+) -> Level {
+    let unseen = pulse.is_some_and(|(fell, _)| Some(fell) != *seen_low);
+    let level = if unseen { Level::Low } else { level };
+    if level == Level::Low {
+        *seen_low = Some(pulse.map_or(at, |(fell, _)| fell));
+    }
+    level
 }
 
 /// Report a low pulse from `fell` to `rose` on `pin` that is shorter than

@@ -412,9 +412,9 @@ done:
 }
 
 /// A pulse of tRESET resets the chip also where it comes and goes between
-/// two edges of MCLK, here the VLO divided by 128, about 78 Hz: SELMS 011b
-/// in CSCTL4 at 0188h and DIVM 111b in CSCTL5 at 018Ah, SLAU445I tables 3-8
-/// and 3-9.
+/// two edges of MCLK, here the VLO divided by 128, about 78 Hz, with edges
+/// 12.8 ms apart: SELMS 011b in CSCTL4 at 0188h and DIVM 111b in CSCTL5 at
+/// 018Ah, SLAU445I tables 3-8 and 3-9.
 #[test]
 fn a_pulse_on_rst_between_two_edges_of_mclk_resets_the_chip() {
     let program = msp430_asm!(
@@ -430,8 +430,8 @@ done:
          jmp ."
     );
     let (mut mcu, bench) = board(config(), program, Drive::High);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(100));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(103));
+    mcu.schedule_drive(bench, Drive::Low, Time::from_us(5_000));
+    mcu.schedule_drive(bench, Drive::High, Time::from_us(5_003));
     run_to(&mut mcu, 40_000);
     assert_eq!(r(&mcu, 5), 0x04);
 }
