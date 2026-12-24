@@ -635,3 +635,11 @@ type = "frequency"
 maximum = "16 MHz"
 conditions = "VCC = 2 V, 3 V"
 checked = true
+
+# SLASE59F table 5-14: feUSCI, "eUSCI input clock frequency", in UART mode, for
+# SMCLK, MODCLK and UCLK, with a duty cycle of 50 % +-10 %.
+[parameter."feUSCI(UART)"]
+type = "frequency"
+maximum = "16 MHz"
+conditions = "VCC = 2 V, 3 V"
+checked = true

@@ -9,7 +9,11 @@
 //!
 //! The UART mode is [`crate::uart`]'s, which this hands the registers
 //! that it uses. UCSSELx selects BRCLK, ACLK or SMCLK as the basic clock
-//! module gives them (see [`crate::bcs`]). UCBRSx selects the modulation of
+//! module gives them (see [`crate::bcs`]), or UCLK, a clock that the board
+//! drives at UCAxCLK while its port gives the pin to USCI (see
+//! [`crate::pin_clock`]). SLAS735J gives fUSCI only with SMCLK as the
+//! condition, as fSYSTEM at most, so a UCLK faster than the fSYSTEM that the
+//! speed grade allows at VCC is a finding. UCBRSx selects the modulation of
 //! SLAU144K table 15-2. TXD is driven on a net of its own, named like
 //! `USCI_A0.TXD`, which the port of its pin drives the pin from (see
 //! [`crate::port`]). The receiver's deglitch time is 50 to 600 ns, SLAS735J's
@@ -27,7 +31,8 @@
 //!
 //! Not modelled, and a fault: the multiprocessor formats and UCDORM,
 //! UCTXADDR, automatic baud rate detection, the IrDA encoder and decoder,
-//! the clock UCLK, and an SMCLK that SCG1 stops, which USCI would turn on
+//! a UCAxCLK that carries no clock or whose clock changes while the UART
+//! counts it, and an SMCLK that SCG1 stops, which USCI would turn on
 //! again for the whole chip (sections 15.3.14 and 16.3.7). So is a change of
 //! BRCLK while a character is sent or received, which SLAU144K does not
 //! cover: the bits would stretch from the change on. Between characters the
@@ -59,15 +64,16 @@
 // sample, the start edge at the next edge of BRCLK, TXD unknown in reset,
 // the flags set, and a break of all the frame's bits.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal as Told, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
-use crate::port::Pins;
+use crate::pin_clock::{self, Limit};
+use crate::port::{Pin, Pins};
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{self, Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi};
 use crate::uart::{Generator, Registers as UartRegisters, Uart};
@@ -106,6 +112,9 @@ const DEGLITCH: (Time, Time) = (Time::from_ns(50), Time::from_ns(600));
 
 /// fmax,BITCLK, the most BITCLK may run at. SLAS735J "USCI (UART Mode)".
 const BITCLK_MAX: u64 = 2_000_000;
+
+/// What names UCLK in a finding.
+const BY_UCLK: &str = "USCI's UCLK";
 
 /// What a change of the configuration while UCSWRST is clear faults with.
 const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
@@ -174,6 +183,8 @@ pub struct Regs {
     smclk_off: bool,
     /// The module's clock domain.
     counting: Counting,
+    /// UCAxCLK, which UCLK comes from, and the fastest clock it may carry.
+    uclk: (Signal, Limit),
     /// UART mode, UCSYNC clear.
     uart: Uart,
     /// SPI mode, UCSYNC set.
@@ -184,13 +195,13 @@ pub type Usci = Async<Regs>;
 
 /// USCI_A `description` of `device`, which reads its inputs from the pins
 /// in `pins`, drives TXD on `txd` with `driver`, and its SPI outputs with
-/// `drivers`.
+/// `drivers`. UCLK may run up to `limit`.
 pub fn new(
     device: &Chip,
     description: &Description,
     pins: &Pins,
     (txd, driver): (NetId, DriverId),
-    drivers: Drivers,
+    (drivers, limit): (Drivers, Limit),
 ) -> Result<Usci, String> {
     let name = &description.name;
     if description.n.as_deref() != Some("0") {
@@ -221,6 +232,7 @@ pub fn new(
         clock: None,
         smclk_off: false,
         counting: Counting::default(),
+        uclk: (Signal::of(device, name, "CLK", pins), limit),
         uart: Uart::new(name, rxd, txd),
         spi,
     };
@@ -234,7 +246,7 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
     let (mut driven, mut spi_driven) = (None, None);
     loop {
         let (wake, drive, outputs, inputs) = cx.access(|regs, bus| {
-            if let Err(fault) = regs.catch_up(bus) {
+            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.check_uclk(bus)) {
                 bus.fault(fault);
             }
             let clock = regs.clock.filter(|_| regs.enabled());
@@ -245,8 +257,11 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
             let mut inputs: Vec<NetId> = regs.uart_view(Uart::rx_net).into_iter().collect();
             inputs.extend(regs.spi_view(Spi::watched));
             let outputs = regs.spi_view(Spi::outputs);
-            (next.map(|time| bus.clock.edge_at_or_after(time)), regs.drive(), outputs, inputs)
+            let uclk = regs.uclk_pin().map(|pin| pin.net);
+            let wake = next.map(|time| bus.clock.edge_at_or_after(time));
+            (wake, regs.drive(), outputs, (inputs, uclk))
         });
+        let (inputs, uclk) = inputs;
         if driven != Some(drive) {
             driven = Some(drive);
             cx.drive(driver, drive);
@@ -254,6 +269,7 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
         drivers.drive(outputs, &mut spi_driven, |driver, drive| cx.drive(driver, drive));
         let waits = [cx.written(), cx.clock_changed()].into_iter();
         let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        let waits = waits.chain(uclk.map(|net| cx.wave_changed(net)));
         first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
@@ -458,17 +474,13 @@ impl Regs {
                        UCMODEx not 0",
             });
         }
-        let Some(line) = self.line() else {
-            return Err(PeripheralFault::Unmodelled { what: "USCI counting UCLK" });
-        };
         if self.oversampling().is_none() && self.br < 3 {
             return Err(PeripheralFault::Undefined {
                 what: "a UCBRx below 3 in low-frequency mode, where SLAU144K section 15.3.9.1 \
                        gives at most a third of BRCLK",
             });
         }
-        let shared = cx.shared::<Shared>();
-        if let Some(clock) = shared.clocks.get(line) {
+        if let (Some(clock), _) = self.brclk(cx)? {
             if clock.phase > cx.time() {
                 return Err(PeripheralFault::Unmodelled {
                     what: "USCI counting a clock whose crystal is starting",
@@ -522,6 +534,45 @@ impl Regs {
         self.line().filter(|_| self.ctl0 & spi::ctl0::UCMST != 0)
     }
 
+    /// BRCLK in UART mode, if it has an oscillator, and a finding of UCLK.
+    /// UCLK is the clock at UCAxCLK, which its port has to give the module.
+    fn brclk(&self, cx: &BusCx) -> Result<(Option<Tick>, Option<Finding<()>>), PeripheralFault> {
+        if let Some(line) = self.line() {
+            return Ok((cx.shared::<Shared>().clocks.get(line), None));
+        }
+        let (Signal { name, pin }, limit) = &self.uclk;
+        let Some(pin) = *pin else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "USCI counting UCLK, which no pin of the package carries",
+            });
+        };
+        if !cx.shared::<Shared>().inputs.contains(name) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "USCI counting UCLK at a pin that its port does not give to USCI",
+            });
+        }
+        let (tick, finding) = pin_clock::clock(cx.nets, pin, limit, (cx.time(), BY_UCLK))?;
+        Ok((Some(tick), finding))
+    }
+
+    /// The pin of UCLK, while the UART counts it.
+    fn uclk_pin(&self) -> Option<Pin> {
+        let counts = self.enabled() && !self.sync() && self.line().is_none();
+        self.uclk.0.pin.filter(|_| counts)
+    }
+
+    /// Fault if the clock at UCAxCLK has changed while the UART counts it,
+    /// which SLAU144K says nothing of.
+    fn check_uclk(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some(pin) = self.uclk_pin() else { return Ok(()) };
+        match pin_clock::carried(cx.nets, pin) == self.clock {
+            true => Ok(()),
+            false => Err(PeripheralFault::Unmodelled {
+                what: "a change of the clock at UCAxCLK while USCI counts it",
+            }),
+        }
+    }
+
     /// The line that BRCLK comes from while UCSWRST is clear, if the module
     /// counts it.
     fn counted(&self) -> Option<Line> {
@@ -536,9 +587,16 @@ impl Regs {
 
     /// Release the module from reset, as clearing UCSWRST does, and have the
     /// basic clock module keep BRCLK and signal a change of it.
-    fn release(&mut self, cx: &mut BusCx) {
+    fn release(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let line = self.counted();
         self.clock = line.and_then(|line| cx.shared::<Shared>().clocks.get(line));
+        if !self.sync() {
+            let (clock, finding) = self.brclk(cx)?;
+            if let Some(finding) = finding {
+                cx.report(finding);
+            }
+            self.clock = clock;
+        }
         let base = self.base();
         cx.shared_mut::<Shared>().clocks.follow(&self.name, line, base);
         let clock = self.clock;
@@ -547,6 +605,7 @@ impl Regs {
         } else {
             self.uart.start(clock, cx.time());
         }
+        Ok(())
     }
 
     /// The register at `addr`, if the access may be made.
@@ -590,7 +649,7 @@ impl Regs {
                 self.ctl1 = old;
                 return Err(fault);
             }
-            self.release(cx);
+            self.release(cx)?;
         } else if old & ctl1::UCSWRST == 0 && value & ctl1::UCSWRST != 0 {
             self.hold(cx);
         }

@@ -512,11 +512,11 @@ fn push_wired(
 }
 
 /// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
-/// `pins` and with the functions in `functions`.
+/// `pins` and with the functions in `functions`, on a supply on `rails`.
 fn push_usci(
     device: &Description,
     peripheral: &PeripheralDescription,
-    (pins, functions): (&Pins, &Functions),
+    (pins, functions, rails): (&Pins, &Functions, Rails),
     peripherals: &mut Peripherals,
     sim: &mut Builder,
 ) -> Result<PeripheralId, String> {
@@ -526,7 +526,9 @@ fn push_usci(
         "usci_a" => {
             let txd = functions.outputs[&format!("{name}.TXD")];
             let driver = sim.add_driver(txd, INTERNAL);
-            let new = usci_a::new(device, peripheral, pins, (txd, driver), drivers)?;
+            // SLAS735J, "USCI (UART Mode)": fUSCI is at most fSYSTEM.
+            let limit = system_limit(device, rails)?;
+            let new = usci_a::new(device, peripheral, pins, (txd, driver), (drivers, limit))?;
             Ok(peripherals.push(name, new))
         }
         _ => {
@@ -831,14 +833,19 @@ fn new_timer(
     if peripheral.n.as_deref() == Some("0") {
         internal.insert("CCI0B".to_owned(), timer_a::Signal::Aclk);
     }
-    // SLAS735J, "Timer_A": fTA is at most fSYSTEM, which DVCC's speed grade
-    // gives.
+    // SLAS735J, "Timer_A": fTA is at most fSYSTEM.
+    let limit = system_limit(device, rails)?;
+    timer_a::new::<Shared>(device, peripheral, (pins, &internal), (outputs, limit))
+}
+
+/// fSYSTEM, the fastest clock that a peripheral of `device` may count at a
+/// pin, which DVCC's speed grade gives at the voltage on `rails`.
+fn system_limit(device: &Description, rails: Rails) -> Result<Limit, String> {
     let dvcc = device.supplies.iter().find(|supply| supply.name == "DVCC");
     let Some(speed) = dvcc.and_then(|supply| supply.speed.clone()) else {
         return Err("its description gives DVCC no speed grade".to_owned());
     };
-    let limit = Limit::Supply { speed, rails };
-    timer_a::new::<Shared>(device, peripheral, (pins, &internal), (outputs, limit))
+    Ok(Limit::Supply { speed, rails })
 }
 
 /// What a memory is.
@@ -1276,7 +1283,7 @@ impl Core for Processor {
                     push_wired(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "usci_a" | "usci_b" if usci(peripheral) => {
-                    let wired = (&pins, &functions);
+                    let wired = (&pins, &functions, rails);
                     push_usci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "adc10" => {

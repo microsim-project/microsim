@@ -11,14 +11,15 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_MSP430, parse_elf};
 
 use crate::bcs::Calibrated;
-use crate::chip::tests::{chip, config, fault, of_u1, r, run, standalone};
+use crate::chip::tests::{chip, config, fault, named, of_u1, r, run, standalone};
 use crate::chip::{Config, Standalone};
 
 const UCA0CTL1: u32 = 0x0061;
@@ -768,9 +769,9 @@ fn usci_is_in_reset_after_power_on() {
 
 // ---- faults ----
 
-/// The multiprocessor formats and automatic baud rate
-/// detection, the IrDA encoder and decoder, and the clock UCLK are not
-/// modelled.
+/// The multiprocessor formats and automatic baud rate detection, the IrDA
+/// encoder and decoder, and UCLK at a pin that P1SEL and P1SEL2 keep from
+/// USCI are not modelled.
 #[test]
 fn what_is_not_modelled_faults() {
     assert!(unmodelled(msp430_asm!(
@@ -988,4 +989,125 @@ fn spi_settings_that_slau144k_does_not_give_fault() {
          mov.b #0x80, &0x0061
          jmp ."
     )));
+}
+
+// ---- UCLK ----
+
+/// Prints "UCLK" at 9600 Bd from UCLK, UCSSELx 00b, SLAU144K table 15-8, at
+/// 1 MHz, with UCBRx = 104 and UCBRSx = 1, table 15-4. P1SEL.4 and
+/// P1SEL2.4 give P1.4 to UCA0CLK, SLAS735J table 18.
+const PRINTS_FROM_UCLK: &[u8] = msp430_asm!(
+    "mov #0x0400, sp
+     mov #0x5a80, &0x0120
+     bis.b #0x16, &0x0026
+     bis.b #0x16, &0x0041
+     mov.b #0x01, &0x0061
+     mov.b #104, &0x0062
+     mov.b #0x02, &0x0064
+     bic.b #0x01, &0x0061
+     mov #message, r4
+ next:
+     mov.b @r4+, r5
+     tst.b r5
+     jz done
+ wait:
+     bit.b #0x02, &0x0003
+     jz wait
+     mov.b r5, &0x0067
+     jmp next
+ done:
+     jmp .
+ message:
+     .asciz \"UCLK\""
+);
+
+/// `elf` on the chip of `config`, with a clock of `hz` from 0 s at P1.4,
+/// UCA0CLK, from a driver on the board, which it gives too.
+fn on_uclk(config: Config, elf: &[u8], hz: u64) -> (Standalone, DriverId) {
+    let mut mcu = built(config, elf);
+    let driver = bench(&mut mcu, "P1.4");
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    (mcu, driver)
+}
+
+/// UCSSELx 00b gives BRCLK from UCLK, SLAU144K table 15-8: a clock of 1 MHz
+/// there gives 9600 Bd with UCBRx = 104, as SMCLK at 1 MHz does.
+#[test]
+fn the_uart_on_uclk_times_its_bits_from_the_clock_at_uca0clk() {
+    let (mut mcu, _) = on_uclk(config(), PRINTS_FROM_UCLK, 1_000_000);
+    let port = adapter(&mut mcu, 9600);
+    assert_eq!(exchange(&mut mcu, port, b"", 4), b"UCLK");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// SLAS735J, "USCI (UART Mode)", gives fUSCI as fSYSTEM at most, which is 6
+/// MHz at 1.8 V by "Recommended Operating Conditions": 8 MHz at UCA0CLK
+/// then is a finding.
+#[test]
+fn a_clock_at_uclk_above_fsystem_is_a_finding() {
+    let (mut mcu, _) = on_uclk(config(), PRINTS_FROM_UCLK, 8_000_000);
+    mcu.set_volts(1.8);
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::ClockFrequency, "USCI's UCLK"));
+}
+
+/// SLAU144K does not say what the UART does when UCLK changes while it
+/// counts it: a change from 1 MHz to 2 MHz faults, while it sends and after.
+#[test]
+fn a_change_of_the_clock_at_uclk_while_counting_faults() {
+    for at in [Time::from_us(500), Time::from_ms(10)] {
+        let (mut mcu, driver) = on_uclk(config(), PRINTS_FROM_UCLK, 1_000_000);
+        let faster = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
+        mcu.schedule_drive(driver, faster, at);
+        let fault = of_u1(mcu.advance_to(at + Time::from_ms(1)).unwrap_err());
+        let what = "a change of the clock at UCAxCLK while USCI counts it";
+        assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));
+    }
+}
+
+/// UCLK at P1.4 reaches USCI only while P1SEL.4 and P1SEL2.4 give the pin to
+/// it, SLAS735J table 18: counting it otherwise has no model.
+#[test]
+fn counting_uclk_at_a_pin_its_port_keeps_faults() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         mov.b #0x01, &0x0061
+         mov.b #104, &0x0062
+         bic.b #0x01, &0x0061
+         jmp ."
+    );
+    let (mut mcu, _) = on_uclk(config(), elf, 1_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let what = "USCI counting UCLK at a pin that its port does not give to USCI";
+    assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));
+}
+
+/// fmax,BITCLK is 2 MHz, SLAS735J "USCI (UART Mode)", from UCLK too: 8 MHz
+/// with UCBRx = 3 gives 2.67 MHz, which faults.
+#[test]
+fn a_bitclk_from_uclk_above_fmax_bitclk_faults() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x10, &0x0026
+         bis.b #0x10, &0x0041
+         mov.b #0x01, &0x0061
+         mov.b #3, &0x0062
+         bic.b #0x01, &0x0061
+         jmp ."
+    );
+    let (mut mcu, _) = on_uclk(config(), elf, 8_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let what = "a BITCLK above fmax,BITCLK, 2 MHz in SLAS735J";
+    assert_eq!(fault, named("USCI_A0", PeripheralFault::Undefined { what }));
+}
+
+/// A UCA0CLK that carries no clock, only a level, has no model.
+#[test]
+fn counting_a_level_at_uclk_faults() {
+    let mut mcu = built(config(), PRINTS_FROM_UCLK);
+    bench(&mut mcu, "P1.4");
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let what = "counting a pin that carries no clock";
+    assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));
 }

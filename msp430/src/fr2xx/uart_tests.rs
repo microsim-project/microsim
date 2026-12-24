@@ -16,13 +16,14 @@
 //! 22-5.
 
 use microsim_asm::msp430_asm;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 
 use crate::fr2xx::chip::Standalone;
-use crate::fr2xx::chip::tests::{config, load, of_u1, r};
+use crate::fr2xx::chip::tests::{config, load, named, of_u1, r};
 
 /// A bit at 9600 Bd.
 const BIT: Time = Time::from_ps(1_000_000_000_000 / 9600);
@@ -819,19 +820,110 @@ fn the_bitclk_of_a_uart_on_modclk_is_modclks() {
     assert!(((txd[1] - txd[0]).as_ps() as f64 - 3.0 / 4.8e6 * 1e12).abs() < 1e3, "{txd:?}");
 }
 
-/// UCSSELx = 00b selects UCA0CLK, the pin, SLASE59F table 6-7, which has no
-/// model.
+/// Sends 55h from UCLK, UCSSELx = 00b, SLAU445I table 22-8, with UCOS16 = 0
+/// and UCBRx = 104, and then sleeps in LPM3 with CSCTL8's SMCLKREQEN clear,
+/// which stops SMCLK, SLAU445I section 3.2.12. P1SEL0.6 gives P1.6 to
+/// UCA0CLK, SLASE59F tables 6-7 and 6-17.
+const SENDS_FROM_UCLK: &[u8] = msp430_asm!(
+    cpu = "msp430x",
+    base = "0xc400",
+    "mov #0x5a80, &0x01cc
+     mov #0x0000, &0x0190
+     bis.b #0x70, &0x020a
+     bic #1, &0x0130
+     mov #0x0001, &0x0500
+     mov #104, &0x0506
+     bic #1, &0x0500
+     mov #0x55, &0x050e
+     bis #0x00d0, sr
+     jmp ."
+);
+
+/// The chip with `elf` loaded and a clock of `hz` from 0 s at P1.6, UCA0CLK,
+/// from a driver on the board, which it gives too.
+fn on_uclk(elf: &[u8], hz: u64) -> (Standalone, DriverId) {
+    let mut mcu = chip(elf);
+    let driver = bench(&mut mcu, "P1.6");
+    mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
+    (mcu, driver)
+}
+
+/// A clock of 1 MHz at UCLK gives bits of 104 of its cycles, 104 µs, without
+/// waiting for the FLL, which UCLK does not come from. No low-power mode
+/// stops it: the UART sends on in LPM3, where SMCLK and MODCLK are off.
 #[test]
-fn uclk_faults() {
-    assert!(unmodelled(msp430_asm!(
+fn the_uart_on_uclk_times_its_bits_from_the_clock_at_uca0clk() {
+    let (mut mcu, _) = on_uclk(SENDS_FROM_UCLK, 1_000_000);
+    run_to(&mut mcu, Time::from_ms(2));
+    let txd = transitions(&mcu, "P1.4");
+    assert_eq!(txd.len(), 10, "{txd:?}");
+    assert!(txd.windows(2).all(|pair| pair[1] - pair[0] == Time::from_us(104)), "{txd:?}");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// SLASE59F table 5-14 gives feUSCI as 16 MHz at most for UCLK: 20 MHz at
+/// UCA0CLK is a finding.
+#[test]
+fn a_clock_at_uclk_above_feusci_is_a_finding() {
+    let (mut mcu, _) = on_uclk(SENDS_FROM_UCLK, 20_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::ClockFrequency, "eUSCI_A's UCLK"));
+}
+
+/// SLAU445I does not say what the UART does when UCLK changes while it
+/// counts it: a change from 1 MHz to 2 MHz faults, while it sends and after.
+#[test]
+fn a_change_of_the_clock_at_uclk_while_counting_faults() {
+    for at in [Time::from_us(500), Time::from_ms(5)] {
+        let (mut mcu, driver) = on_uclk(SENDS_FROM_UCLK, 1_000_000);
+        let faster = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
+        mcu.schedule_drive(driver, faster, at);
+        let fault = of_u1(mcu.advance_to(at + Time::from_ms(1)).unwrap_err());
+        let what = "a change of the clock at UCAxCLK while eUSCI_A counts it";
+        assert_eq!(fault, named("eUSCI_A0", PeripheralFault::Unmodelled { what }));
+    }
+}
+
+/// UCLK at P1.6 reaches eUSCI_A0 only while P1SEL0.6 gives the pin to it,
+/// SLASE59F table 6-17: counting it otherwise has no model.
+#[test]
+fn counting_uclk_at_a_pin_its_port_keeps_faults() {
+    let elf = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
         "mov #0x5a80, &0x01cc
+         bic #1, &0x0130
          mov #0x0001, &0x0500
-         mov #500, &0x0506
+         mov #104, &0x0506
          bic #1, &0x0500
          jmp ."
-    )));
+    );
+    let (mut mcu, _) = on_uclk(elf, 1_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let what = "eUSCI_A counting UCLK at a pin that its port does not give to eUSCI_A";
+    assert_eq!(fault, named("eUSCI_A0", PeripheralFault::Unmodelled { what }));
+}
+
+/// fBITCLK is 5 MHz at most, SLASE59F table 5-14, from UCLK too: 16 MHz with
+/// UCBRx = 3 gives 5.3 MHz, which faults.
+#[test]
+fn a_bitclk_from_uclk_above_fbitclk_faults() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x40, &0x020a
+         bic #1, &0x0130
+         mov #0x0001, &0x0500
+         mov #3, &0x0506
+         bic #1, &0x0500
+         jmp ."
+    );
+    let (mut mcu, _) = on_uclk(elf, 16_000_000);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
+    let what = "a BITCLK above fBITCLK, 5 MHz in SLASE59F table 5-14";
+    assert_eq!(fault, named("eUSCI_A0", PeripheralFault::Undefined { what }));
 }
 
 /// SLASE59F table 6-1 has MODCLK off in LPM3, and CSCTL8's MODOSCREQEN,

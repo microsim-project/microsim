@@ -1,5 +1,5 @@
-//! A clock that the board drives into a pin, which a peripheral counts, such as
-//! Timer_A's TACLK and INCLK.
+//! A clock that the board drives into a pin, which a peripheral counts:
+//! Timer_A's TACLK and INCLK, and the UARTs' UCLK.
 //!
 //! The clock is the one that the pin reads from its net, as the board's
 //! [`Drive::Clock`](microsim_core::sim::net::Drive::Clock) gives it, with its

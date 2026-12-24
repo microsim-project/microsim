@@ -1059,7 +1059,8 @@ fn push_eusci(
     }
     let txd = functions.outputs[&format!("{name}.TXD")];
     let driver = sim.add_driver(txd, INTERNAL);
-    let new = fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver), drivers)?;
+    let limit = pin_limit(device, "feUSCI(UART)")?;
+    let new = fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver), (drivers, limit))?;
     Ok(peripherals.push(name, new))
 }
 

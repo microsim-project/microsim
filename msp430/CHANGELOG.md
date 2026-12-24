@@ -4,6 +4,10 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.0 (unreleased)
 
+- MSP430G2553 and MSP430FR2433: the UART of USCI_A and eUSCI_A counts UCLK,
+  UCSSELx 00b, a clock that the board drives at UCAxCLK, where it faulted
+  before. One faster than fUSCI is a finding, which on the MSP430G2553 is the
+  fSYSTEM that VCC allows.
 - MSP430G2553 and MSP430FR2433: Timer_A counts a clock that the board drives
   at TACLK or INCLK, TASSELx 00b and 11b, where it faulted before. One faster
   than fTA is a finding, which on the MSP430G2553 is the fSYSTEM that VCC
