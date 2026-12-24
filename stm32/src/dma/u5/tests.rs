@@ -603,7 +603,7 @@ fn requests_are_four_cycles_apart() {
 #[test]
 fn the_requests_have_the_numbers_of_the_manual() {
     let gpdma = [
-        (4, "tim6_upd tim7_upd"),
+        (4, "tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx spi3_rx spi3_tx"),
         (24, "usart1_rx usart1_tx"),
         (28, "usart3_rx usart3_tx uart4_rx uart4_tx uart5_rx uart5_tx lpuart1_rx lpuart1_tx"),
         (42, "tim1_cc1 tim1_cc2 tim1_cc3 tim1_cc4 tim1_upd tim1_trg tim1_com"),
@@ -615,7 +615,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (78, "tim15_cc1 tim15_upd tim15_trg tim15_com"),
         (82, "tim16_cc1 tim16_upd tim17_cc1 tim17_upd"),
     ];
-    let lpdma = [(0, "lpuart1_rx lpuart1_tx")];
+    let lpdma = [(0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx")];
     for (table, manual) in [(GPDMA_REQUESTS, &gpdma[..]), (LPDMA_REQUESTS, &lpdma)] {
         let numbered = |&(first, names): &(u32, &str)| {
             let names: Vec<_> = names.split(' ').map(str::to_owned).collect();
@@ -635,7 +635,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
 ///
 /// RM0456 rev 7 section 17.4.11: "The user must not assign a same input
 /// hardware peripheral GPDMA request … to two different channels". Table 137:
-/// 38 is reserved, and 6 is SPI1's.
+/// 38 is reserved.
 #[test]
 fn a_request_serves_one_channel() {
     let mut b = Bench::new();

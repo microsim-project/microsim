@@ -280,6 +280,12 @@ type Requests = &'static [(u32, &'static str, &'static str)];
 const GPDMA_REQUESTS: Requests = &[
     (4, "TIM6", "UP"),
     (5, "TIM7", "UP"),
+    (6, "SPI1", "RX"),
+    (7, "SPI1", "TX"),
+    (8, "SPI2", "RX"),
+    (9, "SPI2", "TX"),
+    (10, "SPI3", "RX"),
+    (11, "SPI3", "TX"),
     (24, "USART1", "RX"),
     (25, "USART1", "TX"),
     (28, "USART3", "RX"),
@@ -337,7 +343,8 @@ const GPDMA_REQUESTS: Requests = &[
 ];
 
 /// Table 148, for the same.
-const LPDMA_REQUESTS: Requests = &[(0, "LPUART1", "RX"), (1, "LPUART1", "TX")];
+const LPDMA_REQUESTS: Requests =
+    &[(0, "LPUART1", "RX"), (1, "LPUART1", "TX"), (2, "SPI3", "RX"), (3, "SPI3", "TX")];
 
 /// The triggers of table 139 that have a model, but for the transfer complete
 /// events of the DMAs.

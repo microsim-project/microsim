@@ -61,7 +61,12 @@ fn prepare(mcu: Standalone, booster: bool) -> Standalone {
 
 /// The chip at 160 MHz, on PLL1 from MSIS.
 pub fn at_160_mhz() -> Standalone {
-    let mut mcu = prepare(chip(), true);
+    to_160_mhz(chip())
+}
+
+/// `mcu`, as after a reset, at 160 MHz.
+pub fn to_160_mhz(mcu: Standalone) -> Standalone {
+    let mut mcu = prepare(mcu, true);
     write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
     write(&mut mcu, reg::CFGR1, PLL1).unwrap();
     pass(&mut mcu, Time::from_us(60));

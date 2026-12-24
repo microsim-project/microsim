@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, icache, iwdg, lptim, pwr, ramcfg, rcc, syscfg, timer, usart, wwdg,
+    dma, exti, flash, gpio, icache, iwdg, lptim, pwr, ramcfg, rcc, spi, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -125,6 +125,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
+        "spi" => (spi::u5::add, spi::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         "tim1" => (TIM1, timer::u5::TIM1_REGISTERS),
         "tim15" => (TIM15, timer::u5::TIM15_REGISTERS),
@@ -138,6 +139,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gpio" => (gpio::U5_REGISTERS, &[]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
         "lptim" => (&[], lptim::u5::SIGNALS),
+        "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),
         "tim15" => (&[], timer::TIM15_SIGNALS),
         "tim16" => (&[], timer::TIM16_SIGNALS),

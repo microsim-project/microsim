@@ -1,0 +1,1100 @@
+//! The SPI of the STM32U5 series, as a controller and as a target.
+//!
+//! The sections cited are those of RM0456 rev 7, whose chapter 68 describes
+//! it, unless they name another document.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], the module `controller` shifts frames with MASTER
+//! set, and the module `target` follows a controller with MASTER clear. They
+//! drive the signals `<name>_SCK`, `<name>_MOSI`, `<name>_MISO` and
+//! `<name>_NSS`, and read the pins from the same names with `_IN` (see
+//! [`crate::input_signal`]). IOSWP swaps MOSI and MISO.
+//!
+//! Instances (table 696): SPI1 and SPI2 have frames of 4 to 32 bits, FIFOs of
+//! 16 bytes and a CRC polynomial of 5 to 33 bits. SPI3 has frames of 8 or 16
+//! bits, FIFOs of 8 bytes, a polynomial of 9 or 17 bits and no CTSIZE.
+//!
+//! FIFOs (section 68.4.12): a frame takes one byte of a FIFO for each 8 bits or
+//! part of them. An access to SPI_TXDR or SPI_RXDR has as many frames as fit in
+//! it. Writes past TSIZE are discarded, and reads give 0 for frames that are
+//! not there. TXP is set while TxFIFO has room for a packet of FTHLV + 1
+//! frames, or for what TSIZE leaves, and RXP while RxFIFO holds a packet. A
+//! packet may take half of a FIFO.
+//!
+//! A transfer begins with CSTART, and ends with EOT at the edge of SCK that
+//! captures the last bit of the last of TSIZE frames, or of the CRC after them.
+//! With TSIZE at 0 it goes on until CSUSP. SCK stops between frames while
+//! TxFIFO is empty, and with MASRX while RxFIFO is full, until SUSP is cleared.
+//! The next transfer needs SPE cleared and set, as section 68.4.12 has it
+//! "recommended". A CSTART without that is a fault.
+// TODO: measure on hardware where in a frame MASRX stops SCK: "usually … when a
+// few bits from the next data frame are already transferred". The model stops
+// between frames.
+//!
+//! The flags that software clears stay as SPE is set again, but for OVR, UDR,
+//! CRCE and EOT.
+// Section 68.8.6 says of all flags that they "are not cleared automatically when
+// the SPI is reenabled", and then of these four that each "is cleared when SPI
+// is re-enabled". The model takes the latter, the more specific.
+// TODO: check on hardware.
+//!
+//! Timing: SCK runs at PCLK / 2^(MBR + 1), the kernel clock that RCC has after
+//! a reset. RCC refuses the others. A transfer starts the cycle after CSTART,
+//! or after the data are in TxFIFO. With CPHA clear, MOSI has the first bit
+//! from the start and SCK its first edge half a period later. With CPHA set,
+//! that edge shifts the first bit out. MISO is read as it was at the capture
+//! edge, and the received frame is in RxFIFO a cycle later. MIDI adds periods
+//! between frames.
+// TODO: measure on hardware how many cycles pass from CSTART or the write of
+// SPI_TXDR to the first edge of SCK, and what MOSI has between frames. The model
+// has it unknown until the first frame, and then at the last bit.
+// Not checked: the setup and hold times of DS14216 rev 5 table 136, as the pins
+// come through the GPIO, which passes signals on at clock edges.
+//!
+//! NSS (section 68.4.7): SSM has SSI give the level that the SPI sees, which is
+//! active if it is SSIOP. A controller that sees an active NSS sets MODF and
+//! loses MASTER and SPE. With SSOE and without SSM it drives NSS active from
+//! CSTART until half a period of SCK after its last edge, and MSSI periods more
+//! before the first. SSOM has it pulse inactive between frames, for one period
+//! less than MIDI.
+// TODO: check on hardware that a mode fault does not need SPE, of which section
+// 68.5.2 says nothing. Then, when NSS goes inactive: section 68.8.4 has it "with
+// EOT flag", which is before the last edge of SCK with CPHA clear.
+//!
+//! The CRC (section 68.5.3) is in the module `crc`.
+//!
+//! DMA (section 68.4.14): TXP and RXP request a whole packet each, and after
+//! EOT RXDMAEN requests what is left in RxFIFO.
+//!
+//! Findings, from ES0587 rev 6: CRCSIZE below 7 without CRCEN and with TSIZE,
+//! as a last frame comes in (section 2.18.1), MODFIE as a mode fault comes
+//! (section 2.18.2), and SPE cleared after EOT before the outputs are done
+//! (section 2.18.7). An SCK faster than DS14216 rev 5 table 136 allows is one,
+//! too, and so is an input that floats.
+// Not in the model: section 2.18.5, SPE set at the instant that NSS becomes
+// active, which leaves SPE set.
+//!
+//! Not modelled, and a fault: TI mode, the RDY signal, the triggers of the
+//! autonomous mode, BPASS, the CRC with LSBFRST, a packet of more than half a
+//! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
+//! clear, with TxFIFO full or in a receive-only mode, and changes of TSIZE,
+//! HDDIR and the CRC's bits in SPI_CR1 while SPE is set.
+
+mod controller;
+mod crc;
+mod target;
+
+use std::collections::VecDeque;
+
+use controller::Shifter;
+use crc::Crc;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::{Finding, PeripheralFault};
+use target::Target;
+
+use crate::clocks::{Apb, apb_of};
+use crate::dmamux::Requests;
+use crate::gate::{Gate, Hold};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
+};
+
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+pub mod reg {
+    pub const CR1: u32 = 0x00;
+    pub const CR2: u32 = 0x04;
+    pub const CFG1: u32 = 0x08;
+    pub const CFG2: u32 = 0x0C;
+    pub const IER: u32 = 0x10;
+    pub const SR: u32 = 0x14;
+    pub const IFCR: u32 = 0x18;
+    pub const AUTOCR: u32 = 0x1C;
+    pub const TXDR: u32 = 0x20;
+    pub const RXDR: u32 = 0x30;
+    pub const CRCPOLY: u32 = 0x40;
+    pub const TXCRC: u32 = 0x44;
+    pub const RXCRC: u32 = 0x48;
+    pub const UDRDR: u32 = 0x4C;
+}
+
+// SPI_CR1, section 68.8.1.
+pub const SPE: u32 = 1 << 0;
+pub const MASRX: u32 = 1 << 8;
+pub const CSTART: u32 = 1 << 9;
+pub const CSUSP: u32 = 1 << 10;
+pub const HDDIR: u32 = 1 << 11;
+pub const SSI: u32 = 1 << 12;
+pub const CRC33_17: u32 = 1 << 13;
+pub const RCRCINI: u32 = 1 << 14;
+pub const TCRCINI: u32 = 1 << 15;
+pub const IOLOCK: u32 = 1 << 16;
+const CR1_BITS: u32 = SPE | 0x1_FF00;
+
+// SPI_CFG1, section 68.8.3.
+pub const DSIZE: u32 = 0x1F;
+pub const FTHLV: u32 = 0xF << 5;
+pub const UDRCFG: u32 = 1 << 9;
+pub const RXDMAEN: u32 = 1 << 14;
+pub const TXDMAEN: u32 = 1 << 15;
+pub const CRCSIZE: u32 = 0x1F << 16;
+pub const CRCEN: u32 = 1 << 22;
+pub const MBR: u32 = 0b111 << 28;
+pub const BPASS: u32 = 1 << 31;
+const CFG1_BITS: u32 = 0xF05F_C3FF;
+/// DSIZE, CRCSIZE and FTHLV as SPI3 has them: their low three bits fixed to 1,
+/// and their high ones reserved.
+const LIMITED_FIXED: u32 = 0b111 << 16 | 0b111;
+const LIMITED_RESERVED: u32 = 1 << 20 | 0b11 << 7 | 1 << 4;
+
+// SPI_CFG2, section 68.8.4.
+pub const MSSI: u32 = 0xF;
+pub const MIDI: u32 = 0xF << 4;
+pub const RDIOM: u32 = 1 << 13;
+pub const IOSWP: u32 = 1 << 15;
+pub const COMM: u32 = 0b11 << 17;
+pub const SP: u32 = 0b111 << 19;
+pub const MASTER: u32 = 1 << 22;
+pub const LSBFRST: u32 = 1 << 23;
+pub const CPHA: u32 = 1 << 24;
+pub const CPOL: u32 = 1 << 25;
+pub const SSM: u32 = 1 << 26;
+pub const SSIOP: u32 = 1 << 28;
+pub const SSOE: u32 = 1 << 29;
+pub const SSOM: u32 = 1 << 30;
+pub const AFCNTR: u32 = 1 << 31;
+const CFG2_BITS: u32 = 0xF7FE_E0FF;
+
+// SPI_SR, section 68.8.6. SPI_IER has the same bits up to MODF, but SUSP and
+// TXC go with EOTIE. SPI_IFCR has those of the flags in `CLEARED`.
+pub const RXP: u32 = 1 << 0;
+pub const TXP: u32 = 1 << 1;
+pub const DXP: u32 = 1 << 2;
+pub const EOT: u32 = 1 << 3;
+pub const TXTF: u32 = 1 << 4;
+pub const UDR: u32 = 1 << 5;
+pub const OVR: u32 = 1 << 6;
+pub const CRCE: u32 = 1 << 7;
+pub const MODF: u32 = 1 << 9;
+pub const SUSP: u32 = 1 << 11;
+pub const TXC: u32 = 1 << 12;
+pub const RXPLVL: u32 = 0b11 << 13;
+pub const RXWNE: u32 = 1 << 15;
+const IER_BITS: u32 = 0x3FF;
+/// The flags that SPI_IFCR clears, with TIFRE.
+const CLEARED: u32 = 0xBF8;
+
+/// SPI_AUTOCR, section 68.8.8.
+pub const TRIGEN: u32 = 1 << 21;
+const AUTOCR_BITS: u32 = 0x3F << 16;
+
+/// The DMA requests, in the order of [`Requests`].
+const TX: usize = 0;
+const RX: usize = 1;
+
+/// What reads of the inputs are reported as, of a controller and of a target.
+const BY: &str = "an SPI controller";
+const BY_TARGET: &str = "an SPI target";
+
+/// The signals of an SPI interface that the model has.
+pub const SIGNALS: &[(&str, Direction)] = super::f4::SIGNALS;
+
+/// The registers, with their reset values.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CFG1", offset: reg::CFG1, reset: Some(CFG1_RESET) },
+    ModelledRegister { name: "CFG2", offset: reg::CFG2, reset: Some(0) },
+    ModelledRegister { name: "IER", offset: reg::IER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXC | TXP) },
+    ModelledRegister { name: "IFCR", offset: reg::IFCR, reset: Some(0) },
+    ModelledRegister { name: "AUTOCR", offset: reg::AUTOCR, reset: Some(0) },
+    ModelledRegister { name: "TXDR", offset: reg::TXDR, reset: Some(0) },
+    ModelledRegister { name: "RXDR", offset: reg::RXDR, reset: Some(0) },
+    ModelledRegister { name: "CRCPOLY", offset: reg::CRCPOLY, reset: Some(CRCPOLY_RESET) },
+    ModelledRegister { name: "TXCRC", offset: reg::TXCRC, reset: Some(0) },
+    ModelledRegister { name: "RXCRC", offset: reg::RXCRC, reset: Some(0) },
+    ModelledRegister { name: "UDRDR", offset: reg::UDRDR, reset: Some(0) },
+];
+const CFG1_RESET: u32 = 7 << 16 | 7;
+const CRCPOLY_RESET: u32 = 0x107;
+
+/// Add an SPI interface with its signals, on the APB whose enable register
+/// gates it. SPI3 is the one with a limited set of features.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let apb = apb_of(chip, name).expect("an SPI interface is on an APB");
+    let [sck, mosi, miso, nss] = ["SCK", "MOSI", "MISO", "NSS"].map(|signal| {
+        let net = cx.signal(&format!("{name}_{signal}"));
+        let driver = cx.sim.add_driver(net, INTERNAL);
+        Pin { driver, input: cx.signal(&format!("{name}_{}", input_signal(signal))) }
+    });
+    let sck_out = cx.signal(&format!("{name}_SCK"));
+    let requests = Requests::add(name, cx);
+    let &[irq] = description.interrupts.as_slice() else {
+        panic!("an SPI interface has one interrupt")
+    };
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(name),
+        told: Hold::Idle,
+        irq,
+        pins: Pins { sck, mosi, miso, nss, sck_out },
+        requests,
+        apb,
+        is_limited: name == "SPI3",
+        cr1: 0,
+        tsize: 0,
+        cfg1: CFG1_RESET,
+        cfg2: 0,
+        ier: 0,
+        flags: 0,
+        autocr: 0,
+        crcpoly: CRCPOLY_RESET,
+        udrdr: 0,
+        tx: VecDeque::new(),
+        rx: VecDeque::new(),
+        owed: [0; 2],
+        written: 0,
+        begun: 0,
+        done: 0,
+        in_crc: false,
+        is_over: false,
+        suspending: false,
+        shifting: false,
+        closing: false,
+        crc: Crc::default(),
+        target: Target::IDLE,
+        pclk: 1,
+        enabled: 0,
+        requested_before: false,
+        changed_at: 0,
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Shift a transfer once it is started, or follow a controller.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        if cx.regs(|regs| regs.is_started()) {
+            // Clearing SPE, or a mode fault, stops the frames, and the pins
+            // with them.
+            let _: Result<(), controller::Disabled> = Shifter::new(&cx).run().await;
+            continue;
+        }
+        if cx.regs(|regs| regs.is_target()) {
+            target::follow(&cx).await;
+            continue;
+        }
+        let nss = cx.regs(|regs| regs.watched_nss());
+        let nss_changed = nss.map(|net| cx.changed(net));
+        if first(nss_changed.into_iter().chain([cx.written()])).await.0 == 0 && nss.is_some() {
+            cx.access(Regs::check_nss);
+        }
+    }
+}
+
+/// A pin: the driver on it, and the signal that reads it.
+#[derive(Clone, Copy)]
+struct Pin {
+    driver: DriverId,
+    input: NetId,
+}
+
+#[derive(Clone, Copy)]
+struct Pins {
+    sck: Pin,
+    mosi: Pin,
+    miso: Pin,
+    nss: Pin,
+    /// What SCK's driver drives.
+    sck_out: NetId,
+}
+
+/// A frame that the shift register takes.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// What goes out: None in a receive-only mode, or if nobody knows what an
+    /// underrun has a target send.
+    out: Option<u32>,
+    bits: u32,
+}
+
+/// The registers, the FIFOs and the flags.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    /// What the gate was last told: see [`Regs::tell_gate`].
+    told: Hold,
+    irq: u32,
+    pins: Pins,
+    requests: Requests,
+    /// The APB it is on.
+    apb: Apb,
+    is_limited: bool,
+    cr1: u32,
+    tsize: u32,
+    cfg1: u32,
+    cfg2: u32,
+    ier: u32,
+    /// The flags of SPI_SR that stay until they are cleared.
+    flags: u32,
+    autocr: u32,
+    crcpoly: u32,
+    udrdr: u32,
+    /// The FIFOs, by frames.
+    tx: VecDeque<u32>,
+    rx: VecDeque<u32>,
+    /// The frames that the DMA may still move for the packet that TXP or RXP
+    /// requested.
+    owed: [usize; 2],
+    /// The frames since SPE was set that were written to TxFIFO, that began and
+    /// that ended, but for the CRC's.
+    written: u32,
+    begun: u32,
+    done: u32,
+    /// The frame of the CRC has begun.
+    in_crc: bool,
+    /// The transfer has ended or was suspended by CSUSP, so that the next needs
+    /// SPE cleared.
+    is_over: bool,
+    /// CSUSP was set, and takes effect after the frame.
+    suspending: bool,
+    /// A frame is under way.
+    shifting: bool,
+    /// EOT is set, and the outputs have not finished.
+    closing: bool,
+    crc: Crc,
+    target: Target,
+    /// HCLK cycles per PCLK period, from when SPE was set.
+    pclk: u64,
+    /// Counts SPE being set or cleared, so that a run of frames can tell that
+    /// SPE was cleared since it began.
+    enabled: u64,
+    /// The interrupt request before its last change, and the cycle of that
+    /// change.
+    requested_before: bool,
+    changed_at: u64,
+}
+
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+impl Regs {
+    // ---- the settings ----
+
+    fn is_on(&self) -> bool {
+        self.cr1 & SPE != 0
+    }
+
+    fn is_master(&self) -> bool {
+        self.cfg2 & MASTER != 0
+    }
+
+    fn is_target(&self) -> bool {
+        self.is_on() && !self.is_master()
+    }
+
+    /// Whether a controller has a transfer to go on with.
+    fn is_started(&self) -> bool {
+        self.is_on() && self.is_master() && self.cr1 & CSTART != 0 && !self.is_over
+    }
+
+    /// The bits of a frame of data.
+    fn bits(&self) -> u32 {
+        (self.cfg1 & DSIZE) + 1
+    }
+
+    /// The bits of the CRC's frame.
+    fn crc_bits(&self) -> u32 {
+        ((self.cfg1 & CRCSIZE) >> 16) + 1
+    }
+
+    /// The bytes a frame takes in the FIFOs.
+    fn frame_bytes(&self) -> usize {
+        self.bits().div_ceil(8) as usize
+    }
+
+    fn fifo_bytes(&self) -> usize {
+        if self.is_limited { 8 } else { 16 }
+    }
+
+    /// The frames that a FIFO holds: "up to five 24-bit frames" in 16 bytes
+    /// (section 68.4.12).
+    fn capacity(&self) -> usize {
+        self.fifo_bytes() / self.frame_bytes()
+    }
+
+    /// The frames of a packet.
+    fn packet(&self) -> usize {
+        ((self.cfg1 & FTHLV) >> 5) as usize + 1
+    }
+
+    fn has_crc(&self) -> bool {
+        self.cfg1 & CRCEN != 0
+    }
+
+    /// Whether COMM, and HDDIR in half-duplex mode, have it send, and receive.
+    fn sends(&self) -> bool {
+        match (self.cfg2 & COMM) >> 17 {
+            0b00 | 0b01 => true,
+            0b10 => false,
+            _ => self.cr1 & HDDIR != 0,
+        }
+    }
+
+    fn receives(&self) -> bool {
+        match (self.cfg2 & COMM) >> 17 {
+            0b00 | 0b10 => true,
+            0b01 => false,
+            _ => self.cr1 & HDDIR == 0,
+        }
+    }
+
+    /// The pins of MOSI and MISO, as IOSWP has them.
+    fn mosi(&self) -> Pin {
+        if self.cfg2 & IOSWP == 0 { self.pins.mosi } else { self.pins.miso }
+    }
+
+    fn miso(&self) -> Pin {
+        if self.cfg2 & IOSWP == 0 { self.pins.miso } else { self.pins.mosi }
+    }
+
+    /// The pin that it sends on, and the one that it receives on.
+    ///
+    /// Section 68.4.4: in half-duplex mode a controller has MOSI for both, and
+    /// a target MISO.
+    fn out_pin(&self) -> Pin {
+        if self.is_master() { self.mosi() } else { self.miso() }
+    }
+
+    fn in_pin(&self) -> Pin {
+        let is_half = self.cfg2 & COMM == COMM;
+        if self.is_master() == is_half { self.mosi() } else { self.miso() }
+    }
+
+    /// Where in a frame of `bits` the bit is that goes over the line as number
+    /// `index`.
+    fn shift(&self, index: u32, bits: u32) -> u32 {
+        if self.cfg2 & LSBFRST != 0 { index } else { bits - 1 - index }
+    }
+
+    /// Whether a controller drives NSS.
+    fn drives_nss(&self) -> bool {
+        self.is_master() && self.cfg2 & (SSM | SSOE) == SSOE
+    }
+
+    /// A level of NSS, active or not, as SSIOP has it.
+    fn nss_level(&self, active: bool) -> Drive {
+        if active == (self.cfg2 & SSIOP != 0) { Drive::High } else { Drive::Low }
+    }
+
+    fn is_active(&self, nss: Level) -> bool {
+        nss == if self.cfg2 & SSIOP != 0 { Level::High } else { Level::Low }
+    }
+
+    /// Whether SSI has the internal NSS active, with SSM.
+    fn is_selected_by_ssi(&self) -> bool {
+        (self.cr1 & SSI != 0) == (self.cfg2 & SSIOP != 0)
+    }
+
+    // ---- the frames ----
+
+    /// Whether every frame of the transfer has begun.
+    fn is_complete(&self) -> bool {
+        self.tsize > 0 && self.begun == self.tsize && (!self.has_crc() || self.in_crc)
+    }
+
+    /// Count a frame of data that begins, if TSIZE limits them.
+    fn count_begun(&mut self) {
+        self.begun += u32::from(self.tsize > 0);
+    }
+
+    /// Whether the next frame is the CRC's.
+    fn is_crc_next(&self) -> bool {
+        self.has_crc() && self.begun == self.tsize && !self.in_crc
+    }
+
+    /// The frame of the CRC, if it begins now.
+    fn crc_frame(&self) -> Frame {
+        let bits = self.crc_bits();
+        Frame { out: self.sends().then(|| self.crc.outgoing(bits)), bits }
+    }
+
+    /// The last bit of `frame` was captured, and `received` came in.
+    fn end_frame(&mut self, frame: Frame, received: Option<u32>, cx: &mut BusCx) {
+        if self.in_crc {
+            // Section 68.5.2: CRCE "is set if the value received in the shift
+            // register does not match the receiver SPI_RXCRC value".
+            if received.is_some_and(|received| received != self.crc.expected(frame.bits)) {
+                self.flags |= CRCE;
+            }
+            self.end_transfer();
+            return;
+        }
+        self.done += u32::from(self.tsize > 0);
+        if self.has_crc() {
+            self.crc.add(frame.out, received, frame.bits);
+        }
+        let is_last = self.tsize > 0 && self.done == self.tsize;
+        if let Some(received) = received {
+            if is_last && !self.has_crc() && self.crc_bits() < 8 {
+                let by = "the last data an SPI receives may be corrupted with CRCSIZE below 7 \
+                          and CRCEN clear (ES0587 rev 6 section 2.18.1)";
+                cx.report(Finding::erratum(cx.time(), by));
+            }
+            // Section 68.5.2: "The newly received value is discarded and all
+            // data transmitted subsequently are lost."
+            if self.flags & OVR != 0 || self.rx.len() == self.capacity() {
+                self.flags |= OVR;
+            } else {
+                self.rx.push_back(received);
+            }
+        }
+        if is_last && !self.has_crc() {
+            self.end_transfer();
+        }
+    }
+
+    /// TSIZE frames, and the CRC, are through: section 68.8.1 has CSTART
+    /// cleared "when end of transfer (EOT) flag is set".
+    fn end_transfer(&mut self) {
+        self.flags |= EOT;
+        self.cr1 &= !CSTART;
+        self.is_over = true;
+    }
+
+    // ---- the flags ----
+
+    /// The frames that TSIZE leaves to write to SPI_TXDR.
+    fn to_write(&self) -> usize {
+        if self.tsize == 0 { usize::MAX } else { (self.tsize - self.written) as usize }
+    }
+
+    /// Section 68.8.6: "TXP is set despite SPI TxFIFO becomes inaccessible when
+    /// SPI is reset or disabled". Section 68.4.12: a last incomplete packet has
+    /// it follow "the number of remaining data".
+    fn txp(&self) -> bool {
+        let needed = self.packet().min(self.to_write());
+        !self.is_on() || needed > 0 && self.tx.len() + needed <= self.capacity()
+    }
+
+    fn rxp(&self) -> bool {
+        self.rx.len() >= self.packet()
+    }
+
+    /// Section 68.8.6: with TSIZE it is EOT, and otherwise set while "TxFIFO
+    /// becomes empty and there is no activity on the bus".
+    fn txc(&self) -> bool {
+        if !self.is_on() {
+            return true;
+        }
+        if self.tsize > 0 {
+            return self.flags & EOT != 0;
+        }
+        let receiving = self.is_started() && !self.sends();
+        self.tx.is_empty() && !self.shifting && !receiving
+    }
+
+    /// RXWNE and RXPLVL: whether RxFIFO holds four bytes, and the frames past
+    /// the last four.
+    fn level(&self) -> u32 {
+        let bytes = self.rx.len() * self.frame_bytes();
+        let frames = if self.bits() > 16 { 0 } else { bytes % 4 / self.frame_bytes() };
+        let word = if bytes >= 4 { RXWNE } else { 0 };
+        word | (frames as u32) << RXPLVL.trailing_zeros()
+    }
+
+    fn sr(&self) -> u32 {
+        let bit = |set: bool, bit: u32| if set { bit } else { 0 };
+        let left = if self.is_limited || !self.is_on() { 0 } else { self.tsize - self.done };
+        let sr = self.flags | self.level() | left << 16;
+        sr | bit(self.txp(), TXP)
+            | bit(self.rxp(), RXP)
+            | bit(self.txp() && self.rxp(), DXP)
+            | bit(self.txc(), TXC)
+    }
+
+    /// Section 68.7: "When SPI is disabled, all the pending interrupt requests
+    /// are blocked", but for that of MODF, which section 2.18.2 of ES0587 rev 6
+    /// has blocked too.
+    fn request(&self) -> bool {
+        let mut enabled = self.ier;
+        if enabled & EOT != 0 {
+            enabled |= SUSP | TXC;
+        }
+        self.is_on() && self.sr() & 0xFFFF & enabled != 0
+    }
+
+    /// Change something at `cx.cycle`, keeping the interrupt request from
+    /// before for that cycle: a flag requests the interrupt from the next.
+    /// Drive the DMA requests that changed, and tell the gate.
+    fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
+        let before = self.request();
+        let result = change(self, cx);
+        if self.request() != before && self.changed_at != cx.cycle {
+            self.requested_before = before;
+            self.changed_at = cx.cycle;
+        }
+        self.drive_requests(cx);
+        self.tell_gate(cx);
+        result
+    }
+
+    /// Request the DMA for the rest of the packets that TXP and RXP have it
+    /// move, and after the transfer for the rest of RxFIFO.
+    fn drive_requests(&mut self, cx: &mut BusCx) {
+        let enabled = if self.is_on() { self.cfg1 } else { 0 };
+        if enabled & TXDMAEN == 0 || !self.sends() {
+            self.owed[TX] = 0;
+        } else if self.owed[TX] == 0 && self.txp() {
+            self.owed[TX] = self.packet().min(self.to_write());
+        }
+        if enabled & RXDMAEN == 0 {
+            self.owed[RX] = 0;
+        } else if self.owed[RX] == 0 {
+            let is_through = self.tsize > 0 && self.done == self.tsize;
+            self.owed[RX] = match self.rxp() {
+                true => self.packet(),
+                false if is_through => self.rx.len(),
+                false => 0,
+            };
+        }
+        for (driver, drive) in self.requests.changes(self.owed.map(|frames| frames > 0)) {
+            cx.drive(driver, drive);
+        }
+    }
+
+    /// Tell the gate what closing it would do to the SPI now, if that changed.
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        let hold = if self.is_target() {
+            Hold::Unstoppable("stopping the clock of an SPI target with SPE set")
+        } else if !self.is_started() && !self.closing {
+            Hold::Idle
+        } else if self.pclk > 1 {
+            Hold::Unstoppable("stopping the clock of a busy SPI with an APB prescaler above 1")
+        } else {
+            Hold::Working(BY)
+        };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        }
+    }
+
+    // ---- pins ----
+
+    /// Drive the pins as they are outside a transfer.
+    ///
+    /// Section 68.8.4: AFCNTR has a controller keep them while SPE is clear.
+    fn rest_pins(&mut self, cx: &mut BusCx) {
+        let held = self.is_master() && (self.is_on() || self.cfg2 & AFCNTR != 0);
+        let when = |held: bool, drive: Drive| if held { drive } else { Drive::HighZ };
+        let idle = if self.cfg2 & CPOL != 0 { Drive::High } else { Drive::Low };
+        cx.drive(self.pins.sck.driver, when(held, idle));
+        cx.drive(self.pins.nss.driver, when(held && self.drives_nss(), self.nss_level(false)));
+        // Section 68.4.13: the data line "can immediately change its level
+        // depending on the actual TxFIFO content".
+        cx.drive(self.mosi().driver, when(held && self.sends(), Drive::Unknown));
+        cx.drive(self.miso().driver, Drive::HighZ);
+    }
+
+    /// The NSS signal, while an active level on it is a mode fault: with
+    /// MASTER, and without SSM and SSOE (section 68.4.7).
+    fn watched_nss(&self) -> Option<NetId> {
+        let watched = self.is_master() && self.cfg2 & (SSM | SSOE) == 0;
+        watched.then_some(self.pins.nss.input)
+    }
+
+    /// Take a mode fault if the controller sees NSS active. An NSS that floats,
+    /// or is at a level nobody knows, is a finding with SPE set, and inactive
+    /// if it is allowed.
+    fn check_nss(&mut self, cx: &mut BusCx) {
+        let is_fault = if let Some(net) = self.watched_nss() {
+            let level = cx.nets.level(net);
+            if self.is_on()
+                && let Some(finding) = Finding::unclear_input(level, net, cx.time(), BY)
+            {
+                cx.report(finding);
+            }
+            self.is_active(level)
+        } else {
+            self.is_master() && self.cfg2 & SSM != 0 && self.is_selected_by_ssi()
+        };
+        if is_fault {
+            self.noting(cx, Regs::mode_fault);
+        }
+    }
+
+    /// Section 68.5.2: MODF is set, SPE and MASTER are cleared, and IOLOCK too
+    /// (section 68.8.6).
+    fn mode_fault(&mut self, cx: &mut BusCx) {
+        if self.ier & MODF != 0 {
+            let by = "MODF does not request the interrupt that MODFIE enables (ES0587 rev 6 \
+                      section 2.18.2)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        let was_on = self.is_on();
+        self.flags |= MODF;
+        self.cr1 &= !(SPE | IOLOCK);
+        // While it is known which pins it drove.
+        self.rest_pins(cx);
+        self.cfg2 &= !MASTER;
+        if was_on { self.switch(cx) } else { self.rest_pins(cx) }
+    }
+
+    /// SPE was set or cleared: section 68.8.1 has the FIFOs flushed, the CRC
+    /// initialised and the state machine reset as it is cleared.
+    fn switch(&mut self, cx: &mut BusCx) {
+        let on = self.is_on();
+        let shared = cx.shared_mut::<Shared>();
+        shared.clocks.hold_pclk(on);
+        self.pclk = shared.clocks.divider(self.apb);
+        self.enabled += 1;
+        self.cr1 &= !CSTART;
+        if on {
+            self.flags &= !(OVR | UDR | CRCE | EOT);
+        }
+        self.tx.clear();
+        self.rx.clear();
+        (self.written, self.begun, self.done) = (0, 0, 0);
+        self.owed = [0; 2];
+        (self.in_crc, self.is_over, self.suspending) = (false, false, false);
+        (self.shifting, self.closing) = (false, false);
+        self.reset_crc();
+        let sck = cx.nets.level(self.pins.sck.input);
+        self.target = Target::new(cx.time(), sck);
+        self.rest_pins(cx);
+    }
+
+    fn reset_crc(&mut self) {
+        let full = self.cr1 & CRC33_17 != 0;
+        let polynomial = if self.is_limited {
+            u64::from(self.crcpoly & 0xFFFF) | u64::from(full) << 16
+        } else {
+            u64::from(self.crcpoly) | u64::from(full) << 32
+        };
+        self.crc = Crc::new(polynomial, self.cr1 & TCRCINI != 0, self.cr1 & RCRCINI != 0);
+    }
+
+    // ---- registers ----
+
+    /// A fault if SPE cannot be set with the settings as they are.
+    fn check_settings(&self) -> Result<(), PeripheralFault> {
+        if self.bits() < 4 {
+            return refused("an SPI's DSIZE below 3, which is \"not used\"");
+        }
+        if 2 * self.packet() * self.frame_bytes() > self.fifo_bytes() {
+            // Section 68.4.12.
+            return refused("an SPI's packet (FTHLV and DSIZE) of more than half of the FIFO");
+        }
+        if !self.has_crc() {
+            return Ok(());
+        }
+        let most = if self.is_limited { 0x3FF } else { 0xFFFF };
+        if self.tsize == 0 || self.tsize == most {
+            // Section 68.5.3: "The length of the transfer must be defined by
+            // TSIZE", which "cannot be set to 0xFFFF".
+            return refused("an SPI's CRC with TSIZE at 0 or its most");
+        }
+        if !self.crc_bits().is_multiple_of(self.bits()) {
+            return refused("an SPI's CRCSIZE that is no multiple of DSIZE");
+        }
+        if self.crc.degree() < self.bits() {
+            return refused("an SPI's CRC polynomial that is not longer than DSIZE");
+        }
+        if self.cfg2 & LSBFRST != 0 {
+            // No document says in which order the bits enter the CRC.
+            return refused("an SPI's CRC (CRCEN) with LSBFRST set");
+        }
+        Ok(())
+    }
+
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !CR1_BITS != 0 {
+            return refused(RESERVED);
+        }
+        let was_on = self.is_on();
+        let mut value = value;
+        if self.flags & MODF != 0 {
+            // Section 68.8.1: SPE "cannot be set when MODF error flag is
+            // active".
+            value &= !(SPE | CSTART);
+        }
+        let on = value & SPE != 0;
+        let changed = self.cr1 ^ value;
+        if was_on && on && changed & (HDDIR | TCRCINI | RCRCINI | CRC33_17) != 0 {
+            return refused("changing HDDIR, TCRCINI, RCRCINI or CRC33_17 while SPE is set");
+        }
+        let starts = value & !self.cr1 & CSTART != 0;
+        if starts && !(was_on && on) {
+            // Section 68.8.1: "This bit can be set by software if SPI is
+            // enabled only".
+            return refused("setting an SPI's CSTART with SPE clear");
+        }
+        if starts && self.is_master() && (self.is_over || self.flags & SUSP != 0) {
+            return refused(
+                "setting an SPI's CSTART after a transfer without clearing SUSP and SPE",
+            );
+        }
+        if value & CSUSP != 0 && !(on && self.is_started()) {
+            return refused("setting an SPI's CSUSP without a controller's transfer under way");
+        }
+        // SPE protects IOLOCK, and only hardware clears it.
+        let lock = if was_on { self.cr1 & IOLOCK } else { (self.cr1 | value) & IOLOCK };
+        let kept = if was_on && !on { 0 } else { lock | self.cr1 & CSTART };
+        let old = self.cr1;
+        self.cr1 = value & !(CSUSP | IOLOCK) | kept;
+        self.suspending |= value & CSUSP != 0;
+        if !on {
+            // While SPE is clear the CRC has its initial values.
+            self.reset_crc();
+        }
+        if on && !was_on {
+            self.reset_crc();
+            if let Err(fault) = self.check_settings() {
+                self.cr1 = old;
+                return Err(fault);
+            }
+        }
+        if !on && was_on && (self.closing || self.flags & EOT != 0 && self.target.in_frame()) {
+            let by = "clearing SPE right after EOT cuts the SPI's outputs short (ES0587 rev 6 \
+                      section 2.18.7)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        if on != was_on {
+            self.switch(cx);
+        } else if !on {
+            self.rest_pins(cx);
+        }
+        self.check_nss(cx);
+        Ok(())
+    }
+
+    fn write_cfg1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & !CFG1_BITS != 0 || self.is_limited && value & LIMITED_RESERVED != 0 {
+            return refused(RESERVED);
+        }
+        if value & BPASS != 0 {
+            return refused("the bypass of an SPI's prescaler (SPI_CFG1 BPASS)");
+        }
+        // Section 68.8.3: "write protected when SPI is enabled, except TXDMAEN
+        // and RXDMAEN bits".
+        let writable = if self.is_on() { TXDMAEN | RXDMAEN } else { u32::MAX };
+        self.cfg1 = self.cfg1 & !writable | value & writable;
+        if self.is_limited {
+            self.cfg1 |= LIMITED_FIXED;
+        }
+        Ok(())
+    }
+
+    fn write_cfg2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !CFG2_BITS != 0 {
+            return refused(RESERVED);
+        }
+        if self.is_on() || self.cr1 & IOLOCK != 0 {
+            return Ok(());
+        }
+        if value & SP != 0 {
+            return refused("an SPI's TI mode (SPI_CFG2 SP)");
+        }
+        if value & RDIOM != 0 {
+            return refused("an SPI's RDY signal (SPI_CFG2 RDIOM)");
+        }
+        if value & (AFCNTR | MASTER) == AFCNTR {
+            return refused("the pins of an SPI target with SPE clear (SPI_CFG2 AFCNTR)");
+        }
+        self.cfg2 = value;
+        self.rest_pins(cx);
+        self.check_nss(cx);
+        Ok(())
+    }
+
+    /// Put the frames of an access in TxFIFO, the lowest first.
+    fn write_txdr(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
+        if !self.is_on() {
+            return refused("writing SPI_TXDR while SPE is clear");
+        }
+        if !self.sends() {
+            return refused("writing SPI_TXDR in a receive-only mode");
+        }
+        let count = self.frames_of(size)?.min(self.to_write());
+        if self.tx.len() + count > self.capacity() {
+            return refused("writing SPI_TXDR with TxFIFO full");
+        }
+        for index in 0..count {
+            // Section 68.8.9: "Unused bits are ignored", as no shift takes
+            // them.
+            self.tx.push_back(value >> (8 * self.frame_bytes() * index));
+        }
+        self.owed[TX] = self.owed[TX].saturating_sub(count);
+        if self.tsize > 0 {
+            self.written += count as u32;
+        }
+        if self.tsize > 0 && count > 0 && self.written == self.tsize {
+            // Section 68.8.6: "TXTF setting clears the TXPIE and DXPIE masks".
+            self.flags |= TXTF;
+            self.ier &= !(TXP | DXP);
+        }
+        Ok(())
+    }
+
+    /// Take the frames of an access from RxFIFO, or zeros for those that it
+    /// does not have (section 68.4.12).
+    fn read_rxdr(&mut self, size: Size) -> Result<u32, PeripheralFault> {
+        if !self.is_on() {
+            // Section 68.8.1: "receive data register is read zero".
+            return Ok(0);
+        }
+        let count = self.frames_of(size)?;
+        self.owed[RX] = self.owed[RX].saturating_sub(count);
+        let width = 8 * self.frame_bytes();
+        let frames = self.rx.drain(..count.min(self.rx.len()));
+        Ok(frames.enumerate().fold(0, |value, (index, frame)| value | frame << (width * index)))
+    }
+
+    /// The frames that an access of `size` to a data register has.
+    fn frames_of(&self, size: Size) -> Result<usize, PeripheralFault> {
+        let bytes = match size {
+            Size::Byte => 1,
+            Size::Half => 2,
+            Size::Word => 4,
+        };
+        match bytes / self.frame_bytes() {
+            // Section 68.4.12: "FIFO data accesses of less than the configured
+            // data size are forbidden."
+            0 => refused("an access to SPI_TXDR or SPI_RXDR of less than a frame"),
+            count => Ok(count),
+        }
+    }
+
+    fn read_register(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
+        // Section 68.8.11: SPI3 has only the low halves of the CRC's registers
+        // and of SPI_UDRDR.
+        let wide = if self.is_limited { 0xFFFF } else { u32::MAX };
+        Ok(match offset {
+            reg::CR1 => self.cr1,
+            reg::CR2 => self.tsize,
+            reg::CFG1 => self.cfg1,
+            reg::CFG2 => self.cfg2,
+            reg::IER => self.ier,
+            reg::SR => self.sr(),
+            reg::AUTOCR => self.autocr,
+            reg::IFCR | reg::TXDR => 0,
+            reg::RXDR => self.read_rxdr(size)?,
+            reg::CRCPOLY => self.crcpoly & wide,
+            reg::TXCRC => self.crc.sent() & wide,
+            reg::RXCRC => self.crc.received() & wide,
+            reg::UDRDR => self.udrdr & wide,
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::CR1 => return self.write_cr1(value, cx),
+            reg::CR2 => {
+                if value >> 16 != 0 || self.is_limited && value >> 10 != 0 {
+                    return refused(RESERVED);
+                }
+                if self.is_on() && value != self.tsize {
+                    // Section 68.8.2: "the SPI must be disabled".
+                    return refused("changing an SPI's TSIZE while SPE is set");
+                }
+                self.tsize = value;
+            }
+            reg::CFG1 => return self.write_cfg1(value),
+            reg::CFG2 => return self.write_cfg2(value, cx),
+            reg::IER if value & !IER_BITS != 0 => return refused(RESERVED),
+            reg::IER => self.ier = value,
+            reg::IFCR if value & !CLEARED != 0 => return refused(RESERVED),
+            reg::IFCR => self.flags &= !value,
+            reg::AUTOCR if value & !AUTOCR_BITS != 0 => return refused(RESERVED),
+            reg::AUTOCR if value & TRIGEN != 0 => {
+                return refused("an SPI's trigger (SPI_AUTOCR TRIGEN)");
+            }
+            // SPE protects these three (sections 68.8.8, 68.8.11 and 68.8.14).
+            reg::AUTOCR | reg::CRCPOLY | reg::UDRDR if self.is_on() => {}
+            reg::AUTOCR => self.autocr = value,
+            reg::TXDR => return self.write_txdr(value, size),
+            reg::CRCPOLY => self.crcpoly = value,
+            reg::UDRDR => self.udrdr = value,
+            // Section 68.8.10: "Writing to the register is ignored."
+            reg::RXDR | reg::SR | reg::TXCRC | reg::RXCRC => {}
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    /// The offset of the register an access is to.
+    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return refused("an SPI interface with its clock disabled in RCC");
+        }
+        let offset = addr - self.base;
+        if size != Size::Word && !matches!(offset, reg::TXDR | reg::RXDR) {
+            return refused("a byte or halfword access to an SPI register other than the data's");
+        }
+        Ok(offset)
+    }
+}
+
+/// The fault of a reserved bit.
+const RESERVED: &str = "a reserved bit of an SPI register";
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let offset = self.check_access(addr, size, cx)?;
+        self.noting(cx, |regs, _| regs.read_register(offset, size))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let offset = self.check_access(addr, size, cx)?;
+        self.noting(cx, |regs, cx| regs.write_register(offset, value, size, cx))
+    }
+}
+
+impl Registers for Regs {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requested =
+            if cycle > self.changed_at { self.request() } else { self.requested_before };
+        if requested { 1 << self.irq } else { 0 }
+    }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.set_hold(self.gate, Hold::Idle);
+        if self.is_on() {
+            shared.clocks.hold_pclk(false);
+        }
+        self.clone_from(initial);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

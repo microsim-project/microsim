@@ -54,7 +54,7 @@
 // allows it at once. Measure on hardware what an access sooner does.
 //!
 //! The registers RCC_CCIPR1 to RCC_CCIPR3 are kept. They select the kernel
-//! clocks of peripherals. A USART's or the LPUART's stays its PCLK, and
+//! clocks of peripherals. A U(S)ART's or an SPI's stays its PCLK, and
 //! SysTick's HCLK / 8.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
@@ -299,6 +299,9 @@ const SYSTICKSEL: u32 = 0b11 << 22;
 /// RCC_CCIPR3. PCLK is 0.
 const USARTSEL: u32 = 0b11 | 0b11_1111 << 4;
 const LPUART1SEL: u32 = 0b111;
+/// SPI1SEL and SPI2SEL in RCC_CCIPR1 and SPI3SEL in RCC_CCIPR3. PCLK is 0.
+const SPI12SEL: u32 = 0b11 << 20 | 0b11 << 16;
+const SPI3SEL: u32 = 0b11 << 3;
 /// LPTIM2SEL in RCC_CCIPR1, of which 0 is PCLK1, and LPTIM34SEL and LPTIM1SEL
 /// in RCC_CCIPR3, of which 0 is MSIK.
 const LPTIM2SEL: u32 = 0b11 << 18;
@@ -1172,6 +1175,12 @@ impl Rcc {
             }
             reg::CCIPR3 if new & LPUART1SEL != 0 => {
                 refused("a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)")
+            }
+            reg::CCIPR1 if new & SPI12SEL != 0 => {
+                refused("a kernel clock of SPI1 or SPI2 other than PCLK (RCC_CCIPR1)")
+            }
+            reg::CCIPR3 if new & SPI3SEL != 0 => {
+                refused("a kernel clock of SPI3 other than PCLK3 (RCC_CCIPR3 SPI3SEL)")
             }
             reg::CCIPR1 if new & LPTIM2SEL != 0 => {
                 refused("a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)")
