@@ -2224,6 +2224,32 @@ low = { volts = 0.4, current = "8 mA" }
 high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
 checked = true
 
+# Table 96: a FT_f I/O in Fm+ mode, which SYSCFG_CFGR1 selects for PB6 to PB9.
+# The table has no VOH for it, as an I2C only drives low, so that is the
+# standard one.
+[output.FM_plus]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "2 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
 # DS14216 rev 5 table 97: PC14 and PC15 are FT_o I/Os.
 [output.FT_o]
 max_sink = "20 mA"

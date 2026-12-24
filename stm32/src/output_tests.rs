@@ -5,7 +5,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
-use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071};
+use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
 
 /// GPIOA of the STM32C031 and the STM32G071. The other ports follow it, and
 /// each has its MODER, its ODR and its BSRR at these offsets: RM0490 rev 6
@@ -222,4 +222,42 @@ fn a_pin_of_the_f303_in_fast_mode_plus_has_a_stronger_output() {
         assert_eq!(f303_fast_mode_plus(3.3, pin, 1 << bit), 20.0, "{pin}");
     }
     assert_eq!(f303_fast_mode_plus(3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
+}
+
+/// The resistance in ohms, rounded, that `pin` of port B of an STM32U545 at
+/// `volts` drives low through as an output with `cfgr1` in SYSCFG_CFGR1. RM0456
+/// rev 7 sections 11.8.30 and 11.8.36: GPIOBEN is bit 1 of RCC_AHB2ENR1, which
+/// clocks the SRAMs too, and SYSCFGEN bit 1 of RCC_APB3ENR.
+fn u545_fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
+    let config = Config::new(stm32u545::device()).skip_start_up();
+    let mut mcu = stm32u545::Standalone::new(config).unwrap();
+    mcu.set_volts(volts);
+    mcu.sim.allow(FindingKind::Overcurrent);
+    let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
+    let resistance = Resistance::from_ohms(1_000);
+    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
+    r1.add_element(Element::Resistor { ends: [net, rails.vcc], resistance });
+    let clocks = mcu.read(0x4602_0C8C, Size::Word).unwrap();
+    mcu.write(0x4602_0C8C, Size::Word, clocks | 1 << 1).unwrap();
+    mcu.write(0x4602_0CA8, Size::Word, 1 << 1).unwrap();
+    mcu.write(0x4600_0404, Size::Word, cfgr1).unwrap();
+    let bit: u32 = pin[2..].parse().unwrap();
+    mcu.write(0x4202_0400, Size::Word, 0xFFFF_FEBF & !(0b10 << (2 * bit))).unwrap();
+    let above = |net| mcu.sim.voltage(net, mcu.rails.gnd).unwrap();
+    let (at, vdd) = (above(net), above(mcu.rails.vcc));
+    (1_000.0 * at / (vdd - at)).round()
+}
+
+/// DS14216 rev 5 table 96: VOLFM+ is 0.4 V with 20 mA from 2.7 V, and with 10
+/// mA from 1.58 V, where a standard output has 0.4 V with 8 mA. RM0456 rev 7
+/// section 15.3.2: the bits of PB6 to PB9 are 16 to 19. The LQFP64 with SMPS
+/// has no PB9 (DS14216 rev 5 table 27).
+#[test]
+fn a_pin_of_the_u545_in_fast_mode_plus_has_a_stronger_output() {
+    for (pin, bit) in [("PB6", 16), ("PB7", 17), ("PB8", 18)] {
+        assert_eq!(u545_fast_mode_plus(3.3, pin, 0), 50.0, "{pin}");
+        assert_eq!(u545_fast_mode_plus(3.3, pin, 1 << bit), 20.0, "{pin}");
+        assert_eq!(u545_fast_mode_plus(1.8, pin, 1 << bit), 40.0, "{pin}");
+    }
+    assert_eq!(u545_fast_mode_plus(3.3, "PB6", 1 << 17), 50.0, "the bit of another pin");
 }

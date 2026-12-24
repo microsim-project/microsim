@@ -636,6 +636,7 @@ impl Registers for Regs {
 
 pub mod f3;
 pub mod f4;
+pub mod u5;
 
 #[cfg(test)]
 mod tests;

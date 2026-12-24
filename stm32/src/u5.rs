@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, dbg, exti, flash, gpio, icache, pwr, rcc};
+use crate::{Constructor, Error, Model, dbg, exti, flash, gpio, icache, pwr, rcc, syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -112,6 +112,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "icache" => (icache::add, icache::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
+        "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         _ => return None,
     };
     let optional: &[_] = if kind == "gpio" { gpio::U5_REGISTERS } else { &[] };
