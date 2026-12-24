@@ -68,7 +68,23 @@
 //! to a level nobody knows, so that a pin DDRx makes an output drives that,
 //! and anything reading it gets a finding.
 //!
-//! Not modelled, and a fault: reading SPDR before a byte came in, which
+//! # In the sleep modes other than idle
+//!
+//! "In SPI Slave mode, the control logic will sample the incoming signal of the
+//! SCK pin" (section 19.2), and clkI/O, which clocks it, is stopped (sections
+//! 9.1.2 and 10.1). A slave holds its shift register and MISO. Once clkI/O runs
+//! again, SCK at another level than before is one edge, and the edges that came
+//! and went are lost, which is a finding if SS was low. SS going high resets
+//! the shift logic "immediately" (section 19.3.1), so in sleep too. A slave
+//! that is deselected as the chip goes to sleep and selected as it wakes has
+//! its MISO at a level nobody knows until then.
+// TODO: measure on hardware whether a slave selected in sleep drives MISO, and
+// whether SS going high resets one while its input is clamped to ground
+// (section 14.2.5).
+//!
+//! # Not modelled
+//!
+//! These fault: reading SPDR before a byte came in, which
 //! section 19.5.3 leaves undefined, writing SPDR with SPE clear, changing
 //! SPCR other than SPIE during a byte, SS pulled low during a master's byte,
 //! and a slave's byte that starts with SCK away from CPOL's idle level. A
@@ -158,6 +174,9 @@ struct Slave {
     miso: Drive,
     /// What the driver on MISO was last asked to do.
     driven: Drive,
+    /// When the chip went into a sleep mode that stops clkI/O, while it is in
+    /// one.
+    slept: Option<Time>,
 }
 
 /// What the SPI is set to be.
@@ -205,6 +224,7 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Spi {
         last_edge: None,
         miso: Drive::Unknown,
         driven: Drive::HighZ,
+        slept: None,
     };
     let regs = Regs {
         wires,
@@ -435,7 +455,7 @@ impl Regs {
     /// Take the edges of SCK up to now, and drive MISO as the selection
     /// says.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.mode() != Mode::Slave {
+        if self.mode() != Mode::Slave || self.slave.slept.is_some() {
             return Ok(());
         }
         let now = cx.time();
@@ -466,6 +486,33 @@ impl Regs {
             cx.drive(self.wires.miso, drive);
         }
         Ok(())
+    }
+
+    /// Take what became of SCK and SS since `slept`, as clkI/O runs again. See
+    /// the module's "In the sleep modes other than idle".
+    fn wake(&mut self, slept: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let now = cx.time();
+        let asleep = (Bound::Excluded(slept), Bound::Included(now));
+        let edges = cx.nets.reading_changes_in(self.wires.sck_in, asleep);
+        let mut unseen = edges.filter(|change| self.ss_selects(cx.nets, change.time));
+        let lost = unseen.nth(1).map(|change| change.time);
+        let mut selects = cx.nets.reading_changes_in(self.wires.ss_in, asleep);
+        let deselected = selects.any(|change| change.to != Level::Low);
+        if let Some(time) = lost {
+            cx.report(Finding::clock_stopped(time, "the SPI as a selected slave"));
+        }
+        if deselected {
+            self.slave.edges = 0;
+            self.slave.miso = self.first_out();
+        }
+        self.slave.seen = now;
+        self.slave.last_edge = None;
+        let level = cx.nets.reading_at(self.wires.sck_in, now);
+        let previous = std::mem::replace(&mut self.slave.sck, level);
+        if level != previous {
+            self.edge(now, level, previous, cx)?;
+        }
+        self.catch_up(cx)
     }
 
     /// A change of SCK at `time` from `previous` to `level`.
@@ -679,13 +726,16 @@ impl Registers for Regs {
         Regs::acknowledge(self, vector)
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if sleep::stops_io(mode) && self.mode() == Mode::Slave {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode that stops clkI/O with the SPI a slave (SPCR SPE, MSTR)",
-            });
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let raised = self.spif;
+        if let Some(slept) = self.slave.slept.take() {
+            self.wake(slept, cx)?;
         }
-        Ok(false)
+        if sleep::stops_io(mode) && self.mode() == Mode::Slave {
+            self.catch_up(cx)?;
+            self.slave.slept = Some(cx.time());
+        }
+        Ok(self.spif != raised)
     }
 
     /// See `power.rs`.

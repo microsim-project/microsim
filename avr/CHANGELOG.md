@@ -47,6 +47,9 @@ What changes for users of `microsim-avr`.
 - A timer that counts Tn can sleep in the modes that stop clkI/O. It sees Tn
   again as the chip wakes, and pulses that came and went meanwhile are a
   `FindingKind::PulseDuration`. It faulted before.
+- The SPI as a slave can sleep in the modes that stop clkI/O. It holds its
+  shift register, and the edges of SCK that it loses while it is selected are a
+  `FindingKind::ClockStopped`. It faulted before.
 - ATmega16U2: the signature row has the unique serial number, which
   `Config::unique_id` sets, and `mega::UNIQUE_ID` otherwise. Reading it faulted
   before.

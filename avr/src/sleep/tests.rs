@@ -753,22 +753,6 @@ fn a_clock_on_tn_counts_on_after_the_wake() {
     assert_eq!(findings.len(), 1, "{findings:?}");
 }
 
-/// The SPI as a slave, with SS high.
-#[test]
-fn the_spi_as_a_slave_in_a_sleep_mode_that_stops_clkio_is_unmodelled() {
-    let what = "a sleep mode that stops clkI/O with the SPI a slave (SPCR SPE, MSTR)";
-    for (spcr, faults) in [(1 << 6, true), (1 << 6 | 1 << 4, false)] {
-        let mut mcu = sleeper(crystal(16_000_000), smcr(Mode::PowerDown), |a| {
-            a.ldi(16, spcr).sts(spi::SPCR, 16);
-        });
-        for pin in ["PB2", "PB3", "PB5"] {
-            held_high(&mut mcu, pin);
-        }
-        let fault = in_u1("ATmega328P", unmodelled("SPI", what));
-        assert_eq!(mcu.run(1000), if faults { Err(fault) } else { Ok(Stop::Halted) });
-    }
-}
-
 /// Idle mode stops clkCPU and clkFLASH alone (table 10-1), so what runs on
 /// clkI/O or the PLL goes on: a timer counting Tn, the SPI as a slave and
 /// Timer/Counter4 on the PLL's clock are no fault.
