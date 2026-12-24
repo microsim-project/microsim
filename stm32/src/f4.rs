@@ -8,7 +8,7 @@
 
 use microsim_desc::Chip;
 
-use crate::{Constructor, Error, Model, exti, flash, gpio, pwr, rcc, syscfg};
+use crate::{Constructor, Error, Model, exti, flash, gpio, pwr, rcc, syscfg, usart};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/f4/family.toml");
@@ -38,6 +38,9 @@ const KINDS: &[(&str, &str)] = &[
     ("tim3", include_str!("../chips/f4/tim3.toml")),
     ("tim9", include_str!("../chips/f4/tim9.toml")),
     ("usart", include_str!("../chips/f4/usart.toml")),
+    // USART6 has the interrupt 71, past those that a chip's peripherals reach
+    // (ENG-1201), so it is of a kind without a model.
+    ("usart6", include_str!("../chips/f4/usart.toml")),
     ("wwdg", include_str!("../chips/f4/wwdg.toml")),
 ];
 
@@ -56,14 +59,15 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
-    let (add, registers): (Constructor, _) = match kind {
-        "exti" => (exti::f4::add, exti::f4::REGISTERS),
-        "flash" => (flash::f4::add, flash::f4::REGISTERS),
-        "gpio" => (gpio::add, gpio::F4_REGISTERS),
-        "pwr" => (pwr::f4::add, pwr::f4::REGISTERS),
-        "rcc" => (rcc::f4::add, rcc::f4::REGISTERS),
-        "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS),
+    let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "exti" => (exti::f4::add, exti::f4::REGISTERS, &[]),
+        "flash" => (flash::f4::add, flash::f4::REGISTERS, &[]),
+        "gpio" => (gpio::add, gpio::F4_REGISTERS, &[]),
+        "pwr" => (pwr::f4::add, pwr::f4::REGISTERS, &[]),
+        "rcc" => (rcc::f4::add, rcc::f4::REGISTERS, &[]),
+        "syscfg" => (syscfg::f4::add, syscfg::f4::REGISTERS, &[]),
+        "usart" => (usart::f4::add, usart::f4::REGISTERS, usart::f4::SIGNALS),
         _ => return None,
     };
-    Some(Model { add, registers, signals: &[], optional: &[], unraised: &[] })
+    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }

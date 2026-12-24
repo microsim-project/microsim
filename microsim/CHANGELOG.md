@@ -84,8 +84,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
 - Breaking: `Part` and `Standalone` have `pad("PB5")` and `pads()`, in place of
   `pin` and `pins`. A pin is one of the package now, such as `"19"`, as it was
   for `PartBuilder` already.
-- Adds the STM32F411, with its clocks, GPIO ports, SYSCFG and EXTI. Its other
-  peripherals have no models yet.
+- Adds the STM32F411, with its clocks, GPIO ports, SYSCFG, EXTI, USART1 and
+  USART2. Its other peripherals have no models yet.
 
 ## 0.1.0
 

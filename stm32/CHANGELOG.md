@@ -82,7 +82,8 @@ What changes for users of `microsim-stm32`.
   `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
 - Adds the STM32F411, as `stm32f411`, with the STM32F4 series in `f4` and
   `Family::F4`. It models RCC, PWR without its low-power modes, FLASH_ACR, the
-  GPIO ports, SYSCFG and EXTI. Its other peripherals have no models yet.
+  GPIO ports, SYSCFG, EXTI, USART1 and USART2. Its other peripherals have no
+  models yet.
 - Adds `usart::f4`, the USART with one status register, which `microsim-py32` had.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.
