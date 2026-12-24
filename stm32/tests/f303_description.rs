@@ -280,9 +280,14 @@ const DIFFERENCES: &[&str] = &[
     "TIM1: interrupts [24, 25, 26, 27], SVD [24, 25, 26]",
     "TIM1.OR: not in the SVD",
     "TIM1: SVD has OR at 0x60",
+    // Sections 23.5.12 and 23.6.11, and a revision Y STM32F303RET6 on a
+    // NUCLEO-F303RE reads 0xFFFF in each ARR.
     "TIM15: interrupts [24], SVD []",
+    "TIM15.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM16: interrupts [25], SVD []",
+    "TIM16.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM17: interrupts [26], SVD []",
+    "TIM17.ARR: reset 0x0000FFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Section 21.4.15 gives 0xFFFF_FFFF, and a revision Y STM32F303RET6 on a
     // NUCLEO-F303RE reads that in TIM2's ARR, and 0xFFFF in TIM3's and TIM4's.
     "TIM2.ARR: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",

@@ -1166,3 +1166,133 @@ fn ocref_clear_from_a_comparator_is_refused() {
     let enabled = written.and_then(|()| mcu.write(TIM3 + TIM_CR1, Size::Word, 1));
     assert_eq!(enabled, Err(fault));
 }
+
+/// TIM15, TIM16 and TIM17, RM0316 rev 10 table 3, with their enables in
+/// RCC_APB2ENR, section 9.4.7.
+const TIM15: u32 = 0x4001_4000;
+const TIM16: u32 = 0x4001_4400;
+const TIM17: u32 = 0x4001_4800;
+const TIM15EN: u32 = 1 << 16;
+const TIM16EN: u32 = 1 << 17;
+const TIM17EN: u32 = 1 << 18;
+const TIM_BDTR: u32 = 0x44;
+/// TIMx_BDTR's MOE, sections 23.5.16 and 23.6.14.
+const MOE: u32 = 1 << 15;
+
+/// A sleeping chip with TIM15, TIM16 and TIM17 clocked.
+fn timers_15_to_17() -> Standalone {
+    let mut mcu = sleeping();
+    mcu.write(APB2ENR, Size::Word, TIM15EN | TIM16EN | TIM17EN).unwrap();
+    mcu
+}
+
+/// TIM15, TIM16 and TIM17 make complementary PWM with a dead-time at 72 MHz,
+/// on PCLK2, with APB2's prescaler at 1.
+///
+/// RM0316 rev 10 section 23.4.13: with CC1E and CC1NE set, OC1 is OC1REF and
+/// OC1N its inverse, each rising a dead-time of DTG × tDTS after OC1REF's
+/// change, with DTG below 128 (section 23.6.14). With ARR = 71, CCR1 = 18 and
+/// DTG = 9, OC1 is high for 9 of every 72 cycles and OC1N for 45. DocID026415
+/// rev 5 table 14: TIM15's CH1 and CH1N are PA2 and PA1 at AF9, TIM16's PA6
+/// and PB6 at AF1, and TIM17's PA7 and PB7 at AF1.
+#[test]
+fn timers_15_to_17_make_complementary_pwm_with_a_dead_time_at_72_mhz() {
+    let timers = [
+        (TIM15, TIM15EN, "PA2", "PA1", 9),
+        (TIM16, TIM16EN, "PA6", "PB6", 1),
+        (TIM17, TIM17EN, "PA7", "PB7", 1),
+    ];
+    for (timer, enable, pin, complement, af) in timers {
+        let mut mcu = sleeping_at_72_mhz();
+        mcu.write(APB2ENR, Size::Word, enable).unwrap();
+        mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPBEN).unwrap();
+        alternate(&mut mcu, pin, af);
+        alternate(&mut mcu, complement, af);
+        mcu.write(timer + TIM_ARR, Size::Word, 71).unwrap();
+        mcu.write(timer + TIM_CCR1, Size::Word, 18).unwrap();
+        mcu.write(timer + TIM_CCMR1, Size::Word, 0b110 << 4 | 1 << 3).unwrap();
+        // CC1E and CC1NE (sections 23.5.9 and 23.6.8).
+        mcu.write(timer + TIM_CCER, Size::Word, 1 | 1 << 2).unwrap();
+        mcu.write(timer + TIM_BDTR, Size::Word, MOE | 9).unwrap();
+        mcu.write(timer + TIM_EGR, Size::Word, 1).unwrap();
+        mcu.write(timer + TIM_CR1, Size::Word, 1 << 7 | 1).unwrap();
+        let from = mcu.sim.now() + Time::from_us(2);
+        assert_eq!(mcu.advance_to(from + Time::from_us(3)), Ok(Stop::Deadline));
+        for (pin, high) in [(pin, 9), (complement, 45)] {
+            let edges = edges_in_cycles(&mcu, pin, from);
+            let rises: Vec<_> = edges.iter().filter(|(_, level)| *level == Level::High).collect();
+            assert!(rises.len() >= 2, "{pin}: {edges:?}");
+            assert_eq!(rises[1].0 - rises[0].0, 72, "{pin}: the period");
+            let fall =
+                edges.iter().find(|&&(cycle, level)| cycle > rises[0].0 && level == Level::Low);
+            assert_eq!(fall.unwrap().0 - rises[0].0, high, "{pin}: the time high");
+        }
+    }
+}
+
+/// TIM15 to TIM17 have no break filter: RM0316 rev 10 sections 23.5.16 and
+/// 23.6.14 have bits 31:16 of TIMx_BDTR reserved, where the G0's BKF is.
+#[test]
+fn timers_15_to_17_have_no_break_filter() {
+    let mut mcu = timers_15_to_17();
+    for (timer, name) in [(TIM15, "TIM15"), (TIM16, "TIM16"), (TIM17, "TIM17")] {
+        let fault = unmodelled(name, "a reserved bit of TIMx_BDTR");
+        assert_eq!(mcu.write(timer + TIM_BDTR, Size::Word, 1 << 16), Err(fault), "{name}");
+    }
+}
+
+/// TIM15 has no CC2DE: RM0316 rev 10 section 23.5.4 has bit 10 of TIM15_DIER
+/// reserved, and table 76 no request of TIM15's channel 2.
+#[test]
+fn tim15_has_no_cc2de() {
+    let mut mcu = timers_15_to_17();
+    assert_eq!(mcu.write(TIM15 + TIM_DIER, Size::Word, 1 << 9), Ok(()));
+    let fault = unmodelled("TIM15", "a reserved bit of TIMx_DIER");
+    assert_eq!(mcu.write(TIM15 + TIM_DIER, Size::Word, 1 << 10), Err(fault));
+}
+
+/// TIM16_OR's TI1_RMP selects RTCCLK, HSE/32 or MCO as TI1, which RCC does not
+/// give the timer, so they are refused: RM0316 rev 10 section 23.6.17. TIM17
+/// has no TIMx_OR.
+#[test]
+fn tim16_refuses_its_ti1_remaps_and_tim17_has_no_or() {
+    let mut mcu = timers_15_to_17();
+    assert_eq!(mcu.write(TIM16 + 0x50, Size::Word, 0), Ok(()));
+    let fault = unmodelled("TIM16", "MCO as TIM16's TI1 input (TIM16_OR TI1_RMP)");
+    assert_eq!(mcu.write(TIM16 + 0x50, Size::Word, 0b11), Err(fault));
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let fault = PeripheralFault::NoModel { register: None, offset: 0x50 };
+    let fault = ComponentFault::Peripheral { peripheral: "TIM17".into(), fault };
+    assert_eq!(mcu.write(TIM17 + 0x50, Size::Word, 0), Err(Fault::Component { component, fault }));
+}
+
+/// The updates of TIM15, TIM16 and TIM17 request DMA1's channels 5, 3 and 1:
+/// RM0316 rev 10 table 76. UG makes an update (sections 23.5.6 and 23.6.5),
+/// and UDE enables its request (sections 23.5.4 and 23.6.3).
+#[test]
+fn timer_15_to_17_updates_request_their_dma1_channels() {
+    for (timer, x) in [(TIM15, 5), (TIM16, 3), (TIM17, 1)] {
+        let mut mcu = timers_15_to_17();
+        mcu.write(AHBENR, Size::Word, 0x14 | DMA1EN).unwrap();
+        mcu.write(SOURCE, Size::Word, 1234).unwrap();
+        dma_start(&mut mcu, DMA1, x, timer + TIM_ARR, SOURCE, 1, DIR | 0b10 << 8 | 0b10 << 10);
+        mcu.write(timer + TIM_DIER, Size::Word, 1 << 8).unwrap();
+        mcu.write(timer + TIM_EGR, Size::Word, 1).unwrap();
+        assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(2)), Ok(Stop::Deadline));
+        assert_eq!(mcu.read(timer + TIM_ARR, Size::Word), Ok(1234), "{timer:#x}");
+    }
+}
+
+/// TIM15's ITR0 is TIM2's TRGO: RM0316 rev 10 table 129.
+#[test]
+fn tim15_counts_the_updates_of_tim2_on_itr0() {
+    let mut mcu = timers_15_to_17();
+    mcu.write(APB1ENR, Size::Word, TIM2EN).unwrap();
+    mcu.write(TIM2 + TIM_ARR, Size::Word, 9).unwrap();
+    mcu.write(TIM2 + 0x04, Size::Word, 0b010 << 4).unwrap();
+    mcu.write(TIM15 + TIM_SMCR, Size::Word, 0b111).unwrap();
+    mcu.write(TIM15 + TIM_CR1, Size::Word, 1).unwrap();
+    mcu.write(TIM2 + TIM_CR1, Size::Word, 1).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_ns(1250 * 8 + 500)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(TIM15 + TIM_CNT, Size::Word), Ok(8));
+}

@@ -1,6 +1,8 @@
 # The TIM17 of the STM32F3 series. RM0316 rev 10 chapter 23.
-# The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
-# version 1.8, and unchecked until a model uses them.
+
+# Section 23.6: "The peripheral registers can be accessed by half-words (16-bit)
+# or words (32-bit)."
+widths = [16, 32]
 
 # RM0316 rev 10 table 82.
 interrupts = ["global"]
@@ -9,20 +11,18 @@ interrupts = ["global"]
 signals = { CH1 = "inout", CH1N = "out", BKIN = "in" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, reset = 0x0000_0000 }
-SR = { offset = 0x10, reset = 0x0000_0000 }
-EGR = { offset = 0x14, reset = 0x0000_0000 }
-# The SVD also gives the view CCMR1_Input,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-CCER = { offset = 0x20, reset = 0x0000_0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, reset = 0x0000_0000 }
-ARR = { offset = 0x2C, reset = 0x0000_0000 }
-RCR = { offset = 0x30, reset = 0x0000_0000 }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-BDTR = { offset = 0x44, reset = 0x0000_0000 }
-DCR = { offset = 0x48, reset = 0x0000_0000 }
-DMAR = { offset = 0x4C, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 23.6.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 23.6.2
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 23.6.3
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 23.6.4
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 23.6.5
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 23.6.6
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 23.6.8
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 23.6.9
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 23.6.10
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 23.6.11
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 23.6.12
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 23.6.13
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 23.6.14
+DCR = { offset = 0x48, reset = 0x0000_0000, checked = true }   # 23.6.15
+DMAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }  # 23.6.16

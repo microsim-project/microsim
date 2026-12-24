@@ -94,6 +94,18 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             (TIM3, timer::F3_TIM3_REGISTERS, &[])
         }
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS, &[]),
+        "tim15" => {
+            signals = timer::F3_TIM15_SIGNALS;
+            (TIM15, timer::F3_TIM15_REGISTERS, &[])
+        }
+        "tim16" => {
+            signals = timer::F3_TIM16_SIGNALS;
+            (TIM16, timer::F3_TIM16_REGISTERS, &[])
+        }
+        "tim17" => {
+            signals = timer::F3_TIM16_SIGNALS;
+            (TIM17, timer::F3_TIM17_REGISTERS, &[])
+        }
         "usart" => {
             signals = &[("TX", Direction::Out), ("RX", Direction::In)];
             (usart::add_f3, usart::F3_REGISTERS, &[])
@@ -123,6 +135,13 @@ const TIM3: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM4" { &timer::f3::TIM4 } else { &timer::f3::TIM3 };
     add_timer(caps, description, chip, cx);
 };
+
+const TIM15: Constructor =
+    |description, chip, cx| add_timer(&timer::f3::TIM15, description, chip, cx);
+const TIM16: Constructor =
+    |description, chip, cx| add_timer(&timer::f3::TIM16, description, chip, cx);
+const TIM17: Constructor =
+    |description, chip, cx| add_timer(&timer::f3::TIM17, description, chip, cx);
 
 /// TIM6 and TIM7, which have no signals but their DMA request's.
 const TIM6: Constructor =

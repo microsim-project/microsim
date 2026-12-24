@@ -37,6 +37,8 @@ What changes for users of `microsim-stm32`.
 - STM32F303: models TIM2, TIM3 and TIM4, TIM2 with 32 bits. TIM3 and TIM4 are
   a kind of their own, `tim3`, as their ARR resets to 0xFFFF. Firmware that
   used them faulted before.
+- STM32F303: models TIM15, TIM16 and TIM17, without a break filter. TIM16's
+  TI1 remaps are refused. Firmware that used them faulted before.
 - `dma::add_f3` and `dma::F3_CHANNELS` are the STM32F3's DMA, and
   `dma::Traits::STM32F3` its traits.
 - `timer::add_on` adds a timer on a chosen APB, and `timer::f3` has the STM32F3's

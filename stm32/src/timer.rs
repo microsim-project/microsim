@@ -1456,6 +1456,49 @@ pub mod f3 {
         ..TIM3
     };
 
+    /// The bits of TIMx_BDTR of TIM15 to TIM17, without the break filter:
+    /// sections 23.5.16 and 23.6.14.
+    const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
+
+    /// TIM15 (section 23.5): the G0's, with a 3-bit TS, the triggers of table
+    /// 129, no CC2DE and no break filter, and without TIMx_AF1 and
+    /// TIMx_TISEL.
+    pub const TIM15: Capabilities = Capabilities {
+        // Section 23.5.3.
+        smcr: SMS | SMS_3 | 0b111 << 4 | MSM,
+        triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
+        // Section 23.5.4.
+        dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
+        bdtr: BDTR,
+        af1: None,
+        break_comparators: 0,
+        tisel: Tisel::Absent,
+        misses_matches: false,
+        misses_breaks: false,
+        ..g0::TIM15
+    };
+
+    /// TIM16 (section 23.6): the C0's, with TI1_RMP in TIM16_OR.
+    ///
+    /// It has no break filter, TIMx_AF1 nor TIMx_TISEL. TI1_RMP's sources
+    /// (section 23.6.17), RTCCLK, HSE/32 and MCO, are refused, as RCC does
+    /// not give them the timer.
+    pub const TIM16: Capabilities = Capabilities {
+        bdtr: BDTR,
+        af1: None,
+        tisel: Tisel::Absent,
+        ti1_rmp: &[
+            (0b01, TiSource::Unmodelled("RTCCLK as TIM16's TI1 input (TIM16_OR TI1_RMP)")),
+            (0b10, TiSource::Unmodelled("HSE/32 as TIM16's TI1 input (TIM16_OR TI1_RMP)")),
+            (0b11, TiSource::Unmodelled("MCO as TIM16's TI1 input (TIM16_OR TI1_RMP)")),
+        ],
+        misses_matches: false,
+        ..c0::TIM16
+    };
+
+    /// TIM17: TIM16 without TIM16_OR.
+    pub const TIM17: Capabilities = Capabilities { ti1_rmp: &[], ..TIM16 };
+
     const COMPARATOR_CLEAR_INPUT: ClearInput = ClearInput::Unmodelled(
         "a comparator as the source of the timer's OCREF clear (TIMx_SMCR OCCS clear)",
     );
@@ -1665,6 +1708,69 @@ pub const G0_TIM15_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of the STM32F3's TIM15, with the reset values of RM0316 rev
+/// 10 section 23.5.
+pub const F3_TIM15_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+];
+
+/// The registers of the STM32F3's TIM17, with the reset values of RM0316 rev
+/// 10 section 23.6.
+pub const F3_TIM17_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+];
+
+/// The registers of the STM32F3's TIM16: TIM17's, and TIM16_OR (RM0316 rev 10
+/// section 23.6.17).
+pub const F3_TIM16_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "OR", offset: reg::OR, reset: Some(0) },
+];
+
 /// The registers of the STM32F3's TIM3 and TIM4, with the reset values of
 /// RM0316 rev 10 section 21.4 but for ARR's, which is 0xFFFF on a revision Y
 /// STM32F303RET6.
@@ -1781,6 +1887,19 @@ pub const TIM15_SIGNALS: &[(&str, Direction)] = &[
 /// TIM16's and TIM17's signals, as [`TIM15_SIGNALS`].
 pub const TIM16_SIGNALS: &[(&str, Direction)] =
     &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::Both)];
+
+/// The signals of the STM32F3's TIM15, whose break input only reads its pin, as
+/// it has no BKBID.
+pub const F3_TIM15_SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("CH1N", Direction::Out),
+    ("BKIN", Direction::In),
+];
+
+/// The signals of the STM32F3's TIM16 and TIM17, as [`F3_TIM15_SIGNALS`].
+pub const F3_TIM16_SIGNALS: &[(&str, Direction)] =
+    &[("CH1", Direction::Both), ("CH1N", Direction::Out), ("BKIN", Direction::In)];
 
 /// Add a timer with the capabilities `caps`, with its signals: the channels
 /// on pins, their complementary outputs, the break inputs, ETR and the DMA
