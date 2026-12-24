@@ -48,6 +48,14 @@
 //! longer than two of those periods makes the receiver's input low for a bit.
 //! TX and RX work in turns: pulses on RX during a transmission are not heard.
 //!
+//! Smartcard mode (section 30.3.11 of that manual), likewise: with SCEN, a
+//! frame has 8 bits with a parity bit and 1.5 stop bits, and starts half a bit
+//! later than in the other modes. The receiver listens to the pin of TX, which
+//! the transmitter releases in the stop bits. A receiver with NACK pulls it low
+//! in the last bit of a frame with a parity error, and a transmitter that hears
+//! that sets FE. TC comes GT bits after the frame. With CLKEN, CK has a clock
+//! of PCLK / (2 * PSC).
+//!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter, a
 //! receiver and a watch on CTS side by side. Its pins are the signals
@@ -232,6 +240,7 @@ use crate::{
 mod auto_baud;
 mod irda;
 mod lin;
+mod smartcard;
 mod sync;
 
 /// The electrical characteristics of the model's driver on the TX signal
@@ -300,12 +309,14 @@ pub const LBCL: u32 = 1 << 8;
 pub const CPHA: u32 = 1 << 9;
 pub const CPOL: u32 = 1 << 10;
 pub const CLKEN: u32 = 1 << 11;
+/// The low bit of STOP, for 0.5 bits, or 1.5 with the high one.
+pub const STOP_HALF: u32 = 1 << 12;
 pub const STOP: u32 = 1 << 13;
 pub const LINEN: u32 = 1 << 14;
 const CR2_REFUSED: &[(u32, &str)] = &[
     (LINEN, "USART LIN mode (USART_CR2 LINEN)"),
     (LBDL | LBDIE, "USART LIN break detection (USART_CR2 LBDL and LBDIE)"),
-    (1 << 12, "a smartcard's 0.5 or 1.5 stop bits (USART_CR2 STOP)"),
+    (STOP_HALF, "a smartcard's 0.5 or 1.5 stop bits (USART_CR2 STOP)"),
     (!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2"),
 ];
 
@@ -313,6 +324,9 @@ const CR2_REFUSED: &[(u32, &str)] = &[
 pub const EIE: u32 = 1 << 0;
 pub const IREN: u32 = 1 << 1;
 pub const IRLP: u32 = 1 << 2;
+/// This and SCEN are the PY32F040's alone.
+pub const NACK: u32 = 1 << 4;
+pub const SCEN: u32 = 1 << 5;
 pub const HDSEL: u32 = 1 << 3;
 pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
@@ -326,13 +340,14 @@ pub const ABREN: u32 = 1 << 12;
 /// The low bit of the PY32's ABRMOD: measure two bits rather than one.
 pub const ABRMOD: u32 = 1 << 13;
 const CR3_REFUSED: &[(u32, &str)] = &[
-    (0b11 << 4, "USART smartcard mode (USART_CR3 SCEN and NACK)"),
+    (SCEN | NACK, "USART smartcard mode (USART_CR3 SCEN and NACK)"),
     (IREN | IRLP, "USART IrDA mode (USART_CR3 IREN and IRLP)"),
     (!0x0FFF, "a reserved bit of USART_CR3"),
 ];
 
 // USART_GTPR.
 const PSC: u32 = 0xFF;
+const GT: u32 = 0xFF << 8;
 
 /// Bits of a register, and the fault of setting one.
 pub type Refused = &'static [(u32, &'static str)];
@@ -369,8 +384,8 @@ pub struct Traits {
     /// Whether the control registers read as 0 without the clock while they are
     /// 0, and take 0.
     pub without_clock: bool,
-    /// Whether its LIN and IrDA mode have a model. The bits of modes without
-    /// one belong in `cr2` and `cr3`.
+    /// Whether its LIN, IrDA and smartcard mode have a model. The bits of modes
+    /// without one belong in `cr2` and `cr3`.
     pub modes: bool,
 }
 
@@ -441,7 +456,8 @@ async fn behaviour(cx: Cx<Regs>) {
     let usart = join(join(transmit(&cx), receive(&cx)), watch_cts(&cx));
     match cx.regs(|regs| regs.pins.decoded) {
         Some((decoded, _)) => {
-            join(usart, join(detect_breaks(&cx), decode(&cx, decoded))).await;
+            let modes = join(detect_breaks(&cx), decode(&cx, decoded));
+            join(usart, join(modes, smartcard::clock(&cx))).await;
         }
         None => {
             usart.await;
@@ -477,6 +493,9 @@ async fn transmit(cx: &Cx<Regs>) {
                 cx.fault(unmodelled("a USART's IrDA transmission during a frame it receives"));
                 return std::future::pending().await;
             }
+            if frame.is_card() {
+                smartcard::wait_for_line(cx, frame).await;
+            }
             send_bit(cx, tx, false, frame).await;
             if let Some(sync) = cx.regs(|regs| Sync::of(regs)) {
                 sync.exchange(cx, tx, data, frame).await;
@@ -484,9 +503,11 @@ async fn transmit(cx: &Cx<Regs>) {
                 for index in 0..frame.data_bits {
                     send_bit(cx, tx, data >> index & 1 != 0, frame).await;
                 }
-                for _ in 0..frame.stop_bits {
-                    send_bit(cx, tx, true, frame).await;
-                }
+                cx.drive(tx, cx.regs(|regs| regs.tx_in_stop_bits()));
+                cx.clocks(frame.stop()).await;
+            }
+            if frame.is_card() {
+                smartcard::guard(cx, frame).await;
             }
             let now = cx.now();
             cx.nets(|nets, clock| cx.regs(|regs| regs.frame_sent(nets, clock, now)));
@@ -519,7 +540,7 @@ async fn send_break(cx: &Cx<Regs>, tx: DriverId) {
     cx.drive(tx, Drive::Low);
     cx.clocks(length).await;
     cx.drive(tx, Drive::High);
-    cx.clocks(frame.stop_bits * frame.bit()).await;
+    cx.clocks(frame.stop()).await;
     // Section 26.3.2.4 has SBK reset "during the stop bits after the break
     // character", and section 26.5.4 "after the stop bit of the break frame is
     // sent".
@@ -698,7 +719,8 @@ async fn receive_frame(
         return None;
     }
     let mut received = Received { data: 0, noise: noise && !frame.one_bit, framing_error: false };
-    for bit in 1..=frame.stop_bit() {
+    let sampled = if frame.is_card() { frame.data_bits } else { frame.stop_bit() };
+    for bit in 1..=sampled {
         cx.until(first + frame.last_sample(bit)).await;
         if !still_on() {
             return None;
@@ -713,7 +735,10 @@ async fn receive_frame(
             received.data |= u16::from(high) << (bit - 1);
         }
     }
-    if frame.stop_bits == 2 {
+    if frame.is_card() {
+        received.framing_error =
+            smartcard::receive_stop(cx, rx, first, epoch, frame, received.data).await?;
+    } else if frame.stop_halves == 4 {
         // The end of the first stop bit.
         cx.until(first + (frame.stop_bit() + 1) * frame.bit()).await;
         if !still_on() {
@@ -751,7 +776,8 @@ struct Frame {
     pclk: u64,
     /// The bits between the start and the stop bit, 8 or 9.
     data_bits: u64,
-    stop_bits: u64,
+    /// The length of the stop bits in half bits: 2, 4, or 3 in smartcard mode.
+    stop_halves: u64,
     /// What the transmitter makes of a 0 in IrDA mode.
     pulse: Option<Pulse>,
 }
@@ -793,12 +819,22 @@ impl Frame {
     /// The HCLK cycles from the start of the first stop bit until the frame is
     /// in USART_DR.
     fn taken(self) -> u64 {
-        if self.stop_bits == 2 { self.bit() } else { self.last_sample(0) }
+        if self.stop_halves == 4 { self.bit() } else { self.last_sample(0) }
     }
 
     /// The length of the frame in HCLK cycles.
     fn length(self) -> u64 {
-        (self.stop_bit() + self.stop_bits) * self.bit()
+        self.stop_bit() * self.bit() + self.stop()
+    }
+
+    /// The length of the stop bits in HCLK cycles.
+    fn stop(self) -> u64 {
+        self.stop_halves * self.bit() / 2
+    }
+
+    /// Whether it is one of smartcard mode.
+    fn is_card(self) -> bool {
+        self.stop_halves == 3
     }
 
     /// The number of the first stop bit, where the start bit is 0.
@@ -895,18 +931,23 @@ impl Regs {
 
     /// The pin that the receiver's input comes from.
     fn rx_pin(&self) -> NetId {
-        if self.cr3 & HDSEL != 0 { self.pins.tx_in } else { self.pins.rx }
+        if self.cr3 & (HDSEL | SCEN) != 0 { self.pins.tx_in } else { self.pins.rx }
     }
 
     /// What the transmitter drives TX with between frames.
     fn tx_at_rest(&self) -> Drive {
-        if !self.transmitter_on() || self.cr3 & HDSEL != 0 {
+        if !self.transmitter_on() || self.cr3 & (HDSEL | SCEN) != 0 {
             Drive::HighZ
         } else if self.cr3 & IREN != 0 {
             Drive::Low
         } else {
             Drive::High
         }
+    }
+
+    /// What it drives TX with in the stop bits.
+    fn tx_in_stop_bits(&self) -> Drive {
+        if self.cr3 & HDSEL != 0 { Drive::High } else { self.tx_at_rest() }
     }
 
     /// What CK is driven with between frames.
@@ -918,7 +959,11 @@ impl Regs {
     /// Whether the receiver runs on its own, rather than with the transmitter
     /// in synchronous mode.
     fn listens(&self) -> bool {
-        self.receiver_on() && self.cr2 & CLKEN == 0
+        self.receiver_on() && !self.is_synchronous()
+    }
+
+    fn is_synchronous(&self) -> bool {
+        self.cr2 & CLKEN != 0 && self.cr3 & SCEN == 0
     }
 
     fn new(
@@ -1001,7 +1046,12 @@ impl Regs {
             one_bit: self.cr3 & self.traits.one_bit != 0,
             pclk: self.apb_divider,
             data_bits: if self.cr1 & M != 0 { 9 } else { 8 },
-            stop_bits: if self.cr2 & STOP != 0 { 2 } else { 1 },
+            stop_halves: match (self.cr2 & STOP != 0, self.cr2 & STOP_HALF != 0) {
+                (false, false) => 2,
+                (false, true) => 1,
+                (true, false) => 4,
+                (true, true) => 3,
+            },
         }
     }
 
@@ -1090,6 +1140,8 @@ impl Regs {
         let sending = self.sending || self.tdr.is_some() || self.break_due();
         let hold = if self.listens() {
             Hold::Unstoppable("stopping the clock of a USART with its receiver on")
+        } else if smartcard::is_clocked(self) {
+            Hold::Unstoppable("stopping the clock of a USART that clocks a smartcard")
         } else if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
             Hold::Unstoppable("stopping the clock of a USART with CTSE set")
         } else if !sending {
@@ -1159,7 +1211,7 @@ impl Regs {
     /// The finding of a line that went low from a level nobody knows, with the
     /// receiver on: whether that starts a frame depends on luck.
     fn unclear_start(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<Finding<()>> {
-        if self.cr3 & HDSEL == 0 || !self.receiver_on() {
+        if self.cr3 & (HDSEL | SCEN) == 0 || !self.receiver_on() {
             return None;
         }
         let last = nets.changes_in(self.rx(), ..=clock.time_of_edge(now)).next_back()?;
@@ -1285,7 +1337,7 @@ impl Regs {
             (cr2(CLKEN) && cr3(HDSEL), "USART synchronous mode (CLKEN) with HDSEL set"),
             (cr2(CLKEN) && cr3(ABREN), "USART synchronous mode (CLKEN) with ABREN set"),
             (
-                cr2(CLKEN) && cr1(RWU | WAKE | IDLEIE),
+                self.is_synchronous() && cr1(RWU | WAKE | IDLEIE),
                 "USART synchronous mode (CLKEN) with RWU, WAKE or IDLEIE set",
             ),
             (cr3(ABREN) && cr1(RWU), "USART automatic baud rate detection with RWU set"),
@@ -1307,7 +1359,10 @@ impl Regs {
         ];
         match refused.iter().find(|&&(is_so, _)| is_so && self.cr1 & UE != 0) {
             Some(&(_, what)) => Err(unmodelled(what)),
-            None if self.cr1 & UE != 0 => irda::check_settings(self),
+            None if self.cr1 & UE != 0 => {
+                irda::check_settings(self)?;
+                smartcard::check_settings(self)
+            }
             None => Ok(()),
         }
     }
@@ -1359,9 +1414,13 @@ impl Regs {
         }
         if was_sending != sending {
             cx.drive(self.pins.tx, self.tx_at_rest());
-            cx.drive(self.pins.ck, self.ck_at_rest());
+            if self.cr3 & SCEN == 0 {
+                cx.drive(self.pins.ck, self.ck_at_rest());
+            }
         }
-        if !was_sending && sending {
+        // PY32F040 Reference Manual V0.2 section 30.3.11: in smartcard mode "No
+        // IDLE frames are sent when the TE bit is toggled".
+        if !was_sending && sending && self.cr3 & SCEN == 0 {
             self.idle_frame = true;
             self.sending = true;
         }
@@ -1399,8 +1458,8 @@ impl Regs {
             ),
             (on && changed & HDSEL != 0, "changing USART_CR3's HDSEL while UE is set"),
             (
-                on && changed & (IREN | IRLP) != 0,
-                "changing USART_CR3's IREN or IRLP while UE is set",
+                on && changed & (IREN | IRLP | SCEN | NACK) != 0,
+                "changing USART_CR3's IREN, IRLP, SCEN or NACK while UE is set",
             ),
             // Section 26.5.6: it "can only be written when UE = 0".
             (on && changed & over8 != 0, "changing USART_CR3's OVER8 while UE is set"),
@@ -1508,7 +1567,7 @@ impl Regs {
             reg::CR2 => {
                 check(value, self.traits.cr2)?;
                 let changed = self.cr2 ^ value;
-                if changed & (STOP | LINEN) != 0 {
+                if changed & (STOP | STOP_HALF | LINEN) != 0 {
                     self.between_frames()?;
                 }
                 if changed & (LINEN | LBDL) != 0 && self.in_break {

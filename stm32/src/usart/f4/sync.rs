@@ -1,8 +1,8 @@
 //! Synchronous mode: section 26.3.8.
 
 use super::{
-    CLKEN, CPHA, CPOL, Cx, Drive, DriverId, Frame, LBCL, NetId, RXNE, Received, Regs,
-    drive_outputs, level_at,
+    CPHA, CPOL, Cx, Drive, DriverId, Frame, LBCL, NetId, RXNE, Received, Regs, drive_outputs,
+    level_at,
 };
 
 /// The clock on CK, and what the receiver listens to.
@@ -20,7 +20,7 @@ impl Sync {
     /// The settings of USART_CR2, if it selects synchronous mode.
     pub(super) fn of(regs: &Regs) -> Option<Sync> {
         let set = |bit| regs.cr2 & bit != 0;
-        set(CLKEN).then(|| Sync {
+        regs.is_synchronous().then(|| Sync {
             ck: regs.pins.ck,
             rx: regs.pins.rx,
             cpol: set(CPOL),
@@ -81,6 +81,6 @@ impl Sync {
             debug_assert!(cx.regs(|regs| regs.sr & RXNE != 0));
             drive_outputs(cx);
         }
-        cx.until(stop + frame.stop_bits * frame.bit()).await;
+        cx.until(stop + frame.stop()).await;
     }
 }

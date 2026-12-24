@@ -438,18 +438,187 @@ fn irda_mode_is_refused_with_the_settings_that_it_excludes() {
     }
 }
 
-/// RM section 30.2: USART1 and USART2 support all functions. Those without a
-/// model are refused by name.
-#[test]
-fn what_usart1_has_more_is_refused() {
+// ---- smartcard mode ----
+
+/// The settings of smartcard mode: 8 bits with even parity, and 1.5 stop bits.
+const CARD: [u32; 2] = [UE | M | PCE, STOP | STOP_HALF];
+
+/// USART1 in smartcard mode from cycle 100, with a card on PA9: the sender,
+/// which releases the line, and a pull-up.
+fn card(cr1: u32, cr3: u32, gtpr: u32) -> Wired {
     let mut w = wired(&USART1);
-    for (offset, value, what) in [
-        (reg::CR2, 1 << 12, "smartcard"),
-        (reg::CR2, 1 << 7, "reserved"),
-        (reg::CR3, 1 << 5, "smartcard"),
-        (reg::CR3, 1 << 14, "ABRMOD"),
+    let mcu = &mut w.bench.mcu;
+    // GPIOA_OTYPER and GPIOA_PUPDR: PA9 is an open drain with a pull-up.
+    mcu.write(GPIOA + 0x04, Size::Word, 1 << 9).unwrap();
+    mcu.write(GPIOA + 0x0C, Size::Word, 1 << 18).unwrap();
+    let outside = mcu.sim.add_component("card", None);
+    mcu.sim.set_rails(outside, mcu.rails);
+    w.sender = mcu.nets_mut().add_driver(w.tx, outside, Electrical::PLACEHOLDER);
+    w.bench.at(100).set(reg::BRR, 16).set(reg::GTPR, gtpr);
+    w.bench.set(reg::CR2, CARD[1]).set(reg::CR3, SCEN | cr3).set(reg::CR1, CARD[0] | cr1);
+    w
+}
+
+/// The bits of a frame with even parity, or the wrong one.
+fn card_levels(data: u8, right: bool) -> Vec<bool> {
+    let bits = (0..8).map(|index| data >> index & 1 != 0);
+    let parity = (data.count_ones() % 2 == 1) == right;
+    [false].into_iter().chain(bits).chain([parity]).collect()
+}
+
+impl Wired {
+    /// The card pulls the line low for each bit that is not in `levels`.
+    fn card_sends(&mut self, start: u64, levels: impl IntoIterator<Item = bool>) {
+        for (cycle, high) in (start..).step_by(BIT as usize).zip(levels) {
+            let time = self.bench.mcu.time_of_cycle(cycle);
+            let drive = if high { Drive::HighZ } else { Drive::Low };
+            self.bench.mcu.schedule_drive(self.sender, drive, time);
+        }
+    }
+}
+
+/// RM section 30.3.11: in smartcard mode a frame is "delayed by 1/2 baud
+/// clock", and has 8 bits, a parity bit and 1.5 stop bits. "No IDLE frames are
+/// sent when the TE bit is toggled", so that data written with TE goes at once.
+/// The next frame follows 12 bits after the first.
+#[test]
+fn a_smartcard_frame_starts_half_a_bit_late() {
+    let mut w = card(TE, 0, 0);
+    w.bench.at(200).set(reg::DR, 0x35).set(reg::DR, 0x35).at(700);
+    let expected: Vec<_> =
+        [208, 208 + 12 * BIT].into_iter().flat_map(|start| frame(start, 0x35, 9)).collect();
+    // 0x35 has four ones, so its parity bit is 0.
+    assert_eq!(w.changes(w.tx, 101), expected);
+}
+
+/// RM section 30.3.11 and section 30.5.7, GT: "The send complete flag is set
+/// only when the protection time has elapsed", in bits after the frame.
+#[test]
+fn tc_waits_for_the_guard_time() {
+    for gt in [0, 1, 16] {
+        let mut w = card(TE, 0, gt << 8);
+        w.bench.at(200).set(reg::DR, 0x35).set(reg::SR, !TC);
+        let end = 208 + 11 * BIT + BIT / 2 + u64::from(gt) * BIT;
+        w.bench.at(end - 1);
+        assert_eq!(w.bench.read(reg::SR) & TC, 0, "GT {gt}");
+        w.bench.at(end + 1);
+        assert_eq!(w.bench.read(reg::SR) & TC, TC, "GT {gt}");
+    }
+}
+
+/// RM section 30.3.11: "In smart card mode, an empty transmit shift register
+/// will trigger the protection time counter", so data that waits does not.
+#[test]
+fn data_in_the_guard_time_is_sent_without_waiting() {
+    let mut w = card(TE, 0, 16 << 8);
+    w.bench.at(200).set(reg::DR, 0x35).at(410).set(reg::DR, 0xFF).at(700);
+    assert!(w.changes(w.tx, 411).contains(&(418, Level::Low)));
+}
+
+/// RM section 30.3.11, 2): with NACK, the receiver pulls the line low "for one
+/// baud clock" for a parity error. Section 30.3.3: the stop bits "can be
+/// divided into 2 parts: one is 0.5 clock cycles, during which nothing is
+/// done", and one bit in which the sender samples the NACK. The first has the
+/// NACK after the stop bit, where the sender would not see it.
+///
+/// The receiver does not "detect the NACK as a start bit", and gets the next
+/// frame.
+#[test]
+fn a_parity_error_is_answered_with_a_nack() {
+    for (nack, right) in [(true, false), (true, true), (false, false)] {
+        let mut w = card(RE, if nack { NACK } else { 0 }, 0);
+        w.card_sends(300, card_levels(0x35, right).into_iter().chain([true]));
+        let stop = 300 + 10 * BIT;
+        w.bench.at(stop + 2 * BIT);
+        let expected = if nack && !right {
+            vec![(stop + 8, Level::Low), (stop + 8 + BIT, Level::High)]
+        } else {
+            vec![]
+        };
+        assert_eq!(w.changes(w.tx, stop + 1), expected, "NACK {nack}, parity right: {right}");
+        let errors = if right { 0 } else { PE };
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), RXNE | errors);
+        assert_eq!(w.bench.read(reg::DR) & 0xFF, 0x35);
+        w.card_sends(600, card_levels(0xA6, true).into_iter().chain([true]));
+        w.bench.at(600 + 12 * BIT);
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), RXNE);
+        assert_eq!(w.bench.read(reg::DR) & 0xFF, 0xA6);
+    }
+}
+
+/// RM section 30.3.3: "FE is set up at the end of the 1.5 stop bits along with
+/// RXNE". Section 30.3.11, 5): the NACK may last one or two bits, and is no
+/// start bit.
+#[test]
+fn a_nack_sets_the_transmitters_fe_at_the_end_of_the_frame() {
+    for nacks in [0, 1, 2] {
+        let mut w = card(TE | RE, NACK, 0);
+        w.bench.at(200).set(reg::DR, 0x35);
+        let stop = 208 + 10 * BIT;
+        w.card_sends(stop + 8, vec![false; nacks].into_iter().chain([true]));
+        w.bench.at(stop + BIT + BIT / 2 - 1);
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), 0);
+        w.bench.at(stop + BIT + BIT / 2 + 2);
+        let expected = if nacks == 0 { RXNE } else { RXNE | FE };
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), expected, "{nacks} bits");
+        w.bench.read(reg::DR);
+        w.bench.at(800);
+        assert_eq!(w.bench.read(reg::SR) & (RXNE | ERRORS), 0);
+    }
+}
+
+/// RM section 30.3.11: CK "can range from fCK/2 to fCK/62", and is "not
+/// directly linked to communication". Section 30.5.7: "Bits [7:5] have no
+/// meaning in smart card mode."
+#[test]
+fn ck_is_pclk_divided_by_twice_psc() {
+    for (psc, half) in [(1, 1), (3, 3), (31, 31), (0xE2, 2)] {
+        let mut w = wired(&USART1);
+        // PA8 has USART1_CK.
+        route(&mut w.bench, 8, 1);
+        w.bench.at(100).set(reg::BRR, 16).set(reg::GTPR, psc);
+        w.bench.set(reg::CR2, CARD[1] | CLKEN).set(reg::CR3, SCEN).set(reg::CR1, CARD[0]);
+        w.bench.at(1000);
+        let ck = w.bench.mcu.pad("PA8").unwrap();
+        let edges = w.changes(ck, 200);
+        assert!(edges.len() > 10);
+        assert!(edges.windows(2).all(|pair| pair[1].0 - pair[0].0 == half), "PSC {psc:#x}");
+        w.bench.set(reg::CR1, 0).at(1010);
+        assert_eq!(w.changes(ck, 1002), []);
+    }
+}
+
+/// RM section 30.3.11: LINEN, HDSEL and IREN "must remain clear", with M, PCE
+/// and STOP at 11. Section 30.3.3 has half stop bits for smartcard mode alone.
+#[test]
+fn smartcard_mode_is_refused_with_other_settings() {
+    for (cr1, cr2, cr3, what) in [
+        (M | PCE, CARD[1], SCEN | HDSEL, "SCEN"),
+        (M | PCE, CARD[1] | LINEN, SCEN, "LINEN"),
+        (M | PCE, CARD[1], SCEN | IREN, "IREN"),
+        (M, CARD[1], SCEN, "SCEN"),
+        (PCE, CARD[1], SCEN, "SCEN"),
+        (M | PCE, STOP, SCEN, "SCEN"),
+        (M | PCE, STOP_HALF, SCEN, "SCEN"),
+        (M | PCE, CARD[1] | CLKEN, SCEN, "PSC"),
+        (M | PCE, CARD[1], 0, "STOP"),
+        (0, STOP_HALF, 0, "STOP"),
     ] {
-        let text = w.bench.refused(offset, value);
+        let mut w = wired(&USART1);
+        w.bench.at(100).set(reg::BRR, 16).set(reg::CR2, cr2).set(reg::CR3, cr3);
+        let text = w.bench.refused(reg::CR1, UE | TE | RE | cr1);
+        assert!(text.contains(what), "{text}");
+    }
+}
+
+/// RM sections 30.5.5 and 30.5.6.
+#[test]
+fn a_reserved_bit_of_usart1_is_refused() {
+    let mut w = wired(&USART1);
+    for (offset, bit, what) in
+        [(reg::CR2, 15, "reserved"), (reg::CR2, 7, "reserved"), (reg::CR3, 14, "ABRMOD")]
+    {
+        let text = w.bench.refused(offset, 1 << bit);
         assert!(text.contains("USART1") && text.contains(what), "{text}");
     }
 }

@@ -85,6 +85,7 @@ What changes for users of `microsim-stm32`.
   GPIO ports, SYSCFG, EXTI, USART1 and USART2. Its other peripherals have no
   models yet.
 - Adds `usart::f4`, the USART with one status register, which `microsim-py32` had.
+  It has LIN, IrDA and smartcard mode for a series whose `Traits` have `modes`.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.
 - A model behind `lacking::add` still does what it does without a clock, such as

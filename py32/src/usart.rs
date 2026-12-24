@@ -6,7 +6,7 @@
 //!
 //! The PY32F040's USARTs work the same: PY32F040 Reference Manual V0.2 chapter
 //! 30, which says the same of these modes. Its USART1 and USART2 have LIN,
-//! IrDA and smartcard mode as well. Smartcard mode is not modelled.
+//! IrDA and smartcard mode as well.
 
 use microsim_stm32::usart::f4;
 pub use microsim_stm32::usart::f4::*;
@@ -55,15 +55,8 @@ const F030: Traits = Traits {
 ///
 /// PY32F040 Reference Manual V0.2 sections 30.5.5 and 30.5.6.
 const F040: Traits = Traits {
-    cr2: &[
-        (1 << 12, "a half stop bit in USART_CR2, for smartcard mode"),
-        (!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2"),
-    ],
-    cr3: &[
-        (0b11 << 4, "USART smartcard mode (SCEN and NACK)"),
-        (1 << 14, "a reserved ABRMOD of USART_CR3"),
-        (!0x7FFF, "a reserved bit of USART_CR3"),
-    ],
+    cr2: &[(!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2")],
+    cr3: &[(1 << 14, "a reserved ABRMOD of USART_CR3"), (!0x7FFF, "a reserved bit of USART_CR3")],
     gtpr: true,
     modes: true,
     ..F030
