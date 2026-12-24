@@ -1,7 +1,12 @@
 # USB, the full-speed device interface of the PY32F07x. PY32F07X Reference Manual
 # V0.2, cited as RM, section 34.5.
 #
-# USB_FIFO, five registers from 0x20 by section 34.5.9, is not here.
+# The FIFOs are not here: a byte of endpoint n's goes through the word at
+# 0x20 + 4n, by section 34.5.9 and Puya's driver.
+#
+# V0.2 numbers the endpoints in INTR and INTRE from 5 down to 1. The Chinese
+# version V0.7, Puya's SVD and its driver have endpoint n at n places from
+# endpoint 0's.
 
 # RM section 13.1.3.
 interrupts = ["global"]

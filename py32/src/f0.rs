@@ -19,7 +19,7 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 use crate::timer::f040;
 use crate::{
     adc, comp, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio, i2c, iwdg,
-    lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
+    lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, usb, wwdg,
 };
 
 /// The PY32F030's family.
@@ -335,6 +335,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
         "usart3_f040" => (usart::add, usart::REGISTERS, usart::SIGNALS),
         "usart_f040" => (usart::add_f040, usart::F040_REGISTERS, usart::SIGNALS),
+        "usb" => (usb::add, usb::REGISTERS, &[]),
         _ => return None,
     })
 }

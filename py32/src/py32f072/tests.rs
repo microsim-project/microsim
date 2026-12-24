@@ -24,15 +24,13 @@ fn a_part_has_only_the_pins_of_its_pinout() {
     }
 }
 
-/// Reference manual V0.2 section 3.2 has the addresses of CAN and the USB
-/// device. They have no model.
+/// Reference manual V0.2 section 3.2 has the address of CAN, which has no
+/// model.
 #[test]
 fn a_peripheral_without_a_model_faults() {
-    for (name, address) in [("CAN", 0x4000_6400), ("USB", 0x4000_5C00)] {
-        let mut mcu = Standalone::new(device()).unwrap();
-        let fault = mcu.read(address, Size::Word).unwrap_err();
-        assert!(fault.to_string().contains(name), "{fault}");
-    }
+    let mut mcu = Standalone::new(device()).unwrap();
+    let fault = mcu.read(0x4000_6400, Size::Word).unwrap_err();
+    assert!(fault.to_string().contains("CAN"), "{fault}");
 }
 
 /// Reference manual V0.2 sections 8.5.14 to 8.5.16: USBEN, CANEN and DACEN are

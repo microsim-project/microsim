@@ -387,7 +387,6 @@ fn ctl1_cannot_change_while_the_ctc_counts() {
 #[test]
 fn what_the_ctc_does_not_do_is_refused() {
     for (ctl1, ctl0, what) in [
-        (CTL1_RESET, CNTEN, "the USB device's SOF"),
         (CTL1 | REFSEL, CNTEN, "a reserved REFSEL"),
         (999, CNTEN, "with CKLIM or RLVALUE at 0"),
         (2 << 16, CNTEN, "with CKLIM or RLVALUE at 0"),

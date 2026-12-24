@@ -25,8 +25,7 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - CNTEN with REFSEL at the USB device's SOF, which has no model, or
-//!   reserved, or with CKLIM or RLVALUE at 0
+//! - CNTEN with REFSEL reserved, or with CKLIM or RLVALUE at 0
 //! - SWREFPUL in the write that sets CNTEN
 //! - a pulse while the PLL is off or not locked
 //! - a change of CTC_CTL1 while CNTEN is set, which section 9.4.2 rules out
@@ -48,6 +47,7 @@ use microsim_stm32::{
 };
 
 use crate::rcc::calibration::{LSE_CLOCK, MIDDLE, PLL_CLOCK, TRIM};
+use crate::usb::SOF_PULSE;
 
 /// Offsets of the registers.
 pub mod reg {
@@ -117,7 +117,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gate: cx.gate(name),
         irq,
         pll: cx.signal(PLL_CLOCK),
-        references: [cx.signal(&format!("{name}_SYNC")), cx.signal(LSE_CLOCK)],
+        references: [
+            cx.signal(&format!("{name}_SYNC")),
+            cx.signal(LSE_CLOCK),
+            cx.signal(SOF_PULSE),
+        ],
         trim_drivers,
         control: 0,
         trim: MIDDLE,
@@ -191,7 +195,7 @@ pub struct Regs {
     /// The net of the PLL's clock.
     pll: NetId,
     /// The nets of the references, by REFSEL.
-    references: [NetId; 2],
+    references: [NetId; 3],
     trim_drivers: [DriverId; 7],
     /// AUTOTRIM, CNTEN and the enables of CTC_CTL0.
     control: u32,
@@ -409,7 +413,6 @@ impl Regs {
                 return refused("the CTC with CKLIM or RLVALUE at 0 in CTC_CTL1");
             }
             let net = match (self.ctl1 & REFSEL) >> 28 {
-                0b10 => return refused("the USB device's SOF as the CTC's reference (REFSEL)"),
                 0b11 => return refused("a reserved REFSEL in CTC_CTL1"),
                 select => self.references[select as usize],
             };
