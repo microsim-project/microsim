@@ -89,6 +89,15 @@ impl FlashLimits {
     /// and 2 wait states.
     pub const F3: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000, 72_000_000]]);
 
+    /// RM0456 rev 7 table 54, for LPM = 0: VCORE ranges 1 to 4, with 0 to 4
+    /// wait states.
+    pub const U5: FlashLimits = FlashLimits(&[
+        &[32_000_000, 64_000_000, 96_000_000, 128_000_000, 160_000_000],
+        &[30_000_000, 60_000_000, 90_000_000, 110_000_000],
+        &[24_000_000, 48_000_000, 55_000_000],
+        &[12_000_000, 25_000_000],
+    ]);
+
     /// The limits `ranges`, a list for each voltage range from range 1, of
     /// the highest HCLK frequency in Hz with 0, 1 and more wait states.
     pub const fn new(ranges: &'static [&'static [u64]]) -> FlashLimits {

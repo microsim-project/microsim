@@ -3,12 +3,12 @@
 //! The files cite their sources: the reference manual RM0456 and the
 //! datasheet of each chip, such as DS14216 for the STM32U545xx.
 //!
-//! The series has a Cortex-M33 core, which has no model yet. So a chip of it
-//! is a description only, and [`Mcu`](crate::Mcu) cannot be built from it.
+//! The series has a Cortex-M33 core, so its chips are built as a
+//! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
 
 use microsim_desc::Chip;
 
-use crate::Error;
+use crate::{Error, Model};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/u5/family.toml");
@@ -88,4 +88,10 @@ pub fn load(chip: &str) -> Result<Chip, Error> {
 /// The STM32U545xx, as its description files give it.
 pub fn stm32u545() -> Result<Chip, Error> {
     load(STM32U545_FILE)
+}
+
+/// The model for a kind of peripheral of the series, if there is one. None has
+/// one yet.
+pub(crate) fn model(_kind: &str) -> Option<Model> {
+    None
 }

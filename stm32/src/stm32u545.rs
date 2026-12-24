@@ -1,0 +1,33 @@
+//! The STM32U545, built from its description in `chips/u5`.
+//!
+//! None of its peripherals has a model yet. Each stops the run when touched,
+//! naming the register.
+//!
+//! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one. That
+//! runs instructions, but has no exceptions yet. TrustZone is off, as TZEN is 0
+//! in the option bytes as shipped, and another value is refused.
+
+use std::sync::OnceLock;
+
+pub use microsim_arm::v8m::{Mcu, Standalone};
+
+pub use crate::{Config, Param, Stop};
+use crate::{Description, Error, Family};
+
+/// The part that [`device`] is: the STM32U545 with 512 KiB of flash in an
+/// LQFP64 with the SMPS, as on the NUCLEO-U545RE-Q.
+pub const PART: &str = "STM32U545RETQ";
+
+/// A part of the STM32U545, such as `"STM32U545RETQ"`.
+pub fn part(name: &str) -> Result<Description, Error> {
+    Description::new(Family::U5, &crate::u5::stm32u545()?, name)
+}
+
+/// The STM32U545 as [`PART`].
+pub fn device() -> &'static Description {
+    static DEVICE: OnceLock<Description> = OnceLock::new();
+    DEVICE.get_or_init(|| part(PART).unwrap_or_else(|error| panic!("{error}")))
+}
+
+#[cfg(test)]
+mod tests;

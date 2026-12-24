@@ -110,7 +110,7 @@ impl Traits {
 pub struct Times {
     /// tRSTTEMPO, how long the chip stays in reset after power-on, if at all.
     pub temporization: Option<Time>,
-    /// VNF(NRST), the shortest pulse on NRST that is not filtered.
+    /// The shortest pulse on NRST that is not filtered, such as VNF(NRST).
     ///
     /// The model resets the chip for any pulse, and a shorter one than this is
     /// a finding, as the chip may miss it. An STM32 filters only those of up to

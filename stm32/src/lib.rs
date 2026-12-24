@@ -10,8 +10,8 @@
 //! [`microsim_desc`]. [`c0`] has the STM32C0 series' files, [`g0`] the
 //! STM32G0 series', [`f3`] the STM32F3 series' and [`u5`] the STM32U5 series'.
 //! The STM32F3 has an ARMv7-M core, so its chips are built as a [`v7m::Mcu`],
-//! those of the STM32C0 and STM32G0 as an [`Mcu`]. The STM32U5's core has no
-//! model yet, so its chips are only described.
+//! those of the STM32U5 with their ARMv8-M core as a [`v8m::Mcu`], and those of
+//! the STM32C0 and STM32G0 as an [`Mcu`].
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use microsim_arm::mcu::{Builder, Describe, Layout};
-use microsim_arm::v7m;
+use microsim_arm::{v7m, v8m};
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPad, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
@@ -83,6 +83,7 @@ pub mod spi;
 pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32g071;
+pub mod stm32u545;
 pub mod strength;
 pub mod syscfg;
 pub mod tamp;
@@ -557,8 +558,8 @@ pub struct Description {
     pub options: Vec<Fuse>,
     /// tRSTTEMPO, the chip's parameter of that name: see [`reset`].
     pub temporization: Limits<Time>,
-    /// VNF(NRST), the shortest pulse on NRST that is not filtered, the chip's
-    /// parameter of that name.
+    /// The shortest pulse on NRST that is not filtered, the chip's parameter
+    /// that [`Family::nrst_pulse`] names.
     pub nrst_pulse: Limits<Time>,
     /// The HSI's frequency, the chip's parameter that [`Family::hsi`] names:
     /// see [`hsi`].
@@ -566,6 +567,9 @@ pub struct Description {
     /// The HSI's start-up time, the chip's parameter that [`Family::hsi`]
     /// names.
     pub hsi_start_up: Limits<Time>,
+    /// The MSI's frequency after reset, the chip's parameter that
+    /// [`Family::msi`] names, on a chip that starts from the MSI.
+    pub msi_frequency: Option<Limits<Frequency>>,
     /// fLSI, the chip's parameter of that name: see [`lsi`].
     pub lsi_frequency: Limits<Frequency>,
     /// The LSI's start-up time, the chip's parameter that
@@ -610,12 +614,24 @@ impl Description {
 }
 
 /// A chip's core, which decides the type of the chip that is built: an
-/// [`Mcu`] around the ARMv6-M core, or a [`v7m::Mcu`] around the ARMv7-M
-/// one.
+/// [`Mcu`] around the ARMv6-M core, a [`v7m::Mcu`] around the ARMv7-M one or a
+/// [`v8m::Mcu`] around the ARMv8-M one.
 #[derive(Clone, Copy, Debug)]
 pub enum CoreConfig {
     Armv6m(microsim_arm::Config),
     Armv7m(v7m::Config),
+    Armv8m(v8m::Config),
+}
+
+impl CoreConfig {
+    /// Why a chip with this core is not built around another.
+    fn other(self) -> &'static str {
+        match self {
+            CoreConfig::Armv6m(_) => "its core is ARMv6-M: build it as an Mcu",
+            CoreConfig::Armv7m(_) => "its core is ARMv7-M: build it as a v7m::Mcu",
+            CoreConfig::Armv8m(_) => "its core is ARMv8-M: build it as a v8m::Mcu",
+        }
+    }
 }
 
 /// An RCC clock enable bit.
@@ -740,11 +756,17 @@ pub struct Family {
     pub modelled_options: &'static [&'static str],
     /// The HSI: see [`hsi`].
     pub hsi: hsi::Symbols,
+    /// The symbol of the frequency that the MSI has after reset, for a family
+    /// whose chips start from the MSI. The others start from the HSI.
+    pub msi: Option<&'static str>,
     /// The symbol of the LSI's start-up time, as the datasheets write it.
     pub lsi_start_up: &'static str,
     /// What a value of the option NRST_MODE makes of the pin that carries
     /// NRST, or why the value is refused.
     pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
+    /// The symbol of the shortest pulse on NRST that is not filtered, as the
+    /// datasheets write it.
+    pub nrst_pulse: &'static str,
     /// What the reset logic has of its own.
     pub reset: reset::Traits,
     /// The bits of SYSCFG that put a GPIO on the pin of another.
@@ -804,8 +826,10 @@ impl Family {
         modelled_options: &[],
         // DS13867 rev 4 table 41.
         hsi: hsi::Symbols { hz: 48_000_000, frequency: "fHSI48", start_up: "tsu(HSI48)" },
+        msi: None,
         lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
+        nrst_pulse: "VNF(NRST)",
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         strengths: syscfg::FAST_MODE_PLUS,
@@ -832,8 +856,10 @@ impl Family {
         modelled_options: &[],
         // DS12232 rev 5 table 41.
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
+        msi: None,
         lsi_start_up: "tSU(LSI)",
         nrst_mode: reset::NrstMode::from_option,
+        nrst_pulse: "VNF(NRST)",
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         strengths: syscfg::G0_FAST_MODE_PLUS,
@@ -863,11 +889,13 @@ impl Family {
         modelled_options: &[],
         // DocID026415 rev 5 table 40.
         hsi: hsi::Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
+        msi: None,
         // DocID026415 rev 5 table 41.
         lsi_start_up: "tsu(LSI)",
         // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
         // own.
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
+        nrst_pulse: "VNF(NRST)",
         reset: reset::Traits::STM32,
         remaps: &[],
         strengths: syscfg::f3::FAST_MODE_PLUS,
@@ -878,6 +906,42 @@ impl Family {
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
+        temperature_sensor: false,
+    };
+
+    pub const U5: Family = Family {
+        name: "STM32U5",
+        model: u5::model,
+        flash_limits: FlashLimits::U5,
+        // DS14216 rev 5 table 27.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0456 rev 7 section 7.9.13.
+        watchdog_option: "IWDG_SW",
+        modelled_options: &[],
+        // DS14216 rev 5 table 82.
+        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
+        // RM0456 rev 7 section 11.4: "The MSIS is used as system clock source
+        // after startup from reset, configured at 4 MHz."
+        msi: Some("fMSI"),
+        // DS14216 rev 5 table 86.
+        lsi_start_up: "tSU(LSI)",
+        // RM0456 rev 7 section 7.9.13 has no such option: NRST is a pin of its
+        // own.
+        nrst_mode: |_| Err("the STM32U5 has no option NRST_MODE".into()),
+        // DS14216 rev 5 table 102.
+        nrst_pulse: "tNF(NRST)",
+        // RM0456 rev 7 section 11.3 gives no wait after tRSTTEMPO.
+        reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
+        remaps: &[],
+        strengths: &[],
+        stops: None,
+        freezes: gate::freezes,
+        lsco_over_port: false,
+        rtc_domain_output: None,
+        factory: &[],
+        calibration: |_, _| Vec::new(),
+        unique_id: None,
         temperature_sensor: false,
     };
 }
@@ -1031,7 +1095,6 @@ impl Description {
     pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
         let pwr = chip.peripherals.iter().find(|peripheral| peripheral.name == "PWR");
         let stops = stops(family, pwr.map(|pwr| pwr.kind.as_str()));
-        let (config, reset_hz) = core_config(chip, stops.is_some())?;
         let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
             return error(format!("{} has no part {part}", chip.name));
         };
@@ -1044,6 +1107,8 @@ impl Description {
                 None => error(format!("{} gives no size for its {name}", part.name)),
             }
         };
+        let flash = memory("flash")?;
+        let (config, reset_hz) = core_config(chip, stops.is_some(), flash.0)?;
         let peripherals = peripherals(family, chip)?;
         let (pins, bonds) = pins(chip, &part.package)?;
         Ok(Description {
@@ -1051,7 +1116,7 @@ impl Description {
             family,
             core: config,
             reset_hz,
-            flash: memory("flash")?,
+            flash,
             ram: memory("sram")?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
@@ -1066,9 +1131,10 @@ impl Description {
             rtc_outputs: [pad_with("RTC_OUT1", chip, &pins)?, pad_with("RTC_OUT2", chip, &pins)?],
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
-            nrst_pulse: time(chip, "VNF(NRST)")?,
+            nrst_pulse: time(chip, family.nrst_pulse)?,
             hsi_frequency: frequency(chip, family.hsi.frequency)?,
             hsi_start_up: time(chip, family.hsi.start_up)?,
+            msi_frequency: family.msi.map(|symbol| frequency(chip, symbol)).transpose()?,
             lsi_frequency: frequency(chip, "fLSI")?,
             lsi_start_up: time(chip, family.lsi_start_up)?,
             chip: chip.name.clone(),
@@ -1105,8 +1171,11 @@ fn stops(family: Family, pwr: Option<&str>) -> Option<fn(&str) -> bool> {
 
 /// The config of `chip`'s core, and the core's clock after reset.
 ///
-/// With `deep_sleep` the core leaves deep sleep to the chip's peripherals.
-fn core_config(chip: &Chip, deep_sleep: bool) -> Result<(CoreConfig, u64), Error> {
+/// With `deep_sleep` the core leaves deep sleep to the chip's peripherals. An
+/// ARMv8-M core has its vector table at the start of the flash, `flash`, after
+/// reset: the U5's is at the address in the option NSBOOTADD0, which is that as
+/// shipped (RM0456 rev 7 table 25), and a config refuses another.
+fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig, u64), Error> {
     let config = match &chip.core {
         Core::Arm(core) => (
             CoreConfig::Armv6m(microsim_arm::Config {
@@ -1134,6 +1203,16 @@ fn core_config(chip: &Chip, deep_sleep: bool) -> Result<(CoreConfig, u64), Error
                 mpu: core.mpu,
                 stop_on_hard_fault: false,
                 deep_sleep,
+            }),
+            core.reset_hz,
+        ),
+        Core::Armv8m(core) => (
+            CoreConfig::Armv8m(v8m::Config {
+                cpuid: core.cpuid,
+                priority_bits: core.priority_bits,
+                init_vtor: flash,
+                dsp: core.dsp,
+                fpu: core.fpu,
             }),
             core.reset_hz,
         ),
@@ -1932,10 +2011,7 @@ impl Describe for Config {
         wiring: Wiring,
     ) -> Result<Builder, BuildError> {
         let CoreConfig::Armv6m(core) = self.device.core else {
-            return Err(BuildError::Config {
-                chip: self.device.name.clone(),
-                why: "its core is ARMv7-M: build it as a v7m::Mcu".into(),
-            });
+            return Err(self.other_core());
         };
         (*self).with_core(sim, wiring, core)
     }
@@ -1955,16 +2031,39 @@ impl Describe<v7m::Config> for Config {
         wiring: Wiring,
     ) -> Result<Builder<v7m::Config>, BuildError> {
         let CoreConfig::Armv7m(core) = self.device.core else {
-            return Err(BuildError::Config {
-                chip: self.device.name.clone(),
-                why: "its core is ARMv6-M: build it as an Mcu".into(),
-            });
+            return Err(self.other_core());
+        };
+        (*self).with_core(sim, wiring, core)
+    }
+}
+
+impl Describe<v8m::Config> for Config {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.device.supplies.clone()
+    }
+
+    /// The chip, with the pins that `wiring` names, such as `PA5`, on the
+    /// board's nets. Fails if the part's package has no such pin, or if its
+    /// core is not ARMv8-M.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v8m::Config>, BuildError> {
+        let CoreConfig::Armv8m(core) = self.device.core else {
+            return Err(self.other_core());
         };
         (*self).with_core(sim, wiring, core)
     }
 }
 
 impl Config {
+    /// The error of building the chip around a core that is not its own.
+    fn other_core(&self) -> BuildError {
+        let why = self.device.core.other().into();
+        BuildError::Config { chip: self.device.name.clone(), why }
+    }
+
     /// The chip around a core configured as `core`, whichever core that
     /// is.
     fn with_core<K>(
@@ -2010,7 +2109,7 @@ impl Config {
             true => None,
             false => Some(time("tRSTTEMPO", &device.temporization)?),
         };
-        let shortest_pulse = time("VNF(NRST)", &device.nrst_pulse)?;
+        let shortest_pulse = time(device.family.nrst_pulse, &device.nrst_pulse)?;
         let reset_times = reset::Times { temporization, shortest_pulse };
         let times = device.parameters.iter().filter_map(|parameter| {
             let (symbol, limits) = (&parameter.symbol, parameter.time()?);
@@ -2029,6 +2128,7 @@ impl Config {
         let unique_id = family.unique_id.map_or(Vec::new(), |id| id.words(id.default));
         let factory = factory::words(&[family.factory, &calibration, &unique_id, &chosen]);
         let hsi = Hsi::of(device, &params, sim, component).map_err(refused)?;
+        let msi = msi(device, &params, sim, component).map_err(refused)?;
         let lsi = Lsi::of(device, &params, sim, component).map_err(refused)?;
         let pad_drivers = pad_drivers(device, &params, sim, component).map_err(refused)?;
         let options = Options {
@@ -2036,6 +2136,7 @@ impl Config {
             irhen,
             hardware_watchdog,
             hsi,
+            msi,
             lsi,
             ground: wiring.rails.map(|rails| rails.gnd),
             factory,
@@ -2048,6 +2149,23 @@ impl Config {
         };
         describe(sim, device, core, wiring.pads, reset_times, options)
     }
+}
+
+/// The MSI of `component`, a `device` with `params`, as it is after reset, if
+/// the chip starts from it.
+fn msi(
+    device: &Description,
+    params: &Params,
+    sim: &sim::Sim,
+    component: ComponentId,
+) -> Result<Option<Rate>, String> {
+    let Some((symbol, limits)) = device.family.msi.zip(device.msi_frequency.as_ref()) else {
+        return Ok(None);
+    };
+    let frequency = params
+        .value(symbol, limits, sim, component)
+        .map_err(|error| format!("parameter {symbol}: {error}"))?;
+    Ok(Some(Rate { hz: frequency.as_hz(), nominal_hz: device.reset_hz }))
 }
 
 /// What the pads of `component`, a `device` with `params`, pull and drive
@@ -2095,6 +2213,20 @@ impl Describe<v7m::Config> for &'static Description {
     }
 }
 
+impl Describe<v8m::Config> for &'static Description {
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.supplies.clone()
+    }
+
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v8m::Config>, BuildError> {
+        Describe::<v8m::Config>::describe(Box::new(Config::new(*self)), sim, wiring)
+    }
+}
+
 /// The board's nets with each also under the other pads of its pin. Refused
 /// if the board puts a pin's pads on different nets.
 fn bond(
@@ -2130,6 +2262,8 @@ struct Options {
     /// IWDG_SW is 0: the watchdog runs from reset.
     hardware_watchdog: bool,
     hsi: Hsi,
+    /// The MSI as it is after reset, on a chip that starts from it.
+    msi: Option<Rate>,
     lsi: Lsi,
     /// The net of the board's ground.
     ground: Option<NetId>,
@@ -2161,6 +2295,7 @@ fn describe<K>(
         irhen,
         hardware_watchdog,
         hsi,
+        msi,
         lsi,
         ground,
         factory,
@@ -2171,19 +2306,22 @@ fn describe<K>(
         words,
         revision,
     } = options;
-    let mut builder = Builder::new(&chip.name, core, hsi.rate.derived(chip.reset_hz));
+    let mut builder =
+        Builder::new(&chip.name, core, msi.unwrap_or(hsi.rate).derived(chip.reset_hz));
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
-    // Booting from main flash shows it at address 0 too.
+    // Booting from main flash shows it at address 0 too, but on a chip whose
+    // core has its vector table in the flash itself. On the U5, address 0 is
+    // for external memories (RM0456 rev 7 table 3).
     //
     // The option bytes as shipped, nBOOT_SEL and nBOOT0 at 1, boot from
     // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
     // refuses other values.
     // TODO: the other boot modes (system memory, SRAM).
-    builder
-        .memory("flash", flash, flash_size, false, 0xFF)
-        .alias(0, "flash")
-        .memory("ram", ram, ram_size, true, 0);
+    builder.memory("flash", flash, flash_size, false, 0xFF).memory("ram", ram, ram_size, true, 0);
+    if !matches!(chip.core, CoreConfig::Armv8m(_)) {
+        builder.alias(0, "flash");
+    }
     let board = bond(chip, board)?;
     let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, (hsi, lsi));
     cx.board = board;

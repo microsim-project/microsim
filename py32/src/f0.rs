@@ -36,9 +36,11 @@ pub const FAMILY: Family = Family {
     modelled_options: &["BOR_EN", "BOR_LEV", "RDP"],
     // Datasheet V1.8 table 5-15.
     hsi: Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tStab(HSI)" },
+    msi: None,
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
     nrst_mode,
+    nrst_pulse: "VNF(NRST)",
     // Reference manual V1.6 section 7.1.3: "the reset generated inside the
     // chip is not output on the NRST pin". No document gives a wait after
     // tRSTTEMPO.

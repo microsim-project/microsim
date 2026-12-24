@@ -1,0 +1,167 @@
+use microsim_asm::thumb_asm;
+use microsim_core::chip::BuildError;
+use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_loader::{EM_ARM, parse_elf};
+
+use super::*;
+use crate::CoreConfig;
+
+/// The fault `fault` in U1, the chip as [`PART`].
+fn in_u1(fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    Fault::Component { component, fault }
+}
+
+/// The chip running the program `elf` from its first instruction, right at
+/// power-on.
+fn running(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// Why the chip is not built as `config` has it.
+fn refused(config: Config) -> String {
+    match Standalone::new(config).err() {
+        Some(BuildError::Config { why, .. }) => why,
+        other => panic!("{other:?} is not a refused config"),
+    }
+}
+
+/// RM0456 rev 7 table 45 and section 2.3.3: flash from 0x0800_0000, and SRAM1
+/// and SRAM2 as 256 Kbytes from 0x2000_0000. DS14216 rev 5 table 2: 512 Kbytes
+/// of flash.
+#[test]
+fn the_part_has_the_flash_and_sram_of_its_size() {
+    assert_eq!(device().flash, (0x0800_0000, 0x8_0000));
+    assert_eq!(device().ram, (0x2000_0000, 0x4_0000));
+}
+
+#[test]
+fn a_part_the_chip_does_not_have_is_refused() {
+    let error = part("STM32U545CCT").unwrap_err();
+    assert_eq!(error.message, "STM32U545 has no part STM32U545CCT");
+}
+
+/// ES0587 rev 6: a Cortex-M33 r0p4. RM0456 rev 7 section 22.1: "4 bits of
+/// interrupt priority used". DS14216 rev 5 section 3.1: with the FPU and the
+/// DSP instructions.
+#[test]
+fn the_core_is_a_cortex_m33_with_the_fpu_and_16_priorities() {
+    let CoreConfig::Armv8m(core) = device().core else { panic!("not an ARMv8-M core") };
+    assert_eq!((core.cpuid, core.priority_bits), (0x410F_D214, 4));
+    assert_eq!((core.dsp, core.fpu), (true, true));
+}
+
+/// RM0456 rev 7 section 11.4: "The MSIS is used as system clock source after
+/// startup from reset, configured at 4 MHz." DS14216 rev 5 table 83: that is
+/// 3.98 to 4.06 MHz on a real chip.
+#[test]
+fn the_core_starts_on_the_msi_at_4_mhz() {
+    let spin = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
+    let cycles_in_1_ms = |config: Config| {
+        let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+        mcu.load(&parse_elf(spin, EM_ARM).unwrap()).unwrap();
+        mcu.advance_to(microsim_core::sim::Time::from_ms(1)).unwrap();
+        mcu.cpu.now()
+    };
+    let typical = cycles_in_1_ms(Config::new(device()).params(Param::Typical));
+    assert!((3_997..=4_003).contains(&typical), "{typical} cycles");
+    let fastest = cycles_in_1_ms(Config::new(device()).params(Param::Maximum));
+    assert!((4_057..=4_063).contains(&fastest), "{fastest} cycles");
+}
+
+/// RM0456 rev 7 table 25: with TZEN, NBOOT0 and NSWBOOT0 as shipped and BOOT0
+/// low, the core boots from the address in NSBOOTADD0, the flash. Table 3:
+/// address 0 is for external memories, so nothing answers there.
+#[test]
+fn the_core_starts_in_the_flash_and_nothing_is_at_address_0() {
+    let boot = Config::new(device()).option_value("NSBOOTADD0") << 7;
+    let CoreConfig::Armv8m(core) = device().core else { panic!("not an ARMv8-M core") };
+    assert_eq!((boot, core.init_vtor), (0x0800_0000, 0x0800_0000));
+    let mut mcu = running(LOAD);
+    mcu.cpu.r[0] = 0;
+    let fault = ComponentFault::BadDataAddress { addr: 0 };
+    assert_eq!(mcu.step(), Err(in_u1(fault)));
+}
+
+/// TrustZone and other boot addresses are not modelled.
+#[test]
+fn options_that_are_not_modelled_are_refused() {
+    for (option, value) in [("TZEN", 1), ("NSBOOTADD0", 0x40_0000), ("NSWBOOT0", 0)] {
+        let why = refused(Config::new(device()).option(option, value));
+        assert!(why.contains(option), "{why}");
+    }
+    let why = refused(Config::new(device()).option("IWDG_SW", 0));
+    assert!(why.contains("the IWDG has no model"), "{why}");
+}
+
+/// A chip with an ARMv8-M core is not built around another core.
+#[test]
+fn the_chip_is_built_around_its_own_core_only() {
+    let why = "its core is ARMv8-M: build it as a v8m::Mcu";
+    let error = Some(BuildError::Config { chip: PART.into(), why: why.into() });
+    assert_eq!(crate::Standalone::new(device()).err(), error);
+    assert_eq!(microsim_arm::v7m::Standalone::new(device()).err(), error);
+}
+
+/// Loads a word from the address in r0.
+const LOAD: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r1, [r0]
+        b .
+    "
+);
+
+/// Every register of every peripheral stops the run, on a read and on a write
+/// of its width, with a fault that names the peripheral and the register.
+#[test]
+fn every_peripheral_register_faults_by_name() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, loads
+            .thumb_func
+        loads:
+            ldrb r1, [r0]
+            ldrh r1, [r0]
+            ldr r1, [r0]
+            strb r1, [r0]
+            strh r1, [r0]
+            str r1, [r0]
+        "
+    );
+    let elf = parse_elf(elf, EM_ARM).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut registers = 0;
+    for peripheral in &device().peripherals {
+        for register in &peripheral.registers {
+            // Registers at one address are one in different modes. The first
+            // gives the name.
+            let at = |other: &&microsim_desc::Register| other.address == register.address;
+            let named = peripheral.registers.iter().find(at).unwrap();
+            let width = match register.size {
+                8 => 0,
+                16 => 1,
+                32 => 2,
+                size => panic!("{} has {size} bits", register.name),
+            };
+            for instruction in [width, 3 + width] {
+                mcu.load(&elf).unwrap();
+                mcu.cpu.r[0] = register.address;
+                mcu.cpu.pc += 2 * instruction;
+                let fault = PeripheralFault::NoModel {
+                    register: Some(named.name.clone()),
+                    offset: register.address - peripheral.base,
+                };
+                let peripheral = peripheral.name.clone();
+                let expected = ComponentFault::Peripheral { peripheral, fault };
+                assert_eq!(mcu.step(), Err(in_u1(expected)), "{}", register.name);
+            }
+            registers += 1;
+        }
+    }
+    assert!(registers > 1_000, "{registers} registers");
+}

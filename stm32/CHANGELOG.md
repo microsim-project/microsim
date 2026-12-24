@@ -75,8 +75,11 @@ What changes for users of `microsim-stm32`.
   `timestamp_input` and `rtc_outputs`, `PortInputs` two, `timestamp` and
   `rtc_output`, and `Shared` three, `tampts`, `tamper_events` and
   `rtc_outputs`.
-- Adds the description of the STM32U545, `u5::stm32u545`. No chip can be built
-  from it yet, as its Cortex-M33 core has no model.
+- Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
+  exceptions yet. None of its peripherals has a model: touching one stops the
+  run with a fault that names the register.
+- Breaking: `CoreConfig` has a new variant, `Armv8m`, `Family` two new fields,
+  `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven
