@@ -1578,8 +1578,13 @@ impl Rcc {
             ));
         }
         if value & LSEON != 0 && self.csr1 & LSEON == 0 && self.lse_ready(now) {
-            // TODO: measure on hardware: whether the oscillator starts again
-            // from the beginning when LSEON is set before LSERDY drops.
+            // TODO: model what a revision B STM32G071 on a NUCLEO-G071RB does.
+            // It samples LSEON every second LSE cycle, counted from LSERDY's
+            // rise. A clear that no sample sees changes nothing. A clear that
+            // one sees stops the LSE, and LSERDY drops 4 LSE cycles later, so
+            // 5 to 6 after the clear. LSEON set again after that sample starts
+            // the LSE from the drop, with its whole start-up time. Measure the
+            // C031.
             return Err(self.refused(
                 "setting RCC_CSR1's LSEON again before LSERDY drops",
                 "setting RCC_BDCR's LSEON again before LSERDY drops",
