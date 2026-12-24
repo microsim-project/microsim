@@ -216,12 +216,11 @@ fn no_model(peripheral: &str, register: &str, offset: u32) -> Result<(), Fault> 
     Err(Fault::Component { component, fault })
 }
 
-/// RM0383 rev 4 section 4.4.1: CRC_DR is at offset 0. Section 22.16.4: OTG_FS's
-/// OTG_FS_DCTL is at 0x804. Section 20.5.1: SPI_CR1 is at offset 0, and table
-/// 37 gives SPI5 vector 85, past the lines a chip reaches.
+/// RM0383 rev 4 section 22.16.4: OTG_FS's OTG_FS_DCTL is at 0x804. Section
+/// 20.5.1: SPI_CR1 is at offset 0, and table 37 gives SPI5 vector 85, past the
+/// lines a chip reaches.
 #[test]
 fn a_peripheral_without_a_model_names_the_register() {
-    assert_eq!(load_from(0x4002_3000), no_model("CRC", "DR", 0));
     assert_eq!(load_from(0x5000_0804), no_model("OTG_FS", "DCTL", 0x804));
     assert_eq!(load_from(0x4001_5000), no_model("SPI5", "CR1", 0));
 }

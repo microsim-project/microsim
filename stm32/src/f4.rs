@@ -10,8 +10,8 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, exti, flash,
-    gpio, pwr, rcc, syscfg, timer, usart,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, exti,
+    flash, gpio, iwdg, pwr, rcc, syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -64,9 +64,11 @@ pub fn stm32f411xe() -> Result<Chip, Error> {
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match kind {
+        "crc" => (crc::fixed::add, crc::fixed::REGISTERS, &[]),
         "exti" => (exti::f4::add, exti::f4::REGISTERS, &[]),
         "flash" => (flash::f4::add, flash::f4::REGISTERS, &[]),
         "gpio" => (gpio::add, gpio::F4_REGISTERS, &[]),
+        "iwdg" => (iwdg::add_f4, iwdg::F4_REGISTERS, &[]),
         "pwr" => (pwr::f4::add, pwr::f4::REGISTERS, &[]),
         "rcc" => (
             rcc::f4::add,
@@ -81,6 +83,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim10" => (TIM10, timer::F4_TIM10_REGISTERS, timer::TIM14_SIGNALS),
         "tim11" => (TIM11, timer::F4_TIM11_REGISTERS, timer::TIM14_SIGNALS),
         "usart" => (usart::f4::add, usart::f4::REGISTERS, usart::f4::SIGNALS),
+        "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })

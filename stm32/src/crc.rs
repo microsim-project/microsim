@@ -31,6 +31,8 @@
 //! write to it. That chip also keeps bit 1 of CRC_CR, which section 6.4.3 has
 //! reserved, and what it does is not known.
 //!
+//! The STM32F4's has a fixed polynomial: see [`fixed`].
+//!
 //! Not modelled, and a fault: accesses narrower than a word to registers
 //! other than CRC_DR, and to CRC_DR other than right-aligned ones (section
 //! 15.4); an even polynomial, which section 15.3.3 says is not supported,
@@ -45,6 +47,8 @@ use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+
+pub mod fixed;
 
 pub mod reg {
     pub const DR: u32 = 0x00;

@@ -32,4 +32,7 @@ pub fn device() -> &'static Description {
 mod tests;
 
 #[cfg(test)]
+mod system_tests;
+
+#[cfg(test)]
 mod timer_tests;

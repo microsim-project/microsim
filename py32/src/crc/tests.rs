@@ -1,9 +1,10 @@
 //! CRC tests against the PY32F030 Reference Manual V1.6 ("RM").
 
 use microsim_asm::thumb_asm;
+use microsim_core::peripheral::Size;
 use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::crc::{RESET, reg};
 
-use super::*;
 use crate::testing::{Bench, RCC_AHBENR};
 
 const CRC: u32 = 0x4002_3000;
@@ -135,5 +136,5 @@ fn what_the_unit_does_not_take_is_refused() {
     // CRC_INIT and CRC_POL, which the STM32C0 has.
     assert!(b.unreadable(0x10).contains("CRC"));
     assert!(b.refused(0x14, 0).contains("CRC"));
-    assert!(Bench::new(CRC).unreadable(reg::DR).contains("RCC_AHBENR"));
+    assert!(Bench::new(CRC).unreadable(reg::DR).contains("its clock disabled in RCC"));
 }

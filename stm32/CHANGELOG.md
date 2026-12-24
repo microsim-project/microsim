@@ -61,8 +61,8 @@ What changes for users of `microsim-stm32`.
   run with a fault that names the register.
 - Adds the STM32F411, as `stm32f411`. It models RCC with the clock outputs
   MCO1 and MCO2, PWR without its low-power modes, FLASH_ACR, the GPIO ports,
-  SYSCFG, EXTI, TIM1 to TIM5, TIM9 to TIM11, USART1 and USART2. Its other
-  peripherals have no models yet.
+  SYSCFG, EXTI, TIM1 to TIM5, TIM9 to TIM11, the IWDG, the WWDG, the CRC,
+  USART1 and USART2. Its other peripherals have no models yet.
 - The fault of a GPIO port without its clock names RCC, not RCC_IOPENR, which
   only some series have.
 - STM32G071: models SYSCFG, with SYSCFG_CFGR1, SYSCFG_CFGR2, the interrupt

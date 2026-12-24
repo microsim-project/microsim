@@ -36,6 +36,10 @@
 // counter of a hardware watchdog, as the model does, when section 22.4.1
 // gives IWDG_KR's reset value as "reset by Standby mode".
 //!
+//! The STM32F4's has no window (RM0383 rev 4 chapter 15). An update there while
+//! PCLK1 is below twice the LSI's frequency is a finding (ES0287 rev 6 sections
+//! 2.7.3 and 2.7.4).
+//!
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
 //! the watchdog is started, when the LSI need not run, or while the update
 //! of a value before is under way, which section 22.4.4 rules out, and byte
@@ -62,10 +66,10 @@
 // TODO: measure on hardware: IWDG_RLR and IWDG_WINR after Standby, and what a
 // reload loads then.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -106,6 +110,11 @@ pub enum Updates {
     Lsi(u64),
 }
 
+/// An erratum of the STM32F411. The model completes the update all the same.
+const SLOW_APB: &str = "an update of IWDG_PR or IWDG_RLR with the APB clock below twice the \
+                        LSI's frequency, which the hardware never completes (ES0287 rev 6 \
+                        sections 2.7.3 and 2.7.4)";
+
 /// The LSI edges or counter steps an update takes on the C0 and the G0: "up
 /// to five" (RM0490 rev 6 section 22.4.4).
 const UPDATE_CYCLES: u64 = 5;
@@ -124,6 +133,27 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     add_with(description, cx, true, Updates::CounterSteps);
 }
 
+/// The registers of the STM32F4's IWDG, which has no window, with the reset
+/// values of RM0383 rev 4 section 15.4.
+pub const F4_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "KR", offset: reg::KR, reset: Some(0) },
+    ModelledRegister { name: "PR", offset: reg::PR, reset: Some(0) },
+    ModelledRegister { name: "RLR", offset: reg::RLR, reset: Some(FULL) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+];
+
+/// Add the IWDG of the STM32F4, without a window.
+///
+/// RM0383 rev 4 section 15.4.4: an update "takes up to 5 RC 40 kHz cycles",
+/// whatever the prescaler.
+// TODO: measure on hardware: how long an update takes on the F411. The manual
+// of the F303 gives 5 cycles too, and the chip takes 6.
+pub fn add_f4(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let mut regs = Regs::new(description, false, Updates::Lsi(5));
+    regs.needs_fast_apb = true;
+    add_regs(description, cx, regs);
+}
+
 /// Add the IWDG of the STM32F3, whose updates take 6 LSI edges: see
 /// [`Updates::Lsi`].
 pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
@@ -138,7 +168,10 @@ pub fn add_with(
     window: bool,
     updates: Updates,
 ) {
-    let regs = Regs::new(description, window, updates);
+    add_regs(description, cx, Regs::new(description, window, updates));
+}
+
+fn add_regs(description: &PeripheralDescription, cx: &mut Context, regs: Regs) {
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -161,6 +194,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 bus.hold_in_reset(Reset::Watchdog);
                 return None;
             }
+            regs.check_apb(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -195,6 +229,9 @@ pub struct Regs {
     window: bool,
     /// How long an update takes.
     timing: Updates,
+    /// Whether an update needs PCLK at twice the LSI's frequency: see
+    /// [`SLOW_APB`].
+    needs_fast_apb: bool,
     started: bool,
     /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
     unlocked: bool,
@@ -225,6 +262,7 @@ impl Regs {
             names: Names::new(description),
             window,
             timing,
+            needs_fast_apb: false,
             started: false,
             unlocked: false,
             pr: 0,
@@ -352,6 +390,19 @@ impl Regs {
         let lsi = Regs::lsi(cx);
         let timeout = self.timeout().and_then(|edge| lsi.edge(edge));
         timeout.is_some_and(|timeout| timeout <= Regs::now(cx))
+    }
+
+    /// Report updates under way while PCLK is too slow for them.
+    fn check_apb(&self, cx: &mut BusCx) {
+        if !self.needs_fast_apb || self.updates.is_empty() {
+            return;
+        }
+        let shared = cx.shared::<Shared>();
+        let pclk = shared.clocks.hclk() / shared.clocks.apb_divider();
+        if pclk < 2 * shared.lsi.hz() {
+            let time = Regs::now(cx);
+            cx.report(Finding::erratum(time, SLOW_APB));
+        }
     }
 
     /// The cycle at which the counter runs out or the next update completes.

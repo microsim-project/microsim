@@ -54,7 +54,8 @@
 //! The STM32F3's WWDG is the same, with WDGTB in bits 8:7 of WWDG_CFR, and on
 //! PCLK1 (RM0316 rev 10 chapter 26). It has no option WWDG_SW. A revision Y
 //! STM32F303RET6 on a NUCLEO-F303RE resets 32.8 ms after WDGA is set with T at
-//! 0x7F, WDGTB at 0 and PCLK1 at 8 MHz: 64 steps of 4096 PCLK1 cycles.
+//! 0x7F, WDGTB at 0 and PCLK1 at 8 MHz: 64 steps of 4096 PCLK1 cycles. The
+//! STM32F4's is as the STM32F3's (RM0383 rev 4 chapter 16).
 //!
 //! Not modelled, and a fault: byte accesses, which section 23.5 rules out, and
 //! reserved bits. The option WWDG_SW has to be as shipped, a software watchdog.
@@ -108,10 +109,11 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     add_with(description, cx, WDGTB);
 }
 
-/// WDGTB in the STM32F3's WWDG_CFR: RM0316 rev 10 section 26.5.2.
+/// WDGTB in the WWDG_CFR of the STM32F3 and the STM32F4: RM0316 rev 10 section
+/// 26.5.2 and RM0383 rev 4 section 16.6.2.
 pub const F3_WDGTB: u32 = 0b11 << 7;
 
-/// Add the WWDG of the STM32F3, with WDGTB in two bits.
+/// Add the WWDG of the STM32F3 or the STM32F4, with WDGTB in two bits.
 pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, F3_WDGTB);
 }
