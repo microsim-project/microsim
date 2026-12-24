@@ -319,6 +319,8 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "tim2" => (f040::add_tim2, timer::TIM3_REGISTERS, f040::TIM2_SIGNALS),
         "tim3_f040" => (f040::add_tim3, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
         "tim6" => (f040::add_tim6, f040::TIM6_REGISTERS, &[]),
+        "usart3_f040" => (usart::add, usart::REGISTERS, usart::SIGNALS),
+        "usart_f040" => (usart::add_f040, usart::REGISTERS, usart::SIGNALS),
         _ => return None,
     })
 }
@@ -420,6 +422,7 @@ const KINDS: &[(&str, &str)] = &[
     ("tim3_f040", include_str!("../chips/f0/tim2.toml")),
     ("tim6", include_str!("../chips/f0/tim6.toml")),
     ("usart", include_str!("../chips/f0/usart.toml")),
+    ("usart3_f040", include_str!("../chips/f0/usart_f040.toml")),
     ("usart_f002a", include_str!("../chips/f0/usart.toml")),
     ("usart_f002b", include_str!("../chips/f0/usart.toml")),
     ("usart_f040", include_str!("../chips/f0/usart_f040.toml")),

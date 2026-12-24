@@ -3,6 +3,10 @@
 //! The registers are laid out as the STM32F1's, with one status register whose
 //! flags are cleared by reading it and then using the data register. The model
 //! is [`microsim_stm32::usart::f4`], with the [`Traits`] of Puya's USART.
+//!
+//! The PY32F040's USARTs work the same: PY32F040 Reference Manual V0.2 chapter
+//! 30, which says the same of these modes. Its USART1 and USART2 have LIN,
+//! IrDA and smartcard mode as well, which are not modelled.
 
 pub use microsim_stm32::usart::f4::*;
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
@@ -20,7 +24,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
 ];
 
-const TRAITS: Traits = Traits {
+/// The PY32F030's, and the PY32F040's USART3 and USART4: "does not support lin,
+/// scen, irda" (PY32F040 Reference Manual V0.2 section 30.2).
+const F030: Traits = Traits {
     over8: [0, OVER8],
     one_bit: 0,
     gtpr: false,
@@ -40,9 +46,32 @@ const TRAITS: Traits = Traits {
     without_clock: true,
 };
 
+/// The PY32F040's USART1 and USART2, which have all functions.
+///
+/// PY32F040 Reference Manual V0.2 sections 30.5.5 and 30.5.6.
+const F040: Traits = Traits {
+    cr2: &[
+        (1 << 14 | 0b11 << 5, "USART LIN mode (LINEN, LBDIE and LBDL)"),
+        (1 << 12, "a half stop bit in USART_CR2, for smartcard mode"),
+        (!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2"),
+    ],
+    cr3: &[
+        (0b11 << 4, "USART smartcard mode (SCEN and NACK)"),
+        (0b11 << 1, "USART IrDA mode (IREN and IRLP)"),
+        (1 << 14, "a reserved ABRMOD of USART_CR3"),
+        (!0x7FFF, "a reserved bit of USART_CR3"),
+    ],
+    ..F030
+};
+
 /// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(&TRAITS, description, cx);
+    add_with(&F030, description, cx);
+}
+
+/// Add the PY32F040's USART1 or USART2.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F040, description, cx);
 }
 
 #[cfg(test)]

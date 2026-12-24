@@ -1157,7 +1157,7 @@ gate = { register = "RCC.APBENR1", bit = 17 }
 checked = true
 
 [peripheral.USART3]
-kind = "usart_f040"
+kind = "usart3_f040"
 base = 0x4000_4800
 size = 0x400
 interrupts = { global = 29 }
@@ -1165,7 +1165,7 @@ gate = { register = "RCC.APBENR1", bit = 18 }
 checked = true
 
 [peripheral.USART4]
-kind = "usart_f040"
+kind = "usart3_f040"
 base = 0x4000_4C00
 size = 0x400
 interrupts = { global = 29 }

@@ -931,5 +931,6 @@ fn a_byte_written_to_dr_is_sent() {
     assert_eq!(b.tx_history(), expected);
 }
 
+mod f040;
 mod gate;
 mod modes;
