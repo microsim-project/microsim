@@ -116,6 +116,7 @@ use std::task::Waker;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::bypass::{self, Bypass};
@@ -156,6 +157,8 @@ const PLLRDY: u32 = 1 << 25;
 /// The divider of the ADC's clock: PY32F040 Reference Manual V0.2 section
 /// 8.5.1.
 const ADC_DIV: u32 = 0b11 << 21;
+/// The signals with the bits of ADC_DIV, for the ADC.
+pub(crate) const ADC_DIVIDER: [&str; 2] = ["RCC_ADC_DIV0", "RCC_ADC_DIV1"];
 const CR_BITS: u32 = HSION | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY;
 
 // RCC_ICSCR, section 8.6.2.
@@ -725,6 +728,8 @@ pub struct Rcc {
     mco: Output,
     /// The nets of RTCCLK and HSE/32, for TIM14.
     timer_clocks: [Output; 2],
+    /// What drives [`ADC_DIVIDER`], on a chip with ADC_DIV.
+    adc_divider: Option<[DriverId; 2]>,
     /// RCC_CFGR's SW: the system clock asked for.
     sw: u32,
     pllcfgr: u32,
@@ -856,6 +861,13 @@ impl Rcc {
         let lse_needs_hse = traits.an1065 && !chip.name.ends_with("-E");
         let pll_lock = traits.pll.then(|| cx.time("tLOCK"));
         let ecscr = traits.ecscr.1;
+        let adc_divider = traits.f040.then(|| {
+            ADC_DIVIDER.map(|signal| {
+                let net = cx.signal(signal);
+                // Nothing outside the chip loads the net.
+                cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+            })
+        });
         let mut rcc = Rcc {
             traits,
             hsi: cx.hsi,
@@ -869,6 +881,7 @@ impl Rcc {
                 Output::new(mco::RTCCLK, 4, mco::Traits::UNMEASURED, cx),
                 Output::new(mco::HSE_32, 5, mco::Traits::UNMEASURED, cx),
             ],
+            adc_divider,
             sw: HSISYS,
             pllcfgr: 0,
             ecscr,
@@ -1159,6 +1172,10 @@ impl Rcc {
             self.sysclk_changes += 1;
         }
         self.tree = tree;
+        for (bit, driver) in self.adc_divider.into_iter().flatten().enumerate() {
+            let set = (tree.cr & ADC_DIV) >> ADC_DIV.trailing_zeros() >> bit & 1 != 0;
+            cx.drive(driver, if set { Drive::High } else { Drive::Low });
+        }
         Ok(())
     }
 

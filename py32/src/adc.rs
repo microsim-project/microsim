@@ -211,6 +211,8 @@ use crate::rcc::HSI;
 /// chip, which nothing outside it loads.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
+pub mod f040;
+
 pub mod reg {
     pub const ISR: u32 = 0x00;
     pub const IER: u32 = 0x04;

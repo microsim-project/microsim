@@ -1345,6 +1345,51 @@ type = "time"
 minimum = "20 us"
 checked = true
 
+# DS table 5-30: tSTART, the temperature sensor's "Start up time entering in
+# continuous mode", here tSTART(TS) apart from the comparators'.
+[parameter."tSTART(TS)"]
+type = "time"
+typical = "70 us"
+maximum = "120 us"
+checked = true
+
+# DS table 5-25: tsamp_int, the least "Sampling time for internal channels",
+# which firmware has to keep to.
+[parameter.tsamp_int]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS table 5-32: the start time of the internal reference.
+[parameter.tstart_VREFINT]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
+# DS table 5-33: the ADC's buffered reference at either voltage, and its start
+# time. Reference manual section 14.11.3 has 2.048 V and 2.5 V, and 1.5 V too.
+[parameter.VREFBUF21]
+type = "voltage"
+minimum = "2.12 V"
+typical = "2.14 V"
+maximum = "2.16 V"
+conditions = "TA = 25 C, VCCA = 3.3 V"
+checked = true
+
+[parameter.VREFBUF26]
+type = "voltage"
+minimum = "2.63 V"
+typical = "2.66 V"
+maximum = "2.69 V"
+conditions = "TA = 25 C, VCCA = 3.3 V"
+checked = true
+
+[parameter.tstart_VREFBUF]
+type = "time"
+maximum = "2 us"
+checked = true
+
 # DS table 5-28: the comparators' start-up time in high speed and in medium
 # speed mode, and that of the scaler, the divider of VCC or VREFBUF. Firmware
 # has to wait for the maxima.

@@ -144,23 +144,23 @@ pub const F040_FAMILY: Family = Family {
     modelled_options: &["IWDG_STOP", "BOR_EN", "BOR_LEV", "RDP"],
     strengths: &[],
     factory: &F040_FACTORY,
-    calibration: |_, _| Vec::new(),
+    calibration: adc::f040::calibration,
     // PY32F040 Reference Manual V0.2 section 4.2.1 has it in the 256 bytes from
     // 0x1FFF_3000, and gives no layout.
     unique_id: None,
-    temperature_sensor: false,
     ..FAMILY
 };
 
 /// The factory configuration bytes of the PY32F040 that have a model:
-/// [`rcc::F040_FACTORY`] and [`flash::F040_FACTORY`].
-const F040_FACTORY: [(u32, u32); 31] = {
-    let mut words = [(0, 0); 31];
+/// [`rcc::F040_FACTORY`], [`flash::F040_FACTORY`] and [`adc::f040::FACTORY`].
+const F040_FACTORY: [(u32, u32); 34] = {
+    let mut words = [(0, 0); 34];
     let mut index = 0;
     while index < words.len() {
         words[index] = match index {
             0..6 => rcc::F040_FACTORY[index],
-            _ => flash::F040_FACTORY[index - 6],
+            6..31 => flash::F040_FACTORY[index - 6],
+            _ => adc::f040::FACTORY[index - 31],
         };
         index += 1;
     }
@@ -303,6 +303,7 @@ fn model(kind: &str) -> Option<Model> {
 /// The same for the kinds that only the PY32F040 has.
 fn f040_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "adc_f040" => (adc::f040::add, adc::f040::REGISTERS, &[]),
         "comp_f040" => (comp::add_f040, comp::REGISTERS, comp::SIGNALS),
         "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
