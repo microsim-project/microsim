@@ -31,7 +31,8 @@
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
 //! watchdogs, the RTC, the timers, the LPTIM, the USARTs, the SPIs, the I2Cs,
-//! the ADC, the comparators and the operational amplifiers have models.
+//! the ADC, the comparators, the operational amplifiers and the divider have
+//! models.
 //!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the
@@ -48,6 +49,7 @@ pub mod blueprint;
 pub mod comp;
 pub mod crc;
 pub mod dbg;
+pub mod div;
 pub mod dma;
 pub mod exti;
 pub mod f0;
