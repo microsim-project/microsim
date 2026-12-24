@@ -8,6 +8,8 @@
 //! alternate-function mode. It reads the lines back through `<name>_SCL_IN` and
 //! `<name>_SDA_IN` (see [`microsim_stm32::input_signal`]).
 //!
+//! The PY32F040's has more: see below.
+//!
 //! A line that is low sets BUSY, and a STOP clears it, with PE clear too
 //! (section 25.5.6). With PE set the I2C is a target to other controllers, and
 //! START makes it a controller from an idle bus to its STOP (section 25.3.2).
@@ -91,6 +93,20 @@
 //! interrupt until the repeated START begins. The interrupt that this happens
 //! in then sets START for a second time, which breaks the transfer.
 //!
+//! # The PY32F040's
+//!
+//! The PY32F040's I2Cs do the same, and the differences are those of the
+//! PY32F040 Reference Manual V0.2 chapter 28, cited as "F040 RM". With ENDUAL
+//! in I2C_OAR2 the target answers the address there too, and sets DUALF for it
+//! (sections 28.5.4 and 28.5.7).
+//!
+//! Not modelled, and a fault: 10-bit addresses, packet error checking, SMBus
+//! mode, and OA2MSK in I2C_OAR2, which the manual names without saying what it
+//! does.
+// TODO: check on hardware why Puya's application note AN1034E V1.7 section 8 has
+// a target clear PE after each STOP, and set it and ACK again. It does not say
+// what fails otherwise. The model works either way.
+//!
 //! # Without the clock
 //!
 //! RCC may stop the I2C's clock. In a transfer that it takes part in, or with
@@ -155,6 +171,8 @@ pub mod reg {
     pub const CR1: u32 = 0x00;
     pub const CR2: u32 = 0x04;
     pub const OAR1: u32 = 0x08;
+    /// Only on the PY32F040.
+    pub const OAR2: u32 = 0x0C;
     pub const DR: u32 = 0x10;
     pub const SR1: u32 = 0x14;
     pub const SR2: u32 = 0x18;
@@ -164,6 +182,10 @@ pub mod reg {
 
 // I2C_CR1, section 25.5.1.
 pub const PE: u32 = 1 << 0;
+/// SMBus mode, only on the PY32F040.
+pub const SMBUS: u32 = 1 << 1;
+pub const SMBTYPE: u32 = 1 << 3;
+pub const ENARP: u32 = 1 << 4;
 pub const ENPEC: u32 = 1 << 5;
 pub const ENGC: u32 = 1 << 6;
 pub const NOSTRETCH: u32 = 1 << 7;
@@ -172,6 +194,7 @@ pub const STOP: u32 = 1 << 9;
 pub const ACK: u32 = 1 << 10;
 pub const POS: u32 = 1 << 11;
 pub const PEC: u32 = 1 << 12;
+pub const ALERT: u32 = 1 << 13;
 pub const SWRST: u32 = 1 << 15;
 
 // I2C_CR2, section 25.5.2.
@@ -181,6 +204,13 @@ pub const ITEVTEN: u32 = 1 << 9;
 pub const ITBUFEN: u32 = 1 << 10;
 pub const DMAEN: u32 = 1 << 11;
 pub const LAST: u32 = 1 << 12;
+
+// I2C_OAR1 and I2C_OAR2, F040 RM sections 28.5.3 and 28.5.4.
+pub const ADDMODE: u32 = 1 << 15;
+/// Bit 14 of I2C_OAR1, which is reserved and reads as 1 after reset.
+const OAR1_RESET: u32 = 1 << 14;
+pub const ENDUAL: u32 = 1 << 0;
+pub const OA2MSK: u32 = 0b111 << 8;
 
 // I2C_SR1, section 25.5.5.
 pub const SB: u32 = 1 << 0;
@@ -199,6 +229,7 @@ pub const MSL: u32 = 1 << 0;
 pub const BUSY: u32 = 1 << 1;
 pub const TRA: u32 = 1 << 2;
 pub const GENCALL: u32 = 1 << 4;
+pub const DUALF: u32 = 1 << 7;
 
 // I2C_CCR, section 25.5.7.
 pub const CCR: u32 = 0xFFF;
@@ -236,6 +267,32 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(0) },
 ];
 
+/// The registers of the PY32F040's I2C, with the reset values of F040 RM
+/// section 28.5.
+pub const F040_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "OAR1", offset: reg::OAR1, reset: Some(OAR1_RESET) },
+    ModelledRegister { name: "OAR2", offset: reg::OAR2, reset: Some(0) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "SR1", offset: reg::SR1, reset: Some(0) },
+    ModelledRegister { name: "SR2", offset: reg::SR2, reset: Some(0) },
+    ModelledRegister { name: "CCR", offset: reg::CCR, reset: Some(0) },
+    ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(0) },
+];
+
+/// What sets the I2C of one chip apart from that of another.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// It has what only the PY32F040's has.
+    is_f040: bool,
+    /// The number of a request in SYSCFG_CFGR3.
+    request: fn(&str, &str) -> u32,
+}
+
+const TRAITS: Traits = Traits { is_f040: false, request: dma::request };
+const F040_TRAITS: Traits = Traits { is_f040: true, request: dma::f040_request_number };
+
 /// The signals of the I2C.
 pub const SIGNALS: &[(&str, Direction)] = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
 
@@ -249,6 +306,15 @@ struct Line {
 
 /// Add an I2C interface, with its SCL and SDA signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(TRAITS, description, cx);
+}
+
+/// Add one of the PY32F040's I2C interfaces.
+pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F040_TRAITS, description, cx);
+}
+
+fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
     let name = &description.name;
     let mut line = |signal: &str| {
         let signal = format!("{name}_{signal}");
@@ -259,15 +325,16 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let (scl, sda) = (line("SCL"), line("SDA"));
     let &[irq] = description.interrupts.as_slice() else { panic!("the I2C has one interrupt") };
     let regs = Regs {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
         irq,
         scl,
         sda,
-        rx_request: dma::request(name, "RX"),
+        rx_request: (traits.request)(name, "RX"),
         requests: Requests::add(name, cx),
-        state: State::default(),
+        state: State::new(traits),
         pclk: 1,
         enabled: 0,
         free_at: 0,
@@ -311,6 +378,7 @@ struct State {
     cr1: u32,
     cr2: u32,
     oar1: u32,
+    oar2: u32,
     ccr: u32,
     trise: u32,
     /// I2C_SR1, but for TxE: see [`State::sr1`].
@@ -345,6 +413,10 @@ struct State {
 }
 
 impl State {
+    fn new(traits: Traits) -> State {
+        State { oar1: if traits.is_f040 { OAR1_RESET } else { 0 }, ..State::default() }
+    }
+
     fn sr1(&self) -> u32 {
         self.sr1 | if self.sending && self.tx.is_none() { TXE } else { 0 }
     }
@@ -387,7 +459,7 @@ impl State {
     /// What a START or a STOP clears.
     fn end_transfer(&mut self) {
         self.sr1 &= !BTF;
-        self.sr2 &= !(TRA | GENCALL);
+        self.sr2 &= !(TRA | GENCALL | DUALF);
         self.sending = false;
         self.addressed = false;
         self.tx = None;
@@ -398,6 +470,7 @@ impl State {
 /// The registers, and what the model needs beside them.
 #[derive(Clone)]
 pub struct Regs {
+    traits: Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -546,6 +619,7 @@ impl Regs {
             reg::CR1 => state.cr1,
             reg::CR2 => state.cr2,
             reg::OAR1 => state.oar1,
+            reg::OAR2 if self.traits.is_f040 => state.oar2,
             reg::DR => {
                 let byte = state.rx;
                 // Section 25.5.5, RxNE: "When BTF is set, reading data does not
@@ -594,7 +668,7 @@ impl Regs {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if value & SWRST != 0 {
             self.enable(false, cx);
-            self.state = State { cr1: SWRST, ..State::default() };
+            self.state = State { cr1: SWRST, ..State::new(self.traits) };
             return Ok(());
         }
         let old = self.state.cr1;
@@ -629,10 +703,10 @@ impl Regs {
         if value & PE == 0 {
             // Section 25.5.1 and the flags of section 25.5.5: "cleared by
             // hardware when PE = 0".
-            let State { cr1, cr2, oar1, ccr, trise, sr2, .. } = self.state;
+            let State { cr1, cr2, oar1, oar2, ccr, trise, sr2, .. } = self.state;
             let cr1 = cr1 & !(START | STOP | ACK | POS);
             let sr2 = sr2 & BUSY;
-            self.state = State { cr1, cr2, oar1, ccr, trise, sr2, ..State::default() };
+            self.state = State { cr1, cr2, oar1, oar2, ccr, trise, sr2, ..State::default() };
         }
         Ok(())
     }
@@ -676,6 +750,30 @@ impl Regs {
         Ok(())
     }
 
+    /// Check a write for what the PY32F040's I2C has beside the others'.
+    fn check_f040(offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        match offset {
+            reg::CR1 if value & (SMBUS | SMBTYPE | ENARP | ALERT) != 0 => {
+                refuse("the I2C's SMBus mode (SMBUS, SMBTYPE, ENARP, ALERT)")
+            }
+            reg::OAR1 if value & OAR1_RESET == 0 => {
+                refuse("clearing bit 14 of I2C_OAR1, which is reserved and 1 after reset")
+            }
+            reg::OAR1 if value & ADDMODE != 0 => refuse("the I2C's 10-bit addresses (ADDMODE)"),
+            // "7-bit address mode: This register is not relevant."
+            reg::OAR1 if value & !(OAR1_RESET | 0x3FE) != 0 => refuse("a reserved bit of I2C_OAR1"),
+            reg::OAR2 if value & OA2MSK != 0 => refuse("the I2C's address mask (OA2MSK)"),
+            reg::OAR2 if value & !0xFF != 0 => refuse("a reserved bit of I2C_OAR2"),
+            _ => WRITABLE
+                .iter()
+                .find(|&&(at, bits, _)| {
+                    at == offset && !matches!(at, reg::OAR1) && value & !bits != 0
+                })
+                .map_or(Ok(()), |&(.., what)| refuse(what)),
+        }
+    }
+
     fn write_register(
         &mut self,
         offset: u32,
@@ -686,7 +784,9 @@ impl Regs {
         if offset == reg::CR1 && value & (ENPEC | PEC) != 0 {
             return refuse("the I2C's packet error checking (ENPEC, PEC)");
         }
-        if let Some(&(.., what)) =
+        if self.traits.is_f040 {
+            Self::check_f040(offset, value)?;
+        } else if let Some(&(.., what)) =
             WRITABLE.iter().find(|&&(at, bits, _)| at == offset && value & !bits != 0)
         {
             return refuse(what);
@@ -706,6 +806,7 @@ impl Regs {
                 state.cr2 = value;
             }
             reg::OAR1 => state.oar1 = value,
+            reg::OAR2 if self.traits.is_f040 => state.oar2 = value,
             reg::DR => self.write_dr(value as u8, cx)?,
             // Section 25.5.5: the errors are cleared by writing 0, and the rest
             // is read-only.

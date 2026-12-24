@@ -1,6 +1,6 @@
 //! I2C tests against the PY32F030 Reference Manual V1.6 ("RM"), on
 //! [`crate::testing`]'s bench. A 24LC256 at address 50h is on PB6 (SCL) and PB7
-//! (SDA), in AF6, which the board pulls up.
+//! (SDA), which the board pulls up.
 //!
 //! PCLK runs at 8 MHz. [`Board::standard`] sets I2C_CCR to 40, so SCL is low
 //! for 40 cycles and high for 40, and I2C_TRISE to 9, the example of section
@@ -42,12 +42,17 @@ fn image(address: usize) -> u8 {
 /// The board with the I2C and its pins clocked and set up, and pull-ups on the
 /// bus if `pulled_up`.
 fn board_with(pulled_up: bool) -> Board {
-    let mut b = Bench::new(I2C).enable(RCC_APBENR1, 1 << 21).enable(RCC_IOPENR, 0b10);
+    board_on(Bench::new(I2C), 6, pulled_up)
+}
+
+/// The same on a bench of any chip, where the pins are the I2C's in `af`.
+fn board_on(b: Bench, af: u32, pulled_up: bool) -> Board {
+    let mut b = b.enable(RCC_APBENR1, 1 << 21).enable(RCC_IOPENR, 0b10);
     let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
     b.at(100); // The core sleeps from here on.
     for (address, value) in [
         (GPIOB + 0x04, 0b11 << 6),                    // OTYPER: open drain
-        (GPIOB + 0x20, 0x66 << 24),                   // AFRL: AF6
+        (GPIOB + 0x20, (af * 0x11) << 24),            // AFRL
         (GPIOB, moder & !(0xF << 12) | 0b1010 << 12), // MODER: alternate
     ] {
         b.mcu.write(address, Size::Word, value).unwrap();
@@ -848,6 +853,7 @@ fn the_registers_need_the_clock() {
     assert!(text.contains("an I2C interface with its clock disabled in RCC"), "{text}");
 }
 
+mod f040;
 mod gate;
 mod shared_bus;
 mod target;

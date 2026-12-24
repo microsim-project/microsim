@@ -39,7 +39,9 @@
 // BERR, and when SDA changes and SCL is let go.
 
 use super::bus::{Bus, Event, Stopped};
-use super::{ACK, ADDR, AF, BERR, BTF, ENGC, GENCALL, NOSTRETCH, OVR, STOPF, State, TRA};
+use super::{
+    ACK, ADDR, AF, BERR, BTF, DUALF, ENDUAL, ENGC, GENCALL, NOSTRETCH, OVR, STOPF, State, TRA,
+};
 
 /// Why a target stopped following a byte.
 enum End {
@@ -107,9 +109,9 @@ impl<'a, 'b> Target<'a, 'b> {
     async fn transfer(&mut self) -> Result<(), End> {
         self.fall().await?;
         let address = self.receive().await?;
-        if !self.bus.cx.regs(|regs| regs.state.answers(address)) {
+        let Some(matched) = self.bus.cx.regs(|regs| regs.state.answers(address)) else {
             return Ok(());
-        }
+        };
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.wrong_frequency(bus)) {
             return Err(self.bus.fault(what).into());
         }
@@ -126,7 +128,7 @@ impl<'a, 'b> Target<'a, 'b> {
         self.bus.change(|state| {
             state.addressed = true;
             state.sr1 |= ADDR;
-            state.sr2 |= if read { TRA } else { 0 } | if address == 0 { GENCALL } else { 0 };
+            state.sr2 |= if read { TRA } else { 0 } | matched;
         });
         self.set_sda(true).await?;
         if held {
@@ -310,11 +312,22 @@ impl<'a, 'b> Target<'a, 'b> {
 }
 
 impl State {
-    /// Whether the target answers this address byte. Section 25.5.1, ENGC: "0:
-    /// Disable general call. Respond to address 00h with NACK".
-    fn answers(&self, address: u8) -> bool {
-        let own = address >> 1 != 0 && u32::from(address & !1) == self.oar1;
-        let general_call = address == 0 && self.cr1 & ENGC != 0;
-        self.cr1 & ACK != 0 && (own || general_call)
+    /// The flag in I2C_SR2 that tells which address this address byte is, if
+    /// the target answers it. I2C_OAR1's has none.
+    ///
+    /// Section 25.5.1, ENGC: "0: Disable general call. Respond to address 00h
+    /// with NACK". PY32F040 Reference Manual V0.2 section 28.5.4, ENDUAL: "In
+    /// 7-bit address mode, both OAR1 and OAR2 are recognised", and section
+    /// 28.5.7, DUALF: "1: Received address matches OAR2."
+    fn answers(&self, address: u8) -> Option<u32> {
+        let own = |register: u32| u32::from(address & !1) == register & 0xFE;
+        let matched = match address {
+            0 if self.cr1 & ENGC != 0 => GENCALL,
+            0 | 1 => return None,
+            _ if own(self.oar1) => 0,
+            _ if self.oar2 & ENDUAL != 0 && own(self.oar2) => DUALF,
+            _ => return None,
+        };
+        (self.cr1 & ACK != 0).then_some(matched)
     }
 }

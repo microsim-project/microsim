@@ -308,6 +308,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "exti_f040" => (exti::add_f040, exti::F040_REGISTERS, &[]),
         "flash_f040" => (flash::add_f040, flash::F040_REGISTERS, &[]),
         "gpio_f040" => (gpio::add_f040, microsim_stm32::gpio::REGISTERS, &[]),
+        "i2c_f040" => (i2c::add_f040, i2c::F040_REGISTERS, i2c::SIGNALS),
         "lptim_f040" => (lptim::add_f040, lptim::REGISTERS, &[]),
         "pwr_f040" => (pwr::add_f040, pwr::F040_REGISTERS, &[]),
         "rcc_f040" => (rcc::add_f040, rcc::F040_REGISTERS, rcc::SIGNALS),
