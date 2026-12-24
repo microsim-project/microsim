@@ -20,6 +20,7 @@ mod f002b;
 mod f002b_c;
 mod f040;
 mod gate;
+mod i2s;
 mod target;
 
 const SPI1: u32 = 0x4001_3000;

@@ -137,7 +137,7 @@
 //!   target clear SPE and set it again "before sending each frame", without
 //!   saying what fails, so a second frame without is a finding.
 //! - It has a CRC, which the module `crc` describes.
-//! - I2S is not modelled.
+//! - It has an I2S mode, which the module `i2s` describes.
 // TODO: check on hardware on the PY32F040: how many frames of 16 bits a FIFO
 // holds, what a half-word access does with frames of 8 bits, when in the last
 // period of SCK BSY clears, and what a target sends without SPE toggled.
@@ -163,12 +163,14 @@
 //! 27.4).
 
 mod crc;
+mod i2s;
 mod target;
 
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use crc::Crc;
+use i2s::I2s;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
@@ -199,6 +201,9 @@ pub mod reg {
     pub const CRCPR: u32 = 0x10;
     pub const RXCRCR: u32 = 0x14;
     pub const TXCRCR: u32 = 0x18;
+    /// And so are these.
+    pub const I2SCFGR: u32 = 0x1C;
+    pub const I2SPR: u32 = 0x20;
 }
 
 // SPI_CR1, section 27.4.1.
@@ -282,6 +287,8 @@ pub const F040_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(7) },
     ModelledRegister { name: "RXCRCR", offset: reg::RXCRCR, reset: Some(0) },
     ModelledRegister { name: "TXCRCR", offset: reg::TXCRCR, reset: Some(0) },
+    ModelledRegister { name: "I2SCFGR", offset: reg::I2SCFGR, reset: Some(0) },
+    ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(2) },
 ];
 
 /// The signals of an SPI interface that the model has.
@@ -337,6 +344,8 @@ struct Traits {
     nss_setup: u64,
     /// It has the CRC.
     has_crc: bool,
+    /// It has I2S mode.
+    has_i2s: bool,
     /// The number of a request in SYSCFG_CFGR3.
     request: fn(&str, &str) -> u32,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
@@ -355,6 +364,7 @@ const F030: Traits = Traits {
     target_limit: (4, false),
     nss_setup: 4,
     has_crc: false,
+    has_i2s: false,
     request: dma::request,
     has_an1034: false,
 };
@@ -371,6 +381,7 @@ const F040: Traits = Traits {
     target_limit: (4, true),
     nss_setup: 2,
     has_crc: true,
+    has_i2s: true,
     request: dma::f040_request_number,
     has_an1034: true,
     ..F002B
@@ -404,6 +415,10 @@ fn add_with(description: &PeripheralDescription, traits: &'static Traits, cx: &m
 /// Wait for a frame to shift, and shift it and those that follow it.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
+        if cx.regs(|regs| regs.i2s.is_on()) {
+            i2s::run(&cx).await;
+            continue;
+        }
         if cx.regs(|regs| regs.has_frame()) {
             // Clearing SPE, or MODF, stops the frames, and the pins with them.
             let _: Result<(), Disabled> = Shifter::new(&cx).run().await;
@@ -670,6 +685,7 @@ pub struct Regs {
     /// it.
     modf_seen: bool,
     crc: Crc,
+    i2s: I2s,
     /// HCLK cycles per PCLK period, from when SPE was set.
     pclk: u64,
     /// Counts SPE being set or cleared, so that a run of frames can tell
@@ -714,6 +730,7 @@ impl Regs {
             modf: false,
             modf_seen: false,
             crc: Crc::RESET,
+            i2s: I2s::RESET,
             pclk: 1,
             enabled: 0,
             requested_before: false,
@@ -825,10 +842,16 @@ impl Regs {
     }
 
     fn txe(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.txe();
+        }
         self.tx.len() <= self.capacity() / 2
     }
 
     fn rxne(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.rxne();
+        }
         // Section 27.3.9.7, note 7: LDMA_RX changes the threshold to 8 bits
         // "when the last data frame is processed".
         let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
@@ -868,6 +891,9 @@ impl Regs {
     }
 
     fn sr(&self) -> u32 {
+        if self.i2s.is_selected() {
+            return self.i2s.sr();
+        }
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         bit(self.rxne(), RXNE)
             | bit(self.txe(), TXE)
@@ -882,6 +908,9 @@ impl Regs {
     // ---- interrupts ----
 
     fn request(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.request(self.cr2);
+        }
         let on = |bits: u32| self.cr2 & bits != 0;
         (self.txe() && on(TXEIE))
             || (self.rxne() && on(RXNEIE))
@@ -921,7 +950,9 @@ impl Regs {
 
     /// Tell the gate what closing it would do to the SPI now, if that changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
-        let hold = if self.is_target() {
+        let hold = if self.i2s.is_on() {
+            Hold::Unstoppable("stopping the clock of an I2S interface with I2SE set")
+        } else if self.is_target() {
             Hold::Unstoppable("stopping the clock of an SPI target with SPE set")
         } else if !self.busy() {
             Hold::Idle
@@ -1043,6 +1074,9 @@ impl Regs {
                     self.ovr_read = false;
                 }
                 let sr = self.sr();
+                if self.i2s.is_selected() {
+                    self.i2s.read_sr();
+                }
                 self.modf_seen |= self.modf;
                 sr
             }
@@ -1056,6 +1090,8 @@ impl Regs {
                 let received = offset == reg::RXCRCR;
                 u32::from(if received { self.crc.received } else { self.crc.sent })
             }
+            reg::I2SCFGR if self.traits.has_i2s => self.i2s.cfgr,
+            reg::I2SPR if self.traits.has_i2s => self.i2s.pr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1065,6 +1101,15 @@ impl Regs {
     // TODO: check on hardware what the high byte of the last half-word has with
     // LDMA_RX. The model gives 0.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.i2s.is_selected() {
+            Self::check_i2s_size(size)?;
+            let word = self.i2s.read_dr();
+            if word.is_none() {
+                let by = "SPI_DR in I2S mode before anything was received";
+                cx.report(Finding::undefined_register(cx.time(), by));
+            }
+            return Ok(u32::from(word.unwrap_or(0)));
+        }
         let bytes = self.access_bytes(size, self.lines[1], LDMA_RX | RXDMAEN, cx);
         self.check_size(bytes)?;
         if self.rx.len() < bytes {
@@ -1076,8 +1121,23 @@ impl Regs {
         Ok(u32::from(u16::from_le_bytes([low, high])))
     }
 
+    /// Section 29.4.1 of the PY32F040 Reference Manual V0.2: I2S uses SPI_DR
+    /// "for 16-bit wide mode data transfer".
+    fn check_i2s_size(size: Size) -> Result<(), PeripheralFault> {
+        if size == Size::Byte {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a byte access to SPI_DR in I2S mode",
+            });
+        }
+        Ok(())
+    }
+
     /// Put a byte in TXFIFO, or two for a half-word.
     fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.i2s.is_selected() {
+            Self::check_i2s_size(size)?;
+            return self.i2s.write_dr(value as u16);
+        }
         let bytes = self.access_bytes(size, self.lines[0], LDMA_TX | TXDMAEN, cx);
         self.check_size(bytes)?;
         if !self.sends() {
@@ -1148,6 +1208,11 @@ impl Regs {
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.check_cr1(value)?;
+        if self.i2s.is_selected() && value & SPE != 0 {
+            // PY32F040 Reference Manual V0.2 section 29.4.1: SPI_CR1 is "not
+            // used in I2S mode".
+            return Err(PeripheralFault::Unmodelled { what: "setting SPE in I2S mode" });
+        }
         if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
             // Section 27.3.7: they "cannot be active at the same time".
             return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
@@ -1303,6 +1368,8 @@ impl Regs {
                 let what = "writing SPI_RXCRCR or SPI_TXCRCR, which are read-only";
                 return Err(PeripheralFault::Unmodelled { what });
             }
+            reg::I2SCFGR if self.traits.has_i2s => self.write_i2scfgr(value, cx)?,
+            reg::I2SPR if self.traits.has_i2s => self.write_i2spr(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -1388,6 +1455,11 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.i2s.is_on() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with I2SE set, whose clock it stops",
+            });
+        }
         if mode.is_some() {
             self.slept_at = Some(cx.cycle);
         }
@@ -1397,7 +1469,7 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.set_hold(self.gate, Hold::Idle);
-        if self.cr1 & SPE != 0 || self.stopping {
+        if self.cr1 & SPE != 0 || self.stopping || self.i2s.is_on() {
             shared.clocks.hold_pclk(false);
         }
         self.clone_from(initial);

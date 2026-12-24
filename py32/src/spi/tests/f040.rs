@@ -155,6 +155,23 @@ fn bsy_clears_in_the_last_period_of_sck() {
     b.at(start + 16 * period).set(reg::CR1, CONTROLLER);
 }
 
+/// Have HCLK and PCLK come from the PLL, which doubles the HSI's 24 MHz with an
+/// RCC_PLLCFGR of 0b0010, and triples it with 0b0110.
+pub(super) fn run_from_pll(b: &mut Bench, pllcfgr: u32) {
+    let icscr = b.mcu.read(0x4002_1004, Size::Word).unwrap() & !0xFFFF;
+    for (address, value) in [
+        (0x4002_1004, icscr | 0x9080),   // RCC_ICSCR: the HSI at 24 MHz
+        (0x4002_2000, 0x702),            // FLASH_ACR: LATENCY
+        (0x4002_100C, pllcfgr),          // RCC_PLLCFGR: the HSI, doubled or tripled
+        (0x4002_1000, 1 << 24 | 1 << 8), // RCC_CR: PLLON and HSION
+    ] {
+        b.mcu.write(address, Size::Word, value).unwrap();
+    }
+    let ready = b.mcu.now() + Time::from_us(100);
+    b.mcu.advance_to(ready).unwrap();
+    b.mcu.write(0x4002_1008, Size::Word, 2).unwrap(); // RCC_CFGR: the PLL
+}
+
 /// PY32F040 Datasheet V1.1 table 5-39: fSCK of a controller is 24 MHz at most.
 /// HCLK is 48 MHz or 72 MHz, off the PLL, as RM sections 4.7.1 and 8.5.4 have
 /// it.
@@ -163,18 +180,7 @@ fn a_controllers_sck_is_24_mhz_at_most() {
     for (pllcfgr, fine) in [(0b0010, true), (0b0110, false)] {
         let mut b = controller();
         b.mcu.sim.allow(FindingKind::ClockFrequency);
-        let icscr = b.mcu.read(0x4002_1004, Size::Word).unwrap() & !0xFFFF;
-        for (address, value) in [
-            (0x4002_1004, icscr | 0x9080),   // RCC_ICSCR: the HSI at 24 MHz
-            (0x4002_2000, 0x702),            // FLASH_ACR: LATENCY
-            (0x4002_100C, pllcfgr),          // RCC_PLLCFGR: the HSI, doubled or tripled
-            (0x4002_1000, 1 << 24 | 1 << 8), // RCC_CR: PLLON and HSION
-        ] {
-            b.mcu.write(address, Size::Word, value).unwrap();
-        }
-        let ready = b.mcu.now() + Time::from_us(100);
-        b.mcu.advance_to(ready).unwrap();
-        b.mcu.write(0x4002_1008, Size::Word, 2).unwrap(); // RCC_CFGR: the PLL
+        run_from_pll(&mut b, pllcfgr);
         b.set(reg::CR1, MSTR | SSM | SSI | SPE);
         send(&mut b, Size::Byte, 1);
         wait(&mut b, 1, 8);
