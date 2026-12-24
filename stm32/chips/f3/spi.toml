@@ -33,13 +33,9 @@ CR2 = { offset = 0x04, reset = 0x0700, checked = true } # 30.9.2
 SR = { offset = 0x08, reset = 0x0002, checked = true }  # 30.9.3
 # 30.9.4, which takes bytes too.
 DR = { offset = 0x0C, widths = [8, 16, 32], reset = 0, checked = true }
-CRCPR = { offset = 0x10, reset = 0x0007, checked = true }           # 30.9.5
-RXCRCR = { offset = 0x14, reset = 0x0000, checked = true }          # 30.9.6
-TXCRCR = { offset = 0x18, reset = 0x0000, checked = true }          # 30.9.7
+CRCPR = { offset = 0x10, reset = 0x0007, checked = true }               # 30.9.5
+RXCRCR = { offset = 0x14, reset = 0x0000, checked = true }              # 30.9.6
+TXCRCR = { offset = 0x18, reset = 0x0000, checked = true }              # 30.9.7
 # 30.9.8 and 30.9.9.
-I2SCFGR = { offset = 0x1C, reset = 0x0000, variants = [
-  "i2s",
-], checked = true }
-I2SPR = { offset = 0x20, reset = 0x0002, variants = [
-  "i2s",
-], checked = true }
+I2SCFGR = { offset = 0x1C, reset = 0x0000, variants = ["i2s"], checked = true }
+I2SPR = { offset = 0x20, reset = 0x0002, variants = ["i2s"], checked = true }
