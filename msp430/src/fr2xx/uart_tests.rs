@@ -728,18 +728,129 @@ fn a_change_of_the_configuration_out_of_reset_faults() {
     )));
 }
 
-/// UCSSELx = 01b selects MODCLK on the MSP430FR2433, SLASE59F table 6-7,
-/// whose requests have no model.
+/// UCSSELx = 01b selects MODCLK on the MSP430FR2433, SLASE59F table 6-7, at
+/// fMODOSC, 4.8 MHz, table 5-9. With UCOS16 = 0 and UCBRx = 500 a bit lasts
+/// 500 cycles of it, 104.17 µs: 9600 Bd, without waiting for the FLL, which
+/// MODCLK does not come from. SLAU445I section 22.3.10.1.
 #[test]
-fn modclk_faults() {
+fn the_uart_on_modclk_times_its_bits_from_fmodosc() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x30, &0x020a
+         bic #1, &0x0130
+         mov #0x0041, &0x0500
+         mov #500, &0x0506
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(2));
+    let txd = transitions(&mcu, "P1.4");
+    assert_eq!(txd.len(), 10, "{txd:?}");
+    let bit = 500.0 / 4.8e6 * 1e12;
+    for pair in txd.windows(2) {
+        assert!(((pair[1] - pair[0]).as_ps() as f64 - bit).abs() < 1e3, "{txd:?}");
+    }
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// A UART on MODCLK goes on through a change of SMCLK: DIVS = /2 in CSCTL5,
+/// SLAU445I table 3-9, while it sends leaves its bits at 500 cycles of
+/// fMODOSC.
+#[test]
+fn a_change_of_smclk_leaves_the_uart_on_modclk_alone() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x30, &0x020a
+         bic #1, &0x0130
+         mov #0x0041, &0x0500
+         mov #500, &0x0506
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+         mov #0x0010, &0x018a
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(2));
+    let txd = transitions(&mcu, "P1.4");
+    assert_eq!(txd.len(), 10, "{txd:?}");
+    let bit = 500.0 / 4.8e6 * 1e12;
+    for pair in txd.windows(2) {
+        assert!(((pair[1] - pair[0]).as_ps() as f64 - bit).abs() < 1e3, "{txd:?}");
+    }
+}
+
+/// fBITCLK, 5 MHz in SLASE59F table 5-14, is BRCLK's divided: MODCLK's at
+/// 4.8 MHz with UCBRx = 3, 1.6 MHz, while SMCLK runs at 16 MHz, of which a
+/// third would be above it. SLAU445I section 22.3.10.1.
+#[test]
+fn the_bitclk_of_a_uart_on_modclk_is_modclks() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0xa510, &0x01a0
+         bis #0x40, sr
+         mov #0x10, &0x0186
+         mov #0, &0x0180
+         mov #0x003b, &0x0182
+         mov #487, &0x0184
+         nop
+         nop
+         nop
+         bic #0x40, sr
+     lock:
+         bit #0x0300, &0x018e
+         jnz lock
+         bis.b #0x30, &0x020a
+         bic #1, &0x0130
+         mov #0x0041, &0x0500
+         mov #3, &0x0506
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+         jmp ."
+    ));
+    run_to(&mut mcu, Time::from_ms(5));
+    let txd = transitions(&mcu, "P1.4");
+    assert_eq!(txd.len(), 10, "{txd:?}");
+    assert!(((txd[1] - txd[0]).as_ps() as f64 - 3.0 / 4.8e6 * 1e12).abs() < 1e3, "{txd:?}");
+}
+
+/// UCSSELx = 00b selects UCA0CLK, the pin, SLASE59F table 6-7, which has no
+/// model.
+#[test]
+fn uclk_faults() {
     assert!(unmodelled(msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
         "mov #0x5a80, &0x01cc
-         mov #0x0041, &0x0500
-         mov #6, &0x0506
-         mov #0x22d1, &0x0508
+         mov #0x0001, &0x0500
+         mov #500, &0x0506
          bic #1, &0x0500
+         jmp ."
+    )));
+}
+
+/// SLASE59F table 6-1 has MODCLK off in LPM3, and CSCTL8's MODOSCREQEN,
+/// clear after a reset, leaves the "conditional module requests for MODOSC"
+/// that would keep it on disabled, SLAU445I table 3-12: a UART on MODCLK that
+/// is busy in LPM3 is undefined.
+#[test]
+fn the_uart_on_modclk_busy_in_lpm3_is_undefined() {
+    assert!(undefined(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x30, &0x020a
+         bic #1, &0x0130
+         mov #0x0041, &0x0500
+         mov #500, &0x0506
+         bic #1, &0x0500
+         mov #0x55, &0x050e
+         bis #0xd0, sr
          jmp ."
     )));
 }

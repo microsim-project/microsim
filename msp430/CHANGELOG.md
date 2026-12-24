@@ -4,6 +4,9 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.0 (unreleased)
 
+- MSP430FR2433: eUSCI_A's UART and the SPI masters of eUSCI_A and eUSCI_B
+  count MODCLK, UCSSELx 01b, at fMODOSC, where they faulted before. Each
+  character an SPI master on MODCLK starts is a finding, by SLAZ664S USCI45.
 - MSP430G2553: the brownout reset holds the chip while VCC is below V(B_IT-),
   and until it rises above V(B_IT-) + Vhys(B_IT-), and td(BOR) counts from
   then. The RAM loses what it holds while VCC is below V(RAMh). All three are

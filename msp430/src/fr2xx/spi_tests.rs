@@ -15,7 +15,7 @@
 use microsim_asm::msp430_asm;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_parts::logic::hc595::{self, Pins, Timing};
 
 use crate::fr2xx::chip::Standalone;
@@ -433,6 +433,99 @@ fn ucstem_faults() {
         ),
         "eUSCI_B0"
     ));
+}
+
+/// The spans between the changes of the chip's pin `name` from high to low
+/// or back.
+fn spans(mcu: &Standalone, name: &str) -> Vec<Time> {
+    let history = mcu.nets().history(mcu.pad(name).unwrap());
+    let changes = history.windows(2).filter(|pair| {
+        matches!((pair[0].1, pair[1].1), (Level::High, Level::Low) | (Level::Low, Level::High))
+    });
+    let times: Vec<Time> = changes.map(|pair| pair[1].0).collect();
+    times.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// UCSSELx = 01b gives a master MODCLK as BRCLK, SLASE59F table 6-7, at
+/// fMODOSC, 4.8 MHz, table 5-9: with UCBRx = 4 each half of the clock lasts
+/// two cycles of it, 416.7 ns, without waiting for the FLL. SLAU445I section
+/// 23.3.6. MODCLK is asynchronous to MCLK, which SLAZ664S USCI45 says may
+/// stretch the high phase of the first bit: a finding.
+#[test]
+fn a_master_on_modclk_times_its_clock_from_fmodosc() {
+    let programs: [(&[u8], &str, &str); 2] = [
+        (
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc
+                 bis.b #0x0f, &0x020a
+                 bic #1, &0x0130
+                 mov #0x2941, &0x0540
+                 mov #4, &0x0546
+                 bic #1, &0x0540
+                 mov #0x55, &0x054e
+                 jmp ."
+            ),
+            "eUSCI_B0",
+            "P1.1",
+        ),
+        (
+            msp430_asm!(
+                cpu = "msp430x",
+                base = "0xc400",
+                "mov #0x5a80, &0x01cc
+                 bis.b #0x70, &0x020a
+                 bic #1, &0x0130
+                 mov #0x2941, &0x0500
+                 mov #4, &0x0506
+                 bic #1, &0x0500
+                 mov #0x55, &0x050e
+                 jmp ."
+            ),
+            "eUSCI_A0",
+            "P1.6",
+        ),
+    ];
+    for (elf, peripheral, clk) in programs {
+        let mut mcu = chip(elf);
+        mcu.sim.allow(FindingKind::Erratum);
+        run_to(&mut mcu, Time::from_ms(1));
+        let halves = spans(&mcu, clk);
+        assert_eq!(halves.len(), 15, "{peripheral}: {halves:?}");
+        let half = 2.0 / 4.8e6 * 1e12;
+        for span in &halves {
+            assert!((span.as_ps() as f64 - half).abs() < 1e3, "{peripheral}: {halves:?}");
+        }
+        let kinds: Vec<FindingKind> = mcu.sim.findings().iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FindingKind::Erratum], "{peripheral}");
+    }
+}
+
+/// SLASE59F table 6-1 has MODCLK off in LPM3, and CSCTL8's MODOSCREQEN,
+/// clear after a reset, leaves the "conditional module requests for MODOSC"
+/// disabled, SLAU445I table 3-12: a master on MODCLK that is busy in LPM3 is
+/// undefined.
+#[test]
+fn a_master_on_modclk_busy_in_lpm3_is_undefined() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0f, &0x020a
+         bic #1, &0x0130
+         mov #0x2941, &0x0540
+         mov #4, &0x0546
+         bic #1, &0x0540
+         mov #0x55, &0x054e
+         bis #0xd0, sr
+         jmp ."
+    ));
+    mcu.sim.allow(FindingKind::Erratum);
+    let fault = of_u1(mcu.advance_to(Time::from_ms(10)).unwrap_err());
+    let ComponentFault::Peripheral { peripheral, fault } = fault else { panic!("{fault:?}") };
+    assert_eq!(peripheral, "eUSCI_B0");
+    assert!(matches!(fault, PeripheralFault::Undefined { .. }), "{fault:?}");
 }
 
 /// "UCAxMCTL should be cleared when using SPI mode for eUSCI_A", SLAU445I

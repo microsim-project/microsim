@@ -8,8 +8,8 @@
 //! USCI_B's are: UCBxCTLW0's high byte is UCBxCTL0 and its low byte UCBxCTL1.
 //!
 //! UCSSELx selects BRCLK for a master: 10b and 11b select SMCLK, SLASE59F
-//! table 6-7, which the module counts in a clock domain of its own, and in
-//! I2C mode 01b selects MODCLK, which runs at fMODOSC. A
+//! table 6-7, which the module counts in a clock domain of its own, and 01b
+//! MODCLK, which runs at fMODOSC. A
 //! character that the master shifts on SMCLK from the DCO before the FLL has
 //! locked is a finding, as its time is not known: see [`crate::fr2xx::cs`].
 //! In a low-power mode the master requests its clock while it is busy,
@@ -64,19 +64,21 @@
 //! UCxCLK is not at its idle level makes it send wrongly, and is undefined.
 //! USCI50: writing UCxTXBUF while UCxSTE holds a 4-pin master inactive is
 //! too. USCI45, the clock stretching of an SPI master whose UCxCLK is
-//! asynchronous to MCLK, does not arise, as SMCLK is the only BRCLK of an SPI
-//! master with a model. The errata name none of I2C mode.
+//! asynchronous to MCLK, arises on MODCLK, which no MCLK comes from: each
+//! character that such a master starts is a finding. SMCLK comes from MCLK's
+//! source. The errata name none of I2C mode.
 //!
 //! # Not modelled
 //!
-//! A fault: BRCLK from UCLK, UCSSELx 00b, an SPI master's from MODCLK, UCSTEM,
+//! A fault: BRCLK from UCLK, UCSSELx 00b, UCSTEM,
 //! the slave enable that a 4-pin SPI master drives, and what [`crate::i2c`]
 //! gives. What SLAU445I leaves unsettled faults too: UCETXINT in master mode or
 //! with UCBxI2COA1 to UCBxI2COA3 enabled, which table 24-5 rules out, UCSWACK
 //! with a 10-bit own address or for the general call, UCTXACK set while no
 //! address waits for it, a clock low time-out while a slave takes an address,
 //! or that counts MODCLK through LPM3 or LPM4, which SLASE59F table 6-1 has it
-//! off in, as does a master on MODCLK that is busy then, a change of the
+//! off in, as does a master on MODCLK that is busy then, with MODOSCREQEN,
+//! which would grant its request, without a model, a change of the
 //! configuration while UCSWRST is clear, which sections 23.3.1 and 24.3.1 say
 //! to make with it set, a write to UCBxTXBUF in reset, a write to UCBxSTATW in
 //! I2C mode, which table 24-3 makes read-only, and clearing UCSWRST after
@@ -157,6 +159,12 @@ const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
 
 /// What a finding of the module names as having noticed it.
 const BY: &str = "eUSCI_B";
+
+/// What the finding of SLAZ664S USCI45 names: an SPI master on MODCLK, which
+/// is asynchronous to MCLK, may stretch the high phase of a character's first
+/// bit "significantly". The character still goes out whole.
+pub(crate) const USCI45: &str = "SLAZ664S USCI45, an SPI master on MODCLK, asynchronous to MCLK, \
+                                 which may stretch the clock's high phase of the first bit";
 
 /// SCG1 in the low-power mode, SR's bits 7:4 shifted down, which stops
 /// MODCLK in LPM3 and LPM4, SLASE59F table 6-1.
@@ -359,10 +367,10 @@ impl Regs {
         cx.shared::<Shared>().stops(bcs::Line::Smclk, mode)
     }
 
-    /// Whether BRCLK is MODCLK: an I2C master with UCSSELx = 01b, SLASE59F
-    /// table 6-7.
+    /// Whether BRCLK is MODCLK: a master with UCSSELx = 01b, SLASE59F table
+    /// 6-7.
     fn on_modclk(&self) -> bool {
-        self.i2c_mode() && self.master() && self.ctl1 & ctl1::UCSSEL == ctl1::UCSSEL_ACLK
+        self.master() && self.ctl1 & ctl1::UCSSEL == ctl1::UCSSEL_ACLK
     }
 
     /// BRCLK is stopped by the low-power mode `mode`: SMCLK as the clock
@@ -402,7 +410,7 @@ impl Regs {
         cx: &mut BusCx,
         f: impl FnOnce(&mut Spi, &mut SpiRegisters, &mut BusCx) -> T,
     ) -> T {
-        let halted = self.master() && Regs::halted(cx, self.mode);
+        let halted = self.master() && self.stopped(cx, self.mode);
         let mut flags = (self.ifg & (RX | TX)) as u8;
         let mut regs = SpiRegisters {
             ctl0: self.ctl0,
@@ -593,19 +601,10 @@ impl Regs {
             });
         }
         if self.master() {
-            match self.ctl1 & ctl1::UCSSEL {
-                0 => {
-                    return Err(PeripheralFault::Undefined {
-                        what: "an SPI master with UCSSELx = 00b, which SLAU445I table 23-12 \
-                               reserves",
-                    });
-                }
-                ctl1::UCSSEL_ACLK => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "an SPI master counting MODCLK, UCSSELx 01b",
-                    });
-                }
-                _ => {}
+            if self.ctl1 & ctl1::UCSSEL == 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "an SPI master with UCSSELx = 00b, which SLAU445I table 23-12 reserves",
+                });
             }
             if self.ctl0 & ctl0::UCMODE != 0 && self.ctl1 & ctl1::UCSTEM != 0 {
                 return Err(PeripheralFault::Unmodelled {
@@ -738,6 +737,9 @@ impl Regs {
         if self.i2c_mode() {
             self.txbuf = value;
             return self.with_i2c(cx, I2c::write_txbuf);
+        }
+        if self.on_modclk() {
+            cx.report(Finding::erratum(cx.time(), USCI45));
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };

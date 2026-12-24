@@ -10,13 +10,15 @@
 //!
 //! # Clock
 //!
-//! UCSSELx selects BRCLK: 10b and 11b select SMCLK, SLASE59F table 6-7. The
-//! module counts it in a clock domain of its own, so TXD changes at its
-//! edges, whatever MCLK. A character that the UART sends or receives on SMCLK
-//! from the DCO before the FLL has locked is a finding, as its time is not
-//! known: see [`crate::fr2xx::cs`]. In a low-power mode the module requests
-//! its clock while it is busy, SLAU445I section 22.3.14, which SMCLKREQEN
-//! grants, section 3.2.12.
+//! UCSSELx selects BRCLK: 10b and 11b select SMCLK, and 01b MODCLK, which
+//! runs at fMODOSC, SLASE59F table 6-7. The module counts it in a clock
+//! domain of its own, so TXD changes at its edges, whatever MCLK. A character
+//! that the UART sends or receives on SMCLK from the DCO before the FLL has
+//! locked is a finding, as its time is not known: see [`crate::fr2xx::cs`].
+//! In a low-power mode the module requests SMCLK while it is busy, SLAU445I
+//! section 22.3.14, which SMCLKREQEN grants, section 3.2.12. MODCLK is off in
+//! LPM3 and LPM4, SLASE59F table 6-1, and MODOSCREQEN, which would grant the
+//! request, has no model: the module on MODCLK busy in them is undefined.
 //!
 //! UCSWRST holds the module in reset, set by a PUC, and a set of it sets
 //! UCTXIFG and clears UCRXIE, UCTXIE, UCRXIFG, UCRXERR, UCBRK, UCPE, UCOE,
@@ -36,11 +38,14 @@
 //! # SPI mode
 //!
 //! A master counts SMCLK as the UART does, and a slave the clock that its
-//! master gives it. UCSWRST resets UCRXIE, UCTXIE, UCRXIFG, UCOE and UCFE and
-//! sets UCTXIFG, section 23.3.1. UCAxMCTLW should be cleared, section 23.3.6,
-//! and a master's UCSSELx = 00b is reserved: both are undefined. So are the
-//! cases of SLAZ664S USCI47 and USCI50, see [`crate::fr2xx::eusci_b`]. UCSTEM,
-//! the slave enable that a 4-pin master drives, has no model and faults.
+//! master gives it. A master on MODCLK, which is asynchronous to MCLK, may
+//! stretch the high phase of the first bit, SLAZ664S USCI45: each character
+//! it starts is a finding. UCSWRST resets UCRXIE, UCTXIE, UCRXIFG, UCOE and
+//! UCFE and sets UCTXIFG, section 23.3.1. UCAxMCTLW should be cleared, section
+//! 23.3.6, and a master's UCSSELx = 00b is reserved: both are undefined. So are
+//! the cases of SLAZ664S USCI47 and USCI50, see [`crate::fr2xx::eusci_b`].
+//! UCSTEM, the slave enable that a 4-pin master drives, has no model and
+//! faults.
 //!
 //! # Interrupts
 //!
@@ -60,7 +65,7 @@
 //!
 //! A fault: the multiprocessor formats and UCDORM, UCTXADDR,
 //! automatic baud rate detection, the IrDA encoder and decoder, and BRCLK from
-//! UCLK or MODCLK, UCSSELx 00b and 01b. So is a change of SMCLK, or of whether
+//! UCLK, UCSSELx 00b. So is a change of SMCLK, or of whether
 //! it runs, while a character is sent or received, which SLAU445I does not
 //! cover. Between characters the module goes on with the new SMCLK, which the
 //! clock system signals: see [`crate::bcs::CLOCK_CHANGED`].
@@ -90,6 +95,7 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::{Chip, Peripheral as Description};
 
 use super::cs::Line;
+use super::eusci_b::USCI45;
 use super::sys::Shared;
 use super::{read_lane, write_lane};
 use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
@@ -141,6 +147,10 @@ const CONFIGURING: PeripheralFault = PeripheralFault::Undefined {
 
 /// What a finding of the module names as having noticed it.
 const BY: &str = "eUSCI_A";
+
+/// SCG1 in the low-power mode, SR's bits 7:4 shifted down, which stops
+/// MODCLK in LPM3 and LPM4, SLASE59F table 6-1.
+const SCG1: u32 = 0b1000;
 
 /// A register of eUSCI_A in UART mode, by its offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,9 +341,46 @@ impl Regs {
         (self.ctl1 & ctl1::UCSSEL & 0x80 != 0).then_some(bcs::Line::Smclk)
     }
 
-    /// BRCLK is stopped by the low-power mode.
+    /// SMCLK is stopped by the low-power mode `mode`.
     fn halted(cx: &BusCx, mode: u32) -> bool {
         cx.shared::<Shared>().stops(bcs::Line::Smclk, mode)
+    }
+
+    /// Whether BRCLK is MODCLK: the UART or an SPI master with UCSSELx = 01b,
+    /// SLASE59F table 6-7.
+    fn on_modclk(&self) -> bool {
+        self.counts() && self.ctl1 & ctl1::UCSSEL == ctl1::UCSSEL_ACLK
+    }
+
+    /// BRCLK is stopped by the low-power mode `mode`: SMCLK as the clock
+    /// system has it, or MODCLK in LPM3 and LPM4.
+    fn stopped(&self, cx: &BusCx, mode: u32) -> bool {
+        match self.on_modclk() {
+            true => mode & SCG1 != 0,
+            false => Regs::halted(cx, mode),
+        }
+    }
+
+    /// What the module that needs BRCLK while the low-power mode stops it
+    /// faults with.
+    fn stopped_fault(&self, what: &'static str) -> PeripheralFault {
+        match self.on_modclk() {
+            true => PeripheralFault::Undefined {
+                what: "eUSCI_A on MODCLK busy in LPM3 or LPM4, which SLASE59F table 6-1 has \
+                       MODCLK off in",
+            },
+            false => PeripheralFault::Unmodelled { what },
+        }
+    }
+
+    /// BRCLK, and the line of the clock system it is on: MODCLK, which is on
+    /// none, or SMCLK.
+    fn brclk(&self, cx: &BusCx) -> (Tick, Option<Line>) {
+        let clocks = &cx.shared::<Shared>().clocks;
+        match self.on_modclk() {
+            true => (clocks.modclk, None),
+            false => (clocks.get(Line::Smclk), Some(Line::Smclk)),
+        }
     }
 
     /// The registers that the UART uses, with `ctl1`, `stat`, `rxbuf` and
@@ -367,7 +414,7 @@ impl Regs {
         cx: &mut BusCx,
         f: impl FnOnce(&mut Uart, &mut UartRegisters, &mut BusCx) -> T,
     ) -> T {
-        let halted = Regs::halted(cx, self.mode);
+        let halted = self.stopped(cx, self.mode);
         let (mut ctl1, mut stat, mut rxbuf, mut ifg) = (self.ctl1, self.stat, self.rxbuf, self.ifg);
         let mut regs = self.uart_registers((&mut ctl1, &mut stat, &mut rxbuf, &mut ifg), halted);
         let value = f(&mut self.uart, &mut regs, cx);
@@ -381,7 +428,7 @@ impl Regs {
         cx: &mut BusCx,
         f: impl FnOnce(&mut Spi, &mut SpiRegisters, &mut BusCx) -> T,
     ) -> T {
-        let halted = self.master() && Regs::halted(cx, self.mode);
+        let halted = self.master() && self.stopped(cx, self.mode);
         let mut regs = SpiRegisters {
             ctl0: self.ctl0,
             br: self.brw,
@@ -429,7 +476,7 @@ impl Regs {
     }
 
     /// Work the module out up to `cx`'s time. A character under way on
-    /// SMCLK whose frequency is not known is a finding.
+    /// SMCLK whose frequency is not known is a finding. MODCLK's is known.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled() {
             return Ok(());
@@ -439,7 +486,9 @@ impl Regs {
             false => self.with_uart(cx, Uart::catch_up::<Shared>)?,
         }
         let counting = self.uart.busy() || self.spi_view(Spi::needs_clock);
-        if counting && !cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time()) {
+        let known =
+            self.on_modclk() || cx.shared::<Shared>().clocks.known_at(Line::Smclk, cx.time());
+        if counting && !known {
             cx.report(Finding::unknown_frequency(cx.time(), BY));
         }
         Ok(())
@@ -496,10 +545,8 @@ impl Regs {
                        UCMODEx not 0",
             });
         }
-        if self.line().is_none() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_A counting UCLK or MODCLK, UCSSELx 00b or 01b",
-            });
+        if self.line().is_none() && !self.on_modclk() {
+            return Err(PeripheralFault::Unmodelled { what: "eUSCI_A counting UCLK, UCSSELx 00b" });
         }
         let oversampling = self.mctlw & mctlw::UCOS16 != 0;
         if !oversampling && self.brw < 3 {
@@ -514,7 +561,7 @@ impl Regs {
                        multiplies by 16",
             });
         }
-        let hz = cx.shared::<Shared>().clocks.get(Line::Smclk).hz;
+        let hz = self.brclk(cx).0.hz;
         let bitclk = hz / u64::from(self.brw) / if oversampling { 16 } else { 1 };
         if bitclk > BITCLK_MAX {
             return Err(PeripheralFault::Undefined {
@@ -539,19 +586,10 @@ impl Regs {
             });
         }
         if self.master() {
-            match self.ctl1 & ctl1::UCSSEL {
-                0 => {
-                    return Err(PeripheralFault::Undefined {
-                        what: "an SPI master with UCSSELx = 00b, which SLAU445I table 23-3 \
-                               reserves",
-                    });
-                }
-                ctl1::UCSSEL_ACLK => {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "an SPI master counting MODCLK, UCSSELx 01b",
-                    });
-                }
-                _ => {}
+            if self.ctl1 & ctl1::UCSSEL == 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "an SPI master with UCSSELx = 00b, which SLAU445I table 23-3 reserves",
+                });
             }
             if mode != 0 && self.ctl1 & UCSTEM != 0 {
                 return Err(PeripheralFault::Unmodelled {
@@ -587,9 +625,10 @@ impl Regs {
     /// change of it.
     fn release(&mut self, cx: &mut BusCx) {
         let (counts, base) = (self.counts(), self.base());
-        let shared = cx.shared_mut::<Shared>();
-        self.clock = counts.then(|| shared.clocks.get(Line::Smclk));
-        shared.clocks.follow(&self.name, counts.then_some(Line::Smclk), base);
+        let (brclk, line) = self.brclk(cx);
+        self.clock = counts.then_some(brclk);
+        let line = line.filter(|_| counts);
+        cx.shared_mut::<Shared>().clocks.follow(&self.name, line, base);
         let clock = self.clock;
         match self.sync() {
             true => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
@@ -671,10 +710,10 @@ impl Regs {
                        be written",
             });
         }
-        if Regs::halted(cx, self.mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_A turning on SMCLK, which a low-power mode stops, to transmit",
-            });
+        if self.stopped(cx, self.mode) {
+            return Err(self.stopped_fault(
+                "eUSCI_A turning on SMCLK, which a low-power mode stops, to transmit",
+            ));
         }
         // "The MSB of UCAxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
@@ -691,10 +730,13 @@ impl Regs {
                        whose character SLAZ664S USCI50 says may not go out correctly",
             });
         }
-        if self.master() && Regs::halted(cx, self.mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_A turning on SMCLK, which a low-power mode stops, to transmit",
-            });
+        if self.master() && self.stopped(cx, self.mode) {
+            return Err(self.stopped_fault(
+                "eUSCI_A turning on SMCLK, which a low-power mode stops, to transmit",
+            ));
+        }
+        if self.master() && self.on_modclk() {
+            cx.report(Finding::erratum(cx.time(), USCI45));
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
@@ -857,11 +899,11 @@ impl Registers for Regs {
         }
         self.catch_up(cx)?;
         let busy = self.uart.busy() || self.spi_view(Spi::needs_clock);
-        if busy && Regs::halted(cx, mode) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "eUSCI_A keeping SMCLK on, which a low-power mode stops with SMCLKREQEN \
-                       clear, while it is busy",
-            });
+        if busy && self.stopped(cx, mode) {
+            return Err(self.stopped_fault(
+                "eUSCI_A keeping SMCLK on, which a low-power mode stops with SMCLKREQEN clear, \
+                 while it is busy",
+            ));
         }
         self.mode = mode;
         Ok(true)
