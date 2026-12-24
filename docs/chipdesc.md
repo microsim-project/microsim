@@ -101,7 +101,17 @@ cargo run -p atdf2chipdesc -- \
     ATmega328P.atdf "Microchip's ATmega328P.atdf, pack 3.2.0" out
 ```
 
-The second argument names the source in the files' comments. A tool never
+`tools/msp430gcc2chipdesc` drafts an MSP430's chip file from TI's msp430-gcc
+support files, with a described chip of its family as the template. It uses the
+family's kind files where TI's registers match them, and drafts a kind file for
+the registers that match none:
+
+```sh
+cargo run -p msp430gcc2chipdesc -- msp430/chips/x2xx "$MSP430_SUPPORT_FILES" \
+    msp430g2453 "TI's msp430-gcc-support-files 1.207" out
+```
+
+The source argument names the source in the files' comments. A tool never
 overwrites a file, so a draft cannot replace checked work. What the draft
 leaves for the reader goes to standard error. Every entry of a draft is
 unchecked, and its header says so.

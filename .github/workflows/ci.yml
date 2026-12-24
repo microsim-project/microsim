@@ -99,6 +99,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/support.zip" -d "$RUNNER_TEMP"
           echo "MSP430_SUPPORT_FILES=$RUNNER_TEMP/msp430-gcc-support-files/include" >> "$GITHUB_ENV"
       - run: cargo test -p microsim-msp430 --locked --test tests -- --ignored ti_support_files::
+      - run: cargo test -p msp430gcc2chipdesc --locked -- --ignored
 
   msrv:
     name: rust-version

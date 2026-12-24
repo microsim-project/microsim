@@ -26,6 +26,7 @@ members = [
   "tools/atdf2chipdesc",
   "tools/mchp",
   "tools/msp430-gcc",
+  "tools/msp430gcc2chipdesc",
   "tools/svd",
   "tools/svd2chipdesc",
   "wdc",

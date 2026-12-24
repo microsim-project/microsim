@@ -21,7 +21,10 @@
 //! registers of their own too, `WDTCTL_L` and `WDTCTL_H`: those are left out.
 //! It names some bytes by another name, as `#define P1IN (PAIN_L)` does with
 //! the lower byte of the ports' word PAIN: those are registers of 8 bits, at
-//! the word's address or, for `_H`, the next.
+//! the word's address or, for `_H`, the next. Each register has the title of
+//! the header's section it is in, the line after a banner of asterisks, such
+//! as `* WATCHDOG TIMER`.
+//!
 //! Only what Microsim uses is read. The registers' bits are skipped.
 
 use std::fmt;
@@ -46,6 +49,9 @@ pub struct Register {
     pub address: u32,
     /// In bits: 8, 16, 20 or 32.
     pub size: u32,
+    /// The title of the header's section, such as `"WATCHDOG TIMER"`. Empty
+    /// before the first.
+    pub section: String,
 }
 
 /// An interrupt vector.
@@ -122,11 +128,16 @@ pub fn parse(header: &str, symbols: &str, linker: &str) -> Result<Device, Error>
     let mut declared = Vec::new();
     let mut vectors = Vec::new();
     let mut bytes = Vec::new();
+    let (mut section, mut banner) = ("", false);
     for line in header.lines().map(str::trim) {
+        if banner && let Some(title) = line.strip_prefix("* ") {
+            section = title.trim();
+        }
+        banner = line.starts_with("/***");
         if let Some((name, size)) = declaration(line) {
-            declared.push((name, size));
-        } else if let Some(byte) = byte(line) {
-            bytes.push(byte);
+            declared.push((name, size, section));
+        } else if let Some((name, word, high)) = byte(line) {
+            bytes.push((name, word, high, section));
         } else if let Some((name, number)) = vector(line)? {
             let address = match number {
                 None => reset,
@@ -136,21 +147,27 @@ pub fn parse(header: &str, symbols: &str, linker: &str) -> Result<Device, Error>
             vectors.push(Vector { name: name.to_owned(), address });
         }
     }
-    let is_word = |name: &str| declared.iter().any(|&(other, size)| other == name && size > 8);
+    let is_word = |name: &str| declared.iter().any(|&(other, size, _)| other == name && size > 8);
     let mut registers = Vec::new();
-    for &(name, size) in &declared {
+    for &(name, size, section) in &declared {
         let half = name.strip_suffix("_L").or_else(|| name.strip_suffix("_H"));
         if size == 8 && half.is_some_and(is_word) {
             continue;
         }
-        registers.push(Register { name: name.to_owned(), address: address(name)?, size });
+        let (name, address, section) = (name.to_owned(), address(name)?, section.to_owned());
+        registers.push(Register { name, address, size, section });
     }
-    for (name, word, high) in bytes {
+    for (name, word, high, section) in bytes {
         if !is_word(word) {
             continue;
         }
         let address = address(word)? + u32::from(high);
-        registers.push(Register { name: name.to_owned(), address, size: 8 });
+        registers.push(Register {
+            name: name.to_owned(),
+            address,
+            size: 8,
+            section: section.to_owned(),
+        });
     }
     Ok(Device { registers, vectors, memories })
 }
@@ -180,7 +197,8 @@ fn byte(line: &str) -> Option<(&str, &str, bool)> {
 }
 
 /// The vector that `line` numbers, such as `#define PORT1_VECTOR ( 3)`, and
-/// its number, none for the reset vector's `("reset")`.
+/// its number, none for the reset vector's `("reset")`. Another name of a
+/// vector, such as `#define TIMER0_B1_VECTOR TIMERB1_VECTOR`, is none.
 fn vector(line: &str) -> Result<Option<(&str, Option<u32>)>, Error> {
     let Some(rest) = line.strip_prefix("#define ") else { return Ok(None) };
     let Some((name, value)) = rest.split_once(char::is_whitespace) else { return Ok(None) };
@@ -188,6 +206,9 @@ fn vector(line: &str) -> Result<Option<(&str, Option<u32>)>, Error> {
         return Ok(None);
     }
     let value = value.split("/*").next().unwrap_or("").trim();
+    if value.trim_matches(['(', ')', ' ']).ends_with("_VECTOR") {
+        return Ok(None);
+    }
     let inner = value.strip_prefix('(').and_then(|value| value.strip_suffix(')'));
     let Some(inner) = inner.map(str::trim) else {
         return Err(error(format!("{name} is not a vector's number: {value}")));

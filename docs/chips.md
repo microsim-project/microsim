@@ -51,8 +51,9 @@ simulation that no one has read in the datasheet.
 
 ### Vendor files are witnesses
 
-A vendor's SVD or ATDF is a witness, not a source. `tools/svd2chipdesc` and
-`tools/atdf2chipdesc` draft a description from one, with every entry
+A vendor's SVD or ATDF, or TI's msp430-gcc support files, are witnesses, not
+sources. `tools/svd2chipdesc`, `tools/atdf2chipdesc` and
+`tools/msp430gcc2chipdesc` draft a description from one, with every entry
 unchecked, as a start for writing one by hand. Tests then compare each
 description with the vendor's file. Every difference is listed with the
 section of the datasheet that decides it.

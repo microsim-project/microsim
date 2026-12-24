@@ -147,8 +147,10 @@ Every chip is instantiated from a chip description, which is implemented in
 `microsim-desc`. This is similar to SVD files or ATDF files, but has
 specific information that Microsim needs. The `svd2chipdesc` and
 `atdf2chipdesc` tools (in `tools/`) draft a chip description from a vendor's
-[SVD][svd] or ATDF file, which `microsim-svd` and `microsim-atdf` read. The vendors'
-files stay witnesses: tests check the descriptions against them.
+[SVD][svd] or ATDF file, which `microsim-svd` and `microsim-atdf` read, and
+`msp430gcc2chipdesc` from TI's msp430-gcc support files, which
+`microsim-msp430-gcc` reads. The vendors' files stay witnesses: tests check the
+descriptions against them.
 
 The chips that are currently implemented are:
 
@@ -229,8 +231,9 @@ not depend on them.
   simulator.
 - `tools/asm` assembles the small programs of the tests with the platform's own
   toolchain.
-- `tools/svd`, `tools/atdf`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read
-  the vendors' descriptions and draft chip descriptions from them.
+- `tools/svd`, `tools/atdf`, `tools/msp430-gcc`, `tools/svd2chipdesc`,
+  `tools/atdf2chipdesc` and `tools/msp430gcc2chipdesc` read the vendors'
+  descriptions and draft chip descriptions from them.
 
 ## Further reading
 

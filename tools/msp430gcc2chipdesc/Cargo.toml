@@ -1,0 +1,22 @@
+[package]
+name = "msp430gcc2chipdesc"
+description = "Drafting Microsim chip descriptions of MSP430s from TI's msp430-gcc support files"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
+
+[dependencies]
+microsim-desc.workspace = true
+microsim-msp430-gcc.workspace = true
+toml.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[lints]
+workspace = true

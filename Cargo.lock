@@ -535,6 +535,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "msp430gcc2chipdesc"
+version = "0.0.0"
+dependencies = [
+ "microsim-desc",
+ "microsim-msp430-gcc",
+ "toml",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

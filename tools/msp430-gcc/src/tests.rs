@@ -3,11 +3,17 @@
 use super::*;
 
 const HEADER: &str = "
-/* Watchdog */
+sfr_b(SFRIE1);
+/************************************************************
+* WATCHDOG TIMER
+************************************************************/
 sfr_w(WDTCTL);                                /* Watchdog Timer Control */
 sfr_b(WDTCTL_L);                              /* Watchdog Timer Control */
 sfr_b(WDTCTL_H);                              /* Watchdog Timer Control */
 sfr_b(IE1);                                   /* Interrupt Enable 1 */
+/************************************************************
+* DIGITAL I/O Port1/2
+************************************************************/
 sfr_b(CAPD_L);
 sfr_a(DMA0SA);
 sfr_w(PAIN);
@@ -18,12 +24,15 @@ sfr_b(PAIN_H);
 #define WDTPW_L                (WDTIS_L)      /* not a register's byte */
 #define WDTIS0                 (0x0001)       /* WDT - Timer Interval Select 0 */
 #define PORT1_VECTOR            ( 3)                     /* 0xFFE4 Port 1 */
+#define TIMER0_B1_VECTOR        PORT1_VECTOR             /* another name */
+#define TIMER0_B0_VECTOR        (PORT1_VECTOR)           /* another name */
 #define RESET_VECTOR            (\"reset\")                /* 0xFFFE Reset */
 ";
 
 const SYMBOLS: &str = "
 /* the addresses */
 PROVIDE(IE1                = 0x0000);
+PROVIDE(SFRIE1             = 0x0100);
 PROVIDE(WDTCTL             = 0x0120);
 PROVIDE(WDTCTL_L           = 0x0120);
 PROVIDE(WDTCTL_H           = 0x0121);
@@ -57,6 +66,7 @@ fn registers_have_their_addresses_and_sizes() {
     let registers: Vec<_> =
         device().registers.into_iter().map(|r| (r.name, r.address, r.size)).collect();
     let expected = [
+        ("SFRIE1", 0x0100, 8),
         ("WDTCTL", 0x0120, 16),
         ("IE1", 0x0000, 8),
         ("CAPD_L", 0x020E, 8),
@@ -83,7 +93,7 @@ fn the_bytes_of_a_word_register_are_left_out() {
 }
 
 /// Vector n is at VECT1's origin + 2 × (n - 1), and the reset vector at
-/// RESETVEC's.
+/// RESETVEC's. Another name of a vector is none of its own.
 #[test]
 fn vectors_are_numbered_from_vect1() {
     let vectors: Vec<_> = device().vectors.into_iter().map(|v| (v.name, v.address)).collect();
@@ -103,6 +113,24 @@ fn memories_are_the_regions_of_the_memory_block() {
         ("RESETVEC", 0xFFFE, 0x0002),
     ];
     assert_eq!(memories, expected.map(|(name, origin, length)| (name.to_owned(), origin, length)));
+}
+
+/// Each register has the title of the section it is in, the line after a
+/// banner, and none before the first.
+#[test]
+fn registers_have_the_title_of_their_section() {
+    let sections: Vec<_> = device().registers.into_iter().map(|r| (r.name, r.section)).collect();
+    let expected = [
+        ("SFRIE1", ""),
+        ("WDTCTL", "WATCHDOG TIMER"),
+        ("IE1", "WATCHDOG TIMER"),
+        ("CAPD_L", "DIGITAL I/O Port1/2"),
+        ("DMA0SA", "DIGITAL I/O Port1/2"),
+        ("PAIN", "DIGITAL I/O Port1/2"),
+        ("P1IN", "DIGITAL I/O Port1/2"),
+        ("P2IN", "DIGITAL I/O Port1/2"),
+    ];
+    assert_eq!(sections, expected.map(|(name, section)| (name.to_owned(), section.to_owned())));
 }
 
 /// A register that the symbols give no address is an error, as one would
