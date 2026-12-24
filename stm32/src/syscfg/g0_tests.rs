@@ -247,6 +247,37 @@ fn each_of_the_32_itlines_reads() {
     }
 }
 
+/// GPIO PA11, which PA11_RMP leaves without a pin, reads 0, whatever its own
+/// mode, and its output does not reach the pin, which PA9 then has. So for
+/// PA12 and PA10 with PA12_RMP.
+///
+/// RM0444 rev 6 section 8.1.1 leaves it open. A revision B STM32G071 on a
+/// NUCLEO-G071RB reads GPIOA_IDR bits 11 and 12 as 0 with PA11 and PA12 as
+/// outputs driving high or as inputs with pull-ups, while bits 9 and 10 follow
+/// PA9's and PA10's own settings on those pins (ENG-1147, 2026-12-24).
+#[test]
+fn a_gpio_that_a_remap_leaves_without_its_pin_reads_0() {
+    // RM0444 rev 6 sections 5.4.13, 5.4.16, 7.4.1, 7.4.4 and 7.4.6: GPIOAEN,
+    // SYSCFGEN, GPIOA_MODER, GPIOA_PUPDR and GPIOA_ODR.
+    const GPIOA: u32 = 0x5000_0000;
+    for (gpio, pin, remap) in [(11, 9, 1 << 3), (12, 10, 1 << 4)] {
+        let mut b = bench();
+        b.set(RCC_IOPENR, 1).enable(RCC_APBENR2, 1).set(SYSCFG + reg::CFGR1, remap);
+        let moder = b.mcu.read(GPIOA, Size::Word).unwrap();
+        // The remapped GPIO an output driving high, the other an input with a
+        // pull-down.
+        b.set(GPIOA + 0x14, 1 << gpio).set(GPIOA + 0x0C, 0b10 << (2 * pin));
+        b.set(GPIOA, moder & !(0b11 << (2 * gpio) | 0b11 << (2 * pin)) | 0b01 << (2 * gpio));
+        let idr = b.mcu.read(GPIOA + 0x10, Size::Word).unwrap();
+        assert_eq!(idr >> pin & 1, 0, "PA{pin} reads its pull-down");
+        assert_eq!(idr >> gpio & 1, 0, "PA{gpio}");
+        // The remapped GPIO an input with a pull-up.
+        b.set(GPIOA + 0x0C, 0b10 << (2 * pin) | 0b01 << (2 * gpio));
+        b.set(GPIOA, moder & !(0b11 << (2 * gpio) | 0b11 << (2 * pin)));
+        assert_eq!(b.mcu.read(GPIOA + 0x10, Size::Word).unwrap() >> gpio & 1, 0, "PA{gpio}");
+    }
+}
+
 /// ITLINE16 shows TIM3's UIF only while UIE is set: setting UIE shows a flag
 /// that is set already, and clearing it withdraws the line.
 ///

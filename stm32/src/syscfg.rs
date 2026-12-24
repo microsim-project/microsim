@@ -10,12 +10,13 @@
 //! PA11_RMP puts GPIO PA9 on the pin of PA11, and PA12_RMP GPIO PA10 on that
 //! of PA12 (section 9.1.1, DS13867 rev 4 table 12 note 2). The pin of PA9 or
 //! PA10, on the packages that have one, is then "forced to analog mode": no
-//! GPIO drives it or reads it. GPIO PA11 or PA12 is left without a pin. The
-//! register write changes the port's inputs in [`Shared`] at once, and the
-//! port drives the pins anew when the net changes.
-// TODO: measure on hardware: what GPIO PA11 and PA12 read in GPIOA_IDR, and
-// whether their outputs go anywhere, while remapped away from their pins (the
-// model: they keep their own levels, as on a pin nothing is connected to).
+//! GPIO drives it or reads it. GPIO PA11 or PA12 is left without a pin: it
+//! reads 0 in GPIOA_IDR, and its output and pulls go nowhere, as on a revision
+//! B STM32G071 on a NUCLEO-G071RB. The register write changes the port's
+//! inputs in [`Shared`] at once, and the port drives the pins anew when the
+//! net changes.
+// TODO: measure on hardware: what the C0's GPIO PA11 and PA12 read while
+// remapped (the model: 0, as the G071's).
 //!
 //! The Fm+ bits raise the drive of a pin (section 9.1.1): I2C_Pxy_FMP that of
 //! the pin, and I2Cx_FMP that of all that are configured as the I2C's. SYSCFG

@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- STM32C031 and STM32G071: GPIO PA11 and PA12 read 0 while PA11_RMP or
+  PA12_RMP leaves them without their pin, and their outputs and pulls go
+  nowhere, as on a revision B STM32G071. They kept their own levels before.
 - STM32G071: a timer channel whose output is disabled gives the IRTIM a low,
   as a revision B chip's does, where IR_OUT was at an unknown level.
 - STM32G071: LPUART1's transmitter ends its fractional bits as a revision B

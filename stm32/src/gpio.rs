@@ -563,12 +563,10 @@ impl Pins {
                 }
             }
             for index in 0..self.loose.len() {
+                // A GPIO without its pin reads 0, and its output and pulls
+                // go nowhere (see crate::syscfg).
                 let Loose { gpio, pin, .. } = self.loose[index];
-                let drive = if self.on[gpio] == pin {
-                    self.drive_of(gpio, setup, nets)
-                } else {
-                    Drive::HighZ
-                };
+                let drive = if self.on[gpio] == pin { Drive::Low } else { Drive::HighZ };
                 let loose = &mut self.loose[index];
                 if drive != loose.driven {
                     loose.driven = drive;
