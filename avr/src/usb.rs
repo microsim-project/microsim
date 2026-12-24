@@ -28,10 +28,16 @@
 //! missed, as on the chip. With FRZCLK clear and no usable clock, a host that
 //! signals is a fault.
 //!
+//! With RSTCPU set, the end of a reset of the bus resets the chip but for this
+//! controller. Section 21.6.1 has the controller "reset, but not disabled", and
+//! section 22.4 has it follow "the same behavior than after a standard USB End
+//! of Reset". So its registers stay as that leaves them. The PLL is reset with
+//! the rest of the chip, so the controller has no clock until the firmware
+//! starts the PLL again. The datasheets do not say so.
+//!
 //! Not modelled, and a fault when used: transactions with the device, packets
-//! with an error, and so FNCERR, the reset of the CPU by the bus (RSTCPU), low
-//! speed (LSM), remote wake-up (RMWKUP), and on the ATmega16U2 direct drive of
-//! D+ and D- and reading them (UPOE).
+//! with an error, and so FNCERR, low speed (LSM), remote wake-up (RMWKUP), and
+//! on the ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -48,7 +54,7 @@ use std::ops::Bound;
 use bus::Heard;
 use endpoints::{Dpram, Endpoints};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -370,6 +376,8 @@ pub struct Usb {
     heard: Option<Time>,
     /// What the function is to stop the run with.
     fault: Option<PeripheralFault>,
+    /// The function is to reset the chip, by RSTCPU.
+    resets_chip: bool,
     layout: Layout,
     vectors: Vectors,
 }
@@ -397,6 +405,7 @@ impl Usb {
             level: None,
             heard: None,
             fault: None,
+            resets_chip: false,
             layout,
             vectors,
         }
@@ -440,10 +449,7 @@ impl Usb {
             }
             Heard::EndOfReset => {
                 self.raise(UDINT_EORSTI, cycle);
-                if self.udcon & self.kind.rstcpu() != 0 {
-                    let what = "a reset of the CPU by the USB bus (UDCON RSTCPU)";
-                    self.fault = Some(PeripheralFault::Unmodelled { what });
-                }
+                self.resets_chip |= self.udcon & self.kind.rstcpu() != 0;
             }
             Heard::StartOfFrame(frame) => {
                 self.udfnum = frame;
@@ -474,9 +480,13 @@ impl Usb {
         let attached = self.attached();
         if attached != self.heard.is_some() {
             self.heard = attached.then(|| cx.time());
-            cx.drive(self.pads.pull_up, if attached { Drive::PullUp } else { Drive::HighZ });
-            cx.drive(self.pads.attached, if attached { Drive::High } else { Drive::Low });
+            self.drive(attached, cx);
         }
+    }
+
+    fn drive(&self, attached: bool, cx: &mut BusCx) {
+        cx.drive(self.pads.pull_up, if attached { Drive::PullUp } else { Drive::HighZ });
+        cx.drive(self.pads.attached, if attached { Drive::High } else { Drive::Low });
     }
 
     /// Hear what the bus has done by `cx.cycle` while the device is attached,
@@ -722,8 +732,7 @@ impl Usb {
     }
 
     /// Write UDCON: what the model does not have faults, low speed and remote
-    /// wake-up. RSTCPU is kept: it acts on a USB reset, the end of which faults
-    /// then.
+    /// wake-up.
     fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.device_enabled(DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
@@ -802,6 +811,9 @@ async fn behaviour(cx: Cx<Usb>) {
     loop {
         if let Some(fault) = cx.access(|usb, bus| {
             usb.catch_up(bus);
+            if std::mem::take(&mut usb.resets_chip) {
+                bus.hold_in_reset(Reset::Usb);
+            }
             usb.fault.take()
         }) {
             cx.fault(fault);
@@ -850,6 +862,16 @@ impl Registers for Usb {
             });
         }
         Ok(false)
+    }
+
+    /// A reset by the USB bus leaves the controller as it is, and attached.
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
+        if cause == Reset::Usb {
+            // The pads are back as at power-on.
+            self.drive(self.heard.is_some(), cx);
+        } else {
+            self.clone_from(initial);
+        }
     }
 
     /// See `power.rs`.

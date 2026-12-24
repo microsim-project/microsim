@@ -19,6 +19,9 @@ use crate::{atmega16u2, atmega32u4, system};
 const PLL_32U4: u8 = 1 << 4 | 1 << 1;
 const PLL_16U2: u8 = 1 << 2 | 1 << 1;
 
+/// GPIOR0, section 5.4.4.
+const GPIOR0: u16 = 0x3E;
+
 const KINDS: [Kind; 2] = [Kind::WithVbus, Kind::WithoutVbus];
 
 /// USBCON for a device that is awake, with the VBUS pad where there is one.
@@ -32,9 +35,8 @@ fn board(kind: Kind) -> Board {
         Kind::WithoutVbus => atmega16u2::device(),
     };
     let board = Board::new(device).crystal(16_000_000).unprogram("CKDIV8").unprogram("HWBE");
-    // The ATmega32U4 is shipped to start from its RC oscillator.
-    let board = if kind == Kind::WithVbus { board.fuse("CKSEL", 0b1111) } else { board };
-    board.skip_start_up()
+    // From the crystal, with the shortest start-up time.
+    board.fuse("CKSEL", 0b1111).fuse("SUT", 0b01).skip_start_up()
 }
 
 fn ms(ms: u64) -> Time {
@@ -347,16 +349,89 @@ fn a_packet_with_an_error_faults() {
 }
 
 /// Section 22.18.1: RSTCPU is "to reset the CPU on the detection of a USB End
-/// of Reset signal", which is not modelled.
+/// of Reset signal (without disabling the USB controller and Attached state)",
+/// and it is "not affected by the CPU reset". Section 22.4 has the controller
+/// follow "the same behavior than after a standard USB End of Reset", which
+/// sets EORSTI. Atmel-7799E section 21.18.1: "the next USB bus reset event
+/// allows to reset the CPU and all peripherals except the USB controller", and
+/// section 10.5.1: USBRF "is set if a USB Reset occurs".
 #[test]
-fn the_end_of_a_reset_faults_with_rstcpu_set() {
+fn with_rstcpu_the_end_of_a_reset_resets_all_but_the_usb_controller() {
+    for kind in KINDS {
+        for rstcpu in [0, kind.rstcpu()] {
+            let mut mcu = attached(kind, |_, mut host| async move { host.reset().await });
+            let dp = mcu.pad("DP").unwrap();
+            set(&mut mcu, UDCON, rstcpu);
+            set(&mut mcu, UDIEN, UDINT_SUSPI);
+            set(&mut mcu, UECONX, 1);
+            set(&mut mcu, UECFG1X, 1 << 1);
+            set(&mut mcu, GPIOR0, 0x5A);
+            to(&mut mcu, ms(52)).unwrap();
+            assert_eq!(mcu.chip.last_reset(), None, "{kind:?}: the reset goes on");
+            to(&mut mcu, ms(54)).unwrap();
+
+            let reset = rstcpu != 0;
+            let flags = system::MCUSR_PORF | if reset { system::MCUSR_USBRF } else { 0 };
+            assert_eq!(get(&mut mcu, system::MCUSR), flags, "{kind:?}");
+            assert_eq!(get(&mut mcu, GPIOR0), if reset { 0 } else { 0x5A }, "{kind:?}");
+            assert_eq!(get(&mut mcu, PLLCSR) & 1 << 1 == 0, reset, "{kind:?}");
+
+            assert_eq!(get(&mut mcu, USBCON), awake(kind), "{kind:?}");
+            assert_eq!(get(&mut mcu, UDCON), rstcpu, "{kind:?}");
+            assert_eq!(get(&mut mcu, UDIEN), UDINT_SUSPI, "{kind:?}");
+            assert_ne!(get(&mut mcu, UDINT) & UDINT_EORSTI, 0, "{kind:?}");
+            assert_eq!([UECONX, UECFG1X].map(|addr| get(&mut mcu, addr)), [1, 1 << 1], "{kind:?}");
+            // D+ is pulled up all along.
+            let since = (Bound::Excluded(ms(53)), Bound::Unbounded);
+            assert_eq!(mcu.nets().level(dp), Level::High, "{kind:?}");
+            assert_eq!(mcu.nets().changes_in(dp, since).count(), 0, "{kind:?}");
+        }
+    }
+}
+
+/// Section 8.1: "After all reset sources have gone inactive, a delay counter is
+/// invoked, stretching the internal reset." So the chip starts after the
+/// start-up time from the end of the reset on the bus, which comes at 53 ms.
+/// Table 6-4, and Atmel-7799E table 8-4: 14 CK for a crystal with CKSEL0 set
+/// and SUT1:0 of 01.
+#[test]
+fn the_start_up_time_follows_a_reset_by_the_usb_bus() {
+    const END: u64 = 53 * 16_000;
     for kind in KINDS {
         let mut mcu = attached(kind, |_, mut host| async move { host.reset().await });
         set(&mut mcu, UDCON, kind.rstcpu());
-        assert_eq!(to(&mut mcu, ms(52)), Ok(()));
-        let what = "a reset of the CPU by the USB bus (UDCON RSTCPU)";
-        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Unmodelled { what });
-        assert_eq!(to(&mut mcu, ms(54)), expected);
+        to(&mut mcu, ms(54)).unwrap();
+        assert_eq!(mcu.chip.last_reset(), Some((Reset::Usb, END)), "{kind:?}");
+        assert_eq!(mcu.chip.running_since(), Some(END + 14), "{kind:?}");
+    }
+}
+
+/// The PLL is reset with the chip, which the datasheets do not say of the
+/// controller's clock. So the controller has none until the firmware starts the
+/// PLL again, and a host that signals before then is a fault. After that the
+/// device hears the bus, to which it has stayed attached.
+#[test]
+fn after_a_reset_by_the_usb_bus_the_firmware_starts_the_pll_again() {
+    for kind in KINDS {
+        let run = |frame_us| {
+            let mut mcu = attached(kind, move |cx, mut host| async move {
+                host.reset().await;
+                cx.until(Time::from_us(frame_us)).await;
+                host.sof(7).await;
+            });
+            set(&mut mcu, UDCON, kind.rstcpu());
+            to(&mut mcu, Time::from_us(53_500))?;
+            set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
+            to(&mut mcu, ms(56))?;
+            Ok(get(&mut mcu, UDFNUML))
+        };
+        let what = "a USB host signalling while the USB controller has no 48 MHz clock from the \
+                    PLL (PLLCSR PLLE, PLOCK)";
+        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
+        // The PLL locks 1 ms after 53.5 ms, and the bus is not idle for 3 ms.
+        assert_eq!(run(53_400).map(|_| ()), expected);
+        assert_eq!(run(54_400).map(|_| ()), expected);
+        assert_eq!(run(54_600), Ok(7));
     }
 }
 

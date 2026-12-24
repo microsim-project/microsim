@@ -3,9 +3,9 @@
 use microsim_core::Fault;
 
 use super::*;
-use crate::atmega328p;
 use crate::mega::{Config, Standalone};
-use crate::testing::{in_atmega328p, in_peripheral};
+use crate::testing::{Board, in_atmega328p, in_peripheral};
+use crate::{atmega16u2, atmega32u4, atmega328p};
 
 mod bods;
 mod vectors;
@@ -86,6 +86,38 @@ fn a_flag_is_cleared_by_writing_a_zero() {
     assert_eq!(mcusr(&mut mcu), 0b0010);
     assert_eq!(write_mcusr(&mut mcu, 0), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0);
+}
+
+/// USBRF is a flag on a chip with a USB controller, set by the USB bus's reset
+/// and cleared by a power-on reset or a zero: Atmel-7799E section 10.5.1.
+#[test]
+fn a_reset_by_the_usb_bus_sets_usbrf_and_keeps_the_other_flags() {
+    for device in [atmega32u4::device(), atmega16u2::device()] {
+        let mut mcu = Board::new(device)
+            .crystal(16_000_000)
+            .unprogram("HWBE")
+            .skip_start_up()
+            .build()
+            .unwrap();
+        assert_eq!(mcu.reset(Reset::Usb), Ok(()));
+        assert_eq!(mcusr(&mut mcu), 0b10_0001);
+        assert_eq!(write_mcusr(&mut mcu, 0b10_0000), Ok(()));
+        assert_eq!(mcusr(&mut mcu), 0b10_0000);
+        assert_eq!(write_mcusr(&mut mcu, 0), Ok(()));
+        assert_eq!(mcusr(&mut mcu), 0);
+        assert!(write_mcusr(&mut mcu, 0b10_0000).is_err());
+        assert_eq!(mcu.reset(Reset::Usb), Ok(()));
+        assert_eq!(mcu.reset(Reset::PowerOn), Ok(()));
+        assert_eq!(mcusr(&mut mcu), 0b0001);
+    }
+}
+
+/// The ATmega328P has no USB controller.
+#[test]
+fn a_chip_without_usb_faults_on_a_reset_by_its_bus() {
+    let what = "a reset by a cause that the chip does not have";
+    let fault = in_atmega328p(in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what }));
+    assert_eq!(chip().reset(Reset::Usb), Err(fault));
 }
 
 /// Writing a one to a clear flag is undefined.

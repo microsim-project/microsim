@@ -1,5 +1,6 @@
 //! The chip's reset logic, DS40002061B section 11: the power-on reset, the
-//! RESET pin, the reset by the watchdog and the brown-out reset.
+//! RESET pin, the resets by the watchdog and the USB bus, and the brown-out
+//! reset.
 //!
 //! Section 11.1: "After all reset sources have gone inactive, a delay
 //! counter is invoked, stretching the internal reset." The delay is the
@@ -22,6 +23,9 @@
 //! When the watchdog resets the chip, "it will generate a short reset pulse
 //! of one CK cycle duration. On the falling edge of this pulse, the delay
 //! timer starts counting" (section 11.6).
+//!
+//! The end of a reset of the USB bus resets the chip while UDCON's RSTCPU is
+//! set (Atmel-7766J section 8.7). The start-up time follows from there.
 //!
 //! The brown-out detector resets the chip while VCC is too low, and the
 //! start-up time follows once VCC is above VBOT+ (section 11.5): see
@@ -314,6 +318,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
             let began = cx.nets(|_, clock| clock.time_of_edge(at));
             Some((Reset::Watchdog, began + delay.clock_period()))
         }
+        Some((Reset::Usb, at)) => Some((Reset::Usb, cx.nets(|_, clock| clock.time_of_edge(at)))),
         _ => rose.map(|at| (Reset::BrownOut, at)),
     };
     let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));

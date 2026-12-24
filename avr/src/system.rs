@@ -34,7 +34,8 @@ const SMCR_SE: u8 = 1 << 0;
 const SMCR_MODE: u8 = 0b1110;
 
 /// MCU status register, DS40002061B section 11.9.1: which resets have
-/// happened since its flags were last cleared. Bits 7:4 read as zero.
+/// happened since its flags were last cleared. Bits 7:4 read as zero, but for
+/// USBRF where the chip has a USB controller.
 pub const MCUSR: u16 = 0x54;
 /// Power-on Reset Flag: "set if a Power-on Reset occurs", and "reset only by
 /// writing a logic zero to the flag".
@@ -48,7 +49,13 @@ pub const MCUSR_BORF: u8 = 1 << 2;
 /// Watchdog System Reset Flag: "set if a Watchdog System Reset occurs". A
 /// power-on reset clears it, and so does writing a zero.
 pub const MCUSR_WDRF: u8 = 1 << 3;
-/// The flags: PORF, EXTRF, BORF and WDRF.
+/// USB Reset Flag, Atmel-7799E section 10.5.1: "set if a USB Reset occurs", and
+/// "reset by a Power-on Reset, or by writing a logic zero to the flag".
+///
+/// Atmel-7766J section 8.11 gives it the text of JTRF, a reset over JTAG, by
+/// mistake.
+pub const MCUSR_USBRF: u8 = 1 << 5;
+/// The flags that every chip has: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
 /// MCU control register.
@@ -654,7 +661,7 @@ impl MemoryMapped for System {
             SMCR => self.smcr = value & (SMCR_SE | SMCR_MODE),
             // Section 11.9.1 says how to clear a flag, by writing a zero,
             // and not what writing a one to a clear flag does.
-            MCUSR if value & MCUSR_FLAGS & !self.mcusr != 0 => {
+            MCUSR if value & mcusr_flags(cx) & !self.mcusr != 0 => {
                 return Err(PeripheralFault::Undefined {
                     what: "writing a one to a clear reset flag in MCUSR",
                 });
@@ -772,6 +779,7 @@ impl Peripheral for System {
                     what: "a software brownout or power-on reset, which an AVR cannot have",
                 });
             }
+            Reset::Usb if mcusr_flags(cx) & MCUSR_USBRF != 0 => self.mcusr | MCUSR_USBRF,
             _ => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reset by a cause that the chip does not have",
@@ -807,6 +815,12 @@ impl Peripheral for System {
         self.share_wdrf(cx);
         Ok(())
     }
+}
+
+/// The flags that MCUSR has on the chip.
+fn mcusr_flags(cx: &BusCx) -> u8 {
+    let usb = cx.shared::<Shared>().usb.is_present();
+    MCUSR_FLAGS | if usb { MCUSR_USBRF } else { 0 }
 }
 
 #[cfg(test)]

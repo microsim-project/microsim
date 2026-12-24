@@ -79,6 +79,11 @@ impl Link {
         Link { domain: Some(domain), ..Link::default() }
     }
 
+    /// Whether the chip has a USB controller.
+    pub(crate) fn is_present(&self) -> bool {
+        self.domain.is_some()
+    }
+
     /// The clock that the controller runs from: its frequency, and when its
     /// edge 0 comes.
     fn running(&self) -> Option<(u64, Time)> {

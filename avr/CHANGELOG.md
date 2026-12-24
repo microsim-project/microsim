@@ -19,6 +19,8 @@ What changes for users of `microsim-avr`.
 - ATmega32U4 and ATmega16U2: the USB device hears resets, suspends, resumes and
   start-of-frame packets, with its 48 MHz clock from the PLL. A transaction with
   the device faults.
+- ATmega32U4 and ATmega16U2: with RSTCPU set, the end of a reset of the USB bus
+  resets the chip but for its USB controller, and sets USBRF in MCUSR.
 - Breaking: `usb::placed` and `Usb::placed` take the controller's `usb::Pads` in
   place of its VBUS pad.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
