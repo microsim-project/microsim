@@ -2139,7 +2139,7 @@ impl Cpu {
         // Shifts by a register use its bottom byte.
         let amount = y & 0xFF;
         let shift = |result: u32, carry: bool, cpu: &mut Cpu| {
-            cpu.r[d] = result;
+            cpu.set_reg(d, result);
             cpu.set_nz(result);
             cpu.set_flag(flag::C, carry);
         };

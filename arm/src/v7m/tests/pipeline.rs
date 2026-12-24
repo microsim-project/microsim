@@ -361,3 +361,21 @@ fn an_access_after_an_unaligned_store_pipelines() {
     assert_eq!(cycles(&load, buses), [4, 1]);
     assert_eq!(cycles(&flash, buses), [3, 2]);
 }
+
+/// A 16-bit shift by a register is a data processing operation as any
+/// other: a load through its result waits a cycle.
+///
+/// 100166 0001-04 section 3.3.3: "any load or store that generates an
+/// address dependent on the result of a preceding data processing operation
+/// stalls the pipeline for an additional cycle".
+#[test]
+fn a_load_through_the_result_of_a_shift_by_a_register_stalls() {
+    for shift in [
+        code(thumb_asm!(cpu = "cortex-m4", "lsls r1, r7\n ldr r0, [r1]")),
+        code(thumb_asm!(cpu = "cortex-m4", "lsrs r1, r7\n ldr r0, [r1]")),
+        code(thumb_asm!(cpu = "cortex-m4", "asrs r1, r7\n ldr r0, [r1]")),
+        code(thumb_asm!(cpu = "cortex-m4", "rors r1, r7\n ldr r0, [r1]")),
+    ] {
+        assert_eq!(cycles(&shift, pointers), [1, 3]);
+    }
+}
