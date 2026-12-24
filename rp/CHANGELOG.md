@@ -17,6 +17,11 @@ What changes for users of `microsim-rp`.
   `blueprint::blueprint` fails with `blueprint::Error`.
 - RP2040: models the SIO's integer divider, which the Pico SDK uses for C's `/`
   and `%`.
+- RP2040: takes what the Pico SDK's start-up code writes, where it faulted
+  before. USBCTRL_REGS has TRANSCEIVER_PD of SIE_CTRL. An XOSC with an invalid
+  ENABLE runs and sets BADWRITE, and one enabled before STARTUP is written
+  counts its delay from that write. `clk_peri`, which has no divider, takes a
+  divisor of 1.
 
 ## 0.1.0
 

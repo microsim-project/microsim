@@ -27,9 +27,16 @@
 //! before the firmware has written it is a fault, as is enabling the
 //! oscillator before STARTUP is written.
 //!
+//! An invalid ENABLE "will enable the oscillator" too (table 260), and sets
+//! BADWRITE. The Pico SDK enables it so, by selecting the range alone, and
+//! writes STARTUP only then. The delay counts from that write here, and STATUS
+//! faults before it.
+//!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
-//! invalid values, which set BADWRITE, the dormant mode and the counter.
+//! an invalid FREQ_RANGE, the dormant mode and the counter.
+// TODO: check on hardware from when the delay counts if STARTUP is written with
+// the oscillator enabled.
 
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
@@ -57,6 +64,9 @@ const STABLE: u32 = 1 << 31;
 /// ENABLED: "Oscillator is enabled but not necessarily running and
 /// stable".
 const ENABLED: u32 = 1 << 12;
+/// BADWRITE: "An invalid value has been written to CTRL_ENABLE or
+/// CTRL_FREQ_RANGE", cleared by writing 1.
+const BADWRITE: u32 = 1 << 24;
 
 /// X4: "Multiplies the startup_delay by 4" (table 263).
 const X4: u32 = 1 << 20;
@@ -76,6 +86,10 @@ pub(crate) struct Xosc {
     ctrl: Option<u32>,
     /// What the firmware wrote to STARTUP, if it has.
     startup: Option<u32>,
+    /// The oscillator is enabled, and STARTUP has not been written.
+    awaits_startup: bool,
+    /// BADWRITE.
+    bad_write: bool,
 }
 
 impl Block for Xosc {
@@ -84,11 +98,19 @@ impl Block for Xosc {
             Refused::Unmodelled("a read of a register whose reset value is not defined");
         match offset {
             CTRL => self.ctrl.ok_or(undefined),
-            STATUS => Ok(match cx.shared::<Shared>().clocks.xosc {
-                Some(xosc) if cx.clock.time_of_edge(cx.cycle) >= xosc.stable_at => STABLE | ENABLED,
-                Some(_) => ENABLED,
-                None => 0,
-            }),
+            STATUS if self.awaits_startup => Err(Refused::Unmodelled(
+                "the state of an oscillator enabled before STARTUP is written",
+            )),
+            STATUS => {
+                let state = match cx.shared::<Shared>().clocks.xosc {
+                    Some(xosc) if cx.clock.time_of_edge(cx.cycle) >= xosc.stable_at => {
+                        STABLE | ENABLED
+                    }
+                    Some(_) => ENABLED,
+                    None => 0,
+                };
+                Ok(state | if self.bad_write { BADWRITE } else { 0 })
+            }
             STARTUP => self.startup.ok_or(undefined),
             _ => Err(Refused::NoModel),
         }
@@ -109,32 +131,43 @@ impl Block for Xosc {
                     );
                 }
                 tree.with_xosc(None).set(cx)?;
+                self.awaits_startup = false;
                 self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
             }
-            CTRL if value & 0x00FF_F000 != ENABLE => unmodelled("an invalid ENABLE"),
             CTRL => {
-                let Some(startup) = self.startup else {
-                    return unmodelled("the start-up delay before STARTUP is written");
-                };
+                let valid = value & 0x00FF_F000 == ENABLE;
                 if tree.xosc.is_none() {
                     if tree.plls != [Pll::Off; 2] || tree.runs_from_xosc() {
                         return unmodelled(
                             "enabling the crystal oscillator while the chip runs from XIN",
                         );
                     }
-                    tree.with_xosc(Some(start(startup, cx)?)).set(cx)?;
+                    match self.startup {
+                        Some(startup) => tree.with_xosc(Some(start(startup, cx)?)).set(cx)?,
+                        None if valid => {
+                            return unmodelled("the start-up delay before STARTUP is written");
+                        }
+                        None => self.awaits_startup = true,
+                    }
                 }
+                self.bad_write |= !valid;
                 self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
             }
-            // The one bit a write could change is BADWRITE, which is
-            // never set.
-            STATUS => Ok(()),
+            // The others are read-only.
+            STATUS => {
+                self.bad_write &= value & BADWRITE == 0;
+                Ok(())
+            }
             STARTUP if tree.xosc.is_some() => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
             STARTUP => {
+                if self.awaits_startup {
+                    tree.with_xosc(Some(start(value, cx)?)).set(cx)?;
+                    self.awaits_startup = false;
+                }
                 self.startup = Some(value & (X4 | DELAY));
                 Ok(())
             }
@@ -377,21 +410,74 @@ mod tests {
         );
     }
 
-    /// An invalid value in ENABLE or FREQ_RANGE of CTRL is a fault.
+    /// An invalid value in FREQ_RANGE of CTRL is a fault.
     ///
-    /// Table 260: an invalid ENABLE "will enable the oscillator", an invalid
-    /// FREQ_RANGE "will retain the previous value", and both set BADWRITE
-    /// (table 261), which has no model. 0xaa1 (2721) is RESERVED_1.
+    /// Table 260: it "will retain the previous value", and sets BADWRITE (table
+    /// 261). 0xaa1 (2721) is RESERVED_1.
     #[test]
-    fn invalid_values_of_the_control_register_are_not_modelled() {
+    fn an_invalid_frequency_range_is_not_modelled() {
         let mut chip = chip();
         assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
-        assert_eq!(chip.write(CTRL, Size::Word, 0x123_AA0), Err(unmodelled("an invalid ENABLE")));
         assert_eq!(
             chip.write(CTRL, Size::Word, 0xFAB_AA1),
             Err(unmodelled("an invalid FREQ_RANGE"))
         );
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// An invalid value in ENABLE of CTRL enables the oscillator and sets
+    /// BADWRITE, which writing 1 clears.
+    ///
+    /// Table 260: "An invalid setting will enable the oscillator". Table 261:
+    /// BADWRITE, bit 24 of STATUS, is WC, "An invalid value has been written to
+    /// CTRL_ENABLE or CTRL_FREQ_RANGE".
+    #[test]
+    fn an_invalid_enable_enables_the_oscillator_and_sets_badwrite() {
+        let mut chip = chip();
+        chip.write(STARTUP, Size::Word, 47).unwrap();
+        chip.write(CTRL, Size::Word, 0x123_AA0).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        chip.write(STATUS, Size::Word, 0).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        chip.write(STATUS, Size::Word, 1 << 24).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        chip.advance_to(chip.sim.now() + Time::from_us(1003)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | STABLE));
+    }
+
+    /// The Pico SDK's `xosc_init`, of its version 2.3.1, selects the range
+    /// alone, writes STARTUP and then sets ENABLE. The delay counts from the
+    /// write of STARTUP, before which STATUS has no model: the datasheet does
+    /// not say when the oscillator is stable without a delay.
+    #[test]
+    fn the_oscillator_can_be_enabled_before_the_start_up_delay_is_written() {
+        let mut chip = chip();
+        chip.write(CTRL, Size::Word, 0xAA0).unwrap();
+        let what = "the state of an oscillator enabled before STARTUP is written";
+        assert_eq!(chip.read(STATUS, Size::Word), Err(unmodelled(what)));
+
+        let mut chip = self::chip();
+        chip.write(CTRL, Size::Word, 0xAA0).unwrap();
+        chip.write(STARTUP, Size::Word, 47).unwrap();
+        let started = chip.sim.now();
+        chip.write(CTRL + 0x2000, Size::Word, 0xFAB << 12).unwrap();
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
+        chip.advance_to(started + Time::from_us(1002)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        chip.advance_to(started + Time::from_us(1003)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | STABLE | 1 << 24));
+    }
+
+    /// Disabling the oscillator before STARTUP is written leaves it off.
+    ///
+    /// Table 260: 0xd1e (3358) is DISABLE.
+    #[test]
+    fn an_oscillator_disabled_before_the_start_up_delay_is_written_stays_off() {
+        let mut chip = chip();
+        chip.write(CTRL, Size::Word, 0xAA0).unwrap();
+        chip.write(CTRL, Size::Word, DISABLE).unwrap();
+        chip.write(STARTUP, Size::Word, 47).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(1 << 24));
     }
 
     /// A change of the start-up delay while the oscillator is enabled is a

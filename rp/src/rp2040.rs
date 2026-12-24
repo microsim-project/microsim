@@ -93,6 +93,7 @@ use crate::sysinfo::{self, Sysinfo};
 use crate::tbman::{self, Tbman};
 use crate::timer::{self, Timer};
 use crate::uart::{self, Uart};
+use crate::usb::{self, Usb};
 use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
@@ -555,6 +556,7 @@ fn model(kind: &str) -> Option<Model> {
         "rtc" => model(rtc::REGISTERS, add_rtc),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
+        "usbctrl_regs" => model(usb::REGISTERS, add::<Usb>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add_chip_reset),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),

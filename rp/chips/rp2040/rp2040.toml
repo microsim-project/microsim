@@ -272,11 +272,14 @@ size = 0x1000
 interrupts = { IRQ_0 = 11, IRQ_1 = 12 }
 checked = true
 
+# Section 2.2.2 gives USBCTRL_REGS_BASE, section 2.1.2 the 4 kB, and table 81
+# the interrupt.
 [peripheral.USBCTRL_REGS]
 kind = "usbctrl_regs"
 base = 0x5011_0000
 size = 0x1000
 interrupts = { USBCTRL_IRQ = 5 }
+checked = true
 
 # Section 2.2.2 gives PIO0_BASE and PIO1_BASE, section 2.1.2 the 4 kB,
 # and table 81 the interrupts.

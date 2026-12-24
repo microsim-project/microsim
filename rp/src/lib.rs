@@ -36,6 +36,7 @@ mod sysinfo;
 mod tbman;
 mod timer;
 mod uart;
+mod usb;
 mod watchdog;
 mod xip;
 mod xip_ctrl;

@@ -174,6 +174,13 @@ pub(crate) trait Block: Send + 'static {
         false
     }
 
+    /// Take a write that would change the register at `offset` to `value`
+    /// while RESETS holds the peripheral in reset. Returns whether it is known
+    /// to do no harm on the chip. If not, it is a fault.
+    fn write_in_reset(&mut self, _offset: u32, _value: u32) -> bool {
+        false
+    }
+
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
@@ -211,7 +218,8 @@ pub(crate) trait Block: Send + 'static {
 /// an access does then, the datasheet does not say. A read is a fault,
 /// unless the block is known to be read so on the chip. A write is a fault
 /// too, unless it writes what the register holds already: the boot ROM
-/// clears the NMI masks while SYSCFG is still in reset.
+/// clears the NMI masks while SYSCFG is still in reset. The block can take
+/// others that are known to do no harm.
 #[derive(Clone)]
 pub(crate) struct Bus<B> {
     pub block: B,
@@ -290,7 +298,7 @@ impl<B: Block> MemoryMapped for Bus<B> {
         if in_reset {
             let unchanged = held(self, cx)? == new;
             self.block.reset();
-            return match unchanged {
+            return match unchanged || self.block.write_in_reset(offset, new) {
                 true => Ok(()),
                 false => Err(PeripheralFault::Unmodelled {
                     what: "a write that changes a register while RESETS holds it in reset",

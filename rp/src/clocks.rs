@@ -70,6 +70,14 @@ const CLK_REF_SELECTED: u32 = 0x038;
 const CLK_SYS_CTRL: u32 = 0x03C;
 const CLK_SYS_DIV: u32 = 0x040;
 const CLK_SYS_SELECTED: u32 = 0x044;
+/// Where the DIV of `clk_peri` would be, which has no divider: the registers
+/// (section 2.15.7) go from CLK_PERI_CTRL at 0x048 to CLK_PERI_SELECTED at
+/// 0x050. The Pico SDK configures every clock alike (`clock_configure` of
+/// section 2.15.6): it reads this, does the same whatever it reads, and writes
+/// a divisor of 1.
+const CLK_PERI_NO_DIV: u32 = 0x04C;
+/// A divisor of 1 in a generator's DIV.
+const DIV_1: u32 = 1 << 8;
 const CLK_SYS_RESUS_CTRL: u32 = 0x078;
 const WAKE_EN0: u32 = 0x0A0;
 const WAKE_EN1: u32 = 0x0A4;
@@ -822,6 +830,7 @@ impl Block for Clocks {
             CLK_SYS_DIV => Ok(tree.sys_div),
             CLK_SYS_SELECTED => Ok(1 << (tree.sys_ctrl & SYS_SRC)),
             CLK_SYS_RESUS_CTRL => Ok(self.resus_timeout),
+            CLK_PERI_NO_DIV => Ok(0),
             // Every clock is enabled, as a write of anything else is
             // refused. The datasheet does not say what the reserved bits
             // of WAKE_EN1 read. They read 0 here, as in the reset value
@@ -876,6 +885,8 @@ impl Block for Clocks {
                 self.resus_timeout = value & RESUS_TIMEOUT;
                 Ok(())
             }
+            CLK_PERI_NO_DIV if value == DIV_1 => Ok(()),
+            CLK_PERI_NO_DIV => Err(Refused::Unmodelled("a divisor for clk_peri, which has none")),
             WAKE_EN0 => enabled(WAKE_EN0_CLOCKS),
             WAKE_EN1 => enabled(WAKE_EN1_CLOCKS),
             _ => Err(Refused::NoModel),
@@ -1217,6 +1228,22 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ);
     }
 
+    /// A divisor of 1 can be written for `clk_peri`, and no other.
+    ///
+    /// Section 2.15.7 has no register at offset 0x4C, and `clock_configure` of
+    /// the Pico SDK, in section 2.15.6, writes the divisor of every clock.
+    #[test]
+    fn the_peripheral_clock_takes_a_divisor_of_1_alone() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(chip.read(CLK_PERI_CTRL + 4, Size::Word), Ok(0));
+        assert_eq!(chip.write(CLK_PERI_CTRL + 4, Size::Word, 1 << 8), Ok(()));
+        assert_eq!(chip.read(CLK_PERI_CTRL + 4, Size::Word), Ok(0));
+        assert_eq!(
+            chip.write(CLK_PERI_CTRL + 4, Size::Word, 2 << 8),
+            unmodelled("a divisor for clk_peri, which has none")
+        );
+    }
+
     /// Enabling a generator on a source that gives no clock is a fault, and so
     /// is taking the source from under one.
     ///
@@ -1283,19 +1310,6 @@ mod tests {
         assert_eq!(chip.write(CLK_RTC_CTRL + 4, Size::Word, 1 << 8 | 1), unmodelled(fraction));
         let read_only = "a write to a read-only register";
         assert_eq!(chip.write(CLK_PERI_CTRL + 8, Size::Word, 0), unmodelled(read_only));
-    }
-
-    /// clk_peri has no divider.
-    ///
-    /// Table 208 has no register at offset 0x4c, between CLK_PERI_CTRL and
-    /// CLK_PERI_SELECTED.
-    #[test]
-    fn the_peripheral_clock_has_no_divider() {
-        let fault = ComponentFault::Peripheral {
-            peripheral: "CLOCKS".into(),
-            fault: PeripheralFault::NoModel { register: None, offset: 0x4C },
-        };
-        assert_eq!(chip().read(CLOCKS + 0x4C, Size::Word), Err(in_u1(fault)));
     }
 
     /// A source that gives no clock, a change of a selected auxiliary source

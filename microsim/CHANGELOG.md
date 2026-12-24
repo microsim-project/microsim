@@ -71,6 +71,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   `microsim-netlist`.
 - RP2040: models the SIO's integer divider, which the Pico SDK uses for C's `/`
   and `%`.
+- RP2040: takes what the Pico SDK's start-up code writes to the XOSC, the clocks
+  and the USB controller, where it faulted before.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
 - PY32: the comparators take the ADC's temperature sensor as an input.
