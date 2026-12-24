@@ -89,6 +89,10 @@ impl FlashLimits {
     /// and 2 wait states.
     pub const F3: FlashLimits = FlashLimits(&[&[24_000_000, 48_000_000, 72_000_000]]);
 
+    /// RM0383 rev 4 table 5, from 2.7 V to 3.6 V: 30, 64, 90 and 100 MHz with
+    /// 0, 1, 2 and 3 wait states.
+    pub const F4: FlashLimits = FlashLimits(&[&[30_000_000, 64_000_000, 90_000_000, 100_000_000]]);
+
     /// RM0456 rev 7 table 54, for LPM = 0: VCORE ranges 1 to 4, with 0 to 4
     /// wait states.
     pub const U5: FlashLimits = FlashLimits(&[

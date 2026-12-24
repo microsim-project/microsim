@@ -80,6 +80,8 @@ What changes for users of `microsim-stm32`.
   run with a fault that names the register.
 - Breaking: `CoreConfig` has a new variant, `Armv8m`, `Family` two new fields,
   `msi` and `nrst_pulse`, and `Description` one, `msi_frequency`.
+- Adds the STM32F411, as `stm32f411`, with the STM32F4 series in `f4` and
+  `Family::F4`. None of its peripherals has a model yet.
 - A model behind `lacking::add` still does what it does without a clock, such as
   a timer's break.
 - The model of the DMA has the channels and interrupts of its description, seven

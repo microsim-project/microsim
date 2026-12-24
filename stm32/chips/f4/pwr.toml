@@ -1,0 +1,8 @@
+# The PWR of the STM32F4 series. RM0383 rev 4 section 5.4.
+
+# The PVD's vector is EXTI's. Section 5.4 does not say which accesses the
+# registers take.
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_8000, checked = true }  # 5.4.1
+CSR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 5.4.2

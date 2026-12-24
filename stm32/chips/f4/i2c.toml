@@ -1,0 +1,23 @@
+# The I2C of the STM32F4 series. RM0383 rev 4 chapter 18.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# Section 18.6: "accessed by half-words (16 bits) or words (32 bits)".
+widths = [16, 32]
+
+# RM0383 rev 4 table 37.
+interrupts = ["EV", "ER"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+OAR1 = { offset = 0x08, reset = 0x0000_0000 }
+OAR2 = { offset = 0x0C, reset = 0x0000_0000 }
+DR = { offset = 0x10, reset = 0x0000_0000 }
+SR1 = { offset = 0x14, reset = 0x0000_0000 }
+SR2 = { offset = 0x18, reset = 0x0000_0000 }
+CCR = { offset = 0x1C, reset = 0x0000_0000 }
+TRISE = { offset = 0x20, reset = 0x0000_0002 }
+# 18.6.10. The SVD lacks it.
+FLTR = { offset = 0x24, reset = 0x0000_0000 }

@@ -1,0 +1,12 @@
+# The CRC unit of the STM32F4 series. RM0383 rev 4 chapter 4.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# Section 4.4: "accessed by words (32 bits)".
+widths = [32]
+
+[register]
+DR = { offset = 0x00, reset = 0xFFFF_FFFF }
+IDR = { offset = 0x04, reset = 0x0000_0000 }
+CR = { offset = 0x08, reset = 0x0000_0000 }

@@ -1,0 +1,19 @@
+# The GPIO ports of the STM32F4 series. RM0383 rev 4 section 8.4. The reset
+# values are those of ports other than A and B, whose own are in the chip
+# files.
+
+# Section 8.4: "accessed by byte (8 bits), half-words (16 bits) or words (32
+# bits)".
+widths = [8, 16, 32]
+
+[register]
+MODER = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 8.4.1
+OTYPER = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 8.4.2
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 8.4.3
+PUPDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 8.4.4
+IDR = { offset = 0x10, reset = "0x0000_XXXX", checked = true }   # 8.4.5
+ODR = { offset = 0x14, reset = 0x0000_0000, checked = true }     # 8.4.6
+BSRR = { offset = 0x18, reset = 0x0000_0000, checked = true }    # 8.4.7
+LCKR = { offset = 0x1C, reset = 0x0000_0000, checked = true }    # 8.4.8
+AFRL = { offset = 0x20, reset = 0x0000_0000, checked = true }    # 8.4.9
+AFRH = { offset = 0x24, reset = 0x0000_0000, checked = true }    # 8.4.10

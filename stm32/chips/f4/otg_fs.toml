@@ -1,0 +1,109 @@
+# The USB OTG FS of the STM32F4 series. RM0383 rev 4 chapter 22.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# One block, whose registers the SVD spreads over four peripherals: the global ones
+# from 0x000, the host's from 0x400, the device's from 0x800 and PCGCCTL at
+# 0xE00 (section 22.16.1). The FIFOs follow from 0x1000 and are not described.
+
+# RM0383 rev 4 table 37.
+interrupts = ["WKUP", "global"]
+
+[register]
+GOTGCTL = { offset = 0x00, reset = 0x0001_0000 }
+GOTGINT = { offset = 0x04, reset = 0x0000_0000 }
+GAHBCFG = { offset = 0x08, reset = 0x0000_0000 }
+GUSBCFG = { offset = 0x0C, reset = 0x0000_1440 }
+GRSTCTL = { offset = 0x10, reset = 0x8000_0000 }
+GINTSTS = { offset = 0x14, reset = 0x0400_0020 }
+GINTMSK = { offset = 0x18, reset = 0x0000_0000 }
+GRXSTSR = { offset = 0x1C, reset = 0x0000_0000 }
+GRXSTSP = { offset = 0x20, reset = 0x0000_0000 }
+GRXFSIZ = { offset = 0x24, reset = 0x0000_0200 }
+GNPTXFSIZ = { offset = 0x28, reset = 0x0000_0200 }
+GNPTXSTS = { offset = 0x2C, reset = 0x0008_0200 }
+GCCFG = { offset = 0x38, reset = "0x0000_XXXX" }
+CID = { offset = 0x3C, reset = 0x0000_1200 }
+HPTXFSIZ = { offset = 0x100, reset = 0x0200_0400 }
+DIEPTXF1 = { offset = 0x104, reset = 0x0200_0200 }
+DIEPTXF2 = { offset = 0x108, reset = 0x0200_0200 }
+DIEPTXF3 = { offset = 0x10C, reset = 0x0200_0200 }
+HCFG = { offset = 0x400, reset = 0x0000_0000 }
+HFIR = { offset = 0x404, reset = 0x0000_EA60 }
+HFNUM = { offset = 0x408, reset = 0x0000_3FFF }
+HPTXSTS = { offset = 0x410, reset = 0x0008_0100 }
+HAINT = { offset = 0x414, reset = 0x0000_0000 }
+HAINTMSK = { offset = 0x418, reset = 0x0000_0000 }
+HPRT = { offset = 0x440, reset = 0x0000_0000 }
+HCCHAR0 = { offset = 0x500, reset = 0x0000_0000 }
+HCINT0 = { offset = 0x508, reset = 0x0000_0000 }
+HCINTMSK0 = { offset = 0x50C, reset = 0x0000_0000 }
+HCTSIZ0 = { offset = 0x510, reset = 0x0000_0000 }
+HCCHAR1 = { offset = 0x520, reset = 0x0000_0000 }
+HCINT1 = { offset = 0x528, reset = 0x0000_0000 }
+HCINTMSK1 = { offset = 0x52C, reset = 0x0000_0000 }
+HCTSIZ1 = { offset = 0x530, reset = 0x0000_0000 }
+HCCHAR2 = { offset = 0x540, reset = 0x0000_0000 }
+HCINT2 = { offset = 0x548, reset = 0x0000_0000 }
+HCINTMSK2 = { offset = 0x54C, reset = 0x0000_0000 }
+HCTSIZ2 = { offset = 0x550, reset = 0x0000_0000 }
+HCCHAR3 = { offset = 0x560, reset = 0x0000_0000 }
+HCINT3 = { offset = 0x568, reset = 0x0000_0000 }
+HCINTMSK3 = { offset = 0x56C, reset = 0x0000_0000 }
+HCTSIZ3 = { offset = 0x570, reset = 0x0000_0000 }
+HCCHAR4 = { offset = 0x580, reset = 0x0000_0000 }
+HCINT4 = { offset = 0x588, reset = 0x0000_0000 }
+HCINTMSK4 = { offset = 0x58C, reset = 0x0000_0000 }
+HCTSIZ4 = { offset = 0x590, reset = 0x0000_0000 }
+HCCHAR5 = { offset = 0x5A0, reset = 0x0000_0000 }
+HCINT5 = { offset = 0x5A8, reset = 0x0000_0000 }
+HCINTMSK5 = { offset = 0x5AC, reset = 0x0000_0000 }
+HCTSIZ5 = { offset = 0x5B0, reset = 0x0000_0000 }
+HCCHAR6 = { offset = 0x5C0, reset = 0x0000_0000 }
+HCINT6 = { offset = 0x5C8, reset = 0x0000_0000 }
+HCINTMSK6 = { offset = 0x5CC, reset = 0x0000_0000 }
+HCTSIZ6 = { offset = 0x5D0, reset = 0x0000_0000 }
+HCCHAR7 = { offset = 0x5E0, reset = 0x0000_0000 }
+HCINT7 = { offset = 0x5E8, reset = 0x0000_0000 }
+HCINTMSK7 = { offset = 0x5EC, reset = 0x0000_0000 }
+HCTSIZ7 = { offset = 0x5F0, reset = 0x0000_0000 }
+DCFG = { offset = 0x800, reset = 0x0220_0000 }
+DCTL = { offset = 0x804, reset = 0x0000_0000 }
+DSTS = { offset = 0x808, reset = 0x0000_0010 }
+DIEPMSK = { offset = 0x810, reset = 0x0000_0000 }
+DOEPMSK = { offset = 0x814, reset = 0x0000_0000 }
+DAINT = { offset = 0x818, reset = 0x0000_0000 }
+DAINTMSK = { offset = 0x81C, reset = 0x0000_0000 }
+DVBUSDIS = { offset = 0x828, reset = 0x0000_17D7 }
+DVBUSPULSE = { offset = 0x82C, reset = 0x0000_05B8 }
+DIEPEMPMSK = { offset = 0x834, reset = 0x0000_0000 }
+DIEPCTL0 = { offset = 0x900, reset = 0x0000_0000 }
+DIEPINT0 = { offset = 0x908, reset = 0x0000_0080 }
+DIEPTSIZ0 = { offset = 0x910, reset = 0x0000_0000 }
+DTXFSTS0 = { offset = 0x918, reset = 0x0000_0000 }
+DIEPCTL1 = { offset = 0x920, reset = 0x0000_0000 }
+DIEPINT1 = { offset = 0x928, reset = 0x0000_0080 }
+DIEPTSIZ1 = { offset = 0x930, reset = 0x0000_0000 }
+DTXFSTS1 = { offset = 0x938, reset = 0x0000_0000 }
+DIEPCTL2 = { offset = 0x940, reset = 0x0000_0000 }
+DIEPINT2 = { offset = 0x948, reset = 0x0000_0080 }
+DIEPTSIZ2 = { offset = 0x950, reset = 0x0000_0000 }
+DTXFSTS2 = { offset = 0x958, reset = 0x0000_0000 }
+DIEPCTL3 = { offset = 0x960, reset = 0x0000_0000 }
+DIEPINT3 = { offset = 0x968, reset = 0x0000_0080 }
+DIEPTSIZ3 = { offset = 0x970, reset = 0x0000_0000 }
+DTXFSTS3 = { offset = 0x978, reset = 0x0000_0000 }
+DOEPCTL0 = { offset = 0xB00, reset = 0x0000_8000 }
+DOEPINT0 = { offset = 0xB08, reset = 0x0000_0080 }
+DOEPTSIZ0 = { offset = 0xB10, reset = 0x0000_0000 }
+DOEPCTL1 = { offset = 0xB20, reset = 0x0000_0000 }
+DOEPINT1 = { offset = 0xB28, reset = 0x0000_0080 }
+DOEPTSIZ1 = { offset = 0xB30, reset = 0x0000_0000 }
+DOEPCTL2 = { offset = 0xB40, reset = 0x0000_0000 }
+DOEPINT2 = { offset = 0xB48, reset = 0x0000_0080 }
+DOEPTSIZ2 = { offset = 0xB50, reset = 0x0000_0000 }
+DOEPCTL3 = { offset = 0xB60, reset = 0x0000_0000 }
+DOEPINT3 = { offset = 0xB68, reset = 0x0000_0080 }
+DOEPTSIZ3 = { offset = 0xB70, reset = 0x0000_0000 }
+PCGCCTL = { offset = 0xE00, reset = 0x0000_0000 }

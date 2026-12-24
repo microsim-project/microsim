@@ -2,8 +2,8 @@
 //! the package, which production programs into the information memory.
 //!
 //! RM0490 rev 6 chapter 31 has the STM32C0's, RM0444 rev 6 chapter 41 the
-//! STM32G0's, and RM0316 rev 10 chapter 34 the STM32F3's, which has no code of
-//! the package.
+//! STM32G0's, RM0316 rev 10 chapter 34 the STM32F3's and RM0383 rev 4 chapter
+//! 24 the STM32F4's. The last two have no code of the package.
 //!
 //! The size and the package are those of the part. The unique ID differs from
 //! chip to chip. A test chooses it with
@@ -42,6 +42,8 @@ pub(crate) const G0: UniqueId = UniqueId { address: 0x1FFF_7590, default: DEFAUL
 /// RM0316 rev 10 section 34.1, which prints the address as "0x1FFF F7AC7590",
 /// with a leftover behind it.
 pub(crate) const F3: UniqueId = UniqueId { address: 0x1FFF_F7AC, default: DEFAULT };
+/// RM0383 rev 4 section 24.1.
+pub(crate) const F4: UniqueId = UniqueId { address: 0x1FFF_7A10, default: DEFAULT };
 
 /// The registers of the size and the package, which have 16 bits, are read as
 /// words by ST's drivers.
@@ -87,6 +89,14 @@ pub(crate) fn g0(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
 /// The size of the flash, from RM0316 rev 10 section 34.2.
 pub(crate) fn f3(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
     size_and_package(device, 0x1FFF_F7CC, None)
+}
+
+/// The size of the flash, from RM0383 rev 4 section 24.2: the half-word at
+/// 0x1FFF_7A22.
+// TODO: check on hardware what the half-word before it reads. No document says.
+// It is 0 here.
+pub(crate) fn f4(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
+    vec![(0x1FFF_7A20, (device.flash.1 / 1024) << 16)]
 }
 
 /// The size of the flash in Kbytes at `size`, and the code of the package if

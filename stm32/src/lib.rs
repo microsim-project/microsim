@@ -8,10 +8,11 @@
 //!
 //! A description is built from a chip's description files, in the format of
 //! [`microsim_desc`]. [`c0`] has the STM32C0 series' files, [`g0`] the
-//! STM32G0 series', [`f3`] the STM32F3 series' and [`u5`] the STM32U5 series'.
-//! The STM32F3 has an ARMv7-M core, so its chips are built as a [`v7m::Mcu`],
-//! those of the STM32U5 with their ARMv8-M core as a [`v8m::Mcu`], and those of
-//! the STM32C0 and STM32G0 as an [`Mcu`].
+//! STM32G0 series', [`f3`] the STM32F3 series', [`f4`] the STM32F4 series' and
+//! [`u5`] the STM32U5 series'. The STM32F3 and STM32F4 have an ARMv7-M core, so
+//! their chips are built as a [`v7m::Mcu`], those of the STM32U5 with their
+//! ARMv8-M core as a [`v8m::Mcu`], and those of the STM32C0 and STM32G0 as an
+//! [`Mcu`].
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -25,9 +26,10 @@
 //!
 //! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
 //! RM0444 (STM32G0x1, revision 6), RM0316 (STM32F303 and others, revision
-//! 10) and RM0456 (STM32U5 series, revision 7), and the datasheets DS13867
-//! (STM32C031, revision 4), DS12232 (STM32G071, revision 5), DocID026415
-//! (STM32F303xD/E, revision 5) and DS14216 (STM32U545xx, revision 5).
+//! 10), RM0383 (STM32F411, revision 4) and RM0456 (STM32U5 series, revision
+//! 7), and the datasheets DS13867 (STM32C031, revision 4), DS12232 (STM32G071,
+//! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
+//! (STM32F411xC/E, revision 8) and DS14216 (STM32U545xx, revision 5).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -60,6 +62,7 @@ pub mod dma;
 pub mod dmamux;
 pub mod exti;
 pub mod f3;
+pub mod f4;
 pub mod factory;
 pub mod flash;
 pub mod g0;
@@ -82,6 +85,7 @@ pub mod signature;
 pub mod spi;
 pub mod stm32c031;
 pub mod stm32f303;
+pub mod stm32f411;
 pub mod stm32g071;
 pub mod stm32u545;
 pub mod strength;
@@ -906,6 +910,39 @@ impl Family {
         factory: &[],
         calibration: signature::f3,
         unique_id: Some(signature::F3),
+        temperature_sensor: false,
+    };
+
+    pub const F4: Family = Family {
+        name: "STM32F4",
+        model: f4::model,
+        flash_limits: FlashLimits::F4,
+        // DS10314 rev 8 table 8.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0383 rev 4 table 9: "WDG_SW Bit 5 0: Hardware watchdog 1: Software
+        // watchdog".
+        watchdog_option: "WDG_SW",
+        modelled_options: &[],
+        // DS10314 rev 8 table 39.
+        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI", start_up: "tsu(HSI)" },
+        msi: None,
+        // DS10314 rev 8 table 40.
+        lsi_start_up: "tsu(LSI)",
+        // RM0383 rev 4 table 9 has no such option: NRST is a pin of its own.
+        nrst_mode: |_| Err("the STM32F4 has no option NRST_MODE".into()),
+        // DS10314 rev 8 table 56.
+        nrst_pulse: "VNF(NRST)",
+        reset: reset::Traits::STM32,
+        remaps: &[],
+        strengths: &[],
+        stops: None,
+        freezes: gate::freezes,
+        lsco_over_port: false,
+        rtc_domain_output: None,
+        factory: &[],
+        calibration: signature::f4,
+        unique_id: Some(signature::F4),
         temperature_sensor: false,
     };
 

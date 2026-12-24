@@ -1,0 +1,27 @@
+# The EXTI of the STM32F4 series. RM0383 rev 4 section 10.3, which does not say
+# which accesses the registers take.
+
+# The PVD reaches the core through EXTI line 16, so EXTI has its vector. Lines
+# 17, 18, 21 and 22 are the RTC's and the USB's (section 10.2.5), whose vectors
+# those peripherals have.
+
+# RM0383 rev 4 table 37.
+interrupts = [
+  "PVD",
+  "EXTI0",
+  "EXTI1",
+  "EXTI2",
+  "EXTI3",
+  "EXTI4",
+  "EXTI9_5",
+  "EXTI15_10",
+]
+
+# bits gives the lines: 0 to 18, 21 and 22. Lines 19 and 20 are reserved.
+[register]
+IMR = { offset = 0x00, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true }   # 10.3.1
+EMR = { offset = 0x04, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true }   # 10.3.2
+RTSR = { offset = 0x08, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true }  # 10.3.3
+FTSR = { offset = 0x0C, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true }  # 10.3.4
+SWIER = { offset = 0x10, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true } # 10.3.5
+PR = { offset = 0x14, reset = 0x0000_0000, bits = 0x0067_FFFF, checked = true }    # 10.3.6

@@ -1,0 +1,16 @@
+# The STM32F4 series. RM0383 rev 4.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Where the manual says nothing of the accesses a peripheral's registers take,
+# words only: the narrowest choice. A kind that the manual says more of gives
+# its own widths.
+widths = [32]
+
+# Interrupts as the "Position" column of the vector table counts them, table 37.
+interrupt_base = 0
+
+# GPIOx_* registers, x = A to E and H. Section 8.4.
+port = "GPIO{port}"

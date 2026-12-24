@@ -1,0 +1,64 @@
+# The DMA controllers of the STM32F4 series. RM0383 rev 4 chapter 9.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# Section 9.5: "accessed by words (32 bits)".
+widths = [32]
+
+# RM0383 rev 4 table 37.
+interrupts = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]
+
+[register]
+LISR = { offset = 0x00, reset = 0x0000_0000 }
+HISR = { offset = 0x04, reset = 0x0000_0000 }
+LIFCR = { offset = 0x08, reset = 0x0000_0000 }
+HIFCR = { offset = 0x0C, reset = 0x0000_0000 }
+S0CR = { offset = 0x10, reset = 0x0000_0000 }
+S0NDTR = { offset = 0x14, reset = 0x0000_0000 }
+S0PAR = { offset = 0x18, reset = 0x0000_0000 }
+S0M0AR = { offset = 0x1C, reset = 0x0000_0000 }
+S0M1AR = { offset = 0x20, reset = 0x0000_0000 }
+S0FCR = { offset = 0x24, reset = 0x0000_0021 }
+S1CR = { offset = 0x28, reset = 0x0000_0000 }
+S1NDTR = { offset = 0x2C, reset = 0x0000_0000 }
+S1PAR = { offset = 0x30, reset = 0x0000_0000 }
+S1M0AR = { offset = 0x34, reset = 0x0000_0000 }
+S1M1AR = { offset = 0x38, reset = 0x0000_0000 }
+S1FCR = { offset = 0x3C, reset = 0x0000_0021 }
+S2CR = { offset = 0x40, reset = 0x0000_0000 }
+S2NDTR = { offset = 0x44, reset = 0x0000_0000 }
+S2PAR = { offset = 0x48, reset = 0x0000_0000 }
+S2M0AR = { offset = 0x4C, reset = 0x0000_0000 }
+S2M1AR = { offset = 0x50, reset = 0x0000_0000 }
+S2FCR = { offset = 0x54, reset = 0x0000_0021 }
+S3CR = { offset = 0x58, reset = 0x0000_0000 }
+S3NDTR = { offset = 0x5C, reset = 0x0000_0000 }
+S3PAR = { offset = 0x60, reset = 0x0000_0000 }
+S3M0AR = { offset = 0x64, reset = 0x0000_0000 }
+S3M1AR = { offset = 0x68, reset = 0x0000_0000 }
+S3FCR = { offset = 0x6C, reset = 0x0000_0021 }
+S4CR = { offset = 0x70, reset = 0x0000_0000 }
+S4NDTR = { offset = 0x74, reset = 0x0000_0000 }
+S4PAR = { offset = 0x78, reset = 0x0000_0000 }
+S4M0AR = { offset = 0x7C, reset = 0x0000_0000 }
+S4M1AR = { offset = 0x80, reset = 0x0000_0000 }
+S4FCR = { offset = 0x84, reset = 0x0000_0021 }
+S5CR = { offset = 0x88, reset = 0x0000_0000 }
+S5NDTR = { offset = 0x8C, reset = 0x0000_0000 }
+S5PAR = { offset = 0x90, reset = 0x0000_0000 }
+S5M0AR = { offset = 0x94, reset = 0x0000_0000 }
+S5M1AR = { offset = 0x98, reset = 0x0000_0000 }
+S5FCR = { offset = 0x9C, reset = 0x0000_0021 }
+S6CR = { offset = 0xA0, reset = 0x0000_0000 }
+S6NDTR = { offset = 0xA4, reset = 0x0000_0000 }
+S6PAR = { offset = 0xA8, reset = 0x0000_0000 }
+S6M0AR = { offset = 0xAC, reset = 0x0000_0000 }
+S6M1AR = { offset = 0xB0, reset = 0x0000_0000 }
+S6FCR = { offset = 0xB4, reset = 0x0000_0021 }
+S7CR = { offset = 0xB8, reset = 0x0000_0000 }
+S7NDTR = { offset = 0xBC, reset = 0x0000_0000 }
+S7PAR = { offset = 0xC0, reset = 0x0000_0000 }
+S7M0AR = { offset = 0xC4, reset = 0x0000_0000 }
+S7M1AR = { offset = 0xC8, reset = 0x0000_0000 }
+S7FCR = { offset = 0xCC, reset = 0x0000_0021 }

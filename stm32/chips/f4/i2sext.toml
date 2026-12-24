@@ -1,0 +1,21 @@
+# The extended I2S of the STM32F4 series. RM0383 rev 4 chapter 20.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# I2S2ext and I2S3ext work with I2S2 and I2S3 in full-duplex mode (section
+# 20.4.2). Table 37 gives them no vector of their own.
+
+# Section 20.5: "accessed by half-words (16 bits) or words (32 bits)".
+widths = [16, 32]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+SR = { offset = 0x08, reset = 0x0000_0002 }
+DR = { offset = 0x0C, reset = 0x0000_0000 }
+CRCPR = { offset = 0x10, reset = 0x0000_0007 }
+RXCRCR = { offset = 0x14, reset = 0x0000_0000 }
+TXCRCR = { offset = 0x18, reset = 0x0000_0000 }
+I2SCFGR = { offset = 0x1C, reset = 0x0000_0000 }
+I2SPR = { offset = 0x20, reset = 0x0000_0002 }

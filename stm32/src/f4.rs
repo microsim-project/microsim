@@ -1,0 +1,60 @@
+//! The STM32F4 series, from its description files in `chips/f4`.
+//!
+//! The files cite their sources: the reference manual RM0383 and the
+//! datasheet of each chip, such as DS10314 for the STM32F411xE.
+//!
+//! The series has a Cortex-M4 core, so its chips are built as a
+//! [`v7m::Mcu`](microsim_arm::v7m::Mcu).
+
+use microsim_desc::Chip;
+
+use crate::{Error, Model};
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/f4/family.toml");
+
+/// Every kind of peripheral in the series, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/f4/adc.toml")),
+    ("crc", include_str!("../chips/f4/crc.toml")),
+    ("dma", include_str!("../chips/f4/dma.toml")),
+    ("exti", include_str!("../chips/f4/exti.toml")),
+    ("flash", include_str!("../chips/f4/flash.toml")),
+    ("gpio", include_str!("../chips/f4/gpio.toml")),
+    ("i2c", include_str!("../chips/f4/i2c.toml")),
+    ("i2sext", include_str!("../chips/f4/i2sext.toml")),
+    ("iwdg", include_str!("../chips/f4/iwdg.toml")),
+    ("otg_fs", include_str!("../chips/f4/otg_fs.toml")),
+    ("pwr", include_str!("../chips/f4/pwr.toml")),
+    ("rcc", include_str!("../chips/f4/rcc.toml")),
+    ("rtc", include_str!("../chips/f4/rtc.toml")),
+    ("sdio", include_str!("../chips/f4/sdio.toml")),
+    ("spi", include_str!("../chips/f4/spi.toml")),
+    ("syscfg", include_str!("../chips/f4/syscfg.toml")),
+    ("tim1", include_str!("../chips/f4/tim1.toml")),
+    ("tim10", include_str!("../chips/f4/tim10.toml")),
+    ("tim11", include_str!("../chips/f4/tim11.toml")),
+    ("tim2", include_str!("../chips/f4/tim2.toml")),
+    ("tim3", include_str!("../chips/f4/tim3.toml")),
+    ("tim9", include_str!("../chips/f4/tim9.toml")),
+    ("usart", include_str!("../chips/f4/usart.toml")),
+    ("wwdg", include_str!("../chips/f4/wwdg.toml")),
+];
+
+const STM32F411XE_FILE: &str = include_str!("../chips/f4/stm32f411xe.toml");
+
+/// A chip of the series, from its chip file `chip` and the series' family
+/// and kind files.
+pub fn load(chip: &str) -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FAMILY, KINDS, chip)?)
+}
+
+/// The STM32F411xE, as its description files give it.
+pub fn stm32f411xe() -> Result<Chip, Error> {
+    load(STM32F411XE_FILE)
+}
+
+/// The model for a kind of peripheral of the series: none has one.
+pub(crate) fn model(_kind: &str) -> Option<Model> {
+    None
+}

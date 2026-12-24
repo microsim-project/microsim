@@ -1,0 +1,15 @@
+# The window watchdog of the STM32F4 series. RM0383 rev 4 chapter 16.
+# The registers are drafted by svd2chipdesc from ST's STM32F411.svd,
+# version 1.9, with the manual's names and reset values, and unchecked until a
+# model uses them.
+
+# Section 16.6: "accessed by half-words (16 bits) or words (32 bits)".
+widths = [16, 32]
+
+# RM0383 rev 4 table 37.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_007F }
+CFR = { offset = 0x04, reset = 0x0000_007F }
+SR = { offset = 0x08, reset = 0x0000_0000 }

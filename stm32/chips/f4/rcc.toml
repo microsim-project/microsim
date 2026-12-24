@@ -1,0 +1,43 @@
+# The RCC of the STM32F4 series. RM0383 rev 4 section 6.3.
+
+# Section 6.3: each register takes word, half-word and byte accesses.
+widths = [8, 16, 32]
+
+# RM0383 rev 4 table 37.
+interrupts = ["global"]
+
+[register]
+# 6.3.1 gives 0x0000_XX81, HSICAL undefined and HSIRDY clear. The core runs on
+# the HSI after a reset, so HSIRDY is set by the time that firmware reads it, as
+# ST's SVD has it: 0x83.
+CR = { offset = 0x00, reset = "0x0000_XX83", checked = true }
+PLLCFGR = { offset = 0x04, reset = 0x2400_3010, checked = true }  # 6.3.2
+CFGR = { offset = 0x08, reset = 0x0000_0000, checked = true }     # 6.3.3
+CIR = { offset = 0x0C, reset = 0x0000_0000, checked = true }      # 6.3.4
+AHB1RSTR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 6.3.5
+AHB2RSTR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 6.3.6
+APB1RSTR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 6.3.7
+APB2RSTR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 6.3.8
+AHB1ENR = { offset = 0x30, reset = 0x0000_0000, checked = true }  # 6.3.9
+AHB2ENR = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 6.3.10
+APB1ENR = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 6.3.11
+APB2ENR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 6.3.12
+# 6.3.13. The value leaves out GPIOHLPEN and GPIOELPEN, bits 7 and 4.
+AHB1LPENR = { offset = 0x50, reset = 0x0061_900F, checked = true }
+AHB2LPENR = { offset = 0x54, reset = 0x0000_0080, checked = true } # 6.3.14
+APB1LPENR = { offset = 0x60, reset = 0x10E2_C80F, checked = true } # 6.3.15
+# 6.3.16. The value leaves out SPI5LPEN and TIM1LPEN, bits 20 and 0.
+APB2LPENR = { offset = 0x64, reset = 0x0007_7930, checked = true }
+# 6.3.17. Reset only by a backup domain reset.
+BDCR = { offset = 0x70, reset = 0x0000_0000, checked = true }
+# 6.3.18. Its reset flags are reset only by a power reset.
+CSR = { offset = 0x74, reset = 0x0E00_0000, checked = true }
+SSCGR = { offset = 0x80, reset = 0x0000_0000, checked = true } # 6.3.19
+# 6.3.20 gives 0x2400_3000, whose bit 26 is reserved. ST's SVD has 0x2000_3000.
+PLLI2SCFGR = { offset = 0x84, reset = 0x2400_3000, checked = true }
+DCKCFGR = { offset = 0x8C, reset = 0x0000_0000, checked = true }    # 6.3.21
+
+# Section 6.1.2: the reset sources "act on the NRST pin", and the reset "is
+# output on the NRST pin".
+[signals]
+NRST = "inout"
