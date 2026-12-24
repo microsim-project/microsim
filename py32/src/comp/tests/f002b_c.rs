@@ -103,7 +103,7 @@ fn a_new_voltage_of_vrefbuf_reaches_a_running_comparator_after_15_us() {
 fn vrefcmp_without_its_source_is_a_fault() {
     for (ccr, cr, csr, what) in [
         (VREFEN, VREFBUF, 0, "without COMP1_CSR's COMP_VCDIV_EN"),
-        (VREFEN, 0, VCDIV_EN, "Vref_buffere has off"),
+        (VREFEN, 0, VCDIV_EN, "VREFBUFFERE has off"),
         (0, VREFBUF, VCDIV_EN, "VREFEN clear"),
         (VREFEN, VREFBUF, VCDIV_EN | VCSEL, "a part of VCC with VREFBUF on"),
     ] {

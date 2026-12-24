@@ -207,8 +207,6 @@ fn inputs_that_are_not_modelled_are_refused() {
         (0b1010 << 2, "the reserved input 1010"),
         (DIVIDER, "without COMP1_CSR's COMP_VCDIV_EN"),
         (0b1100 << 2, "the temperature sensor"),
-        (0b1101 << 2, "VREF1P2"),
-        (0b1110 << 2, "VREFBUF"),
         (0b1111 << 2, "an operational amplifier"),
         (0b1111 << 6, "the reserved input 1111"),
         (0b10 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
@@ -222,9 +220,98 @@ fn inputs_that_are_not_modelled_are_refused() {
             assert!(text.contains(what), "{what}: {text}");
         }
     }
+}
+
+/// The ADC, with its clock on.
+const ADC_CR2: u32 = 0x4001_2408;
+const TSVREFE: u32 = 1 << 23;
+const VREFBUFFERE: u32 = 1 << 25;
+const VREF1P2: u32 = 0b1101 << 2;
+const VREFBUF: u32 = 0b1110 << 2;
+
+fn chip_with_adc() -> Bench {
     let mut b = chip();
-    b.put(COMP1, VCDIV_EN | VCSEL).put(COMP2, DIVIDER | EN);
-    assert!(fault(&mut b).contains("a part of VREFBUF"));
+    let on = b.get(RCC_APBENR2);
+    b.put(RCC_APBENR2, on | 1 << 9);
+    b
+}
+
+/// Section 16.4.1, INNSEL 1101 and 1110, and COMP_VCSEL. The voltages are those
+/// of DS tables 5-32 and 5-33.
+#[test]
+fn the_references_of_the_adc_are_inputs_of_both_comparators() {
+    let whole = VCDIV_EN | VCSEL | 0x3F << 20;
+    let half = VCDIV_EN | VCSEL | 0x1F << 20;
+    let cases = [
+        (TSVREFE, 0, VREF1P2, 1.2),
+        (VREFBUFFERE | 0b01 << 26, 0, VREFBUF, 2.14),
+        (VREFBUFFERE | 0b10 << 26, 0, VREFBUF, 2.66),
+        (VREFBUFFERE | 0b10 << 26, whole, DIVIDER, 2.66),
+        (VREFBUFFERE | 0b01 << 26, half, DIVIDER, 1.07),
+    ];
+    for (base, inpsel) in [(COMP1, 4 << 6), (COMP2, 0)] {
+        for (cr2, common, innsel, volts) in cases {
+            let mut b = chip_with_adc();
+            b.volts("PA0", volts - 0.001).put(ADC_CR2, cr2).put(COMP1, common);
+            let own = if base == COMP1 { common } else { 0 };
+            b.put(base, own | inpsel | innsel | EN).wait(DIVIDER_START);
+            assert!(!b.out(base), "below {volts} V");
+            b.volts("PA0", volts + 0.001).wait(3);
+            assert!(b.out(base), "above {volts} V");
+            assert_eq!(b.kinds(), []);
+        }
+    }
+}
+
+/// Section 16.4.1: VREFBUF "needs" VREFBUFFERE. Puya's HAL sets TSVREFE for
+/// VREF1P2.
+#[test]
+fn a_reference_that_the_adc_has_off_is_refused() {
+    let cases = [
+        (0, 0, VREF1P2, "TSVREFE in ADC_CR2 clear"),
+        (0, 0, VREFBUF, "VREFBUFFERE has off"),
+        (0, VCDIV_EN | VCSEL, DIVIDER, "VREFBUFFERE has off"),
+    ];
+    for (cr2, common, innsel, what) in cases {
+        let mut b = chip_with_adc();
+        b.volts("PA0", 1.0).put(ADC_CR2, cr2).put(COMP1, common).put(COMP2, innsel | EN);
+        let text = fault(&mut b);
+        assert!(text.contains(what), "{what}: {text}");
+    }
+    // Switched off by a write, and by a reset of the ADC.
+    let mut b = chip_with_adc();
+    b.volts("PA0", 1.0).put(ADC_CR2, TSVREFE).put(COMP2, VREF1P2 | EN).wait(DIVIDER_START);
+    b.put(RCC_APBRSTR2, 1 << 9);
+    assert!(fault(&mut b).contains("TSVREFE in ADC_CR2 clear"));
+}
+
+/// DS table 5-33 gives VREFBUF 2.14 V at a VCC of 3.3 V. It cannot be above its
+/// supply.
+#[test]
+fn vrefbuf_needs_a_higher_supply() {
+    let mut b = chip_with_adc();
+    b.volts("PA0", 1.0).put(ADC_CR2, VREFBUFFERE | 0b10 << 26).put(COMP2, VREFBUF | EN);
+    b.wait(START);
+    b.mcu.set_volts(2.6);
+    assert!(fault(&mut b).contains("VCC no higher"));
+}
+
+/// DS tables 5-32 and 5-33: tstart_VREFINT is up to 15 µs, 10 µs typical, and
+/// tstart_VREFBUF up to 2 µs.
+#[test]
+fn a_comparator_on_a_reference_starts_with_it() {
+    let mut b = chip_with_adc();
+    b.mcu.sim.allow(FindingKind::Busy);
+    b.volts("PA0", 3.0).put(COMP2, 0).put(ADC_CR2, TSVREFE).put(COMP2, VREF1P2 | EN);
+    b.wait(70);
+    assert!(!b.out(COMP2));
+    assert_eq!(b.kinds(), [FindingKind::Busy]);
+    b.wait(20);
+    assert!(b.out(COMP2));
+    b.wait(START);
+    let findings = b.kinds().len();
+    assert!(b.out(COMP2));
+    assert_eq!(b.kinds().len(), findings);
 }
 
 /// RM sections 16.4.1 and 16.4.3. There is no LOCK.

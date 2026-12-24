@@ -132,7 +132,7 @@ fn vrefcmp_of_vcc_follows_the_supply() {
 fn vrefcmp_without_its_source_is_a_fault() {
     for (cr, csr, what) in [
         (VREFBUF, 0, "without COMP1_CSR's COMP_VCDIV_EN"),
-        (0, VCDIV_EN, "Vref_buffere has off"),
+        (0, VCDIV_EN, "VREFBUFFERE has off"),
         (VREFBUF, VCDIV_EN | VCSEL, "a part of VCC with VREFBUF on"),
     ] {
         let mut b = chip();
@@ -144,7 +144,7 @@ fn vrefcmp_without_its_source_is_a_fault() {
     let mut b = chip();
     b.volts("PA4", 1.0).put(ADC_CR, VREFBUF).put(COMP1, VCDIV_EN).put(COMP2, F002B_INPSEL | EN);
     b.wait(REFERENCE_START).put(ADC_CR, 0);
-    assert!(fault(&mut b).contains("Vref_buffere has off"));
+    assert!(fault(&mut b).contains("VREFBUFFERE has off"));
 }
 
 // ---- timing ----

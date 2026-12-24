@@ -46,6 +46,11 @@
 // and 5-33 have 2.14 V and 2.66 V, and so have the HAL, for 01 and 10, and its
 // examples, which work out their results with them.
 //!
+//! The comparators can compare with VREFINT and VREFBUF. The signals
+//! `<name>_VREFEN`, `<name>_VREFBUF`, `<name>_VREFBUF_SEL0` and
+//! `<name>_VREFBUF_SEL1` have the bits TSVREFE, VREFBUFFERE and VREFBUFF_SEL
+//! for them.
+//!
 //! Channels 16 to 18 are the temperature sensor, VREFINT and a third of VCC.
 //! TSVREFE switches the first two on. A sample of one of them shorter than
 //! tsamp_int, 20 µs, is a finding, and so is a conversion within the longest
@@ -196,6 +201,15 @@ const CR2_BITS: u32 =
 /// Those that may change during a conversion.
 const CR2_LIVE: u32 = ADON | CONT | DMA | EXTTRIG | TSVREFE;
 
+/// What the comparators see of ADC_CR2: the signals `<name>_...`, and their
+/// bits.
+const REFERENCES: [(&str, u32); 4] = [
+    ("VREFBUF", VREFBUF_EN),
+    ("VREFBUF_SEL0", 1 << 26),
+    ("VREFBUF_SEL1", 1 << 27),
+    ("VREFEN", TSVREFE),
+];
+
 /// L in ADC_SQR1, section 14.11.10.
 pub const L: u32 = 0xF << 20;
 
@@ -305,7 +319,8 @@ pub const REGISTERS: &[ModelledRegister] = &{
     ]
 };
 
-/// Add the ADC, with its DMA request `<name>_DMA`.
+/// Add the ADC, with its DMA request `<name>_DMA` and its signals for the
+/// comparators.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
@@ -315,6 +330,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     };
     let wiring = Wiring {
         request: cx.sim.add_driver(request, INTERNAL),
+        references: REFERENCES.map(|(signal, _)| {
+            let net = cx.signal(&format!("{name}_{signal}"));
+            cx.sim.add_driver(net, INTERNAL)
+        }),
         divider: ADC_DIVIDER.map(|signal| cx.signal(signal)),
         triggers: ["TIM3", "TIM15"].map(|timer| cx.signal(&trigger_output_of(timer))),
         rails: cx.sim.rails(cx.sim.component()),
@@ -366,6 +385,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 struct Wiring {
     /// The DMA request.
     request: DriverId,
+    /// The bits [`REFERENCES`].
+    references: [DriverId; 4],
     /// RCC_CR's ADC_DIV.
     divider: [NetId; 2],
     /// TRGO of TIM3 and of TIM15.
@@ -598,6 +619,13 @@ impl Regs {
             hasty("an ADC conversion within tstart_VREFBUF of VREFBUF's start", cx);
         }
         Ok(volts)
+    }
+
+    /// Drive the signals of [`REFERENCES`], as ADC_CR2 has the bits.
+    fn tell_comparators(&self, cx: &mut BusCx) {
+        for (driver, (_, bit)) in self.wiring.references.into_iter().zip(REFERENCES) {
+            cx.drive(driver, drive(self.cr2 & bit != 0));
+        }
     }
 
     /// Tell RCC whether the ADC is at work, which keeps PCLK as it is, and
@@ -1005,6 +1033,7 @@ impl Regs {
             self.vrefbuf_since = cx.time();
         }
         self.cr2 = new;
+        self.tell_comparators(cx);
         // Section 14.8 has the DMA bit enable the requests.
         self.requesting &= new & DMA != 0;
         if value & CAL != 0 && self.calibrating.is_none() {
@@ -1183,6 +1212,7 @@ impl Registers for Regs {
         self.requesting = false;
         self.drive_outputs(cx);
         self.clone_from(initial);
+        self.tell_comparators(cx);
         Ok(())
     }
 }
