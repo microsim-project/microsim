@@ -482,19 +482,19 @@ minimum = "1220 ns"
 conditions = "ADC10ON = 1, INCHx = 0Bh, VCC = 3 V"
 checked = true
 
-# SLAS735J, "Comparator_A+": the voltages at the taps of the reference,
-# V(Ref025) and V(Ref050), given as 0.24 and 0.48 of VCC at VCC = 3 V, the
-# offset V(offset), given as ±10 mV, and the response time t(response),
-# without the filter, CAF = 0, and with it. All are typical only.
+# SLAS735J, "Comparator_A+": the taps of the reference, V(Ref025) and
+# V(Ref050), given as 0.24 and 0.48 of VCC, the offset V(offset), given as
+# ±10 mV, and the response time t(response), without the filter, CAF = 0, and
+# with it. All are typical only.
 [parameter."V(Ref025)"]
-type = "voltage"
-typical = "0.72 V"
+type = "ratio"
+typical = "24 %"
 conditions = "PCA0 = 1, CARSEL = 1, CAREF = 1, no load at CA0 and CA1, VCC = 3 V"
 checked = true
 
 [parameter."V(Ref050)"]
-type = "voltage"
-typical = "1.44 V"
+type = "ratio"
+typical = "48 %"
 conditions = "PCA0 = 1, CARSEL = 1, CAREF = 2, no load at CA0 and CA1, VCC = 3 V"
 checked = true
 

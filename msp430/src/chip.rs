@@ -715,7 +715,8 @@ fn new_comp_a(
     let wiring = comp_a::Wiring { pins: nets, enables, out, crossing, supply, rails };
     let component = sim.component();
     let volts = |symbol| voltage(device, symbol, params, sim, component);
-    let reference = [volts("V(Ref025)")?, volts("V(Ref050)")?];
+    let tap = |symbol| ratio(device, symbol, params, sim, component).map(Ratio::as_fraction);
+    let reference = [tap("V(Ref025)")?, tap("V(Ref050)")?];
     let offset = volts("V(offset)")?;
     let time = |symbol| time(device, symbol, params, sim, component);
     let response = [time("t(response)(CAF=0)")?, time("t(response)(CAF=1)")?];

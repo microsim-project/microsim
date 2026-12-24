@@ -18,16 +18,15 @@
 //! the second with it set, whatever CAEX, in place of the pin that P2CAx
 //! selects.
 //!
-//! SLAS735J gives only typical values, at VCC = 3 V: the parameters
-//! V(Ref025) and V(Ref050) of the chip's description, the voltages at the
-//! reference's taps then, which the model scales with VCC, and V(offset),
-//! ±10 mV. Where the comparator switches is so known only to within the
-//! offset of the middle: the model switches CAOUT high once the first side
-//! is V(offset) above the second, and low once it is V(offset) below, like
-//! a wide hysteresis. Inputs that rest within that band are a finding, as
-//! the output there is either: as the comparator turns on, as the inputs
-//! that it compares change, and as CACTL2 is read. So CAEX, which "allows
-//! the user to determine or compensate for the comparator input offset
+//! SLAS735J gives only typical values: the parameters V(Ref025) and
+//! V(Ref050) of the chip's description, the reference's taps as fractions of
+//! VCC, and V(offset), ±10 mV at VCC = 3 V. Where the comparator switches is so
+//! known only to within the offset of the middle: the model switches CAOUT high
+//! once the first side is V(offset) above the second, and low once it is
+//! V(offset) below, like a wide hysteresis. Inputs that rest within that band
+//! are a finding, as the output there is either: as the comparator turns on, as
+//! the inputs that it compares change, and as CACTL2 is read. So CAEX, which
+//! "allows the user to determine or compensate for the comparator input offset
 //! voltage", changes nothing in the model. A comparator against VCAREF
 //! follows a change of VCC of more than 1 mV.
 //!
@@ -118,9 +117,6 @@ pub mod ctl2 {
     pub const CAOUT: u8 = 0x01;
 }
 
-/// The voltage at which SLAS735J gives V(Ref025) and V(Ref050).
-const REFERENCE_VCC: f64 = 3.0;
-
 /// How far VCC moves before a comparator against VCAREF follows it.
 const SUPPLY_STEP: f64 = 0.001;
 
@@ -136,7 +132,7 @@ const BY_RANGE: &str = "Comparator_A+'s input outside V(IC), 0 to VCC - 1 V";
 /// The chip's values of SLAS735J's parameters.
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
-    /// V(Ref025) and V(Ref050), in volts at VCC = 3 V.
+    /// V(Ref025) and V(Ref050), as fractions of VCC.
     pub reference: [f64; 2],
     /// V(offset), in volts: the half width of the band.
     pub offset: f64,
@@ -321,7 +317,7 @@ impl Regs {
     fn side(&self, side: usize, cx: &BusCx) -> Result<Side, PeripheralFault> {
         if self.reference_side() == Some(side) {
             let tap = usize::from((self.ctl1 & ctl1::CAREF) >> 4 == 2);
-            let volts = self.params.reference[tap] / REFERENCE_VCC * self.vcc(cx)?;
+            let volts = self.params.reference[tap] * self.vcc(cx)?;
             return Ok(Side::Reference(volts));
         }
         Ok(match self.selected(side) {

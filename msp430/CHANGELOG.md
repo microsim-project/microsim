@@ -40,6 +40,9 @@ What changes for users of `microsim-msp430`.
   clock early, and a peripheral counted the old clock's last edge late.
 - MSP430FR2433: a pulse on RST/NMI that comes and goes between two edges of
   MCLK resets the chip. Before, it went unnoticed.
+- Breaking: MSP430G2553: Comparator_A+'s V(Ref025) and V(Ref050) are ratios of
+  VCC, 24 % and 48 %, where they were voltages at VCC = 3 V. `param` sets them
+  as ratios.
 - Breaking: the models of the peripherals, such as `bcs` and `timer_a`, are no
   longer public, nor are those in `fr2xx` but for `chip`. `Calibrated` and
   `Adc10Calibration` are in `msp430g2553`, and `Descriptors` with what it holds
