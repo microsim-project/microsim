@@ -69,6 +69,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   The chips and the cores are.
 - Breaking: every crate that this one re-exports is at 0.2.0, but for
   `microsim-netlist`.
+- RP2040: models the SIO's integer divider, which the Pico SDK uses for C's `/`
+  and `%`.
 - PY32: the comparators start and follow their inputs after the chip's own
   start-up times and propagation delays, between the datasheet's limits.
 - PY32: the comparators take the ADC's temperature sensor as an input.

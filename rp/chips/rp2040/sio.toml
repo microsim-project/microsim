@@ -1,6 +1,6 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From SIO. CPUID, the registers of the pins and the spinlocks are checked
-# against the RP2040 datasheet, build 4c5ccacb2c2f. Table 18 has CPUID at
+# From SIO. CPUID, the registers of the pins, the spinlocks and the divider are
+# checked against the RP2040 datasheet, build 4c5ccacb2c2f. Table 18 has CPUID at
 # offset 0x000, read-only, with a reset value of "undef". The model supplies
 # the value. Table 17 has GPIO_IN at offset 0x004 and GPIO_HI_IN at 0x008.
 # Table 19 has bits 29 to 0 of the first as the "Input value for GPIO0...29",
@@ -11,7 +11,8 @@
 # others reserved. It has GPIO_HI_OUT and GPIO_HI_OE and their aliases at
 # 0x030 to 0x04C, and tables 29 to 36 their bits 5 to 0, likewise. Table 17
 # has SPINLOCK_ST at 0x05C and SPINLOCK0 to SPINLOCK31 at 0x100 to 0x17C, and
-# tables 40 and 80 their 32 bits, with a reset value of 0.
+# tables 40 and 80 their 32 bits, with a reset value of 0. Table 17 has the
+# divider's registers at 0x060 to 0x078, and tables 41 to 47 their reset values.
 
 interrupts = ["IRQ_PROC0", "IRQ_PROC1"]
 
@@ -39,13 +40,13 @@ FIFO_ST = { offset = 0x50, reset = 0x0000_0002 }
 FIFO_WR = { offset = 0x54, reset = 0x0000_0000 }
 FIFO_RD = { offset = 0x58, reset = 0x0000_0000 }
 SPINLOCK_ST = { offset = 0x5C, reset = 0x0000_0000, checked = true }
-DIV_UDIVIDEND = { offset = 0x60, reset = 0x0000_0000 }
-DIV_UDIVISOR = { offset = 0x64, reset = 0x0000_0000 }
-DIV_SDIVIDEND = { offset = 0x68, reset = 0x0000_0000 }
-DIV_SDIVISOR = { offset = 0x6C, reset = 0x0000_0000 }
-DIV_QUOTIENT = { offset = 0x70, reset = 0x0000_0000 }
-DIV_REMAINDER = { offset = 0x74, reset = 0x0000_0000 }
-DIV_CSR = { offset = 0x78, reset = 0x0000_0001 }
+DIV_UDIVIDEND = { offset = 0x60, reset = 0x0000_0000, checked = true }
+DIV_UDIVISOR = { offset = 0x64, reset = 0x0000_0000, checked = true }
+DIV_SDIVIDEND = { offset = 0x68, reset = 0x0000_0000, checked = true }
+DIV_SDIVISOR = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+DIV_QUOTIENT = { offset = 0x70, reset = 0x0000_0000, checked = true }
+DIV_REMAINDER = { offset = 0x74, reset = 0x0000_0000, checked = true }
+DIV_CSR = { offset = 0x78, reset = 0x0000_0001, checked = true }
 INTERP0_ACCUM0 = { offset = 0x80, reset = 0x0000_0000 }
 INTERP0_ACCUM1 = { offset = 0x84, reset = 0x0000_0000 }
 INTERP0_BASE0 = { offset = 0x88, reset = 0x0000_0000 }

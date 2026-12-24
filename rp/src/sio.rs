@@ -1,9 +1,9 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1.
 //!
-//! CPUID, the registers of the pins and the spinlocks are modelled. The chip
-//! has one processor here, core 0, so CPUID reads 0. On the chip, core 1 sleeps
-//! in the boot ROM until core 0 wakes it through the SIO's FIFOs, which have no
-//! model.
+//! CPUID, the registers of the pins, the spinlocks and the integer divider are
+//! modelled, the last in [`divider`]. The chip has one processor here, core 0,
+//! so CPUID reads 0. On the chip, core 1 sleeps in the boot ROM until core 0
+//! wakes it through the SIO's FIFOs, which have no model.
 //!
 //! GPIO_IN reads the pins of the user bank through their pads, see
 //! [`crate::pad`]: "the input is always connected, so software can check
@@ -16,8 +16,11 @@
 //! 2.3.1.3). With one processor, a claim only fails for a lock that the
 //! firmware holds already.
 
+mod divider;
+
 use microsim_core::peripheral::BusCx;
 
+use self::divider::Divider;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::pad::Pad;
@@ -59,6 +62,13 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "GPIO_HI_OE_CLR", offset: 0x048, reset: None },
     Modelled { name: "GPIO_HI_OE_XOR", offset: 0x04C, reset: None },
     Modelled { name: "SPINLOCK_ST", offset: SPINLOCK_ST, reset: Some(0) },
+    Modelled { name: "DIV_UDIVIDEND", offset: 0x060, reset: Some(0) },
+    Modelled { name: "DIV_UDIVISOR", offset: 0x064, reset: Some(0) },
+    Modelled { name: "DIV_SDIVIDEND", offset: 0x068, reset: Some(0) },
+    Modelled { name: "DIV_SDIVISOR", offset: 0x06c, reset: Some(0) },
+    Modelled { name: "DIV_QUOTIENT", offset: 0x070, reset: Some(0) },
+    Modelled { name: "DIV_REMAINDER", offset: 0x074, reset: Some(0) },
+    Modelled { name: "DIV_CSR", offset: 0x078, reset: Some(1) },
     Modelled { name: "SPINLOCK0", offset: 0x100, reset: Some(0) },
     Modelled { name: "SPINLOCK1", offset: 0x104, reset: Some(0) },
     Modelled { name: "SPINLOCK2", offset: 0x108, reset: Some(0) },
@@ -123,8 +133,10 @@ fn inputs(pads: &[Pad], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused
 pub(crate) struct Sio {
     /// The spinlocks that are claimed, one bit each.
     locks: u32,
-    /// How often the power-on state machine had reset the SIO when the
-    /// spinlocks were last looked at.
+    /// The divider of processor 0.
+    divider: Divider,
+    /// How often the power-on state machine had reset the SIO when its
+    /// registers were last accessed.
     resets: u32,
 }
 
@@ -140,20 +152,20 @@ fn held(cx: &BusCx) -> Result<(), Refused> {
 }
 
 impl Sio {
-    /// The spinlocks, released if the power-on state machine has reset
-    /// the SIO since they were last looked at.
-    fn locks(&mut self, cx: &BusCx) -> &mut u32 {
+    /// Return to the state after reset if the power-on state machine has
+    /// reset the SIO since the last access.
+    fn catch_up(&mut self, cx: &BusCx) {
         let resets = cx.shared::<Shared>().sio_resets;
         if resets != self.resets {
-            (self.resets, self.locks) = (resets, 0);
+            *self = Sio { resets, ..Sio::default() };
         }
-        &mut self.locks
     }
 }
 
 impl Block for Sio {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         held(cx)?;
+        self.catch_up(cx);
         match offset {
             // "Value is 0 when read from processor core 0" (table 18).
             CPUID => Ok(0),
@@ -175,16 +187,17 @@ impl Block for Sio {
             GPIO_OE | GPIO_HI_OE => Ok(outputs(cx, offset == GPIO_HI_OE).1),
             // "A bitmap containing the state of all 32 spinlocks
             // (1=locked)" (table 40).
-            SPINLOCK_ST => Ok(*self.locks(cx)),
+            SPINLOCK_ST => Ok(self.locks),
             // "Return 0 if lock is already locked", "Otherwise return
             // nonzero, and simultaneously claim the lock", and "The value
             // returned on success is 0x1 << lock number" (table 80).
             SPINLOCK0..=SPINLOCK31 => {
-                let (lock, locks) = (1 << ((offset - SPINLOCK0) / 4), self.locks(cx));
-                let free = *locks & lock == 0;
-                *locks |= lock;
+                let lock = 1 << ((offset - SPINLOCK0) / 4);
+                let free = self.locks & lock == 0;
+                self.locks |= lock;
                 Ok(if free { lock } else { 0 })
             }
+            divider::FIRST..=divider::LAST => self.divider.read(offset, cx),
             // Write-only in tables 22 to 24, 26 to 28, 30 to 32 and 34 to
             // 36, which do not say what a read returns.
             GPIO_OUT..=GPIO_HI_OE_XOR => {
@@ -196,6 +209,7 @@ impl Block for Sio {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         held(cx)?;
+        self.catch_up(cx);
         match offset {
             // Read-only in table 18, which does not say what a write does.
             CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
@@ -206,9 +220,10 @@ impl Block for Sio {
             SPINLOCK_ST => Err(Refused::Unmodelled("a write to the read-only SPINLOCK_ST")),
             // "Writing (any value) releases the lock" (table 80).
             SPINLOCK0..=SPINLOCK31 => {
-                *self.locks(cx) &= !(1 << ((offset - SPINLOCK0) / 4));
+                self.locks &= !(1 << ((offset - SPINLOCK0) / 4));
                 Ok(())
             }
+            divider::FIRST..=divider::LAST => self.divider.write(offset, value, cx),
             GPIO_OUT..=GPIO_HI_OE_XOR => {
                 let hi = offset >= GPIO_HI_OUT;
                 let enables = matches!(offset & !0xC, GPIO_OE | GPIO_HI_OE);
@@ -238,9 +253,9 @@ impl Block for Sio {
     }
 
     /// RESETS has no reset for the SIO. A reset of the chip releases the
-    /// spinlocks.
+    /// spinlocks and resets the divider.
     fn reset(&mut self) {
-        self.locks = 0;
+        *self = Sio { resets: self.resets, ..Sio::default() };
     }
 }
 

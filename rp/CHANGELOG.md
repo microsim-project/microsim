@@ -15,6 +15,8 @@ What changes for users of `microsim-rp`.
 - Breaking: `rp2040::Config::param` and `param_force` fail with
   `microsim_core::part::SetupError`, which was a `String`.
   `blueprint::blueprint` fails with `blueprint::Error`.
+- RP2040: models the SIO's integer divider, which the Pico SDK uses for C's `/`
+  and `%`.
 
 ## 0.1.0
 
