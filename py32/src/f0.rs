@@ -303,6 +303,7 @@ fn model(kind: &str) -> Option<Model> {
 /// The same for the kinds that only the PY32F040 has.
 fn f040_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "comp_f040" => (comp::add_f040, comp::REGISTERS, comp::SIGNALS),
         "dbg_f040" => (dbg::add_f040, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f040" => (dma::add_f040, dma::F040_REGISTERS, &[]),
         "exti_f040" => (exti::add_f040, exti::F040_REGISTERS, &[]),

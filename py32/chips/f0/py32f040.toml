@@ -1345,6 +1345,42 @@ type = "time"
 minimum = "20 us"
 checked = true
 
+# DS table 5-28: the comparators' start-up time in high speed and in medium
+# speed mode, and that of the scaler, the divider of VCC or VREFBUF. Firmware
+# has to wait for the maxima.
+[parameter."tSTART(HS)"]
+type = "time"
+maximum = "5 us"
+checked = true
+
+[parameter."tSTART(MS)"]
+type = "time"
+maximum = "15 us"
+checked = true
+
+[parameter.tSTART_SCALER]
+type = "time"
+typical = "100 us"
+maximum = "200 us"
+checked = true
+
+# DS table 5-28: the comparators' propagation delay in high speed and in
+# medium speed mode, for a step of 200 mV with an overdrive of 100 mV. The
+# table gives steps above 200 mV a maximum alone, 200 and 2900 ns.
+[parameter."tD(HS)"]
+type = "time"
+typical = "50 ns"
+maximum = "150 ns"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
+[parameter."tD(MS)"]
+type = "time"
+typical = "1500 ns"
+maximum = "2800 ns"
+conditions = "200 mV step, 100 mV overdrive"
+checked = true
+
 # DS table 5-7: the voltage detector's thresholds for a rising VCC. Those
 # for a falling one are 0.1 V lower.
 [parameter.VPVD0]

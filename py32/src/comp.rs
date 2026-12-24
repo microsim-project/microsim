@@ -104,6 +104,19 @@
 //!   which it is a fault.
 //! - COMP_OUT is the output before POLARITY (section 14.4.1), which reverses
 //!   `<name>_OUT` alone.
+//!
+//! The PY32F040's ([`add_f040`]) are the PY32F030's but for this, by the
+//! PY32F040 Reference Manual V0.2 chapter 16 and the PY32F040 Datasheet V1.1
+//! table 5-28:
+//!
+//! - INPSEL and INNSEL are elsewhere and select more pins. There is no lock,
+//!   and HYST is each comparator's own.
+//! - The negative input can be a voltage divider's, which COMP_VCDIV_EN
+//!   switches on: 1 to 64 parts in 64 of VCC, by COMP_VCDIV. All three are in
+//!   COMP1_CSR and for both comparators.
+//! - The divider on VREFBUF, and VREFBUF itself, are a fault. The manual and
+//!   the datasheet give it different voltages. So are the temperature sensor,
+//!   VREF1P2 and the operational amplifiers as inputs.
 // TODO: check on hardware: whether COMP_VCDIV_EN switches VREFBUF on by itself.
 // Section 14.4.1 of the manual says so of VREFINT alone. And what else
 // COMP_VCSEL makes unavailable: the same section has VREFINT there too, which
@@ -164,6 +177,17 @@ pub const VCDIV_EN: u32 = 1 << 26;
 pub const VCSEL: u32 = 1 << 27;
 const F002B_BOTH_HAVE: u32 = EN | F002B_INMSEL | POLARITY | COMP_OUT;
 
+// The PY32F040's: PY32F040 Reference Manual V0.2 sections 16.4.1 and 16.4.3. It
+// has VCDIV_EN and VCSEL where the PY32F002B does.
+/// In COMP2_CSR only, where COMP1_CSR has [`HYST`].
+pub const F040_COMP2_HYST: u32 = 1 << 1;
+pub const F040_INNSEL: u32 = 0xF << 2;
+pub const F040_INPSEL: u32 = 0xF << 6;
+/// In COMP1_CSR only.
+pub const F040_VCDIV: u32 = 0x3F << 20;
+const F040_BOTH_HAVE: u32 =
+    EN | F040_INNSEL | F040_INPSEL | WINMODE | POLARITY | PWRMODE | COMP_OUT;
+
 // COMPx_FR, sections 15.4.2 and 15.4.4.
 pub const FLTEN: u32 = 1 << 0;
 const FLTCNT: u32 = 0xFFFF << 16;
@@ -180,6 +204,72 @@ pub const SIGNALS: &[(&str, Direction)] = &[("OUT", Direction::Out)];
 /// The pins of the positive inputs, by INPSEL. The fourth of COMP1 is reserved.
 const PLUS: [&[(char, usize)]; 2] =
     [&[('B', 8), ('B', 2), ('A', 1)], &[('B', 4), ('B', 6), ('A', 3), ('F', 3)]];
+
+/// The pins of the PY32F040's positive inputs, by INPSEL.
+const F040_PLUS: [[(char, usize); 15]; 2] = [
+    [
+        ('C', 0),
+        ('C', 1),
+        ('C', 2),
+        ('C', 3),
+        ('A', 0),
+        ('A', 1),
+        ('A', 2),
+        ('A', 3),
+        ('A', 4),
+        ('A', 5),
+        ('A', 6),
+        ('A', 7),
+        ('B', 4),
+        ('B', 5),
+        ('B', 6),
+    ],
+    [
+        ('A', 0),
+        ('A', 1),
+        ('A', 2),
+        ('A', 3),
+        ('A', 4),
+        ('A', 5),
+        ('B', 1),
+        ('B', 2),
+        ('B', 10),
+        ('B', 12),
+        ('B', 13),
+        ('B', 14),
+        ('B', 4),
+        ('B', 6),
+        ('B', 7),
+    ],
+];
+
+/// Those of its negative inputs, by INNSEL.
+const F040_MINUS: [[(char, usize); 10]; 2] = [
+    [
+        ('A', 0),
+        ('A', 1),
+        ('A', 2),
+        ('A', 3),
+        ('A', 4),
+        ('A', 5),
+        ('A', 6),
+        ('A', 7),
+        ('C', 4),
+        ('C', 5),
+    ],
+    [
+        ('C', 0),
+        ('C', 1),
+        ('C', 2),
+        ('C', 3),
+        ('A', 0),
+        ('A', 1),
+        ('B', 0),
+        ('B', 1),
+        ('B', 2),
+        ('B', 3),
+    ],
+];
 
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
@@ -212,6 +302,9 @@ struct Traits {
     needs_vrefen: bool,
     /// COMP_OUT is the output before POLARITY, not after it.
     reads_before_polarity: bool,
+    /// The bit of each comparator that switches its hysteresis on, unless
+    /// COMP1_CSR's HYST does for both.
+    own_hysteresis: Option<[u32; 2]>,
 }
 
 const F030: Traits = Traits {
@@ -226,6 +319,7 @@ const F030: Traits = Traits {
     vrefbuf: &[],
     needs_vrefen: false,
     reads_before_polarity: false,
+    own_hysteresis: None,
 };
 
 /// The PY32F002B has no medium speed mode.
@@ -241,9 +335,33 @@ const F002B: Traits = Traits {
     vrefbuf: &["VREF15", "VREF20", "VREF25"],
     needs_vrefen: false,
     reads_before_polarity: false,
+    own_hysteresis: None,
 };
 
 const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
+
+const F040: Traits = Traits {
+    bits: [F040_BOTH_HAVE | HYST | F040_VCDIV | VCDIV_EN | VCSEL, F040_BOTH_HAVE | F040_COMP2_HYST],
+    wired: &[
+        1 << 6,
+        1 << 7,
+        1 << 8,
+        1 << 9,
+        WINMODE,
+        1 << 20,
+        1 << 21,
+        1 << 22,
+        1 << 23,
+        1 << 24,
+        1 << 25,
+        VCDIV_EN,
+        VCSEL,
+    ],
+    reference: VCDIV_EN,
+    inputs: Regs::f040_inputs,
+    own_hysteresis: Some([HYST, F040_COMP2_HYST]),
+    ..F030
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside it loads.
@@ -267,6 +385,11 @@ pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &m
 /// signals of [`crate::adc`] say how VREFBUF is.
 pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B_C, description, chip, cx);
+}
+
+/// Add a comparator of the PY32F040, with its output `<name>_OUT`.
+pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F040, description, chip, cx);
 }
 
 fn add_with(
@@ -597,22 +720,75 @@ impl Regs {
             }
             (true, true) => undefined("a comparator on a part of VCC with VREFBUF on"),
             (true, false) => {
-                let Rails { vcc, gnd } = self.wiring.rails;
-                let Some(vcc) = cx.nets.voltage(vcc, gnd) else {
-                    return refused("a comparator with no voltage known for VCC");
-                };
+                let vcc = self.vcc(cx)?;
                 Ok((vcc * part, started, Some(Voltage::from_uv((vcc * 1e6).round() as i64))))
             }
         }
     }
 
-    fn inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
-        let (own, others) = (self.csr, self.others(cx));
-        let (which, select) = match (own & WINMODE != 0, others & WINMODE != 0) {
-            (true, true) => return undefined("WINMODE set in both comparators"),
-            (true, false) => (1 - self.which, others),
-            _ => (self.which, own),
+    /// VCC, in volts.
+    fn vcc(&self, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        let Rails { vcc, gnd } = self.wiring.rails;
+        let Some(vcc) = cx.nets.voltage(vcc, gnd) else {
+            return refused("a comparator with no voltage known for VCC");
         };
+        Ok(vcc)
+    }
+
+    /// Whose INPSEL selects the positive input, and the register with it.
+    fn window(&self, cx: &BusCx) -> Result<(usize, u32), PeripheralFault> {
+        let (own, others) = (self.csr, self.others(cx));
+        match (own & WINMODE != 0, others & WINMODE != 0) {
+            (true, true) => undefined("WINMODE set in both comparators"),
+            (true, false) => Ok((1 - self.which, others)),
+            _ => Ok((self.which, own)),
+        }
+    }
+
+    /// The PY32F040's inputs: PY32F040 Reference Manual V0.2 sections 16.4.1
+    /// and 16.4.3. For COMP2's WINMODE the latter has "COMP2_INP signal of
+    /// COMP2", which would do nothing. Figure 16-1 has COMP1's there.
+    fn f040_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        if self.csr & PWRMODE > MEDIUM_SPEED {
+            return refused("a reserved value of COMPx_CSR's PWRMODE");
+        }
+        let (which, select) = self.window(cx)?;
+        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        let Some(&plus) = F040_PLUS[which].get(((select & F040_INPSEL) >> 6) as usize) else {
+            return refused("the reserved input 1111 of COMPx_CSR's INPSEL");
+        };
+        let plus = pads(plus);
+        let innsel = (self.csr & F040_INNSEL) >> 2;
+        if let Some(&minus) = F040_MINUS[self.which].get(innsel as usize) {
+            return Ok(Inputs { plus, against: pads(minus), volts: 0.0, started: None, vcc: None });
+        }
+        match innsel {
+            0b1011 => {}
+            0b1100 => return refused("the temperature sensor as a comparator's input"),
+            0b1101 => return refused("VREF1P2 as a comparator's input"),
+            0b1110 => return refused("VREFBUF as a comparator's input"),
+            0b1111 => return refused("an operational amplifier as a comparator's input"),
+            _ => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
+        }
+        let csr = self.common(cx);
+        if csr & VCDIV_EN == 0 {
+            return undefined("a comparator on the divider without COMP1_CSR's COMP_VCDIV_EN");
+        }
+        if csr & VCSEL != 0 {
+            return refused("a comparator on a part of VREFBUF");
+        }
+        let vcc = self.vcc(cx)?;
+        Ok(Inputs {
+            plus,
+            against: self.wiring.rails.gnd,
+            volts: vcc * f64::from(((csr & F040_VCDIV) >> 20) + 1) / 64.0,
+            started: Some(Started::after(self.reference_since(cx), self.wiring.reference_start)),
+            vcc: Some(Voltage::from_uv((vcc * 1e6).round() as i64)),
+        })
+    }
+
+    fn inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        let (which, select) = self.window(cx)?;
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let Some(&plus) = PLUS[which].get(((select & INPSEL) >> 8) as usize) else {
             return refused("the reserved input 11 of COMP1's INPSEL");
@@ -663,7 +839,11 @@ impl Regs {
 
     /// What the crossing compares, by the comparison so far.
     fn aim_at(&self, inputs: &Inputs, cx: &BusCx) -> Aim {
-        let hysteresis = match (self.common(cx) & HYST != 0, self.above) {
+        let on = match self.traits.own_hysteresis {
+            Some(bits) => self.csr & bits[self.which],
+            None => self.common(cx) & HYST,
+        };
+        let hysteresis = match (on != 0, self.above) {
             (false, _) => 0.0,
             (true, false) => HALF_HYSTERESIS,
             (true, true) => -HALF_HYSTERESIS,

@@ -17,6 +17,7 @@ use crate::testing::{Bench as Chip, RCC_APBENR1, RCC_CCIPR, RCC_CSR, lsi_edge};
 
 mod f002b;
 mod f002b_c;
+mod f040;
 mod gate;
 
 const RCC_APBENR2: u32 = 0x4002_1040;
