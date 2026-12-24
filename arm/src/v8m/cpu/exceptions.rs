@@ -5,7 +5,7 @@
 //! ExceptionTaken()). The model leaves them as they were, as an ARMv7-M core
 //! does.
 
-use super::{Cpu, Exec, NZCVQ, Sleep, Slow, Trap, cycles};
+use super::{BELOW_LIMIT, Cpu, Exec, NZCVQ, Sleep, Slow, Trap, cycles};
 use crate::faults::Fault;
 use crate::nvic::{Masks, exception};
 use crate::step::{Cx, Finished};
@@ -79,7 +79,10 @@ impl<Io> Cx<Cpu, Io> {
     async fn complete(&self, result: Exec) -> Finished {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
-            (Ok(cycles), Some(access)) => memory::perform(self, access).await.map(|()| cycles),
+            (Ok(cycles), Some(access)) => match memory::perform(self, access).await {
+                Ok(()) => self.with(|cpu, _| cpu.check_loaded_sp()).map(|()| cycles),
+                Err(trap) => Err(trap),
+            },
             (result, _) => result,
         };
         match result {
@@ -106,10 +109,15 @@ impl<Io> Cx<Cpu, Io> {
     /// where the interrupted code carries on.
     async fn take_exception(&self, number: u32, return_address: u32) -> Finished {
         let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address))?;
-        for (i, word) in (0..).zip(words) {
-            self.write(frame + 4 * i, Size::Word, word, 1 + i).await?;
-        }
-        self.with(|cpu, _| cpu.stacked(frame));
+        let number = if self.with(|cpu, _| cpu.below_limit(frame)) {
+            self.with(|cpu, _| cpu.overflow_on_entry(number))?
+        } else {
+            for (i, word) in (0..).zip(words) {
+                self.write(frame + 4 * i, Size::Word, word, 1 + i).await?;
+            }
+            self.with(|cpu, _| cpu.stacked(frame));
+            number
+        };
         self.enter_handler(number).await?;
         Ok(cycles::ENTRY)
     }
@@ -194,6 +202,25 @@ impl Cpu {
         self.lr = exc_return::FIXED
             | if self.ipsr == 0 { exc_return::THREAD } else { 0 }
             | if self.spsel { exc_return::SPSEL } else { 0 };
+    }
+
+    /// The frame of an entry to the handler of exception `original` would go
+    /// below the stack limit (section B3.21, R_ZLZG).
+    ///
+    /// SP goes to the limit, and nothing is stacked: the architecture leaves
+    /// it open whether what is above the limit would be. That raises an STKOF
+    /// UsageFault. The more urgent of the two exceptions is taken now, and
+    /// the other left pending (section E2.1.103, DerivedLateArrival()).
+    /// Returns its number.
+    fn overflow_on_entry(&mut self, original: u32) -> Result<u32, ComponentFault> {
+        // Whether it escalates depends on the priority before the entry.
+        let derived = self.fault_handler(Fault::StackOverflow, BELOW_LIMIT)?;
+        self.stacked(if self.uses_psp() { self.psplim } else { self.msplim });
+        let nvic = &mut self.scs.nvic;
+        nvic.set_pending(original);
+        nvic.set_pending(derived);
+        let urgency = |&number: &u32| (nvic.priority(number), number);
+        Ok([original, derived].into_iter().min_by_key(urgency).expect("there are two"))
     }
 
     /// Switch to Handler mode for exception `number` (section E2.1.16,

@@ -287,9 +287,7 @@ fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
 #[test]
 fn instructions_that_are_not_modelled_fault_by_name() {
     let security = "a register of the Non-secure state, of the Security Extension";
-    let cases: [(&[u8], &str); 6] = [
-        (thumb_asm!(cpu = "cortex-m33", "msr msplim, r0"), "MSPLIM and PSPLIM"),
-        (thumb_asm!(cpu = "cortex-m33", "mrs r0, psplim"), "MSPLIM and PSPLIM"),
+    let cases: [(&[u8], &str); 4] = [
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, msp_ns"), security),
         (thumb_asm!(cpu = "cortex-m33", "msr control_ns, r0"), security),
         (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vadd.f32 s0, s1, s2"), FP),

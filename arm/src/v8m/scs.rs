@@ -50,6 +50,7 @@ pub mod reg {
 const USERSETMPEND: u32 = 1 << 1;
 const UNALIGN_TRP: u32 = 1 << 3;
 const DIV_0_TRP: u32 = 1 << 4;
+const STKOFHFNMIGN: u32 = 1 << 10;
 const CCR_RES1: u32 = 0x201;
 /// DC, IC and BP, which enable caches and branch prediction the core does
 /// not have, and are RAZ/WI (PM0264 rev 8 table 70).
@@ -266,6 +267,12 @@ impl Scs {
         self.ccr & DIV_0_TRP != 0
     }
 
+    /// CCR.STKOFHFNMIGN: the stack limits do not hold in the NMI and
+    /// HardFault handlers, or with FAULTMASK set.
+    pub(crate) fn stkofhfnmign(&self) -> bool {
+        self.ccr & STKOFHFNMIGN != 0
+    }
+
     // ---- faults ----
 
     /// Whether unprivileged code may access the register at `offset`: only
@@ -473,11 +480,11 @@ impl Scs {
 
     /// Write CCR.
     fn write_ccr(&mut self, value: u32) -> Result<(), ComponentFault> {
-        let modelled = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP;
+        let modelled = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP | STKOFHFNMIGN;
         if value & !modelled != CCR_RES1 {
             return Err(ComponentFault::Unmodelled {
-                what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP and \
-                       DIV_0_TRP",
+                what: "CCR other than its reset value, apart from USERSETMPEND, UNALIGN_TRP, \
+                       DIV_0_TRP and STKOFHFNMIGN",
             });
         }
         self.ccr = value & modelled;

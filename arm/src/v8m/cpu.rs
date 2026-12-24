@@ -18,8 +18,8 @@
 //! measured: see [`cycles`].
 //
 // TODO:
-// - The stack limits, the floating-point state of exceptions, and the
-//   floating-point data processing.
+// - The floating-point state of exceptions, and the floating-point data
+//   processing.
 // - The Security Extension.
 
 use std::convert::Infallible;
@@ -31,7 +31,7 @@ use crate::deep_sleep::DeepSleep;
 use crate::faults::Fault;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::it::ItState;
-use crate::thumb2::memory::{Access, Split};
+use crate::thumb2::memory::{Access, Split, Then};
 use crate::thumb2::{
     Effect, LR, PC, Raised, SP, Thumb2, basic, dsp, fetch, float, integer, it, load_store, memory,
 };
@@ -152,6 +152,9 @@ const NZCVQ: u32 = 0xF800_0000;
 const PPB_FIRST: u32 = 0xE000_0000;
 const PPB_LAST: u32 = 0xE00F_FFFF;
 
+/// Why an instruction or an exception entry raises an STKOF UsageFault.
+const BELOW_LIMIT: &str = "SP below its limit";
+
 /// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180).
 const SG: (u32, u32) = (0xE97F, 0xE97F);
 
@@ -211,6 +214,12 @@ pub struct Cpu {
     pub pc: u32,
     msp: u32,
     psp: u32,
+    /// MSPLIM and PSPLIM: how low each stack pointer may go.
+    msplim: u32,
+    psplim: u32,
+    /// The instruction being executed wrote a value below the limit to SP,
+    /// which did not happen.
+    overflowed: bool,
     /// The condition flags in bits 31 to 28, Q in bit 27, and with the DSP
     /// extension GE in bits 19 to 16. Everything else is zero.
     pub apsr: u32,
@@ -297,6 +306,9 @@ impl Cpu {
             pc: 0,
             msp: 0,
             psp: 0,
+            msplim: 0,
+            psplim: 0,
+            overflowed: false,
             apsr: 0,
             ipsr: 0,
             thumb: true,
@@ -370,6 +382,14 @@ impl Cpu {
         } else {
             self.msp = value & !3;
         }
+    }
+
+    /// Whether `sp` is below the limit of the stack in use (DDI 0553B.z
+    /// section E2.1.432, ViolatesSPLim()).
+    fn below_limit(&self, sp: u32) -> bool {
+        let limit = if self.uses_psp() { self.psplim } else { self.msplim };
+        sp < limit
+            && !(self.scs.stkofhfnmign() && self.scs.nvic.execution_priority(self.masks()) < 0)
     }
 
     fn privileged(&self) -> bool {
@@ -569,9 +589,17 @@ impl Cpu {
     /// under the condition of the IT block it is in, if any.
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
-        let run = |cpu: &mut Cpu, bus| match op2 {
-            Some(op2) => cpu.execute32(bus, u32::from(op), u32::from(op2)),
-            None => cpu.execute16(bus, u32::from(op)),
+        let run = |cpu: &mut Cpu, bus| {
+            let apsr = cpu.apsr;
+            let result = match op2 {
+                Some(op2) => cpu.execute32(bus, u32::from(op), u32::from(op2)),
+                None => cpu.execute16(bus, u32::from(op)),
+            };
+            if std::mem::take(&mut cpu.overflowed) {
+                cpu.apsr = apsr;
+                return Err(Trap::Raise(Fault::StackOverflow, BELOW_LIMIT));
+            }
+            result
         };
         if !self.itstate.in_block() {
             return run(self, bus);
@@ -614,6 +642,7 @@ impl Cpu {
     /// cycles.
     fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access) -> Exec {
         self.check_access(&access)?;
+        self.check_writeback(&access)?;
         let into_pc = match access {
             Access::Load { reg, .. } => reg == PC,
             Access::Table { .. } => true,
@@ -628,7 +657,44 @@ impl Cpu {
             }
         };
         self.access = memory::proceed(self, bus, access)?;
+        self.check_loaded_sp()?;
         Ok(access_cycles + if into_pc { cycles::REFILL } else { 0 })
+    }
+
+    /// An instruction that would write a value below the limit back to SP
+    /// raises an STKOF UsageFault. "No accesses below the stack limit will be
+    /// performed" (DDI 0553B.z section B3.21, R_BRCX), and whether those
+    /// above it are is IMPLEMENTATION DEFINED: here they are not.
+    fn check_writeback(&self, access: &Access) -> Result<(), Trap> {
+        let (Access::Load { then, .. }
+        | Access::Store { then, .. }
+        | Access::Double { then, .. }
+        | Access::Multiple { then, .. }
+        | Access::Float { then, .. }) = *access
+        else {
+            return Ok(());
+        };
+        let Then::SetReg(SP, sp) = then else { return Ok(()) };
+        if self.below_limit(sp) {
+            return Err(Trap::Raise(Fault::StackOverflow, BELOW_LIMIT));
+        }
+        // It does not load what is below the limit, and "it is
+        // IMPLEMENTATION_DEFINED whether a SPLIM exception is raised"
+        // (section C2.4.76).
+        if matches!(access, Access::Multiple { load: true, .. }) && self.below_limit(self.sp()) {
+            return Err(self.unsupported("a POP that starts below the stack limit"));
+        }
+        Ok(())
+    }
+
+    /// "It is IMPLEMENTATION DEFINED whether stack limit checking is
+    /// performed if the SP is the destination register for a load
+    /// instruction" (DDI 0553B.z section B3.21, R_BRLT).
+    fn check_loaded_sp(&mut self) -> Result<(), Trap> {
+        if std::mem::take(&mut self.overflowed) {
+            return Err(self.unsupported("a load of an address below the stack limit into SP"));
+        }
+        Ok(())
     }
 
     /// The 16-bit instructions (DDI 0553B.z section C2.2.1).
@@ -948,11 +1014,15 @@ impl Cpu {
         Ok(cycles::PLAIN)
     }
 
-    /// Write MSP, PSP, CONTROL or a mask register, as privileged code.
+    /// Write MSP, PSP, their limits, CONTROL or a mask register, as
+    /// privileged code. The limits do not hold for MSP and PSP here.
     pub(crate) fn write_special_register(&mut self, sysm: u32, value: u32) {
         match sysm {
             sysm::MSP => self.msp = value & !3,
             sysm::PSP => self.psp = value & !3,
+            // Bits [2:0] are RES0.
+            sysm::MSPLIM => self.msplim = value & !7,
+            sysm::PSPLIM => self.psplim = value & !7,
             sysm::PRIMASK => self.primask = value & 1 != 0,
             sysm::BASEPRI => self.basepri = self.scs.nvic.priority_bits(value),
             // BASEPRI_MAX only raises the priority it masks to.
@@ -975,8 +1045,7 @@ impl Cpu {
     /// views of xPSR.
     fn check_special_register(&self, sysm: u32) -> Result<(), Trap> {
         match sysm {
-            sysm::MSP | sysm::PSP | sysm::PRIMASK..=sysm::CONTROL => Ok(()),
-            sysm::MSPLIM | sysm::PSPLIM => Err(self.unsupported("MSPLIM and PSPLIM")),
+            sysm::MSP..=sysm::PSPLIM | sysm::PRIMASK..=sysm::CONTROL => Ok(()),
             _ if sysm & sysm::NON_SECURE != 0 => {
                 Err(self
                     .unsupported("a register of the Non-secure state, of the Security Extension"))
@@ -1004,11 +1073,13 @@ impl Cpu {
                 self.check_special_register(sysm)?;
                 match sysm {
                     sysm::CONTROL => self.control(),
-                    // An unprivileged read of a stack pointer or a mask
-                    // returns 0.
+                    // An unprivileged read of a stack pointer, a limit or a
+                    // mask returns 0.
                     _ if !self.privileged() => 0,
                     sysm::MSP => self.msp,
                     sysm::PSP => self.psp,
+                    sysm::MSPLIM => self.msplim,
+                    sysm::PSPLIM => self.psplim,
                     sysm::PRIMASK => u32::from(self.primask),
                     sysm::FAULTMASK => u32::from(self.faultmask),
                     // BASEPRI and BASEPRI_MAX.
@@ -1088,6 +1159,7 @@ impl Thumb2 for Cpu {
     fn set_reg(&mut self, n: usize, value: u32) {
         match n {
             0..=12 => self.r[n] = value,
+            SP if self.below_limit(value & !3) => self.overflowed = true,
             SP => self.set_sp(value),
             LR => self.lr = value,
             _ => unreachable!("PC is written by branches"),

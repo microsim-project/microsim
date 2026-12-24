@@ -42,6 +42,7 @@ mod cfsr {
     pub const INVSTATE: u32 = 1 << 17;
     pub const INVPC: u32 = 1 << 18;
     pub const NOCP: u32 = 1 << 19;
+    pub const STKOF: u32 = 1 << 20;
     pub const UNALIGNED: u32 = 1 << 24;
     pub const DIVBYZERO: u32 = 1 << 25;
 }
@@ -68,6 +69,9 @@ pub enum Fault {
     DivideByZero,
     /// NOCP: a coprocessor that is absent or disabled.
     NoCoprocessor,
+    /// STKOF: SP would go below its limit. Only an ARMv8-M core has the
+    /// limits (DDI 0553B.z section B3.21).
+    StackOverflow,
     /// PRECISERR: a precise bus error on a data access, at this address.
     PreciseBusError(u32),
     /// IACCVIOL: a fetch from an Execute Never region.
@@ -86,7 +90,8 @@ impl Fault {
             | Fault::InvalidPc
             | Fault::Unaligned
             | Fault::DivideByZero
-            | Fault::NoCoprocessor => USAGE_FAULT,
+            | Fault::NoCoprocessor
+            | Fault::StackOverflow => USAGE_FAULT,
             Fault::PreciseBusError(_) => BUS_FAULT,
             Fault::ExecuteNever => MEM_MANAGE,
             Fault::Breakpoint => DEBUG_MONITOR,
@@ -102,6 +107,7 @@ impl Fault {
             Fault::Unaligned => cfsr::UNALIGNED,
             Fault::DivideByZero => cfsr::DIVBYZERO,
             Fault::NoCoprocessor => cfsr::NOCP,
+            Fault::StackOverflow => cfsr::STKOF,
             Fault::PreciseBusError(_) => cfsr::PRECISERR | cfsr::BFARVALID,
             Fault::ExecuteNever => cfsr::IACCVIOL,
             Fault::Breakpoint => hfsr::DEBUGEVT,

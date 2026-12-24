@@ -45,6 +45,7 @@ const TO_THREAD_ON_PSP: u32 = 0xFFFF_FFBC;
 
 /// Special registers, as MSR numbers them (section C2.4.126).
 const PSP: u32 = 9;
+const MSPLIM: u32 = 10;
 const BASEPRI: u32 = 17;
 const FAULTMASK: u32 = 19;
 
@@ -522,8 +523,8 @@ fn aircr_keeps_prigroup_and_requests_a_reset() {
 #[test]
 fn ccr_keeps_the_traps_and_refuses_what_is_not_modelled() {
     let mut m = machine_with_handlers(&[], &[]);
-    poke(&mut m, CCR, 0x7_021B).unwrap();
-    assert_eq!(peek(&mut m, CCR), 0x21B);
+    poke(&mut m, CCR, 0x7_061B).unwrap();
+    assert_eq!(peek(&mut m, CCR), 0x61B);
     for value in [0x301, 0x200, 0x001] {
         assert!(matches!(poke(&mut m, CCR, value), Err(ComponentFault::Unmodelled { .. })));
     }
@@ -667,4 +668,159 @@ fn deep_sleep_faults_without_a_chip_that_models_it() {
     poke(&mut m, SCR, 4).unwrap();
     let what = "deep sleep (SCR SLEEPDEEP)";
     assert_eq!(run_to_fault(&mut m), ComponentFault::Unmodelled { what });
+}
+
+// ---- the stack limits ----
+
+const STKOF: u32 = 1 << 20;
+/// CCR with STKOFHFNMIGN.
+const STKOFHFNMIGN: u32 = 0x201 | 1 << 10;
+
+/// Sections D1.2.177 and B3.21, R_TCXN: bits [31:3] of the limits are
+/// writable. Unprivileged code neither reads nor writes them (C2.4.126).
+#[test]
+fn the_stack_limits_keep_their_high_bits_and_are_privileged() {
+    let main = code(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+        msr msplim, r0
+        msr psplim, r1
+        mrs r2, msplim
+        mrs r3, psplim
+        movs r4, #1
+        msr control, r4
+        msr msplim, r5
+        mrs r6, msplim
+        "
+    ));
+    let mut m = machine_with_handlers(&main, &[]);
+    (m.cpu.r[0], m.cpu.r[1], m.cpu.r[6]) = (0x2000_0017, 0xFFFF_FFFF, 9);
+    run_to(&mut m, MAIN + 2 * main.len() as u32);
+    assert_eq!((m.cpu.r[2], m.cpu.r[3], m.cpu.r[6]), (0x2000_0010, 0xFFFF_FFF8, 0));
+}
+
+/// Section B3.21, R_QFPF and R_BRCX: an instruction that takes SP below the
+/// limit raises an STKOF UsageFault, and changes neither SP, the flags nor
+/// memory. It may take SP to the limit.
+#[test]
+fn an_instruction_that_takes_sp_below_the_limit_raises_stkof() {
+    let cases: [&[u8]; 7] = [
+        thumb_asm!(cpu = "cortex-m33", "push {r0-r3}"),
+        thumb_asm!(cpu = "cortex-m33", "sub sp, #16"),
+        thumb_asm!(cpu = "cortex-m33", "subs.w sp, sp, #16"),
+        thumb_asm!(cpu = "cortex-m33", "mov sp, r4"),
+        thumb_asm!(cpu = "cortex-m33", "str r0, [sp, #-16]!"),
+        thumb_asm!(cpu = "cortex-m33", "strd r0, r1, [sp, #-16]!"),
+        thumb_asm!(cpu = "cortex-m33", "ldr r0, [sp], #-16"),
+    ];
+    for elf in cases {
+        let limited = |limit| {
+            let mut m = machine_with_handlers(&code(elf), &[]);
+            poke(&mut m, SHCSR, USGFAULTENA).unwrap();
+            m.cpu.r[..5].copy_from_slice(&[1, 2, 3, 4, STACK_TOP - 0x100 - 16]);
+            m.cpu.set_sp(STACK_TOP - 0x100);
+            m.cpu.write_special_register(MSPLIM, limit);
+            m.step().unwrap();
+            m
+        };
+        let at_the_limit = limited(STACK_TOP - 0x100 - 16);
+        assert_eq!((at_the_limit.cpu.sp(), at_the_limit.cpu.ipsr), (STACK_TOP - 0x100 - 16, 0));
+        let mut m = limited(STACK_TOP - 0x100 - 8);
+        // The entry overflows as well.
+        assert_eq!((m.cpu.ipsr, m.cpu.sp()), (USAGE_FAULT, STACK_TOP - 0x100 - 8));
+        assert_eq!((peek(&mut m, CFSR), m.cpu.apsr), (STKOF, 0));
+        assert_eq!(m.mem.peek(STACK_TOP - 0x100 - 16, Size::Word), Some(0));
+        assert_eq!(m.cpu.r[0], 1);
+    }
+}
+
+/// Section B3.21, R_BRLT: MSR into MSP or PSP is not subject to the limit. The
+/// next instruction to change SP is, even one that raises it (I_ZKSV).
+#[test]
+fn msr_may_take_sp_below_the_limit_until_the_next_change() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "msr msp, r0\n add sp, #8"));
+    let mut m = machine_with_handlers(&main, &[]);
+    m.cpu.write_special_register(MSPLIM, RAM_BASE + 0x100);
+    m.cpu.r[0] = RAM_BASE + 0x80;
+    m.step().unwrap();
+    assert_eq!(m.cpu.sp(), RAM_BASE + 0x80);
+    run_to(&mut m, handler(HARD_FAULT));
+    assert_eq!((peek(&mut m, CFSR), peek(&mut m, HFSR)), (STKOF, FORCED));
+}
+
+/// Section B3.21, R_ZLZG: an entry whose frame goes below the limit stacks
+/// nothing, sets SP to the limit, and raises a STKOF UsageFault. Section
+/// E2.1.103, DerivedLateArrival(): the more urgent of the two runs first, and
+/// the other after it.
+#[test]
+fn an_exception_entry_below_the_limit_raises_stkof() {
+    let limit = STACK_TOP - 0x18;
+    // SVCall's priority, UsageFault's, and which runs first. Of two as
+    // urgent, the lower number does.
+    for (svcall, usage_fault, first, second) in [
+        (0x40, 0x20, USAGE_FAULT, SVCALL),
+        (0x20, 0x40, SVCALL, USAGE_FAULT),
+        (0x20, 0x20, USAGE_FAULT, SVCALL),
+    ] {
+        let mut m = machine_with_handlers(&svc(), &[(first, &bx_lr())]);
+        poke(&mut m, SHCSR, USGFAULTENA).unwrap();
+        poke(&mut m, SHPR2, svcall << 24).unwrap();
+        poke(&mut m, scs::BASE + scs::reg::SHPR1, usage_fault << 16).unwrap();
+        m.cpu.write_special_register(MSPLIM, limit);
+        m.step().unwrap();
+        assert_eq!((m.cpu.ipsr, m.cpu.sp(), m.cpu.lr), (first, limit, TO_THREAD));
+        assert_eq!(peek(&mut m, CFSR), STKOF);
+        assert!((0..6).all(|n| stacked(&m, n) == 0), "nothing is stacked");
+        m.step().unwrap();
+        assert_eq!((m.cpu.ipsr, m.cpu.sp(), m.cpu.lr), (second, limit, TO_THREAD));
+    }
+}
+
+/// Section E2.1.103: a derived fault that cannot preempt what ran before the
+/// entry escalates to HardFault, which is more urgent than the original.
+#[test]
+fn an_entry_below_the_limit_escalates_with_usage_fault_disabled() {
+    let mut m = machine_with_handlers(&svc(), &[]);
+    m.cpu.write_special_register(MSPLIM, STACK_TOP - 0x18);
+    m.step().unwrap();
+    assert_eq!((m.cpu.ipsr, peek(&mut m, CFSR), peek(&mut m, HFSR)), (HARD_FAULT, STKOF, FORCED));
+    assert!(m.cpu.scs.nvic.is_pending(SVCALL));
+}
+
+/// Section D1.2.9: with STKOFHFNMIGN, the limits do not hold at a negative
+/// requested priority. Without it, a violation there locks up.
+#[test]
+fn stkofhfnmign_lifts_the_limit_in_the_hard_fault_handler() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "udf #0"));
+    let push = code(thumb_asm!(cpu = "cortex-m33", "push {r0-r3}\n nop"));
+    let machine = |ccr| {
+        let mut m = machine_with_handlers(&main, &[(HARD_FAULT, &push)]);
+        poke(&mut m, CCR, ccr).unwrap();
+        m.cpu.write_special_register(MSPLIM, STACK_TOP - 0x20);
+        m
+    };
+    let mut m = machine(STKOFHFNMIGN);
+    run_to(&mut m, OWN_HANDLERS + 4);
+    assert_eq!(m.cpu.sp(), STACK_TOP - 0x30);
+    let fault = run_to_fault(&mut machine(0x201));
+    assert_eq!(fault, ComponentFault::Lockup { pc: OWN_HANDLERS, why: "SP below its limit" });
+}
+
+/// Section B3.21, R_BRLT and C2.4.76: the manual leaves open whether a load
+/// into SP is checked, and what a POP from below the limit does.
+#[test]
+fn what_the_architecture_leaves_open_about_the_limit_stops_the_run() {
+    let load = code(thumb_asm!(cpu = "cortex-m33", "ldr sp, [r0]"));
+    let pop = code(thumb_asm!(cpu = "cortex-m33", "pop {r0-r3}"));
+    let cases = [
+        (load, "a load of an address below the stack limit into SP"),
+        (pop, "a POP that starts below the stack limit"),
+    ];
+    for (main, what) in cases {
+        let mut m = machine_with_handlers(&main, &[]);
+        m.cpu.r[0] = RAM_BASE;
+        m.cpu.set_sp(RAM_BASE + 0xF8);
+        m.cpu.write_special_register(MSPLIM, RAM_BASE + 0x100);
+        assert_eq!(run_to_fault(&mut m), ComponentFault::Unsupported { pc: MAIN, what });
+    }
 }
