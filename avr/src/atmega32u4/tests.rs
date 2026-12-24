@@ -4,7 +4,7 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, Finding, FindingKind, Lines, PeripheralFault};
 
 use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
@@ -589,11 +589,11 @@ fn the_core_takes_an_interrupt_past_vector_31() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     // TIMER4_FPF_vect_num, counted from 0 as the core counts.
     let vector = 42;
-    let lines = 1 << vector;
+    let lines = Lines::line(vector);
     // The core asks the chip to acknowledge the vector, and the machine
     // answers, as it does for a request from a model.
     let machine = &mut *mcu;
-    let step = machine.cpu.advance(lines, &mut machine.mem, &machine.chip).unwrap();
+    let step = machine.cpu.advance(&lines, &mut machine.mem, &machine.chip).unwrap();
     assert!(matches!(step, Step::Waiting(_, Request::Acknowledge(42))), "{step:?}");
     let machine = &mut *mcu;
     machine.cpu.resume(Ok(0), &mut machine.mem, &machine.chip).unwrap();

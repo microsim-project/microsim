@@ -195,6 +195,6 @@ impl Bench {
 
     /// Whether interrupt `irq` is requested at the cycle the chip is at.
     pub fn requests(&self, irq: u32) -> bool {
-        self.mcu.chip.io.interrupts(self.mcu.cycles()) >> irq & 1 != 0
+        self.mcu.chip.io.interrupts(self.mcu.cycles()).low() >> irq & 1 != 0
     }
 }

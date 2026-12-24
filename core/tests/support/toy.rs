@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use microsim_core::Lines;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, SupplyPin,
     Wiring,
@@ -132,7 +133,12 @@ impl Core for Toy {
     }
 
     /// Take the next step. Once the list is done, the core sleeps for good.
-    fn advance(&mut self, lines: u64, _: &mut NoMemory, _: &Chip) -> Result<Step, ComponentFault> {
+    fn advance(
+        &mut self,
+        lines: &Lines,
+        _: &mut NoMemory,
+        _: &Chip,
+    ) -> Result<Step, ComponentFault> {
         let Some(&op) = self.ops.get(self.next) else { return Ok(Step::Idle(1)) };
         match op {
             Op::Run(cycles) => {
@@ -152,8 +158,8 @@ impl Core for Toy {
                 self.requested = true;
                 Ok(Step::Waiting(self.cycle, Request::Reset(RESET_REQUEST)))
             }
-            Op::Spin(_) if lines != 0 => {
-                self.done.push((self.cycle, Done::Spun(lines)));
+            Op::Spin(_) if !lines.is_empty() => {
+                self.done.push((self.cycle, Done::Spun(lines.low())));
                 self.next += 1;
                 Ok(Step::Running)
             }
@@ -198,8 +204,8 @@ impl Core for Toy {
         self.done.push((self.cycle, Done::Started(address)));
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
-        matches!(self.ops.get(self.next), Some(Op::Spin(_))) && lines != 0
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        matches!(self.ops.get(self.next), Some(Op::Spin(_))) && !lines.is_empty()
     }
 
     fn next_event(&self) -> Option<u64> {

@@ -73,7 +73,7 @@ use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
-use microsim_core::{ComponentFault, ComponentId};
+use microsim_core::{ComponentFault, ComponentId, Lines};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 
@@ -1361,10 +1361,12 @@ impl Core for Processor {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        // The chip's lines end at 63.
+        let lines = lines.low();
         self.take_inputs(lines, chip)?;
         let shared = chip.shared::<Shared>();
         // fCPU's edges are in fMASTER's cycles, which stop in Halt mode
@@ -1411,7 +1413,8 @@ impl Core for Processor {
     /// changes them, and an access by the core ends its idling. In Halt
     /// or Active-halt mode, a request that wakes the chip is work, for the
     /// core to start waking, and so is the end of its wakeup.
-    fn has_work(&mut self, lines: u64) -> bool {
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        let lines = lines.low();
         match self.halted {
             Some(Halted::Asleep(mode)) => lines & self.wake(mode) != 0,
             Some(Halted::Waking(_, at)) => self.cpu.now() >= at,

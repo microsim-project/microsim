@@ -298,7 +298,7 @@ fn the_break_input_clears_moe_while_it_is_active() {
     assert_eq!(step(&mut mcu), (High, High), "disabled, pulled up");
     assert_eq!(read(&mut mcu, SR1), BIF);
     assert_eq!(read(&mut mcu, BKR), BKE);
-    assert_ne!(mcu.chip.io.interrupts(mcu.cycles() + 1) & 1 << UPDATE_IRQ, 0);
+    assert_ne!(mcu.chip.io.interrupts(mcu.cycles() + 1).low() & 1 << UPDATE_IRQ, 0);
     // The core, in WFI, would take it.
     write(&mut mcu, IER, 0);
 

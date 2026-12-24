@@ -757,7 +757,7 @@ fn dma2_moves_a_block_on_channel_5_and_requests_irq_60() {
     assert_eq!(mcu.read(DESTINATION, Size::Word), Ok(0x1234_5678));
     assert_eq!(mcu.read(DESTINATION + 4, Size::Word), Ok(0x9ABC_DEF0));
     assert_eq!(mcu.read(DMA2, Size::Word), Ok(0b0111 << 16));
-    let interrupts = mcu.chip.io.interrupts(mcu.cycles());
+    let interrupts = mcu.chip.io.interrupts(mcu.cycles()).low();
     assert_eq!(interrupts, 1 << 60);
 }
 
@@ -936,7 +936,7 @@ fn tim7_requests_irq_55() {
     mcu.write(TIM7 + TIM_DIER, Size::Word, 1).unwrap();
     mcu.write(TIM7 + TIM_CR1, Size::Word, 1).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(20)), Ok(Stop::Deadline));
-    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 55);
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << 55);
 }
 
 /// TIM6's update requests DMA2's channel 3, as RM0316 rev 10 table 78 has it
@@ -1380,7 +1380,11 @@ fn advanced_timer_events_request_their_own_vectors() {
             mcu.write(timer + TIM_EGR, Size::Word, event).unwrap();
             assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
             let irq = first + vector;
-            assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << irq, "{timer:#x} {event:#x}");
+            assert_eq!(
+                mcu.chip.io.interrupts(mcu.cycles()).low(),
+                1 << irq,
+                "{timer:#x} {event:#x}"
+            );
         }
     }
 }
@@ -1607,7 +1611,7 @@ fn spi2_txe_requests_irq_36() {
     mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
     mcu.write(SPI2 + SPI_CR2, Size::Half, SPI_BYTES | SPI_TXEIE).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
-    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 36);
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << 36);
 }
 
 /// SPI2 and SPI3 have I2S, and SPI1 not: RM0316 rev 10 table 170. Section
@@ -1762,7 +1766,7 @@ fn i2c1_writes_by_dma_on_the_hsi() {
     // The address byte's second and third clocks.
     let period = falls[2] - falls[1];
     assert!(period > Time::from_us(99) && period < Time::from_us(101), "{period:?}");
-    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()), 1 << 31);
+    assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << 31);
 }
 
 /// An I2C on the HSI needs HCLK to be a multiple of the HSI's 8 MHz, as the

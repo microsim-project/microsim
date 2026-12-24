@@ -76,7 +76,7 @@ fn every_timer_counts_and_requests_its_update_interrupt() {
         b.set(reg::ARR, 9).set(reg::DIER, UIE).at(100).set(reg::CR1, CEN);
         assert_eq!((b.at(109).read(reg::CNT), b.read(reg::SR) & UIF), (9, 0), "{base:#x}");
         assert_eq!((b.at(110).read(reg::CNT), b.read(reg::SR) & UIF), (0, UIF), "{base:#x}");
-        let requests = b.at(111).mcu.chip.io.interrupts(111);
+        let requests = b.at(111).mcu.chip.io.interrupts(111).low();
         assert_eq!(requests >> 13 & 0x3FF, 1 << (irq - 13), "{base:#x}");
     }
 }

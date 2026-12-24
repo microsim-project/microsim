@@ -5,6 +5,7 @@ use std::task::{Poll, Wake, Waker};
 
 use super::*;
 use crate::fault::PeripheralFault;
+use crate::lines::Lines;
 use crate::peripheral::task::{Async, Cx, Registers, Wait};
 use crate::peripheral::{
     AddressMap, BusError, MemoryMapped, MemoryRequest, Peripheral, PeripheralId, Peripherals,
@@ -720,6 +721,20 @@ fn entering_an_interrupt_handler_tells_and_polls_them_all() {
     }
 }
 
+/// The vector reaches a peripheral numbered from its first line, and only one
+/// whose lines hold it.
+#[test]
+fn a_peripheral_hears_of_a_handler_by_its_own_number_of_the_vector() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    bench.io.peripherals.place_lines(bench.ids[1], 64);
+    bench.at(7, |io, cx| io.acknowledge(67, cx));
+    bench.at(8, |io, cx| io.acknowledge(3, cx));
+    let acknowledged =
+        |bench: &Bench, id| bench.io.peripherals.typed::<Probe>(id).acknowledged.clone();
+    assert_eq!(acknowledged(&bench, bench.ids[0]), [3]);
+    assert_eq!(acknowledged(&bench, bench.ids[1]), [3]);
+}
+
 #[test]
 fn going_to_sleep_and_waking_tells_and_polls_them_all() {
     let mut bench = Bench::new(Probe::default(), Probe::default());
@@ -793,10 +808,10 @@ fn a_peripheral_that_is_not_polled_keeps_its_interrupt_requests() {
     let raises = Probe { wake: Some(5), raised: Some(5), ..Probe::default() };
     let mut bench = Bench::new(raises, Probe::default());
     bench.poll(5);
-    assert_eq!((bench.io.interrupts(5), bench.io.interrupts(6)), (0, 1));
+    assert_eq!((bench.io.interrupts(5).low(), bench.io.interrupts(6).low()), (0, 1));
     bench.write(9, 0x20, 0);
     assert_eq!(bench.polls(), [&[0, 5][..], &[0, 9]]);
-    assert_eq!((bench.io.interrupts(9), bench.io.interrupts(10)), (1, 1));
+    assert_eq!((bench.io.interrupts(9).low(), bench.io.interrupts(10).low()), (1, 1));
 }
 
 /// A peripheral that reads them sees which sources of another request a
@@ -885,7 +900,7 @@ fn peripherals_that_share_a_line_each_request_it() {
     for (first, second) in [(Some(5), None), (None, Some(5)), (Some(5), Some(5))] {
         let mut bench = Bench::new(probe(first), probe(second));
         bench.poll(5);
-        assert_eq!((bench.io.interrupts(5), bench.io.interrupts(6)), (0, 1 << 3));
+        assert_eq!((bench.io.interrupts(5).low(), bench.io.interrupts(6).low()), (0, 1 << 3));
     }
 }
 
@@ -896,7 +911,33 @@ fn interrupt_requests_reach_past_line_31() {
     let raises = Probe { wake: Some(5), raised: Some(5), line: 42, ..Probe::default() };
     let mut bench = Bench::new(raises, Probe::default());
     bench.poll(5);
-    assert_eq!((bench.io.interrupts(5), bench.io.interrupts(6)), (0, 1 << 42));
+    assert_eq!((bench.io.interrupts(5).low(), bench.io.interrupts(6).low()), (0, 1 << 42));
+}
+
+/// A peripheral whose lines start at 64 requests the chip's lines from there,
+/// as an STM32F303xE's SPI4 requests IRQ84 (RM0316 rev 10 table 82).
+#[test]
+fn interrupt_requests_reach_past_line_63_from_where_the_lines_start() {
+    let raises = Probe { wake: Some(5), raised: Some(5), line: 20, ..Probe::default() };
+    let mut bench = Bench::new(raises, Probe::default());
+    bench.io.peripherals.place_lines(bench.ids[0], 64);
+    bench.poll(5);
+    assert_eq!((*bench.io.interrupts(5), *bench.io.interrupts(6)), (Lines::NONE, Lines::line(84)));
+}
+
+/// The sources of a peripheral whose lines start elsewhere are on the chip's
+/// line, and the peripheral is asked for them by its own number of the line.
+#[test]
+fn the_sources_of_a_placed_line_are_on_the_chips_line() {
+    let raises =
+        Probe { wake: Some(5), raised: Some(5), line: 20, sources: 0b101, ..Probe::default() };
+    let mut bench = Bench::of(|_| (raises, Reader(84)));
+    bench.io.peripherals.place_lines(bench.ids[0], 64);
+    bench.poll(5);
+    let read = bench.at(6, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
+    assert_eq!(read, Ok(Some(0b101)));
+    let probe = bench.io.peripherals.typed::<Probe>(bench.ids[0]);
+    assert_eq!(*probe.asked.lock().unwrap(), [(20, 6)]);
 }
 
 /// The chip wakes the core for a request that starts at the cycle
@@ -2162,7 +2203,7 @@ impl Core for Bare {
         mem.bytes[0] += 1;
     }
 
-    fn advance(&mut self, _: u64, _: &mut Ram, _: &Chip) -> Result<Step, ComponentFault> {
+    fn advance(&mut self, _: &Lines, _: &mut Ram, _: &Chip) -> Result<Step, ComponentFault> {
         unreachable!("these tests only ask the core")
     }
 
@@ -2175,7 +2216,7 @@ impl Core for Bare {
         unreachable!("these tests only ask the core")
     }
 
-    fn has_work(&mut self, _: u64) -> bool {
+    fn has_work(&mut self, _: &Lines) -> bool {
         false
     }
 

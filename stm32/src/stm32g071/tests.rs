@@ -881,7 +881,7 @@ fn rcc_requests_its_interrupt_as_a_clock_becomes_ready() {
     mcu.write(RCC_CIER, Size::Word, 1).unwrap();
     mcu.write(RCC_CSR, Size::Word, 1).unwrap();
     let start = mcu.now();
-    let requests = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()) >> 4 & 1 != 0;
+    let requests = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()).low() >> 4 & 1 != 0;
     assert_eq!(mcu.advance_to(start + Time::from_us(79)), Ok(Stop::Deadline));
     assert!(!requests(&mcu));
     assert_eq!(mcu.advance_to(start + Time::from_us(81)), Ok(Stop::Deadline));

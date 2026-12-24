@@ -12,6 +12,7 @@ use std::task::{Wake, Waker};
 use super::{DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
+use crate::lines::Lines;
 use crate::peripheral::{
     AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset, Peripherals, Reset,
     ResetRequest, Signal, Size, WaitFor, WaitRequest,
@@ -107,7 +108,7 @@ pub struct Io {
     // TODO: check on Cortex-M0+ hardware how many cycles pass between a
     // peripheral raising its flag and the NVIC seeing the request. The
     // model makes it one, as on the AVR.
-    lines: (u64, u64, u64),
+    lines: (u64, Lines, Lines),
     /// The peripherals to poll, a bit for each. Kept between polls to
     /// avoid allocating.
     due: Vec<u64>,
@@ -301,7 +302,7 @@ impl Io {
             polled_for_shared,
             peripherals,
             map,
-            lines: (0, 0, 0),
+            lines: (0, Lines::NONE, Lines::NONE),
             due: vec![0; words],
             timers: Vec::new(),
             clock_waits: Vec::new(),
@@ -605,8 +606,12 @@ impl Io {
         let later = self.later.is_some_and(|later| later <= cx.cycle + 1);
         if std::mem::take(&mut self.requests_changed) || now != next || later {
             let requests = self.requests.iter();
-            let lines =
-                |cycle| requests.clone().fold(0, |lines, requests| lines | requests.at(cycle));
+            let lines = |cycle| {
+                let placed = requests.clone().zip(self.peripherals.ids());
+                placed.fold(Lines::NONE, |lines, (requests, id)| {
+                    lines | Lines::from_word(requests.at(cycle), self.peripherals.first_line(id))
+                })
+            };
             self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
             if cx.has_oscillators() {
                 let held = requests.filter(|requests| requests.polled > cx.cycle);
@@ -891,17 +896,18 @@ impl Io {
     /// The interrupt requests at the chip's edge `cycle`, asking every
     /// peripheral for its domain's cycle then. One in a domain that is to
     /// start holds what it requested until it is polled at the start.
-    fn ask(&self, cx: &BusCx, cycle: u64) -> u64 {
+    fn ask(&self, cx: &BusCx, cycle: u64) -> Lines {
         let ids = self.peripherals.ids();
-        ids.fold(0, |lines, id| {
+        ids.fold(Lines::NONE, |lines, id| {
             let domain = self.domains[id.index()];
             let starting = self.starts.iter().any(|&(starting, _)| starting == domain)
                 || self.oscillator_starts.iter().any(|&(starting, _)| starting == domain);
-            if starting {
-                return lines | self.requests[id.index()].at(cycle);
-            }
-            let own = cx.cycle_in_at(domain, cycle);
-            lines | self.peripherals.get(id).interrupts(own)
+            let requested = if starting {
+                self.requests[id.index()].at(cycle)
+            } else {
+                self.peripherals.get(id).interrupts(cx.cycle_in_at(domain, cycle))
+            };
+            lines | Lines::from_word(requested, self.peripherals.first_line(id))
         })
     }
 
@@ -962,10 +968,10 @@ impl Io {
         Performed { result, frequency, halt, event, deferred, answer, reset, fault }
     }
 
-    /// The interrupt requests visible at `cycle`, one bit per line.
-    pub fn interrupts(&self, cycle: u64) -> u64 {
-        let (polled, now, next) = self.lines;
-        if cycle <= polled { now } else { next }
+    /// The interrupt requests visible at `cycle`.
+    pub fn interrupts(&self, cycle: u64) -> &Lines {
+        let (polled, now, next) = &self.lines;
+        if cycle <= *polled { now } else { next }
     }
 
     /// The next of the chip's edges at which a peripheral in a domain of
@@ -1022,14 +1028,15 @@ impl Io {
 
     /// Which sources of each peripheral but `reader` request each line at
     /// `cycle`, as the chip has its requests from its last poll.
-    fn sources(&self, reader: PeripheralId, cycle: u64) -> Box<[u32; 64]> {
-        let mut sources = Box::new([0; 64]);
+    fn sources(&self, reader: PeripheralId, cycle: u64) -> Box<[u32; Lines::COUNT as usize]> {
+        let mut sources = Box::new([0; Lines::COUNT as usize]);
         for id in self.peripherals.ids().filter(|&id| id != reader) {
-            let requests = self.requests[id.index()];
+            let (requests, first) = (self.requests[id.index()], self.peripherals.first_line(id));
             let (mut lines, asked) = (requests.at(cycle), requests.asked(cycle));
             while lines != 0 {
-                let line = lines.trailing_zeros();
-                let requested = self.peripherals.get(id).interrupt_sources(line, asked);
+                let own = lines.trailing_zeros();
+                let requested = self.peripherals.get(id).interrupt_sources(own, asked);
+                let line = first + own;
                 sources[line as usize] |= requested << self.peripherals.sources_at(id, line);
                 lines &= lines - 1;
             }
@@ -1058,8 +1065,12 @@ impl Io {
     /// `vector`, for those that clear their flag then.
     pub(super) fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> ((), Also) {
         for id in self.peripherals.ids() {
+            // Only a peripheral with the vector among its lines can have
+            // requested it.
+            let own = vector.checked_sub(self.peripherals.first_line(id)).filter(|&own| own < 64);
+            let Some(own) = own else { continue };
             cx.enter(self.domains[id.index()]);
-            self.peripherals.get_mut(id).acknowledge(vector, cx);
+            self.peripherals.get_mut(id).acknowledge(own, cx);
         }
         cx.enter(DomainId::CHIP);
         ((), Also::All)

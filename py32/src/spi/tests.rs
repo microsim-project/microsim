@@ -202,7 +202,7 @@ impl Bench {
 
     /// The SPI1 interrupt requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) & 1 << IRQ != 0
+        self.mcu.chip.io.interrupts(cycle).low() & 1 << IRQ != 0
     }
 
     /// The level of MOSI at each of the given cycles, as bits.
@@ -968,9 +968,9 @@ fn spi2_is_apart_from_spi1() {
     assert!(text.contains("with its clock disabled in RCC"), "{text}");
     b.mcu.write(0x4002_103C, Size::Word, 1 << 14).unwrap(); // RCC_APBENR1
     assert_eq!(b.mcu.read(SPI2 + reg::CR2, Size::Half), Ok(0));
-    assert_eq!(b.mcu.chip.io.interrupts(b.now() + 1) >> 25 & 3, 1);
+    assert_eq!(b.mcu.chip.io.interrupts(b.now() + 1).low() >> 25 & 3, 1);
     b.mcu.write(SPI2 + reg::CR2, Size::Half, TXEIE).unwrap();
-    assert_eq!(b.mcu.chip.io.interrupts(b.now() + 1) >> 25 & 3, 3);
+    assert_eq!(b.mcu.chip.io.interrupts(b.now() + 1).low() >> 25 & 3, 3);
 }
 
 /// No document says what a register does without its clock. `HAL_SPI_DeInit` of

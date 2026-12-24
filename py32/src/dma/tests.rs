@@ -169,7 +169,7 @@ fn a_circular_channel_takes_each_received_byte() {
     b.at(1380);
     assert_eq!((b.read(DESTINATION), b.ndt(2)), (0x5CA3, 2));
     // RM section 12.1.3: DMA channels 2 and 3 share position 10.
-    assert_ne!(b.mcu.chip.io.interrupts(1380) & 1 << 10, 0);
+    assert_ne!(b.mcu.chip.io.interrupts(1380).low() & 1 << 10, 0);
     b.at(1600);
     assert_eq!((b.read(DESTINATION), b.ndt(2)), (0x5C81, 1));
     assert_eq!(b.read(USART1 + usart::reg::SR) & (usart::RXNE | usart::ORE), 0);
@@ -275,7 +275,7 @@ fn each_of_the_py32f040s_seven_channels_copies_and_interrupts() {
         copy(&mut mcu, x, SOURCE, 1, TCIE);
         mcu.advance_to(Time::from_us(10)).unwrap();
         assert_eq!(mcu.read(DESTINATION, Size::Word), Ok(0x1234_5678), "channel {x}");
-        let interrupts = mcu.chip.io.interrupts(mcu.cycles()) >> 9 & 0b111;
+        let interrupts = mcu.chip.io.interrupts(mcu.cycles()).low() >> 9 & 0b111;
         assert_eq!(interrupts, 1 << (irq - 9), "channel {x}");
     }
 }

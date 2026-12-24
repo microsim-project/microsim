@@ -1840,6 +1840,67 @@ fn a_peripheral_interrupt_reaches_an_armv7m_core() {
     assert_eq!((mcu.cpu.ipsr, mcu.cpu.reg(7)), (0, 1));
 }
 
+/// A peripheral whose lines start past IRQ63 reaches a chip's ARMv7-M core
+/// with 85 lines, as the STM32F303xE's SPI4 does on IRQ84 (RM0316 rev 10 table
+/// 82): the core enters exception 100.
+#[test]
+fn a_peripheral_interrupt_past_irq63_reaches_an_armv7m_core() {
+    let elf = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m4
+            .word 0x20001000, main
+            .org 4 * 100 // IRQ 84
+            .word handler
+            .org 0x200
+            .thumb_func
+        main:
+            movw r0, #0x1000
+            movt r0, #0x4000
+            movw r2, #0xE108
+            movt r2, #0xE000
+            movs r1, #1
+            lsls r3, r1, #20
+            str r3, [r2] // enable IRQ 84 in NVIC_ISER2
+            str r1, [r0] // start the timer
+            b .
+            .thumb_func
+        handler:
+            movs r6, #0
+            str r6, [r0] // clear the request
+            movs r7, #1
+            bx lr
+        "
+    );
+    let config = v7m::Config { irq_count: 85, ..v7m::Config::cortex_m4f() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.add_rails("VCC", "GND");
+    let described = Described(move |_: &mut sim::Builder| {
+        let timer =
+            builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        // The timer requests its bit 0, which is then the chip's line 84.
+        builder.place_lines(timer, 84);
+        builder
+    });
+    let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v7m::Standalone { sim, id, rails };
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    for _ in 0..10_000 {
+        if mcu.cpu.ipsr != 0 {
+            break;
+        }
+        mcu.step().unwrap();
+    }
+    assert_eq!((mcu.cpu.ipsr, mcu.cpu.pc), (100, label(elf, "handler")));
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.ipsr, mcu.cpu.reg(7)), (0, 1));
+}
+
 /// A peripheral's interrupt wakes a chip's ARMv7-M core from WFI.
 #[test]
 fn a_peripheral_interrupt_wakes_a_sleeping_armv7m_core() {

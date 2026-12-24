@@ -108,7 +108,7 @@ impl Bench {
 
     /// The EXTI interrupts requested at `cycle`, as a mask of 5, 6 and 7.
     fn requested(&self, cycle: u64) -> u64 {
-        self.mcu.chip.io.interrupts(cycle) & 0b111 << 5
+        self.mcu.chip.io.interrupts(cycle).low() & 0b111 << 5
     }
 }
 

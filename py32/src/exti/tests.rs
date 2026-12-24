@@ -104,7 +104,7 @@ impl Bench {
 
     /// The interrupts of EXTI that are requested at `cycle`.
     fn requested(&self, cycle: u64) -> Vec<u32> {
-        let requests = self.mcu.chip.io.interrupts(cycle);
+        let requests = self.mcu.chip.io.interrupts(cycle).low();
         [1, 5, 6, 7, 12].into_iter().filter(|irq| requests >> irq & 1 != 0).collect()
     }
 }

@@ -16,6 +16,7 @@ use crate::chip::domain::Oscillate;
 use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
+use crate::lines::Lines;
 use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
 use crate::sim::{Clock, ClockChange, Effect, Measured, Rate, States, Time};
 use crate::units::Voltage;
@@ -109,7 +110,7 @@ pub struct BusCx<'a> {
     /// by the number of the wait that asked. See [`BusCx::bus_answer`].
     bus_answers: Vec<(u64, Result<u32, BusError>)>,
     /// See [`BusCx::interrupt_sources`].
-    sources: Option<Box<[u32; 64]>>,
+    sources: Option<Box<[u32; Lines::COUNT as usize]>>,
     /// See [`BusCx::measure`].
     states: Option<States<'a>>,
 }
@@ -297,7 +298,10 @@ impl<'a> BusCx<'a> {
     }
 
     /// Set what [`BusCx::interrupt_sources`] gives, for one access.
-    pub(crate) fn set_interrupt_sources(&mut self, sources: Option<Box<[u32; 64]>>) {
+    pub(crate) fn set_interrupt_sources(
+        &mut self,
+        sources: Option<Box<[u32; Lines::COUNT as usize]>>,
+    ) {
         self.sources = sources;
     }
 
@@ -1321,7 +1325,9 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     }
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
-    /// vector number.
+    /// line: bit n for the peripheral's first line and n after it, which is
+    /// the chip's line n unless [`Peripherals::place_lines`] has it start
+    /// elsewhere.
     ///
     /// The chip asks after it has polled the peripheral, for the cycle of
     /// the poll and the one after, and takes the second answer to hold
@@ -1335,7 +1341,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     }
 
     /// Which of the peripheral's sources request the interrupt `line` at
-    /// the clock edge `cycle`, one bit each.
+    /// the clock edge `cycle`, one bit each. `line` is numbered as
+    /// [`Peripheral::interrupts`] numbers them.
     ///
     /// The bits are numbered from 0, and the chip moves them to where the
     /// register that shows the sources has them, such as an STM32's
@@ -1354,7 +1361,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
         false
     }
 
-    /// The CPU has entered the handler for `vector`, at `cx.cycle`. A
+    /// The CPU has entered the handler for `vector`, numbered as
+    /// [`Peripheral::interrupts`] numbers lines, at `cx.cycle`. A
     /// peripheral that clears a flag then catches up first, so that a flag
     /// raised while the CPU was on its way is cleared too.
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
@@ -1440,6 +1448,8 @@ pub struct Peripherals {
     /// The bit of each peripheral's first source of a line, by peripheral and
     /// line, where it is not 0.
     placed: HashMap<(PeripheralId, u32), u32>,
+    /// The chip's line that is each peripheral's first.
+    first_lines: Vec<u32>,
 }
 
 impl Peripherals {
@@ -1454,6 +1464,7 @@ impl Peripherals {
         assert!(previous.is_none(), "two peripherals with the same name");
         self.items.push(Box::new(peripheral));
         self.names.push(name);
+        self.first_lines.push(0);
         id
     }
 
@@ -1468,9 +1479,25 @@ impl Peripherals {
         self.items.insert(id.0, Box::new(wrap(inner)));
     }
 
-    /// Have the sources of peripheral `id` that request interrupt `line` start
-    /// at bit `bit` of the line's, as the chip's register that shows the
-    /// sources numbers them, such as an STM32's SYSCFG_ITLINEx.
+    /// Have the lines of peripheral `id` start at the chip's line `first`, so
+    /// that bit n of [`Peripheral::interrupts`] is the chip's line `first + n`.
+    /// They start at 0 unless this says otherwise.
+    ///
+    /// A peripheral requests at most 64 lines, so this is for one whose lines
+    /// are at 64 or beyond, such as an STM32F303's SPI4 at IRQ84.
+    pub fn place_lines(&mut self, id: PeripheralId, first: u32) {
+        self.first_lines[id.0] = first;
+    }
+
+    /// The chip's line that is the first of peripheral `id`, as
+    /// [`Peripherals::place_lines`] has it.
+    pub fn first_line(&self, id: PeripheralId) -> u32 {
+        self.first_lines[id.0]
+    }
+
+    /// Have the sources of peripheral `id` that request the chip's interrupt
+    /// `line` start at bit `bit` of the line's, as the chip's register that
+    /// shows the sources numbers them, such as an STM32's SYSCFG_ITLINEx.
     ///
     /// [`Peripheral::interrupt_sources`] numbers them from bit 0, as the
     /// peripheral knows nothing of the others on the line.

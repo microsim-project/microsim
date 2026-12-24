@@ -227,7 +227,7 @@ fn captured(settings: [u32; 3], times: &[Time], as_clock: bool) -> Vec<[u32; 3]>
     let mut seen = Vec::new();
     for (index, &time) in times.iter().enumerate() {
         mcu.advance_to(start + time).unwrap();
-        let requested = mcu.chip.io.interrupts(mcu.cycles()) >> 19 & 1;
+        let requested = mcu.chip.io.interrupts(mcu.cycles()).low() >> 19 & 1;
         let sr = read(&mut mcu, TIM14 + reg::SR);
         // Each second look clears the flags.
         let ccr = if index % 2 == 0 { 0 } else { read(&mut mcu, TIM14 + reg::CCR1) };
@@ -307,7 +307,7 @@ fn a_capture_of_a_clock_requests_the_interrupt_as_hclk_changes() {
         let next = edges.nth_after(mcu.now(), 1).unwrap();
         write(&mut mcu, RCC_CFGR, hpre << 8);
         mcu.advance_to(next - Time::from_ns(1)).unwrap();
-        let requested = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()) >> 21 & 1;
+        let requested = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles()).low() >> 21 & 1;
         assert_eq!(requested(&mcu), 0, "HPRE {hpre:#06b}");
         // Two cycles of the slowest HCLK.
         mcu.advance_to(next + Time::from_us(1)).unwrap();
@@ -380,6 +380,6 @@ fn a_second_capture_leaves_the_interrupt_requested() {
         mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
         let overcaptured = read(&mut mcu, TIM16 + reg::SR) & ccof(1) != 0;
         assert_eq!(overcaptured, cycle >= second);
-        assert_eq!(mcu.chip.io.interrupts(cycle) >> 21 & 1, 1, "{cycle} of {second}");
+        assert_eq!(mcu.chip.io.interrupts(cycle).low() >> 21 & 1, 1, "{cycle} of {second}");
     }
 }

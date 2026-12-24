@@ -740,7 +740,7 @@ fn the_dma_requests_interrupts_11_and_12() {
     write(&mut chip, INTE0, 1);
     write(&mut chip, INTE1, 1);
     at(&mut chip, START + 2);
-    let lines = |cycle| chip.chip.io.interrupts(cycle);
+    let lines = |cycle| chip.chip.io.interrupts(cycle).low();
     assert_eq!((lines(START + 2), lines(START + 3)), (0, 1 << 11 | 1 << 12));
     at(&mut chip, START + 6);
     let pending: Vec<u32> = (0..26).filter(|&n| chip.cpu.scs.is_pending(IRQ0 + n)).collect();

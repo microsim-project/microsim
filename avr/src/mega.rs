@@ -31,7 +31,7 @@ use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Periphe
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
 use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
-use microsim_core::{ComponentId, FindingKind, PeripheralFault};
+use microsim_core::{ComponentId, FindingKind, Lines, PeripheralFault};
 use microsim_desc::{PadDrivers, set_param};
 use microsim_loader::{LoadError, Segment};
 use microsim_proto::usb::{Connection, Pins as UsbPins};
@@ -1456,6 +1456,16 @@ impl Cpu {
         Ok((0, in_boot))
     }
 
+    /// Whether an idle core has something to do with `lines` requested, one
+    /// bit per vector. See [`Core::has_work`].
+    fn woken_by(&self, lines: u64) -> bool {
+        match self.asleep {
+            Some(Asleep::Waking(at)) => self.cycles >= at,
+            Some(Asleep::In { mode, wake }) => waking(mode, wake, lines) != 0 && self.flag(flag::I),
+            _ => lines != 0 && self.flag(flag::I),
+        }
+    }
+
     /// Go on in a sleep mode, with `lines` requested: the
     /// step to take, or `None` once the CPU runs again. See
     /// [`crate::sleep`].
@@ -1467,7 +1477,7 @@ impl Cpu {
         chip: &Chip,
     ) -> Result<Option<Step>, ComponentFault> {
         let at = match asleep {
-            Asleep::In { .. } if !self.has_work(lines) => return Ok(Some(Step::Idle(1))),
+            Asleep::In { .. } if !self.woken_by(lines) => return Ok(Some(Step::Idle(1))),
             Asleep::In { mode, .. } => {
                 let peripherals = &chip.io.peripherals;
                 let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
@@ -1484,7 +1494,7 @@ impl Cpu {
             Asleep::Waking(at) => at,
             Asleep::Woken => {
                 // With the request gone, there is no interrupt to take.
-                if !self.has_work(lines) {
+                if !self.woken_by(lines) {
                     (self.sleeping, self.asleep, self.woken_for) = (false, None, 0);
                 }
                 return Ok(None);
@@ -2794,10 +2804,12 @@ impl Core for Cpu {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
+        // The AVR's vectors are below 64.
+        let lines = lines.low();
         // Where the vectors are matters only to an interrupt.
         let (lines, vectors_in_boot) =
             if lines == 0 { (0, false) } else { self.not_held(lines, mem, chip)? };
@@ -2880,12 +2892,8 @@ impl Core for Cpu {
         self.performed(result, replay)
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
-        match self.asleep {
-            Some(Asleep::Waking(at)) => self.cycles >= at,
-            Some(Asleep::In { mode, wake }) => waking(mode, wake, lines) != 0 && self.flag(flag::I),
-            _ => lines != 0 && self.flag(flag::I),
-        }
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        self.woken_by(lines.low())
     }
 
     /// The end of the start-up time as the chip wakes.

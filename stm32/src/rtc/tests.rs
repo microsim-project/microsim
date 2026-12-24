@@ -196,7 +196,7 @@ impl Bench {
 
     /// Whether the RTC requests its interrupt.
     pub fn requested(&self) -> bool {
-        self.mcu.chip.io.interrupts(self.mcu.cycles()) & IRQ != 0
+        self.mcu.chip.io.interrupts(self.mcu.cycles()).low() & IRQ != 0
     }
 }
 

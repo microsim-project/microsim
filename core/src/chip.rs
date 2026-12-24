@@ -34,6 +34,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::fault::ComponentFault;
 use crate::finding::{Finding, FindingKind};
+use crate::lines::Lines;
 use crate::peripheral::{
     BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
 };
@@ -1044,7 +1045,7 @@ pub trait Core: Sized + Send + 'static {
     /// Only a read that [`Chip::peek`] answers needs none.
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Self::Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault>;
@@ -1066,7 +1067,7 @@ pub trait Core: Sized + Send + 'static {
 
     /// Whether an idle core has something to do with these interrupt
     /// requests.
-    fn has_work(&mut self, lines: u64) -> bool;
+    fn has_work(&mut self, lines: &Lines) -> bool;
 
     /// The next cycle at which the core itself has something to do, such
     /// as a timer of its own, while it is idle.

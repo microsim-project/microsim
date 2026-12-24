@@ -120,7 +120,7 @@ impl Bench {
 
     /// The timers' interrupts that are requested at `cycle`.
     fn requested(&self, cycle: u64) -> Vec<u32> {
-        let requests = self.mcu.chip.io.interrupts(cycle);
+        let requests = self.mcu.chip.io.interrupts(cycle).low();
         [13, 14, 16, 19, 21, 22].into_iter().filter(|irq| requests >> irq & 1 != 0).collect()
     }
 

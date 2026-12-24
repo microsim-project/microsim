@@ -88,7 +88,7 @@ use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Periphe
 use microsim_core::sim::net::{DriverId, NetId, Rails};
 use microsim_core::sim::{Builder, Measured, Time};
 use microsim_core::units::Frequency;
-use microsim_core::{ComponentFault, FindingKind};
+use microsim_core::{ComponentFault, FindingKind, Lines};
 use microsim_desc::{
     Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
     set_param,
@@ -1415,10 +1415,12 @@ impl Core for Processor {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        // The chip's lines end at 63.
+        let lines = lines.low();
         self.check_returned(lines)?;
         self.cpu.set_requests(self.requests(lines));
         self.requested = lines != 0;
@@ -1454,7 +1456,8 @@ impl Core for Processor {
 
     /// An NMI that the core returned from to sleep, and that is not
     /// requested as it sleeps, is over.
-    fn has_work(&mut self, lines: u64) -> bool {
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        let lines = lines.low();
         self.one_instruction = false;
         if self.returned.is_some_and(|vector| lines & 1 << vector == 0) {
             self.returned = None;

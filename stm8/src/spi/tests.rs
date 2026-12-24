@@ -221,7 +221,7 @@ impl Bench {
 
     /// The SPI's interrupt requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) & 1 << IRQ != 0
+        self.mcu.chip.io.interrupts(cycle).low() & 1 << IRQ != 0
     }
 
     /// A driver from the board on `net`, driving `drive` from now.

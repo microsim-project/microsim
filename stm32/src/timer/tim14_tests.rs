@@ -99,7 +99,7 @@ impl Bench {
 
     /// Whether TIM14's interrupt is requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_TIM14 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_TIM14 & 1 != 0
     }
 
     /// The changes on PA7 after reset, in cycles.

@@ -106,6 +106,8 @@ that it re-exports have changelogs of their own, with the changes to their APIs.
   to an `f64`.
 - Breaking: `core::package::Package` is gone. A part that `board` places without
   a `Description` says how many pins it has instead.
+- Breaking: a core takes the chip's interrupt lines as a `&Lines`, which holds
+  lines 0 to 255, where it took a `u64`.
 
 ## 0.1.0
 

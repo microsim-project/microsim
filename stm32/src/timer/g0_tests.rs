@@ -434,11 +434,11 @@ fn the_basic_timers_count_and_request_their_interrupts() {
         assert_eq!(mcu.advance_to(start + Time::from_ns(4500)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(4), "{name}");
         assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(0), "{name}");
-        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 0, "{name}");
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low() >> line & 1, 0, "{name}");
         assert_eq!(mcu.advance_to(start + Time::from_ns(10_500)), Ok(Stop::Deadline));
         assert_eq!(mcu.read(base + 0x24, Size::Word), Ok(0), "{name}");
         assert_eq!(mcu.read(base + 0x10, Size::Word), Ok(1), "{name}");
-        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()) >> line & 1, 1, "{name}");
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low() >> line & 1, 1, "{name}");
     }
 }
 

@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ops::{Deref, DerefMut};
 
-use microsim_core::ComponentFault;
 use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
 };
@@ -27,6 +26,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{self, Rate};
+use microsim_core::{ComponentFault, Lines};
 use microsim_loader::{LoadError, Segment};
 
 use crate::deep_sleep::{self, DeepSleep};
@@ -569,6 +569,13 @@ impl Layout {
         self.peripherals.push(name, peripheral)
     }
 
+    /// Have the lines of `peripheral` start at the chip's line `first`: see
+    /// [`Peripherals::place_lines`].
+    pub fn place_lines(&mut self, peripheral: PeripheralId, first: u32) -> &mut Self {
+        self.peripherals.place_lines(peripheral, first);
+        self
+    }
+
     /// Have the sources of `peripheral` that request interrupt `line` start at
     /// bit `bit` of the line's: see [`Peripherals::place_sources`].
     pub fn place_sources(&mut self, peripheral: PeripheralId, line: u32, bit: u32) -> &mut Self {
@@ -678,8 +685,8 @@ pub(crate) trait Cortex: Sized + Send + 'static {
         0
     }
     fn now(&self) -> u64;
-    /// The chip's interrupt request lines, bit n for IRQ n.
-    fn set_lines(&mut self, lines: u64);
+    /// The chip's interrupt request lines, line n for IRQ n.
+    fn set_lines(&mut self, lines: &Lines);
     /// Whether the program asked for a system reset since this was last
     /// asked, as AIRCR.SYSRESETREQ does.
     fn take_reset_request(&mut self) -> bool;
@@ -715,7 +722,7 @@ impl Cortex for Cpu {
         Cpu::now(self)
     }
 
-    fn set_lines(&mut self, lines: u64) {
+    fn set_lines(&mut self, lines: &Lines) {
         self.set_irq_lines(nvic_lines(lines));
     }
 
@@ -777,11 +784,8 @@ impl Cortex for v7m::Cpu {
         v7m::Cpu::now(self)
     }
 
-    /// The chip's lines reach IRQ63 at most: see [`v7m::Cpu::set_irq_lines`]
-    /// for the rest.
-    // TODO: lines past IRQ63, once the chip's lines are wider (ENG-1201).
-    fn set_lines(&mut self, lines: u64) {
-        self.set_irq_lines(&[lines]);
+    fn set_lines(&mut self, lines: &Lines) {
+        self.set_irq_lines(lines.words());
     }
 
     fn take_reset_request(&mut self) -> bool {
@@ -848,7 +852,7 @@ impl Cortex for v8m::Cpu {
 
     /// The lines do nothing, as no interrupt can be enabled: the NVIC has no
     /// model yet, and faults when the firmware touches it.
-    fn set_lines(&mut self, _: u64) {}
+    fn set_lines(&mut self, _: &Lines) {}
 
     /// AIRCR has no model yet.
     fn take_reset_request(&mut self) -> bool {
@@ -924,7 +928,7 @@ fn build<C: Cortex + Core<Memory = Memory>>(
 /// Take an interrupt, or execute one instruction, as [`Core::advance`].
 fn advance<C: Cortex>(
     core: &mut C,
-    lines: u64,
+    lines: &Lines,
     mem: &mut Memory,
     chip: &Chip,
 ) -> Result<Step, ComponentFault> {
@@ -1009,7 +1013,7 @@ impl Core for Cpu {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
@@ -1031,7 +1035,7 @@ impl Core for Cpu {
         Cpu::receive_event(self);
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
+    fn has_work(&mut self, lines: &Lines) -> bool {
         self.set_irq_lines(nvic_lines(lines));
         Cpu::has_work(self)
     }
@@ -1075,7 +1079,7 @@ impl Core for v7m::Cpu {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
@@ -1097,7 +1101,7 @@ impl Core for v7m::Cpu {
         v7m::Cpu::receive_event(self);
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
+    fn has_work(&mut self, lines: &Lines) -> bool {
         Cortex::set_lines(self, lines);
         v7m::Cpu::has_work(self)
     }
@@ -1141,7 +1145,7 @@ impl Core for v8m::Cpu {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
@@ -1163,7 +1167,7 @@ impl Core for v8m::Cpu {
         v8m::Cpu::receive_event(self);
     }
 
-    fn has_work(&mut self, _: u64) -> bool {
+    fn has_work(&mut self, _: &Lines) -> bool {
         v8m::Cpu::has_work(self)
     }
 
@@ -1181,6 +1185,10 @@ impl Core for v8m::Cpu {
 /// DDI 0419E section B3.4: "The ARMv6-M NVIC architecture supports up to 32
 /// discrete interrupts, IRQ[31:0]". A chip whose peripherals request more
 /// is built wrong.
-fn nvic_lines(lines: u64) -> u32 {
-    u32::try_from(lines).expect("an ARMv6-M NVIC has no IRQ past IRQ31")
+fn nvic_lines(lines: &Lines) -> u32 {
+    let low = match lines.words() {
+        &[low, 0, 0, 0] => u32::try_from(low).ok(),
+        _ => None,
+    };
+    low.expect("an ARMv6-M NVIC has no IRQ past IRQ31")
 }

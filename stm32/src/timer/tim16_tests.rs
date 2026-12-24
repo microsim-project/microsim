@@ -130,7 +130,7 @@ impl Bench {
 
     /// Whether TIM16's interrupt is requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_TIM16 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_TIM16 & 1 != 0
     }
 
     /// The level on the channel's pin.

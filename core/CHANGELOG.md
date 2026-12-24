@@ -69,6 +69,12 @@ What changes for users of `microsim-core`.
   of a task or peripheral take an `f64` as well as a `Voltage`.
 - Breaking: `package::Package` is gone. The descriptions of `microsim-parts` and
   `microsim-desc` have the pins of a part by name.
+- `Peripherals::place_lines` has a peripheral's interrupt lines start at
+  another of the chip's lines than 0, so that a chip can have lines up to 255.
+  A peripheral still requests 64 at most, from its first.
+- Breaking: `Core::advance` and `Core::has_work` take the chip's lines as a
+  `&Lines`, a set of lines 0 to 255, where they took a `u64`, and
+  `chip::Io::interrupts` gives one.
 
 ## 0.1.0
 

@@ -388,7 +388,7 @@ fn tg_sets_tif_which_requests_the_update_interrupt() {
     let tg = mcu.cycles();
     write(&mut mcu, EGR, TG);
     assert_eq!(read(&mut mcu, SR1), TIF);
-    let requested = |mcu: &Standalone, cycle| mcu.chip.io.interrupts(cycle) & 1 << UPDATE_IRQ;
+    let requested = |mcu: &Standalone, cycle| mcu.chip.io.interrupts(cycle).low() & 1 << UPDATE_IRQ;
     assert_eq!(requested(&mcu, tg), 0);
     assert_ne!(requested(&mcu, tg + 1), 0);
     write(&mut mcu, SR1, 0);
@@ -1027,7 +1027,7 @@ fn a_filtered_rise_of_etr_requests_the_interrupt_by_itself() {
     let from = mcu.cycles();
     mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
     run_to(&mut mcu, from, 18);
-    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << UPDATE_IRQ != 0;
+    let requested = |cycle| mcu.chip.io.interrupts(cycle).low() & 1 << UPDATE_IRQ != 0;
     assert_eq!((requested(from + 18), requested(from + 19)), (false, true));
 }
 

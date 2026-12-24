@@ -58,7 +58,7 @@ fn a_setup_interrupts_the_cpu() {
     for kind in KINDS {
         let mut bus = Bus::control(kind, 8, vec![Step::Setup(READ), Step::Setup(READ)]);
         bus.step().unwrap();
-        let requested = |bus: &mut Bus| bus.mcu.chip.io.interrupts(1 << 40) != 0;
+        let requested = |bus: &mut Bus| !bus.mcu.chip.io.interrupts(1 << 40).is_empty();
         assert!(!requested(&mut bus), "{kind:?}");
         bus.set(UEIENX, UEINTX_RXSTPI);
         bus.step().unwrap();

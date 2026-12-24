@@ -89,7 +89,7 @@ impl Bench {
 
     /// Whether LPTIM1's vector is requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_LPTIM1 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_LPTIM1 & 1 != 0
     }
 
     /// The changes on PA0 from cycle 90 on, when [`Bench::run`] writes

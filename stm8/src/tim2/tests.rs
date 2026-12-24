@@ -542,7 +542,7 @@ fn a_capture_requests_the_interrupt_by_itself() {
     let cen = start(&mut mcu, 0);
     drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
     run_to(&mut mcu, cen, 101);
-    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << 14 != 0;
+    let requested = |cycle| mcu.chip.io.interrupts(cycle).low() & 1 << 14 != 0;
     assert_eq!((requested(cen + 101), requested(cen + 102)), (false, true));
 }
 
@@ -558,7 +558,7 @@ fn a_filtered_capture_requests_the_interrupt_by_itself() {
     let cen = start(&mut mcu, 0);
     drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
     run_to(&mut mcu, cen, 108);
-    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << 14 != 0;
+    let requested = |cycle| mcu.chip.io.interrupts(cycle).low() & 1 << 14 != 0;
     assert_eq!((requested(cen + 108), requested(cen + 109)), (false, true));
 }
 

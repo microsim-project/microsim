@@ -76,6 +76,7 @@
 pub mod chip;
 pub mod fault;
 pub mod finding;
+pub mod lines;
 pub mod param;
 pub mod part;
 pub mod peripheral;
@@ -86,5 +87,6 @@ pub mod vcd;
 
 pub use fault::{ComponentFault, Fault, PeripheralFault};
 pub use finding::{Component, ComponentId, Finding, FindingKind};
+pub use lines::Lines;
 pub use part::Part;
 pub use units::{Frequency, Voltage};

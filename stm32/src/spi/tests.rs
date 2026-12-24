@@ -179,7 +179,7 @@ impl Bench {
 
     /// The SPI1 interrupt requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) & 1 << IRQ != 0
+        self.mcu.chip.io.interrupts(cycle).low() & 1 << IRQ != 0
     }
 
     /// The level of MOSI at each of the given cycles, as bits.

@@ -108,7 +108,7 @@ impl Bench {
 
     /// Whether USART2's interrupt is requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_USART2 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_USART2 & 1 != 0
     }
 
     /// The changes on a net after reset, in cycles.

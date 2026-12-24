@@ -112,7 +112,7 @@ impl Bench {
 
     /// Whether TIM3's interrupt is requested at `cycle`.
     pub(super) fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_TIM3 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_TIM3 & 1 != 0
     }
 
     /// The changes on channel n's pin after reset, in cycles.

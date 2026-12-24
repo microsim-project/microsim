@@ -84,7 +84,7 @@ impl Bench {
 
     /// The interrupts requested at `cycle`, one bit each.
     fn requests(&self, cycle: u64) -> u64 {
-        self.mcu.chip.io.interrupts(cycle)
+        self.mcu.chip.io.interrupts(cycle).low()
     }
 }
 

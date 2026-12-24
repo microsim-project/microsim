@@ -267,7 +267,8 @@ fn eop_requests_the_interrupt_with_ie() {
             "
         ),
     );
-    let requested = |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles() + 1) & 1 << IRQ != 0;
+    let requested =
+        |mcu: &Standalone| mcu.chip.io.interrupts(mcu.cycles() + 1).low() & 1 << IRQ != 0;
     run(&mut mcu, Time::from_ms(2));
     assert!(!requested(&mcu));
     run(&mut mcu, Time::from_ms(4));

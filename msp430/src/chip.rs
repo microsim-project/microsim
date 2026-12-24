@@ -84,7 +84,7 @@ use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{NetId, Rails};
 use microsim_core::sim::{Builder, Measured, Sim, Time};
 use microsim_core::units::Ratio;
-use microsim_core::{ComponentFault, ComponentId, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, FindingKind, Lines};
 use microsim_desc::{
     Chip as Description, Function, Pad, PadDrivers, Peripheral as PeripheralDescription,
     Thresholds, set_param,
@@ -1283,10 +1283,12 @@ impl Core for Processor {
 
     fn advance(
         &mut self,
-        lines: u64,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
+        // The chip's lines end at 63.
+        let lines = lines.low();
         // The DTC's writes since the last instruction began each halted the
         // core for a cycle of MCLK, SLAU144K section 22.2.7. The core takes
         // them before the next.
@@ -1335,7 +1337,8 @@ impl Core for Processor {
         self.stepped(step, None, mem)
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        let lines = lines.low();
         self.cpu.set_requests(requests(lines));
         self.cpu.next_interrupt().is_some()
     }

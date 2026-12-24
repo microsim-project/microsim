@@ -105,7 +105,7 @@ impl Bench {
 
     /// Whether LPUART1's vector is requested at `cycle`.
     fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle) >> IRQ_LPUART1 & 1 != 0
+        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_LPUART1 & 1 != 0
     }
 
     /// The changes on PA2 after reset, in cycles.

@@ -743,8 +743,12 @@ impl Scs {
     pub fn set_lines(&mut self, lines: &[u64]) -> Requests {
         let mut set = Set::default();
         for (i, &word) in lines.iter().enumerate() {
-            for bit in (0..64).filter(|bit| word >> bit & 1 != 0) {
-                let n = IRQ0 + 64 * i as u32 + bit;
+            // Only the lines that are high: the chip passes all four words
+            // at every step, and most lines are low.
+            let mut high = word;
+            while high != 0 {
+                let n = IRQ0 + 64 * i as u32 + high.trailing_zeros();
+                high &= high - 1;
                 if n < IRQ0 + MAX_IRQS {
                     set.insert(n);
                 }

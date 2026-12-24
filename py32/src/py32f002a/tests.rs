@@ -266,7 +266,7 @@ fn exti_has_no_interrupt_for_the_voltage_detector() {
         mcu.write(EXTI + 0x80, Size::Word, masked | 1 << line).unwrap();
         mcu.write(EXTI + 0x08, Size::Word, 1 << line).unwrap();
         let cycle = mcu.cycles() + 2;
-        assert_eq!(mcu.chip.io.interrupts(cycle), 1 << irq, "line {line}");
+        assert_eq!(mcu.chip.io.interrupts(cycle).low(), 1 << irq, "line {line}");
     }
 }
 

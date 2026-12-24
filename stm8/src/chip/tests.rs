@@ -10,7 +10,7 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
-use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, Lines, PeripheralFault};
 use microsim_desc::Limits;
 use microsim_loader::{Segment, parse_ihex};
 
@@ -404,7 +404,7 @@ fn the_core_takes_the_priorities_from_itc_spr() {
         let mut registers = mcu.cpu.cpu.registers();
         registers.cc = I0;
         mcu.cpu.cpu.set_registers(registers);
-        assert_eq!(mcu.cpu.has_work(1 << 3), taken, "ITC_SPR1 {spr1:#04x}");
+        assert_eq!(mcu.cpu.has_work(&Lines::line(3)), taken, "ITC_SPR1 {spr1:#04x}");
     }
 }
 
@@ -1000,7 +1000,7 @@ fn wfi_sleeps_until_an_interrupt() {
     let mut mcu = chip(stm8_asm!("wfi\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.cpu.sleeping(), Some(Sleep::Wait));
-    assert!(mcu.cpu.has_work(1 << 3), "WFI sets level 0");
+    assert!(mcu.cpu.has_work(&Lines::line(3)), "WFI sets level 0");
 }
 
 // ---- clock and power-on ----

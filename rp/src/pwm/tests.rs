@@ -425,7 +425,8 @@ fn the_interrupt_follows_the_wrap_by_an_edge() {
     write(&mut chip, PWM + INTE, 0b1);
     let at = start(&mut chip, 0, 9, 0, 0, 0);
     run_to(&mut chip, at + 10);
-    let lines = [at + 10, at + 11].map(|cycle| chip.chip.io.interrupts(cycle) >> IRQ_WRAP & 1);
+    let lines =
+        [at + 10, at + 11].map(|cycle| chip.chip.io.interrupts(cycle).low() >> IRQ_WRAP & 1);
     assert_eq!(lines, [0, 1]);
 }
 

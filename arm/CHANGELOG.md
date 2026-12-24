@@ -18,6 +18,9 @@ What changes for users of `microsim-arm`.
   result of a 16-bit shift by a register, as after other data processing.
 - Breaking: uses `microsim-core` 0.2.0 and `microsim-loader` 0.2.0.
 - Breaking: `mcu::Layout::pad` replaces `pin`.
+- An ARMv7-M chip passes its interrupt lines past IRQ63 to the NVIC, up to the
+  240 it can have, and `mcu::Layout::place_lines` places a peripheral's lines
+  there. Before, it passed IRQ0 to IRQ63 only.
 
 ## 0.1.0
 

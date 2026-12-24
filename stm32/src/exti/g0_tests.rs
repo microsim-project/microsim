@@ -77,7 +77,7 @@ impl Bench {
 
     /// The interrupts of EXTI's lines that are requested at `cycle`.
     fn requested(&self, cycle: u64) -> u64 {
-        self.0.chip.io.interrupts(cycle) & IRQS
+        self.0.chip.io.interrupts(cycle).low() & IRQS
     }
 }
 

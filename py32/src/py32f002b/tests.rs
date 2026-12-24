@@ -360,7 +360,7 @@ fn exti_has_lines_for_eight_pins_and_the_comparators() {
         set(&mut mcu, EXTI + 0x80, masked | 1 << line);
         set(&mut mcu, EXTI + 0x08, 1 << line);
         let cycle = mcu.cycles() + 2;
-        assert_eq!(mcu.chip.io.interrupts(cycle), 1 << irq, "line {line}");
+        assert_eq!(mcu.chip.io.interrupts(cycle).low(), 1 << irq, "line {line}");
     }
     for line in [8, 15, 16, 19] {
         for offset in [0x00, 0x04, 0x08, 0x0C, 0x80] {

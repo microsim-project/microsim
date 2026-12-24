@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use microsim_core::Lines;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, Step, Wiring,
 };
@@ -77,7 +78,7 @@ impl Core for Script {
 
     /// Ask for the next access, or wait. Once the script is done, the core
     /// sleeps for good.
-    fn advance(&mut self, _: u64, _: &mut NoMemory, _: &Chip) -> Result<Step, ComponentFault> {
+    fn advance(&mut self, _: &Lines, _: &mut NoMemory, _: &Chip) -> Result<Step, ComponentFault> {
         if self.until.is_some_and(|until| self.cycle < until) {
             return Ok(Step::Idle(1));
         }
@@ -111,7 +112,7 @@ impl Core for Script {
         Ok(Step::Running)
     }
 
-    fn has_work(&mut self, _: u64) -> bool {
+    fn has_work(&mut self, _: &Lines) -> bool {
         false
     }
 

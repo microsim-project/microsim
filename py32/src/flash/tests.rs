@@ -278,7 +278,7 @@ impl Rig {
     }
 
     fn requests(&self) -> bool {
-        self.mcu.chip.io.interrupts(self.mcu.cycles()) & IRQ != 0
+        self.mcu.chip.io.interrupts(self.mcu.cycles()).low() & IRQ != 0
     }
 }
 

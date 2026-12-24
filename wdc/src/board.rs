@@ -40,7 +40,7 @@ use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, PeripheralId, P
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_core::{ComponentFault, PeripheralFault};
+use microsim_core::{ComponentFault, Lines, PeripheralFault};
 use microsim_desc::Chip as Description;
 use microsim_loader::{LoadError, Segment};
 
@@ -263,7 +263,7 @@ impl Bus for BoardBus<'_> {
     /// request counts from the cycle after its change. The chip has caught
     /// up to the core, so it knows them.
     fn inputs(&mut self, cycle: u64) -> Inputs {
-        inputs(self.io.interrupts(cycle + 1))
+        inputs(self.io.interrupts(cycle + 1).low())
     }
 }
 
@@ -501,7 +501,7 @@ impl Core for Processor {
 
     fn advance(
         &mut self,
-        _: u64,
+        _: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<CoreStep, ComponentFault> {
@@ -535,8 +535,8 @@ impl Core for Processor {
         }
     }
 
-    fn has_work(&mut self, lines: u64) -> bool {
-        self.cpu.is_woken_by(inputs(lines))
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        self.cpu.is_woken_by(inputs(lines.low()))
     }
 
     fn skip_until(&mut self, cycle: u64) {
@@ -546,8 +546,8 @@ impl Core for Processor {
 
 /// The core's IRQB and NMIB, as interrupt lines: each is requested while
 /// its pin is low.
-fn interrupt_pins(irqb: NetId, nmib: NetId) -> Async<Lines> {
-    Async::new(Lines::default(), move |cx| async move {
+fn interrupt_pins(irqb: NetId, nmib: NetId) -> Async<PinLines> {
+    Async::new(PinLines::default(), move |cx| async move {
         join(follow(&cx, irqb, IRQ_LINE), follow(&cx, nmib, NMI_LINE)).await;
     })
 }
@@ -557,7 +557,7 @@ fn interrupt_pins(irqb: NetId, nmib: NetId) -> Async<Lines> {
 // TODO: the datasheet of 2022-04-08 gives no set-up time for IRQB and NMIB
 // before the core samples them. This takes a change at the start of a cycle
 // as in time for a sample in that cycle.
-async fn follow(cx: &Cx<Lines>, net: NetId, line: u64) {
+async fn follow(cx: &Cx<PinLines>, net: NetId, line: u64) {
     loop {
         let level = cx.level(net);
         let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
@@ -573,7 +573,7 @@ async fn follow(cx: &Cx<Lines>, net: NetId, line: u64) {
 
 /// The interrupt lines that the core's pins request.
 #[derive(Clone, Debug, Default)]
-struct Lines {
+struct PinLines {
     /// The lines requested after the last change.
     lines: u64,
     /// The cycle of the last change, and the lines before it.
@@ -581,7 +581,7 @@ struct Lines {
     before: u64,
 }
 
-impl Lines {
+impl PinLines {
     /// Request `line`, or not, from the cycle after `cycle`.
     fn set(&mut self, cycle: u64, line: u64, on: bool) {
         self.before = self.interrupts(cycle);
@@ -590,7 +590,7 @@ impl Lines {
     }
 }
 
-impl MemoryMapped for Lines {
+impl MemoryMapped for PinLines {
     /// It has no registers, and so no addresses.
     fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(PeripheralFault::BadDataAddress { addr })
@@ -601,7 +601,7 @@ impl MemoryMapped for Lines {
     }
 }
 
-impl Registers for Lines {
+impl Registers for PinLines {
     fn interrupts(&self, cycle: u64) -> u64 {
         if cycle > self.changed { self.lines } else { self.before }
     }
