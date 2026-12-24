@@ -291,6 +291,7 @@ impl Threshold {
 pub enum Core {
     Arm(ArmCore),
     Armv7m(Armv7mCore),
+    Armv8m(Armv8mCore),
     Avr(AvrCore),
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
@@ -339,6 +340,41 @@ pub struct Armv7mCore {
     /// The core clock after reset.
     pub reset_hz: u64,
     pub checked: bool,
+}
+
+/// An ARMv8-M core with the Main Extension, such as the Cortex-M33, and the
+/// options the chip's designer chose for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Armv8mCore {
+    pub cpuid: u32,
+    /// The bits of priority the NVIC implements, 3 to 8, as the Cortex-M33
+    /// allows (100230 0004-00 section A1.3).
+    pub priority_bits: u32,
+    /// The number of external interrupts, 1 to 480, as the Cortex-M33 allows
+    /// (100230 0004-00 section A1.3).
+    pub interrupts: u32,
+    /// Whether the core has the DSP extension.
+    pub dsp: bool,
+    /// Whether the core has the single-precision floating-point extension.
+    pub fpu: bool,
+    /// The regions of the MPU, or of the Non-secure one if the core has the
+    /// Security Extension: 0, 4, 8, 12 or 16, where 0 is no MPU.
+    pub mpu_regions: u32,
+    /// The Security Extension, Arm's TrustZone, if the core has it.
+    pub security: Option<Security>,
+    pub systick: Option<Systick>,
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub checked: bool,
+}
+
+/// The options of an ARMv8-M core's Security Extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Security {
+    /// The regions of the Security Attribution Unit: 0, 4 or 8.
+    pub sau_regions: u32,
+    /// The regions of the Secure MPU: 0, 4, 8, 12 or 16, where 0 is no MPU.
+    pub mpu_regions: u32,
 }
 
 /// The SysTick's external reference clock and calibration value.
@@ -896,6 +932,7 @@ impl Chip {
         let checked = match &self.core {
             Core::Arm(core) => core.checked,
             Core::Armv7m(core) => core.checked,
+            Core::Armv8m(core) => core.checked,
             Core::Avr(core) => core.checked,
             Core::W65c02s(core) => core.checked,
             Core::Stm8(core) => core.checked,
@@ -1318,6 +1355,58 @@ fn armv7m(core: &file::Armv7mCore) -> Result<Core, Error> {
     }))
 }
 
+/// An ARMv8-M core, as its chip file gives it. The limits are those of the
+/// Cortex-M33, 100230 0004-00 section A1.3.
+fn armv8m(core: &file::Armv8mCore) -> Result<Core, Error> {
+    if !(3..=8).contains(&core.priority_bits) {
+        return invalid(
+            CHIP,
+            format!("an ARMv8-M core has 3 to 8 priority bits, not {}", core.priority_bits),
+        );
+    }
+    if !(1..=480).contains(&core.interrupts) {
+        return invalid(
+            CHIP,
+            format!("an ARMv8-M core has 1 to 480 interrupts, not {}", core.interrupts),
+        );
+    }
+    let secure_mpu = core.security.iter().map(|security| security.mpu_regions);
+    for regions in secure_mpu.chain([core.mpu_regions]) {
+        if ![0, 4, 8, 12, 16].contains(&regions) {
+            return invalid(
+                CHIP,
+                format!("an ARMv8-M core's MPU has 0, 4, 8, 12 or 16 regions, not {regions}"),
+            );
+        }
+    }
+    if let Some(security) = &core.security
+        && ![0, 4, 8].contains(&security.sau_regions)
+    {
+        return invalid(
+            CHIP,
+            format!("an ARMv8-M core's SAU has 0, 4 or 8 regions, not {}", security.sau_regions),
+        );
+    }
+    Ok(Core::Armv8m(Armv8mCore {
+        cpuid: core.cpuid,
+        priority_bits: core.priority_bits,
+        interrupts: core.interrupts,
+        dsp: core.dsp,
+        fpu: core.fpu,
+        mpu_regions: core.mpu_regions,
+        security: core.security.as_ref().map(|security| Security {
+            sau_regions: security.sau_regions,
+            mpu_regions: security.mpu_regions,
+        }),
+        systick: core
+            .systick
+            .as_ref()
+            .map(|systick| Systick { divider: systick.divider, calibration: systick.calibration }),
+        reset_hz: core.reset_hz,
+        checked: core.checked,
+    }))
+}
+
 impl Loader<'_> {
     fn chip(&self, chip: &file::Chip) -> Result<Chip, Error> {
         let core = match &chip.core {
@@ -1335,6 +1424,7 @@ impl Loader<'_> {
                 checked: core.checked,
             }),
             file::Core::Armv7m(core) => armv7m(core)?,
+            file::Core::Armv8m(core) => armv8m(core)?,
             file::Core::Avr(core) => avr(core),
             file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
             file::Core::Stm8(core) => {
@@ -1697,6 +1787,7 @@ impl Loader<'_> {
             let count = match core {
                 Core::Arm(arm) => Some(arm.interrupts),
                 Core::Armv7m(arm) => Some(arm.interrupts),
+                Core::Armv8m(arm) => Some(arm.interrupts),
                 _ => None,
             };
             if let Some(count) = count

@@ -395,6 +395,77 @@ fn an_interrupt_beyond_an_armv7m_cores_count_is_refused() {
     assert!(error.message.contains("but the core has 28"), "{}", error.message);
 }
 
+/// The fields of an ARMv8-M core: the STM32U5's, without its SysTick.
+const ARMV8M: &str = "cpuid = 0x410F_D214\npriority_bits = 4\ninterrupts = 141\ndsp = true\n\
+                      fpu = true\nmpu_regions = 8\n\
+                      security = { sau_regions = 8, mpu_regions = 12 }\n";
+
+/// The Arm sample's core as an ARMv8-M one, with `fields` in its table.
+fn armv8m(fields: &str) -> Result<Chip, Error> {
+    let core = "[core.arm]\ncpuid = 0x410C_C601\npriority_bits = 2\ninterrupts = 32\nvtor = \
+                true\nmultiply_cycles = 1\n";
+    load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, core, &format!("[core.armv8m]\n{fields}")))
+}
+
+fn armv8m_error(from: &str, to: &str) -> String {
+    armv8m(&with(ARMV8M, from, to)).unwrap_err().message
+}
+
+#[test]
+fn an_armv8m_core_is_as_the_chip_file_gives_it() {
+    let Core::Armv8m(core) = armv8m(ARMV8M).unwrap().core else { panic!("not an ARMv8-M core") };
+    assert_eq!((core.cpuid, core.priority_bits, core.interrupts), (0x410F_D214, 4, 141));
+    assert_eq!((core.dsp, core.fpu, core.mpu_regions), (true, true, 8));
+    assert_eq!(core.security, Some(Security { sau_regions: 8, mpu_regions: 12 }));
+    assert_eq!(core.systick, Some(Systick { divider: 8, calibration: 1000 }));
+}
+
+/// 100230 0004-00 section A1.3: "No Armv8-M Security Extension" is an option.
+#[test]
+fn an_armv8m_core_may_be_without_the_security_extension() {
+    let chip = armv8m(&with(ARMV8M, "security = { sau_regions = 8, mpu_regions = 12 }\n", ""));
+    let Core::Armv8m(core) = chip.unwrap().core else { panic!("not an ARMv8-M core") };
+    assert_eq!(core.security, None);
+}
+
+/// 100230 0004-00 section A1.3: "Between three and eight bits of interrupt
+/// priority".
+#[test]
+fn an_armv8m_core_with_fewer_than_3_priority_bits_is_refused() {
+    let message = armv8m_error("priority_bits = 4", "priority_bits = 2");
+    assert!(message.contains("3 to 8 priority bits, not 2"), "{message}");
+}
+
+/// 100230 0004-00 section A1.3: "1-480 interrupts".
+#[test]
+fn an_armv8m_core_with_more_than_480_interrupts_is_refused() {
+    let message = armv8m_error("interrupts = 141", "interrupts = 481");
+    assert!(message.contains("1 to 480 interrupts, not 481"), "{message}");
+}
+
+/// 100230 0004-00 section A1.3: "0 region, 4 regions, 8 regions, 12 regions,
+/// or 16 regions", for both MPUs.
+#[test]
+fn an_armv8m_core_with_an_mpu_of_another_size_is_refused() {
+    for (from, to) in [("mpu_regions = 8\n", "mpu_regions = 6\n"), ("= 12 }", "= 6 }")] {
+        let message = armv8m_error(from, to);
+        assert!(message.contains("0, 4, 8, 12 or 16 regions, not 6"), "{message}");
+    }
+}
+
+/// 100230 0004-00 section A1.3: "0 region, 4 regions, or 8 regions".
+#[test]
+fn an_armv8m_core_with_an_sau_of_another_size_is_refused() {
+    let message = armv8m_error("sau_regions = 8", "sau_regions = 12");
+    assert!(message.contains("0, 4 or 8 regions, not 12"), "{message}");
+}
+
+#[test]
+fn an_interrupt_beyond_an_armv8m_cores_count_is_refused() {
+    let message = armv8m_error("interrupts = 141", "interrupts = 28");
+    assert!(message.contains("but the core has 28"), "{message}");
+}
+
 #[test]
 fn a_w65c02s_core_has_no_options() {
     let arm_core =

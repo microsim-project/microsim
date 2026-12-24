@@ -144,8 +144,8 @@ signals = ["EVENTOUT"]
 A = 0x1000
 Z = 0x1001
 
-# The core: [core.arm], [core.avr], [core.w65c02s], [core.stm8], [core.msp430]
-# or [core.msp430x].
+# The core: [core.arm] for an ARMv6-M one, [core.armv7m], [core.armv8m],
+# [core.avr], [core.w65c02s], [core.stm8], [core.msp430] or [core.msp430x].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -155,6 +155,33 @@ multiply_cycles = 1
 systick = { divider = 8, calibration = 1000 }
 reset_hz = 12_000_000
 
+# For an ARMv7-M core:
+# [core.armv7m]
+# cpuid = 0x410F_C241
+# priority_bits = 4
+# interrupts = 85
+# dsp = true
+# fpu = true
+# mpu = true
+# systick = { divider = 8, calibration = 9000 }
+# reset_hz = 8_000_000
+#
+# For an ARMv8-M core with the Main Extension:
+# [core.armv8m]
+# cpuid = 0x410F_D214
+# priority_bits = 4
+# interrupts = 141
+# dsp = true
+# fpu = true
+# mpu_regions = 8
+# security = { sau_regions = 8, mpu_regions = 8 }
+# systick = { divider = 8, calibration = 1000 }
+# reset_hz = 4_000_000
+#
+# security, for a core with the Security Extension, gives the regions of its
+# Security Attribution Unit and of its Secure MPU. The core's own mpu_regions
+# are then those of the Non-secure one.
+#
 # For an AVR:
 # [core.avr]
 # instruction_set = "AVRe+"
