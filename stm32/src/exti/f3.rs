@@ -194,9 +194,7 @@ const TRAITS: Traits = Traits {
         WithoutModel {
             lines: COMP_LINES,
             edge: "an edge of a comparator's output, on EXTI lines 21, 22 and 29 to 33",
-            trigger: Some(
-                "a software trigger of a comparator's EXTI line, whose vector is past IRQ63",
-            ),
+            trigger: Some("a software trigger of a comparator's EXTI line, past EXTI's 64 vectors"),
         },
     ],
     port,
@@ -284,8 +282,8 @@ impl Regs {
             let other = self::lines(description, names);
             assert_eq!(other, lines, "the lines of EXTI's {names:?} are not those of {rtsr:?}");
         }
-        // The vectors past those that the core reaches are of lines that never
-        // set their pending bits, and their groups are left out.
+        // The vectors past the 64 lines that EXTI requests are of lines that
+        // never set their pending bits, and their groups are left out.
         let unraised = traits.without_model.iter().filter(|source| source.trigger.is_some());
         let unraised = unraised.fold(0, |lines, source| lines | source.lines);
         let groups: Vec<_> = description
@@ -297,7 +295,10 @@ impl Regs {
                 (irq, group.unwrap_or_else(|| panic!("no EXTI lines for the interrupt {name}")).1)
             })
             .filter(|&(irq, group)| {
-                assert!(irq < 64 || group & !unraised == 0, "an EXTI line's vector past IRQ63");
+                assert!(
+                    irq < 64 || group & !unraised == 0,
+                    "an EXTI line's vector past its 64 lines"
+                );
                 irq < 64
             })
             .collect();

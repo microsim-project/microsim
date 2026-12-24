@@ -818,6 +818,9 @@ pub struct PeripheralDescription {
     /// peripheral whose description gives none, each run of its registers.
     pub blocks: Vec<(u32, u32)>,
     /// Its interrupt numbers in the NVIC, in the order its kind names them.
+    ///
+    /// A model is given them from the first of the chip's lines that its
+    /// peripheral requests, which is 0 unless it requests one past IRQ63.
     pub interrupts: Vec<u32>,
     /// The names of its interrupts, in the same order.
     pub interrupt_names: Vec<String>,
@@ -1169,15 +1172,31 @@ fn ports(chip: &Chip) -> BTreeMap<char, u32> {
     ports
 }
 
-/// Refuse a modelled peripheral with an interrupt past the chip's lines, unless
-/// the model never requests it.
-// TODO: lines past IRQ63, once the chip's lines are wider (ENG-1201).
+/// The interrupts of `description` that `model` requests.
+fn raised(description: &PeripheralDescription, model: &Model) -> impl Iterator<Item = u32> {
+    let interrupts = description.interrupts.iter().zip(&description.interrupt_names);
+    let unraised = model.unraised;
+    interrupts.filter(move |(_, name)| !unraised.contains(&&***name)).map(|(&irq, _)| irq)
+}
+
+/// The chip's line from which the model of `description` numbers its
+/// interrupts: 0 if those it requests are below IRQ64, and otherwise the
+/// lowest of all its interrupts, as a peripheral requests 64 lines at most.
+fn first_line(description: &PeripheralDescription, model: &Model) -> u32 {
+    match raised(description, model).any(|irq| irq >= 64) {
+        true => description.interrupts.iter().copied().min().unwrap_or(0),
+        false => 0,
+    }
+}
+
+/// Refuse a modelled peripheral whose interrupts that the model requests span
+/// more than the 64 lines that a peripheral requests.
 fn check_interrupts(description: &PeripheralDescription, model: &Model) -> Result<(), Error> {
-    let mut interrupts = description.interrupts.iter().zip(&description.interrupt_names);
-    let raised = interrupts.find(|&(&irq, name)| irq >= 64 && !model.unraised.contains(&&**name));
-    match raised.map(|(irq, _)| irq) {
+    let first = first_line(description, model);
+    match raised(description, model).find(|irq| irq - first >= 64) {
         Some(irq) => error(format!(
-            "{} raises IRQ{irq}, but a chip's interrupt lines reach IRQ63",
+            "{}'s interrupts span IRQ{first} to IRQ{irq}, more than the 64 lines that a \
+             peripheral requests",
             description.name
         )),
         None => Ok(()),
@@ -1874,7 +1893,7 @@ pub struct Model {
     /// the model uses it. Ports route only these to pins.
     pub signals: &'static [(&'static str, Direction)],
     /// The interrupts of the kind, by name, that the model never requests. They
-    /// may be past IRQ63, which the chip's interrupt lines do not reach.
+    /// are left out of the 64 lines that its peripheral requests.
     pub unraised: &'static [&'static str],
 }
 
@@ -2503,7 +2522,7 @@ fn describe<K>(
     cx.revision = revision;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
-            Some(model) => (model.add)(peripheral, chip, &mut cx),
+            Some(model) => add(peripheral, &model, chip, &mut cx),
             None => Unmodelled::add(peripheral, &mut cx),
         }
         place_sources(peripheral, cx.builder);
@@ -2633,6 +2652,21 @@ impl Names {
             .map(|(_, _, name)| name.clone());
         PeripheralFault::NoModel { register, offset }
     }
+}
+
+/// Add `peripheral` with its model, which numbers its interrupts from the first
+/// of its lines: see [`PeripheralDescription::interrupts`].
+fn add(peripheral: &PeripheralDescription, model: &Model, chip: &Description, cx: &mut Context) {
+    let first = first_line(peripheral, model);
+    if first == 0 {
+        return (model.add)(peripheral, chip, cx);
+    }
+    let mut own = peripheral.clone();
+    own.interrupts.iter_mut().for_each(|irq| *irq -= first);
+    (model.add)(&own, chip, cx);
+    let id = cx.builder.find(&peripheral.name);
+    let id = id.expect("a model adds its peripheral by the name of its description");
+    cx.builder.place_lines(id, first);
 }
 
 /// Have the sources of `peripheral` start at the bits of SYSCFG_ITLINEx that
@@ -2993,16 +3027,24 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         )
     }
 
-    /// The chip's interrupt lines reach IRQ63 for now, so a model whose
-    /// peripheral raises a later one is refused rather than left silent.
+    /// A model's peripheral requests 64 lines from its first, so one whose
+    /// interrupts span more is refused rather than left silent.
     #[test]
-    fn a_modelled_peripheral_past_irq63_is_refused() {
-        let chip = sample(|text| armv7m(text).replace("global = 27", "global = 64"));
+    fn a_modelled_peripheral_whose_interrupts_span_more_than_64_lines_is_refused() {
+        let wide = |last: &'static str| {
+            move |text: &str| {
+                armv7m(text)
+                    .replace("interrupts = [\"global\"]", "interrupts = [\"global\", \"wake\"]")
+                    .replace("global = 27", &format!("global = 20, wake = {last}"))
+            }
+        };
         assert_eq!(
-            chip.unwrap_err().message,
-            "USART1 raises IRQ64, but a chip's interrupt lines reach IRQ63"
+            sample(wide("84")).unwrap_err().message,
+            "USART1's interrupts span IRQ20 to IRQ84, more than the 64 lines that a peripheral \
+             requests"
         );
-        assert!(sample(|text| armv7m(text).replace("global = 27", "global = 63")).is_ok());
+        assert!(sample(wide("83")).is_ok());
+        assert!(sample(|text| armv7m(text).replace("global = 27", "global = 84")).is_ok());
     }
 
     /// A chip with an ARMv6-M core is not built around the ARMv7-M one.

@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.2.0 (unreleased)
 
+- A modelled peripheral may request interrupts past IRQ63, from the first of
+  its lines, where building the chip refused it. One whose interrupts span
+  more than 64 lines is refused.
 - STM32G071: TAMP_IN1 on PC13, in the RTC domain, sees its pin while TAMP1E
   is clear, so that enabling it at its active level no longer sets TAMP1F.
   TAMP_IN2 on PA0 still does, as a revision B chip has it.
@@ -41,19 +44,18 @@ What changes for users of `microsim-stm32`.
   TI1 remaps are refused. Firmware that used them faulted before.
 - STM32F303: models TIM1 and TIM8, each with its BRK, UP, TRG_COM and CC
   vectors. TIMx_OR, which remaps the ADCs' watchdogs, faults. TIM20 is a kind
-  of its own, `tim20`, without a model, as its vectors are past IRQ63.
-  Firmware that used TIM1 or TIM8 faulted before.
+  of its own, `tim20`, without a model. Firmware that used TIM1 or TIM8
+  faulted before.
 - STM32F303: models SPI1 to SPI3, SPI1 on PCLK2 and the others on PCLK1, with
   their DMA requests. An SCK above DocID026415 table 74's 18 MHz is a finding,
   or a fault on SPI1, where it is allowed up to 24 MHz with VDD at 2.7 V or
   more. SPI1 has no I2S registers. SPI4 is a kind of its own, `spi4`, without
-  a model, as its vector is past IRQ63. Firmware that used the SPIs faulted
-  before.
+  a model. Firmware that used the SPIs faulted before.
 - STM32F303: models I2C1 and I2C2 as controllers, on the HSI, with their DMA
   requests. With PE set, HCLK has to be a multiple of 8 MHz and stays as it
   is, and RCC refuses to clear HSION. A START with ERRIE set is a finding, by
-  ES0261 section 2.6.6. I2C3 is a kind of its own, `i2c3`, without a model,
-  as its vectors are past IRQ63. Firmware that used the I2Cs faulted before.
+  ES0261 section 2.6.6. I2C3 is a kind of its own, `i2c3`, without a model.
+  Firmware that used the I2Cs faulted before.
 - Adds the STM32U545, in `stm32u545`, with a Cortex-M33 core that has no
   exceptions yet. None of its peripherals has a model: touching one stops the
   run with a fault that names the register.

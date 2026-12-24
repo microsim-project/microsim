@@ -1,6 +1,5 @@
 # SPI4, the serial peripheral interface of the STM32F303xD/E. RM0316 rev 10
-# chapter 30. It has a kind of its own, as its vector, 84 in table 82, is past
-# IRQ63.
+# chapter 30. It has a kind of its own, without a model.
 
 # Section 30.9: "The peripheral registers can be accessed by half-words
 # (16-bit) or words (32-bit). SPI_DR in addition can be accessed by 8-bit

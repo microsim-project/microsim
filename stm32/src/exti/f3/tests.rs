@@ -272,14 +272,14 @@ fn a_software_trigger_of_line_16_requests_the_pvd_interrupt() {
 
 /// RM0316 rev 10 section 14.2.6 and table 82: lines 17 to 20 are the RTC's
 /// and USB's, whose vectors are theirs, and the comparators' lines are in
-/// COMP1_2_3, COMP4_5_6 and COMP7, vectors 64 to 66, which no interrupt line
-/// of the core reaches.
+/// COMP1_2_3, COMP4_5_6 and COMP7, vectors 64 to 66, past the 64 lines from
+/// the PVD's, 1, that EXTI requests.
 #[test]
 fn a_software_trigger_of_a_line_whose_vector_is_not_modelled_is_refused() {
     let mut b = bench();
     b.set(reg::IMR1, u32::MAX).set(reg::IMR2, 0xF);
     let foreign = "a software trigger of EXTI lines 17 to 20, whose vectors the RTC and USB have";
-    let comp = "a software trigger of a comparator's EXTI line, whose vector is past IRQ63";
+    let comp = "a software trigger of a comparator's EXTI line, past EXTI's 64 vectors";
     assert_eq!(b.write(reg::SWIER1, 1 << 17), refused(foreign));
     assert_eq!(b.write(reg::SWIER1, 1 << 22), refused(comp));
     assert_eq!(b.write(reg::SWIER1, 1 << 29), refused(comp));

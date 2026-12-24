@@ -1,6 +1,5 @@
 # I2C3, the inter-integrated circuit interface of the STM32F303xD/E. RM0316
-# rev 10 chapter 28. It has a kind of its own, as its vectors, 72 and 73 in
-# table 82, are past IRQ63.
+# rev 10 chapter 28. It has a kind of its own, without a model.
 
 # Section 28.9: "The registers are accessed by words (32-bit)."
 widths = [32]

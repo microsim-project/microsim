@@ -3,7 +3,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
-use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, Lines, PeripheralFault};
 use microsim_desc::Limits;
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -389,9 +389,9 @@ fn a_peripheral_without_a_block_answers_only_at_its_registers() {
     assert_eq!(load_from(0x4001_004C), Err(Fault::Component { component, fault }));
 }
 
-/// RM0316 rev 10 table 3: SPI4 at 0x4001_3C00, whose vector, 84 in table
-/// 82, is past the lines a chip reaches. A peripheral without a model raises
-/// nothing, so the chip builds, and SPI_CR1 is at offset 0 (section 30.9.1).
+/// RM0316 rev 10 table 3: SPI4 at 0x4001_3C00, whose vector is 84 in table
+/// 82. The chip builds without a model of it, and SPI_CR1 is at offset 0
+/// (section 30.9.1).
 #[test]
 fn a_peripheral_past_irq63_without_a_model_names_the_register() {
     assert_eq!(load_from(0x4001_3C00), no_model("SPI4", "CR1", 0));
@@ -1449,8 +1449,7 @@ fn advanced_timers_count_the_updates_of_their_itr2() {
     }
 }
 
-/// TIM20's vectors, 77 to 80 in RM0316 rev 10 table 82, are past the lines a
-/// chip reaches, so it has no model, and TIMx_CR1 is at offset 0 (section
+/// TIM20 has no model, and TIMx_CR1 is at offset 0 (RM0316 rev 10 section
 /// 20.4.1).
 #[test]
 fn tim20_has_no_model() {
@@ -1614,6 +1613,21 @@ fn spi2_txe_requests_irq_36() {
     assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << 36);
 }
 
+/// A model is given its interrupts from the first of its peripheral's lines,
+/// and the chip requests that line. No modelled peripheral of the F303 has a
+/// vector past IRQ63 yet, so the test moves SPI2's to SPI4's, 84.
+#[test]
+fn a_modelled_peripheral_requests_its_line_past_irq63() {
+    let mut description = device().clone();
+    let spi2 = description.peripherals.iter_mut().find(|peripheral| peripheral.name == "SPI2");
+    spi2.unwrap().interrupts = vec![84];
+    let mut mcu = sleeping_as(Config::new(Box::leak(Box::new(description))));
+    mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
+    mcu.write(SPI2 + SPI_CR2, Size::Half, SPI_BYTES | SPI_TXEIE).unwrap();
+    assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(1)), Ok(Stop::Deadline));
+    assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(84));
+}
+
 /// SPI2 and SPI3 have I2S, and SPI1 not: RM0316 rev 10 table 170. Section
 /// 30.9.9 gives SPIx_I2SPR the reset value 0x0002. A revision Y STM32F303RET6
 /// on a NUCLEO-F303RE reads it so on SPI2, and reads SPI1's SPIx_I2SCFGR and
@@ -1647,8 +1661,8 @@ fn i2scfgr_has_no_astrten() {
     assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 1 << 12), Err(fault));
 }
 
-/// SPI4's vector, 84 in RM0316 rev 10 table 82, is past the lines a chip
-/// reaches, so it has no model, and SPIx_CR1 is at offset 0 (section 30.9.1).
+/// SPI4 has no model, and SPIx_CR1 is at offset 0 (RM0316 rev 10 section
+/// 30.9.1).
 #[test]
 fn spi4_has_no_model() {
     assert_eq!(load_from(SPI4), no_model("SPI4", "CR1", 0));
@@ -1846,8 +1860,7 @@ fn a_start_with_errie_set_is_a_finding() {
     assert!(matches!(&ran, Err(Fault::Component { fault, .. }) if erratum(fault)), "{ran:?}");
 }
 
-/// I2C3's vectors, 72 and 73 in RM0316 rev 10 table 82, are past the lines a
-/// chip reaches, so it has no model, and I2C_CR1 is at offset 0 (section
+/// I2C3 has no model, and I2C_CR1 is at offset 0 (RM0316 rev 10 section
 /// 28.9.1).
 #[test]
 fn i2c3_has_no_model() {

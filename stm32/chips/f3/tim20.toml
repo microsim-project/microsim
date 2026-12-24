@@ -1,5 +1,5 @@
 # TIM20, the advanced-control timer of the STM32F303xD/E. RM0316 rev 10 chapter
-# 20. It has a kind of its own, as its vectors are past IRQ63.
+# 20. It has a kind of its own, without a model.
 # The registers are drafted by svd2chipdesc from ST's STM32F303.svd,
 # version 1.8, and unchecked until a model uses them.
 
