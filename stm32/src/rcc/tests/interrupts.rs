@@ -47,6 +47,25 @@ fn a_flag_rises_when_its_clock_becomes_ready_and_cicr_clears_it() {
     assert_eq!(b.read(CIFR, Size::Word), Ok(0), "the LSI became ready once");
 }
 
+/// Clearing an enable keeps its flag and the request, until RCC_CICR clears
+/// the flag.
+///
+/// RM0444 rev 6 section 5.4.6 leaves it open. A revision B STM32G071 on a
+/// NUCLEO-G071RB keeps LSIRDYF, ITLINE4's RCC and NVIC's request after
+/// LSIRDYIE is cleared (ENG-1147, 2026-12-24).
+#[test]
+fn clearing_an_enable_keeps_the_flag_and_the_request() {
+    let mut b = g0();
+    b.write(CIER, Size::Word, LSIRDYF).unwrap();
+    b.write(CSR2, Size::Word, LSION).unwrap();
+    b.cycle += us(80);
+    b.write(CIER, Size::Word, 0).unwrap();
+    assert_eq!(b.read(CIFR, Size::Word), Ok(LSIRDYF));
+    assert!(b.requests());
+    b.write(CICR, Size::Word, LSIRDYF).unwrap();
+    assert!(!b.requests());
+}
+
 /// A clock that became ready before its enable was set sets no flag: the
 /// flag rises as the clock "becomes stable" while the enable is set (RM0444
 /// rev 6 section 5.4.7). So HSI16, ready from reset, sets none.

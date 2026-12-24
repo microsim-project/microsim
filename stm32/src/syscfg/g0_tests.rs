@@ -246,6 +246,29 @@ fn each_of_the_32_itlines_reads() {
     }
 }
 
+/// ITLINE16 shows TIM3's UIF only while UIE is set: setting UIE shows a flag
+/// that is set already, and clearing it withdraws the line.
+///
+/// RM0444 rev 6 section 8.1.19 says only that the bit is "set by hardware when
+/// there is corresponding interrupt request pending". A revision B STM32G071 on
+/// a NUCLEO-G071RB reads ITLINE16 as 0 with UIF set and UIE clear, 1 with UIE
+/// set, and 0 once UIE is cleared again, and NVIC's request goes with it
+/// (ENG-1147, 2026-12-24).
+#[test]
+fn itline16_shows_tim3s_uif_only_while_uie_is_set() {
+    // RM0444 rev 6 sections 5.4.15 and 22.4: TIM3EN, TIM3_EGR's UG and
+    // TIM3_DIER's UIE.
+    const TIM3: u32 = 0x4000_0400;
+    let mut b = bench();
+    b.enable(RCC_APBENR1, 1 << 1).set(TIM3 + 0x14, 1);
+    assert_eq!(b.mcu.read(TIM3 + 0x10, Size::Word), Ok(1), "UIF");
+    assert_eq!(b.itline(16), Ok(0));
+    b.set(TIM3 + 0x0C, 1);
+    assert_eq!(b.itline(16), Ok(1));
+    b.set(TIM3 + 0x0C, 0);
+    assert_eq!(b.itline(16), Ok(0));
+}
+
 /// USART3, USART4 and LPUART1 share line 29, which ITLINE29 shows at bits 0,
 /// 1 and 2.
 ///

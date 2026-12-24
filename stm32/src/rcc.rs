@@ -107,7 +107,8 @@
 //!
 //! RCC_CIER enables the clock ready interrupts: a flag in RCC_CIFR rises
 //! when its clock becomes ready while its enable is set, and RCC requests
-//! its interrupt while a flag is set. RCC_CICR clears them.
+//! its interrupt while a flag is set, the enable cleared since or not, as a
+//! revision B STM32G071 on a NUCLEO-G071RB does. RCC_CICR clears them.
 //!
 //! RCC_CFGR puts clocks out on the pins MCO and MCO2: see [`outputs`].
 //! RCC_CSR1 puts the LSI or the LSE out on LSCO: see the `lsco` module.

@@ -46,11 +46,10 @@
 //! [`microsim_core::peripheral::Peripheral::interrupt_sources`]), from the bit
 //! that the chip's description gives its interrupt on. The chip has the
 //! registers of the lines that its description gives SYSCFG.
-// TODO: measure on hardware: whether an ITLINE bit needs the source's
-// interrupt enable, or follows its flag alone (the model: it needs the
-// enable). The manual says only "set by hardware when there is corresponding
-// interrupt request pending and cleared by resetting the interrupt source
-// flags in the peripheral registers".
+//! The manual says only "set by hardware when there is corresponding interrupt
+//! request pending and cleared by resetting the interrupt source flags in the
+//! peripheral registers". A revision B STM32G071 on a NUCLEO-G071RB needs the
+//! enable too: ITLINE16 shows TIM3's UIF only while UIE is set.
 //!
 //! MEM_MODE reads as the boot mode after reset, main flash (00) in the
 //! model, which boots from nothing else (see [`crate::Config`]).
