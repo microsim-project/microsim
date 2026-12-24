@@ -1968,11 +1968,8 @@ impl Peripheral for Rcc {
         Ok(())
     }
 
-    /// The clock ready interrupt, while a flag is set.
-    // TODO: measure on hardware whether clearing a bit of RCC_CIER withdraws
-    // the request of a flag that is set. The manuals set a flag only while
-    // its enable is set, and the model requests the interrupt while any
-    // flag is set.
+    /// The clock ready interrupt, while a flag is set, its enable cleared
+    /// since or not.
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.cifr != 0 { 1 << self.irq } else { 0 }
     }
