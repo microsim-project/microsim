@@ -688,6 +688,26 @@ fn writing_one_clears_an_error_flag() {
     assert_eq!(read_ch(&mut chip, 0, AL1_CTRL) & (READ_ERROR | AHB_ERROR), 0);
 }
 
+/// The atomic clear of CTRL clears the error flags it names, and an atomic
+/// write of another field keeps them.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2, "Addr + 0x3000 :
+/// atomic bitmask clear on write", and table 125.
+#[test]
+fn an_atomic_write_of_ctrl_clears_only_the_error_flags_it_names() {
+    for ctrl in [AL1_CTRL, AL2_CTRL, AL3_CTRL, CTRL_TRIG] {
+        let mut chip = chip();
+        start(&mut chip, 0, 0x3000_0000, TO, 1, COPY);
+        at(&mut chip, START + 2);
+        write_ch(&mut chip, 0, ctrl + 0x3000, EN);
+        write_ch(&mut chip, 0, ctrl + 0x2000, HIGH_PRIORITY);
+        let held = read_ch(&mut chip, 0, AL1_CTRL);
+        assert_eq!(held & (READ_ERROR | HIGH_PRIORITY | EN), READ_ERROR | HIGH_PRIORITY);
+        write_ch(&mut chip, 0, ctrl + 0x3000, READ_ERROR);
+        assert_eq!(read_ch(&mut chip, 0, AL1_CTRL), held & !(READ_ERROR | AHB_ERROR));
+    }
+}
+
 // ---- interrupts ----
 
 /// A channel raises its interrupt "On the completion of each transfer
@@ -713,6 +733,28 @@ fn a_channel_raises_its_interrupt_when_it_completes() {
     assert_eq!(read(&mut chip, INTR), 0b001);
     write(&mut chip, INTR, 0b001);
     assert_eq!(read(&mut chip, INTS1), 0);
+}
+
+/// The atomic clear of INTR, INTS0 and INTS1 clears the channels it names, and
+/// no others.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2, "Addr + 0x3000 :
+/// atomic bitmask clear on write", and tables 138, 141 and 144.
+#[test]
+fn an_atomic_clear_clears_the_channels_interrupts_it_names() {
+    let mut chip = chip();
+    for channel in 0..4 {
+        start(&mut chip, channel, FROM, TO, 1, COPY);
+    }
+    write(&mut chip, INTE0, 0b1111);
+    write(&mut chip, INTE1, 0b1111);
+    at(&mut chip, START + 8);
+    for (register, clear, left) in
+        [(INTR, 0b0001, 0b1110), (INTS0, 0b0010, 0b1100), (INTS1, 0b0100, 0b1000)]
+    {
+        write(&mut chip, register + 0x3000, clear);
+        assert_eq!(read(&mut chip, INTR), left);
+    }
 }
 
 /// INTF0 forces IRQ 0's status until it is cleared.

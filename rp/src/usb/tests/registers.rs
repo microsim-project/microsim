@@ -116,7 +116,7 @@ fn a_1_clears_a_status_bit_and_so_does_the_atomic_clear() {
     for register in [SIE_STATUS, BUFF_STATUS, EP_ABORT_DONE, EP_STATUS_STALL_NAK] {
         for alias in [XOR, SET] {
             let error = bench.refused(register + alias, 1);
-            let what = "an atomic XOR or set of a register whose bits a write of 1 clears";
+            let what = "an atomic XOR or set of a bit that a write of 1 clears";
             assert!(error.contains(what), "{error}");
         }
     }

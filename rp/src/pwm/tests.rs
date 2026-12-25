@@ -417,6 +417,22 @@ fn a_wrap_raises_the_slices_interrupt() {
     assert_eq!(read(&mut chip, PWM + INTS), 0);
 }
 
+/// The atomic clear of INTR clears the slices it names, and no others.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Addr + 0x3000 : atomic
+/// bitmask clear on write". Section 4.5.2.7, as above.
+#[test]
+fn an_atomic_clear_clears_the_slices_it_names() {
+    let mut chip = chip();
+    start(&mut chip, 0, 9, 0, 0, 0);
+    let at = start(&mut chip, 1, 9, 0, 0, 0);
+    run_to(&mut chip, at + 12);
+    assert_eq!(read(&mut chip, PWM + INTR), 0b11);
+    write(&mut chip, PWM + EN, 0);
+    write(&mut chip, PWM + INTR + 0x3000, 0b10);
+    assert_eq!(read(&mut chip, PWM + INTR), 0b01);
+}
+
 /// The interrupt is requested from the edge after the wrap.
 // The datasheet does not say. The model raises it as the timer's alarms are.
 #[test]

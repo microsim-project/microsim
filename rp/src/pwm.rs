@@ -925,6 +925,13 @@ impl Block for Pwm {
     }
 
     /// The outputs are driven low by RESETS when it puts the PWM into reset.
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            INTR => !0,
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {
         *self = Pwm { resets: self.resets, ..Pwm::new(self.interrupt, self.outputs) };
     }

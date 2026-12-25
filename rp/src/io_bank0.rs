@@ -477,6 +477,14 @@ impl Block for IoBank0 {
     }
 
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
+    fn clears(&self, offset: u32) -> u32 {
+        // INTR0 to INTR3.
+        match offset {
+            INTR0..PROC0_INTE0 => !0,
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {
         *self = IoBank0::new(self.interrupt);
     }
@@ -961,6 +969,19 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
         chip.write(INTR1, Size::Word, EDGE_HIGH).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+    }
+
+    /// The atomic clear of INTR clears the edges it names, and no others.
+    ///
+    /// Section 2.1.2: "Addr + 0x3000 : atomic bitmask clear on write". Table
+    /// 288: a write of 1 clears an edge.
+    #[test]
+    fn an_atomic_clear_clears_the_edges_it_names() {
+        let (mut chip, host) = chip();
+        drive(&mut chip, host, Drive::Low);
+        drive(&mut chip, host, Drive::High);
+        chip.write(INTR1 + 0x3000, Size::Word, EDGE_LOW).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
     }
 
     /// An edge counts that comes at the very time of a read, but after it.

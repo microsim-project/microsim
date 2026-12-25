@@ -742,6 +742,26 @@ fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover() {
     assert_eq!(read(&mut chip, FDEBUG), 0);
 }
 
+/// The atomic clear of FDEBUG and IRQ clears the flags it names, and no
+/// others.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Addr + 0x3000 : atomic
+/// bitmask clear on write". Tables 379 and 383: "Write 1 to clear".
+#[test]
+fn an_atomic_clear_clears_the_flags_it_names() {
+    let (mut chip, _) = chip();
+    for word in 0..5 {
+        write(&mut chip, TXF0, word);
+        write(&mut chip, TXF0 + 4, word);
+    }
+    assert_eq!(read(&mut chip, FDEBUG), 0b11 << 16, "TXOVER of SM0 and SM1");
+    write(&mut chip, FDEBUG + 0x3000, 1 << 16);
+    assert_eq!(read(&mut chip, FDEBUG), 1 << 17);
+    write(&mut chip, IRQ_FORCE, 0b101);
+    write(&mut chip, IRQ + 0x3000, 0b100);
+    assert_eq!(read(&mut chip, IRQ), 0b001);
+}
+
 /// Joined to TX, the TX FIFO takes eight words and the RX FIFO is full and
 /// empty at once. A change of the join empties the FIFOs.
 ///

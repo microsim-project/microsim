@@ -1412,6 +1412,9 @@ mod tests {
         assert_eq!(read(&mut chip, CR), ENABLED);
         let write_only = "a read of the write-only UARTICR";
         assert_eq!(chip.read(UART0 + ICR, Size::Word), Err(unmodelled(write_only)));
+        // Section 2.1.2: the alias is a "read-modify-write" for the UART.
+        let cleared = chip.write(UART0 + 0x3000 + ICR, Size::Word, TX);
+        assert_eq!(cleared, Err(unmodelled(write_only)));
         for (offset, name) in [(0x04, "UARTRSR"), (0x20, "UARTILPR"), (0xFE0, "UARTPERIPHID0")] {
             let register = Some(name.into());
             assert_eq!(

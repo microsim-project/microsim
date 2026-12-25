@@ -176,6 +176,13 @@ impl Block for Xosc {
     }
 
     /// RESETS has no reset for the crystal oscillator.
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            STATUS => !0,
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {}
 
     fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
@@ -423,6 +430,22 @@ mod tests {
             Err(unmodelled("an invalid FREQ_RANGE"))
         );
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// The atomic clear of BADWRITE clears it, and that of another bit does
+    /// not.
+    ///
+    /// Section 2.1.2: "Addr + 0x3000 : atomic bitmask clear on write". Table
+    /// 261: BADWRITE is WC.
+    #[test]
+    fn an_atomic_clear_of_badwrite_clears_it() {
+        let mut chip = chip();
+        chip.write(STARTUP, Size::Word, 47).unwrap();
+        chip.write(CTRL, Size::Word, 0x123_AA0).unwrap();
+        chip.write(STATUS + 0x3000, Size::Word, 1).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        chip.write(STATUS + 0x3000, Size::Word, 1 << 24).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
     }
 
     /// An invalid value in ENABLE of CTRL enables the oscillator and sets

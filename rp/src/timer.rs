@@ -255,6 +255,13 @@ impl Block for Timer {
         Ok(())
     }
 
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            ARMED | INTR => !0,
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {
         *self = Timer { resets: self.resets, ..Timer::new(self.interrupts) };
     }
@@ -498,6 +505,25 @@ mod tests {
         chip.write(INTR, Size::Word, 0b0100).unwrap();
         assert_eq!(chip.read(INTR, Size::Word), Ok(0b0010));
         assert_eq!(chip.read(INTS, Size::Word), Ok(0));
+    }
+
+    /// The atomic clear of ARMED and INTR clears the alarms it names, and no
+    /// others.
+    ///
+    /// Section 2.1.2: "Addr + 0x3000 : atomic bitmask clear on write". Tables
+    /// 557 and 562: a write of 1 clears a bit.
+    #[test]
+    fn an_atomic_clear_disarms_and_clears_the_alarms_it_names() {
+        let mut chip = chip();
+        for alarm in 0..3 {
+            chip.write(ALARM0 + 4 * alarm, Size::Word, 10).unwrap();
+        }
+        chip.write(ARMED + 0x3000, Size::Word, 0b001).unwrap();
+        assert_eq!(chip.read(ARMED, Size::Word), Ok(0b110));
+        run(&mut chip, 20);
+        assert_eq!(chip.read(INTR, Size::Word), Ok(0b110));
+        chip.write(INTR + 0x3000, Size::Word, 0b010).unwrap();
+        assert_eq!(chip.read(INTR, Size::Word), Ok(0b100));
     }
 
     /// A forced interrupt is requested without an alarm.

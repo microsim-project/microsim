@@ -517,8 +517,11 @@ impl Block for Usb {
         Ok(())
     }
 
-    fn clears(&self, offset: u32) -> bool {
-        matches!(offset, SIE_STATUS | BUFF_STATUS | EP_ABORT_DONE | EP_STATUS_STALL_NAK)
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            SIE_STATUS | BUFF_STATUS | EP_ABORT_DONE | EP_STATUS_STALL_NAK => !0,
+            _ => 0,
+        }
     }
 
     fn reset(&mut self) {

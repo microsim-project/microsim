@@ -156,11 +156,12 @@ pub(crate) trait Block: Send + 'static {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
 
-    /// Whether the register at `offset` has a bit cleared by a write of 1 to
-    /// it (the type WC). A write at its alias for the atomic clear then clears
-    /// the bits it names too.
-    fn clears(&self, _offset: u32) -> bool {
-        false
+    /// The bits of the register at `offset` that a write of 1 clears (the
+    /// type WC), or `!0` if no write changes the others. A write at the alias
+    /// for the atomic clear clears those it names, and one at any alias keeps
+    /// those it does not.
+    fn clears(&self, _offset: u32) -> u32 {
+        0
     }
 
     /// Return to the state after reset. RESETS holds the peripheral in
@@ -215,8 +216,8 @@ pub(crate) trait Block: Send + 'static {
 /// 0x3000, where a write is an "atomic XOR", "atomic bitmask set" and "atomic
 /// bitmask clear" of the register (section 2.1.2). The datasheet does not
 /// say what a read there gives, so that is a fault. The change is made
-/// from what a read of the register gives. Of a register whose bits a 1
-/// clears, only the bitmask clear has a model: see [`Block::clears`].
+/// from what a read of the register gives. A bit that a write of 1 clears
+/// only has a model for the bitmask clear: see [`Block::clears`].
 // TODO: UART, SPI, I2C and SSI have the aliases from "a bus interposer,
 // which translates upstream atomic writes into downstream read-modify-write
 // sequences" and "extends the access time by two system clock cycles".
@@ -297,20 +298,22 @@ impl<B: Block> MemoryMapped for Bus<B> {
         let held = |bus: &mut Self, cx: &mut BusCx| {
             bus.block.read(offset, cx).map_err(|refused| bus.fault(address, refused))
         };
+        let clears = self.block.clears(offset);
         let new = match alias {
             0 => replicated,
-            3 if self.block.clears(offset) => replicated,
-            _ if self.block.clears(offset) => {
+            1 | 2 if replicated & clears != 0 => {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "an atomic XOR or set of a register whose bits a write of 1 clears",
+                    what: "an atomic XOR or set of a bit that a write of 1 clears",
                 });
             }
-            1 => held(self, cx)? ^ replicated,
-            2 => held(self, cx)? | replicated,
-            _ => held(self, cx)? & !replicated,
+            _ if clears == !0 => replicated,
+            1 => held(self, cx)? & !clears ^ replicated,
+            2 => held(self, cx)? & !clears | replicated,
+            _ => held(self, cx)? & !clears & !replicated | replicated & clears,
         };
         if in_reset {
-            let unchanged = held(self, cx)? == new;
+            // A flag that is clear in reset stays so, whatever is written.
+            let unchanged = (held(self, cx)? ^ new) & !clears == 0;
             self.block.reset();
             return match unchanged || self.block.write_in_reset(offset, new) {
                 true => Ok(()),
@@ -396,24 +399,46 @@ mod tests {
     const BASE: u32 = 0x4000_0000;
     const RESETS: u32 = 0x4000_C000;
 
-    /// Two registers that hold what was last written to them.
+    /// A register with [`FLAGS`], which a write of 1 clears, beside plain bits.
+    const MIXED: u32 = 0x10;
+    /// A write sets the flags it names.
+    const RAISE: u32 = 0x14;
+    const FLAGS: u32 = 0xFF00;
+
+    /// Two registers that hold what was last written to them, and `MIXED` and
+    /// `RAISE`.
     #[derive(Default)]
     struct Plain {
         registers: [u32; 2],
+        mixed: u32,
     }
 
     impl Block for Plain {
         fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+            if offset == MIXED {
+                return Ok(self.mixed);
+            }
             self.registers.get((offset / 4) as usize).copied().ok_or(Refused::NoModel)
         }
 
         fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
-            *self.registers.get_mut((offset / 4) as usize).ok_or(Refused::NoModel)? = value;
+            match offset {
+                MIXED => self.mixed = self.mixed & FLAGS & !value | value & !FLAGS,
+                RAISE => self.mixed |= value & FLAGS,
+                _ => {
+                    let register = self.registers.get_mut((offset / 4) as usize);
+                    *register.ok_or(Refused::NoModel)? = value;
+                }
+            }
             Ok(())
         }
 
+        fn clears(&self, offset: u32) -> u32 {
+            if offset == MIXED { FLAGS } else { 0 }
+        }
+
         fn reset(&mut self) {
-            self.registers = [0; 2];
+            *self = Plain::default();
         }
     }
 
@@ -530,6 +555,59 @@ mod tests {
         chip.write(BASE + 0x3004, Size::Word, 0x0000_F001).unwrap();
         assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0x8000_00F0));
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
+    }
+
+    /// The atomic clear clears the flags it names of those that a write of 1
+    /// clears, and keeps the others.
+    ///
+    /// Section 2.1.2: the aliases allow "individual fields of a control
+    /// register to be modified". The datasheet's USB example clears its flags
+    /// so (section 4.1.3).
+    #[test]
+    fn an_atomic_clear_clears_the_flags_it_names_and_keeps_the_others() {
+        let mut chip = chip(false);
+        chip.write(BASE + MIXED, Size::Word, 0x0F).unwrap();
+        chip.write(BASE + RAISE, Size::Word, 0x0700).unwrap();
+        chip.write(BASE + 0x3000 + MIXED, Size::Word, 0x0201).unwrap();
+        assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0x050E));
+    }
+
+    /// A write at any alias keeps the flags that it does not name.
+    ///
+    /// Section 2.1.2, as above.
+    #[test]
+    fn a_write_at_an_alias_keeps_the_flags_it_does_not_name() {
+        let mut chip = chip(false);
+        chip.write(BASE + RAISE, Size::Word, 0x0700).unwrap();
+        chip.write(BASE + 0x2000 + MIXED, Size::Word, 0x0F).unwrap();
+        assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0x070F));
+        chip.write(BASE + 0x1000 + MIXED, Size::Word, 0x3C).unwrap();
+        assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0x0733));
+        chip.write(BASE + 0x3000 + MIXED, Size::Word, 0x03).unwrap();
+        assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0x0730));
+    }
+
+    /// An atomic XOR or set of a flag that a write of 1 clears faults as not
+    /// modelled. The datasheet does not say what it does.
+    #[test]
+    fn an_atomic_xor_or_set_of_a_flag_that_a_1_clears_is_not_modelled() {
+        let mut chip = chip(false);
+        let what = "an atomic XOR or set of a bit that a write of 1 clears";
+        for alias in [0x1000, 0x2000] {
+            let written = chip.write(BASE + alias + MIXED, Size::Word, 0x0100);
+            assert_eq!(written, Err(unmodelled(what)));
+        }
+    }
+
+    /// Clearing flags of a peripheral that is held in reset is harmless: they
+    /// are clear, whether the write is taken or ignored.
+    #[test]
+    fn clearing_flags_in_reset_is_harmless() {
+        let mut chip = chip(true);
+        assert_eq!(chip.write(BASE + MIXED, Size::Word, FLAGS), Ok(()));
+        assert_eq!(chip.write(BASE + 0x3000 + MIXED, Size::Word, FLAGS), Ok(()));
+        chip.write(RESETS + 0x3000, Size::Word, 1).unwrap();
+        assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0));
     }
 
     /// A read at an alias for atomic access faults as not modelled.

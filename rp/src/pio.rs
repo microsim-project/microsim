@@ -829,6 +829,13 @@ impl Block for Pio {
 
     /// The dividers restart with the block, and its interrupts change
     /// when it is next looked at.
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            FDEBUG | IRQ => !0,
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {
         *self = Pio {
             resets: self.resets,

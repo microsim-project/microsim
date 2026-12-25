@@ -2,6 +2,14 @@
 
 What changes for users of `microsim-rp`.
 
+## 0.2.1 (unreleased)
+
+- RP2040: a write at the alias for the atomic clear clears the flags it names of
+  a register whose bits a write of 1 clears, such as the timer's INTR. Before,
+  it cleared all the others instead. That was so for the timer, the PWM, the
+  PIOs, the DMA, IO_BANK0 and the XOSC. An atomic XOR or set of such a flag is a
+  fault.
+
 ## 0.2.0
 
 Runs firmware built with the Pico SDK, also as a USB device, and builds the

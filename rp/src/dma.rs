@@ -933,6 +933,22 @@ impl Block for Dma {
         written
     }
 
+    fn clears(&self, offset: u32) -> u32 {
+        match offset {
+            INTR | INTS0 | INTS1 => !0,
+            // CTRL, in each of a channel's aliases.
+            _ if offset < CHANNEL * CHANNELS as u32
+                && matches!(
+                    ALIASES[(offset % CHANNEL / 0x10) as usize][(offset % 0x10 / 4) as usize],
+                    Csr::Ctrl
+                ) =>
+            {
+                READ_ERROR | WRITE_ERROR
+            }
+            _ => 0,
+        }
+    }
+
     fn reset(&mut self) {
         let new = Dma::new(self.interrupts, self.dreqs, self.wraps);
         *self = Dma { resets: self.resets, requests: self.requests, served: self.served, ..new };

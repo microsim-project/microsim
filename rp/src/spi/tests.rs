@@ -946,6 +946,9 @@ fn the_fifos_ends_and_the_read_only_registers_are_not_modelled() {
     }
     let what = "a read of the write-only SSPICR";
     assert_eq!(chip.read(SPI0 + ICR, Size::Word), Err(unmodelled(what)));
+    // Section 2.1.2: the alias is a "read-modify-write" for the SPI.
+    let cleared = chip.write(SPI0 + 0x3000 + ICR, Size::Word, 1);
+    assert_eq!(cleared, Err(unmodelled(what)));
 }
 
 const DMA: u32 = 0x5000_0000;
