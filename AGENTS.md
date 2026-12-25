@@ -165,8 +165,9 @@ Every published crate has a `CHANGELOG.md`.
   the same API, as it can make a user's test fail.
 - Refactoring, tests and documentation get none.
 - Entries go under the next version, at the top, marked "(unreleased)".
-- `microsim/CHANGELOG.md` gets its entries at the release, from the summaries of
-  the crates.
+- `microsim/CHANGELOG.md` gets a simple entry in she shape of "core: Bump to
+  0.2", which at the time of release is expanded to a high summary entry of the
+  changes in the crate.
 
 Each published crate has a version of its own, apart from `microsim` and
 `microsim-cli`, which share the one in the root `Cargo.toml`.
