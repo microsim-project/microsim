@@ -9,6 +9,11 @@ What changes for users of `microsim-rp`.
   it cleared all the others instead. That was so for the timer, the PWM, the
   PIOs, the DMA, IO_BANK0 and the XOSC. An atomic XOR or set of such a flag is a
   fault.
+- RP2040: models the ADC, which converts the voltages of GPIO26 to GPIO29 and of
+  the temperature sensor, once, free-running or in a round robin, with its FIFO,
+  interrupt and DREQ_ADC. `rp2040::Config::temperature`, or the `Die` that is
+  the handle of a part built by name, gives the chip's temperature. Before,
+  touching the ADC was a fault.
 
 ## 0.2.0
 

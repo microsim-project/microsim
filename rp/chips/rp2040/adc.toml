@@ -1,15 +1,18 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From ADC. Nothing is checked.
+# From ADC. The registers are checked against the RP2040 datasheet, build
+# 4c5ccacb2c2f: table 588 has their offsets, and tables 589 to 597 their
+# fields and reset values. FIFO resets to "undef".
 
 interrupts = ["IRQ_FIFO"]
 
 [register]
-CS = { offset = 0x00, reset = 0x0000_0000 }
-RESULT = { offset = 0x04, reset = 0x0000_0000 }
-FCS = { offset = 0x08, reset = 0x0000_0000 }
-FIFO = { offset = 0x0C, reset = 0x0000_0000 }
-DIV = { offset = 0x10, reset = 0x0000_0000 }
-INTR = { offset = 0x14, reset = 0x0000_0000 }
-INTE = { offset = 0x18, reset = 0x0000_0000 }
-INTF = { offset = 0x1C, reset = 0x0000_0000 }
-INTS = { offset = 0x20, reset = 0x0000_0000 }
+CS = { offset = 0x00, reset = 0x0000_0000, checked = true }
+RESULT = { offset = 0x04, reset = 0x0000_0000, checked = true }
+# Table 591 gives EMPTY a reset of 0, but the FIFO is empty after reset.
+FCS = { offset = 0x08, reset = 0x0000_0100, checked = true }
+FIFO = { offset = 0x0C, reset = "0b0000_0000_0000_0000_X000_XXXX_XXXX_XXXX", checked = true }
+DIV = { offset = 0x10, reset = 0x0000_0000, checked = true }
+INTR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+INTE = { offset = 0x18, reset = 0x0000_0000, checked = true }
+INTF = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+INTS = { offset = 0x20, reset = 0x0000_0000, checked = true }

@@ -8,9 +8,9 @@
 
 use std::fmt;
 
-use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
+use microsim_core::part::{self, Blueprint, Handle, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::Segment;
@@ -92,7 +92,7 @@ impl Blueprint for Rp2040 {
     }
 
     /// The chip with the boot ROM's image from `firmware`, which must hold
-    /// that alone.
+    /// that alone. The part's handle is its [`Die`].
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -112,7 +112,9 @@ impl Blueprint for Rp2040 {
             [rom] => &rom.data,
             _ => return error("its boot ROM's image is given more than once".into()),
         };
-        let config = self.config.with_rom(rom);
-        part::place::<microsim_arm::Cpu>(config, reference, wiring, &[], sim)
+        let die = Die::new(sim);
+        let config = self.config.with_rom(rom).temperature(die.temperature().clone());
+        let part = part::place::<microsim_arm::Cpu>(config, reference, wiring, &[], sim)?;
+        Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

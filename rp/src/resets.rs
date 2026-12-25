@@ -153,6 +153,14 @@ impl Block for Resets {
                 }
                 let usb_held = (shared.held ^ value) & usb != 0;
                 let usb_held = usb_held.then_some((shared.usb, value & usb != 0));
+                // The ADC in reset requests no DMA transfers, and needs no
+                // clock.
+                let adc = (!shared.held & value & bit("ADC").expect("RESETS has the ADC") != 0)
+                    .then(|| {
+                        shared.adc_enabled = false;
+                        shared.adc_resets += 1;
+                        shared.adc
+                    });
                 // The pins' edges count from when IO_BANK0 leaves reset.
                 if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
                     shared.bank0_released = now;
@@ -172,6 +180,9 @@ impl Block for Resets {
                 }
                 for outputs in quiet_i2cs {
                     outputs.quiet(cx);
+                }
+                if let Some(adc) = adc {
+                    adc.quiet(cx);
                 }
                 if let Some((net, held)) = usb_held {
                     net.drive(held, cx);

@@ -186,9 +186,7 @@ impl Outputs {
     /// Have the DREQs carry no characters, as after reset.
     pub(crate) fn quiet(&self, cx: &mut BusCx) {
         for dreq in &self.dreqs {
-            if dreq.words(cx.nets) != 0 {
-                dreq.offer(0, cx);
-            }
+            dreq.quiet(cx);
         }
     }
 }

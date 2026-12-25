@@ -2,6 +2,7 @@
 //!
 //! So far this is the RP2040, in [`rp2040`].
 
+mod adc;
 pub mod blueprint;
 mod bus;
 mod chip_reset;
@@ -132,6 +133,15 @@ struct Shared {
     usb_resets: u32,
     /// What tells the USB controller that it is held in reset.
     usb: usb::Held,
+    /// The clock domain of the ADC, which the clock generators run while
+    /// `clk_adc` is at 48 MHz.
+    clk_adc: DomainId,
+    /// The ADC was enabled when its registers were last written.
+    adc_enabled: bool,
+    /// How often RESETS has put the ADC into reset.
+    adc_resets: u32,
+    /// DREQ_ADC.
+    adc: dreq::Dreq,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
 }
@@ -156,6 +166,8 @@ struct Outputs {
     clocks: [clocks::outputs::Wire; 4],
     /// What tells the USB controller that it is held in reset.
     usb: usb::Held,
+    /// DREQ_ADC.
+    adc: dreq::Dreq,
 }
 
 impl Shared {
@@ -173,7 +185,7 @@ impl Shared {
         rosc_hz: u64,
         crystal: oscillator::Pins,
     ) -> Shared {
-        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb } = outputs;
+        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb, adc } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
@@ -227,6 +239,10 @@ impl Shared {
             usb_attached: false,
             usb_resets: 0,
             usb,
+            clk_adc: DomainId::CHIP,
+            adc_enabled: false,
+            adc_resets: 0,
+            adc,
             cache: xip_ctrl::Cache::default(),
         }
     }

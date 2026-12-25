@@ -1,6 +1,6 @@
-//! The DREQs of the FIFOs of the PIO blocks, the SPIs, the UARTs and the I2Cs,
-//! and of the PWM's wraps, which pace the DMA's channels: nets inside the chip
-//! (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
+//! The DREQs of the FIFOs of the PIO blocks, the SPIs, the UARTs, the I2Cs and
+//! the ADC, and of the PWM's wraps, which pace the DMA's channels: nets inside
+//! the chip (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
 //!
 //! The DMA keeps a counter for each channel, which "Each 1-clock pulse on
 //! the dreq signal will increment", and spends one count on each transfer
@@ -47,8 +47,8 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 /// of 32.
 const BITS: usize = 6;
 
-/// A DREQ of a FIFO of a PIO block, an SPI, a UART or an I2C, and whether a
-/// busy DMA channel is paced by it.
+/// A DREQ of a FIFO of a PIO block, an SPI, a UART, an I2C or the ADC, and
+/// whether a busy DMA channel is paced by it.
 #[derive(Clone, Copy)]
 pub(crate) struct Dreq {
     /// The number of words, a bit on each, the lowest first. The block
@@ -85,6 +85,13 @@ impl Dreq {
     pub(crate) fn offer(&self, words: usize, cx: &mut BusCx) {
         for (bit, &(_, driver)) in self.words.iter().enumerate() {
             cx.drive(driver, if words >> bit & 1 != 0 { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Have the DREQ carry no words, as after reset.
+    pub(crate) fn quiet(&self, cx: &mut BusCx) {
+        if self.words(cx.nets) != 0 {
+            self.offer(0, cx);
         }
     }
 

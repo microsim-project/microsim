@@ -207,11 +207,14 @@ size = 0x1000
 interrupts = { IRQ = 24 }
 checked = true
 
+# Section 2.2.2 gives ADC_BASE, and section 2.1.2 the 4 kB. Table 81 gives the
+# interrupt.
 [peripheral.ADC]
 kind = "adc"
 base = 0x4004_C000
 size = 0x1000
 interrupts = { IRQ_FIFO = 22 }
+checked = true
 
 # Section 2.2.2 gives PWM_BASE, and section 2.1.2 the 4 kB. Table 81 gives the
 # interrupt.
@@ -528,8 +531,8 @@ checked = true
 #
 # "RP2040 requires five separate power supplies" (section 2.9). Tables 636 to
 # 641 have the digital IO of every pad on IOVDD but the USB's, which is on
-# USB_VDD and has no model. No voltage of the other four has an effect on what
-# is modelled.
+# USB_VDD. Of the other four, only ADC_AVDD has an effect on what is modelled:
+# the ADC measures against it.
 #
 # The ranges are those of table 655. It gives IOVDD and VREG_VIN two typical
 # voltages, 1.8 V and 3.3 V, which are left out.

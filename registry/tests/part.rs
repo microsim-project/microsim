@@ -300,6 +300,17 @@ fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
     }
 }
 
+/// The RP2040 has the sensor too, and is built with the image of its boot ROM.
+#[test]
+fn an_rp2040_built_by_name_has_a_die() {
+    let (mut sim, rails, _) = board();
+    let u1 = part("RP2040")
+        .and_then(|part| part.memory("rom", &[0; 0x4000]))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(u1.handle::<Die>().is_ok());
+}
+
 /// RST/NMI is on VCC, as SLAU144K table 2-3 has a board pull it up.
 #[test]
 fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {

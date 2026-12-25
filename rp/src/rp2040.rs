@@ -36,7 +36,8 @@
 //! data lines. Once the second stage has set the SSI up, the flash is
 //! memory in the XIP address window, behind the XIP cache, and the chip
 //! runs the code there. The USB controller is a full-speed device on the pins
-//! of [`USB`].
+//! of [`USB`]. The ADC converts the voltages of GPIO26 to GPIO29 and of the
+//! temperature sensor.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -64,9 +65,10 @@ use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
-use microsim_core::sim::{self};
+use microsim_core::sim::{self, Measured};
 use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, set_param};
 
+use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
@@ -218,18 +220,29 @@ pub struct Config {
     pub device: &'static Chip,
     rom: Vec<u8>,
     params: Params,
+    temperature: Option<Measured<f64>>,
 }
 
 impl Config {
     /// The part `device` with `rom` as its boot ROM, and its parameters as the
     /// simulation chooses them.
     pub fn new(device: &'static Chip, rom: &[u8]) -> Config {
-        Config { device, rom: rom.to_vec(), params: Params::default() }
+        Config { device, rom: rom.to_vec(), params: Params::default(), temperature: None }
     }
 
     /// The same chip with `rom` as its boot ROM.
     pub(crate) fn with_rom(self, rom: &[u8]) -> Config {
         Config { rom: rom.to_vec(), ..self }
+    }
+
+    /// The temperature of the chip's die in °C, which its temperature sensor
+    /// measures.
+    ///
+    /// It is one value for the whole run, or a [`Quantity`](sim::Quantity) that
+    /// changes. Without it, converting the sensor is a fault.
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
+        self
     }
 
     /// Set the parameter `symbol` of the chip's description, such as `"RPU"`,
@@ -383,6 +396,10 @@ struct Context<'a, 'b> {
     dpsram: (u32, u32),
     /// The peripheral that `clk_usb` clocks, once it is added.
     on_clk_usb: Option<PeripheralId>,
+    /// The ADC's supply, its DREQ and the temperature that its sensor measures.
+    adc: (adc::Supply, Dreq, Option<Measured<f64>>),
+    /// The peripheral that `clk_adc` clocks, once it is added.
+    on_clk_adc: Option<PeripheralId>,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -499,7 +516,7 @@ fn add_pwm(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the DMA, with its interrupts IRQ_0 and IRQ_1, and the DREQs of the
-/// PIO blocks, the SPIs and the PWM, numbered as table 120 has them.
+/// peripherals with a model, numbered as table 120 has them.
 fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
@@ -507,7 +524,8 @@ fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         0..16 => cx.dreqs[dreq / 8][dreq % 8],
         16..20 => cx.spi[(dreq - 16) / 2].dreqs[dreq % 2],
         20..24 => cx.uart[(dreq - 20) / 2].dreqs[dreq % 2],
-        _ => cx.i2c[(dreq - 24) / 2].dreqs[dreq % 2],
+        24..28 => cx.i2c[(dreq - 24) / 2].dreqs[dreq % 2],
+        _ => cx.adc.1,
     });
     let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
     let dma = Bus { block, names: rules.names, reset: rules.reset };
@@ -526,6 +544,17 @@ fn add_usb(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let id = cx.builder.peripheral(name, range.0, range.1, usb);
     cx.builder.claim(id, start, start + (size - 1));
     cx.on_clk_usb = Some(id);
+}
+
+/// Add the ADC.
+fn add_adc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the ADC's description has one interrupt")
+    };
+    let (supply, dreq, temperature) = cx.adc.clone();
+    let block = Adc::new(interrupt, supply, temperature, dreq);
+    let adc = Bus { block, names: rules.names, reset: rules.reset };
+    cx.on_clk_adc = Some(cx.builder.peripheral(name, range.0, range.1, Async::new(adc, adc::run)));
 }
 
 /// Add a PLL: the system PLL, or else the USB PLL.
@@ -557,6 +586,7 @@ fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
+        "adc" => model(adc::REGISTERS, add_adc),
         "clocks" => model(clocks::REGISTERS, add_clocks),
         "dma" => model(dma::REGISTERS, add_dma),
         "io_bank0" => model(io_bank0::REGISTERS, add_io_bank0),
@@ -657,6 +687,9 @@ impl Describe for Config {
         });
         let supplies = chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part));
         let regulator = chip_reset::Output::new(sim, &supplies, &wiring.supplies);
+        let Some(rails) = wiring.rails else { return error("it is on no rails") };
+        let adc_supply = adc::Supply::new(rails, &supplies, &wiring.supplies);
+        let adc_dreq = adc::dreq(sim);
         // The USB controller drives its pins, so it needs their nets first.
         let mut pins = wiring.pads;
         let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.add_net(name)));
@@ -681,6 +714,8 @@ impl Describe for Config {
             dpsram,
             on_clk_peri: Vec::new(),
             on_clk_usb: None,
+            adc: (adc_supply, adc_dreq, self.temperature),
+            on_clk_adc: None,
         };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
@@ -699,8 +734,7 @@ impl Describe for Config {
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
         }
-        let Context { mut builder, sim, on_clk_peri, on_clk_usb, .. } = cx;
-        let Some(rails) = wiring.rails else { return error("it is on no rails") };
+        let Context { mut builder, sim, on_clk_peri, on_clk_usb, on_clk_adc, .. } = cx;
         // A pin is on the board's net, if the board gives one.
         let mut net = |name| {
             let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
@@ -722,7 +756,8 @@ impl Describe for Config {
                 pads: pins,
             }));
         }
-        let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb: usb_held };
+        let outputs =
+            Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb: usb_held, adc: adc_dreq };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
@@ -730,12 +765,16 @@ impl Describe for Config {
             for id in on_clk_peri {
                 chip.place(id, clk_peri);
             }
-            // It is off until the clock generators run it.
+            // These are off until the clock generators run them.
             let clk_usb = chip.add_oscillator(clocks::USB_HZ, false);
             if let Some(id) = on_clk_usb {
                 chip.place(id, clk_usb);
             }
-            Shared { clk_peri, clk_usb, ..shared }
+            let clk_adc = chip.add_oscillator(clocks::USB_HZ, false);
+            if let Some(id) = on_clk_adc {
+                chip.place(id, clk_adc);
+            }
+            Shared { clk_peri, clk_usb, clk_adc, ..shared }
         });
         reset::add(sim, &mut builder, run, &characteristics);
         for (pin, net) in fixed {
