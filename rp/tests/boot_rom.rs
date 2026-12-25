@@ -91,7 +91,18 @@ fn pico(image: &[u8]) -> Standalone {
 
 /// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired`
 /// names on its pins.
-fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) -> Standalone {
+fn pico_with(sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) -> Standalone {
+    pico_of(Config::new(device(), &boot_rom()), sim, image, wired, rails)
+}
+
+/// A Pico as [`pico_with`] makes it, with its chip as `config` has it.
+fn pico_of(
+    config: Config,
+    mut sim: Sim,
+    image: &[u8],
+    wired: &[(&str, NetId)],
+    rails: Rails,
+) -> Standalone {
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
@@ -105,7 +116,7 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) 
     // data pin high, which is a read from FFFFFFh, beyond its memory. The ROM
     // ignores what it samples then.
     sim.allow_on(FindingKind::UnknownInput, r#do);
-    let mut chip = Mcu::builder("U1", Config::new(device(), &boot_rom()));
+    let mut chip = Mcu::builder("U1", config);
     let ends = rp2040::CRYSTAL.map(|name| sim.add_net(name));
     let mut y1 = sim.build_component("Y1", None);
     let on = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
@@ -444,4 +455,35 @@ fn firmware_written_with_the_pico_sdk_is_a_serial_port_on_the_picos_usb() {
     let findings = chip.sim.findings();
     let from_flash = [FindingKind::FloatingInput, FindingKind::UnknownInput];
     assert!(findings.iter().all(|finding| from_flash.contains(&finding.kind)));
+}
+
+/// Firmware written with the Pico SDK, unchanged, measures the voltages on
+/// GPIO26 and GPIO27 and the chip's temperature, and prints the results.
+///
+/// The firmware, `firmware/sdk/measure.c`, converts each once, and then has the
+/// DMA take 8 samples of the two pins in turn, as 8 bits. RP2040-datasheet
+/// build 4c5ccacb2c2f section 4.9.5: 891 is the result at 20.1 °C. The others
+/// are of 4096 steps in 3.3 V.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_measures_voltages_and_the_temperature() {
+    let mut sim = Sim::new();
+    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let [a0, a1] = ["A0", "A1"].map(|name| sim.add_net(name));
+    sim.add_source(a0, rails.gnd, 1.0);
+    sim.add_source(a1, rails.gnd, 2.5);
+    let config = Config::new(device(), &boot_rom()).temperature(20.1);
+    let image = flash_image(include_bytes!("firmware/measure.elf"));
+    let mut chip = pico_of(config, sim, &image, &[("GPIO26", a0), ("GPIO27", a1)], rails);
+    let expected = "1241\r\n3103\r\n891\r\n".to_string() + &"77\r\n193\r\n".repeat(4);
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.add_component("adapter", None);
+    chip.sim.set_rails(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
+    let length = expected.len();
+    let session = bench.spawn(|_| async move { adapter.receive_bytes(length).await });
+    chip.sim.advance_to(Time::from_ms(50)).unwrap();
+    let printed = chip.sim.take_result(&session).expect("the firmware printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }
