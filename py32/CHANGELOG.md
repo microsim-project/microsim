@@ -6,6 +6,9 @@ What changes for users of `microsim-py32`.
 
 - PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
   device.
+- PY32F07x: A request without data ends without DataEnd too, and sets SetupEnd.
+  USB_INTRE ignores the enables of endpoints 6 and 7, which are not there, and
+  INMAXP and OUTMAXP can be written as half-words.
 - PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
 - PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
 - FLASH_ACR takes its reserved bits as Puya's SVD has them too.

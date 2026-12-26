@@ -218,6 +218,35 @@ fn the_registers_take_bytes_and_whole_words_and_give_bytes() {
     assert_eq!(bytes, [0x04, 0x02, 0x20]);
 }
 
+/// RM section 34.5: writes are "on a byte (byte) or word (word) basis". The
+/// Rust crate musb, with which py32-hal runs on a PY32F072, writes INMAXP and
+/// OUTMAXP as half-words. The model takes these, and no others.
+#[test]
+fn a_maximum_packet_size_can_be_written_as_a_half_word() {
+    let mut bus = Bus::attached();
+    bus.set(reg::FRAME + 2, 1);
+    for register in [reg::INEPX_CSR, reg::OUTEPX_CSR] {
+        bus.b.mcu.write(USB + register + 2, Size::Half, 8).unwrap();
+        assert_eq!(bus.get(register + 2), 8);
+        assert!(bus.b.mcu.write(USB + register, Size::Half, 0).is_err());
+        assert!(bus.b.mcu.write(USB + register + 2, Size::Half, 0x0108).is_err());
+    }
+}
+
+/// RM section 34.5.3 reserves the bits of USB_INTRE where endpoints 6 and 7
+/// would be. An enable of an interrupt that cannot come has no effect, and the
+/// Rust crate musb sets them. The other reserved bits are a fault.
+#[test]
+fn the_interrupts_of_endpoints_that_are_not_there_can_be_enabled() {
+    let mut bus = Bus::new();
+    bus.set(reg::INTRE + 1, 0xFE);
+    bus.set(reg::INTRE + 2, 0xFF);
+    assert_eq!([1, 2].map(|byte| bus.get(reg::INTRE + byte)), [0x3E, 0x3F]);
+    for (byte, value) in [(0, 0x10), (1, 0x01), (3, 0x01)] {
+        assert!(bus.b.mcu.write(USB + reg::INTRE + byte, Size::Byte, value).is_err());
+    }
+}
+
 /// AN1033E V1.7 section 15: "The USB 48MHz clock must be turned on first."
 #[test]
 fn an_access_without_the_plls_clock_is_a_fault() {

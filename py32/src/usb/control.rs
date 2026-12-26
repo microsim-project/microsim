@@ -4,6 +4,12 @@
 //! or a STALL. The controller tells its stages apart by the request's direction
 //! and by DataEnd. A write of USB_EP0CSR after the host gave the transfer up
 //! changes nothing of it, as firmware can be late to see SetupEnd.
+//!
+//! The status stage of a write request, or of one without data, goes on once
+//! firmware has set ServicedOutPktRdy. Without DataEnd it sets SetupEnd too.
+//! The manual says so of a host that is early (section 34.4.7.4). The Rust
+//! crate musb relies on it in SET_ADDRESS, whose status stage it tells by
+//! SetupEnd.
 // TODO: check on hardware: whether the status stage of a transfer that the host
 // ends early is acknowledged (the model: yes), and whether USB_EP0CSR's DataEnd
 // and SendStall read as set until they are cleared (the model: no, as the
@@ -41,8 +47,6 @@ const OUTSIDE: PeripheralFault = PeripheralFault::Unmodelled {
 struct Transfer {
     /// Its data goes to the host.
     to_host: bool,
-    /// The request's wLength is not 0.
-    has_data: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,9 +82,9 @@ impl Control {
     /// The status stage of a request without data is an IN, whatever its
     /// direction (USB 2.0 figure 8-37).
     pub fn setup(&mut self, request: [u8; 8]) {
-        let has_data = request[6..] != [0, 0];
+        let to_host = request[0] & TO_HOST != 0 && request[6..] != [0, 0];
         *self = Control {
-            transfer: Some(Transfer { to_host: request[0] & TO_HOST != 0 && has_data, has_data }),
+            transfer: Some(Transfer { to_host }),
             received: Some((request.into(), 0)),
             setup_end: self.setup_end || self.transfer.is_some(),
             sent_stall: self.sent_stall,
@@ -125,9 +129,8 @@ impl Control {
         }
     }
 
-    /// What it answers to an IN. In a write request that is the status stage,
-    /// which DataEnd lets go on. Without it the host ends the data early,
-    /// unless there is a packet that firmware has not taken, or was to be none.
+    /// What it answers to an IN. In a write request, or one without data, that
+    /// is the status stage, which waits for firmware to take the packet before.
     pub fn answer_in(&self) -> Result<InAnswer, PeripheralFault> {
         let transfer = self.transfer.ok_or(OUTSIDE)?;
         let data = |data| InAnswer::Data(super::pid(self.in_toggle), data);
@@ -136,8 +139,7 @@ impl Control {
         } else if self.received.is_some() {
             InAnswer::Nak
         } else if !transfer.to_host {
-            let ends = self.data_end || transfer.has_data;
-            if ends { InAnswer::Data(DataPid::Data1, Vec::new()) } else { InAnswer::Nak }
+            InAnswer::Data(DataPid::Data1, Vec::new())
         } else if self.in_pkt_rdy {
             data(self.filling.clone())
         } else if self.data_end {

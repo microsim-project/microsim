@@ -118,6 +118,8 @@ pub const RESET_INTERRUPT: u32 = 1 << 2;
 pub const RESUME_INTERRUPT: u32 = 1 << 1;
 pub const SUSPEND: u32 = 1 << 0;
 const INTERRUPTS: u32 = 0x003F_3E0F;
+/// Where USB_INTRE would have the enables of endpoints 6 and 7.
+const NO_ENDPOINTS: u32 = 0b11 << 22 | 0b11 << 14;
 const INTRE_RESET: u32 = 0x003F_3E06;
 
 /// The registers, with the reset values of section 34.5.
@@ -522,6 +524,10 @@ impl Regs {
             (reg::INTR, _) | (reg::FRAME, 0 | 1) | (reg::OUTCOUNT, _) => {}
             (reg::INTRE, _) => {
                 let (mask, value) = (0xFF << (8 * byte), u32::from(value) << (8 * byte));
+                // Endpoints 6 and 7 are not there to request an interrupt. The
+                // Rust crate musb enables the interrupts of all seven.
+                // TODO: measure on hardware: what the bits read.
+                let value = value & !NO_ENDPOINTS;
                 if value & !INTERRUPTS != 0 {
                     return Err(RESERVED);
                 }
@@ -625,6 +631,9 @@ impl Fifo for Pipe {
 /// The bytes of a word in the order that a write of it acts: the endpoint's
 /// settings and maximum packet size before what makes a packet ready.
 const ORDER: [u32; 4] = [0, 2, 3, 1];
+/// The bytes INMAXP and OUTMAXP of USB_INEPxCSR and USB_OUTEPxCSR.
+const IN_MAXP: u32 = reg::INEPX_CSR + 2;
+const OUT_MAXP: u32 = reg::OUTEPX_CSR + 2;
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -662,6 +671,10 @@ impl MemoryMapped for Regs {
             (Size::Byte, _) => &[0],
             (Size::Word, reg::FIFO..) => &[0, 1, 2, 3],
             (Size::Word, _) => &ORDER,
+            // Section 34.5 has writes of a byte or a word only. The Rust crate
+            // musb writes INMAXP and OUTMAXP so, with the reserved byte above.
+            // TODO: measure on hardware what a half-word does elsewhere.
+            (Size::Half, IN_MAXP | OUT_MAXP) => &[0, 1],
             (Size::Half, _) => return undefined("a half-word write of a USB register"),
         };
         self.noting(cx.cycle, |regs| {

@@ -40,6 +40,23 @@ fn a_request_without_data_ends_with_its_status_stage() {
     assert_eq!(result, Ok(()));
 }
 
+/// RM section 34.4.7.1 has firmware set DataEnd with ServicedOutPktRdy. Without
+/// it, by section 34.4.7.4, SetupEnd tells that the host has gone on to the
+/// status stage, which is how the Rust crate musb learns that it may take the
+/// address of SET_ADDRESS.
+#[test]
+fn a_request_without_data_that_ends_before_dataend_sets_setupend() {
+    let mut bus = Bus::attached();
+    bus.setup(NO_DATA);
+    take(&mut bus, NO_DATA);
+    bus.set(CSR0, SERVICED_OUT_PKT_RDY);
+    assert_eq!(bus.r#in(&mut data1()), Ok(vec![]));
+    bus.wait(Time::from_us(2));
+    assert_eq!((bus.get(CSR0), bus.get(INT_IN)), (SETUP_END, 1));
+    bus.set(CSR0, SERVICED_SETUP_END);
+    assert_eq!(bus.get(CSR0), 0);
+}
+
 /// Puya's driver writes ADD in the interrupt that follows the status stage.
 #[test]
 fn an_address_written_between_transfers_acts_at_once() {
