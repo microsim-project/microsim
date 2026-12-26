@@ -316,6 +316,20 @@ fn latency_is_the_wait_state_that_48_mhz_needs() {
     assert_eq!(rig.get(reg::ACR), 1);
 }
 
+/// RM section 4.8.1 gives FLASH_ACR the reset value 0, and Puya's SVD 0x600.
+/// The Rust crate py32f0xx-hal, made from the SVD, writes that.
+#[test]
+fn flash_acr_takes_its_reserved_bits_as_puyas_svd_has_them() {
+    let mut rig = locked();
+    for (value, reads) in [(0x601, 1), (0x600, 0)] {
+        rig.mcu.write(BASE, Size::Word, value).unwrap();
+        assert_eq!(rig.get(reg::ACR), reads);
+    }
+    for value in [0x602, 0x500, 0x200] {
+        assert!(rig.mcu.write(BASE, Size::Word, value).is_err(), "{value:#x}");
+    }
+}
+
 /// RM section 4.2.3.1: FLASH_CR takes no writes until KEY1 and KEY2 were
 /// written to FLASH_KEYR. Setting LOCK locks it again.
 #[test]

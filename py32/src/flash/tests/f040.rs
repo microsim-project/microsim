@@ -71,6 +71,19 @@ fn the_registers_start_with_their_reset_values() {
     assert_eq!(timing, [0xB4, 0x1B0, 0xB4, 0x6C0, 0xB4, 0x14820, 0x14820, 0x5DC0, 0x12C0]);
 }
 
+/// RM section 4.7.1 gives FLASH_ACR the reset value 0x700, and Puya's SVD
+/// 0x500. Firmware made from the SVD writes that.
+#[test]
+fn flash_acr_takes_its_reserved_bits_as_puyas_svd_has_them() {
+    let mut rig = with(config());
+    for (value, reads) in [(0x501, 0x701), (0x500, 0x700)] {
+        rig.set(reg::ACR, value);
+        assert_eq!(rig.get(reg::ACR), reads);
+    }
+    assert!(rig.refused(reg::ACR, 0x503).contains("a reserved LATENCY"));
+    assert!(rig.refused(reg::ACR, 0x601).contains("a reserved bit of FLASH_ACR"));
+}
+
 /// RM section 4.7.1: LATENCY 01 is for up to 48 MHz and 10 for up to 72 MHz. 11
 /// is reserved. RM section 8.5.4: PLLCFGR 0110 triples the HSI.
 #[test]

@@ -91,8 +91,7 @@
 //!   used". The bits that only wait for one, JEOCIE and JAWDEN, do nothing.
 //! - a channel of a timer as the trigger (TIMx_CCy), and EXTI's line 11
 //! - results of 10, 8 or 6 bits. No document says where ADC_DR has them.
-//! - CALSET, whose factor has no register in the manual, and RSTCAL, which
-//!   section 14.11.3 reserves
+//! - CALSET, whose factor has no register in the manual
 //!
 //! What the documents rule out or leave open is a fault too:
 //!
@@ -181,7 +180,6 @@ const CR1_BITS: u32 =
 pub const ADON: u32 = 1 << 0;
 pub const CONT: u32 = 1 << 1;
 pub const CAL: u32 = 1 << 2;
-#[cfg(test)]
 pub const RSTCAL: u32 = 1 << 3;
 pub const DMA: u32 = 1 << 8;
 pub const ALIGN: u32 = 1 << 11;
@@ -1014,8 +1012,18 @@ impl Regs {
         if value & (JEXTSEL | JEXTTRIG | JSWSTART) != 0 {
             return refused(INJECTED);
         }
-        if value & !(CR2_BITS | CAL | SWSTART) != 0 {
+        if value & !(CR2_BITS | RSTCAL | CAL | SWSTART) != 0 {
             return refused(RESERVED);
+        }
+        // Section 14.11.3: RSTCAL is "cleared to 0 by hardware" once "the
+        // calibration register has been initialized". Its type there is RES,
+        // and Puya's HAL has it commented out. Either way it soon reads as 0.
+        // TODO: measure on hardware: what a conversion without a new
+        // calibration gives after it, and what it does to ADC_CCSR.
+        if value & RSTCAL != 0
+            && (self.converting || self.calibrating.is_some() || value & CAL != 0)
+        {
+            return undefined("RSTCAL in ADC_CR2 during a conversion or a calibration");
         }
         let new = value & CR2_BITS;
         let changed = self.cr2 ^ new;

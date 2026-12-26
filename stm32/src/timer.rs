@@ -937,6 +937,9 @@ pub struct Capabilities {
     /// Whether the core may access TIMx_DMAR, as the G071's TIM1, TIM2 and
     /// TIM3 let it.
     pub core_dmar: bool,
+    /// Whether a register that holds 0 can be read with the clock off in RCC,
+    /// as firmware for the PY32 does.
+    pub without_clock: bool,
     /// How many interrupt lines it has.
     pub interrupts: usize,
     /// Whether its registers take byte accesses.
@@ -1055,6 +1058,7 @@ pub mod c0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         interrupts: 2,
         bytes: false,
         generation: Generation::First,
@@ -1128,6 +1132,7 @@ pub mod c0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         interrupts: 1,
         bytes: false,
         generation: Generation::First,
@@ -1188,6 +1193,7 @@ pub mod c0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         interrupts: 1,
         bytes: true,
         generation: Generation::First,
@@ -1252,6 +1258,7 @@ pub mod c0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         interrupts: 1,
         bytes: false,
         generation: Generation::First,
@@ -1406,6 +1413,7 @@ pub mod g0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         interrupts: 1,
         // Section 23.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
@@ -1472,6 +1480,7 @@ pub mod g0 {
         misidles: false,
         on_sysclk: false,
         core_dmar: false,
+        without_clock: false,
         // Section 25.5.20.
         tisel: Tisel::Sources(&[
             &[
@@ -5030,6 +5039,17 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether a read with the clock off gives 0 in any case, as the register
+    /// holds 0. TIMx_DMAR stands for other registers.
+    fn is_idle(&self, addr: u32, size: Size, cx: &mut BusCx) -> bool {
+        let offset = addr - self.base;
+        self.caps.without_clock
+            && !self.gate.is_on(cx)
+            && size != Size::Byte
+            && offset != reg::DMAR
+            && self.register(offset) == Ok(0)
+    }
+
     fn check_gate(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
@@ -5185,6 +5205,9 @@ impl Regs {
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
+        if self.is_idle(addr, size, cx) {
+            return Ok(0);
+        }
         self.check_gate(cx)?;
         if size == Size::Byte && !self.caps.bytes {
             // Sections 18.4 and 20.6: "The peripheral registers can be

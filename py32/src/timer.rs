@@ -12,6 +12,13 @@
 //! The timer clock is PCLK when the APB prescaler is 1, else twice PCLK (figure
 //! 8-1).
 //!
+//! No document says what a register does with the clock off in RCC. The time
+//! driver of the Rust crate py32-hal reads TIMx_CNT before it has enabled the
+//! clock. A register that holds 0 can be read then. Any other access with the
+//! clock off is a fault.
+// TODO: measure on hardware: what the registers read with the clock off once
+// they were written.
+//!
 //! The manual names no size of access. The model takes half-words and words, as
 //! on the STM32C0, and refuses bytes.
 //!
@@ -128,6 +135,7 @@ pub const TIM1: Capabilities = Capabilities {
     clear_input: CLEAR_INPUT,
     // Table 11-3: TIM1_COM and TIM1_TRIG are requests of their own.
     event_requests: &[("COM", timer::COMDE), ("TRGI", timer::TDE)],
+    without_clock: true,
     ..c0::TIM1
 };
 
@@ -159,6 +167,7 @@ pub const TIM3: Capabilities = Capabilities {
     tisel: Tisel::Absent,
     misses_matches: false,
     clear_input: CLEAR_INPUT,
+    without_clock: true,
     ..c0::TIM3
 };
 
@@ -176,6 +185,7 @@ pub const TIM14: Capabilities = Capabilities {
     tisel: Tisel::Absent,
     misses_matches: false,
     bytes: false,
+    without_clock: true,
     ..c0::TIM14
 };
 
@@ -212,6 +222,7 @@ pub const TIM16: Capabilities = Capabilities {
     af1: None,
     tisel: Tisel::Absent,
     misses_matches: false,
+    without_clock: true,
     ..c0::TIM16
 };
 

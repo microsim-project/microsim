@@ -103,6 +103,7 @@ pub const TIM6: Capabilities = Capabilities {
     cr1: CEN | UDIS | URS | OPM | ARPE,
     misses_matches: false,
     null_smcr: true,
+    without_clock: true,
     ..g0::TIM6
 };
 
@@ -154,6 +155,7 @@ pub const TIM15: Capabilities = Capabilities {
     misses_matches: false,
     misses_breaks: false,
     misidles: true,
+    without_clock: true,
     ..g0::TIM15
 };
 /// TIM15 from version C on.

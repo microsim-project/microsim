@@ -186,6 +186,12 @@ pub mod reg {
 // TODO: measure on hardware. Puya's SVD has 0x500.
 const F040_ACR: u32 = 0x700;
 
+/// The same bits in Puya's SVDs of the PY32F040 and the others, for which the
+/// manuals' reset value is 0. The register crate of py32f0xx-hal is made from
+/// them and writes these.
+const F040_SVD_ACR: u32 = 0x500;
+const SVD_ACR: u32 = 0x600;
+
 // Sections 4.8.2 and 4.8.3.
 pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
 pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
@@ -293,8 +299,9 @@ struct Traits {
     sector: u32,
     /// A step of FLASH_SDKR, section 4.8.7.
     sdk_step: u32,
-    /// The highest LATENCY of FLASH_ACR, and what its reserved bits read.
-    latency: (u32, u32),
+    /// The highest LATENCY of FLASH_ACR, what its reserved bits read, and what
+    /// Puya's SVD has them at instead.
+    latency: (u32, u32, u32),
     /// The page of the option bytes, section 4.2.1.
     options: u32,
     /// How far apart the option bytes' words are, and those of the factory's
@@ -327,7 +334,7 @@ const F030: Traits = Traits {
     sector: 4096,
     sdk_step: 2048,
     // Section 4.8.1.
-    latency: (1, 0),
+    latency: (1, 0, SVD_ACR),
     stride: 4,
     places: F030_PLACES,
     options: 0x1FFF_0E80,
@@ -359,7 +366,7 @@ const F040: Traits = Traits {
     sector: 8192,
     // Section 4.5.1.
     sdk_step: 4096,
-    latency: (2, F040_ACR),
+    latency: (2, F040_ACR, F040_SVD_ACR),
     options: 0x1FFF_3100,
     stride: 8,
     // Sections 4.7.6 and 4.7.7.
@@ -1217,9 +1224,12 @@ impl Regs {
     }
 
     fn write_acr(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let (highest, reserved) = self.traits.latency;
+        let (highest, reserved, in_svd) = self.traits.latency;
         // PY32F040 Reference Manual V0.2 section 4.7.1: LATENCY 11 is reserved.
-        let latency = value ^ reserved;
+        // The manual and Puya's SVD disagree on the reset value of the reserved
+        // bits, so firmware writes either.
+        // TODO: measure on hardware what the bits read after both.
+        let latency = value ^ if value & 0x700 == in_svd { in_svd } else { reserved };
         if latency > highest {
             return refused("changing a reserved bit of FLASH_ACR, or a reserved LATENCY");
         }
@@ -1514,6 +1524,18 @@ impl Registers for Regs {
         *self = Regs { interrupted, ..kept };
         // The chip has put back those it was built with.
         cx.shared_mut::<Shared>().load_options(self.options_for_others());
+    }
+
+    /// RCC's FLASHRST. As after a reset by software, the options are those of
+    /// the last load.
+    ///
+    /// TODO: measure on hardware: what a fetch gets while the reset is held,
+    /// and whether it reaches the option registers. The model has the core
+    /// read on.
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.shared_mut::<Shared>().clocks.set_flash_latency(0)?;
+        self.reset(initial, Reset::Software, cx);
+        Ok(())
     }
 }
 

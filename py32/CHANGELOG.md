@@ -2,6 +2,18 @@
 
 What changes for users of `microsim-py32`.
 
+## 0.2.1 (unreleased)
+
+- PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
+  device.
+- PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
+- PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
+- FLASH_ACR takes its reserved bits as Puya's SVD has them too.
+- A timer's register that holds 0 can be read without the timer's clock.
+- A write that disables a channel of the DMA can change the other bits of
+  DMA_CCRx.
+- Uses `microsim-stm32` 0.2.1.
+
 ## 0.2.0
 
 Adds the PY32F040, the PY32F071 and the PY32F072, models the clock security

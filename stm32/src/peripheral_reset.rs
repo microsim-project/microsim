@@ -130,6 +130,13 @@ impl PeripheralResets {
         PeripheralResets(registers.iter().map(|register| Register::of(chip, register)).collect())
     }
 
+    /// Add the reset of the peripheral at `base`, which has no enable bit that
+    /// is a gate: `bits` of the register at `offset`, one of them.
+    pub fn add(&mut self, offset: u32, bits: u32, base: u32) {
+        let register = self.0.iter_mut().find(|register| register.offset == offset);
+        register.expect("one of the registers").peripherals.push((bits, base));
+    }
+
     /// The value of the register at `offset` in RCC, if it is one of them.
     pub fn read(&self, offset: u32) -> Option<u32> {
         self.0.iter().find(|register| register.offset == offset).map(|register| register.value)

@@ -660,3 +660,27 @@ fn a_trigger_commutates_tim1() {
     let requests = ["TIM1_COM_DMA", "TIM1_TRGI_DMA"].map(|name| level(&b, name));
     assert_eq!(requests, [Level::High, Level::Low]);
 }
+
+/// No document says what a timer's registers do with the clock off in RCC. A
+/// register that holds 0 reads as 0 in any case, which the time driver of the
+/// Rust crate py32-hal needs. The rest is a fault.
+#[test]
+fn without_its_clock_a_timer_register_that_holds_0_can_be_read() {
+    const RCC_APBENR2: u32 = 0x4002_1040;
+    let mut b = bench(TIM1_BASE);
+    let enabled = b.mcu.read(RCC_APBENR2, Size::Word).unwrap();
+    b.mcu.write(RCC_APBENR2, Size::Word, enabled & !(1 << 11)).unwrap();
+    assert_eq!((b.read(reg::CNT), b.read(reg::SR)), (0, 0));
+    let unreadable = |b: &mut Bench, offset, size| {
+        let text = b.mcu.read(TIM1_BASE + offset, size).unwrap_err().to_string();
+        assert!(text.contains("a timer with its clock disabled"), "{text}");
+    };
+    unreadable(&mut b, reg::ARR, Size::Word);
+    unreadable(&mut b, reg::CNT, Size::Byte);
+    unreadable(&mut b, reg::DMAR, Size::Word);
+    assert!(b.refused(reg::CNT, 0).contains("a timer with its clock disabled"));
+    b.mcu.write(RCC_APBENR2, Size::Word, enabled).unwrap();
+    b.set(reg::CNT, 5);
+    b.mcu.write(RCC_APBENR2, Size::Word, enabled & !(1 << 11)).unwrap();
+    unreadable(&mut b, reg::CNT, Size::Word);
+}

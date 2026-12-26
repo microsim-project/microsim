@@ -4,7 +4,7 @@
 use microsim_core::FindingKind;
 
 use super::*;
-use crate::py32f040;
+use crate::{py32f040, py32f071, py32f072};
 
 /// The bench of the PY32F030's tests with the PY32F040, on a board with an HSE
 /// crystal of `hse` hertz.
@@ -144,6 +144,28 @@ fn the_pll_takes_the_inputs_of_its_factor() {
             b.write(PLLCFGR, mul << 2 | 0b10);
             assert_eq!(b.try_write(CR, HSION | PLLON).is_ok(), takes, "PLLMUL {mul}, HSI_FS {fs}");
         }
+    }
+}
+
+/// PY32F07X Reference Manual V0.2 section 8.1.5: "in the USB module work, you
+/// need to select the HSI reference frequency of 16 MHz, PLL multiplication
+/// factor of 3, resulting in 48 MHz frequency". PY32F072 Datasheet V1.3 table
+/// 5-17 has the PLL take 22.12 MHz at least to triple. The model follows the
+/// manual, as the USB device needs it.
+#[test]
+fn the_pll_of_the_py32f07x_triples_16_mhz_for_the_usb_device() {
+    for chip in [py32f071::device(), py32f072::device()] {
+        let mut b = bench_with(F040, chip, 24 * MHZ);
+        hsi(&mut b, 2);
+        b.shared.clocks.set_flash_latency(1).unwrap();
+        b.write(PLLCFGR, 0b01 << 2 | 0b10);
+        b.write(CR, HSION | PLLON);
+        b.write(CFGR, PLL);
+        b.wait(Time::from_us(15));
+        assert_eq!(b.hclk(), 48 * MHZ);
+        b = bench_with(F040, chip, 24 * MHZ);
+        b.write(PLLCFGR, 0b01 << 2 | 0b10);
+        assert!(b.refuses(CR, HSION | PLLON), "8 MHz");
     }
 }
 

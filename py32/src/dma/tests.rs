@@ -302,6 +302,22 @@ fn the_py32f040s_htif_rises_after_half_of_the_items_rounded_down() {
     }
 }
 
+/// No document says what a write to DMA_CCRx that clears EN does to the bits
+/// that it changes at the same time. The model takes them, as the Rust crate
+/// py32-hal stops a channel so. With EN still set they are a fault.
+#[test]
+fn a_write_that_disables_a_channel_may_change_its_other_bits() {
+    let mut mcu = f040();
+    let ccr = DMA + reg::STRIDE * 3 + reg::CCR;
+    copy(&mut mcu, 4, SOURCE, 1, 0);
+    mcu.advance_to(Time::from_us(10)).unwrap();
+    let old = mcu.read(ccr, Size::Word).unwrap();
+    assert_eq!(old & EN, EN);
+    assert!(mcu.write(ccr, Size::Word, TCIE | EN).is_err());
+    mcu.write(ccr, Size::Word, TCIE).unwrap();
+    assert_eq!(mcu.read(ccr, Size::Word).unwrap(), TCIE);
+}
+
 /// PY32F040 Reference Manual V0.2 section 11.3.5: EN "cannot be set again by
 /// software (channel x reactivated) until the TEIFx bit of the DMA_ISR register
 /// is cleared".

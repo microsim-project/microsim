@@ -2,6 +2,10 @@
 
 What changes for users of `microsim-stm32`.
 
+## 0.2.1 (unreleased)
+
+- Has what `microsim-py32` 0.2.1 needs. Nothing changes for the STM32.
+
 ## 0.2.0
 
 Adds the STM32F411 and the STM32U545, models most of the STM32F303's

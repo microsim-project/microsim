@@ -272,6 +272,9 @@ pub struct Traits {
     pub alternates: bool,
     /// Whether TEIF keeps a channel from being enabled again.
     pub error_locks: bool,
+    /// Whether a write to DMA_CCRx that clears EN may change its other bits
+    /// too.
+    pub rewrites_disabled: bool,
     /// The APB clock cycles that an access to PWR takes beyond a standard one,
     /// for the register's offset and whether it is a write.
     pub extra_pwr_cycles: fn(u32, bool) -> u64,
@@ -286,6 +289,9 @@ impl Traits {
         alternates: true,
         // Section 11.4.7.
         error_locks: true,
+        // TODO: section 11.6.3 has some of the bits read-only while EN is set,
+        // and says of the others that they are not.
+        rewrites_disabled: false,
         extra_pwr_cycles: pwr::extra_apb_cycles,
     };
 
@@ -299,6 +305,7 @@ impl Traits {
         alternates: true,
         // Section 13.4.6.
         error_locks: true,
+        rewrites_disabled: false,
         // TODO: measure on hardware: the cycles of the DMA's accesses to PWR.
         extra_pwr_cycles: |_, _| 0,
     };
@@ -925,7 +932,8 @@ impl Regs {
         }
         let channel = &self.channels[x];
         let old = channel.ccr;
-        if old & EN != 0 && (old ^ value) & !WHILE_ENABLED != 0 {
+        let disables = value & EN == 0 && self.traits.rewrites_disabled;
+        if old & EN != 0 && (old ^ value) & !WHILE_ENABLED != 0 && !disables {
             // Section 11.6.3: the fields "must not be written when the channel
             // is enabled".
             return Err(PeripheralFault::Unmodelled {

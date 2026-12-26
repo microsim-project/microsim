@@ -727,6 +727,16 @@ fn a_calibration_that_cannot_work_is_a_fault_or_a_finding() {
     assert!(text.contains("calibrating the ADC at 8 MHz with ADC_DIV in RCC_CR at 2"), "{text}");
 }
 
+/// RM section 14.11.3: RSTCAL "is set to 1 by a software write 1 and cleared to
+/// 0 by hardware and is cleared after the calibration register has been
+/// initialized". The Rust crate py32-hal waits for that.
+#[test]
+fn rstcal_reads_as_0_once_the_calibration_is_reset() {
+    let mut b = bench();
+    b.set(reg::CR2, RSTCAL);
+    assert_eq!(b.read(reg::CR2) & RSTCAL, 0);
+}
+
 // ---- registers ----
 
 /// What no document gives a meaning, what they rule out, and what has no model.
@@ -737,7 +747,8 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
         (reg::CR1, 1 << 16, "reserved bit"),
         (reg::CR1, AWDEN | AWDSGL | 19, "reserved channel"),
         (reg::CR2, JEXTTRIG, "injected"),
-        (reg::CR2, RSTCAL, "reserved bit"),
+        (reg::CR2, RSTCAL | CAL, "RSTCAL"),
+        (reg::CR2, 1 << 4, "reserved bit"),
         (reg::CR2, EXTTRIG, "a timer's channel"),
         (reg::CR2, EXTTRIG | EXTSEL_EXTI11, "EXTI's line 11"),
         (reg::CR2, SWSTART, "ADON clear"),

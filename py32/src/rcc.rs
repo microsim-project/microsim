@@ -264,6 +264,9 @@ const RTCSEL_LSE: u32 = 0b01 << 8;
 const RTCSEL_LSI: u32 = 0b10 << 8;
 const RTCSEL_HSE: u32 = 0b11 << 8;
 const RTCEN: u32 = 1 << 15;
+/// RCC_AHBRSTR, of the PY32F002B and the PY32F002B-C: section 8.6.9 of both
+/// manuals.
+const FLASHRST: u32 = 1 << 8;
 const BDRST: u32 = 1 << 16;
 const LSCOEN: u32 = 1 << 24;
 const LSCOSEL: u32 = 1 << 25;
@@ -462,6 +465,8 @@ struct Traits {
     /// A peripheral on a divided PCLK takes no access for a time after its
     /// reset.
     settles_after_reset: bool,
+    /// RCC_AHBRSTR has FLASHRST.
+    resets_flash: bool,
 }
 
 /// What the manual has go on with the LSI as the LSE fails with LSECSSON set.
@@ -506,6 +511,7 @@ const F030: Traits = Traits {
     compsel_shift: 0,
     an1065: true,
     settles_after_reset: true,
+    resets_flash: false,
 };
 
 /// The PY32F003 has no PLL, no LSE and no HSIDIV: PY32F003 Reference Manual
@@ -568,6 +574,7 @@ const F002A: Traits = Traits {
 
 /// The PY32F002B: PY32F002B Reference Manual V1.0 sections 8.6.1 to 8.6.17.
 const F002B: Traits = Traits {
+    resets_flash: true,
     pll: false,
     ecscr: (LSE_STARTUP | LSE_DRIVER, ECSCR_RESET),
     reserved: &[
@@ -789,8 +796,9 @@ pub struct Rcc {
     trims: [Option<u32>; 6],
     /// LSI_TRIM at power-on, in its place.
     lsi_trim: u32,
-    /// The lowest frequency that the PLL of this part takes.
-    pll_min: u64,
+    /// The lowest frequencies that the PLL of this part takes to double and to
+    /// triple.
+    pll_min: [u64; 2],
     /// The LPTIM needs the HSE switched on before the LSE that clocks it.
     lse_needs_hse: bool,
     /// The LSE was switched on while the HSE was off, on a part that
@@ -897,6 +905,34 @@ fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
     enables
 }
 
+/// The peripheral reset registers.
+fn peripheral_resets(traits: &Traits, chip: &Description) -> PeripheralResets {
+    let mut resets = PeripheralResets::new(chip);
+    if traits.resets_flash {
+        // The code runs on from the flash meanwhile, as the Rust crate py32-hal
+        // has it.
+        let flash = chip.peripheral("FLASH").expect("a PY32 has a flash");
+        resets.add(AHBRSTR, FLASHRST, flash.base);
+    }
+    resets
+}
+
+/// The PLL's lowest input in Hz, to double and to triple.
+///
+/// Datasheet V1.8 table 5-17: 24 MHz for the x7 version and the parts
+/// marked "-E", 16 MHz for the other x6. PY32F040 Datasheet V1.1 table
+/// 5-18 has 22.12 MHz to triple. So does PY32F072 Datasheet V1.3 table
+/// 5-17, but section 8.1.5 of the PY32F07X Reference Manual V0.2 has the
+/// HSI at 16 MHz tripled for the USB device.
+fn pll_min(traits: &Traits, chip: &Description) -> [u64; 2] {
+    match chip.name.as_str() {
+        name if name.starts_with("PY32F07") => [16_000_000; 2],
+        _ if traits.f040 => [16_000_000, 22_120_000],
+        name if name.ends_with('7') || name.ends_with("-E") => [24_000_000; 2],
+        _ => [16_000_000; 2],
+    }
+}
+
 impl Rcc {
     /// RCC as after power-on.
     fn new(
@@ -924,6 +960,7 @@ impl Rcc {
                 cx.sim.add_driver(net, Electrical::PLACEHOLDER)
             })
         });
+        let (pll_min, resets) = (pll_min(&traits, chip), peripheral_resets(&traits, chip));
         let mut rcc = Rcc {
             traits,
             hsi: cx.hsi,
@@ -953,12 +990,7 @@ impl Rcc {
             lsi_hz: cx.shared.lsi.hz(),
             trims,
             lsi_trim: lsi_trim & LSI_TRIM,
-            // Datasheet V1.8 table 5-17: 24 MHz for the x7 version and the
-            // parts marked "-E", 16 MHz for the other x6.
-            pll_min: match chip.name.ends_with('7') || chip.name.ends_with("-E") {
-                true => 24_000_000,
-                false => 16_000_000,
-            },
+            pll_min,
             lse_needs_hse,
             lse_without_hse: false,
             cier: 0,
@@ -979,7 +1011,7 @@ impl Rcc {
             lsi_since: None,
             csr: flag(Reset::PowerOn),
             enables,
-            resets: PeripheralResets::new(chip),
+            resets,
             irq,
             waker: None,
         };
@@ -1099,11 +1131,7 @@ impl Rcc {
     // TODO: try 12 MHz on hardware.
     fn check_pll_input(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let input = self.pll_input(self.tree.icscr)?.nominal_hz;
-        let least = match (self.traits.f040, self.pll_factor()) {
-            (false, _) => self.pll_min,
-            (true, 2) => 16_000_000,
-            (true, _) => 22_120_000,
-        };
+        let least = self.pll_min[usize::from(self.pll_factor() == 3)];
         if !(least..=24_000_000).contains(&input) {
             return refused("a PLL input that the part does not take by its datasheet");
         }

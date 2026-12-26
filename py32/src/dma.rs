@@ -32,6 +32,10 @@ const TRAITS: Traits = Traits {
     half: |items| if items == 1 { 0 } else { items.div_ceil(2) },
     alternates: false,
     error_locks: false,
+    // The manual does not say. The Rust crate py32-hal stops a channel so, and
+    // writes the whole register again before it enables it.
+    // TODO: measure on hardware: what the other bits read then.
+    rewrites_disabled: true,
     extra_pwr_cycles: |_, _| 0,
 };
 

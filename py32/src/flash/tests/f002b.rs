@@ -347,3 +347,19 @@ fn flash_btcr_is_the_py32f002bs_alone() {
     rig.refused(reg::BTCR, 0);
     assert!(rig.mcu.read(BASE + reg::BTCR, Size::Word).is_err());
 }
+
+/// RM section 8.6.9: FLASHRST is the "FLASH interface module reset". The
+/// Rust crate py32-hal pulses it from the flash as it starts.
+#[test]
+fn flashrst_resets_the_flash_interface() {
+    const RCC_AHBRSTR: u32 = 0x4002_1028;
+    let mut rig = ready();
+    let acr = rig.get(reg::ACR);
+    rig.set(reg::ACR, acr | 1);
+    assert_eq!(rig.get(reg::CR) & LOCK, 0);
+    rig.mcu.write(RCC_AHBRSTR, Size::Word, 1 << 8).unwrap();
+    rig.mcu.write(RCC_AHBRSTR, Size::Word, 0).unwrap();
+    assert_eq!(rig.get(reg::ACR) & 1, 0);
+    assert_eq!(rig.get(reg::CR) & LOCK, LOCK);
+    assert_eq!(rig.get(reg::TS1), F002B_TIMING[1]);
+}
