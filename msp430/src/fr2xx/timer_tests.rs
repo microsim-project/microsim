@@ -623,6 +623,64 @@ fn a_clock_at_taxclk_above_fta_is_a_finding() {
     assert_eq!(kind, FindingKind::ClockFrequency);
 }
 
+/// TA0CLK counts the pulses at P1.0 at whatever time they come, SLAU445I
+/// section 13.2.1.1: "externally from TAxCLK".
+#[test]
+fn the_timer_counts_pulses_at_taxclk() {
+    let mut mcu = chip(COUNTS_TA0CLK);
+    let driver = bench(&mut mcu, "P1.0");
+    mcu.drive(driver, Drive::Low);
+    for time in [100, 250, 433].map(Time::from_us) {
+        mcu.schedule_drive(driver, Drive::High, time);
+        mcu.schedule_drive(driver, Drive::Low, time + Time::from_us(2));
+    }
+    assert_eq!(counted(&mut mcu, 0x0390, Time::from_us(50), Time::from_us(500)), 3);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// In set mode, OUTn is set as the timer counts to TAxCCRn, SLAU445I section
+/// 13.2.5: at the moment that the third pulse at TA0CLK rises, between the
+/// edges of MCLK.
+#[test]
+fn a_count_at_a_pulse_at_taxclk_sets_outn_as_it_rises() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bic #1, &0x0130
+         bis.b #0x03, &0x020c
+         bis.b #0x02, &0x0204
+         mov #3, &0x0394
+         mov #0x0020, &0x0384
+         mov #0x0020, &0x0380
+         jmp ."
+    ));
+    let driver = bench(&mut mcu, "P1.0");
+    mcu.drive(driver, Drive::Low);
+    let pulses = [100_300, 200_300, 300_300].map(Time::from_ns);
+    for time in pulses {
+        mcu.schedule_drive(driver, Drive::High, time);
+        mcu.schedule_drive(driver, Drive::Low, time + Time::from_us(2));
+    }
+    assert_eq!(mcu.advance_to(Time::from_us(400)), Ok(Stop::Deadline));
+    assert_eq!(rises(&mcu, "P1.1"), [pulses[2]]);
+}
+
+/// fTA is 16 MHz at most with a duty cycle of 50 % ± 10 %, SLASE59F table
+/// 5-13: a pulse at TA0CLK shorter than 40 % of its period, 25 ns, is a
+/// finding.
+#[test]
+fn a_pulse_at_taxclk_shorter_than_fta_allows_is_a_finding() {
+    let mut mcu = chip(COUNTS_TA0CLK);
+    let driver = bench(&mut mcu, "P1.0");
+    mcu.drive(driver, Drive::Low);
+    mcu.schedule_drive(driver, Drive::High, Time::from_us(100));
+    mcu.schedule_drive(driver, Drive::Low, Time::from_us(100) + Time::from_ns(24));
+    let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::PulseDuration);
+}
+
 /// INCLK has no source on the MSP430FR2433, SLASE59F tables 6-11 and 6-12:
 /// counting it has no model.
 #[test]

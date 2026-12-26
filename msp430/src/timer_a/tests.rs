@@ -1222,26 +1222,104 @@ fn a_clock_at_taclk_that_may_not_reach_vit_is_a_finding() {
     assert_eq!(kind, FindingKind::UnknownInput);
 }
 
-/// SLAU144K and SLAS735J do not say what the timer does when the clock at
-/// TACLK changes while it counts: a change from 100 kHz to 200 kHz faults.
+/// Drive `driver` high from each time in `pulses` for `width`, and low
+/// otherwise.
+fn pulse(mcu: &mut Standalone, driver: DriverId, pulses: &[Time], width: Time) {
+    mcu.drive(driver, Drive::Low);
+    for &time in pulses {
+        mcu.schedule_drive(driver, Drive::High, time);
+        mcu.schedule_drive(driver, Drive::Low, time + width);
+    }
+}
+
+/// TACLK counts events too, such as a flow meter's pulses, SLAU144K section
+/// 12.2.1.1: "The timer clock can be sourced from ... externally via TACLK".
+/// TAR counts each rise at P1.0, at whatever time it comes.
 #[test]
-fn a_change_of_the_clock_at_taclk_while_counting_faults() {
+fn the_timer_counts_pulses_at_taclk() {
+    let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    let pulses = [100, 131, 300, 777].map(Time::from_us);
+    pulse(&mut mcu, driver, &pulses, Time::from_us(1));
+    let within = Time::from_us(100) + Time::from_ns(10);
+    assert_eq!(counted(&mut mcu, TA0R, Time::from_us(50), within), 1);
+    assert_eq!(counted(&mut mcu, TA0R, within, Time::from_us(500)), 2);
+    assert_eq!(counted(&mut mcu, TA0R, Time::from_us(500), Time::from_ms(1)), 1);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// Counts TACLK at P1.0 in continuous mode in LPM4, with TACCR0 at 3.
+const COMPARES_TACLK: &[u8] = msp430_asm!(
+    "mov #0x5a80, &0x0120
+     bis.b #0x01, &0x0026
+     mov #3, &0x0172
+     mov #0x0020, &0x0160
+     bis #0x00f0, r2
+     jmp ."
+);
+
+/// The count to TACCR0 that the third pulse makes sets CCIFG as it rises,
+/// SLAU144K section 12.2.4.2, though LPM4 stops every clock of the chip:
+/// TACLK is the board's.
+#[test]
+fn a_pulse_at_taclk_counts_to_taccr0_in_lpm4() {
+    let (mut mcu, driver) = clocked(config(), COMPARES_TACLK, "P1.0", 100_000);
+    pulse(&mut mcu, driver, &[100, 200, 300].map(Time::from_us), Time::from_us(1));
+    assert_eq!(mcu.advance_to(Time::from_us(299)), Ok(Stop::Deadline));
+    assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 0);
+    assert_eq!(mcu.advance_to(Time::from_us(301)), Ok(Stop::Deadline));
+    assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 1);
+}
+
+/// SLAU144K and SLAS735J do not say what the timer does when the clock at
+/// TACLK changes while it counts: TAR counts each rise at the pin. From
+/// 100 kHz to 200 kHz at 500 µs, 9 rises from 405 µs, the one at 500 µs, and
+/// 101 from 505 µs to 1005 µs.
+#[test]
+fn the_timer_follows_a_change_of_the_clock_at_taclk() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
     let faster = Drive::Clock(Square::new(Frequency::from_hz(200_000), Time::from_us(500)));
     mcu.schedule_drive(driver, faster, Time::from_us(500));
-    let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
-    let ComponentFault::Peripheral { fault, .. } = fault else { panic!("{fault:?}") };
-    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+    assert_eq!(counted(&mut mcu, TA0R, Time::from_us(405), Time::from_us(1005)), 111);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
 
-/// A TACLK that carries no clock, only a level, has no model.
+/// A clock at TACLK that stops high at 503 µs, after 40 rises from 105 µs,
+/// the last at 500 µs, and then low at 600 µs, and a pulse at 700 µs: 41
+/// counts.
 #[test]
-fn counting_a_level_at_taclk_faults() {
+fn the_timer_counts_pulses_after_a_clock_at_taclk() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
-    mcu.drive(driver, Drive::High);
+    mcu.schedule_drive(driver, Drive::High, Time::from_us(503));
+    mcu.schedule_drive(driver, Drive::Low, Time::from_us(600));
+    mcu.schedule_drive(driver, Drive::High, Time::from_us(700));
+    mcu.schedule_drive(driver, Drive::Low, Time::from_us(701));
+    assert_eq!(counted(&mut mcu, TA0R, Time::from_us(105), Time::from_ms(1)), 41);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// fTA is fSYSTEM at most, SLAS735J "Timer_A", 16 MHz at 3.3 V, with a duty
+/// cycle of 50 % ± 10 %: a pulse at TACLK shorter than 40 % of its period,
+/// 25 ns, is a finding.
+#[test]
+fn a_pulse_at_taclk_shorter_than_ftas_allows_is_a_finding() {
+    let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    mcu.set_volts(3.3);
+    pulse(&mut mcu, driver, &[Time::from_us(100)], Time::from_ns(26));
+    assert_eq!(mcu.advance_to(Time::from_us(150)), Ok(Stop::Deadline));
+    pulse(&mut mcu, driver, &[Time::from_us(200)], Time::from_ns(24));
+    let fault = of_u1(mcu.advance_to(Time::from_us(300)).unwrap_err());
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::PulseDuration);
+}
+
+/// A TACLK that nothing drives floats, which the timer counts no rise of.
+#[test]
+fn a_floating_taclk_is_a_finding() {
+    let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
+    mcu.schedule_drive(driver, Drive::HighZ, Time::from_us(500));
     let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
-    let ComponentFault::Peripheral { fault, .. } = fault else { panic!("{fault:?}") };
-    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
+    let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!(kind, FindingKind::FloatingInput);
 }
 
 /// Timer1_A3's TACLK and INCLK are both at P3.7, SLAS735J table 13, which
@@ -1265,4 +1343,87 @@ fn timer1_counts_inclk_at_p37() {
 #[test]
 fn timer0s_inclk_faults() {
     assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0320, &0x0160\n jmp .")));
+}
+
+/// In set mode, OUTx is set as the timer counts to TACCRx, SLAU144K section
+/// 12.2.5: at the moment that the third pulse at TACLK rises, between the
+/// edges of MCLK, as the timer counts in TACLK's clock domain.
+#[test]
+fn a_count_at_a_pulse_at_taclk_sets_outx_as_it_rises() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x05, &0x0026
+         bis.b #0x04, &0x0022
+         mov #3, &0x0174
+         mov #0x0020, &0x0164
+         mov #0x0020, &0x0160
+         bis #0x00f0, r2
+         jmp ."
+    );
+    let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
+    let rises = [100_300, 200_300, 300_300].map(Time::from_ns);
+    pulse(&mut mcu, driver, &rises, Time::from_us(1));
+    assert_eq!(mcu.advance_to(Time::from_us(400)), Ok(Stop::Deadline));
+    assert_eq!(edges(&mcu, "P1.2").0, [rises[2]]);
+}
+
+/// The count to TACCR0 at 30 comes with the rises of each clock at TACLK in
+/// turn: 20 of 100 kHz from 100 µs, then the first of 200 kHz at 300 µs, and
+/// 9 more, the last at 345 µs.
+#[test]
+fn a_count_to_taccr0_follows_a_change_of_the_clock_at_taclk() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x01, &0x0026
+         mov #30, &0x0172
+         mov #0x0020, &0x0160
+         bis #0x00f0, r2
+         jmp ."
+    );
+    let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
+    mcu.drive(driver, Drive::Low);
+    let clock = |hz, from| Drive::Clock(Square::new(Frequency::from_hz(hz), from));
+    mcu.schedule_drive(driver, clock(100_000, Time::from_us(100)), Time::from_us(100));
+    mcu.schedule_drive(driver, clock(200_000, Time::from_us(300)), Time::from_us(300));
+    assert_eq!(mcu.advance_to(Time::from_us(344)), Ok(Stop::Deadline));
+    assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 0);
+    assert_eq!(mcu.advance_to(Time::from_us(346)), Ok(Stop::Deadline));
+    assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 1);
+}
+
+/// A count at a rise of a clock at TACLK sets OUTx at that rise, though it
+/// falls between the edges of MCLK: from 300 ns on, one each 10 µs.
+#[test]
+fn a_count_at_a_clock_at_taclk_sets_outx_as_it_rises() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x05, &0x0026
+         bis.b #0x04, &0x0022
+         mov #3, &0x0174
+         mov #0x0020, &0x0164
+         mov #0x0020, &0x0160
+         jmp ."
+    );
+    let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
+    let clock = Square::new(Frequency::from_hz(100_000), Time::from_ns(300));
+    mcu.drive(driver, Drive::Clock(clock));
+    assert_eq!(mcu.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
+    let rising = edges(&mcu, "P1.2").0;
+    assert_eq!(rising.len(), 1);
+    assert_eq!((rising[0] - Time::from_ns(300)).as_ps() % 10_000_000, 0, "{rising:?}");
+}
+
+/// In up mode, TACCR0 = 0 stops the timer, SLAU144K section 12.2.2: what
+/// TACLK reads then is no finding.
+#[test]
+fn a_floating_taclk_of_a_stopped_timer_is_no_finding() {
+    let elf = msp430_asm!(
+        "mov #0x5a80, &0x0120
+         bis.b #0x01, &0x0026
+         mov #0x0010, &0x0160
+         jmp ."
+    );
+    let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
+    mcu.schedule_drive(driver, Drive::HighZ, Time::from_us(500));
+    assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
 }

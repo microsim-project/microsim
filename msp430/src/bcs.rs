@@ -554,6 +554,11 @@ pub struct Counting {
 }
 
 impl Counting {
+    /// Whether the domain has MCLK's edges, the chip's.
+    pub fn on_chip_clock(&self) -> bool {
+        self.tick.is_none()
+    }
+
     /// Switch the domain of the peripheral that `bus` is for to `tick`, or
     /// to MCLK, if that changed, and say whether it did. The switch comes
     /// once the access or poll is over, so a peripheral that waits for its

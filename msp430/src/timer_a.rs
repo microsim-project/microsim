@@ -27,12 +27,21 @@
 //! [`crate::bcs::CLOCK_CHANGED`]. Only TASSELx and IDx have to be left alone
 //! while it counts, SLAU144K section 12.2.1 and SLAU445I section 13.2.7.
 //!
-//! A clock at TACLK or INCLK is one that the board drives, a square wave of a
-//! whole number of hertz (see [`crate::pin_clock`]). No low-power mode stops
-//! it. One faster than the datasheet allows is a finding: on the MSP430FR2433
-//! fTA, 16 MHz, SLASE59F table 5-13. SLAS735J gives fTA only with SMCLK as the
-//! condition, as fSYSTEM at most, so on the MSP430G2553 the limit is the
-//! fSYSTEM that the speed grade allows at VCC.
+//! At TACLK or INCLK, the timer counts the rises of what the pin reads,
+//! whatever the board drives there: a clock, or pulses at any time, as from
+//! a flow meter (see [`crate::pin_clock::Rises`]). It counts on across a
+//! change from one to the other, which SLAU144K and SLAU445I say nothing
+//! against. No low-power mode stops them. While the pin reads levels, the
+//! timer's clock domain is the chip's clock, and it acts at the moment of
+//! each rise, between the chip's edges.
+//!
+//! A clock faster than the datasheet allows is a finding: on the
+//! MSP430FR2433 fTA, 16 MHz, SLASE59F table 5-13. SLAS735J gives fTA only
+//! with SMCLK as the condition, as fSYSTEM at most, so on the MSP430G2553 the
+//! limit is the fSYSTEM that the speed grade allows at VCC. Neither datasheet
+//! gives the shortest pulse, only fTA with a duty cycle of 50 % ± 10 %: a high
+//! or low pulse shorter than 40 % of a period at the fastest fTA is a finding,
+//! as is a pin that floats or whose level is not known.
 //!
 //! # Capture/compare blocks
 //!
@@ -74,18 +83,16 @@
 //! leaves a byte write unsettled: it faults. They reset with a power-on
 //! reset only, table 12-3, and keep their values through a PUC.
 //!
-//! Not modelled, and a fault: a pin at TACLK or INCLK that carries no clock,
-//! or whose clock changes while the timer counts it, such as to count events,
-//! a pin that its port does not give to the timer, an INCLK that no pin
-//! carries, such as the MSP430G2553's Timer0_A3's, from the pin oscillator,
-//! another internal signal as a capture input, such as Timer0_A3's CCI2B, the
-//! pin oscillator, a capture of the falls of ACLK without a duty cycle, a
-//! switch of a capturing block to or from such an ACLK, a capture input whose
-//! pin its port does not give to the timer, captures that SCS
-//! synchronises to the clock, TACCR0 capturing while it sets the period, a
-//! timer that counts through a PUC, and counting a clock whose crystal is
-//! starting. A change of ACLK while a block captures it faults in the clock
-//! module.
+//! Not modelled, and a fault: a pin at TACLK or INCLK that its port does not
+//! give to the timer, an INCLK that no pin carries, such as the MSP430G2553's
+//! Timer0_A3's, from the pin oscillator, another internal signal as a capture
+//! input, such as Timer0_A3's CCI2B, the pin oscillator, a capture of the
+//! falls of ACLK without a duty cycle, a switch of a capturing block to or
+//! from such an ACLK, a capture input whose pin its port does not give to the
+//! timer, captures that SCS synchronises to the clock, TACCR0 capturing while
+//! it sets the period, a timer that counts through a PUC, and counting a clock
+//! whose crystal is starting. A change of ACLK while a block captures it faults
+//! in the clock module.
 //!
 //! What SLAU144K leaves unsettled faults too: a change of TASSELx or IDx
 //! while the timer counts, which section 12.2.1 says to stop it for, a
@@ -154,7 +161,7 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal as Told, Size};
-use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Change, Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Ratio;
 use microsim_core::{Finding, PeripheralFault};
@@ -163,7 +170,7 @@ use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDe
 use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::fr2xx::cs::{self, csctl8};
 use crate::fr2xx::sys::{self, Depth, depth};
-use crate::pin_clock::{self, Limit};
+use crate::pin_clock::{self, Limit, Rises};
 use crate::port::{self, Pin, Pins};
 use crate::{reset, sfr};
 
@@ -465,6 +472,45 @@ impl Input {
     }
 }
 
+/// What the timer counts the rising edges of.
+#[derive(Clone, Copy, Debug)]
+enum Counted {
+    /// ACLK or SMCLK, as the basic clock module gives it.
+    Line(Tick),
+    /// TACLK or INCLK, at a pin.
+    Pin(Rises),
+}
+
+impl Counted {
+    /// How many edges there are after `from` and up to `to`.
+    fn edges_between(self, nets: &Nets, from: Time, to: Time) -> u64 {
+        match self {
+            Counted::Line(tick) => tick.edges_between(from, to),
+            Counted::Pin(rises) => rises.between(nets, from, to),
+        }
+    }
+
+    /// The time of the `n`th edge after `from`, counting from 1, if it is
+    /// known by now.
+    fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
+        match self {
+            Counted::Line(tick) => Some(tick.nth_after(from, n)),
+            Counted::Pin(rises) => rises.nth_after(nets, from, n),
+        }
+    }
+
+    /// The clock that the timer's clock domain follows: the line, or the
+    /// clock that the pin reads now. A pin that reads levels leaves the
+    /// domain on the chip's clock, between whose edges the function runs at
+    /// each change of the pin.
+    fn tick(self, nets: &Nets) -> Option<Tick> {
+        match self {
+            Counted::Line(tick) => Some(tick),
+            Counted::Pin(Rises(pin)) => pin_clock::carried(nets, pin),
+        }
+    }
+}
+
 /// The timer's registers, on a chip whose peripherals share `S`.
 #[derive(Clone, Debug)]
 pub struct Regs<S> {
@@ -498,7 +544,7 @@ pub struct Regs<S> {
     /// chip runs.
     at: Option<Time>,
     /// The clock that TASSELx selects, unless it has no oscillator.
-    clock: Option<Tick>,
+    clock: Option<Counted>,
     /// ACLK, and its duty cycle, as the blocks that capture it work its
     /// edges out from, unless it has no oscillator.
     aclk: (Option<Tick>, Option<Ratio>),
@@ -613,7 +659,9 @@ pub fn new<S: Shared>(
         counting: Counting::default(),
         shared: PhantomData,
     };
-    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers.clone())))
+    // The function runs at a change of a pin between the chip's edges, for a
+    // count at a rise of TACLK or INCLK while they carry levels.
+    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers.clone())).between_edges())
 }
 
 /// Start once the chip runs, then keep the registers worked out and drive
@@ -625,23 +673,31 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
     cx.access(Regs::<S>::start);
     let mut driven = vec![None; drivers.len()];
     loop {
-        let (wake, outputs, inputs) = cx.access(|regs, bus| {
+        let (wake, (outputs, on_chip_clock), inputs) = cx.access(|regs, bus| {
             if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
             let clock = regs.clock.filter(|_| regs.mode() != Mode::Stop);
-            regs.counting.follow(clock, bus);
+            regs.counting.follow(clock.and_then(|clock| clock.tick(bus.nets)), bus);
             regs.hold_aclk(bus);
-            let wake = regs.next_count().into_iter().chain(regs.next_aclk_edge(bus.time())).min();
+            let count = regs.next_count(bus.nets);
+            let wake = count.into_iter().chain(regs.next_aclk_edge(bus.time())).min();
             let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
             let outputs: Vec<bool> = regs.channels.iter().map(|c| c.out).collect();
-            (wake, outputs, (regs.capture_nets(), regs.clock_pin().map(|pin| pin.net)))
+            let inputs = (regs.capture_nets(), regs.clock_pin().map(|pin| pin.net));
+            (wake, (outputs, regs.counting.on_chip_clock()), inputs)
         });
         let (inputs, clock_pin) = inputs;
         for ((out, driven), &driver) in outputs.into_iter().zip(&mut driven).zip(&drivers) {
             if *driven != Some(out) {
                 *driven = Some(out);
-                cx.drive(driver, if out { Drive::High } else { Drive::Low });
+                let drive = if out { Drive::High } else { Drive::Low };
+                // On the chip's clock, OUTx changes at the moment of a count at
+                // a rise of TACLK or INCLK, between the chip's edges.
+                match on_chip_clock {
+                    true => cx.pass_on(driver, drive),
+                    false => cx.drive(driver, drive),
+                }
             }
         }
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -691,6 +747,13 @@ impl<S: Shared> Regs<S> {
         self.mode() != Mode::Stop && period && self.clock.is_some() && !self.stopped
     }
 
+    /// The time up to which to work the registers out: the moment being
+    /// processed while the timer's clock domain is the chip's, as the function
+    /// runs between the chip's edges, and its domain's edge otherwise.
+    fn now(&self, cx: &BusCx) -> Time {
+        if self.counting.on_chip_clock() { cx.moment() } else { cx.time() }
+    }
+
     /// Start working the registers out, as the chip starts to run.
     fn start(&mut self, cx: &mut BusCx) {
         self.at = Some(cx.time());
@@ -719,8 +782,9 @@ impl<S: Shared> Regs<S> {
         if running && line.is_none() {
             return self.follow_pin(cx);
         }
-        self.clock = line.and_then(|line| cx.shared::<S>().clock(line));
-        if running && self.clock.is_some_and(|clock| clock.phase > cx.time()) {
+        let tick = line.and_then(|line| cx.shared::<S>().clock(line));
+        self.clock = tick.map(Counted::Line);
+        if running && tick.is_some_and(|clock| clock.phase > cx.time()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Timer_A counting a clock whose crystal is starting",
             });
@@ -739,8 +803,8 @@ impl<S: Shared> Regs<S> {
         input.pin().filter(|_| self.mode() != Mode::Stop)
     }
 
-    /// Take the clock at the pin of TACLK or INCLK that TASSELx selects, which
-    /// its port has to give to the timer. No low-power mode stops it.
+    /// Take the edges at the pin of TACLK or INCLK that TASSELx selects, which
+    /// its port has to give to the timer. No low-power mode stops them.
     fn follow_pin(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let input = &self.clock_inputs[usize::from(self.ctl & ctl::TASSEL != 0)];
         let Some(pin) = input.pin() else {
@@ -755,23 +819,22 @@ impl<S: Shared> Regs<S> {
                        the timer",
             });
         }
-        let (tick, finding) = pin_clock::clock(cx.nets, pin, &self.limit, (cx.time(), BY_CLOCK))?;
-        if let Some(finding) = finding {
+        let rises = Rises(pin);
+        if let Some(finding) = rises.check_at(cx.nets, &self.limit, (cx.time(), BY_CLOCK)) {
             cx.report(finding);
         }
-        self.clock = Some(tick);
+        self.clock = Some(Counted::Pin(rises));
         Ok(())
     }
 
-    /// Fault if the clock at TACLK or INCLK has changed while the timer
-    /// counts it, which the documents say nothing of.
-    fn check_pin(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let Some(pin) = self.clock_pin() else { return Ok(()) };
-        match pin_clock::carried(cx.nets, pin) == self.clock {
-            true => Ok(()),
-            false => Err(PeripheralFault::Unmodelled {
-                what: "a change of the clock at TACLK or INCLK while Timer_A counts it",
-            }),
+    /// Report what is wrong with what TACLK or INCLK read after `from` and up
+    /// to `to`, while the timer counts it.
+    fn check_pin(&self, (from, to): (Time, Time), cx: &mut BusCx) {
+        let Some(Counted::Pin(rises)) = self.clock.filter(|_| self.counting()) else {
+            return;
+        };
+        for finding in rises.check(cx.nets, &self.limit, (from, to), BY_CLOCK) {
+            cx.report(finding);
         }
     }
 
@@ -832,25 +895,27 @@ impl<S: Shared> Regs<S> {
         counts.min().expect("0 is always among the values")
     }
 
-    /// The time of the timer's `n`th count after `self.at`, counting from 1.
-    fn time_of_count(&self, clock: Tick, n: u64) -> Time {
+    /// The time of the timer's `n`th count after `self.at`, counting from 1,
+    /// if it is known by now.
+    fn time_of_count(&self, clock: Counted, n: u64, nets: &Nets) -> Option<Time> {
         let at = self.at.expect("the timer runs");
         let divider = self.divider();
-        clock.nth_after(at, divider - self.prescaled() + (n - 1) * divider)
+        clock.nth_after(nets, at, divider - self.prescaled() + (n - 1) * divider)
     }
 
-    /// The time of the next count that does something, if the timer counts.
-    fn next_count(&self) -> Option<Time> {
+    /// The time of the next count that does something, if the timer counts
+    /// and it is known by now.
+    fn next_count(&self, nets: &Nets) -> Option<Time> {
         let clock = self.clock.filter(|_| self.counting() && self.at.is_some())?;
-        Some(self.time_of_count(clock, self.counts_to_event()))
+        self.time_of_count(clock, self.counts_to_event(), nets)
     }
 
     /// Count the clock's edges up to `time`, which pass nothing that does
     /// anything but the last.
-    fn advance(&mut self, time: Time) {
+    fn advance(&mut self, time: Time, nets: &Nets) {
         let Some(at) = self.at else { return };
         if let Some(clock) = self.clock.filter(|_| self.counting()) {
-            let edges = self.prescaled() + clock.edges_between(at, time);
+            let edges = self.prescaled() + clock.edges_between(nets, at, time);
             if edges >= self.divider() {
                 self.cleared = false;
             }
@@ -864,9 +929,10 @@ impl<S: Shared> Regs<S> {
     /// something, and each edge of a capture input, in turn.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(mut at) = self.at else { return Ok(()) };
-        let to = cx.time();
+        let to = self.now(cx);
+        self.check_pin((at, to), cx);
         loop {
-            let count = self.next_count().filter(|&time| time <= to);
+            let count = self.next_count(cx.nets).filter(|&time| time <= to);
             let edges = self.next_edges(at, to, cx)?;
             // A count and an edge at one time: the edge captures the count.
             let (time, count, edges) = match (count, edges) {
@@ -876,7 +942,7 @@ impl<S: Shared> Regs<S> {
                 (None, Some((time, edges))) => (time, false, edges),
                 (None, None) => break,
             };
-            self.advance(time);
+            self.advance(time, cx.nets);
             if count {
                 self.counted(cx)?;
             }
@@ -885,8 +951,8 @@ impl<S: Shared> Regs<S> {
             }
             at = time;
         }
-        self.advance(to);
-        self.check_pin(cx)
+        self.advance(to, cx.nets);
+        Ok(())
     }
 
     /// See to a count that does something, which has just been counted.
