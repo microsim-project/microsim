@@ -21,3 +21,4 @@ fn description(name: &str) -> Chip {
     let mut chips = microsim_py32::CHIPS.iter().map(|chip| chip().unwrap());
     chips.find(|chip| chip.name == name).unwrap()
 }
+mod third_party;
