@@ -10,6 +10,9 @@ What changes for users of `microsim-stm32`.
   write of anything else is still a fault.
 - STM32G071: SYSCFG_CFGR1 takes UCPD1_STROBE and UCPD2_STROBE, which CubeMX's
   HAL_MspInit sets, so that ST's examples get past their start.
+- USART1 and I2C1, and USART2 on the STM32G071, run from the HSI as RCC_CCIPR
+  selects it: HSI16 on the STM32G071 and HSIKER, HSI48 divided by HSIKERDIV, on
+  the STM32C031. RCC refuses Stop mode while one of them is clocked on it.
 
 ## 0.2.0
 

@@ -708,6 +708,49 @@ fn on_sysclk_usart1_counts_sysclk_whatever_the_prescalers() {
     }
 }
 
+/// USART1 on HSIKER counts HSI48 divided by HSIKERDIV: BRR = 16 makes bits of
+/// 1 µs, 12 HCLK cycles, at the reset HSIKERDIV of 3, and of 4 at 1.
+///
+/// RM0490 rev 6 section 6.4.20: USART1SEL 10 selects HSIKER. Section 6.4.1:
+/// HSIKERDIV divides HSI48 by 1 to 8, and resets to 3.
+#[test]
+fn on_hsiker_usart1_counts_hsi48_divided_by_hsikerdiv() {
+    for (cr, bit) in [(0x0000_1540, 12), (0x0000_1500, 4)] {
+        let mut b = bench();
+        b.mcu.write(0x4002_1040, Size::Word, 0).unwrap(); // RCC_APBENR2
+        b.mcu.write(RCC_CR, Size::Word, cr).unwrap();
+        b.mcu.write(0x4002_1054, Size::Word, 0b10).unwrap(); // RCC_CCIPR USART1SEL
+        b.mcu.write(0x4002_1040, Size::Word, 1 << 14).unwrap();
+        (b.usart, b.tx) = (USART1, b.mcu.pad("PA9").unwrap());
+        b.enable(100, TE);
+        b.at(101).set(reg::TDR, 0x55);
+        let edges = b.tx_history();
+        b.at(100 + 30 * bit);
+        let edges: Vec<_> = b.tx_history().into_iter().skip(edges.len()).collect();
+        let starts: Vec<_> = edges.iter().map(|&(cycle, _)| cycle).collect();
+        let lengths: Vec<_> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(lengths, [bit; 9], "{cr:#x}: {edges:?}");
+    }
+}
+
+/// While USART1 on HSIKER is clocked, HSIKERDIV may not change, and a
+/// HSIKERDIV of 7, which does not divide 48 MHz into whole hertz, is refused.
+///
+/// RM0490 rev 6 section 6.4.1.
+#[test]
+fn hsikerdiv_stays_while_usart1_on_hsiker_is_clocked() {
+    let mut b = bench();
+    b.mcu.write(0x4002_1040, Size::Word, 0).unwrap(); // RCC_APBENR2
+    b.mcu.write(0x4002_1054, Size::Word, 0b10).unwrap(); // RCC_CCIPR USART1SEL
+    b.mcu.write(RCC_CR, Size::Word, 0x0000_15C0).unwrap();
+    let what = "an HSIKER frequency that is not a whole number of hertz";
+    assert_eq!(b.mcu.write(0x4002_1040, Size::Word, 1 << 14), refused::<()>("RCC", what));
+    b.mcu.write(RCC_CR, Size::Word, 0x0000_1540).unwrap();
+    b.mcu.write(0x4002_1040, Size::Word, 1 << 14).unwrap();
+    let what = "a change of RCC_CR's HSIKERDIV while a USART or I2C on HSIKER is clocked in RCC";
+    assert_eq!(b.mcu.write(RCC_CR, Size::Word, 0x0000_1500), refused::<()>("RCC", what));
+}
+
 /// RCC refuses a change of USART1's kernel clock while USART1 is clocked, as
 /// the model takes it as UE is set.
 #[test]

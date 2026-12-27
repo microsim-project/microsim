@@ -639,3 +639,19 @@ fn stop_with_tim1_on_pllqclk_is_refused() {
     let what = "Stop mode with TIM1 or TIM15 clocked on PLLQCLK, which Stop mode stops";
     assert_eq!(b.sleep(), refused("RCC", what));
 }
+
+/// Stop mode with USART2 on HSI16 is refused, as the USART may request HSI16
+/// in Stop mode, which the model does not have.
+///
+/// RM0444 rev 6 table 27 note 5: "Some peripherals with wake-up from Stop
+/// capability can request HSI16 to be enabled." Section 5.4.21: USART2SEL 10
+/// selects HSI16.
+#[test]
+fn stop_with_usart2_on_hsi16_is_refused() {
+    const RCC_CCIPR: u32 = 0x4002_1054;
+    let mut b = bench();
+    b.set(RCC_CCIPR, 0b10 << 2).set(RCC_APBENR1, 1 << 17);
+    let what = "Stop mode with a USART or I2C clocked in RCC on the HSI, which it may request in \
+                Stop mode";
+    assert_eq!(b.sleep(), refused("RCC", what));
+}
