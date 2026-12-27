@@ -63,13 +63,12 @@
 //! no document says what selects it.
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::peripheral::task::Cx;
+use microsim_core::peripheral::task::{Cx, Registers};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BSY, Disabled, ERRIE, OVR, Pins, RXNE, RXNEIE, Regs, SPE, TXE, TXEIE};
-use crate::Shared;
+use super::{BSY, ERRIE, OVR, RXNE, RXNEIE, TXE, TXEIE};
 
 // SPI_I2SCFGR, section 29.5.8.
 pub const CHLEN: u32 = 1 << 0;
@@ -98,6 +97,47 @@ const TARGET_BY: &str = "an I2S target";
 
 /// The fastest CK of a target, in hertz: Datasheet V1.1 section 5.3.22.3.
 const FASTEST: u64 = 7_000_000;
+
+/// The drivers on the pins that I2S uses, and the signals that read them: CK on
+/// SCK, WS on NSS, SD on MOSI and MCK on MISO.
+#[derive(Clone, Copy)]
+pub(super) struct Pins {
+    pub(super) sck: DriverId,
+    pub(super) mosi: DriverId,
+    pub(super) miso: DriverId,
+    pub(super) nss: DriverId,
+    pub(super) sck_in: NetId,
+    pub(super) mosi_in: NetId,
+    pub(super) nss_in: NetId,
+}
+
+/// The registers of an SPI model whose interface has I2S mode.
+pub(super) trait Host: Registers {
+    fn i2s(&self) -> &I2s;
+    fn i2s_mut(&mut self) -> &mut I2s;
+    fn i2s_pins(&self) -> Pins;
+    /// Counts I2SE, and SPE, being set or cleared.
+    fn enabled(&self) -> u64;
+    /// HCLK cycles per cycle of the clock that I2S divides, as when I2SE was
+    /// set.
+    fn i2s_clock(&self) -> u64;
+    /// Whether the model has I2S mode.
+    fn models_i2s(&self) -> bool;
+    /// Whether SPE is set, or the SPI ends a frame.
+    fn spi_on(&self) -> bool;
+    /// Change the flags of I2S now, keeping the interrupt request from before
+    /// for this cycle, and drive the DMA requests that the change sets or
+    /// clears.
+    fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T;
+    /// I2SE set, or I2S stopped: hold or release the clock that I2S counts,
+    /// take its cycles for [`Host::i2s_clock`], and count the switch.
+    fn hold_i2s_clock(&mut self, on: bool, cx: &mut BusCx);
+    /// Tell the gate what closing it would do now.
+    fn tell_gate(&mut self, cx: &mut BusCx);
+}
+
+/// I2SE was cleared, so I2S stopped short.
+struct Disabled;
 
 /// What the interface keeps for I2S.
 #[derive(Clone)]
@@ -345,115 +385,112 @@ impl I2s {
     }
 }
 
-impl Regs {
-    /// Write SPI_I2SCFGR.
-    pub(super) fn write_i2scfgr(
-        &mut self,
-        value: u32,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        let changed = self.i2s.cfgr ^ value;
-        if value & !0xFBF != 0 {
-            return refuse("a reserved bit of SPI_I2SCFGR");
-        }
-        if value & I2SMOD != 0 && !self.traits.models_i2s {
-            return refuse("the SPI's I2S mode (SPI_I2SCFGR I2SMOD)");
-        }
-        if changed & I2SMOD != 0 && (self.cr1 & SPE != 0 || self.stopping) {
-            return refuse("changing I2SMOD while SPE is set");
-        }
-        // Puya's drivers clear I2SMOD with I2SE, and the HAL the settings too.
-        let leaves = self.i2s.cfgr & I2SE != 0 && value & (I2SE | I2SMOD) == 0;
-        if self.i2s.is_on() && changed & !I2SE != 0 && !leaves {
-            return refuse("changing SPI_I2SCFGR while I2SE is set");
-        }
-        if changed & I2SE == 0 {
-            self.i2s.cfgr = value;
-            return Ok(());
-        }
-        if value & I2SE == 0 {
-            let waits = self.i2s.sends() && !self.i2s.ran_out;
-            if waits && (self.i2s.bsy() || self.i2s.tx.is_some()) {
-                // Section 29.4.4: "It is recommended to wait for the flag bits
-                // TXE=1 and BSY=0".
-                return refuse("clearing I2SE while a half-word waits or goes out");
-            }
-            self.i2s.cfgr = value;
-            if !leaves && self.i2s.is_controller() && !self.i2s.sends() {
-                self.i2s.stopping = true;
-            } else {
-                self.switch_i2s(false, cx);
-            }
-            return Ok(());
-        }
-        if self.i2s.stopping {
-            return refuse("setting I2SE before the last half-word has ended");
-        }
-        if value & I2SMOD == 0 {
-            return refuse("setting I2SE without I2SMOD");
-        }
-        if value & DATLEN == DATLEN {
-            return refuse("the DATLEN 11 of SPI_I2SCFGR, which is not allowed");
-        }
-        if value & CONTROLLER != 0 && self.i2s.pr & I2SDIV < 2 {
-            return refuse("an I2SDIV of 0 or 1");
-        }
-        self.i2s.cfgr = value;
-        self.switch_i2s(true, cx);
-        Ok(())
+/// Write SPI_I2SCFGR.
+pub(super) fn write_cfgr(
+    host: &mut impl Host,
+    value: u32,
+    cx: &mut BusCx,
+) -> Result<(), PeripheralFault> {
+    let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+    let changed = host.i2s().cfgr ^ value;
+    if value & !0xFBF != 0 {
+        return refuse("a reserved bit of SPI_I2SCFGR");
     }
-
-    /// Write SPI_I2SPR.
-    pub(super) fn write_i2spr(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        let what = if value & !(MCKOE | ODD | I2SDIV) != 0 {
-            "a reserved bit of SPI_I2SPR"
-        } else if self.i2s.is_on() && value != self.i2s.pr {
-            "changing SPI_I2SPR while I2SE is set"
+    if value & I2SMOD != 0 && !host.models_i2s() {
+        return refuse("the SPI's I2S mode (SPI_I2SCFGR I2SMOD)");
+    }
+    if changed & I2SMOD != 0 && host.spi_on() {
+        return refuse("changing I2SMOD while SPE is set");
+    }
+    // Puya's drivers clear I2SMOD with I2SE, and the HAL the settings too.
+    let leaves = host.i2s().cfgr & I2SE != 0 && value & (I2SE | I2SMOD) == 0;
+    if host.i2s().is_on() && changed & !I2SE != 0 && !leaves {
+        return refuse("changing SPI_I2SCFGR while I2SE is set");
+    }
+    if changed & I2SE == 0 {
+        host.i2s_mut().cfgr = value;
+        return Ok(());
+    }
+    if value & I2SE == 0 {
+        let waits = host.i2s().sends() && !host.i2s().ran_out;
+        if waits && (host.i2s().bsy() || host.i2s().tx.is_some()) {
+            // Section 29.4.4: "It is recommended to wait for the flag bits
+            // TXE=1 and BSY=0".
+            return refuse("clearing I2SE while a half-word waits or goes out");
+        }
+        host.i2s_mut().cfgr = value;
+        if !leaves && host.i2s().is_controller() && !host.i2s().sends() {
+            host.i2s_mut().stopping = true;
         } else {
-            self.i2s.pr = value;
-            return Ok(());
-        };
-        Err(PeripheralFault::Unmodelled { what })
-    }
-
-    /// I2SE set, or I2S has stopped: hold PCLK, and drive or release the pins.
-    fn switch_i2s(&mut self, on: bool, cx: &mut BusCx) {
-        let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
-        self.pclk = shared.clocks.divider(self.apb);
-        self.enabled += 1;
-        let I2s { cfgr, pr, .. } = self.i2s;
-        if on {
-            self.i2s = I2s { tx: None, chside: false, ran_out: false, ..self.i2s.clone() };
+            switch(host, false, cx);
         }
-        self.i2s.stopping = false;
-        self.i2s.busy = false;
-        let level = |high: bool| if high { Drive::High } else { Drive::Low };
-        let controls = |drive: Drive| {
-            if on && self.i2s.is_controller() { drive } else { Drive::HighZ }
-        };
-        cx.drive(self.pins.sck, controls(level(cfgr & CKPOL != 0)));
-        cx.drive(self.pins.nss, controls(level(!Format::new(cfgr).begins())));
-        cx.drive(self.pins.miso, if pr & MCKOE != 0 { controls(Drive::Low) } else { Drive::HighZ });
-        let sends = on && self.i2s.sends();
-        cx.drive(self.pins.mosi, if sends { Drive::Unknown } else { Drive::HighZ });
-        self.tell_gate(cx);
+        return Ok(());
     }
+    if host.i2s().stopping {
+        return refuse("setting I2SE before the last half-word has ended");
+    }
+    if value & I2SMOD == 0 {
+        return refuse("setting I2SE without I2SMOD");
+    }
+    if value & DATLEN == DATLEN {
+        return refuse("the DATLEN 11 of SPI_I2SCFGR, which is not allowed");
+    }
+    if value & CONTROLLER != 0 && host.i2s().pr & I2SDIV < 2 {
+        return refuse("an I2SDIV of 0 or 1");
+    }
+    host.i2s_mut().cfgr = value;
+    switch(host, true, cx);
+    Ok(())
+}
+
+/// Write SPI_I2SPR.
+pub(super) fn write_pr(host: &mut impl Host, value: u32) -> Result<(), PeripheralFault> {
+    let what = if value & !(MCKOE | ODD | I2SDIV) != 0 {
+        "a reserved bit of SPI_I2SPR"
+    } else if host.i2s().is_on() && value != host.i2s().pr {
+        "changing SPI_I2SPR while I2SE is set"
+    } else {
+        host.i2s_mut().pr = value;
+        return Ok(());
+    };
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+/// I2SE set, or I2S has stopped: hold the clock, and drive or release the
+/// pins.
+fn switch(host: &mut impl Host, on: bool, cx: &mut BusCx) {
+    host.hold_i2s_clock(on, cx);
+    let i2s = host.i2s_mut();
+    if on {
+        *i2s = I2s { tx: None, chside: false, ran_out: false, ..i2s.clone() };
+    }
+    i2s.stopping = false;
+    i2s.busy = false;
+    let (cfgr, pr) = (i2s.cfgr, i2s.pr);
+    let controller = on && i2s.is_controller();
+    let sends = on && i2s.sends();
+    let pins = host.i2s_pins();
+    let level = |high: bool| if high { Drive::High } else { Drive::Low };
+    let controls = |drive: Drive| if controller { drive } else { Drive::HighZ };
+    cx.drive(pins.sck, controls(level(cfgr & CKPOL != 0)));
+    cx.drive(pins.nss, controls(level(!Format::new(cfgr).begins())));
+    cx.drive(pins.miso, if pr & MCKOE != 0 { controls(Drive::Low) } else { Drive::HighZ });
+    cx.drive(pins.mosi, if sends { Drive::Unknown } else { Drive::HighZ });
+    host.tell_gate(cx);
 }
 
 /// Move audio until I2SE is cleared.
-pub(super) async fn run(cx: &Cx<Regs>) {
-    let controls = cx.regs(|regs| regs.i2s.is_controller());
+pub(super) async fn run<H: Host>(cx: &Cx<H>) {
+    let controls = cx.regs(|regs| regs.i2s().is_controller());
     // Clearing I2SE ends either.
     let _: Result<(), Disabled> =
         if controls { Controller::new(cx).run().await } else { Target::new(cx).run().await };
 }
 
 /// What both roles use.
-struct Audio<'a> {
-    cx: &'a Cx<Regs>,
-    /// [`Regs::enabled`] when it began.
+struct Audio<'a, H: Host> {
+    cx: &'a Cx<H>,
+    /// [`Host::enabled`] when it began.
     enabled: u64,
     pins: Pins,
     format: Format,
@@ -461,29 +498,25 @@ struct Audio<'a> {
     by: &'static str,
 }
 
-impl<'a> Audio<'a> {
-    fn new(cx: &'a Cx<Regs>, by: &'static str) -> Self {
+impl<'a, H: Host> Audio<'a, H> {
+    fn new(cx: &'a Cx<H>, by: &'static str) -> Self {
         cx.regs(|regs| Audio {
             cx,
-            enabled: regs.enabled,
-            pins: regs.pins,
-            format: Format::new(regs.i2s.cfgr),
-            sends: regs.i2s.sends(),
+            enabled: regs.enabled(),
+            pins: regs.i2s_pins(),
+            format: Format::new(regs.i2s().cfgr),
+            sends: regs.i2s().sends(),
             by,
         })
     }
 
     fn check(&self) -> Result<(), Disabled> {
-        if self.cx.regs(|regs| regs.enabled == self.enabled) { Ok(()) } else { Err(Disabled) }
+        if self.cx.regs(|regs| regs.enabled() == self.enabled) { Ok(()) } else { Err(Disabled) }
     }
 
     /// Change the flags now, and what depends on them.
     fn change<T>(&self, change: impl FnOnce(&mut I2s) -> T) -> T {
-        self.cx.access(|regs, bus| {
-            let result = regs.noting(bus, |regs, _| change(&mut regs.i2s));
-            regs.drive_requests(bus);
-            result
-        })
+        self.cx.access(|regs, bus| regs.change_i2s(bus, change))
     }
 
     /// Put bit `bit` of a frame, which has `word` in its half-word, on SD.
@@ -522,8 +555,8 @@ struct Mck {
 }
 
 /// The interface as a controller, with its times in cycles of HCLK.
-struct Controller<'a> {
-    audio: Audio<'a>,
+struct Controller<'a, H: Host> {
+    audio: Audio<'a, H>,
     mck: Option<Mck>,
     /// The low and the high time of CK.
     low: u64,
@@ -532,10 +565,10 @@ struct Controller<'a> {
     idle: bool,
 }
 
-impl<'a> Controller<'a> {
-    fn new(cx: &'a Cx<Regs>) -> Self {
+impl<'a, H: Host> Controller<'a, H> {
+    fn new(cx: &'a Cx<H>) -> Self {
         let audio = Audio::new(cx, CONTROLLER_BY);
-        let (cfgr, pr, pclk) = cx.regs(|regs| (regs.i2s.cfgr, regs.i2s.pr, regs.pclk));
+        let (cfgr, pr, pclk) = cx.regs(|regs| (regs.i2s().cfgr, regs.i2s().pr, regs.i2s_clock()));
         let high = u64::from(pr & I2SDIV) * pclk;
         let low = high + if pr & ODD != 0 { pclk } else { 0 };
         let mck = (pr & MCKOE != 0).then(|| Mck {
@@ -586,11 +619,11 @@ impl<'a> Controller<'a> {
         loop {
             self.audio.check()?;
             let next = self.mck();
-            if self.audio.cx.regs(|regs| regs.i2s.stopping) {
-                self.audio.cx.access(|regs, bus| regs.switch_i2s(false, bus));
+            if self.audio.cx.regs(|regs| regs.i2s().stopping) {
+                self.audio.cx.access(|regs, bus| switch(regs, false, bus));
                 return Err(Disabled);
             }
-            if !self.audio.sends || self.audio.cx.regs(|regs| regs.i2s.tx.is_some()) {
+            if !self.audio.sends || self.audio.cx.regs(|regs| regs.i2s().tx.is_some()) {
                 self.frames().await?;
                 continue;
             }
@@ -665,9 +698,9 @@ impl<'a> Controller<'a> {
 
     /// Whether there is something to send, or a receiver is still on.
     fn goes_on(&self) -> bool {
-        self.audio
-            .cx
-            .regs(|regs| if self.audio.sends { regs.i2s.tx.is_some() } else { !regs.i2s.stopping })
+        self.audio.cx.regs(|regs| {
+            if self.audio.sends { regs.i2s().tx.is_some() } else { !regs.i2s().stopping }
+        })
     }
 
     /// The half-word that goes out from `bit` on.
@@ -687,8 +720,8 @@ impl<'a> Controller<'a> {
 }
 
 /// The interface as a target.
-struct Target<'a> {
-    audio: Audio<'a>,
+struct Target<'a, H: Host> {
+    audio: Audio<'a, H>,
     /// CK and WS as they were last seen, `true` for high.
     ck: bool,
     ws: bool,
@@ -703,8 +736,8 @@ struct Seen {
     begins: bool,
 }
 
-impl<'a> Target<'a> {
-    fn new(cx: &'a Cx<Regs>) -> Self {
+impl<'a, H: Host> Target<'a, H> {
+    fn new(cx: &'a Cx<H>) -> Self {
         let audio = Audio::new(cx, TARGET_BY);
         let [ck, ws] = [audio.pins.sck_in, audio.pins.nss_in].map(|net| cx.level(net));
         Target { audio, ck: ck == Level::High, ws: ws == Level::High }

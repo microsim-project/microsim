@@ -218,7 +218,7 @@
 //! 27.4).
 
 pub(super) mod crc;
-pub mod i2s;
+pub use super::i2s;
 mod target;
 
 use std::cmp::Ordering;
@@ -1627,8 +1627,8 @@ impl Regs {
                 let what = "writing SPI_RXCRCR or SPI_TXCRCR, which are read-only";
                 return Err(PeripheralFault::Unmodelled { what });
             }
-            reg::I2SCFGR if self.traits.has_i2s => self.write_i2scfgr(value, cx)?,
-            reg::I2SPR if self.traits.has_i2s => self.write_i2spr(value)?,
+            reg::I2SCFGR if self.traits.has_i2s => i2s::write_cfgr(self, value, cx)?,
+            reg::I2SPR if self.traits.has_i2s => i2s::write_pr(self, value)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -1709,6 +1709,55 @@ impl MemoryMapped for Regs {
         });
         self.drive_requests(cx);
         result
+    }
+}
+
+impl i2s::Host for Regs {
+    fn i2s(&self) -> &I2s {
+        &self.i2s
+    }
+
+    fn i2s_mut(&mut self) -> &mut I2s {
+        &mut self.i2s
+    }
+
+    fn i2s_pins(&self) -> i2s::Pins {
+        let Pins { sck, mosi, miso, nss, sck_in, mosi_in, nss_in, .. } = self.pins;
+        i2s::Pins { sck, mosi, miso, nss, sck_in, mosi_in, nss_in }
+    }
+
+    fn enabled(&self) -> u64 {
+        self.enabled
+    }
+
+    /// I2S divides PCLK: PY32F040 Reference Manual V0.2 section 29.4.3.
+    fn i2s_clock(&self) -> u64 {
+        self.pclk
+    }
+
+    fn models_i2s(&self) -> bool {
+        self.traits.models_i2s
+    }
+
+    fn spi_on(&self) -> bool {
+        self.cr1 & SPE != 0 || self.stopping
+    }
+
+    fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {
+        let result = self.noting(cx, |regs, _| change(&mut regs.i2s));
+        self.drive_requests(cx);
+        result
+    }
+
+    fn hold_i2s_clock(&mut self, on: bool, cx: &mut BusCx) {
+        let shared = cx.shared_mut::<Shared>();
+        shared.clocks.hold_pclk(on);
+        self.pclk = shared.clocks.divider(self.apb);
+        self.enabled += 1;
+    }
+
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        Regs::tell_gate(self, cx);
     }
 }
 

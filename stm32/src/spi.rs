@@ -126,6 +126,7 @@
 //! (section 27.9).
 
 pub mod f4;
+pub mod i2s;
 mod target;
 mod ti;
 pub mod u5;
