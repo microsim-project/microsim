@@ -8,6 +8,8 @@ What changes for users of `microsim-stm32`.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
+- STM32G071: SYSCFG_CFGR1 takes UCPD1_STROBE and UCPD2_STROBE, which CubeMX's
+  HAL_MspInit sets, so that ST's examples get past their start.
 
 ## 0.2.0
 

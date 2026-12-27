@@ -66,14 +66,24 @@
 //! errors in the model, so SRAM_PARITY_LOCK and ECC_LOCK are kept, and
 //! SRAM_PEF reads 0. It has no SYSCFG_CFGR3.
 //!
+//! UCPD1_STROBE and UCPD2_STROBE are taken. With its UCPD disabled, which it
+//! always is, as UCPD has no model, a strobe disconnects the pull-downs on the
+//! UCPD's CC1 and CC2 pins (section 8.1.1), PA8 and PB15 for UCPD1 and PD0 and
+//! PD2 for UCPD2. CubeMX's HAL_MspInit strobes both. The model has no such
+//! pull-downs. DS12232 rev 5 table 12, note 4, has one "might be present"
+//! after reset, "depending on the voltage level" on PA9 or PC6, PA10 or PB0,
+//! PD1 and PD3, the UCPD's dead-battery pins.
+// TODO: measure on hardware: whether PA8 and PB15 have a pull-down after reset
+// with PA9 and PA10 floating, high and low, and whether a system reset brings
+// it back after a strobe.
+//!
 //! Not modelled, and a fault: accesses narrower than a word, which the APB
 //! bridge would widen (RM0490 section 2.1, "AHB-to-APB bridge"), system
 //! flash or SRAM at address 0 (MEM_MODE 01 and 11), the reserved IR_MOD
 //! value 11, reserved bits, among them I2C2_FMP and I2C3_FMP on a chip
 //! without the I2C and all of SYSCFG_CFGR3 on the STM32C031, and writes to
 //! the interrupt line status registers, which are read-only. On the G0, so
-//! are the strobes of UCPD's pull-downs, as UCPD has no model, and PVD_LOCK,
-//! as the PVD has none.
+//! is PVD_LOCK, as the PVD has no model.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -570,12 +580,6 @@ impl Regs {
     fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.cfgr1_bits != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
-        }
-        if value & (UCPD1_STROBE | UCPD2_STROBE) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the strobe of UCPD's pull-downs (SYSCFG_CFGR1 UCPDx_STROBE), as UCPD has \
-                       no model",
-            });
         }
         if value & IR_MOD == IR_MOD {
             return Err(PeripheralFault::Unmodelled {

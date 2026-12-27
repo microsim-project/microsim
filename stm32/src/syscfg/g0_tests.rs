@@ -162,15 +162,15 @@ fn reserved_bits_of_cfgr1_are_refused() {
     }
 }
 
-/// The strobes of UCPD's pull-downs act on UCPD, which has no model.
+/// With UCPD disabled, the strobes disconnect the pull-downs of its CC pins,
+/// which the model does not have, and are kept.
 ///
 /// RM0444 rev 6 section 8.1.1.
 #[test]
-fn the_strobes_of_ucpd_are_refused() {
+fn the_strobes_of_ucpd_are_taken() {
     let mut b = bench();
-    let what = "the strobe of UCPD's pull-downs (SYSCFG_CFGR1 UCPDx_STROBE), as UCPD has no model";
-    assert_eq!(b.write(reg::CFGR1, UCPD1_STROBE), refused(what));
-    assert_eq!(b.write(reg::CFGR1, UCPD2_STROBE), refused(what));
+    b.write(reg::CFGR1, UCPD1_STROBE | UCPD2_STROBE).unwrap();
+    assert_eq!(b.read(reg::CFGR1), Ok(UCPD1_STROBE | UCPD2_STROBE));
 }
 
 /// The lock bits are "set by software and cleared by a system reset": writing
