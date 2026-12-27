@@ -122,6 +122,10 @@
 //! The HSI's edges are taken to fall on HCLK's edge as the peripheral's clock
 //! is enabled.
 //!
+//! USART1SEL and USART2SEL select the LSE too. A USART on it may be clocked
+//! only while LSEON and LSERDY are set, and while it is, LSEON may not be
+//! cleared and Stop mode not entered, in which the LSE runs on.
+//!
 //! The LSI and the LSE can be the system clock too. While one is, it runs
 //! whatever else asks for it, and LSION or LSEON may not be cleared.
 //!
@@ -145,11 +149,11 @@
 //! with PLLREN clear, the clock security system, RTCCLK from HSE/32, setting
 //! LSEON again before LSERDY drops on the C0, an RTC domain reset while the LSE
 //! runs or LSERDY is set, a write to RCC_CSR1's RTC bits while RTCRST holds the
-//! domain in reset, the LSE as a USART's kernel clock, an LPUART1 or LPTIM
-//! kernel clock other than PCLK, an HCLK or HSIKER that is not a whole number
-//! of hertz (such as HSIDIV × AHB prescaler above 1024), reserved values, and
-//! every register not mentioned here. The kernel clock selections of I2S1, CEC
-//! and the ADC are kept, for when those have models.
+//! domain in reset, an LPUART1 or LPTIM kernel clock other than PCLK, an HCLK
+//! or HSIKER that is not a whole number of hertz (such as HSIDIV × AHB
+//! prescaler above 1024), reserved values, and every register not mentioned
+//! here. The kernel clock selections of I2S1, CEC and the ADC are kept, for
+//! when those have models.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -373,6 +377,7 @@ enum Kernel {
     Pllq,
     /// HSI16 on the G0, and HSIKER, HSI48 divided by HSIKERDIV, on the C0.
     Hsi,
+    Lse,
 }
 
 /// A peripheral whose kernel clock RCC_CCIPR selects: its name, its field,
@@ -390,16 +395,16 @@ struct KernelSelection {
     while_clocked: bool,
 }
 
-/// USART1's kernel clocks, of which the model takes PCLK, SYSCLK and the HSI:
-/// RM0490 rev 6 section 6.4.20, RM0444 rev 6 section 5.4.21.
+/// USART1's kernel clocks, PCLK, SYSCLK, the HSI and the LSE: RM0490 rev 6
+/// section 6.4.20, RM0444 rev 6 section 5.4.21.
 const USART1_KERNEL: KernelSelection = KernelSelection {
     peripheral: "USART1",
     field: USART1SEL,
-    clocks: &[Kernel::Pclk, Kernel::Sysclk, Kernel::Hsi],
+    clocks: &[Kernel::Pclk, Kernel::Sysclk, Kernel::Hsi, Kernel::Lse],
     while_clocked: false,
 };
 
-/// I2C1's, as for [`USART1_KERNEL`].
+/// I2C1's, as for [`USART1_KERNEL`], whose fourth is reserved.
 const I2C1_KERNEL: KernelSelection = KernelSelection {
     peripheral: "I2C1",
     field: I2C1SEL,
@@ -422,11 +427,6 @@ const C0: Layout = Layout {
     // FDCAN1SEL is reserved on the C031.
     ccipr_bits: USART1SEL | I2C1SEL | I2S1SEL | ADCSEL,
     ccipr: &[
-        Selection {
-            field: USART1SEL,
-            refused: &[0b11],
-            what: "the LSE as USART1's kernel clock (RCC_CCIPR USART1SEL)",
-        },
         // "Reserved".
         Selection { field: I2C1SEL, refused: &[0b11], what: RESERVED_SELECTION },
         Selection { field: ADCSEL, refused: &[0b01, 0b11], what: RESERVED_SELECTION },
@@ -475,16 +475,6 @@ const G0: Layout = Layout {
         | TIM15SEL
         | ADCSEL,
     ccipr: &[
-        Selection {
-            field: USART1SEL,
-            refused: &[0b11],
-            what: "the LSE as USART1's kernel clock (RCC_CCIPR USART1SEL)",
-        },
-        Selection {
-            field: USART2SEL,
-            refused: &[0b11],
-            what: "the LSE as USART2's kernel clock (RCC_CCIPR USART2SEL)",
-        },
         Selection {
             field: LPUART1SEL,
             refused: &[0b01, 0b10, 0b11],
@@ -1140,15 +1130,21 @@ impl Rcc {
             return Err(mco::IN_STOP);
         }
         let gates = &cx.shared::<Shared>().gates;
-        if self.on_pllq(self.ccipr, |gate| gates.is_on(gate)) {
+        if self.on(Kernel::Pllq, self.ccipr, |gate| gates.is_on(gate)) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with TIM1 or TIM15 clocked on PLLQCLK, which Stop mode stops",
             });
         }
-        if self.on_hsi(self.ccipr, |gate| gates.is_on(gate)) {
+        if self.on(Kernel::Hsi, self.ccipr, |gate| gates.is_on(gate)) {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with a USART or I2C clocked in RCC on the HSI, which it may \
                        request in Stop mode",
+            });
+        }
+        if self.on(Kernel::Lse, self.ccipr, |gate| gates.is_on(gate)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with a USART clocked in RCC on the LSE, which runs on in Stop \
+                       mode",
             });
         }
         let now = cx.clock.time_of_edge(cx.cycle);
@@ -1242,7 +1238,7 @@ impl Rcc {
         let now = cx.clock.time_of_edge(cx.cycle);
         let gates = &cx.shared::<Shared>().gates;
         let open = |gate| gates.is_on(gate);
-        if (cr ^ self.cr) & HSIKERDIV != 0 && self.on_hsi(self.ccipr, open) {
+        if (cr ^ self.cr) & HSIKERDIV != 0 && self.on(Kernel::Hsi, self.ccipr, open) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of RCC_CR's HSIKERDIV while a USART or I2C on HSIKER is clocked \
                        in RCC",
@@ -1582,6 +1578,7 @@ impl Rcc {
         let open = |gate| gates.is_on(gate);
         self.check_kernels(self.sws, self.cfgr, self.pllcfgr, value, open)?;
         self.check_hsi(self.cr, value, open, cx.clock.time_of_edge(cx.cycle))?;
+        self.check_lse_kernels(value, open, cx.clock.time_of_edge(cx.cycle))?;
         for (gate, selection) in changed {
             let kernel = self.kernel(kernel_of(value, &selection), cx);
             gate::select(gate, kernel, cx);
@@ -1590,12 +1587,12 @@ impl Rcc {
         Ok(())
     }
 
-    /// Whether a peripheral that `ccipr` puts on PLLQCLK has its gate `open`.
-    fn on_pllq(&self, ccipr: u32, open: impl Fn(Gate) -> bool) -> bool {
-        let on_pllq = |(gate, selection): &(Gate, KernelSelection)| {
-            kernel_of(ccipr, selection) == Kernel::Pllq && open(*gate)
+    /// Whether a peripheral that `ccipr` puts on `kernel` has its gate `open`.
+    fn on(&self, kernel: Kernel, ccipr: u32, open: impl Fn(Gate) -> bool) -> bool {
+        let on = |(gate, selection): &(Gate, KernelSelection)| {
+            kernel_of(ccipr, selection) == kernel && open(*gate)
         };
-        self.kernels.iter().any(on_pllq)
+        self.kernels.iter().any(on)
     }
 
     /// Check that each timer that `ccipr` puts on PLLQCLK, and whose gate is
@@ -1614,7 +1611,7 @@ impl Rcc {
         ccipr: u32,
         open: impl Fn(Gate) -> bool,
     ) -> Result<(), PeripheralFault> {
-        if !self.on_pllq(ccipr, open) {
+        if !self.on(Kernel::Pllq, ccipr, open) {
             return Ok(());
         }
         let prescaler = hpre(cfgr) * ppre(cfgr);
@@ -1650,7 +1647,33 @@ impl Rcc {
                 let phase = cx.time();
                 gate::Kernel::Own(OscillatorSource::Phased { hz: rate.hz, phase, lead: None })
             }
+            Kernel::Lse => {
+                let lse = self.lse.as_ref().expect("RCC checked that the LSE runs");
+                let phase = lse.ready_at().expect("RCC checked that the LSE runs");
+                gate::Kernel::Own(OscillatorSource::Phased { hz: lse.hz(), phase, lead: None })
+            }
         }
+    }
+
+    /// Check that each USART that `ccipr` puts on the LSE, and whose gate is
+    /// `open`, may run from it at `now`: with LSEON set and LSERDY.
+    ///
+    /// The LSE's edges count from LSERDY's rise, as RCC's other users of it
+    /// have them.
+    fn check_lse_kernels(
+        &self,
+        ccipr: u32,
+        open: impl Fn(Gate) -> bool,
+        now: Time,
+    ) -> Result<(), PeripheralFault> {
+        let ready = self.lse.as_ref().and_then(Oscillator::ready_at).is_some_and(|at| now >= at);
+        if self.on(Kernel::Lse, ccipr, open) && (self.csr1 & LSEON == 0 || !ready) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a USART clocked in RCC on the LSE while LSEON is clear or LSERDY is not \
+                       yet set",
+            });
+        }
+        Ok(())
     }
 
     /// The HSI's clock for peripherals, with RCC_CR `cr`: HSI16 on the G0, and
@@ -1667,14 +1690,6 @@ impl Rcc {
             });
         }
         Ok(self.hsi.rate.derived(self.hsi.rate.nominal_hz / divider))
-    }
-
-    /// Whether a peripheral that `ccipr` puts on the HSI has its gate `open`.
-    fn on_hsi(&self, ccipr: u32, open: impl Fn(Gate) -> bool) -> bool {
-        let on_hsi = |(gate, selection): &(Gate, KernelSelection)| {
-            kernel_of(ccipr, selection) == Kernel::Hsi && open(*gate)
-        };
-        self.kernels.iter().any(on_hsi)
     }
 
     /// Check that each peripheral that `ccipr` puts on the HSI, and whose gate
@@ -1695,7 +1710,7 @@ impl Rcc {
         open: impl Fn(Gate) -> bool,
         now: Time,
     ) -> Result<(), PeripheralFault> {
-        if !self.on_hsi(ccipr, open) {
+        if !self.on(Kernel::Hsi, ccipr, open) {
             return Ok(());
         }
         if cr & HSION == 0 || !self.hsi_ready_at.is_some_and(|at| now >= at) {
@@ -1724,6 +1739,13 @@ impl Rcc {
         let mut value = value & !(LSERDY | LSECSSD);
         let now = cx.clock.time_of_edge(cx.cycle);
         self.check_lse(value, now)?;
+        let gates = &cx.shared::<Shared>().gates;
+        if self.csr1 & !value & LSEON != 0 && self.on(Kernel::Lse, self.ccipr, |g| gates.is_on(g)) {
+            return Err(self.refused(
+                "clearing RCC_CSR1's LSEON while a USART on the LSE is clocked in RCC",
+                "clearing RCC_BDCR's LSEON while a USART on the LSE is clocked in RCC",
+            ));
+        }
         if value & LSECSSON != 0 {
             return Err(self.refused(
                 "the clock security system on LSE (RCC_CSR1 LSECSSON)",
@@ -2061,6 +2083,7 @@ impl Rcc {
         };
         self.check_kernels(self.sws, self.cfgr, self.pllcfgr, self.ccipr, open)?;
         self.check_hsi(self.cr, self.ccipr, open, cx.clock.time_of_edge(cx.cycle))?;
+        self.check_lse_kernels(self.ccipr, open, cx.clock.time_of_edge(cx.cycle))?;
         // A peripheral whose gate opens takes its kernel clock as it does.
         let opens =
             |(gate, _): &&(Gate, KernelSelection)| open(*gate) && !shared.gates.is_on(*gate);
@@ -2800,9 +2823,6 @@ mod tests {
         // 48 MHz / 128 / 512 is not whole hertz.
         let refusal = refused("an HCLK frequency that is not a whole number of hertz");
         assert_eq!(b.write(CFGR, Size::Word, 0b1111 << 8), refusal);
-        // USART1 on the LSE.
-        let refusal = refused("the LSE as USART1's kernel clock (RCC_CCIPR USART1SEL)");
-        assert_eq!(b.write(CCIPR, Size::Word, 0b11), refusal);
         let refusal = refused("a reserved kernel clock selection in RCC_CCIPR");
         assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 30), refusal, "ADCSEL 01");
         // FDCAN1SEL is reserved on the C031.

@@ -13,6 +13,9 @@ What changes for users of `microsim-stm32`.
 - USART1 and I2C1, and USART2 on the STM32G071, run from the HSI as RCC_CCIPR
   selects it: HSI16 on the STM32G071 and HSIKER, HSI48 divided by HSIKERDIV, on
   the STM32C031. RCC refuses Stop mode while one of them is clocked on it.
+- USART1, and USART2 on the STM32G071, run from the LSE as RCC_CCIPR selects it.
+  RCC refuses Stop mode while one of them is clocked on it, as the LSE runs on
+  there and the model would stop the USART's clock.
 
 ## 0.2.0
 

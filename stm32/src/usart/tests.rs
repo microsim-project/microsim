@@ -10,8 +10,8 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -731,6 +731,56 @@ fn on_hsiker_usart1_counts_hsi48_divided_by_hsikerdiv() {
         let lengths: Vec<_> = starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
         assert_eq!(lengths, [bit; 9], "{cr:#x}: {edges:?}");
     }
+}
+
+/// USART1 on the LSE counts the LSE's cycles: BRR = 16 makes bits of 16 of
+/// them, 2048 baud, the fastest that oversampling by 16 allows.
+///
+/// RM0490 rev 6 section 6.4.20: USART1SEL 11 selects the LSE. Section
+/// 26.5.7: with oversampling by 16, baud = usart_ker_ck_pres / USARTDIV, and
+/// USARTDIV "must be greater than or equal to 16".
+#[test]
+fn on_the_lse_usart1_counts_the_lses_cycles() {
+    let mut b = bench();
+    crate::testing::place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b.mcu.write(0x4002_105C, Size::Word, 1).unwrap(); // RCC_CSR1 LSEON
+    // 2 ms at 12 MHz.
+    b.at(24_000);
+    b.mcu.write(0x4002_1040, Size::Word, 0).unwrap(); // RCC_APBENR2
+    b.mcu.write(0x4002_1054, Size::Word, 0b11).unwrap(); // RCC_CCIPR USART1SEL
+    b.mcu.write(0x4002_1040, Size::Word, 1 << 14).unwrap();
+    (b.usart, b.tx) = (USART1, b.mcu.pad("PA9").unwrap());
+    b.enable(24_001, TE).set(reg::TDR, 0x55);
+    let start = b.mcu.now();
+    // 20 bits of 488 µs.
+    b.at(24_001 + 12 * 11_000);
+    let history = b.mcu.nets().history(b.tx).iter();
+    let edges: Vec<_> = history.filter(|&&(time, _)| time > start).map(|&(time, _)| time).collect();
+    // 16 periods of 30 517 578.125 ps, to the picosecond.
+    let lengths: Vec<_> = edges.windows(2).map(|pair| (pair[1] - pair[0]).as_ps()).collect();
+    assert_eq!(lengths.len(), 9, "{edges:?}");
+    assert!(lengths.iter().all(|&ps| ps.abs_diff(488_281_250) <= 1), "{lengths:?}");
+}
+
+/// USART1 on the LSE may be clocked only while LSEON and LSERDY are set, and
+/// LSEON may not be cleared while it is.
+///
+/// RM0490 rev 6 section 6.4.20: USART1SEL 11 selects the LSE. Section 6.4.22:
+/// LSERDY is set once the LSE is stable.
+#[test]
+fn usart1_on_the_lse_needs_lseon_and_lserdy() {
+    let mut b = bench();
+    crate::testing::place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b.mcu.write(0x4002_1040, Size::Word, 0).unwrap(); // RCC_APBENR2
+    b.mcu.write(0x4002_1054, Size::Word, 0b11).unwrap(); // RCC_CCIPR USART1SEL
+    let what = "a USART clocked in RCC on the LSE while LSEON is clear or LSERDY is not yet set";
+    assert_eq!(b.mcu.write(0x4002_1040, Size::Word, 1 << 14), refused::<()>("RCC", what));
+    b.mcu.write(0x4002_105C, Size::Word, 1).unwrap(); // RCC_CSR1 LSEON
+    assert_eq!(b.mcu.write(0x4002_1040, Size::Word, 1 << 14), refused::<()>("RCC", what));
+    b.at(24_000);
+    assert_eq!(b.mcu.write(0x4002_1040, Size::Word, 1 << 14), Ok(()));
+    let what = "clearing RCC_CSR1's LSEON while a USART on the LSE is clocked in RCC";
+    assert_eq!(b.mcu.write(0x4002_105C, Size::Word, 0), refused::<()>("RCC", what));
 }
 
 /// While USART1 on HSIKER is clocked, HSIKERDIV may not change, and a

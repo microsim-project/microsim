@@ -655,3 +655,20 @@ fn stop_with_usart2_on_hsi16_is_refused() {
                 Stop mode";
     assert_eq!(b.sleep(), refused("RCC", what));
 }
+
+/// Stop mode with USART2 on the LSE is refused, as the LSE runs on in Stop
+/// mode, and the model stops the USART's clock there.
+///
+/// RM0444 rev 6 section 5.4.21: USART2SEL 11 selects the LSE. Section 4.3: in
+/// Stop 0 and Stop 1, "The LSI and the LSE can be kept running".
+#[test]
+fn stop_with_usart2_on_the_lse_is_refused() {
+    const RCC_CCIPR: u32 = 0x4002_1054;
+    let mut b = bench();
+    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    b.set(RCC_APBENR1, APB1).set(PWR_CR1, CR1_RESET | DBP);
+    b.set(RCC_BDCR, 1).after(Time::from_ms(2));
+    b.set(RCC_CCIPR, 0b11 << 2).set(RCC_APBENR1, APB1 | 1 << 17);
+    let what = "Stop mode with a USART clocked in RCC on the LSE, which runs on in Stop mode";
+    assert_eq!(b.sleep(), refused("RCC", what));
+}

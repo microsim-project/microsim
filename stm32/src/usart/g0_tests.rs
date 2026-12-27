@@ -3,6 +3,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -149,4 +150,56 @@ fn usart2_on_hsi16_needs_hsion_and_hsirdy() {
     assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
     assert_eq!(mcu.write(RCC_APBENR1, Size::Word, 1 << 17), Ok(()));
     assert_eq!(mcu.write(RCC_CR, Size::Word, 0), refusal);
+}
+
+/// USART2 on the LSE sends and receives at 2048 baud, bits of 16 LSE cycles,
+/// the fastest that oversampling by 16 allows.
+///
+/// RM0444 rev 6 section 5.4.21: USART2SEL 11 selects the LSE. Section 33.5.7:
+/// with oversampling by 16, baud = usart_ker_ck_pres / USARTDIV. DS12232 rev 5
+/// table 13: USART2_RX is PA3's AF1.
+#[test]
+fn usart2_on_the_lse_sends_and_receives_at_2048_baud() {
+    const PWR_CR1: u32 = 0x4000_7000;
+    const RCC_BDCR: u32 = 0x4002_105C;
+    let mut mcu = sleeping();
+    crate::testing::place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    let pa3 = mcu.pad("PA3").unwrap();
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.sim.set_rails(bench, mcu.rails);
+    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    mcu.drive(sender, Drive::High);
+    let mut w = |addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
+    w(0x5000_0020, 0x0000_1100); // GPIOA_AFRL: PA2 and PA3 on AF1
+    w(0x5000_0000, 0xEBFF_FFAF); // GPIOA_MODER: PA2 and PA3 alternate
+    w(RCC_APBENR1, 1 << 28); // PWREN
+    w(PWR_CR1, 0x0000_0308); // DBP
+    w(RCC_BDCR, 1); // LSEON
+    let end = mcu.now() + Time::from_ms(2);
+    assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
+    let mut w = |addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
+    w(RCC_CCIPR, 0b11 << 2);
+    w(RCC_APBENR1, 1 << 28 | 1 << 17);
+    w(USART2 + reg::BRR, 16);
+    w(USART2 + reg::CR1, UE | TE | RE);
+    w(USART2 + reg::TDR, 0x55);
+    let start = mcu.now();
+    // 16 periods of 30 517 578.125 ps.
+    let bit = Time::from_ps(488_281_250);
+    // 0xA3 from the sender, LSB first, after the byte goes out.
+    let at = start + bit * 25;
+    let levels = [false, true, true, false, false, false, true, false, true, true];
+    for (index, high) in levels.into_iter().enumerate() {
+        let drive = if high { Drive::High } else { Drive::Low };
+        mcu.schedule_drive(sender, drive, at + bit * index as u64);
+    }
+    assert_eq!(mcu.advance_to(at + bit * 11), Ok(Stop::Deadline));
+    let pa2 = mcu.pad("PA2").unwrap();
+    let history = mcu.nets().history(pa2).iter();
+    let edges: Vec<_> = history.filter(|&&(time, _)| time > start).map(|&(time, _)| time).collect();
+    let lengths: Vec<_> = edges.windows(2).map(|pair| (pair[1] - pair[0]).as_ps()).collect();
+    assert_eq!(lengths.len(), 9, "{edges:?}");
+    assert!(lengths.iter().all(|&ps| ps.abs_diff(488_281_250) <= 1), "{lengths:?}");
+    assert_eq!(mcu.read(USART2 + reg::ISR, Size::Word).unwrap() & RXNE, RXNE);
+    assert_eq!(mcu.read(USART2 + reg::RDR, Size::Word), Ok(0xA3));
 }
