@@ -19,6 +19,8 @@ What changes for users of `microsim-stm32`.
 - The USARTs and LPUARTs of the STM32C031, STM32G071, STM32F303 and STM32U545
   take words of 7 and 9 bits, and parity, with PE and PEIE. M, PCE and PS may
   not change while UE is set.
+- Those USARTs and LPUARTs detect an idle line after a frame, with IDLE and
+  IDLEIE, which HAL_UARTEx_ReceiveToIdle needs.
 
 ## 0.2.0
 

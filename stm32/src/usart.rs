@@ -65,9 +65,18 @@
 // TODO: measure on hardware: whether PE rises with RXNE or at the parity
 // bit's sample (the model: with RXNE, as the manuals tie PE to RDR's word).
 //!
+//! An idle frame, a frame's time of RX high, is received as a frame would be
+//! (section 26.5.6, "handled in the same way as a data character
+//! reception"): it sets IDLE where RXNE would rise for a frame that followed
+//! the last one at once, if RX is high there and no start bit came since.
+//! IDLE "is not set again until the RXNE bit has been set", so only a frame
+//! that sets RXNE, or would with an overrun, is followed by one.
+// TODO: measure on hardware: when IDLE rises after a frame, and whether it
+// rises after the receiver is enabled on a line that is high.
+//!
 //! A flag raised at one kernel edge requests the interrupt from the next
 //! edge on. The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE &
-//! (RXNEIE | EIE), FE & EIE, or PE & PEIE.
+//! (RXNEIE | EIE), FE & EIE, PE & PEIE, or IDLE & IDLEIE.
 //!
 //! DMA (section 26.5.19): TXE with DMAT requests a write of TDR on the signal
 //! `<name>_TX_DMA`, and RXNE with DMAR a read of RDR on `<name>_RX_DMA`,
@@ -143,13 +152,12 @@
 // 2.12.2). It is no finding yet.
 //!
 //! Not modelled, and a fault when selected: the FIFOs, oversampling by 8,
-//! one-bit sampling, the receiver timeout, idle-line detection (IDLEIE; IDLE
-//! always reads 0), character match, mute mode, break characters, auto baud
-//! rate, LIN, IrDA, smartcard, synchronous, half-duplex and RS-485 modes,
-//! hardware flow control, disabling DMA on a reception error (DDRE), inverted
-//! or swapped pins, MSB first, wake-up from Stop, the autonomous mode, the
-//! kernel clocks that RCC refuses, and disabling the transmitter or the USART
-//! while it is sending.
+//! one-bit sampling, the receiver timeout, character match, mute mode, break
+//! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
+//! and RS-485 modes, hardware flow control, disabling DMA on a reception error
+//! (DDRE), inverted or swapped pins, MSB first, wake-up from Stop, the
+//! autonomous mode, the kernel clocks that RCC refuses, and disabling the
+//! transmitter or the USART while it is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
@@ -166,7 +174,7 @@
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time, join};
+use microsim_core::sim::{self, Clock, Time, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
@@ -203,6 +211,7 @@ pub mod reg {
 pub const UE: u32 = 1 << 0;
 pub const RE: u32 = 1 << 2;
 pub const TE: u32 = 1 << 3;
+pub const IDLEIE: u32 = 1 << 4;
 pub const RXNEIE: u32 = 1 << 5;
 pub const TCIE: u32 = 1 << 6;
 pub const TXEIE: u32 = 1 << 7;
@@ -216,11 +225,10 @@ pub const M1: u32 = 1 << 28;
 const FORMAT: u32 = M1 | M0 | PCE | PS;
 /// What the model supports in CR1: the enables and interrupt enables
 /// above, the frame's format, and WAKE, which does nothing without mute mode.
-const CR1_MODELLED: u32 = UE | RE | TE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
+const CR1_MODELLED: u32 = UE | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
 /// What the rest of CR1 is, for the fault.
 const CR1_UNMODELLED: &[(u32, &str)] = &[
     (1 << 1, "USART wake-up from Stop mode (UESM)"),
-    (1 << 4, "USART idle-line detection (IDLEIE)"),
     (1 << 13, "USART mute mode (MME)"),
     (1 << 14, "USART character match (CMIE)"),
     (1 << 15, "USART oversampling by 8 (OVER8)"),
@@ -245,6 +253,7 @@ pub const PE: u32 = 1 << 0;
 pub const FE: u32 = 1 << 1;
 pub const NE: u32 = 1 << 2;
 pub const ORE: u32 = 1 << 3;
+pub const IDLE: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
@@ -319,6 +328,7 @@ enum Flag {
     Ore,
     Fe,
     Pe,
+    Idle,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -480,6 +490,9 @@ async fn transmit(cx: &Cx<Regs>) {
 
 async fn receive(cx: &Cx<Regs>) {
     let rx = cx.regs(|regs| regs.rx);
+    // When an idle frame after the last frame is decided, while the receiver
+    // that took that frame is on: see [`Samples::idle`].
+    let mut idle: Option<(u64, u64)> = None;
     loop {
         // Find a falling edge since the receiver started looking.
         let first = loop {
@@ -490,8 +503,21 @@ async fn receive(cx: &Cx<Regs>) {
             if let Some(first) = found {
                 break first;
             }
-            cx.changed(rx).await;
+            match idle {
+                Some((epoch, _)) if cx.regs(|regs| regs.rx_epoch != epoch) => idle = None,
+                Some((_, at)) if now >= at => {
+                    idle = None;
+                    if level_at(cx, rx, at) {
+                        cx.regs(|regs| regs.idle_line(now));
+                    }
+                }
+                Some((_, at)) => {
+                    sim::first([cx.changed(rx), cx.until(at)]).await;
+                }
+                None => cx.changed(rx).await,
+            }
         };
+        idle = None;
         let (epoch, timing, low_power) =
             cx.regs(|regs| (regs.rx_epoch, regs.bit_timing(), regs.variant == Variant::LowPower));
         let samples = Samples { first, timing, low_power };
@@ -529,23 +555,24 @@ async fn receive(cx: &Cx<Regs>) {
             continue;
         }
         let decided = samples.at(stop_bit, 10);
-        if !low_power && timing.stop_bits == 2 {
-            // The end of the first stop bit.
-            cx.until(first + (data_bits + 2) * timing.bit / 256 * timing.kernel).await;
-            if !still_on() {
-                continue;
-            }
+        cx.until(samples.delivery()).await;
+        if !still_on() {
+            continue;
         }
         let now = cx.now();
-        cx.regs(|regs| {
+        let delivered = cx.regs(|regs| {
             regs.search_from = decided;
-            regs.receive(byte, noise, !stop, now);
+            regs.receive(byte, noise, !stop, now)
         });
+        if delivered {
+            idle = Some((epoch, samples.idle()));
+        }
         cx.access(Regs::drive_requests);
     }
 }
 
 /// Where a frame's samples are.
+#[derive(Clone, Copy)]
 struct Samples {
     /// Sample 1 of the start bit: the first edge that saw it low.
     first: u64,
@@ -568,6 +595,27 @@ impl Samples {
     /// The samples that vote on a bit's value.
     fn votes(&self) -> &'static [u64] {
         if self.low_power { &[10] } else { &[8, 9, 10] }
+    }
+
+    /// The cycle at which the frame reaches RDR: sample 10 of the stop bit,
+    /// or the end of the first of two stop bits. An LPUART's comes at its
+    /// stop bit's sample.
+    fn delivery(&self) -> u64 {
+        let timing = self.timing;
+        if !self.low_power && timing.stop_bits == 2 {
+            self.first + (timing.data_bits + 2) * timing.bit / 256 * timing.kernel
+        } else {
+            self.at(self.stop_bit(), 10)
+        }
+    }
+
+    /// The cycle at which an idle frame that follows this frame at once would
+    /// reach RDR, were it a frame.
+    fn idle(&self) -> u64 {
+        let timing = self.timing;
+        let bits = 1 + timing.data_bits + timing.stop_bits;
+        let first = self.first + bits * timing.bit / 256 * timing.kernel;
+        Samples { first, ..*self }.delivery()
     }
 
     /// The stop bit that is sampled. An LPUART with two stop bits samples
@@ -685,6 +733,7 @@ pub struct Regs {
     ne: bool,
     fe: bool,
     pe: bool,
+    idle: bool,
     busy: bool,
     /// The word waiting in TDR while TXE is clear.
     tdr: Option<u16>,
@@ -701,7 +750,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 6],
+    raised_at: [u64; 7],
 }
 
 impl Regs {
@@ -740,6 +789,7 @@ impl Regs {
             ne: false,
             fe: false,
             pe: false,
+            idle: false,
             busy: false,
             tdr: None,
             tdr_value: 0,
@@ -748,7 +798,7 @@ impl Regs {
             idle_frame: false,
             rx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 6],
+            raised_at: [0; 7],
         }
     }
 
@@ -870,12 +920,14 @@ impl Regs {
         (fell && edge >= self.search_from && before() == Level::High).then_some(edge)
     }
 
-    fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) {
+    /// Take a frame's word, with its errors, at `cycle`. Returns whether RXNE
+    /// is set after it, as it stays with an overrun.
+    fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) -> bool {
         self.busy = false;
         if self.rxne {
             self.ore = true;
             self.raise(Flag::Ore, cycle);
-            return;
+            return true;
         }
         self.ne |= noise;
         if frame_error {
@@ -891,13 +943,20 @@ impl Regs {
         // RXNE is kept 0 preventing from overrun. As a consequence, the DMA
         // request is not asserted, so the erroneous data is not transferred".
         if self.cr3 & DMAR != 0 && (noise || frame_error || parity_error) {
-            return;
+            return false;
         }
         // RM0444 rev 6 section 33.8.12: "When receiving with the parity
         // enabled, the value read in the MSB bit is the received parity bit."
         self.rdr = u32::from(word);
         self.rxne = true;
         self.raise(Flag::Rxne, cycle);
+        true
+    }
+
+    /// An idle frame was received at `cycle`.
+    fn idle_line(&mut self, cycle: u64) {
+        self.idle = true;
+        self.raise(Flag::Idle, cycle);
     }
 
     /// The DMA requests whose level changed since they were last driven,
@@ -919,6 +978,7 @@ impl Regs {
     fn isr(&self) -> u32 {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         bit(self.pe, PE)
+            | bit(self.idle, IDLE)
             | bit(self.fe, FE)
             | bit(self.ne, NE)
             | bit(self.ore, ORE)
@@ -935,7 +995,7 @@ impl Regs {
     fn reset_flags(&mut self) {
         (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
             (true, true, false, false, false, false, false);
-        self.pe = false;
+        (self.pe, self.idle) = (false, false);
         self.tdr = None;
     }
 
@@ -1112,7 +1172,8 @@ impl Regs {
             || on(self.rxne, cr1(RXNEIE), Flag::Rxne)
             || on(self.ore, cr1(RXNEIE) || eie, Flag::Ore)
             || on(self.fe, eie, Flag::Fe)
-            || on(self.pe, cr1(PEIE), Flag::Pe);
+            || on(self.pe, cr1(PEIE), Flag::Pe)
+            || on(self.idle, cr1(IDLEIE), Flag::Idle);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1209,6 +1270,7 @@ impl Regs {
                     });
                 }
                 self.pe &= value & PE == 0;
+                self.idle &= value & IDLE == 0;
                 self.fe &= value & FE == 0;
                 self.ne &= value & NE == 0;
                 self.ore &= value & ORE == 0;

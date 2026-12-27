@@ -479,6 +479,50 @@ fn a_parity_error_sets_pe_with_rxne() {
     assert!(!b.requested(decided + 2));
 }
 
+/// IDLE rises where RXNE would for a frame that followed the last at once,
+/// 1001 + 10 × 16 + 9 × 16 + 9 = 1314, with RX high there, and requests the
+/// interrupt with IDLEIE. IDLECF clears it, and it does not rise again without
+/// a frame, nor after the receiver is enabled.
+///
+/// RM0490 rev 6 section 26.5.6: an idle frame "is handled in the same way as
+/// a data character reception except that an interrupt is generated if the
+/// IDLEIE bit is set". Section 26.8.10: "The IDLE bit is not set again until
+/// the RXNE bit has been set".
+#[test]
+fn idle_rises_a_frame_after_the_last_frame() {
+    let mut b = bench();
+    b.enable(100, RE | IDLEIE);
+    b.at(900);
+    assert_eq!(b.isr() & IDLE, 0, "no frame yet");
+    b.send(1000, 0xA3, true, BIT);
+    b.at(1154);
+    assert_eq!(b.isr() & (RXNE | IDLE), RXNE);
+    b.at(1313);
+    assert_eq!(b.isr() & IDLE, 0);
+    b.at(1314);
+    assert_eq!(b.isr() & IDLE, IDLE);
+    assert!(!b.requested(1314) && b.requested(1315));
+    b.set(reg::ICR, IDLE);
+    b.at(2000);
+    assert_eq!(b.isr() & IDLE, 0, "not again without a frame");
+}
+
+/// A frame that follows the last at once holds IDLE back until a frame after
+/// it.
+#[test]
+fn a_frame_back_to_back_holds_idle_back() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(1000, 0xA3, true, BIT);
+    b.send(1160, 0x5C, true, BIT);
+    b.at(1314);
+    assert_eq!(b.isr() & (RXNE | IDLE | ORE), RXNE | ORE);
+    b.at(1473);
+    assert_eq!(b.isr() & IDLE, 0);
+    b.at(1474);
+    assert_eq!(b.isr() & IDLE, IDLE);
+}
+
 /// M, PCE and PS may change only while UE is clear, and M = 11 is reserved.
 ///
 /// RM0490 rev 6 section 26.8.1: M0, M1, PCE and PS each "can only be written
@@ -742,7 +786,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     refuses(reg::CR1, 1 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)");
     refuses(reg::CR1, 1 << 15, "USART oversampling by 8 (OVER8)");
     refuses(reg::CR1, M1 | M0, "a reserved USART word length (M1 and M0 set)");
-    refuses(reg::CR1, 1 << 4, "USART idle-line detection (IDLEIE)");
     // BRR is 0, below 16.
     refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");
     // DMA.
