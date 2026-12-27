@@ -498,3 +498,15 @@ fn the_g071_programs_a_double_word_in_tprog() {
     b.pass_us(5);
     assert_eq!((b.sr(), b.double(TARGET)), (0, 0x0123_4567_89AB_CDEF));
 }
+
+/// What the flash holds survives a reset, which puts FLASH_CR back to locked.
+///
+/// RM section 4.7.5: FLASH_CR's "Reset value: 0xC000 0000".
+#[test]
+fn a_programmed_double_word_survives_a_reset() {
+    let mut b = bench(PG);
+    b.program(TARGET, 0x0123_4567_89AB_CDEF).pass_us(90);
+    b.mcu.reset(Reset::External).unwrap();
+    b.pass_us(100);
+    assert_eq!((b.get(reg::CR), b.double(TARGET)), (LOCK | OPTLOCK, 0x0123_4567_89AB_CDEF));
+}
