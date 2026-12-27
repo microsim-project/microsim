@@ -38,7 +38,7 @@ impl Pair {
     }
 
     /// Have NSS fall in 2 cycles, and return the cycle.
-    fn select(&mut self) -> u64 {
+    pub(super) fn select(&mut self) -> u64 {
         let cycle = self.b.now() + 2;
         self.drive(self.nss, false, cycle);
         cycle
@@ -46,7 +46,7 @@ impl Pair {
 
     /// Have the controller send `bits` from the cycle `start` on, and return
     /// the cycles of the edges of SCK that capture them.
-    fn clock(&mut self, start: u64, bits: &[u8]) -> Vec<u64> {
+    pub(super) fn clock(&mut self, start: u64, bits: &[u8]) -> Vec<u64> {
         let (idle, cpha) = (self.cr1 & CPOL != 0, self.cr1 & CPHA != 0);
         let half = self.half;
         let mut captures = Vec::new();

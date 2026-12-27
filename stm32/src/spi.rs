@@ -79,8 +79,8 @@
 // controller with CPHA clear, so the model leaves the time for them between
 // frames.
 //!
-//! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR, MODF or FRE with ERRIE,
-//! from the edge after the flag rises (table 136).
+//! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR, MODF, FRE or CRCERR
+//! with ERRIE, from the edge after the flag rises (table 136).
 //!
 //! DMA (section 27.5.9): TXE with TXDMAEN requests a write of SPIx_DR on the
 //! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read on `<name>_RX_DMA`,
@@ -106,7 +106,17 @@
 //! document says what it gives. Allowed, the missing bytes read as 0.
 // TODO: check on hardware what a read of an empty RXFIFO gives.
 //!
-//! Not modelled, and a fault: I2S, CRC, frames of 4 and 5 bits in TI mode,
+//! CRC (section 27.5.14): with CRCEN each data frame goes into SPIx_TXCRCR as
+//! it goes out, and into SPIx_RXCRCR as it comes in, MSB first, with the
+//! polynomial in SPIx_CRCPR. Both start at 0 as CRCEN is set. With CRCNEXT,
+//! SPIx_TXCRCR goes out in a frame after those in TXFIFO, on a controller and
+//! a target alike. The frame that comes in meanwhile goes to RXFIFO, and sets
+//! CRCERR if it is not SPIx_RXCRCR. The first data frame after it starts both
+//! CRCs again. A fault: CRCEN with frames other than of 8 or 16 bits, a CRC of
+//! another length than the frames, an even polynomial, LSBFIRST, TI mode, a
+//! receive-only mode or the DMA, and CRCNEXT once the last frame has ended.
+//!
+//! Not modelled, and a fault: I2S, frames of 4 and 5 bits in TI mode,
 //! changes that sections 27.5.6 and 27.9 rule out while SPE is set or a frame
 //! is under way, a change of the direction then, except to end RXONLY, clearing
 //! SPE before a frame that a controller sends or a target only receives ends,
@@ -167,6 +177,7 @@ pub const SSM: u32 = 1 << 9;
 pub const RXONLY: u32 = 1 << 10;
 pub const CRCNEXT: u32 = 1 << 12;
 pub const CRCEN: u32 = 1 << 13;
+pub const CRCL: u32 = 1 << 11;
 pub const BIDIOE: u32 = 1 << 14;
 pub const BIDIMODE: u32 = 1 << 15;
 
@@ -187,6 +198,7 @@ pub const LDMA_TX: u32 = 1 << 14;
 // SPIx_SR, section 27.9.3.
 pub const RXNE: u32 = 1 << 0;
 pub const TXE: u32 = 1 << 1;
+pub const CRCERR: u32 = 1 << 4;
 pub const MODF: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const BSY: u32 = 1 << 7;
@@ -204,10 +216,6 @@ const FIFO: usize = 4;
 
 /// What reads of the inputs are reported as.
 const BY: &str = "an SPI controller";
-
-/// The bits of SPIx_CR1 whose features the model refuses, with what they
-/// are.
-const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT)")];
 
 /// The model of an SPI interface, with its I2S registers where the
 /// interface has I2S.
@@ -590,7 +598,7 @@ pub struct Regs {
     lines: [Option<u32>; 2],
     cr1: u32,
     cr2: u32,
-    crcpr: u32,
+    crc: Crc,
     /// Whether the interface has I2S, and with it SPIx_I2SCFGR and
     /// SPIx_I2SPR, as its description says.
     i2s: bool,
@@ -669,7 +677,7 @@ impl Regs {
             }),
             cr1: 0,
             cr2: 0x0700,
-            crcpr: 0x0007,
+            crc: Crc::RESET,
             i2s: description.register("I2SCFGR").is_some(),
             absent_i2s: false,
             i2scfgr: 0,
@@ -745,7 +753,12 @@ impl Regs {
     /// Whether the controller has a frame to shift: one in TXFIFO, or in a
     /// receive-only mode always.
     fn has_frame(&self) -> bool {
-        self.running() && (!self.sends() || self.tx.len() >= self.frame_bytes())
+        self.running() && (!self.sends() || self.has_out())
+    }
+
+    /// Whether there is a frame to send: one in TXFIFO, or the CRC.
+    fn has_out(&self) -> bool {
+        self.tx.len() >= self.frame_bytes() || self.cr1 & CRCNEXT != 0
     }
 
     /// Take the next frame, if there is one, from TXFIFO to the shift
@@ -755,8 +768,37 @@ impl Regs {
             return None;
         }
         self.shifting = true;
-        let out = self.sends().then(|| self.pop_frame());
+        let out = if self.sends() { self.next_out() } else { None };
         Some(Frame { out, input: self.input() })
+    }
+
+    /// Take the next frame that goes out, if there is one: from TXFIFO, or
+    /// once that is empty the CRC with CRCNEXT (section 27.5.14).
+    ///
+    /// Taking CRCNEXT clears it, which the section does not say. The first data
+    /// frame after the CRC's starts the CRCs again from 0: "The SPIx_TXCRC and
+    /// SPIx_RXCRC values are cleared automatically when new data is sampled
+    /// after a CRC phase."
+    // TODO: check on hardware when CRCNEXT clears.
+    fn next_out(&mut self) -> Option<u16> {
+        let data = self.tx.len() >= self.frame_bytes();
+        let crc = !data && self.crcnext();
+        let after_crc = std::mem::replace(&mut self.crc.in_frame, crc);
+        if self.crc.in_frame {
+            self.cr1 &= !CRCNEXT;
+            return Some(self.crc.sent);
+        }
+        if after_crc {
+            (self.crc.sent, self.crc.received) = (0, 0);
+        }
+        if !data {
+            return None;
+        }
+        let frame = self.pop_frame();
+        if self.cr1 & CRCEN != 0 {
+            self.crc.sent = f4::crc::step(self.crc.sent, frame, self.bits(), self.crc.polynomial);
+        }
+        Some(frame)
     }
 
     /// Take a frame from TXFIFO, which has one.
@@ -770,6 +812,17 @@ impl Regs {
     /// Put a received frame in RXFIFO, or lose it with OVR set (section
     /// 27.5.11).
     fn receive(&mut self, frame: u16) {
+        if self.cr1 & CRCEN != 0 {
+            if self.crc.in_frame {
+                // Section 27.5.11: "set if the value received in the shift
+                // register does not match the receiver SPIx_RXCRCR value".
+                self.crc.error |= frame != self.crc.received;
+            } else {
+                let polynomial = self.crc.polynomial;
+                self.crc.received =
+                    f4::crc::step(self.crc.received, frame, self.bits(), polynomial);
+            }
+        }
         let bytes = frame.to_le_bytes();
         let bytes = &bytes[..self.frame_bytes()];
         if self.ovr || self.rx.len() + bytes.len() > FIFO {
@@ -795,7 +848,12 @@ impl Regs {
     fn busy(&self) -> bool {
         self.shifting
             || self.target.in_frame()
-            || (self.running() && (!self.sends() || !self.tx.is_empty()))
+            || (self.running() && (!self.sends() || !self.tx.is_empty() || self.crcnext()))
+    }
+
+    /// Whether CRCNEXT waits for the CRC to go out.
+    fn crcnext(&self) -> bool {
+        self.cr1 & CRCNEXT != 0
     }
 
     /// A FIFO's level as FTLVL and FRLVL give it: empty, a quarter, a
@@ -809,6 +867,7 @@ impl Regs {
         let busy = if self.is_target() { self.target_busy() } else { self.busy() };
         bit(self.rxne(), RXNE)
             | bit(self.txe(), TXE)
+            | bit(self.crc.error, CRCERR)
             | bit(self.modf, MODF)
             | bit(self.ovr, OVR)
             | bit(self.fre, FRE)
@@ -823,7 +882,7 @@ impl Regs {
         let on = |bits: u32| self.cr2 & bits != 0;
         (self.txe() && on(TXEIE))
             || (self.rxne() && on(RXNEIE))
-            || ((self.ovr || self.modf || self.fre) && on(ERRIE))
+            || ((self.ovr || self.modf || self.fre || self.crc.error) && on(ERRIE))
     }
 
     /// Change something at `cx.cycle`, keeping the interrupt request from
@@ -993,9 +1052,16 @@ impl Regs {
                 sr
             }
             reg::DR => self.read_dr(size, cx)?,
-            reg::CRCPR => self.crcpr,
+            reg::CRCPR => u32::from(self.crc.polynomial),
             reg::RXCRCR | reg::TXCRCR => {
-                return Err(PeripheralFault::Unmodelled { what: "the SPI CRC registers" });
+                if self.sr() & BSY != 0 {
+                    // Sections 27.9.6 and 27.9.7: "A read to this register when
+                    // the BSY Flag is set could return an incorrect value."
+                    let what = "SPIx_RXCRCR or SPIx_TXCRCR with BSY set";
+                    cx.report(Finding::undefined_register(cx.time(), what));
+                }
+                let received = offset == reg::RXCRCR;
+                u32::from(if received { self.crc.received } else { self.crc.sent })
             }
             reg::I2SCFGR if self.i2s => self.i2scfgr,
             reg::I2SPR if self.i2s => self.i2spr,
@@ -1072,9 +1138,6 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(PeripheralFault::Unmodelled { what });
-        }
         if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
             // Section 27.5.7: they "cannot be set at the same time".
             return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
@@ -1083,6 +1146,9 @@ impl Regs {
         // Section 27.5.6: "Prior to changing the CPOL/CPHA bits the SPI must
         // be disabled by resetting the SPE bit."
         self.while_disabled(changed & (CPOL | CPHA), "changing CPOL or CPHA while SPE is set")?;
+        // Section 27.9.1 has both "written only when SPI is disabled".
+        self.while_disabled(changed & (CRCEN | CRCL), "changing CRCEN or CRCL while SPE is set")?;
+        self.check_crcnext(value)?;
         self.while_idle(
             changed & (BR | MSTR | LSBFIRST),
             "changing BR, MSTR or LSBFIRST while SPI is busy",
@@ -1123,6 +1189,13 @@ impl Regs {
                 // bits to be set while the MODF bit is set".
                 value &= !(SPE | MSTR);
             }
+        }
+        self.check_crc(value, self.cr2, self.crc.polynomial)?;
+        if changed & value & CRCEN != 0 {
+            // Sections 27.9.6 and 27.9.7 reset the CRCs "when the CRCEN bit in
+            // SPIx_CR1 register is written to 1". That has to be as it is set,
+            // as the write that sets CRCNEXT keeps it.
+            self.crc.restart();
         }
         let was_on = self.cr1 & SPE != 0;
         self.cr1 = value;
@@ -1225,6 +1298,67 @@ impl Regs {
         self.tell_gate(cx);
     }
 
+    /// Check the CRC of SPIx_CR1 `cr1`, SPIx_CR2 `cr2` and SPIx_CRCPR
+    /// `polynomial`, while SPE and CRCEN are set, against what section 27.5.14
+    /// describes and the model has.
+    ///
+    /// The section has CRC only for frames of 8 and 16 bits, and "No even
+    /// values are supported" of the polynomial. It has a CRC of 16 bits take
+    /// two frames of 8 bits, without saying which half goes first, and says
+    /// nothing of one of 8 bits with frames of 16 bits, of the order with
+    /// LSBFIRST, or of TI mode but that CPHA has to be set. The model has
+    /// neither the receive-only modes, where RXFIFO holds a single frame, nor
+    /// the CRC that the DMA sends and checks on its own.
+    // TODO: check on hardware the order of a CRC of 16 bits in frames of 8
+    // bits, what a CRC of 8 bits does with frames of 16, and the CRC with
+    // LSBFIRST.
+    fn check_crc(&self, cr1: u32, cr2: u32, polynomial: u16) -> Result<(), PeripheralFault> {
+        if cr1 & (SPE | CRCEN) != SPE | CRCEN {
+            return Ok(());
+        }
+        let bits = ((cr2 & DS) >> 8) + 1;
+        let crc_bits = if cr1 & CRCL != 0 { 16 } else { 8 };
+        let receive_only = cr1 & RXONLY != 0 || cr1 & (BIDIMODE | BIDIOE) == BIDIMODE;
+        let what = if bits != 8 && bits != 16 {
+            "an SPI's CRC (CRCEN) with frames other than of 8 or 16 bits"
+        } else if bits != crc_bits {
+            "an SPI's CRC (CRCEN) with a length (CRCL) other than that of the frames"
+        } else if polynomial & 1 == 0 {
+            "an SPI's CRC (CRCEN) with an even SPIx_CRCPR"
+        } else if cr1 & LSBFIRST != 0 {
+            "an SPI's CRC (CRCEN) with LSBFIRST set"
+        } else if cr2 & FRF != 0 {
+            "an SPI's CRC (CRCEN) in TI mode (FRF)"
+        } else if receive_only {
+            "an SPI's CRC (CRCEN) in a receive-only mode (RXONLY, BIDIMODE without BIDIOE)"
+        } else if cr2 & (TXDMAEN | RXDMAEN) != 0 {
+            "an SPI's CRC (CRCEN) with the DMA (TXDMAEN, RXDMAEN)"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
+    /// Check a write of `value` to SPIx_CR1 that sets CRCNEXT.
+    ///
+    /// Section 27.5.14 has CRCNEXT "set before the end of the last data frame
+    /// transaction", and it does nothing without CRCEN. Setting it once the
+    /// last frame has ended is a fault, as the section does not say whether the
+    /// CRC then follows.
+    fn check_crcnext(&self, value: u32) -> Result<(), PeripheralFault> {
+        if value & !self.cr1 & CRCNEXT == 0 {
+            return Ok(());
+        }
+        let what = if value & CRCEN == 0 {
+            "CRCNEXT without CRCEN"
+        } else if !(self.shifting || self.target.in_frame() || !self.tx.is_empty()) {
+            "setting CRCNEXT once the last frame has ended"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & 1 << 15 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPIx_CR2" });
@@ -1244,6 +1378,7 @@ impl Regs {
         let odd = changed & (LDMA_TX | LDMA_RX);
         self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
+        self.check_crc(self.cr1, value, self.crc.polynomial)?;
         self.cr2 = value;
         Ok(())
     }
@@ -1258,10 +1393,26 @@ impl Regs {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => self.write_cr2(value)?,
-            // The flags are read-only but for CRCERR, which only CRC sets.
-            reg::SR => self.modf_seen |= self.modf,
+            // The flags are read-only, but for CRCERR, which writing 0 clears
+            // (section 27.9.3).
+            reg::SR => {
+                self.modf_seen |= self.modf;
+                self.crc.error &= value & CRCERR != 0;
+            }
             reg::DR => self.write_dr(value, size, cx)?,
-            reg::CRCPR => self.crcpr = value,
+            reg::CRCPR => {
+                // Section 27.5.14: "the change on-fly of the polynomial value
+                // [...] can not be performed during a CRC calculation", as the
+                // CRC unit's section has it.
+                let changed = value != u32::from(self.crc.polynomial);
+                let on = self.cr1 & (SPE | CRCEN) == SPE | CRCEN;
+                if changed && on {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "changing SPIx_CRCPR while SPE and CRCEN are set",
+                    });
+                }
+                self.crc.polynomial = value as u16;
+            }
             reg::RXCRCR | reg::TXCRCR => {}
             reg::I2SCFGR if self.i2s => {
                 if matches!(self.variant, Variant::F3 { .. }) && value & 0xF << 12 != 0 {
@@ -1375,6 +1526,30 @@ impl Registers for Regs {
         }
         self.clone_from(initial);
         Ok(())
+    }
+}
+
+/// The CRCs of section 27.5.14, and what is to become of them.
+#[derive(Clone)]
+struct Crc {
+    /// SPIx_CRCPR.
+    polynomial: u16,
+    /// SPIx_TXCRCR and SPIx_RXCRCR.
+    sent: u16,
+    received: u16,
+    /// The flag CRCERR.
+    error: bool,
+    /// The frame under way, or the last, is the CRC's.
+    in_frame: bool,
+}
+
+impl Crc {
+    const RESET: Crc =
+        Crc { polynomial: 0x0007, sent: 0, received: 0, error: false, in_frame: false };
+
+    /// Take CRCEN being set.
+    fn restart(&mut self) {
+        (self.sent, self.received, self.in_frame) = (0, 0, false);
     }
 }
 

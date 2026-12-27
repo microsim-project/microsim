@@ -86,7 +86,7 @@ impl Crc {
 }
 
 /// `crc` with the frame `data` of `bits` bits added, MSB first.
-fn step(crc: u16, data: u16, bits: u32, polynomial: u16) -> u16 {
+pub(in crate::spi) fn step(crc: u16, data: u16, bits: u32, polynomial: u16) -> u16 {
     let mask = u16::MAX >> (16 - bits);
     let mut crc = (crc ^ data) & mask;
     for _ in 0..bits {

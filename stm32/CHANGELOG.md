@@ -23,6 +23,10 @@ What changes for users of `microsim-stm32`.
   IDLEIE, which HAL_UARTEx_ReceiveToIdle needs.
 - Those USARTs and LPUARTs have RTS and CTS flow control, with CTSIF and
   CTSIE, on the pins that carry their CTS and RTS.
+- The SPIs of the STM32C031, STM32G071 and STM32F303 compute a CRC with CRCEN,
+  send it with CRCNEXT and check it with CRCERR, as controllers and as targets,
+  with frames of 8 or 16 bits and a CRC of the same length. The DMA's automatic
+  CRC, the receive-only modes, LSBFIRST and TI mode with CRCEN are faults.
 
 ## 0.2.0
 

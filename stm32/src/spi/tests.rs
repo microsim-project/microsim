@@ -18,6 +18,7 @@ use super::*;
 use crate::stm32c031::{Config, device};
 use crate::testing::in_u1;
 
+mod crc;
 mod gate;
 mod target;
 mod ti;
@@ -665,7 +666,6 @@ fn a_floating_miso_is_a_finding() {
 #[test]
 fn unmodelled_settings_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::CR1, CONTROLLER | CRCEN), refused("SPI CRC (CRCEN, CRCNEXT)"));
     assert_eq!(
         b.write(reg::CR1, CONTROLLER | RXONLY | BIDIMODE),
         refused("RXONLY together with BIDIMODE")

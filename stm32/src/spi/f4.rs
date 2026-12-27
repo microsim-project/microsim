@@ -217,7 +217,7 @@
 //! byte access to SPI_DR with frames of 16 bits or to another register (section
 //! 27.4).
 
-mod crc;
+pub(super) mod crc;
 pub mod i2s;
 mod target;
 

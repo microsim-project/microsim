@@ -287,8 +287,12 @@ impl Regs {
         }
     }
 
-    /// The first bit of the next frame in TXFIFO.
+    /// The first bit of the next frame in TXFIFO, or of the CRC once that is
+    /// empty with CRCNEXT.
     fn first_out(&self) -> Drive {
+        if self.tx.len() < self.frame_bytes() && self.crcnext() {
+            return self.bit(Some(self.crc.sent), 0);
+        }
         let mut bytes = self.tx.iter().copied();
         let low = bytes.next();
         let high = if self.frame_bytes() == 2 { bytes.next() } else { Some(0) };
@@ -375,8 +379,7 @@ impl Regs {
     /// Have a frame from TXFIFO, if it has one, go out from the edge at `time`,
     /// and another come in.
     pub(super) fn start_shifting(&mut self, time: Time) {
-        let sends = self.sends() && self.tx.len() >= self.frame_bytes();
-        self.target.out = sends.then(|| self.pop_frame());
+        self.target.out = if self.sends() { self.next_out() } else { None };
         self.target.received = 0;
         self.target.first_edge = time;
     }
