@@ -4,6 +4,7 @@ What changes for users of `microsim-msp430`.
 
 ## 0.2.1 (unreleased)
 
+- Needs Rust 1.95 or later. It was 1.91.
 - Timer_A counts the rising edges at TACLK and INCLK, TASSELx 00b and 11b,
   whatever the pin reads: pulses at any time, as from a flow meter, which were
   a fault, and a clock that changes while the timer counts it, which was a

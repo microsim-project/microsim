@@ -4,6 +4,7 @@ What changes for users of `microsim-proto`.
 
 ## 0.2.1 (unreleased)
 
+- Needs Rust 1.95 or later. It was 1.91.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.

@@ -4,6 +4,7 @@ What changes for users of `microsim-py32`.
 
 ## 0.2.1 (unreleased)
 
+- Needs Rust 1.95 or later. It was 1.91.
 - PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
   device.
 - PY32F07x: A request without data ends without DataEnd too, and sets SetupEnd.

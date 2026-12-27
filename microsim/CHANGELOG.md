@@ -5,6 +5,7 @@ re-exports. The crates' own changelogs have the detail.
 
 ## 0.2.1 (unreleased)
 
+- Needs Rust 1.95 or later. It was 1.91.
 - proto: Bump to 0.2.1.
 - msp430: Bump to 0.2.1.
 - rp: Bump to 0.2.1.

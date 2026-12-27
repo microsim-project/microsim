@@ -37,7 +37,7 @@ members = [
 # other published crate has its own.
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/microsim-project/microsim"
 # The published crates leave out their tests, which need tools that are not
