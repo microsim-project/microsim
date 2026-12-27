@@ -2,7 +2,7 @@
 //! sections 33.3.4 to 33.3.10.
 
 use microsim_core::PeripheralFault;
-use microsim_proto::can::{Frame, Id};
+use microsim_proto::can::{Fragment, Frame, Id};
 
 use super::{
     RESERVED, TPA, TPE, TSA, TSALL, TSFF, TSNEXT, TSONE, TSSTAT, llc, undefined, unmodelled,
@@ -14,8 +14,9 @@ pub const RMF: u32 = 1 << 20;
 pub const FDF: u32 = 1 << 17;
 pub const IDE: u32 = 1 << 16;
 const DLC: u32 = 0x7FF;
-/// The bits of a message that the manual describes, but for KOER, which has a
-/// meaning with RBALL alone.
+/// The error that a received message had, with RBALL. Puya's HAL has it here,
+/// and the manual's table seems to.
+const KOER: u32 = 24;
 const ID_BITS: u32 = 0x1FFF_FFFF;
 
 /// The slots of the STB.
@@ -26,37 +27,67 @@ const GARBAGE: u8 = 0xA5;
 
 /// The ID and FORMAT of a frame, as section 33.3.7 lays them out.
 pub fn header(frame: &Frame) -> (u32, u32) {
-    let (id, ide) = match frame.id() {
+    let (id, ide) = id_words(frame.id());
+    (id, ide | control(frame.is_remote(), frame.code()))
+}
+
+/// The ID, and the IDE bit of FORMAT.
+fn id_words(id: Id) -> (u32, u32) {
+    match id {
         Id::Standard(id) => (u32::from(id) << 18, 0),
         Id::Extended(id) => (id, IDE),
-    };
-    let rmf = if frame.is_remote() { RMF } else { 0 };
-    (id, ide | rmf | u32::from(frame.code()))
+    }
+}
+
+fn control(remote: bool, code: u8) -> u32 {
+    if remote { RMF | u32::from(code) } else { code.into() }
 }
 
 /// A message in the receive buffer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Received {
-    pub frame: Frame,
+    /// All of it, unless it had an error.
+    pub fragment: Fragment,
     /// The controller sent it itself, in a loopback mode.
     pub own: bool,
+    /// The KOER of its error, or 0.
+    pub koer: u32,
+    /// The cycle time of its SOF, with TTEN set.
+    pub cycle_time: Option<u16>,
 }
 
 impl Received {
     /// The word at `offset` in CAN_RBUF.
+    ///
+    /// It is a fault if it depends on what did not arrive before an error.
     pub fn read(&self, offset: u32) -> Result<u32, PeripheralFault> {
-        let (id, format) = header(&self.frame);
+        const DAMAGED: &str = "what a CAN message in CAN_RBUF lacks because of its error";
+        let (id, fields) = (self.fragment.id(), self.fragment.control());
         Ok(match offset {
-            llc::ID => id,
-            llc::FORMAT => format | if self.own { LBF } else { 0 },
+            llc::ID => id.map_or_else(|| undefined(DAMAGED), |id| Ok(id_words(id).0))?,
+            llc::FORMAT => {
+                let (Some(id), Some((remote, code))) = (id, fields) else {
+                    return undefined(DAMAGED);
+                };
+                let own = if self.own { LBF } else { 0 };
+                id_words(id).1 | control(remote, code) | own | self.koer << KOER
+            }
             llc::DATA.. => {
-                let bytes = self.frame.bytes();
+                let Some((remote, code)) = fields else { return undefined(DAMAGED) };
+                let bytes = self.fragment.bytes();
                 let first = (offset - llc::DATA) as usize;
+                let len = if remote { 0 } else { usize::from(code.min(8)) };
+                if (bytes.len().max(first)..len.min(first + 4)).next().is_some() {
+                    return undefined(DAMAGED);
+                }
                 let byte = |n: usize| bytes.get(first + n).copied().unwrap_or(GARBAGE);
                 u32::from_le_bytes([0, 1, 2, 3].map(byte))
             }
             llc::TYPE => return undefined("the HANDLE of a received CAN message"),
-            llc::CYCLE_TIME => return unmodelled("the time stamp of a received CAN message"),
+            llc::CYCLE_TIME => match self.cycle_time {
+                Some(time) => time.into(),
+                None => return undefined("the time stamp of a CAN message without TTEN"),
+            },
             _ => return Err(RESERVED),
         })
     }
@@ -239,12 +270,26 @@ enum Request {
 enum Place {
     Primary,
     Secondary(usize),
+    /// A slot that a trigger sends.
+    Slot(usize),
+}
+
+/// A slot that a trigger has said to send.
+#[derive(Clone, Copy, Debug)]
+struct Triggered {
+    slot: usize,
+    /// It is sent once at most.
+    once: bool,
+    /// A stop trigger, or TBE, came while it was being sent.
+    stops: bool,
+    empties: bool,
 }
 
 /// What sending a message has come to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// The PTB's message was sent, or the last that was asked for of the STB.
+    /// The PTB's message was sent, or the last that was asked for of the STB,
+    /// or a slot's.
     pub primary: bool,
     pub secondary: bool,
     /// One that was to be cancelled was.
@@ -272,6 +317,13 @@ pub struct Transmit {
     /// The attempts that RETLIM and REALIM allow.
     pub most_errors: Option<u32>,
     pub most_losses: Option<u32>,
+    /// With TTEN and TTTBM set, the slots that triggers send, of which the
+    /// first is the PTB.
+    slotted: bool,
+    /// What is written to the slots after the first.
+    others: [Written; SLOTS],
+    filled: [Option<Slot>; 1 + SLOTS],
+    triggered: Option<Triggered>,
     /// CAN_TSR: the message that is being sent, and the last.
     now: Report,
     last: Report,
@@ -291,6 +343,10 @@ impl Default for Transmit {
             by_priority: false,
             most_errors: None,
             most_losses: None,
+            slotted: false,
+            others: [Written::default(); SLOTS],
+            filled: [None; 1 + SLOTS],
+            triggered: None,
             now: NOTHING,
             last: NOTHING,
         }
@@ -301,6 +357,9 @@ impl Transmit {
     /// CAN_MCR's RESET is set: the STB is empty, and nothing is to be sent.
     pub fn reset(&mut self) {
         self.withdraw();
+        self.slotted = false;
+        self.others = [Written::default(); SLOTS];
+        self.filled = [None; 1 + SLOTS];
         self.slots.clear();
         self.next = Written::default();
         self.now = NOTHING;
@@ -310,20 +369,45 @@ impl Transmit {
     pub fn withdraw(&mut self) {
         (self.sends, self.request, self.current) = (None, Request::None, None);
         (self.aborts_primary, self.aborts_secondary) = (false, false);
+        self.triggered = None;
     }
 
     /// Whether the STB is empty.
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.slots.is_empty() && self.filled.iter().all(Option::is_none)
     }
 
     pub fn is_requested(&self) -> bool {
-        self.sends.is_some() || self.request != Request::None
+        self.sends.is_some() || self.request != Request::None || self.triggered.is_some()
     }
 
-    /// Its bits in CAN_MCR.
-    pub fn bits(&self) -> u32 {
+    /// Whether a message is being sent.
+    pub fn is_sending(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Whether the next message to send is a remote frame, if there is one.
+    pub fn next_is_remote(&self) -> Option<bool> {
+        let slot = match self.next_place()? {
+            Place::Primary => self.sends.as_ref(),
+            Place::Secondary(n) => self.slots.get(n),
+            Place::Slot(n) => self.filled[n].as_ref(),
+        };
+        slot.map(|slot| slot.frame.is_remote())
+    }
+
+    /// Its bits in CAN_MCR, with TBPTR at `pointer`.
+    pub fn bits(&self, pointer: usize) -> u32 {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
+        if self.slotted {
+            // Section 33.4.7: all empty, some filled, and all filled.
+            let status = match self.filled.iter().flatten().count() {
+                0 => 0b00,
+                count if count == self.filled.len() => 0b11,
+                _ => 0b01,
+            };
+            return status << TSSTAT | flag(self.filled[pointer].is_some(), TSFF);
+        }
         // Empty, up to half full, more than that, and full.
         (self.slots.len() as u32) << TSSTAT
             // "After all STB SLOTs have been filled, TSNEXT remains at 1 until
@@ -455,6 +539,117 @@ impl Transmit {
         aborted
     }
 
+    /// Whether triggers send the slots.
+    pub fn is_slotted(&self) -> bool {
+        self.slotted
+    }
+
+    /// Have triggers send the slots, or no longer.
+    pub fn set_slotted(&mut self, slotted: bool) -> Result<(), PeripheralFault> {
+        if slotted == self.slotted {
+            return Ok(());
+        }
+        if self.is_requested() || !self.is_empty() {
+            return undefined(
+                "a change of CAN's TTEN or TTTBM with a message in the STB or to send",
+            );
+        }
+        self.slotted = slotted;
+        // What the memory of the STB has then is not described.
+        self.next = Written::default();
+        self.others = [Written::default(); SLOTS];
+        Ok(())
+    }
+
+    /// The message in CAN_TBUF, with TBPTR at `pointer`.
+    pub fn written_slot(&mut self, pointer: usize) -> &mut Written {
+        match pointer {
+            0 => &mut self.primary,
+            _ => &mut self.others[pointer - 1],
+        }
+    }
+
+    pub fn write_slot(
+        &mut self,
+        pointer: usize,
+        offset: u32,
+        value: u32,
+    ) -> Result<(), PeripheralFault> {
+        if self.filled[pointer].is_some() {
+            return undefined("a write through CAN_TBUF of a slot that is filled");
+        }
+        *self.written_slot(pointer).word(offset)? = Some(value);
+        Ok(())
+    }
+
+    pub fn is_filled(&self, slot: usize) -> bool {
+        self.filled[slot].is_some()
+    }
+
+    /// TBF is written as 1.
+    pub fn fill_slot(&mut self, pointer: usize) -> Result<(), PeripheralFault> {
+        if self.filled[pointer].is_none() {
+            self.filled[pointer] = Some(self.written_slot(pointer).slot()?);
+        }
+        Ok(())
+    }
+
+    /// TBE is written as 1. A slot that is being sent waits for how that goes.
+    pub fn empty_slot(&mut self, pointer: usize) {
+        if let Some(triggered) = self.triggered.as_mut().filter(|now| now.slot == pointer) {
+            if self.current.is_some() {
+                triggered.empties = true;
+                return;
+            }
+            self.triggered = None;
+        }
+        self.filled[pointer] = None;
+    }
+
+    /// TBE, which stays set while the slot is being sent.
+    pub fn is_emptying(&self) -> bool {
+        self.triggered.is_some_and(|triggered| triggered.empties)
+    }
+
+    /// A trigger says to send `slot`. Returns whether that is filled.
+    pub fn trigger(&mut self, slot: usize, once: bool) -> Result<bool, PeripheralFault> {
+        if self.filled[slot].is_none() {
+            return Ok(false);
+        }
+        if self.triggered.is_some() {
+            return undefined("a CAN transmit trigger before the last one's message has ended");
+        }
+        self.triggered = Some(Triggered { slot, once, stops: false, empties: false });
+        Ok(true)
+    }
+
+    /// A stop trigger says to end sending `slot`. Returns whether that dropped
+    /// the message. One that is being sent waits for how that goes.
+    pub fn stop_slot(&mut self, slot: usize) -> bool {
+        let Some(triggered) = self.triggered.as_mut().filter(|now| now.slot == slot) else {
+            return false;
+        };
+        if self.current.is_some() {
+            triggered.stops = true;
+            return false;
+        }
+        self.drop_triggered()
+    }
+
+    /// The window of a single shot has ended. Returns whether that dropped the
+    /// message, which it does not once that is being sent.
+    pub fn close_window(&mut self) -> bool {
+        self.current.is_none()
+            && self.triggered.is_some_and(|triggered| triggered.once)
+            && self.drop_triggered()
+    }
+
+    fn drop_triggered(&mut self) -> bool {
+        let slot = self.triggered.take().and_then(|now| self.filled[now.slot].take());
+        self.last = slot.map_or(self.last, |slot| (Status::Aborted, slot.handle));
+        slot.is_some()
+    }
+
     /// The slot of the STB to send next.
     fn next_slot(&self) -> Option<usize> {
         if self.by_priority {
@@ -465,15 +660,21 @@ impl Transmit {
         }
     }
 
+    fn next_place(&self) -> Option<Place> {
+        if let Some(triggered) = self.triggered {
+            Some(Place::Slot(triggered.slot))
+        } else if self.sends.is_some() {
+            Some(Place::Primary)
+        } else if self.request == Request::None {
+            None
+        } else {
+            self.next_slot().map(Place::Secondary)
+        }
+    }
+
     /// Start to send a message, if there is one.
     pub fn start(&mut self) -> Option<Frame> {
-        let place = if self.sends.is_some() {
-            Place::Primary
-        } else if self.request == Request::None {
-            return None;
-        } else {
-            Place::Secondary(self.next_slot()?)
-        };
+        let place = self.next_place()?;
         self.current = Some(place);
         let slot = *self.slot(place)?;
         self.now = (Status::Ongoing, slot.handle);
@@ -484,6 +685,7 @@ impl Transmit {
         match place {
             Place::Primary => self.sends.as_mut(),
             Place::Secondary(n) => self.slots.get_mut(n),
+            Place::Slot(n) => self.filled[n].as_mut(),
         }
     }
 
@@ -507,12 +709,14 @@ impl Transmit {
         };
         let slot = *slot;
         let sent = status == Status::Transmitted;
+        let triggered = self.triggered;
         let aborts = match place {
             Place::Primary => std::mem::take(&mut self.aborts_primary),
             Place::Secondary(_) => std::mem::take(&mut self.aborts_secondary),
+            Place::Slot(_) => triggered.is_some_and(|now| now.once || now.stops),
         };
         let aborted = aborts && !sent;
-        if !is_over && !aborted {
+        if !is_over && !aborted && !self.is_emptying() {
             self.now = (status, slot.handle);
             return nothing;
         }
@@ -526,7 +730,10 @@ impl Transmit {
                     self.request = Request::None;
                 }
             }
+            Place::Slot(n) => (self.filled[n], self.triggered) = (None, None),
         }
+        // Of a slot, "the transmission completion flag is TSIF", for the PTB
+        // too (section 33.3.18.1).
         let secondary = place != Place::Primary && self.request == Request::None;
         let outcome = Outcome {
             primary: sent && place == Place::Primary,

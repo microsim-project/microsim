@@ -17,9 +17,11 @@ use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, add_crys
 
 mod errors;
 mod filters;
+mod modes;
 mod receive;
 mod registers;
 mod send;
+mod time;
 
 const CAN: u32 = 0x4000_6400;
 const RCC_CR: u32 = 0x4002_1000;

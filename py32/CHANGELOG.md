@@ -9,13 +9,16 @@ What changes for users of `microsim-py32`.
 - PY32F07x: A request without data ends without DataEnd too, and sets SetupEnd.
   USB_INTRE ignores the enables of endpoints 6 and 7, which are not there, and
   INMAXP and OUTMAXP can be written as half-words.
+- PY32F072: The CAN controller has its time-triggered mode, with the time stamps
+  of messages, and RBALL, which stores messages with errors. ROP and CES in
+  CAN_TSNCR work.
 - PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
 - PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
 - FLASH_ACR takes its reserved bits as Puya's SVD has them too.
 - A timer's register that holds 0 can be read without the timer's clock.
 - A write that disables a channel of the DMA can change the other bits of
   DMA_CCRx.
-- Uses `microsim-stm32` 0.2.1.
+- Uses `microsim-stm32` 0.2.1 and `microsim-proto` 0.2.1.
 
 ## 0.2.0
 

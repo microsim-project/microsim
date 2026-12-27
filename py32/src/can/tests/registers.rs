@@ -90,7 +90,7 @@ fn a_software_reset_resets_what_the_table_says() {
 /// RM section 33.3.17: those that RESET resets stay so while it is set.
 #[test]
 fn bits_that_reset_holds_cannot_be_set() {
-    for bit in [SACK, TBSEL, LBME, LBMI, TPE, TSALL, TSNEXT, RREL] {
+    for bit in [SACK, RBALL, TBSEL, LBME, LBMI, TPE, TSALL, TSNEXT, RREL] {
         let mut bus = Bus::new();
         assert!(bus.b.refused(reg::MCR, RESET | bit).contains("holds at 0"), "{bit:#x}");
     }
@@ -115,13 +115,9 @@ fn a_controller_takes_part_after_11_bits() {
 #[test]
 fn what_is_not_modelled_is_a_fault() {
     for (offset, value, what) in [
-        (reg::TSNCR, CES | ROP, "ROP"),
-        (reg::TSNCR, 0, "CES"),
-        (reg::MCR, RBALL, "RBALL"),
-        (reg::REFMSG, 1, "time-triggered"),
-        (reg::TTCR, 1 << 24, "time-triggered"),
-        (reg::TTTR, 0, "time-triggered"),
-        (reg::SCMS, 2, "CAN_SCMS"),
+        (reg::SCMS, 2, "FSTIM"),
+        (reg::REFMSG, 1 << 29, "reserved"),
+        (reg::TTCR, 1 << 11, "reserved"),
         (reg::IER, 1, "reserved"),
         (reg::MCR, 2, "reserved"),
         (0x40, 0, "0x40"),
@@ -130,6 +126,15 @@ fn what_is_not_modelled_is_a_fault() {
         let fault = bus.b.refused(offset, value);
         assert!(fault.contains(what), "{offset:#x}: {fault}");
     }
+}
+
+/// RM section 33.4.12: ACFA "can be reset by writing 1 to it". The memory has
+/// no error that would set it.
+#[test]
+fn the_memory_has_no_errors() {
+    let mut bus = Bus::untouched();
+    bus.set(reg::SCMS, 1 << 24);
+    assert_eq!(bus.get(reg::SCMS), 0);
 }
 
 /// RM section 33.3.3: the clock "needs to be set" before.

@@ -5,7 +5,7 @@
 //! `tests/hal/build.sh`.
 
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level, NetId};
-use microsim_core::sim::{Stop, Task, TaskCx, Time};
+use microsim_core::sim::{Stop, Task, TaskCx, Time, join};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::can::CanNode;
@@ -766,6 +766,41 @@ fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
                 console.expect("woke the host").await;
             }
         }
+    });
+}
+
+/// Firmware that sends two messages in each cycle that the time master starts,
+/// and notices once it no longer does. PY32F07X Reference Manual V0.2 section
+/// 33.4.11: "the send SOF time is approximately the TT_TRIG setting + 1", in
+/// bit times of 2 µs from the SOF of the reference message.
+#[test]
+fn the_py32f072s_can_controller_sends_when_the_time_master_has_it() {
+    let mut b = Board::new(py32f072::device(), "py32f072-ttcan");
+    b.console = ["PA9", "PA10"];
+    let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
+    let bus = b.mcu.sim.add_net("CAN");
+    b.drive(bus, Drive::PullUp);
+    let mut bench = b.mcu.sim.build(b.bench);
+    can::transceiver(&mut bench, pins, bus, Time::from_ns(200));
+    let mut node = CanNode::new(&mut bench, bus, 500_000);
+    b.run(Time::from_ms(20), move |cx, mut console| async move {
+        console.expect("ready").await;
+        for master in [0x121, 0x127] {
+            cx.delay(Time::from_ms(1)).await;
+            let (_, start) = join(node.send(Frame::data(Id::Standard(master), &[])), async {
+                cx.changed(bus).await;
+                cx.now()
+            })
+            .await;
+            for (id, data, time) in [(0x210, b"ours", 200), (0x220, b"mine", 300)] {
+                cx.changed(bus).await;
+                let bits = (cx.now() - start).as_ps() as f64 / 2e6;
+                assert!((bits - f64::from(time)).abs() <= 1.5, "{id:#x} after {bits} bits");
+                assert_eq!(node.receive().await, Frame::data(Id::Standard(id), data));
+            }
+        }
+        console.expect("sent").await;
+        console.expect("missed the master").await;
     });
 }
 

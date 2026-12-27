@@ -7,10 +7,10 @@ use std::task::{Poll, ready};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
-use microsim_proto::can::{Counters, Event, Frame, Host, Mode, Node};
+use microsim_proto::can::{BitTiming, Counters, Event, Fragment, Frame, Host, Mode, Node};
 
 use super::buffers::Status;
-use super::{AIF, ALIF, LBME, LBMI, Regs, TPIF, TSIF};
+use super::{AIF, ALIF, LBME, LBMI, RBALL, Regs, TPIF, TSIF, undefined, unmodelled};
 
 /// Take part in the traffic whenever CAN_MCR's RESET is clear.
 ///
@@ -21,7 +21,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
         let mut events: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> =
             vec![Box::pin(clock_fails(cx))];
         if takes_part {
-            events.push(Box::pin(node(cx).run()));
+            events.push(Box::pin(beside(cx, node(cx).run())));
         }
         // After the node, which goes bus off.
         events.push(Box::pin(turns(cx, turn)));
@@ -29,6 +29,39 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
         let connection = cx.regs(|regs| regs.connection);
         connection.release(&cx);
     }
+}
+
+/// Run `node` beside the triggers of time-triggered CAN. Each may have the
+/// other do something in the same cycle, so neither waits before both have
+/// nothing left to do.
+async fn beside(cx: Cx<Regs>, node: impl Future<Output = ()> + Send) {
+    let (mut node, mut written) = (pin!(node), pin!(cx.written()));
+    let mut waits = None;
+    poll_fn(|context| {
+        let next = || cx.regs(|regs| regs.time.next(cx.now()));
+        loop {
+            while next().is_some_and(|at| at <= cx.now()) {
+                let now = cx.now();
+                Controller(cx).act(|regs| regs.expire(now));
+            }
+            if node.as_mut().poll(context).is_ready() {
+                return Poll::Ready(());
+            }
+            while written.as_mut().poll(context).is_ready() {
+                written.set(cx.written());
+            }
+            let Some(at) = next() else { return Poll::Pending };
+            if waits.as_ref().is_none_or(|&(until, _)| until != at) {
+                waits = Some((at, cx.until(at)));
+            }
+            if let Some((_, wait)) = &mut waits
+                && Pin::new(wait).poll(context).is_pending()
+            {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await;
 }
 
 /// Wait for the controller to leave the bus, or to go back to it: by a write,
@@ -86,25 +119,59 @@ impl Controller {
 
 impl Host for Controller {
     fn frame(&mut self) -> Option<Frame> {
-        self.0.regs(|regs| {
+        let mut frame = None;
+        self.act(|regs| {
             regs.in_frame = false;
-            regs.transmit.start()
-        })
+            if !regs.restricted {
+                frame = regs.transmit.start();
+            } else if regs.transmit.next_is_remote() == Some(true) {
+                // Section 33.4.1: "data frames cannot be sent".
+                return undefined("sending a remote frame with CAN_TSNCR's ROP set");
+            }
+            Ok(())
+        });
+        frame
     }
 
-    fn changed(&mut self) -> impl Future<Output = ()> + Send {
-        self.0.written()
+    /// A write, or a trigger, may have it send something.
+    async fn changed(&mut self) {
+        let cx = self.0;
+        let triggers = cx.regs(|regs| regs.time.fired());
+        let mut written = pin!(cx.written());
+        poll_fn(|context| {
+            if cx.regs(|regs| regs.time.fired()) != triggers {
+                return Poll::Ready(());
+            }
+            written.as_mut().poll(context)
+        })
+        .await;
     }
 
     fn mode(&self) -> Mode {
         self.0.regs(|regs| regs.mode())
     }
 
+    fn signals_errors(&self) -> bool {
+        self.0.regs(|regs| regs.signals_errors)
+    }
+
+    fn damaged(&mut self, fragment: Fragment) {
+        self.act(|regs| match regs.mcr & RBALL {
+            0 => Ok(()),
+            _ => regs.store(fragment, false, true),
+        });
+    }
+
     fn event(&mut self, event: Event) {
+        let now = self.0.now();
         self.act(|regs| {
             match event {
                 Event::Started { .. } => {
                     regs.in_frame = true;
+                    // This is the sample point of SOF.
+                    let BitTiming { prescaler, before_sample, .. } = regs.timing();
+                    let since = u64::from(prescaler) * (1 + u64::from(before_sample));
+                    regs.time.start_of_frame(now - since);
                     if regs.looped {
                         let what = "CAN after a loopback mode without a software reset";
                         return Err(PeripheralFault::Undefined { what });
@@ -115,9 +182,15 @@ impl Host for Controller {
                     regs.ifr |= ALIF;
                     regs.ended(Status::LostArbitration)?;
                 }
-                Event::Received(frame) => regs.receive(frame, false)?,
+                Event::Received(frame) => {
+                    regs.time.refer_to(&frame);
+                    regs.receive(frame, false)?;
+                }
                 Event::Transmitted => regs.ended(Status::Transmitted)?,
-                Event::Error { kind, .. } => {
+                Event::Error { kind, transmits } => {
+                    if transmits && regs.mcr & RBALL != 0 && regs.mcr & (LBME | LBMI) != 0 {
+                        return unmodelled("an error in a loopback mode with CAN_MCR's RBALL set");
+                    }
                     regs.error(kind);
                     // Only a transmitter has a message that this can end.
                     regs.ended(Status::Disturbed)?;
@@ -144,6 +217,9 @@ impl Regs {
             [(outcome.primary, TPIF), (outcome.secondary, TSIF), (outcome.aborted, AIF)]
         {
             self.ifr |= if set { bit } else { 0 };
+        }
+        if let Some(frame) = &sent {
+            self.time.refer_to(frame);
         }
         match sent {
             // Section 33.3.15: "Both loopback modes can receive their own data

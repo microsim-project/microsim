@@ -25,6 +25,12 @@
 //! then. Writing 1 to BUSOFF clears TECNT and RECNT, so that a write that keeps
 //! the bit as it reads starts the recovery anew.
 //!
+//! With RBALL set, messages with errors are stored too, and no filter applies.
+//! With CAN_TSNCR's ROP set, nothing is sent. With its CES clear, an error is
+//! not signalled or counted, and the controller waits for the bus to be idle.
+//!
+//! [`time`] has time-triggered CAN and the time stamps.
+//!
 //! Firmware that Puya's documents leave undefined is a fault, such as sending a
 //! message that was not written, or comparing a message with a filter that was
 //! not. RBUF beyond the data of a message has "garbage data that needs to be
@@ -38,10 +44,9 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - time-triggered CAN (CAN_REFMSG, CAN_TTCR and CAN_TTTR) and time stamps
-//! - CAN_TSNCR's ROP, and CES cleared
-//! - RBALL, which stores messages with errors
-//! - CAN_SCMS, the memory's protection
+//! - CAN_SCMS's FSTIM, which provokes errors in the memory: the memory has none
+//!   here, so that the rest of CAN_SCMS reads as 0
+//! - what a message lacks that RBALL stored because of its error
 //! - CAN FD, by the FDF bit of a message
 //!
 //! STBY is a bit without an effect, as no pad has the signal.
@@ -59,6 +64,13 @@
 // - The recovery from bus off starts as RESET is cleared, and not before.
 // - KOER and ALC cannot be written, though the table has KOER as "rw".
 // - With RESET set, the PTB can be written.
+// - With RBALL set the filters are off. "The filter set is normally disabled"
+//   may also ask firmware to do that. RIF is set for a message with an error,
+//   and with TTEN set it has a time stamp.
+// - With ROP set, what is asked for waits until it is clear.
+// - With CES clear, an error sets KOER and BEIF still, and a message is sent
+//   again as RETLIM has it.
+// - AIF and TEIF request no interrupt, as they have no enable.
 // - The synchronisation between the clocks takes no time.
 
 use std::collections::VecDeque;
@@ -68,7 +80,9 @@ use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{NetId, Square};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_proto::can::{BitTiming, Connection, Counters, ErrorKind, Frame, Mode, Pins};
+use microsim_proto::can::{
+    BitTiming, Connection, Counters, ErrorKind, Fragment, Frame, Mode, Pins,
+};
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -81,8 +95,10 @@ mod buffers;
 mod bus;
 #[cfg(test)]
 mod tests;
+mod time;
 
 use buffers::{Filter, Received, Transmit, Written};
+use time::{Schedule, TTTR_RESET};
 
 /// Offsets of the registers.
 ///
@@ -141,6 +157,9 @@ const RLSSP_RESET: u32 = 0x7700_0000;
 // CAN_IFR, and the enables in CAN_IER (sections 33.4.4 and 33.4.5).
 pub const EWARN: u32 = 1 << 31;
 pub const EPASS: u32 = 1 << 30;
+pub const WTIF: u32 = 1 << 13;
+pub const TEIF: u32 = 1 << 12;
+pub const TTIF: u32 = 1 << 11;
 pub const EPIF: u32 = 1 << 10;
 pub const ALIF: u32 = 1 << 9;
 pub const BEIF: u32 = 1 << 8;
@@ -153,7 +172,7 @@ pub const TSIF: u32 = 1 << 2;
 pub const EIF: u32 = 1 << 1;
 pub const AIF: u32 = 1 << 0;
 const IFR_BITS: u32 = 0x3FFF;
-/// The enables. AIF, and TEIF at bit 12, have none.
+/// The enables. AIF and TEIF have none.
 const IER_BITS: u32 = 0x2FFE;
 const IER_RESET: u32 = 0x0004_68FE;
 
@@ -186,12 +205,12 @@ const MCR_RESET: u32 = 0x0090_0080;
 const MCR_RESERVED_ONE: u32 = 1 << 23;
 const MCR_RESERVED: u32 = 0x0008_001E;
 /// What firmware sets and hardware leaves alone.
-const MCR_KEPT: u32 = SACK | ROM | TSMODE | TTTBM | TBSEL | LOM | STBY | LBME | LBMI;
+const MCR_KEPT: u32 = SACK | ROM | RBALL | TSMODE | TTTBM | TBSEL | LOM | STBY | LBME | LBMI;
 /// Those of the bits that RESET holds at 0 (table 33-5). LOM and STBY are not
 /// in the table.
-const MCR_HELD: u32 = SACK | TBSEL | LBME | LBMI;
+const MCR_HELD: u32 = SACK | RBALL | TBSEL | LBME | LBMI;
 /// What RESET holds too, and what starts something.
-const MCR_ACTS: u32 = RREL | RBALL | TSNEXT | TPE | TPA | TSONE | TSALL | TSA;
+const MCR_ACTS: u32 = RREL | TSNEXT | TPE | TPA | TSONE | TSALL | TSA;
 
 // CAN_WECR (section 33.4.8). EWL is at bit 0.
 const KOER: u32 = 13;
@@ -200,8 +219,8 @@ const AFWL: u32 = 4;
 const EWL_RESET: u32 = 0xB;
 const WECR_RESET: u32 = 0x1B;
 
-/// CAN_TTTR (section 33.4.11).
-const TTTR_RESET: u32 = 0x0202_0003;
+// CAN_SCMS (section 33.4.12).
+const FSTIM: u32 = 0b1110;
 
 // CAN_ACFCR (section 33.4.13). ACFADR is at bit 0.
 const AE: u32 = 16;
@@ -242,8 +261,6 @@ const BUS_OFF: u16 = 256;
 
 const RESERVED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a reserved bit of a CAN register" };
-const TIME_TRIGGERED: PeripheralFault =
-    PeripheralFault::Unmodelled { what: "time-triggered CAN (CAN_REFMSG, CAN_TTCR and CAN_TTTR)" };
 const NOT_IN_RESET: &str = "a write of CAN_ACBTR, PRESC or a filter with CAN_MCR's RESET clear";
 const IN_COMMUNICATION: &str = "a change of LOM, LBME or LBMI in CAN_MCR during a frame";
 const NO_CLOCK: &str = "CAN without the clock that CANSEL in RCC_CCIPR selects";
@@ -271,6 +288,9 @@ pub struct Regs {
     runs: Option<Square>,
     /// How often the controller has left the bus or gone back to it.
     turns: u64,
+    /// ROP and CES.
+    restricted: bool,
+    signals_errors: bool,
     acbtr: u32,
     rlssp: u32,
     ifr: u32,
@@ -291,6 +311,7 @@ pub struct Regs {
     alc: u8,
     afwl: u32,
     ewl: u32,
+    time: Schedule,
     transmit: Transmit,
     received: VecDeque<Received>,
     /// ROV.
@@ -318,6 +339,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         clock: cx.own_clock(name, 1_000_000),
         runs: None,
         turns: 0,
+        restricted: false,
+        signals_errors: true,
         acbtr: ACBTR_RESET,
         rlssp: RLSSP_RESET,
         ifr: 0,
@@ -335,6 +358,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         alc: 0,
         afwl: 1,
         ewl: EWL_RESET,
+        time: Schedule::default(),
         transmit: Transmit::default(),
         received: VecDeque::new(),
         overflowed: false,
@@ -427,6 +451,7 @@ impl Regs {
         self.ifr &= EIF;
         (self.koer, self.alc, self.ewl) = (0, 0, EWL_RESET);
         self.received.clear();
+        self.time.stop();
         self.transmit.reset();
         self.compare_errors();
     }
@@ -498,14 +523,25 @@ impl Regs {
 
     /// A message has arrived, or the controller has heard its own.
     fn receive(&mut self, frame: Frame, own: bool) -> Result<(), PeripheralFault> {
+        if self.mcr & RBALL != 0 {
+            return self.store(frame.into(), own, false);
+        }
         let enabled = |n: &usize| self.acfcr >> (AE as usize + n) & 1 != 0;
         let mut passes = false;
         for n in (0..FILTERS).filter(enabled) {
             passes |= self.filters[n].passes(&frame)?;
         }
-        if !passes {
-            return Ok(());
-        }
+        if passes { self.store(frame.into(), own, false) } else { Ok(()) }
+    }
+
+    /// Store a message in the receive buffer, which with RBALL may be the part
+    /// of one that arrived before the error that KOER has.
+    fn store(
+        &mut self,
+        fragment: Fragment,
+        own: bool,
+        damaged: bool,
+    ) -> Result<(), PeripheralFault> {
         if self.received.len() == RECEIVES {
             // V0.7 section 33.4.4: "On overflow, ROIF and RFIF are set at the
             // same time".
@@ -516,7 +552,9 @@ impl Regs {
             }
             self.received.pop_front();
         }
-        self.received.push_back(Received { frame, own });
+        let koer = if damaged { self.koer } else { 0 };
+        let cycle_time = self.time.stamp();
+        self.received.push_back(Received { fragment, own, koer, cycle_time });
         self.ifr |= RIF;
         if self.received.len() >= self.almost_full() {
             self.ifr |= RAFIF;
@@ -567,7 +605,7 @@ impl Regs {
             | MCR_RESERVED_ONE
             | flag(self.overflowed, ROV)
             | self.rstat() << RSTAT
-            | self.transmit.bits()
+            | self.transmit.bits(self.time.pointer())
             | flag(self.reset, RESET)
             | flag(self.bus_off, BUSOFF)
     }
@@ -578,9 +616,6 @@ impl Regs {
     fn write_mcr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if new & MCR_RESERVED != 0 {
             return Err(RESERVED);
-        }
-        if new & RBALL != 0 {
-            return unmodelled("CAN_MCR's RBALL, which stores messages with errors");
         }
         let was_reset = self.reset;
         if new & RESET != 0 {
@@ -607,13 +642,19 @@ impl Regs {
             self.received.pop_front();
             self.overflowed = false;
         }
+        // Section 33.4.7: what sends is held at 0 in these.
+        let sends = !self.bus_off && self.mcr & (LOM | LBME) != LOM;
+        if !sends {
+            self.transmit.withdraw();
+        }
+        if self.transmit.is_slotted() {
+            // Section 33.3.18.1: what is left is "fixed to 0 and ignored".
+            return Ok(());
+        }
         if new & TSNEXT != 0 {
             self.transmit.fill(new & TBSEL != 0)?;
         }
-        // Section 33.4.7: what sends is held at 0 in these.
-        if self.bus_off || self.mcr & (LOM | LBME) == LOM {
-            self.transmit.withdraw();
-        } else {
+        if sends {
             self.transmit.request(new)?;
         }
         if self.transmit.abort(new) {
@@ -633,6 +674,10 @@ impl Regs {
         }
         if changed & TSMODE != 0 && !self.transmit.is_empty() {
             return undefined("a change of CAN_MCR's TSMODE with a message in the STB");
+        }
+        self.set_slotted(self.time.is_enabled() && new & TTTBM != 0)?;
+        if self.transmit.is_slotted() {
+            new &= !TBSEL;
         }
         // "STBY cannot be set to 1 if TPE=1, TSONE=1 or TSALL=1."
         if changed & new & STBY != 0 && self.transmit.is_requested() {
@@ -701,7 +746,9 @@ impl Regs {
     fn register(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
         Ok(match offset {
-            reg::TSNCR => TSNCR_RESET,
+            reg::TSNCR => {
+                TSNCR_RESET & !CES | flag(self.signals_errors, CES) | flag(self.restricted, ROP)
+            }
             reg::ACBTR => self.acbtr,
             reg::RLSSP => self.rlssp,
             reg::IFR => self.ifr | flag(self.ewarn, EWARN) | flag(self.epass, EPASS),
@@ -709,8 +756,10 @@ impl Regs {
             reg::TSR => self.transmit.status()?,
             reg::MCR => self.mcr(),
             reg::WECR => self.wecr(),
-            reg::REFMSG | reg::TTCR | reg::SCMS => 0,
-            reg::TTTR => TTTR_RESET,
+            reg::REFMSG => self.time.refmsg(),
+            reg::TTCR => self.ttcr(),
+            reg::TTTR => self.time.tttr(),
+            reg::SCMS => 0,
             reg::ACFCR => self.acfcr,
             reg::ACFC..reg::ACFM => self.filter().code.read(offset - reg::ACFC)?,
             reg::ACFM..0x68 => self.filter().mask.read(offset - reg::ACFM)?,
@@ -721,7 +770,30 @@ impl Regs {
 
     /// The message in CAN_TBUF.
     fn written(&mut self) -> &mut Written {
-        self.transmit.written(self.mcr & TBSEL != 0)
+        if self.transmit.is_slotted() {
+            self.transmit.written_slot(self.time.pointer())
+        } else {
+            self.transmit.written(self.mcr & TBSEL != 0)
+        }
+    }
+
+    fn write_tbuf(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        if self.transmit.is_slotted() {
+            self.transmit.write_slot(self.time.pointer(), offset, value)
+        } else {
+            self.transmit.write(self.mcr & TBSEL != 0, offset, value)
+        }
+    }
+
+    /// Write CAN_TSNCR. The rest of it is the version, and reserved.
+    fn write_tsncr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let restricted = value & ROP != 0;
+        // "ROP cannot be changed while a transmission is active."
+        if restricted != self.restricted && self.transmit.is_sending() {
+            return undefined("a change of CAN_TSNCR's ROP while a message is being sent");
+        }
+        (self.restricted, self.signals_errors) = (restricted, value & CES != 0);
+        Ok(())
     }
 
     fn write_register(
@@ -731,8 +803,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::TSNCR if value & ROP != 0 => return unmodelled("CAN_TSNCR's ROP"),
-            reg::TSNCR if value & CES == 0 => return unmodelled("CAN_TSNCR's CES cleared"),
+            reg::TSNCR => self.write_tsncr(value)?,
             reg::ACBTR | reg::RLSSP => {
                 let (register, bits, fixed) = match offset {
                     reg::ACBTR => (&mut self.acbtr, ACBTR_BITS, ACBTR_BITS),
@@ -758,20 +829,18 @@ impl Regs {
                 self.hold(cx);
             }
             reg::WECR => self.write_wecr(value)?,
-            reg::REFMSG | reg::TTCR if value != 0 => return Err(TIME_TRIGGERED),
-            reg::TTTR if value != TTTR_RESET => return Err(TIME_TRIGGERED),
-            reg::SCMS if value != 0 => return unmodelled("CAN_SCMS, the memory's protection"),
-            // The rest of CAN_TSNCR is the version, and reserved.
-            reg::TSNCR | reg::REFMSG | reg::TTCR | reg::TTTR | reg::SCMS => {}
+            reg::REFMSG => self.time.write_refmsg(value)?,
+            reg::TTCR => self.write_ttcr(value, cx.cycle)?,
+            reg::TTTR => self.write_tttr(value, cx.cycle)?,
+            reg::SCMS if value & FSTIM != 0 => return unmodelled("CAN_SCMS's FSTIM"),
+            // A 1 clears ACFA, and the rest is read-only.
+            reg::SCMS => {}
             reg::ACFCR => self.write_acfcr(value)?,
             reg::ACFC..0x68 if !self.reset => return undefined(NOT_IN_RESET),
             reg::ACFC..reg::ACFM => self.filter().code.write(offset - reg::ACFC, value)?,
             reg::ACFM..0x68 => self.filter().mask.write(offset - reg::ACFM, value)?,
             reg::RBUF..reg::TBUF => return undefined("a write of CAN_RBUF"),
-            reg::TBUF..reg::END => {
-                let secondary = self.mcr & TBSEL != 0;
-                self.transmit.write(secondary, offset - reg::TBUF, value)?;
-            }
+            reg::TBUF..reg::END => self.write_tbuf(offset - reg::TBUF, value)?,
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
