@@ -1,7 +1,18 @@
 // What the programs share: the HAL, a console on USART2 and checks.
 #pragma once
 
+#if defined(STM32C031xx)
 #include "stm32c0xx_hal.h"
+// SYSCLK, HCLK and PCLK in MHz: the HSI's 48.
+#define MHZ 48
+#elif defined(STM32G071xx)
+#include "stm32g0xx_hal.h"
+// SYSCLK, HCLK and PCLK in MHz: HSI16 through the PLL.
+#define MHZ 64
+// The G071 shares the RTC's interrupt with TAMP.
+#define RTC_IRQn RTC_TAMP_IRQn
+#define RTC_IRQHandler RTC_TAMP_IRQHandler
+#endif
 
 // Stop with the line's number on the console unless the HAL returns HAL_OK.
 #define TRY(call) EXPECT((call) == HAL_OK)
@@ -15,7 +26,7 @@
 // The console: USART2 at 115200 Bd, on PA2 and PA3.
 extern UART_HandleTypeDef console;
 
-// HAL_Init, the HSI at 48 MHz, and the console.
+// HAL_Init, the clock at MHZ, and the console.
 void start(void);
 // The console alone.
 void start_console(void);

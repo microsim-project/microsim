@@ -1,8 +1,8 @@
 #!/bin/sh
 # Rebuild the checked-in programs that use ST's HAL.
-# Needs arm-none-eabi-gcc and git, and the network to fetch the HAL.
+# Needs arm-none-eabi-gcc and git, and the network to fetch the HALs.
 #
-# The HAL has the BSD 3-Clause licence, which LICENSE.txt has.
+# The HALs have the BSD 3-Clause licence, which LICENSE.txt has.
 set -eu
 cd "$(dirname "$0")"
 
@@ -22,25 +22,40 @@ fetch() {
 fetch STM32CubeC0 c557eee2b7fcf036d50d7fb46c1770142ece8d9c Drivers/CMSIS/Include
 fetch cmsis_device_c0 dba6cf80cf62292de36e9ca0689249db6097d5fb Include
 fetch stm32c0xx_hal_driver 50844c44176373363c1a40196a1f03f80522e613 Inc Src
+# STM32CubeG0 1.6.3, and its submodules.
+fetch STM32CubeG0 878a6fd8ad440c70ee32bc6d7ad526babb6e04f4 Drivers/CMSIS/Include
+fetch cmsis_device_g0 f576c24e123edf3332988ecd49512c0f35f85186 Include
+fetch stm32g0xx_hal_driver a0cf8a8b96183fdcc2e3b1cf0bcf0825f27bd0c9 Inc Src
 
-HAL=$SOURCE/stm32c0xx_hal_driver
-OBJECTS=$SOURCE/stm32c031
-CC="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffunction-sections -fdata-sections
-    -DSTM32C031xx -DUSE_HAL_DRIVER -I. -isystem $HAL/Inc
-    -isystem $SOURCE/STM32CubeC0/Drivers/CMSIS/Include -isystem $SOURCE/cmsis_device_c0/Include"
-rm -rf "$OBJECTS"
-mkdir -p "$OBJECTS"
-for source in "$HAL"/Src/*_hal*.c; do
-    case $source in *template*) continue ;; esac
-    # The HAL is not free of warnings.
-    $CC -w -c -o "$OBJECTS/$(basename "$source" .c).o" "$source" &
-done
-wait
-for program in gpio uart spi wires target i2c timers stop calendar; do
-    # Without --nmagic the ELF headers would be in the first segment, before the
-    # flash.
-    $CC -Wall -Wextra -nostartfiles -nostdlib -s -T hal.ld -Wl,--gc-sections \
-        -Wl,--nmagic,--no-warn-rwx-segments \
-        -Wl,--defsym=_flash_size=32K,--defsym=_ram_size=12K \
-        -o "stm32c031-$program.elf" start.S system.c bench.c "$program.c" "$OBJECTS"/*.o -lgcc
-done
+# build CHIP SERIES FLASH RAM PROGRAM...: the programs for a chip, such as
+# stm32c031 of the series c0, with its sizes of flash and RAM.
+build() {
+    chip=$1 series=$2 flash=$3 ram=$4
+    shift 4
+    hal=$SOURCE/stm32${series}xx_hal_driver
+    objects=$SOURCE/$chip
+    define=$(echo "$chip" | tr a-z A-Z)xx
+    cc="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffunction-sections -fdata-sections
+        -D$define -DUSE_HAL_DRIVER -I. -isystem $hal/Inc
+        -isystem $SOURCE/STM32Cube$(echo "$series" | tr a-z A-Z)/Drivers/CMSIS/Include
+        -isystem $SOURCE/cmsis_device_$series/Include"
+    rm -rf "$objects"
+    mkdir -p "$objects"
+    for source in "$hal"/Src/*_hal*.c; do
+        case $source in *template*) continue ;; esac
+        # The HAL is not free of warnings.
+        $cc -w -c -o "$objects/$(basename "$source" .c).o" "$source" &
+    done
+    wait
+    for program in "$@"; do
+        # Without --nmagic the ELF headers would be in the first segment, before
+        # the flash.
+        $cc -Wall -Wextra -nostartfiles -nostdlib -s -T hal.ld -Wl,--gc-sections \
+            -Wl,--nmagic,--no-warn-rwx-segments \
+            -Wl,--defsym=_flash_size=$flash,--defsym=_ram_size=$ram \
+            -o "$chip-$program.elf" start.S system.c bench.c "$program.c" "$objects"/*.o -lgcc
+    done
+}
+
+build stm32c031 c0 32K 12K gpio uart spi wires target i2c timers stop calendar
+build stm32g071 g0 128K 36K gpio wires target timers stop

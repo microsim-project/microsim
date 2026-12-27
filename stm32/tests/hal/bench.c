@@ -34,6 +34,8 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
         __HAL_RCC_GPIOA_CLK_ENABLE();
     else if (port == GPIOB)
         __HAL_RCC_GPIOB_CLK_ENABLE();
+    else if (port == GPIOC)
+        __HAL_RCC_GPIOC_CLK_ENABLE();
     else if (port == GPIOF)
         __HAL_RCC_GPIOF_CLK_ENABLE();
     GPIO_InitTypeDef init = {
@@ -66,6 +68,7 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 
 static void fastest(void) {
+#if defined(STM32C031xx)
     RCC_OscInitTypeDef oscillator = {
         .OscillatorType = RCC_OSCILLATORTYPE_HSI,
         .HSIState = RCC_HSI_ON,
@@ -79,10 +82,36 @@ static void fastest(void) {
         .AHBCLKDivider = RCC_HCLK_DIV1,
         .APB1CLKDivider = RCC_APB1_DIV1,
     };
-    __HAL_FLASH_SET_LATENCY(FLASH_LATENCY_1);
+    const uint32_t latency = FLASH_LATENCY_1;
+#elif defined(STM32G071xx)
+    // A VCO of 128 MHz, and 64 MHz from each output.
+    RCC_OscInitTypeDef oscillator = {
+        .OscillatorType = RCC_OSCILLATORTYPE_HSI,
+        .HSIState = RCC_HSI_ON,
+        .HSIDiv = RCC_HSI_DIV1,
+        .HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT,
+        .PLL = {
+            .PLLState = RCC_PLL_ON,
+            .PLLSource = RCC_PLLSOURCE_HSI,
+            .PLLM = RCC_PLLM_DIV1,
+            .PLLN = 8,
+            .PLLP = RCC_PLLP_DIV2,
+            .PLLQ = RCC_PLLQ_DIV2,
+            .PLLR = RCC_PLLR_DIV2,
+        },
+    };
+    RCC_ClkInitTypeDef clock = {
+        .ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_PCLK1,
+        .SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK,
+        .AHBCLKDivider = RCC_SYSCLK_DIV1,
+        .APB1CLKDivider = RCC_HCLK_DIV1,
+    };
+    const uint32_t latency = FLASH_LATENCY_2;
+#endif
+    __HAL_FLASH_SET_LATENCY(latency);
     TRY(HAL_RCC_OscConfig(&oscillator));
-    TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_1));
-    EXPECT(HAL_RCC_GetSysClockFreq() == 48000000);
+    TRY(HAL_RCC_ClockConfig(&clock, latency));
+    EXPECT(HAL_RCC_GetSysClockFreq() == MHZ * 1000000);
 }
 
 void start_console(void) {

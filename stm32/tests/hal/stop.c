@@ -1,4 +1,4 @@
-// Stop mode at 12 MHz, with PA5 low while it lasts, left by a falling edge on
+// Stop mode at the clock after reset, with PA5 low while it lasts, left by a falling edge on
 // PA0 and by the RTC's alarm. The independent watchdog then resets the chip,
 // which says so.
 #include "bench.h"

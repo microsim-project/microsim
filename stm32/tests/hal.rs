@@ -1,8 +1,9 @@
-//! Programs that drive the STM32C031's peripherals through ST's HAL.
+//! Programs that drive the peripherals of the STM32C031 and the STM32G071
+//! through ST's HAL.
 //!
 //! Each checks what the HAL returns and reports on USART2. The tests work at
-//! the pins, with that console among them. Rebuild the programs with
-//! `tests/hal/build.sh`.
+//! the pins, with that console among them. They are in `c031` and `g071`, by
+//! the chip they run on. Rebuild the programs with `tests/hal/build.sh`.
 
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
@@ -11,7 +12,58 @@ use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::spi;
-use microsim_stm32::stm32c031::{Config, Param, Standalone, device};
+use microsim_stm32::{Config, Description, Param, Standalone, stm32c031, stm32g071};
+
+/// A chip that the programs are built for.
+#[derive(Clone, Copy)]
+struct Chip {
+    name: &'static str,
+    device: fn() -> &'static Description,
+    /// The clock that `start` sets, in MHz.
+    mhz: f64,
+}
+
+const C031: Chip = Chip { name: "stm32c031", device: stm32c031::device, mhz: 48.0 };
+const G071: Chip = Chip { name: "stm32g071", device: stm32g071::device, mhz: 64.0 };
+
+/// Tests in `module`, each a function of the chip that runs it on `chip`.
+macro_rules! tests_on {
+    ($module:ident, $chip:ident, $($test:ident),* $(,)?) => {
+        mod $module {
+            $(#[test]
+            fn $test() {
+                super::$test(super::$chip)
+            })*
+        }
+    };
+}
+
+tests_on!(
+    c031,
+    C031,
+    gpio_delays_and_external_interrupts,
+    a_usart_echoes_polled_by_interrupt_and_by_dma,
+    the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver,
+    the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode,
+    an_spi_target_answers_by_interrupt,
+    the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma,
+    the_timers_make_and_measure_waves,
+    stop_mode_ends_by_a_pin_and_the_rtc,
+    the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets,
+);
+
+// The G071's DMA has no model. Its RTC reports ES0418 rev 6 erratum 2.10.1
+// when the calendar program sets the time and then the date, though the HAL
+// waits for RSF in between, as the erratum's workaround says.
+tests_on!(
+    g071,
+    G071,
+    gpio_delays_and_external_interrupts,
+    the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode,
+    an_spi_target_answers_by_interrupt,
+    the_timers_make_and_measure_waves,
+    stop_mode_ends_by_a_pin_and_the_rtc,
+);
 
 /// The other end of the console.
 struct Console(SerialPort);
@@ -52,9 +104,11 @@ struct Board {
 }
 
 impl Board {
-    fn new(program: &str) -> Board {
-        let path = format!("{}/tests/hal/stm32c031-{program}.elf", env!("CARGO_MANIFEST_DIR"));
-        let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    fn new(chip: Chip, program: &str) -> Board {
+        let directory = env!("CARGO_MANIFEST_DIR");
+        let path = format!("{directory}/tests/hal/{}-{program}.elf", chip.name);
+        let config = Config::new((chip.device)()).params(Param::Typical);
+        let mut mcu = Standalone::new(config).unwrap();
         mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
         let bench = mcu.sim.add_component("bench", None);
         mcu.sim.set_rails(bench, mcu.rails);
@@ -155,9 +209,8 @@ fn assert_near(value: f64, expected: f64, tolerance: f64) {
 
 /// `HAL_Delay` waits for a tick more than it is asked to. EXTI's interrupts
 /// call the callback at each edge of a pin.
-#[test]
-fn gpio_delays_and_external_interrupts() {
-    let mut b = Board::new("gpio");
+fn gpio_delays_and_external_interrupts(chip: Chip) {
+    let mut b = Board::new(chip, "gpio");
     let pins = [b.pin("PB3"), b.pin("PA12")];
     let [pb3, pa12] = pins.map(|net| b.drive(net, Drive::High));
     b.run(Time::from_ms(50), move |cx, mut console| async move {
@@ -182,9 +235,8 @@ fn gpio_delays_and_external_interrupts() {
     }
 }
 
-#[test]
-fn a_usart_echoes_polled_by_interrupt_and_by_dma() {
-    let mut b = Board::new("uart");
+fn a_usart_echoes_polled_by_interrupt_and_by_dma(chip: Chip) {
+    let mut b = Board::new(chip, "uart");
     let mut port = b.port("PA9", "PA10", 1_000_000);
     b.run(Time::from_ms(30), |cx, mut console| async move {
         for (way, text) in
@@ -199,9 +251,8 @@ fn a_usart_echoes_polled_by_interrupt_and_by_dma() {
     });
 }
 
-#[test]
-fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver() {
-    let mut b = Board::new("spi");
+fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver(chip: Chip) {
+    let mut b = Board::new(chip, "spi");
     b.add_flash(["PA4", "PA5", "PA7", "PA6"]);
     b.run(Time::from_ms(20), |_, mut console| async move {
         // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
@@ -215,9 +266,8 @@ fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver() {
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.
 ///
 /// RM0490 rev 6 sections 27.5.12 and 27.5.13.
-#[test]
-fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode() {
-    let mut b = Board::new("wires");
+fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode(chip: Chip) {
+    let mut b = Board::new(chip, "wires");
     b.add_flash(["PB0", "PB3", "PB5", "PB5"]);
     let [nss, miso, mosi] = ["PA4", "PA6", "PA7"].map(|name| b.pin(name));
     let wire = b.drive(miso, Drive::Low);
@@ -238,9 +288,8 @@ fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode() {
     assert_eq!(highs.count(), 9);
 }
 
-#[test]
-fn an_spi_target_answers_by_interrupt() {
-    let mut b = Board::new("target");
+fn an_spi_target_answers_by_interrupt(chip: Chip) {
+    let mut b = Board::new(chip, "target");
     let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| b.pin(name));
     let mut bench = b.mcu.sim.build(b.bench);
     let spi = spi::testing::Controller::on(&mut bench, spi::Pins { cs, clk, di, r#do });
@@ -267,9 +316,8 @@ fn an_spi_target_answers_by_interrupt() {
     });
 }
 
-#[test]
-fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
-    let mut b = Board::new("i2c");
+fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma(chip: Chip) {
+    let mut b = Board::new(chip, "i2c");
     let eeprom = b.add_eeprom("PB6", "PB7");
     b.run(Time::from_ms(60), |_, mut console| async move {
         for line in ["polled", "interrupt", "dma"] {
@@ -282,12 +330,11 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
     }
 }
 
-/// TIM1 at 48 MHz counts 1000 cycles, 250 of them high, and the complement
-/// follows each edge after a dead time of 48 cycles, 1 µs. TIM3 makes 1 kHz,
+/// TIM1 counts 1000 cycles, 250 of them high, and the complement follows each
+/// edge after a dead time of 1 µs. TIM3 makes 1 kHz,
 /// and TIM14 captures a wave of the bench's with a period of 700 µs.
-#[test]
-fn the_timers_make_and_measure_waves() {
-    let mut b = Board::new("timers");
+fn the_timers_make_and_measure_waves(chip: Chip) {
+    let mut b = Board::new(chip, "timers");
     let net = b.pin("PA4");
     let pa4 = b.drive(net, Drive::Low);
     let wave = move |cx: TaskCx| async move {
@@ -307,21 +354,20 @@ fn the_timers_make_and_measure_waves() {
     let start = Time::from_ms(15);
     let main = b.changes("PA8", start);
     let (period, width) = period_and_width(&main);
-    assert_near(period, 1_000.0 / 48.0, 0.001);
+    assert_near(period, 1_000.0 / chip.mhz, 0.001);
     // The dead time shortens it.
-    assert_near(width, 250.0 / 48.0 - 1.0, 0.001);
+    assert_near(width, 250.0 / chip.mhz - 1.0, 0.001);
     let (period, width) = period_and_width(&b.changes("PA7", start));
-    assert_near(period, 1_000.0 / 48.0, 0.001);
-    assert_near(width, 750.0 / 48.0 - 1.0, 0.001);
+    assert_near(period, 1_000.0 / chip.mhz, 0.001);
+    assert_near(width, 750.0 / chip.mhz - 1.0, 0.001);
     let (period, width) = period_and_width(&b.changes("PB4", start));
     assert_near(period, 1_000.0, 0.1);
     assert_near(width, 250.0, 0.1);
 }
 
 /// The alarm comes at each "second", a tenth of one.
-#[test]
-fn stop_mode_ends_by_a_pin_and_the_rtc() {
-    let mut b = Board::new("stop");
+fn stop_mode_ends_by_a_pin_and_the_rtc(chip: Chip) {
+    let mut b = Board::new(chip, "stop");
     let net = b.pin("PA0");
     let pa0 = b.drive(net, Drive::High);
     let pa5 = b.pin("PA5");
@@ -343,9 +389,8 @@ fn stop_mode_ends_by_a_pin_and_the_rtc() {
     assert_near(second - first, 100.0, 0.1);
 }
 
-#[test]
-fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets() {
-    let mut b = Board::new("calendar");
+fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets(chip: Chip) {
+    let mut b = Board::new(chip, "calendar");
     b.run(Time::from_ms(120), |_, mut console| async move {
         console.expect("before 2282359").await;
         console.expect("midnight 2290000").await;

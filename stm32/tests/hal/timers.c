@@ -1,5 +1,5 @@
-// TIM1's channel 1 and its complement on PA8 and PA7: PWM at 48 kHz, high for a
-// quarter, with 1 µs of dead time. TIM3's channel 1 on PB4: PWM at 1 kHz. TIM14
+// TIM1's channel 1 and its complement on PA8 and PA7: PWM of 1000 cycles, high
+// for a quarter, with 1 µs of dead time. TIM3's channel 1 on PB4: PWM at 1 kHz. TIM14
 // captures PA4, and TIM16 counts milliseconds by interrupt.
 #include "bench.h"
 
@@ -25,7 +25,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *of) {
     captures++;
 }
 
-// `prescaler` cycles of 48 MHz for a count, and `period` counts.
+// `prescaler` cycles of the clock for a count, and `period` counts.
 static void base(TIM_HandleTypeDef *timer, TIM_TypeDef *instance, uint32_t prescaler,
                  uint32_t period) {
     timer->Instance = instance;
@@ -46,7 +46,7 @@ int main(void) {
         .OCNIdleState = TIM_OCNIDLESTATE_RESET,
     };
     TIM_BreakDeadTimeConfigTypeDef dead_time = {
-        .DeadTime = 48,
+        .DeadTime = MHZ,
         .BreakState = TIM_BREAK_DISABLE,
         .BreakPolarity = TIM_BREAKPOLARITY_HIGH,
         .LockLevel = TIM_LOCKLEVEL_OFF,
@@ -73,18 +73,18 @@ int main(void) {
     TRY(HAL_TIM_PWM_Start(&tim1, TIM_CHANNEL_1));
     TRY(HAL_TIMEx_PWMN_Start(&tim1, TIM_CHANNEL_1));
 
-    base(&tim3, TIM3, 48, 1000);
+    base(&tim3, TIM3, MHZ, 1000);
     TRY(HAL_TIM_PWM_Init(&tim3));
     TRY(HAL_TIM_PWM_ConfigChannel(&tim3, &quarter, TIM_CHANNEL_1));
     TRY(HAL_TIM_PWM_Start(&tim3, TIM_CHANNEL_1));
 
-    base(&tim14, TIM14, 48, 0x10000);
+    base(&tim14, TIM14, MHZ, 0x10000);
     TRY(HAL_TIM_IC_Init(&tim14));
     TRY(HAL_TIM_IC_ConfigChannel(&tim14, &rising, TIM_CHANNEL_1));
     HAL_NVIC_EnableIRQ(TIM14_IRQn);
     TRY(HAL_TIM_IC_Start_IT(&tim14, TIM_CHANNEL_1));
 
-    base(&tim16, TIM16, 48, 1000);
+    base(&tim16, TIM16, MHZ, 1000);
     TRY(HAL_TIM_Base_Init(&tim16));
     HAL_NVIC_EnableIRQ(TIM16_IRQn);
     TRY(HAL_TIM_Base_Start_IT(&tim16));

@@ -47,8 +47,8 @@ int main(void) {
     i2c.Instance = I2C1;
     // RM0490 rev 6 table 115 has 0x50330309 for 400 kHz from 48 MHz. It counts on
     // slow edges, and its START lasts for 500 ns, where the EEPROM asks for 600.
-    // These are 1750 ns low and 750 ns high.
-    i2c.Init.Timing = 0x5033050D;
+    // These are 1750 ns low and 750 ns high, in steps of 125 ns.
+    i2c.Init.Timing = (MHZ / 8 - 1) << 28 | 0x0033050D;
     i2c.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
     i2c.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
     i2c.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
