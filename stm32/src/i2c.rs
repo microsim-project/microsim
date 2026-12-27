@@ -1,4 +1,5 @@
-//! I2C, the I²C interface of the STM32C0, G0, F3 and U5, as a controller.
+//! I2C, the I²C interface of the STM32C0, G0, F3 and U5, as a controller and
+//! as a target.
 //!
 //! RM0490 rev 6 chapter 25, RM0444 rev 6 chapter 32 and RM0316 rev 10 chapter
 //! 28 describe it, and RM0456 rev 7 chapter 65. The sections cited are
@@ -75,15 +76,14 @@
 //! A line that it holds low stays low. With an APB prescaler above 1 that is a
 //! fault, as PCLK need not have an edge where the controller goes on.
 //!
-//! The own addresses can be on, as ST's HAL turns OA1 on for a controller too,
-//! and so can I2C_CR2's NACK, which "is used only in target mode" (section
-//! 25.9.2). A START from another controller, which may go on with an own
-//! address, is a fault then. A controller does not answer to its own address:
-//! in ST's I2C_TwoBoards_AdvComIT for the NUCLEO-C031C6 both boards have the
-//! address that the one sends to.
+//! With an own address or the general call on, a START from another
+//! controller makes the I2C follow the bus as a target, which `target`
+//! describes. Setting START or STOP is a fault then. A controller does not
+//! answer to its own address: in ST's I2C_TwoBoards_AdvComIT for the
+//! NUCLEO-C031C6 both boards have the address that the one sends to.
 //!
-//! Not modelled, and a fault: the rest of target mode (general call, byte
-//! control, NOSTRETCH), 10-bit addressing, SMBus (PEC, alerts,
+//! Not modelled, and a fault: target byte control and NOSTRETCH, 10-bit
+//! addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
 //! other than PCLK, SYSCLK or the F3's HSI, which RCC refuses, configuration
 //! that sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
@@ -115,6 +115,7 @@ use crate::{
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod f4;
+mod target;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -136,6 +137,7 @@ pub mod reg {
 pub const PE: u32 = 1 << 0;
 pub const TXIE: u32 = 1 << 1;
 pub const RXIE: u32 = 1 << 2;
+pub const ADDRIE: u32 = 1 << 3;
 pub const NACKIE: u32 = 1 << 4;
 pub const STOPIE: u32 = 1 << 5;
 pub const TCIE: u32 = 1 << 6;
@@ -174,11 +176,14 @@ pub const PECBYTE: u32 = 1 << 26;
 pub const TXE: u32 = 1 << 0;
 pub const TXIS: u32 = 1 << 1;
 pub const RXNE: u32 = 1 << 2;
+pub const ADDR: u32 = 1 << 3;
 pub const NACKF: u32 = 1 << 4;
 pub const STOPF: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TCR: u32 = 1 << 7;
 pub const BUSY: u32 = 1 << 15;
+pub const DIR: u32 = 1 << 16;
+pub const ADDCODE: u32 = 0x7F << 17;
 
 // I2C_ICR, section 25.9.8.
 pub const ADDRCF: u32 = 1 << 3;
@@ -220,7 +225,7 @@ const AUTOCR_RESERVED: u32 = !(TCDMAEN | TCRDMAEN | TRIGSEL | TRIGPOL | TRIGEN);
 /// The bits of I2C_CR1 whose features the model refuses, with what they
 /// are.
 const CR1_REFUSED: &[(u32, &str)] = &[
-    (SBC | NOSTRETCH | GCEN, "I2C target mode (SBC, NOSTRETCH, GCEN)"),
+    (SBC | NOSTRETCH, "I2C target byte control and NOSTRETCH (SBC, NOSTRETCH)"),
     (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
     (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
     (FMP, "the drive of I2C Fast-mode Plus (I2C_CR1 FMP)"),
@@ -362,11 +367,12 @@ async fn behaviour(cx: Cx<Regs>) {
             let after = cx.level(sda);
             let start = before == Level::High && after == Level::Low;
             if start && cx.level(scl) == Level::High && cx.regs(|regs| regs.listens()) {
-                cx.fault(PeripheralFault::Unmodelled {
-                    what: "I2C target mode: a START from another controller while an own address \
-                           is on (OA1EN, OA2EN)",
-                });
-                std::future::pending::<()>().await;
+                // A fault stops the target, and clearing PE releases the lines.
+                if let Err(Stopped::Faulted) = target::Target::new(&cx).run().await {
+                    std::future::pending::<()>().await;
+                }
+                before = cx.level(sda);
+                continue;
             }
             before = after;
         }
@@ -799,6 +805,14 @@ pub struct Regs {
     txdr: u8,
     /// A write transfer is past its address: TXIS may be set.
     writing: bool,
+    /// The target's ADDR, DIR and ADDCODE.
+    addr: bool,
+    dir: bool,
+    addcode: u8,
+    /// The target follows a transfer of another controller.
+    following: bool,
+    /// The target sends: TXIS may be set.
+    sending: bool,
     /// The bytes of the NBYTES still to be taken from I2C_TXDR.
     to_load: u32,
     /// HCLK cycles per I2CCLK period, from when PE was set.
@@ -868,6 +882,11 @@ impl Regs {
             rxdr: 0,
             txdr: 0,
             writing: false,
+            addr: false,
+            dir: false,
+            addcode: 0,
+            following: false,
+            sending: false,
             to_load: 0,
             i2cclk: 1,
             variant: Variant::C0G0,
@@ -889,7 +908,7 @@ impl Regs {
 
     /// Whether the I2C would answer to an own address.
     fn listens(&self) -> bool {
-        self.cr1 & PE != 0 && (self.oar1 | self.oar2) & OA_EN != 0
+        self.cr1 & PE != 0 && ((self.oar1 | self.oar2) & OA_EN != 0 || self.cr1 & GCEN != 0)
     }
 
     /// Take a write of I2C_OAR1 or I2C_OAR2, whose address "can be written only
@@ -918,7 +937,7 @@ impl Regs {
     }
 
     fn txis(&self) -> bool {
-        self.writing && self.txe && self.to_load > 0
+        (self.writing && self.to_load > 0 || self.sending) && self.txe
     }
 
     fn isr(&self) -> u32 {
@@ -931,6 +950,9 @@ impl Regs {
             | bit(self.tc, TC)
             | bit(self.tcr, TCR)
             | bit(self.busy, BUSY)
+            | bit(self.addr, ADDR)
+            | bit(self.dir, DIR)
+            | u32::from(self.addcode) << 17
     }
 
     /// What section 25.4.3 asks of I2CCLK against I2C_TIMINGR, if the
@@ -987,6 +1009,7 @@ impl Regs {
             || (self.stopf && on(STOPIE))
             || ((self.tc || self.tcr) && on(TCIE))
             || (self.nackf && on(NACKIE))
+            || (self.addr && on(ADDRIE))
     }
 
     /// Change something at `cycle`, keeping the interrupt request from
@@ -1128,6 +1151,9 @@ impl Regs {
         self.tcr = false;
         self.busy = false;
         self.writing = false;
+        self.addr = false;
+        self.following = false;
+        self.sending = false;
     }
 
     fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
@@ -1155,6 +1181,16 @@ impl Regs {
         if value & STOP != 0 && !self.busy {
             return Err(PeripheralFault::Unmodelled {
                 what: "setting STOP outside an I2C transfer",
+            });
+        }
+        if value & START != 0 && self.following {
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting START while another I2C controller has the bus",
+            });
+        }
+        if value & STOP != 0 && self.following {
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting STOP while the I2C is a target",
             });
         }
         if value & START != 0 && value & STOP != 0 {
@@ -1219,6 +1255,7 @@ impl Regs {
                 }
                 self.nackf &= value & NACKCF == 0;
                 self.stopf &= value & STOPCF == 0;
+                self.addr &= value & ADDRCF == 0;
             }
             reg::PECR | reg::RXDR => {}
             reg::TXDR => {

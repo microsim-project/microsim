@@ -590,7 +590,7 @@ fn unmodelled_settings_are_faults() {
     let mut b = bench();
     assert_eq!(
         b.write(reg::CR1, PE | NOSTRETCH),
-        refused("I2C target mode (SBC, NOSTRETCH, GCEN)")
+        refused("I2C target byte control and NOSTRETCH (SBC, NOSTRETCH)")
     );
     assert_eq!(
         b.write(reg::CR1, PE | 1 << 8),
@@ -895,24 +895,11 @@ fn sda_set_up_for_less_than_one_i2cclk_period_is_a_finding() {
 }
 
 /// An own address can be on, as ST's HAL has it for every I2C, and a transfer
-/// as a controller works as before. Another controller's START is a fault then,
-/// and with it what START does when the chip is addressed as a target.
-///
-/// ES0418 rev 6 section 2.11.4: "the START bit is cleared upon setting, by
-/// software, the ADDRCF bit of the I2C_ICR register", not upon the address
-/// match that some reference manual revisions give.
+/// as a controller works as before. Another controller's START after it makes
+/// the I2C follow the bus as a target, with BUSY set.
 #[test]
-fn another_controllers_start_is_a_fault_while_an_own_address_is_on() {
-    for (on, result) in [
-        (0, Ok(Stop::Halted)),
-        (
-            OA_EN,
-            refused(
-                "I2C target mode: a START from another controller while an own address is on \
-                 (OA1EN, OA2EN)",
-            ),
-        ),
-    ] {
+fn a_transfer_as_a_controller_works_while_an_own_address_is_on() {
+    for on in [0, OA_EN] {
         let mut b = bench();
         b.set(reg::OAR1, on | 0x42).set(reg::CR2, NACK);
         b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START).set(reg::TXDR, 0xA5);
@@ -924,7 +911,8 @@ fn another_controllers_start_is_a_fault_while_an_own_address_is_on() {
         b.mcu.sim.set_rails(other, b.mcu.rails);
         let driver = b.mcu.sim.build(other).add_driver(sda, Electrical::PLACEHOLDER);
         b.mcu.schedule_drive(driver, Drive::Low, Time::from_us(310));
-        assert_eq!(b.mcu.run_until(Time::from_us(320)), result);
+        assert_eq!(b.mcu.run_until(Time::from_us(320)), Ok(Stop::Halted));
+        assert_eq!(b.read(reg::ISR) & BUSY, if on == 0 { 0 } else { BUSY });
     }
 }
 
@@ -1095,3 +1083,5 @@ fn i2c1sel_changes_only_while_i2c1_is_not_clocked() {
     }));
     assert_eq!(b.mcu.write(0x4002_1054, Size::Word, 0b01 << 12), refusal);
 }
+
+mod target;

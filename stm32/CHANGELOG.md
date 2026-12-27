@@ -32,6 +32,11 @@ What changes for users of `microsim-stm32`.
   error flags and interrupt, and the times of the datasheets. Reads of the flash
   wait while it is busy. Fast programming, the OTP area and the option bytes are
   faults.
+- The I2Cs of the STM32C031, STM32G071, STM32F303 and STM32U545 work as
+  targets, with 7-bit own addresses in I2C_OAR1 and I2C_OAR2, OA2MSK and the
+  general call, ADDR, DIR, ADDCODE, NACK and ADDRIE, and the clock stretching
+  of RM0490. Another controller's START with an own address on was a fault.
+  Target byte control, NOSTRETCH and 10-bit own addresses are faults.
 
 ## 0.2.0
 
