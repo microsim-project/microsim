@@ -65,6 +65,18 @@
 // TODO: measure on hardware: whether PE rises with RXNE or at the parity
 // bit's sample (the model: with RXNE, as the manuals tie PE to RDR's word).
 //!
+//! Flow control (section 26.5.20): with CTSE, a data frame starts only at a
+//! kernel edge that sees CTS low, and a change of CTS between levels sets
+//! CTSIF. The idle frame of enabling the transmitter does not wait. ISR's CTS
+//! is the inverse of the pin with CTSE, and 0 without. With RTSE and UE, RTS
+//! is low while the receiver is on and RDR is empty, and high otherwise, so
+//! that it rises with RXNE. Without, the port has the pin. RTSE and CTSE may
+//! change only while UE is clear.
+// TODO: measure on hardware: how long before a frame's start CTS has to be low
+// (the manual: "at least 3 USART clock source periods before the end of the
+// current character"), what RTS does with RTSE while UE or RE is clear, and
+// what ISR's CTS reads without CTSE.
+//!
 //! An idle frame, a frame's time of RX high, is received as a frame would be
 //! (section 26.5.6, "handled in the same way as a data character
 //! reception"): it sets IDLE where RXNE would rise for a frame that followed
@@ -154,14 +166,15 @@
 //! Not modelled, and a fault when selected: the FIFOs, oversampling by 8,
 //! one-bit sampling, the receiver timeout, character match, mute mode, break
 //! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
-//! and RS-485 modes, hardware flow control, disabling DMA on a reception error
-//! (DDRE), inverted or swapped pins, MSB first, wake-up from Stop, the
-//! autonomous mode, the kernel clocks that RCC refuses, and disabling the
-//! transmitter or the USART while it is sending.
+//! and RS-485 modes, disabling DMA on a reception error (DDRE), inverted or
+//! swapped pins, MSB first, wake-up from Stop, the autonomous mode, the kernel
+//! clocks that RCC refuses, and disabling the transmitter or the USART while it
+//! is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
-//! sections 33.6 and 34.5), so Stop mode with the receiver on is a fault. With
+//! sections 33.6 and 34.5), so Stop mode with the receiver on is a fault, as
+//! is Stop mode with CTSE. With
 //! only the transmitter on it freezes, and TX holds its level until the chip
 //! wakes, in the middle of a frame too.
 //!
@@ -169,7 +182,10 @@
 //! stands still until the clock is back, which is a finding, and then goes on
 //! where it was. What RX does meanwhile is lost, but for a level that is there
 //! when the clock is back. With an APB prescaler above 1 that is a
-//! fault, as the kernel clock need not have an edge where the USART goes on.
+//! fault, as the kernel clock need not have an edge where the USART goes on,
+//! and so it is with CTSE set, which watches CTS.
+
+use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -247,6 +263,11 @@ const STOP_2: u32 = 0b10 << 12;
 pub const EIE: u32 = 1 << 0;
 pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
+pub const RTSE: u32 = 1 << 8;
+pub const CTSE: u32 = 1 << 9;
+pub const CTSIE: u32 = 1 << 10;
+/// What the model supports in CR3.
+const CR3_MODELLED: u32 = EIE | DMAR | DMAT | RTSE | CTSE | CTSIE;
 
 // USART_ISR, FIFOs disabled.
 pub const PE: u32 = 1 << 0;
@@ -257,6 +278,8 @@ pub const IDLE: u32 = 1 << 4;
 pub const RXNE: u32 = 1 << 5;
 pub const TC: u32 = 1 << 6;
 pub const TXE: u32 = 1 << 7;
+pub const CTSIF: u32 = 1 << 9;
+pub const CTS: u32 = 1 << 10;
 pub const BUSY: u32 = 1 << 16;
 pub const TEACK: u32 = 1 << 21;
 pub const REACK: u32 = 1 << 22;
@@ -329,6 +352,7 @@ enum Flag {
     Fe,
     Pe,
     Idle,
+    Cts,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -437,20 +461,62 @@ fn add_variant(
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
+    let cts = cx.signal(&format!("{name}_CTS"));
+    // The descriptions name the pin that RTS shares with DE, and CK.
+    let rts = match variant {
+        Variant::LowPower => "RTS_DE",
+        _ if variant.f3() => "RTS",
+        _ if is_u5 => "RTS_DE",
+        _ => "RTS_DE_CK",
+    };
+    let rts_signal = cx.signal(&format!("{name}_{rts}"));
+    let rts = cx.sim.add_driver(rts_signal, INTERNAL);
+    let pins = Pins { tx, rx, cts, rts };
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let mut regs = Regs::new(description, variant, cx.gate(name), irq, tx, rx, requests);
+    let mut regs = Regs::new(description, variant, cx.gate(name), irq, pins, requests);
     (regs.apb, regs.is_u5) = (apb, is_u5);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    join(transmit(&cx), receive(&cx)).await;
+    join(join(transmit(&cx), receive(&cx)), watch_cts(&cx)).await;
+}
+
+/// Wait while data waits that CTS holds back: until a kernel edge sees CTS
+/// low.
+async fn clear_to_send(cx: &Cx<Regs>) {
+    let cts = cx.regs(|regs| regs.pins.cts);
+    while cx.regs(|regs| regs.cr3 & CTSE != 0 && regs.tdr.is_some()) {
+        let (time, level) = cx.nets(|nets, clock| {
+            let now = clock.time_of_edge(cx.now());
+            (now, nets.level_before(cts, now))
+        });
+        if level == Level::Low {
+            break;
+        }
+        if let Some(finding) = Finding::unclear_input(level, cts, time, "a USART's CTS") {
+            cx.report(finding);
+        }
+        sim::first([cx.changed(cts), cx.written()]).await;
+        // The first edge after the change sees it.
+        cx.clocks(1).await;
+    }
+}
+
+/// Set CTSIF when CTS changes between known levels with CTSE.
+async fn watch_cts(cx: &Cx<Regs>) {
+    let cts = cx.regs(|regs| regs.pins.cts);
+    loop {
+        cx.changed(cts).await;
+        let now = cx.now();
+        cx.nets(|nets, clock| cx.regs(|regs| regs.cts_changes(nets, clock, now)));
+    }
 }
 
 async fn transmit(cx: &Cx<Regs>) {
-    let tx = cx.regs(|regs| regs.tx);
+    let tx = cx.regs(|regs| regs.pins.tx);
     loop {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
@@ -465,6 +531,7 @@ async fn transmit(cx: &Cx<Regs>) {
         }
         let mut sent = false;
         loop {
+            clear_to_send(cx).await;
             let now = cx.now();
             let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
                 break;
@@ -489,7 +556,7 @@ async fn transmit(cx: &Cx<Regs>) {
 }
 
 async fn receive(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.rx);
+    let rx = cx.regs(|regs| regs.pins.rx);
     // When an idle frame after the last frame is decided, while the receiver
     // that took that frame is on: see [`Samples::idle`].
     let mut idle: Option<(u64, u64)> = None;
@@ -666,6 +733,16 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
     level == Level::High
 }
 
+/// The pins of a USART, as the signals that the ports route.
+#[derive(Clone, Copy)]
+struct Pins {
+    tx: DriverId,
+    rx: NetId,
+    cts: NetId,
+    /// RTS, which shares its pin with DE, and on some with CK.
+    rts: DriverId,
+}
+
 /// How long a frame's bits are.
 #[derive(Clone, Copy)]
 struct BitTiming {
@@ -718,8 +795,11 @@ pub struct Regs {
     /// SYSCLK. The clock tree keeps it while UE is.
     apb_divider: u64,
     irq: u32,
-    tx: DriverId,
-    rx: NetId,
+    pins: Pins,
+    /// What RTS was last driven to.
+    rts_driven: Drive,
+    /// Up to which cycle CTS's changes have been seen.
+    cts_seen: u64,
     requests: Requests,
     cr1: u32,
     cr2: u32,
@@ -734,6 +814,7 @@ pub struct Regs {
     fe: bool,
     pe: bool,
     idle: bool,
+    ctsif: bool,
     busy: bool,
     /// The word waiting in TDR while TXE is clear.
     tdr: Option<u16>,
@@ -750,7 +831,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 7],
+    raised_at: [u64; 8],
 }
 
 impl Regs {
@@ -759,8 +840,7 @@ impl Regs {
         variant: Variant,
         gate: Gate,
         irq: u32,
-        tx: DriverId,
-        rx: NetId,
+        pins: Pins,
         requests: Requests,
     ) -> Self {
         Regs {
@@ -773,8 +853,9 @@ impl Regs {
             told: Hold::Idle,
             apb_divider: 1,
             irq,
-            tx,
-            rx,
+            pins,
+            rts_driven: Drive::HighZ,
+            cts_seen: 0,
             requests,
             cr1: 0,
             cr2: 0,
@@ -790,6 +871,7 @@ impl Regs {
             fe: false,
             pe: false,
             idle: false,
+            ctsif: false,
             busy: false,
             tdr: None,
             tdr_value: 0,
@@ -798,7 +880,7 @@ impl Regs {
             idle_frame: false,
             rx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 7],
+            raised_at: [0; 8],
         }
     }
 
@@ -911,12 +993,12 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.changes_in(self.rx, ..=now).next_back()?;
+        let last = nets.changes_in(self.pins.rx, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
         // While the clock is stopped, RX can rise and fall between two edges,
         // which both see it low.
-        let before = || nets.level_before(self.rx, clock.time_of_edge(edge.saturating_sub(1)));
+        let before = || nets.level_before(self.pins.rx, clock.time_of_edge(edge.saturating_sub(1)));
         (fell && edge >= self.search_from && before() == Level::High).then_some(edge)
     }
 
@@ -985,6 +1067,7 @@ impl Regs {
             | bit(self.rxne, RXNE)
             | bit(self.tc, TC)
             | bit(self.txe, TXE)
+            | bit(self.ctsif, CTSIF)
             | bit(self.busy, BUSY)
             | bit(self.transmitter_on(), TEACK)
             | bit(self.receiver_on(), REACK)
@@ -995,7 +1078,7 @@ impl Regs {
     fn reset_flags(&mut self) {
         (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
             (true, true, false, false, false, false, false);
-        (self.pe, self.idle) = (false, false);
+        (self.pe, self.idle, self.ctsif) = (false, false, false);
         self.tdr = None;
     }
 
@@ -1038,14 +1121,14 @@ impl Regs {
             // The pin goes back to the port's configuration, and "if TE
             // bit is reset and no transmission is on going, the TC bit is
             // set immediately".
-            cx.drive(self.tx, Drive::HighZ);
+            cx.drive(self.pins.tx, Drive::HighZ);
             if !self.tc {
                 self.tc = true;
                 self.raise(Flag::Tc, cx.cycle);
             }
         }
         if !was_sending && sending {
-            cx.drive(self.tx, Drive::High);
+            cx.drive(self.pins.tx, Drive::High);
             self.idle_frame = true;
             self.tx_busy = true;
         }
@@ -1147,7 +1230,9 @@ impl Regs {
     /// changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
         let sending = self.tx_busy || self.tdr.is_some();
-        let hold = if !sending && !self.receiver_on() {
+        let hold = if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
+            Hold::Unstoppable("stopping the clock of a USART with CTSE set")
+        } else if !sending && !self.receiver_on() {
             Hold::Idle
         } else if self.apb_divider > 1 {
             Hold::Unstoppable(USART_ON_DIVIDED_PCLK)
@@ -1173,7 +1258,8 @@ impl Regs {
             || on(self.ore, cr1(RXNEIE) || eie, Flag::Ore)
             || on(self.fe, eie, Flag::Fe)
             || on(self.pe, cr1(PEIE), Flag::Pe)
-            || on(self.idle, cr1(IDLEIE), Flag::Idle);
+            || on(self.idle, cr1(IDLEIE), Flag::Idle)
+            || on(self.ctsif, self.cr3 & CTSIE != 0, Flag::Cts);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1188,7 +1274,12 @@ impl Regs {
             reg::BRR => self.brr,
             reg::GTPR | reg::RTOR if self.has_gtpr() => 0,
             reg::RQR | reg::ICR => 0,
-            reg::ISR => self.isr(),
+            reg::ISR => {
+                // CTS, an inverted copy of the pin, as CTSE reads it.
+                let time = cx.clock.time_of_edge(cx.cycle);
+                let low = cx.nets.level_before(self.pins.cts, time) == Level::Low;
+                self.isr() | if self.cr3 & CTSE != 0 && low { CTS } else { 0 }
+            }
             reg::RDR => {
                 self.rxne = false;
                 self.rdr
@@ -1225,10 +1316,28 @@ impl Regs {
                 self.cr2 = value;
             }
             reg::CR3 => {
-                if value & !(EIE | DMAR | DMAT) != 0 {
+                if value & !CR3_MODELLED != 0 {
                     return Err(PeripheralFault::Unmodelled {
-                        what: "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)",
+                        what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
+                               are modelled)",
                     });
+                }
+                let flow = RTSE | CTSE | CTSIE;
+                if matches!(self.variant, Variant::F3Uart4 | Variant::F3Uart5) && value & flow != 0
+                {
+                    // RM0316 rev 10 table 160: UART4 and UART5 have no flow
+                    // control.
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of USART_CR3 (UART4 and UART5 have no flow control)",
+                    });
+                }
+                self.while_disabled(
+                    self.cr3 & (RTSE | CTSE),
+                    value & (RTSE | CTSE),
+                    "changing USART_CR3's RTSE or CTSE while UE is set",
+                )?;
+                if value & !self.cr3 & CTSE != 0 {
+                    self.cts_seen = cx.cycle;
                 }
                 if self.variant == Variant::F3Uart5 && value & (DMAR | DMAT) != 0 {
                     // RM0316 rev 10 table 160: UART5 has no DMA.
@@ -1271,6 +1380,7 @@ impl Regs {
                 }
                 self.pe &= value & PE == 0;
                 self.idle &= value & IDLE == 0;
+                self.ctsif &= value & CTSIF == 0;
                 self.fe &= value & FE == 0;
                 self.ne &= value & NE == 0;
                 self.ore &= value & ORE == 0;
@@ -1317,12 +1427,43 @@ impl Regs {
 }
 
 impl Regs {
-    /// Drive the DMA requests that changed, and tell the gate.
+    /// Drive the DMA requests and RTS that changed, and tell the gate.
     fn drive_requests(&mut self, cx: &mut BusCx) {
         for (driver, drive) in self.request_changes() {
             cx.drive(driver, drive);
         }
+        let rts = self.rts();
+        if rts != self.rts_driven {
+            self.rts_driven = rts;
+            cx.drive(self.pins.rts, rts);
+        }
         self.tell_gate(cx);
+    }
+
+    /// What RTS is: with RTSE and UE, low while the receiver is on and RDR
+    /// empty, ready for a frame, and high otherwise. Without, the port has
+    /// the pin.
+    fn rts(&self) -> Drive {
+        match (self.cr1 & UE != 0 && self.cr3 & RTSE != 0, self.receiver_on() && !self.rxne) {
+            (false, _) => Drive::HighZ,
+            (true, true) => Drive::Low,
+            (true, false) => Drive::High,
+        }
+    }
+
+    /// Set CTSIF if CTS has changed between known levels since the last call,
+    /// with UE and CTSE.
+    fn cts_changes(&mut self, nets: &Nets, clock: &Clock, now: u64) {
+        let [from, to] = [self.cts_seen, now].map(|cycle| clock.time_of_edge(cycle));
+        let known = |level: Level| matches!(level, Level::Low | Level::High);
+        let mut changes =
+            nets.changes_in(self.pins.cts, (Bound::Excluded(from), Bound::Included(to)));
+        let changed = changes.any(|change| known(change.from) && known(change.to));
+        self.cts_seen = now;
+        if changed && self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
+            self.ctsif = true;
+            self.raise(Flag::Cts, now);
+        }
     }
 }
 
@@ -1360,6 +1501,12 @@ impl Registers for Regs {
         if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.receiver_on() {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the receiver on, whose clock it stops",
+            });
+        }
+        let watching = self.cr1 & UE != 0 && self.cr3 & CTSE != 0;
+        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && watching {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with CTSE set, which watches CTS with the clock that it stops",
             });
         }
         Ok(false)

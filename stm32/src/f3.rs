@@ -126,7 +126,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             (TIM17, timer::F3_TIM17_REGISTERS, &[])
         }
         "usart" => {
-            signals = &[("TX", Direction::Out), ("RX", Direction::In)];
+            signals = &[
+                ("TX", Direction::Out),
+                ("RX", Direction::In),
+                ("CTS", Direction::In),
+                ("RTS", Direction::Out),
+            ];
             (usart::add_f3, usart::F3_REGISTERS, &[])
         }
         "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),

@@ -215,11 +215,11 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
     microsim_stm32::model(Family::C0, &peripheral.kind).is_some()
 }
 
-/// The pads route only the signals that models use: USART TX and RX, TIM1 and
-/// TIM3 CH1 to CH4, TIM1 CH1N to CH3N, TIM14 CH1, TIM16 and TIM17 CH1 and
-/// CH1N, the break inputs of TIM1, TIM16 and TIM17, ETR of TIM1 and TIM3, I2C1
-/// SCL and SDA, SPI1 SCK, MOSI, MISO and NSS, the IRTIM's IR_OUT, and RCC's MCO
-/// and MCO2, which DS13867 rev 4 tables 13 to 20 give these pads.
+/// The pads route only the signals that models use: USART TX, RX, CTS and RTS,
+/// TIM1 and TIM3 CH1 to CH4, TIM1 CH1N to CH3N, TIM14 CH1, TIM16 and TIM17 CH1
+/// and CH1N, the break inputs of TIM1, TIM16 and TIM17, ETR of TIM1 and TIM3,
+/// I2C1 SCL and SDA, SPI1 SCK, MOSI, MISO and NSS, the IRTIM's IR_OUT, and
+/// RCC's MCO and MCO2, which DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
 #[expect(clippy::too_many_lines, reason = "a table of every expected route")]
 fn the_chip_routes_the_signals_that_models_use() {
@@ -375,6 +375,21 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA14 AF11 RCC_MCO2 Out",
         "PA15 AF3 RCC_MCO2 Out",
         "PB2 AF3 RCC_MCO2 Out",
+        "PA0 AF1 USART2_CTS In",
+        "PA1 AF1 USART2_RTS_DE_CK Out",
+        "PA11 AF1 USART1_CTS In",
+        "PA12 AF1 USART1_RTS_DE_CK Out",
+        "PA14 AF12 USART1_RTS_DE_CK Out",
+        "PA15 AF4 USART1_RTS_DE_CK Out",
+        "PB3 AF4 USART1_RTS_DE_CK Out",
+        "PB4 AF4 USART1_CTS In",
+        "PB6 AF4 USART1_RTS_DE_CK Out",
+        "PB6 AF5 USART1_CTS In",
+        "PB7 AF9 USART2_CTS In",
+        "PB8 AF1 USART2_CTS In",
+        "PB9 AF1 USART2_RTS_DE_CK Out",
+        "PC14 AF9 USART2_RTS_DE_CK Out",
+        "PD3 AF0 USART2_CTS In",
     ];
     expected.sort();
     assert_eq!(routes, expected);

@@ -21,6 +21,8 @@ What changes for users of `microsim-stm32`.
   not change while UE is set.
 - Those USARTs and LPUARTs detect an idle line after a frame, with IDLE and
   IDLEIE, which HAL_UARTEx_ReceiveToIdle needs.
+- Those USARTs and LPUARTs have RTS and CTS flow control, with CTSIF and
+  CTSIE, on the pins that carry their CTS and RTS.
 
 ## 0.2.0
 

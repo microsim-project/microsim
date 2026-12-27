@@ -2083,7 +2083,11 @@ fn common_model(kind: &str) -> Option<Model> {
         "i2c" => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         "iwdg" => (iwdg::add, iwdg::REGISTERS, &[]),
         "spi" => return Some(spi::MODEL),
-        "usart" => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
+        "usart" => (
+            usart::add,
+            usart::REGISTERS,
+            &[("TX", Out), ("RX", In), ("CTS", In), ("RTS_DE_CK", Out)],
+        ),
         "wwdg" => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };

@@ -149,7 +149,13 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim16" => (&[], timer::TIM16_SIGNALS),
         "tim2" => (&[], timer::TIM3_SIGNALS),
         "lpuart" | "usart" => {
-            (usart::U5_REGISTERS, &[("TX", Direction::Out), ("RX", Direction::In)])
+            let signals = &[
+                ("TX", Direction::Out),
+                ("RX", Direction::In),
+                ("CTS", Direction::In),
+                ("RTS_DE", Direction::Out),
+            ];
+            (usart::U5_REGISTERS, signals)
         }
         _ => (&[], &[]),
     };

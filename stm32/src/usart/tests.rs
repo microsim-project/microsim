@@ -523,6 +523,78 @@ fn a_frame_back_to_back_holds_idle_back() {
     assert_eq!(b.isr() & IDLE, IDLE);
 }
 
+/// PA0 and PA1 as USART2's CTS and RTS, with a driver of the bench on CTS
+/// that holds it high.
+fn with_flow_control(b: &mut Bench) -> DriverId {
+    b.mcu.write(0x5000_0020, Size::Word, 0x0000_1111).unwrap(); // GPIOA_AFRL
+    let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
+    b.mcu.write(0x5000_0000, Size::Word, moder & !0xF | 0xA).unwrap();
+    let pa0 = b.mcu.pad("PA0").unwrap();
+    let bench = b.mcu.sim.add_component("cts", None);
+    b.mcu.sim.set_rails(bench, b.mcu.rails);
+    let cts = b.mcu.nets_mut().add_driver(pa0, bench, Electrical::PLACEHOLDER);
+    b.mcu.drive(cts, Drive::High);
+    cts
+}
+
+/// With CTSE, a frame waits while CTS is high and starts at the first edge
+/// that sees it low, and the change of CTS sets CTSIF, which requests the
+/// interrupt with CTSIE. ISR's CTS is the inverse of the pin.
+///
+/// RM0490 rev 6 section 26.5.20: "If CTS is deasserted (tied low), then the
+/// next data is transmitted [...] else the transmission does not occur", and
+/// "the CTSIF status bit is automatically set by hardware as soon as the CTS
+/// input toggles". DS13867 rev 4 table 13: USART2_CTS is PA0's AF1.
+#[test]
+fn with_ctse_a_frame_waits_for_cts_low() {
+    let mut b = bench();
+    let cts = with_flow_control(&mut b);
+    b.at(90).set(reg::CR3, CTSE | CTSIE);
+    b.enable(100, TE);
+    // The idle frame does not wait.
+    b.at(300).set(reg::TDR, 0x55);
+    assert_eq!(b.isr() & (CTS | CTSIF | TXE), 0);
+    b.at(400);
+    assert_eq!(b.tx_history(), [(100, Level::High)], "the frame waits");
+    let at = b.mcu.time_of_cycle(500);
+    b.mcu.schedule_drive(cts, Drive::Low, at);
+    b.at(501);
+    assert_eq!(b.isr() & (CTS | CTSIF), CTS | CTSIF);
+    assert!(b.requested(501));
+    b.set(reg::ICR, CTSIF);
+    assert!(!b.requested(502));
+    b.at(1000);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(501, 0x55, BIT));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// With RTSE, RTS is low while the receiver is on and RDR empty, rises with
+/// RXNE, and falls as RDR is read.
+///
+/// RM0490 rev 6 section 26.5.20: "RTS is deasserted (tied low) as long as the
+/// USART receiver is ready to receive a new data. When the receive register is
+/// full, RTS is asserted". DS13867 rev 4 table 13: USART2_RTS_DE_CK is PA1's
+/// AF1.
+#[test]
+fn with_rtse_rts_rises_while_rdr_is_full() {
+    let mut b = bench();
+    with_flow_control(&mut b);
+    let pa1 = b.mcu.pad("PA1").unwrap();
+    b.at(90).set(reg::CR3, RTSE);
+    b.enable(100, RE);
+    b.send(1000, 0xA3, true, BIT);
+    b.at(1153);
+    assert_eq!(b.mcu.nets().level(pa1), Level::Low);
+    b.at(1155);
+    assert_eq!(b.mcu.nets().level(pa1), Level::High);
+    assert_eq!(b.read(reg::RDR), 0xA3);
+    b.at(1156);
+    assert_eq!(b.mcu.nets().level(pa1), Level::Low);
+    let what = "changing USART_CR3's RTSE or CTSE while UE is set";
+    assert_eq!(b.write(reg::CR3, 0), refused("USART2", what));
+}
+
 /// M, PCE and PS may change only while UE is clear, and M = 11 is reserved.
 ///
 /// RM0490 rev 6 section 26.8.1: M0, M1, PCE and PS each "can only be written
@@ -789,7 +861,12 @@ fn unmodelled_settings_and_misuse_are_faults() {
     // BRR is 0, below 16.
     refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");
     // DMA.
-    refuses(reg::CR3, 1 << 13, "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)");
+    refuses(
+        reg::CR3,
+        1 << 13,
+        "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
+                are modelled)",
+    );
     refuses(reg::CR2, 0b01 << 12, "USART 0.5 or 1.5 stop bits (smartcard mode)");
     // Break.
     refuses(reg::RQR, 1 << 1, "this USART_RQR request (only RXFRQ is modelled)");
@@ -1103,6 +1180,10 @@ fn onebit_is_a_fault() {
     b.at(100);
     assert_eq!(
         b.write(reg::CR3, 1 << 11),
-        refused("USART2", "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)")
+        refused(
+            "USART2",
+            "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
+                are modelled)"
+        )
     );
 }

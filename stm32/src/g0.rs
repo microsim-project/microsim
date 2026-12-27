@@ -70,7 +70,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "lpuart" => (
             usart::add_lpuart,
             usart::LPUART_REGISTERS,
-            &[("TX", Direction::Out), ("RX", Direction::In)],
+            &[
+                ("TX", Direction::Out),
+                ("RX", Direction::In),
+                ("CTS", Direction::In),
+                ("RTS_DE", Direction::Out),
+            ],
         ),
         "pwr" => (PWR, pwr::G0_REGISTERS, &[]),
         "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
