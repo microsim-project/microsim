@@ -58,4 +58,4 @@ build() {
 }
 
 build stm32c031 c0 32K 12K gpio uart spi wires target i2c timers stop calendar
-build stm32g071 g0 128K 36K gpio wires target timers stop
+build stm32g071 g0 128K 36K gpio wires target timers stop second lpuart lptim rtc

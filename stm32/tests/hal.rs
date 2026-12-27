@@ -63,6 +63,10 @@ tests_on!(
     an_spi_target_answers_by_interrupt,
     the_timers_make_and_measure_waves,
     stop_mode_ends_by_a_pin_and_the_rtc,
+    the_second_spi_and_i2c_work_polled_and_by_interrupt,
+    the_lpuart_echoes_polled_and_by_interrupt,
+    the_lptims_make_a_wave_and_count_milliseconds,
+    the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers,
 );
 
 /// The other end of the console.
@@ -398,6 +402,65 @@ fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets(chip: Chi
         console.expect(&format!("check {}", 0x29B1)).await;
         console.expect("refreshed").await;
         console.expect("calendar 0").await;
+    });
+}
+
+fn the_second_spi_and_i2c_work_polled_and_by_interrupt(chip: Chip) {
+    let mut b = Board::new(chip, "second");
+    b.add_flash(["PB12", "PB13", "PB15", "PB14"]);
+    let eeprom = b.add_eeprom("PB10", "PB11");
+    b.run(Time::from_ms(40), |_, mut console| async move {
+        for line in ["spi polled", "spi interrupt", "i2c polled", "i2c interrupt"] {
+            console.expect(line).await;
+        }
+    });
+    let memory = eeprom.memory(&mut b.mcu.sim);
+    for (address, text) in [(0x100, b"by hand\0"), (0x200, b"by call\0")] {
+        assert_eq!(&memory[address..address + 8], text);
+    }
+}
+
+fn the_lpuart_echoes_polled_and_by_interrupt(chip: Chip) {
+    let mut b = Board::new(chip, "lpuart");
+    let mut port = b.port("PC1", "PC0", 115_200);
+    b.run(Time::from_ms(30), |cx, mut console| async move {
+        for (way, text) in [("polled", b"by hand!"), ("interrupt", b"by call!")] {
+            console.expect(way).await;
+            cx.delay(Time::from_us(100)).await;
+            port.send(text).await;
+            assert_eq!(port.receive_bytes(8).await, text, "{way}");
+        }
+        console.expect("done").await;
+    });
+}
+
+/// LPTIM1's output is set while the counter is above LPTIM_CMP, 249, up to
+/// LPTIM_ARR, 999: RM0444 rev 6 section 26.4.10.
+fn the_lptims_make_a_wave_and_count_milliseconds(chip: Chip) {
+    let mut b = Board::new(chip, "lptim");
+    b.run(Time::from_ms(25), |_, mut console| async move {
+        console.expect("ready").await;
+        assert!((9..=10).contains(&console.number("matches").await));
+    });
+    let (period, width) = period_and_width(&b.changes("PB2", Time::from_ms(15)));
+    assert_near(period, 1_000.0 / chip.mhz, 0.001);
+    assert_near(width, 750.0 / chip.mhz, 0.001);
+}
+
+/// The wakeup timer counts 20 cycles of the LSI divided by 16, 10 ms, and
+/// alarm B comes at each "second", a tenth of one, both for 250 ms. A tamper
+/// event erases the backup registers: RM0444 rev 6 section 31.3.2.
+fn the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers(chip: Chip) {
+    let mut b = Board::new(chip, "rtc");
+    let net = b.pin("PA0");
+    let pa0 = b.drive(net, Drive::High);
+    b.run(Time::from_ms(400), move |cx, mut console| async move {
+        assert!((24..=25).contains(&console.number("wakeups").await));
+        assert!((2..=3).contains(&console.number("alarms").await));
+        console.expect(&format!("backup {}", 0xB0B0)).await;
+        console.expect("tamper").await;
+        cx.drive(pa0, Drive::Low);
+        console.expect("erased 0").await;
     });
 }
 
