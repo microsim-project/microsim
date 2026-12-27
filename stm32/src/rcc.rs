@@ -307,6 +307,10 @@ struct Selection {
     what: &'static str,
 }
 
+/// The refusal of an I2S1 kernel clock other than SYSCLK, whose cycles the SPI
+/// counts as HCLK's.
+const I2S1_KERNEL: &str = "an I2S1 kernel clock other than SYSCLK (RCC_CCIPR I2S1SEL)";
+
 /// What "a reserved kernel clock selection" refuses.
 const RESERVED_SELECTION: &str = "a reserved kernel clock selection in RCC_CCIPR";
 
@@ -431,6 +435,7 @@ const C0: Layout = Layout {
         Selection { field: I2C1SEL, refused: &[0b11], what: RESERVED_SELECTION },
         Selection { field: ADCSEL, refused: &[0b01, 0b11], what: RESERVED_SELECTION },
         Selection { field: I2S1SEL, refused: &[0b01], what: RESERVED_SELECTION },
+        Selection { field: I2S1SEL, refused: &[0b10, 0b11], what: I2S1_KERNEL },
     ],
     lsedrv: LSEDRV,
     dbp: false,
@@ -494,6 +499,7 @@ const G0: Layout = Layout {
         // selects for.
         Selection { field: I2C1SEL, refused: &[0b11], what: RESERVED_SELECTION },
         Selection { field: ADCSEL, refused: &[0b11], what: RESERVED_SELECTION },
+        Selection { field: I2S1SEL, refused: &[0b01, 0b10, 0b11], what: I2S1_KERNEL },
     ],
     lsedrv: 0b11 << 3,
     dbp: true,
@@ -1509,6 +1515,7 @@ impl Rcc {
         // With the bypassed HSE as SYSCLK, HCLK has its edges.
         let phase = self.hse_edges(source);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        clocks.check_ahb_divider(hpre(self.cfgr), hpre(cfgr))?;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
         let changed = rate != clocks.rate();
@@ -2495,7 +2502,7 @@ mod tests {
         let mut b = bench();
         b.write(CR, Size::Word, 0x0000_0D40).unwrap(); // HSIDIV 2
         b.write(CFGR, Size::Word, 0b1000 << 8).unwrap(); // HPRE 2
-        b.write(CCIPR, Size::Word, 0b10 << 14).unwrap(); // I2S1SEL
+        b.write(CCIPR, Size::Word, 0b10 << 12).unwrap(); // I2C1SEL
         b.write(0x40, Size::Word, 1 << 14).unwrap(); // USART1EN
         b.write(0x34, Size::Word, 1).unwrap(); // GPIOAEN
         reset(&mut b, Reset::External);
@@ -2658,10 +2665,10 @@ mod tests {
         b.write(CR, Size::Word, 0x0000_0940).unwrap();
         b.write(CR + 2, Size::Half, 0).unwrap();
         assert_eq!(b.read(CR, Size::Word), Ok(0x0000_0D40));
-        // ADCSEL in the top byte of CCIPR leaves I2S1SEL alone.
-        b.write(CCIPR, Size::Word, 0b10 << 14).unwrap();
+        // ADCSEL in the top byte of CCIPR leaves I2C1SEL alone.
+        b.write(CCIPR, Size::Word, 0b10 << 12).unwrap();
         b.write(CCIPR + 3, Size::Byte, 0b10 << 6).unwrap();
-        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14));
+        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 12));
     }
 
     /// A write to an enable register that is refused switches no gate.
@@ -2774,8 +2781,24 @@ mod tests {
     #[test]
     fn kernel_clock_selections_for_unmodelled_peripherals_are_kept() {
         let mut b = bench();
-        b.write(CCIPR, Size::Word, 0b10 << 30 | 0b10 << 14).unwrap();
-        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14));
+        b.write(CCIPR, Size::Word, 0b10 << 30).unwrap();
+        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30));
+    }
+
+    /// I2S1 runs on SYSCLK only, as the SPI counts its cycles, and 01 is
+    /// reserved.
+    ///
+    /// RM0490 rev 6 section 6.4.20: I2S1SEL "00: SYSCLK", "01: Reserved", "10:
+    /// HSIKER", "11: I2S_CKIN".
+    #[test]
+    fn i2s1_runs_on_sysclk_only() {
+        let mut b = bench();
+        let refusal = refused("an I2S1 kernel clock other than SYSCLK (RCC_CCIPR I2S1SEL)");
+        assert_eq!(b.write(CCIPR, Size::Word, 0b10 << 14), refusal);
+        assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 14), refusal);
+        let reserved = refused("a reserved kernel clock selection in RCC_CCIPR");
+        assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 14), reserved);
+        assert_eq!(b.write(CCIPR, Size::Word, 0), Ok(()));
     }
 
     /// I2C1 runs from PCLK, SYSCLK or HSIKER, and 11 is reserved.

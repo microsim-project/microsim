@@ -126,6 +126,12 @@ fn what_the_g0_model_does_not_do_is_refused() {
     for selection in 1..=3 {
         assert_eq!(b.write(CCIPR, Size::Word, selection << 20), refusal);
     }
+    // I2S1 on PLLPCLK, HSI16 or I2S_CKIN: I2C2I2S1SEL "selects the clock to the
+    // I2S1 peripheral" on the G071.
+    let refusal = refused("an I2S1 kernel clock other than SYSCLK (RCC_CCIPR I2S1SEL)");
+    for selection in 1..=3 {
+        assert_eq!(b.write(CCIPR, Size::Word, selection << 14), refusal);
+    }
     let refusal = refused("a reserved kernel clock selection in RCC_CCIPR");
     assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 12), refusal, "I2C1SEL 11");
     assert_eq!(b.write(CCIPR, Size::Word, 0b11 << 30), refusal, "ADCSEL 11");

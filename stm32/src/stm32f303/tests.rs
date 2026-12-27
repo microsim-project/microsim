@@ -1815,14 +1815,18 @@ fn spi1_has_no_i2s_registers() {
 }
 
 /// SPIx_I2SCFGR has bits 15:12 reserved: RM0316 rev 10 section 30.9.8, where
-/// the C0's and G0's have ASTRTEN in bit 12.
+/// the C0's and G0's have ASTRTEN in bit 12. I2S mode is not modelled.
 #[test]
 fn i2scfgr_has_no_astrten() {
     let mut mcu = sleeping();
     mcu.write(APB1ENR, Size::Word, SPI2EN).unwrap();
-    assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 0x0FBF & !(1 << 11)), Ok(()));
-    let fault = unmodelled("SPI2", "a reserved bit of SPIx_I2SCFGR");
+    // All but I2SMOD and I2SE.
+    assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 0x0FBF & !(0b11 << 10)), Ok(()));
+    let fault = unmodelled("SPI2", "a reserved bit of SPI_I2SCFGR");
     assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 1 << 12), Err(fault));
+    // The F3's I2S has a clock of its own, which the model lacks.
+    let fault = unmodelled("SPI2", "the SPI's I2S mode (SPI_I2SCFGR I2SMOD)");
+    assert_eq!(mcu.write(SPI2 + 0x1C, Size::Half, 1 << 11), Err(fault));
 }
 
 /// Clearing SPE right after RXNE rises in receive-only mode ends the frame

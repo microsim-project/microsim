@@ -20,6 +20,7 @@ use crate::testing::in_u1;
 
 mod crc;
 mod gate;
+mod i2s_mode;
 mod target;
 mod ti;
 
@@ -674,7 +675,6 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR2, FRF | 4 << 8),
         refused("TI mode (FRF) with frames of 4 or 5 bits")
     );
-    assert_eq!(b.write(reg::I2SCFGR, 1 << 11), refused("I2S mode (I2SMOD)"));
     assert_eq!(
         b.mcu.read(SPI1 + reg::CR1, Size::Byte),
         refused("a byte access to an SPI register other than DR")

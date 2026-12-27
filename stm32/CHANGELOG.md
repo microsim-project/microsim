@@ -38,6 +38,11 @@ What changes for users of `microsim-stm32`.
   general call, ADDR, DIR, ADDCODE, NACK and ADDRIE, and the clock stretching
   of RM0490. Another controller's START with an own address on was a fault.
   Target byte control, NOSTRETCH and 10-bit own addresses are faults.
+- SPI1 of the STM32C031 and STM32G071 has I2S mode, as the PY32F040's has, as a
+  controller and as a target, on SYSCLK with the AHB prescaler at 1. RCC refuses
+  the other I2S1SEL clocks, and a change of HPRE while I2SE is set. ASTRTEN is
+  a fault. The F303's I2SMOD refusal and those of SPI_I2SCFGR's reserved bits
+  have new messages, and I2SE without I2SMOD is a fault there too.
 
 ## 0.2.0
 

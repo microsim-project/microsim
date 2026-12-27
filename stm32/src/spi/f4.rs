@@ -1743,6 +1743,20 @@ impl i2s::Host for Regs {
         self.cr1 & SPE != 0 || self.stopping
     }
 
+    fn cfgr_bits(&self) -> u32 {
+        0xFBF
+    }
+
+    /// PCLK may clock I2S as it does the SPI.
+    fn check_start(&self, _cx: &BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+
+    /// PY32F040 Datasheet V1.1 section 5.3.22.3.
+    fn fastest_target_ck(&self, _sends: bool) -> u64 {
+        7_000_000
+    }
+
     fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {
         let result = self.noting(cx, |regs, _| change(&mut regs.i2s));
         self.drive_requests(cx);

@@ -116,7 +116,15 @@
 //! another length than the frames, an even polynomial, LSBFIRST, TI mode, a
 //! receive-only mode or the DMA, and CRCNEXT once the last frame has ended.
 //!
-//! Not modelled, and a fault: I2S, frames of 4 and 5 bits in TI mode,
+//! I2S (section 27.7): with I2SMOD, SPI1 of the C0 and G0 works as the module
+//! [`i2s`] describes. It divides I2S1's kernel clock, which RCC allows to be
+//! SYSCLK only, and with the AHB prescaler at 1, so that its cycles are HCLK's.
+//! A target's CK may be up to 15 MHz as it sends and 48 MHz as it receives on
+//! the C0 (DS13867 rev 4 table 63), and up to 64 × 192 kHz on the G0 (DS12232
+//! rev 5 table 73). A fault: ASTRTEN, the other kernel clocks, a change of the
+//! AHB prescaler while I2SE is set, and I2S on the F3, whose clock is its own.
+//!
+//! Not modelled, and a fault: frames of 4 and 5 bits in TI mode,
 //! changes that sections 27.5.6 and 27.9 rule out while SPE is set or a frame
 //! is under way, a change of the direction then, except to end RXONLY, clearing
 //! SPE before a frame that a controller sends or a target only receives ends,
@@ -133,6 +141,7 @@ pub mod u5;
 
 use std::collections::VecDeque;
 
+use i2s::I2s;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
@@ -209,9 +218,6 @@ pub const FRLVL: u32 = 0b11 << 9;
 #[cfg(test)]
 pub const FTLVL: u32 = 0b11 << 11;
 
-/// I2SMOD in SPIx_I2SCFGR (section 27.9.8).
-const I2SMOD: u32 = 1 << 11;
-
 /// The bytes each FIFO holds: 32 bits (table 135).
 const FIFO: usize = 4;
 
@@ -246,8 +252,8 @@ pub const I2S_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(0x0002) },
 ];
 
-/// The signals of an SPI interface that the model has. The I2S signals are I2S
-/// mode's, which it refuses.
+/// The signals of an SPI interface that the model has. I2S mode uses them for
+/// its own, which share their pads: CK is SCK, WS NSS, SD MOSI and MCK MISO.
 pub const SIGNALS: &[(&str, Direction)] = &[
     ("SCK", Direction::Both),
     ("MOSI", Direction::Both),
@@ -314,7 +320,11 @@ fn add_variant(
     let requests = Requests::add(name, cx);
     let mut regs = Regs::new(description, cx.gate(name), irq, pins, requests, variant);
     regs.apb = apb;
-    regs.absent_i2s = absent_i2s && !regs.i2s;
+    regs.absent_i2s = absent_i2s && !regs.has_i2s;
+    if absent_i2s {
+        // DS12232 rev 5 table 73: CK up to 64 × Fs, which is "Fsmax = 192 kHz".
+        regs.i2s_fastest = [64 * 192_000; 2];
+    }
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -322,6 +332,10 @@ fn add_variant(
 /// Wait for a frame to shift, and shift it and those that follow it.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
+        if cx.regs(|regs| regs.i2s.is_on()) {
+            i2s::run(&cx).await;
+            continue;
+        }
         if cx.regs(|regs| regs.has_frame()) {
             // Clearing SPE, or MODF, stops the frames, and the pins with them.
             let _: Result<(), Disabled> = Shifter::new(&cx).run().await;
@@ -602,12 +616,14 @@ pub struct Regs {
     crc: Crc,
     /// Whether the interface has I2S, and with it SPIx_I2SCFGR and
     /// SPIx_I2SPR, as its description says.
-    i2s: bool,
+    has_i2s: bool,
     /// Whether SPIx_I2SCFGR and SPIx_I2SPR of an interface without I2S read
     /// as 0 and ignore writes: see [`Regs::write_absent_i2s`].
     absent_i2s: bool,
-    i2scfgr: u32,
-    i2spr: u32,
+    i2s: I2s,
+    /// The fastest CK of an I2S target that sends, and of one that receives,
+    /// in hertz.
+    i2s_fastest: [u64; 2],
     tx: VecDeque<u8>,
     rx: VecDeque<u8>,
     /// A frame is under way, or the next one is about to start.
@@ -679,10 +695,11 @@ impl Regs {
             cr1: 0,
             cr2: 0x0700,
             crc: Crc::RESET,
-            i2s: description.register("I2SCFGR").is_some(),
+            has_i2s: description.register("I2SCFGR").is_some(),
             absent_i2s: false,
-            i2scfgr: 0,
-            i2spr: 0x0002,
+            i2s: I2s::RESET,
+            // DS13867 rev 4 table 63: "Slave TX" 15 MHz, "Slave RX" 48 MHz.
+            i2s_fastest: [15_000_000, 48_000_000],
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             shifting: false,
@@ -834,10 +851,16 @@ impl Regs {
     }
 
     fn txe(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.txe();
+        }
         self.tx.len() <= FIFO / 2
     }
 
     fn rxne(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.rxne();
+        }
         // Section 27.5.9, "Communication diagrams", note 8: LDMA_RX changes the
         // threshold to 8 bits "when the last data frame is processed".
         let last = self.last_received && self.packs_odd(LDMA_RX | RXDMAEN);
@@ -864,6 +887,9 @@ impl Regs {
     }
 
     fn sr(&self) -> u32 {
+        if self.i2s.is_selected() {
+            return self.i2s.sr();
+        }
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         let busy = if self.is_target() { self.target_busy() } else { self.busy() };
         bit(self.rxne(), RXNE)
@@ -880,6 +906,9 @@ impl Regs {
     // ---- interrupts ----
 
     fn request(&self) -> bool {
+        if self.i2s.is_selected() {
+            return self.i2s.request(self.cr2);
+        }
         let on = |bits: u32| self.cr2 & bits != 0;
         (self.txe() && on(TXEIE))
             || (self.rxne() && on(RXNEIE))
@@ -922,7 +951,9 @@ impl Regs {
 
     /// Tell the gate what closing it would do to the SPI now, if that changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
-        let hold = if self.is_target() {
+        let hold = if self.i2s.is_on() {
+            Hold::Unstoppable("stopping the clock of an I2S interface with I2SE set")
+        } else if self.is_target() {
             Hold::Unstoppable("stopping the clock of an SPI target with SPE set")
         } else if !self.busy() {
             Hold::Idle
@@ -1039,6 +1070,11 @@ impl Regs {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
+            reg::SR if self.i2s.is_selected() => {
+                let sr = self.i2s.sr();
+                self.i2s.read_sr();
+                sr
+            }
             reg::SR => {
                 if self.ovr_read {
                     // Section 27.5.11: "Clearing the OVR bit is done by a read
@@ -1064,8 +1100,8 @@ impl Regs {
                 let received = offset == reg::RXCRCR;
                 u32::from(if received { self.crc.received } else { self.crc.sent })
             }
-            reg::I2SCFGR if self.i2s => self.i2scfgr,
-            reg::I2SPR if self.i2s => self.i2spr,
+            reg::I2SCFGR if self.has_i2s => self.i2s.cfgr,
+            reg::I2SPR if self.has_i2s => self.i2s.pr,
             reg::I2SCFGR | reg::I2SPR if self.absent_i2s => 0,
             offset => return Err(self.names.no_model(offset)),
         })
@@ -1075,6 +1111,11 @@ impl Regs {
     /// have is a finding, and reads as 0. ST's HAL makes such a read at the end
     /// of HAL_SPI_Transmit, to clear OVR, and ignores the value.
     fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.i2s.is_selected() {
+            Self::check_i2s_size(size)?;
+            // Section 27.9.4: it resets to 0.
+            return Ok(u32::from(self.i2s.read_dr().unwrap_or(0)));
+        }
         let bytes = self.access_bytes(size, 1, LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
@@ -1092,6 +1133,10 @@ impl Regs {
 
     /// Put a byte in TXFIFO, or two for a half-word.
     fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.i2s.is_selected() {
+            Self::check_i2s_size(size)?;
+            return self.i2s.write_dr(value as u16);
+        }
         let bytes = self.access_bytes(size, 0, LDMA_TX | TXDMAEN, cx);
         if bytes < self.frame_bytes() {
             return Err(PeripheralFault::Unmodelled {
@@ -1122,6 +1167,17 @@ impl Regs {
         Ok(())
     }
 
+    /// Section 27.7.1: "The I2S uses the same SPI register for data transfer
+    /// (SPIx_DR) in 16-bit wide mode."
+    fn check_i2s_size(size: Size) -> Result<(), PeripheralFault> {
+        if size == Size::Byte {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a byte access to SPI_DR in I2S mode",
+            });
+        }
+        Ok(())
+    }
+
     /// A change that section 27.9 allows only while SPE is clear.
     fn while_disabled(&self, changed: u32, what: &'static str) -> Result<(), PeripheralFault> {
         if (self.cr1 & SPE != 0 || self.stopping) && changed != 0 {
@@ -1139,6 +1195,11 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.i2s.is_selected() && value & SPE != 0 {
+            // Section 27.7.1: "The SPIx_CR1 register and all CRC registers are
+            // not used in the I2S mode."
+            return Err(PeripheralFault::Unmodelled { what: "setting SPE in I2S mode" });
+        }
         if value & (RXONLY | BIDIMODE) == RXONLY | BIDIMODE {
             // Section 27.5.7: they "cannot be set at the same time".
             return Err(PeripheralFault::Unmodelled { what: "RXONLY together with BIDIMODE" });
@@ -1415,19 +1476,8 @@ impl Regs {
                 self.crc.polynomial = value as u16;
             }
             reg::RXCRCR | reg::TXCRCR => {}
-            reg::I2SCFGR if self.i2s => {
-                if matches!(self.variant, Variant::F3 { .. }) && value & 0xF << 12 != 0 {
-                    // RM0316 rev 10 section 30.9.8.
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved bit of SPIx_I2SCFGR",
-                    });
-                }
-                if value & I2SMOD != 0 {
-                    return Err(PeripheralFault::Unmodelled { what: "I2S mode (I2SMOD)" });
-                }
-                self.i2scfgr = value;
-            }
-            reg::I2SPR if self.i2s => self.i2spr = value,
+            reg::I2SCFGR if self.has_i2s => i2s::write_cfgr(self, value, cx)?,
+            reg::I2SPR if self.has_i2s => i2s::write_pr(self, value)?,
             reg::I2SCFGR | reg::I2SPR if self.absent_i2s => Self::write_absent_i2s(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
@@ -1506,6 +1556,81 @@ impl MemoryMapped for Regs {
     }
 }
 
+/// I2S on the C0 and G0: RM0490 rev 6 section 27.7. It divides I2S1's kernel
+/// clock, which RCC allows to be SYSCLK only.
+impl i2s::Host for Regs {
+    fn i2s(&self) -> &I2s {
+        &self.i2s
+    }
+
+    fn i2s_mut(&mut self) -> &mut I2s {
+        &mut self.i2s
+    }
+
+    fn i2s_pins(&self) -> i2s::Pins {
+        let Pins { sck, mosi, miso, nss, sck_in, mosi_in, nss_in, .. } = self.pins;
+        i2s::Pins { sck, mosi, miso, nss, sck_in, mosi_in, nss_in }
+    }
+
+    fn enabled(&self) -> u64 {
+        self.enabled
+    }
+
+    /// SYSCLK, which [`i2s::Host::check_start`] has as HCLK.
+    fn i2s_clock(&self) -> u64 {
+        1
+    }
+
+    /// The F3's I2S has its own clock (RM0316 rev 10 section 9.2.6), which the
+    /// model lacks.
+    fn models_i2s(&self) -> bool {
+        self.variant == Variant::C0G0
+    }
+
+    fn spi_on(&self) -> bool {
+        self.cr1 & SPE != 0 || self.stopping
+    }
+
+    /// Section 27.9.8, with ASTRTEN. RM0316 rev 10 section 30.9.8 has bits
+    /// 15:12 reserved on the F3.
+    fn cfgr_bits(&self) -> u32 {
+        match self.variant {
+            Variant::C0G0 => 0x1FBF,
+            Variant::F3 { .. } => 0xFBF,
+        }
+    }
+
+    /// I2S1 runs on SYSCLK, whose cycles are HCLK's with the AHB prescaler
+    /// at 1.
+    fn check_start(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if cx.shared::<Shared>().hpre != 1 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "I2S on SYSCLK with an AHB prescaler above 1 (RCC_CFGR HPRE)",
+            });
+        }
+        Ok(())
+    }
+
+    fn fastest_target_ck(&self, sends: bool) -> u64 {
+        self.i2s_fastest[usize::from(!sends)]
+    }
+
+    fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {
+        let result = self.noting(cx, |regs, _| change(&mut regs.i2s));
+        self.drive_requests(cx);
+        result
+    }
+
+    fn hold_i2s_clock(&mut self, on: bool, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().clocks.hold_sysclk(on);
+        self.enabled += 1;
+    }
+
+    fn tell_gate(&mut self, cx: &mut BusCx) {
+        Regs::tell_gate(self, cx);
+    }
+}
+
 /// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -1513,6 +1638,11 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.i2s.is_on() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with I2SE set, whose clock it stops",
+            });
+        }
         if mode.is_some() {
             self.slept_at = Some(cx.cycle);
         }
@@ -1524,6 +1654,9 @@ impl Registers for Regs {
         shared.gates.set_hold(self.gate, Hold::Idle);
         if self.cr1 & SPE != 0 || self.stopping {
             shared.clocks.hold_pclk(false);
+        }
+        if self.i2s.is_on() {
+            shared.clocks.hold_sysclk(false);
         }
         self.clone_from(initial);
         Ok(())

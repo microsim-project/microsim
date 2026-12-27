@@ -72,6 +72,8 @@ pub struct Clocks {
     on_pclk: u32,
     /// Peripherals running now that count the HSI's periods in HCLK cycles.
     on_hsi: u32,
+    /// Peripherals running now that count SYSCLK's cycles as HCLK's.
+    on_sysclk: u32,
     /// When the HSI is ready, while it is on, for the peripherals that it
     /// clocks besides SYSCLK. RCC keeps it, on chips where it can clock them.
     pub hsi_ready_at: Option<Time>,
@@ -218,6 +220,7 @@ impl Clocks {
             ruled_out: [const { None }; 4],
             on_pclk: 0,
             on_hsi: 0,
+            on_sysclk: 0,
             hsi_ready_at: Some(Time::ZERO),
         }
     }
@@ -432,6 +435,29 @@ impl Clocks {
 
     /// A peripheral on PCLK starts or stops running: while any does, the
     /// APB prescaler stays as it is.
+    /// A peripheral that counts SYSCLK's cycles as HCLK's, which they are with
+    /// the AHB prescaler at 1, starts or stops running: while any does, the
+    /// prescaler stays at 1.
+    pub fn hold_sysclk(&mut self, running: bool) {
+        if running {
+            self.on_sysclk += 1;
+        } else {
+            self.on_sysclk =
+                self.on_sysclk.checked_sub(1).expect("a peripheral stops only after it started");
+        }
+    }
+
+    /// Refuse a change of the AHB prescaler from `old` to `new` while a
+    /// peripheral counts SYSCLK's cycles as HCLK's.
+    pub fn check_ahb_divider(&self, old: u64, new: u64) -> Result<(), PeripheralFault> {
+        if new != old && self.on_sysclk > 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing the AHB prescaler while a peripheral counts SYSCLK cycles",
+            });
+        }
+        Ok(())
+    }
+
     pub fn hold_pclk(&mut self, running: bool) {
         if running {
             self.on_pclk += 1;

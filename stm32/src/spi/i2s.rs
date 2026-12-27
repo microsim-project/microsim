@@ -1,4 +1,11 @@
-//! I2S mode: PY32F040 Reference Manual V0.2 section 29.4.
+//! I2S mode of the SPIs.
+//!
+//! PY32F040 Reference Manual V0.2 section 29.4 describes it, and RM0490 rev 6
+//! section 27.7 the same for the STM32C0 and G0. The sections cited are the
+//! PY32F040's. Each SPI model gives what differs: the clock that I2S divides,
+//! which is PCLK on the PY32F040 and I2S1's kernel clock on the C0 and G0, the
+//! bits of SPI_I2SCFGR, of which the C0 and G0 have ASTRTEN too, and the
+//! fastest CK of a target.
 //!
 //! With I2SMOD in SPI_I2SCFGR the interface moves audio over the SPI's pins: CK
 //! on SCK, WS on NSS and SD on MOSI. The pads that have MISO have the clock
@@ -82,6 +89,8 @@ pub const RECEIVE: u32 = 1 << 8;
 pub const CONTROLLER: u32 = 1 << 9;
 pub const I2SE: u32 = 1 << 10;
 pub const I2SMOD: u32 = 1 << 11;
+/// RM0490 rev 6 section 27.9.8. The PY32F040 lacks it.
+pub const ASTRTEN: u32 = 1 << 12;
 
 // SPI_I2SPR, section 29.5.9.
 pub const I2SDIV: u32 = 0xFF;
@@ -94,9 +103,6 @@ pub const UDR: u32 = 1 << 3;
 
 const CONTROLLER_BY: &str = "an I2S controller";
 const TARGET_BY: &str = "an I2S target";
-
-/// The fastest CK of a target, in hertz: Datasheet V1.1 section 5.3.22.3.
-const FASTEST: u64 = 7_000_000;
 
 /// The drivers on the pins that I2S uses, and the signals that read them: CK on
 /// SCK, WS on NSS, SD on MOSI and MCK on MISO.
@@ -125,6 +131,12 @@ pub(super) trait Host: Registers {
     fn models_i2s(&self) -> bool;
     /// Whether SPE is set, or the SPI ends a frame.
     fn spi_on(&self) -> bool;
+    /// The bits of SPI_I2SCFGR.
+    fn cfgr_bits(&self) -> u32;
+    /// Refuse setting I2SE where the clock that I2S counts does not allow it.
+    fn check_start(&self, cx: &BusCx) -> Result<(), PeripheralFault>;
+    /// The fastest CK of a target that sends, or receives, in hertz.
+    fn fastest_target_ck(&self, sends: bool) -> u64;
     /// Change the flags of I2S now, keeping the interrupt request from before
     /// for this cycle, and drive the DMA requests that the change sets or
     /// clears.
@@ -393,8 +405,14 @@ pub(super) fn write_cfgr(
 ) -> Result<(), PeripheralFault> {
     let refuse = |what| Err(PeripheralFault::Unmodelled { what });
     let changed = host.i2s().cfgr ^ value;
-    if value & !0xFBF != 0 {
+    if value & !host.cfgr_bits() != 0 {
         return refuse("a reserved bit of SPI_I2SCFGR");
+    }
+    if value & ASTRTEN != 0 {
+        // TODO: check on hardware how a target with ASTRTEN starts. RM0490 rev
+        // 6 section 27.7.3 has it enabled "before the WS becomes active", but
+        // not what it does if it is not.
+        return refuse("an I2S target's asynchronous start (SPI_I2SCFGR ASTRTEN)");
     }
     if value & I2SMOD != 0 && !host.models_i2s() {
         return refuse("the SPI's I2S mode (SPI_I2SCFGR I2SMOD)");
@@ -438,6 +456,7 @@ pub(super) fn write_cfgr(
     if value & CONTROLLER != 0 && host.i2s().pr & I2SDIV < 2 {
         return refuse("an I2SDIV of 0 or 1");
     }
+    host.check_start(cx)?;
     host.i2s_mut().cfgr = value;
     switch(host, true, cx);
     Ok(())
@@ -876,7 +895,8 @@ impl<'a, H: Host> Target<'a, H> {
     fn check_frequency(&self, first: u64, last: u64) {
         let periods = self.audio.format.bits() as u64 - 1;
         let hz = self.audio.cx.nets(|_, clock| clock.hz());
-        if (last - first + 1) * FASTEST < periods * hz {
+        let fastest = self.audio.cx.regs(|regs| regs.fastest_target_ck(self.audio.sends));
+        if (last - first + 1) * fastest < periods * hz {
             let time = self.audio.cx.nets(|_, clock| clock.time_of_edge(last));
             let net = self.audio.pins.sck_in;
             self.audio.cx.report(Finding::clock_frequency(net, time, TARGET_BY));
