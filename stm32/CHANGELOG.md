@@ -27,6 +27,11 @@ What changes for users of `microsim-stm32`.
   send it with CRCNEXT and check it with CRCERR, as controllers and as targets,
   with frames of 8 or 16 bits and a CRC of the same length. The DMA's automatic
   CRC, the receive-only modes, LSBFIRST and TI mode with CRCEN are faults.
+- The STM32C031's and STM32G071's flash interface programs double words and
+  erases pages and the main flash, with FLASH_KEYR, FLASH_SR and FLASH_CR, their
+  error flags and interrupt, and the times of the datasheets. Reads of the flash
+  wait while it is busy. Fast programming, the OTP area and the option bytes are
+  faults.
 
 ## 0.2.0
 

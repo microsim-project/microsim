@@ -714,13 +714,17 @@ fn a_transfer_with_a_peripheral_off_the_apb_is_refused() {
     );
 }
 
-/// A write to flash stops the run, as programming it is not modelled.
+/// A write to flash stops the run, as the flash interface does not model
+/// programming by the DMA.
 #[test]
 fn a_transfer_to_flash_is_refused() {
     let mut b = bench();
     b.at(E).copy(1, SOURCE, 0x0800_1000, 1, WORDS);
     let time = b.mcu.time_of_cycle(E + 10);
-    let fault = ComponentFault::Unmodelled { what: "writing to flash" };
+    let fault = ComponentFault::Peripheral {
+        peripheral: "FLASH".into(),
+        fault: PeripheralFault::Unmodelled { what: "a write to the flash by a debugger or a DMA" },
+    };
     assert_eq!(b.mcu.advance_to(time), Err(in_u1(fault)));
 }
 

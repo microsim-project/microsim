@@ -1877,3 +1877,25 @@ typical = "40 kohm"
 maximum = "55 kohm"
 conditions = "VIN = VSS"
 checked = true
+
+# DS12232 rev 5 table 44: the times of the flash's operations, "specified by
+# design".
+[parameter.tprog]
+type = "time"
+typical = "85 us"
+maximum = "125 us"
+conditions = "64 bits"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "22 ms"
+maximum = "40 ms"
+conditions = "page of 2 Kbyte"
+checked = true
+
+[parameter.tME]
+type = "time"
+typical = "22.1 ms"
+maximum = "40.1 ms"
+checked = true
