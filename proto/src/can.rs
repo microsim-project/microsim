@@ -50,7 +50,7 @@ use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
-pub use self::frame::{Frame, Id};
+pub use self::frame::{Fragment, Frame, Id};
 use crate::Context;
 
 mod frame;
@@ -280,8 +280,21 @@ pub trait Host: Send {
         Mode::default()
     }
 
+    /// Whether the node signals errors with a flag and counts them. One that
+    /// does not takes an error as a protocol exception: it sends nothing until
+    /// the bus was recessive for 11 bits. The node asks at each error.
+    fn signals_errors(&self) -> bool {
+        true
+    }
+
     /// Hear of what has happened, as it does.
     fn event(&mut self, event: Event);
+
+    /// Hear what arrived of a frame that the node was receiving when it met the
+    /// error of the last [`Event::Error`].
+    fn damaged(&mut self, fragment: Fragment) {
+        let _ = fragment;
+    }
 
     /// The error counters have changed. With them the node may have become
     /// error passive or bus off, or ended being so.
@@ -302,6 +315,8 @@ enum Next {
         passive: bool,
         if_dominant: bool,
     },
+    /// Wait for the bus to be idle, after an error that is not signalled.
+    Exception,
 }
 
 /// How a node goes on after the space between frames.
@@ -309,6 +324,7 @@ enum Bus {
     Idle,
     /// A frame starts, whose SOF was the last bit.
     Started(Option<Frame>),
+    /// The node is bus off, or had a protocol exception.
     Off,
 }
 
@@ -529,6 +545,9 @@ impl<C: Context, H: Host> Node<C, H> {
     async fn after(&mut self, mut next: Next) -> Bus {
         loop {
             while next != Next::Interframe {
+                if next == Next::Exception {
+                    return Bus::Off;
+                }
                 next = self.flag(next).await;
                 if self.counters.is_bus_off() {
                     return Bus::Off;
@@ -571,8 +590,12 @@ impl<C: Context, H: Host> Node<C, H> {
         }
     }
 
-    /// Count `errors` more in the counter of what the node is.
+    /// Count `errors` more in the counter of what the node is, if it counts
+    /// them.
     fn add(&mut self, errors: u8) {
+        if !self.host.signals_errors() {
+            return;
+        }
         let transmits = self.transmits;
         self.count(|counters| match transmits {
             true => counters.transmit = counters.transmit.saturating_add(errors.into()),
@@ -586,7 +609,11 @@ impl<C: Context, H: Host> Node<C, H> {
         let passive = self.counters.is_passive();
         self.host.event(Event::Error { kind, transmits: self.transmits });
         self.add(if self.transmits { transmitter } else { receiver });
-        Next::Error { passive, if_dominant: false }
+        if self.host.signals_errors() {
+            Next::Error { passive, if_dominant: false }
+        } else {
+            Next::Exception
+        }
     }
 
     /// Take note of an error within a frame (section 8, rules 1 and 3).
@@ -654,22 +681,36 @@ impl<C: Context, H: Host> Node<C, H> {
 
     /// Take part in a frame, `sending` it, or receiving it with `None`. `start`
     /// is the sample of its SOF.
-    async fn message(&mut self, mut sending: Option<Frame>, start: bool) -> Next {
+    async fn message(&mut self, sending: Option<Frame>, start: bool) -> Next {
+        let mut bits = vec![DOMINANT];
+        let next = self.message_of(&mut bits, sending, start).await;
+        if !self.transmits && matches!(next, Next::Error { .. } | Next::Exception) {
+            self.host.damaged(Fragment::of(&bits));
+        }
+        next
+    }
+
+    /// The same. `bits` has those of the frame so far, without stuff bits.
+    async fn message_of(
+        &mut self,
+        bits: &mut Vec<bool>,
+        mut sending: Option<Frame>,
+        start: bool,
+    ) -> Next {
         self.transmits = sending.is_some();
         self.host.event(Event::Started { transmits: self.transmits });
         if start == RECESSIVE {
             return self.error(ErrorKind::Bit);
         }
         let mut outgoing = sending.map(|frame| frame.bits()).unwrap_or_default();
-        let mut bits = vec![DOMINANT];
         let (mut last, mut equal) = (DOMINANT, 1);
         // The part with stuff bits: section 6.
         loop {
             let is_stuffed = equal == STUFFED_AFTER;
-            if !is_stuffed && bits.len() >= frame::length(&bits) {
+            if !is_stuffed && bits.len() >= frame::length(bits) {
                 break;
             }
-            let arbitrates = frame::arbitrates(&bits);
+            let arbitrates = frame::arbitrates(bits);
             let bit = match (self.transmits, is_stuffed) {
                 (false, _) => RECESSIVE,
                 (true, true) => !last,
@@ -698,7 +739,7 @@ impl<C: Context, H: Host> Node<C, H> {
             }
         }
         // A receiver's, unless the CRC sequence is wrong.
-        let received = sending.or_else(|| Frame::from_bits(&bits));
+        let received = sending.or_else(|| Frame::from_bits(bits));
         self.end_of_message(received).await
     }
 
@@ -718,8 +759,10 @@ impl<C: Context, H: Host> Node<C, H> {
         if !acknowledged && self.transmits {
             // Section 8, exception 1 of rule 3.
             if self.counters.is_passive() {
-                self.fail(ErrorKind::Acknowledgement, 0, 0);
-                return Next::Error { passive: true, if_dominant: true };
+                return match self.fail(ErrorKind::Acknowledgement, 0, 0) {
+                    Next::Error { passive, .. } => Next::Error { passive, if_dominant: true },
+                    next => next,
+                };
             }
             return self.error(ErrorKind::Acknowledgement);
         }

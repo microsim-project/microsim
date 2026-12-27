@@ -2,6 +2,12 @@
 
 What changes for users of `microsim-proto`.
 
+## 0.2.1 (unreleased)
+
+- `can::Host` has `signals_errors`, for a node that takes an error as a protocol
+  exception instead of signalling it, and `damaged`, which hears what arrived of
+  a frame before its error, as a `can::Fragment`.
+
 ## 0.2.0
 
 Adds the CAN bus and isochronous USB transactions.

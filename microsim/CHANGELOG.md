@@ -5,6 +5,7 @@ re-exports. The crates' own changelogs have the detail.
 
 ## 0.2.1 (unreleased)
 
+- proto: Bump to 0.2.1.
 - rp: Bump to 0.2.1.
 - py32: Bump to 0.2.1.
 - stm32: Bump to 0.2.1.

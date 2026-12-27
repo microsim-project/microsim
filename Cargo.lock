@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "microsim-core",
  "microsim-loader",

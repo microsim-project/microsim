@@ -139,18 +139,62 @@ impl Frame {
         if value(sequence) != crc(covered).into() {
             return None;
         }
+        let id = id(bits)?;
         let header = header(bits);
-        let id = value(&bits[1..12]);
-        let id = match bits[IDE] {
-            false => Id::Standard(id as u16),
-            true => Id::Extended(id << 18 | value(&bits[14..32])),
-        };
         let dlc = value(&bits[header - 4..header]) as u8;
         if is_remote(bits) {
             return Some(Frame::remote(id, dlc));
         }
         let data: Vec<u8> = covered[header..].chunks(8).map(|byte| value(byte) as u8).collect();
         Some(Frame::with_code(id, dlc, &data))
+    }
+}
+
+/// What is known of a frame that ended in an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fragment {
+    id: Option<Id>,
+    control: Option<(bool, u8)>,
+    data: Vec<u8>,
+}
+
+impl Fragment {
+    /// The fields that arrived whole in `bits`, which are those from SOF on.
+    pub(super) fn of(bits: &[bool]) -> Fragment {
+        let control = (bits.len() > IDE).then(|| header(bits)).filter(|&end| bits.len() >= end);
+        let data = control.map(|start| {
+            let end = (length(bits) - CRC_BITS).min(bits.len());
+            bits[start..end].as_chunks::<8>().0.iter().map(|byte| value(byte) as u8).collect()
+        });
+        Fragment {
+            id: id(bits),
+            control: control.map(|end| (is_remote(bits), value(&bits[end - 4..end]) as u8)),
+            data: data.unwrap_or_default(),
+        }
+    }
+
+    pub fn id(&self) -> Option<Id> {
+        self.id
+    }
+
+    /// Whether it is a remote frame, and its data length code.
+    pub fn control(&self) -> Option<(bool, u8)> {
+        self.control
+    }
+
+    /// The bytes that arrived, of as many as the data length code says.
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl From<Frame> for Fragment {
+    fn from(frame: Frame) -> Fragment {
+        Fragment {
+            id: Some(frame.id),
+            control: Some((frame.remote, frame.dlc)),
+            data: frame.bytes().to_vec(),
+        }
     }
 }
 
@@ -175,6 +219,16 @@ pub(super) fn arbitrates(bits: &[bool]) -> bool {
     // The IDE bit is in the control field of a standard frame, but it is there
     // that an extended frame loses against one.
     1 <= place && (place <= IDE || bits[IDE] && place <= EXTENDED_RTR)
+}
+
+/// The identifier of the frame that starts with `bits`, if they have all of it
+/// and the bit that says so.
+fn id(bits: &[bool]) -> Option<Id> {
+    let base = value(bits.get(1..12)?);
+    match bits.get(IDE)? {
+        false => Some(Id::Standard(base as u16)),
+        true => Some(Id::Extended(base << 18 | value(bits.get(14..32)?))),
+    }
 }
 
 fn header(bits: &[bool]) -> usize {
@@ -270,6 +324,31 @@ mod tests {
             }
         }
         assert_eq!(Frame::with_code(Id::Standard(1), 12, &data).bytes(), data);
+    }
+
+    #[test]
+    fn a_fragment_has_the_fields_that_arrived_whole() {
+        let frame = Frame::data(Id::Standard(0x523), &[0x81, 0x42]);
+        let bits = frame.bits();
+        let known = |count: usize| {
+            let fragment = Fragment::of(&bits[..count]);
+            (fragment.id(), fragment.control(), fragment.bytes().to_vec())
+        };
+        let (id, control) = (Some(frame.id()), Some((false, 2)));
+        assert_eq!(known(1), (None, None, vec![]));
+        assert_eq!(known(13), (None, None, vec![]));
+        assert_eq!(known(14), (id, None, vec![]));
+        assert_eq!(known(18), (id, None, vec![]));
+        assert_eq!(known(19), (id, control, vec![]));
+        assert_eq!(known(34), (id, control, vec![0x81]));
+        assert_eq!(known(35), (id, control, vec![0x81, 0x42]));
+        assert_eq!(Fragment::of(&bits), Fragment::from(frame));
+
+        let bits = Frame::remote(Id::Extended(0x1234_5678), 3).bits();
+        assert_eq!(Fragment::of(&bits[..31]).id(), None);
+        assert_eq!(Fragment::of(&bits[..32]).id(), Some(Id::Extended(0x1234_5678)));
+        let whole = Fragment::of(&bits);
+        assert_eq!((whole.control(), whole.bytes()), (Some((true, 3)), &[][..]));
     }
 
     #[test]

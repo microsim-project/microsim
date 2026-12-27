@@ -27,6 +27,9 @@ struct Station {
     mode: Mode,
     events: Vec<(Time, Event)>,
     counters: Counters,
+    /// It does not signal errors.
+    quiet: bool,
+    fragments: Vec<Fragment>,
 }
 
 /// A host that keeps what it hears, and sends a queue of frames until each is
@@ -57,6 +60,14 @@ impl Host for Recorder {
             station.queue.pop_front();
         }
         station.events.push((now, event));
+    }
+
+    fn signals_errors(&self) -> bool {
+        !self.station.lock().unwrap().quiet
+    }
+
+    fn damaged(&mut self, fragment: Fragment) {
+        self.station.lock().unwrap().fragments.push(fragment);
     }
 
     fn counted(&mut self, counters: Counters) {
@@ -692,4 +703,63 @@ fn a_bus_without_a_pull_up_is_a_finding() {
     b.sim.allow(FindingKind::FloatingInput);
     b.run(Time::from_us(20));
     assert_eq!(b.sim.findings()[0].kind, FindingKind::FloatingInput);
+}
+
+/// The host hears what arrived of a frame before its error, whether that is in
+/// its data or in its CRC sequence.
+#[test]
+fn a_receiver_tells_what_it_has_of_a_damaged_frame() {
+    let frame = std(0x2AA, &[0xA5, 0x5A]);
+    let mut wrong = frame.bits();
+    let end = wrong.len() - 1;
+    wrong[end] ^= true;
+    let (_, node) = receiver_of(&stuffed(&wrong));
+    assert_eq!(node.station.lock().unwrap().fragments, [Fragment::from(frame)]);
+
+    // The identifier, RTR, IDE, r0, the code and one byte, then a stuff error.
+    let bits = frame.bits()[..19 + 8].to_vec();
+    let (_, node) = receiver_of(&format!("{}000000", stuffed(&bits)));
+    let fragments = node.station.lock().unwrap().fragments.clone();
+    let [fragment] = &fragments[..] else { panic!("one frame was damaged") };
+    assert_eq!(fragment.id(), Some(frame.id()));
+    assert_eq!(fragment.control(), Some((false, 2)));
+    assert_eq!(fragment.bytes(), [0xA5]);
+}
+
+/// PY32F07X Reference Manual V0.7 section 33.4.1, of a controller that does not
+/// signal errors: an error "leads to a protocol exception event", and the error
+/// counters do not change. The node then waits for the bus to be idle.
+#[test]
+fn a_node_that_does_not_signal_errors_waits_for_the_bus_to_be_idle() {
+    let mut b = Bench::new();
+    let a = b.node("U1");
+    a.station.lock().unwrap().quiet = true;
+    let next = coded(std(0x2AA, &[0xA5]));
+    // The first frame comes too early after the stuff error, the second not.
+    b.drive(START, &format!("000000 1111111111 {next} 1 0 1 1111111 11111111111 {next}"));
+    b.run(at(300));
+    assert_eq!(a.errors(), [ErrorKind::Stuff]);
+    assert_eq!(a.received().len(), 1);
+    assert_eq!(a.counters(), Counters::default());
+    // Its first dominant bit after the error is an acknowledgement.
+    assert_eq!(b.bits(START, 16), "0000001111111111");
+}
+
+/// The same for a transmitter, which sends its frame again after 11 bits.
+#[test]
+fn a_transmitter_that_does_not_signal_errors_starts_anew() {
+    let mut b = Bench::new();
+    let mut a = b.node("U1");
+    a.station.lock().unwrap().quiet = true;
+    let frame = std(0x2AA, &[]);
+    b.run(START);
+    a.queue(&mut b, frame);
+    let sent = coded(frame);
+    b.run(at(50 + sent.len() as u64 + 40));
+    // Without an acknowledgement, the error is at the bit after the delimiter.
+    let expected = format!("{sent}11{}{sent}", "1".repeat(11));
+    let shown = b.bits(at(0), 200);
+    assert!(shown.contains(&expected), "{shown}");
+    assert_eq!(a.errors()[0], ErrorKind::Acknowledgement);
+    assert_eq!(a.counters(), Counters::default());
 }
