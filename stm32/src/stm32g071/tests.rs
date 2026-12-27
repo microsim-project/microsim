@@ -162,13 +162,14 @@ fn a_peripheral_without_a_block_answers_only_at_its_registers() {
     assert_eq!(load_from(0x4001_0004), Err(Fault::Component { component, fault }));
 }
 
-/// SPI1 has I2S, with SPIx_I2SCFGR and SPIx_I2SPR, and SPI2 has neither.
+/// SPI1 has I2S, with SPIx_I2SCFGR and SPIx_I2SPR, and SPI2 has neither: its
+/// two read as 0 and ignore a write of 0.
 ///
 /// RM0444 rev 6 table 205 gives I2S on SPI2 to the STM32G0B1 and G0C1 only,
 /// and section 35.9.9 SPIx_I2SPR the reset value 0x0002. A revision B
 /// STM32G071 on a NUCLEO-G071RB reads SPI1_I2SPR as 0x0002, and reads SPI2's
-/// two registers as 0 and ignores writes to them (ENG-1147, 2026-12-22). The
-/// model faults on SPI2's, as it has no register there.
+/// two registers as 0 and ignores writes to them (ENG-1147, 2026-12-22). A
+/// write of anything else asks for I2S, and is a fault.
 #[test]
 fn spi2_has_no_i2s_registers() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
@@ -178,12 +179,16 @@ fn spi2_has_no_i2s_registers() {
     mcu.write(0x4002_1040, Size::Word, 1 << 12).unwrap();
     assert_eq!(mcu.read(0x4001_3020, Size::Word), Ok(0x0002));
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    let what = "a write other than 0 to SPIx_I2SCFGR or SPIx_I2SPR of an SPI without I2S, which \
+                ignores it";
     for offset in [0x1C, 0x20] {
-        let fault = PeripheralFault::NoModel { register: None, offset };
+        assert_eq!(mcu.read(0x4000_3800 + offset, Size::Word), Ok(0));
+        assert_eq!(mcu.write(0x4000_3800 + offset, Size::Word, 0), Ok(()));
+        assert_eq!(mcu.read(0x4000_3800 + offset, Size::Word), Ok(0));
+        let fault = PeripheralFault::Unmodelled { what };
         let fault = ComponentFault::Peripheral { peripheral: "SPI2".into(), fault };
         let fault = Fault::Component { component: component.clone(), fault };
-        assert_eq!(mcu.read(0x4000_3800 + offset, Size::Word), Err(fault.clone()));
-        assert_eq!(mcu.write(0x4000_3800 + offset, Size::Word, 0), Err(fault));
+        assert_eq!(mcu.write(0x4000_3800 + offset, Size::Word, 1 << 11), Err(fault));
     }
 }
 

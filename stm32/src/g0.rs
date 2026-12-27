@@ -6,8 +6,8 @@
 use microsim_desc::Chip;
 
 use crate::{
-    Constructor, Direction, Error, Model, common_model, exti, lptim, pwr, rcc, rtc, syscfg, tamp,
-    timer, usart,
+    Constructor, Direction, Error, Model, common_model, exti, lptim, pwr, rcc, rtc, spi, syscfg,
+    tamp, timer, usart,
 };
 
 /// The family file.
@@ -76,6 +76,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (RTC, rtc::G0_REGISTERS, &[]),
+        "spi" => return Some(spi::G0_MODEL),
         "syscfg" => return Some(syscfg::G0_MODEL),
         // The tamper inputs are refused.
         "tamp" => (tamp::add, tamp::REGISTERS, &[]),

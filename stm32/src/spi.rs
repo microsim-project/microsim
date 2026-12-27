@@ -214,6 +214,10 @@ const CR1_REFUSED: &[(u32, &str)] = &[(CRCEN | CRCNEXT, "SPI CRC (CRCEN, CRCNEXT
 pub const MODEL: Model =
     Model { add, registers: REGISTERS, signals: SIGNALS, optional: I2S_REGISTERS, unraised: &[] };
 
+/// The model of the G0's SPIs, which are as the C0's, but for an SPI without
+/// I2S: see [`Regs::write_absent_i2s`].
+pub(crate) const G0_MODEL: Model = Model { add: add_g0, ..MODEL };
+
 /// The registers of an SPI interface, with the reset values of section 27.9,
 /// but for those of I2S.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -245,7 +249,13 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 /// Add an SPI interface of the STM32C0 or G0, with its SCK, MOSI, MISO and NSS
 /// signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::C0G0, Apb::One, cx);
+    add_variant(description, Variant::C0G0, Apb::One, false, cx);
+}
+
+/// Add an SPI interface of the STM32G0, whose SPIx_I2SCFGR and SPIx_I2SPR read
+/// as 0 and ignore writes where it has no I2S.
+fn add_g0(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add_variant(description, Variant::C0G0, Apb::One, true, cx);
 }
 
 /// Add an SPI interface of the STM32F3, on its APB.
@@ -258,7 +268,7 @@ pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut 
     let name = &description.name;
     let apb = apb_of(chip, name).expect("an SPI is on an APB");
     let fast = matches!(name.as_str(), "SPI1" | "SPI4");
-    add_variant(description, Variant::F3 { fast }, apb, cx);
+    add_variant(description, Variant::F3 { fast }, apb, false, cx);
 }
 
 /// The SPIs that share this model.
@@ -271,7 +281,15 @@ enum Variant {
     F3 { fast: bool },
 }
 
-fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, cx: &mut Context) {
+/// Add an SPI interface. With `absent_i2s`, SPIx_I2SCFGR and SPIx_I2SPR of
+/// one without I2S read as 0 and ignore writes.
+fn add_variant(
+    description: &PeripheralDescription,
+    variant: Variant,
+    apb: Apb,
+    absent_i2s: bool,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
@@ -287,6 +305,7 @@ fn add_variant(description: &PeripheralDescription, variant: Variant, apb: Apb, 
     let requests = Requests::add(name, cx);
     let mut regs = Regs::new(description, cx.gate(name), irq, pins, requests, variant);
     regs.apb = apb;
+    regs.absent_i2s = absent_i2s && !regs.i2s;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -575,6 +594,9 @@ pub struct Regs {
     /// Whether the interface has I2S, and with it SPIx_I2SCFGR and
     /// SPIx_I2SPR, as its description says.
     i2s: bool,
+    /// Whether SPIx_I2SCFGR and SPIx_I2SPR of an interface without I2S read
+    /// as 0 and ignore writes: see [`Regs::write_absent_i2s`].
+    absent_i2s: bool,
     i2scfgr: u32,
     i2spr: u32,
     tx: VecDeque<u8>,
@@ -649,6 +671,7 @@ impl Regs {
             cr2: 0x0700,
             crcpr: 0x0007,
             i2s: description.register("I2SCFGR").is_some(),
+            absent_i2s: false,
             i2scfgr: 0,
             i2spr: 0x0002,
             tx: VecDeque::new(),
@@ -976,6 +999,7 @@ impl Regs {
             }
             reg::I2SCFGR if self.i2s => self.i2scfgr,
             reg::I2SPR if self.i2s => self.i2spr,
+            reg::I2SCFGR | reg::I2SPR if self.absent_i2s => 0,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1252,9 +1276,26 @@ impl Regs {
                 self.i2scfgr = value;
             }
             reg::I2SPR if self.i2s => self.i2spr = value,
+            reg::I2SCFGR | reg::I2SPR if self.absent_i2s => Self::write_absent_i2s(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
+    }
+
+    /// Take a write to SPIx_I2SCFGR or SPIx_I2SPR of an interface without
+    /// I2S, on the G0: SPI2 of the G071. A revision B STM32G071 on a
+    /// NUCLEO-G071RB reads both as 0 and ignores writes to them (ENG-1147,
+    /// 2026-12-22). ST's HAL clears I2SMOD at each HAL_SPI_Init, which then
+    /// does nothing. Anything else asks for I2S where there is none, and is a
+    /// fault.
+    fn write_absent_i2s(value: u32) -> Result<(), PeripheralFault> {
+        match value {
+            0 => Ok(()),
+            _ => Err(PeripheralFault::Unmodelled {
+                what: "a write other than 0 to SPIx_I2SCFGR or SPIx_I2SPR of an SPI without I2S, \
+                       which ignores it",
+            }),
+        }
     }
 
     /// The offset of the register an access is to. A word covers a 16-bit
