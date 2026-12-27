@@ -331,6 +331,29 @@ fn a_frame_is_sampled_once_in_the_middle_of_each_bit() {
     assert_eq!(b.read(reg::RDR), 0xA3);
 }
 
+/// A word of 9 bits with parity is sampled in the middle of each bit, and a
+/// parity error sets PE with RXNE at the stop bit's sample, 1001 + 21 × 2.
+///
+/// RM0444 rev 6 section 34.4.10, table 201: with M 01 and PCE, a frame has 8
+/// data bits and the parity bit. Section 34.7.8: PE "is set by hardware when a
+/// parity error occurs in receiver mode".
+#[test]
+fn a_word_of_nine_bits_with_a_parity_error_sets_pe() {
+    let mut b = bench();
+    b.enable(100, BRR_4, RE | M0 | PCE);
+    // 0x55 with a parity bit of 1 is odd.
+    let word = 0x155u16;
+    let mut levels = vec![(1000, false)];
+    levels.extend((0..9).map(|index| (1000 + (index + 1) * 4, word >> index & 1 != 0)));
+    levels.push((1040, true));
+    b.drive(&levels);
+    b.at(1042);
+    assert_eq!(b.isr() & (RXNE | PE), 0);
+    b.at(1043);
+    assert_eq!(b.isr() & (RXNE | PE | FE), RXNE | PE);
+    assert_eq!(b.read(reg::RDR), 0x155);
+}
+
 /// A start bit that reads high at its middle sets NE and is discarded, and the
 /// receiver waits for the next.
 ///

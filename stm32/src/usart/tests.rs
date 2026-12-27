@@ -154,6 +154,29 @@ impl Bench {
         self.mcu.schedule_drive(self.sender, after, to);
     }
 
+    /// A frame on PA3 with its start bit at `start`: `bits` bits of `word`,
+    /// LSB first, and a stop bit, of `bit` cycles each.
+    fn send_word(&mut self, start: u64, word: u16, bits: u64, bit: u64) {
+        let mut levels = vec![(start, false)];
+        levels.extend((0..bits).map(|index| (start + (index + 1) * bit, word >> index & 1 != 0)));
+        levels.push((start + (bits + 1) * bit, true));
+        for (cycle, high) in levels {
+            let time = self.mcu.time_of_cycle(cycle);
+            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+        }
+    }
+
+    /// The levels of PA2 in the middle of each of `bits` bits of `bit` cycles
+    /// from `start`, high as true.
+    fn sent(&self, start: u64, bits: u64, bit: u64) -> Vec<bool> {
+        let history = self.tx_history();
+        let level = |cycle: u64| {
+            let last = history.iter().rev().find(|&&(at, _)| at <= cycle);
+            last.is_some_and(|&(_, level)| level == Level::High)
+        };
+        (0..bits).map(|index| level(start + index * bit + bit / 2)).collect()
+    }
+
     /// BRR = 16, then UE with `cr1`, at `cycle`.
     pub(super) fn enable(&mut self, cycle: u64, cr1: u32) -> &mut Self {
         self.at(cycle).set(reg::BRR, 16).set(reg::CR1, UE | cr1)
@@ -340,6 +363,139 @@ fn a_frame_is_received_and_delivered_at_its_stop_bit() {
     assert_eq!(b.read(reg::RDR), 0xA3);
     assert_eq!(b.isr() & RXNE, 0, "reading RDR clears RXNE");
     assert!(!b.requested(1155));
+}
+
+// ---- frames ----
+
+/// The bits of `word`, LSB first, `bits` of them.
+fn bits_of(word: u16, bits: u64) -> Vec<bool> {
+    (0..bits).map(|index| word >> index & 1 != 0).collect()
+}
+
+/// A frame with a start bit, its word of `bits` bits and a stop bit.
+fn frame_of(word: u16, bits: u64) -> Vec<bool> {
+    let mut frame = vec![false];
+    frame.extend(bits_of(word, bits));
+    frame.push(true);
+    frame
+}
+
+/// M selects words of 7, 8 or 9 bits, and the idle frame is as long as a
+/// frame: the byte's start bit follows it after 9, 10 or 11 bits.
+///
+/// RM0490 rev 6 section 26.8.1: M[1:0] 00 is 8 data bits, 01 is 9 and 10 is 7.
+/// Section 26.5.3: an idle character is "a frame of all 1s".
+#[test]
+fn m_selects_words_of_seven_eight_or_nine_bits() {
+    for (m, bits) in [(M1, 7), (0, 8), (M0, 9)] {
+        let mut b = bench();
+        b.enable(100, TE | m);
+        b.at(101).set(reg::TDR, 0x1AA);
+        let start = 100 + (bits + 2) * BIT;
+        b.at(start + 2 * (bits + 2) * BIT);
+        let edges = b.tx_history();
+        assert_eq!(edges[1], (start, Level::Low), "M {m:#x}: {edges:?}");
+        assert_eq!(b.sent(start, bits + 2, BIT), frame_of(0x1AA, bits), "M {m:#x}");
+    }
+}
+
+/// With PCE, the word's highest bit is the parity bit, in place of TDR's: the
+/// ones of the word are even, or odd with PS.
+///
+/// RM0490 rev 6 section 26.5.12, table 127: with M 01 and PCE, a frame has 8
+/// data bits and the parity bit, and with M 10, 6 and the parity bit.
+#[test]
+fn the_transmitter_puts_the_parity_bit_in_place_of_the_highest() {
+    // 8 bits and even parity: 0x55 has four ones, 0x54 three.
+    // 6 bits and odd parity: 0x05 has two ones.
+    // 7 bits and even parity, TDR's bit 7 overwritten: 0x81 has one one below
+    // it.
+    let cases = [
+        (M0 | PCE, 0x055, 9, 0x055),
+        (M0 | PCE, 0x054, 9, 0x154),
+        (M1 | PCE | PS, 0x05, 7, 0x45),
+        (PCE, 0x81, 8, 0x81),
+        (PCE, 0x83, 8, 0x03),
+    ];
+    for (cr1, tdr, bits, word) in cases {
+        let mut b = bench();
+        b.enable(100, TE | cr1);
+        b.at(101).set(reg::TDR, tdr);
+        let start = 100 + (bits + 2) * BIT;
+        b.at(start + 2 * (bits + 2) * BIT);
+        assert_eq!(b.sent(start, bits + 2, BIT), frame_of(word, bits), "{cr1:#x} {tdr:#x}");
+    }
+}
+
+/// The receiver takes words of 7 and 9 bits, and RDR holds the word.
+///
+/// RM0490 rev 6 section 26.8.1: M[1:0] 01 is 9 data bits and 10 is 7.
+#[test]
+fn the_receiver_takes_words_of_seven_and_nine_bits() {
+    for (m, bits, word) in [(M1, 7, 0x5A), (M0, 9, 0x1A5)] {
+        let mut b = bench();
+        b.enable(100, RE | m);
+        b.send_word(1000, word, bits, BIT);
+        // Sample 10 of the stop bit.
+        let decided = 1001 + (bits + 1) * BIT + 9;
+        b.at(decided - 1);
+        assert_eq!(b.isr() & RXNE, 0, "M {m:#x}");
+        b.at(decided);
+        assert_eq!(b.isr() & (RXNE | FE | NE | PE), RXNE, "M {m:#x}");
+        assert_eq!(b.read(reg::RDR), u32::from(word), "M {m:#x}");
+    }
+}
+
+/// A word whose ones are odd with even parity sets PE with RXNE, which
+/// requests the interrupt with PEIE, and PECF clears it. RDR holds the word
+/// with its parity bit.
+///
+/// RM0490 rev 6 section 26.5.12: "If the parity check fails, the PE flag is
+/// set in the USART_ISR register and an interrupt is generated if PEIE is set
+/// in the USART_CR1 register." Section 26.8.12: "When receiving with the
+/// parity enabled, the value read in the MSB bit is the received parity bit."
+#[test]
+fn a_parity_error_sets_pe_with_rxne() {
+    let mut b = bench();
+    b.enable(100, RE | M0 | PCE | PEIE);
+    // 0x55 with a parity bit of 0 is even.
+    b.send_word(1000, 0x055, 9, BIT);
+    b.at(1001 + 10 * BIT + 9);
+    assert_eq!(b.isr() & (RXNE | PE), RXNE);
+    assert!(!b.requested(1001 + 10 * BIT + 10));
+    assert_eq!(b.read(reg::RDR), 0x055);
+    // 0x55 with a parity bit of 1 is odd.
+    b.send_word(2000, 0x155, 9, BIT);
+    let decided = 2001 + 10 * BIT + 9;
+    b.at(decided - 1);
+    assert_eq!(b.isr() & (RXNE | PE), 0);
+    b.at(decided);
+    assert_eq!(b.isr() & (RXNE | PE), RXNE | PE);
+    assert!(!b.requested(decided) && b.requested(decided + 1));
+    assert_eq!(b.read(reg::RDR), 0x155);
+    assert_eq!(b.isr() & PE, PE, "reading RDR leaves PE");
+    b.set(reg::ICR, PE);
+    assert_eq!(b.isr() & PE, 0);
+    assert!(!b.requested(decided + 2));
+}
+
+/// M, PCE and PS may change only while UE is clear, and M = 11 is reserved.
+///
+/// RM0490 rev 6 section 26.8.1: M0, M1, PCE and PS each "can only be written
+/// when the USART is disabled (UE = 0)".
+#[test]
+fn the_frame_format_changes_only_while_the_usart_is_disabled() {
+    let mut b = bench();
+    b.enable(100, RE);
+    let what = "changing USART_CR1's M, PCE or PS while UE is set";
+    for bits in [M0, M1, PCE, PS] {
+        assert_eq!(b.write(reg::CR1, UE | RE | bits), refused("USART2", what), "{bits:#x}");
+    }
+    // Clearing UE in the same write is refused too.
+    assert_eq!(b.write(reg::CR1, RE | M0), refused("USART2", what));
+    assert_eq!(b.write(reg::CR1, RE), Ok(()));
+    assert_eq!(b.write(reg::CR1, RE | M0 | PCE), Ok(()));
+    assert_eq!(b.write(reg::CR1, UE | RE | M0 | PCE), Ok(()));
 }
 
 /// A sender that lets go of the line in the middle of a frame leaves it
@@ -585,8 +741,7 @@ fn unmodelled_settings_and_misuse_are_faults() {
     };
     refuses(reg::CR1, 1 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)");
     refuses(reg::CR1, 1 << 15, "USART oversampling by 8 (OVER8)");
-    refuses(reg::CR1, 1 << 10, "USART parity (PCE)");
-    refuses(reg::CR1, 1 << 12, "USART word lengths other than 8 bits (M)");
+    refuses(reg::CR1, M1 | M0, "a reserved USART word length (M1 and M0 set)");
     refuses(reg::CR1, 1 << 4, "USART idle-line detection (IDLEIE)");
     // BRR is 0, below 16.
     refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");

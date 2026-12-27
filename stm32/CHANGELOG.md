@@ -16,6 +16,9 @@ What changes for users of `microsim-stm32`.
 - USART1, and USART2 on the STM32G071, run from the LSE as RCC_CCIPR selects it.
   RCC refuses Stop mode while one of them is clocked on it, as the LSE runs on
   there and the model would stop the USART's clock.
+- The USARTs and LPUARTs of the STM32C031, STM32G071, STM32F303 and STM32U545
+  take words of 7 and 9 bits, and parity, with PE and PEIE. M, PCE and PS may
+  not change while UE is set.
 
 ## 0.2.0
 

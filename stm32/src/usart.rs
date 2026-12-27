@@ -55,16 +55,26 @@
 //! end of the first stop bit with two. If RXNE is still set then, the byte
 //! is lost and ORE is set.
 //!
+//! A frame has a start bit, a word of 7, 8 or 9 bits as USART_CR1's M
+//! selects, and the stop bits (section 26.5.3). The idle frame is as long.
+//! With PCE, the word's highest bit is its parity bit (section 26.5.12): the
+//! transmitter puts it in place of TDR's, so that the word's ones are even,
+//! or odd with PS, and the receiver checks it and sets PE with RXNE. RDR
+//! holds the word with its parity bit. M, PCE and PS may change only while UE
+//! is clear.
+// TODO: measure on hardware: whether PE rises with RXNE or at the parity
+// bit's sample (the model: with RXNE, as the manuals tie PE to RDR's word).
+//!
 //! A flag raised at one kernel edge requests the interrupt from the next
 //! edge on. The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE &
-//! (RXNEIE | EIE), or FE & EIE.
+//! (RXNEIE | EIE), FE & EIE, or PE & PEIE.
 //!
 //! DMA (section 26.5.19): TXE with DMAT requests a write of TDR on the signal
 //! `<name>_TX_DMA`, and RXNE with DMAR a read of RDR on `<name>_RX_DMA`,
 //! which the DMAMUX routes to the DMA (see [`crate::dmamux`]). The write or
-//! read clears the flag, and so the request. With DMAR, a frame with noise
-//! or a framing error sets its flag but not RXNE, so the DMA does not take
-//! it (USART_CR3 DDRE = 0).
+//! read clears the flag, and so the request. With DMAR, a frame with noise,
+//! a framing error or a parity error sets its flag but not RXNE, so the DMA
+//! does not take it (USART_CR3 DDRE = 0).
 //!
 //! The registers take words (section 26.8), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
@@ -132,15 +142,14 @@
 // may corrupt the data (ES0587 rev 6 section 2.16.1, ES0418 rev 6 section
 // 2.12.2). It is no finding yet.
 //!
-//! Not modelled, and a fault when selected: the FIFOs, parity, 7- and
-//! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
-//! idle-line detection (IDLEIE; IDLE always reads 0), character match,
-//! mute mode, break characters, auto baud rate, LIN, IrDA, smartcard,
-//! synchronous, half-duplex and RS-485 modes, hardware flow control,
-//! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB
-//! first, wake-up from Stop, the autonomous mode, a kernel clock other than
-//! PCLK or SYSCLK, and disabling the transmitter or the USART while it is
-//! sending.
+//! Not modelled, and a fault when selected: the FIFOs, oversampling by 8,
+//! one-bit sampling, the receiver timeout, idle-line detection (IDLEIE; IDLE
+//! always reads 0), character match, mute mode, break characters, auto baud
+//! rate, LIN, IrDA, smartcard, synchronous, half-duplex and RS-485 modes,
+//! hardware flow control, disabling DMA on a reception error (DDRE), inverted
+//! or swapped pins, MSB first, wake-up from Stop, the autonomous mode, the
+//! kernel clocks that RCC refuses, and disabling the transmitter or the USART
+//! while it is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
@@ -197,16 +206,21 @@ pub const TE: u32 = 1 << 3;
 pub const RXNEIE: u32 = 1 << 5;
 pub const TCIE: u32 = 1 << 6;
 pub const TXEIE: u32 = 1 << 7;
+pub const PEIE: u32 = 1 << 8;
+pub const PS: u32 = 1 << 9;
+pub const PCE: u32 = 1 << 10;
+pub const M0: u32 = 1 << 12;
+pub const M1: u32 = 1 << 28;
+/// The bits of CR1 that set the frame's format, which "can only be written
+/// when the USART is disabled (UE = 0)" (RM0444 rev 6 section 33.8.1).
+const FORMAT: u32 = M1 | M0 | PCE | PS;
 /// What the model supports in CR1: the enables and interrupt enables
-/// above, and PEIE, PS and WAKE, which do nothing without parity or mute
-/// mode.
-const CR1_MODELLED: u32 = UE | RE | TE | RXNEIE | TCIE | TXEIE | 1 << 8 | 1 << 9 | 1 << 11;
+/// above, the frame's format, and WAKE, which does nothing without mute mode.
+const CR1_MODELLED: u32 = UE | RE | TE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
 /// What the rest of CR1 is, for the fault.
 const CR1_UNMODELLED: &[(u32, &str)] = &[
     (1 << 1, "USART wake-up from Stop mode (UESM)"),
     (1 << 4, "USART idle-line detection (IDLEIE)"),
-    (1 << 10, "USART parity (PCE)"),
-    (1 << 12 | 1 << 28, "USART word lengths other than 8 bits (M)"),
     (1 << 13, "USART mute mode (MME)"),
     (1 << 14, "USART character match (CMIE)"),
     (1 << 15, "USART oversampling by 8 (OVER8)"),
@@ -227,6 +241,7 @@ pub const DMAR: u32 = 1 << 6;
 pub const DMAT: u32 = 1 << 7;
 
 // USART_ISR, FIFOs disabled.
+pub const PE: u32 = 1 << 0;
 pub const FE: u32 = 1 << 1;
 pub const NE: u32 = 1 << 2;
 pub const ORE: u32 = 1 << 3;
@@ -303,6 +318,7 @@ enum Flag {
     Rxne,
     Ore,
     Fe,
+    Pe,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -434,7 +450,8 @@ async fn transmit(cx: &Cx<Regs>) {
         let mut sent_bits = 0;
         if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
             let timing = cx.regs(|regs| regs.bit_timing());
-            cx.clocks(timing.advance(&mut sent_bits, 9 + timing.stop_bits)).await;
+            let bits = 1 + timing.data_bits + timing.stop_bits;
+            cx.clocks(timing.advance(&mut sent_bits, bits)).await;
         }
         let mut sent = false;
         loop {
@@ -446,7 +463,7 @@ async fn transmit(cx: &Cx<Regs>) {
             sent = true;
             cx.drive(tx, Drive::Low);
             cx.clocks(timing.advance(&mut sent_bits, 1)).await;
-            for index in 0..8 {
+            for index in 0..timing.data_bits {
                 cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
                 cx.clocks(timing.advance(&mut sent_bits, 1)).await;
             }
@@ -489,10 +506,11 @@ async fn receive(cx: &Cx<Regs>) {
 
         let votes = samples.votes();
         let stop_bit = samples.stop_bit();
-        let mut byte = 0u8;
+        let data_bits = timing.data_bits;
+        let mut byte = 0u16;
         let mut stop = true;
         let mut aborted = false;
-        for bit in (1..=8).chain([stop_bit]) {
+        for bit in (1..=data_bits).chain([stop_bit]) {
             cx.until(samples.at(bit, 10)).await;
             if !still_on() {
                 aborted = true;
@@ -501,8 +519,8 @@ async fn receive(cx: &Cx<Regs>) {
             let highs = votes.iter().filter(|&&k| level_at(cx, rx, samples.at(bit, k))).count();
             noise |= highs != 0 && highs != votes.len();
             let high = 2 * highs > votes.len();
-            if bit <= 8 {
-                byte |= u8::from(high) << (bit - 1);
+            if bit <= data_bits {
+                byte |= u16::from(high) << (bit - 1);
             } else {
                 stop = high;
             }
@@ -513,7 +531,7 @@ async fn receive(cx: &Cx<Regs>) {
         let decided = samples.at(stop_bit, 10);
         if !low_power && timing.stop_bits == 2 {
             // The end of the first stop bit.
-            cx.until(first + 10 * timing.bit / 256 * timing.kernel).await;
+            cx.until(first + (data_bits + 2) * timing.bit / 256 * timing.kernel).await;
             if !still_on() {
                 continue;
             }
@@ -555,7 +573,8 @@ impl Samples {
     /// The stop bit that is sampled. An LPUART with two stop bits samples
     /// only the second (RM0444 rev 6 section 34.4.6).
     fn stop_bit(&self) -> u64 {
-        if self.low_power && self.timing.stop_bits == 2 { 10 } else { 9 }
+        let first = self.timing.data_bits + 1;
+        if self.low_power && self.timing.stop_bits == 2 { first + 1 } else { first }
     }
 }
 
@@ -608,6 +627,8 @@ struct BitTiming {
     prescaler: u64,
     /// HCLK cycles per kernel cycle.
     kernel: u64,
+    /// The bits of a word: 7, 8 or 9, the parity bit among them.
+    data_bits: u64,
     stop_bits: u64,
 }
 
@@ -663,9 +684,10 @@ pub struct Regs {
     ore: bool,
     ne: bool,
     fe: bool,
+    pe: bool,
     busy: bool,
-    /// The byte waiting in TDR while TXE is clear.
-    tdr: Option<u8>,
+    /// The word waiting in TDR while TXE is clear.
+    tdr: Option<u16>,
     /// What was last written to TDR, for reading back.
     tdr_value: u32,
     rdr: u32,
@@ -679,7 +701,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 5],
+    raised_at: [u64; 6],
 }
 
 impl Regs {
@@ -717,6 +739,7 @@ impl Regs {
             ore: false,
             ne: false,
             fe: false,
+            pe: false,
             busy: false,
             tdr: None,
             tdr_value: 0,
@@ -725,7 +748,7 @@ impl Regs {
             idle_frame: false,
             rx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 5],
+            raised_at: [0; 6],
         }
     }
 
@@ -771,16 +794,51 @@ impl Regs {
             bit: self.bit_256ths(),
             prescaler: self.prescaler(),
             kernel: self.apb_divider,
+            data_bits: self.data_bits(),
             stop_bits: self.stop_bits(),
         }
+    }
+
+    /// The bits of a word, as M selects them (RM0444 rev 6 section 33.8.1).
+    fn data_bits(&self) -> u64 {
+        match self.cr1 & (M1 | M0) {
+            M0 => 9,
+            M1 => 7,
+            _ => 8,
+        }
+    }
+
+    /// The word that a frame carries for `value`, written to TDR: its data
+    /// bits, with the parity bit in the highest of them if PCE is set.
+    ///
+    /// RM0444 rev 6 section 33.5.12: "the MSB bit of the data written in the
+    /// data register is transmitted but is changed by the parity bit", which
+    /// makes the ones of the word even, or odd with PS.
+    fn frame_word(&self, value: u16) -> u16 {
+        let bits = self.data_bits();
+        let word = value & ((1 << bits) - 1);
+        if self.cr1 & PCE == 0 {
+            return word;
+        }
+        let msb = 1 << (bits - 1);
+        let data = word & !msb;
+        let odd = data.count_ones() % 2 == 1;
+        if odd != (self.cr1 & PS != 0) { data | msb } else { data }
+    }
+
+    /// Whether `word`, received, fails its parity check with PCE set.
+    fn parity_error(&self, word: u16) -> bool {
+        let odd = word.count_ones() % 2 == 1;
+        self.cr1 & PCE != 0 && odd != (self.cr1 & PS != 0)
     }
 
     // ---- what the transmitter and receiver do ----
 
     /// Move the byte in TDR to the shift register, which sets TXE. Returns
     /// it with the frame's timing.
-    fn load_shifter(&mut self, cycle: u64) -> Option<(u8, BitTiming)> {
-        let byte = self.tdr.take()?;
+    fn load_shifter(&mut self, cycle: u64) -> Option<(u16, BitTiming)> {
+        let value = self.tdr.take()?;
+        let byte = self.frame_word(value);
         self.txe = true;
         self.raise(Flag::Txe, cycle);
         self.tx_busy = true;
@@ -812,7 +870,7 @@ impl Regs {
         (fell && edge >= self.search_from && before() == Level::High).then_some(edge)
     }
 
-    fn receive(&mut self, byte: u8, noise: bool, frame_error: bool, cycle: u64) {
+    fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) {
         self.busy = false;
         if self.rxne {
             self.ore = true;
@@ -824,13 +882,20 @@ impl Regs {
             self.fe = true;
             self.raise(Flag::Fe, cycle);
         }
+        let parity_error = self.parity_error(word);
+        if parity_error {
+            self.pe = true;
+            self.raise(Flag::Pe, cycle);
+        }
         // Section 26.8.3, DDRE = 0: "The corresponding error flag is set but
         // RXNE is kept 0 preventing from overrun. As a consequence, the DMA
         // request is not asserted, so the erroneous data is not transferred".
-        if self.cr3 & DMAR != 0 && (noise || frame_error) {
+        if self.cr3 & DMAR != 0 && (noise || frame_error || parity_error) {
             return;
         }
-        self.rdr = u32::from(byte);
+        // RM0444 rev 6 section 33.8.12: "When receiving with the parity
+        // enabled, the value read in the MSB bit is the received parity bit."
+        self.rdr = u32::from(word);
         self.rxne = true;
         self.raise(Flag::Rxne, cycle);
     }
@@ -853,7 +918,8 @@ impl Regs {
     // TODO: measure on hardware: REACK of a basic USART.
     fn isr(&self) -> u32 {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
-        bit(self.fe, FE)
+        bit(self.pe, PE)
+            | bit(self.fe, FE)
             | bit(self.ne, NE)
             | bit(self.ore, ORE)
             | bit(self.rxne, RXNE)
@@ -869,6 +935,7 @@ impl Regs {
     fn reset_flags(&mut self) {
         (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
             (true, true, false, false, false, false, false);
+        self.pe = false;
         self.tdr = None;
     }
 
@@ -883,6 +950,17 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what });
         }
         debug_assert_eq!(value & !CR1_MODELLED, 0);
+        if value & (M1 | M0) == M1 | M0 {
+            // RM0444 rev 6 section 33.8.1 gives M[1:0] = 11 no meaning.
+            return Err(PeripheralFault::Unmodelled {
+                what: "a reserved USART word length (M1 and M0 set)",
+            });
+        }
+        if self.cr1 & UE != 0 && (self.cr1 ^ value) & FORMAT != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing USART_CR1's M, PCE or PS while UE is set",
+            });
+        }
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let old = std::mem::replace(&mut self.cr1, value);
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
@@ -1033,7 +1111,8 @@ impl Regs {
             || on(self.tc, cr1(TCIE), Flag::Tc)
             || on(self.rxne, cr1(RXNEIE), Flag::Rxne)
             || on(self.ore, cr1(RXNEIE) || eie, Flag::Ore)
-            || on(self.fe, eie, Flag::Fe);
+            || on(self.fe, eie, Flag::Fe)
+            || on(self.pe, cr1(PEIE), Flag::Pe);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1129,6 +1208,7 @@ impl Regs {
                         what: "a reserved bit of USART_ICR",
                     });
                 }
+                self.pe &= value & PE == 0;
                 self.fe &= value & FE == 0;
                 self.ne &= value & NE == 0;
                 self.ore &= value & ORE == 0;
@@ -1147,7 +1227,7 @@ impl Regs {
                     });
                 }
                 self.tdr_value = value & 0x1FF;
-                self.tdr = Some(value as u8);
+                self.tdr = Some(value as u16 & 0x1FF);
                 self.txe = false;
                 self.tc = false;
             }
