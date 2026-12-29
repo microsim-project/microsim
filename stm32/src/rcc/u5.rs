@@ -80,7 +80,8 @@
 //!
 //! RCC_CCIPR1 to RCC_CCIPR3 select the kernel clocks of peripherals: see
 //! [`kernels`]. SysTick's stays the one after reset, HCLK / 8.
-//! The selections of peripherals without a model are kept.
+//! The selections of peripherals without a model are kept. TIMICSEL gives the
+//! timers divided clocks to capture: see [`outputs`].
 //!
 //! In Stop mode, every oscillator but the LSI and the LSE is off (section
 //! 11.6). The chip wakes on MSIS, or on the HSI16 with RCC_CFGR1's STOPWUCK,
@@ -149,7 +150,7 @@ pub mod backup;
 pub mod css;
 mod hse;
 pub mod kernels;
-mod outputs;
+pub mod outputs;
 pub mod pll;
 
 pub mod reg {
@@ -673,6 +674,8 @@ pub struct Rcc {
     mco_output: Output,
     /// The output LSCO, from when RCC is first polled.
     lsco_output: Option<Output>,
+    /// The clocks of [`outputs::TIMER_CLOCKS`].
+    timer_clocks: [Output; outputs::TIMER_CLOCKS.len()],
     msis: Oscillator,
     msik: Oscillator,
     hsi16: Oscillator,
@@ -744,6 +747,8 @@ impl Rcc {
             mco: 0,
             mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
             lsco_output: None,
+            timer_clocks: outputs::TIMER_CLOCKS
+                .map(|signal| Output::new(signal, 0, outputs::TIMER_CLOCK, cx)),
             msis: msi.running(4, Time::ZERO),
             msik: msi.running(4, Time::ZERO),
             hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
@@ -1791,6 +1796,7 @@ impl Rcc {
                     }
                     let mut ccipr = self.ccipr;
                     ccipr[index] = new;
+                    outputs::timicsel_check(self.ccipr[0], ccipr[0])?;
                     self.kernels.check(&self.ccipr, &ccipr, cx)?;
                     self.ccipr = ccipr;
                     self.counted_publish(cx.shared_mut::<Shared>());
@@ -1854,6 +1860,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.lse_check(cx).and_then(|()| self.outputs_follow(cx)) {
             cx.fault(fault);
         }
+        self.timer_clocks_follow(cx);
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.lse_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
@@ -1864,7 +1871,7 @@ impl Peripheral for Rcc {
         if mode.is_some() {
             self.rtc_hse_check(cx)?;
         }
-        match mode {
+        let result = match mode {
             Some(_)
                 if cx.shared::<Shared>().standby == Some(Reset::Shutdown)
                     && self.backup.has_lsi_on() =>
@@ -1878,7 +1885,9 @@ impl Peripheral for Rcc {
                 self.wake(cx);
                 Ok(())
             }
-        }
+        };
+        self.timer_clocks_follow(cx);
+        result
     }
 
     /// The clock ready interrupt, while a flag is set.
@@ -1910,6 +1919,7 @@ impl Peripheral for Rcc {
         self.lsco_output.iter_mut().for_each(Output::wait_forget);
         self.mco = 0;
         self.mco_output.reset(cx);
+        self.timer_clocks.iter_mut().for_each(|clock| clock.reset(cx));
         if cause != Reset::Standby {
             self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
         }

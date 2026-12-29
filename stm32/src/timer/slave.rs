@@ -153,6 +153,11 @@ impl Input {
         Input { source, line: Line::new(&[net]), used: false, filter, high: false }
     }
 
+    /// The net that it reads, if it is ETR.
+    pub(super) fn external_net(&self) -> Option<NetId> {
+        self.line.net().filter(|_| self.source == Source::External)
+    }
+
     /// Its changes up to cycle `now` that pass its filter, by cycle.
     pub(super) fn changes(
         &mut self,
@@ -476,6 +481,22 @@ impl Regs {
             }
             input.used = used;
         }
+    }
+
+    /// Have ETR read the source that `etrsel`, ETRSEL in TIMx_AF1, selects.
+    pub(super) fn etr_select(&mut self, etrsel: u32) -> Result<(), PeripheralFault> {
+        let source = self.etr_sources.iter().find(|&&(value, _)| value == etrsel);
+        let etr = self.slave.inputs.iter_mut().find(|input| input.source == Source::External);
+        let (Some(&(_, net)), Some(etr)) = (source, etr) else {
+            unreachable!("only a timer with ETR has ETRSEL")
+        };
+        if etr.used {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of a timer's ETR source (TIMx_AF1 ETRSEL) while the timer uses ETR",
+            });
+        }
+        etr.line = Line::new(&[net]);
+        Ok(())
     }
 
     /// Input `which` of the slave mode controller changed to `level` at `time`,

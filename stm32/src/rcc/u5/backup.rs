@@ -176,7 +176,7 @@ impl Backup {
 
     /// When LSESYSRDY is set: once the LSE has been ready with LSESYSEN set for
     /// two of its cycles.
-    fn lse_sys_ready_at(&self) -> Option<Time> {
+    pub fn lse_sys_ready_at(&self) -> Option<Time> {
         let lse = self.lse.as_ref().filter(|_| self.bdcr & LSESYSEN != 0)?;
         let cycles = Time::from_ps(2 * 1_000_000_000_000 / lse.hz());
         Some(lse.ready_at()?.max(self.lse_sys_since) + cycles)

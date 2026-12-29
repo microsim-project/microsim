@@ -9,6 +9,7 @@ use microsim_core::sim::net::Electrical;
 
 use super::*;
 use crate::dma::u5 as dma;
+use crate::rcc::u5::outputs::tests::with_all_clocks;
 
 const RISING: u32 = 0b01 << 17;
 const FALLING: u32 = 0b10 << 17;
@@ -402,13 +403,72 @@ fn a_source_without_a_model_is_refused_as_it_comes_to_use() {
         lptim.set(&mut mcu, reg::CFGR2, 1);
         lptim.refuses(&mut mcu, reg::CR, ENABLE, input);
     }
+    for (lptim, select) in [(LPTIM1, 3), (LPTIM3, 1), (LPTIM3, 2), (LPTIM3, 3)] {
+        let mut mcu = asleep();
+        lptim.prepare(&mut mcu, 0, &[]);
+        step(&mut mcu, 3);
+        lptim.set(&mut mcu, reg::CCMR1, 0);
+        lptim.set(&mut mcu, reg::CFGR2, select << 20);
+        step(&mut mcu, 10);
+        lptim.refuses(&mut mcu, reg::CCMR1, (CC1SEL | CC1E) << 16, input);
+    }
+}
+
+/// RM0456 rev 7 tables 608 and 609: IC2SEL has channel 2 of LPTIM1 capture the
+/// LSI or the LSE, and that of LPTIM2 the HSI16 over 256, the MSIS over 1024 or
+/// over 4. The kernel clocks are the MSIK and PCLK1, both at 4 MHz.
+#[test]
+fn ic2sel_has_channel_2_capture_a_clock() {
+    let mut mcu = with_all_clocks();
+    // TIMICSEL.
+    mcu.write(RCC + 0xE0, Size::Word, 0b100 << 29).unwrap();
+    for (lptim, rows) in
+        [(LPTIM1, [(1, 125), (2, 122)].as_slice()), (LPTIM2, &[(1, 64), (2, 1024), (3, 4)])]
+    {
+        lptim.prepare(&mut mcu, 0, &[(reg::ARR, 0xFFFF)]);
+        pass(&mut mcu, Time::from_us(10));
+        for ccmr1 in [0, CC1SEL << 16] {
+            lptim.set(&mut mcu, reg::CCMR1, ccmr1);
+            pass(&mut mcu, Time::from_us(10));
+        }
+        lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+        for &(select, cycles) in rows {
+            pass(&mut mcu, Time::from_us(10));
+            lptim.set(&mut mcu, reg::CFGR2, select << 20);
+            lptim.set(&mut mcu, reg::CCMR1, (CC1SEL | CC1E) << 16);
+            pass(&mut mcu, Time::from_ms(1));
+            let mut captures = vec![lptim.read(&mut mcu, reg::CCR2)];
+            while captures.len() < 3 {
+                pass(&mut mcu, Time::from_ns(250));
+                let last = lptim.read(&mut mcu, reg::CCR2);
+                if *captures.last().unwrap() != last {
+                    captures.push(last);
+                }
+            }
+            let found = captures[2].wrapping_sub(captures[1]) & 0xFFFF;
+            // The LSE has 122.07 cycles.
+            let jitter = u32::from(cycles == 122);
+            assert!(
+                (cycles..=cycles + jitter).contains(&found),
+                "{} {select}: {found}",
+                lptim.name
+            );
+            lptim.set(&mut mcu, reg::CCMR1, CC1SEL << 16);
+        }
+    }
+}
+
+/// A clock that is off is at a level nobody knows.
+#[test]
+fn a_capture_of_a_clock_that_is_off_is_a_finding() {
     let mut mcu = asleep();
     LPTIM1.prepare(&mut mcu, 0, &[]);
     step(&mut mcu, 3);
     LPTIM1.set(&mut mcu, reg::CCMR1, 0);
     LPTIM1.set(&mut mcu, reg::CFGR2, 1 << 20);
     step(&mut mcu, 10);
-    LPTIM1.refuses(&mut mcu, reg::CCMR1, (CC1SEL | CC1E) << 16, input);
+    let fault = LPTIM1.write(&mut mcu, reg::CCMR1, (CC1SEL | CC1E) << 16).unwrap_err().to_string();
+    assert!(fault.contains("RCC_LSI") && fault.contains("an LPTIM input"), "{fault}");
 }
 
 /// A floating trigger input is a finding, as it is at any input that the

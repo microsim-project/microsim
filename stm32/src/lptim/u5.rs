@@ -87,7 +87,7 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - the inputs from TAMP, the comparators and the oscillators
+//! - the inputs from TAMP and the comparators
 //! - the filters of the inputs of an LPTIM clocked by Input1
 //! - Stop mode with a DMA request enabled
 //! - an update event of an encoder that counts down from 0, which the manual
@@ -127,7 +127,7 @@ use crate::rcc::u5::kernels::{self, Selection, Source};
 use crate::rtc::ALARM_TRIGGERS;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    dmamux, input_signal,
+    dmamux, input_signal, mco,
 };
 
 pub mod reg {
@@ -202,6 +202,19 @@ const TRIGGERS: &[(&str, u32, &str)] = &[
     ("LPTIM4", 3, "LPDMA1_CH0_TC"),
 ];
 
+/// The clocks that channel 2 can capture: the LPTIM, IC2SEL and the signal
+/// (tables 608 to 610).
+///
+/// Section 16.3.7 has the MSI's at LPTIM3 instead, whose table has them as
+/// reserved. The model follows the table.
+const CLOCK_CAPTURES: &[(&str, u32, &str)] = &[
+    ("LPTIM1", 1, mco::LSI),
+    ("LPTIM1", 2, mco::LSE),
+    ("LPTIM2", 1, mco::HSI_256),
+    ("LPTIM2", 2, mco::MSI_1024),
+    ("LPTIM2", 3, mco::MSI_4),
+];
+
 /// The registers that every LPTIM has.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0) },
@@ -259,6 +272,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     }
     for (_, select, signal) in TRIGGERS.iter().filter(|(lptim, ..)| lptim == name) {
         sources.insert((Role::Trigger, *select), cx.signal(signal));
+    }
+    for (_, select, signal) in CLOCK_CAPTURES.iter().filter(|(lptim, ..)| lptim == name) {
+        sources.insert((Role::Capture(1), *select), cx.signal(signal));
     }
     let apb = crate::clocks::apb_of(chip, name).expect("an LPTIM is on an APB");
     let mut regs = Regs::new(description, irq, apb, cx.gate(name), outputs, sources);
@@ -693,7 +709,9 @@ impl Regs {
                      (LPTIM_CFGR CKSEL)",
                 );
             }
-            Ok(Wanted { role, net, pin: select == 0, samples: 1 << filter })
+            // A clock that is off is as unclear as a pin that floats.
+            let driven = select == 0 || matches!(role, Role::Capture(_));
+            Ok(Wanted { role, net, driven, samples: 1 << filter })
         });
         wanted.collect()
     }

@@ -7,6 +7,8 @@
 //! timers.
 
 use super::*;
+use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
+use crate::rtc::WAKE_UP;
 
 const DITHERING: &str = "a timer's dithering mode (TIMx_CR1 DITHEN)";
 
@@ -42,18 +44,12 @@ const COMPARATOR: ClearInput =
 /// OCRSEL in TIMx_AF2, the source of OCREF clear.
 const OCRSEL: u32 = 0b111 << 16;
 
-const MSIK_ETR: Source = (0b0011, "the MSIK as the timer's ETR source (TIMx_AF1 ETRSEL)");
-const HSI_ETR: Source = (0b0100, "the HSI16 as the timer's ETR source (TIMx_AF1 ETRSEL)");
-const MSIS_ETR: Source = (0b0101, "the MSIS as the timer's ETR source (TIMx_AF1 ETRSEL)");
-const OTHER_ETR: &str = "the ETR pin of another timer as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const MSIK_ETR: (u32, TiSource) = (0b0011, TiSource::Signal(MSIK));
+const HSI_ETR: (u32, TiSource) = (0b0100, TiSource::Signal(HSI16));
+const MSIS_ETR: (u32, TiSource) = (0b0101, TiSource::Signal(MSIS));
 
 const COMP1_ANY: TiSource =
     TiSource::Unmodelled("COMP1 as an input of the timer (TIMx_TISEL TIxSEL)");
-const CLOCK_TI1: TiSource =
-    TiSource::Unmodelled("a clock as the timer's TI1 input (TIMx_TISEL TI1SEL)");
-const WAKE_UP_TI1: TiSource =
-    TiSource::Unmodelled("the RTC's wake-up as the timer's TI1 input (TIMx_TISEL TI1SEL)");
-
 /// TIM2 (chapter 55): the G0's, with the additions of the generation.
 ///
 /// Its TS also selects ITR11, the SOF of a USB that the STM32U545 does not have
@@ -75,10 +71,10 @@ pub const TIM2: Capabilities = Capabilities {
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
-        (0b1000, OTHER_ETR),
-        (0b1001, OTHER_ETR),
-        (0b1010, OTHER_ETR),
-        (0b1011, "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)"),
+        (0b1000, TiSource::Signal("TIM3_ETR")),
+        (0b1001, TiSource::Signal("TIM4_ETR")),
+        (0b1010, TiSource::Signal("TIM5_ETR")),
+        (0b1011, TiSource::Signal(LSE)),
     ],
     or1: false,
     burst: true,
@@ -113,8 +109,8 @@ pub const TIM3: Capabilities = Capabilities {
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
-        (0b1000, OTHER_ETR),
-        (0b1001, OTHER_ETR),
+        (0b1000, TiSource::Signal("TIM2_ETR")),
+        (0b1001, TiSource::Signal("TIM4_ETR")),
         (0b1011, ADC_AWD),
         (0b1100, ADC_AWD),
         (0b1101, ADC_AWD),
@@ -131,8 +127,8 @@ pub const TIM4: Capabilities = Capabilities {
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
-        (0b1000, OTHER_ETR),
-        (0b1001, OTHER_ETR),
+        (0b1000, TiSource::Signal("TIM3_ETR")),
+        (0b1001, TiSource::Signal("TIM5_ETR")),
     ],
     ..TIM3
 };
@@ -147,9 +143,23 @@ pub const TIM5: Capabilities = Capabilities {
         Some("TIM16_CH1"),
         Some("TIM17_CH1"),
     ],
-    // Table 559: the LSI, the LSE, the RTC's wake-up and COMP1.
+    // Table 564.
+    etr_sources: &[
+        (0b0001, COMP1_ETR),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal("TIM2_ETR")),
+        (0b1001, TiSource::Signal("TIM3_ETR")),
+    ],
+    // Table 559.
     tisel: Tisel::Sources(&[
-        &[(0b0001, CLOCK_TI1), (0b0010, CLOCK_TI1), (0b0011, WAKE_UP_TI1), (0b0100, COMP1_ANY)],
+        &[
+            (0b0001, TiSource::Signal(LSI)),
+            (0b0010, TiSource::Signal(LSE)),
+            (0b0011, TiSource::Signal(WAKE_UP)),
+            (0b0100, COMP1_ANY),
+        ],
         &[(0b0001, COMP1_ANY)],
         &[],
         &[],
@@ -213,8 +223,8 @@ pub const TIM15: Capabilities = Capabilities {
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
-    // Tables 578 and 579: the LSE and COMP1.
-    tisel: Tisel::Sources(&[&[(0b0001, CLOCK_TI1), (0b0010, COMP1_ANY)], &[]]),
+    // Tables 578 and 579.
+    tisel: Tisel::Sources(&[&[(0b0001, TiSource::Signal(LSE)), (0b0010, COMP1_ANY)], &[]]),
     misses_matches: false,
     misses_breaks: false,
     generation: Generation::Second,
@@ -244,17 +254,18 @@ pub const TIM16: Capabilities = Capabilities {
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
-    // Table 578: MCO, the HSE/32, the RTC's wake-up, the LSE, the LSI, the
-    // MSIS/1024, the MSIS/4 and the HSI16/256.
+    or1: true,
+    // Table 578.
     tisel: Tisel::Sources(&[&[
-        (0b0010, CLOCK_TI1),
-        (0b0011, CLOCK_TI1),
-        (0b0100, WAKE_UP_TI1),
-        (0b0101, CLOCK_TI1),
-        (0b0110, CLOCK_TI1),
-        (0b0111, CLOCK_TI1),
-        (0b1000, CLOCK_TI1),
-        (0b1001, CLOCK_TI1),
+        (0b0010, TiSource::Signal(MCO)),
+        (HSE_32_TISEL, TiSource::Signal(HSE_32)),
+        (HSE_32_OFF, TiSource::Signal("RCC_HSE_32_OFF")),
+        (0b0100, TiSource::Signal(WAKE_UP)),
+        (0b0101, TiSource::Signal(LSE)),
+        (0b0110, TiSource::Signal(LSI)),
+        (0b0111, TiSource::Signal(MSI_1024)),
+        (0b1000, TiSource::Signal(MSI_4)),
+        (0b1001, TiSource::Signal(HSI_256)),
     ]]),
     misses_matches: false,
     misses_breaks: false,
@@ -267,7 +278,6 @@ pub const TIM16: Capabilities = Capabilities {
         (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
-        (reg::OR1, u32::MAX, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
     ],
     ..g0::TIM16
 };

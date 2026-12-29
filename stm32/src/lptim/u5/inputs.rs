@@ -73,8 +73,8 @@ impl Sampler {
 pub(super) struct Input {
     pub(super) role: Role,
     pub(super) net: NetId,
-    /// Whether it comes from a pin, where an unclear level is a finding.
-    pin: bool,
+    /// Whether it is always at a level, so that an unclear one is a finding.
+    driven: bool,
     seen: Cursor,
     /// Its level at the last change followed. An unclear one reads as low.
     level: bool,
@@ -88,7 +88,7 @@ pub(super) struct Input {
 pub(super) struct Wanted {
     pub(super) role: Role,
     pub(super) net: NetId,
-    pub(super) pin: bool,
+    pub(super) driven: bool,
     pub(super) samples: u64,
 }
 
@@ -103,11 +103,11 @@ pub(super) struct Passed {
 impl Input {
     /// Follow an input from now on, whose level now is no change.
     pub(super) fn new(wanted: Wanted, cx: &mut BusCx) -> Self {
-        let Wanted { role, net, pin, samples } = wanted;
+        let Wanted { role, net, driven, samples } = wanted;
         let now = cx.time();
         let seen = cx.nets.cursor(net, now);
         let mut input =
-            Input { role, net, pin, seen, level: false, samples, sampler: Sampler::new(false) };
+            Input { role, net, driven, seen, level: false, samples, sampler: Sampler::new(false) };
         input.level = input.read(cx.nets.level_at(net, now), now, cx);
         input.sampler = Sampler::new(input.level);
         input
@@ -118,9 +118,10 @@ impl Input {
         (self.role, self.net, self.samples) == (wanted.role, wanted.net, wanted.samples)
     }
 
-    /// Whether `level` is high. An unclear one of a pin is a finding.
+    /// Whether `level` is high. An unclear one is a finding where
+    /// there always is one.
     fn read(&self, level: Level, time: Time, cx: &mut BusCx) -> bool {
-        if self.pin
+        if self.driven
             && let Some(finding) = Finding::unclear_input(level, self.net, time, "an LPTIM input")
         {
             cx.report(finding);

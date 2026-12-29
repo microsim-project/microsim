@@ -43,7 +43,7 @@ pub fn set_up(mut mcu: Standalone) -> Standalone {
 
 /// The chip in voltage range 3, with every clock that MCO carries on and ready:
 /// the HSE at 8 MHz, and PLL1's output R at 40 MHz.
-fn with_all_clocks() -> Standalone {
+pub fn with_all_clocks() -> Standalone {
     let mut mcu = set_up(chip());
     crystal_place(&mut mcu, ["PH0", "PH1"], 8 * MHZ, Time::from_us(100));
     crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));

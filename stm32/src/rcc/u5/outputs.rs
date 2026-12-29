@@ -12,6 +12,10 @@
 //! The manual does not say what an output carries while its clock is off. An
 //! output of such a clock is a fault, as is switching the clock off.
 //!
+//! The clocks that the timers and the LPTIMs capture are on nets of their own
+//! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
+//! dividers of the HSI16 and the MSI run.
+//!
 //! In Stop mode, MCO goes on with the LSI or the LSE. "In Stop modes, selection
 //! of available clock signals may be limited", so with another clock Stop mode
 //! is refused. LSCO goes on in every mode, and over every reset but a power-on
@@ -19,11 +23,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Rate, Time};
 
 use super::backup::{LSCOEN, LSCOSEL};
 use super::{HSE, PLL1, Rcc, Tree, pll, refused};
-use crate::mco::{Carried, Output, Source, Traits};
+use crate::mco::{self, Carried, Output, Source, Traits};
 use crate::oscillator::Oscillator;
 use crate::{LscoPin, Shared};
 
@@ -41,6 +46,42 @@ pub const MSIK: u32 = 0b1001;
 /// RCC's waits for the end of a high half of MCO and of LSCO.
 pub const MCO_WAIT: u64 = 3;
 const LSCO_WAIT: u64 = 4;
+
+/// TIMICSEL in RCC_CCIPR1 (section 11.8.47): bit 2 starts the dividers, bit 1
+/// has the MSIK in place of the MSIS over 1024, and bit 0 over 4.
+pub const TIMICSEL: u32 = 0b111 << 29;
+
+/// The signals of the clocks that RCC gives the timers and the LPTIMs.
+pub const TIMER_CLOCKS: [&str; 9] = [
+    mco::LSI,
+    mco::LSE,
+    mco::HSE_32,
+    mco::MSIS,
+    mco::MSIK,
+    mco::HSI16,
+    mco::MSI_1024,
+    mco::MSI_4,
+    mco::HSI_256,
+];
+
+/// What these do as they change, which nothing outside the chip sees.
+pub const TIMER_CLOCK: Traits = Traits { idle: Drive::Unknown, at_once: true };
+
+/// Refuse a change of TIMICSEL that moves a divider while it runs, from `old`
+/// to `new`, values of RCC_CCIPR1.
+///
+/// "The clock division must be disabled
+/// (TIMICSEL configured to 0xx) before selecting or changing a clock sources
+/// division."
+pub fn timicsel_check(old: u32, new: u32) -> Result<(), PeripheralFault> {
+    let runs = |value: u32| value & 0b100 << 29 != 0;
+    if runs(old) && runs(new) && (old ^ new) & TIMICSEL != 0 {
+        return refused(
+            "a change of RCC_CCIPR1's TIMICSEL without 0xx in between, which stops the dividers",
+        );
+    }
+    Ok(())
+}
 
 /// The clock of `oscillator`, while it runs.
 fn clock(oscillator: Option<&Oscillator>) -> Option<Source> {
@@ -116,6 +157,33 @@ impl Rcc {
         Ok(())
     }
 
+    /// Have the nets of [`TIMER_CLOCKS`] carry the clocks that run. The LSE is
+    /// there from when LSESYSRDY is set.
+    // TODO: measure on hardware where the dividers of TIMICSEL start. The model
+    // has them divide from the oscillator's first edge.
+    pub(super) fn timer_clocks_follow(&mut self, cx: &mut BusCx) {
+        let timicsel = self.ccipr[0] >> 29;
+        let msi = |bit: u32| if timicsel & bit != 0 { &self.msik } else { &self.msis };
+        let divided = |oscillator, divider| {
+            let clock = clock(Some(oscillator)).filter(|_| timicsel & 0b100 != 0)?;
+            Some(clock.divided_by(divider))
+        };
+        let sources = [
+            clock(Some(&cx.shared::<Shared>().lsi)),
+            self.backup.lse_sys_clock(),
+            clock(self.hse.oscillator()).map(|hse| hse.divided_by(32)),
+            clock(Some(&self.msis)),
+            clock(Some(&self.msik)),
+            clock(Some(&self.hsi16)),
+            divided(msi(0b010), 1024),
+            divided(msi(0b001), 4),
+            divided(&self.hsi16, 256),
+        ];
+        for (output, source) in self.timer_clocks.iter_mut().zip(sources) {
+            output.follow(source, None, cx);
+        }
+    }
+
     /// Refuse Stop mode with MCO of a clock that it stops.
     pub(super) fn mco_stop_check(&self) -> Result<(), PeripheralFault> {
         match self.mcosel() {
@@ -131,6 +199,15 @@ impl super::Backup {
     /// LSCOEN and LSCOSEL.
     pub(super) fn lsco(&self) -> u32 {
         self.bdcr & (LSCOEN | LSCOSEL)
+    }
+
+    /// The LSE as the peripherals get it, from its first edge once LSESYSRDY is
+    /// set.
+    fn lse_sys_clock(&self) -> Option<Source> {
+        let ready = self.lse_sys_ready_at()?;
+        let lse = self.lse.as_ref()?;
+        let first = lse.edge(lse.edge_at_or_after(ready)?)?;
+        Some(Source::from_ready((Rate::from(lse.hz()), 1), first))
     }
 
     /// The clock that LSCOSEL selects, while it runs.

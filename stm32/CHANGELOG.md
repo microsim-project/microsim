@@ -76,6 +76,11 @@ What changes for users of `microsim-stm32`.
 - STM32U545: TIM1 to TIM5, TIM8 and TIM15 to TIM17 have the DMA bursts, which
   TIMx_DCR's DBSS starts. A halfword write to TIMx_ARR and TIMx_CCRx, which was a
   fault, leaves bits 31:16 of a 16-bit timer's at 0.
+- STM32U545: the timers capture the LSI, the LSE, the HSE over 32, the divided
+  MSI and HSI16 of RCC_CCIPR1's TIMICSEL, MCO and the RTC's wake-up as TI1, and
+  count the MSI, the HSI16, the LSE and the ETR pins of other timers as ETR.
+  LPTIM1 and LPTIM2 capture clocks too. A change of TIMICSEL that does not stop
+  the dividers first is a fault.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

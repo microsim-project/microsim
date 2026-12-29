@@ -4,6 +4,9 @@
 use microsim_core::{ComponentFault, Fault, Lines};
 
 use super::*;
+
+mod clocks;
+
 use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, SRAM4, channel};
 use crate::dma::u5::{DINC, DREQ, SINC};
 use crate::rcc::u5::pll_tests::at_160_mhz;
@@ -454,10 +457,9 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         (TIM15, 0x54, 1 << 16, "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)"),
         (TIM15, 0x5C, 2, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
         (TIM15, 0x60, 1 << 1, breaks),
-        (TIM16, 0x5C, 6, "a clock as the timer's TI1 input (TIMx_TISEL TI1SEL)"),
+        (TIM16, 0x5C, 10, "a reserved TIMx_TISEL value"),
         (TIM16, 0x5C, 1, "a reserved TIMx_TISEL value"),
         (TIM16, 0x60, 1 << 8, breaks),
-        (TIM17, 0x68, 1 << 1, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
         (TIM15, 0x3DC, 0b0011 << 16, "a reserved DBSS value in TIMx_DCR"),
         (TIM16, 0x3DC, 0b0111 << 16, "a reserved DBSS value in TIMx_DCR"),
         (TIM17, 0x3DC, 18 << 8, "a reserved DBL value in TIMx_DCR"),

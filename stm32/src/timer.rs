@@ -698,6 +698,15 @@ pub const BKCMPP: u32 = 0b11 << 10;
 /// TIMx_OR1's OCREF_CLR, on the G0.
 pub const OCREF_CLR: u32 = 0b11;
 
+/// HSE32EN in TIMx_OR1 of the second generation, which gives the timer the HSE
+/// over 32.
+pub const HSE32EN: u32 = 1 << 1;
+/// TIMx_TISEL with the HSE over 32 as TI1 on a timer with HSE32EN.
+const HSE_32_TISEL: u32 = 0b0011;
+/// The key of the TI1 source that nothing drives, for the HSE over 32 with
+/// HSE32EN clear.
+const HSE_32_OFF: u32 = u32::MAX;
+
 /// TIMx_OR's TI1_RMP.
 pub const TI1_RMP: u32 = 0b11;
 
@@ -705,13 +714,16 @@ pub const TI1_RMP: u32 = 0b11;
 /// value, and the fault that refuses it, which names it.
 pub type Source = (u32, &'static str);
 
-const ADC_AWD: &str = "an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const ADC_AWD: TiSource =
+    TiSource::Unmodelled("an ADC analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)");
 /// The input of OCREF clear with OCCS clear on the G0: see TIMx_OR1.
 const COMPARATOR_CLEAR: ClearInput = ClearInput::Unmodelled(
     "a comparator as the source of the timer's OCREF clear (TIMx_OR1 OCREF_CLR)",
 );
-const COMP1_ETR: &str = "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)";
-const COMP2_ETR: &str = "COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)";
+const COMP1_ETR: TiSource =
+    TiSource::Unmodelled("COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)");
+const COMP2_ETR: TiSource =
+    TiSource::Unmodelled("COMP2 as the timer's ETR source (TIMx_AF1 ETRSEL)");
 const COMP1_TI1: TiSource =
     TiSource::Unmodelled("COMP1 as the timer's TI1 input (TIMx_TISEL TI1SEL)");
 const COMP2_TI2: TiSource =
@@ -740,10 +752,11 @@ pub mod mode {
     pub const ASYMMETRIC_2: u32 = 0b1111;
 }
 
-/// What a timer can read as a TIx in place of its pin.
+/// What a timer can read as a TIx, or as ETR, in place of its pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TiSource {
-    /// A signal inside the chip, by its name. Only TI1 can have one.
+    /// A signal inside the chip, by its name. Of TI1 to TI4 only TI1 can have
+    /// one.
     Signal(&'static str),
     /// The pin, which more values than 0 select.
     Pin,
@@ -911,13 +924,14 @@ pub struct Capabilities {
     pub af1: Option<u32>,
     /// TIMx_AF2.
     pub af2: u32,
-    /// The values of ETRSEL in TIMx_AF1 other than 0000, the pin, which the
-    /// model refuses by name. The others are reserved.
-    pub etr_sources: &'static [Source],
+    /// The sources of ETRSEL in TIMx_AF1, by value, other than 0000, the pin.
+    /// The others are reserved.
+    pub etr_sources: &'static [(u32, TiSource)],
     /// The bits of TIMx_AF1 and TIM1_AF2 that enable a comparator as a
     /// break input, which the model refuses.
     pub break_comparators: u32,
-    /// Whether it has TIMx_OR1.
+    /// Whether it has TIMx_OR1, with OCREF_CLR on the first generation and
+    /// HSE32EN on the second.
     pub or1: bool,
     /// The sources of TI1_RMP in TIMx_OR, by value, or none if it does not have
     /// the register. Other values but 00, the pin, are reserved.
@@ -1372,7 +1386,7 @@ pub mod g0 {
         etr_sources: &[
             (0b0001, COMP1_ETR),
             (0b0010, COMP2_ETR),
-            (0b0011, "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)"),
+            (0b0011, TiSource::Unmodelled("the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)")),
         ],
         ..TIM3
     };
@@ -2478,14 +2492,20 @@ pub fn add_on(
             TriggerOutput { field, driver, driven: None, pulsed_at: None }
         })
         .collect();
-    let ti1_sources = ti1_sources(caps)
-        .iter()
-        .filter_map(|&(value, source)| match source {
-            TiSource::Signal(name) => Some((value, cx.signal(name))),
-            TiSource::Pin | TiSource::Unmodelled(_) => None,
-        })
-        .collect();
-    let pins = Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers };
+    let ti1_sources = source_nets(ti1_sources(caps), cx);
+    let etr = slave_inputs.iter().find_map(slave::Input::external_net);
+    let mut etr_sources = source_nets(caps.etr_sources, cx);
+    etr_sources.extend(etr.map(|pin| (0, pin)));
+    let pins = Pins {
+        outputs,
+        complements,
+        inputs,
+        ti1_sources,
+        etr_sources,
+        breaks,
+        slave_inputs,
+        triggers,
+    };
     let mut regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
     regs.apb = apb;
     let last = description.base + description.size - 1;
@@ -2531,6 +2551,15 @@ fn ti1_sources(caps: &Capabilities) -> &'static [(u32, TiSource)] {
         Tisel::Sources(inputs) => inputs.first().copied().unwrap_or_default(),
         Tisel::Absent | Tisel::Reserved => caps.ti1_rmp,
     }
+}
+
+/// The nets of the signals among `sources`, by the value that selects each.
+fn source_nets(sources: &[(u32, TiSource)], cx: &mut Context) -> Vec<(u32, NetId)> {
+    let nets = sources.iter().filter_map(|&(value, source)| match source {
+        TiSource::Signal(name) => Some((value, cx.signal(name))),
+        TiSource::Pin | TiSource::Unmodelled(_) => None,
+    });
+    nets.collect()
 }
 
 /// The inputs of the slave mode controller of the timer `name`, if it has one,
@@ -2647,6 +2676,7 @@ struct Pins {
     inputs: Vec<NetId>,
     /// What TI1 can be instead: see [`Regs::ti1_sources`].
     ti1_sources: Vec<(u32, NetId)>,
+    etr_sources: Vec<(u32, NetId)>,
     breaks: Vec<Break>,
     slave_inputs: Vec<slave::Input>,
     triggers: Vec<TriggerOutput>,
@@ -2873,6 +2903,9 @@ pub struct Regs {
     /// The signals inside the chip that TI1 can be in place of its pin, by the
     /// value of TIMx_TISEL or TIMx_OR that selects each.
     ti1_sources: Vec<(u32, NetId)>,
+    /// The signals that ETR can be, by the value of ETRSEL in TIMx_AF1 that
+    /// selects each: 0 is the pin.
+    etr_sources: Vec<(u32, NetId)>,
     /// The DMA requests of a timer with DMA.
     requests: Vec<Request>,
     /// The request the DMA acknowledged last, by index, which a burst
@@ -3024,8 +3057,16 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins { outputs, complements, inputs, ti1_sources, breaks, slave_inputs, triggers } =
-            pins;
+        let Pins {
+            outputs,
+            complements,
+            inputs,
+            ti1_sources,
+            etr_sources,
+            breaks,
+            slave_inputs,
+            triggers,
+        } = pins;
         let channels = (0..caps.channels)
             .map(|index| {
                 let complement = complements.get(index).copied().flatten();
@@ -3043,6 +3084,7 @@ impl Regs {
             channels,
             inputs,
             ti1_sources,
+            etr_sources,
             requests,
             acknowledged: None,
             burst_by_dma: false,
@@ -3565,7 +3607,11 @@ impl Regs {
         if index == 0 && self.cr2 & TI1S != 0 {
             return Line::new(&self.inputs[..self.inputs.len().min(3)]);
         }
-        let selected = if self.caps.ti1_rmp.is_empty() { self.tisel } else { self.or1 };
+        let selected = match self.tisel {
+            _ if !self.caps.ti1_rmp.is_empty() => self.or1,
+            HSE_32_TISEL if self.caps.or1 && self.or1 & HSE32EN == 0 => HSE_32_OFF,
+            selected => selected,
+        };
         let source = self.ti1_sources.iter().find(|&&(value, _)| index == 0 && value == selected);
         Line::new(&[source.map_or(self.inputs[index], |&(_, net)| net)])
     }
@@ -4271,6 +4317,9 @@ impl Regs {
             }
             reg::AF1 if caps.af1.is_some() => self.af1_write(value, cx)?,
             reg::AF2 if caps.af2 != 0 => self.af2_write(value, cx)?,
+            reg::OR1 if caps.or1 && caps.generation == Generation::Second => {
+                self.hse32en_write(value)?;
+            }
             reg::OR1 if caps.or1 => self.or1_write(value)?,
             reg::OR if caps.remapped() => {
                 if let Some(&(_, what)) = caps.remaps.iter().find(|(mask, _)| value & mask != 0) {
@@ -4294,8 +4343,7 @@ impl Regs {
         self.cr1 | if self.down { DIR } else { 0 }
     }
 
-    /// Take a write of TIMx_AF1, whose ETR sources and break comparators are
-    /// refused.
+    /// Take a write of TIMx_AF1, whose break comparators are refused.
     fn af1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let caps = self.caps;
         reserved(value, caps.af1.unwrap_or(0), "a reserved bit of TIMx_AF1")?;
@@ -4305,14 +4353,12 @@ impl Regs {
             return Ok(());
         }
         let etrsel = (value & ETRSEL) >> ETRSEL.trailing_zeros();
-        if etrsel != 0 {
-            let source = caps.etr_sources.iter().find(|&&(source, _)| source == etrsel);
-            return Err(PeripheralFault::Unmodelled {
-                what: source.map_or("a reserved TIMx_AF1 ETRSEL value", |&(_, what)| what),
-            });
-        }
+        source_check(etrsel, caps.etr_sources, "a reserved TIMx_AF1 ETRSEL value")?;
         if value & caps.break_comparators != 0 {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
+        }
+        if (value ^ self.af1) & ETRSEL != 0 {
+            self.etr_select(etrsel)?;
         }
         self.af1 = value;
         self.look_at_breaks(cx);
@@ -4334,7 +4380,18 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of TIMx_OR1.
+    /// Take a write of TIMx_OR1 of the second generation: HSE32EN (RM0456 rev 7
+    /// section 56.8.20).
+    fn hse32en_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        reserved(value, HSE32EN, "a reserved bit of TIMx_OR1")?;
+        if self.tisel == HSE_32_TISEL {
+            self.ti1_free_check(value != self.or1)?;
+        }
+        self.or1 = value;
+        Ok(())
+    }
+
+    /// Take a write of TIMx_OR1 of the first generation.
     ///
     /// OCREF clear, which OCREF_CLR selects a comparator for, is refused, so
     /// the selection is kept. 10, COMP3, is on the G0B1 and G0C1 only, and 11

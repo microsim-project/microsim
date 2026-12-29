@@ -1449,3 +1449,25 @@ fn a_reset_ends_the_request_of_pwr_s3wu() {
         assert_eq!(b.read(ISPR2), pending);
     }
 }
+
+/// RM0456 rev 7 section 11.6: Stop mode stops every oscillator but the LSI and
+/// the LSE. So it does the clocks for the timers and the LPTIMs to capture,
+/// which come back with the wake-up.
+#[test]
+fn stop_mode_stops_the_clocks_to_capture() {
+    let clock = |b: &Bench, name: &str| {
+        let nets = b.mcu.nets();
+        nets.wave(nets.find(name).unwrap()).clock().is_some()
+    };
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, 1).modify(RCC + rcc::BDCR, 0, 1 << 26);
+    // TIMICSEL.
+    b.set(RCC + rcc::CCIPR1, 0b100 << 29).after(Time::from_ms(1));
+    for name in ["RCC_MSIS", "RCC_MSI_1024", "RCC_LSI"] {
+        assert!(clock(&b, name), "{name}");
+    }
+    b.stop(0);
+    assert!(!clock(&b, "RCC_MSIS") && !clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
+    b.press();
+    assert!(clock(&b, "RCC_MSIS") && clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
+}
