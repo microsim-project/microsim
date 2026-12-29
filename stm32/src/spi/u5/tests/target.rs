@@ -357,7 +357,10 @@ fn a_target_refuses_what_is_not_known() {
         p.clock(start, &bits(0x96, 8));
         if is_fast {
             let refused = what(p.b.stops(start + 20 * HALF));
-            assert_eq!(refused, "an SPI target with an SCK faster than HCLK / 4");
+            assert_eq!(
+                refused,
+                "an SPI target with an SCK faster than a quarter of the clock it runs on"
+            );
         } else {
             p.b.at(start + 20 * HALF);
             assert_eq!(p.b.receive(Size::Byte), 0x96);
@@ -371,7 +374,7 @@ fn a_target_refuses_what_is_not_known() {
         p.b.drive_at(p.sck, false, start + 3 * bit + 1);
     }
     let refused = what(p.b.stops(start + 20 * HALF));
-    assert_eq!(refused, "an SPI target with an SCK faster than HCLK / 4");
+    assert_eq!(refused, "an SPI target with an SCK faster than a quarter of the clock it runs on");
     // SCK off its idle level.
     let mut p = pair(BYTES, comm(0b10), 0);
     p.b.drive_at(p.sck, true, p.b.now() + 1);

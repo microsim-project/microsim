@@ -285,8 +285,8 @@ pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut
 /// Add an I2C interface of the STM32U5.
 ///
 /// RM0456 rev 7 chapter 65 has the C0's I2C, with two vectors as on the F3
-/// (table 186). I2CCLK is the PCLK of its APB, which RCC_CCIPR1 and RCC_CCIPR3
-/// select after reset, and RCC refuses the others. I2C_AUTOCR is new: its
+/// (table 186). I2CCLK is the clock that RCC_CCIPR1 and RCC_CCIPR3 select, the
+/// PCLK of its APB after reset. I2C_AUTOCR is new: its
 /// trigger and its DMA requests for control events are faults, as are
 /// I2C_CR1's FMP and the bits that clear a target's flags. ES0587 rev 6 section
 /// 2.15.2 has the spurious BERR of the F3, and section 2.15.1 the set-up time

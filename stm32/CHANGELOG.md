@@ -15,6 +15,9 @@ What changes for users of `microsim-stm32`.
 - STM32U545: firmware programs the flash by quad-word and by burst, and erases
   pages, banks and all of it, in the times of the datasheet. The core reads one
   bank while the other is busy.
+- STM32U545: the U(S)ARTs, LPUART1, the SPIs and the I2Cs run on the kernel
+  clocks that RCC_CCIPR1 and RCC_CCIPR3 select, among SYSCLK, the HSI16, the LSE
+  and MSIK, where another than PCLK was a fault.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

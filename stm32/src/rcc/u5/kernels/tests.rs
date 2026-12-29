@@ -1,0 +1,153 @@
+//! Tests of the kernel clock selections of the STM32U545, on the whole chip:
+//! RM0456 rev 7 sections 11.8.46 and 11.8.48.
+//!
+//! What the peripherals make of their clocks is in their own tests.
+
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::Time;
+
+use super::super::backup::{LSEON, LSESYSEN};
+use super::super::tests::{chip, pass, read, refusal, write};
+use super::super::{HSION, MSIKON, MSIRGSEL, reg};
+use super::*;
+use crate::stm32u545::Standalone;
+use crate::testing::crystal_place;
+
+const NOT_READY: &str =
+    "the clock of a peripheral whose kernel clock (RCC_CCIPR) is off or not ready";
+const CLOCKED: &str = "a change of a kernel clock in RCC_CCIPR while the peripheral's clock is \
+                       enabled in RCC";
+
+/// RCC_APB2ENR, with USART1's enable, and SPI3's in RCC_APB3ENR (sections
+/// 11.8.35 and 11.8.36).
+const APB2ENR: u32 = 0xA4;
+const USART1EN: u32 = 1 << 14;
+const APB3ENR: u32 = 0xA8;
+const SPI3EN: u32 = 1 << 5;
+
+/// Switch the HSI16 on, and wait until it is ready.
+pub fn hsi16_start(mcu: &mut Standalone) {
+    let cr = read(mcu, reg::CR);
+    write(mcu, reg::CR, cr | HSION).unwrap();
+    pass(mcu, Time::from_us(10));
+}
+
+/// Start the LSE, from a crystal, for the peripherals, and wait until it is
+/// ready.
+pub fn lse_start(mcu: &mut Standalone) {
+    write(mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
+    let ports = read(mcu, reg::AHB2ENR1);
+    write(mcu, reg::AHB2ENR1, ports | 1 << 2).unwrap();
+    // PWR_DBPR's DBP.
+    mcu.write(0x4602_0828, Size::Word, 1).unwrap();
+    crystal_place(mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    write(mcu, reg::BDCR, LSEON).unwrap();
+    pass(mcu, Time::from_ms(2));
+    write(mcu, reg::BDCR, LSEON | LSESYSEN).unwrap();
+    pass(mcu, Time::from_us(100));
+}
+
+/// Set `field` of the register at `offset`, at its lowest bit, to `value`,
+/// with the peripheral at `enable`, a register and a bit, not clocked
+/// meanwhile.
+pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32, value: u32) {
+    let enables = read(mcu, enable.0);
+    write(mcu, enable.0, enables & !enable.1).unwrap();
+    let old = read(mcu, offset);
+    write(mcu, offset, old & !field | value << field.trailing_zeros()).unwrap();
+    write(mcu, enable.0, enables | enable.1).unwrap();
+}
+
+/// Every value of every field reads back, but for LPUART1SEL's 101 to 111,
+/// which are reserved.
+#[test]
+fn the_selections_read_back() {
+    let mut mcu = chip();
+    for selection in SELECTIONS {
+        let offset = [reg::CCIPR1, reg::CCIPR2, reg::CCIPR3][selection.register];
+        let values = (selection.field >> selection.field.trailing_zeros()) + 1;
+        for value in 0..values {
+            let bits = value << selection.field.trailing_zeros();
+            if value < selection.clocks.len() as u32 {
+                write(&mut mcu, offset, bits).unwrap();
+                assert_eq!(read(&mut mcu, offset), bits, "{}", selection.peripheral);
+            } else {
+                assert_eq!(selection.peripheral, "LPUART1");
+                assert_eq!(write(&mut mcu, offset, bits), refusal(RESERVED));
+            }
+        }
+    }
+}
+
+/// A peripheral gets its clock only while its kernel clock is ready, and keeps
+/// both that and the selection as they are from then on.
+#[test]
+fn hsi16_has_to_run_while_it_clocks_a_peripheral() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::CCIPR1, 0b10).unwrap();
+    assert_eq!(write(&mut mcu, APB2ENR, USART1EN), refusal(NOT_READY));
+    let cr = read(&mut mcu, reg::CR);
+    write(&mut mcu, reg::CR, cr | HSION).unwrap();
+    assert_eq!(write(&mut mcu, APB2ENR, USART1EN), refusal(NOT_READY), "not ready yet");
+    assert_eq!(read(&mut mcu, APB2ENR), 0);
+    pass(&mut mcu, Time::from_us(10));
+    write(&mut mcu, APB2ENR, USART1EN).unwrap();
+    assert_eq!(write(&mut mcu, reg::CCIPR1, 0b01), refusal(CLOCKED));
+    write(&mut mcu, reg::CCIPR1, 0b10 | 0b01 << 4).unwrap();
+    let what = "switching off the HSI16 while a peripheral with it as kernel clock is clocked in \
+                RCC";
+    assert_eq!(write(&mut mcu, reg::CR, cr), refusal(what));
+    write(&mut mcu, APB2ENR, 0).unwrap();
+    write(&mut mcu, reg::CR, cr).unwrap();
+}
+
+/// The same for MSIK, whose range may not change either.
+#[test]
+fn msik_keeps_its_range_while_it_clocks_a_peripheral() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::CCIPR3, 0b11 << 3).unwrap();
+    write(&mut mcu, APB3ENR, SPI3EN).unwrap();
+    let cr = read(&mut mcu, reg::CR);
+    let slower = 0x4500_0000 | MSIRGSEL;
+    assert_eq!(write(&mut mcu, reg::CR, cr & !MSIKON), refusal(super::super::MSIK_USED));
+    assert_eq!(write(&mut mcu, reg::ICSCR1, slower), refusal(super::super::MSIK_USED));
+    write(&mut mcu, APB3ENR, 0).unwrap();
+    write(&mut mcu, reg::ICSCR1, slower).unwrap();
+    write(&mut mcu, reg::CR, cr & !MSIKON).unwrap();
+    pass(&mut mcu, Time::from_us(10));
+    assert_eq!(write(&mut mcu, APB3ENR, SPI3EN), refusal(NOT_READY));
+}
+
+/// The same for the LSE, which reaches peripherals with LSESYSEN.
+///
+/// RM0456 rev 7 section 11.4.7.
+#[test]
+fn a_peripheral_on_the_lse_needs_lsesysen() {
+    let mut mcu = chip();
+    lse_start(&mut mcu);
+    write(&mut mcu, reg::BDCR, LSEON).unwrap();
+    write(&mut mcu, reg::CCIPR1, 0b11).unwrap();
+    assert_eq!(write(&mut mcu, APB2ENR, USART1EN), refusal(NOT_READY));
+    write(&mut mcu, reg::BDCR, LSEON | LSESYSEN).unwrap();
+    pass(&mut mcu, Time::from_us(100));
+    write(&mut mcu, APB2ENR, USART1EN).unwrap();
+    let what = "switching off the LSE while a peripheral with it as kernel clock is clocked in RCC";
+    for value in [LSEON, 0] {
+        assert_eq!(write(&mut mcu, reg::BDCR, value), refusal(what));
+    }
+    write(&mut mcu, APB2ENR, 0).unwrap();
+    write(&mut mcu, reg::BDCR, 0).unwrap();
+}
+
+/// Section 11.8.46: "Reset value: 0x0000 0000", which selects PCLK.
+#[test]
+fn a_reset_puts_the_selections_back() {
+    let mut mcu = chip();
+    hsi16_start(&mut mcu);
+    write(&mut mcu, reg::CCIPR1, 0b10).unwrap();
+    write(&mut mcu, APB2ENR, USART1EN).unwrap();
+    mcu.reset(Reset::Software).unwrap();
+    pass(&mut mcu, Time::from_us(1));
+    assert_eq!(read(&mut mcu, reg::CCIPR1), 0);
+    write(&mut mcu, APB2ENR, USART1EN).unwrap();
+}

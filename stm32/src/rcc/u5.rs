@@ -53,9 +53,9 @@
 // it enables a peripheral's clock, before it accesses the peripheral. The model
 // allows it at once. Measure on hardware what an access sooner does.
 //!
-//! The registers RCC_CCIPR1 to RCC_CCIPR3 are kept. They select the kernel
-//! clocks of peripherals. A U(S)ART's or an SPI's stays its PCLK, and
-//! SysTick's HCLK / 8.
+//! RCC_CCIPR1 to RCC_CCIPR3 select the kernel clocks of peripherals: see
+//! [`kernels`]. An LPTIM's stays the one after reset, and SysTick's HCLK / 8.
+//! The selections of peripherals without a model are kept.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
 //! reset sources "act on the NRST pin" (section 11.3.2), so each sets PINRSTF
@@ -91,6 +91,7 @@ use microsim_core::sim::{Rate, Time};
 
 use self::backup::Backup;
 use self::hse::Hse;
+use self::kernels::{Ccipr, Kernels, Ready, Source};
 use self::pll::{FROM_HSE, FROM_HSI16, FROM_MSIS, Pll};
 use super::lanes;
 use crate::gate::{self, Gate};
@@ -101,6 +102,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 mod backup;
 mod hse;
+pub mod kernels;
 pub mod pll;
 
 pub mod reg {
@@ -295,17 +297,6 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;
-/// USART1SEL, USART3SEL, UART4SEL and UART5SEL in RCC_CCIPR1, and LPUART1SEL in
-/// RCC_CCIPR3. PCLK is 0.
-const USARTSEL: u32 = 0b11 | 0b11_1111 << 4;
-const LPUART1SEL: u32 = 0b111;
-/// SPI1SEL and SPI2SEL in RCC_CCIPR1 and SPI3SEL in RCC_CCIPR3. PCLK is 0.
-const SPI12SEL: u32 = 0b11 << 20 | 0b11 << 16;
-const SPI3SEL: u32 = 0b11 << 3;
-/// I2C1SEL, I2C2SEL and I2C4SEL in RCC_CCIPR1 and I2C3SEL in RCC_CCIPR3. PCLK
-/// is 0.
-const I2C124SEL: u32 = 0b11_1111 << 10;
-const I2C3SEL: u32 = 0b11 << 6;
 /// LPTIM2SEL in RCC_CCIPR1, of which 0 is PCLK1, and LPTIM34SEL and LPTIM1SEL
 /// in RCC_CCIPR3, of which 0 is MSIK.
 const LPTIM2SEL: u32 = 0b11 << 18;
@@ -542,7 +533,9 @@ pub struct Rcc {
     enables: Vec<Enable>,
     resets: PeripheralResets,
     /// RCC_CCIPR1 to RCC_CCIPR3.
-    ccipr: [u32; 3],
+    ccipr: Ccipr,
+    /// The peripherals whose kernel clocks these select.
+    kernels: Kernels,
     csr: u32,
     /// The interrupt line.
     irq: u32,
@@ -551,7 +544,7 @@ pub struct Rcc {
 
 impl Rcc {
     /// RCC as after power-on.
-    fn new(description: &PeripheralDescription, chip: &Description, cx: &Context) -> Rcc {
+    fn new(description: &PeripheralDescription, chip: &Description, cx: &mut Context) -> Rcc {
         let mut enables: Vec<Enable> = vec![];
         for gate in &chip.gates {
             let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
@@ -594,6 +587,7 @@ impl Rcc {
             enables,
             resets: PeripheralResets::with(chip, &peripheral_reset::U5),
             ccipr: [0; 3],
+            kernels: Kernels::new(cx),
             csr: CSR_RESET | flags(Reset::PowerOn),
             // The other interrupt, RCC_S, is secure code's.
             irq: description.interrupts[0],
@@ -709,6 +703,11 @@ impl Rcc {
         shared.msik = self.msik.started().map(|_| self.msik.clone());
     }
 
+    /// Whether MSIK clocks a peripheral.
+    fn is_msik_used(&self, cx: &BusCx) -> bool {
+        cx.shared::<Shared>().on_msik > 0 || self.kernels.is_used(Source::Msik, &self.ccipr, cx)
+    }
+
     /// The oscillator that `sw` asks for as the system clock, if it is there.
     fn source(&self, sw: u32) -> Option<&Oscillator> {
         match sw {
@@ -815,6 +814,13 @@ impl Rcc {
             None if changed => cx.frequency_set(cx.cycle, rate),
             _ => {}
         }
+        if changed || tree.sws != self.tree.sws || (tree.cfgr2 ^ self.tree.cfgr2) & HPRE != 0 {
+            let edge = self.hse.edges().filter(|_| tree.sws == HSE);
+            let edge = edge.unwrap_or_else(|| cx.time());
+            let prescaler = hpre(tree.cfgr2);
+            cx.shared_mut::<Shared>().hpre = prescaler;
+            gate::sysclk_follow(gate::sysclk(prescaler, rate.hz, edge), cx);
+        }
         self.tree = tree;
         self.publish(cx);
         ramcfg::check(cx);
@@ -901,8 +907,14 @@ impl Rcc {
         {
             return refused("switching off the source of PLL1 or the booster while it runs");
         }
-        if stops & MSIKON != 0 && cx.shared::<Shared>().on_msik > 0 {
+        if stops & MSIKON != 0 && self.is_msik_used(cx) {
             return refused(MSIK_USED);
+        }
+        if stops & HSION != 0 && self.kernels.is_used(Source::Hsi16, &self.ccipr, cx) {
+            return refused(
+                "switching off the HSI16 while a peripheral with it as kernel clock is clocked in \
+                 RCC",
+            );
         }
         // "Before enabling the PLLs, make sure that the reference frequency
         // (refx_ck) provided to the PLL is stable" (section 11.4.6).
@@ -1019,7 +1031,7 @@ impl Rcc {
         if old[0] != new[0] && self.feeds(FROM_MSIS, cx) {
             return refused("a change of the range of MSIS while PLL1 or the booster runs from it");
         }
-        if old[1] != new[1] && cx.shared::<Shared>().on_msik > 0 {
+        if old[1] != new[1] && self.is_msik_used(cx) {
             return refused(MSIK_USED);
         }
         self.switch(tree, cx)?;
@@ -1127,7 +1139,15 @@ impl Rcc {
             return refused("switching off the clock of the flash (RCC_AHB1ENR FLASHEN)");
         }
         let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
-        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
+        let gates: Vec<_> = gates.collect();
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let ready = Ready {
+            hsi16: kernels::ready(Some(&self.hsi16), now),
+            lse: self.backup.lse_sys(now),
+            msik: kernels::ready(Some(&self.msik), now),
+        };
+        self.kernels.open(&gates, &self.ccipr, &ready, cx)?;
+        gate::switch(&gates, cx)?;
         enable.value = value;
         Ok(())
     }
@@ -1170,27 +1190,12 @@ impl Rcc {
             reg::PLL1CFGR => self.pll1cfgr_write(new, cx),
             reg::PLL1DIVR => self.pll1divr_write(new, cx),
             reg::CIER => self.cier_write(new, cx),
-            reg::BDCR => self.backup.write(new, cx),
+            reg::BDCR => {
+                let used = self.kernels.is_used(Source::Lse, &self.ccipr, cx);
+                self.backup.write(new, used, cx)
+            }
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
-            }
-            reg::CCIPR1 if new & USARTSEL != 0 => {
-                refused("a kernel clock of a USART other than PCLK (RCC_CCIPR1)")
-            }
-            reg::CCIPR3 if new & LPUART1SEL != 0 => {
-                refused("a kernel clock of LPUART1 other than PCLK3 (RCC_CCIPR3 LPUART1SEL)")
-            }
-            reg::CCIPR1 if new & SPI12SEL != 0 => {
-                refused("a kernel clock of SPI1 or SPI2 other than PCLK (RCC_CCIPR1)")
-            }
-            reg::CCIPR3 if new & SPI3SEL != 0 => {
-                refused("a kernel clock of SPI3 other than PCLK3 (RCC_CCIPR3 SPI3SEL)")
-            }
-            reg::CCIPR1 if new & I2C124SEL != 0 => {
-                refused("a kernel clock of I2C1, I2C2 or I2C4 other than PCLK1 (RCC_CCIPR1)")
-            }
-            reg::CCIPR3 if new & I2C3SEL != 0 => {
-                refused("a kernel clock of I2C3 other than PCLK3 (RCC_CCIPR3 I2C3SEL)")
             }
             reg::CCIPR1 if new & LPTIM2SEL != 0 => {
                 refused("a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)")
@@ -1206,7 +1211,10 @@ impl Rcc {
                     if new & !CCIPR[index].1 != 0 {
                         return refused(RESERVED);
                     }
-                    self.ccipr[index] = new;
+                    let mut ccipr = self.ccipr;
+                    ccipr[index] = new;
+                    self.kernels.check(&self.ccipr, &ccipr, cx)?;
+                    self.ccipr = ccipr;
                     return Ok(());
                 }
                 if self.resets.read(offset).is_some() {
@@ -1307,6 +1315,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
         self.ccipr = [0; 3];
+        Kernels::reset(cx);
         self.reset_enables();
         self.resets.reset();
         Ok(())

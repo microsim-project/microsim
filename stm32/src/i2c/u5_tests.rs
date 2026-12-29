@@ -16,6 +16,7 @@ use super::tests::{expander, port};
 use super::*;
 use crate::dma::u5 as dma;
 use crate::dma::u5::reg as dma_reg;
+use crate::rcc::u5::kernels::tests::{hsi16_start, select};
 use crate::stm32u545::{Config, Standalone, device};
 
 /// PRESC 0, SCLDEL 4, SDADEL 2, SCLH 15, SCLL 19.
@@ -241,6 +242,39 @@ fn each_i2c_runs_on_its_own_pclk() {
         let edges: Vec<u64> = edges.filter(|&cycle| cycle > start).take(3).collect();
         assert_eq!(edges[1] - edges[0], 23 * divider, "low");
         assert_eq!(edges[2] - edges[1], 19 * divider, "high");
+    }
+}
+
+/// RM0456 rev 7 sections 11.8.46 and 11.8.48: 01 selects SYSCLK, 10 the HSI16
+/// and 11 MSIK, here at 2 MHz, whatever the prescaler of the APB.
+///
+/// With PRESC at 4, SCL is low for 20 times 5 cycles and high for 16 times 5,
+/// and 3 cycles more each.
+#[test]
+fn each_i2c_runs_on_the_kernel_clock_that_rcc_selects() {
+    let fields = [(0xE0, 0b11 << 10), (0xE0, 0b11 << 12), (0xE8, 0b11 << 6), (0xE0, 0b11 << 14)];
+    for (i2c, (register, field)) in [I2C1, I2C2, I2C3, I2C4].into_iter().zip(fields) {
+        for (value, presc, ns) in [(0b01, 0, 250.0), (0b10, 4, 62.5), (0b11, 0, 500.0)] {
+            let mut b = bench(&i2c);
+            // RCC_ICSCR1, with MSIK in range 5, 2 MHz.
+            b.poke(RCC + 0x08, 0x4580_0000);
+            hsi16_start(&mut b.mcu);
+            b.or(CFGR2, 0b100 << 4).or(CFGR3, 0b100 << 4);
+            select(&mut b.mcu, (i2c.enable.0 - RCC, i2c.enable.1), register, field, value);
+            b.set(reg::TIMINGR, TIMING | presc << 28).set(reg::CR1, PE);
+            let start = b.mcu.sim.now();
+            b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START).until(TXIS);
+            let history = b.mcu.nets().history(b.scl).iter();
+            let edges: Vec<_> = history.map(|edge| edge.0).filter(|&time| time > start).collect();
+            for (index, cycles) in [20, 16].into_iter().enumerate() {
+                let cycles = f64::from(cycles * (presc + 1) + 3);
+                let took = (edges[index + 1] - edges[index]).as_ps() as f64 / 1000.0;
+                assert!((took - cycles * ns).abs() < 1.0, "{value:b}: {took} ns");
+            }
+            b.set(reg::TXDR, 0x5A).until(STOPF);
+            assert_eq!(port(b.mcu.nets(), &b.p), 0x5A);
+            b.clean();
+        }
     }
 }
 

@@ -14,6 +14,7 @@ use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 
 use super::*;
+use crate::rcc::u5::kernels::tests::{hsi16_start, select};
 use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
@@ -310,6 +311,35 @@ const fn mask(count: u32) -> u32 {
 /// The `count` low bits of `value`, the highest first.
 fn bits(value: u32, count: u32) -> Vec<u8> {
     (0..count).rev().map(|bit| (value >> bit & 1) as u8).collect()
+}
+
+// ---- the kernel clock ----
+
+/// RM0456 rev 7 section 11.8.46: 01 selects SYSCLK, 10 the HSI16 and 11 MSIK as
+/// SPI1's kernel clock. Section 68.8.3: MBR 100 divides it by 32, whatever the
+/// prescaler of the APB.
+#[test]
+fn a_controller_runs_on_the_kernel_clock_that_rcc_selects() {
+    for (value, half_ns) in [(0b01, 4_000), (0b10, 1_000), (0b11, 8_000)] {
+        let mut b = bench();
+        // RCC_ICSCR1, with MSIK in range 5, 2 MHz, and PPRE2 at 2.
+        b.poke(0x4602_0C08, 0x4580_0000).or(CFGR2, 0b100 << 8);
+        hsi16_start(&mut b.mcu);
+        select(&mut b.mcu, (0xA4, SPI1EN), 0xE0, 0b11 << 20, value);
+        b.configure(4 << 28 | 7 << 16 | 7, CONTROLLER, 2).enable(0);
+        b.send(Size::Half, 0xC5_3A);
+        let start = b.mcu.sim.now();
+        b.start();
+        b.until(EOT);
+        let history = b.mcu.nets().history(b.sck).iter();
+        let edges: Vec<_> = history.map(|edge| edge.0).filter(|&time| time > start).collect();
+        assert!(edges.len() >= 31, "{}", edges.len());
+        for pair in edges.windows(2) {
+            assert_eq!((pair[1] - pair[0]).as_ps(), half_ns * 1000, "{value:b}");
+        }
+        assert_eq!(b.receive(Size::Half), 0xC5_3A);
+        b.clean();
+    }
 }
 
 // ---- frames ----

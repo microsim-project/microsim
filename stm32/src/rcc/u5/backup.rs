@@ -73,24 +73,30 @@ impl Backup {
     }
 
     /// Whether the LSE has been ready with LSESYSEN set for two of its cycles.
-    fn lse_sys_ready(&self, now: Time) -> bool {
+    fn is_lse_sys_ready(&self, now: Time) -> bool {
         let cycles = Time::from_ps(2 * 1_000_000_000_000 / crystal::LSE_HZ);
         let since = self.lse_ready_at().map(|at| at.max(self.lse_sys_since));
         self.bdcr & LSESYSEN != 0 && since.is_some_and(|since| now >= since + cycles)
+    }
+
+    /// The LSE as the peripherals get it, once LSESYSRDY is set.
+    pub fn lse_sys(&self, now: Time) -> Option<&Oscillator> {
+        self.lse.as_ref().filter(|_| self.is_lse_sys_ready(now))
     }
 
     /// RCC_BDCR as it reads at `now`.
     pub fn read(&self, now: Time, shared: &Shared) -> u32 {
         let flags = [
             (LSERDY, self.lse_ready(now)),
-            (LSESYSRDY, self.lse_sys_ready(now)),
+            (LSESYSRDY, self.is_lse_sys_ready(now)),
             (LSIRDY, shared.lsi.ready(now)),
         ];
         flags.iter().filter(|(_, is_set)| *is_set).fold(self.bdcr, |bdcr, (flag, _)| bdcr | flag)
     }
 
-    /// Take a new RCC_BDCR, with DBP set.
-    pub fn write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Take a new RCC_BDCR, with DBP set. `used` tells whether a peripheral has
+    /// the LSE as its kernel clock.
+    pub fn write(&mut self, value: u32, used: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         for (bits, what) in [
             (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
             (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
@@ -120,6 +126,12 @@ impl Backup {
             value = value & LSESYSEN | BDRST;
         }
         let (starts, stops) = (value & !self.bdcr, self.bdcr & !value);
+        if used && stops & (LSEON | LSESYSEN) != 0 {
+            return refused(
+                "switching off the LSE while a peripheral with it as kernel clock is clocked in \
+                 RCC",
+            );
+        }
         let lse_is_off = self.bdcr & LSEON == 0 && !self.lse_ready(now);
         if (value ^ self.bdcr) & LSEDRV != 0 && !lse_is_off {
             return refused("a change of RCC_BDCR's LSEDRV before LSEON and LSERDY are clear");

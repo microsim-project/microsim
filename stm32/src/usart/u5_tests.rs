@@ -4,11 +4,13 @@
 //! HCLK is the MSIS of 4 MHz. PCLK1 is a half of it, PCLK2 a quarter and PCLK3
 //! an eighth.
 
+use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, Lines};
 
 use super::*;
+use crate::rcc::u5::kernels::tests::{hsi16_start, lse_start, select};
 use crate::rcc::u5::tests::{chip, pass, refusal_of};
 use crate::stm32u545::Standalone;
 
@@ -182,6 +184,116 @@ fn each_instance_sends_on_the_pclk_of_its_apb() {
         let expected = [low, high, low, high, low, high, low, high, low];
         assert_eq!(b.sends(0x55, bit), expected, "{name}");
     }
+}
+
+/// RM0456 rev 7 sections 11.8.46 and 11.8.48: 01 selects SYSCLK, 10 the HSI16
+/// and 11 the LSE, and for LPUART1 100 MSIK. SYSCLK and MSIK run at 4 MHz.
+#[test]
+fn each_instance_sends_on_the_kernel_clock_that_rcc_selects() {
+    let fields = [(0xE0, 0b11), (0xE0, 0b11 << 4), (0xE0, 0b11 << 6), (0xE0, 0b11 << 8), (0xE8, 7)];
+    for (instance, (register, field)) in ALL.into_iter().zip(fields) {
+        let clocks = [(0b01, 4_000_000), (0b10, 16_000_000), (0b11, 32_768), (0b100, 4_000_000)];
+        let (name, enable) = (instance.name, (instance.enable.0, 1 << instance.enable.1));
+        let mut b = bench(instance);
+        hsi16_start(&mut b.mcu);
+        lse_start(&mut b.mcu);
+        for (value, hz) in clocks {
+            if value == 0b100 && name != "LPUART1" {
+                continue;
+            }
+            select(&mut b.mcu, enable, register, field, value);
+            b.set(reg::CR1, 0);
+            b.enable(TE);
+            let start = b.mcu.sim.now();
+            b.set(reg::TDR, 0x55);
+            pass(&mut b.mcu, Time::from_ps(16 * 25 * (1_000_000_000_000 / hz)));
+            let history = b.mcu.nets().history(b.tx).iter();
+            let edges: Vec<_> = history.filter(|edge| edge.0 > start).map(|edge| edge.0).collect();
+            assert_eq!(edges.len(), 10, "{name} {value:b}");
+            let bit = 16 * 1_000_000_000_000 / hz;
+            for (index, &edge) in edges.iter().enumerate() {
+                let off = (edge - edges[0]).as_ps().abs_diff(index as u64 * bit);
+                assert!(off < 1000, "{name} {value:b}: bit {index} is {off} ps off");
+            }
+            b.set(reg::CR1, 0);
+        }
+    }
+}
+
+/// SYSCLK comes from before the AHB prescaler (RM0456 rev 7 figure 38), so HPRE
+/// changes HCLK, but not the bits of a USART on SYSCLK, also while it sends.
+#[test]
+fn a_usart_on_sysclk_does_not_follow_the_ahb_prescaler() {
+    let mut b = bench(USART3);
+    select(&mut b.mcu, (USART3.enable.0, 1 << USART3.enable.1), 0xE0, 0b11 << 4, 0b01);
+    b.enable(TE);
+    let start = b.mcu.sim.now();
+    b.set(reg::TDR, 0x55);
+    pass(&mut b.mcu, Time::from_us(50));
+    // RCC_CFGR2's HPRE at 1001, 4.
+    let old = b.mcu.read(RCC + 0x20, Size::Word).unwrap();
+    b.mcu.write(RCC + 0x20, Size::Word, old | 0b1001).unwrap();
+    pass(&mut b.mcu, Time::from_us(50));
+    b.set(reg::TDR, 0x55);
+    pass(&mut b.mcu, Time::from_us(80));
+    let history = b.mcu.nets().history(b.tx).iter();
+    let edges: Vec<_> = history.filter(|edge| edge.0 > start).map(|edge| edge.0).collect();
+    assert_eq!(edges.len(), 20);
+    for frame in edges.chunks(10) {
+        for pair in frame.windows(2) {
+            assert_eq!(pair[1] - pair[0], Time::from_us(4));
+        }
+    }
+}
+
+/// A reset puts SYSCLK back to 4 MHz (RM0456 rev 7 section 11.4.9), here from
+/// 2 MHz with an AHB prescaler, and a USART that is put on it after that runs
+/// at 4 MHz.
+#[test]
+fn after_a_reset_sysclk_runs_a_usart_at_4_mhz() {
+    let mut b = bench(USART3);
+    for (register, value) in [(0x20, 0b1000), (0x08, 0x5480_0000)] {
+        let old = b.mcu.read(RCC + register, Size::Word).unwrap();
+        b.mcu.write(RCC + register, Size::Word, old & 0xFFFF | value).unwrap();
+        pass(&mut b.mcu, Time::from_us(10));
+    }
+    b.mcu.reset(Reset::Software).unwrap();
+    pass(&mut b.mcu, Time::from_us(1));
+    let enable = (USART3.enable.0, 1 << USART3.enable.1);
+    select(&mut b.mcu, enable, 0xE0, 0b11 << 4, 0b01);
+    b.enable(TE);
+    // The idle frame that TE sends.
+    pass(&mut b.mcu, Time::from_us(50));
+    b.set(reg::TDR, 0x55);
+    // The pins are inputs after the reset, so TC tells how long a frame takes:
+    // 10 bits of 4 µs.
+    let mut took = Time::ZERO;
+    let start = b.mcu.sim.now();
+    while b.read(reg::ISR) & TC == 0 && took < Time::from_us(100) {
+        pass(&mut b.mcu, Time::from_us(1));
+        took = b.mcu.sim.now() - start;
+    }
+    assert!(took >= Time::from_us(38) && took <= Time::from_us(43), "{took:?}");
+}
+
+/// On the HSI16, a USART receives with an HCLK that is slower.
+#[test]
+fn an_instance_receives_on_the_hsi16() {
+    let mut b = bench(USART1);
+    hsi16_start(&mut b.mcu);
+    select(&mut b.mcu, (USART1.enable.0, 1 << USART1.enable.1), 0xE0, 0b11, 0b10);
+    b.enable(RE | RXNEIE);
+    let start = b.mcu.sim.now() + Time::from_us(1);
+    b.mcu.advance_to(start).unwrap();
+    for index in 0..10 {
+        assert!(!b.requested(), "before bit {index}");
+        let high = (0xA3 << 1 | 1 << 9) >> index & 1 != 0;
+        b.mcu.drive(b.sender, if high { Drive::High } else { Drive::Low });
+        b.mcu.advance_to(start + Time::from_us(index + 1)).unwrap();
+    }
+    assert!(b.requested());
+    assert_eq!(b.read(reg::ISR) & (RXNE | FE | NE | ORE), RXNE);
+    assert_eq!(b.read(reg::RDR), 0xA3);
 }
 
 /// RM0456 rev 7 table 186: each instance has a vector of its own.

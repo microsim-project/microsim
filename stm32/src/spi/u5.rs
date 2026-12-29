@@ -38,8 +38,8 @@
 // is re-enabled". The model takes the latter, the more specific.
 // TODO: check on hardware.
 //!
-//! Timing: SCK runs at PCLK / 2^(MBR + 1), the kernel clock that RCC has after
-//! a reset. RCC refuses the others. A transfer starts the cycle after CSTART,
+//! Timing: SCK runs at the kernel clock that RCC selects / 2^(MBR + 1), PCLK
+//! after a reset. A transfer starts the cycle after CSTART,
 //! or after the data are in TxFIFO. With CPHA clear, MOSI has the first bit
 //! from the start and SCK its first edge half a period later. With CPHA set,
 //! that edge shifts the first bit out. MISO is read as it was at the capture
@@ -378,7 +378,8 @@ pub struct Regs {
     closing: bool,
     crc: Crc,
     target: Target,
-    /// HCLK cycles per PCLK period, from when SPE was set.
+    /// Cycles of the SPI's clock domain per kernel clock cycle, from when SPE
+    /// was set: HCLK cycles per PCLK period, or 1 on another kernel clock.
     pclk: u64,
     /// Counts SPE being set or cleared, so that a run of frames can tell that
     /// SPE was cleared since it began.
@@ -761,7 +762,11 @@ impl Regs {
         let on = self.is_on();
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.pclk_hold(on);
-        self.pclk = shared.clocks.divider(self.apb);
+        // On another kernel clock it counts each cycle of its clock domain.
+        self.pclk = match shared.gates.on_own_clock(self.gate) {
+            true => 1,
+            false => shared.clocks.divider(self.apb),
+        };
         self.enabled += 1;
         self.cr1 &= !CSTART;
         if on {

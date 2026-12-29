@@ -3,8 +3,9 @@
 //! A target is selected while its internal NSS is active: SSI with SSM, and
 //! otherwise the pin, from the first time that it becomes active with SPE set
 //! (section 68.4.11). It follows SCK, its data and NSS as the GPIO passes them
-//! on, at edges of HCLK, and sees nothing while it is not selected. An SCK
-//! faster than HCLK / 4 is a fault, as the model cannot follow it, where the
+//! on, at edges of HCLK, or of its kernel clock if that is not PCLK, and sees
+//! nothing while it is not selected. An SCK faster than a quarter of that clock
+//! is a fault, as the model cannot follow it, where the
 //! chip has SCK clock the shift register itself.
 //!
 //! The first edge of SCK takes a frame from TxFIFO, and the edge that captures
@@ -305,7 +306,9 @@ impl Regs {
         let taken = cycle(time) - cycle(self.target.first_edge);
         let periods = u64::from(self.target.frame.bits - 1);
         if taken < 4 * periods {
-            return refused("an SPI target with an SCK faster than HCLK / 4");
+            return refused(
+                "an SPI target with an SCK faster than a quarter of the clock it runs on",
+            );
         }
         if self.sends() && periods * cx.clock.hz() > fastest(supply::vdd(cx)) * (taken + 1) {
             cx.report(Finding::clock_frequency(self.pins.sck.input, time, BY));

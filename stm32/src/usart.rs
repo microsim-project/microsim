@@ -114,9 +114,9 @@
 //! RM0456 rev 7 table 674 gives both feature sets the prescaler. The U5's have
 //! a register more, USART_AUTOCR, for the autonomous mode, in which a trigger
 //! starts the transmitter in Stop mode. It has no model, so the register keeps
-//! its reset value. The kernel clock is the PCLK of the instance's APB: PCLK2
-//! for USART1, PCLK3 for LPUART1 and PCLK1 for the others (sections 11.8.46 and
-//! 11.8.48). RCC refuses another.
+//! its reset value. RCC selects the kernel clock, which is the PCLK of the
+//! instance's APB after a reset: PCLK2 for USART1, PCLK3 for LPUART1 and PCLK1
+//! for the others (sections 11.8.46 and 11.8.48).
 //!
 //! # The LPUART
 //!
@@ -423,7 +423,7 @@ pub fn lpuart_add(description: &PeripheralDescription, _chip: &Description, cx: 
 }
 
 /// Add a USART or an LPUART of the STM32U5, with its TX and RX signals. Its
-/// kernel clock is the PCLK of its APB.
+/// kernel clock is the PCLK of its APB, or another that RCC selects.
 pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let variant = match description.variant.as_deref() {
