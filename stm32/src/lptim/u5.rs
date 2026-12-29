@@ -77,11 +77,18 @@
 //! An input capture takes the count that the counter had at the input's edge
 //! plus the latency of table 613, once the counter has that.
 //!
+//! # The DMA requests
+//!
+//! With CCxDE set, a capture requests the DMA until LPTIM_CCRx is read, and
+//! with UEDE set an update event does until LPTIM_ARR is written (section
+//! 58.4.21). The latter is a request for a block, which the DMA has to be set
+//! up for.
+//!
 //! # Not modelled, and a fault
 //!
 //! - the inputs from the RTC, TAMP, the comparators and the oscillators
 //! - the filters of the inputs of an LPTIM clocked by Input1
-//! - DMA requests
+//! - Stop mode with a DMA request enabled
 //! - an update event of an encoder that counts down from 0, which the manual
 //!   does not describe, and Input1 and Input2 changing at once
 //! - Stop mode while it is enabled on another clock than the LSI, the LSE and
@@ -118,7 +125,7 @@ use crate::oscillator::Oscillator;
 use crate::rcc::u5::kernels::{self, Selection, Source};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal,
+    dmamux, input_signal,
 };
 
 pub mod reg {
@@ -152,8 +159,10 @@ pub const DIEROK: u32 = 1 << 24;
 /// Of input capture.
 pub const CC1OF: u32 = 1 << 12;
 pub const CC2OF: u32 = 1 << 13;
-/// CC1DE, UEDE and CC2DE in LPTIM_DIER.
-const DMA: u32 = 1 << 16 | 1 << 23 | 1 << 25;
+/// The enables of the DMA requests, in LPTIM_DIER only.
+pub const CC1DE: u32 = 1 << 16;
+pub const UEDE: u32 = 1 << 23;
+pub const CC2DE: u32 = 1 << 25;
 
 /// PWR_CR1's LPMS for Stop 2 mode.
 const STOP_2: u32 = 0b010;
@@ -247,7 +256,17 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         sources.insert((Role::Trigger, *select), cx.signal(signal));
     }
     let apb = crate::clocks::apb_of(chip, name).expect("an LPTIM is on an APB");
-    let regs = Regs::new(description, irq, apb, cx.gate(name), outputs, sources);
+    let mut regs = Regs::new(description, irq, apb, cx.gate(name), outputs, sources);
+    if name != "LPTIM4" {
+        let requests = [("IC1", CC1IF, CC1DE), ("IC2", CC2IF, CC2DE), ("UE", UE, UEDE)];
+        regs.requests = requests
+            .map(|(source, flag, enable)| {
+                let net = cx.signal(&dmamux::request_of(name, source));
+                let driver = cx.sim.driver_add(net, INTERNAL);
+                Request { flag, enable, driver, made: false, driven: None }
+            })
+            .to_vec();
+    }
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -446,6 +465,18 @@ struct Output {
     driven: Option<Drive>,
 }
 
+/// A DMA request (section 58.4.21).
+#[derive(Clone, Copy)]
+struct Request {
+    /// The flag of the event that makes it, and its enable in LPTIM_DIER.
+    flag: u32,
+    enable: u32,
+    driver: DriverId,
+    /// The event has been, and the DMA has yet to answer.
+    made: bool,
+    driven: Option<bool>,
+}
+
 /// The registers and the counter.
 #[derive(Clone)]
 pub struct Regs {
@@ -462,6 +493,8 @@ pub struct Regs {
     told: Hold,
     /// The two channels, or LPTIM4's only output.
     outputs: Vec<Output>,
+    /// The DMA requests, which LPTIM4 does not have.
+    requests: Vec<Request>,
     /// LPTIM1 and LPTIM2 have the encoder.
     encoder: bool,
     /// The sources with a model, by what they are for and the value that
@@ -537,6 +570,7 @@ impl Regs {
             gate,
             told: Hold::Idle,
             outputs,
+            requests: Vec::new(),
             encoder: has_encoder(&description.name),
             sources,
             isr: 0,
@@ -897,6 +931,7 @@ impl Regs {
                 }
                 let (flag, over) = [(CC1IF, CC1OF), (CC2IF, CC2OF)][index];
                 self.isr |= if self.isr & flag != 0 { over } else { flag };
+                self.request(flag);
             }
             Event::Arrival(register) => {
                 let index = self.pending.iter().position(|pending| pending.register == register);
@@ -946,6 +981,7 @@ impl Regs {
             return Ok(());
         }
         self.isr |= UE;
+        self.request(UE);
         self.active = self.preloaded;
         if run.one_shot {
             self.lower();
@@ -954,6 +990,28 @@ impl Regs {
         self.values_check()?;
         self.begin(Run { origin: edge, repetitions: self.active.rcr, ..run });
         Ok(())
+    }
+
+    /// An event sets `flag`, and makes its DMA request if that is enabled.
+    fn request(&mut self, flag: u32) {
+        let dier = self.dier;
+        let requests = self.requests.iter_mut();
+        for request in requests.filter(|request| request.flag == flag) {
+            request.made |= dier & request.enable != 0;
+        }
+    }
+
+    /// Drive the DMA requests. One ends with its flag, which the access that it
+    /// asks for clears, with its enable, and with the LPTIM.
+    fn requests_drive(&mut self, cx: &mut BusCx) {
+        for request in &mut self.requests {
+            request.made &= self.enabled.is_some()
+                && self.isr & request.flag != 0
+                && self.dier & request.enable != 0;
+            if request.driven.replace(request.made) != Some(request.made) {
+                cx.drive(request.driver, if request.made { Drive::High } else { Drive::Low });
+            }
+        }
     }
 
     /// Count from 0.
@@ -1055,6 +1113,7 @@ impl Regs {
 
     /// Drive the outputs, and tell the gate what closing it would do now.
     fn show(&mut self, cx: &mut BusCx) {
+        self.requests_drive(cx);
         for index in 0..self.outputs.len() {
             let drive = self.drive(index);
             let output = &mut self.outputs[index];
@@ -1279,6 +1338,7 @@ impl Regs {
         let bits = match register {
             Value::Arr | Value::Ccr(_) => 0xFFFF,
             Value::Rcr => 0xFF,
+            Value::Dier if self.has_channels() => self.flags() & !DIEROK | CC1DE | CC2DE | UEDE,
             Value::Dier => self.flags() & !DIEROK,
         };
         if matches!(register, Value::Ccr(index) if self.is_capture(index)) {
@@ -1313,8 +1373,11 @@ impl Regs {
     }
 
     fn dier_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if self.has_channels() && value & DMA != 0 {
-            return refused("a DMA request of an LPTIM (LPTIM_DIER UEDE, CC1DE and CC2DE)");
+        // Sections 58.7.8 and 58.7.9: only the register of input capture mode
+        // has CCxDE.
+        let capture = |index: usize, enable: u32| value & enable != 0 && !self.is_capture(index);
+        if self.has_channels() && (capture(0, CC1DE) || capture(1, CC2DE)) {
+            return refused("a DMA request of a channel of an LPTIM that is an output (CCxDE)");
         }
         self.send(Value::Dier, value, cx)
     }
@@ -1368,9 +1431,20 @@ impl Regs {
                         if i == index)
                 };
                 self.due.retain(|&(_, due)| !event(due));
+                self.request_forget([CC1IF, CC2IF][index]);
+                if value & (CC1E | CC1E << 16) == 0 {
+                    self.request_forget(UE);
+                }
             }
         }
         self.inputs_select(cx)
+    }
+
+    /// The DMA request of `flag` ends as CCxE clears: that of the channel, and
+    /// that of the update event with the last channel (section 58.4.21).
+    fn request_forget(&mut self, flag: u32) {
+        let requests = self.requests.iter_mut();
+        requests.filter(|request| request.flag == flag).for_each(|request| request.made = false);
     }
 
     fn cfgr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1385,9 +1459,10 @@ impl Regs {
     }
 
     /// Reading a captured value clears CCxIF (section 58.7.3).
-    fn ccr_read(&mut self, index: usize) -> u32 {
+    fn ccr_read(&mut self, index: usize, cx: &mut BusCx) -> u32 {
         if self.is_capture(index) {
             self.isr &= ![CC1IF, CC2IF][index];
+            self.requests_drive(cx);
         }
         self.written.ccr[index]
     }
@@ -1424,7 +1499,7 @@ impl MemoryMapped for Regs {
                 u32::from(self.enabled.is_some()) | start | reset
             }
             reg::CCMR1 | reg::CCR2 if !self.has_channels() => return refused(NO_CHANNELS),
-            reg::CCR1 => self.ccr_read(0),
+            reg::CCR1 => self.ccr_read(0, cx),
             reg::ARR => self.written.arr,
             reg::CNT => match &self.enabled {
                 Some((kernel, _)) if self.run.is_some() => {
@@ -1435,7 +1510,7 @@ impl MemoryMapped for Regs {
             reg::CFGR2 => self.cfgr2,
             reg::RCR => self.written.rcr,
             reg::CCMR1 => self.ccmr1,
-            reg::CCR2 => self.ccr_read(1),
+            reg::CCR2 => self.ccr_read(1, cx),
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1497,6 +1572,10 @@ impl Registers for Regs {
                 "Stop mode with an LPTIM enabled on another clock than the LSI, the LSE and \
                  Input1, for which it may ask there",
             );
+        }
+        let requests = CC1DE | CC2DE | UEDE;
+        if self.dier_written & requests != 0 {
+            return refused("Stop mode with a DMA request of an LPTIM on (LPTIM_DIER)");
         }
         if self.dier_written != 0 && self.autonomous.is_some_and(|bit| shared.srdamr & bit == 0) {
             return refused(

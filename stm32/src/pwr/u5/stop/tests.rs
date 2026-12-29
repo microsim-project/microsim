@@ -1159,6 +1159,12 @@ fn an_lptim_refuses_a_stop_mode_it_does_not_run_in() {
         b.set(RCC + rcc::SRDAMR, 0b111 << 11 & !LPTIMS[index].4);
         assert_eq!(b.sleep(0), refusal_of(name, asleep));
     }
+    // UEDE.
+    let mut b = lptim_bench(0);
+    b.set(LPTIMS[0].0 + 0x08, 1 << 23).after(Time::from_ms(1));
+    let request = "Stop mode with a DMA request of an LPTIM on (LPTIM_DIER)";
+    assert_eq!(b.sleep(0), refusal_of("LPTIM1", request));
+
     // Without an interrupt, it need not wake the chip.
     let mut b = lptim_bench(0);
     b.set(RCC + rcc::SRDAMR, 0).set(LPTIMS[0].0 + 0x08, 0).after(Time::from_ms(1)).stop(2);

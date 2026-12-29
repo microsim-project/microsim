@@ -7,7 +7,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Cursor, Level, NetId, Nets};
 
 use super::{
-    BNDT, BRC, BRDDEC, BRSDEC, DBX, DDEC, DHX, DINC, DREQ, DTEF, DTEIE, EN, FIFOL, HTF, HTIE,
+    BNDT, BRC, BRDDEC, BREQ, BRSDEC, DBX, DDEC, DHX, DINC, DREQ, DTEF, DTEIE, EN, FIFOL, HTF, HTIE,
     IDLEF, LA, PACK, PAM, SBX, SDEC, SINC, SUSP, SUSPF, SUSPIE, SWREQ, TCF, TCIE, TOF, TOIE,
     TRIGPOL, TRIGSEL, UB1, ULEF, ULEIE, UPDATES, USEF, USEIE,
 };
@@ -404,6 +404,9 @@ impl Channel {
     pub fn needs_request(&self, side: Side) -> bool {
         match side {
             _ if self.software() => false,
+            // Section 17.8.11: with BREQ, the peripheral has a protocol "at a
+            // block level".
+            _ if self.tr2 & BREQ != 0 => side == Side::Source && !self.block_begun,
             // Section 18.4.11: a transfer of the LPDMA, a read and its write,
             // is "granted by the arbiter once", whichever is the peripheral.
             Side::Source if self.half == 0 => true,

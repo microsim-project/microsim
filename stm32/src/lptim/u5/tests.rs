@@ -18,6 +18,7 @@ use crate::rcc::u5::pll_tests::at_160_mhz;
 use crate::rcc::u5::tests::{chip, pass, refusal, refusal_of};
 use crate::stm32u545::{Config, Param, Standalone, device};
 
+mod dma;
 mod inputs;
 
 const RCC: u32 = 0x4602_0C00;
@@ -651,9 +652,6 @@ fn what_has_no_model_is_refused_by_name() {
                     clock";
         lptim.refuses(&mut mcu, reg::CR, ENABLE | RSTARE, what);
         let reserved = "a reserved bit of LPTIM_DIER";
-        let channels = lptim.name != "LPTIM4";
-        let dma = "a DMA request of an LPTIM (LPTIM_DIER UEDE, CC1DE and CC2DE)";
-        lptim.refuses(&mut mcu, reg::DIER, 1 << 23, if channels { dma } else { reserved });
         lptim.refuses(&mut mcu, reg::DIER, DIEROK, reserved);
     }
 }

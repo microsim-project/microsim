@@ -28,7 +28,7 @@ fn pin(mcu: &mut Standalone, pad: &str, af: u32) -> DriverId {
     driver
 }
 
-fn etr(mcu: &mut Standalone) -> DriverId {
+pub(super) fn etr(mcu: &mut Standalone) -> DriverId {
     pin(mcu, "PB6", 1)
 }
 
@@ -45,7 +45,7 @@ fn put(mcu: &mut Standalone, pin: DriverId, high: bool) {
 }
 
 /// `count` pulses on `pin` that are high and low for `cycles` each.
-fn pulses(mcu: &mut Standalone, pin: DriverId, count: u32, cycles: u64) {
+pub(super) fn pulses(mcu: &mut Standalone, pin: DriverId, count: u32, cycles: u64) {
     for _ in 0..count {
         put(mcu, pin, true);
         step(mcu, cycles);
@@ -818,7 +818,7 @@ const INPUTS: u32 = CC1SEL << 16 | CC1SEL;
 /// LPTIM1 counting up to 999, with its channel 1, on PB2, an input that
 /// captures as `ccmr` says. CCxE is set last, after the counter has started
 /// (section 58.4.18). Channel 2 is an input too, and does not capture.
-fn capture(mcu: &mut Standalone, cfgr: u32, ccmr: u32) -> DriverId {
+pub(super) fn capture(mcu: &mut Standalone, cfgr: u32, ccmr: u32) -> DriverId {
     let ch1 = pin(mcu, "PB2", 1);
     let ccmr = INPUTS | ccmr;
     LPTIM1.clock(mcu, true).unwrap();

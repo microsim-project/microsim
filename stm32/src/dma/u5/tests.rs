@@ -618,8 +618,13 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (72, "tim5_cc1 tim5_cc2 tim5_cc3 tim5_cc4 tim5_upd tim5_trg"),
         (78, "tim15_cc1 tim15_upd tim15_trg tim15_com"),
         (82, "tim16_cc1 tim16_upd tim17_cc1 tim17_upd"),
+        (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),
+        (111, "lptim3_ic1 lptim3_ic2"),
     ];
-    let lpdma = [(0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx")];
+    let lpdma = [
+        (0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx"),
+        (11, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim3_ic1 lptim3_ic2 lptim3_ue"),
+    ];
     for (table, manual) in [(GPDMA_REQUESTS, &gpdma[..]), (LPDMA_REQUESTS, &lpdma)] {
         let numbered = |&(first, names): &(u32, &str)| {
             let names: Vec<_> = names.split(' ').map(str::to_owned).collect();
@@ -655,7 +660,7 @@ fn a_request_serves_one_channel() {
     let mut b = Bench::new();
     b.gpdma().as_(0, WORDS, TIM2_UP | BREQ).point(0, SOURCE, DESTINATION, 4);
     let what = b.gpdma().refused(0, reg::CR, EN);
-    assert_eq!(what, "a DMA request by block (BREQ), which only LPTIMs make");
+    assert_eq!(what, "a DMA request by block that is for a burst, or the other way (BREQ)");
 }
 
 /// LPUART1 is on both DMAs, but one of them has to serve it (tables 137 and

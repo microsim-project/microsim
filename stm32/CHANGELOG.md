@@ -69,6 +69,8 @@ What changes for users of `microsim-stm32`.
   transfer starts the counter, or restarts it with TIMOUT. Input1 is counted or
   clocks the LPTIM, in Stop mode too, LPTIM1 and LPTIM2 have the encoder mode,
   and LPTIM1 to LPTIM3 capture the counter at an edge of a channel's pin.
+- STM32U545: a capture or an update event of LPTIM1 to LPTIM3 requests the DMA,
+  the latter for a whole block, with BREQ.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

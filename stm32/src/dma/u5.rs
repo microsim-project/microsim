@@ -24,12 +24,14 @@
 //! have no data, if it loads a next one (sections 17.4.5 to 17.4.9).
 //!
 //! A burst at the peripheral waits for the request that REQSEL selects, or for
-//! none with SWREQ. The U(S)ARTs, LPUART1 and the timers make requests. TRIGSEL
-//! selects a trigger that a block, an item, a link transfer or a burst waits
-//! for. It is the transfer complete event of a channel of either DMA, TRGO of
-//! TIM2 or TIM15, or an output of an LPTIM while that is enabled. A hit during
-//! the transfer that the last one started waits for its end, and one more is
-//! lost and sets TOF (figure 69).
+//! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the timers
+//! and LPTIM1 to LPTIM3 make requests. An update event of an LPTIM requests a
+//! whole block, with BREQ (sections 17.3.4 and 18.3.4). TRIGSEL selects a
+//! trigger that a block, an item, a link transfer or a burst waits for. It is
+//! the transfer complete event of a channel of either DMA, TRGO of TIM2 or
+//! TIM15, or an output of an LPTIM while that is enabled. A hit during the
+//! transfer that the last one started waits for its end, and one more is lost
+//! and sets TOF (figure 69).
 //!
 //! CxTR2's TCEM says after what TCF and HTF rise, and the event goes to the
 //! other channels at the same time, as a pulse of a cycle. A bus error sets
@@ -51,15 +53,16 @@
 //! read-only then. RCC may stop the clock of a DMA. With a channel at work that
 //! is a finding, and the DMA goes on where it was when the clock is back.
 //!
-//! Not modelled, and a fault: a privileged channel, requests by block (BREQ),
-//! which only LPTIMs make, the requests and triggers of peripherals without a
-//! model and of EXTI, two enabled channels for one request, reserved bits, a
-//! linked-list item across the end of its 64 Kbytes, SUSP set in a disabled
-//! channel, RESET of a channel at work that is not suspended, and an enable
-//! without what section 17.4.16 wants after an error, or section 17.4.4 after
-//! an abort. So is an access of the LPDMA to other than SRAM4 and the
-//! peripherals of the SmartRun domain (section 2.1.13). The CPU and the DMAs do
-//! not wait for each other on the bus, and memory takes no wait states.
+//! Not modelled, and a fault: a privileged channel, the update event of LPTIM3
+//! at the GPDMA, of which the manual does not say whether it is for a block,
+//! the requests and triggers of peripherals without a model and of EXTI, two
+//! enabled channels for one request, reserved bits, a linked-list item across
+//! the end of its 64 Kbytes, SUSP set in a disabled channel, RESET of a channel
+//! at work that is not suspended, and an enable without what section 17.4.16
+//! wants after an error, or section 17.4.4 after an abort. So is an access of
+//! the LPDMA to other than SRAM4 and the peripherals of the SmartRun domain
+//! (section 2.1.13). The CPU and the DMAs do not wait for each other on the
+//! bus, and memory takes no wait states.
 // TODO: measure on hardware, as the documents do not settle it: the timing
 // above, also on the bus matrix and with wait states; whether a block starts to
 // read before the one before is written (the model: no); whether the transfer
@@ -348,6 +351,16 @@ const GPDMA_REQUESTS: Requests = &[
     (83, "TIM16", "UP"),
     (84, "TIM17", "CH1"),
     (85, "TIM17", "UP"),
+    (105, "LPTIM1", "IC1"),
+    (106, "LPTIM1", "IC2"),
+    (107, "LPTIM1", "UE"),
+    (108, "LPTIM2", "IC1"),
+    (109, "LPTIM2", "IC2"),
+    (110, "LPTIM2", "UE"),
+    (111, "LPTIM3", "IC1"),
+    (112, "LPTIM3", "IC2"),
+    // 113 is lptim3_ue_dma, which table 138 does not have among the block
+    // requests, while table 149 has it for the LPDMA.
 ];
 
 /// Table 148, for the same.
@@ -358,6 +371,12 @@ const LPDMA_REQUESTS: Requests = &[
     (3, "SPI3", "TX"),
     (4, "I2C3", "RX"),
     (5, "I2C3", "TX"),
+    (11, "LPTIM1", "IC1"),
+    (12, "LPTIM1", "IC2"),
+    (13, "LPTIM1", "UE"),
+    (14, "LPTIM3", "IC1"),
+    (15, "LPTIM3", "IC2"),
+    (16, "LPTIM3", "UE"),
 ];
 
 /// The triggers of table 139 that have a model, but for the transfer complete
@@ -422,6 +441,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             net: cx.signal(&signal),
             // The LPDMA serves none that is acknowledged, and shares the
             // others with the GPDMA.
+            // Tables 138 and 149.
+            block: request == "UE",
             handshake: name.starts_with("TIM").then(|| Line::new(id, signal.clone(), cx)),
             signal,
             published: false,
@@ -565,6 +586,8 @@ struct Request {
     id: u32,
     signal: String,
     net: NetId,
+    /// Whether it is for a block, not for a burst.
+    block: bool,
     /// The acknowledge, for a timer, which holds its request until then.
     handshake: Option<Line>,
     /// Whether this DMA tells the peripherals that it serves it.
@@ -765,15 +788,15 @@ impl Regs {
     /// The request that REQSEL selects for channel `x`, by index.
     fn line_of(&self, x: usize, cx: &mut BusCx) -> Result<usize, &'static str> {
         let tr2 = self.channels[x].tr2;
-        if tr2 & BREQ != 0 {
-            return Err("a DMA request by block (BREQ), which only LPTIMs make");
-        }
         let line = self.requests.iter().position(|request| request.id == tr2 & REQSEL);
         let line = line.ok_or("a DMA request that is reserved or has no model (REQSEL)")?;
         let taken = |(y, other): (usize, &Channel)| y != x && other.line == Some(line);
         // Section 17.4.11: "The user must not assign a same input hardware
         // peripheral GPDMA request … to two different channels".
         let request = &self.requests[line];
+        if request.block != (tr2 & BREQ != 0) {
+            return Err("a DMA request by block that is for a burst, or the other way (BREQ)");
+        }
         let elsewhere =
             !request.published && cx.shared::<Shared>().dma.fixed.contains_key(&request.signal);
         if elsewhere || self.channels.iter().enumerate().any(taken) {
