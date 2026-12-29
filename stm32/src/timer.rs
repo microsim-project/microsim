@@ -344,7 +344,8 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
-//! Not modelled, and a fault when selected: encoder modes 1 and 2, ETR's
+//! Not modelled, and a fault when selected: encoder modes 1 and 2 but on the
+//! second generation, ETR's
 //! sources on the chip, OCREF clear by a comparator, retriggerable one-pulse
 //! mode 2 counting down, a combined PWM mode whose neighbour is not in the
 //! opposite PWM mode, the core's accesses to TIMx_DMAR, which the
@@ -488,6 +489,8 @@ pub const CCPC: u32 = 1 << 0;
 pub const CCUS: u32 = 1 << 2;
 pub const CCDS: u32 = 1 << 3;
 pub const MMS: u32 = 0b111 << 4;
+/// `MMS[3]`, of the second generation.
+pub const MMS_3: u32 = 1 << 25;
 
 /// What TRGO and TRGO2 carry, by MMS and MMS2, whose lower values are the same
 /// (sections 17.4.2 and 18.4.2). From `OC1REF` on it is the OCxREF of each
@@ -499,6 +502,9 @@ mod mms {
     pub const COMPARE_PULSE: u32 = 0b011;
     pub const OC1REF: u32 = 0b100;
     pub const EDGES: u32 = 0b1010;
+    /// The clock of an encoder, 1000 of the second generation's MMS, whose
+    /// fourth bit is apart.
+    pub const ENCODER_CLOCK: u32 = 1 << 4;
 
     /// The channels whose OCxREF gives a pulse as it rises, and as it falls,
     /// for each value from `EDGES` on.
@@ -533,6 +539,9 @@ pub const ETP: u32 = 1 << 15;
 pub const TS: u32 = 0b111 << 4 | 0b11 << 20;
 pub const SMS_3: u32 = 1 << 16;
 pub const ECE: u32 = 1 << 14;
+/// Of the second generation (RM0456 rev 7 section 54.6.3).
+pub const SMSPE: u32 = 1 << 24;
+pub const SMSPS: u32 = 1 << 25;
 
 // TIMx_DIER, sections 18.4.4, 19.4.2 and 20.6.3.
 pub const UIE: u32 = 1 << 0;
@@ -569,6 +578,10 @@ pub const BIF: u32 = 1 << 7;
 pub const B2IF: u32 = 1 << 8;
 /// On the TIM1 and TIM8 of the U5: RM0456 rev 7 section 54.6.5.
 pub const SBIF: u32 = 1 << 13;
+/// The flags of an encoder's change of direction and transition error, of the
+/// second generation, whose enables in TIMx_DIER are at the same bits.
+pub const DIRF: u32 = 1 << 21;
+pub const TERRF: u32 = 1 << 23;
 /// The flags of the breaks, whose interrupts BIE enables.
 const BREAK_FLAGS: u32 = BIF | B2IF | SBIF;
 
@@ -2711,6 +2724,9 @@ struct TriggerOutput {
 impl TriggerOutput {
     /// What it carries with TIMx_CR2 at `cr2`: see [`mms`].
     fn mode(&self, cr2: u32) -> u32 {
+        if self.field == MMS && cr2 & MMS_3 != 0 {
+            return mms::ENCODER_CLOCK;
+        }
         (cr2 & self.field) >> self.field.trailing_zeros()
     }
 }
@@ -2887,7 +2903,7 @@ impl Channel {
 /// The flags of TIMx_SR that request the interrupt, each at the bit of its
 /// enable in TIMx_DIER: UIF, CC1IF to CC4IF, COMIF, TIF and BIF. A timer
 /// without a flag refuses its enable.
-const INTERRUPT_FLAGS: u32 = 0xFF;
+const INTERRUPT_FLAGS: u32 = 0xFF | DIRF | TERRF;
 
 /// The flags that TIM1 requests its capture/compare interrupt with rather
 /// than the other (RM0490 rev 6 table 56).
@@ -2932,6 +2948,7 @@ pub struct Regs {
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
+    /// TIMx_SMCR as it acts. [`slave::Controller`] has it as it was written.
     smcr: u32,
     slave: slave::Controller,
     dier: u32,
@@ -2982,7 +2999,7 @@ pub struct Regs {
     psc_now: u32,
     arr_now: u32,
     /// The cycle at which each flag of TIMx_SR was set, by bit.
-    raised_at: [u64; 18],
+    raised_at: [u64; 24],
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
     /// The clock tree keeps it while CEN is.
     ck_psc: u64,
@@ -3140,7 +3157,7 @@ impl Regs {
             arr: caps.reload,
             psc_now: 0,
             arr_now: caps.reload,
-            raised_at: [0; 18],
+            raised_at: [0; 24],
             ck_psc: 1,
             held: false,
             told: Hold::Idle,
@@ -3318,7 +3335,7 @@ impl Regs {
         let before = std::mem::replace(&mut self.refs_seen, refs);
         for trigger in &mut self.triggers {
             let mode = trigger.mode(self.cr2);
-            if mode >= mms::EDGES {
+            if (mms::EDGES..mms::ENCODER_CLOCK).contains(&mode) {
                 let (rising, falling) = mms::PULSES[(mode - mms::EDGES) as usize];
                 let to =
                     |high: bool| move |&n: &usize| refs[n - 1] == high && before[n - 1] != high;
@@ -3346,6 +3363,7 @@ impl Regs {
         self.acknowledges_follow(cx);
         self.inputs_follow(cx);
         self.sync(cx.cycle);
+        self.sms_take(cx);
         self.clock_hold(cx);
     }
 
@@ -3463,6 +3481,7 @@ impl Regs {
         };
         if wrapped && self.repeated() && self.cr1 & UDIS == 0 {
             self.update();
+            self.slave.sms_due = true;
             self.pulse_trigger(mms::UPDATE, cycle);
             self.raise(UIF, cycle);
         }
@@ -3724,6 +3743,7 @@ impl Regs {
         for (time, event) in events {
             let cycle = cx.clock.edge_at_or_after(time);
             self.sync(cycle);
+            self.sms_take(cx);
             match event {
                 Event::Capture(index, level) => {
                     self.input_changed(index, time, level, cycle, cx);
@@ -3742,6 +3762,7 @@ impl Regs {
                     }
                 }
             }
+            self.sms_take(cx);
         }
     }
 
@@ -4085,7 +4106,7 @@ impl Regs {
     /// access. The counter must be synced to `cycle`.
     fn next_wake(&self, cycle: u64) -> Option<u64> {
         let event = self.next_tick.map(|next| next + (self.ticks_to_event() - 1) * self.period());
-        let pending = (0..9)
+        let pending = (0..self.raised_at.len())
             .filter(|&bit| self.pending() & 1 << bit != 0)
             .map(|bit| self.raised_at[bit])
             .filter(|&raised| raised >= cycle)
@@ -4305,7 +4326,7 @@ impl Regs {
         Ok(match self.place(offset)? {
             reg::CR1 => self.control(),
             reg::CR2 if caps.cr2 != 0 => self.cr2,
-            reg::SMCR if caps.slave() || caps.null_smcr => self.smcr,
+            reg::SMCR if caps.slave() || caps.null_smcr => self.slave.smcr_preload,
             reg::DCR if caps.burst => self.dcr,
             reg::AF1 if caps.af1.is_some() => self.af1,
             reg::OR1 if caps.or1 || caps.remapped() => self.or1,
@@ -4523,6 +4544,9 @@ impl Regs {
             });
         }
         if value & UG != 0 {
+            if self.sms_waits() && self.cr1 & UDIS == 0 {
+                return Err(PeripheralFault::Unmodelled { what: slave::UNCLEAR_SMS });
+            }
             self.update_generate(cx.cycle);
             self.clock_hold(cx);
         }
@@ -4696,7 +4720,9 @@ impl Regs {
         } else if (self.cr2 ^ value) & TI1S != 0 && self.follows_ti1() {
             // The manuals do not say what an edge that the switch makes does.
             "changing TIMx_CR2 TI1S while the timer follows TI1"
-        } else if !self.has_trigger((value & MMS) >> MMS.trailing_zeros()) {
+        } else if !self.has_trigger((value & MMS) >> MMS.trailing_zeros())
+            || value & MMS_3 != 0 && value & MMS != 0
+        {
             "a reserved TIMx_CR2 MMS value"
         } else if commutates(value) && !self.caps.slave() {
             "timer commutation by the trigger input (CCUS) on a timer without one"
@@ -5246,16 +5272,18 @@ impl Regs {
 
     /// The interrupt lines requested at `cycle`. The C0's and G0's TIM1
     /// request CC for the capture/compare flags and BRK_UP_TRG_COM for the
-    /// others. The F3's TIM1 and TIM8 have BRK, UP, TRG_COM and CC each.
+    /// others. The F3's TIM1 and TIM8 have BRK, UP, TRG_COM and CC each, and
+    /// the U5's too, with a transition error on BRK and a change of direction
+    /// on TRG_COM (RM0456 rev 7 table 186).
     pub fn interrupts(&self, cycle: u64) -> u64 {
         let line = |irq: u32, flags: u32| if self.requested(flags, cycle) { 1 << irq } else { 0 };
         match self.irqs[..] {
             [irq] => line(irq, u32::MAX),
             [other, cc] => line(other, !CC_FLAGS) | line(cc, CC_FLAGS),
             [brk, up, trg_com, cc] => {
-                line(brk, BREAK_FLAGS)
+                line(brk, BREAK_FLAGS | TERRF)
                     | line(up, UIF)
-                    | line(trg_com, TIF | COMIF)
+                    | line(trg_com, TIF | COMIF | DIRF)
                     | line(cc, CC_FLAGS)
             }
             _ => unreachable!("a timer has one, two or four interrupt lines"),
@@ -5265,7 +5293,7 @@ impl Regs {
     /// Whether any of `flags` requests its interrupt at `cycle`.
     fn requested(&self, flags: u32, cycle: u64) -> bool {
         let pending = self.pending();
-        (0..=SBIF.trailing_zeros() as usize)
+        (0..self.raised_at.len())
             .any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
     }
 

@@ -2,8 +2,8 @@
 //!
 //! They are of ST's second [`Generation`]: the G0's with more on top, of which
 //! the internal triggers from ITR4 on are modelled. The rest is refused by
-//! name: dithering, the encoder modes with their index input and the pulse on
-//! compare. ES0587 rev 6 has no erratum of the
+//! name: dithering, the encoders' index input, the combined gated and reset
+//! mode and the pulse on compare. ES0587 rev 6 has no erratum of the
 //! timers.
 
 use super::*;
@@ -27,10 +27,9 @@ pub const TIM6: Capabilities = Capabilities {
 
 const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
 const ENCODER_SETTINGS: &str = "a timer's index input or pulse generator (TIMx_ECR)";
-const ENCODER_INTERRUPTS: &str =
-    "a timer's index, direction change or transition error interrupt (TIMx_DIER)";
-const SMS_PRELOAD: &str = "the preload of a timer's slave mode (TIMx_SMCR SMSPE)";
-const ENCODER_CLOCK: &str = "a timer's encoder clock as its trigger output (TIMx_CR2 MMS)";
+const INDEX_INTERRUPTS: &str = "a timer's index or index error interrupt (TIMx_DIER)";
+const INDEX_PRELOAD: &str =
+    "the preload of a timer's slave mode until an index event (TIMx_SMCR SMSPS)";
 const CLEAR_SELECTION: &str =
     "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)";
 const DITHERED_ARR: &str = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
@@ -64,6 +63,10 @@ pub const TIM2: Capabilities = Capabilities {
         Some("TIM17_CH1"),
     ],
     clear_input: COMPARATOR,
+    // Sections 55.5.2 to 55.5.4.
+    cr2: g0::TIM2.cr2 | MMS_3,
+    smcr: g0::TIM2.smcr | SMSPE,
+    dier: g0::TIM2.dier | DIRF | TERRF,
     // Table 564.
     etr_sources: &[
         (0b0001, COMP1_ETR),
@@ -90,9 +93,8 @@ pub const TIM2: Capabilities = Capabilities {
     // Sections 55.5.1 to 55.5.4, 55.5.21, 55.5.24 and 55.5.25.
     unmodelled: &[
         (reg::CR1, DITHEN, DITHERING),
-        (reg::CR2, 1 << 25, ENCODER_CLOCK),
-        (reg::SMCR, 0b11 << 24, SMS_PRELOAD),
-        (reg::DIER, 0xF << 20, ENCODER_INTERRUPTS),
+        (reg::SMCR, SMSPS, INDEX_PRELOAD),
+        (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
         (reg::ECR, u32::MAX, ENCODER_SETTINGS),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
     ],
@@ -212,6 +214,8 @@ pub const TIM15: Capabilities = Capabilities {
     // Section 56.7.8.
     ocref_clear: true,
     clear_input: COMPARATOR,
+    // Section 56.7.3.
+    smcr: g0::TIM15.smcr | SMSPE,
     // Section 56.7.4: there is no CC2DE.
     dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
     // Table 137 of chapter 17 has a request for each event.
@@ -230,7 +234,6 @@ pub const TIM15: Capabilities = Capabilities {
     // Sections 56.7.1, 56.7.3, 56.7.11 and 56.7.13 to 56.7.21.
     unmodelled: &[
         (reg::CR1, DITHEN, DITHERING),
-        (reg::SMCR, 1 << 24, SMS_PRELOAD),
         (reg::ARR, DITHERED, DITHERED_ARR),
         (reg::CCR1, DITHERED, DITHERED_CCR),
         (reg::CCR2, DITHERED, DITHERED_CCR),
@@ -345,7 +348,10 @@ pub const TIM1: Capabilities = Capabilities {
     ],
     clear_input: COMPARATOR,
     // Section 54.6.2.
-    cr2: c0::TIM1.cr2 | oisn(4),
+    cr2: c0::TIM1.cr2 | oisn(4) | MMS_3,
+    // Sections 54.6.3 and 54.6.4.
+    smcr: g0::TIM1.smcr | SMSPE,
+    dier: g0::TIM1.dier | DIRF | TERRF,
     // Table 137 of chapter 17 has a request for each event.
     event_requests: EVENT_REQUESTS,
     burst: true,
@@ -381,9 +387,8 @@ pub const TIM1: Capabilities = Capabilities {
     // 54.6.22, 54.6.24, 54.6.25 and 54.6.27 to 54.6.29.
     unmodelled: &[
         (reg::CR1, DITHEN, DITHERING),
-        (reg::CR2, 1 << 25, ENCODER_CLOCK),
-        (reg::SMCR, 0b11 << 24, SMS_PRELOAD),
-        (reg::DIER, 0xF << 20, ENCODER_INTERRUPTS),
+        (reg::SMCR, SMSPS, INDEX_PRELOAD),
+        (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
         (reg::ARR, DITHERED, DITHERED_ARR),
         (reg::CCR1, DITHERED, DITHERED_CCR),
         (reg::CCR2, DITHERED, DITHERED_CCR),

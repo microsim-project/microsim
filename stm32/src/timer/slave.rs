@@ -64,6 +64,14 @@
 // whether DIR follows the inputs while CEN is clear (the model: yes, as "The
 // DIR bit is calculated at each transition on any input").
 //!
+//! The second generation has them, and more encoder modes: with one count per
+//! period, with a clock and a direction, and with a clock for each direction
+//! (RM0456 rev 7 section 54.3.25). A change of direction sets DIRF there, and
+//! both inputs of a quadrature encoder changing at once TERRF too. MMS = 1000
+//! has each count pulse TRGO. With SMSPE set, SMS waits for the next overflow
+//! that makes an update event. The manual does not say whether another update
+//! event ends the wait, so that one is a fault then.
+//!
 //! In reset mode the manuals disagree on URS. Section 18.3.18 has the update
 //! event itself only with URS clear, section 18.4.1 the update interrupt alone.
 //! The model follows the second, as for UG.
@@ -88,12 +96,31 @@ use super::*;
 /// SMS values, section 18.4.3.
 pub mod sms {
     pub const DISABLED: u32 = 0b0000;
+    pub const ENCODER_1: u32 = 0b0001;
+    pub const ENCODER_2: u32 = 0b0010;
     pub const ENCODER_3: u32 = 0b0011;
     pub const RESET: u32 = 0b0100;
     pub const GATED: u32 = 0b0101;
     pub const TRIGGER: u32 = 0b0110;
     pub const EXTERNAL_CLOCK: u32 = 0b0111;
     pub const RESET_TRIGGER: u32 = 0b1000;
+    pub const GATED_RESET: u32 = 0b1001;
+    pub const CLOCK_DIRECTION_X2: u32 = 0b1010;
+    pub const CLOCK_DIRECTION_X1: u32 = 0b1011;
+    pub const DIRECTIONAL_CLOCK_X2: u32 = 0b1100;
+    pub const DIRECTIONAL_CLOCK_X1: u32 = 0b1101;
+    pub const ENCODER_1_X1: u32 = 0b1110;
+    pub const ENCODER_2_X1: u32 = 0b1111;
+
+    /// Whether `mode` has an encoder at TI1 and TI2.
+    pub fn is_encoder(mode: u32) -> bool {
+        matches!(mode, ENCODER_1..=ENCODER_3 | CLOCK_DIRECTION_X2..=ENCODER_2_X1)
+    }
+
+    /// Whether `mode` has a quadrature encoder.
+    pub fn is_quadrature(mode: u32) -> bool {
+        matches!(mode, ENCODER_1..=ENCODER_3 | ENCODER_1_X1 | ENCODER_2_X1)
+    }
 }
 
 /// TS values, section 18.4.3. Those below are ITR0 to ITR3.
@@ -111,6 +138,13 @@ const ETR: &str = "a timer's external trigger input ETR";
 const LOST_PULSE: &str = "a one-pulse timer in combined reset and trigger mode with MSM, whose \
                           trigger comes at CNT = ARR (ES0568 rev 4 section 2.6.1, ES0418 rev 6 \
                           section 2.8.1)";
+
+/// What refuses an update event that SMSPE may or may not wait for.
+pub(super) const UNCLEAR_SMS: &str = "an update event other than by the counter with a preloaded \
+                                      slave mode waiting (TIMx_SMCR SMSPE)";
+
+/// Both parts of SMS.
+const SMS_ALL: u32 = SMS | SMS_3;
 
 /// The SMS of `smcr`, a TIMx_SMCR.
 pub(super) fn sms_of(smcr: u32) -> u32 {
@@ -197,11 +231,22 @@ pub(super) struct Controller {
     /// and its cycle.
     encoder_edge: Option<(usize, u64)>,
     divider: Divider,
+    /// TIMx_SMCR as it was written, whose SMS waits for an update event with
+    /// SMSPE.
+    pub(super) smcr_preload: u32,
+    /// Whether an overflow has made an update event, which SMSPE waits for.
+    pub(super) sms_due: bool,
 }
 
 impl Controller {
     pub(super) fn new(inputs: Vec<Input>) -> Self {
-        Controller { inputs, encoder_edge: None, divider: Divider::default() }
+        Controller {
+            inputs,
+            encoder_edge: None,
+            divider: Divider::default(),
+            smcr_preload: 0,
+            sms_due: false,
+        }
     }
 }
 
@@ -221,7 +266,7 @@ impl Regs {
 
     /// Whether the slave mode controller is in encoder mode.
     pub(super) fn encoding(&self) -> bool {
-        self.slave_mode() == sms::ENCODER_3
+        sms::is_encoder(self.slave_mode())
     }
 
     /// Where TRGI comes from, if the slave mode controller is on or TRGI is to
@@ -291,7 +336,7 @@ impl Regs {
     /// Whether the prescaler counts edges of an input rather than the timer
     /// clock.
     fn clocked_externally(&self) -> bool {
-        self.smcr & ECE != 0 || matches!(self.slave_mode(), sms::EXTERNAL_CLOCK | sms::ENCODER_3)
+        self.smcr & ECE != 0 || self.slave_mode() == sms::EXTERNAL_CLOCK || self.encoding()
     }
 
     /// Start or stop counting the timer clock at `cx`'s cycle, as the settings
@@ -563,9 +608,21 @@ impl Regs {
     }
 
     /// TI1 or TI2, by index from 0, changed at `time`, the edge of `cycle`, in
-    /// encoder mode: count up or down as table 84 has it.
+    /// encoder mode: count up or down as table 84 has it, and tables 549 and
+    /// 550 of RM0456 rev 7.
+    ///
+    /// Of a directional clock, table 550 gives the levels before the polarity,
+    /// with the idle level high for CCxP = 0 and low for CCxP = 1. After it, a
+    /// clock idles high in both cases.
+    // TODO: measure on hardware whether DIR follows TI1 at once in the modes
+    // with a clock and a direction (the model: yes, as in the others), and what
+    // the counter does at a transition error (the model takes one input after
+    // the other).
     fn encoder_edge(&mut self, index: usize, time: Time, cycle: u64, cx: &mut BusCx) {
         if self.slave.encoder_edge.is_some_and(|(other, at)| other != index && at == cycle) {
+            if self.caps.generation == Generation::Second && sms::is_quadrature(self.slave_mode()) {
+                self.raise(TERRF, cycle);
+            }
             let net = self.inputs[index];
             cx.report(Finding::setup_time(net, time, "TI1 and TI2 of a timer in encoder mode"));
         }
@@ -574,12 +631,67 @@ impl Regs {
             let input = self.slave.inputs.iter().find(|input| input.source == Source::Channel(of));
             input.is_some_and(|input| self.filtered(of, input.high))
         };
-        // TI1 that now differs from TI2 leads it, and so does TI1 that TI2 now
-        // equals.
-        let differ = level(0) != level(1);
-        self.down = differ != (index == 0);
+        let (own, other) = (level(index), level(1 - index));
+        let (down, counts) = match self.slave_mode() {
+            sms::CLOCK_DIRECTION_X2 => (!level(0), index == 1),
+            sms::CLOCK_DIRECTION_X1 => (!level(0), index == 1 && own),
+            sms::DIRECTIONAL_CLOCK_X2 | sms::DIRECTIONAL_CLOCK_X1 if !other => (self.down, false),
+            sms::DIRECTIONAL_CLOCK_X2 => (index == 0, true),
+            sms::DIRECTIONAL_CLOCK_X1 => (index == 0, !own),
+            mode => {
+                let counts = match mode {
+                    sms::ENCODER_1 => index == 0,
+                    sms::ENCODER_2 => index == 1,
+                    sms::ENCODER_1_X1 => index == 0 && other,
+                    sms::ENCODER_2_X1 => index == 1 && other,
+                    _ => true,
+                };
+                // TI1 that now differs from TI2 leads it, and so does TI1 that
+                // TI2 now equals.
+                ((own != other) != (index == 0), counts)
+            }
+        };
+        if std::mem::replace(&mut self.down, down) != down
+            && self.caps.generation == Generation::Second
+        {
+            self.raise(DIRF, cycle);
+        }
         self.compare();
+        if !counts {
+            return;
+        }
+        if self.cr2 & MMS_3 != 0 && !self.running() {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "a timer's encoder clock as its trigger output (TIMx_CR2 MMS) while the \
+                       counter is off",
+            });
+        }
+        self.pulse_trigger(mms::ENCODER_CLOCK, cycle);
         self.clock_edge(cycle);
+    }
+
+    /// Whether an SMS that was written waits for an update event.
+    pub(super) fn sms_waits(&self) -> bool {
+        (self.smcr ^ self.slave.smcr_preload) & SMS_ALL != 0
+    }
+
+    /// Have the SMS that waits act, if the counter has made an update event:
+    /// "the transfer is triggered by the update event (UEV) occurring when the
+    /// counter overflows when upcounting, and underflows when downcounting"
+    /// (RM0456 rev 7 section 54.3.25).
+    pub(super) fn sms_take(&mut self, cx: &mut BusCx) {
+        if !std::mem::take(&mut self.slave.sms_due) || !self.sms_waits() {
+            return;
+        }
+        self.smcr = self.slave.smcr_preload;
+        for (ccmr, ccer) in self.compare_controls() {
+            if let Err(fault) = self.slave_check(self.control(), self.cr2, self.smcr, ccmr, ccer) {
+                cx.fault(fault);
+            }
+        }
+        self.triggers_follow(cx);
+        self.clock_follow(cx);
+        self.compare();
     }
 
     /// ETR became `high`, or low, at `time`, the edge of `cycle`: whether that
@@ -633,6 +745,9 @@ impl Regs {
             cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), LOST_PULSE));
         }
         if matches!(mode, sms::RESET | sms::RESET_TRIGGER) {
+            if self.sms_waits() && self.cr1 & UDIS == 0 {
+                cx.fault(PeripheralFault::Unmodelled { what: UNCLEAR_SMS });
+            }
             self.update_generate(cycle);
         }
         if mode == sms::RESET_TRIGGER {
@@ -673,6 +788,16 @@ impl Regs {
     /// Take a write of TIMx_SMCR.
     pub(super) fn smcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
+        let written = value;
+        let mut value = value;
+        if written & SMSPE != 0 {
+            if self.slave.smcr_preload & SMSPE == 0 && (self.smcr ^ written) & SMS_ALL != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "setting TIMx_SMCR SMSPE and changing SMS at once",
+                });
+            }
+            value = written & !SMS_ALL | self.smcr & SMS_ALL;
+        }
         let modes = [self.smcr, value].map(sms_of);
         let captures = |(ccmr, ccer)| captures_trc(ccmr, ccer);
         let used = !modes.contains(&sms::DISABLED)
@@ -687,11 +812,12 @@ impl Regs {
         }
         for (ccmr, ccer) in self.compare_controls() {
             self.slave_check(self.control(), self.cr2, value, ccmr, ccer)?;
+            self.slave_check(self.control(), self.cr2, written, ccmr, ccer)?;
         }
         if (self.smcr ^ value) & ETPS != 0 {
             self.slave.divider = Divider::default();
         }
-        self.smcr = value;
+        (self.smcr, self.slave.smcr_preload) = (value, written);
         self.triggers_follow(cx);
         self.clock_follow(cx);
         self.compare();
@@ -824,7 +950,7 @@ impl Regs {
                 input_check(0, ccmr, 0)?;
             }
         }
-        if matches!(mode, sms::ENCODER_3 | sms::GATED | sms::EXTERNAL_CLOCK)
+        if (sms::is_encoder(mode) || matches!(mode, sms::GATED | sms::EXTERNAL_CLOCK))
             && (1..=6).any(|n| fast(ccmr, n))
         {
             return refuse(
@@ -832,23 +958,31 @@ impl Regs {
             );
         }
         if self.caps.generation == Generation::Second {
-            // RM0456 rev 7 sections 54.6.3 and 55.5.3. Its encoder modes also
-            // set DIRF and TERRF.
-            match mode {
-                0b0001..=0b0011 | 0b1010..=0b1111 if self.caps.up_down => {
-                    return refuse("a timer's encoder modes (TIMx_SMCR SMS)");
-                }
-                0b1001 => return refuse("timer combined gated and reset mode (TIMx_SMCR SMS)"),
-                _ => {}
+            if mode == sms::GATED_RESET {
+                // RM0456 rev 7 section 54.3.30: "The counter stops and is
+                // reset) as soon as the trigger becomes low", which leaves open
+                // whether the reset makes an update event.
+                return refuse("timer combined gated and reset mode (TIMx_SMCR SMS)");
+            }
+            if cr2 & MMS_3 != 0 && mode != sms::DISABLED && !sms::is_encoder(mode) {
+                // Section 54.3.25: "Any other SMS\[3:0\] code is not allowed".
+                return refuse(
+                    "a timer's encoder clock as its trigger output (TIMx_CR2 MMS) without an \
+                     encoder mode",
+                );
             }
         }
+        let second = self.caps.generation == Generation::Second;
         match mode {
             sms::DISABLED if !commutates(cr2) => return Ok(()),
             sms::DISABLED => {}
-            0b0001 | 0b0010 if self.caps.up_down => {
+            sms::ENCODER_1 | sms::ENCODER_2 if self.caps.up_down && !second => {
                 return refuse("timer encoder modes 1 and 2 (TIMx_SMCR SMS)");
             }
-            sms::ENCODER_3 if self.caps.up_down => {
+            _ if sms::is_encoder(mode)
+                && self.caps.up_down
+                && (second || mode == sms::ENCODER_3) =>
+            {
                 encoder_check(cr1, ccmr, ccer)?;
                 // An internal trigger that is not there sets no TIF.
                 if trigger < 4 && !commutates(cr2) {
@@ -911,7 +1045,8 @@ fn check_external(cr1: u32, smcr: u32) -> Result<(), PeripheralFault> {
         // unknown.
         "the timer's ETR with its prescaler and a filter or CKD (TIMx_SMCR ETPS, ETF)"
     } else if smcr & ECE != 0
-        && (matches!(mode, sms::EXTERNAL_CLOCK | sms::ENCODER_3)
+        && (mode == sms::EXTERNAL_CLOCK
+            || sms::is_encoder(mode)
             || mode != sms::DISABLED && triggers)
     {
         // Section 18.4.3: "It is possible to simultaneously use external clock

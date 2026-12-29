@@ -7,6 +7,7 @@ use super::*;
 
 mod clocks;
 mod dead_time;
+mod encoder;
 
 use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, SRAM4, channel};
 use crate::dma::u5::{DINC, DREQ, SINC};
@@ -324,18 +325,15 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
     TIM2.enable(&mut mcu);
     for (offset, value, what) in [
         (0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
-        (0x04, 1 << 25, "a timer's encoder clock as its trigger output (TIMx_CR2 MMS)"),
-        (0x08, 0b0001, "a timer's encoder modes (TIMx_SMCR SMS)"),
-        (0x08, 0b0011, "a timer's encoder modes (TIMx_SMCR SMS)"),
-        (0x08, 1 << 16 | 0b010, "a timer's encoder modes (TIMx_SMCR SMS)"),
-        (0x08, 1 << 16 | 0b111, "a timer's encoder modes (TIMx_SMCR SMS)"),
+        (0x04, 1 << 25 | 1 << 4, "a reserved TIMx_CR2 MMS value"),
         (0x08, 1 << 16 | 0b001, "timer combined gated and reset mode (TIMx_SMCR SMS)"),
-        (0x08, 1 << 24, "the preload of a timer's slave mode (TIMx_SMCR SMSPE)"),
         (
-            0x0C,
-            1 << 21,
-            "a timer's index, direction change or transition error interrupt (TIMx_DIER)",
+            0x08,
+            1 << 25,
+            "the preload of a timer's slave mode until an index event (TIMx_SMCR SMSPS)",
         ),
+        (0x0C, 1 << 20, "a timer's index or index error interrupt (TIMx_DIER)"),
+        (0x0C, 1 << 22, "a timer's index or index error interrupt (TIMx_DIER)"),
         (0x1C, 1 << 16 | 0b010 << 4, "a timer's pulse on compare (TIMx_CCMR2 OCxM 1010)"),
         (0x1C, 1 << 24 | 0b011 << 12, "a timer's direction output (TIMx_CCMR2 OCxM 1011)"),
         (0x18, 1 << 16 | 0b010 << 4, "a reserved TIMx_CCMRx OCxM value"),
@@ -452,7 +450,8 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
     for (timer, offset, value, what) in [
         (TIM15, 0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
         (TIM15, 0x08, 0b0011, "a reserved TIMx_SMCR SMS value"),
-        (TIM15, 0x08, 1 << 24, "the preload of a timer's slave mode (TIMx_SMCR SMSPE)"),
+        (TIM15, 0x08, 1 << 25, "a reserved bit of TIMx_SMCR"),
+        (TIM15, 0x04, 1 << 25, "a reserved bit of TIMx_CR2"),
         (TIM15, 0x0C, 1 << 10, "a reserved bit of TIMx_DIER"),
         (TIM15, 0x38, 1 << 16, "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone"),
         (TIM15, 0x54, 1 << 18, "a reserved bit of TIMx_DTR2"),

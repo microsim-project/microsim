@@ -72,7 +72,7 @@ fn dtgf_has_the_ranges_of_dtg() {
 /// act at once.
 #[test]
 fn dtpe_has_the_dead_times_wait_for_the_update_event() {
-    for (dtpe, first) in [(DTPE, 492), (0, 460)] {
+    for (dtpe, dtr2_last, first) in [(DTPE, false, 492), (0, false, 460), (0, true, 460)] {
         let mut mcu = chip();
         let nets = pair(&mut mcu, PAIRS[0], [500, 1000]);
         TIM1.set(&mut mcu, &[(DTR2, DTAE | 8), (reg::BDTR, 4 | MOE)]);
@@ -80,7 +80,11 @@ fn dtpe_has_the_dead_times_wait_for_the_update_event() {
         let start = mcu.sim.now();
         TIM1.set(&mut mcu, &[(reg::CR1, ARPE | CEN)]);
         pass(&mut mcu, Time::from_us(50));
-        TIM1.set(&mut mcu, &[(DTR2, dtpe | DTAE | 40), (reg::BDTR, 20 | MOE)]);
+        let mut settings = [(DTR2, dtpe | DTAE | 40), (reg::BDTR, 20 | MOE)];
+        if dtr2_last {
+            settings.reverse();
+        }
+        TIM1.set(&mut mcu, &settings);
         assert_eq!(TIM1.read(&mut mcu, DTR2), dtpe | DTAE | 40);
         assert_eq!(TIM1.read(&mut mcu, reg::BDTR), 20 | MOE);
         pass(&mut mcu, Time::from_us(600));
@@ -126,18 +130,24 @@ fn lock_protects_tim1_dtr2() {
 fn an_active_idle_level_after_an_asymmetric_dead_time_is_a_fault() {
     let what = "a timer's active idle level (OISx, OISxN) after an asymmetric dead-time (TIMx_DTR2 \
                 DTAE)";
-    for (cr2, dtgf, faults) in
-        [(ois(1), 9, true), (oisn(1), 9, true), (0, 9, false), (ois(1), 4, false)]
-    {
+    let both = CC1E | CC1NE;
+    for (cr2, dtgf, ccer, faults) in [
+        (ois(1), 9, both, true),
+        (oisn(1), 9, both, true),
+        (0, 9, both, false),
+        (ois(1), 4, both, false),
+        (ois(1), 9, 0, false),
+    ] {
         let mut mcu = chip();
         pair(&mut mcu, PAIRS[0], [500, 1000]);
-        TIM1.set(&mut mcu, &[(reg::CR2, cr2), (DTR2, DTAE | dtgf), (reg::EGR, UG)]);
+        TIM1.set(&mut mcu, &[(reg::CCER, ccer), (reg::CR2, cr2), (DTR2, DTAE | dtgf)]);
+        TIM1.set(&mut mcu, &[(reg::EGR, UG)]);
         TIM1.set(&mut mcu, &[(reg::BDTR, 4 | OSSI | MOE), (reg::CR1, CEN)]);
         pass(&mut mcu, Time::from_us(5));
         let time = mcu.sim.now() + Time::from_us(5);
         let result = TIM1.write(&mut mcu, reg::BDTR, 4 | OSSI);
         let result = result.and_then(|()| mcu.advance_to(time).map(drop));
         let expected = if faults { refusal_of("TIM1", what) } else { Ok(()) };
-        assert_eq!(result, expected, "{cr2:#x} {dtgf}");
+        assert_eq!(result, expected, "{cr2:#x} {dtgf} {ccer:#x}");
     }
 }
