@@ -39,8 +39,7 @@
 
 use microsim_arm::mcu::NMI_LINE;
 use microsim_core::PeripheralFault;
-use microsim_core::chip::oscillator::crystal_circuit;
-use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
+use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::Drive;
 use microsim_stm32::Shared;
 use microsim_stm32::crystal::CrystalPins;
@@ -61,24 +60,14 @@ pub(crate) const FAILURE: &str = "RCC_CSS";
 pub(super) const FAILURES: u32 = CSSC | LSECSSC;
 
 /// RCC's numbers for its waits for the two pins of the HSE's crystal.
-const HSE_WAITS: u64 = 16;
+const HSE_WAITS: [u64; 2] = [16, 17];
 /// The same for the LSE's crystal, and its wait for the clock of its bypass.
-const LSE_WAITS: u64 = 18;
+const LSE_WAITS: [u64; 2] = [18, 19];
 const LSE_BYPASS_WAIT: u64 = 20;
 
 /// Whether the crystal between `pins` still has nothing else on it.
 fn runs(pins: Option<&CrystalPins>, cx: &BusCx) -> bool {
-    pins.is_some_and(|pins| matches!(crystal_circuit(cx.nets, pins.nets), Ok(Some(_))))
-}
-
-/// Have the chip poll RCC, as its waits from `first` on, when a pin of the
-/// crystal changes.
-fn watch(pins: Option<&CrystalPins>, first: u64, waker: &std::task::Waker, cx: &mut BusCx) {
-    let nets = pins.map(|pins| [pins.nets.input, pins.nets.output]);
-    for (id, net) in (first..).zip(nets.into_iter().flatten()) {
-        cx.wait(WaitRequest::Cancel(id, WaitFor::Wave(net)));
-        cx.wait(WaitRequest::Wait(id, WaitFor::Wave(net), waker.clone()));
-    }
+    pins.is_some_and(|pins| pins.runs(cx.nets))
 }
 
 impl Rcc {
@@ -90,7 +79,7 @@ impl Rcc {
             Some(bypass) => bypass.watch(2, waker, cx),
             None => {
                 let pins = cx.shared::<Shared>().hse_pins.clone();
-                watch(pins.as_ref(), HSE_WAITS, waker, cx);
+                pins.iter().for_each(|pins| pins.watch(HSE_WAITS, waker, cx));
             }
         }
     }
@@ -167,7 +156,7 @@ impl Rcc {
             Some(bypass) => bypass.watch(LSE_BYPASS_WAIT, waker, cx),
             None => {
                 let pins = cx.shared::<Shared>().lse_pins.clone();
-                watch(pins.as_ref(), LSE_WAITS, waker, cx);
+                pins.iter().for_each(|pins| pins.watch(LSE_WAITS, waker, cx));
             }
         }
     }
