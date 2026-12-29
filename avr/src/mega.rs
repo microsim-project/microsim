@@ -1910,7 +1910,7 @@ fn usart_pins<'a>(
 ) -> BTreeMap<&'a str, usart::Wires> {
     let mut usarts = BTreeMap::new();
     for planned in &device.models {
-        let Model::Usart { txd, rxd, flow, .. } = &planned.model else { continue };
+        let Model::Usart { txd, rxd, xck, flow, .. } = &planned.model else { continue };
         let name = &planned.name[..];
         let txd_net = sim.net_add(format!("{name}_TXD"));
         let rxen_net = sim.net_add(format!("{name}_RXEN"));
@@ -1940,7 +1940,15 @@ fn usart_pins<'a>(
             let cts = pins[&cts.port].input(cts.bit);
             flow_wires = Some(usart::FlowWires { rts, ctsen, cts });
         }
-        usarts.insert(name, usart::Wires { txd: txd_driver, rxen, rxd, flow: flow_wires });
+        let xck_net = sim.net_add(format!("{name}_XCK"));
+        let xck_output = sim.net_add(format!("{name}_XCK_OUTPUT"));
+        let xck_direction = sim.driver_add(xck_output, INTERNAL);
+        let port = pins.get_mut(&xck.port).expect("a pin is on a port");
+        port.take_over(xck.bit, Takeover::PortValue(xck_net));
+        port.direction_report(xck.bit, xck_direction);
+        let xck = sim.driver_add(xck_net, INTERNAL);
+        let wires = usart::Wires { txd: txd_driver, rxen, rxd, xck, xck_output, flow: flow_wires };
+        usarts.insert(name, wires);
     }
     usarts
 }

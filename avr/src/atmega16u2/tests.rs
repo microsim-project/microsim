@@ -91,13 +91,13 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             }
             // The model names its registers by the USART's number: UCSR1A
             // to UDR1, section 18.11.
-            Model::Usart { vectors, txd, rxd, flow, .. } => {
+            Model::Usart { vectors, txd, rxd, xck, flow, .. } => {
                 assert_eq!(planned.addresses, [0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE, 0xCB]);
                 let flow_pins =
                     FlowPins { rts: pin('D', 6), cts: pin('D', 7), override_direction: true };
                 assert_eq!(*flow, Some(flow_pins));
                 assert_eq!((vectors.rx, vectors.udre, vectors.tx), (23, 24, 25));
-                assert_eq!((*txd, *rxd), (pin('D', 3), pin('D', 2)));
+                assert_eq!((*txd, *rxd, *xck), (pin('D', 3), pin('D', 2), pin('D', 5)));
             }
             // Tables 12-3 and 12-9: OC0A on PB7, OC0B on PD0 and T0 on PD7.
             Model::Timer8 { vectors, t, outputs, .. } => {

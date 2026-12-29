@@ -320,6 +320,7 @@ pub(crate) enum Model {
         vectors: usart::Vectors,
         txd: Pin,
         rxd: Pin,
+        xck: Pin,
         /// On a USART with hardware flow control.
         flow: Option<FlowPins>,
     },
@@ -846,8 +847,8 @@ fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let [rx, udre, tx] = usart::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = usart::Vectors { rx: rx?, udre: udre?, tx: tx? };
-    let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
-    let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd?, flow };
+    let [txd, rxd, xck] = ["TXD", "RXD", "XCK"].map(|signal| planner.signal(peripheral, signal));
+    let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd?, xck: xck?, flow };
     planner.add(name, addresses, model);
     Ok(())
 }

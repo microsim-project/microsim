@@ -354,14 +354,13 @@ fn a_transmitter_enabled_again_while_it_sends_keeps_txd() {
     assert_eq!(bench.mcu.nets().level(txd), Level::Floating);
 }
 
-/// Table 20-8: synchronous and master SPI mode have no model, and 10 is
-/// reserved.
+/// Table 20-8: synchronous mode has no model, and 10 is reserved.
 #[test]
 fn the_other_modes_fault_even_while_the_usart_is_off() {
     let synchronous =
-        PeripheralFault::Unmodelled { what: "the USART's synchronous and SPI modes (UMSELn1:0)" };
+        PeripheralFault::Unmodelled { what: "the USART's synchronous mode (UMSELn1:0)" };
     let reserved = PeripheralFault::Undefined { what: "a reserved USART mode (UMSELn1:0)" };
-    for (mode, fault) in [(0b01, synchronous.clone()), (0b10, reserved), (0b11, synchronous)] {
+    for (mode, fault) in [(0b01, synchronous), (0b10, reserved)] {
         let mut mcu = build(|a| {
             a.ldi(16, mode << 6).sts(UCSR0C, 16).halt();
         });

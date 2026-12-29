@@ -1,4 +1,4 @@
-//! USART0 of the ATmega328P, in asynchronous mode.
+//! USART0 of the ATmega328P, in asynchronous mode and as an SPI master.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and what happens over time is the function `behaviour`, a
@@ -55,13 +55,32 @@
 // control: when RTS rises within the stop bit, and how long after CTS falls a
 // byte held back starts.
 //!
-//! Not modelled, and a fault when selected: the synchronous and SPI modes.
+//! # Master SPI mode
+//!
+//! In master SPI mode (DS40002061B chapter 21) XCKn is the clock, while DDRx
+//! makes it an output, TXD is MOSI and RXD is MISO. A bit lasts two ticks of
+//! the baud-rate generator (table 21-1), and a byte starts at the next tick of
+//! that bit clock after the write of UDR0. The first edge of XCKn comes half a
+//! bit later and the byte ends, with TXC0 raised, after 8 bits: the "Master
+//! mode timing diagram" is the SPI's (section 21.7, see [`crate::spi`]). RXD is
+//! sampled at the time of each sampling edge, and a byte received at the last.
+//! TXD goes back to high after a byte that no other follows. With UCPHA0 set,
+//! whose last bit is sampled at the end of the byte, it does so half a bit
+//! later.
+//!
+//! XCKn takes its idle level as the mode is selected. Section 21.5.1 has that
+//! wait for the baud-rate generator if UBRR0 is not 0, which firmware avoids.
+// TODO: measure on hardware when the first edge of XCKn follows the write of
+// UDR0, and when RXC0 and TXC0 rise against its edges.
+//!
+//! Not modelled, and a fault when selected: the synchronous mode, and flow
+//! control in master SPI mode.
 
 use std::collections::VecDeque;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, Nets};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -128,10 +147,18 @@ const UPM: u8 = 0b11 << 4;
 const USBS: u8 = 1 << 3;
 const UCSZ: u8 = 0b11 << 1;
 const UCPOL: u8 = 1 << 0;
+// UCSRnC in master SPI mode, DS40002061B section 21.8.4.
+const UDORD: u8 = 1 << 2;
+const UCPHA: u8 = 1 << 1;
+
+// UMSELn, table 20-8.
+const ASYNCHRONOUS: u8 = 0b00 << 6;
+const RESERVED_MODE: u8 = 0b10 << 6;
+const MASTER_SPI: u8 = 0b11 << 6;
 
 /// What a new frame format faults with while a frame is on its way.
 const FORMAT_CHANGED: PeripheralFault = PeripheralFault::Undefined {
-    what: "changing the USART's frame format while it sends or receives (UCSRnB, UCSRnC)",
+    what: "changing the USART's mode or format while it sends or receives (UCSRnB, UCSRnC)",
 };
 
 // Interrupt vector numbers on the ATmega328P.
@@ -158,6 +185,12 @@ impl Default for Vectors {
         Vectors { rx: VECTOR_RX, udre: VECTOR_UDRE, tx: VECTOR_TX }
     }
 }
+
+/// What flow control faults with in the other modes, which the datasheets do
+/// not tell of.
+const FLOW_CONTROL_MODE: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "the USART's flow control in a mode other than asynchronous (UCSRnD)",
+};
 
 /// The bits of a frame besides its start bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +251,52 @@ impl Format {
     }
 }
 
+/// How master SPI mode clocks and orders the bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Spi {
+    lsb_first: bool,
+    /// Whether the trailing edge of a bit samples, rather than the leading one.
+    cpha: bool,
+    /// XCKn's idle level.
+    cpol: bool,
+}
+
+impl Spi {
+    /// What UCSRnB and UCSRnC select in master SPI mode.
+    fn of(ucsrb: u8, ucsrc: u8) -> Result<Spi, PeripheralFault> {
+        // Sections 21.8.3 and 21.8.4: "these bits must be written to zero".
+        if ucsrb & (UCSZ02 | TXB8) != 0 || ucsrc & (UPM | USBS) != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "setting a reserved bit of UCSRnB or UCSRnC in master SPI mode",
+            });
+        }
+        let set = |bit| ucsrc & bit != 0;
+        Ok(Spi { lsb_first: set(UDORD), cpha: set(UCPHA), cpol: set(UCPOL) })
+    }
+}
+
+/// What the USART sends and receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setup {
+    Asynchronous(Format),
+    Spi(Spi),
+}
+
+impl Setup {
+    fn of(ucsrb: u8, ucsrc: u8) -> Result<Setup, PeripheralFault> {
+        match ucsrc & UMSEL {
+            ASYNCHRONOUS => Format::of(ucsrb, ucsrc).map(Setup::Asynchronous),
+            MASTER_SPI => Spi::of(ucsrb, ucsrc).map(Setup::Spi),
+            RESERVED_MODE => {
+                Err(PeripheralFault::Undefined { what: "a reserved USART mode (UMSELn1:0)" })
+            }
+            _ => Err(PeripheralFault::Unmodelled {
+                what: "the USART's synchronous mode (UMSELn1:0)",
+            }),
+        }
+    }
+}
+
 /// A frame in the receive buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Received {
@@ -245,6 +324,10 @@ pub struct Wires {
     pub rxen: DriverId,
     /// The input that reads the RXD pin.
     pub rxd: InputId,
+    /// The port value of the XCK pin.
+    pub xck: DriverId,
+    /// High while DDRx makes XCK an output, as the port reports it.
+    pub xck_output: NetId,
     /// On a USART with hardware flow control.
     pub flow: Option<FlowWires>,
 }
@@ -273,7 +356,6 @@ async fn behaviour(cx: Cx<Regs>) {
 }
 
 async fn transmit(cx: &Cx<Regs>) {
-    let txd = cx.regs(|regs| regs.wires.txd);
     loop {
         // Wait for a byte, then for the next tick of the bit clock.
         while cx.regs(|regs| regs.tx_buffer.is_none()) {
@@ -286,26 +368,70 @@ async fn transmit(cx: &Cx<Regs>) {
         // be sent.
         while cx.regs(|regs| regs.tx_buffer.is_some() && !regs.held_back()) {
             let now = cx.now();
-            let (data, format, bit) =
-                cx.regs(|regs| (regs.tx_data_take(now), regs.format, regs.bit_cycles()));
-            let mut bits = format.frame(data).peekable();
-            while let Some(high) = bits.next() {
-                cx.drive(txd, if high { Drive::High } else { Drive::Low });
-                if bits.peek().is_some() {
-                    cx.clocks(bit).await;
-                } else {
-                    cx.clocks(bit / 2).await;
-                    cx.access(Regs::cts_sample);
-                    cx.clocks(bit - bit / 2).await;
-                }
+            let (data, setup, bit) =
+                cx.regs(|regs| (regs.tx_data_take(now), regs.setup, regs.bit_cycles()));
+            match setup {
+                Setup::Asynchronous(format) => frame_send(cx, format, data, bit).await,
+                Setup::Spi(spi) => byte_transfer(cx, spi, data as u8, bit / 2).await,
             }
         }
         let now = cx.now();
-        cx.access(|regs, bus| {
-            regs.end_of_frames(now);
-            regs.txd_release(bus);
-        });
+        cx.regs(|regs| regs.end_of_frames(now));
+        if let (Setup::Spi(Spi { cpha: true, .. }), bit) =
+            cx.regs(|regs| (regs.setup, regs.bit_cycles()))
+        {
+            cx.clocks(bit / 2).await;
+        }
+        cx.access(Regs::txd_idle);
     }
+}
+
+async fn frame_send(cx: &Cx<Regs>, format: Format, data: u16, bit: u64) {
+    let txd = cx.regs(|regs| regs.wires.txd);
+    let mut bits = format.frame(data).peekable();
+    while let Some(high) = bits.next() {
+        cx.drive(txd, drive_of(high));
+        if bits.peek().is_some() {
+            cx.clocks(bit).await;
+        } else {
+            cx.clocks(bit / 2).await;
+            cx.access(Regs::cts_sample);
+            cx.clocks(bit - bit / 2).await;
+        }
+    }
+}
+
+/// Send and receive a byte in master SPI mode, with half a period of XCK of
+/// `half` cycles.
+async fn byte_transfer(cx: &Cx<Regs>, spi: Spi, data: u8, half: u64) {
+    let wires = cx.regs(|regs| regs.wires);
+    cx.access(Regs::transfer_start);
+    let order = |index: u8| if spi.lsb_first { index } else { 7 - index };
+    let mut received = 0;
+    for bit in (0..8).map(order) {
+        let out = drive_of(data >> bit & 1 != 0);
+        if !spi.cpha {
+            cx.drive(wires.txd, out);
+        }
+        for leading in [true, false] {
+            cx.clocks(half).await;
+            if leading != spi.cpha {
+                received |= u8::from(cx.access(Regs::miso_sample)) << bit;
+            } else if leading {
+                cx.drive(wires.txd, out);
+            }
+            cx.drive(wires.xck, drive_of(leading != spi.cpol));
+            if leading != spi.cpha && bit == order(7) {
+                let now = cx.now();
+                cx.regs(|regs| regs.transfer_received(received, now));
+            }
+        }
+    }
+}
+
+/// A bit as a drive.
+fn drive_of(high: bool) -> Drive {
+    if high { Drive::High } else { Drive::Low }
 }
 
 /// Wait while CTS holds the transmitter back: the cycle it was released at,
@@ -329,9 +455,12 @@ async fn receive(cx: &Cx<Regs>) {
         // Wait for a falling edge while enabled.
         cx.changed(net).await;
         let low = cx.nets(|nets, _| nets.reading(rxd)) == Level::Low;
-        if !cx.regs(|regs| regs.rx_enabled()) || !low {
-            continue;
-        }
+        // The transmitter receives in master SPI mode, with each byte it sends.
+        let format = cx.regs(|regs| match regs.setup {
+            Setup::Asynchronous(format) if regs.rx_enabled() => Some(format),
+            _ => None,
+        });
+        let Some(format) = format.filter(|_| low) else { continue };
         let now = cx.now();
         let first_sample =
             cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock, now)));
@@ -361,17 +490,25 @@ async fn receive(cx: &Cx<Regs>) {
         }
         cx.regs(Regs::start_bit);
 
-        let stop_bit = cx.regs(|regs| regs.format.stop_bit());
+        let stop_bit = format.stop_bit();
         if !bit_received(cx, first_sample, stop_bit).await {
             continue;
         }
         report_floating(1..stop_bit + 1);
         let now = cx.now();
-        let frame = cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
+        let frame =
+            cx.nets(|nets, clock| cx.regs(|regs| regs.frame(format, first_sample, nets, clock)));
         cx.access(|regs, bus| {
             let rts = regs.rts();
             regs.receiving = false;
-            regs.receive(frame, now);
+            // DS40002061B section 20.9: with MPCMn set only address frames get
+            // into the receive buffer. The ninth data bit is high in those, or
+            // the first stop bit if there are fewer data bits.
+            let is_address =
+                if format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
+            if is_address || !regs.addresses_only {
+                regs.receive(frame, now);
+            }
             regs.rts_drive(rts, bus);
         });
     }
@@ -393,9 +530,9 @@ pub struct Regs {
     wires: Wires,
     ucsr0b: u8,
     ucsr0c: u8,
-    /// The frame format as of when the receiver or the transmitter was last
+    /// The mode and format as of when the receiver or the transmitter was last
     /// on.
-    format: Format,
+    setup: Setup,
     double_speed: bool,
     ubrr: u16,
     /// UCSRnD.
@@ -435,7 +572,7 @@ impl Regs {
             wires,
             ucsr0b: 0,
             ucsr0c: FRAME_8N1,
-            format: Format { data: 8, parity: None, stop: 1 },
+            setup: Setup::Asynchronous(Format { data: 8, parity: None, stop: 1 }),
             double_speed: false,
             ubrr: 0,
             flow_control: 0,
@@ -510,6 +647,11 @@ impl Regs {
     fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         match self.layout.model(addr) {
             UCSR0A => {
+                if value & MPCM != 0 && self.ucsr0c & UMSEL == MASTER_SPI {
+                    return Err(PeripheralFault::Undefined {
+                        what: "multi-processor mode in the USART's master SPI mode (MPCMn)",
+                    });
+                }
                 if value & TXC != 0 {
                     self.txc = false;
                 }
@@ -531,6 +673,9 @@ impl Regs {
                 return Err(PeripheralFault::Undefined {
                     what: "setting a reserved bit of the USART's UCSRnD",
                 });
+            }
+            UCSR0D if value != 0 && self.ucsr0c & UMSEL != ASYNCHRONOUS => {
+                return Err(FLOW_CONTROL_MODE);
             }
             UCSR0D => self.flow_control = value,
             UBRR0H => self.ubrr = (self.ubrr & 0x00FF) | (u16::from(value & 0x0F) << 8),
@@ -563,26 +708,20 @@ impl Regs {
     /// receiver and transmitter use, so it does nothing while both are off.
     /// LUFA's drivers write 0 before the format.
     fn format_set(&mut self, ucsrb: u8, ucsrc: u8) -> Result<(), PeripheralFault> {
-        match ucsrc & UMSEL {
-            0 => {}
-            0b10_000000 => {
-                return Err(PeripheralFault::Undefined {
-                    what: "a reserved USART mode (UMSELn1:0)",
-                });
-            }
-            _ => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the USART's synchronous and SPI modes (UMSELn1:0)",
-                });
-            }
+        let mode = ucsrc & UMSEL;
+        if self.flow_control != 0 && mode != ASYNCHRONOUS {
+            return Err(FLOW_CONTROL_MODE);
         }
         let busy = self.sending() || self.receiving;
         if busy || ucsrb & (TXEN | RXEN) != 0 {
-            let format = Format::of(ucsrb, ucsrc)?;
-            if busy && format != self.format {
+            let setup = Setup::of(ucsrb, ucsrc)?;
+            if busy && setup != self.setup {
                 return Err(FORMAT_CHANGED);
             }
-            self.format = format;
+            self.setup = setup;
+        } else if mode != ASYNCHRONOUS {
+            // The mode takes XCKn while both are off: table 14-10.
+            Setup::of(0, mode)?;
         }
         (self.ucsr0b, self.ucsr0c) = (ucsrb, ucsrc);
         Ok(())
@@ -605,6 +744,67 @@ impl Regs {
         if self.tx_buffer.is_none() {
             self.txc = true;
             self.raised_at[DONE] = cycle;
+        }
+    }
+
+    /// What the USART has on XCKn while nothing is on its way.
+    fn xck_idle(&self) -> Drive {
+        match self.ucsr0c & UMSEL {
+            MASTER_SPI => drive_of(self.ucsr0c & UCPOL != 0),
+            _ => Drive::HighZ,
+        }
+    }
+
+    /// The transmitter has nothing more to send: TXD goes high, or back to the
+    /// port if the transmitter is disabled.
+    fn txd_idle(&mut self, cx: &mut BusCx) {
+        self.txd_release(cx);
+        if self.has_txd {
+            cx.drive(self.wires.txd, Drive::High);
+        }
+    }
+
+    // ---- master SPI mode ----
+
+    /// The transmitter starts a byte in master SPI mode. The receiver takes
+    /// part if it is on.
+    fn transfer_start(&mut self, cx: &mut BusCx) {
+        // DS40002061B section 21.3: the pin's direction "must therefore be set
+        // to one (i.e. as output)".
+        if cx.nets.level(self.wires.xck_output) != Level::High {
+            cx.fault(PeripheralFault::Undefined {
+                what: "a byte in the USART's master SPI mode with XCKn as an input (DDR_XCKn)",
+            });
+        }
+        self.receiving = self.rx_enabled();
+        if self.receiving {
+            // Section 21.6: "the character last received will be lost". DORn is
+            // "not in use" (section 21.6.1).
+            self.rx_shifted = None;
+        }
+    }
+
+    /// Whether RXD is high, at a sampling edge of XCKn.
+    fn miso_sample(&mut self, cx: &mut BusCx) -> bool {
+        if !self.receiving {
+            return false;
+        }
+        let (rxd, time) = (self.wires.rxd, cx.time());
+        let level = cx.nets.reading(rxd);
+        let net = cx.nets.input_net(rxd);
+        if let Some(finding) =
+            Finding::unclear_input(level, net, time, "a USART in master SPI mode")
+        {
+            cx.report(finding);
+        }
+        level == Level::High
+    }
+
+    /// The last bit of a byte has come in.
+    fn transfer_received(&mut self, data: u8, cycle: u64) {
+        if std::mem::take(&mut self.receiving) {
+            let data = data.into();
+            self.receive(Received { data, frame_error: false, parity_error: false }, cycle);
         }
     }
 
@@ -662,16 +862,7 @@ impl Regs {
     }
 
     /// Deliver a received frame.
-    ///
-    /// DS40002061B section 20.9: with MPCMn set only address frames get into
-    /// the receive buffer. The ninth data bit is high in those, or the first
-    /// stop bit if there are fewer data bits.
     fn receive(&mut self, frame: Received, cycle: u64) {
-        let is_address =
-            if self.format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
-        if self.addresses_only && !is_address {
-            return;
-        }
         if self.rx_fifo.len() == 2 {
             self.rx_shifted = Some(frame);
             return;
@@ -716,7 +907,11 @@ impl Regs {
     }
 
     fn samples_per_bit(&self) -> u64 {
-        if self.double_speed { 8 } else { 16 }
+        match self.setup {
+            Setup::Spi(_) => 2,
+            Setup::Asynchronous(_) if self.double_speed => 8,
+            Setup::Asynchronous(_) => 16,
+        }
     }
 
     /// Cycles per bit.
@@ -780,14 +975,14 @@ impl Regs {
     }
 
     /// Read a whole frame from what RXD read.
-    fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock) -> Received {
+    fn frame(&self, format: Format, first_sample: u64, nets: &Nets, clock: &Clock) -> Received {
         let vote = |bit| self.vote(first_sample, bit, nets, clock);
-        let bits = u64::from(self.format.data);
+        let bits = u64::from(format.data);
         let data = (0..bits).fold(0, |data, bit| data | u16::from(vote(bit + 1)) << bit);
-        let parity = self.format.parity(data);
+        let parity = format.parity(data);
         Received {
             data,
-            frame_error: !vote(self.format.stop_bit()),
+            frame_error: !vote(format.stop_bit()),
             parity_error: parity.is_some_and(|parity| vote(bits + 1) != parity),
         }
     }
@@ -813,7 +1008,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let rx_enabled = self.rx_enabled();
-        let (rts, flow_control) = (self.rts(), self.flow_control);
+        let (rts, flow_control, xck) = (self.rts(), self.flow_control, self.xck_idle());
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;
         if self.tx_enabled() && !self.has_txd {
             // An idle line is high.
@@ -824,6 +1019,9 @@ impl MemoryMapped for Regs {
         if self.rx_enabled() != rx_enabled {
             let rxen = if self.rx_enabled() { Drive::High } else { Drive::HighZ };
             cx.drive(self.wires.rxen, rxen);
+        }
+        if self.xck_idle() != xck {
+            cx.drive(self.wires.xck, self.xck_idle());
         }
         self.rts_drive(rts, cx);
         let ctsen = self.flow_control & CTSEN != 0;

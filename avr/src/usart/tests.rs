@@ -17,6 +17,7 @@ use crate::testing::{build, elf_load, in_atmega328p, in_peripheral, label, part_
 
 mod flow_control;
 mod frames;
+mod master_spi;
 mod multi_processor;
 
 const BIT_CYCLES: u64 = 32;

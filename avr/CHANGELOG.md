@@ -16,6 +16,8 @@ What changes for users of `microsim-avr`.
   bits, even and odd parity with UPE, and 1 or 2 stop bits. All but 8N1 faulted
   before. A new format in the middle of a frame is a fault.
 - The USART has multi-processor mode, MPCM, which faulted before.
+- The USART has master SPI mode, in all four data modes and both bit orders, with
+  XCK as the clock. It faulted before.
 - Disabling the USART's transmitter while it sends lets it finish, and TXD goes
   back to the port then. It faulted before.
 - Disabling the USART's receiver loses the frame that is coming in, also if it

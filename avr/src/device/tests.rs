@@ -119,10 +119,11 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((flash.page_words, flash.words), (64, 0x4000));
                 assert_eq!((flash.rww_words, flash.lock_bits), (0x3800, 0x3F));
             }
-            Model::Usart { layout, vectors, txd, rxd, flow } => {
+            Model::Usart { layout, vectors, txd, rxd, xck, flow } => {
                 assert_eq!(*flow, None);
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
+                assert_eq!(*xck, Pin { port: 'D', bit: 4 });
             }
             Model::System { layout, .. } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
