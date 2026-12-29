@@ -7,7 +7,10 @@
 //! A peripheral may be clocked in RCC only while the clock it is on is ready,
 //! and while it is, that clock may not be switched off or change its frequency,
 //! but for PCLK and SYSCLK, which the peripheral follows. Nor may its selection
-//! change while its clock is enabled, or while the peripheral runs. The LSE
+//! change while its clock is enabled, or while the peripheral runs. In Stop
+//! mode the HSI16 and MSIK go off, and a peripheral that was idle on one waits
+//! after it until that clock is ready again, which may need the firmware to
+//! switch it on. A write to the peripheral before that is refused. The LSE
 //! reaches peripherals with LSESYSEN set, once LSESYSRDY is (section 11.4.7).
 //!
 //! An LPTIM runs from MSIK, or LPTIM2 from PCLK1, the LSI, the HSI16 or the
@@ -248,6 +251,21 @@ impl Kernels {
             shared.gates.kernel_set(gate, kernel);
         }
         Ok(())
+    }
+
+    /// Have the peripherals that are clocked in RCC follow the HSI16 and MSIK,
+    /// which go off in Stop mode, with `clocks` those that run: each has its
+    /// clock from when it is ready, and none while it is off.
+    pub fn follow(&self, ccipr: &Ccipr, clocks: &Ready, cx: &mut BusCx) {
+        for &(gate, selection) in &self.clocked {
+            let source = selection.source(ccipr);
+            let gates = &cx.shared::<Shared>().gates;
+            let Some(source @ (Source::Hsi16 | Source::Msik)) = source else { continue };
+            let kernel = clocks.kernel(source).unwrap_or(gate::Kernel::Off);
+            if gates.is_on(gate) && gates.kernel(gate) != Some(kernel) {
+                gate::select(gate, kernel, cx);
+            }
+        }
     }
 
     /// Have the oscillators stop, as the gates close in a reset.

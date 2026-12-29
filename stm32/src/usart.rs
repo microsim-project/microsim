@@ -1482,6 +1482,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.gate.kernel_check(cx)?;
         let word = Word::of(addr, size);
         let reserved = if word.addr - self.base == reg::ICR { !self.icr_bits() } else { 0 };
         let written = self.register_write(word.addr, word.written_but(value, reserved), cx);

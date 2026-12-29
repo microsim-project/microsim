@@ -34,6 +34,17 @@ impl Gate {
     pub fn is_on(self, cx: &mut BusCx) -> bool {
         cx.shared::<Shared>().gates.is_on(self)
     }
+
+    /// Refuse a write to the peripheral while its kernel clock is off, as Stop
+    /// mode may leave it.
+    pub fn kernel_check(self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if cx.shared::<Shared>().gates.kernel(self) == Some(Kernel::Off) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a write to a peripheral whose kernel clock is off since Stop mode",
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Whether the model of a `kind` of peripheral of the STM32 stands still
@@ -91,6 +102,8 @@ pub enum Kernel {
     Sysclk,
     /// A clock of its own, whose every cycle the peripheral counts.
     Own(OscillatorSource),
+    /// A clock of its own that is off. The peripheral waits for it.
+    Off,
 }
 
 /// The state of every gate of a chip.
@@ -156,6 +169,14 @@ impl Gates {
 
     fn index(gate: Gate) -> usize {
         gate.0.expect("a gate that is always on has no switch")
+    }
+
+    /// What the oscillator behind `gate` runs at, if it has one.
+    pub fn kernel(&self, gate: Gate) -> Option<Kernel> {
+        match self.0[gate.0?].domain? {
+            Domain::Oscillator { kernel, .. } => Some(kernel),
+            Domain::Gated(_) => None,
+        }
     }
 
     /// The cycle at which RCC opened `gate`, from which the peripheral behind
@@ -231,10 +252,7 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
         match domain {
             Some(Domain::Gated(domain)) => cx.gate(domain, on),
             Some(Domain::Oscillator { .. }) if cx.shared::<Shared>().oscillators_stopped => {}
-            Some(Domain::Oscillator { id, kernel }) if on => {
-                let source = source(kernel, cx.shared());
-                cx.oscillator_switch(id, source);
-            }
+            Some(Domain::Oscillator { id, kernel }) if on => run(id, kernel, cx),
             Some(Domain::Oscillator { id, .. }) => cx.oscillator_stop(id),
             None => {}
         }
@@ -242,13 +260,15 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
     Ok(())
 }
 
-/// What an oscillator at `kernel` runs from, with SYSCLK as in `shared`.
-fn source(kernel: Kernel, shared: &Shared) -> OscillatorSource {
-    match kernel {
+/// Run the oscillator `id` at `kernel`, or stop it if that is off.
+fn run(id: DomainId, kernel: Kernel, cx: &mut BusCx) {
+    let source = match kernel {
         Kernel::Pclk => OscillatorSource::Chip,
-        Kernel::Sysclk => shared.sysclk,
+        Kernel::Sysclk => cx.shared::<Shared>().sysclk,
         Kernel::Own(source) => source,
-    }
+        Kernel::Off => return cx.oscillator_stop(id),
+    };
+    cx.oscillator_switch(id, source);
 }
 
 /// Start the oscillators of the open gates whose kernels `starts` picks,
@@ -259,13 +279,11 @@ fn start(starts: impl Fn(Kernel) -> bool, cx: &mut BusCx) {
         return;
     }
     let started = shared.gates.0.iter().filter_map(|state| match state.domain {
-        Some(Domain::Oscillator { id, kernel }) if state.on && starts(kernel) => {
-            Some((id, source(kernel, shared)))
-        }
+        Some(Domain::Oscillator { id, kernel }) if state.on && starts(kernel) => Some((id, kernel)),
         _ => None,
     });
-    for (id, source) in started.collect::<Vec<_>>() {
-        cx.oscillator_switch(id, source);
+    for (id, kernel) in started.collect::<Vec<_>>() {
+        run(id, kernel, cx);
     }
 }
 
@@ -284,8 +302,7 @@ pub fn select(gate: Gate, kernel: Kernel, cx: &mut BusCx) {
     if let (true, false, Some(Domain::Oscillator { id, .. })) =
         (state.on, cx.shared::<Shared>().oscillators_stopped, state.domain)
     {
-        let source = source(kernel, cx.shared());
-        cx.oscillator_switch(id, source);
+        run(id, kernel, cx);
     }
 }
 

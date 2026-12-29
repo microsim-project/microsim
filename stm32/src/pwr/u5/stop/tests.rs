@@ -40,6 +40,7 @@ const TIM2: u32 = 0x4000_0000;
 const TIM2_CNT: u32 = TIM2 + 0x24;
 const IWDG: u32 = 0x4000_3000;
 const USART1: u32 = 0x4001_3800;
+const LPUART1: u32 = 0x4600_2400;
 const RTC: u32 = 0x4600_7800;
 const DBGMCU_CR: u32 = 0xE004_4004;
 
@@ -716,23 +717,109 @@ fn a_peripheral_at_work_refuses_stop_mode() {
     }
 }
 
-/// An oscillator that Stop mode would have to keep on, or start again at a
-/// peripheral's request, is refused.
+/// An oscillator that Stop mode would have to keep on is refused.
 ///
-/// RM0456 rev 7 sections 11.4.24 and 11.8.1.
+/// RM0456 rev 7 section 11.8.1.
 #[test]
 fn an_oscillator_that_runs_on_in_stop_mode_is_refused() {
     let kept = "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)";
-    let asked = "Stop mode with a peripheral on the HSI16 or MSIK, for which it may ask there";
     for keron in [1 << 9, 1 << 1] {
         assert_eq!(bench().modify(RCC + rcc::CR, 0, keron).sleep(0), refusal(kept));
     }
-    // USART1SEL, at the HSI16, and I2C1SEL, at MSIK (section 11.8.46).
-    for (ccipr1, enable, bit) in [(0b10, APB2ENR, USART1EN), (0b11 << 10, APB1ENR1, 1 << 21)] {
+}
+
+/// The fault of a write to a peripheral whose kernel clock is off.
+const OFF: &str = "a write to a peripheral whose kernel clock is off since Stop mode";
+
+/// A USART that is idle on the HSI16 over Stop mode sends after it at the same
+/// baud rate, once the HSI16 is ready: by STOPKERWUCK or STOPWUCK, or when the
+/// firmware switches it on.
+///
+/// RM0456 rev 7 section 66.8.1, UESM clear: "the USART cannot request its
+/// kernel clock and is not functional in low-power mode". Section 11.8.6 has
+/// STOPKERWUCK and STOPWUCK. BRR is 1667, so 104.19 µs per bit.
+#[test]
+fn a_usart_on_the_hsi16_sends_after_stop_mode_once_that_is_ready() {
+    for (stopwuck, cr2) in
+        [(STOPWUCK, 0), (STOPKERWUCK, FLASHFWU | SRAM4FWU), (STOPKERWUCK, 0), (0, 0)]
+    {
         let mut b = bench();
         b.modify(RCC + rcc::CR, 0, HSION).after(Time::from_us(10));
-        b.set(RCC + rcc::CCIPR1, ccipr1).modify(RCC + enable, 0, bit);
-        assert_eq!(b.sleep(0), refusal(asked));
+        b.set(RCC + rcc::CFGR1, stopwuck).set(RCC + rcc::CCIPR1, 0b10);
+        b.set(PWR + pwr::CR2, cr2).modify(RCC + APB2ENR, 0, USART1EN);
+        b.modify(GPIOA + 0x24, 0xF << 4, 7 << 4).modify(GPIOA, 0b11 << 18, 0b10 << 18);
+        b.set(USART1 + 0x0C, 1667).set(USART1, 1 << 3 | 1).after(Time::from_ms(2));
+        let start = b.mcu.sim.now();
+        b.stop(0).press();
+        if stopwuck == 0 {
+            assert_eq!(b.mcu.write(USART1 + 0x28, Size::Word, 0x55), refusal_of("USART1", OFF));
+            // The firmware reads it at any time.
+            assert_eq!(b.read(USART1 + 0x0C), 1667);
+            b.modify(RCC + rcc::CR, 0, HSION).after(Time::from_us(10));
+        }
+        b.set(USART1 + 0x28, 0x55).after(Time::from_ms(2));
+        let history = b.mcu.nets().history(b.mcu.pad("PA9").unwrap());
+        let edges: Vec<_> = history.iter().map(|&(at, _)| at).filter(|&at| at > start).collect();
+        assert_eq!(edges.len(), 10, "{stopwuck:#x}");
+        // The start bit begins at the write, between two edges of the HSI16.
+        for pair in edges[1..].windows(2) {
+            assert_eq!(pair[1] - pair[0], Time::from_ps(1667 * 62_500), "{stopwuck:#x}");
+        }
+    }
+}
+
+/// LPUART1 that was idle on MSIK over Stop mode sends after it at the range
+/// that MSIK wakes in, and does not if MSIK stays off.
+///
+/// RM0456 rev 7 section 11.8.1: MSIK is on "when STOPWUCK = 0 or STOPKERWUCK =
+/// 0 when exiting Stop modes", and section 11.6: a range "above 24 MHz" is "the
+/// 24 MHz range". LPUART_BRR is 256 times 417.
+#[test]
+fn lpuart1_on_msik_sends_after_stop_mode() {
+    let off = STOPWUCK | STOPKERWUCK;
+    for (stop_wake_up, msik, mhz) in [(0, 4, Some(4)), (0, 0, Some(24)), (off, 4, None)] {
+        let mut b = bench();
+        // Stop 2 allows voltage range 1, which 48 MHz needs. LPUART1SEL at MSIK
+        // (section 11.8.48), and PA2 as LPUART1_TX (AF8).
+        b.range(1).ranges(4, msik).set(RCC + rcc::CFGR1, stop_wake_up);
+        b.set(RCC + rcc::CCIPR3, 0b100).modify(RCC + APB3ENR, 0, 1 << 6);
+        b.modify(GPIOA + 0x20, 0xF << 8, 8 << 8).modify(GPIOA, 0b11 << 4, 0b10 << 4);
+        b.set(LPUART1 + 0x0C, 417 << 8).set(LPUART1, 1 << 3 | 1).after(Time::from_ms(2));
+        let start = b.mcu.sim.now();
+        b.stop(2).press();
+        let Some(mhz) = mhz else {
+            assert_eq!(b.mcu.write(LPUART1 + 0x28, Size::Word, 0), refusal_of("LPUART1", OFF));
+            continue;
+        };
+        b.set(LPUART1 + 0x28, 0x55).after(Time::from_ms(2));
+        let history = b.mcu.nets().history(b.mcu.pad("PA2").unwrap());
+        let edges: Vec<_> = history.iter().map(|&(at, _)| at).filter(|&at| at > start).collect();
+        assert_eq!(edges.len(), 10);
+        // The start bit begins at the write, between two edges of MSIK.
+        for pair in edges[1..].windows(2) {
+            assert_eq!(pair[1] - pair[0], Time::from_ps(417_000_000 / mhz), "at {mhz} MHz");
+        }
+    }
+}
+
+/// An SPI and an I2C on MSIK do not keep the chip out of Stop mode, and take no
+/// writes after it while MSIK is off.
+///
+/// RM0456 rev 7 sections 11.8.1 and 11.8.46.
+#[test]
+fn an_spi_or_an_i2c_without_its_kernel_clock_refuses_writes() {
+    // SPI1SEL and I2C1SEL, and the registers SPI_CFG1 and I2C_TIMINGR.
+    let cases = [
+        ("SPI1", 0b11 << 20, APB2ENR, 1 << 12, 0x4001_3008),
+        ("I2C1", 0b11 << 10, APB1ENR1, 1 << 21, 0x4000_5410),
+    ];
+    for (name, ccipr1, enr, bit, register) in cases {
+        let mut b = bench();
+        b.set(RCC + rcc::CFGR1, STOPWUCK | STOPKERWUCK).set(RCC + rcc::CCIPR1, ccipr1);
+        b.modify(RCC + enr, 0, bit).stop(0).press();
+        let value = b.read(register);
+        assert_eq!(b.mcu.write(register, Size::Word, value), refusal_of(name, OFF));
+        b.modify(RCC + rcc::CR, 0, MSIKON).after(Time::from_us(50)).set(register, value);
     }
 }
 

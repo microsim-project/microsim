@@ -64,9 +64,9 @@
 //! 11.6). The chip wakes on MSIS, or on the HSI16 with RCC_CFGR1's STOPWUCK,
 //! with the prescalers it had. Range 0 of MSIS and MSIK, 48 MHz, becomes range
 //! 1, 24 MHz. MSIK starts too, unless both STOPWUCK and STOPKERWUCK are set,
-//! and the HSI16 if either is (sections 11.8.1 and 11.8.6). Refused are
-//! HSIKERON and MSIKERON, which keep an oscillator on, and a peripheral clocked
-//! in RCC with the HSI16 or MSIK as its kernel clock, which may ask for it.
+//! and the HSI16 if either is (sections 11.8.1 and 11.8.6). A peripheral on the
+//! HSI16 or MSIK that was idle has its clock again once that is ready: see
+//! [`kernels`]. Refused are HSIKERON and MSIKERON, which keep an oscillator on.
 // TODO: measure on hardware: whether the wake-up sets the clock ready flags of
 // RCC_CIFR whose enables are set (the model does), and MSISRANGE after Stop mode
 // from range 0. Section 11.8.2 has "range 2 (24 MHz)", but gives range 2 16 MHz.
@@ -920,12 +920,6 @@ impl Rcc {
                 "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)",
             );
         }
-        if [Source::Hsi16, Source::Msik].iter().any(|&it| self.kernels.is_used(it, &self.ccipr, cx))
-        {
-            return refused(
-                "Stop mode with a peripheral on the HSI16 or MSIK, for which it may ask there",
-            );
-        }
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
         let is_awaited = |flag: u32| {
@@ -977,7 +971,14 @@ impl Rcc {
             clock.request(Requester::Rcc, self.tree.cr & on != 0, now);
         }
         self.counted_publish(cx.shared_mut::<Shared>());
+        self.kernels_follow(cx);
         self.publish(cx);
+    }
+
+    /// Have the peripherals follow the HSI16 and MSIK as they start again.
+    fn kernels_follow(&self, cx: &mut BusCx) {
+        let clocks = Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) };
+        self.kernels.follow(&self.ccipr, &clocks, cx);
     }
 
     /// Take a new RCC_CR, section 11.8.1.
@@ -1064,6 +1065,7 @@ impl Rcc {
             }
         }
         self.counted_publish(cx.shared_mut::<Shared>());
+        self.kernels_follow(cx);
         self.publish(cx);
         self.sw_follow(cx)
     }

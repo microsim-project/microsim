@@ -1318,6 +1318,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.gate.kernel_check(cx)?;
         let word = Word::of(addr, size);
         let offset = word.addr - self.base;
         let value = word.written_but(value, self.reserved(offset));

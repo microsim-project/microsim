@@ -1078,6 +1078,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.gate.kernel_check(cx)?;
         let offset = self.access_check(addr, size, cx)?;
         self.noting(cx, |regs, cx| regs.register_write(offset, value, size, cx))
     }
