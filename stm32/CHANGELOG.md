@@ -139,6 +139,12 @@ What changes for users of `microsim-stm32`.
   the other I2S1SEL clocks, and a change of HPRE while I2SE is set. ASTRTEN is
   a fault. The F303's I2SMOD refusal and those of SPI_I2SCFGR's reserved bits
   have new messages, and I2SE without I2SMOD is a fault there too.
+- The timers take a halfword write to every register, which the APB bridge
+  copies into both halves of the word. It was a fault for a register with bits
+  in both. A copy that lands in a bit the model does not have is still a fault,
+  and one in a reserved bit has no effect. Byte writes stay a fault.
+- STM32F411: A write that sets the bit of OC1M[3] in TIMx_CCMRx, which its
+  timers do not have, is refused as one of a reserved bit.
 
 ## 0.2.0
 

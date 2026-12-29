@@ -65,6 +65,9 @@ pub const TIM1: Capabilities = Capabilities {
 /// TIM1 from version C on.
 pub const TIM1_C: Capabilities = Capabilities { misidles: false, ..TIM1 };
 
+/// ETF, ETPS, ECE and ETP in TIMx_SMCR (section 20.4.3).
+const ETR: u32 = 0xFF00;
+
 /// TIM3 (chapter 20).
 pub const TIM3: Capabilities = Capabilities {
     // Table 20-2.
@@ -76,10 +79,16 @@ pub const TIM3: Capabilities = Capabilities {
     // Section 20.4.5.
     shows_edges: true,
     null_rcr: true,
+    unmodelled: &[(
+        reg::SMCR,
+        ETR,
+        "TIM3's ETR (TIMx_SMCR bits 15 to 8), which AN1034E has disabled before version C",
+    )],
     ..super::TIM3
 };
 /// TIM3 from version C on, with its ETR: sections 20.4.3 and 10.1.1.
-pub const TIM3_C: Capabilities = Capabilities { smcr: 0xFFFF, external_trigger: true, ..TIM3 };
+pub const TIM3_C: Capabilities =
+    Capabilities { smcr: 0xFFFF, external_trigger: true, unmodelled: &[], ..TIM3 };
 
 /// TIM2 (chapter 20): TIM3 with a 32-bit counter and an ETR.
 pub const TIM2: Capabilities = Capabilities {
@@ -94,6 +103,7 @@ pub const TIM2: Capabilities = Capabilities {
     selected_input: Some(4),
     // Table 20-2.
     triggers: [Some("TIM1_TRGO"), Some("TIM15_TRGO"), Some("TIM3_TRGO"), Some("TIM14_CH1")],
+    unmodelled: &[],
     ..TIM3
 };
 
@@ -156,6 +166,7 @@ pub const TIM15: Capabilities = Capabilities {
     misses_breaks: false,
     misidles: true,
     without_clock: true,
+    ocm_3: false,
     ..g0::TIM15
 };
 /// TIM15 from version C on.

@@ -692,3 +692,37 @@ fn firmware_drives_complementary_pwm_with_a_dead_time() {
         assert!(pa8.contains(&(fall + 75, Level::High)), "CH1 rises 5 cycles later");
     }
 }
+
+/// RM0490 rev 6 section 2.1: the APB bridge copies a halfword into both halves
+/// of the word. Bits 16 and 20 of TIM1_CCER are CC5E and CC6E (section
+/// 17.4.11), so CC1E and CC2E land there too.
+#[test]
+fn a_halfword_written_to_ccer_enables_channels_5_and_6_with_1_and_2() {
+    let mut b = bench();
+    b.mcu.write(TIM1 + reg::CCER, Size::Half, CC1E).unwrap();
+    assert_eq!(b.read(reg::CCER), CC1E | CC1E << 16);
+    b.mcu.write(TIM1 + reg::CCER, Size::Half, CC1E << 4).unwrap();
+    assert_eq!(b.read(reg::CCER), CC1E << 4 | CC1E << 20);
+}
+
+/// RM0490 rev 6 sections 2.1 and 17.4.5: bits 16 and 17 of TIM1_SR are CC5IF
+/// and CC6IF, so a halfword that clears UIF with a 0 in bit 0 clears CC5IF too.
+#[test]
+fn a_halfword_that_clears_uif_clears_cc5if_too() {
+    let mut b = bench();
+    b.set(reg::ARR, 9).at(100).set(reg::CR1, CEN).at(150);
+    let flags = UIF | ccif(5) | ccif(6);
+    assert_eq!(b.read(reg::SR) & flags, flags);
+    b.set(reg::CR1, 0);
+    b.mcu.write(TIM1 + reg::SR, Size::Half, !UIF & 0xFFFF).unwrap();
+    assert_eq!(b.read(reg::SR) & flags, ccif(6));
+}
+
+/// RM0490 rev 6 sections 2.1 and 17.4.24: bits 31 to 29 of TIM1_CCR5 are GC5C3
+/// to GC5C1, and bits 28 to 16 are reserved, where the copy has no effect.
+#[test]
+fn a_halfword_written_to_ccr5_groups_channels_with_its_upper_bits() {
+    let mut b = bench();
+    b.mcu.write(TIM1 + reg::CCR5, Size::Half, 0x2005).unwrap();
+    assert_eq!(b.read(reg::CCR5), 1 << 29 | 0x2005);
+}

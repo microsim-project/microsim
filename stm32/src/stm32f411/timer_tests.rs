@@ -312,8 +312,8 @@ fn the_fourth_mode_bits_occs_and_uifremap_are_reserved() {
         (CR1, 1 << 11, "a reserved bit of TIMx_CR1"),
         (SMCR, 1 << 3, "a reserved bit of TIMx_SMCR"),
         (SMCR, 1 << 16, "a reserved bit of TIMx_SMCR"),
-        (CCMR1, 1 << 16, "a reserved TIMx_CCMRx OCxM value"),
-        (CCMR1, 1 << 16 | PWM1, "a reserved TIMx_CCMRx OCxM value"),
+        (CCMR1, 1 << 16, "a reserved bit of TIMx_CCMRx"),
+        (CCMR1, 1 << 16 | PWM1, "a reserved bit of TIMx_CCMRx"),
     ];
     for (offset, value, what) in cases {
         let written = mcu.write(TIM3 + offset, Size::Word, value);

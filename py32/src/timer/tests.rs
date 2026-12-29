@@ -13,7 +13,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::timer::{
-    BIF, CC1E, CC1IF, CC1NE, CC1NP, CC1P, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm,
+    BIF, CC1E, CC1IF, CC1NE, CC1NP, CC1P, OC1PE, OSSR, UIF, ccif, ccnp, mode, oc1m, ocm,
 };
 
 use super::*;
@@ -24,6 +24,7 @@ mod f002b;
 mod f002b_c;
 mod f040;
 mod f07x;
+mod svd;
 
 const TIM1_BASE: u32 = 0x4001_2C00;
 const TIM3_BASE: u32 = 0x4000_0400;
@@ -487,14 +488,14 @@ fn what_the_timers_do_not_have_is_refused() {
         (TIM1_BASE, reg::EGR, 1 << 8, "reserved bit of TIMx_EGR"),
         (TIM1_BASE, reg::RCR, 0x100, "reserved bit of TIMx_RCR"),
         (TIM1_BASE, reg::BDTR, 1 << 16, "reserved bit of TIMx_BDTR"),
-        (TIM1_BASE, reg::CCMR1, ocm(1, 0b1000), "OCxM"),
+        (TIM1_BASE, reg::CCMR1, ocm(1, 0b1000), "reserved bit of TIMx_CCMRx"),
         (TIM1_BASE, reg::AF1, 0, "0x60"),
         (TIM3_BASE, reg::SMCR, 1 << 14, "reserved bit of TIMx_SMCR"),
         (TIM3_BASE, reg::RCR, 0, "0x30"),
         (TIM14_BASE, reg::CR1, OPM, "reserved bit of TIMx_CR1"),
         (TIM14_BASE, reg::CR2, 0, "0x4"),
         (TIM16_BASE, reg::CR2, timer::CCUS, "reserved bit of TIMx_CR2"),
-        (TIM16_BASE, reg::CCMR1, ocm(1, 0b1100), "OCxM"),
+        (TIM16_BASE, reg::CCMR1, ocm(1, 0b1100), "reserved bit of TIMx_CCMRx"),
         (TIM17_BASE, reg::CCMR1, 0b10, "reserved TIMx_CCMR1 CC1S"),
     ] {
         let text = bench(base).refused(offset, value);
@@ -683,4 +684,23 @@ fn without_its_clock_a_timer_register_that_holds_0_can_be_read() {
     b.set(reg::CNT, 5);
     b.mcu.write(RCC_APBENR2, Size::Word, enabled & !(1 << 11)).unwrap();
     unreadable(&mut b, reg::CNT, Size::Word);
+}
+
+/// RM section 11.3.4: a halfword written to the APB is copied into both halves
+/// of the word. The upper halves of the PY32F030's timer registers are reserved
+/// (chapters 14 to 18), where the copy has no effect.
+#[test]
+fn registers_are_written_by_halfword() {
+    for base in [TIM1_BASE, TIM16_BASE] {
+        let mut b = bench(base);
+        let values = [(reg::BDTR, MOE | OSSR), (reg::CCMR1, oc1m(mode::PWM1)), (reg::CCER, CC1E)];
+        for (offset, value) in values {
+            b.mcu.write(base + offset, Size::Half, value).unwrap();
+            let cycle = b.mcu.cycles();
+            b.at(cycle + 50);
+            assert_eq!(b.read(offset), value, "{base:#x} {offset:#x}");
+        }
+        b.set(reg::PSC, 7).mcu.write(base + reg::PSC + 2, Size::Half, 0).unwrap();
+        assert_eq!(b.read(reg::PSC), 0, "the copy in the low half");
+    }
 }

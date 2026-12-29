@@ -71,7 +71,10 @@ fn tim1s_status_shows_which_edge_each_channel_captured() {
         // Software clears each with a 0. The manual does not say what a
         // halfword write does to the upper half, so that is refused.
         let half = b.mcu.write(TIM1_BASE + reg::SR, Size::Half, 0).unwrap_err().to_string();
-        assert!(half.contains("a halfword write to a 32-bit timer register"), "{half}");
+        assert!(
+            half.contains("a halfword write to a timer register with bits in the other half"),
+            "{half}"
+        );
         b.set(reg::SR, 0xFF_0000);
         assert_eq!(b.read(reg::SR), fell & 0xFF_0000, "channel {n}");
         assert_eq!(b.set(reg::SR, !icir(n)).read(reg::SR), icif(n), "channel {n}");
@@ -264,4 +267,21 @@ fn tim1s_trigger_output_starts_the_adc() {
     let eoc = |b: &mut Chip| b.mcu.read(ADC, Size::Word).unwrap() & 1 << 2;
     assert_eq!(eoc(b.at(1490)), 0);
     assert_ne!(eoc(b.at(1700)), 0);
+}
+
+/// The manual does not say what a halfword write does to the other half of the
+/// word, so it works only where that half is reserved: the upper one of all
+/// registers but TIMx_SR (RM chapters 15 and 16).
+#[test]
+fn a_halfword_is_written_where_the_other_half_is_reserved() {
+    for base in [TIM1_BASE, TIM14_BASE] {
+        let mut b = chip(base);
+        for (offset, value) in [(reg::CCMR1, oc1m(mode::PWM1)), (reg::PSC, 7), (reg::CCER, CC1E)] {
+            b.mcu.write(base + offset, Size::Half, value).unwrap();
+            assert_eq!(b.read(offset), value, "{base:#x} {offset:#x}");
+            let upper = b.mcu.write(base + offset + 2, Size::Half, 0).unwrap_err().to_string();
+            assert!(upper.contains("with bits in the other half"), "{upper}");
+            assert_eq!(b.read(offset), value, "{base:#x} {offset:#x}");
+        }
+    }
 }

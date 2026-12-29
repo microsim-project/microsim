@@ -437,9 +437,8 @@ fn registers_are_accessed_by_halfword_or_word() {
     assert_eq!(b.mcu.read(TIM3 + reg::PSC + 2, Size::Half), Ok(0));
     b.set(reg::CCMR2, ocm(3, mode::PWM1));
     assert_eq!(b.mcu.read(TIM3 + reg::CCMR2, Size::Half), Ok(ocm(3, mode::PWM1)));
-    let half = "a halfword write to a 32-bit timer register, which the APB bridge copies into \
-                both halves";
-    assert_eq!(b.mcu.write(TIM3 + reg::CCMR2, Size::Half, 0), refused(half));
+    b.mcu.write(TIM3 + reg::CCMR2, Size::Half, 0).unwrap();
+    assert_eq!(b.read(reg::CCMR2), 0);
     let refusal = "a byte access to a timer register";
     assert_eq!(b.mcu.read(TIM3 + reg::PSC, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(TIM3 + reg::PSC, Size::Byte, 1), refused(refusal));

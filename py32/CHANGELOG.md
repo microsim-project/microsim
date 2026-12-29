@@ -21,6 +21,13 @@ What changes for users of `microsim-py32`.
 - A timer's register that holds 0 can be read without the timer's clock.
 - A write that disables a channel of the DMA can change the other bits of
   DMA_CCRx.
+- The timers take a halfword write to every register, which the APB bridge
+  copies into both halves of the word. The manuals of the PY32F002A, PY32F002B
+  and PY32F002B-C do not say so, and there it is a fault if the other half of
+  the register has bits. That includes a write to the reserved upper half, which
+  worked before.
+- PY32F040, PY32F07x: The fault for the ETR of TIM3, which AN1034E has disabled
+  before version C, names it.
 
 ## 0.2.0
 

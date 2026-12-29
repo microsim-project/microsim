@@ -116,8 +116,8 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
 /// Add TIM16. Sections 16.3.2 to 16.3.4: TIM16_DIER has only UIE, TIM16_SR only
 /// UIF and TIM16_EGR only UG.
 // TODO: whether the die sets TIM16_SR's CC1IF.
-pub fn tim16_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    timer::tim16_add(description, chip, cx);
+pub fn tim16_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    microsim_stm32::timer::add(&timer::TIM16_F002A, description, cx);
     let lacks = &[
         (tim::CR2, Lack::Register),
         (tim::DIER, Lack::Bits(0xFFFE)),

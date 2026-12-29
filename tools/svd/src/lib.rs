@@ -26,10 +26,11 @@
 //! A scale such as `4k` is refused, as the specification does not say whether
 //! `k` is 1000 or 1024.
 //!
-//! Only what Microsim uses is read. Fields, enumerated values, access rights
-//! and vendor extensions are skipped. Arrays (`<dim>`), clusters and derived
-//! registers are refused with [`Error::Unsupported`] rather than skipped, so
-//! that no register goes missing unnoticed.
+//! Only what Microsim uses is read. Of the fields only the bits that they cover
+//! are, and enumerated values, access rights and vendor extensions are skipped.
+//! Arrays (`<dim>`), clusters and derived registers are refused with
+//! [`Error::Unsupported`] rather than skipped, so that no register goes missing
+//! unnoticed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -122,6 +123,9 @@ pub struct Register {
     pub reset_value: u32,
     /// The bits that `reset_value` defines.
     pub reset_mask: u32,
+    /// The bits that its fields cover, 0 without fields. None if one of them is
+    /// an array or derived, or is not somewhere in the 32 bits.
+    pub bits: Option<u32>,
     /// The group of registers this one belongs to, of several that share
     /// addresses.
     pub alternate_group: Option<String>,
@@ -471,9 +475,39 @@ impl<'a, 'input> Cx<'a, 'input> {
             size: resolved(properties.size, "size")?,
             reset_value: resolved(properties.reset_value, "resetValue")?,
             reset_mask: resolved(properties.reset_mask, "resetMask")?,
+            bits: self.field_bits(register),
             alternate_group: self.optional_text(register, "alternateGroup").map(String::from),
             alternate_register: self.optional_text(register, "alternateRegister").map(String::from),
         })
+    }
+
+    /// The bits that the fields of `register` cover.
+    fn field_bits(self, register: Node<'a, 'input>) -> Option<u32> {
+        let Some(fields) = self.optional_child(register, "fields") else {
+            return Some(0);
+        };
+        elements(fields, "field").try_fold(0, |bits, field| {
+            let known = field.attribute("derivedFrom").is_none()
+                && self.optional_child(field, "dim").is_none();
+            let (high, low) = known.then(|| self.field_range(field)).flatten()?;
+            let fits = low <= high && high < 32;
+            fits.then(|| bits | u32::MAX >> (31 - (high - low)) << low)
+        })
+    }
+
+    /// The highest and the lowest bit of `field`, in one of the three ways to
+    /// give them.
+    fn field_range(self, field: Node<'a, 'input>) -> Option<(u32, u32)> {
+        let at = |name| self.optional_text(field, name).and_then(number);
+        if let Some(range) = self.optional_text(field, "bitRange") {
+            let (high, low) = range.strip_prefix('[')?.strip_suffix(']')?.split_once(':')?;
+            return Some((number(high)?, number(low)?));
+        }
+        if let Some(low) = at("lsb") {
+            return Some((at("msb")?, low));
+        }
+        let (low, width) = (at("bitOffset")?, at("bitWidth")?);
+        Some((low.checked_add(width)?.checked_sub(1)?, low))
     }
 }
 

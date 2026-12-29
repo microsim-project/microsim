@@ -595,6 +595,8 @@ pub const SBIF: u32 = 1 << 13;
 /// second generation, whose enables in TIMx_DIER are at the same bits.
 pub const DIRF: u32 = 1 << 21;
 pub const TERRF: u32 = 1 << 23;
+/// IDXF, DIRF, IERRF and TERRF, the encoder's flags on the second generation.
+const ENCODER_FLAGS: u32 = 0xF << 20;
 /// The flags of the breaks, whose interrupts BIE enables.
 const BREAK_FLAGS: u32 = BIF | B2IF | SBIF;
 
@@ -933,6 +935,8 @@ pub struct Capabilities {
     pub combined: bool,
     /// Whether OCxM has the asymmetric PWM modes, 1110 and 1111.
     pub asymmetric: bool,
+    /// Whether TIMx_CCMRx has `OCxM[3]`, in its upper half.
+    pub ocm_3: bool,
     /// TIMx_CR2.
     pub cr2: u32,
     /// TIMx_DIER.
@@ -1013,6 +1017,10 @@ pub struct Capabilities {
     /// Whether its registers take byte accesses.
     pub bytes: bool,
     pub generation: Generation,
+    /// Whether a document of the chip says that a halfword written lands in
+    /// both halves of the register's word. Without one, a halfword write is a
+    /// fault if the other half has bits.
+    pub copies_halves: bool,
     /// The fields that it has and the model does not. A register with all its
     /// bits here reads as 0.
     pub unmodelled: &'static [Field],
@@ -1051,6 +1059,7 @@ pub mod c0 {
         retriggerable: true,
         combined: true,
         asymmetric: true,
+        ocm_3: true,
         // Section 17.4.2.
         cr2: CCPC
             | CCUS
@@ -1131,6 +1140,7 @@ pub mod c0 {
         interrupts: 2,
         bytes: false,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1161,6 +1171,7 @@ pub mod c0 {
         retriggerable: true,
         combined: true,
         asymmetric: true,
+        ocm_3: true,
         // Section 18.4.2.
         cr2: CCDS | MMS | TI1S,
         // Section 18.4.4.
@@ -1206,6 +1217,7 @@ pub mod c0 {
         interrupts: 1,
         bytes: false,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1231,6 +1243,7 @@ pub mod c0 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
+        ocm_3: true,
         cr2: 0,
         // Section 19.4.2.
         dier: UIE | ccie(1),
@@ -1268,6 +1281,7 @@ pub mod c0 {
         interrupts: 1,
         bytes: true,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1294,6 +1308,7 @@ pub mod c0 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
+        ocm_3: true,
         // Section 20.6.2.
         cr2: CCPC | CCUS | CCDS | ois(1) | oisn(1),
         // Section 20.6.3.
@@ -1334,6 +1349,7 @@ pub mod c0 {
         interrupts: 1,
         bytes: false,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1372,6 +1388,10 @@ pub mod g0 {
     /// and 22.4.29). TI3SEL's COMP3 is on the G0B1 and G0C1 only.
     const COMPARATOR_INPUTS: Tisel =
         Tisel::Sources(&[&[(0b0001, COMP1_TI1)], &[(0b0001, COMP2_TI2)], &[], &[]]);
+    /// The same for TIM2 and TIM3, which have no TI4SEL (sections 22.4.28 and
+    /// 22.4.29).
+    const THREE_COMPARATOR_INPUTS: Tisel =
+        Tisel::Sources(&[&[(0b0001, COMP1_TI1)], &[(0b0001, COMP2_TI2)], &[]]);
 
     /// TIM1, the advanced-control timer (chapter 21).
     ///
@@ -1411,7 +1431,7 @@ pub mod g0 {
         or1: true,
         clear_input: COMPARATOR_CLEAR,
         selected_input: None,
-        tisel: COMPARATOR_INPUTS,
+        tisel: THREE_COMPARATOR_INPUTS,
         // Table 123.
         triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM15_TRGO"), Some("TIM14_CH1")],
         core_dmar: true,
@@ -1457,6 +1477,7 @@ pub mod g0 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
+        ocm_3: false,
         // Section 23.4.2.
         cr2: MMS,
         // Section 23.4.3.
@@ -1492,6 +1513,7 @@ pub mod g0 {
         // half-words (16-bit) or words (32-bit)."
         bytes: false,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1523,6 +1545,7 @@ pub mod g0 {
         retriggerable: true,
         combined: true,
         asymmetric: false,
+        ocm_3: true,
         // Section 25.5.2.
         cr2: CCPC | CCUS | CCDS | MMS | TI1S | ois(1) | oisn(1) | ois(2),
         // Section 25.5.4 gives CC1DE but no CC2DE, and table 55 a TIM15_CH2
@@ -1571,6 +1594,7 @@ pub mod g0 {
         // half-words (16-bit) or words (32-bit)."
         bytes: false,
         generation: Generation::First,
+        copies_halves: true,
         unmodelled: &[],
     };
 
@@ -1688,7 +1712,8 @@ pub mod f3 {
     };
 
     /// The bits of TIMx_BDTR of TIM15 to TIM17, without the break filter:
-    /// sections 23.5.16 and 23.6.14.
+    /// sections 23.5.16 and 23.6.14. ST's SVD has BKF in bits 19:16, which
+    /// those sections reserve.
     const BDTR: u32 = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE;
 
     /// TIM15 (section 23.5): the G0's, with a 3-bit TS, the triggers of table
@@ -1758,6 +1783,7 @@ pub mod f4 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
+        ocm_3: false,
         // Section 12.4.2.
         cr2: CCPC
             | CCUS
@@ -1804,6 +1830,7 @@ pub mod f4 {
         retriggerable: false,
         combined: false,
         asymmetric: false,
+        ocm_3: false,
         // Table 27 has TIM3_TRIG.
         event_requests: &[("TRGI", TDE)],
         af1: None,
@@ -1850,6 +1877,7 @@ pub mod f4 {
         cr1: CEN | UDIS | URS | OPM | ARPE | CKD,
         tisel: Tisel::Absent,
         bytes: true,
+        ocm_3: false, // Section 14.4.7.
         ..c0::TIM14
     };
 
@@ -1936,6 +1964,101 @@ impl Capabilities {
     /// Whether channel `index`, from 0, has a complementary output.
     fn complementary(&self, index: usize) -> bool {
         index < self.complementary
+    }
+
+    /// The bits that the register at `register`, an offset in [`reg`], has,
+    /// with those that the model refuses. The others are reserved.
+    ///
+    /// TIMx_CCMRx has fewer than these for a channel that captures.
+    pub fn bits(&self, register: u32) -> u32 {
+        let second = self.generation == Generation::Second;
+        let dithered = if second { DITHERED } else { 0 };
+        let bits = match register {
+            reg::CR1 if second => self.cr1 | DITHEN,
+            reg::CR1 => self.cr1,
+            reg::CR2 => self.cr2,
+            reg::SMCR => self.smcr,
+            reg::DIER => self.dier,
+            // RM0456 rev 7 sections 54.6.5 and 55.5.5: IDXF, DIRF, IERRF and
+            // TERRF.
+            reg::SR if self.pulse_on_compare() && self.channels > 4 => {
+                0xFFFF | ccif(5) | ccif(6) | ENCODER_FLAGS
+            }
+            reg::SR if self.pulse_on_compare() => 0xFFFF | ENCODER_FLAGS,
+            // Bits 16 and 17 are CC5IF and CC6IF.
+            reg::SR if self.channels > 4 => 0xFFFF | ccif(5) | ccif(6),
+            reg::SR if self.shows_edges => 0xFFFF | 0xFF << 16,
+            reg::SR | reg::PSC => 0xFFFF,
+            reg::EGR => self.egr,
+            reg::CCMR1 => self.ccmr_bits(0, 0) | self.ccmr_bits(0, u32::MAX),
+            reg::CCMR2 => self.ccmr_bits(1, 0) | self.ccmr_bits(1, u32::MAX),
+            reg::CCMR3 => self.ccmr_bits(2, 0),
+            reg::CCER => self.ccer_bits(),
+            reg::CNT => self.counter,
+            reg::ARR | reg::CCR1 | reg::CCR2 | reg::CCR3 | reg::CCR4 | reg::CCR6 => {
+                self.counter | dithered
+            }
+            reg::CCR5 => self.counter | dithered | GC5C,
+            reg::RCR => self.rcr,
+            reg::BDTR => self.bdtr,
+            reg::DCR if second => DBL | DBA | DBSS,
+            reg::DCR => DBL | DBA,
+            // The values of ETRSEL but 0 are all reserved: RM0490 rev 6 section
+            // 18.4.23.
+            reg::AF1 if self.af1 == Some(0) => ETRSEL,
+            reg::AF1 => self.af1.unwrap_or(0),
+            reg::AF2 => self.af2,
+            reg::OR1 if self.or1 && second => HSE32EN,
+            reg::OR1 if self.or1 => OCREF_CLR,
+            reg::OR if self.ti1_rmp.is_empty() => 0,
+            reg::OR => TI1_RMP,
+            reg::TISEL => match self.tisel {
+                Tisel::Absent => 0,
+                Tisel::Reserved => u32::MAX,
+                Tisel::Sources(inputs) => {
+                    (0..inputs.len()).fold(0, |bits, input| bits | 0xF << (8 * input))
+                }
+            },
+            // None of the others can be written.
+            _ => u32::MAX,
+        };
+        let refused = self.unmodelled.iter().filter(|(other, ..)| *other == register);
+        let remaps = if register == reg::OR { self.remaps } else { &[] };
+        let bits = refused.fold(bits, |bits, (_, field, _)| bits | field);
+        remaps.iter().fold(bits, |bits, (field, _)| bits | field)
+    }
+
+    /// The bits of TIMx_CCER.
+    fn ccer_bits(&self) -> u32 {
+        // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
+        let enables = (0..self.channels).fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
+        let complementary = (0..self.pins.min(self.complementary))
+            .fold(0, |bits, index| bits | CC1NE << (4 * index));
+        (1..=self.negated).fold(enables | complementary, |bits, n| bits | ccnp(n))
+    }
+
+    /// The bits of TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2
+    /// TIM1_CCMR3, with the CCxS of `value`, which select what the others are.
+    fn ccmr_bits(&self, index: usize, value: u32) -> u32 {
+        let first = 2 * index;
+        let modes = OC1M | if self.ocm_3 { OC1M_3 } else { 0 };
+        let mut bits = 0;
+        for index in first..self.channels.min(first + 2) {
+            let n = index + 1;
+            bits |= if index >= self.pins {
+                // Section 17.4.23: channels 5 and 6 are outputs only.
+                ccmr_bit(n, OC1FE | OC1PE | modes)
+            } else if value & ccmr_bit(n, CC1S) != 0 {
+                // Section 18.4.7: CCxS, ICxPSC and ICxF fill the byte.
+                ccmr_bit(n, 0xFF)
+            } else {
+                ccmr_bit(n, CC1S | OC1FE | OC1PE | modes)
+            };
+            if self.ocref_clear {
+                bits |= ccmr_bit(n, OC1CE);
+            }
+        }
+        bits
     }
 }
 
@@ -2977,11 +3100,6 @@ pub struct Regs {
     apb: Apb,
     base: u32,
     names: Names,
-    /// Each register's word, by offset, with the bits of it that no register
-    /// of the description has, such as the upper half of a 16-bit
-    /// register's word. None where the description does not say, as for a
-    /// register of 32 bits.
-    reserved: Vec<(u32, Option<u32>)>,
     gate: Gate,
     /// The interrupt lines: one, or for TIM1 BRK_UP_TRG_COM and CC.
     irqs: Vec<u32>,
@@ -3169,7 +3287,6 @@ impl Regs {
             apb: Apb::One,
             base: description.base,
             names: Names::new(description),
-            reserved: reserved_bits(description),
             gate,
             irqs,
             channels,
@@ -4612,12 +4729,6 @@ impl Regs {
         (0..self.channels.len()).find(|&index| reg::ccr(index + 1) == register)
     }
 
-    /// The bits of a register in which channel n, of those on pins, has
-    /// `bit << (step * (n - 1))`.
-    fn per_channel(&self, bit: u32, step: u32) -> u32 {
-        (0..self.caps.pins as u32).map(|index| bit << (step * index)).fold(0, |a, b| a | b)
-    }
-
     fn register_write(
         &mut self,
         offset: u32,
@@ -4677,8 +4788,7 @@ impl Regs {
                 if let Some(&(_, what)) = caps.remaps.iter().find(|(mask, _)| value & mask != 0) {
                     return Err(PeripheralFault::Unmodelled { what });
                 }
-                let ti1_rmp = if caps.ti1_rmp.is_empty() { 0 } else { TI1_RMP };
-                reserved(value, ti1_rmp, "a reserved bit of TIMx_OR")?;
+                reserved(value, caps.bits(reg::OR), "a reserved bit of TIMx_OR")?;
                 source_check(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
                 self.ti1_free_check(value != self.or1)?;
                 self.or1 = value;
@@ -4826,18 +4936,7 @@ impl Regs {
     /// Take a write of TIMx_CCER, and start capturing on the input channels it
     /// enables.
     fn ccer_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let complementary = (0..self.caps.pins)
-            .filter(|&index| self.caps.complementary(index))
-            .fold(0, |bits, index| bits | CC1NE << (4 * index));
-        let negated = (1..=self.caps.negated).fold(0, |bits, n| bits | ccnp(n));
-        // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
-        let internal = (self.caps.pins..self.channels.len())
-            .fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
-        reserved(
-            value,
-            self.per_channel(CC1E | CC1P, 4) | negated | complementary | internal,
-            "a reserved bit of TIMx_CCER",
-        )?;
+        reserved(value, self.caps.ccer_bits(), "a reserved bit of TIMx_CCER")?;
         let locked = self.locked_polarities();
         let value = value & !locked | self.ccer_preload & locked;
         let held = self.preloaded(self.cr2).1;
@@ -5137,8 +5236,7 @@ impl Regs {
     }
 
     fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let dithen = if self.caps.generation == Generation::Second { DITHEN } else { 0 };
-        reserved(value, self.caps.cr1 | dithen, "a reserved bit of TIMx_CR1")?;
+        reserved(value, self.caps.bits(reg::CR1), "a reserved bit of TIMx_CR1")?;
         self.dithen_check(value)?;
         if value & CKD == CKD {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
@@ -5304,25 +5402,7 @@ impl Regs {
         let caps = self.caps;
         let first = 2 * index;
         let channels = first..self.channels.len().min(first + 2);
-        let mut known = 0;
-        for index in channels.clone() {
-            let n = index + 1;
-            known |= if index >= self.caps.pins {
-                // Section 17.4.23: channels 5 and 6 are outputs only.
-                ccmr_bit(n, OC1FE | OC1PE | OC1M | OC1M_3)
-            } else if value & ccmr_bit(n, CC1S) != 0 {
-                // Section 18.4.7: CCxS, ICxPSC and ICxF fill the byte.
-                ccmr_bit(n, 0xFF)
-            } else {
-                ccmr_bit(n, CC1S | OC1FE | OC1PE | OC1M | OC1M_3)
-            };
-            if caps.ocref_clear {
-                known |= ccmr_bit(n, OC1CE);
-            }
-        }
-        if value & !known != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
-        }
+        reserved(value, caps.ccmr_bits(index, value), "a reserved bit of TIMx_CCMRx")?;
         let value = self.unlocked_modes(index, value)?;
         let held = self.preloaded(self.cr2).0[index];
         let (mut ccmr, mut preload) = (self.ccmr, self.ccmr_preload);
@@ -5649,35 +5729,13 @@ fn size_mask(size: Size) -> u32 {
     }
 }
 
-/// The fault for a halfword write to a register of 32 bits whose reserved bits
-/// are not known.
 const DITHERED_ARR: &str = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
 const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
 
-const HALF_OF_32_BITS: &str =
-    "a halfword write to a 32-bit timer register, which the APB bridge copies into both halves";
-
-/// The words of `description`'s registers, by offset, each with the bits
-/// that none of its registers has: those past a register's size, and those
-/// the description reserves. None where a register of 32 bits does not say
-/// which of them it has.
-fn reserved_bits(description: &PeripheralDescription) -> Vec<(u32, Option<u32>)> {
-    let mut words: Vec<(u32, Option<u32>)> = Vec::new();
-    for register in &description.registers {
-        let offset = register.address - description.base;
-        let bits = match register.bits {
-            Some(bits) => Some(bits),
-            None if register.size < 32 => Some(u32::MAX >> (32 - register.size)),
-            None => None,
-        };
-        let bits = bits.map(|bits| bits << (8 * (offset & 3)));
-        match words.iter_mut().find(|(word, _)| *word == offset & !3) {
-            Some((_, reserved)) => *reserved = reserved.zip(bits).map(|(r, b)| r & !b),
-            None => words.push((offset & !3, bits.map(|bits| !bits))),
-        }
-    }
-    words
-}
+/// The fault for a halfword write to a register with bits in the other half, on
+/// a chip whose documents do not say what the write does to them.
+const HALF_OF_32_BITS: &str = "a halfword write to a timer register with bits in the \
+                               other half, which the chip's documents do not describe";
 
 impl Regs {
     fn register_read(
@@ -5722,26 +5780,6 @@ impl Regs {
         Ok(value)
     }
 
-    /// The reserved bits of a register whose bits are one plain mask, as
-    /// that of a counter or a prescaler: those it refuses as reserved.
-    fn plain_reserved(&self, register: u32) -> Option<u32> {
-        let ccr =
-            (0..self.caps.channels.min(4) as u32).any(|index| register == reg::CCR1 + 4 * index);
-        match register {
-            // Bits 19:16 of the second generation's TIMx_ARR and TIMx_CCRx are
-            // those of dithering. Without it they "are reset" (RM0456 rev 7
-            // section 54.6.15), so a copy does nothing there, as the DMA's
-            // "half words into the CCRx registers" need (section 54.3.32). With
-            // it, they are bits like the others, which the copy reaches.
-            reg::CNT => Some(!self.caps.counter),
-            reg::ARR => Some(!self.value_bits()),
-            _ if ccr => Some(!self.value_bits()),
-            reg::CR1 | reg::EGR | reg::PSC => Some(!0xFFFF),
-            reg::RCR if self.caps.rcr != 0 => Some(!self.caps.rcr),
-            _ => None,
-        }
-    }
-
     fn write_sized(
         &mut self,
         addr: u32,
@@ -5762,23 +5800,27 @@ impl Regs {
         // halfword into both halves of the word, and a revision B STM32G071
         // does so for its timers: a halfword write of 0x1234 to TIM2_ARR
         // reads back as 0x1234_1234. A copy that lands in a reserved bit has
-        // no effect, so which bits those are has to be known.
+        // no effect.
         let word = Word::of(addr, size);
         let register = word.addr - self.base;
-        let described = self.reserved.iter().find(|(offset, _)| *offset == register);
-        let place = self.place(register)?;
-        let plain = self.plain_reserved(place);
-        // The description has the bits of dithering.
-        let dithered = self.caps.generation == Generation::Second
-            && self.caps.counter <= 0xFFFF
-            && (place == reg::ARR || self.channel_of(place).is_some());
-        let reserved =
-            described.map(|&(_, bits)| if dithered { plain.or(bits) } else { bits.or(plain) });
-        if size == Size::Half && reserved == Some(None) {
+        let bits = match self.place(register)? {
+            reg::CCMR1 => self.caps.ccmr_bits(0, word.written(value)),
+            reg::CCMR2 => self.caps.ccmr_bits(1, word.written(value)),
+            reg::CCMR3 => self.caps.ccmr_bits(2, word.written(value)),
+            // Bits 19:16 of the second generation's TIMx_ARR and TIMx_CCRx are
+            // those of dithering. Without it they "are reset" (RM0456 rev 7
+            // section 54.6.15), so a copy does nothing there, as the DMA's
+            // "half words into the CCRx registers" need (section 54.3.32). With
+            // it, they are bits like the others, which the copy reaches.
+            place if place == reg::ARR || self.channel_of(place).is_some() => {
+                self.caps.bits(place) & !(DITHERED & !self.value_bits())
+            }
+            place => self.caps.bits(place),
+        };
+        if !self.caps.copies_halves && bits & !word.covered != 0 {
             return Err(PeripheralFault::Unmodelled { what: HALF_OF_32_BITS });
         }
-        let reserved = reserved.flatten().unwrap_or(0);
-        let value = word.written_but(value, reserved);
+        let value = word.written_but(value, !bits);
         self.register_write(register, value, cx)?;
         self.outputs_drive(cx);
         self.drive_breaks(cx);
@@ -5803,8 +5845,7 @@ impl Regs {
     /// Take a write of TIMx_DCR.
     fn dcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let second = self.caps.generation == Generation::Second;
-        let bits = if second { DBL | DBA | DBSS } else { DBL | DBA };
-        reserved(value, bits, "a reserved bit of TIMx_DCR")?;
+        reserved(value, self.caps.bits(reg::DCR), "a reserved bit of TIMx_DCR")?;
         // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to "10001: 18
         // transfers". RM0456 rev 7 sections 54.6.29 and 55.5.23: up to "11010:
         // 26 transfers", which is off by one.
@@ -6034,6 +6075,8 @@ mod off_state_tests;
 mod one_pulse_tests;
 #[cfg(test)]
 mod slave_tests;
+#[cfg(test)]
+mod svd_tests;
 #[cfg(test)]
 mod tim14_tests;
 #[cfg(test)]

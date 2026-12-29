@@ -485,9 +485,12 @@ fn registers_read_by_byte_and_written_by_halfword() {
     b.set(reg::PSC, 7);
     b.mcu.write(TIM14 + reg::PSC + 2, Size::Half, 0).unwrap();
     assert_eq!(b.read(reg::PSC), 0, "the copy in the low half");
-    let half = "a halfword write to a 32-bit timer register, which the APB bridge copies into \
-                both halves";
-    assert_eq!(b.mcu.write(TIM14 + reg::CCMR1, Size::Half, oc1m(mode::PWM1)), refused(half));
+    b.mcu.write(TIM14 + reg::CCMR1, Size::Half, oc1m(mode::PWM1)).unwrap();
+    assert_eq!(b.read(reg::CCMR1), oc1m(mode::PWM1));
+    // Bit 16 is OC1M[3] on an output, and reserved on an input (section
+    // 19.4.5), where the copy of CC1S has no effect.
+    b.mcu.write(TIM14 + reg::CCMR1, Size::Half, 0b01).unwrap();
+    assert_eq!(b.read(reg::CCMR1), 0b01);
     assert_eq!(
         b.mcu.write(TIM14 + reg::PSC, Size::Byte, 1),
         refused("a byte access to a timer register")

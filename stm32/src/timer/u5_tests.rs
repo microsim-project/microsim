@@ -650,3 +650,35 @@ fn a_burst_of_tim1_reaches_the_registers_of_the_second_generation() {
         [0xFFFF, 3, 0x55, 0x66, BKINE, BK2INE]
     );
 }
+
+/// RM0456 rev 7 section 2.1.12: the APB bridge copies a half word into both
+/// halves of the word. With DITHEN set, bits 19:16 of TIMx_ARR are there
+/// (section 57.4.8), and the copy reaches them.
+#[test]
+fn a_half_word_reaches_the_dithering_bits_with_dithen_set() {
+    let mut mcu = chip();
+    TIM6.enable(&mut mcu);
+    mcu.write(TIM6.base + reg::CR1, Size::Half, DITHEN).unwrap();
+    assert_eq!(TIM6.read(&mut mcu, reg::CR1), DITHEN);
+    mcu.write(TIM6.base + reg::ARR, Size::Half, 0x1234).unwrap();
+    assert_eq!(TIM6.read(&mut mcu, reg::ARR), 0x4_1234);
+}
+
+/// RM0456 rev 7 sections 54.6.29 and 2.1.12: the copy of a half word reaches
+/// DBSS, in bits 19:16 of TIMx_DCR.
+#[test]
+fn a_half_word_to_dcr_reaches_dbss() {
+    let mut mcu = chip();
+    TIM1.enable(&mut mcu);
+    mcu.write(TIM1.base + 0x3DC, Size::Half, 1).unwrap();
+    assert_eq!(TIM1.read(&mut mcu, 0x3DC), 0x1_0001);
+}
+
+/// RM0456 rev 7 section 56.8.20: HSE32EN is bit 1 of TIMx_OR1.
+#[test]
+fn a_half_word_to_or1_sets_hse32en() {
+    let mut mcu = chip();
+    TIM16.enable(&mut mcu);
+    mcu.write(TIM16.base + 0x68, Size::Half, HSE32EN).unwrap();
+    assert_eq!(TIM16.read(&mut mcu, 0x68), HSE32EN);
+}

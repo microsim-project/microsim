@@ -20,7 +20,13 @@
 // they were written.
 //!
 //! The manual names no size of access. The model takes half-words and words, as
-//! on the STM32C0, and refuses bytes.
+//! on the STM32C0, and refuses bytes. A half-word written lands in both halves
+//! of the register's word: "An AHB halfword write operation of the data
+//! "0xB1B0" to 0x0 (or to 0x2) will be converted to an APB word write operation
+//! of the data "0xB1B0B1B0" to 0x0" (section 11.3.4). The manuals of the
+//! PY32F002A, PY32F002B and PY32F002B-C, which have no DMA, do not say so. A
+//! half-word write is a fault there if the other half of the register has bits.
+// TODO: measure on hardware on the PY32F002B whether it does the same.
 //!
 //! TIM14, TIM16 and TIM17 have no TIMx_SMCR, but Puya's HAL reads it whenever
 //! it starts a timer, and writes 0 to it. Its place reads as 0 and takes only
@@ -104,6 +110,7 @@ pub const TIM1: Capabilities = Capabilities {
     retriggerable: false,
     combined: false,
     asymmetric: false,
+    ocm_3: false,
     // Section 17.4.2.
     cr2: timer::CCUS
         | CCPC
@@ -141,12 +148,22 @@ pub const TIM1: Capabilities = Capabilities {
 
 /// The PY32F002A's TIM1: PY32F002A Reference Manual V1.4 table 14-2 has no
 /// internal triggers.
-pub const TIM1_F002A: Capabilities = Capabilities { triggers: [None; 4], ..TIM1 };
+pub const TIM1_F002A: Capabilities = Capabilities {
+    triggers: [None; 4],
+    // The manual, without a DMA, does not say.
+    copies_halves: false,
+    ..TIM1
+};
 
 /// The PY32F002B's TIM1: PY32F002B Reference Manual V1.0 sections 15.4.3 and
 /// 15.4.5.
-pub const TIM1_F002B: Capabilities =
-    Capabilities { triggers: [Some("TIM14_CH1"), None, None, None], shows_edges: true, ..TIM1 };
+pub const TIM1_F002B: Capabilities = Capabilities {
+    triggers: [Some("TIM14_CH1"), None, None, None],
+    shows_edges: true,
+    // The manual, without a DMA, does not say.
+    copies_halves: false,
+    ..TIM1
+};
 
 /// The PY32F002B-C's TIM1: PY32F002B-C Reference Manual V1.0 section 10.1.1 has
 /// SYSCFG select what its channel 1 captures and what its OCREF_CLR input is.
@@ -163,6 +180,7 @@ pub const TIM3: Capabilities = Capabilities {
     retriggerable: false,
     combined: false,
     asymmetric: false,
+    ocm_3: false,
     af1: None,
     tisel: Tisel::Absent,
     misses_matches: false,
@@ -186,6 +204,7 @@ pub const TIM14: Capabilities = Capabilities {
     misses_matches: false,
     bytes: false,
     without_clock: true,
+    ocm_3: false,
     ..c0::TIM14
 };
 
@@ -196,6 +215,8 @@ pub const TIM14_F002B: Capabilities = Capabilities {
     ti1_rmp: &[HSE_TI1, MCO_TI1],
     // Section 16.4.3.
     shows_edges: true,
+    // As TIM1's.
+    copies_halves: false,
     ..TIM14
 };
 
@@ -203,6 +224,9 @@ pub const TIM14_F002B: Capabilities = Capabilities {
 /// has no OPM, and section 16.4.11 reserves TI1_RMP 01 and 10.
 pub const TIM14_F002B_C: Capabilities =
     Capabilities { cr1: TIM14.cr1, ti1_rmp: &[MCO_TI1], ..TIM14_F002B };
+
+/// The PY32F002A's TIM16.
+pub const TIM16_F002A: Capabilities = Capabilities { copies_halves: false, ..TIM16 };
 
 /// TIM16 and TIM17 (chapter 20): one channel with a complementary output,
 /// counting up.
@@ -223,6 +247,7 @@ pub const TIM16: Capabilities = Capabilities {
     tisel: Tisel::Absent,
     misses_matches: false,
     without_clock: true,
+    ocm_3: false,
     ..c0::TIM16
 };
 

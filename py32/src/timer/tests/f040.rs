@@ -322,7 +322,7 @@ fn etr_clocks_tim1_and_tim2_and_from_version_c_on_tim3() {
         assert_eq!(b.at(200).read(reg::CNT), 3, "{base:#x}");
     }
     let text = chip(TIM3_BASE).refused(reg::SMCR, ECE);
-    assert!(text.contains("reserved bit of TIMx_SMCR"), "{text}");
+    assert!(text.contains("TIM3's ETR"), "{text}");
 }
 
 /// AN1034E V1.7 section 13: "When the polarity of PWM and the idle state are
@@ -469,7 +469,7 @@ fn what_the_timers_lack_is_refused() {
     }
     for (base, offset, value, why) in [
         (TIM1_BASE, reg::SMCR, 1 << 16, "reserved bit of TIMx_SMCR"),
-        (TIM1_BASE, reg::CCMR1, 1 << 16, "a reserved TIMx_CCMRx OCxM value"),
+        (TIM1_BASE, reg::CCMR1, 1 << 16, "a reserved bit of TIMx_CCMRx"),
         (TIM1_BASE, reg::CCER, 1 << 15, "TIMx_CCER"),
         (TIM2_BASE, reg::SMCR, 1 << 16, "reserved bit of TIMx_SMCR"),
         (TIM2_BASE, reg::CR2, ois(1), "reserved bit of TIMx_CR2"),
@@ -676,4 +676,34 @@ fn syscfg_selects_the_source_of_etr() {
             assert_eq!(counts, expected, "{base:#x}, {select}");
         }
     }
+}
+
+/// RM section 11.3.4: a halfword written to the APB is copied into both halves
+/// of the word. Section 19.4.5: bits 23 to 16 of TIM1_SR are ICxIR and ICxIF,
+/// so a halfword of 0 clears them with the others.
+#[test]
+fn a_halfword_written_to_tim1_sr_clears_the_edge_flags_too() {
+    let mut b = chip(TIM1_BASE);
+    alternate(&mut b, "PA8", 2);
+    let driver = drive(&mut b, "PA8");
+    b.at(50).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(100).set(reg::CR1, CEN);
+    b.mcu.drive(driver, Drive::High);
+    let flags = ccif(1) | icir(1);
+    assert_eq!(b.at(110).read(reg::SR) & flags, flags);
+    b.mcu.write(TIM1_BASE + reg::SR, Size::Half, 0xFFFE).unwrap();
+    assert_eq!(b.read(reg::SR) & flags, ccif(1), "bit 0 is 0, and so is its copy in IC1IR");
+    b.mcu.write(TIM1_BASE + reg::SR, Size::Half, 0).unwrap();
+    assert_eq!(b.read(reg::SR) & flags, 0);
+}
+
+/// AN1034E V1.7 section 13: TIM3's ETR is disabled before version C. A halfword
+/// written to the upper half of TIMx_SMCR is copied to its bits (RM sections
+/// 11.3.4 and 20.4.3).
+#[test]
+fn a_copy_in_the_bits_of_tim3s_disabled_etr_is_refused() {
+    let write = |version| {
+        chip_of(version, TIM3_BASE).mcu.write(TIM3_BASE + reg::SMCR + 2, Size::Half, 1 << 8)
+    };
+    let text = write("pre-C").unwrap_err().to_string();
+    assert!(text.contains("TIM3's ETR"), "{text}");
 }

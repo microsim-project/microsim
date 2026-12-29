@@ -407,3 +407,42 @@ fn a_document_that_is_not_a_device_is_an_error() {
     assert!(matches!(parse("<chip/>"), Err(Error::Missing { what, .. }) if what == "<device>"));
     assert!(matches!(parse("<device>"), Err(Error::Xml(_))));
 }
+
+/// The bits of TIM14_CR1 of the sample with `fields` in it.
+fn bits(fields: &str) -> Option<u32> {
+    let offset = "<name>TIM14_CR1</name>\n          <addressOffset>0x0</addressOffset>";
+    let device = parse(&with(SAMPLE, offset, &format!("{offset}<fields>{fields}</fields>")));
+    device.unwrap().peripheral("TIM14").unwrap().registers[0].bits
+}
+
+/// The specification's "bitRangeLsbMsbStyle", "bitRangeOffsetWidthStyle" and
+/// "bitRangePattern".
+#[test]
+fn fields_give_their_bits_in_any_of_three_ways() {
+    assert_eq!(bits("<field><name>A</name><bitRange>[9:8]</bitRange></field>"), Some(0x300));
+    assert_eq!(bits("<field><name>A</name><lsb>4</lsb><msb>6</msb></field>"), Some(0x70));
+    let offset = "<field><name>A</name><bitOffset>31</bitOffset><bitWidth>1</bitWidth></field>";
+    assert_eq!(bits(offset), Some(1 << 31));
+    let whole = "<field><name>A</name><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>";
+    assert_eq!(bits(whole), Some(u32::MAX));
+}
+
+#[test]
+fn a_registers_bits_are_those_of_all_its_fields() {
+    let fields = "<field><name>A</name><bitRange>[0:0]</bitRange></field>
+                  <field><name>B</name><bitRange>[7:4]</bitRange></field>";
+    assert_eq!(bits(fields), Some(0xF1));
+    assert_eq!(sample().peripheral("GPIOA").unwrap().registers[0].bits, Some(0));
+}
+
+#[test]
+fn a_register_with_a_field_that_is_not_read_has_no_known_bits() {
+    let array = "<field><dim>2</dim><dimIncrement>1</dimIncrement><name>A%s</name>
+                 <bitRange>[0:0]</bitRange></field>";
+    let derived = "<field derivedFrom=\"B\"><name>A</name><bitRange>[0:0]</bitRange></field>";
+    let beyond = "<field><name>A</name><bitRange>[32:31]</bitRange></field>";
+    let backwards = "<field><name>A</name><bitRange>[3:4]</bitRange></field>";
+    for field in [array, derived, beyond, backwards, "<field><name>A</name></field>"] {
+        assert_eq!(bits(field), None, "{field}");
+    }
+}
