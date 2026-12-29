@@ -1,0 +1,170 @@
+# The NUCLEO-G071RB, MB1360, without its ST-LINK.
+#
+# Written from ST's schematic MB1360-G071RB-C02 of 2020-09-18. The components
+# have the references that it gives them. The solder bridges and the jumpers are
+# as the board is delivered: UM2324 rev 5 tables 9 and 10.
+
+name = "nucleo-g071rb"
+
+[firmware]
+component = "U7"
+
+# From the USB connector of the ST-LINK, through JP2.
+[power.5V]
+voltage = "5 V"
+reference = "GND"
+
+# From the regulator U6. The chip's VDD is on it through JP3.
+[power.3V3]
+voltage = "3.3 V"
+reference = "GND"
+
+# The Arduino headers CN5, CN6, CN8 and CN9.
+[pin]
+D0 = "U7.PC5"
+D1 = "U7.PC4"
+D2 = "U7.PA10"
+D3 = "U7.PB3"
+D4 = "U7.PB5"
+D5 = "U7.PB4"
+D6 = "U7.PB14"
+D7 = "U7.PA8"
+D8 = "U7.PA9"
+D9 = "U7.PC7"
+D10 = "U7.PB0"
+D11 = "U7.PA7"
+D12 = "U7.PA6"
+D13 = "U7.PA5"
+D14 = "U7.PB9"
+D15 = "U7.PB8"
+A0 = "U7.PA0"
+A1 = "U7.PA1"
+A2 = "U7.PA4"
+A3 = "U7.PB1"
+A4 = "U7.PB11"
+A5 = "U7.PB12"
+NRST = "U7.PF2"
+IOREF = "3V3"
+3V3 = "3V3"
+5V = "5V"
+GND = "GND"
+# The morpho headers CN7 and CN10.
+PA0 = "U7.PA0"
+PA1 = "U7.PA1"
+PA2 = "U7.PA2"
+PA3 = "U7.PA3"
+PA4 = "U7.PA4"
+PA5 = "U7.PA5"
+PA6 = "U7.PA6"
+PA7 = "U7.PA7"
+PA8 = "U7.PA8"
+PA9 = "U7.PA9"
+PA10 = "U7.PA10"
+PA11 = "U7.PA11"
+PA12 = "U7.PA12"
+PA13 = "U7.PA13"
+PA14 = "U7.PA14"
+PA15 = "U7.PA15"
+PB0 = "U7.PB0"
+PB1 = "U7.PB1"
+PB2 = "U7.PB2"
+PB3 = "U7.PB3"
+PB4 = "U7.PB4"
+PB5 = "U7.PB5"
+PB6 = "U7.PB6"
+PB7 = "U7.PB7"
+PB8 = "U7.PB8"
+PB9 = "U7.PB9"
+PB10 = "U7.PB10"
+PB11 = "U7.PB11"
+PB12 = "U7.PB12"
+PB13 = "U7.PB13"
+PB14 = "U7.PB14"
+PB15 = "U7.PB15"
+PC0 = "U7.PC0"
+PC1 = "U7.PC1"
+PC2 = "U7.PC2"
+PC3 = "U7.PC3"
+PC4 = "U7.PC4"
+PC5 = "U7.PC5"
+PC6 = "U7.PC6"
+PC7 = "U7.PC7"
+PC8 = "U7.PC8"
+PC9 = "U7.PC9"
+PC10 = "U7.PC10"
+PC11 = "U7.PC11"
+PC12 = "U7.PC12"
+PC13 = "U7.PC13"
+PD0 = "U7.PD0"
+PD1 = "U7.PD1"
+PD2 = "U7.PD2"
+PD3 = "U7.PD3"
+PD4 = "U7.PD4"
+PD5 = "U7.PD5"
+PD6 = "U7.PD6"
+PD8 = "U7.PD8"
+PD9 = "U7.PD9"
+PF0 = "U7.PF0"
+PF1 = "U7.PF1"
+VDD = "3V3"
+VBAT = "3V3"
+AGND = "GND"
+# The green LED, which is on while this is high.
+LD4 = "U7.PA5"
+# The blue button, which connects this to GND while it is pressed.
+B1 = "U7.PC13"
+
+# An STM32G071RBT6. UM2324 rev 5 table 14: the boards of revision C-02 have a
+# chip of revision B.
+[component.U7]
+part = "STM32G071RBT"
+revision = "B"
+
+# VREF+ is on VDD through the inductor L1, which is not simulated.
+[component.U7.pin]
+VDD = "3V3"
+VBAT = "3V3"
+"VREF+" = "3V3"
+VSS = "GND"
+PC14 = "OSC32_IN"
+PC15 = "OSC32_OUT"
+
+# R31 and R32, of 0 ohm, are between X2 and the chip.
+[component.X2]
+crystal = "32.768 kHz"
+pin = { 1 = "OSC32_OUT", 2 = "OSC32_IN" }
+
+[component.C23]
+capacitor = "6.8 pF"
+pin = { 1 = "GND", 2 = "OSC32_IN" }
+
+[component.C24]
+capacitor = "6.8 pF"
+pin = { 1 = "GND", 2 = "OSC32_OUT" }
+
+# PC13 is high while B1 is not pressed.
+[component.R29]
+resistor = "4.7 kohm"
+pin = { 1 = "U7.PC13", 2 = "3V3" }
+
+# The gate of T2, which switches LD4, is low while PA5 is not driven.
+[component.R35]
+resistor = "1 Mohm"
+pin = { 1 = "U7.PA5", 2 = "GND" }
+
+# Not simulated:
+#
+# - The ST-LINK. PA2 and PA3 go to its serial port, PA13 and PA14 to its
+#   debugger, and NRST to its reset. They are open here. Its clock on MCO goes
+#   nowhere, as SB17 is open.
+# - U5 and U6, the regulators, with JP2, JP3, R27, R30 and LD3. The pins VIN,
+#   E5V and 5V_USB_CHG are left out with them.
+# - T2 and LD4, the transistor and the LED, with R28.
+# - B1, with R26 and C16, which debounce it, and B2, the reset button, with C28.
+#   A press is a low level on the pin B1 or NRST.
+# - L1, between VDD and VREF+.
+# - C17 to C22 and C30 to C33, the decoupling capacitors.
+# - X3, C25, C26, R33 and R34, for a crystal on PF0 and PF1, and C29. They are
+#   not fitted.
+# - The pins of the headers whose solder bridges are open: PC14 and PC15 on CN7,
+#   and AVDD on CN5 and CN10.

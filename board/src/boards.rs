@@ -5,8 +5,9 @@
 //! `board = "arduino-uno-r3-sans-usb"`.
 //!
 //! The chips of a board have to be there: those of the Arduino Uno take the
-//! feature `avr` of `microsim-registry` or of `microsim`, and those of the
-//! Raspberry Pi Pico the feature `rp`.
+//! feature `avr` of `microsim-registry` or of `microsim`, those of the
+//! NUCLEO-G071RB the feature `stm32`, and those of the Raspberry Pi Pico the
+//! feature `rp`.
 //!
 //! ```
 //! use microsim_board::{boards, load};
@@ -42,9 +43,17 @@ pub const ARDUINO_UNO_R3_SANS_USB: &str = include_str!("../boards/arduino-uno-r3
 /// ```
 pub const RASPBERRY_PI_PICO: &str = include_str!("../boards/raspberry-pi-pico.toml");
 
+/// The NUCLEO-G071RB without its ST-LINK.
+///
+/// The firmware is for the STM32G071RB. The pin `LD4` is high while the green
+/// LED is on, and a low level on `B1` presses the blue button. The end of the
+/// file lists what is left out.
+pub const NUCLEO_G071RB: &str = include_str!("../boards/nucleo-g071rb.toml");
+
 /// Every board, by its name.
 pub const ALL: &[(&str, &str)] = &[
     ("arduino-uno-r3-sans-usb", ARDUINO_UNO_R3_SANS_USB),
+    ("nucleo-g071rb", NUCLEO_G071RB),
     ("raspberry-pi-pico", RASPBERRY_PI_PICO),
 ];
 
