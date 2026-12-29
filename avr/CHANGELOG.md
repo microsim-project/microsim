@@ -12,6 +12,11 @@ What changes for users of `microsim-avr`.
 - Needs Rust 1.95 or later. It was 1.91.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
+- The USART sends and receives all its asynchronous frame formats: 5 to 9 data
+  bits, even and odd parity with UPE, and 1 or 2 stop bits. All but 8N1 faulted
+  before. A new format in the middle of a frame is a fault.
+- Disabling the USART's receiver loses the frame that is coming in, also if it
+  is enabled again before the frame ends.
 
 ## 0.2.0
 

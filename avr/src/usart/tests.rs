@@ -10,12 +10,13 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, FindingKind, PeripheralFault};
 
-use super::{DOR, FE, FRAME_8N1, OTHER_FRAMES, RXC, RXEN, TXC, TXEN, UCSR0B, UCSR0C, UDRE};
+use super::{DOR, FE, FRAME_8N1, RXC, RXEN, TXC, TXEN, UCSR0B, UCSR0C, UDRE};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
 use crate::testing::{build, elf_load, in_atmega328p, in_peripheral, label, part_on};
 
 mod flow_control;
+mod frames;
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;
@@ -702,54 +703,10 @@ fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
 
 // ---- things that are not modelled ----
 
-/// DS40002061B section 20.4: "The Receiver and Transmitter use the same
-/// setting." With both off a format that is not modelled has nothing to act on,
-/// and reads back. Turning either on with it faults, and so does selecting it
-/// while either is on.
-#[test]
-fn another_frame_format_faults_once_the_receiver_or_transmitter_is_on() {
-    const EVEN_PARITY: u8 = 0b10 << 4 | FRAME_8N1;
-    let other = in_atmega328p(in_peripheral("USART0", OTHER_FRAMES));
-    let run = |writes: [(u16, u8); 2]| {
-        let mut mcu = build(|a| {
-            for (addr, value) in writes {
-                a.ldi(16, value).sts(addr, 16);
-            }
-            a.lds(17, UCSR0C).halt();
-        });
-        mcu.run(1000).map(|_| mcu.cpu.r[17])
-    };
-    assert_eq!(run([(UCSR0C, 0), (UCSR0B, 0)]), Ok(0));
-    assert_eq!(run([(UCSR0C, 0), (UCSR0C, EVEN_PARITY)]), Ok(EVEN_PARITY));
-    assert_eq!(run([(UCSR0C, 0), (UCSR0C, FRAME_8N1)]), Ok(FRAME_8N1));
-    for enable in [TXEN, RXEN] {
-        assert_eq!(run([(UCSR0C, EVEN_PARITY), (UCSR0B, enable)]), Err(other.clone()));
-        assert_eq!(run([(UCSR0B, enable), (UCSR0C, EVEN_PARITY)]), Err(other.clone()));
-    }
-    // UMSEL, whose other modes the pins take part in.
-    assert_eq!(run([(UCSR0C, 1 << 6), (UCSR0B, 0)]), Err(other));
-}
-
-/// Frame formats other than 8N1, and the cases the model does not cover,
-/// are faults.
-///
-/// DS40002061B section 20.4 gives the 30 frame formats the USART takes. Only
-/// 8N1, the reset value of UCSR0C, is modelled.
+/// The cases the model does not cover are faults.
 #[test]
 fn unmodelled_settings_are_faults() {
     let fault = |elf| elf_load(elf).run(10_000);
-    assert_eq!(
-        fault(avr_asm!(
-            "
-            ldi r16, (1 << UCSZ02) | (1 << TXEN0)
-            sts UCSR0B, r16         ; nine data bits
-        "
-        )),
-        Err(in_atmega328p(in_peripheral(
-            "USART0",
-            PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" }
-        )))
-    );
     assert_eq!(
         fault(avr_asm!(
             "

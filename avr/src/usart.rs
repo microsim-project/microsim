@@ -1,5 +1,4 @@
-//! USART0 of the ATmega328P, asynchronous mode, 8 data bits, no parity, one
-//! stop bit.
+//! USART0 of the ATmega328P, in asynchronous mode.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and what happens over time is the function `behaviour`, a
@@ -13,19 +12,26 @@
 //! - the transmitter's bit clock ticks every 16 (or 8) of those.
 //!
 //! Transmitter: a byte written to UDR0 starts at the next bit-clock tick
-//! after the write. The start bit, eight data bits (least significant
-//! first) and the stop bit each last one tick. UDRE0 is raised when the byte
-//! moves from the buffer to the shifter, at the start of its start bit. At
-//! the end of the stop bit the next byte starts if one is waiting,
-//! otherwise TXC0 is raised.
+//! after the write. The start bit, the data bits (least significant first),
+//! the parity bit if there is one and the stop bits each last one tick. UDRE0
+//! is raised when the byte moves from the buffer to the shifter, at the start
+//! of its start bit. At the end of the last stop bit the next byte starts if
+//! one is waiting, otherwise TXC0 is raised.
 //!
 //! Receiver: a falling edge on RXD while idle makes the next sample "sample
 //! 1" of a start bit. Each bit is decided by the majority of samples 8, 9
 //! and 10 (4, 5 and 6 with U2X0). A start bit that votes high is dropped as
 //! noise. The byte is delivered, and RXC0 raised, at the last voting sample
-//! of the stop bit. A stop bit that votes low sets FE0. A byte that arrives
+//! of the first stop bit. A stop bit that votes low sets FE0, and a parity bit
+//! that does not match the data sets UPE0. A byte that arrives
 //! while two are already waiting stays in the shift register until a read of
 //! UDR0 makes room for it. A new start bit before that loses it and sets DOR0.
+//! Disabling the receiver loses the frame that is coming in.
+//!
+//! A frame format takes effect with the receiver or the transmitter on. A new
+//! one "will corrupt all ongoing communication" (DS40002061B section 20.4), so
+//! it faults in the middle of a frame. The ninth data bit to send is taken
+//! from TXB80 as UDR0 is written.
 //!
 //! # Flow control
 //!
@@ -47,9 +53,8 @@
 // control: when RTS rises within the stop bit, and how long after CTS falls a
 // byte held back starts.
 //!
-//! Not modelled, and a fault when selected: other frame formats, parity,
-//! synchronous and SPI modes, multi-processor mode, and disabling the
-//! transmitter while it is sending.
+//! Not modelled, and a fault when selected: synchronous and SPI modes,
+//! multi-processor mode, and disabling the transmitter while it is sending.
 
 use std::collections::VecDeque;
 
@@ -95,6 +100,7 @@ pub const TXC: u8 = 1 << 6;
 pub const UDRE: u8 = 1 << 5;
 pub const FE: u8 = 1 << 4;
 pub const DOR: u8 = 1 << 3;
+pub const UPE: u8 = 1 << 2;
 pub const U2X: u8 = 1 << 1;
 const MPCM: u8 = 1 << 0;
 
@@ -105,6 +111,8 @@ pub const UDRIE: u8 = 1 << 5;
 pub const RXEN: u8 = 1 << 4;
 pub const TXEN: u8 = 1 << 3;
 const UCSZ02: u8 = 1 << 2;
+const RXB8: u8 = 1 << 1;
+const TXB8: u8 = 1 << 0;
 
 // UCSRnD
 pub const CTSEN: u8 = 1 << 1;
@@ -113,12 +121,17 @@ pub const RTSEN: u8 = 1 << 0;
 /// UCSR0C for asynchronous 8N1, which is also its reset value.
 const FRAME_8N1: u8 = 0x06;
 
-/// UCSRnC's UPM, USBS and UCSZ, which give the frame format.
-const FRAME: u8 = 0x3E;
+// UCSRnC
+const UMSEL: u8 = 0b11 << 6;
+const UPM: u8 = 0b11 << 4;
+const USBS: u8 = 1 << 3;
+const UCSZ: u8 = 0b11 << 1;
+const UCPOL: u8 = 1 << 0;
 
-/// What a frame format that has no model faults with.
-const OTHER_FRAMES: PeripheralFault =
-    PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" };
+/// What a new frame format faults with while a frame is on its way.
+const FORMAT_CHANGED: PeripheralFault = PeripheralFault::Undefined {
+    what: "changing the USART's frame format while it sends or receives (UCSRnB, UCSRnC)",
+};
 
 // Interrupt vector numbers on the ATmega328P.
 pub const VECTOR_RX: u32 = 18;
@@ -143,6 +156,73 @@ impl Default for Vectors {
     fn default() -> Self {
         Vectors { rx: VECTOR_RX, udre: VECTOR_UDRE, tx: VECTOR_TX }
     }
+}
+
+/// The bits of a frame besides its start bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Format {
+    /// How many data bits there are, 5 to 9.
+    data: u8,
+    parity: Option<Parity>,
+    /// How many stop bits the transmitter sends. The receiver looks at the
+    /// first only.
+    stop: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parity {
+    Even,
+    Odd,
+}
+
+impl Format {
+    /// The format that UCSRnB and UCSRnC select, DS40002061B tables 20-9 to
+    /// 20-11.
+    fn of(ucsrb: u8, ucsrc: u8) -> Result<Format, PeripheralFault> {
+        let undefined = |what| Err(PeripheralFault::Undefined { what });
+        let data = match (ucsrb & UCSZ02 != 0, (ucsrc & UCSZ) >> 1) {
+            (false, size) => 5 + size,
+            (true, 0b11) => 9,
+            (true, _) => return undefined("a reserved USART character size (UCSZn2:0)"),
+        };
+        let parity = match (ucsrc & UPM) >> 4 {
+            0b00 => None,
+            0b10 => Some(Parity::Even),
+            0b11 => Some(Parity::Odd),
+            _ => return undefined("a reserved USART parity mode (UPMn1:0)"),
+        };
+        if ucsrc & UCPOL != 0 {
+            return undefined("a USART clock polarity in asynchronous mode (UCPOLn)");
+        }
+        Ok(Format { data, parity, stop: if ucsrc & USBS != 0 { 2 } else { 1 } })
+    }
+
+    /// The parity bit that goes with `data`: DS40002061B section 20.4.1, the
+    /// exclusive-or of all data bits, inverted for odd parity.
+    fn parity(self, data: u16) -> Option<bool> {
+        self.parity.map(|parity| data.count_ones().is_multiple_of(2) == (parity == Parity::Odd))
+    }
+
+    /// The number of the first stop bit in a frame, whose start bit is 0.
+    fn stop_bit(self) -> u64 {
+        1 + u64::from(self.data) + u64::from(self.parity.is_some())
+    }
+
+    /// The bits of a frame in the order they are sent.
+    fn frame(self, data: u16) -> impl Iterator<Item = bool> {
+        std::iter::once(false)
+            .chain((0..self.data).map(move |bit| data >> bit & 1 != 0))
+            .chain(self.parity(data & ((1 << self.data) - 1)))
+            .chain((0..self.stop).map(|_| true))
+    }
+}
+
+/// A frame in the receive buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Received {
+    data: u16,
+    frame_error: bool,
+    parity_error: bool,
 }
 
 /// Index into `Regs::raised_at`.
@@ -205,17 +285,19 @@ async fn transmit(cx: &Cx<Regs>) {
         // be sent.
         while cx.regs(|regs| regs.tx_buffer.is_some() && !regs.held_back()) {
             let now = cx.now();
-            let (byte, bit) = cx.regs(|regs| (regs.tx_byte_take(now), regs.bit_cycles()));
-            cx.drive(txd, Drive::Low);
-            cx.clocks(bit).await;
-            for index in 0..8 {
-                cx.drive(txd, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                cx.clocks(bit).await;
+            let (data, format, bit) =
+                cx.regs(|regs| (regs.tx_data_take(now), regs.format, regs.bit_cycles()));
+            let mut bits = format.frame(data).peekable();
+            while let Some(high) = bits.next() {
+                cx.drive(txd, if high { Drive::High } else { Drive::Low });
+                if bits.peek().is_some() {
+                    cx.clocks(bit).await;
+                } else {
+                    cx.clocks(bit / 2).await;
+                    cx.access(Regs::cts_sample);
+                    cx.clocks(bit - bit / 2).await;
+                }
             }
-            cx.drive(txd, Drive::High);
-            cx.clocks(bit / 2).await;
-            cx.access(Regs::cts_sample);
-            cx.clocks(bit - bit / 2).await;
         }
         let now = cx.now();
         cx.regs(|regs| regs.end_of_frames(now));
@@ -249,6 +331,7 @@ async fn receive(cx: &Cx<Regs>) {
         let now = cx.now();
         let first_sample =
             cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock, now)));
+        cx.regs(|regs| regs.receiving = true);
 
         // A floating line reads as low, but on hardware it would be noise.
         // A line nobody knows the level of reads as low too.
@@ -264,24 +347,40 @@ async fn receive(cx: &Cx<Regs>) {
         };
 
         // A start bit that votes high was noise.
-        cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 0))).await;
+        if !bit_received(cx, first_sample, 0).await {
+            continue;
+        }
         report_floating(0..1);
         if cx.nets(|nets, clock| cx.regs(|regs| regs.vote(first_sample, 0, nets, clock))) {
+            cx.regs(|regs| regs.receiving = false);
             continue;
         }
         cx.regs(Regs::start_bit);
 
-        cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 9))).await;
-        report_floating(1..10);
+        let stop_bit = cx.regs(|regs| regs.format.stop_bit());
+        if !bit_received(cx, first_sample, stop_bit).await {
+            continue;
+        }
+        report_floating(1..stop_bit + 1);
         let now = cx.now();
-        let (byte, frame_error) =
-            cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
+        let frame = cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
         cx.access(|regs, bus| {
             let rts = regs.rts();
-            regs.receive(byte, frame_error, now);
+            regs.receiving = false;
+            regs.receive(frame, now);
             regs.rts_drive(rts, bus);
         });
     }
+}
+
+/// Wait until a bit has been fully sampled. Returns whether the receiver has
+/// stayed on.
+async fn bit_received(cx: &Cx<Regs>, first_sample: u64, bit: u64) -> bool {
+    let decided = cx.regs(|regs| regs.bit_decided_at(first_sample, bit));
+    while cx.regs(|regs| regs.receiving) && cx.now() < decided {
+        first([cx.until(decided), cx.written()]).await;
+    }
+    cx.regs(|regs| regs.receiving)
 }
 
 /// The registers and flags.
@@ -290,6 +389,9 @@ pub struct Regs {
     wires: Wires,
     ucsr0b: u8,
     ucsr0c: u8,
+    /// The frame format as of when the receiver or the transmitter was last
+    /// on.
+    format: Format,
     double_speed: bool,
     ubrr: u16,
     /// UCSRnD.
@@ -299,15 +401,16 @@ pub struct Regs {
     /// The transmit buffer is empty.
     udre: bool,
     txc: bool,
-    /// The byte waiting to be sent, and the cycle it was written.
-    pub tx_buffer: Option<u8>,
-    pub tx_written_at: u64,
+    /// The data waiting to be sent, and the cycle it was written.
+    tx_buffer: Option<u16>,
+    tx_written_at: u64,
     /// The transmitter is in the middle of a frame.
-    pub tx_busy: bool,
-    /// Received bytes with their frame-error flag.
-    rx_fifo: VecDeque<(u8, bool)>,
-    /// The byte that waits in the shift register while the FIFO is full.
-    rx_shifted: Option<(u8, bool)>,
+    tx_busy: bool,
+    rx_fifo: VecDeque<Received>,
+    /// The frame that waits in the shift register while the FIFO is full.
+    rx_shifted: Option<Received>,
+    /// The receiver is in the middle of a frame.
+    receiving: bool,
     overrun: bool,
     /// The cycle at which each interrupt condition last became true.
     raised_at: [u64; 3],
@@ -323,6 +426,7 @@ impl Regs {
             wires,
             ucsr0b: 0,
             ucsr0c: FRAME_8N1,
+            format: Format { data: 8, parity: None, stop: 1 },
             double_speed: false,
             ubrr: 0,
             flow_control: 0,
@@ -334,6 +438,7 @@ impl Regs {
             tx_busy: false,
             rx_fifo: VecDeque::new(),
             rx_shifted: None,
+            receiving: false,
             overrun: false,
             raised_at: [0; 3],
             baud_origin: 0,
@@ -361,11 +466,15 @@ impl Regs {
                 (if front.is_some() { RXC } else { 0 })
                     | (if self.txc { TXC } else { 0 })
                     | (if self.udre { UDRE } else { 0 })
-                    | (if front.is_some_and(|&(_, frame_error)| frame_error) { FE } else { 0 })
+                    | (if front.is_some_and(|frame| frame.frame_error) { FE } else { 0 })
                     | (if self.overrun { DOR } else { 0 })
+                    | (if front.is_some_and(|frame| frame.parity_error) { UPE } else { 0 })
                     | (if self.double_speed { U2X } else { 0 })
             }
-            UCSR0B => self.ucsr0b,
+            UCSR0B => {
+                let ninth = self.rx_fifo.front().is_some_and(|frame| frame.data >> 8 != 0);
+                self.ucsr0b | (if ninth { RXB8 } else { 0 })
+            }
             UCSR0C => self.ucsr0c,
             UCSR0D => self.flow_control,
             UBRR0L => self.ubrr as u8,
@@ -375,7 +484,7 @@ impl Regs {
                 self.overrun = false;
                 let oldest = self.rx_fifo.pop_front();
                 self.rx_fifo.extend(self.rx_shifted.take());
-                oldest.map_or(0, |(byte, _)| byte)
+                oldest.map_or(0, |frame| frame.data as u8)
             }
             _ => unreachable!("not a USART register: {addr:#x}"),
         }
@@ -393,33 +502,21 @@ impl Regs {
                 self.double_speed = value & U2X != 0;
             }
             UCSR0B => {
-                let enables = value & (TXEN | RXEN) != 0;
-                if value & UCSZ02 != 0 || enables && self.ucsr0c != FRAME_8N1 {
-                    return Err(OTHER_FRAMES);
-                }
                 let sending = self.tx_busy || self.tx_buffer.is_some();
                 if sending && self.tx_enabled() && value & TXEN == 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "disabling the USART transmitter while it is sending",
                     });
                 }
-                self.ucsr0b = value & 0xF8;
-                if !self.rx_enabled() {
+                if value & RXEN == 0 {
+                    self.receiving = false;
                     self.rx_fifo.clear();
                     self.rx_shifted = None;
                     self.overrun = false;
                 }
+                self.format_set(value & !RXB8, self.ucsr0c)?;
             }
-            // DS40002061B section 20.4: the format is that of the frames that
-            // the receiver and transmitter use, so another one does nothing
-            // while both are off. LUFA's drivers write 0 before the format.
-            UCSR0C => {
-                let disabled = !self.tx_enabled() && !self.rx_enabled();
-                if value != FRAME_8N1 && !(disabled && value & !FRAME == 0) {
-                    return Err(OTHER_FRAMES);
-                }
-                self.ucsr0c = value;
-            }
+            UCSR0C => self.format_set(self.ucsr0b, value)?,
             // "Do not set these bits": Atmel-7766J section 18.11.5.
             UCSR0D if value & !(CTSEN | RTSEN) != 0 => {
                 return Err(PeripheralFault::Undefined {
@@ -441,7 +538,8 @@ impl Regs {
                 // A write while the buffer is full is ignored.
                 if self.udre {
                     self.udre = false;
-                    self.tx_buffer = Some(value);
+                    let ninth = u16::from(self.ucsr0b & TXB8) << 8;
+                    self.tx_buffer = Some(ninth | u16::from(value));
                     self.tx_written_at = cycle;
                 }
             }
@@ -450,14 +548,45 @@ impl Regs {
         Ok(())
     }
 
+    /// Set UCSRnB and UCSRnC.
+    ///
+    /// DS40002061B section 20.4: the format is that of the frames that the
+    /// receiver and transmitter use, so it does nothing while both are off.
+    /// LUFA's drivers write 0 before the format.
+    fn format_set(&mut self, ucsrb: u8, ucsrc: u8) -> Result<(), PeripheralFault> {
+        match ucsrc & UMSEL {
+            0 => {}
+            0b10_000000 => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a reserved USART mode (UMSELn1:0)",
+                });
+            }
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the USART's synchronous and SPI modes (UMSELn1:0)",
+                });
+            }
+        }
+        if ucsrb & (TXEN | RXEN) != 0 {
+            let format = Format::of(ucsrb, ucsrc)?;
+            let busy = self.tx_busy || self.tx_buffer.is_some() || self.receiving;
+            if busy && format != self.format {
+                return Err(FORMAT_CHANGED);
+            }
+            self.format = format;
+        }
+        (self.ucsr0b, self.ucsr0c) = (ucsrb, ucsrc);
+        Ok(())
+    }
+
     // ---- flags and interrupts ----
 
-    /// Move the waiting byte into the shifter, which empties the buffer.
-    pub fn tx_byte_take(&mut self, cycle: u64) -> u8 {
+    /// Move the waiting data into the shifter, which empties the buffer.
+    fn tx_data_take(&mut self, cycle: u64) -> u16 {
         self.udre = true;
         self.raised_at[EMPTY] = cycle;
         self.tx_busy = true;
-        self.tx_buffer.take().expect("no byte waiting")
+        self.tx_buffer.take().expect("no data waiting")
     }
 
     /// The transmitter has sent its last frame for now. TXC0 is raised if
@@ -514,19 +643,16 @@ impl Regs {
         self.overrun |= self.rx_shifted.take().is_some();
     }
 
-    /// Deliver a received byte.
-    pub fn receive(&mut self, byte: u8, frame_error: bool, cycle: u64) {
-        if !self.rx_enabled() {
-            return;
-        }
+    /// Deliver a received frame.
+    fn receive(&mut self, frame: Received, cycle: u64) {
         if self.rx_fifo.len() == 2 {
-            self.rx_shifted = Some((byte, frame_error));
+            self.rx_shifted = Some(frame);
             return;
         }
         if self.rx_fifo.is_empty() {
             self.raised_at[RX] = cycle;
         }
-        self.rx_fifo.push_back((byte, frame_error));
+        self.rx_fifo.push_back(frame);
     }
 
     fn requests(&self) -> [(bool, u32); 3] {
@@ -589,7 +715,7 @@ impl Regs {
     }
 
     /// The cycles of the three voting samples of a bit. Bit 0 is the start
-    /// bit, 1 to 8 the data bits, 9 the stop bit.
+    /// bit. See [`Format::stop_bit`] for the first stop bit.
     fn voting_samples(&self, first_sample: u64, bit: u64) -> [u64; 3] {
         let middle = self.samples_per_bit() / 2; // sample 8 of 16, or 4 of 8, counting from 1
         let start = first_sample + bit * self.bit_cycles();
@@ -626,16 +752,17 @@ impl Regs {
             .find(|&(_, level)| level.bit().is_none())
     }
 
-    /// Read a whole frame from what RXD read: the byte, and whether the
-    /// stop bit was missing.
-    fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock) -> (u8, bool) {
-        let mut byte = 0;
-        for bit in 0..8 {
-            if self.vote(first_sample, bit + 1, nets, clock) {
-                byte |= 1 << bit;
-            }
+    /// Read a whole frame from what RXD read.
+    fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock) -> Received {
+        let vote = |bit| self.vote(first_sample, bit, nets, clock);
+        let bits = u64::from(self.format.data);
+        let data = (0..bits).fold(0, |data, bit| data | u16::from(vote(bit + 1)) << bit);
+        let parity = self.format.parity(data);
+        Received {
+            data,
+            frame_error: !vote(self.format.stop_bit()),
+            parity_error: parity.is_some_and(|parity| vote(bits + 1) != parity),
         }
-        (byte, !self.vote(first_sample, 9, nets, clock))
     }
 }
 
