@@ -27,7 +27,7 @@
 //!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
 //! PWR_CR1's LPMS selects what deep sleep is: see [`stop`] and [`standby`].
-//! ULPMEN, for the power that Stop 3 and Standby mode take, is kept. PWR_SR has
+//! ULPMEN, for the power that Standby mode takes, is kept. PWR_SR has
 //! STOPF and SBF, which CSSF clears.
 //!
 //! PWR_CR3's FSTEN has the regulators start faster as the chip wakes. Only a
@@ -38,7 +38,8 @@
 //! of which has a model.
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
-//! PWR_WUSR has: see [`wake_up`].
+//! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
+//! requests the interrupt PWR_S3WU (table 110).
 //!
 //! While PWR_APCR's APC is set, the pads have the pulls of PWR_PUCRx and
 //! PWR_PDCRx beside those of GPIOx_PUPDR (section 10.10.20), with the pull-down
@@ -51,7 +52,7 @@
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! Stop 3 mode, privileged access only (NSPRIV), the PVD and the monitors of
+//! privileged access only (NSPRIV), the PVD and the monitors of
 //! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2,
 //! reserved bits, accesses with the clock disabled in RCC, byte and half-word
 //! accesses, of which section 10.10 says nothing, and the other registers, for
@@ -67,14 +68,15 @@ use std::task::Waker;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use self::wake_up::WakeUp;
 use super::Standby;
 use super::pulls::Pulls;
 use crate::gate::Gate;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg, reset,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio, ramcfg,
+    reset,
 };
 
 pub mod standby;
@@ -294,13 +296,17 @@ pub struct Pwr {
     /// PWR_PUCRx and PWR_PDCRx.
     pulls: Pulls,
     /// The wake-up times of the Stop modes, by regulator.
-    wake_up_times: [[stop::WakeUpTimes; 3]; 2],
+    wake_up_times: [[stop::WakeUpTimes; 4]; 2],
     standby_times: standby::WakeUpTimes,
     /// The SRAMs, and the bits of PWR_CR1 that keep each in Standby.
     srams: Vec<(u32, u32)>,
     /// Where the chip stands with Standby or Shutdown, and which it is.
     standby: Standby,
     shutdown: bool,
+    /// PWR requests the interrupt PWR_S3WU.
+    requests: bool,
+    /// The driver of [`gpio::PINS_OFF`].
+    pins_off: DriverId,
     /// The driver of [`reset::WOKEN`], and whether it is high.
     woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
@@ -311,6 +317,8 @@ pub struct Pwr {
 }
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let pins_off = cx.signal(gpio::PINS_OFF);
+    let pins_off = cx.sim.driver_add(pins_off, Electrical::PLACEHOLDER);
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -334,6 +342,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         srams: standby::srams(chip),
         standby: Standby::No,
         shutdown: false,
+        requests: false,
+        pins_off,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
         starts: None,
@@ -444,6 +454,7 @@ impl Pwr {
         }
         self.cr1 = value;
         cx.shared_mut::<Shared>().standby = standby::mode(value);
+        self.stop_3_publish(cx);
         Ok(())
     }
 
@@ -599,6 +610,7 @@ impl MemoryMapped for Pwr {
             reg::WUCR1 => {
                 self.wake_up.enabled_write(value, cx)?;
                 self.wake_up_watch(cx);
+                self.stop_3_publish(cx);
                 Ok(())
             }
             reg::WUCR2 => self.wake_up.low_write(value),
@@ -629,6 +641,7 @@ impl MemoryMapped for Pwr {
 impl Peripheral for Pwr {
     fn poll(&mut self, cx: &mut BusCx) {
         self.wake_up.read(cx);
+        self.requests_update(cx);
         self.wake_up_watch(cx);
         self.standby_follow(cx);
         self.stop_follow(cx);
@@ -644,6 +657,12 @@ impl Peripheral for Pwr {
         }
     }
 
+    /// Table 110: PWR_S3WU "is generated only when STOP3 mode is selected".
+    /// It is PWR's only interrupt, 77, and so its line 0.
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.requests)
+    }
+
     fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
@@ -656,7 +675,8 @@ impl Peripheral for Pwr {
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.stopf, self.starts) = (false, None);
+        (self.stopf, self.starts, self.requests) = (false, None, false);
+        cx.drive(self.pins_off, Drive::Low);
         (self.svmcr, self.vos) = (0, 0);
         self.regulator_at = Time::ZERO;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {

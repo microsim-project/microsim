@@ -48,7 +48,8 @@
 //! `crate::rtc::output`).
 //!
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
-//! port drives nothing until the chip leaves it.
+//! port drives nothing until the chip leaves it. So are those of the STM32U5 in
+//! Stop 3 mode, while PWR has [`PINS_OFF`] high.
 //!
 //! The STM32F4's ports have no BRR, which its descriptions leave out. The
 //! STM32U5's have two registers more. HSLVR, the high-speed low-voltage mode,
@@ -179,6 +180,9 @@ pub struct Regs {
     /// Whether the port has HSLVR and SECCFGR.
     is_u5: bool,
     setup: Setup,
+    /// The net of [`PINS_OFF`], on a chip that has it, and whether it is high.
+    pins_off: Option<NetId>,
+    is_off: bool,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -207,6 +211,10 @@ struct Pins {
     remaps: Vec<NetId>,
     routes: Vec<PinRoute>,
 }
+
+/// The signal that is high while PWR has all pins in analog mode, in Stop 3
+/// mode of the STM32U5.
+pub const PINS_OFF: &str = "PWR_PINS_OFF";
 
 /// The nets of the signals by which another peripheral takes a pin of port
 /// `letter`: [`mco::LSCO_PIN`], for LSCO's pad or a GPIO that the package bonds
@@ -332,14 +340,17 @@ fn parts(
         input_mode: input_mode(moder),
     };
     cx.shared.inputs.insert(letter, inputs);
+    let is_u5 = description.register("SECCFGR").is_some();
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         letter,
         gate: cx.gate(&description.name),
         brr: description.register("BRR").is_some(),
-        is_u5: description.register("SECCFGR").is_some(),
+        is_u5,
         setup,
+        pins_off: is_u5.then(|| cx.signal(PINS_OFF)),
+        is_off: false,
     };
     (regs, pins)
 }
@@ -412,14 +423,25 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     }
     loop {
         let (setup, on, lsco, taken) = cx.access(|regs, bus| {
+            let is_off = regs.pins_off.is_some_and(|net| bus.nets.level(net) == Level::High);
+            if is_off != regs.is_off {
+                regs.is_off = is_off;
+                regs.analog_publish(bus);
+            }
             let inputs = regs.inputs(bus);
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
             let lsco = lsco.fold(0u16, |bits, pin| bits | 1 << pin);
-            (regs.setup, inputs.pins, lsco, inputs.tamper | inputs.timestamp | inputs.rtc_output)
+            (
+                regs.connected(),
+                inputs.pins,
+                lsco,
+                inputs.tamper | inputs.timestamp | inputs.rtc_output,
+            )
         });
         pins.rewire(on);
         pins.drive(setup, lsco, taken, &cx);
-        let remaps = pins.remaps.iter().map(|&net| (net, false));
+        let pins_off = cx.regs(|regs| regs.pins_off);
+        let remaps = pins.remaps.iter().copied().chain(pins_off).map(|net| (net, false));
         let followed = pins.followed(setup).chain(remaps);
         let followed =
             followed.map(|(net, wave)| if wave { cx.wave_changed(net) } else { cx.changed(net) });
@@ -801,12 +823,18 @@ impl Regs {
         Ok(())
     }
 
+    /// What the pins follow: the registers, or analog mode while PWR has the
+    /// pins off.
+    fn connected(&self) -> Setup {
+        if self.is_off { Setup { moder: u32::MAX, ..self.setup } } else { self.setup }
+    }
+
     /// Tell the others which pins' inputs are off, and which are in input mode.
     fn analog_publish(&self, cx: &mut BusCx) {
         let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
         let inputs = inputs.expect("the port is in the shared state");
-        inputs.analog = analog(self.setup.moder);
-        inputs.input_mode = input_mode(self.setup.moder);
+        let Setup { moder, .. } = self.connected();
+        (inputs.analog, inputs.input_mode) = (analog(moder), input_mode(moder));
     }
 
     /// What takes the first pin of `reserved` that the registers set up

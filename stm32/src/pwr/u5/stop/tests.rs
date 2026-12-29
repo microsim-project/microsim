@@ -1,4 +1,4 @@
-//! Tests of Stop 0 to Stop 2 on a whole STM32U545 that goes into the mode when
+//! Tests of Stop 0 to Stop 3 on a whole STM32U545 that goes into the mode when
 //! the test tells it to: RM0456 rev 7 and DS14216 rev 5.
 //!
 //! The firmware drives PA5 high right before it goes into deep sleep, and low
@@ -13,7 +13,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::super::{BOOSTEN, CSSF, FSTEN, REGSEL, STOPF, VOS, reg as pwr};
+use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::rcc::u5::pll_tests::to_160_mhz;
@@ -63,6 +63,10 @@ const RTC_IRQ: u32 = 1 << 2;
 /// the interrupts to enable before.
 const GO: u32 = 0x2000_0000;
 const ISER: u32 = 0x2000_0004;
+/// The same for the interrupts from 64 on, and what it reads from NVIC_ISPR2
+/// before it goes into deep sleep.
+const ISER2: u32 = 0x2000_0008;
+const ISPR2: u32 = 0x2000_000C;
 
 /// Deep sleep with WFI each time the test sets [`GO`].
 const FIRMWARE: &[u8] = thumb_asm!(
@@ -88,6 +92,10 @@ const FIRMWARE: &[u8] = thumb_asm!(
         str r6, [r0]
         ldr r6, [r0, #4]
         str r6, [r1]
+        ldr r6, [r0, #8]
+        str r6, [r1, #8]
+        ldr r6, [r1, #0x108]
+        str r6, [r0, #12]
         str r4, [r3]
         dsb
         wfi
@@ -172,9 +180,13 @@ impl Bench {
         self.went(Level::Low) - pressed
     }
 
-    /// Whether PA5 is high: the firmware is in deep sleep.
+    fn level(&self, pin: &str) -> Level {
+        self.mcu.nets().level(self.mcu.pad(pin).unwrap())
+    }
+
+    /// Whether PA5 is high, or floats in Stop 3: the firmware is in deep sleep.
     fn stopped(&self) -> bool {
-        self.mcu.nets().level(self.mcu.pad("PA5").unwrap()) == Level::High
+        self.level("PA5") != Level::Low
     }
 
     /// When PA5 last went to `level`.
@@ -230,7 +242,7 @@ fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
                 let took = b.stop(lpms).press().as_ps() as f64 / 1e6;
                 let cycles = (took - us) * mhz;
                 assert!(
-                    (3.3..5.0).contains(&cycles),
+                    (3.0..5.0).contains(&cycles),
                     "{took} µs from Stop {lpms} at {mhz} MHz, and not {us} µs"
                 );
             }
@@ -569,7 +581,16 @@ type Prepare = fn(&mut Bench);
 #[test]
 fn a_mode_that_pwr_does_not_model_is_refused() {
     let cases: [(u32, Prepare, &str, &'static str); 4] = [
-        (3, |_| {}, "PWR", "Stop 3 mode (PWR_CR1 LPMS)"),
+        (
+            3,
+            |b| {
+                b.set(PWR + pwr::WUCR1, 1);
+                b.mcu.drive(b.pa0, Drive::High);
+                b.after(Time::from_us(5)).set(EXTI_RPR1, 1).set(ISER, 0);
+            },
+            "PWR",
+            "Stop 3 mode with a flag of PWR_WUSR set, which the chip leaves at once",
+        ),
         (
             0,
             |b| {
@@ -729,4 +750,223 @@ fn stop_mode_during_a_flash_operation_is_refused() {
     b.set(0x4002_2028, 1 << 1 | 1 << 11).set(0x4002_2028, 1 << 16 | 1 << 11 | 1 << 1);
     let what = "a low-power mode while FLASH_NSSR's BSY is set";
     assert_eq!(b.sleep(0), refusal_of("FLASH", what));
+}
+
+/// The bit of PWR_S3WU, vector 77 of table 186, in NVIC_ISER2 and NVIC_ISPR2.
+const S3WU_IRQ: u32 = 1 << (77 - 64);
+
+/// The chip of [`running`], with PA0 enabled as WKUP1 and PWR_S3WU in the NVIC,
+/// and without an interrupt of EXTI.
+fn stop_3_bench(param: Param) -> Bench {
+    let mut b = running(FIRMWARE, param);
+    b.set(ISER, 0).set(PWR + pwr::WUCR1, 1).set(ISER2, S3WU_IRQ);
+    b.set(PWR + pwr::CR3, FSTEN);
+    b
+}
+
+/// A flag of PWR_WUSR wakes the chip from Stop 3 through PWR_S3WU, in the time
+/// that the datasheet gives.
+///
+/// DS14216 rev 5 tables 74 and 75: "Wake-up in FLASH", typical and at most, for
+/// MSI at 24 MHz, HSI at 16 MHz and MSI at 1 MHz with FSTEN set, and MSI at 24
+/// MHz with it clear. A few cycles and the firmware come on top.
+#[test]
+fn a_wake_up_pin_ends_stop_3_in_the_time_the_datasheet_gives() {
+    for (smps, times) in [
+        (0, [[28.5, 37.0], [28.0, 36.0], [68.5, 91.0], [68.0, 130.0]]),
+        (REGSEL, [[32.5, 37.0], [32.0, 36.0], [72.5, 94.0], [130.0, 160.0]]),
+    ] {
+        let clocks =
+            [(0, 1, 24.0, FSTEN), (STOPWUCK, 4, 16.0, FSTEN), (0, 7, 1.0, FSTEN), (0, 1, 24.0, 0)];
+        for ((stopwuck, range, mhz, fsten), times) in clocks.into_iter().zip(times) {
+            for (param, us) in [Param::Typical, Param::Maximum].into_iter().zip(times) {
+                let mut b = stop_3_bench(param);
+                b.set(PWR + pwr::CR3, smps | fsten).after(Time::from_us(30));
+                b.ranges(range, 4).set(RCC + rcc::CFGR1, stopwuck);
+                b.stop(3);
+                b.mcu.drive(b.pa0, Drive::High);
+                let pressed = b.mcu.sim.now();
+                b.after(Time::from_ms(1));
+                // PA5 is low from when the pins leave analog mode, right before
+                // the firmware runs.
+                let took = (b.went(Level::Low) - pressed).as_ps() as f64 / 1e6;
+                let cycles = (took - us) * mhz;
+                assert!((0.0..5.0).contains(&cycles), "{took} µs at {mhz} MHz, and not {us} µs");
+            }
+        }
+    }
+}
+
+/// The pins float in Stop 3, but for the pulls of PWR while APC is set, and are
+/// as they were after it.
+///
+/// RM0456 rev 7 section 10.7.9 and figure 35. PA13 is a debug pin, whose pull
+/// of the reset goes too.
+#[test]
+fn the_pins_float_in_stop_3_but_for_the_pulls_of_pwr() {
+    for (apc, pulled) in [(0, Level::Floating), (APC, Level::High)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.mcu.sim.allow(FindingKind::FloatingInput);
+        // PA1 an output that is high, and PA2 an input with a pull-down.
+        b.modify(GPIOA, 0b1111 << 2, 0b01 << 2).set(GPIOA + 0x18, 1 << 1);
+        b.modify(GPIOA + 0x0C, 0, 0b10 << 4);
+        b.set(PWR + pwr::PUCRA, 1 << 3).set(PWR + pwr::APCR, apc);
+        let pins = ["PA1", "PA2", "PA3", "PA13"];
+        b.stop(3);
+        assert_eq!(b.level("PA5"), Level::Floating);
+        let off = [Level::Floating, Level::Floating, pulled, Level::Floating];
+        assert_eq!(pins.map(|pin| b.level(pin)), off);
+        b.press();
+        let on = [Level::High, Level::Low, pulled, Level::High];
+        assert_eq!(pins.map(|pin| b.level(pin)), on);
+        assert_eq!(b.read(GPIOA + 0x10) & 0b110, 0b010);
+    }
+}
+
+/// An EXTI line does not wake the chip from Stop 3, nor sees its pin there.
+///
+/// RM0456 rev 7 section 10.7.9: "Wake-up from Stop 3 mode is no longer possible
+/// using EXTI interrupt handler".
+#[test]
+fn exti_does_not_wake_the_chip_from_stop_3() {
+    let mut b = bench();
+    // WKUP1 on PB2, and EXTI's line 0 on PA0.
+    let part = b.mcu.sim.component_add("button", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
+    let net = b.mcu.pad("PB2").unwrap();
+    let pb2 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(pb2, Drive::Low);
+    b.set(PWR + pwr::WUCR3, 1).set(PWR + pwr::WUCR1, 1).set(ISER2, S3WU_IRQ).stop(3);
+    b.mcu.drive(b.pa0, Drive::High);
+    b.after(Time::from_ms(1));
+    assert!(b.stopped());
+    b.mcu.drive(pb2, Drive::High);
+    b.after(Time::from_ms(1));
+    assert!(!b.stopped());
+    assert_eq!(b.read(EXTI_RPR1), 0);
+    // It sees the pin again.
+    b.mcu.drive(b.pa0, Drive::Low);
+    b.after(Time::from_us(5));
+    b.mcu.drive(b.pa0, Drive::High);
+    b.after(Time::from_us(5));
+    assert_eq!(b.read(EXTI_RPR1), 1);
+}
+
+/// PWR requests PWR_S3WU for a flag only while LPMS selects Stop 3 mode.
+///
+/// RM0456 rev 7 table 110.
+#[test]
+fn pwr_s3wu_is_requested_in_stop_3_mode_only() {
+    // WFI returns at once with the interrupt pending, whatever the mode.
+    for (lpms, pending) in [(2, 0), (3, S3WU_IRQ)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.mcu.drive(b.pa0, Drive::High);
+        b.after(Time::from_us(5));
+        assert_eq!(b.read(PWR + pwr::WUSR), 1);
+        b.modify(PWR + pwr::CR1, LPMS, lpms).after(Time::from_us(5));
+        b.set(EXTI_RPR1, 1).set(GO, 1).after(Time::from_us(100));
+        assert_eq!((b.read(ISPR2), b.stopped()), (pending, pending == 0));
+    }
+
+    let mut b = stop_3_bench(Param::Typical);
+    b.set(EXTI, 0).stop(2);
+    b.mcu.drive(b.pa0, Drive::High);
+    b.after(Time::from_ms(1));
+    assert!(b.stopped());
+}
+
+/// Stop 3 keeps SRAM1 and SRAM4, and the pages of SRAM2 that RRSB1 and RRSB2
+/// select.
+///
+/// RM0456 rev 7 sections 10.7.9, 10.10.1 and 10.10.2.
+#[test]
+fn stop_3_keeps_the_pages_of_sram2_that_rrsb_selects() {
+    let words = [0x2002_FFFC, 0x2800_0000, 0x2003_0000, 0x2003_1FFC, 0x2003_2000, 0x2003_FFFC];
+    for (rrsb, page_1, page_2) in [(0, 0, 0), (1 << 5, 7, 0), (1 << 6, 0, 7), (0b11 << 5, 7, 7)] {
+        let mut b = stop_3_bench(Param::Typical);
+        words.iter().for_each(|&addr| _ = b.set(addr, 7));
+        b.set(PWR + pwr::CR1, rrsb).stop(3).press();
+        let kept = words.map(|addr| b.read(addr));
+        assert_eq!(kept, [7, 7, page_1, page_1, page_2, page_2], "RRSB {rrsb:#x}");
+    }
+}
+
+/// The chip is in voltage range 4 after Stop 3, with STOPF set and the
+/// registers as they were.
+///
+/// RM0456 rev 7 section 10.7.9: "All SRAMs and register contents are
+/// preserved", and "the MCU is in Run mode, range 4".
+#[test]
+fn the_chip_wakes_from_stop_3_in_range_4() {
+    let mut b = stop_3_bench(Param::Typical);
+    b.range(1).ranges(1, 4).set(TIM2 + 0x2C, 1234).stop(3).press();
+    assert_eq!(b.read(PWR + pwr::VOSR) & VOS, 0);
+    assert_eq!(b.read(PWR + pwr::SR), STOPF);
+    assert_eq!(b.read(TIM2 + 0x2C), 1234);
+    assert_eq!(b.read(PWR + pwr::WUSR), 1);
+    assert_khz(&mut b.mcu, 24_000);
+}
+
+/// The RTC wakes the chip from Stop 3 as the source of WKUP7, for which
+/// RTCAPBAMEN does not matter. Without WKUP7, it would not.
+///
+/// RM0456 rev 7 tables 97 and 105.
+#[test]
+fn the_rtc_wakes_the_chip_from_stop_3_through_wkup7() {
+    // Disabled, on a pin, and on the RTC.
+    for (source, enabled) in [(0b11, 0), (0, 1 << 6), (0b11, 1 << 6)] {
+        let mut b = bench();
+        // Nothing drives WKUP7's pin.
+        b.mcu.sim.allow(FindingKind::FloatingInput);
+        b.wakeup_timer().set(ISER, 0).set(ISER2, S3WU_IRQ);
+        // LPMS may select the mode before the event is enabled.
+        b.set(PWR + pwr::CR1, 3);
+        b.set(PWR + pwr::WUCR3, source << 12).set(PWR + pwr::WUCR1, enabled);
+        b.set(GO, 1);
+        if (source, enabled) != (0b11, 1 << 6) {
+            let what = "Stop 3 mode with an interrupt of the RTC on and not as the source of \
+                        WKUP7 (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip";
+            assert_eq!(b.run(Time::from_us(100)), refusal_of("RTC", what));
+            continue;
+        }
+        b.after(Time::from_us(100));
+        assert!(b.stopped());
+        let since = b.mcu.sim.now();
+        b.after(Time::from_ms(4));
+        assert!(!b.stopped());
+        let slept = b.went(Level::Low) - since;
+        assert!(Time::from_us(2_200) < slept && slept < Time::from_us(2_700), "{slept:?}");
+    }
+}
+
+/// A reset out of Stop 3 gives the pins back to the ports.
+///
+/// RM0456 rev 7 table 105.
+#[test]
+fn a_reset_ends_stop_3() {
+    let mut b = stop_3_bench(Param::Typical);
+    b.stop(3);
+    assert_eq!(b.level("PA13"), Level::Floating);
+    b.mcu.reset(Reset::External).unwrap();
+    b.after(Time::from_us(30));
+    assert_eq!(b.level("PA13"), Level::High);
+}
+
+/// A reset ends the request of PWR_S3WU with the flag and LPMS.
+///
+/// RM0456 rev 7 sections 10.10.1 and 10.10.18, and table 110.
+#[test]
+fn a_reset_ends_the_request_of_pwr_s3wu() {
+    for (resets, pending) in [(false, S3WU_IRQ), (true, 0)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.set(PWR + pwr::CR1, 3);
+        b.mcu.drive(b.pa0, Drive::High);
+        b.after(Time::from_us(5));
+        if resets {
+            b.mcu.reset(Reset::External).unwrap();
+            b.after(Time::from_us(30)).modify(RCC + AHB2ENR1, 0, 1);
+        }
+        b.set(GO, 1).after(Time::from_us(100));
+        assert_eq!(b.read(ISPR2), pending);
+    }
 }

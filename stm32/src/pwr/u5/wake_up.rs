@@ -171,6 +171,11 @@ impl WakeUp {
         Ok(())
     }
 
+    /// Whether WKUP7 is enabled with the RTC as its source.
+    pub fn has_rtc(&self) -> bool {
+        self.enabled >> WKUP7 & 1 != 0 && self.selection(WKUP7) == INTERNAL
+    }
+
     /// PWR_WUSR.
     pub fn status(&self, cx: &BusCx) -> u32 {
         let lines = self.lines.iter().filter(|&&(bit, net)| {

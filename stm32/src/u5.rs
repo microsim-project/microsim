@@ -101,13 +101,11 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     // The interrupts of secure code, which TrustZone, off, never requests
     // (RM0456 rev 7 table 118), and those of EXTI lines without a model.
     //
-    // PWR's is for the wake-up from Stop 3 mode, which has no model (table
-    // 110), and RAMCFG's for ECC errors, of which there are none (table 49).
-    // Nothing in the model sets off a tamper, which TAMP's is for.
+    // RAMCFG's is for ECC errors, of which there are none (table 49). Nothing
+    // in the model sets off a tamper, which TAMP's is for.
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
         "flash" | "rcc" | "rtc" => &["S"],
-        "pwr" => &["S3WU"],
         "ramcfg" | "tamp" => &["global"],
         _ => &[],
     };

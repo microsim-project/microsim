@@ -2304,6 +2304,62 @@ maximum = "70 us"
 conditions = "SMPS, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
 checked = true
 
+[parameter."twu(LDO,Stop3,MSI24)"]
+type = "time"
+typical = "28.5 us"
+maximum = "37 us"
+conditions = "LDO, MSI at 24 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,HSI16)"]
+type = "time"
+typical = "28 us"
+maximum = "36 us"
+conditions = "LDO, HSI16, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,MSI1)"]
+type = "time"
+typical = "68.5 us"
+maximum = "91 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,MSI24,FSTEN0)"]
+type = "time"
+typical = "68 us"
+maximum = "130 us"
+conditions = "LDO, MSI at 24 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI24)"]
+type = "time"
+typical = "32.5 us"
+maximum = "37 us"
+conditions = "SMPS, MSI at 24 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,HSI16)"]
+type = "time"
+typical = "32 us"
+maximum = "36 us"
+conditions = "SMPS, HSI16, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI1)"]
+type = "time"
+typical = "72.5 us"
+maximum = "94 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI24,FSTEN0)"]
+type = "time"
+typical = "130 us"
+maximum = "160 us"
+conditions = "SMPS, MSI at 24 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
 # DS14216 rev 5 tables 74 and 75: the wake-up times from Standby mode, without
 # SRAM2 and with it, by regulator and by MSIS, and from Shutdown mode.
 

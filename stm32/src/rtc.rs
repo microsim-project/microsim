@@ -2386,6 +2386,11 @@ impl Regs {
                     what: "Stop and Standby mode with an RTC without a direct line of EXTI",
                 });
             }
+            None if let Some(with_rtc) = cx.shared::<Shared>().stop_3_with_rtc => (!with_rtc)
+                .then_some(
+                    "Stop 3 mode with an interrupt of the RTC on and not as the source of WKUP7 \
+                     (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip",
+                ),
             None if cx.shared::<Shared>().rtc_is_autonomous => None,
             None => Some(
                 "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \

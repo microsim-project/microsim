@@ -1,25 +1,38 @@
-//! The Stop modes of the STM32U5: RM0456 rev 7 sections 10.7.4 to 10.7.8 and
+//! The Stop modes of the STM32U5: RM0456 rev 7 sections 10.7.4 to 10.7.9 and
 //! 11.6, with the wake-up times of DS14216 rev 5 tables 74 and 75.
 //!
-//! Deep sleep with PWR_CR1's LPMS at 0 to 2 is Stop 0, Stop 1 or Stop 2. HCLK
+//! Deep sleep with PWR_CR1's LPMS at 0 to 3 is Stop 0 to Stop 3. HCLK
 //! and the PCLKs stop, and with them the core, SysTick and the peripherals of
 //! [`stops`], which hold where they were. The LSI and the LSE run on, and so do
-//! the IWDG and the RTC on them. The pins and the SRAMs stay as they are. RCC
-//! stops the other oscillators: see [`crate::rcc::u5`]. PWR_SR's STOPF is set,
-//! and the booster is off.
+//! the IWDG and the RTC on them. The pins and the SRAMs stay as they are, but
+//! in Stop 3. RCC stops the other oscillators: see [`crate::rcc::u5`]. PWR_SR's
+//! STOPF is set, and the booster is off.
 //!
-//! An interrupt from a line of EXTI, or the RTC's, wakes the chip, and so does
-//! an event of a line if WFE entered the mode. HCLK runs again, and the core
-//! with it, the wake-up time after that. The datasheet has the time for MSIS at
-//! 24 MHz and at 1 MHz, and for the HSI16. The model takes a part of it for
-//! cycles of MSIS, which a line through both gives, and so has the time for its
-//! other ranges.
+//! From Stop 0 to Stop 2, an interrupt from a line of EXTI, or the RTC's, wakes
+//! the chip, and so does an event of a line if WFE entered the mode. HCLK runs
+//! again, and the core with it, the wake-up time after that. The datasheet has
+//! the time for MSIS at 24 MHz and at 1 MHz, and for the HSI16. The model takes
+//! a part of it for cycles of MSIS, which a line through both gives, and so has
+//! the time for its other ranges.
 //!
-//! From Stop 2, the chip wakes in voltage range 4 (section 10.7.8), whatever
-//! range it was in.
+//! From Stop 2 and Stop 3, the chip wakes in voltage range 4 (sections 10.7.8
+//! and 10.7.9), whatever range it was in.
+//!
+//! In Stop 3, the pins are in analog mode, with the pulls of PWR while APC is
+//! set, so EXTI sees none of them. Only the interrupt PWR_S3WU wakes the chip,
+//! by a flag of PWR_WUSR. The pages of SRAM2 lose what they hold unless RRSB1
+//! or RRSB2 keeps them.
+//!
+//! The datasheet has a longer time from Stop 3 with FSTEN clear, for MSIS at 24
+//! MHz. The model adds the difference at every clock.
+// TODO: measure on hardware: when the pins leave analog mode (the model: as HCLK
+// runs again), whether EXTI sees an edge then (the model: none), and what an
+// interrupt that is not PWR_S3WU's does, such as the RTC's own beside WKUP7,
+// whose request ES0587 rev 6 section 2.2.2 has beside it.
 // TODO: measure on hardware: the wake-up times at other ranges of MSIS, with an
 // AHB prescaler, from the SRAMs, for which tables 74 and 75 have others, and
-// with FSTEN clear, for which they have none (the model: the same time).
+// from Stop 0 to Stop 2 with FSTEN clear, for which they have none (the model:
+// the same time).
 //!
 //! Not modelled, and a fault:
 //!
@@ -27,24 +40,28 @@
 //!   regulator remain "in the same range as in Run mode", and section 10.5.2
 //!   has the chip leave Stop mode in range 4.
 // TODO: measure on hardware: the range after Stop 0 and Stop 1.
-//! - Stop 3 mode
+//! - Stop 3 mode entered with a flag of PWR_WUSR set, which the chip leaves at
+//!   once (table 105)
 //! - a peripheral at work that Stop 0 to 2 may clock on its request (section
-//!   10.7.2): a U(S)ART, an SPI, an I2C, an LPTIM, the GPDMA or the LPDMA
+//!   10.7.2), and that has to be off in Stop 3 (section 10.7.9): a U(S)ART, an
+//!   SPI, an I2C, an LPTIM, the GPDMA or the LPDMA
 //! - a mode entered while the voltage or the regulator changes
 
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
-use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
+use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Drive;
 
 use super::{LPMS, Pwr, refused};
 use crate::gate::{self, Gate};
 use crate::{Context, Description, Shared, ramcfg};
 
-/// LPMS of Stop 2, the last mode that the model has.
+/// LPMS of Stop 2 and Stop 3.
 const STOP_2: u32 = 0b010;
+const STOP_3: u32 = 0b011;
 
-/// The voltage range after a reset, and after Stop 2.
+/// The voltage range after a reset, and after Stop 2 and Stop 3.
 const RANGE_4: usize = 4;
 
 /// Whether a peripheral of `kind` runs on HCLK or a PCLK, so that Stop mode
@@ -72,28 +89,37 @@ pub struct WakeUpTimes {
     /// On MSIS at 24 MHz and at 1 MHz.
     msis: [Time; 2],
     hsi16: Time,
+    /// What FSTEN clear adds, in picoseconds. It is negative if the two times
+    /// of the chip are so.
+    slower: i128,
 }
 
 impl WakeUpTimes {
-    /// Those of Stop 0 to Stop 2, on the LDO and on the SMPS.
-    pub fn new(cx: &Context) -> [[WakeUpTimes; 3]; 2] {
+    /// Those of Stop 0 to Stop 3, on the LDO and on the SMPS.
+    pub fn new(cx: &Context) -> [[WakeUpTimes; 4]; 2] {
         ["LDO", "SMPS"].map(|regulator| {
-            [0, 1, 2].map(|mode| {
+            [0, 1, 2, 3].map(|mode| {
                 let time = |clock| cx.time(&format!("twu({regulator},Stop{mode},{clock})"));
-                WakeUpTimes { msis: [time("MSI24"), time("MSI1")], hsi16: time("HSI16") }
+                let ps = |clock| i128::from(time(clock).as_ps());
+                let slower = if mode == 3 { ps("MSI24,FSTEN0") - ps("MSI24") } else { 0 };
+                let msis = [time("MSI24"), time("MSI1")];
+                WakeUpTimes { msis, hsi16: time("HSI16"), slower }
             })
         })
     }
 
-    /// The time on MSIS at `msis_hz`, or on the HSI16 without it.
+    /// The time on MSIS at `msis_hz`, or on the HSI16 without it, with or
+    /// without FSTEN.
     ///
     /// With `a` a time and `n` a number of cycles, `a + n / 24 MHz` and `a + n
     /// / 1 MHz` are the datasheet's times.
-    fn on(self, msis_hz: Option<u64>) -> Time {
-        let Some(hz) = msis_hz else { return self.hsi16 };
+    fn on(self, msis_hz: Option<u64>, fsten: bool) -> Time {
         let [fast, slow] = self.msis.map(|time| i128::from(time.as_ps()));
-        let hz = i128::from(hz);
-        let time = fast + (slow - fast) * (24_000_000 - hz) / (23 * hz);
+        let time = match msis_hz.map(i128::from) {
+            Some(hz) => fast + (slow - fast) * (24_000_000 - hz) / (23 * hz),
+            None => i128::from(self.hsi16.as_ps()),
+        };
+        let time = time + if fsten { 0 } else { self.slower };
         Time::from_ps(u64::try_from(time).expect("a slower clock takes longer"))
     }
 }
@@ -102,13 +128,18 @@ impl Pwr {
     /// Go into the Stop mode that LPMS selects, at `cx.cycle`.
     pub(super) fn stop_enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.cr1 & LPMS;
-        if mode > STOP_2 {
-            return refused("Stop 3 mode (PWR_CR1 LPMS)");
+        if mode == STOP_3 {
+            self.wake_up.read(cx);
+            if self.wake_up.status(cx) != 0 {
+                return refused(
+                    "Stop 3 mode with a flag of PWR_WUSR set, which the chip leaves at once",
+                );
+            }
         }
         if self.is_changing(cx)? {
             return refused("Stop mode while the voltage or the regulator still changes");
         }
-        if mode != STOP_2 && cx.shared::<Shared>().clocks.range() != RANGE_4 {
+        if mode < STOP_2 && cx.shared::<Shared>().clocks.range() != RANGE_4 {
             return refused(
                 "Stop 0 or Stop 1 mode in voltage range 1 to 3, as RM0456 rev 7 sections 10.5.2 \
                  and 10.7.6 disagree on the range after it",
@@ -122,6 +153,12 @@ impl Pwr {
         }
         cx.shared_mut::<Shared>().booster.ready_at = None;
         self.stopf = true;
+        if mode == STOP_3 {
+            cx.drive(self.pins_off, Drive::High);
+            for &(page, _) in self.srams.iter().filter(|&&(_, keeps)| keeps & !self.cr1 != 0) {
+                cx.memory(MemoryRequest::PowerOff(page));
+            }
+        }
         cx.gate(Pwr::stopped(cx), false);
         gate::oscillators_stop(true, cx);
         Ok(())
@@ -131,14 +168,15 @@ impl Pwr {
     /// way in.
     pub(super) fn stop_wake(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.cr1 & LPMS;
-        if mode == STOP_2 {
+        if mode >= STOP_2 {
             cx.shared_mut::<Shared>().clocks.range_set(RANGE_4)?;
             self.vos = 0;
             ramcfg::check(cx);
         }
         let shared = cx.shared::<Shared>();
         let msis_hz = (!shared.wakes_on_hsi16).then_some(shared.booster.sysclk_hz);
-        let time = self.wake_up_times[usize::from(self.smps)][mode as usize].on(msis_hz);
+        let time =
+            self.wake_up_times[usize::from(self.smps)][mode as usize].on(msis_hz, self.fsten);
         let ps = u128::from(time.as_ps()) * u128::from(shared.clocks.rate().hz);
         let cycles = ps.div_ceil(1_000_000_000_000) as u64;
         cx.core_halt(cycles);
@@ -153,12 +191,30 @@ impl Pwr {
         let Some(cycle) = self.starts else { return };
         if cx.cycle >= cycle {
             self.starts = None;
+            cx.drive(self.pins_off, Drive::Low);
             cx.gate(Pwr::stopped(cx), true);
             gate::oscillators_stop(false, cx);
         } else if let Some(waker) = &self.waker {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
         }
+    }
+
+    /// Whether LPMS selects Stop 3 mode.
+    fn selects_stop_3(&self) -> bool {
+        self.cr1 & LPMS == STOP_3
+    }
+
+    /// Request PWR_S3WU while LPMS selects Stop 3 mode and PWR_WUSR has a flag.
+    pub(super) fn requests_update(&mut self, cx: &BusCx) {
+        self.requests = self.selects_stop_3() && self.wake_up.status(cx) != 0;
+    }
+
+    /// Tell the RTC of Stop 3 mode, and whether its interrupt is one of the
+    /// events that end it.
+    pub(super) fn stop_3_publish(&self, cx: &mut BusCx) {
+        let with_rtc = self.selects_stop_3().then(|| self.wake_up.has_rtc());
+        cx.shared_mut::<Shared>().stop_3_with_rtc = with_rtc;
     }
 
     /// The domain of what Stop mode stops.

@@ -270,6 +270,10 @@ pub struct Shared {
     /// RCC_SRDAMR's RTCAPBAMEN: the RTC wakes the chip from Stop mode, on a
     /// chip that has the bit.
     pub rtc_is_autonomous: bool,
+    /// PWR_CR1's LPMS selects Stop 3 mode for deep sleep, which only PWR's
+    /// wake-up events end: whether the RTC is the source of one that is
+    /// enabled.
+    pub stop_3_with_rtc: Option<bool>,
     /// The mode that PWR_CR1's LPMS selects for deep sleep if it is Standby or
     /// Shutdown.
     ///
@@ -394,6 +398,7 @@ impl Shared {
             detector_locked: false,
             stopped: None,
             own_clocks: Vec::new(),
+            stop_3_with_rtc: None,
             standby: None,
             voltage_scale: 2,
             booster: pwr::u5::Booster::default(),

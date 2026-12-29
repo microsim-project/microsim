@@ -8,8 +8,8 @@
 //! registers, the backup SRAM, the OTP area, the bootloader and the addresses
 //! for secure code.
 //!
-//! Of the low-power modes, it has Sleep, Stop 0 to Stop 2, Standby and
-//! Shutdown. Stop 3 stops the run too.
+//! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
+//! Shutdown.
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
 //! It has the MPU. TrustZone is off, as TZEN is 0 in the option bytes as
