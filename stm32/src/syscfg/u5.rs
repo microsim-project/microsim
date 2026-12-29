@@ -5,11 +5,14 @@
 //! SYSCFG drives a net for each, which has the GPIO port drive the pin through
 //! a stronger output (see [`crate::strength`]).
 //!
-//! SYSCFG_FPUIMR is kept, but the FPU's interrupt is not modelled, and SYSCFG
-//! never requests it. SYSCFG_CFGR2's lock bits are set by software and cleared
-//! by a system reset (section 15.3.6). A lockup ends the run with a fault in
-//! the model, and there are no ECC errors, so CLL, SPL and ECCL are only kept.
-// TODO: model the FPU interrupt, from FPSCR's flags and FPU_IE.
+//! SYSCFG requests the FPU interrupt while one of FPSCR's flags that
+//! SYSCFG_FPUIMR enables is set (section 15.3.3), as a level, as the STM32F3's
+//! does on a revision Y STM32F303RET6.
+// TODO: measure on hardware that the interrupt is a level here too.
+//!
+//! SYSCFG_CFGR2's lock bits are set by software and cleared by a system reset
+//! (section 15.3.6). A lockup ends the run with a fault in the model, and there
+//! are no ECC errors, so CLL, SPL and ECCL are only kept.
 //!
 //! The I/O compensation cells are off after reset (section 15.3.8), so that
 //! SYSCFG_CCVR reads 0, and the codes that software gives them are only kept.
@@ -26,12 +29,14 @@
 // TODO: measure on hardware how long a compensation cell takes until RDYx, and
 // what SYSCFG_MESR reads after a power-on. RM0456 and DS14216 do not say.
 
+use microsim_arm::fp_flags;
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::gate::Gate;
 use crate::strength::{Pads, Strength};
+use crate::syscfg::fpu_requests;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -125,6 +130,8 @@ pub struct Syscfg {
     /// The drivers of the nets of [`FAST_MODE_PLUS`].
     fast: Vec<DriverId>,
     setup: Setup,
+    /// FPSCR's flags, as the core told them last.
+    fp_flags: u32,
 }
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
@@ -138,7 +145,9 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     }
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
-    cx.add(description, Syscfg { base: description.base, names, gate, fast, setup: RESET });
+    let base = description.base;
+    let id = cx.add(description, Syscfg { base, names, gate, fast, setup: RESET, fp_flags: 0 });
+    cx.builder.hears_fp_flags(id);
 }
 
 /// SYSCFG refusing something it does not model.
@@ -256,8 +265,24 @@ impl MemoryMapped for Syscfg {
 impl Peripheral for Syscfg {
     fn poll(&mut self, _: &mut BusCx) {}
 
+    /// The FPU interrupt, SYSCFG's only one, which is IRQ 95 and so its line 0.
+    fn interrupts(&self, _cycle: u64) -> u64 {
+        fpu_requests(self.setup.fpuimr, self.fp_flags).into()
+    }
+
+    /// The core tells FPSCR's flags.
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal.number != fp_flags::FP_FLAGS {
+            return refused("a signal to SYSCFG other than FPSCR's flags");
+        }
+        self.fp_flags = signal.data[0];
+        Ok(())
+    }
+
+    /// FPSCR's flags are clear after a reset, as the core's are.
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.setup = RESET;
+        self.fp_flags = 0;
         self.fmp_drive(cx);
         Ok(())
     }

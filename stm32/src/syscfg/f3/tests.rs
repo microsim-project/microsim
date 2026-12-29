@@ -1,6 +1,7 @@
 //! Tests of SYSCFG on the STM32F303xE, on its own: RM0316 rev 10 chapter 12.
 
 use microsim_arm::Config;
+use microsim_arm::fp_flags::{DZC, IDC, IOC, IXC, OFC, UFC};
 use microsim_arm::mcu::Builder;
 use microsim_core::sim::{Clock, Sim};
 

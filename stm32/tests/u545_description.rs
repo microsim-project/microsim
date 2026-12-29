@@ -131,8 +131,8 @@ const DIFFERENCES: &[&str] = &[
     "ADC1: size Some(100), SVD Some(CC)",
     "ADC12: size Some(100), SVD Some(14)",
     // Table 189: the comparator is EXTI line 17. Table 186: vector 95 is the
-    // FPU's, which the chip file does not describe, and 132 and 133 the
-    // GPU2D's, which the chip does not have (table 6).
+    // FPU's, which SYSCFG masks, and 132 and 133 the GPU2D's, which the chip
+    // does not have (table 6).
     "COMP: interrupts [], SVD [72]",
     // Section 25.4.2: "0xXXXX XXXX".
     "CORDIC.WDATA: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
@@ -146,8 +146,8 @@ const DIFFERENCES: &[&str] = &[
     "DBGMCU.DBG_AUTH_HOST: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
     "DBGMCU.DBG_AUTH_DEVICE: reset 0x00000000/0x00000000, SVD 0x00000000/0xFFFFFFFF",
     // Table 189: the comparator is EXTI line 17. Table 186: vector 95 is the
-    // FPU's, which the chip file does not describe, and 132 and 133 the
-    // GPU2D's, which the chip does not have (table 6).
+    // FPU's, which SYSCFG masks, and 132 and 133 the GPU2D's, which the chip
+    // does not have (table 6).
     "EXTI: interrupts [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 72, 125], SVD [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 95, 125, 132, 133]",
     // Table 186. The SVD gives FDCAN1's vectors to its RAM.
     "FDCAN1: interrupts [39, 40], SVD []",
@@ -221,6 +221,9 @@ const DIFFERENCES: &[&str] = &[
     "RNG.HTCR: reset 0x000072AC/0xFFFFFFFF, SVD 0x00006274/0xFFFFFFFF",
     // Section 50.7 has no such register.
     "SAES: SVD has DPACFGR at 0x100",
+    // Table 186: vector 95 is the FPU's, which SYSCFG masks. The SVD gives it
+    // to the EXTI.
+    "SYSCFG: interrupts [95], SVD []",
     // Sections 15.3.2, 15.3.8 and 15.3.10 give the STM32U535 and STM32U545
     // values of their own.
     "SYSCFG.CFGR1: reset 0x00000000/0xFFFFFFFF, SVD 0x10000000/0xFFFFFFFF",
@@ -331,15 +334,13 @@ fn the_supplies_are_in_the_ranges_of_table_33() {
 }
 
 /// DS14216 rev 5 section 3.19.1: the NVIC handles "up to 114 maskable interrupt
-/// channels". One of them, vector 95 of RM0456 rev 7 table 186, is the FPU's,
-/// which is not described.
+/// channels".
 #[test]
 fn the_interrupts_are_as_many_as_the_datasheet_counts() {
     let chip = description();
     let vectors: BTreeSet<_> =
         chip.peripherals.iter().flat_map(|p| &p.interrupts).map(|i| i.number).collect();
-    assert_eq!(vectors.len(), 113);
-    assert!(!vectors.contains(&95));
+    assert_eq!(vectors.len(), 114);
 }
 
 /// RM0456 rev 7 section 7.9.13: the "ST production value" of FLASH_OPTR is

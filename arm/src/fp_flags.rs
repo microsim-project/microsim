@@ -2,7 +2,8 @@
 //!
 //! The Cortex-M4 has "six output pins, FPIXC, FPUFC, FPOFC, FPDZC, FPIDC, and
 //! FPIOC, that each reflect the status of one of the cumulative exception
-//! flags" (100166 0001-04 section 7.2.7). A chip may make an interrupt of
+//! flags" (100166 0001-04 section 7.2.7), and so has the Cortex-M33 (100230
+//! 0004-00 section B5.2.4). A chip may make an interrupt of
 //! them, as the STM32F3's SYSCFG does with SYSCFG_CFGR1's FPU_IE. A chip has
 //! one peripheral hear them with [`Layout::hears_fp_flags`]. It is told with a
 //! [`Signal`] of number [`FP_FLAGS`] whenever they change, between two

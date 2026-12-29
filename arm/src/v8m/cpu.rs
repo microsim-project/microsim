@@ -26,6 +26,7 @@ mod fp;
 use super::scs::{self, Scs};
 use crate::deep_sleep::DeepSleep;
 use crate::faults::Fault;
+use crate::fp_flags::FpOutput;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::float::Timing;
 use crate::thumb2::it::ItState;
@@ -287,6 +288,9 @@ pub struct Cpu {
     /// S0 to S31, the registers of the floating-point extension. D0 to D15
     /// are pairs of them: `S<2n>` is the low half of `D<n>`.
     pub s: [u32; 32],
+    /// The peripheral that hears FPSCR's flags, which the chip sets up: see
+    /// [`crate::fp_flags`].
+    pub(crate) fp_output: Option<FpOutput>,
     /// FPSCR, the floating-point status and control register.
     pub fpscr: u32,
     sleep: Option<Sleep>,
@@ -299,7 +303,7 @@ pub struct Cpu {
     pub(crate) reset_requested: bool,
     /// The System Control Space.
     pub scs: Scs,
-    config: Config,
+    pub(crate) config: Config,
     /// Cycles since power-on. Reset keeps it: time does not go back.
     now: u64,
     /// The address of the instruction being executed.
@@ -362,6 +366,7 @@ impl Cpu {
             fpca: false,
             s: [0; 32],
             fpscr: 0,
+            fp_output: None,
             sleep: None,
             deep_sleep: None,
             event: false,
@@ -381,8 +386,8 @@ impl Cpu {
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at [`Config::init_vtor`] (DDI 0553B.z, TakeReset()).
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
-        let (now, id) = (self.now, self.id);
-        *self = Cpu { now, id, ..Cpu::new(self.config) };
+        let (now, id, fp_output) = (self.now, self.id, self.fp_output);
+        *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
         let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {

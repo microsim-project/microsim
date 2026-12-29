@@ -5,9 +5,8 @@
 # 11.8.36. As shipped, TZEN is 0 and TrustZone is off. The secure aliases, each
 # 0x1000_0000 above, are left to ENG-1558.
 #
-# Not described: the FPU's vector, 95, which SYSCFG_FPUIMR masks, the RAMs of
-# the FDCAN1 at 0x4000_AC00 and of the USB at 0x4001_6400, which are for models
-# of those to add.
+# Not described: the RAMs of the FDCAN1 at 0x4000_AC00 and of the USB at
+# 0x4001_6400, which are for models of those to add.
 
 name = "STM32U545"
 
@@ -1635,6 +1634,7 @@ checked = true
 kind = "syscfg"
 base = 0x4600_0400
 size = 0x400
+interrupts = { FPU = 95 }
 gate = { register = "RCC.APB3ENR", bit = 1 }
 checked = true
 

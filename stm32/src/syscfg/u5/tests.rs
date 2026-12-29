@@ -1,7 +1,11 @@
 //! Tests of SYSCFG on the STM32U545, on the whole chip: RM0456 rev 7 chapter
 //! 15.
 
-use microsim_core::Fault;
+use microsim_arm::fp_flags::{DZC, IDC, IOC, IXC, OFC, UFC};
+use microsim_asm::thumb_asm;
+use microsim_core::sim::Time;
+use microsim_core::{Fault, Lines};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::rcc::u5::tests::{chip, refusal_of};
@@ -127,4 +131,97 @@ fn syscfg_needs_its_clock() {
     let mut mcu = chip();
     let off = "SYSCFG with its clock disabled in RCC_APB3ENR";
     assert_eq!(mcu.read(SYSCFG + CFGR1, Size::Word), refusal(off));
+}
+
+/// Section 15.3.3: FPU_IE[0] to FPU_IE[5] enable the interrupts of the invalid
+/// operation, divide-by-zero, underflow, overflow, input denormal and inexact
+/// flags. The inexact one is "disable at reset".
+#[test]
+fn fpuimr_enables_each_of_fpscr_s_flags_onto_the_fpu_interrupt() {
+    let flags = [IOC, DZC, UFC, OFC, IDC, IXC];
+    for (bit, flag) in flags.into_iter().enumerate() {
+        assert!(fpu_requests(1 << bit, flag), "FPU_IE[{bit}]");
+        assert!(!fpu_requests(1 << bit, fp_flags::FLAGS & !flag), "FPU_IE[{bit}]");
+        assert_eq!(fpu_requests(FPUIMR_RESET, flag), flag != IXC);
+    }
+}
+
+/// Writes r4 to SYSCFG_FPUIMR, enables the FPU and IRQ 95, the FPU's, and
+/// divides by zero. The handler counts its entries in r5, and at the third
+/// clears the flags in the FPSCR it stacked: a read of FPSCR, into r6, saves
+/// the floating-point state, and FPSCR is at FPCAR + 0x40.
+fn dividing_by_zero(fpuimr: u32) -> Standalone {
+    let mut mcu = with_syscfg();
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .fpu fpv5-sp-d16
+            .word 0x20001000, main
+            .org 4 * 111
+            .word fpu
+            .thumb_func
+        main:
+            ldr r0, =0x46020CA8
+            movs r1, #2
+            str r1, [r0]
+            ldr r0, =0x46000400
+            str r4, [r0, #8]
+            ldr r0, =0xE000ED88
+            mov r1, #0xF00000
+            str r1, [r0]
+            ldr r0, =0xE000E108
+            mov r1, #1 << 31
+            str r1, [r0]
+            dsb
+            isb
+            vmov.f32 s0, #1.0
+            vdiv.f32 s2, s0, s1
+            b .
+            .thumb_func
+        fpu:
+            adds r5, #1
+            cmp r5, #3
+            bne 1f
+            vmrs r6, fpscr
+            ldr r1, =0xE000EF38
+            ldr r1, [r1]
+            ldr r0, [r1, #0x40]
+            bic r0, r0, #0x8F
+            str r0, [r1, #0x40]
+            dmb
+        1:
+            bx lr
+        "
+    );
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[4] = fpuimr;
+    mcu.run_until(Time::from_us(1000)).unwrap();
+    mcu
+}
+
+/// Table 186: the FPU interrupt is vector 95. It lasts while the flag is set,
+/// so the handler runs again until it clears the flag in the stacked FPSCR.
+#[test]
+fn a_division_by_zero_requests_the_fpu_interrupt_until_its_flag_is_cleared() {
+    let mcu = dividing_by_zero(FPUIMR_RESET);
+    assert_eq!((mcu.cpu.r[5], mcu.cpu.r[6]), (3, 0));
+    assert_eq!(mcu.cpu.fpscr & fp_flags::FLAGS, 0);
+}
+
+/// Section 15.3.3: FPU_IE[1] enables the divide-by-zero interrupt.
+#[test]
+fn a_division_by_zero_requests_nothing_without_its_bit_of_fpuimr() {
+    let mcu = dividing_by_zero(FPUIMR_RESET & !(1 << 1));
+    assert_eq!(mcu.cpu.r[5], 0);
+    assert_eq!(mcu.cpu.fpscr & fp_flags::FLAGS, DZC);
+}
+
+/// A system reset clears FPSCR, and the request with it.
+#[test]
+fn a_reset_withdraws_the_fpu_interrupt() {
+    let mut mcu = dividing_by_zero(FPUIMR_RESET & !(1 << 1));
+    mcu.reset(Reset::External).unwrap();
+    mcu.write(APB3ENR, Size::Word, 1 << 1).unwrap();
+    assert_eq!(read(&mut mcu, FPUIMR), FPUIMR_RESET);
+    assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::default());
 }

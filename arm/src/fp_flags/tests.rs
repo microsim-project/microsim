@@ -1,5 +1,5 @@
-//! FPSCR's flags, told to a peripheral that hears them, around an ARMv7-M
-//! core. The clock runs at 1 MHz, so a cycle is a microsecond.
+//! FPSCR's flags, told to a peripheral that hears them, around an ARMv7-M and
+//! an ARMv8-M core. The clock runs at 1 MHz, so a cycle is a microsecond.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +14,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::{DZC, FP_FLAGS, IOC};
 use crate::mcu::{Builder, Describe, Memory};
 use crate::mcu_tests::Described;
-use crate::{Config, Cpu, v7m};
+use crate::{Config, Cpu, v7m, v8m};
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
@@ -119,6 +119,19 @@ fn a_peripheral_hears_fpscr_s_flags_as_they_change() {
     assert_eq!(heard, [(first, DZC), (first + 28, DZC | IOC), (first + 30, 0)]);
 }
 
+/// 100230 0004-00 section B5.2.4: the Cortex-M33 has the same outputs. Its
+/// cycles are the Cortex-M4's in the model.
+#[test]
+fn a_peripheral_hears_the_flags_of_an_armv8_m_core_too() {
+    let heard = Heard::default();
+    let mut mcu = build::<v8m::Cpu, _>(v8m::Config::cortex_m33(), &heard).unwrap();
+    mcu.load(&elf_parse(PROGRAM, EM_ARM).unwrap()).unwrap();
+    mcu.run(200).unwrap();
+    let heard = heard.lock().unwrap().clone();
+    let first = heard[0].0;
+    assert_eq!(heard, [(first, DZC), (first + 28, DZC | IOC), (first + 30, 0)]);
+}
+
 /// Why a chip did not build, which it has to.
 fn why<C: Core>(result: Result<Standalone<C>, BuildError>) -> String {
     match result {
@@ -133,5 +146,7 @@ fn a_chip_whose_core_has_no_fpu_does_not_build_with_a_peripheral_hearing_its_fla
     let heard = Heard::default();
     let without = v7m::Config { fpu: false, ..v7m::Config::cortex_m4f() };
     assert!(why(build::<v7m::Cpu, _>(without, &heard)).contains("no FPU"));
+    let without = v8m::Config { fpu: false, ..v8m::Config::cortex_m33() };
+    assert!(why(build::<v8m::Cpu, _>(without, &heard)).contains("no FPU"));
     assert!(why(build::<Cpu, _>(Config::cortex_m0plus(), &heard)).contains("no FPU"));
 }

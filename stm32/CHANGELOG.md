@@ -9,7 +9,9 @@ What changes for users of `microsim-stm32`.
   0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - Has what `microsim-py32` 0.3.0 needs.
-- STM32U545: the core runs the FPU's arithmetic. It stopped the run before.
+- STM32U545: the core runs the FPU's arithmetic, which stopped the run before,
+  and SYSCFG requests the FPU interrupt, IRQ 95, while one of FPSCR's flags
+  that SYSCFG_FPUIMR enables is set.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

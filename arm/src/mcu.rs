@@ -948,6 +948,15 @@ impl Cortex for v8m::Cpu {
         &mut self.deep_sleep
     }
 
+    fn output_fp_flags(&mut self, to: PeripheralId) -> bool {
+        self.fp_output = self.config.fpu.then(|| FpOutput::new(to));
+        self.config.fpu
+    }
+
+    fn fp_output(&mut self) -> Option<(&mut FpOutput, u32)> {
+        Some((self.fp_output.as_mut()?, self.fpscr & fp_flags::FLAGS))
+    }
+
     fn wakes(&mut self) -> bool {
         v8m::Cpu::has_work(self)
     }

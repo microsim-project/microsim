@@ -11,6 +11,8 @@ What changes for users of `microsim-arm`.
   VMAXNM, VMINNM, VRINT and the VCVT with a rounding mode that it adds to
   FPv4-SP. It stopped the run before. The cycles are the Cortex-M4's, and
   provisional.
+- `Layout::hears_fp_flags` has a peripheral hear the flags of an ARMv8-M core
+  with the FPU too. A chip that used it with one did not build.
 
 ## 0.2.0
 

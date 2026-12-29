@@ -1,5 +1,9 @@
 # The SYSCFG of the STM32U5 series. RM0456 rev 7 section 15.3.
 
+# SYSCFG_FPUIMR enables the FPU's exception flags onto the FPU vector (section
+# 15.3.3), so SYSCFG has it.
+interrupts = ["FPU"] # Table 186.
+
 # Section 15.3 does not say which accesses the registers take.
 #
 # Not described: OTGHSPHYCR and OTGHSPHYTUNER2, for the OTG_HS that only the

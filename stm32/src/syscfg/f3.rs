@@ -46,7 +46,7 @@
 //! peripherals have no model; PVD_LOCK, as the PVD has no model; reserved
 //! values of EXTIx; and reserved bits.
 
-use microsim_arm::fp_flags::{self, DZC, IDC, IOC, IXC, OFC, UFC};
+use microsim_arm::fp_flags;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, Guard, MemoryMapped, MemoryRequest, Peripheral, Reset, Signal, Size,
@@ -55,6 +55,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::gate::Gate;
 use crate::strength::{Pads, Strength};
+use crate::syscfg::fpu_requests;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -77,8 +78,6 @@ const MEM_MODE: u32 = 0b111;
 const REMAPS: u32 = 0b1111 << 5 | 0b1111 << 11;
 const ENCODER_MODE: u32 = 0b11 << 22;
 const FPU_IE: u32 = 0b11_1111 << 26;
-/// The flag of FPSCR that each bit of FPU_IE enables, from FPU_IE[0].
-const FPU_IE_FLAGS: [u32; 6] = [IOC, DZC, UFC, OFC, IDC, IXC];
 /// FPU_IE's reset value: all but the inexact interrupt.
 const CFGR1_RESET: u32 = 0b01_1111 << 26;
 
@@ -361,9 +360,7 @@ impl Peripheral for Syscfg {
 
     /// The FPU interrupt, while a flag that FPU_IE enables is set.
     fn interrupts(&self, _cycle: u64) -> u64 {
-        let enabled = (0..6).filter(|bit| self.cfgr1 >> (26 + bit) & 1 != 0);
-        let flags = enabled.fold(0, |flags, bit| flags | FPU_IE_FLAGS[bit]);
-        if self.fp_flags & flags != 0 { 1 << self.irq } else { 0 }
+        if fpu_requests(self.cfgr1 >> 26, self.fp_flags) { 1 << self.irq } else { 0 }
     }
 
     /// The core tells FPSCR's flags.

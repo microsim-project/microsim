@@ -85,6 +85,7 @@
 //! the interrupt line status registers, which are read-only. On the G0, so
 //! is PVD_LOCK, as the PVD has no model.
 
+use microsim_arm::fp_flags::{DZC, IDC, IOC, IXC, OFC, UFC};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -636,6 +637,17 @@ impl Registers for Regs {
         self.clone_from(initial);
         Ok(())
     }
+}
+
+/// The flag of FPSCR that each bit of FPU_IE enables onto the FPU interrupt of
+/// the STM32F3 and U5, from FPU_IE[0] (RM0316 rev 10 section 12.1.1 and RM0456
+/// rev 7 section 15.3.3).
+const FPU_IE_FLAGS: [u32; 6] = [IOC, DZC, UFC, OFC, IDC, IXC];
+
+/// Whether one of `flags`, FPSCR's, is set that `fpu_ie` enables.
+fn fpu_requests(fpu_ie: u32, flags: u32) -> bool {
+    let enabled = (0..6).filter(|bit| fpu_ie >> bit & 1 != 0);
+    enabled.fold(0, |enabled, bit| enabled | FPU_IE_FLAGS[bit]) & flags != 0
 }
 
 pub mod f3;
