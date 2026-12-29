@@ -24,7 +24,7 @@ voltage = "3.3 V"
 reference = "GND"
 
 # Pico datasheet build d9d02bdfeecd figure 2, and TP6 from section 2.1.
-[pins]
+[pin]
 GP0 = "U1.GPIO0"
 GP1 = "U1.GPIO1"
 GP2 = "U1.GPIO2"
@@ -67,7 +67,7 @@ TP6 = "R11.1"
 [component.U1]
 part = "RP2040"
 
-[component.U1.pins]
+[component.U1.pin]
 IOVDD = "3V3"
 USB_VDD = "3V3"
 VREG_VIN = "3V3"
@@ -85,7 +85,7 @@ GPIO24 = "GPIO24"
 [component.U3]
 part = "W25Q16JVUXIQ"
 
-[component.U3.pins]
+[component.U3.pin]
 VCC = "3V3"
 GND = "GND"
 1 = "QSPI_SS"
@@ -97,47 +97,47 @@ GND = "GND"
 
 [component.R11]
 resistor = "1 kohm"
-pins = { 2 = "QSPI_SS" }
+pin = { 2 = "QSPI_SS" }
 
 # The pins 1 and 2 of X1 are its pins 1 and 3 in the schematic. The others are
 # those of its case.
 [component.X1]
 crystal = "12 MHz"
-pins = { 1 = "XIN", 2 = "XR" }
+pin = { 1 = "XIN", 2 = "XR" }
 
 [component.C16]
 capacitor = "15 pF"
-pins = { 1 = "XIN", 2 = "GND" }
+pin = { 1 = "XIN", 2 = "GND" }
 
 [component.C17]
 capacitor = "15 pF"
-pins = { 1 = "XR", 2 = "GND" }
+pin = { 1 = "XR", 2 = "GND" }
 
 [component.R14]
 resistor = "1 kohm"
-pins = { 1 = "XOUT", 2 = "XR" }
+pin = { 1 = "XOUT", 2 = "XR" }
 
 # The supply and reference of the ADC.
 [component.R7]
 resistor = "200 ohm"
-pins = { 1 = "3V3", 2 = "ADC_VREF" }
+pin = { 1 = "3V3", 2 = "ADC_VREF" }
 
 [component.R9]
 resistor = "1 ohm"
-pins = { 1 = "ADC_VREF", 2 = "ADC_AVDD" }
+pin = { 1 = "ADC_VREF", 2 = "ADC_AVDD" }
 
 # GPIO24 is high while VBUS has a voltage.
 [component.R10]
 resistor = "5.6 kohm"
-pins = { 1 = "VBUS", 2 = "GPIO24" }
+pin = { 1 = "VBUS", 2 = "GPIO24" }
 
 [component.R1]
 resistor = "10 kohm"
-pins = { 1 = "GPIO24", 2 = "GND" }
+pin = { 1 = "GPIO24", 2 = "GND" }
 
 [component.R8]
 resistor = "100 kohm"
-pins = { 1 = "GPIO23", 2 = "GND" }
+pin = { 1 = "GPIO23", 2 = "GND" }
 
 # The boot ROM reads the pins of the flash while nothing drives the data lines,
 # and ignores what it reads there. Their pads have no pull after reset: RP2040

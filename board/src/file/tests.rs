@@ -91,9 +91,9 @@ fn a_part_takes_every_key_of_a_part() {
            firmware = "app.elf"
            contents = "flash.bin"
            memory = { rom = "bootrom.bin" }
-           fuses = { LOW = 3 }
+           fuse = { LOW = 3 }
            revision = "B2"
-           params = { tA = "minimum", tB = "typical", tC = "maximum", tD = "70 ms" }"#,
+           param = { tA = "minimum", tB = "typical", tC = "maximum", tD = "70 ms" }"#,
     );
     let Kind::Part(part) = kind else { panic!("U1 is a part") };
     assert_eq!(part.firmware.as_deref(), Some("app.elf"));
@@ -126,12 +126,12 @@ fn a_board_that_ends_in_toml_is_a_path() {
 fn only_the_first_full_stop_separates_a_component_from_its_pin() {
     let file = parse(
         r#"
-        [pins]
+        [pin]
         A = "U1.P1.3"
         B = "UNO.U1.PD7"
         [component.U1]
         part = "MSP430G2553IN20"
-        pins = { "P1.4" = "UNO.D7" }
+        pin = { "P1.4" = "UNO.D7" }
         [component.UNO]
         board = "uno"
         "#,
@@ -180,7 +180,7 @@ fn a_file_without_a_name_is_refused() {
 
 #[test]
 fn a_component_of_no_kind_or_of_two_is_refused() {
-    let (key, message) = refused("[component.U1]\npins = {}");
+    let (key, message) = refused("[component.U1]\npin = {}");
     assert_eq!(key, "component.U1");
     assert!(message.starts_with("nothing says what it is"), "{message}");
     let two = refused("[component.U1]\npart = \"X\"\nboard = \"uno\"");
@@ -190,14 +190,14 @@ fn a_component_of_no_kind_or_of_two_is_refused() {
 #[test]
 fn a_key_of_another_kind_is_refused() {
     let part_only =
-        ["contents = \"a.bin\"", "memory = {}", "fuses = {}", "revision = \"A\"", "params = {}"];
+        ["contents = \"a.bin\"", "memory = {}", "fuse = {}", "revision = \"A\"", "param = {}"];
     let board = part_only.map(|key| ("board = \"uno\"", key));
     let others = [
         ("board = \"uno\"", "tolerance = \"5 %\""),
         ("part = \"X\"", "tolerance = \"5 %\""),
         ("resistor = \"1 kohm\"", "firmware = \"a.elf\""),
         ("capacitor = \"1 nF\"", "tolerance = \"5 %\""),
-        ("crystal = \"8 MHz\"", "params = {}"),
+        ("crystal = \"8 MHz\"", "param = {}"),
         ("crystal = \"8 MHz\"", "capacitors = \"15 pF\""),
     ];
     for (kind, key) in board.into_iter().chain(others) {
@@ -206,6 +206,17 @@ fn a_key_of_another_kind_is_refused() {
         assert_eq!(at, format!("component.U1.{name}"), "{kind}");
         assert_eq!(message, "a component of this kind does not take it");
     }
+}
+
+#[test]
+fn a_plural_key_is_refused_and_the_error_names_the_singular_one() {
+    for (key, singular) in [("pins", "pin"), ("params", "param"), ("fuses", "fuse")] {
+        let (_, message) = refused(&format!("[component.U1]\npart = \"X\"\n{key} = {{}}"));
+        assert!(message.contains(&format!("unknown field `{key}`")), "{message}");
+        assert!(message.contains(&format!("`{singular}`")), "{message}");
+    }
+    let (_, message) = refused("[pins]\nA = \"A\"");
+    assert!(message.contains("unknown field `pins`") && message.contains("`pin`"), "{message}");
 }
 
 #[test]
@@ -256,8 +267,8 @@ fn a_name_with_a_full_stop_or_without_a_letter_is_refused() {
     for (text, key) in [
         ("[component.\"U.1\"]\npart = \"X\"".into(), "component.U.1"),
         ("[component.\"\"]\npart = \"X\"".into(), "component."),
-        ("[pins]\n\"D.7\" = \"D7\"".into(), "pins.D.7"),
-        ("[pins]\n\"\" = \"D7\"".into(), "pins."),
+        ("[pin]\n\"D.7\" = \"D7\"".into(), "pin.D.7"),
+        ("[pin]\n\"\" = \"D7\"".into(), "pin."),
         (format!("[power.\"5.0V\"]\n{supply} = \"GND\""), "power.5.0V"),
         (format!("[power.5V]\n{supply} = \"A.GND\""), "power.5V.reference"),
         (format!("[power.5V]\n{supply} = \"\""), "power.5V.reference"),
@@ -269,31 +280,31 @@ fn a_name_with_a_full_stop_or_without_a_letter_is_refused() {
 #[test]
 fn a_pin_on_an_empty_name_is_refused() {
     for on in ["", ".", "U1.", ".PB5"] {
-        let (key, _) = refused(&format!("[component.U1]\npart = \"X\"\npins = {{ 1 = {on:?} }}"));
-        assert_eq!(key, "component.U1.pins.1", "{on:?}");
+        let (key, _) = refused(&format!("[component.U1]\npart = \"X\"\npin = {{ 1 = {on:?} }}"));
+        assert_eq!(key, "component.U1.pin.1", "{on:?}");
     }
-    let (key, _) = refused("[component.U1]\npart = \"X\"\npins = { \"\" = \"A\" }");
-    assert_eq!(key, "component.U1.pins");
+    let (key, _) = refused("[component.U1]\npart = \"X\"\npin = { \"\" = \"A\" }");
+    assert_eq!(key, "component.U1.pin");
 }
 
 #[test]
 fn a_pin_of_a_component_that_the_board_does_not_have_is_refused() {
-    let (key, message) = refused("[pins]\nD7 = \"U2.PD7\"");
-    assert_eq!((&key[..], &message[..]), ("pins.D7", "the board has no component U2"));
+    let (key, message) = refused("[pin]\nD7 = \"U2.PD7\"");
+    assert_eq!((&key[..], &message[..]), ("pin.D7", "the board has no component U2"));
 }
 
 #[test]
 fn a_pin_on_itself_is_refused() {
-    let (key, message) = refused("[component.U1]\npart = \"X\"\npins = { 1 = \"U1.1\" }");
-    assert_eq!((&key[..], &message[..]), ("component.U1.pins.1", "the pin is on itself"));
+    let (key, message) = refused("[component.U1]\npart = \"X\"\npin = { 1 = \"U1.1\" }");
+    assert_eq!((&key[..], &message[..]), ("component.U1.pin.1", "the pin is on itself"));
 }
 
 #[test]
 fn a_resistor_has_the_pins_1_and_2_alone() {
     let r1 = "[component.R1]\nresistor = \"1 kohm\"\n";
-    assert_eq!(refused(&format!("{r1}pins = {{ 3 = \"A\" }}")).0, "component.R1.pins.3");
-    let (key, message) = refused(&format!("[pins]\nA = \"R1.3\"\n{r1}"));
-    assert_eq!(key, "pins.A");
+    assert_eq!(refused(&format!("{r1}pin = {{ 3 = \"A\" }}")).0, "component.R1.pin.3");
+    let (key, message) = refused(&format!("[pin]\nA = \"R1.3\"\n{r1}"));
+    assert_eq!(key, "pin.A");
     assert_eq!(message, "R1 has no pin 3: its pins are 1 and 2");
 }
 
@@ -301,9 +312,9 @@ fn a_resistor_has_the_pins_1_and_2_alone() {
 fn a_resonator_has_three_pins_and_capacitors() {
     let y1 = "[component.Y1]\nresonator = \"8 MHz\"\n";
     let whole = format!("{y1}capacitors = \"15 pF\"\n");
-    assert!(parse(&format!("{whole}pins = {{ 1 = \"A\", 3 = \"A\" }}")).is_ok());
-    let (key, message) = refused(&format!("{whole}pins = {{ 4 = \"A\" }}"));
-    assert_eq!(key, "component.Y1.pins.4");
+    assert!(parse(&format!("{whole}pin = {{ 1 = \"A\", 3 = \"A\" }}")).is_ok());
+    let (key, message) = refused(&format!("{whole}pin = {{ 4 = \"A\" }}"));
+    assert_eq!(key, "component.Y1.pin.4");
     assert_eq!(message, "there is no such pin: they are 1, 2 and 3");
     assert_eq!(refused(y1).0, "component.Y1.capacitors");
     assert_eq!(refused(&format!("{y1}capacitors = \"0 F\"")).0, "component.Y1.capacitors");
@@ -311,17 +322,17 @@ fn a_resonator_has_three_pins_and_capacitors() {
 
 #[test]
 fn a_net_with_one_connection_is_refused() {
-    let r1 = "[component.R1]\nresistor = \"1 kohm\"\npins = { 1 = \"LED\" }\n";
+    let r1 = "[component.R1]\nresistor = \"1 kohm\"\npin = { 1 = \"LED\" }\n";
     let (key, message) = refused(r1);
-    assert_eq!(key, "component.R1.pins.1");
+    assert_eq!(key, "component.R1.pin.1");
     assert_eq!(message, "nothing else is on the net LED. Is it misspelt?");
-    assert!(parse(&format!("[pins]\nLED = \"LED\"\n{r1}")).is_ok());
+    assert!(parse(&format!("[pin]\nLED = \"LED\"\n{r1}")).is_ok());
 }
 
 #[test]
 fn each_end_of_a_supply_is_a_connection() {
     let power = "[power.5V]\nvoltage = \"5 V\"\nreference = \"GND\"\n";
-    let pins = |pins| format!("{power}[component.R1]\nresistor = \"1 kohm\"\npins = {{ {pins} }}");
+    let pins = |pins| format!("{power}[component.R1]\nresistor = \"1 kohm\"\npin = {{ {pins} }}");
     assert!(parse(&pins("1 = \"5V\", 2 = \"GND\"")).is_ok());
     assert_eq!(refused(&pins("1 = \"5V\"")).0, "power.5V.reference");
     assert_eq!(refused(&pins("2 = \"GND\"")).0, "power.5V");
@@ -334,7 +345,7 @@ fn supplies(supplies: &[(&str, &str)]) -> Result<File, Error> {
         format!("[power.{net}]\nvoltage = \"1 V\"\nreference = \"{reference}\"\n")
     });
     let pins = ["A", "B", "C", "D"].map(|net| format!("{net} = \"{net}\"\n{net}2 = \"{net}\"\n"));
-    parse(&format!("[pins]\n{}{}", pins.concat(), power.collect::<String>()))
+    parse(&format!("[pin]\n{}{}", pins.concat(), power.collect::<String>()))
 }
 
 #[test]

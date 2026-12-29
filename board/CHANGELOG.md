@@ -4,6 +4,9 @@ What changes for users of `microsim-board`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: the keys of board files are singular: `pin`, `param` and
+  `fuse`, which were `pins`, `params` and `fuses`. The fields of the types in
+  `file` keep their names.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-loader` 0.3.0,
   `microsim-netlist` 0.2.0, `microsim-parts` 0.3.0 and `microsim-registry`

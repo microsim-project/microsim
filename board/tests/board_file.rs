@@ -21,7 +21,7 @@ component = "U1"
 voltage = "5 V"
 reference = "GND"
 
-[pins]
+[pin]
 5V = "5V"
 GND = "GND"
 D7 = "U1.PD7"
@@ -29,9 +29,9 @@ D13 = "LED"
 
 [component.U1]
 part = "ATmega328P-PU"
-fuses = { CKDIV8 = 1 }
-params = { fRC = "typical" }
-pins = { VCC = "5V", AVCC = "5V", GND = "GND", PB5 = "LED" }
+fuse = { CKDIV8 = 1 }
+param = { fRC = "typical" }
+pin = { VCC = "5V", AVCC = "5V", GND = "GND", PB5 = "LED" }
 "#;
 
 /// A program for the ATmega328P that drives PB5 high: `sbi DDRB, 5`,
@@ -78,9 +78,9 @@ fn a_pin_that_carries_several_pads_is_connected_whole() {
         load(
             "name = \"bonded\"
              [power.3V3]\nvoltage = \"3.3 V\"\nreference = \"GND\"
-             [pins]\nA = \"U1.PF0\"
+             [pin]\nA = \"U1.PF0\"
              [component.U1]\npart = \"STM32G071GBU\"
-             pins = { VDDA = \"3V3\", VSS = \"GND\" }",
+             pin = { VDDA = \"3V3\", VSS = \"GND\" }",
         )
         .unwrap(),
     );
@@ -97,7 +97,7 @@ fn supplies_may_share_their_reference() {
     let text = "name = \"two\"
         [power.5V]\nvoltage = \"5 V\"\nreference = \"GND\"
         [power.3V3]\nvoltage = \"3.3 V\"\nreference = \"GND\"
-        [pins]\n5V = \"5V\"\n3V3 = \"3V3\"\nGND = \"GND\"";
+        [pin]\n5V = \"5V\"\n3V3 = \"3V3\"\nGND = \"GND\"";
     let (mut sim, board) = build(load(text).unwrap());
     let nets = ["5V", "3V3", "GND"];
     assert_eq!(levels(&mut sim, &board, nets), [Level::High, Level::High, Level::Low]);
@@ -149,7 +149,7 @@ fn firmware_may_be_an_elf_file() {
 
 #[test]
 fn a_component_has_the_firmware_that_its_file_names_unless_the_board_is_given_some() {
-    let text = MCU.replace("fuses", "firmware = \"off.hex\"\nfuses");
+    let text = MCU.replace("fuse", "firmware = \"off.hex\"\nfuse");
     let files: &[(&str, &[u8])] = &[("off.hex", &hex(0, LED_OFF))];
     let (mut sim, board) = build(with_files(&text, files));
     assert_eq!(levels(&mut sim, &board, ["D13"]), [Level::Low]);
@@ -184,9 +184,9 @@ fn a_pin_is_found_by_its_pad_its_supply_and_its_number() {
 fn a_board_inside_another_runs_and_powers_what_is_around_it() {
     let text = with_mcu(
         "firmware = \"on.hex\"
-         [pins]\nY = \"U2.1Y\"
+         [pin]\nY = \"U2.1Y\"
          [component.U2]\npart = \"SN74HC04N\"
-         pins = { VCC = \"UNO.5V\", GND = \"UNO.GND\", 1A = \"UNO.D13\", 2A = \"UNO.GND\", \
+         pin = { VCC = \"UNO.5V\", GND = \"UNO.GND\", 1A = \"UNO.D13\", 2A = \"UNO.GND\", \
          3A = \"UNO.GND\", 4A = \"UNO.GND\", 5A = \"UNO.GND\", 6A = \"UNO.GND\" }",
     );
     let files: &[(&str, &[u8])] = &[("mcu.toml", MCU.as_bytes()), ("on.hex", &hex(0, LED_ON))];
@@ -201,7 +201,7 @@ fn a_board_inside_another_runs_and_powers_what_is_around_it() {
 
 #[test]
 fn a_component_inside_a_board_can_be_wired_to() {
-    let text = with_mcu("[component.R1]\nresistor = \"1 kohm\"\npins = { 1 = \"UNO.U1.PB0\" }");
+    let text = with_mcu("[component.R1]\nresistor = \"1 kohm\"\npin = { 1 = \"UNO.U1.PB0\" }");
     let (_, board) = build(with_files(&text, &[("mcu.toml", MCU.as_bytes())]));
     assert_eq!(board.net("R1.1"), board.net("UNO.U1.PB0"));
     assert_eq!(board.net("R1.1"), board.net("UNO.U1.14"));
@@ -220,7 +220,7 @@ fn nets_of_one_name_on_two_boards_are_not_connected() {
 /// The paths of a file start from its folder.
 #[test]
 fn a_board_in_a_folder_names_its_files_from_there() {
-    let inner = MCU.replace("fuses", "firmware = \"fw/on.hex\"\nfuses");
+    let inner = MCU.replace("fuse", "firmware = \"fw/on.hex\"\nfuse");
     let text = with_mcu("").replace("mcu.toml", "boards/mcu.toml");
     let files: &[(&str, &[u8])] =
         &[("boards/mcu.toml", inner.as_bytes()), ("boards/fw/on.hex", &hex(0, LED_ON))];
@@ -231,10 +231,10 @@ fn a_board_in_a_folder_names_its_files_from_there() {
 #[test]
 fn a_net_is_named_as_the_outermost_board_names_it() {
     let text = with_mcu(
-        "[pins]\nOUT = \"OUT\"\n[component.R1]\nresistor = \"1 kohm\"\npins = { 1 = \"UNO.D13\", 2 = \"UNO.D7\" }",
+        "[pin]\nOUT = \"OUT\"\n[component.R1]\nresistor = \"1 kohm\"\npin = { 1 = \"UNO.D13\", 2 = \"UNO.D7\" }",
     );
     let text =
-        text.replace("board = \"mcu.toml\"", "board = \"mcu.toml\"\npins = { D13 = \"OUT\" }");
+        text.replace("board = \"mcu.toml\"", "board = \"mcu.toml\"\npin = { D13 = \"OUT\" }");
     let (sim, board) = build(with_files(&text, &[("mcu.toml", MCU.as_bytes())]));
     let name = |net| sim.nets().name(board.net(net).unwrap()).to_owned();
     assert_eq!(name("UNO.U1.PB5"), "OUT");
@@ -250,18 +250,18 @@ name = "divider"
 voltage = "5 V"
 reference = "GND"
 
-[pins]
+[pin]
 OUT = "OUT"
 5V = "5V"
 GND = "GND"
 
 [component.R1]
 resistor = "10 kohm"
-pins = { 1 = "5V", 2 = "OUT" }
+pin = { 1 = "5V", 2 = "OUT" }
 
 [component.R2]
 resistor = "30 kohm"
-pins = { 1 = "OUT", 2 = "GND" }
+pin = { 1 = "OUT", 2 = "GND" }
 "#;
 
 #[test]
@@ -293,12 +293,12 @@ fn a_supply_can_be_above_another() {
         [power.TOP]
         voltage = "4.5 V"
         reference = "CELL"
-        [pins]
+        [pin]
         TOP = "TOP"
         Y = "U1.1Y"
         [component.U1]
         part = "SN74HC04N"
-        pins = { VCC = "CELL", GND = "GND", 1A = "CELL", 2A = "GND", 3A = "GND", 4A = "GND", 5A = "GND", 6A = "GND" }
+        pin = { VCC = "CELL", GND = "GND", 1A = "CELL", 2A = "GND", 3A = "GND", 4A = "GND", 5A = "GND", 6A = "GND" }
     "#;
     let (mut sim, board) = build(load(text).unwrap());
     assert_eq!(levels(&mut sim, &board, ["Y"]), [Level::Low]);
@@ -343,7 +343,7 @@ fn a_supply_to_disable_has_to_exist() {
 #[test]
 fn supplies_that_two_boards_put_in_a_loop_are_refused() {
     let text = "name = \"two\"
-        [component.A]\nboard = \"a.toml\"\npins = { 5V = \"B.5V\", GND = \"B.GND\" }
+        [component.A]\nboard = \"a.toml\"\npin = { 5V = \"B.5V\", GND = \"B.GND\" }
         [component.B]\nboard = \"a.toml\"";
     let files: &[(&str, &[u8])] = &[("a.toml", DIVIDER.as_bytes())];
     let error = refused(with_files(text, files));
@@ -357,8 +357,8 @@ fn a_capacitor_and_a_crystal_are_on_their_nets() {
     let (sim, board) = build(
         load(
             "name = \"parts\"
-             [component.C1]\ncapacitor = \"22 pF\"\npins = { 1 = \"X\" }
-             [component.Y1]\ncrystal = \"16 MHz\"\npins = { 1 = \"X\" }",
+             [component.C1]\ncapacitor = \"22 pF\"\npin = { 1 = \"X\" }
+             [component.Y1]\ncrystal = \"16 MHz\"\npin = { 1 = \"X\" }",
         )
         .unwrap(),
     );
@@ -392,7 +392,7 @@ fn a_resonator_has_a_capacitor_from_either_end_to_its_pin_2() {
 
 #[test]
 fn a_resistor_is_within_its_tolerance() {
-    let text = DIVIDER.replacen("pins = {", "tolerance = \"10 %\"\npins = {", 1);
+    let text = DIVIDER.replacen("pin = {", "tolerance = \"10 %\"\npin = {", 1);
     let volts: Vec<f64> = (0..20)
         .map(|seed| {
             let mut sim = Sim::with_seed(seed);
@@ -420,7 +420,7 @@ reference = "GND"
 
 [component.U1]
 part = "AT28C16-15PC"
-pins = { VCC = "5V", GND = "GND", WE = "5V", CE = "GND", OE = "GND", A0 = "GND", A1 = "GND", A2 = "GND", A3 = "GND", A4 = "GND", A5 = "GND", A6 = "GND", A7 = "GND", A8 = "GND", A9 = "GND", A10 = "GND" }
+pin = { VCC = "5V", GND = "GND", WE = "5V", CE = "GND", OE = "GND", A0 = "GND", A1 = "GND", A2 = "GND", A3 = "GND", A4 = "GND", A5 = "GND", A6 = "GND", A7 = "GND", A8 = "GND", A9 = "GND", A10 = "GND" }
 "#;
 
 /// The byte that the memory of [`ROM`] shows.
@@ -441,7 +441,7 @@ fn firmware_for_a_memory_goes_to_where_the_chip_sees_it() {
 
 #[test]
 fn a_memory_holds_its_contents_and_the_firmware_over_them() {
-    let text = ROM.replace("pins", "contents = \"rom.bin\"\npins");
+    let text = ROM.replace("pin =", "contents = \"rom.bin\"\npin =");
     let files: &[(&str, &[u8])] = &[("rom.bin", &[0x3C; 2048])];
     let (mut sim, board) = build(with_files(&text, files));
     assert_eq!(byte(&mut sim, &board), 0x3C);
@@ -464,7 +464,7 @@ fn firmware_outside_the_memory_is_refused() {
 
 #[test]
 fn a_memory_that_is_given_goes_in_place_of_the_files() {
-    let text = MCU.replace("fuses", "memory = { eeprom = \"a.bin\" }\nfuses");
+    let text = MCU.replace("fuse", "memory = { eeprom = \"a.bin\" }\nfuse");
     let files: &[(&str, &[u8])] = &[("a.bin", &[0; 2000]), ("mcu.toml", text.as_bytes())];
     // The EEPROM has 1 kB, so what the file names does not fit.
     assert_eq!(refused(with_files(&text, files)).key, "component.U1");
@@ -484,7 +484,7 @@ fn a_memory_that_is_given_goes_in_place_of_the_files() {
 #[test]
 fn a_board_allows_the_inputs_that_float_by_design() {
     const READ_PINB: &[u8] = &[0x03, 0xB1, 0xFF, 0xCF];
-    let text = format!("{MCU}[component.R1]\nresistor = \"1 kohm\"\npins = {{ 1 = \"LED\" }}\n");
+    let text = format!("{MCU}[component.R1]\nresistor = \"1 kohm\"\npin = {{ 1 = \"LED\" }}\n");
     let with = |on: &str| format!("{text}[allow]\nfloating-inputs = [{on:?}]");
     let run = |text: &str| {
         let (mut sim, _) = build(load(text).unwrap().firmware(hex(0, READ_PINB)));
@@ -542,7 +542,7 @@ fn a_board_inside_itself_is_refused() {
 fn an_error_in_a_board_inside_another_says_in_which() {
     let inner = MCU.replace("CKDIV8", "CKDIV9");
     let error = refused(with_files(&with_mcu(""), &[("mcu.toml", inner.as_bytes())]));
-    assert_eq!(error.key, "UNO: component.U1.fuses.CKDIV9");
+    assert_eq!(error.key, "UNO: component.U1.fuse.CKDIV9");
     let inner = MCU.replace("name = \"mcu\"", "name = \"\"");
     let error = refused(with_files(&with_mcu(""), &[("mcu.toml", inner.as_bytes())]));
     assert_eq!(error.to_string(), "UNO: name: it is empty");
@@ -552,12 +552,12 @@ fn an_error_in_a_board_inside_another_says_in_which() {
 fn what_a_part_does_not_have_is_refused_at_its_key() {
     for (from, to, key) in [
         ("ATmega328P-PU", "ATmega328P", "component.U1.part"),
-        ("PB5 =", "PB9 =", "component.U1.pins.PB9"),
-        ("PB5 =", "29 =", "component.U1.pins.29"),
-        ("U1.PD7", "U1.PD9", "pins.D7"),
-        ("fuses = {", "revision = \"Q\"\nfuses = {", "component.U1.revision"),
-        ("fRC = \"typical\"", "fQ = \"typical\"", "component.U1.params.fQ"),
-        ("fRC = \"typical\"", "fRC = \"5 V\"", "component.U1.params.fRC"),
+        ("PB5 =", "PB9 =", "component.U1.pin.PB9"),
+        ("PB5 =", "29 =", "component.U1.pin.29"),
+        ("U1.PD7", "U1.PD9", "pin.D7"),
+        ("fuse = {", "revision = \"Q\"\nfuse = {", "component.U1.revision"),
+        ("fRC = \"typical\"", "fQ = \"typical\"", "component.U1.param.fQ"),
+        ("fRC = \"typical\"", "fRC = \"5 V\"", "component.U1.param.fRC"),
     ] {
         assert_eq!(refused(load(&MCU.replace(from, to)).unwrap()).key, key, "{to}");
     }
@@ -566,7 +566,7 @@ fn what_a_part_does_not_have_is_refused_at_its_key() {
 #[test]
 fn a_pin_given_by_its_pad_and_its_number_is_refused() {
     let error = refused(load(&MCU.replace("PB5 =", "19 = \"LED\", PB5 =")).unwrap());
-    assert_eq!(error.key, "component.U1.pins.PB5");
+    assert_eq!(error.key, "component.U1.pin.PB5");
     assert_eq!(error.message, "the pin is given as 19 already");
 }
 
@@ -574,15 +574,15 @@ fn a_pin_given_by_its_pad_and_its_number_is_refused() {
 fn a_pin_that_a_board_inside_another_does_not_have_is_refused() {
     let files: &[(&str, &[u8])] = &[("mcu.toml", MCU.as_bytes())];
     for (pin, why) in [("UNO.D8", "UNO has no pin D8"), ("UNO.U2.PD7", "UNO has no component U2")] {
-        let error = refused(with_files(&with_mcu(&format!("[pins]\nA = \"{pin}\"")), files));
-        assert_eq!((&error.key[..], &error.message[..]), ("pins.A", why));
+        let error = refused(with_files(&with_mcu(&format!("[pin]\nA = \"{pin}\"")), files));
+        assert_eq!((&error.key[..], &error.message[..]), ("pin.A", why));
     }
 }
 
 #[test]
 fn a_pin_with_the_name_of_a_net_that_it_is_not_on_is_refused() {
     let error = refused(load(&DIVIDER.replace("OUT = \"OUT\"", "OUT = \"GND\"")).unwrap());
-    assert_eq!(error.key, "pins.OUT");
+    assert_eq!(error.key, "pin.OUT");
 }
 
 #[test]

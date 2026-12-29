@@ -23,18 +23,18 @@
 //!     r#"
 //!     name = "divider"
 //!
-//!     [pins]
+//!     [pin]
 //!     IN = "IN"
 //!     OUT = "OUT"
 //!     GND = "GND"
 //!
 //!     [component.R1]
 //!     resistor = "10 kohm"
-//!     pins = { 1 = "IN", 2 = "OUT" }
+//!     pin = { 1 = "IN", 2 = "OUT" }
 //!
 //!     [component.R2]
 //!     resistor = "20 kohm"
-//!     pins = { 1 = "OUT", 2 = "GND" }
+//!     pin = { 1 = "OUT", 2 = "GND" }
 //!     "#,
 //! )?;
 //! let r1 = &file.components["R1"];
@@ -189,8 +189,8 @@ pub enum On {
 /// Why a board file cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    /// The key it is about, such as `"component.U1.pins.VCC"`, or `"UNO:
-    /// component.U1.pins.VCC"` in the file of a board inside the one that is
+    /// The key it is about, such as `"component.U1.pin.VCC"`, or `"UNO:
+    /// component.U1.pin.VCC"` in the file of a board inside the one that is
     /// loaded. Empty if the message says where in the file it is.
     pub key: String,
     pub message: String,
@@ -244,10 +244,10 @@ impl File {
             }
             supplies.insert(net, Supply { voltage, reference: supply.reference });
         }
-        for name in raw.pins.keys() {
-            name_check(&format!("pins.{name}"), name)?;
+        for name in raw.pin.keys() {
+            name_check(&format!("pin.{name}"), name)?;
         }
-        let pins = wiring("pins", raw.pins)?;
+        let pins = wiring("pin", raw.pin)?;
         let firmware = raw
             .firmware
             .map(|raw::Firmware { component, address }| Firmware { component, address });
@@ -292,9 +292,9 @@ impl File {
     /// Every pin of the file with what it is on: the board's and then its
     /// components', each with its key.
     fn wires(&self) -> impl Iterator<Item = (String, &On)> {
-        let own = self.pins.iter().map(|(pin, on)| (format!("pins.{pin}"), on));
+        let own = self.pins.iter().map(|(pin, on)| (format!("pin.{pin}"), on));
         own.chain(self.components.iter().flat_map(|(reference, component)| {
-            let key = move |pin| format!("component.{reference}.pins.{pin}");
+            let key = move |pin| format!("component.{reference}.pin.{pin}");
             component.pins.iter().map(move |(pin, on)| (key(pin), on))
         }))
     }
@@ -305,7 +305,7 @@ impl File {
         let Some(Component { kind, .. }) = self.components.get(component) else {
             return invalid(key, format!("the board has no component {component}"));
         };
-        if format!("component.{component}.pins.{pin}") == key {
+        if format!("component.{component}.pin.{pin}") == key {
             return invalid(key, "the pin is on itself");
         }
         match kind.pins() {

@@ -29,7 +29,7 @@ voltage = "3.3 V"
 reference = "GND"
 
 # The pins of the board, by the names printed on it, each with what it is on.
-[pins]
+[pin]
 5V = "5V"
 3V3 = "3V3"
 GND = "GND"
@@ -38,13 +38,13 @@ RESET = "RESET"
 
 [component.ZU4]
 part = "ATmega328P-PU"
-fuses = { CKDIV8 = 1, CKSEL = 0b1111 }
-pins = { VCC = "5V", AVCC = "5V", GND = "GND", PB6 = "XTAL1", PB7 = "XTAL2", PC6 = "RESET" }
+fuse = { CKDIV8 = 1, CKSEL = 0b1111 }
+pin = { VCC = "5V", AVCC = "5V", GND = "GND", PB6 = "XTAL1", PB7 = "XTAL2", PC6 = "RESET" }
 
 [component.Y2]
 resonator = "16 MHz"
 capacitors = "15 pF"
-pins = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
+pin = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
 
 # Not simulated: U3, the ATmega16U2 that is the USB bridge.
 ```
@@ -61,7 +61,7 @@ firmware = "firmware.elf"
 [component.R1]
 resistor = "10 kohm"
 tolerance = "5 %"
-pins = { 1 = "UNO.D7", 2 = "UNO.5V" }
+pin = { 1 = "UNO.D7", 2 = "UNO.5V" }
 ```
 
 # Components
@@ -86,13 +86,13 @@ The other keys are optional, but for `capacitors`:
 
 | Key         | For               | What it gives                                   |
 | ----------- | ----------------- | ----------------------------------------------- |
-| `pins`      | all               | what each pin is on                             |
+| `pin`       | all               | what each pin is on                             |
 | `firmware`  | `part`, `board`   | the file with the firmware, ELF or Intel HEX    |
 | `contents`  | `part`            | the file with all that a memory holds           |
 | `memory`    | `part`            | files with the contents of a chip's memories, by name |
-| `fuses`     | `part`            | the fuses that differ from those shipped        |
+| `fuse`      | `part`            | the fuses that differ from those shipped        |
 | `revision`  | `part`            | the silicon revision                            |
-| `params`    | `part`            | parameters of the datasheet, by symbol          |
+| `param`     | `part`            | parameters of the datasheet, by symbol          |
 | `tolerance` | `resistor`        | the tolerance, without which it is exact        |
 | `capacitors` | `resonator`      | the capacitance from either end to the pin 2    |
 
@@ -138,7 +138,7 @@ What a pin is on is a net or another pin:
   exists by being named.
 - `"U1.PD7"` is pin PD7 of the component U1. Only the first full stop separates,
   so `"U2.P1.3"` is pin P1.3 of U2.
-- `"UNO.D7"` is pin D7 of the board UNO, from its `[pins]`. A board's pins have
+- `"UNO.D7"` is pin D7 of the board UNO, from its `[pin]`. A board's pins have
   no full stop in their names.
 - `"UNO.ZU4.PD7"` is a pin of a component inside the board UNO, as if a wire were
   soldered to it.
@@ -147,8 +147,8 @@ Nets of two boards with the same name are not connected, not even `GND`. A
 board that is a component has to be connected to be on the same ground.
 
 A net with only one connection is an error, as it is most often a misspelt name.
-The connections are the pins of components, the board's own `[pins]` and
-`[power]`. A pin that `pins` does not have is unconnected, and floats.
+The connections are the pins of components, the board's own `[pin]` and
+`[power]`. A pin that is not given is unconnected, and floats.
 
 # Power
 

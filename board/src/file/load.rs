@@ -61,12 +61,12 @@ impl fmt::Debug for Loader<'_> {
 ///     voltage = "5 V"
 ///     reference = "GND"
 ///
-///     [pins]
+///     [pin]
 ///     Y = "U1.1Y"
 ///
 ///     [component.U1]
 ///     part = "SN74HC04N"
-///     pins = { VCC = "5V", GND = "GND", 1A = "GND", 2A = "GND", 3A = "GND", 4A = "GND", 5A = "GND", 6A = "GND" }
+///     pin = { VCC = "5V", GND = "GND", 1A = "GND", 2A = "GND", 3A = "GND", 4A = "GND", 5A = "GND", 6A = "GND" }
 ///     "#,
 /// )?
 /// .build(&mut sim)?;
@@ -396,11 +396,11 @@ impl Build<'_> {
         let numbers = pinout.pins.iter().chain(&pinout.supplies).map(|(number, _)| number);
         for number in numbers {
             if let Some(&net) = self.board.nets.get(&within(reference, number)) {
-                builder = builder.pin(number, net).map_err(at("pins"))?;
+                builder = builder.pin(number, net).map_err(at("pin"))?;
             }
         }
         for (fuse, &value) in &part.fuses {
-            builder = builder.fuse(fuse, value).map_err(at(&format!("fuses.{fuse}")))?;
+            builder = builder.fuse(fuse, value).map_err(at(&format!("fuse.{fuse}")))?;
         }
         if let Some(revision) = &part.revision {
             builder = builder.revision(revision).map_err(at("revision"))?;
@@ -410,7 +410,7 @@ impl Build<'_> {
                 Value::Preset(preset) => builder.param(symbol, *preset),
                 Value::Own(text) => builder.param(symbol, &text[..]),
             };
-            builder = set.map_err(at(&format!("params.{symbol}")))?;
+            builder = set.map_err(at(&format!("param.{symbol}")))?;
         }
         for (memory, data) in &placement.memories {
             builder = builder.memory(memory, data).map_err(at(&format!("memory.{memory}")))?;

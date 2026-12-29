@@ -105,14 +105,14 @@ impl Joined {
         }
         for (pin, on) in &board.file.pins {
             let mut points = vec![Point::own(&board.scope, pin)];
-            points.extend(board.on(on).or_else(|why| invalid(format!("pins.{pin}"), why))?);
+            points.extend(board.on(on).or_else(|why| invalid(format!("pin.{pin}"), why))?);
             self.connect(&points);
         }
         for (reference, component) in &board.file.components {
             let mut given: BTreeMap<Point, &str> = BTreeMap::new();
             for (pin, on) in &component.pins {
                 let refused =
-                    |message| Error { key: format!("component.{reference}.pins.{pin}"), message };
+                    |message| Error { key: format!("component.{reference}.pin.{pin}"), message };
                 let mut points = board.pin(reference, pin).map_err(refused)?;
                 for point in &points {
                     if let Some(other) = given.insert(point.clone(), pin) {
@@ -133,7 +133,7 @@ impl Joined {
             let net = self.find(&Point::net(&board.scope, pin));
             if net.is_some() && net != self.find(&Point::own(&board.scope, pin)) {
                 let why = format!("the board has a net {pin} that this pin is not on");
-                return invalid(format!("pins.{pin}"), why);
+                return invalid(format!("pin.{pin}"), why);
             }
         }
         Ok(())

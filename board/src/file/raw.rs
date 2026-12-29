@@ -18,7 +18,7 @@ pub struct File {
     #[serde(default)]
     pub power: BTreeMap<String, Supply>,
     #[serde(default)]
-    pub pins: BTreeMap<String, String>,
+    pub pin: BTreeMap<String, String>,
     #[serde(default)]
     pub component: BTreeMap<String, Component>,
     #[serde(default)]
@@ -58,14 +58,14 @@ pub struct Component {
     resonator: Option<String>,
 
     #[serde(default)]
-    pins: BTreeMap<String, String>,
+    pin: BTreeMap<String, String>,
 
     firmware: Option<String>,
     contents: Option<String>,
     memory: Option<BTreeMap<String, String>>,
-    fuses: Option<BTreeMap<String, u32>>,
+    fuse: Option<BTreeMap<String, u32>>,
     revision: Option<String>,
-    params: Option<BTreeMap<String, String>>,
+    param: Option<BTreeMap<String, String>>,
     tolerance: Option<String>,
     capacitors: Option<String>,
 }
@@ -77,14 +77,14 @@ impl Component {
     /// The component at `key`, if it is of one kind and has only the keys that
     /// its kind takes.
     pub fn check(mut self, key: &str) -> Result<super::Component, Error> {
-        let pins = wiring(&format!("{key}.pins"), std::mem::take(&mut self.pins))?;
+        let pins = wiring(&format!("{key}.pin"), std::mem::take(&mut self.pin))?;
         let kind = self.kind(key)?;
         self.check_nothing_left(key)?;
         if let Some(names) = kind.pins()
             && let Some(pin) = pins.keys().find(|pin| !names.contains(&&pin[..]))
         {
             let why = format!("there is no such pin: they are {}", list(names));
-            return invalid(format!("{key}.pins.{pin}"), why);
+            return invalid(format!("{key}.pin.{pin}"), why);
         }
         Ok(super::Component { kind, pins })
     }
@@ -131,13 +131,13 @@ impl Component {
         for (memory, path) in &memories {
             path_check(&format!("{key}.memory.{memory}"), path)?;
         }
-        let params = self.params.take().unwrap_or_default();
+        let params = self.param.take().unwrap_or_default();
         Ok(Part {
             name,
             firmware: self.firmware(key)?,
             contents: self.contents(key)?,
             memories,
-            fuses: self.fuses.take().unwrap_or_default(),
+            fuses: self.fuse.take().unwrap_or_default(),
             revision: self.revision.take(),
             params: params.into_iter().map(|(symbol, text)| (symbol, value(text))).collect(),
         })
@@ -182,9 +182,9 @@ impl Component {
             ("firmware", self.firmware.is_some()),
             ("contents", self.contents.is_some()),
             ("memory", self.memory.is_some()),
-            ("fuses", self.fuses.is_some()),
+            ("fuse", self.fuse.is_some()),
             ("revision", self.revision.is_some()),
-            ("params", self.params.is_some()),
+            ("param", self.param.is_some()),
             ("tolerance", self.tolerance.is_some()),
             ("capacitors", self.capacitors.is_some()),
         ];

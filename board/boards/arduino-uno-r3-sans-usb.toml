@@ -20,7 +20,7 @@ voltage = "3.3 V"
 reference = "GND"
 
 # The headers IOL, IOH, AD and POWER. The pins of ICSP are on these too.
-[pins]
+[pin]
 D0 = "ZU4.PD0"
 D1 = "ZU4.PD1"
 D2 = "ZU4.PD2"
@@ -56,10 +56,10 @@ GND = "GND"
 # starts at address 0 here, as it does once the boot loader is done.
 [component.ZU4]
 part = "ATmega328P-PU"
-fuses = { CKDIV8 = 1, SUT = 0b11, CKSEL = 0b1111, BOOTSZ = 0b11, BODLEVEL = 0b101 }
+fuse = { CKDIV8 = 1, SUT = 0b11, CKSEL = 0b1111, BOOTSZ = 0b11, BODLEVEL = 0b101 }
 
 # AVCC is on 5V through the inductor L2, which is not simulated.
-[component.ZU4.pins]
+[component.ZU4.pin]
 VCC = "5V"
 AVCC = "5V"
 GND = "GND"
@@ -73,19 +73,19 @@ PC6 = "RESET"
 [component.Y2]
 resonator = "16 MHz"
 capacitors = "15 pF"
-pins = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
+pin = { 1 = "XTAL2", 2 = "GND", 3 = "XTAL1" }
 
 [component.R2]
 resistor = "1 Mohm"
-pins = { 1 = "XTAL1", 2 = "XTAL2" }
+pin = { 1 = "XTAL1", 2 = "XTAL2" }
 
 [component.RN1D]
 resistor = "10 kohm"
-pins = { 1 = "RESET", 2 = "5V" }
+pin = { 1 = "RESET", 2 = "5V" }
 
 [component.C4]
 capacitor = "100 nF"
-pins = { 1 = "GND", 2 = "AREF" }
+pin = { 1 = "GND", 2 = "AREF" }
 
 # Not simulated:
 #

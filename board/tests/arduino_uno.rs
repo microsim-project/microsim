@@ -128,7 +128,7 @@ fn the_uno_blinks_d13_at_16_mhz() {
 fn the_uno_is_a_component_by_its_name() {
     let text = "name = \"bench\"
          [component.UNO]\nboard = \"arduino-uno-r3-sans-usb\"
-         [component.R1]\nresistor = \"1 kohm\"\npins = { 1 = \"UNO.D7\", 2 = \"UNO.GND\" }";
+         [component.R1]\nresistor = \"1 kohm\"\npin = { 1 = \"UNO.D7\", 2 = \"UNO.GND\" }";
     let board = load(text).unwrap().build(&mut Sim::new()).unwrap();
     assert_eq!(board.net("R1.1"), board.net("UNO.ZU4.PD7"));
 }
